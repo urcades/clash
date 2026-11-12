@@ -12,7 +12,7 @@ use paperdoll::{AcceptToken, Body, Element, Endpoint, InsertVessel, Json, Side, 
 
 use crate::schema::PartIx;
 use crate::sculpt;
-use crate::voxels::{self, VOXEL_MM};
+use crate::voxels::{self, GRID_Y0, VOXEL_MM};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
@@ -50,8 +50,10 @@ const fn snap(v: i32) -> i32 {
     }
 }
 
+/// To the nearest voxel centre: y centres sit `GRID_Y0` above multiples
+/// of `VOXEL_MM`, so the lowest row of voxels rests on the floor.
 const fn on_grid(j: [i32; 3]) -> [i32; 3] {
-    [snap(j[0]), snap(j[1]), snap(j[2])]
+    [snap(j[0]), snap(j[1] - GRID_Y0) + GRID_Y0, snap(j[2])]
 }
 
 const fn mirrored(j: [i32; 3]) -> [i32; 3] {
@@ -301,7 +303,7 @@ mod tests {
 
     /// A body-space pivot as a grid cell.
     fn pivot_cell(id: &str) -> Cell {
-        body_pivot(ix(id)).map(|c| c / VOXEL_MM)
+        voxels::cell_of(body_pivot(ix(id)))
     }
 
     #[test]
@@ -311,9 +313,10 @@ mod tests {
         };
         for (i, (p, json)) in PARTS.iter().zip(&rig).enumerate() {
             let at = body_pivot(i as PartIx);
+            let centred = [at[0], at[1] - voxels::GRID_Y0, at[2]];
             assert!(
-                at.iter().all(|c| c % VOXEL_MM == 0),
-                "{} pivot {at:?} is off the {VOXEL_MM} mm grid",
+                centred.iter().all(|c| c % VOXEL_MM == 0),
+                "{} pivot {at:?} is not on a voxel centre",
                 p.id
             );
             let up = p.rig_parent.map_or([0; 3], body_pivot);
@@ -327,13 +330,17 @@ mod tests {
     #[test]
     fn rest_pose_height() {
         let cells = voxels::placed();
-        let top = cells.iter().map(|(_, c, _)| c[1]).max().unwrap() * VOXEL_MM + VOXEL_MM / 2;
-        let low = cells.iter().map(|(_, c, _)| c[1]).min().unwrap() * VOXEL_MM - VOXEL_MM / 2;
-        assert!((1700..=1900).contains(&top), "top of head at {top} mm");
+        // cube faces in tenths of a mm: half a voxel each side of a centre
+        let face =
+            |row: i32, side: i32| 10 * (row * VOXEL_MM + voxels::GRID_Y0) + side * 5 * VOXEL_MM;
+        let top = face(cells.iter().map(|(_, c, _)| c[1]).max().unwrap(), 1);
+        let low = face(cells.iter().map(|(_, c, _)| c[1]).min().unwrap(), -1);
         assert!(
-            (0..=VOXEL_MM).contains(&low),
-            "lowest voxel face at {low} mm"
+            (17000..=19000).contains(&top),
+            "top of head at {top} tenths of a mm"
         );
+        // on the floor: at most half a mm off, from rounding half a voxel
+        assert!((-5..=0).contains(&low), "soles at {low} tenths of a mm");
     }
 
     /// Body-space cells, optionally of one part only.
@@ -348,17 +355,21 @@ mod tests {
     /// The width in cells of the unbroken run of x columns (seen from the
     /// front, any z) at row `y` that contains column `x0`; 0 if empty.
     fn run(cells: &[Cell], y: i32, x0: i32) -> i32 {
+        span(cells, y, x0).map_or(0, |(lo, hi)| hi - lo + 1)
+    }
+
+    /// The first and last column of that run, if column `x0` is filled.
+    fn span(cells: &[Cell], y: i32, x0: i32) -> Option<(i32, i32)> {
         let xs: BTreeSet<i32> = cells.iter().filter(|c| c[1] == y).map(|c| c[0]).collect();
         if !xs.contains(&x0) {
-            return 0;
+            return None;
         }
-        let hi = (x0..).take_while(|x| xs.contains(x)).last().unwrap();
+        let hi = (x0..).take_while(|x| xs.contains(x)).last()?;
         let lo = (i32::MIN..=x0)
             .rev()
             .take_while(|x| xs.contains(x))
-            .last()
-            .unwrap();
-        hi - lo + 1
+            .last()?;
+        Some((lo, hi))
     }
 
     /// Extent in cells along `axis` of the cells at row `y`; 0 if none.
@@ -372,6 +383,11 @@ mod tests {
             (Some(lo), Some(hi)) => hi - lo + 1,
             _ => 0,
         }
+    }
+
+    /// A length in whole voxels, rounded: 80 mm is 4 at 20 mm, 3 at 25, 5 at 15.
+    fn rows(mm: i32) -> i32 {
+        (mm + VOXEL_MM / 2) / VOXEL_MM
     }
 
     #[test]
@@ -401,6 +417,49 @@ mod tests {
             "chest depth {chest}, waist depth {waist_depth}"
         );
 
+        // the trapezius slopes: from neck width + 2 to shoulder width - 2
+        // takes at least 80 mm of height (4 rows at 20 mm)
+        let neck_mid = (pivot_cell("neck")[1] + pivot_cell("head")[1]) / 2;
+        let neck_w = width(neck_mid);
+        let full = (shoulder - 3..=neck_mid).map(width).max().unwrap();
+        let slope_top = (shoulder..=neck_mid)
+            .rev()
+            .find(|&y| width(y) >= neck_w + 2)
+            .unwrap();
+        let slope_end = (shoulder - 3..=neck_mid)
+            .rev()
+            .find(|&y| width(y) >= full - 2)
+            .unwrap();
+        assert!(
+            slope_top - slope_end >= rows(80),
+            "shoulder slope from row {slope_top} to {slope_end} (neck {neck_w}, shoulders {full})"
+        );
+
+        // a V: widest just under the armpit, at least 80 mm (4 voxels at
+        // 20 mm) wider than the waist
+        let arm = cells_of(Some("upper-left-arm"));
+        let armpit = (hip[1]..shoulder)
+            .rev()
+            .find(|&y| {
+                let arm_lo = arm.iter().filter(|c| c[1] == y).map(|c| c[0]).min();
+                matches!((span(&all, y, 0), arm_lo), (Some((_, hi)), Some(a)) if hi + 1 < a)
+            })
+            .expect("the arm hangs free of the torso below the armpit");
+        let under = width(armpit);
+        assert!(
+            under - waist >= rows(80),
+            "under the armpit (row {armpit}) {under}, waist {waist}"
+        );
+
+        // the hand is a paddle broader than the wrist, seen from the front
+        let hand = cells_of(Some("left-hand"));
+        let forearm = cells_of(Some("lower-left-arm"));
+        let wrist_row = pivot_cell("left-hand")[1] + 1;
+        let wrist = extent(&forearm, wrist_row, 0);
+        let palm = hand.iter().map(|c| c[1]).collect::<BTreeSet<_>>();
+        let palm = palm.iter().map(|&y| extent(&hand, y, 0)).max().unwrap();
+        assert!(palm > wrist, "hand {palm}, wrist {wrist}");
+
         let head = cells_of(Some("head"));
         let head_rows: BTreeSet<i32> = head.iter().map(|c| c[1]).collect();
         let head_width = |y: i32| extent(&head, y, 0);
@@ -429,11 +488,20 @@ mod tests {
             head_width(widest)
         );
 
+        // thigh top 80 mm below the hip joint; knee halfway to the ankle
         let leg = cells_of(Some("left-leg"));
-        let crotch = (0..hip[1]).find(|&y| width(y) > 0).unwrap();
-        let thigh = run(&leg, crotch - 2, hip[0]);
+        let thigh = run(&leg, hip[1] - 80 / VOXEL_MM, hip[0]);
         let knee = run(&leg, (hip[1] + ankle) / 2, hip[0]);
-        assert!(thigh > knee, "thigh {thigh}, knee {knee}");
+        assert!(
+            thigh - knee >= rows(60),
+            "thigh {thigh}, knee {knee}: the thigh tapers by 3 voxels at 20 mm"
+        );
+        // nothing on the midline below the crotch: the legs stand apart
+        let crotch = (0..hip[1]).rev().find(|&y| width(y) == 0).unwrap();
+        assert!(
+            (0..=crotch).all(|y| width(y) == 0),
+            "midline below the crotch"
+        );
 
         let calf = extent(&leg, ankle + (hip[1] - ankle) / 4, 2);
         let ankle_depth = extent(&leg, ankle + 2, 2);
@@ -474,7 +542,7 @@ mod tests {
                     }
                 })
                 .collect();
-            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+            println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
         }
         println!("side (facing right, +z to the right):");
         for y in (y0..=y1).rev() {
@@ -487,7 +555,7 @@ mod tests {
                     }
                 })
                 .collect();
-            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+            println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
         }
         let letter = |t: Tissue| match t {
             Tissue::Skin => 's',
@@ -511,14 +579,14 @@ mod tests {
             let row: String = (x0..=x1)
                 .map(|x| at.get(&[x, y, 0]).map_or(' ', |t| letter(*t)))
                 .collect();
-            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+            println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
         }
         println!("side cross-section at x = 0:");
         for y in (y0..=y1).rev() {
             let row: String = (z0..=z1)
                 .map(|z| at.get(&[0, y, z]).map_or(' ', |t| letter(*t)))
                 .collect();
-            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+            println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
         }
         println!("left-arm cross-section at the shoulder pivot's z:");
         let sz = body_pivot(UPPER_LEFT_ARM)[2] / VOXEL_MM;
@@ -527,7 +595,7 @@ mod tests {
                 .map(|x| at.get(&[x, y, sz]).map_or(' ', |t| letter(*t)))
                 .collect();
             if !row.trim().is_empty() {
-                println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+                println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
             }
         }
         println!("part map at z = 0 (hex part index):");
@@ -541,7 +609,7 @@ mod tests {
                         .map_or(' ', |p| char::from_digit(u32::from(*p), 16).unwrap())
                 })
                 .collect();
-            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+            println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
         }
         println!("counts:");
         let mut total = 0;
