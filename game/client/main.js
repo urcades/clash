@@ -67,13 +67,14 @@
 
   const env = { hits: (p) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT };
   const player = Move.make([0, 0, -4]);
-  // Pose states, reused every frame (see Motion.angles).
+  // Pose states, reused every frame (see Motion.angles), each with its
+  // walker record (`feet`), moved on once a frame by Motion.step.
   const playerPose = {
     pos: null, yaw: input.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
-    look: { yaw: 0, pitch: 0 }, travel: [0, 1],
+    look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet(),
   };
   const clonePose = {
-    pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
+    pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, feet: Motion.feet(),
     look: { yaw: 0, pitch: 0 }, travel: [0, 1],
     limp: 0, limpFor: new Float32Array(16), stand: [true, true], down: false, downFor: 0, dead: false,
   };
@@ -560,8 +561,8 @@
     return Mat.lookAt(from, eye, UP);
   }
 
-  // stride: metres walked on the ground (Motion keeps the gait's phase and
-  // the planted feet from it, on the pose state)
+  // stride: metres walked on the ground (the walker record on the pose
+  // state keeps the gait's phase and the planted feet from it)
   let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
   function frame(now) {
     const frameMs = Math.max(0, now - last), prev = last;
@@ -622,7 +623,8 @@
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
       // motion, then the sword arm's pose on top (the carried pose when no
       // swing runs), then the limits
-      const angles = Motion.angles(rig, posePlayer(pos, dt, t), playerAngles);
+      Motion.step(rig, posePlayer(pos, dt, t), dt);
+      const angles = Motion.angles(rig, playerPose, playerAngles);
       const bones = Rig.matrices(rig, playerPose, Rig.clamp(rig, Attack.apply(rig, angles, swing, now)));
       posed = { angles, bones };
       // Third person looks at the head; first person keeps the steady
@@ -657,6 +659,7 @@
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, eye);
+          Motion.step(rig, clonePose, dt);
           Cut.lean(flinch, now, Motion.angles(rig, clonePose, cloneAngles));
         }
         cloneBones = Rig.matrices(rig, clonePose, Rig.clamp(rig, cloneAngles), cloneBones || undefined);

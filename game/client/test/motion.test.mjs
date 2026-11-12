@@ -151,11 +151,13 @@ test("blending_has_no_pops", () => {
       for (let v = 0; v <= 1.0001; v += 0.005) states.push({ ...idle, speed: v, stride, look, t: 1 });
       for (let f = 0; f <= 1.0001; f += 0.01) states.push({ ...idle, speed: 1, stride, look, air: f, vy: 3, t: 1 });
       for (let f = 0; f <= 1.0001; f += 0.01) states.push({ ...idle, speed: 1, stride, look, air: 1, vy: 3, boost: f, travel: [0.6, 0.8], t: 1 });
-      // one state object, as main.js keeps one per body
+      // one state object and its walker record, stepped each frame, as
+      // main.js keeps one per body
       let prev = null;
-      const live = { ...idle };
+      const live = { ...idle, feet: Motion.feet() };
       for (const s of states) {
-        const a = Motion.angles(rig, Object.assign(live, s));
+        Motion.step(rig, Object.assign(live, s), 1 / 120);
+        const a = Motion.angles(rig, live);
         if (prev) for (const key in rig.joints) a[key].forEach((x, k) => {
           assert.ok(Math.abs(x - prev[key][k]) <= 3, `${key}[${k}] jumps ${prev[key][k]} -> ${x} at ${JSON.stringify(s)}`);
         });

@@ -27,13 +27,14 @@ const at = (m, i, p) => Mat.transformPoint(m.subarray(16 * i, 16 * i + 16), p);
 const origin = (m, i) => [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 // Two full strides from an arbitrary point, N samples each: one state
-// object walked on, as main.js keeps one per body (each sample's `s` is a
-// copy of it then).
+// object walked on with its walker record, stepped each sample, as main.js
+// keeps one per body (each sample's `s` is a copy of it then).
 function strides(speed, extra) {
-  const L = Motion.cycle(speed), out = [], live = stateAt(speed, 3.1, extra);
+  const L = Motion.cycle(speed), out = [], live = stateAt(speed, 3.1, { ...extra, feet: Motion.feet() });
   for (let i = 0; i <= 2 * N; i++) {
     Object.assign(live, stateAt(speed, 3.1 + (L * i) / N, extra));
-    out.push({ s: { ...live }, m: Rig.pose(rig, live), raw: Motion.gait(rig, live) });
+    Motion.step(rig, live, L / N / speed);
+    out.push({ s: structuredClone(live), m: Rig.pose(rig, live), raw: Motion.gait(rig, live) });
   }
   return { L, out };
 }
@@ -95,7 +96,7 @@ test("planted_feet_hold_through_starting_and_stopping", () => {
   const floor = { hits: (p) => p[1] < 0, autohop: true };
   const run = (fwd) => () => ({ yaw: YAW, fwd, side: 0, jump: false, boost: null });
   const player = Move.make([1.5, 0, -2]);
-  const s = stateAt(0, 0);
+  const s = stateAt(0, 0, { feet: Motion.feet() });
   const phases = [{ ms: 400, fwd: 0, name: "standing" }, { ms: 1500, fwd: 1, name: "starting" }, { ms: 1500, fwd: 0, name: "stopping" }];
   let last = null, t = 0;
   const report = [];
@@ -108,6 +109,7 @@ test("planted_feet_hold_through_starting_and_stopping", () => {
       last = pos;
       t += 1 / 120;
       Object.assign(s, { pos, speed: Math.hypot(player.v[0], player.v[2]), t: 3 + t });
+      Motion.step(rig, s, 1 / 120);
       ms.push(Rig.pose(rig, s));
     }
     const { worst } = slide(ms), lowest = lowestOf(ms);
@@ -116,6 +118,43 @@ test("planted_feet_hold_through_starting_and_stopping", () => {
     assert.ok(lowest >= -0.01, `${ph.name}: a foot reaches y ${lowest.toFixed(4)}`);
   }
   console.log(`# ${report.join("; ")}`);
+});
+
+// An angle set as plain arrays, for comparing.
+const plain = (a) => JSON.parse(JSON.stringify(a, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+
+test("posing_is_a_pure_function_of_the_state", () => {
+  for (const speed of [0.6, 2, 5, 8]) {
+    // a walker started from standing, its speed varying on the way, looked
+    // at every so often mid-stride
+    const s = stateAt(0, 0, { feet: Motion.feet(), look: { yaw: 0.2, pitch: -0.1 } });
+    let checked = 0;
+    for (let i = 0; i < 300; i++) {
+      const v = speed * Math.min(1, i / 60) * (1 + 0.3 * Math.sin(i / 13));
+      Object.assign(s, stateAt(v, s.stride + v / 120, { t: 3 + i / 120 }));
+      Motion.step(rig, s, 1 / 120);
+      if (i % 37 !== 36) continue;
+      const before = structuredClone(s), a = plain(Motion.angles(rig, s));
+      assert.deepEqual(plain(Motion.angles(rig, structuredClone(s))), a, `speed ${speed}, frame ${i}: a copy of the state poses the same`);
+      assert.deepEqual(plain(Motion.angles(rig, s)), a, `speed ${speed}, frame ${i}: posing again without a step poses the same`);
+      assert.deepEqual(plain(Motion.angles(rig, { ...s, feet: structuredClone(s.feet) }, Rig.zero(rig))), a, `speed ${speed}, frame ${i}: into a given angle set`);
+      assert.equal(Motion.eyeBob(structuredClone(s)), Motion.eyeBob(s), `speed ${speed}, frame ${i}: eye bob`);
+      assert.deepEqual(s, before, `speed ${speed}, frame ${i}: posing leaves the state as it was`);
+      checked++;
+    }
+    assert.ok(checked >= 8);
+  }
+  // without a walker record (or with one not stepped yet) a state poses in
+  // the steady walk at its speed: what a record's first step starts from
+  for (const speed of [0, 0.6, 2, 5, 8]) for (const stride of [0, 0.37, 1.9]) {
+    const s = stateAt(speed, stride), a = plain(Motion.angles(rig, s));
+    for (const key in rig.joints) a[key].forEach((x, k) => assert.ok(Number.isFinite(x), `${key}[${k}]`));
+    assert.ok(Number.isFinite(a.lift));
+    assert.deepEqual(plain(Motion.angles(rig, { ...s, feet: Motion.feet() })), a, `speed ${speed}, stride ${stride}: a record not stepped`);
+    const started = { ...s, feet: Motion.feet() };
+    Motion.step(rig, started, 1 / 60);
+    assert.deepEqual(plain(Motion.angles(rig, started)), a, `speed ${speed}, stride ${stride}: a record's first step`);
+  }
 });
 
 test("gait_angles_stay_inside_the_limits_before_clamping", () => {

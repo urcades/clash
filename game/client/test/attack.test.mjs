@@ -626,11 +626,11 @@ test("elbow_bends_the_right_way_and_the_hand_stays_on_the_grip", () => {
 
 // A body walking steadily at `speed` (m/s), a pose state per call, each
 // 1 ms on: one state object, advanced as main.js does (the distance walked,
-// the clock).
+// the clock, its walker record stepped).
 function walkStates(speed) {
-  const s = { pos: [0, 0, 0], yaw: 0, speed, stride: 0, air: 0, boost: 0, t: 3, vy: 0 };
+  const s = { pos: [0, 0, 0], yaw: 0, speed, stride: 0, air: 0, boost: 0, t: 3, vy: 0, feet: Motion.feet() };
   let i = 0;
-  return () => { s.stride = (speed * i) / 1000; s.t = 3 + i / 1000; i++; return s; };
+  return () => { s.stride = (speed * i) / 1000; s.t = 3 + i / 1000; i++; Motion.step(rig, s, 0.001); return s; };
 }
 
 test("the_sword_arm_moves_continuously", () => {
