@@ -101,3 +101,16 @@ test("opening_the_panel_releases_held_keys", () => {
   Input.keyDown(i, "Backquote", 10, false);
   assert.equal(Input.sample(i).fwd, 0);
 });
+
+test("j_is_held_for_the_joint_demo_and_moves_nothing", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyJ", 0, false);
+  assert.ok(i.held.has("KeyJ"));
+  const s = Input.sample(i);
+  assert.deepEqual([s.fwd, s.side, s.jump, s.boost], [0, 0, false, null]);
+  Input.keyUp(i, "KeyJ", 10);
+  assert.ok(!i.held.has("KeyJ"));
+  Input.keyDown(i, "KeyJ", 20, false);
+  Input.keyDown(i, "Backquote", 30, false); // opening the panel lets go
+  assert.ok(!i.held.has("KeyJ"));
+});

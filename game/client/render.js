@@ -5,10 +5,11 @@
 // parts Uint8Array, positions Int8Array × 3, colors Uint8Array × 3, normals
 // Int8Array × 3 (smooth, ×127, part rest frame), ao Uint8Array, and the skin:
 // bones, bones2 and weights Uint8Array).
-// `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, hide }] }`,
+// `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, rest, hide }] }`,
 // `bones` up to 18 column-major mat4s (Float32Array(16 × 18): the 16 parts,
-// then the two shins) and `hide` a Set of part indices not to draw. Bodies
-// with no instances uploaded are skipped.
+// then the two shins), `rest` each bone frame's rest-pose origin in the body
+// (Float32Array(3 × 18), metres, from Rig.rest) and `hide` a Set of part
+// indices not to draw. Bodies with no instances uploaded are skipped.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
@@ -27,6 +28,7 @@ layout(location = 8) in uint aBone2;
 layout(location = 9) in float aWeight;
 uniform mat4 uViewProj;
 uniform mat4 uBones[${BONES}];
+uniform vec3 uRest[${BONES}];
 uniform uint uHide;
 uniform float uVoxel;
 out vec3 vNormal;
@@ -43,14 +45,20 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  // soft skinning: a blend of two bones' matrices (linear blend; near a
-  // joint the blend is not quite a rotation, which the fragment shader's
-  // normalising absorbs)
+  // Soft skinning: where each of the two bones puts the voxel, blended by
+  // the weight. The cell is in the first bone's frame, so it is moved into
+  // the second's (by the difference of their rest origins) before that
+  // bone transforms it; at rest both give the same point. Normals turn by
+  // the blend of the two rotations (not quite a rotation near a joint;
+  // the fragment shader normalises).
+  uint i1 = min(aBone, ${BONES - 1}u), i2 = min(aBone2, ${BONES - 1}u);
   float w = aWeight;
-  mat4 bone = uBones[min(aBone, ${BONES - 1}u)] * (1.0 - w) + uBones[min(aBone2, ${BONES - 1}u)] * w;
-  vNormal = mat3(bone) * aNormal;
-  vSmooth = mat3(bone) * aSmooth;
-  gl_Position = uViewProj * bone * vec4((aCell + aCorner) * uVoxel, 1.0);
+  vec3 local = (aCell + aCorner) * uVoxel;
+  vec4 p = uBones[i1] * vec4(local, 1.0) * (1.0 - w) + uBones[i2] * vec4(local + uRest[i1] - uRest[i2], 1.0) * w;
+  mat3 turn = mat3(uBones[i1]) * (1.0 - w) + mat3(uBones[i2]) * w;
+  vNormal = turn * aNormal;
+  vSmooth = turn * aSmooth;
+  gl_Position = uViewProj * p;
 }`;
 
   // Light follows the sculpted surface: the smooth normal (from occupancy)
@@ -223,6 +231,7 @@ void main() {
         prog: voxel,
         viewProj: gl.getUniformLocation(voxel, "uViewProj"),
         bones: gl.getUniformLocation(voxel, "uBones"),
+        rest: gl.getUniformLocation(voxel, "uRest"),
         hide: gl.getUniformLocation(voxel, "uHide"),
         size: gl.getUniformLocation(voxel, "uVoxel"),
       },
@@ -311,6 +320,7 @@ void main() {
       let mask = 0;
       if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
       gl.uniformMatrix4fv(r.voxel.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
+      gl.uniform3fv(r.voxel.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
       gl.uniform1ui(r.voxel.hide, mask >>> 0);
       gl.bindVertexArray(body.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);

@@ -298,3 +298,30 @@ test("skin_describes_bones_radii_and_knee_splits_in_voxels", () => {
   assert.deepEqual(s.splits.map((sp) => [sp.part, sp.bone]), [[ix("left-leg"), 16], [ix("right-leg"), 17]]);
   for (const sp of s.splits) assert.equal(sp.below, (rig.bones[sp.bone].knee[1] * 1000) / MM);
 });
+
+// The voxel shader's skinning (render.js), on the CPU: a cell in bone b1's
+// frame, blended with bone b2 by w, needs the cell moved into b2's frame.
+const skinned = (m, rest, b1, b2, w, local) => {
+  const p1 = Mat.transformPoint(mat(m, b1), local);
+  const shifted = [0, 1, 2].map((k) => local[k] + rest[3 * b1 + k] - rest[3 * b2 + k]);
+  const p2 = Mat.transformPoint(mat(m, b2), shifted);
+  return p1.map((v, k) => v * (1 - w) + p2[k] * w);
+};
+
+test("rest_origins_let_blended_voxels_keep_their_rest_place", () => {
+  const rest = Rig.rest(rig);
+  assert.equal(rest.length, 3 * 18);
+  rig.parts.forEach((_, i) => close(Array.from(rest.subarray(3 * i, 3 * i + 3)), restOrigin(i), 1e-6, rig.parts[i].id));
+  close(Array.from(rest.subarray(3 * 16, 3 * 16 + 3)), restOrigin(ix("left-leg")), 1e-6, "shin");
+  // at rest, any blend leaves a voxel where it was
+  const m = Rig.matrices(rig, { pos: [1, 0, 2], yaw: 0.4 }, Rig.zero(rig));
+  const local = [0.03, -0.05, 0.015];
+  const want = Mat.transformPoint(mat(m, ix("upper-left-arm")), local);
+  close(skinned(m, rest, ix("upper-left-arm"), ix("torso"), 0.4, local), want, 1e-6, "arm voxel blended toward torso");
+  // bent, a voxel on the cut lands halfway between where each bone puts it
+  const a = Rig.zero(rig);
+  a["lower-left-arm"][0] = 90;
+  const bent = Rig.matrices(rig, root, a);
+  const atCut = [0, 0, 0]; // the elbow pivot, in the forearm's frame
+  close(skinned(bent, rest, ix("lower-left-arm"), ix("upper-left-arm"), 0.5, atCut), origin(bent, ix("lower-left-arm")), 1e-6, "pivot stays");
+});

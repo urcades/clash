@@ -28,6 +28,18 @@ window.Motion = (() => {
   const FLEX = 0, ABD = 1; // shoulder, hip (wrist: FLEX)
   const ANKLE_PITCH = 0;
   const SIDES = ["left", "right"];
+  // joint keys by side, built once (posing allocates nothing)
+  const N = {};
+  for (const side of SIDES) {
+    N[side] = {
+      leg: `${side}-leg`, knee: `${side}-knee`, foot: `${side}-foot`, shin: `${side}-shin`,
+      arm: `upper-${side}-arm`, forearm: `lower-${side}-arm`, fingers: `${side}-fingers`,
+    };
+  }
+  // At a sprint both legs are bent through most of the cycle; past this the
+  // hips stop sinking (metres) and the feet leave the floor, as in a run.
+  const SINK_MAX = 0.06;
+  const NO_LOOK = { yaw: 0, pitch: 0 }, AHEAD = [0, 1];
 
   // Writes `v` to dof k of joint `key`, when this rig has that joint.
   const put = (a, key, k, v) => { if (a[key]) a[key][k] = v; };
@@ -47,9 +59,9 @@ window.Motion = (() => {
     const breath = Math.sin((2 * Math.PI * (s.t || 0)) / BREATH_PERIOD);
     put(a, "torso", BEND, -BREATH * breath);
     for (const side of SIDES) {
-      put(a, `upper-${side}-arm`, ABD, 4 + BREATH * breath);
-      put(a, `lower-${side}-arm`, 0, 8);
-      put(a, `${side}-fingers`, 0, 10);
+      put(a, N[side].arm, ABD, 4 + BREATH * breath);
+      put(a, N[side].forearm, 0, 8);
+      put(a, N[side].fingers, 0, 10);
     }
   }
 
@@ -66,16 +78,16 @@ window.Motion = (() => {
     const armSwing = 10 + 25 * run;
     SIDES.forEach((side, n) => {
       const ph = phase + n * Math.PI;
-      put(a, `${side}-leg`, FLEX, centre + swing * Math.sin(ph));
+      put(a, N[side].leg, FLEX, centre + swing * Math.sin(ph));
       // forward swing while cos(ph) > 0; the fold peaks as the thigh comes
       // through (folding earlier, behind the body, would push the toe into
       // the floor once the ankle runs out of range)
-      const through = Math.max(0, Math.cos(ph - 0.4));
-      put(a, `${side}-knee`, 0, kneeLoad + (kneePeak - kneeLoad) * through * through);
-      put(a, `upper-${side}-arm`, FLEX, -armSwing * Math.sin(ph));
-      put(a, `upper-${side}-arm`, ABD, 4 + 3 * run);
-      put(a, `lower-${side}-arm`, 0, 15 + 55 * run);
-      put(a, `${side}-fingers`, 0, 20);
+      const through = Math.max(0, Math.cos(ph - 0.7));
+      put(a, N[side].knee, 0, kneeLoad + (kneePeak - kneeLoad) * through * through);
+      put(a, N[side].arm, FLEX, -armSwing * Math.sin(ph));
+      put(a, N[side].arm, ABD, 4 + 3 * run);
+      put(a, N[side].forearm, 0, 15 + 55 * run);
+      put(a, N[side].fingers, 0, 20);
     });
     const twist = (3 + 5 * run) * Math.sin(phase); // the shoulders turn with the arms
     const lean = 12 * run;
@@ -92,12 +104,12 @@ window.Motion = (() => {
     reset(rig, a);
     const k = Math.max(-1, Math.min(1, (s.vy || 0) / 7));
     for (const side of SIDES) {
-      put(a, `${side}-leg`, FLEX, 25 + 5 * k);
-      put(a, `${side}-knee`, 0, 50 + 8 * k);
-      put(a, `upper-${side}-arm`, FLEX, 20 + 8 * k);
-      put(a, `upper-${side}-arm`, ABD, 30 - 8 * k);
-      put(a, `lower-${side}-arm`, 0, 45);
-      put(a, `${side}-fingers`, 0, 20);
+      put(a, N[side].leg, FLEX, 25 + 5 * k);
+      put(a, N[side].knee, 0, 50 + 8 * k);
+      put(a, N[side].arm, FLEX, 20 + 8 * k);
+      put(a, N[side].arm, ABD, 30 - 8 * k);
+      put(a, N[side].forearm, 0, 45);
+      put(a, N[side].fingers, 0, 20);
     }
     put(a, "torso", BEND, 6);
   }
@@ -120,28 +132,48 @@ window.Motion = (() => {
     add(a, "left-leg", ABD, 25 * Math.max(0, -tx) * b);
     add(a, "right-leg", ABD, 25 * Math.max(0, tx) * b);
     for (const side of SIDES) {
-      put(a, `upper-${side}-arm`, FLEX, lerp(at(a, `upper-${side}-arm`, FLEX), -30 * tz, b));
-      put(a, `upper-${side}-arm`, ABD, lerp(at(a, `upper-${side}-arm`, ABD), 20, b));
-      put(a, `lower-${side}-arm`, 0, lerp(at(a, `lower-${side}-arm`, 0), 30, b));
+      put(a, N[side].arm, FLEX, lerp(at(a, N[side].arm, FLEX), -30 * tz, b));
+      put(a, N[side].arm, ABD, lerp(at(a, N[side].arm, ABD), 20, b));
+      put(a, N[side].forearm, 0, lerp(at(a, N[side].forearm, 0), 30, b));
     }
+  }
+
+  // Per side, the vertical lengths (metres) of the thigh (hip to knee) and
+  // the shin (knee to ankle) at rest; null without a knee.
+  function legs(rig) {
+    const out = {};
+    for (const side of SIDES) {
+      const shin = rig.bones.find((b) => b.id === N[side].shin);
+      const foot = rig.parts.find((p) => p.id === N[side].foot);
+      out[side] = shin && foot ? { thigh: -shin.knee[1], shin: shin.knee[1] - foot.pivot[1] } : null;
+    }
+    return out;
   }
 
   // How far the hips sink (metres) for a leg at hip flexion h and knee bend
   // k (degrees), its thigh and shin hanging straight at rest.
-  function sink(rig, side, h, k) {
-    const leg = rig.parts.find((p) => p.id === `${side}-leg`);
-    const shin = rig.bones.find((b) => b.id === `${side}-shin`);
-    const foot = rig.parts.find((p) => p.id === `${side}-foot`);
-    if (!leg || !shin || !foot) return 0;
-    const thigh = -shin.knee[1], lower = shin.knee[1] - foot.pivot[1];
-    return thigh + lower - thigh * Math.cos(h / RAD) - lower * Math.cos((h - k) / RAD);
+  function sink(leg, h, k) {
+    if (!leg) return 0;
+    return leg.thigh + leg.shin - leg.thigh * Math.cos(h / RAD) - leg.shin * Math.cos((h - k) / RAD);
+  }
+
+  // Scratch angle sets and per-rig constants, made once per rig.
+  function cache(rig) {
+    if (rig.motion) return rig.motion;
+    const Rig = window.Rig, steps = [];
+    for (const key in rig.joints) {
+      if (key.includes("right")) continue;
+      const twin = key.replace("left", "right");
+      rig.joints[key].dofs.forEach((_, k) => steps.push({ keys: twin === key ? [key] : [key, twin], k }));
+    }
+    return (rig.motion = { walk: Rig.zero(rig), air: Rig.zero(rig), legs: legs(rig), steps });
   }
 
   // Joint angles for state `s`, clamped, into `out` (or a new angle set).
   function angles(rig, s, out) {
     const Rig = window.Rig;
     const a = out || Rig.zero(rig);
-    const L = rig.motion || (rig.motion = { walk: Rig.zero(rig), air: Rig.zero(rig) });
+    const L = cache(rig);
     const wWalk = smoothstep(WALK_FROM, WALK_FULL, s.speed || 0);
     const wAir = amount(s.air), wBoost = amount(s.boost);
     idle(rig, s, a);
@@ -154,20 +186,23 @@ window.Motion = (() => {
         if (wAir > 0) v[k] = lerp(v[k], f[k], wAir);
       }
     }
-    boost(a, s.travel || [0, 1], wBoost);
+    boost(a, s.travel || AHEAD, wBoost);
     // the ankles hold the feet level against the shins (half that in the air)
     for (const side of SIDES) {
-      const level = at(a, `${side}-knee`, 0) - at(a, `${side}-leg`, FLEX);
-      put(a, `${side}-foot`, ANKLE_PITCH, level * (1 - 0.5 * wAir));
+      const level = at(a, N[side].knee, 0) - at(a, N[side].leg, FLEX);
+      put(a, N[side].foot, ANKLE_PITCH, level * (1 - 0.5 * wAir));
     }
     // looking: yaw split head 50%, neck 20%, waist 30%; pitch 60/20/20
-    const look = s.look || { yaw: 0, pitch: 0 };
+    const look = s.look || NO_LOOK;
     const ly = look.yaw * RAD, lp = look.pitch * RAD;
     add(a, "head", YAW, 0.5 * ly); add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, 0.3 * ly);
     add(a, "head", PITCH, 0.6 * lp); add(a, "neck", PITCH, 0.2 * lp); add(a, "torso", BEND, -0.2 * lp);
     Rig.clamp(rig, a);
-    // on the ground the hips sink with the straighter leg, so it stays planted
-    const drop = Math.min(...SIDES.map((side) => sink(rig, side, at(a, `${side}-leg`, FLEX), at(a, `${side}-knee`, 0))));
+    // on the ground the hips sink with the straighter leg, so it stays
+    // planted, up to SINK_MAX
+    const drop = Math.min(SINK_MAX,
+      sink(L.legs.left, at(a, N.left.leg, FLEX), at(a, N.left.knee, 0)),
+      sink(L.legs.right, at(a, N.right.leg, FLEX), at(a, N.right.knee, 0)));
     a.lift = drop > 0 && wAir < 1 ? -(1 - wAir) * drop : 0;
     return a;
   }
@@ -177,16 +212,11 @@ window.Motion = (() => {
   // DEMO_SWEEP seconds, everything else straight; repeats.
   function demo(rig, t, out) {
     const a = reset(rig, out || window.Rig.zero(rig));
-    const steps = [];
-    for (const key in rig.joints) {
-      if (key.includes("right")) continue;
-      const twin = key.replace("left", "right");
-      rig.joints[key].dofs.forEach((_, k) => steps.push([key, twin, k]));
-    }
+    const steps = cache(rig).steps;
     const n = Math.floor(t / DEMO_SWEEP);
-    const [key, twin, k] = steps[((n % steps.length) + steps.length) % steps.length];
+    const { keys, k } = steps[((n % steps.length) + steps.length) % steps.length];
     const v = Math.sin((2 * Math.PI * (t - n * DEMO_SWEEP)) / DEMO_SWEEP);
-    for (const j of new Set([key, twin])) {
+    for (const j of keys) {
       if (!a[j]) continue;
       const d = rig.joints[j].dofs[k];
       a[j][k] = v >= 0 ? v * d.hi : -v * d.lo;

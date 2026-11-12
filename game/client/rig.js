@@ -179,6 +179,22 @@ window.Rig = (() => {
     return matrices(rig, s, clamp(rig, a));
   }
 
+  // Rest-pose origin of every bone's frame in the body frame, metres
+  // (Float32Array, 3 per bone): the sum of the pivots from the root; a shin's
+  // frame is its leg's. The voxel shader moves a voxel into its second
+  // bone's frame with these before blending.
+  function rest(rig) {
+    const out = new Float32Array(3 * rig.bones.length);
+    for (const i of rig.order) {
+      const b = rig.bones[i];
+      for (let k = 0; k < 3; k++) {
+        if (b.knee) out[3 * i + k] = out[3 * b.part + k];
+        else out[3 * i + k] = (b.parent === null ? 0 : out[3 * b.parent + k]) + rig.parts[i].pivot[k];
+      }
+    }
+    return out;
+  }
+
   // What soft skinning needs from the rig, in voxels of `voxelMm`: per bone,
   // its parent bone (-1 for the root) and the blend radius of the joint that
   // joins them; and the splits that give a shin the leg voxels below its knee
@@ -194,5 +210,5 @@ window.Rig = (() => {
     return { parent, radius, splits };
   }
 
-  return { build, zero, clamp, matrices, pose, skin, TYPES };
+  return { build, zero, clamp, matrices, pose, rest, skin };
 })();

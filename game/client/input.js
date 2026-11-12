@@ -16,6 +16,7 @@ window.Input = (() => {
   const PITCH_LIMIT = 1.55;
   const SENSITIVITY = 2.2; // milliradians per pixel
   const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
+  const HELD_KEYS = new Set(["Space", "KeyJ"]); // tracked while down (J: the joint demo)
 
   const create = () => ({
     yaw: 0, pitch: 0, third: false, panel: false, locked: false,
@@ -28,7 +29,7 @@ window.Input = (() => {
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
-    } else if (MOVE_KEYS.has(code) || code === "Space") {
+    } else if (MOVE_KEYS.has(code) || HELD_KEYS.has(code)) {
       i.held.add(code);
       if (MOVE_KEYS.has(code) && tapDown(i.taps, code, t)) i.boost = code;
     }

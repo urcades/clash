@@ -2,14 +2,17 @@
 // frame loop. Starts on load and assigns nothing.
 //
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
-// goes unchanged to Move, Rig and the camera.
+// goes unchanged to Move and the camera. The player's body follows it: at
+// once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Voxels, Net, Input, Render } = window;
+  const { Move, Mat, Rig, Motion, Voxels, Net, Input, Render } = window;
   const PLAYER = 1, CLONE = 2;
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
   const CAMERA_LIMIT = 11.8, CAMERA_FLOOR = 0.2;
   const EYE_ABOVE_HEAD = 0.08;
+  const TURN_MAX = 2 * Math.PI, TURN_EASE = 6; // body turn: up to 360°/s, slowing as it closes in
+  const AIR_RAMP = 6, BOOST_RAMP = 8; // per second, the pose's air and boost factors
   const UP = [0, 1, 0];
 
   const canvas = document.getElementById("world");
@@ -24,11 +27,20 @@
 
   const env = { hits: (p) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT };
   const player = Move.make([0, 0, -4]);
-  const clonePose = { pos: [0, 0, 4], yaw: 0, pitch: 0, speed: 0, stride: 0, air: false, boost: false };
+  // Pose states, reused every frame (see Motion.angles).
+  const playerPose = {
+    pos: null, yaw: input.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
+    look: { yaw: 0, pitch: 0 }, travel: [0, 1],
+  };
+  const clonePose = {
+    pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
+    look: { yaw: 0, pitch: 0 }, travel: [0, 1],
+  };
+  let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
 
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
-  let rig = null, skin = null, head = -1, firstPersonHide = new Set();
+  let rig = null, skin = null, rest = null, head = -1, firstPersonHide = new Set();
   const sets = new Map(); // body id → voxel set, once its snapshot has come
   // Rest-pose part origins in body space (`Voxels.origins`), known once both
   // `scale` and `anatomy` have come; null if the pivots are off the grid, in
@@ -44,6 +56,8 @@
     if (voxelMm === null || anatomyParts === null) return;
     rig = Rig.build(anatomyParts, voxelMm);
     skin = Rig.skin(rig, voxelMm);
+    rest = Rig.rest(rig);
+    demoAngles = Rig.zero(rig);
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
     firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
@@ -100,6 +114,47 @@
 
   const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); // to [−π, π]
+  const toward = (x, target, step) => x + clamp(target - x, -step, step);
+
+  // Fills the player's pose state for this frame.
+  function posePlayer(pos, dt, t) {
+    const s = playerPose;
+    if (!input.third) {
+      s.yaw = input.yaw;
+      s.look.yaw = 0;
+      s.look.pitch = 0;
+    } else {
+      const d = wrap(input.yaw - s.yaw);
+      s.yaw = wrap(s.yaw + Math.sign(d) * Math.min(Math.abs(d), dt * Math.min(TURN_MAX, TURN_EASE * Math.abs(d))));
+      s.look.yaw = wrap(input.yaw - s.yaw);
+      s.look.pitch = input.pitch;
+    }
+    const v = player.v, speed = Math.hypot(v[0], v[2]);
+    s.pos = pos;
+    s.speed = speed;
+    s.stride = stride;
+    s.t = t;
+    s.vy = v[1];
+    s.air = toward(s.air, player.ground ? 0 : 1, AIR_RAMP * dt);
+    s.boost = toward(s.boost, player.boost ? 1 : 0, BOOST_RAMP * dt);
+    if (speed > 0.1) {
+      // velocity in the body frame: +x the body's left, +z its front
+      const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
+      s.travel[0] = (-cy * v[0] + sy * v[2]) / speed;
+      s.travel[1] = (-sy * v[0] - cy * v[2]) / speed;
+    }
+    return s;
+  }
+
+  // Aims the clone's look at `target` (world) from its head at `from`.
+  function lookAt(s, from, target) {
+    const dx = target[0] - from[0], dy = target[1] - from[1], dz = target[2] - from[2];
+    const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
+    const ahead = -sy * dx - cy * dz, left = -cy * dx + sy * dz;
+    s.look.yaw = Math.atan2(left, ahead);
+    s.look.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+  }
 
   // View matrix from the eye point: first person looks from it; third person
   // looks at it from behind and above, kept inside the arena.
@@ -115,7 +170,7 @@
     return Mat.lookAt(from, eye, UP);
   }
 
-  let last = performance.now(), stride = 0, lastPos = null;
+  let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
   function frame(now) {
     const frameMs = Math.max(0, now - last);
     last = now;
@@ -146,13 +201,28 @@
     // the camera sits at the player's standing eye height.
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
     if (rig) {
-      const bones = Rig.pose(rig, {
-        pos, yaw: input.yaw, pitch: input.pitch, speed: Math.hypot(player.v[0], player.v[2]),
-        stride, air: !player.ground, boost: !!player.boost,
-      });
+      const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
+      const bones = Rig.pose(rig, posePlayer(pos, dt, t));
       if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
-      if (sets.has(PLAYER)) bodies.push({ id: PLAYER, bones, hide: input.third ? new Set() : firstPersonHide });
-      if (sets.has(CLONE)) bodies.push({ id: CLONE, bones: Rig.pose(rig, clonePose), hide: new Set() });
+      if (sets.has(PLAYER)) bodies.push({ id: PLAYER, bones, rest, hide: input.third ? new Set() : firstPersonHide });
+      if (sets.has(CLONE)) {
+        let cloneBones;
+        if (!input.panel && input.held.has("KeyJ")) {
+          demoT += dt;
+          cloneBones = Rig.matrices(rig, clonePose, Motion.demo(rig, demoT, demoAngles));
+        } else {
+          demoT = 0;
+          clonePose.t = t;
+          // its head (as last drawn) turns toward the player's eyes
+          if (cloneHead) lookAt(clonePose, cloneHead, eye);
+          cloneBones = Rig.pose(rig, clonePose);
+        }
+        if (head >= 0) {
+          cloneHead = cloneHead || [0, 0, 0];
+          for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
+        }
+        bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
+      }
     }
 
     const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);

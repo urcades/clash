@@ -271,12 +271,15 @@ function figure(mm) {
 test("rebuild_is_fast_enough", () => {
   for (const mm of [20, 15]) {
     const { set, origins } = figure(mm);
-    Voxels.exposed(set, origins); // warm up
+    // every limb blends 80 mm into the torso, as the hips do
+    const skin = { parent: Int16Array.from([-1, 0, 0, 0, 0, 0]), radius: new Float32Array(6).fill(80 / mm), splits: [] };
+    skin.radius[0] = 0;
+    Voxels.exposed(set, origins, skin); // warm up
     const runs = 5, start = performance.now();
     let r;
-    for (let i = 0; i < runs; i++) r = Voxels.exposed(set, origins);
+    for (let i = 0; i < runs; i++) r = Voxels.exposed(set, origins, skin);
     const ms = (performance.now() - start) / runs;
-    console.log(`# ${mm} mm figure: ${set.voxels.size} voxels, ${r.count - r.caps} exposed, ${r.caps} caps, ${ms.toFixed(1)} ms per rebuild`);
+    console.log(`# ${mm} mm figure: ${set.voxels.size} voxels, ${r.count - r.caps} exposed, ${r.caps} caps, ${r.weights.filter((w) => w > 0).length} blended, ${ms.toFixed(1)} ms per rebuild`);
     assert.ok(ms < 250, `${ms} ms`);
   }
 });
