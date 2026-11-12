@@ -74,7 +74,7 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
                     contact: Contact::Edged,
                     grip_mm: 120,
                     blade_mm: 900,
-                    half_thickness_mm: 10,
+                    half_thickness_mm: 2,
                     contact_area: 45,
                 },
             )?;
@@ -242,6 +242,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 7);
+        assert_eq!(FORMAT_VERSION, 8);
     }
 }

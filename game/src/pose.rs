@@ -95,11 +95,14 @@ pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
     Ok(pose)
 }
 
-/// A voxel and the world position of its centre, in mm.
+/// A voxel, the bone that carries it (`rig::bone_of`; its cube is
+/// axis-aligned in that bone's frame, centred on `VOXEL_MM ×` the key's
+/// part-local cell) and the world position of its centre, in mm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
     pub key: VoxelKey,
     pub row: VoxelRow,
+    pub bone: u8,
     pub world_mm: [f32; 3],
 }
 
@@ -126,12 +129,18 @@ pub fn place(r: &ArenaRead<'_>, body: BodyId, pose: &Pose) -> fold3::Result<Vec<
         .range(lo..=hi)
         .map(|row| {
             let (key, row) = row?;
-            let m = &bones[rig::bone_of(key.part, key.y)];
+            let bone = rig::bone_of(key.part, key.y);
+            let m = &bones[bone];
             let v = VOXEL_MM as f32;
             let l = [key.x as f32 * v, key.y as f32 * v, key.z as f32 * v];
             let world_mm =
                 [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
-            Ok(Placed { key, row, world_mm })
+            Ok(Placed {
+                key,
+                row,
+                bone: bone as u8,
+                world_mm,
+            })
         })
         .collect()
 }
@@ -188,6 +197,7 @@ mod tests {
             ];
             let got = body_frame(&pose, p.world_mm);
             assert!(dist(got, want) < 0.01, "{:?}: {got:?} vs {want:?}", p.key);
+            assert_eq!(usize::from(p.bone), rig::bone_of(p.key.part, p.key.y));
         }
     }
 
