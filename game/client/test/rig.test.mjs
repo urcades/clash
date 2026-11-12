@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "movement.js"]);
+load(["mat.js", "rig.js", "motion.js", "movement.js"]);
 const { Mat, Rig, Move } = window;
 
 // The server's anatomy message, as `anatomy_json()` sends it: `parent` is the
@@ -18,7 +18,8 @@ const ROWS = [
   ["right-leg", "hips", [-95, -60, 0]], ["right-foot", "right-leg", [0, -760, 0]],
 ];
 const anatomy = ROWS.map(([id, parent, pivot]) => ({ id, parent, pivot }));
-const rig = Rig.build(anatomy);
+const MM = 20;
+const rig = Rig.build(anatomy, MM);
 const ix = (id) => anatomy.findIndex((p) => p.id === id);
 const calm = { pos: [0, 0, 0], yaw: 0, pitch: 0, speed: 0, stride: 0, air: false, boost: false };
 const mat = (m, i) => m.subarray(16 * i, 16 * i + 16);
@@ -33,21 +34,22 @@ const randomState = () => ({
 
 test("build_orders_parents_first_and_uses_metres", () => {
   assert.equal(rig.parts.length, 16);
+  assert.equal(rig.bones.length, 18);
   assert.deepEqual(rig.parts[ix("neck")].pivot, [0, 0.52, 0]);
   assert.equal(rig.parts[ix("hips")].parent, null);
   assert.equal(rig.parts[ix("head")].parent, ix("neck"));
   const seen = new Set();
   for (const i of rig.order) {
-    const p = rig.parts[i].parent;
+    const p = rig.bones[i].parent;
     assert.ok(p === null || seen.has(p));
     seen.add(i);
   }
-  assert.equal(seen.size, 16);
+  assert.equal(seen.size, 18);
 });
 
 test("rest_pose_stands_on_the_floor", () => {
   const m = Rig.pose(rig, calm);
-  assert.equal(m.length, 256);
+  assert.equal(m.length, 18 * 16);
   const foot = origin(m, ix("left-foot"));
   assert.ok(Math.abs(foot[1] - 0.1) < 0.05, `foot y ${foot[1]}`);
   const head = origin(m, ix("head"))[1];
@@ -119,4 +121,165 @@ test("all_matrices_are_finite", () => {
     const m = Rig.pose(rig, randomState());
     for (const v of m) assert.ok(Number.isFinite(v));
   }
+});
+
+// --- joints, limits, matrices, the virtual knee ---
+
+const DEG = Math.PI / 180;
+const close = (a, b, eps, what) => {
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(a[k] - b[k]) < eps, `${what}: ${a} vs ${b}`);
+};
+const root = { pos: [0, 0, 0], yaw: 0 };
+const shin = (side) => rig.bones.findIndex((b) => b.id === `${side}-shin`);
+// Every joint key with its dof list, from the rig's own table.
+const joints = () => Object.entries(rig.joints);
+const dof = (key, name) => rig.joints[key].dofs.findIndex((d) => d.name === name);
+const randomAngles = () => {
+  const a = Rig.zero(rig);
+  for (const [key, j] of joints()) j.dofs.forEach((d, k) => { a[key][k] = rnd(d.lo, d.hi); });
+  return a;
+};
+// Body-space rest origin of each part: the sum of the pivots from the root.
+const restOrigin = (i) => {
+  const p = rig.parts[i];
+  const up = p.parent === null ? [0, 0, 0] : restOrigin(p.parent);
+  return [up[0] + p.pivot[0], up[1] + p.pivot[1], up[2] + p.pivot[2]];
+};
+
+test("joint_table_has_the_required_limits", () => {
+  const lim = (key, name) => { const d = rig.joints[key].dofs[dof(key, name)]; return [d.lo, d.hi]; };
+  assert.deepEqual(lim("torso", "twist"), [-35, 35]);
+  assert.deepEqual(lim("torso", "bend"), [-15, 30]);
+  assert.deepEqual(lim("torso", "side"), [-15, 15]);
+  assert.deepEqual(lim("neck", "yaw"), [-25, 25]);
+  assert.deepEqual(lim("neck", "pitch"), [-15, 20]);
+  assert.deepEqual(lim("head", "yaw"), [-45, 45]);
+  assert.deepEqual(lim("head", "pitch"), [-30, 30]);
+  for (const side of ["left", "right"]) {
+    assert.deepEqual(lim(`upper-${side}-arm`, "flex"), [-60, 170]);
+    assert.deepEqual(lim(`upper-${side}-arm`, "abd"), [0, 150]);
+    assert.deepEqual(lim(`upper-${side}-arm`, "twist"), [-60, 60]);
+    assert.deepEqual(lim(`lower-${side}-arm`, "bend"), [0, 145]);
+    assert.deepEqual(lim(`${side}-hand`, "flex"), [-50, 50]);
+    assert.deepEqual(lim(`${side}-hand`, "dev"), [-20, 20]);
+    assert.deepEqual(lim(`${side}-fingers`, "curl"), [0, 90]);
+    assert.deepEqual(lim(`${side}-leg`, "flex"), [-20, 110]);
+    assert.deepEqual(lim(`${side}-leg`, "abd"), [-10, 45]);
+    assert.deepEqual(lim(`${side}-leg`, "twist"), [-30, 30]);
+    assert.deepEqual(lim(`${side}-knee`, "bend"), [0, 140]);
+    assert.deepEqual(lim(`${side}-foot`, "pitch"), [-35, 25]);
+    assert.deepEqual(lim(`${side}-foot`, "roll"), [-10, 10]);
+  }
+  assert.equal(rig.joints.hips, undefined, "the root has no joint");
+});
+
+test("clamp_holds_every_axis_to_its_limits", () => {
+  const a = Rig.zero(rig);
+  for (const [key, j] of joints()) j.dofs.forEach((_, k) => { a[key][k] = -1000; });
+  Rig.clamp(rig, a);
+  for (const [key, j] of joints()) j.dofs.forEach((d, k) => assert.equal(a[key][k], d.lo, `${key} ${d.name}`));
+  assert.equal(a["lower-left-arm"][0], 0, "elbow never negative");
+  assert.equal(a["left-knee"][0], 0, "knee never negative");
+  assert.equal(a["upper-right-arm"][dof("upper-right-arm", "abd")], 0, "shoulder never adducts");
+  for (const [key, j] of joints()) j.dofs.forEach((_, k) => { a[key][k] = 1000; });
+  Rig.clamp(rig, a);
+  for (const [key, j] of joints()) j.dofs.forEach((d, k) => assert.equal(a[key][k], d.hi, `${key} ${d.name}`));
+  // in-limit values pass through
+  const b = randomAngles(), c = JSON.parse(JSON.stringify(b, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+  Rig.clamp(rig, b);
+  for (const [key] of joints()) assert.deepEqual(Array.from(b[key]), c[key]);
+});
+
+test("knee_sits_52_percent_down_the_leg_on_a_voxel_boundary", () => {
+  for (const side of ["left", "right"]) {
+    const leg = rig.parts[ix(`${side}-leg`)], foot = rig.parts[ix(`${side}-foot`)];
+    const k = rig.bones[shin(side)].knee;
+    const cells = (k[1] * 1000) / MM;
+    assert.ok(Math.abs(cells + 0.5 - Math.round(cells + 0.5)) < 1e-9, `knee y ${k[1]} is on a boundary`);
+    assert.ok(Math.abs(k[1] - 0.52 * foot.pivot[1]) <= MM / 2000 + 1e-9, `knee y ${k[1]}`);
+    assert.equal(rig.bones[shin(side)].part, ix(`${side}-leg`));
+    assert.equal(rig.bones[ix(`${side}-foot`)].parent, shin(side), "the foot hangs from the shin");
+    assert.ok(leg);
+  }
+  assert.equal(shin("left"), 16);
+  assert.equal(shin("right"), 17);
+});
+
+test("zero_angles_reproduce_the_rest_pose", () => {
+  for (const r of [root, { pos: [1, 2, -3], yaw: 0.8 }]) {
+    const m = Rig.matrices(rig, r, Rig.zero(rig));
+    assert.equal(m.length, 18 * 16);
+    const body = Mat.multiply(Mat.translate(...r.pos), Mat.rotateY(r.yaw + Math.PI));
+    rig.parts.forEach((p, i) => {
+      const want = Mat.multiply(body, Mat.translate(...restOrigin(i)));
+      for (let k = 0; k < 16; k++) assert.ok(Math.abs(m[16 * i + k] - want[k]) < 1e-5, `${p.id} [${k}]`);
+    });
+    for (const side of ["left", "right"]) {
+      for (let k = 0; k < 16; k++) assert.ok(Math.abs(m[16 * shin(side) + k] - m[16 * ix(`${side}-leg`) + k]) < 1e-6);
+    }
+  }
+});
+
+test("bones_stay_attached_under_any_in_limit_angles", () => {
+  for (let n = 0; n < 100; n++) {
+    const r = { pos: [rnd(-5, 5), rnd(0, 2), rnd(-5, 5)], yaw: rnd(-7, 7) };
+    const m = Rig.matrices(rig, r, randomAngles());
+    rig.bones.forEach((b, i) => {
+      if (b.parent === null) return;
+      if (b.knee) {
+        // the shin turns about the knee point inside its leg
+        close(Mat.transformPoint(mat(m, i), b.knee), Mat.transformPoint(mat(m, b.parent), b.knee), 1e-4, b.id);
+      } else {
+        close(origin(m, i), Mat.transformPoint(mat(m, b.parent), rig.parts[i].pivot), 1e-4, b.id);
+      }
+    });
+  }
+});
+
+// Body-frame position (yaw 0, so body +z is world -z and body +x world -x).
+const bodyPoint = (m, i) => { const o = origin(m, i); return [-o[0], o[1], -o[2]]; };
+
+test("elbow_bends_forward", () => {
+  const a = Rig.zero(rig);
+  a["lower-left-arm"][0] = 90;
+  const rest = Rig.matrices(rig, root, Rig.zero(rig)), bent = Rig.matrices(rig, root, a);
+  const hand0 = bodyPoint(rest, ix("left-hand")), hand = bodyPoint(bent, ix("left-hand"));
+  const elbow = bodyPoint(bent, ix("lower-left-arm"));
+  assert.ok(hand[2] - hand0[2] > 0.2, `hand moves forward: ${hand0} -> ${hand}`);
+  assert.ok(hand[1] - hand0[1] > 0.2, "and up");
+  const len = (p) => Math.hypot(p[0] - elbow[0], p[1] - elbow[1], p[2] - elbow[2]);
+  assert.ok(Math.abs(len(hand) - len(hand0)) < 1e-5);
+});
+
+test("knee_bends_backward", () => {
+  const a = Rig.zero(rig);
+  a["left-knee"][0] = 90;
+  const rest = Rig.matrices(rig, root, Rig.zero(rig)), bent = Rig.matrices(rig, root, a);
+  const foot0 = bodyPoint(rest, ix("left-foot")), foot = bodyPoint(bent, ix("left-foot"));
+  assert.ok(foot0[2] - foot[2] > 0.2, `foot moves back: ${foot0} -> ${foot}`);
+  assert.ok(foot[1] - foot0[1] > 0.2, "and up");
+  close(bodyPoint(bent, ix("left-leg")), bodyPoint(rest, ix("left-leg")), 1e-6, "thigh origin");
+  for (let k = 0; k < 16; k++) assert.equal(bent[16 * ix("left-leg") + k], rest[16 * ix("left-leg") + k]);
+});
+
+test("positive_angles_follow_the_stated_directions", () => {
+  const moved = (key, name, deg, part) => {
+    const a = Rig.zero(rig);
+    a[key][dof(key, name)] = deg;
+    const p0 = bodyPoint(Rig.matrices(rig, root, Rig.zero(rig)), ix(part));
+    const p1 = bodyPoint(Rig.matrices(rig, root, a), ix(part));
+    return [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+  };
+  assert.ok(moved("upper-left-arm", "flex", 60, "left-hand")[2] > 0.1, "shoulder flexion raises forward");
+  assert.ok(moved("upper-left-arm", "abd", 60, "left-hand")[0] > 0.1, "left abduction goes to +x (its outside)");
+  assert.ok(moved("upper-right-arm", "abd", 60, "right-hand")[0] < -0.1, "right abduction goes to -x");
+  assert.ok(moved("left-leg", "flex", 60, "left-foot")[2] > 0.1, "hip flexion lifts the leg forward");
+  assert.ok(moved("torso", "bend", 30, "head")[2] > 0.05, "waist bend leans forward");
+  assert.ok(moved("torso", "twist", 30, "upper-left-arm")[2] < -0.05, "positive twist turns left: the left shoulder goes back");
+  // pitch: positive looks up, so a point in front of the face rises
+  const a = Rig.zero(rig);
+  a.head[dof("head", "pitch")] = 30;
+  const m = Rig.matrices(rig, root, a);
+  const ahead = Mat.transformPoint(mat(m, ix("head")), [0, 0, 1]);
+  assert.ok(ahead[1] - origin(m, ix("head"))[1] > 0.4);
 });
