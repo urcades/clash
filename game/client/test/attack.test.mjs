@@ -177,10 +177,10 @@ test("apply_only_touches_the_right_arm_and_waist", () => {
 });
 
 test("poses_stay_inside_the_limits_without_clamping", () => {
-  // walking at speed 8 across a whole gait cycle (two steps of 0.9 m), and
-  // boosting forward and to each side
-  const bases = [standing];
-  for (let stride = 0; stride < 1.8; stride += 0.2) bases.push({ speed: 8, stride, air: 0, boost: 0, t: 3 });
+  // walking at speed 8 across a whole gait cycle (two steps), and boosting
+  // forward and to each side
+  const bases = [standing], cycle = Motion.cycle(8);
+  for (let i = 0; i < 9; i++) bases.push({ speed: 8, stride: (cycle * i) / 9, air: 0, boost: 0, t: 3 });
   bases.push(...boosting);
   for (const kind of KINDS) for (const variant of VARIANTS) for (const pitch of PITCHES) {
     const swing = swingOf(kind, variant, pitch);
@@ -537,7 +537,7 @@ const ELBOW = rig.parts.findIndex((p) => p.id === "lower-right-arm");
 // body-frame vectors and points to the world, for `root`
 const c = Math.cos(root.yaw + Math.PI), s = Math.sin(root.yaw + Math.PI);
 const toWorldV = (v) => [c * v[0] + s * v[2], v[1], -s * v[0] + c * v[2]];
-const toWorldP = (p) => toWorldV(p).map((x, k) => x + root.pos[k] + (k === 1 ? 0 : 0));
+const toWorldP = (p) => toWorldV(p).map((x, k) => x + root.pos[k]);
 const angleOf = (a, b) => (Math.acos(Math.max(-1, Math.min(1, dot(a, b) / Math.hypot(...a) / Math.hypot(...b)))) * 180) / Math.PI;
 const AIMS = [-0.5, 0, 0.4];
 const residuals = {};
