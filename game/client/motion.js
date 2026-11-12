@@ -1,13 +1,13 @@
 // Procedural motion: joint angles for a pose state, as an angle set (see
 // rig.js: degrees, one array per joint key, plus `lift`, a root offset in
-// metres). Every result is a smooth function of the state; nothing keeps
+// metres). Every result is a smooth function of the state, but for the
+// feet: where a foot is planted stays where it is however the speed
+// changes, so the walk remembers that per state object (the caller keeps
+// one per body and moves it on each frame; see walkerOf). Nothing keeps
 // time except `t` and `stride`.
 //
 // State: { pos, yaw, speed (m/s, horizontal), stride (metres walked on the
-// ground), gait (optional: gait cycles walked, the caller's sum of each
-// frame's ground distance over `cycle(speed)`; without it the phase is
-// stride / cycle(speed), which is the same at a steady speed but jumps
-// when the speed changes), air (0 grounded .. 1 airborne; the caller ramps it; a boolean
+// ground), air (0 grounded .. 1 airborne; the caller ramps it; a boolean
 // counts as 0 or 1), boost (0..1, likewise), and optionally look: { yaw,
 // pitch } (radians, where the character looks relative to its facing),
 // travel: [x, z] (unit horizontal velocity direction in the body frame, +x
@@ -29,8 +29,8 @@
 // body's head and arms are limp as well.
 //
 // The walk and run are driven by the feet (after the body lab's gait): per
-// foot a ground target that moves back at the ground speed while it stands
-// and comes forward along a Hermite curve whose end slopes match that speed
+// foot a ground target planted where it lands while it stands, and brought
+// forward along a Hermite curve whose end slopes match the ground's speed
 // (so it neither slides nor jerks at lift-off and landing), a lift, and a
 // pitch (heel strike, flat, heel-off, toe-off) through a periodic
 // Catmull-Rom spline. The ankle target comes from a foot rolling on its
@@ -134,7 +134,7 @@ window.Motion = (() => {
   const CAP_SMOOTH = 0.03; // metres over which the hips' cap passes from one leg to the other
   const STANCE_SHORT = 0.01; // a standing leg is kept this much short of straight
   const REACH_EASE = 0.006; // metres: a target beyond reach eases in over this
-  const SWING_HOLD = [0.45, 0.45]; // of a swing after lift-off and before landing in which its leg (partly) caps the hips
+  const SWING_HOLD = 0.45; // of a swing after lift-off and before landing in which its leg (partly) caps the hips
   const SWING_FREE = 0.25; // metres a mid-swing leg's cap is raised by (so it does not bind)
   const SWING_EASE = 0.06; // metres: and over up to this more as a swinging leg's cap is raised
   const FREE_FOOT = [0.02, 0.05]; // metres of lift over which a foot's pitch stops moving its ankle
@@ -157,47 +157,138 @@ window.Motion = (() => {
 
   const runOf = (v) => smoothstep(WALK_RUN[0], WALK_RUN[1], v);
   // The fraction of a cycle each foot stands (walk 0.6, run 0.32, sprint
-  // 0.24), and how far it travels under the hips meanwhile (metres).
+  // 0.24), and how far it travels under the hips meanwhile (metres): the
+  // steps shorten with the speed, down to short shuffling ones.
   const duty = (v) => lerp(0.6, 0.32, runOf(v)) - 0.08 * smoothstep(5, 8, v);
-  const stance = (v) => Math.min(lerp(STANCE_MAX, 0.65, runOf(v)), 0.3 + 0.2 * v);
+  const stance = (v) => Math.min(lerp(STANCE_MAX, 0.65, runOf(v)), 0.3 + 0.2 * v, 0.12 + 0.38 * v);
+  const landing = (v) => lerp(0.42, 0.28, runOf(v)) * stance(v); // where a foot lands, ahead of its rest place
+  const narrowing = (v) => smoothstep(WALK_FROM, WALK_FULL, v) * lerp(0.025, 0.04, runOf(v)); // steps toward the midline (metres)
   // Metres walked per gait cycle (two steps) at speed v: a standing foot
   // moves back by exactly the ground covered, so it stays planted.
   function cycle(v) {
     v = Math.max(0, Number(v) || 0);
     return stance(v) / duty(v);
   }
-  // The gait's phase (0..1) for state s: the left foot lands at 0.
-  function phaseOf(s) {
-    const g = Number.isFinite(s.gait) ? s.gait : (Number(s.stride) || 0) / cycle(s.speed);
-    return g - Math.floor(g);
+
+  // ---- where the feet are: the walker ----
+  // The feet are planted where they land and stay there however the speed
+  // changes until they lift, so a standing foot never slides: for that the
+  // walk remembers, per state object (the caller keeps one per body, as
+  // main.js does), the gait's phase G (cycles; the left foot lands at whole
+  // numbers, the right half a cycle later) and per foot whether it stands,
+  // where (`e`: its place in metres walked, so it is at e − stride ahead of
+  // its rest place; `dx`: how far toward the midline), or, swinging, where
+  // it lifted (zlo, dxlo), at which phase (glo) and for how long (len,
+  // cycles). The phase moves by each frame's distance over the cycle length
+  // at the speed then. A foot lifts at the end of its stance (or sooner if
+  // the hips have left it too far behind: STANCE_BACK past its usual), and
+  // lands where the speed then puts it. Below SETTLE m/s nothing lifts, and
+  // a foot still in the air finishes its step at SETTLE_RATE (whatever the
+  // distance), so the body comes to rest with both feet planted wherever
+  // they are. A state seen for the first time, or after a jump in its
+  // stride or clock, starts from the steady walk at its speed (its steps
+  // shortened by the walk's weight, so a state standing still starts with
+  // the feet under the hips).
+  const SETTLE = 0.1, SETTLE_RATE = 0.4, STANCE_BACK = 0.02; // m/s, cycles a second, metres
+  const HOME = 0.02; // metres from its rest place within which a foot is home
+  const walkers = new WeakMap();
+  function walkerOf(s) {
+    const v = Math.max(0, s.speed || 0), D = Number(s.stride) || 0, t = Number(s.t) || 0;
+    let k = walkers.get(s);
+    const d = k ? D - k.D : 0, dt = k ? t - k.t : 0;
+    if (!k || !(d >= 0 && d < 2 && dt >= 0 && dt < 1)) {
+      if (!k) walkers.set(s, (k = { D, t, G: 0, feet: [{}, {}] }));
+      steady(k, v, D, t);
+    } else if (d > 0 || dt > 0) advance(k, v, d, dt);
+    k.D = D; k.t = t;
+    return k;
+  }
+  const footPhase = (G, n) => { const x = G + 0.5 * n; return x - Math.floor(x); };
+  function steady(k, v, D, t) {
+    // (as near standing still as the walk's weight is: at a stop, the feet
+    // under the hips)
+    const w = smoothstep(WALK_FROM, WALK_FULL, v), b = duty(v), S = w * stance(v), land = w * landing(v);
+    k.D = D; k.t = t; k.G = D / cycle(v);
+    k.feet.forEach((f, n) => {
+      const p = footPhase(k.G, n);
+      f.dx = narrowing(v); f.b = b;
+      if (p < b) { f.stance = true; f.e = D + land - (S * p) / b; }
+      else { f.stance = false; f.glo = k.G - (p - b); f.len = 1 - b; f.zlo = land - S; f.dxlo = f.dx; }
+    });
+  }
+  // Moves walker k on by d metres and dt seconds at speed v: the feet's
+  // lift-offs and landings in the order they come, each at the distance
+  // walked then.
+  function advance(k, v, d, dt) {
+    const b = duty(v), L = cycle(v), land = landing(v), back = land - stance(v) - STANCE_BACK;
+    const swinging = !k.feet[0].stance || !k.feet[1].stance;
+    let dG = d / L;
+    if (v < SETTLE && swinging) dG = Math.max(dG, SETTLE_RATE * dt);
+    if (!(dG > 0)) return;
+    const G0 = k.G, D0 = k.D;
+    let at = 0; // how far through the frame (0..1)
+    for (let guard = 0; guard < 8; guard++) {
+      let next = 1, who = -1;
+      k.feet.forEach((f, n) => {
+        let x = 1;
+        if (f.stance) {
+          if (v >= SETTLE) {
+            const p = footPhase(G0 + at * dG, n);
+            x = p >= f.b ? at : at + (f.b - p) / dG;
+          }
+          // left too far behind (walking, only with the other foot down)
+          if (d > 0 && (v >= WALK_RUN[0] || k.feet[1 - n].stance)) x = Math.min(x, Math.max(at, (f.e - back - D0) / d));
+        } else x = Math.max(at, (f.glo + f.len - G0) / dG);
+        if (x < next) { next = x; who = n; }
+      });
+      if (who < 0) break;
+      at = next;
+      const f = k.feet[who], G = G0 + at * dG, D = D0 + at * d;
+      if (f.stance) {
+        const p = footPhase(G, who);
+        f.stance = false; f.zlo = f.e - D; f.dxlo = f.dx; f.glo = G; f.len = 1 - Math.min(f.b, p);
+      } else {
+        f.stance = true; f.e = D + land; f.dx = narrowing(v); f.b = b;
+      }
+    }
+    k.G = G0 + dG;
   }
 
-  // One foot at its phase p: `z` its ground position (metres ahead of its
-  // rest place), `lift`, and `th` its pitch, into `out`.
-  function footAt(g, p, out) {
-    const b = g.beta, S = g.S, land = g.land;
-    if (p < b) {
-      out.z = land - (S * p) / b;
-      out.lift = 0;
+  // Foot n of walker k at speed v and stride D, with the gait's numbers
+  // `g`: `z` its ground position (metres ahead of its rest place), `dx` how
+  // far toward the midline, `lift`, its swing so far (`sw`, 0 standing),
+  // and `th` its pitch, into `out`.
+  function footAt(g, k, n, v, D, out) {
+    const f = k.feet[n];
+    // where the foot is in its own cycle, for its pitch: its phase while it
+    // stands (up to its stance's end), then on through its swing
+    let tau;
+    if (f.stance) {
+      out.z = f.e - D; out.dx = f.dx; out.lift = 0; out.sw = 0;
+      tau = Math.min(footPhase(k.G, n), f.b);
     } else {
-      // back at the ground's speed at both ends (a Hermite whose end slopes
-      // match it). Walking, also unaccelerated there (quintic), so the foot
-      // leaves and meets the floor going up and down rather than skimming
-      // along it; running, a cubic, which swings less far past the hips
-      // either way (the heel tuck lifts the foot clear anyway)
-      const s = (p - b) / (1 - b), s2 = s * s, s3 = s2 * s, s4 = s3 * s, s5 = s4 * s, m = (-S * (1 - b)) / b;
-      const h5 = 10 * s3 - 15 * s4 + 6 * s5, h3 = 3 * s2 - 2 * s3;
-      const quintic = (1 - h5) * (land - S) + h5 * land + (s - 6 * s3 + 8 * s4 - 3 * s5 + (-4 * s3 + 7 * s4 - 3 * s5)) * m;
-      const cubic = (1 - h3) * (land - S) + h3 * land + (s - 2 * s2 + s3 + (s3 - s2)) * m;
+      // from where it lifted to where it will land, moving back at the
+      // ground's speed at both ends (a Hermite whose end slopes match it).
+      // Walking, also unaccelerated there (quintic), so the foot leaves and
+      // meets the floor going up and down rather than skimming along it;
+      // running, a cubic, which swings less far past the hips either way
+      // (the heel tuck lifts the foot clear anyway)
+      const s = clamp01((k.G - f.glo) / f.len), s2 = s * s, s3 = s2 * s, s4 = s3 * s, s5 = s4 * s, m = -cycle(v) * f.len;
+      const h5 = 10 * s3 - 15 * s4 + 6 * s5, h3 = 3 * s2 - 2 * s3, z1 = landing(v);
+      const quintic = (1 - h5) * f.zlo + h5 * z1 + (s - 6 * s3 + 8 * s4 - 3 * s5 + (-4 * s3 + 7 * s4 - 3 * s5)) * m;
+      const cubic = (1 - h3) * f.zlo + h3 * z1 + (s - 2 * s2 + s3 + (s3 - s2)) * m;
       out.z = lerp(quintic, cubic, g.r);
+      out.dx = lerp(f.dxlo, narrowing(v), h3);
       // a walk's low arc; a run's heel tucking up behind, highest early
       // (at s 0.36), so the foot clears the floor as it swings back
       const arc = Math.sin(Math.PI * s), tuck = Math.sin(Math.PI * (s + 0.6 * s * (1 - s)));
       out.lift = lerp(g.hw * arc * arc, g.hr * tuck * tuck, g.r);
+      out.sw = Math.max(s, 1e-9);
+      tau = f.b + s * (1 - f.b);
     }
-    // the pitch keys placed at this duty factor's phases, so the spline
-    // runs smoothly through lift-off
-    out.th = lerp(cyc(atPhase(PITCH_WALK, b, g.keys[0]), p), cyc(atPhase(PITCH_RUN, b, g.keys[1]), p), g.r);
+    // the pitch keys placed at the phases of the duty factor the foot
+    // landed with, so the spline runs smoothly through lift-off
+    out.th = lerp(cyc(atPhase(PITCH_WALK, f.b, g.keys[0]), tau), cyc(atPhase(PITCH_RUN, f.b, g.keys[1]), tau), g.r);
   }
   // Keys [[q, v]] on the warped phase (stance 0..0.5, swing 0.5..1) moved
   // to the cycle's phase for duty factor b, into `out`.
@@ -276,18 +367,20 @@ window.Motion = (() => {
     return a[n.foot][ANKLE_PITCH];
   }
 
-  // The walk and run at state s, the legs' targets scaled by the walk's
-  // weight w (so at w = 0 they stand as at rest), into `a`: legs by IK and
-  // the root's `lift`; the arms and trunk at their full gait (the caller
-  // blends them with idle by w). The hip and ankle dofs are unclamped.
+  // The walk and run at state s into `a`: legs by IK to the walker's feet
+  // and the root's `lift` (the feet's pitch, the hips' bob and the steps'
+  // narrowing faded in by the walk's weight w, so at w = 0 the body stands
+  // on its feet where they are); the arms and trunk at their full gait
+  // (the caller blends them with idle by w). The hip and ankle dofs are
+  // unclamped.
   function gait(rig, s, a, w) {
     reset(rig, a);
     const L = cache(rig), v = Math.max(0, s.speed || 0), r = runOf(v), sprint = smoothstep(5, 8, v);
-    const g = L.gp;
-    g.beta = duty(v); g.S = stance(v); g.r = r;
-    g.land = lerp(0.42, 0.28, r) * g.S; // where a foot lands, ahead of its rest place
-    g.hw = 0.06; g.hr = 0.3 + 0.04 * sprint; // swing lift (walk) and heel tuck (run), metres
-    const u = phaseOf(s);
+    const g = L.gp, k = walkerOf(s), D = Number(s.stride) || 0;
+    g.beta = duty(v); g.r = r;
+    // swing lift (walk, lower in short steps) and heel tuck (run), metres
+    g.hw = Math.min(0.06, 0.02 + 0.05 * v); g.hr = 0.3 + 0.04 * sprint;
+    const u = footPhase(k.G, 0);
     // the pelvis: two bobs a stride, lowest in double support walking and
     // highest in flight running; then no lower than either leg can reach
     const c = (g.beta + 0.5) / 2;
@@ -295,11 +388,10 @@ window.Motion = (() => {
     const want = w * (-base + amp * Math.cos(2 * TAU * (u - c))), caps = L.caps;
     SIDES.forEach((side, n) => {
       const geo = L.geo[side], f = L.feet[n];
-      footAt(g, (u + 0.5 * n) % 1, f);
-      f.x = geo.ankle[0] - geo.out * w * lerp(0.025, 0.04, r); // steps toward the midline
+      footAt(g, k, n, v, D, f);
+      f.x = geo.ankle[0] - geo.out * f.dx;
       f.th *= w;
-      f.zf = geo.ankle[2] + w * f.z;
-      f.lift *= w;
+      f.zf = geo.ankle[2] + f.z;
       ankleAt(f.x, f.zf, f.lift, f.th, geo.ankle[1], f.A);
       const reach = (geo.l1 + geo.l2) * Ik.REACH * (1 - STANCE_SHORT * w);
       const dx = f.A[0] - geo.hip[0], dz = f.A[2] - geo.hip[2];
@@ -307,14 +399,19 @@ window.Motion = (() => {
       // (just after lift-off and before landing); between, if it cannot
       // reach (its foot swings past the hips at the ground's speed), the
       // foot falls short in the air
-      const p = (u + 0.5 * n) % 1, sw = p < g.beta ? 0 : (p - g.beta) / (1 - g.beta);
-      const free = sw === 0 ? 0 : r * SWING_FREE * smoothstep(0, SWING_HOLD[0], sw) * smoothstep(1, 1 - SWING_HOLD[1], sw);
+      const sw = f.sw;
+      const free = sw === 0 ? 0 : r * SWING_FREE * smoothstep(0, SWING_HOLD, sw) * smoothstep(1, 1 - SWING_HOLD, sw);
       f.free = free;
       caps[n] = f.A[1] + Math.sqrt(Math.max(0, reach * reach - dx * dx - dz * dz)) - geo.hip[1] + free;
     });
     // the legs' caps taken together first, so neither side comes first
     const lift = smin(want, smin(caps[0], caps[1], CAP_SMOOTH), CAP_SMOOTH);
-    a.lift = lift;
+    // standing still with the feet under the hips, the legs ease into
+    // straight ones (as the walk's weight fades and the feet come home)
+    let home = 0;
+    for (const f of L.feet) home = Math.max(home, Math.abs(f.z), f.dx, f.lift);
+    const straight = Math.max(smoothstep(0, 0.3, w), smoothstep(0, HOME, home));
+    a.lift = lift * straight;
     SIDES.forEach((side, n) => {
       const f = L.feet[n], ankle = rig.joints[N[side].foot].dofs[ANKLE_PITCH];
       // a foot pitched past what the ankle allows gives way: near the floor
@@ -329,9 +426,7 @@ window.Motion = (() => {
         f.th += (held - p) * near;
         ankleAt(f.x, f.zf, f.lift, f.th, L.geo[side].ankle[1], f.A);
       }
-      // near rest the IK's not-quite-straight knee fades into the straight one
-      const k = smoothstep(0, 0.3, w);
-      for (const key of [N[side].leg, N[side].knee, N[side].foot]) for (let d = 0; d < a[key].length; d++) a[key][d] *= k;
+      for (const key of [N[side].leg, N[side].knee, N[side].foot]) for (let d = 0; d < a[key].length; d++) a[key][d] *= straight;
     });
     // arms: hanging, swinging against the thighs (whose swing peaks near
     // landing walking, mid-swing running: ARM_LEAD), the elbows bending more
@@ -469,7 +564,7 @@ window.Motion = (() => {
     for (const key in rig.joints) joint[key] = rig.joints[key];
     const legKeys = new Set();
     for (const side of SIDES) for (const k of ["leg", "knee", "foot"]) legKeys.add(N[side][k]);
-    const feet = [0, 1].map(() => ({ z: 0, lift: 0, th: 0, x: 0, zf: 0, A: [0, 0, 0] }));
+    const feet = [0, 1].map(() => ({ z: 0, dx: 0, lift: 0, sw: 0, th: 0, x: 0, zf: 0, A: [0, 0, 0] }));
     const head = rig.parts.findIndex((p) => p.id === "head");
     return (rig.motion = {
       walk: Rig.zero(rig), air: Rig.zero(rig), legs: legs(rig), steps, slack, down,
@@ -485,13 +580,14 @@ window.Motion = (() => {
     const wWalk = L.gaits ? smoothstep(WALK_FROM, WALK_FULL, s.speed || 0) : 0;
     const wAir = amount(s.air), wBoost = amount(s.boost);
     idle(rig, s, a);
-    if (wWalk > 0) gait(rig, s, L.walk, wWalk);
+    // the legs stand on the walker's feet at any speed (where they were
+    // planted, once the body stops); the rest walks by the walk's weight
+    if (L.gaits) gait(rig, s, L.walk, wWalk);
     if (wAir > 0) air(rig, s, L.air);
     for (const key in rig.joints) {
       const v = a[key], w = L.walk[key], f = L.air[key], leg = L.legKeys.has(key);
       for (let k = 0; k < v.length; k++) {
-        // the legs' targets already carry the walk's weight
-        if (wWalk > 0) v[k] = leg ? w[k] : lerp(v[k], w[k], wWalk);
+        if (L.gaits) v[k] = leg ? w[k] : lerp(v[k], w[k], wWalk);
         if (wAir > 0) v[k] = lerp(v[k], f[k], wAir);
       }
     }
@@ -546,7 +642,7 @@ window.Motion = (() => {
       if (headLimp > 0) for (let k = 0; k < a.head.length; k++) a.head[k] = lerp(a.head[k], SLACK.head[k], headLimp);
     }
     Rig.clamp(rig, a);
-    a.lift = wWalk > 0 ? (1 - wAir) * L.walk.lift : 0;
+    a.lift = L.gaits && wAir < 1 ? (1 - wAir) * L.walk.lift : 0;
     if (wDown > 0) {
       // on whatever reaches the floor (soles, then knees), taken over
       // early in the fall; never lower than the floor allows
@@ -615,7 +711,7 @@ window.Motion = (() => {
     // in step with the hips' bob: lowest in double support walking, at
     // mid-stance running
     const r = runOf(v), c = (duty(v) + 0.5) / 2, shape = lerp(-0.008, 0.02, r) / 0.02;
-    return -EYE_BOB * w * (0.5 - 0.5 * shape * Math.cos(2 * TAU * (phaseOf(s) - c)));
+    return -EYE_BOB * w * (0.5 - 0.5 * shape * Math.cos(2 * TAU * (footPhase(walkerOf(s).G, 0) - c)));
   }
 
   // The walk/run layer alone for state s, as `angles` blends it in (the

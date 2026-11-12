@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "ik.js", "motion.js"]);
-const { Mat, Rig, Motion } = window;
+load(["mat.js", "rig.js", "ik.js", "motion.js", "movement.js"]);
+const { Mat, Rig, Motion, Move } = window;
 
 // The real anatomy and voxel size, from the fixture the server shares.
 const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
@@ -26,19 +26,43 @@ const stateAt = (speed, stride, extra) => ({
 const at = (m, i, p) => Mat.transformPoint(m.subarray(16 * i, 16 * i + 16), p);
 const origin = (m, i) => [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-// Two full strides from an arbitrary point, N samples each.
+// Two full strides from an arbitrary point, N samples each: one state
+// object walked on, as main.js keeps one per body (each sample's `s` is a
+// copy of it then).
 function strides(speed, extra) {
-  const L = Motion.cycle(speed), out = [];
+  const L = Motion.cycle(speed), out = [], live = stateAt(speed, 3.1, extra);
   for (let i = 0; i <= 2 * N; i++) {
-    const stride = 3.1 + (L * i) / N, s = stateAt(speed, stride, extra);
-    out.push({ s, m: Rig.pose(rig, s), raw: Motion.gait(rig, s) });
+    Object.assign(live, stateAt(speed, 3.1 + (L * i) / N, extra));
+    out.push({ s: { ...live }, m: Rig.pose(rig, live), raw: Motion.gait(rig, live) });
   }
   return { L, out };
 }
+const SLOW = [0.3, 0.5, 0.8];
+const SOLE_POINTS = [];
+for (const side of ["left", "right"]) for (const z of [HEEL, TOE]) SOLE_POINTS.push({ side, z });
+// The largest drift of a sole point while it is on the floor (below 4 mm),
+// over frames' bone matrices `ms`, and how many samples were planted.
+function slide(ms) {
+  let worst = 0, planted = 0;
+  for (const { side, z } of SOLE_POINTS) {
+    let first = null;
+    for (const m of ms) {
+      const p = at(m, ix(`${side}-foot`), [0, -SOLE, z]);
+      if (p[1] < 0.004) {
+        if (!first) first = p;
+        worst = Math.max(worst, dist(p, first));
+        planted++;
+      } else first = null;
+    }
+  }
+  return { worst, planted };
+}
+const lowestOf = (ms) => Math.min(...ms.flatMap((m) => SOLE_POINTS.map(({ side, z }) => at(m, ix(`${side}-foot`), [0, -SOLE, z])[1])));
 
 test("cycle_length_grows_with_speed_and_is_continuous", () => {
+  // short shuffling steps at a crawl, longer ones with speed
   let prev = Motion.cycle(0);
-  assert.ok(prev >= 0.4, `${prev}`);
+  assert.ok(prev >= 0.15 && prev <= 0.3, `${prev}`);
   for (let v = 0.05; v <= 14; v += 0.05) {
     const L = Motion.cycle(v);
     assert.ok(L >= prev - 1e-12 && L - prev < 0.05, `cycle ${prev} -> ${L} at ${v}`);
@@ -47,11 +71,8 @@ test("cycle_length_grows_with_speed_and_is_continuous", () => {
 });
 
 test("feet_never_go_below_the_floor", () => {
-  for (const speed of SPEEDS) {
-    let lowest = Infinity;
-    for (const { m } of strides(speed).out) {
-      for (const side of ["left", "right"]) for (const z of [HEEL, TOE]) lowest = Math.min(lowest, at(m, ix(`${side}-foot`), [0, -SOLE, z])[1]);
-    }
+  for (const speed of [...SLOW, ...SPEEDS]) {
+    const lowest = lowestOf(strides(speed).out.map((o) => o.m));
     console.log(`# speed ${speed}: lowest foot point ${lowest.toFixed(4)} m`);
     assert.ok(lowest >= -0.01, `speed ${speed}: a foot reaches y ${lowest}`);
     assert.ok(lowest <= 0.005, `speed ${speed}: the feet reach the ground (lowest ${lowest})`);
@@ -59,23 +80,42 @@ test("feet_never_go_below_the_floor", () => {
 });
 
 test("planted_feet_do_not_slide", () => {
-  for (const speed of SPEEDS) {
-    let worst = 0, planted = 0;
-    for (const side of ["left", "right"]) for (const z of [HEEL, TOE]) {
-      let first = null;
-      for (const { m } of strides(speed).out) {
-        const p = at(m, ix(`${side}-foot`), [0, -SOLE, z]);
-        if (p[1] < 0.004) {
-          if (!first) first = p;
-          worst = Math.max(worst, dist(p, first));
-          planted++;
-        } else first = null;
-      }
-    }
+  for (const speed of [...SLOW, ...SPEEDS]) {
+    const { worst, planted } = slide(strides(speed).out.map((o) => o.m));
     console.log(`# speed ${speed}: planted foot slides ${(worst * 1000).toFixed(2)} mm`);
     assert.ok(planted > N / 4, `speed ${speed}: feet planted in ${planted} samples`);
     assert.ok(worst < 0.02, `speed ${speed}: a planted foot slides ${worst} m`);
   }
+});
+
+test("planted_feet_hold_through_starting_and_stopping", () => {
+  // the real movement: standing, then forward at full speed (0 to 8 m/s in
+  // about 0.1 s), then let go (friction stops it in about half a second),
+  // drawn at 120 frames a second between ticks as main.js does
+  const floor = { hits: (p) => p[1] < 0, autohop: true };
+  const run = (fwd) => () => ({ yaw: YAW, fwd, side: 0, jump: false, boost: null });
+  const player = Move.make([1.5, 0, -2]);
+  const s = stateAt(0, 0);
+  const phases = [{ ms: 400, fwd: 0, name: "standing" }, { ms: 1500, fwd: 1, name: "starting" }, { ms: 1500, fwd: 0, name: "stopping" }];
+  let last = null, t = 0;
+  const report = [];
+  for (const ph of phases) {
+    const ms = [];
+    for (let f = 0; f < ph.ms; f += 1000 / 120) {
+      const { alpha } = Move.advance(player, 1000 / 120, run(ph.fwd), floor);
+      const pos = (player.prev || player.p).map((v, k) => v + (player.p[k] - v) * alpha);
+      if (last && player.ground) s.stride += Math.hypot(pos[0] - last[0], pos[2] - last[2]);
+      last = pos;
+      t += 1 / 120;
+      Object.assign(s, { pos, speed: Math.hypot(player.v[0], player.v[2]), t: 3 + t });
+      ms.push(Rig.pose(rig, s));
+    }
+    const { worst } = slide(ms), lowest = lowestOf(ms);
+    report.push(`${ph.name}: slide ${(worst * 1000).toFixed(1)} mm, lowest ${(lowest * 1000).toFixed(1)} mm`);
+    assert.ok(worst < 0.04, `${ph.name}: a planted foot slides ${worst.toFixed(3)} m`);
+    assert.ok(lowest >= -0.01, `${ph.name}: a foot reaches y ${lowest.toFixed(4)}`);
+  }
+  console.log(`# ${report.join("; ")}`);
 });
 
 test("gait_angles_stay_inside_the_limits_before_clamping", () => {
