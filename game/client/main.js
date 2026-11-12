@@ -1,12 +1,15 @@
-// The game: messages from the server, tuning values, the camera and the
-// frame loop. Starts on load and assigns nothing.
+// The game: messages from the server, tuning values, the camera, the
+// player's sword and swings, and the frame loop. Starts on load and assigns
+// nothing.
 //
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Voxels, Net, Input, Render } = window;
-  const PLAYER = 1, CLONE = 2;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render } = window;
+  const PLAYER = 1, CLONE = 2, SWORD = 100; // SWORD: the player's sword, a client-made voxel body
+  const WEAPON = "broadsword";
+  const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
   const CAMERA_LIMIT = 11.8, CAMERA_FLOOR = 0.2;
@@ -38,6 +41,27 @@
   };
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
 
+  // Weapons and attacks, as the `arms` message gives them. FALLBACK: a copy
+  // of the server's seed rows (game/src/arms.rs) until a server that sends
+  // `arms` answers; the message replaces it.
+  let arms = {
+    weapons: { broadsword: { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 10, contact_area: 45 } },
+    attacks: {
+      "broadsword/light": { base_momentum: 90, windup_ms: 180, active_ms: 160, recover_ms: 260 },
+      "broadsword/heavy": { base_momentum: 150, windup_ms: 420, active_ms: 200, recover_ms: 480 },
+    },
+  };
+  let swing = null; // the player's swing (Attack.start), null when none runs
+  // Whether the player's right hand can grasp, so swing: true until the
+  // server's `caps` say otherwise (their handler, a later task, calls
+  // setRightGrasp).
+  let rightGrasp = true;
+  const setRightGrasp = (can) => { rightGrasp = !!can; };
+  void setRightGrasp;
+  let swordDirty = true; // the sword's voxels wait for the weapon row and the voxel size
+  const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
+  let playerAngles = null;
+
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
   let rig = null, skin = null, rest = null, head = -1, firstPersonHide = new Set();
@@ -58,6 +82,7 @@
     skin = Rig.skin(rig, voxelMm);
     rest = Rig.rest(rig);
     demoAngles = Rig.zero(rig);
+    playerAngles = Rig.zero(rig);
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
     firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
@@ -78,6 +103,7 @@
     scale(msg) {
       Render.setVoxelSize(renderer, msg.mm / 1000);
       voxelMm = msg.mm;
+      swordDirty = true;
       placeParts();
     },
     anatomy(msg) {
@@ -104,6 +130,10 @@
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
       }
       Panel.update(panel, msg.values);
+    },
+    arms(msg) {
+      arms = { weapons: msg.weapons, attacks: msg.attacks };
+      swordDirty = true;
     },
     error(msg) {
       console.error("server:", msg.message);
@@ -147,6 +177,36 @@
     return s;
   }
 
+  // The sword's voxel body, from the weapon row: drawn on its own (no
+  // anatomy origins, no skinning), every voxel on bone 0.
+  function buildSword() {
+    const weapon = arms.weapons[WEAPON];
+    if (!weapon || voxelMm === null) return;
+    swordDirty = false;
+    const set = Voxels.create();
+    for (const v of Attack.sword(weapon, voxelMm)) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+    try {
+      Render.setBody(renderer, SWORD, Voxels.exposed(set, null, null));
+    } catch (e) {
+      logOnce("sword", e);
+    }
+  }
+
+  // A click's swing: none while one runs or the right hand cannot grasp;
+  // which one comes from the movement keys and state, aimed with the
+  // camera's pitch.
+  function startSwing(kind, now) {
+    if (swing || !rightGrasp) return;
+    const def = arms.attacks[`${WEAPON}/${kind}`];
+    if (!def) return;
+    const axis = (pos, neg) => (input.held.has(pos) ? 1 : 0) - (input.held.has(neg) ? 1 : 0);
+    const variant = Attack.variant({
+      fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), ground: player.ground,
+      boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
+    });
+    swing = Attack.start(def, kind, variant, now, { pitch: input.pitch });
+  }
+
   // Aims the clone's look at `target` (world) from its head at `from`.
   function lookAt(s, from, target) {
     const dx = target[0] - from[0], dy = target[1] - from[1], dz = target[2] - from[2];
@@ -184,6 +244,15 @@
       Panel.setOpen(panel, panelOpen);
     }
 
+    if (Input.takeReset(input)) {
+      if (net) net.send("reset");
+      swing = null;
+    }
+    if (swing && Attack.phase(swing, now).stage === "done") swing = null;
+    const attack = Input.takeAttack(input);
+    if (attack) startSwing(attack, now);
+    if (swordDirty) buildSword();
+
     if (origins !== undefined) {
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
@@ -202,12 +271,23 @@
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
     if (rig) {
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
-      const bones = Rig.pose(rig, posePlayer(pos, dt, t));
+      // motion, then the sword arm's pose on top (the carried pose when no
+      // swing runs), then the limits
+      const angles = Motion.angles(rig, posePlayer(pos, dt, t), playerAngles);
+      const bones = Rig.matrices(rig, playerPose, Rig.clamp(rig, Attack.apply(rig, angles, swing, now)));
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob.
       if (!input.third) eye[1] += Motion.eyeBob(playerPose);
       else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
-      if (sets.has(PLAYER)) bodies.push({ id: PLAYER, bones, rest, hide: input.third ? new Set() : firstPersonHide });
+      if (sets.has(PLAYER)) {
+        bodies.push({ id: PLAYER, bones, rest, hide: input.third ? NO_HIDE : firstPersonHide });
+        // the sword in the right hand, in both views
+        const weapon = arms.weapons[WEAPON];
+        if (weapon) {
+          Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones);
+          bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
+        }
+      }
       if (sets.has(CLONE)) {
         let cloneBones;
         if (!input.panel && input.held.has("KeyJ")) {

@@ -10,7 +10,14 @@
 // asks for pointer lock (a refusal is ignored and the game stays usable
 // unlocked), and each locked mousemove turns by `getSensitivity()`
 // milliradians per pixel, read on every event so tuning applies at once
-// (`SENSITIVITY` when no getter is given).
+// (`SENSITIVITY` when no getter is given). While the pointer is locked and
+// the panel closed, the left mouse button asks for a light attack and the
+// right one a heavy attack; the canvas never shows a context menu.
+//
+// Attacks and resets are one-shot requests, kept until taken (`takeAttack`,
+// `takeReset`). R asks for a reset, locked or not. F and G also ask for a
+// light and a heavy attack, locked or not: testing aids for browsers (such
+// as automated ones) that cannot lock the pointer.
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
@@ -21,11 +28,16 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, third: false, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
+    attack: null, reset: false,
   });
+  const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
+  const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
 
   function keyDown(i, code, t, repeat) {
     if (repeat) return;
     if (code === "KeyV") i.third = !i.third;
+    else if (ATTACK_KEYS[code]) { if (!i.panel) i.attack = ATTACK_KEYS[code]; }
+    else if (code === "KeyR") { if (!i.panel) i.reset = true; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
@@ -40,15 +52,35 @@ window.Input = (() => {
     if (MOVE_KEYS.has(code)) tapUp(i.taps, code, t);
   }
 
+  // A mouse button pressed on the canvas.
+  function mouseDown(i, button) {
+    if (i.locked && !i.panel && ATTACK_BUTTONS[button]) i.attack = ATTACK_BUTTONS[button];
+  }
+
+  // The attack asked for since the last call ("light", "heavy" or null).
+  function takeAttack(i) {
+    const a = i.attack;
+    i.attack = null;
+    return a;
+  }
+
+  // Whether a reset was asked for since the last call.
+  function takeReset(i) {
+    const r = i.reset;
+    i.reset = false;
+    return r;
+  }
+
   function mouse(i, dx, dy, sensitivity) {
     i.yaw += (dx * sensitivity) / 1000;
     i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch + (dy * sensitivity) / 1000));
   }
 
-  // Forget every held key and half-finished tap, for when keyups may be lost
-  // (focus or pointer lock leaving the page).
+  // Forget every held key, half-finished tap and attack not yet taken, for
+  // when keyups may be lost (focus or pointer lock leaving the page).
   function releaseAll(i) {
     i.held.clear();
+    i.attack = null;
     i.boost = null;
     i.taps = taps();
   }
@@ -75,6 +107,10 @@ window.Input = (() => {
         // stay unlocked
       }
     });
+    canvas.addEventListener("mousedown", (e) => {
+      if (isLocked()) mouseDown(i, e.button);
+    });
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("pointerlockchange", () => {
       i.locked = isLocked();
       if (!i.locked) releaseAll(i);
@@ -96,5 +132,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, takeAttack, takeReset, mouse, releaseAll, sample, attach };
 })();

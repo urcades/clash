@@ -10,6 +10,9 @@
 // then the two shins), `rest` each bone frame's rest-pose origin in the body
 // (Float32Array(3 × 18), metres, from Rig.rest) and `hide` a Set of part
 // indices not to draw. Bodies with no instances uploaded are skipped.
+// A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
+// pass a single matrix as `bones` and a single origin as `rest`; only the
+// matrices given are set, and the others are never read.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;

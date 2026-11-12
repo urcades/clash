@@ -114,3 +114,53 @@ test("j_is_held_for_the_joint_demo_and_moves_nothing", () => {
   Input.keyDown(i, "Backquote", 30, false); // opening the panel lets go
   assert.ok(!i.held.has("KeyJ"));
 });
+
+test("mouse_buttons_make_attacks", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), "light");
+  assert.equal(Input.takeAttack(i), null, "taken once");
+  Input.mouseDown(i, 2);
+  assert.equal(Input.takeAttack(i), "heavy");
+  Input.mouseDown(i, 1);
+  assert.equal(Input.takeAttack(i), null, "the middle button does nothing");
+  i.locked = false;
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), null, "nothing while unlocked");
+  i.locked = true;
+  Input.keyDown(i, "Backquote", 0, false);
+  Input.mouseDown(i, 2);
+  assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
+});
+
+test("f_and_g_attack_without_the_pointer_lock", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyF", 0, false);
+  assert.equal(Input.takeAttack(i), "light");
+  Input.keyDown(i, "KeyG", 10, false);
+  assert.equal(Input.takeAttack(i), "heavy");
+  Input.keyDown(i, "KeyG", 20, true);
+  assert.equal(Input.takeAttack(i), null, "a held key does not repeat");
+  i.panel = true;
+  Input.keyDown(i, "KeyF", 30, false);
+  assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
+  // opening the panel drops an attack not yet taken
+  i.panel = false;
+  Input.keyDown(i, "KeyF", 40, false);
+  Input.keyDown(i, "Backquote", 50, false);
+  assert.equal(Input.takeAttack(i), null);
+});
+
+test("r_requests_a_reset_once", () => {
+  const i = Input.create();
+  assert.equal(Input.takeReset(i), false);
+  Input.keyDown(i, "KeyR", 0, false);
+  assert.equal(Input.takeReset(i), true);
+  assert.equal(Input.takeReset(i), false);
+  Input.keyDown(i, "KeyR", 10, true);
+  assert.equal(Input.takeReset(i), false, "a held key does not repeat");
+  i.locked = true;
+  Input.keyDown(i, "KeyR", 20, false);
+  assert.equal(Input.takeReset(i), true, "locked or not");
+});
