@@ -31,6 +31,8 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 - `V`: toggle first and third person.
 - `` ` `` (backquote): open or close the tuning panel. Opening it releases the mouse and ignores movement keys until it is closed.
 
+- Hold J: the clone sweeps each joint through its range, for judging the joints.
+
 ## Tuning
 
 The panel on the right edge lists every live tuning value, one number field each. Values are stored in thousandths (for example, gravity 27500 is 27.5 blocks/s²). A change applies at once. The server refuses a value that is not a number or is outside the knob's bounds, and keeps the old value. The reset button restores every default.

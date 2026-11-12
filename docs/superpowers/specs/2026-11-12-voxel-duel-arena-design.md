@@ -355,3 +355,26 @@ Each stage is playable on its own and is reviewed with the owner before the next
 - `urcades/paperdoll`: `src/protocol.ts`, `docs/spec.md`, `schema/paper-doll-v3.schema.json`
 - `urcades/paperdoll-viewer`: `src/combat.ts`, `src/power.ts`, `src/sample-document.ts`, `src/scene.ts`, `src/workbench.ts`
 - `flowercomputers/flowerpanel-gallery`: `kit/`, `demos/blocks/`
+
+## 14. Amendments made while building stage 1 (2026-11-12)
+
+These replace the earlier text where they conflict. Lines marked **(owner)** came from the owner looking at the running game; the rest are builder calls.
+
+- **Body shape (owner):** the body is one sculpted form, not sixteen stacked solids. It is defined as a smooth blend of rounded shapes in the rest pose, filled with voxels, and then divided among the same 16 parts along the joints, so parts tile exactly with no overlap or gap. References: `assets/body-reference.webp`, `assets/body-reference-sculpted.webp`.
+- **Voxel size:** 20 mm, a single constant (`VOXEL_MM`). 15 and 25 mm also pass the tests. The server announces the size to the browser.
+- **Skeleton and nerves:** an anatomical skeleton (skull, spine, ribcage, pelvis, long bones that meet across joints) and a spinal cord shielded by bone, with nerve branches that run unbroken from the brain to each hand and ankle. Every surface voxel is skin; fat lies only under the skin of the torso and hips.
+- **Joints and motion (owner):** the browser gives every part a joint with a type and limits (hinge elbows and knees, ball shoulders and hips, and so on), a knee inside the single leg part, and soft blending of voxels near joints so bends curve instead of colliding. Head, neck and waist turn and bend to follow where a character looks. This is all client-side; the server still sees 16 rigid parts.
+- **Shading:** voxels are lit with smooth per-voxel normals and soft shadowing in creases. Voxels on an intact joint's cut face are drawn as skin.
+- **Stored data:** the store carries a format marker. If it does not match the code, the server names the store's path, says to delete it, and exits. fold3's own `version` setting only rebuilds derived views and is not a format check.
+- **fold3 location:** a clone pinned in `.reference/fold3`, because the owner's `../fold3` checkout was behind the commit this was built against.
+- **Not lifted from blocks:** `controls.js` (it is weapon-sight and scroll-wheel code).
+
+### Inputs for the stage 2 plan
+
+- A strike should send the attacker's and target's pose as joint angles (root position and yaw, plus about forty angles), not sixteen matrices: leg voxels below the knee follow a shin bone that is not one of the 16 parts. The server then needs the same joint maths and knee rule as the browser.
+- The server's hit tests use rigid parts, while the browser draws blended joints, so the two differ by a few centimetres inside joint bands. Treat that as the hit tolerance.
+- Loose pieces need their own body ids; the browser currently draws only bodies 1 and 2 and at most 16 parts each.
+- There is no reusable way yet to load a body's paperdoll structure inside a write transaction; severing needs one.
+- Voxel change messages carry no strike id, so the browser cannot yet reveal a cut in step with the swing.
+- The browser rebuilds a body's whole surface on any change (about 5–10 ms); revealing a cut progressively will need this to be incremental.
+- A hip bent past about 90° shows a crease at the groin, and an arm raised nearly overhead breaks up at the shoulder, because each voxel blends between only two bones.

@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "duel", "runtimeExecutable": "cargo", "runtimeArgs": ["run", "-p", "duel"], "port": 8090 }
+  ]
+}
