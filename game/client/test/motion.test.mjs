@@ -1,0 +1,198 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["mat.js", "rig.js", "motion.js"]);
+const { Mat, Rig, Motion } = window;
+
+// A sculpted body's anatomy as the server sent it at 15 mm voxels (fixture
+// data: the code reads pivots from the message and hard-codes none).
+const ROWS = [
+  ["head", "neck", [0, 120, -15]], ["neck", "torso", [0, 390, 0]], ["torso", "hips", [0, 105, 0]],
+  ["hips", null, [0, 952, 0]],
+  ["upper-left-arm", "torso", [195, 330, 0]], ["lower-left-arm", "upper-left-arm", [45, -255, -15]],
+  ["left-hand", "lower-left-arm", [45, -240, 15]], ["left-fingers", "left-hand", [15, -105, 0]],
+  ["upper-right-arm", "torso", [-195, 330, 0]], ["lower-right-arm", "upper-right-arm", [-45, -255, -15]],
+  ["right-hand", "lower-right-arm", [-45, -240, 15]], ["right-fingers", "right-hand", [-15, -105, 0]],
+  ["left-leg", "hips", [90, -45, 0]], ["left-foot", "left-leg", [15, -810, -15]],
+  ["right-leg", "hips", [-90, -45, 0]], ["right-foot", "right-leg", [-15, -810, -15]],
+];
+const rig = Rig.build(ROWS.map(([id, parent, pivot]) => ({ id, parent, pivot })), 15);
+const ix = (id) => rig.parts.findIndex((p) => p.id === id);
+const dof = (key, name) => rig.joints[key].dofs.findIndex((d) => d.name === name);
+const get = (a, key, name) => a[key][dof(key, name)];
+const DEG = Math.PI / 180;
+const idle = { pos: [0, 0, 0], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0 };
+const near = (a, b, what, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${what}: ${a} vs ${b}`);
+let seed = 11;
+const rnd = (a, b) => { seed = (seed * 1664525 + 1013904223) >>> 0; return a + (b - a) * (seed / 4294967296); };
+
+test("look_yaw_is_shared_by_head_neck_and_waist", () => {
+  const a = Motion.angles(rig, { ...idle, look: { yaw: 60 * DEG, pitch: 0 } });
+  near(get(a, "head", "yaw"), 30, "head");
+  near(get(a, "neck", "yaw"), 12, "neck");
+  near(get(a, "torso", "twist"), 18, "waist");
+  const b = Motion.angles(rig, { ...idle, look: { yaw: 150 * DEG, pitch: 0 } });
+  assert.deepEqual([get(b, "head", "yaw"), get(b, "neck", "yaw"), get(b, "torso", "twist")], [45, 25, 35]);
+  const c = Motion.angles(rig, { ...idle, look: { yaw: -150 * DEG, pitch: 0 } });
+  assert.deepEqual([get(c, "head", "yaw"), get(c, "neck", "yaw"), get(c, "torso", "twist")], [-45, -25, -35]);
+});
+
+test("look_pitch_is_shared_by_head_neck_and_waist", () => {
+  const a = Motion.angles(rig, { ...idle, look: { yaw: 0, pitch: 40 * DEG } });
+  near(get(a, "head", "pitch"), 24, "head");
+  near(get(a, "neck", "pitch"), 8, "neck");
+  near(get(a, "torso", "bend"), -8, "waist bends back to look up");
+  const up = Motion.angles(rig, { ...idle, look: { yaw: 0, pitch: 150 * DEG } });
+  assert.deepEqual([get(up, "head", "pitch"), get(up, "neck", "pitch"), get(up, "torso", "bend")], [30, 20, -15]);
+  const down = Motion.angles(rig, { ...idle, look: { yaw: 0, pitch: -150 * DEG } });
+  assert.deepEqual([get(down, "head", "pitch"), get(down, "neck", "pitch"), get(down, "torso", "bend")], [-30, -15, 30]);
+});
+
+test("idle_hangs_the_arms_and_breathes", () => {
+  const a = Motion.angles(rig, idle);
+  near(get(a, "upper-left-arm", "abd"), 4, "arm abduction");
+  near(get(a, "upper-right-arm", "abd"), 4, "arm abduction");
+  near(get(a, "lower-left-arm", "bend"), 8, "elbow");
+  const range = (key, name) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let t = 0; t < 4; t += 0.05) {
+      const v = get(Motion.angles(rig, { ...idle, t }), key, name);
+      lo = Math.min(lo, v); hi = Math.max(hi, v);
+    }
+    return (hi - lo) / 2;
+  };
+  const bend = range("torso", "bend"), rise = range("upper-left-arm", "abd");
+  assert.ok(bend >= 1 && bend <= 1.5, `breathing bend ±${bend}`);
+  assert.ok(rise >= 1 && rise <= 1.5, `shoulder rise ±${rise}`);
+});
+
+const CYCLE = 1.8; // two strides of 0.9 m: one full gait cycle
+const walk = (speed, stride) => Motion.angles(rig, { ...idle, speed, stride });
+
+test("walk_moves_the_hips_in_antiphase_and_flexes_the_knees", () => {
+  let maxKnee = 0;
+  for (let st = 0; st < CYCLE; st += 0.01) {
+    const a = walk(8, st), b = walk(8, st + CYCLE / 2);
+    near(get(a, "left-leg", "flex"), get(b, "right-leg", "flex"), "antiphase", 1e-6);
+    for (const side of ["left", "right"]) {
+      const k = get(a, `${side}-knee`, "bend");
+      assert.ok(k >= 0, `knee ${k}`);
+      maxKnee = Math.max(maxKnee, k);
+    }
+  }
+  assert.ok(maxKnee > 50, `knee reaches ${maxKnee}`);
+  // the swing is ±40° at full speed (held clear of the -20° extension limit)
+  let lo = Infinity, hi = -Infinity;
+  for (let st = 0; st < CYCLE; st += 0.01) {
+    const f = get(walk(8, st), "left-leg", "flex");
+    lo = Math.min(lo, f); hi = Math.max(hi, f);
+  }
+  near((hi - lo) / 2, 40, "hip amplitude", 0.1);
+  assert.ok(lo >= -20, `${lo}`);
+  // arms swing against their legs, elbows bent with speed
+  const a = walk(8, 0.45);
+  assert.ok(get(a, "left-leg", "flex") > 0 && get(a, "upper-left-arm", "flex") < 0);
+  near(get(a, "lower-left-arm", "bend"), 70, "running elbow");
+  near(get(walk(2, 0.45), "lower-left-arm", "bend"), 15 + 55 * 2 / 8, "walking elbow");
+  assert.ok(get(a, "torso", "bend") > 11, "leans forward at speed");
+});
+
+test("feet_stay_above_the_floor_while_walking", () => {
+  // Sole points of a foot, in its own frame: heel and toe at floor level in
+  // the rest pose.
+  const rest = Rig.pose(rig, idle);
+  for (const speed of [2, 5, 8]) {
+    let lowest = Infinity;
+    for (let st = 0; st < CYCLE; st += 0.005) {
+      const m = Rig.pose(rig, { ...idle, speed, stride: st });
+      for (const id of ["left-foot", "right-foot"]) {
+        const i = ix(id), h = rest[16 * i + 13];
+        for (const z of [-0.07, 0.17]) {
+          const y = Mat.transformPoint(m.subarray(16 * i, 16 * i + 16), [0, -h, z])[1];
+          lowest = Math.min(lowest, y);
+        }
+      }
+    }
+    console.log(`# speed ${speed}: lowest sole point ${lowest.toFixed(3)} m`);
+    assert.ok(lowest >= -0.03, `speed ${speed}: a foot reaches y ${lowest}`);
+    assert.ok(lowest <= 0.02, `speed ${speed}: feet stay on the ground (lowest ${lowest})`);
+  }
+});
+
+test("air_tucks_the_legs_and_raises_the_arms", () => {
+  const a = Motion.angles(rig, { ...idle, air: 1, vy: 0 });
+  near(get(a, "left-leg", "flex"), 25, "hip");
+  near(get(a, "right-knee", "bend"), 50, "knee");
+  assert.ok(get(a, "upper-left-arm", "abd") > 15 && get(a, "lower-left-arm", "bend") > 20);
+  const up = Motion.angles(rig, { ...idle, air: 1, vy: 6 }), down = Motion.angles(rig, { ...idle, air: 1, vy: -6 });
+  assert.notEqual(get(up, "left-knee", "bend"), get(down, "left-knee", "bend"));
+  assert.equal(a.lift, 0, "no planting in the air");
+});
+
+test("boost_leans_toward_the_travel_direction", () => {
+  const fwd = Motion.angles(rig, { ...idle, speed: 12, boost: 1, travel: [0, 1] });
+  near(get(fwd, "torso", "bend"), 25, "forward lean");
+  assert.ok(get(fwd, "right-leg", "flex") < 0, "trailing leg extended back");
+  const back = Motion.angles(rig, { ...idle, speed: 12, boost: 1, travel: [0, -1] });
+  assert.equal(get(back, "torso", "bend"), -15, "back lean, at its limit");
+  const left = Motion.angles(rig, { ...idle, speed: 12, boost: 1, travel: [1, 0] });
+  const m = Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, left);
+  // body +x is world -x at yaw 0: the head leans toward the body's left
+  assert.ok(-m[16 * ix("head") + 12] > 0.05, "leans left");
+  assert.ok(get(left, "right-leg", "abd") > 10, "the right leg trails out");
+});
+
+test("blending_has_no_pops", () => {
+  for (const stride of [0, 0.2, 0.45, 0.7, 1.3]) {
+    for (const look of [{ yaw: 0, pitch: 0 }, { yaw: 1, pitch: 0.4 }]) {
+      const states = [];
+      for (let v = 0; v <= 1.0001; v += 0.005) states.push({ ...idle, speed: v, stride, look, t: 1 });
+      for (let f = 0; f <= 1.0001; f += 0.01) states.push({ ...idle, speed: 1, stride, look, air: f, vy: 3, t: 1 });
+      for (let f = 0; f <= 1.0001; f += 0.01) states.push({ ...idle, speed: 1, stride, look, air: 1, vy: 3, boost: f, travel: [0.6, 0.8], t: 1 });
+      let prev = null;
+      for (const s of states) {
+        const a = Motion.angles(rig, s);
+        if (prev) for (const key in rig.joints) a[key].forEach((x, k) => {
+          assert.ok(Math.abs(x - prev[key][k]) <= 3, `${key}[${k}] jumps ${prev[key][k]} -> ${x} at ${JSON.stringify(s)}`);
+        });
+        prev = JSON.parse(JSON.stringify(a, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+      }
+    }
+  }
+});
+
+test("random_states_give_finite_in_limit_poses", () => {
+  for (let n = 0; n < 500; n++) {
+    const s = {
+      pos: [rnd(-20, 20), rnd(0, 5), rnd(-20, 20)], yaw: rnd(-7, 7), speed: rnd(0, 14), stride: rnd(0, 50),
+      air: rnd(0, 1), boost: rnd(0, 1), t: rnd(0, 1000), vy: rnd(-20, 20),
+      look: { yaw: rnd(-4, 4), pitch: rnd(-2, 2) }, travel: [rnd(-1, 1), rnd(-1, 1)],
+    };
+    const a = Motion.angles(rig, s);
+    for (const key in rig.joints) rig.joints[key].dofs.forEach((d, k) => {
+      assert.ok(a[key][k] >= d.lo && a[key][k] <= d.hi, `${key} ${d.name} ${a[key][k]}`);
+    });
+    for (const v of Rig.pose(rig, s)) assert.ok(Number.isFinite(v));
+  }
+});
+
+test("demo_sweeps_every_joint_within_its_limits", () => {
+  const reached = new Map();
+  for (let t = 0; t <= 120; t += 0.02) {
+    const a = Motion.demo(rig, t);
+    for (const key in rig.joints) rig.joints[key].dofs.forEach((d, k) => {
+      const v = a[key][k];
+      assert.ok(v >= d.lo && v <= d.hi, `${key} ${d.name} ${v} at ${t}`);
+      const r = reached.get(`${key}.${k}`) || [0, 0];
+      reached.set(`${key}.${k}`, [Math.min(r[0], v), Math.max(r[1], v)]);
+    });
+  }
+  for (const key in rig.joints) rig.joints[key].dofs.forEach((d, k) => {
+    const [lo, hi] = reached.get(`${key}.${k}`);
+    near(lo, d.lo, `${key} ${d.name} low`, 0.5);
+    near(hi, d.hi, `${key} ${d.name} high`, 0.5);
+  });
+  // starts from rest, so pressing J does not jump
+  for (const key in rig.joints) Motion.demo(rig, 0)[key].forEach((v) => near(v, 0, key));
+});

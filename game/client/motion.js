@@ -1,26 +1,198 @@
-// Procedural motion: joint angles (degrees, an angle set from Rig.zero) for
-// a pose state { pos, yaw, pitch, speed, stride, air, boost }.
+// Procedural motion: joint angles for a pose state, as an angle set (see
+// rig.js: degrees, one array per joint key, plus `lift`, a root offset in
+// metres). Every result is a smooth function of the state; nothing keeps
+// time except `t` and `stride`.
+//
+// State: { pos, yaw, speed (m/s, horizontal), stride (metres walked on the
+// ground), air (0 grounded .. 1 airborne; the caller ramps it; a boolean
+// counts as 0 or 1), boost (0..1, likewise), and optionally look: { yaw,
+// pitch } (radians, where the character looks relative to its facing),
+// travel: [x, z] (unit horizontal velocity direction in the body frame, +x
+// left, +z front), t (seconds, for idle), vy (vertical speed, m/s) }.
 window.Motion = (() => {
-  const SWING = 35, IDLE_OUT = 12, TUCK = 20, RAISE = 25, LEAN = 25;
-  const STRIDE_PERIOD = 0.9, SWING_FULL_SPEED = 8;
   const RAD = 180 / Math.PI;
+  const STRIDE_LENGTH = 0.9; // metres per step; a gait cycle is two
+  const FULL_SPEED = 8; // m/s at which the gait reaches its full swing
+  const WALK_FROM = 0.2, WALK_FULL = 1.0; // idle → walk blend, m/s
+  const BREATH_PERIOD = 4, BREATH = 1.2; // seconds, degrees
+  const DEMO_SWEEP = 2; // seconds per dof in the range-of-motion demo
 
-  function angles(rig, s, out) {
-    const a = out || window.Rig.zero(rig);
+  const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+  const smoothstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+  const amount = (x) => (x === true ? 1 : clamp01(Number(x) || 0));
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  // Dof indices, in each joint type's order (rig.js TYPES).
+  const TWIST = 0, BEND = 1, SIDE = 2; // waist
+  const YAW = 0, PITCH = 1; // neck, head
+  const FLEX = 0, ABD = 1; // shoulder, hip (wrist: FLEX)
+  const ANKLE_PITCH = 0;
+  const SIDES = ["left", "right"];
+
+  // Writes `v` to dof k of joint `key`, when this rig has that joint.
+  const put = (a, key, k, v) => { if (a[key]) a[key][k] = v; };
+  const add = (a, key, k, v) => { if (a[key]) a[key][k] += v; };
+  const at = (a, key, k) => (a[key] ? a[key][k] : 0);
+
+  function reset(rig, a) {
     for (const key in rig.joints) a[key].fill(0);
     a.lift = 0;
-    const grounded = !s.air;
-    const gait = Math.min(1, s.speed / SWING_FULL_SPEED) * SWING * Math.sin((s.stride * Math.PI) / STRIDE_PERIOD);
-    if (a.torso && s.boost) a.torso[1] = LEAN;
-    if (a.neck) a.neck[1] = (s.pitch * RAD) / 2;
-    if (a.head) a.head[1] = (s.pitch * RAD) / 2;
-    for (const [side, sign] of [["left", 1], ["right", -1]]) {
-      const arm = a[`upper-${side}-arm`], leg = a[`${side}-leg`];
-      if (arm) { arm[0] = grounded ? (sign * gait) / 2 : 0; arm[1] = s.air ? RAISE : IDLE_OUT; }
-      if (leg) leg[0] = grounded ? -sign * gait : TUCK;
-    }
     return a;
   }
 
-  return { angles };
+  // Standing: breathing (the waist and shoulders rise and fall), arms
+  // hanging slightly bent, hands relaxed.
+  function idle(rig, s, a) {
+    reset(rig, a);
+    const breath = Math.sin((2 * Math.PI * (s.t || 0)) / BREATH_PERIOD);
+    put(a, "torso", BEND, -BREATH * breath);
+    for (const side of SIDES) {
+      put(a, `upper-${side}-arm`, ABD, 4 + BREATH * breath);
+      put(a, `lower-${side}-arm`, 0, 8);
+      put(a, `${side}-fingers`, 0, 10);
+    }
+  }
+
+  // Walking and running, by speed and stride. The hip swings about a centre
+  // pushed forward as the swing grows, so the back of the swing stays inside
+  // the hip's 20° extension; the knee folds while its leg swings through and
+  // stays slightly bent under load.
+  function walk(rig, s, a) {
+    reset(rig, a);
+    const run = clamp01(s.speed / FULL_SPEED);
+    const phase = (s.stride * Math.PI) / STRIDE_LENGTH;
+    const swing = 15 + 25 * run, centre = Math.max(0, swing - 18);
+    const kneePeak = 30 + 35 * run, kneeLoad = 10;
+    const armSwing = 10 + 25 * run;
+    SIDES.forEach((side, n) => {
+      const ph = phase + n * Math.PI;
+      put(a, `${side}-leg`, FLEX, centre + swing * Math.sin(ph));
+      // forward swing while cos(ph) > 0; the fold peaks as the thigh comes
+      // through (folding earlier, behind the body, would push the toe into
+      // the floor once the ankle runs out of range)
+      const through = Math.max(0, Math.cos(ph - 0.4));
+      put(a, `${side}-knee`, 0, kneeLoad + (kneePeak - kneeLoad) * through * through);
+      put(a, `upper-${side}-arm`, FLEX, -armSwing * Math.sin(ph));
+      put(a, `upper-${side}-arm`, ABD, 4 + 3 * run);
+      put(a, `lower-${side}-arm`, 0, 15 + 55 * run);
+      put(a, `${side}-fingers`, 0, 20);
+    });
+    const twist = (3 + 5 * run) * Math.sin(phase); // the shoulders turn with the arms
+    const lean = 12 * run;
+    put(a, "torso", TWIST, twist);
+    put(a, "torso", BEND, lean);
+    // the head keeps the gaze level and ahead
+    put(a, "head", PITCH, lean);
+    put(a, "head", YAW, -twist);
+  }
+
+  // Airborne: legs tucked, arms out and bent; rising (vy > 0) tucks a
+  // little more, falling reaches the arms a little higher.
+  function air(rig, s, a) {
+    reset(rig, a);
+    const k = Math.max(-1, Math.min(1, (s.vy || 0) / 7));
+    for (const side of SIDES) {
+      put(a, `${side}-leg`, FLEX, 25 + 5 * k);
+      put(a, `${side}-knee`, 0, 50 + 8 * k);
+      put(a, `upper-${side}-arm`, FLEX, 20 + 8 * k);
+      put(a, `upper-${side}-arm`, ABD, 30 - 8 * k);
+      put(a, `lower-${side}-arm`, 0, 45);
+      put(a, `${side}-fingers`, 0, 20);
+    }
+    put(a, "torso", BEND, 6);
+  }
+
+  // Dash: lean up to 25° toward the travel direction (bend forward or back,
+  // side bend sideways), the right leg trailing straight behind (or reaching
+  // ahead when dashing backward), the leg away from a sideways dash trailing
+  // out; blended in by `b`.
+  function boost(a, travel, b) {
+    if (b <= 0) return;
+    const tx = travel[0], tz = travel[1];
+    const ahead = Math.max(0, tz), behind = Math.max(0, -tz);
+    put(a, "torso", BEND, lerp(at(a, "torso", BEND), 25 * tz, b));
+    put(a, "torso", SIDE, lerp(at(a, "torso", SIDE), -25 * tx, b));
+    put(a, "head", PITCH, lerp(at(a, "head", PITCH), 20 * tz, b));
+    put(a, "right-leg", FLEX, lerp(at(a, "right-leg", FLEX), -18 * ahead + 40 * behind, b));
+    put(a, "right-knee", 0, lerp(at(a, "right-knee", 0), 5, b));
+    put(a, "left-leg", FLEX, lerp(at(a, "left-leg", FLEX), 35 * Math.abs(tz), b));
+    put(a, "left-knee", 0, lerp(at(a, "left-knee", 0), 45 * Math.abs(tz), b));
+    add(a, "left-leg", ABD, 25 * Math.max(0, -tx) * b);
+    add(a, "right-leg", ABD, 25 * Math.max(0, tx) * b);
+    for (const side of SIDES) {
+      put(a, `upper-${side}-arm`, FLEX, lerp(at(a, `upper-${side}-arm`, FLEX), -30 * tz, b));
+      put(a, `upper-${side}-arm`, ABD, lerp(at(a, `upper-${side}-arm`, ABD), 20, b));
+      put(a, `lower-${side}-arm`, 0, lerp(at(a, `lower-${side}-arm`, 0), 30, b));
+    }
+  }
+
+  // How far the hips sink (metres) for a leg at hip flexion h and knee bend
+  // k (degrees), its thigh and shin hanging straight at rest.
+  function sink(rig, side, h, k) {
+    const leg = rig.parts.find((p) => p.id === `${side}-leg`);
+    const shin = rig.bones.find((b) => b.id === `${side}-shin`);
+    const foot = rig.parts.find((p) => p.id === `${side}-foot`);
+    if (!leg || !shin || !foot) return 0;
+    const thigh = -shin.knee[1], lower = shin.knee[1] - foot.pivot[1];
+    return thigh + lower - thigh * Math.cos(h / RAD) - lower * Math.cos((h - k) / RAD);
+  }
+
+  // Joint angles for state `s`, clamped, into `out` (or a new angle set).
+  function angles(rig, s, out) {
+    const Rig = window.Rig;
+    const a = out || Rig.zero(rig);
+    const L = rig.motion || (rig.motion = { walk: Rig.zero(rig), air: Rig.zero(rig) });
+    const wWalk = smoothstep(WALK_FROM, WALK_FULL, s.speed || 0);
+    const wAir = amount(s.air), wBoost = amount(s.boost);
+    idle(rig, s, a);
+    if (wWalk > 0) walk(rig, s, L.walk);
+    if (wAir > 0) air(rig, s, L.air);
+    for (const key in rig.joints) {
+      const v = a[key], w = L.walk[key], f = L.air[key];
+      for (let k = 0; k < v.length; k++) {
+        if (wWalk > 0) v[k] = lerp(v[k], w[k], wWalk);
+        if (wAir > 0) v[k] = lerp(v[k], f[k], wAir);
+      }
+    }
+    boost(a, s.travel || [0, 1], wBoost);
+    // the ankles hold the feet level against the shins (half that in the air)
+    for (const side of SIDES) {
+      const level = at(a, `${side}-knee`, 0) - at(a, `${side}-leg`, FLEX);
+      put(a, `${side}-foot`, ANKLE_PITCH, level * (1 - 0.5 * wAir));
+    }
+    // looking: yaw split head 50%, neck 20%, waist 30%; pitch 60/20/20
+    const look = s.look || { yaw: 0, pitch: 0 };
+    const ly = look.yaw * RAD, lp = look.pitch * RAD;
+    add(a, "head", YAW, 0.5 * ly); add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, 0.3 * ly);
+    add(a, "head", PITCH, 0.6 * lp); add(a, "neck", PITCH, 0.2 * lp); add(a, "torso", BEND, -0.2 * lp);
+    Rig.clamp(rig, a);
+    // on the ground the hips sink with the straighter leg, so it stays planted
+    const drop = Math.min(...SIDES.map((side) => sink(rig, side, at(a, `${side}-leg`, FLEX), at(a, `${side}-knee`, 0))));
+    a.lift = drop > 0 && wAir < 1 ? -(1 - wAir) * drop : 0;
+    return a;
+  }
+
+  // Range of motion, for judging the joints: each dof in turn (both sides
+  // together) swept rest → upper limit → rest → lower limit → rest over
+  // DEMO_SWEEP seconds, everything else straight; repeats.
+  function demo(rig, t, out) {
+    const a = reset(rig, out || window.Rig.zero(rig));
+    const steps = [];
+    for (const key in rig.joints) {
+      if (key.includes("right")) continue;
+      const twin = key.replace("left", "right");
+      rig.joints[key].dofs.forEach((_, k) => steps.push([key, twin, k]));
+    }
+    const n = Math.floor(t / DEMO_SWEEP);
+    const [key, twin, k] = steps[((n % steps.length) + steps.length) % steps.length];
+    const v = Math.sin((2 * Math.PI * (t - n * DEMO_SWEEP)) / DEMO_SWEEP);
+    for (const j of new Set([key, twin])) {
+      if (!a[j]) continue;
+      const d = rig.joints[j].dofs[k];
+      a[j][k] = v >= 0 ? v * d.hi : -v * d.lo;
+    }
+    return window.Rig.clamp(rig, a);
+  }
+
+  return { angles, demo };
 })();

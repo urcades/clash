@@ -21,15 +21,15 @@ const anatomy = ROWS.map(([id, parent, pivot]) => ({ id, parent, pivot }));
 const MM = 20;
 const rig = Rig.build(anatomy, MM);
 const ix = (id) => anatomy.findIndex((p) => p.id === id);
-const calm = { pos: [0, 0, 0], yaw: 0, pitch: 0, speed: 0, stride: 0, air: false, boost: false };
+const calm = { pos: [0, 0, 0], yaw: 0, speed: 0, stride: 0, air: false, boost: false };
 const mat = (m, i) => m.subarray(16 * i, 16 * i + 16);
 const origin = (m, i) => [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
 const rotX = (m, i) => Math.atan2(m[16 * i + 6], m[16 * i + 5]);
 let seed = 7;
 const rnd = (a, b) => { seed = (seed * 1664525 + 1013904223) >>> 0; return a + (b - a) * (seed / 4294967296); };
 const randomState = () => ({
-  pos: [rnd(-20, 20), rnd(0, 5), rnd(-20, 20)], yaw: rnd(-7, 7), pitch: rnd(-1.5, 1.5),
-  speed: rnd(0, 12), stride: rnd(0, 50), air: rnd(0, 1) < 0.3, boost: rnd(0, 1) < 0.3,
+  pos: [rnd(-20, 20), rnd(0, 5), rnd(-20, 20)], yaw: rnd(-7, 7), look: { yaw: rnd(-3, 3), pitch: rnd(-1.5, 1.5) },
+  speed: rnd(0, 12), stride: rnd(0, 50), air: rnd(0, 1) < 0.3, boost: rnd(0, 1) < 0.3, t: rnd(0, 100), vy: rnd(-9, 9),
 });
 
 test("build_orders_parents_first_and_uses_metres", () => {
@@ -59,11 +59,12 @@ test("rest_pose_stands_on_the_floor", () => {
 test("children_stay_attached", () => {
   for (let n = 0; n < 50; n++) {
     const m = Rig.pose(rig, randomState());
-    rig.parts.forEach((p, i) => {
-      if (p.parent === null) return;
-      const want = Mat.transformPoint(mat(m, p.parent), p.pivot);
-      const got = origin(m, i);
-      for (let k = 0; k < 3; k++) assert.ok(Math.abs(want[k] - got[k]) < 1e-4, `${p.id} axis ${k}`);
+    rig.bones.forEach((b, i) => {
+      if (b.parent === null) return;
+      const at = b.knee || rig.parts[i].pivot; // a shin turns about its knee
+      const want = Mat.transformPoint(mat(m, b.parent), at);
+      const got = b.knee ? Mat.transformPoint(mat(m, i), b.knee) : origin(m, i);
+      for (let k = 0; k < 3; k++) assert.ok(Math.abs(want[k] - got[k]) < 1e-4, `${b.id} axis ${k}`);
     });
   }
 });
@@ -101,7 +102,7 @@ test("build_rejects_an_unknown_parent", () => {
 });
 
 test("pitch_looks_up", () => {
-  const m = Rig.pose(rig, { ...calm, pitch: 0.5 });
+  const m = Rig.pose(rig, { ...calm, look: { yaw: 0, pitch: 0.5 } });
   const fwd = Mat.transformPoint(mat(m, ix("head")), [0, 0, 1]);
   const o = origin(m, ix("head"));
   assert.ok(fwd[1] - o[1] > 0.4, "forward vector of the head points up");
@@ -117,7 +118,7 @@ test("legs_alternate", () => {
 });
 
 test("all_matrices_are_finite", () => {
-  for (let n = 0; n < 200; n++) {
+  for (let n = 0; n < 500; n++) {
     const m = Rig.pose(rig, randomState());
     for (const v of m) assert.ok(Number.isFinite(v));
   }
