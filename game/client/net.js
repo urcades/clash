@@ -1,7 +1,9 @@
 // The WebSocket protocol. Text frames are `<kind>\n<body>`: `anatomy` (JSON),
-// `scale` (millimetres per voxel), `tuning` (`<key> <value>` lines), `error`. Binary frames are little-endian:
-// kind u8 (1 snapshot, 2 changes), body u32, count u32, then `count` voxels
-// of 6 bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed).
+// `scale` (millimetres per voxel), `tuning` (`<key> <value>` lines), `arms`
+// (JSON: `{"weapons": {id: row}, "attacks": {"weapon/attack": row}}`),
+// `error`. Binary frames are little-endian: kind u8 (1 snapshot, 2
+// changes), body u32, count u32, then `count` voxels of 6 bytes: part u8,
+// x i8, y i8, z i8, tissue u8, state u8 (255 removed).
 window.Net = (() => {
   const HEADER = 9, VOXEL = 6, REMOVED = 255;
 
@@ -23,6 +25,13 @@ window.Net = (() => {
         if (name && Number.isFinite(Number(value))) values.set(name, Number(value));
       }
       return { type: "tuning", values };
+    }
+    if (kind === "arms") {
+      let arms;
+      try { arms = JSON.parse(rest); } catch { return null; }
+      const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+      if (!isObj(arms) || !isObj(arms.weapons) || !isObj(arms.attacks)) return null;
+      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks };
     }
     if (kind === "error") return { type: "error", message: rest };
     return null;

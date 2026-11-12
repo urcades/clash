@@ -54,3 +54,17 @@ test("decodes_scale", () => {
     assert.equal(Net.decode(bad), null, bad);
   }
 });
+
+test("decodes_arms", () => {
+  const body = '{"weapons":{"broadsword":{"contact":"edged","grip_mm":120,"blade_mm":900,"half_thickness_mm":10,"contact_area":45}},'
+    + '"attacks":{"broadsword/light":{"base_momentum":90,"windup_ms":180,"active_ms":160,"recover_ms":260},'
+    + '"broadsword/heavy":{"base_momentum":150,"windup_ms":420,"active_ms":200,"recover_ms":480}}}';
+  const m = Net.decode(`arms\n${body}`);
+  assert.equal(m.type, "arms");
+  assert.deepEqual(m.weapons.broadsword, { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 10, contact_area: 45 });
+  assert.deepEqual(Object.keys(m.attacks), ["broadsword/light", "broadsword/heavy"]);
+  assert.equal(m.attacks["broadsword/heavy"].windup_ms, 420);
+  for (const bad of ["arms\n{", "arms\n", "arms", "arms\n[]", 'arms\n{"weapons":{}}', "arms\nnull"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
