@@ -16,6 +16,10 @@ window.Motion = (() => {
   const WALK_FROM = 0.2, WALK_FULL = 1.0; // idle → walk blend, m/s
   const BREATH_PERIOD = 4, BREATH = 1.2; // seconds, degrees
   const DEMO_SWEEP = 2; // seconds per dof in the range-of-motion demo
+  // First-person eye: a dip once per step while moving on the ground, at
+  // most this deep (metres). The eye takes nothing else from the pose (no
+  // lean, twist or hip sink), so the view stays steady.
+  const EYE_BOB = 0.02;
 
   const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
   const smoothstep = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
@@ -164,7 +168,13 @@ window.Motion = (() => {
     for (const key in rig.joints) {
       if (key.includes("right")) continue;
       const twin = key.replace("left", "right");
-      rig.joints[key].dofs.forEach((_, k) => steps.push({ keys: twin === key ? [key] : [key, twin], k }));
+      // legs take turns (left, then right) so one always stands; the arms
+      // and the trunk sweep together
+      const legs = /-(leg|knee|foot)$/.test(key) && twin !== key;
+      rig.joints[key].dofs.forEach((_, k) => {
+        if (legs) steps.push({ keys: [key], k }, { keys: [twin], k });
+        else steps.push({ keys: twin === key ? [key] : [key, twin], k });
+      });
     }
     return (rig.motion = { walk: Rig.zero(rig), air: Rig.zero(rig), legs: legs(rig), steps });
   }
@@ -207,8 +217,8 @@ window.Motion = (() => {
     return a;
   }
 
-  // Range of motion, for judging the joints: each dof in turn (both sides
-  // together) swept rest → upper limit → rest → lower limit → rest over
+  // Range of motion, for judging the joints: each dof in turn (arms both
+  // sides together, legs one side at a time) swept rest → upper limit → rest → lower limit → rest over
   // DEMO_SWEEP seconds, everything else straight; repeats.
   function demo(rig, t, out) {
     const a = reset(rig, out || window.Rig.zero(rig));
@@ -224,5 +234,16 @@ window.Motion = (() => {
     return window.Rig.clamp(rig, a);
   }
 
-  return { angles, demo };
+  // Vertical offset of the first-person eye (metres, ≤ 0): a dip of up to
+  // EYE_BOB at each footfall, scaled by the walk blend and by speed, none in
+  // the air. Smooth in every input.
+  function eyeBob(s) {
+    const ground = 1 - amount(s.air);
+    const w = smoothstep(WALK_FROM, WALK_FULL, s.speed || 0) * clamp01((s.speed || 0) / FULL_SPEED) * ground;
+    if (w <= 0) return 0;
+    const phase = ((s.stride || 0) * Math.PI) / STRIDE_LENGTH;
+    return -EYE_BOB * w * (0.5 - 0.5 * Math.cos(2 * phase));
+  }
+
+  return { angles, demo, eyeBob };
 })();

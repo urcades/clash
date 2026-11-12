@@ -193,6 +193,38 @@ test("demo_sweeps_every_joint_within_its_limits", () => {
     near(lo, d.lo, `${key} ${d.name} low`, 0.5);
     near(hi, d.hi, `${key} ${d.name} high`, 0.5);
   });
+  // the legs take turns, so one always stands
+  for (let t = 0; t <= 120; t += 0.02) {
+    const a = Motion.demo(rig, t);
+    assert.ok(!(get(a, "left-leg", "flex") > 30 && get(a, "right-leg", "flex") > 30), `both hips up at ${t}`);
+    assert.ok(!(get(a, "left-knee", "bend") > 30 && get(a, "right-knee", "bend") > 30), `both knees bent at ${t}`);
+  }
   // starts from rest, so pressing J does not jump
   for (const key in rig.joints) Motion.demo(rig, 0)[key].forEach((v) => near(v, 0, key));
+});
+
+test("first_person_eye_bobs_only_a_little_and_only_on_the_ground", () => {
+  near(Motion.eyeBob({ ...idle }), 0, "idle");
+  near(Motion.eyeBob({ ...idle, t: 3.3 }), 0, "idle, breathing");
+  let worst = 0, moved = 0;
+  for (let st = 0; st < CYCLE; st += 0.01) {
+    worst = Math.max(worst, Math.abs(Motion.eyeBob({ ...idle, speed: 12, stride: st })));
+    moved = Math.max(moved, Math.abs(Motion.eyeBob({ ...idle, speed: 8, stride: st })));
+    near(Motion.eyeBob({ ...idle, speed: 8, stride: st, air: 1 }), 0, "in the air");
+  }
+  assert.ok(worst <= 0.02, `sprint bob ${worst}`);
+  assert.ok(moved > 0.01, `running bobs (${moved})`);
+  // continuous through the idle/walk blend and take-off
+  let prev = null;
+  for (let v = 0; v <= 2; v += 0.005) {
+    const b = Motion.eyeBob({ ...idle, speed: v, stride: 0.45 });
+    if (prev !== null) assert.ok(Math.abs(b - prev) < 0.001, `jump at ${v}`);
+    prev = b;
+  }
+  prev = null;
+  for (let f = 0; f <= 1; f += 0.01) {
+    const b = Motion.eyeBob({ ...idle, speed: 8, stride: 0.45, air: f });
+    if (prev !== null) assert.ok(Math.abs(b - prev) < 0.001, `jump at air ${f}`);
+    prev = b;
+  }
 });

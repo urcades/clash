@@ -197,13 +197,16 @@
     }
 
     const bodies = [];
-    // Until the anatomy frame arrives there is no rig, so no head to follow:
-    // the camera sits at the player's standing eye height.
+    // The player's standing eye height; third person follows the head once
+    // the rig is known.
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
     if (rig) {
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
       const bones = Rig.pose(rig, posePlayer(pos, dt, t));
-      if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
+      // Third person looks at the head; first person keeps the steady
+      // standing eye, with only a small footfall bob.
+      if (!input.third) eye[1] += Motion.eyeBob(playerPose);
+      else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) bodies.push({ id: PLAYER, bones, rest, hide: input.third ? new Set() : firstPersonHide });
       if (sets.has(CLONE)) {
         let cloneBones;

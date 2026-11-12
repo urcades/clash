@@ -324,4 +324,14 @@ test("rest_origins_let_blended_voxels_keep_their_rest_place", () => {
   const bent = Rig.matrices(rig, root, a);
   const atCut = [0, 0, 0]; // the elbow pivot, in the forearm's frame
   close(skinned(bent, rest, ix("lower-left-arm"), ix("upper-left-arm"), 0.5, atCut), origin(bent, ix("lower-left-arm")), 1e-6, "pivot stays");
+  // off the axis: a voxel 3 cells below the elbow, weight w toward the upper
+  // arm, lands on the weighted mix of where each bone alone would carry it
+  const below = [0, -3 * MM / 1000, 0], w = 0.3;
+  const lower = Mat.transformPoint(mat(bent, ix("lower-left-arm")), below);
+  const inBody = restOrigin(ix("lower-left-arm")).map((v, k) => v + below[k]);
+  const upperFrame = inBody.map((v, k) => v - restOrigin(ix("upper-left-arm"))[k]);
+  const upper = Mat.transformPoint(mat(bent, ix("upper-left-arm")), upperFrame);
+  close(skinned(bent, rest, ix("lower-left-arm"), ix("upper-left-arm"), w, below),
+    lower.map((v, k) => (1 - w) * v + w * upper[k]), 1e-5, "off-axis blend");
+  assert.ok(Math.hypot(...lower.map((v, k) => v - upper[k])) > 0.05, "the two bones disagree here");
 });

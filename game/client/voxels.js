@@ -226,13 +226,18 @@ window.Voxels = (() => {
     const { grid, cell, faces } = space;
     // Voxels touching another bone, as (voxel, that bone) pairs: the seeds.
     const edgeAt = [], edgeTo = [];
+    const seen = new Int16Array(faces.length); // bones already paired with voxel i
     for (let i = 0; i < n; i++) {
-      const seen = [];
+      let count = 0;
       for (const d of faces) {
         const g = grid[cell[i] + d];
         if (g === 0) continue;
         const b = bone[g - 1];
-        if (b !== bone[i] && !seen.includes(b)) { seen.push(b); edgeAt.push(i); edgeTo.push(b); }
+        if (b === bone[i]) continue;
+        let known = false;
+        for (let c = 0; c < count; c++) if (seen[c] === b) known = true;
+        if (known) continue;
+        seen[count++] = b; edgeAt.push(i); edgeTo.push(b);
       }
     }
     const depth = new Uint8Array(n), stamp = new Int32Array(n), queue = new Int32Array(n);

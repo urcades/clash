@@ -280,7 +280,7 @@ test("rebuild_is_fast_enough", () => {
     for (let i = 0; i < runs; i++) r = Voxels.exposed(set, origins, skin);
     const ms = (performance.now() - start) / runs;
     console.log(`# ${mm} mm figure: ${set.voxels.size} voxels, ${r.count - r.caps} exposed, ${r.caps} caps, ${r.weights.filter((w) => w > 0).length} blended, ${ms.toFixed(1)} ms per rebuild`);
-    assert.ok(ms < 250, `${ms} ms`);
+    assert.ok(ms < 80, `${ms} ms (budget 30 ms on the real body)`);
   }
 });
 
