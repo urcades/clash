@@ -280,3 +280,86 @@ test("rebuild_is_fast_enough", () => {
     assert.ok(ms < 250, `${ms} ms`);
   }
 });
+
+// --- soft skinning: a second bone and a weight per instance ---
+
+// The formula from the brief: s = k - 0.5 for a voxel k layers from the cut.
+const weightAt = (k, R) => Math.max(0, Math.min(0.5, 0.5 - (k - 0.5) / (2 * R)));
+
+// A 5×5×40 bar along y, split at y = 20 into part 0 (below) and part 1.
+function bar() {
+  const origins = [[0, 0, 0], [0, 20, 0]];
+  const set = Voxels.create();
+  fill(set, origins, [0, 5, 0, 40, 0, 5], (x, y) => (y < 20 ? 0 : 1));
+  const skin = { parent: Int16Array.from([-1, 0]), radius: Float32Array.from([0, 4]), splits: [] };
+  return { set, origins, skin };
+}
+const bodyY = (r, i, origins) => r.positions[3 * i + 1] + origins[r.parts[i]][1];
+
+test("bar_weights_follow_the_formula_and_are_symmetric", () => {
+  const { set, origins, skin } = bar();
+  const r = Voxels.exposed(set, origins, skin);
+  assert.equal(r.bones.length, r.count);
+  assert.equal(r.bones2.length, r.count);
+  assert.equal(r.weights.length, r.count);
+  const byLayer = new Map();
+  for (let i = 0; i < r.count; i++) {
+    const y = bodyY(r, i, origins), part = r.parts[i];
+    const k = part === 0 ? 20 - y : y - 19; // layers from the cut, 1 adjacent
+    const w = weightAt(k, 4);
+    assert.equal(r.bones[i], part);
+    assert.equal(r.weights[i], Math.round(w * 255), `part ${part} y ${y}`);
+    assert.equal(r.bones2[i], w > 0 ? 1 - part : part, `part ${part} y ${y}`);
+    byLayer.set(`${part}:${k}`, r.weights[i]);
+  }
+  assert.equal(weightAt(1, 4), 0.4375);
+  for (let k = 1; k <= 6; k++) assert.equal(byLayer.get(`0:${k}`), byLayer.get(`1:${k}`), `symmetric at ${k}`);
+  for (let k = 1; k < 6; k++) assert.ok(byLayer.get(`0:${k}`) >= byLayer.get(`0:${k + 1}`), "monotonic");
+  assert.equal(byLayer.get("0:5"), 0, "0 once s ≥ R");
+  // caps on the cut blend the same way
+  assert.ok(r.caps > 0);
+  for (let i = r.count - r.caps; i < r.count; i++) {
+    assert.equal(r.weights[i], Math.round(0.4375 * 255));
+    assert.equal(r.bones2[i], 1 - r.parts[i]);
+  }
+});
+
+test("without_skin_every_voxel_has_one_bone", () => {
+  const { set, origins } = bar();
+  for (const r of [Voxels.exposed(set, origins), Voxels.exposed(set)]) {
+    assert.deepEqual(Array.from(r.bones), Array.from(r.parts));
+    assert.deepEqual(Array.from(r.bones2), Array.from(r.parts));
+    assert.ok(r.weights.every((w) => w === 0));
+  }
+});
+
+test("a_split_gives_the_voxels_below_a_plane_their_own_bone", () => {
+  // part 0 the hips, part 1 a leg hanging 30 layers from its pivot; bone 2 is
+  // the shin, taking the leg's voxels below y = -9.5 (part cells).
+  const origins = [[0, 40, 0], [0, 35, 0]];
+  const set = Voxels.create();
+  fill(set, origins, [0, 3, 6, 41, 0, 3], (x, y) => (y >= 36 ? 0 : 1));
+  const skin = {
+    parent: Int16Array.from([-1, 0, 1]), radius: Float32Array.from([0, 2, 3]),
+    splits: [{ part: 1, bone: 2, below: -9.5 }],
+  };
+  const r = Voxels.exposed(set, origins, skin);
+  let seen = 0;
+  for (let i = 0; i < r.count; i++) {
+    if (r.parts[i] !== 1) continue;
+    const y = r.positions[3 * i + 1];
+    if (y < -9.5) {
+      assert.equal(r.bones[i], 2, `leg cell y ${y} is shin`);
+      const k = -9 - y; // 1 for the layer just below the plane
+      assert.equal(r.weights[i], Math.round(weightAt(k, 3) * 255), `y ${y}`);
+      if (k <= 3) { assert.equal(r.bones2[i], 1); seen++; }
+    } else {
+      assert.equal(r.bones[i], 1, `leg cell y ${y} is thigh`);
+      const kKnee = y + 10, kHip = 1 - y; // layers to the shin and to the hips
+      const want = Math.max(weightAt(kKnee, 3), weightAt(kHip, 2));
+      assert.equal(r.weights[i], Math.round(want * 255), `y ${y}`);
+      assert.equal(r.bones2[i], want === 0 ? 1 : kKnee < 4 ? 2 : 0, `y ${y}`);
+    }
+  }
+  assert.ok(seen > 0);
+});

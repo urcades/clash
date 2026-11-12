@@ -26,7 +26,9 @@
   const player = Move.make([0, 0, -4]);
   const clonePose = { pos: [0, 0, 4], yaw: 0, pitch: 0, speed: 0, stride: 0, air: false, boost: false };
 
-  let rig = null, head = -1, firstPersonHide = new Set();
+  // The rig and its skinning description wait for both `scale` and
+  // `anatomy` (the knees snap to voxel layers).
+  let rig = null, skin = null, head = -1, firstPersonHide = new Set();
   const sets = new Map(); // body id → voxel set, once its snapshot has come
   // Rest-pose part origins in body space (`Voxels.origins`), known once both
   // `scale` and `anatomy` have come; null if the pivots are off the grid, in
@@ -40,6 +42,11 @@
   };
   function placeParts() {
     if (voxelMm === null || anatomyParts === null) return;
+    rig = Rig.build(anatomyParts, voxelMm);
+    skin = Rig.skin(rig, voxelMm);
+    const index = (id) => rig.parts.findIndex((p) => p.id === id);
+    head = index("head");
+    firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
     try {
       origins = Voxels.origins(anatomyParts, voxelMm);
     } catch (e) {
@@ -60,10 +67,6 @@
       placeParts();
     },
     anatomy(msg) {
-      rig = Rig.build(msg.parts);
-      const index = (id) => rig.parts.findIndex((p) => p.id === id);
-      head = index("head");
-      firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
       anatomyParts = msg.parts;
       placeParts();
     },
@@ -130,7 +133,7 @@
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
         try {
-          Render.setBody(renderer, id, Voxels.exposed(set, origins));
+          Render.setBody(renderer, id, Voxels.exposed(set, origins, skin));
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change

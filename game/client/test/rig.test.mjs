@@ -283,3 +283,17 @@ test("positive_angles_follow_the_stated_directions", () => {
   const ahead = Mat.transformPoint(mat(m, ix("head")), [0, 0, 1]);
   assert.ok(ahead[1] - origin(m, ix("head"))[1] > 0.4);
 });
+
+test("skin_describes_bones_radii_and_knee_splits_in_voxels", () => {
+  const s = Rig.skin(rig, MM);
+  assert.equal(s.parent.length, 18);
+  assert.equal(s.parent[ix("hips")], -1);
+  assert.equal(s.parent[ix("left-foot")], shin("left"));
+  assert.equal(s.parent[shin("left")], ix("left-leg"));
+  assert.equal(s.radius[ix("torso")], 100 / MM);
+  assert.equal(s.radius[ix("left-leg")], 80 / MM);
+  assert.equal(s.radius[shin("right")], 60 / MM);
+  assert.equal(s.radius[ix("left-fingers")], 20 / MM);
+  assert.deepEqual(s.splits.map((sp) => [sp.part, sp.bone]), [[ix("left-leg"), 16], [ix("right-leg"), 17]]);
+  for (const sp of s.splits) assert.equal(sp.below, (rig.bones[sp.bone].knee[1] * 1000) / MM);
+});

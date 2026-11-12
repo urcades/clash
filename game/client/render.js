@@ -3,13 +3,16 @@
 //
 // `setBody(r, id, exposed)` uploads a body's instances (`Voxels.exposed`:
 // parts Uint8Array, positions Int8Array × 3, colors Uint8Array × 3, normals
-// Int8Array × 3 (smooth, ×127, part rest frame), ao Uint8Array).
+// Int8Array × 3 (smooth, ×127, part rest frame), ao Uint8Array, and the skin:
+// bones, bones2 and weights Uint8Array).
 // `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, hide }] }`,
-// `bones` 16 column-major mat4s (Float32Array(256)) and `hide` a Set of part
-// indices not to draw. Bodies with no instances uploaded are skipped.
+// `bones` up to 18 column-major mat4s (Float32Array(16 × 18): the 16 parts,
+// then the two shins) and `hide` a Set of part indices not to draw. Bodies
+// with no instances uploaded are skipped.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
+  const BONES = 18;
 
   const VOXEL_VS = `#version 300 es
 layout(location = 0) in vec3 aCorner;
@@ -19,8 +22,11 @@ layout(location = 3) in vec3 aCell;
 layout(location = 4) in vec3 aColor;
 layout(location = 5) in vec3 aSmooth;
 layout(location = 6) in float aAo;
+layout(location = 7) in uint aBone;
+layout(location = 8) in uint aBone2;
+layout(location = 9) in float aWeight;
 uniform mat4 uViewProj;
-uniform mat4 uBones[16];
+uniform mat4 uBones[${BONES}];
 uniform uint uHide;
 uniform float uVoxel;
 out vec3 vNormal;
@@ -37,8 +43,11 @@ void main() {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  mat4 bone = uBones[int(part)];
-  // bones are rotation + translation, so mat3(bone) rotates normals
+  // soft skinning: a blend of two bones' matrices (linear blend; near a
+  // joint the blend is not quite a rotation, which the fragment shader's
+  // normalising absorbs)
+  float w = aWeight;
+  mat4 bone = uBones[min(aBone, ${BONES - 1}u)] * (1.0 - w) + uBones[min(aBone2, ${BONES - 1}u)] * w;
   vNormal = mat3(bone) * aNormal;
   vSmooth = mat3(bone) * aSmooth;
   gl_Position = uViewProj * bone * vec4((aCell + aCorner) * uVoxel, 1.0);
@@ -224,7 +233,8 @@ void main() {
   }
 
   // Instance buffer layout for n voxels: parts (n bytes), positions (3n),
-  // colours (3n), smooth normals (3n), ao (n).
+  // colours (3n), smooth normals (3n), ao (n), bones (n), bones2 (n),
+  // weights (n).
   function setBody(r, id, exposed) {
     if (r.failed) return;
     const gl = r.gl, n = exposed.count;
@@ -237,19 +247,22 @@ void main() {
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      for (const loc of [2, 3, 4, 5, 6]) {
+      for (const loc of [2, 3, 4, 5, 6, 7, 8, 9]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribDivisor(loc, 1);
       }
       r.bodies.set(id, body);
     }
     const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
-    const data = new Uint8Array(11 * n);
+    const data = new Uint8Array(14 * n);
     data.set(exposed.parts, 0);
     data.set(bytes(exposed.positions), n);
     data.set(exposed.colors, 4 * n);
     data.set(bytes(exposed.normals), 7 * n);
     data.set(exposed.ao, 10 * n);
+    data.set(exposed.bones, 11 * n);
+    data.set(exposed.bones2, 12 * n);
+    data.set(exposed.weights, 13 * n);
     gl.bindVertexArray(body.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
@@ -258,6 +271,9 @@ void main() {
     gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, true, 3, 4 * n);
     gl.vertexAttribPointer(5, 3, gl.BYTE, true, 3, 7 * n);
     gl.vertexAttribPointer(6, 1, gl.UNSIGNED_BYTE, true, 1, 10 * n);
+    gl.vertexAttribIPointer(7, 1, gl.UNSIGNED_BYTE, 1, 11 * n);
+    gl.vertexAttribIPointer(8, 1, gl.UNSIGNED_BYTE, 1, 12 * n);
+    gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 13 * n);
     gl.bindVertexArray(null);
     body.count = n;
   }
@@ -294,7 +310,7 @@ void main() {
       if (!body || body.count === 0) continue;
       let mask = 0;
       if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
-      gl.uniformMatrix4fv(r.voxel.bones, false, b.bones);
+      gl.uniformMatrix4fv(r.voxel.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
       gl.uniform1ui(r.voxel.hide, mask >>> 0);
       gl.bindVertexArray(body.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);

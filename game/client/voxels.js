@@ -77,8 +77,20 @@ window.Voxels = (() => {
   // parts are placed in rest-pose body space and hide each other; voxels on
   // a cut between parts that a rotating limb could reveal come last, as
   // `caps` instances. Without it each part stands alone (and caps is 0).
-  // Clears `dirty`.
-  function exposed(set, origins) {
+  //
+  // Skinning: `bones` (first bone), `bones2` (second bone) and `weights`
+  // (weight of the second, × 255). Without `skin` the bone is the part and
+  // the weight 0. `skin` (from Rig.skin) is { parent, radius, splits }: per
+  // bone its parent bone (-1 for the root) and the blend radius in voxels of
+  // the joint between them; each split { part, bone, below } gives `bone`
+  // that part's voxels whose cell y is below `below`. With origins, a voxel
+  // of bone P within the radius of a joint to bone Q (parent or child) blends
+  // toward Q: k is the voxel's breadth-first distance in voxels to the
+  // nearest voxel of Q, walking through P's voxels; s = k − 0.5 is its
+  // distance from the cut, and w = clamp(0.5 − s / 2R, 0, 0.5), so both
+  // sides meet at 0.5 on the cut and stop blending at R. The strongest
+  // joint wins. Caps blend the same way. Clears `dirty`.
+  function exposed(set, origins, skin) {
     const all = Array.from(set.voxels.values());
     let groups = [all];
     if (!origins) {
@@ -90,13 +102,15 @@ window.Voxels = (() => {
       groups = Array.from(byPart.values());
     }
     const shown = [], caps = [];
-    for (const group of groups) surface(group, origins, shown, caps);
+    for (const group of groups) surface(group, origins, skin, shown, caps);
     const out = shown.concat(caps), n = out.length;
     const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
     const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
+    const bones = new Uint8Array(n), bones2 = new Uint8Array(n), weights = new Uint8Array(n);
     out.forEach((s, i) => {
       const v = s.voxel;
       parts[i] = v.part;
+      bones[i] = s.bone; bones2[i] = s.bone2; weights[i] = Math.round(s.w * 255);
       positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;
       // An intact joint never shows its inside, so caps wear skin. Stage 2
       // (detached parts) will need the real tissue colours on cut surfaces.
@@ -108,13 +122,14 @@ window.Voxels = (() => {
       ao[i] = s.ao;
     });
     set.dirty = false;
-    return { count: n, caps: caps.length, parts, positions, colors, normals, ao };
+    return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights };
   }
 
   // Classifies the voxels of one space (the whole body, or one part) on a
   // dense grid over their bounding box, padded so every neighbourhood lookup
-  // stays inside it. Pushes `{ voxel, cap, normal, ao }` to shown or caps.
-  function surface(group, origins, shown, caps) {
+  // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
+  // shown or caps.
+  function surface(group, origins, skin, shown, caps) {
     if (group.length === 0) return;
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
@@ -167,9 +182,10 @@ window.Voxels = (() => {
       const open = cells === 0 ? 1 : empty / cells;
       return Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
     };
+    const { bone, bone2, w } = weigh(group, skin, origins ? { grid, cell, faces } : null);
     const shade = (i, part, cap) => {
       const nrm = normal(cell[i], part);
-      return { voxel: group[i], cap, normal: nrm, ao: openness(cell[i], nrm, part) };
+      return { voxel: group[i], cap, normal: nrm, ao: openness(cell[i], nrm, part), bone: bone[i], bone2: bone2[i], w: w[i] };
     };
 
     const isExposed = new Uint8Array(sx * sy * sz);
@@ -193,6 +209,66 @@ window.Voxels = (() => {
     for (const i of boundary) {
       if (near.some((d) => isExposed[cell[i] + d])) caps.push(shade(i, group[i].part, true));
     }
+  }
+
+  // Bones and blend weights for the voxels of `group` (see `exposed`).
+  // `space` is the dense grid of body mode, or null (no blending).
+  function weigh(group, skin, space) {
+    const n = group.length;
+    const bone = new Uint8Array(n), w = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = group[i];
+      bone[i] = v.part;
+      if (skin) for (const sp of skin.splits) if (v.part === sp.part && v.y < sp.below) bone[i] = sp.bone;
+    }
+    const bone2 = bone.slice();
+    if (!skin || !space) return { bone, bone2, w };
+    const { grid, cell, faces } = space;
+    // Voxels touching another bone, as (voxel, that bone) pairs: the seeds.
+    const edgeAt = [], edgeTo = [];
+    for (let i = 0; i < n; i++) {
+      const seen = [];
+      for (const d of faces) {
+        const g = grid[cell[i] + d];
+        if (g === 0) continue;
+        const b = bone[g - 1];
+        if (b !== bone[i] && !seen.includes(b)) { seen.push(b); edgeAt.push(i); edgeTo.push(b); }
+      }
+    }
+    const depth = new Uint8Array(n), stamp = new Int32Array(n), queue = new Int32Array(n);
+    let round = 0;
+    // Spreads from bone `from` into the voxels of bone `into`, up to the last
+    // depth with a positive weight, keeping each voxel's strongest blend.
+    const spread = (from, into, R) => {
+      const kmax = Math.ceil(R + 0.5) - 1;
+      if (kmax < 1) return;
+      round++;
+      let head = 0, tail = 0;
+      for (let e = 0; e < edgeAt.length; e++) {
+        const i = edgeAt[e];
+        if (edgeTo[e] === from && bone[i] === into && stamp[i] !== round) {
+          stamp[i] = round; depth[i] = 1; queue[tail++] = i;
+        }
+      }
+      while (head < tail) {
+        const i = queue[head++], k = depth[i];
+        const wk = 0.5 - (k - 0.5) / (2 * R);
+        if (wk > w[i]) { w[i] = wk; bone2[i] = from; }
+        if (k >= kmax) continue;
+        for (const d of faces) {
+          const g = grid[cell[i] + d] - 1;
+          if (g < 0 || bone[g] !== into || stamp[g] === round) continue;
+          stamp[g] = round; depth[g] = k + 1; queue[tail++] = g;
+        }
+      }
+    };
+    for (let j = 0; j < skin.parent.length; j++) {
+      const p = skin.parent[j], R = skin.radius[j];
+      if (p < 0 || !(R > 0)) continue;
+      spread(p, j, R);
+      spread(j, p, R);
+    }
+    return { bone, bone2, w };
   }
 
   return { create, put, remove, origins, exposed, COLORS };
