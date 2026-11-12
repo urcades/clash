@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js"]);
-const { Mat, Rig } = window;
+load(["mat.js", "rig.js", "movement.js"]);
+const { Mat, Rig, Move } = window;
 
 // The server's anatomy message, as `anatomy_json()` sends it: `parent` is the
 // parent's id (null for the root), pivots in millimetres.
@@ -68,12 +68,34 @@ test("children_stay_attached", () => {
 
 test("yaw_turns_the_body", () => {
   const at = (yaw) => origin(Rig.pose(rig, { ...calm, yaw }), ix("upper-left-arm"));
+  // Yaw 0 faces -z, so the body's left (+x in the anatomy) is world -x.
   const a = at(0);
-  assert.ok(Math.abs(a[0] - 0.225) < 1e-5 && Math.abs(a[2]) < 1e-5);
-  // A right-handed turn about +y takes +x to -z.
+  assert.ok(Math.abs(a[0] + 0.225) < 1e-5 && Math.abs(a[2]) < 1e-5, `at ${a}`);
+  // A positive yaw turns left: the front goes from -z to -x, the left arm from -x to +z.
   const b = at(Math.PI / 2);
-  assert.ok(Math.abs(b[0]) < 1e-5 && Math.abs(b[2] + 0.225) < 1e-5, `at ${b}`);
+  assert.ok(Math.abs(b[0]) < 1e-5 && Math.abs(b[2] - 0.225) < 1e-5, `at ${b}`);
   assert.ok(Math.abs(b[1] - a[1]) < 1e-5);
+});
+
+test("body_faces_where_it_moves", () => {
+  const floor = { hits: (p) => p[1] < 0, autohop: true };
+  for (const yaw of [0, 0.7, Math.PI / 2, 2.5, -1.2, 4]) {
+    const s = Move.make([0, 0, 0]);
+    for (let t = 0; t < 1000; t += Move.C.TICK * 1000) {
+      Move.advance(s, Move.C.TICK * 1000, () => ({ yaw, fwd: 1, side: 0, jump: false, boost: null }), floor);
+    }
+    const len = Math.hypot(s.p[0], s.p[2]);
+    assert.ok(len > 1, `moved ${len}`);
+    const root = Rig.pose(rig, { ...calm, yaw }).subarray(16 * ix("hips"), 16 * ix("hips") + 16);
+    const o = Mat.transformPoint(root, [0, 0, 0]);
+    const f = Mat.transformPoint(root, [0, 0, 1]);
+    assert.ok(Math.abs(f[0] - o[0] - s.p[0] / len) < 1e-3, `yaw ${yaw} x`);
+    assert.ok(Math.abs(f[2] - o[2] - s.p[2] / len) < 1e-3, `yaw ${yaw} z`);
+  }
+});
+
+test("build_rejects_an_unknown_parent", () => {
+  assert.throws(() => Rig.build([{ id: "arm", parent: "nope", pivot: [0, 0, 0] }]), /arm/);
 });
 
 test("pitch_looks_up", () => {

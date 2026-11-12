@@ -56,12 +56,12 @@ window.Input = (() => {
 
   function attach(i, canvas) {
     const now = () => performance.now();
-    const unlocked = () => document.pointerLockElement !== canvas;
+    const isLocked = () => document.pointerLockElement === canvas;
     canvas.addEventListener("click", () => {
-      if (!i.panel && unlocked()) canvas.requestPointerLock();
+      if (!i.panel && !isLocked()) canvas.requestPointerLock();
     });
     document.addEventListener("pointerlockchange", () => {
-      i.locked = !unlocked();
+      i.locked = isLocked();
       if (!i.locked) releaseAll(i);
     });
     window.addEventListener("blur", () => releaseAll(i));
@@ -72,7 +72,7 @@ window.Input = (() => {
       // While the panel is open, keys belong to its fields.
       if (i.panel && e.code !== "Backquote") return;
       keyDown(i, e.code, now(), e.repeat);
-      if (i.panel && !unlocked()) document.exitPointerLock();
+      if (i.panel && isLocked()) document.exitPointerLock();
       if (MOVE_KEYS.has(e.code) || e.code === "Space") e.preventDefault();
     });
     window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
