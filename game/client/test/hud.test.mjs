@@ -43,16 +43,35 @@ const without = (bits, ...ix) => ix.reduce((b, i) => b & ~(1 << i), bits);
 
 test("conditions_name_what_is_lost", () => {
   assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES), []);
-  const hand = Hud.conditions(without(ALL_PARTS, 6), without(ALL_CAPS, GRASP_LEFT), NAMES);
-  assert.ok(hand.includes("cannot grasp (left)"), JSON.stringify(hand));
-  assert.ok(hand.includes("left hand useless"), JSON.stringify(hand));
+  // one arm injury: the capability, and the highest part that does not work
+  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 5, 6, 7), without(ALL_CAPS, GRASP_LEFT), NAMES),
+    ["cannot grasp (left)", "left forearm disabled"]);
+  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 4, 5, 6, 7), without(ALL_CAPS, GRASP_LEFT), NAMES),
+    ["cannot grasp (left)", "left upper arm disabled"]);
+  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 13), without(ALL_CAPS, STAND_LEFT), NAMES),
+    ["cannot stand (left)", "left foot disabled"]);
+  // trunk and head parts are damaged, never useless, on a living body
+  const trunk = Hud.conditions(without(ALL_PARTS, 0, 2, 3), ALL_CAPS, NAMES);
+  assert.deepEqual(trunk, ["head damaged", "torso damaged", "hips damaged"]);
+  assert.ok(!trunk.some((l) => /useless|disabled/.test(l)));
+  // dead says it all
   assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, ALIVE), NAMES), ["dead"]);
   assert.deepEqual(Hud.conditions(without(ALL_PARTS, 0, 1, 4), without(ALL_CAPS, ALIVE, CONSCIOUS), NAMES), ["dead"]);
-  // the upper and lower arm together read as the arm
-  const arm = Hud.conditions(without(ALL_PARTS, 4, 5), without(ALL_CAPS, GRASP_LEFT), NAMES);
-  assert.ok(arm.includes("left arm useless") && !arm.some((l) => l.includes("upper")), JSON.stringify(arm));
-  const legs = Hud.conditions(without(ALL_PARTS, 14), without(ALL_CAPS, STAND_RIGHT, CONSCIOUS), NAMES);
-  for (const line of ["unconscious", "cannot stand (right)", "right leg useless"]) assert.ok(legs.includes(line), JSON.stringify(legs));
-  assert.ok(!legs.includes("cannot grasp (right)"));
-  void GRASP_RIGHT; void STAND_LEFT;
+  // unconscious first, then what it cannot do, then where
+  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 14), without(ALL_CAPS, STAND_RIGHT, CONSCIOUS), NAMES),
+    ["unconscious", "cannot stand (right)", "right leg disabled"]);
+});
+
+test("conditions_are_at_most_nine_lines", () => {
+  // everything but life: 1 + 4 capabilities + 4 limbs + 4 trunk parts = 13 lines
+  const all = Hud.conditions(0, 1 << ALIVE, NAMES);
+  assert.equal(all.length, 9);
+  assert.deepEqual(all, [
+    "unconscious", "cannot grasp (left)", "cannot grasp (right)", "cannot stand (left)", "cannot stand (right)",
+    "left upper arm disabled", "right upper arm disabled", "left leg disabled", "…",
+  ]);
+  // exactly nine stay whole
+  const nine = Hud.conditions(without(ALL_PARTS, 4, 8, 12, 14), without(ALL_CAPS, CONSCIOUS, GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT), NAMES);
+  assert.equal(nine.length, 9);
+  assert.equal(nine[8], "right leg disabled");
 });

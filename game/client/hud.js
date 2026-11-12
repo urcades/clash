@@ -31,33 +31,41 @@ window.Hud = (() => {
     return out;
   }
 
-  // How a part is called on screen; the upper and lower arm together are
-  // "<side> arm".
+  // The limbs, each from its highest part down (anatomy ids), and the
+  // trunk and head parts, in the order they are listed.
+  const LIMBS = [];
+  for (const side of ["left", "right"]) LIMBS.push([`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`, `${side}-fingers`]);
+  for (const side of ["left", "right"]) LIMBS.push([`${side}-leg`, `${side}-foot`]);
+  const TRUNK = ["head", "neck", "torso", "hips"];
+  const MAX_LINES = 9;
+  // How a part is called on screen.
   const said = (id) => id.replace(/^upper-(left|right)-arm$/, "$1 upper arm").replace(/^lower-(left|right)-arm$/, "$1 forearm").replace(/-/g, " ");
 
-  // The lines for a body with part bits `parts` and capability bits `caps`:
-  // what it cannot do, then which parts are useless; `["dead"]` alone when
-  // dead, `[]` when everything works.
+  // The lines for a body with part bits `parts` and capability bits `caps`,
+  // saying what it lost once: `["dead"]` alone when dead; else
+  // `unconscious`, what it cannot do, then where: per limb its highest part
+  // that does not work (`<part> disabled`, what hangs from it implied), and
+  // `<part> damaged` for the head, neck, torso and hips. At most MAX_LINES,
+  // the last `…` when there were more; `[]` when everything works.
   function conditions(parts, caps, names) {
     const has = (bit) => (caps & (1 << bit)) !== 0;
     if (!has(ALIVE)) return ["dead"];
     const out = [];
     if (!has(CONSCIOUS)) out.push("unconscious");
-    if (!has(STAND_LEFT)) out.push("cannot stand (left)");
-    if (!has(STAND_RIGHT)) out.push("cannot stand (right)");
     if (!has(GRASP_LEFT)) out.push("cannot grasp (left)");
     if (!has(GRASP_RIGHT)) out.push("cannot grasp (right)");
-    const broken = new Set(names.filter((_, i) => (parts & (1 << i)) === 0));
-    for (const side of ["left", "right"]) {
-      const upper = `upper-${side}-arm`, lower = `lower-${side}-arm`;
-      if (broken.has(upper) && broken.has(lower)) {
-        broken.delete(upper);
-        broken.delete(lower);
-        broken.add(`${side}-arm`);
-      }
+    if (!has(STAND_LEFT)) out.push("cannot stand (left)");
+    if (!has(STAND_RIGHT)) out.push("cannot stand (right)");
+    const broken = (id) => {
+      const i = names.indexOf(id);
+      return i >= 0 && (parts & (1 << i)) === 0;
+    };
+    for (const limb of LIMBS) {
+      const top = limb.find(broken);
+      if (top) out.push(`${said(top)} disabled`);
     }
-    for (const id of names.concat(["left-arm", "right-arm"])) if (broken.has(id)) out.push(`${said(id)} useless`);
-    return out;
+    for (const id of TRUNK) if (broken(id)) out.push(`${id} damaged`);
+    return out.length > MAX_LINES ? out.slice(0, MAX_LINES - 1).concat("…") : out;
   }
 
   const length = (pts) => {
