@@ -46,9 +46,19 @@ window.Cut = (() => {
     return false;
   }
 
-  // Whether `blade` is within `reach` (metres: the blade's half thickness
-  // plus half a voxel) of any of `targetPoints`, the flat world positions of
-  // the target's voxel centres this frame.
+  // The contact distance (metres) for the weapon row `weapon` and voxels of
+  // `voxelMm`: the server cuts a voxel when the blade, grown by its half
+  // thickness, meets the voxel's cube, so a centre as far as the grown
+  // cube's corner, (voxel / 2 + half thickness) × √3, may be cut. The one
+  // reach for the contact test, the reveal queue and the preview.
+  function reach(weapon, voxelMm) {
+    const half = weapon ? Math.max(0, Number(weapon.half_thickness_mm) || 0) : 0;
+    return ((voxelMm / 2 + half) * Math.sqrt(3)) / 1000;
+  }
+
+  // Whether `blade` is within `reach` (metres, from `reach`) of any of
+  // `targetPoints`, the flat world positions of the target's voxel centres
+  // this frame.
   const touches = (blade, targetPoints, reach) => near(blade.base, blade.tip, targetPoints, reach);
 
   const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
@@ -70,6 +80,70 @@ window.Cut = (() => {
       if (near(mix(from.base, to.base, f), mix(from.tip, to.tip, f), targetPoints, reach)) return f;
     }
     return -1;
+  }
+
+  // What the blade would meet along `samples` (blades in world metres, in
+  // order, as Attack.path gives them): the voxels of the placed `body`
+  // (`rigid` then `place`: its `count` and `world`) that come within
+  // `reach`, as `hits` (indices into the body, in the order the blade meets
+  // them: by instant, then distance to the blade then) and `first` (hits[0],
+  // or −1 when it meets nothing). The blade moves linearly from sample to
+  // sample in the steps `firstTouch` takes, so preview meets something
+  // exactly when the contact test, run from sample to sample, would fire.
+  // At most `cap` hits: the sweep stops once that many are met.
+  const PREVIEW_CAP = 300;
+  function preview(samples, body, reach, cap = PREVIEW_CAP) {
+    const n = body.count, world = body.world;
+    if (!samples.length || !n || !(cap > 0)) return { hits: new Uint32Array(0), first: -1 };
+    // scratch kept on the body: which voxels are met (stamped per call)
+    // and how near, and the candidates of one stretch of the path
+    if (!body.scratch || body.scratch.met.length < n) {
+      body.scratch = { met: new Int32Array(n), near: new Float64Array(n), candidates: new Int32Array(n), round: 0 };
+    }
+    const sc = body.scratch, met = sc.met, near2 = sc.near, cand = sc.candidates, round = ++sc.round, r2 = reach * reach;
+    const hits = [], now = [];
+    // tests the blade a→b against the candidates `cand[0..count)`; the ones
+    // met are added to `hits`, nearest first
+    const test = (a, b, count) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len2 = dx * dx + dy * dy + dz * dz;
+      now.length = 0;
+      for (let c = 0; c < count; c++) {
+        const i = cand[c];
+        if (met[i] === round) continue;
+        const qx = world[3 * i] - a[0], qy = world[3 * i + 1] - a[1], qz = world[3 * i + 2] - a[2];
+        let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, d2 = ex * ex + ey * ey + ez * ez;
+        if (d2 < r2) { met[i] = round; near2[i] = d2; now.push(i); }
+      }
+      if (now.length > 1) now.sort((p, q) => near2[p] - near2[q] || p - q);
+      for (const i of now) hits.push(i);
+    };
+    // the voxels inside the box of blades `from` and `to`, grown by reach
+    const gather = (from, to) => {
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (const p of [from.base, from.tip, to.base, to.tip]) {
+        if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+        if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+        if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
+      }
+      x0 -= reach; y0 -= reach; z0 -= reach; x1 += reach; y1 += reach; z1 += reach;
+      let count = 0;
+      for (let i = 0; i < n; i++) {
+        const x = world[3 * i], y = world[3 * i + 1], z = world[3 * i + 2];
+        if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1 && met[i] !== round) cand[count++] = i;
+      }
+      return count;
+    };
+    test(samples[0].base, samples[0].tip, gather(samples[0], samples[0]));
+    for (let k = 1; k < samples.length && hits.length < cap; k++) {
+      const from = samples[k - 1], to = samples[k], count = gather(from, to);
+      if (!count) continue;
+      const s = steps(from, to, reach);
+      for (let i = 1; i <= s && hits.length < cap; i++) test(mix(from.base, to.base, i / s), mix(from.tip, to.tip, i / s), count);
+    }
+    const out = Uint32Array.from(hits.length > cap ? hits.slice(0, cap) : hits);
+    return { hits: out, first: out.length ? out[0] : -1 };
   }
 
   const int = (x, what) => {
@@ -234,5 +308,8 @@ window.Cut = (() => {
     return angles;
   }
 
-  return { JOINT_ORDER, touches, firstTouch, request, rigid, place, point, pending, hold, release, flush, drop, flinch, lean };
+  return {
+    JOINT_ORDER, PREVIEW_CAP, reach, touches, firstTouch, preview,
+    request, rigid, place, point, pending, hold, release, flush, drop, flinch, lean,
+  };
 })();

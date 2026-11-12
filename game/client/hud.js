@@ -1,5 +1,6 @@
-// What is drawn over the world: the reticle (where the sword would go) and
-// a body's conditions. `reticle` and `conditions` are pure; `draw` paints
+// What is drawn over the world: the reticle (where the sword would go,
+// whether it would meet the target, and where first) and a body's
+// conditions. `project`, `reticle` and `conditions` are pure; `draw` paints
 // them on a 2D canvas context, in CSS pixels, clearing it first.
 //
 // Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
@@ -9,24 +10,32 @@ window.Hud = (() => {
   const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
   const NEAR_W = 0.05; // clip w below this (metres in front of the eye) is behind or at the camera
   const RING_UNDER = 24; // px: a path shorter than this is drawn as a ring (a thrust, a lunge)
-  const RING_RADIUS = 7, DOT_RADIUS = 2;
+  const RING_RADIUS = 7, DOT_RADIUS = 2, CONTACT_RADIUS = 6;
   const PATH = "rgba(255, 244, 214, 0.9)", OUTLINE = "rgba(0, 0, 0, 0.75)";
+  const CONTACT = "rgba(255, 196, 120, 1)";
+  const OUT_OF_REACH = { alpha: 0.45, dash: [5, 6] }; // the path when it meets nothing
   const TEXT = "#f2efe6", BACKING = "rgba(0, 0, 0, 0.55)";
   const FONT_PX = 12, LINE_PX = 16, PAD = 6, MARGIN = 10;
 
-  // The samples' blade tips (`{ tip }`, world metres, as Attack.path gives
-  // them) projected by `viewProj` (Mat, column-major) to pixels of a
-  // `width` × `height` view, x right and y down; points behind the camera
-  // are dropped.
+  // The world point `p` (metres) projected by `viewProj` (Mat, column-major)
+  // to pixels of a `width` × `height` view, x right and y down: { x, y }, or
+  // null when it is behind the camera.
+  function project(p, viewProj, width, height) {
+    const m = viewProj;
+    const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+    if (!(w > NEAR_W)) return null;
+    const x = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w;
+    const y = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
+    return { x: ((x + 1) / 2) * width, y: ((1 - y) / 2) * height };
+  }
+
+  // The samples' blade tips (`{ tip }`, as Attack.path gives them), each
+  // projected as `project` does; points behind the camera are dropped.
   function reticle(samples, viewProj, width, height) {
-    const m = viewProj, out = [];
+    const out = [];
     for (const s of samples) {
-      const p = s.tip;
-      const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
-      if (!(w > NEAR_W)) continue;
-      const x = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w;
-      const y = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
-      out.push({ x: ((x + 1) / 2) * width, y: ((1 - y) / 2) * height });
+      const q = project(s.tip, viewProj, width, height);
+      if (q) out.push(q);
     }
     return out;
   }
@@ -86,13 +95,17 @@ window.Hud = (() => {
 
   // Clears `ctx` (a `width` × `height` CSS-pixel view; the caller sets the
   // device-pixel transform) and draws the reticle `points` (a thin line, or
-  // a small ring at its end when shorter than RING_UNDER px), a centre dot,
+  // a small ring at its end when shorter than RING_UNDER px): solid when the
+  // swing would meet the target (`reach`), with a ring at the first contact
+  // (`contact`, pixels, or null), else dimmed and dashed; then a centre dot,
   // and the condition `lines` at the top left (nothing when empty).
-  function draw(ctx, { width, height, points, lines }) {
+  function draw(ctx, { width, height, points, lines, reach, contact }) {
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     if (points && points.length) {
+      ctx.globalAlpha = reach ? 1 : OUT_OF_REACH.alpha;
+      ctx.setLineDash(reach ? [] : OUT_OF_REACH.dash);
       ctx.beginPath();
       if (points.length > 1 && length(points) >= RING_UNDER) {
         ctx.moveTo(points[0].x, points[0].y);
@@ -102,6 +115,18 @@ window.Hud = (() => {
         ctx.arc(end.x, end.y, RING_RADIUS, 0, 2 * Math.PI);
       }
       stroke(ctx, 1.5);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+    if (reach && contact) {
+      ctx.beginPath();
+      ctx.arc(contact.x, contact.y, CONTACT_RADIUS, 0, 2 * Math.PI);
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.strokeStyle = CONTACT;
+      ctx.lineWidth = 2;
+      ctx.stroke();
     }
     ctx.beginPath();
     ctx.arc(width / 2, height / 2, DOT_RADIUS, 0, 2 * Math.PI);
@@ -122,5 +147,5 @@ window.Hud = (() => {
     }
   }
 
-  return { reticle, conditions, draw };
+  return { project, reticle, conditions, draw };
 })();

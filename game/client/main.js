@@ -10,9 +10,14 @@
 // stops the blade where the server says (with a brief hit-pause) and makes
 // the clone flinch.
 //
-// Over the world (Hud): the reticle, the path the light attack the player
-// would make now would take (that variant, aimed with the camera pitch), or
-// what is left of the swing that runs; and the clone's conditions. The
+// The reticle: the path the light attack the player would make now would
+// take (that variant, aimed with the camera pitch), or what is left of the
+// swing that runs, and what its blade would meet (Cut.preview against the
+// clone where it stands now). In the world: the clone's voxels in the
+// blade's way glow (the first few hundred, surface voxels only), and the tip
+// path's shadow lies on the floor. Over it (Hud): the tip path, solid with a
+// ring at the first contact when the swing would connect, dimmed and dashed
+// when it would meet nothing; and the clone's conditions. The
 // clone's `caps` set its pose's limp, standing and down fields; while a cut
 // runs they wait with its held changes, so the body gives way when the cut
 // is revealed. The player's own `caps` say whether its right hand can grasp.
@@ -34,7 +39,9 @@
   const UP = [0, 1, 0];
   const PATH_SAMPLES = 12; // blade samples sent with a strike, contact to the end of the active stage
   const REVEAL_AFTER_MS = 400; // held changes wait at most this long after the strike (or the active stage)
-  const RETICLE_SAMPLES = 10; // blade samples of the reticle's path, every frame
+  const RETICLE_SAMPLES = 16; // blade samples of the reticle's path, every frame
+  const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
+  const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
   // capability bits of a `caps` line (game/src/caps.rs)
   const GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
@@ -101,6 +108,15 @@
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
   let playerAngles = null, cloneAngles = null, cloneBones = null;
   let cloneRigid = null; // the clone's voxels for rigid placement (Cut.rigid), remade when its set changes
+  // The clone's drawn instances (Voxels.exposed) and, per voxel of
+  // cloneRigid, its instance there (−1 when not drawn on the surface), so
+  // the preview's voxels can be highlighted; remade with them.
+  let cloneExposed = null, cloneInstance = null;
+  // This frame's reticle: the blade samples (or null) and what they meet
+  // (Cut.preview, or null); and the highlight last uploaded (instance
+  // indices), so an unchanged one is not sent again.
+  let aim = { samples: null, meets: null };
+  let shown = new Int32Array(0), shownCount = 0, highlightStale = true;
 
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
@@ -353,7 +369,7 @@
     if (ph && ph.stage === "active" && posed && weapon) {
       blade = Attack.blade(rig, posed.bones, weapon);
       if (cut.sentAt === null && cloneRigid && cloneBones && sets.has(CLONE)) {
-        const f = Cut.firstTouch(cut.prevBlade, blade, Cut.place(cloneRigid, cloneBones), reach);
+        const f = Cut.firstTouch(cut.prevBlade, blade, cloneRigid.world, reach); // placed this frame
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
       }
       cut.prevBlade = blade;
@@ -411,6 +427,60 @@
     return Attack.path(rig, playerPose, posed.angles, weapon, aimSwing, 0, RETICLE_SAMPLES);
   }
 
+  // Each clone voxel's drawn instance (see cloneInstance), for the voxel
+  // set `set` in the order Cut.rigid takes it and its `exposed` instances;
+  // the caps (hidden joint fillers) count as not drawn.
+  function instanceMap(set, exposed) {
+    const index = new Map();
+    let k = 0;
+    const key = (part, x, y, z) => ((part * 256 + x + 128) * 256 + y + 128) * 256 + z + 128;
+    for (const v of set.voxels.values()) index.set(key(v.part, v.x, v.y, v.z), k++);
+    const out = new Int32Array(k).fill(-1), p = exposed.positions;
+    for (let i = 0; i < exposed.count - exposed.caps; i++) {
+      const at = index.get(key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]));
+      if (at !== undefined) out[at] = i;
+    }
+    return out;
+  }
+
+  // What the reticle's swing would meet, this frame: its samples and
+  // Cut.preview against the clone where it stands (cloneRigid placed this
+  // frame); and the highlight of those voxels, uploaded when it changes.
+  function aimFrame(now, posed) {
+    const weapon = arms.weapons[WEAPON];
+    aim.samples = reticleSamples(now, posed);
+    aim.meets = null;
+    if (aim.samples && cloneRigid && cloneBones && sets.has(CLONE)) {
+      aim.meets = Cut.preview(aim.samples, cloneRigid, Cut.reach(weapon, voxelMm || 25));
+    }
+    const hits = aim.meets ? aim.meets.hits : [];
+    if (shown.length < hits.length) {
+      shown = new Int32Array(Math.max(hits.length, 2 * shown.length));
+      highlightStale = true;
+    }
+    let count = 0, changed = highlightStale;
+    if (cloneInstance) {
+      for (const v of hits) {
+        const i = v < cloneInstance.length ? cloneInstance[v] : -1;
+        if (i < 0) continue;
+        if (count >= shownCount || shown[count] !== i) changed = true;
+        shown[count++] = i;
+      }
+    }
+    if (count !== shownCount) changed = true;
+    shownCount = count;
+    if (changed && cloneExposed) Render.setHighlight(renderer, cloneExposed, shown, count);
+    highlightStale = false;
+  }
+
+  // The tip path's shadow on the floor (world points, or null).
+  function floorPath(samples) {
+    if (!samples || samples.length < 2) return null;
+    const out = new Float32Array(3 * samples.length);
+    samples.forEach((s, i) => { out[3 * i] = s.tip[0]; out[3 * i + 1] = FLOOR_LIFT; out[3 * i + 2] = s.tip[2]; });
+    return out;
+  }
+
   // Draws the HUD over this frame (viewProj: the camera's).
   function drawHud(now, posed, viewProj) {
     const dpr = window.devicePixelRatio || 1;
@@ -421,10 +491,13 @@
       overlay.height = h;
     }
     hud.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const samples = reticleSamples(now, posed);
+    const { samples, meets } = aim;
     const points = samples ? Hud.reticle(samples, viewProj, width, height) : [];
+    const reach = !!meets && meets.first >= 0;
+    const at = cloneRigid && reach ? cloneRigid.world : null, j = 3 * (reach ? meets.first : 0);
+    const contact = at ? Hud.project([at[j], at[j + 1], at[j + 2]], viewProj, width, height) : null;
     const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
-    Hud.draw(hud, { width, height, points, lines });
+    Hud.draw(hud, { width, height, points, lines, reach, contact });
   }
 
   // Aims the clone's look at `target` (world) from its head at `from`.
@@ -491,7 +564,13 @@
         if (!set.dirty) continue;
         try {
           if (id === CLONE && skin) cloneRigid = Cut.rigid(set, skin, (voxelMm || 25) / 1000);
-          Render.setBody(renderer, id, Voxels.exposed(set, origins, skin));
+          const exposed = Voxels.exposed(set, origins, skin);
+          if (id === CLONE) {
+            cloneExposed = exposed;
+            cloneInstance = skin ? instanceMap(set, exposed) : null;
+            highlightStale = true;
+          }
+          Render.setBody(renderer, id, exposed);
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -549,14 +628,21 @@
           cloneHead = cloneHead || [0, 0, 0];
           for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
         }
+        if (cloneRigid) Cut.place(cloneRigid, cloneBones); // where the cut and the preview find it
         bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
       }
     }
     if (cut) cutFrame(now, posed);
+    aimFrame(now, posed);
 
     const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
     const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100), viewM = view(eye);
-    Render.draw(renderer, { view: viewM, proj, bodies });
+    const reach = !!aim.meets && aim.meets.first >= 0;
+    Render.draw(renderer, {
+      view: viewM, proj, bodies,
+      highlight: shownCount ? { of: CLONE, glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35,
+    });
     drawHud(now, posed, Mat.multiply(proj, viewM));
     requestAnimationFrame(frame);
   }

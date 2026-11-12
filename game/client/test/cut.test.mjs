@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "cut.js"]);
+load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "net.js", "cut.js"]);
 const { Rig, Voxels, Cut } = window;
 
 // The real anatomy, voxel size and the server's joint order.
@@ -228,4 +228,134 @@ test("flinch_leans_away_from_the_blow_and_fades", () => {
   a.torso[1] = 7;
   assert.equal(Cut.lean(Cut.flinch(0, left, yaw, 0), 10, a).torso[1], 7);
   assert.equal(Cut.lean(null, 10, a).torso[1], 7);
+});
+
+test("reach_covers_the_servers_grown_cube", () => {
+  // the farthest corner of a 20 mm cube grown by 2 mm: (10 + 2) × √3 mm
+  assert.ok(Math.abs(Cut.reach({ half_thickness_mm: 2 }, 20) - 0.012 * Math.sqrt(3)) < 1e-12);
+  assert.ok(Math.abs(Cut.reach(null, 20) - 0.01 * Math.sqrt(3)) < 1e-12, "no weapon row: the cube alone");
+  assert.ok(Math.abs(Cut.reach({ half_thickness_mm: -5 }, 20) - 0.01 * Math.sqrt(3)) < 1e-12, "never thinner than nothing");
+});
+
+// A block of 10 × 10 × 10 voxels, 20 mm apart, from the origin, as a placed
+// body (what Cut.place fills); and each voxel's cell from its index.
+const BLOCK = 10, STEP = 0.02;
+function block() {
+  const n = BLOCK * BLOCK * BLOCK, world = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    world[3 * i] = (i % BLOCK) * STEP;
+    world[3 * i + 1] = (Math.floor(i / BLOCK) % BLOCK) * STEP;
+    world[3 * i + 2] = Math.floor(i / (BLOCK * BLOCK)) * STEP;
+  }
+  return { count: n, world };
+}
+const cellOf = (i) => [i % BLOCK, Math.floor(i / BLOCK) % BLOCK, Math.floor(i / (BLOCK * BLOCK))];
+// A vertical blade (y −0.5..0.5) at x, z, and a path of it from x0 to x1.
+const vertical = (x, z) => ({ base: [x, -0.5, z], tip: [x, 0.5, z] });
+const sweepX = (x0, x1, z, n) => Array.from({ length: n }, (_, i) => vertical(x0 + ((x1 - x0) * i) / (n - 1), z));
+const REACH = Cut.reach({ half_thickness_mm: 2 }, 20); // 20.8 mm
+
+test("preview_finds_the_voxels_in_the_blades_way", () => {
+  // the blade sweeps x −0.1..0.1 at z 0.05: within 20.8 mm of it are the
+  // voxels at z 0.04 and 0.06 (10 mm off), for x 0..0.1; x 0.12 is
+  // hypot(20, 10) = 22.4 mm away, z 0.02 and 0.08 are 30 mm away
+  const r = Cut.preview(sweepX(-0.1, 0.1, 0.05, 5), block(), REACH);
+  const want = new Set();
+  for (let i = 0; i < BLOCK ** 3; i++) {
+    const [x, , z] = cellOf(i);
+    if (x <= 5 && (z === 2 || z === 3)) want.add(i);
+  }
+  assert.equal(r.hits.length, want.size);
+  assert.deepEqual(new Set(r.hits), want);
+  // first-contact order: the blade travels +x, so x never goes back
+  for (let k = 1; k < r.hits.length; k++) assert.ok(cellOf(r.hits[k])[0] >= cellOf(r.hits[k - 1])[0], `order at ${k}`);
+  assert.equal(r.first, r.hits[0]);
+  assert.equal(cellOf(r.first)[0], 0);
+  // the other way round, the order turns round too
+  const back = Cut.preview(sweepX(0.1, -0.1, 0.05, 5), block(), REACH);
+  assert.deepEqual(new Set(back.hits), want);
+  assert.equal(cellOf(back.first)[0], 5);
+});
+
+test("preview_is_empty_when_out_of_reach", () => {
+  // 50 mm in front of the block's z = 0 face, across all of it
+  const r = Cut.preview(sweepX(-0.1, 0.3, -0.05, 6), block(), REACH);
+  assert.equal(r.hits.length, 0);
+  assert.equal(r.first, -1);
+  assert.equal(Cut.preview([], block(), REACH).first, -1);
+  assert.equal(Cut.preview(sweepX(-0.1, 0.3, 0.05, 6), { count: 0, world: new Float32Array(0) }, REACH).first, -1);
+  // a single sample: where it is
+  assert.equal(Cut.preview([vertical(-0.05, 0.05)], block(), REACH).first, -1);
+  assert.ok(Cut.preview([vertical(0.05, 0.05)], block(), REACH).first >= 0);
+});
+
+test("preview_respects_the_cap", () => {
+  // across the whole block, at mid-depth: 10 × 10 × 2 voxels in its way
+  const path = sweepX(-0.1, 0.3, 0.09, 6);
+  const all = Cut.preview(path, block(), REACH, 1000);
+  assert.equal(all.hits.length, 200);
+  const some = Cut.preview(path, block(), REACH, 50);
+  assert.equal(some.hits.length, 50);
+  assert.deepEqual(Array.from(some.hits), Array.from(all.hits).slice(0, 50), "the first 50 met");
+  assert.ok(Cut.preview(path, block(), REACH).hits.length <= Cut.PREVIEW_CAP, "a default cap");
+});
+
+let rnd = 7;
+const random = () => { rnd = (rnd * 1664525 + 1013904223) >>> 0; return rnd / 4294967296; };
+
+test("preview_matches_touches", () => {
+  // random paths near the block: preview meets something exactly when the
+  // contact test, run sample to sample as the frame loop does, would fire
+  const body = block();
+  let met = 0;
+  for (let trial = 0; trial < 300; trial++) {
+    const at = () => [random() * 0.6 - 0.2, random() * 0.6 - 0.2, random() * 0.6 - 0.2];
+    const path = Array.from({ length: 2 + Math.floor(random() * 6) }, () => {
+      const base = at(), d = [random() - 0.5, random() - 0.5, random() - 0.5], l = Math.hypot(...d) || 1;
+      return { base, tip: base.map((v, k) => v + (0.3 * d[k]) / l) };
+    });
+    let fires = Cut.touches(path[0], body.world, REACH);
+    for (let k = 1; k < path.length && !fires; k++) fires = Cut.firstTouch(path[k - 1], path[k], body.world, REACH) >= 0;
+    const r = Cut.preview(path, body, REACH);
+    assert.equal(r.first !== -1, fires, `trial ${trial}`);
+    if (fires) met++;
+  }
+  assert.ok(met > 30 && met < 270, `both cases tried (${met} met)`);
+});
+
+// The clone as the server sends it (its snapshot frame), placed at rest.
+function fixtureClone() {
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const msg = window.Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const set = Voxels.create();
+  for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+  return set;
+}
+
+test("preview_benchmark", (t) => {
+  const { Attack } = window;
+  const body = Cut.rigid(fixtureClone(), skin, VOXEL);
+  assert.ok(body.count > 5000, `a whole body (${body.count} voxels)`);
+  Cut.place(body, Rig.matrices(rig, { pos: [0, 0, 4], yaw: 0 }, Rig.zero(rig)));
+  const weapon = { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2 };
+  const reach = Cut.reach(weapon, fixture.voxel_mm);
+  const def = { windup_ms: 180, active_ms: 160, recover_ms: 260 };
+  const time = (path) => {
+    for (let i = 0; i < 50; i++) Cut.preview(path, body, reach); // warm up
+    const runs = 400, t0 = performance.now();
+    let r;
+    for (let i = 0; i < runs; i++) r = Cut.preview(path, body, reach);
+    return { ms: (performance.now() - t0) / runs, hits: r.hits.length };
+  };
+  const out = {};
+  for (const [name, z] of [["in reach", 2.9], ["out of reach", 1.5]]) {
+    const root = { pos: [0, 0, z], yaw: Math.PI }; // facing the clone, along +z
+    const angles = window.Motion.angles(rig, { pos: root.pos, yaw: root.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0 });
+    const swing = Attack.start(def, "light", "sweep-right", 0, { pitch: 0 });
+    out[name] = time(Attack.path(rig, root, angles, weapon, swing, 0, 16));
+    t.diagnostic(`${name}: ${out[name].ms.toFixed(3)} ms per preview, ${out[name].hits} voxels met`);
+  }
+  assert.ok(out["in reach"].hits > 0, "the near swing meets the clone");
+  assert.equal(out["out of reach"].hits, 0, "the far one does not");
+  for (const name in out) assert.ok(out[name].ms < 0.5, `${name}: ${out[name].ms} ms`);
 });

@@ -10,6 +10,12 @@
 // then the two shins), `rest` each bone frame's rest-pose origin in the body
 // (Float32Array(3 × 18), metres, from Rig.rest) and `hide` a Set of part
 // indices not to draw. Bodies with no instances uploaded are skipped.
+// `frame.highlight` (optional) is `{ of, glow }`: the instances given to
+// `setHighlight` are drawn again over body `of`, with its bones, a little
+// larger (GROW), in a pale warm light added to what is there (`glow`, 0..1,
+// its strength). `frame.floor` (optional) is a Float32Array of points
+// (x, y, z, ...; metres) drawn as a faint line strip, behind what stands in
+// front of it, with `frame.floorAlpha` (0..1) its opacity.
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
 // pass a single matrix as `bones` and a single origin as `rest`; only the
 // matrices given are set, and the others are never read.
@@ -17,6 +23,7 @@ window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
   const BONES = 18;
+  const GROW = 1.06; // a highlight cube's size, in voxels
 
   const VOXEL_VS = `#version 300 es
 layout(location = 0) in vec3 aCorner;
@@ -34,6 +41,7 @@ uniform mat4 uBones[${BONES}];
 uniform vec3 uRest[${BONES}];
 uniform uint uHide;
 uniform float uVoxel;
+uniform float uGrow;
 out vec3 vNormal;
 out vec3 vSmooth;
 out vec3 vColor;
@@ -56,7 +64,7 @@ void main() {
   // the fragment shader normalises).
   uint i1 = min(aBone, ${BONES - 1}u), i2 = min(aBone2, ${BONES - 1}u);
   float w = aWeight;
-  vec3 local = (aCell + aCorner) * uVoxel;
+  vec3 local = (aCell + aCorner * uGrow) * uVoxel;
   vec4 p = uBones[i1] * vec4(local, 1.0) * (1.0 - w) + uBones[i2] * vec4(local + uRest[i1] - uRest[i2], 1.0) * w;
   mat3 turn = mat3(uBones[i1]) * (1.0 - w) + mat3(uBones[i2]) * w;
   vNormal = turn * aNormal;
@@ -85,6 +93,37 @@ void main() {
   float diffuse = 0.5 + 0.5 * dot(n, light);
   float shade = (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
   outColor = vec4(min(vColor * shade, vec3(1.0)), 1.0);
+}`;
+
+  // A highlight: the cube's faces lit a little, in a pale warm light, to be
+  // added to what is drawn.
+  const GLOW_FS = `#version 300 es
+precision mediump float;
+in vec3 vNormal;
+in vec3 vSmooth;
+in vec3 vColor;
+in float vAo;
+uniform float uGlow;
+out vec4 outColor;
+void main() {
+  vec3 light = normalize(vec3(0.35, 0.8, 0.5));
+  float lit = 0.8 + 0.2 * dot(normalize(vNormal), light);
+  outColor = vec4(vec3(1.0, 0.82, 0.55) * lit * uGlow, 1.0);
+}`;
+
+  // A plain line, one colour.
+  const LINE_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform mat4 uViewProj;
+void main() {
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+}`;
+  const LINE_FS = `#version 300 es
+precision mediump float;
+uniform vec4 uColor;
+out vec4 outColor;
+void main() {
+  outColor = uColor;
 }`;
 
   const ARENA_VS = `#version 300 es
@@ -211,7 +250,9 @@ void main() {
     }
     const voxel = program(gl, VOXEL_VS, VOXEL_FS, "voxel");
     const walls = program(gl, ARENA_VS, ARENA_FS, "arena");
-    if (!voxel || !walls) return { failed: true };
+    const glow = program(gl, VOXEL_VS, GLOW_FS, "highlight");
+    const line = program(gl, LINE_VS, LINE_FS, "line");
+    if (!voxel || !walls || !glow || !line) return { failed: true };
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -224,47 +265,64 @@ void main() {
     vertexBuffer(gl, arenaData);
     gl.bindVertexArray(null);
 
+    const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
+    gl.bindVertexArray(lineVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.bindVertexArray(null);
+
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
     gl.clearColor(0.55, 0.68, 0.82, 1);
 
+    // the uniforms of a program built on VOXEL_VS
+    const skinned = (prog) => ({
+      prog,
+      viewProj: gl.getUniformLocation(prog, "uViewProj"),
+      bones: gl.getUniformLocation(prog, "uBones"),
+      rest: gl.getUniformLocation(prog, "uRest"),
+      hide: gl.getUniformLocation(prog, "uHide"),
+      size: gl.getUniformLocation(prog, "uVoxel"),
+      grow: gl.getUniformLocation(prog, "uGrow"),
+    });
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
-      voxel: {
-        prog: voxel,
-        viewProj: gl.getUniformLocation(voxel, "uViewProj"),
-        bones: gl.getUniformLocation(voxel, "uBones"),
-        rest: gl.getUniformLocation(voxel, "uRest"),
-        hide: gl.getUniformLocation(voxel, "uHide"),
-        size: gl.getUniformLocation(voxel, "uVoxel"),
-      },
+      voxel: skinned(voxel),
+      glow: { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") },
+      line: { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf },
       arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
       cubeBuf, cubeCount: cubeData.length / 6,
       bodies: new Map(),
+      highlight: null, // the highlight's instances, laid out as a body's
     };
   }
 
   // Instance buffer layout for n voxels: parts (n bytes), positions (3n),
   // colours (3n), smooth normals (3n), ao (n), bones (n), bones2 (n),
   // weights (n).
+  function instances(r) {
+    const gl = r.gl, body = { vao: gl.createVertexArray(), buf: gl.createBuffer(), count: 0 };
+    gl.bindVertexArray(body.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, r.cubeBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribDivisor(loc, 1);
+    }
+    return body;
+  }
   function setBody(r, id, exposed) {
     if (r.failed) return;
-    const gl = r.gl, n = exposed.count;
     let body = r.bodies.get(id);
-    if (!body) {
-      body = { vao: gl.createVertexArray(), buf: gl.createBuffer(), count: 0 };
-      gl.bindVertexArray(body.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, r.cubeBuf);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      for (const loc of [2, 3, 4, 5, 6, 7, 8, 9]) {
-        gl.enableVertexAttribArray(loc);
-        gl.vertexAttribDivisor(loc, 1);
-      }
-      r.bodies.set(id, body);
-    }
+    if (!body) r.bodies.set(id, (body = instances(r)));
+    upload(r, body, exposed);
+  }
+  function upload(r, body, exposed) {
+    const gl = r.gl, n = exposed.count;
     const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
     const data = new Uint8Array(14 * n);
     data.set(exposed.parts, 0);
@@ -288,6 +346,22 @@ void main() {
     gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 13 * n);
     gl.bindVertexArray(null);
     body.count = n;
+  }
+
+  // The instances of `exposed` (a body's, as given to setBody) at the first
+  // `count` of `indices`, to be drawn as the highlight (count 0 draws
+  // none). Only that small buffer is uploaded.
+  const FIELDS = [["parts", 1], ["positions", 3], ["colors", 3], ["normals", 3], ["ao", 1], ["bones", 1], ["bones2", 1], ["weights", 1]];
+  function setHighlight(r, exposed, indices, count) {
+    if (r.failed) return;
+    if (!r.highlight) r.highlight = instances(r);
+    const n = Math.max(0, Math.min(count, indices.length)), pick = { count: n };
+    for (const [key, width] of FIELDS) {
+      const from = exposed[key], to = new from.constructor(width * n);
+      for (let k = 0; k < n; k++) for (let c = 0; c < width; c++) to[width * k + c] = from[width * indices[k] + c];
+      pick[key] = to;
+    }
+    upload(r, r.highlight, pick);
   }
 
   // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
@@ -314,19 +388,50 @@ void main() {
     gl.bindVertexArray(r.arena.vao);
     gl.drawArrays(gl.TRIANGLES, 0, r.arena.count);
 
-    gl.useProgram(r.voxel.prog);
-    gl.uniformMatrix4fv(r.voxel.viewProj, false, viewProj);
-    gl.uniform1f(r.voxel.size, r.voxelSize);
+    // instances (a body's, or the highlight's) with the program `p` (the
+    // voxel's or the glow's) and body `b`'s bones, cubes `grow` voxels wide
+    const drawWith = (p, b, inst, grow) => {
+      let mask = 0;
+      if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform1f(p.size, r.voxelSize);
+      gl.uniform1f(p.grow, grow);
+      gl.uniformMatrix4fv(p.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
+      gl.uniform3fv(p.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
+      gl.uniform1ui(p.hide, mask >>> 0);
+      gl.bindVertexArray(inst.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, inst.count);
+    };
+    const hl = frame.highlight && r.highlight && r.highlight.count > 0 ? frame.highlight : null;
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
-      let mask = 0;
-      if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
-      gl.uniformMatrix4fv(r.voxel.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
-      gl.uniform3fv(r.voxel.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
-      gl.uniform1ui(r.voxel.hide, mask >>> 0);
-      gl.bindVertexArray(body.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+      gl.useProgram(r.voxel.prog);
+      drawWith(r.voxel, b, body, 1);
+      if (hl && hl.of === b.id) {
+        // light added over the body, one layer deep: each pixel takes only
+        // the nearest highlight face (depth is written, the test strict)
+        gl.useProgram(r.glow.prog);
+        gl.uniform1f(r.glow.glow, Math.max(0, Math.min(1, hl.glow)));
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        drawWith(r.glow, b, r.highlight, GROW);
+        gl.disable(gl.BLEND);
+      }
+    }
+    if (frame.floor && frame.floor.length >= 6) {
+      gl.useProgram(r.line.prog);
+      gl.uniformMatrix4fv(r.line.viewProj, false, viewProj);
+      gl.uniform4f(r.line.color, 0, 0, 0, Math.max(0, Math.min(1, frame.floorAlpha ?? 0.5)));
+      gl.bindVertexArray(r.line.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, r.line.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, frame.floor, gl.DYNAMIC_DRAW);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.drawArrays(gl.LINE_STRIP, 0, Math.floor(frame.floor.length / 3));
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
     }
     gl.bindVertexArray(null);
   }
@@ -336,5 +441,5 @@ void main() {
     if (Number.isFinite(metres) && metres > 0) r.voxelSize = metres;
   }
 
-  return { create, setBody, setVoxelSize, draw };
+  return { create, setBody, setHighlight, setVoxelSize, draw };
 })();

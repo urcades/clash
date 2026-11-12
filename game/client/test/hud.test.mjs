@@ -32,6 +32,50 @@ test("reticle_drops_points_behind_the_camera", () => {
   assert.deepEqual(Hud.reticle([], viewProj, W, H), []);
 });
 
+test("project_puts_one_point_on_screen", () => {
+  const p = Hud.project([0, 0, -2], viewProj, W, H);
+  assert.ok(Math.abs(p.x - W / 2) < 1e-3 && Math.abs(p.y - H / 2) < 1e-3);
+  assert.equal(Hud.project([0, 0, 2], viewProj, W, H), null, "behind the camera");
+  const [same] = Hud.reticle([sample([0.4, 0.3, -2])], viewProj, W, H);
+  assert.deepEqual(Hud.project([0.4, 0.3, -2], viewProj, W, H), same);
+});
+
+// A 2D context that records what is asked of it.
+function recorder() {
+  const calls = [];
+  const ctx = new Proxy({ calls }, {
+    get(target, key) {
+      if (key in target) return target[key];
+      if (key === "measureText") return (t) => ({ width: t.length * 7 });
+      return (...args) => calls.push([key, ...args]);
+    },
+    set(target, key, value) { calls.push([`=${String(key)}`, value]); return true; },
+  });
+  return ctx;
+}
+const path = [{ x: 100, y: 200 }, { x: 200, y: 210 }, { x: 300, y: 200 }];
+
+test("reticle_out_of_reach_is_dimmed_and_dashed", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: path, lines: [], reach: false, contact: null });
+  const dashes = ctx.calls.filter((c) => c[0] === "setLineDash").map((c) => c[1]);
+  assert.ok(dashes.some((d) => d.length > 0), "dashed");
+  const alphas = ctx.calls.filter((c) => c[0] === "=globalAlpha").map((c) => c[1]);
+  assert.ok(alphas.some((a) => a < 1), "dimmed");
+  // nothing is marked: a ring only where the path is (none at a contact)
+  assert.ok(!ctx.calls.some((c) => c[0] === "arc" && c[3] > 2 && c[1] !== W / 2), "no contact ring");
+});
+
+test("reticle_in_reach_is_solid_and_marks_the_contact", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: path, lines: [], reach: true, contact: { x: 180, y: 205 } });
+  const dashes = ctx.calls.filter((c) => c[0] === "setLineDash").map((c) => c[1]);
+  assert.ok(dashes.every((d) => d.length === 0), "solid");
+  const alphas = ctx.calls.filter((c) => c[0] === "=globalAlpha").map((c) => c[1]);
+  assert.ok(alphas.every((a) => a === 1), "full strength");
+  assert.ok(ctx.calls.some((c) => c[0] === "arc" && c[1] === 180 && c[2] === 205 && c[3] > 2), "a ring at the contact");
+});
+
 // part ids in anatomy::PARTS order
 const NAMES = [
   "head", "neck", "torso", "hips", "upper-left-arm", "lower-left-arm", "left-hand", "left-fingers",
