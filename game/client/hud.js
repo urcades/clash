@@ -1,0 +1,118 @@
+// What is drawn over the world: the reticle (where the sword would go) and
+// a body's conditions. `reticle` and `conditions` are pure; `draw` paints
+// them on a 2D canvas context, in CSS pixels, clearing it first.
+//
+// Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
+// gives the ids, in that order); capability bits are GRASP_LEFT 0,
+// GRASP_RIGHT 1, STAND_LEFT 2, STAND_RIGHT 3, CONSCIOUS 4, ALIVE 5.
+window.Hud = (() => {
+  const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
+  const NEAR_W = 0.05; // clip w below this (metres in front of the eye) is behind or at the camera
+  const RING_UNDER = 24; // px: a path shorter than this is drawn as a ring (a thrust, a lunge)
+  const RING_RADIUS = 7, DOT_RADIUS = 2;
+  const PATH = "rgba(255, 244, 214, 0.9)", OUTLINE = "rgba(0, 0, 0, 0.75)";
+  const TEXT = "#f2efe6", BACKING = "rgba(0, 0, 0, 0.55)";
+  const FONT_PX = 12, LINE_PX = 16, PAD = 6, MARGIN = 10;
+
+  // The samples' blade tips (`{ tip }`, world metres, as Attack.path gives
+  // them) projected by `viewProj` (Mat, column-major) to pixels of a
+  // `width` × `height` view, x right and y down; points behind the camera
+  // are dropped.
+  function reticle(samples, viewProj, width, height) {
+    const m = viewProj, out = [];
+    for (const s of samples) {
+      const p = s.tip;
+      const w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+      if (!(w > NEAR_W)) continue;
+      const x = (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]) / w;
+      const y = (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]) / w;
+      out.push({ x: ((x + 1) / 2) * width, y: ((1 - y) / 2) * height });
+    }
+    return out;
+  }
+
+  // How a part is called on screen; the upper and lower arm together are
+  // "<side> arm".
+  const said = (id) => id.replace(/^upper-(left|right)-arm$/, "$1 upper arm").replace(/^lower-(left|right)-arm$/, "$1 forearm").replace(/-/g, " ");
+
+  // The lines for a body with part bits `parts` and capability bits `caps`:
+  // what it cannot do, then which parts are useless; `["dead"]` alone when
+  // dead, `[]` when everything works.
+  function conditions(parts, caps, names) {
+    const has = (bit) => (caps & (1 << bit)) !== 0;
+    if (!has(ALIVE)) return ["dead"];
+    const out = [];
+    if (!has(CONSCIOUS)) out.push("unconscious");
+    if (!has(STAND_LEFT)) out.push("cannot stand (left)");
+    if (!has(STAND_RIGHT)) out.push("cannot stand (right)");
+    if (!has(GRASP_LEFT)) out.push("cannot grasp (left)");
+    if (!has(GRASP_RIGHT)) out.push("cannot grasp (right)");
+    const broken = new Set(names.filter((_, i) => (parts & (1 << i)) === 0));
+    for (const side of ["left", "right"]) {
+      const upper = `upper-${side}-arm`, lower = `lower-${side}-arm`;
+      if (broken.has(upper) && broken.has(lower)) {
+        broken.delete(upper);
+        broken.delete(lower);
+        broken.add(`${side}-arm`);
+      }
+    }
+    for (const id of names.concat(["left-arm", "right-arm"])) if (broken.has(id)) out.push(`${said(id)} useless`);
+    return out;
+  }
+
+  const length = (pts) => {
+    let n = 0;
+    for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    return n;
+  };
+
+  // Strokes the current path twice: a dark outline under a pale line.
+  function stroke(ctx, width) {
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = width + 2;
+    ctx.stroke();
+    ctx.strokeStyle = PATH;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+
+  // Clears `ctx` (a `width` × `height` CSS-pixel view; the caller sets the
+  // device-pixel transform) and draws the reticle `points` (a thin line, or
+  // a small ring at its end when shorter than RING_UNDER px), a centre dot,
+  // and the condition `lines` at the top left (nothing when empty).
+  function draw(ctx, { width, height, points, lines }) {
+    ctx.clearRect(0, 0, width, height);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (points && points.length) {
+      ctx.beginPath();
+      if (points.length > 1 && length(points) >= RING_UNDER) {
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+      } else {
+        const end = points[points.length - 1];
+        ctx.arc(end.x, end.y, RING_RADIUS, 0, 2 * Math.PI);
+      }
+      stroke(ctx, 1.5);
+    }
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, DOT_RADIUS, 0, 2 * Math.PI);
+    ctx.fillStyle = OUTLINE;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(width / 2, height / 2, DOT_RADIUS - 0.75, 0, 2 * Math.PI);
+    ctx.fillStyle = PATH;
+    ctx.fill();
+    if (lines && lines.length) {
+      ctx.font = `${FONT_PX}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.textBaseline = "top";
+      const w = Math.max(...lines.map((l) => ctx.measureText(l).width));
+      ctx.fillStyle = BACKING;
+      ctx.fillRect(MARGIN, MARGIN, w + 2 * PAD, lines.length * LINE_PX + 2 * PAD - (LINE_PX - FONT_PX));
+      ctx.fillStyle = TEXT;
+      lines.forEach((l, i) => ctx.fillText(l, MARGIN + PAD, MARGIN + PAD + i * LINE_PX));
+    }
+  }
+
+  return { reticle, conditions, draw };
+})();

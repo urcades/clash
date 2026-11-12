@@ -8,7 +8,19 @@
 // counts as 0 or 1), boost (0..1, likewise), and optionally look: { yaw,
 // pitch } (radians, where the character looks relative to its facing),
 // travel: [x, z] (unit horizontal velocity direction in the body frame, +x
-// left, +z front), t (seconds, for idle), vy (vertical speed, m/s) }.
+// left, +z front), t (seconds, for idle), vy (vertical speed, m/s), and
+// what the body has lost (from the server's `caps`): limp (a mask of the
+// parts that do not work, bit i for part i), stand: [left, right] (whether
+// each leg can stand; missing means both), down (true when it cannot stand
+// on either leg, is unconscious or dead), downFor (seconds since it went
+// down; the caller keeps that clock), dead }.
+//
+// A limp part's own joint (the one to its parent) goes to its slack pose
+// and takes no gait, look or pose; the legs are left to `stand` and `down`.
+// One leg that cannot stand limps: its stride is halved and stiff, and the
+// body leans over it. Down sinks to the knees over DOWN_S (hips and knees
+// flexed, waist bent forward, arms hanging), the knees on the floor; a dead
+// body's head and arms are limp as well.
 window.Motion = (() => {
   const RAD = 180 / Math.PI;
   const STRIDE_LENGTH = 0.9; // metres per step; a gait cycle is two
@@ -37,13 +49,31 @@ window.Motion = (() => {
   for (const side of SIDES) {
     N[side] = {
       leg: `${side}-leg`, knee: `${side}-knee`, foot: `${side}-foot`, shin: `${side}-shin`,
-      arm: `upper-${side}-arm`, forearm: `lower-${side}-arm`, fingers: `${side}-fingers`,
+      arm: `upper-${side}-arm`, forearm: `lower-${side}-arm`, hand: `${side}-hand`, fingers: `${side}-fingers`,
     };
   }
   // At a sprint both legs are bent through most of the cycle; past this the
   // hips stop sinking (metres) and the feet leave the floor, as in a run.
   const SINK_MAX = 0.06;
   const NO_LOOK = { yaw: 0, pitch: 0 }, AHEAD = [0, 1];
+  // A limp joint, by joint type: hanging under its own weight. The waist
+  // slumps forward; with `down`, its bend follows the kneeling pose and a
+  // limp shoulder turns with the waist so the arm still hangs plumb.
+  const SLACK = {
+    waist: [0, 15, 0], neck: [0, -10, 0], head: [0, -25, 0],
+    shoulder: [0, 0, 0], elbow: [5], wrist: [0, 0], knuckles: [15],
+  };
+  const DEAD_LIMP = new Set(["neck", "head", "shoulder", "elbow", "wrist", "knuckles"]);
+  // One lame leg: its hip swings half as far about LAME_FLEX, its knee
+  // bends from LAME_KNEE at 0.4 of the gait's; the waist leans LAME_LEAN
+  // over it (degrees).
+  const LAME_FLEX = 6, LAME_KNEE = 15, LAME_LEAN = 6;
+  // Down: the kneeling pose, reached over DOWN_S seconds; the knees rest
+  // KNEE_PAD (metres) above the floor.
+  const DOWN_S = 0.4, KNEE_PAD = 0.05;
+  const DOWN_FOOT = -35; // ankle pitch, the foot stretched back along the floor
+  const HEEL = -0.07, TOE = 0.17; // metres in front of the ankle, on the sole
+  const DOWN_SIDE = { leg: [15, 4, 0], knee: [130], arm: [30, 8, 0], forearm: [25], hand: [0, 0], fingers: [20] };
 
   // Writes `v` to dof k of joint `key`, when this rig has that joint.
   const put = (a, key, k, v) => { if (a[key]) a[key][k] = v; };
@@ -143,15 +173,39 @@ window.Motion = (() => {
   }
 
   // Per side, the vertical lengths (metres) of the thigh (hip to knee) and
-  // the shin (knee to ankle) at rest; null without a knee.
+  // the shin (knee to ankle) at rest, and the ankle's height above the
+  // floor; null without a knee.
   function legs(rig) {
     const out = {};
     for (const side of SIDES) {
       const shin = rig.bones.find((b) => b.id === N[side].shin);
       const foot = rig.parts.find((p) => p.id === N[side].foot);
-      out[side] = shin && foot ? { thigh: -shin.knee[1], shin: shin.knee[1] - foot.pivot[1] } : null;
+      let ankle = 0;
+      for (let p = foot; p; p = p.parent === null ? null : rig.parts[p.parent]) ankle += p.pivot[1];
+      out[side] = shin && foot ? { thigh: -shin.knee[1], shin: shin.knee[1] - foot.pivot[1], ankle } : null;
     }
     return out;
+  }
+
+  // The root's offset (metres, ≤ 0) that puts the lowest of the heels,
+  // toes and knees on the floor, for the legs' angles in `a` (in the body's
+  // forward-up plane; a knee reaches KNEE_PAD below its centre).
+  function support(L, a) {
+    let deepest = null, rest = 0;
+    for (const side of SIDES) {
+      const leg = L.legs[side];
+      if (!leg) continue;
+      const h = at(a, N[side].leg, FLEX) / RAD, k = at(a, N[side].knee, 0) / RAD;
+      const foot = h - k + at(a, N[side].foot, ANKLE_PITCH) / RAD; // + raises the toes
+      const knee = leg.thigh * Math.cos(h), ankle = knee + leg.shin * Math.cos(h - k);
+      const sole = (z) => ankle + leg.ankle * Math.cos(foot) - z * Math.sin(foot);
+      const depth = Math.max(sole(HEEL), sole(TOE), knee + KNEE_PAD);
+      if (deepest === null || depth > deepest) {
+        deepest = depth;
+        rest = leg.thigh + leg.shin + leg.ankle;
+      }
+    }
+    return deepest === null ? 0 : Math.min(0, deepest - rest);
   }
 
   // How far the hips sink (metres) for a leg at hip flexion h and knee bend
@@ -176,7 +230,16 @@ window.Motion = (() => {
         else steps.push({ keys: twin === key ? [key] : [key, twin], k });
       });
     }
-    return (rig.motion = { walk: Rig.zero(rig), air: Rig.zero(rig), legs: legs(rig), steps });
+    // the parts' own joints that can go slack ({ part, key, type }, the
+    // waist first), and the kneeling pose by joint key
+    const slack = [];
+    rig.parts.forEach((p, part) => {
+      const j = rig.joints[p.id];
+      if (j && SLACK[j.type]) slack[j.type === "waist" ? "unshift" : "push"]({ part, key: p.id, type: j.type });
+    });
+    const down = { torso: [0, 30, 0] };
+    for (const side of SIDES) for (const part in DOWN_SIDE) down[N[side][part]] = DOWN_SIDE[part];
+    return (rig.motion = { walk: Rig.zero(rig), air: Rig.zero(rig), legs: legs(rig), steps, slack, down });
   }
 
   // Joint angles for state `s`, clamped, into `out` (or a new angle set).
@@ -197,16 +260,39 @@ window.Motion = (() => {
       }
     }
     boost(a, s.travel || AHEAD, wBoost);
-    // the ankles hold the feet level against the shins (half that in the air)
+    const stand = s.stand || [true, true];
+    for (let n = 0; n < 2; n++) {
+      if (stand[n] !== false || stand[1 - n] === false) continue; // both lame is `down`
+      const side = N[SIDES[n]];
+      put(a, side.leg, FLEX, LAME_FLEX + 0.5 * at(a, side.leg, FLEX));
+      put(a, side.knee, 0, LAME_KNEE + 0.4 * at(a, side.knee, 0));
+      add(a, "torso", SIDE, n === 0 ? -LAME_LEAN : LAME_LEAN);
+    }
+    const wDown = s.down ? smoothstep(0, DOWN_S, Number(s.downFor) || 0) : 0;
+    if (wDown > 0) {
+      for (const key in L.down) {
+        const v = a[key], d = L.down[key];
+        if (v) for (let k = 0; k < v.length; k++) v[k] = lerp(v[k], d[k], wDown);
+      }
+    }
+    // the ankles hold the feet level against the shins (half that in the
+    // air); going down, the feet stretch back late, once the knees are near
+    // the floor, so the toes stay out of it
     for (const side of SIDES) {
-      const level = at(a, N[side].knee, 0) - at(a, N[side].leg, FLEX);
-      put(a, N[side].foot, ANKLE_PITCH, level * (1 - 0.5 * wAir));
+      let level = (at(a, N[side].knee, 0) - at(a, N[side].leg, FLEX)) * (1 - 0.5 * wAir);
+      const ankle = rig.joints[N[side].foot];
+      if (wDown > 0 && ankle) {
+        const d = ankle.dofs[ANKLE_PITCH];
+        level = lerp(Math.min(d.hi, Math.max(d.lo, level)), DOWN_FOOT, wDown * wDown * wDown);
+      }
+      put(a, N[side].foot, ANKLE_PITCH, level);
     }
     // looking: yaw split head 50%, neck 20%, waist 30%; pitch 60/20/20
     const look = s.look || NO_LOOK;
     const ly = look.yaw * RAD, lp = look.pitch * RAD;
     add(a, "head", YAW, 0.5 * ly); add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, 0.3 * ly);
     add(a, "head", PITCH, 0.6 * lp); add(a, "neck", PITCH, 0.2 * lp); add(a, "torso", BEND, -0.2 * lp);
+    slacken(L, a, s.limp | 0, !!s.dead, wDown);
     Rig.clamp(rig, a);
     // on the ground the hips sink with the straighter leg, so it stays
     // planted, up to SINK_MAX
@@ -214,7 +300,28 @@ window.Motion = (() => {
       sink(L.legs.left, at(a, N.left.leg, FLEX), at(a, N.left.knee, 0)),
       sink(L.legs.right, at(a, N.right.leg, FLEX), at(a, N.right.knee, 0)));
     a.lift = drop > 0 && wAir < 1 ? -(1 - wAir) * drop : 0;
+    if (wDown > 0) {
+      // on whatever reaches the floor (soles, then knees), taken over
+      // early in the fall; never lower than the floor allows
+      const floor = support(L, a);
+      a.lift = Math.max(floor, lerp(a.lift, floor, Math.min(1, 4 * wDown)));
+    }
     return a;
+  }
+
+  // Limp joints (the parts in `limp`, and a dead body's head and arms) to
+  // their slack pose, in place; the waist first, so a limp shoulder can
+  // follow its bend while down.
+  function slacken(L, a, limp, dead, wDown) {
+    if (!limp && !dead) return;
+    for (const j of L.slack) {
+      const slack = SLACK[j.type];
+      if (!((limp >> j.part) & 1 || (dead && DEAD_LIMP.has(j.type)))) continue;
+      const v = a[j.key];
+      for (let k = 0; k < v.length; k++) v[k] = slack[k];
+      if (j.type === "waist") v[BEND] = lerp(slack[BEND], L.down.torso[BEND], wDown);
+      if (j.type === "shoulder") v[FLEX] += at(a, "torso", BEND) * wDown;
+    }
   }
 
   // Range of motion, for judging the joints: each dof in turn (arms both

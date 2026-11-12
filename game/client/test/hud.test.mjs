@@ -1,0 +1,58 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["mat.js", "hud.js"]);
+const { Mat, Hud } = window;
+
+const W = 800, H = 500;
+// a camera at the origin looking down −z
+const viewProj = Mat.multiply(Mat.perspective(Math.PI / 2, W / H, 0.05, 100), Mat.lookAt([0, 0, 0], [0, 0, -1], [0, 1, 0]));
+const sample = (tip) => ({ base: [tip[0], tip[1] - 0.5, tip[2]], tip });
+
+test("reticle_projects_the_tip_path", () => {
+  const xs = [-1, -0.5, 0, 0.5, 1];
+  const pts = Hud.reticle(xs.map((x) => sample([x, 0, -2])), viewProj, W, H);
+  assert.equal(pts.length, xs.length);
+  for (let i = 0; i < pts.length; i++) {
+    assert.ok(Math.abs(pts[i].y - H / 2) < 1e-3, `point ${i} on the centre row: ${pts[i].y}`);
+    if (i > 0) assert.ok(pts[i].x > pts[i - 1].x, `left to right at ${i}`);
+  }
+  assert.ok(Math.abs(pts[2].x - W / 2) < 1e-3, "the middle sample is at the centre");
+  assert.ok(pts[0].x < W / 2 && pts[4].x > W / 2);
+  // y up on screen is y down in pixels
+  const [up] = Hud.reticle([sample([0, 1, -2])], viewProj, W, H);
+  assert.ok(up.y < H / 2);
+});
+
+test("reticle_drops_points_behind_the_camera", () => {
+  const pts = Hud.reticle([sample([0, 0, -2]), sample([0.3, 0, 2]), sample([0.5, 0, 0]), sample([1, 0, -3])], viewProj, W, H);
+  assert.equal(pts.length, 2);
+  assert.ok(pts.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+  assert.deepEqual(Hud.reticle([], viewProj, W, H), []);
+});
+
+// part ids in anatomy::PARTS order
+const NAMES = [
+  "head", "neck", "torso", "hips", "upper-left-arm", "lower-left-arm", "left-hand", "left-fingers",
+  "upper-right-arm", "lower-right-arm", "right-hand", "right-fingers", "left-leg", "left-foot", "right-leg", "right-foot",
+];
+const ALL_PARTS = 0xffff, ALL_CAPS = 0x3f;
+const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
+const without = (bits, ...ix) => ix.reduce((b, i) => b & ~(1 << i), bits);
+
+test("conditions_name_what_is_lost", () => {
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES), []);
+  const hand = Hud.conditions(without(ALL_PARTS, 6), without(ALL_CAPS, GRASP_LEFT), NAMES);
+  assert.ok(hand.includes("cannot grasp (left)"), JSON.stringify(hand));
+  assert.ok(hand.includes("left hand useless"), JSON.stringify(hand));
+  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, ALIVE), NAMES), ["dead"]);
+  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 0, 1, 4), without(ALL_CAPS, ALIVE, CONSCIOUS), NAMES), ["dead"]);
+  // the upper and lower arm together read as the arm
+  const arm = Hud.conditions(without(ALL_PARTS, 4, 5), without(ALL_CAPS, GRASP_LEFT), NAMES);
+  assert.ok(arm.includes("left arm useless") && !arm.some((l) => l.includes("upper")), JSON.stringify(arm));
+  const legs = Hud.conditions(without(ALL_PARTS, 14), without(ALL_CAPS, STAND_RIGHT, CONSCIOUS), NAMES);
+  for (const line of ["unconscious", "cannot stand (right)", "right leg useless"]) assert.ok(legs.includes(line), JSON.stringify(legs));
+  assert.ok(!legs.includes("cannot grasp (right)"));
+  void GRASP_RIGHT; void STAND_LEFT;
+});

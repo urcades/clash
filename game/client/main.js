@@ -10,11 +10,18 @@
 // stops the blade where the server says (with a brief hit-pause) and makes
 // the clone flinch.
 //
+// Over the world (Hud): the reticle, the path the light attack the player
+// would make now would take (that variant, aimed with the camera pitch), or
+// what is left of the swing that runs; and the clone's conditions. The
+// clone's `caps` set its pose's limp, standing and down fields; while a cut
+// runs they wait with its held changes, so the body gives way when the cut
+// is revealed. The player's own `caps` say whether its right hand can grasp.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud } = window;
   const PLAYER = 1, CLONE = 2, SWORD = 100; // SWORD: the player's sword, a client-made voxel body
   const WEAPON = "broadsword";
   const NO_HIDE = new Set();
@@ -27,9 +34,18 @@
   const UP = [0, 1, 0];
   const PATH_SAMPLES = 12; // blade samples sent with a strike, contact to the end of the active stage
   const REVEAL_AFTER_MS = 400; // held changes wait at most this long after the strike (or the active stage)
+  const RETICLE_SAMPLES = 10; // blade samples of the reticle's path, every frame
+  const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
+  // capability bits of a `caps` line (game/src/caps.rs)
+  const GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
 
   const canvas = document.getElementById("world");
   const renderer = Render.create(canvas);
+  // the HUD's 2D canvas over the world's (the panel, made later, stays on top)
+  const overlay = document.createElement("canvas");
+  overlay.style.cssText = "position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none";
+  canvas.after(overlay);
+  const hud = overlay.getContext("2d");
   const input = Input.create();
   // `cam.*` tuning values, in their natural units (the server sends
   // thousandths); these are the server's defaults until it says otherwise.
@@ -48,7 +64,13 @@
   const clonePose = {
     pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
     look: { yaw: 0, pitch: 0 }, travel: [0, 1],
+    limp: 0, stand: [true, true], down: false, downFor: 0, dead: false,
   };
+  // The clone's latest `caps` line ({ parts, caps }) as shown, the one
+  // waiting for the cut (or null), when it went down (ms) and whether it is
+  // awake to look at the player.
+  let cloneCaps = null, cloneCapsHeld = null, cloneDownAt = 0, cloneAware = true;
+  let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
 
   // Weapons and attacks, as the `arms` message gives them. FALLBACK: a copy
@@ -72,11 +94,9 @@
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
   let hitPauseMs = 60; // strike.hit_pause_ms
   // Whether the player's right hand can grasp, so swing: true until the
-  // server's `caps` say otherwise (their handler, a later task, calls
-  // setRightGrasp).
+  // server's `caps` say otherwise.
   let rightGrasp = true;
   const setRightGrasp = (can) => { rightGrasp = !!can; };
-  void setRightGrasp;
   let swordDirty = true; // the sword's voxels wait for the weapon row and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
   let playerAngles = null, cloneAngles = null, cloneBones = null;
@@ -144,6 +164,14 @@
       if (msg.body === CLONE && cut) Cut.hold(cut.q, msg.changes); // revealed with the blade
       else applyChanges(msg.body, msg.changes);
     },
+    caps(msg) {
+      const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
+      if (mine) setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
+      if (clone) {
+        if (cut) cloneCapsHeld = clone; // shown with the cut
+        else showCloneCaps(clone);
+      }
+    },
     struck(msg) {
       if (!cut || !cut.pending) return;
       cut.pending = false;
@@ -178,6 +206,36 @@
     },
   };
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
+
+  // The clone's capabilities, now: its conditions and what its pose loses.
+  function showCloneCaps(entry) {
+    const has = (bit) => ((entry.caps >> bit) & 1) === 1;
+    const s = clonePose;
+    cloneCaps = entry;
+    s.limp = ~entry.parts & 0xffff;
+    s.stand[0] = has(STAND_LEFT);
+    s.stand[1] = has(STAND_RIGHT);
+    s.dead = !has(ALIVE);
+    cloneAware = has(CONSCIOUS) && !s.dead;
+    const down = (!s.stand[0] && !s.stand[1]) || !cloneAware;
+    if (down && !s.down) cloneDownAt = performance.now();
+    s.down = down;
+  }
+  // The capabilities that waited for the cut, now that it is revealed.
+  function releaseCloneCaps() {
+    if (cloneCapsHeld) showCloneCaps(cloneCapsHeld);
+    cloneCapsHeld = null;
+  }
+  // Back to a whole clone (a reset): the server's caps confirm it.
+  function clearCloneCaps() {
+    const s = clonePose;
+    cloneCaps = cloneCapsHeld = null;
+    s.limp = 0;
+    s.stand[0] = s.stand[1] = true;
+    s.down = s.dead = false;
+    s.downFor = 0;
+    cloneAware = true;
+  }
 
   function applyChanges(body, changes) {
     const set = sets.get(body);
@@ -238,6 +296,16 @@
     }
   }
 
+  // The swing variant a click would make now, from the movement keys and
+  // state.
+  function currentVariant() {
+    const axis = (pos, neg) => (input.held.has(pos) ? 1 : 0) - (input.held.has(neg) ? 1 : 0);
+    return Attack.variant({
+      fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), ground: player.ground,
+      boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
+    });
+  }
+
   // A click's swing: none while one runs or the right hand cannot grasp;
   // which one comes from the movement keys and state, aimed with the
   // camera's pitch.
@@ -245,13 +313,11 @@
     if (swing || !rightGrasp) return;
     const def = arms.attacks[`${WEAPON}/${kind}`];
     if (!def) return;
-    const axis = (pos, neg) => (input.held.has(pos) ? 1 : 0) - (input.held.has(neg) ? 1 : 0);
-    const variant = Attack.variant({
-      fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), ground: player.ground,
-      boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
-    });
-    swing = Attack.start(def, kind, variant, now, { pitch: input.pitch });
-    if (cut) applyChanges(CLONE, Cut.flush(cut.q)); // the last swing's leftovers
+    swing = Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch });
+    if (cut) {
+      applyChanges(CLONE, Cut.flush(cut.q)); // the last swing's leftovers
+      releaseCloneCaps();
+    }
     cut = { swing, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null, pending: false };
   }
 
@@ -301,6 +367,7 @@
     if (now >= until) {
       applyChanges(CLONE, Cut.flush(cut.q));
       cut = null;
+      releaseCloneCaps();
     }
   }
 
@@ -322,6 +389,41 @@
     }
     cut.pending = !!net;
     if (net) net.send(line);
+  }
+
+  // The blade samples the reticle shows: what is left of the running swing
+  // (none once it recovers or is stopped), else the light attack a click
+  // would make now; null when there is nothing to show.
+  function reticleSamples(now, posed) {
+    const weapon = arms.weapons[WEAPON];
+    if (!posed || !weapon) return null;
+    if (swing) {
+      const ph = Attack.phase(swing, now);
+      if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "active")) return null;
+      return Attack.path(rig, playerPose, posed.angles, weapon, swing, ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
+    }
+    const def = arms.attacks[`${WEAPON}/light`];
+    if (!rightGrasp || !def) return null;
+    aimSwing = aimSwing || Attack.start(def, "light", "sweep-right", now, { pitch: 0 });
+    aimSwing.variant = currentVariant();
+    aimSwing.aim.pitch = input.pitch;
+    return Attack.path(rig, playerPose, posed.angles, weapon, aimSwing, 0, RETICLE_SAMPLES);
+  }
+
+  // Draws the HUD over this frame (viewProj: the camera's).
+  function drawHud(now, posed, viewProj) {
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, overlay.clientWidth), height = Math.max(1, overlay.clientHeight);
+    const w = Math.round(width * dpr), h = Math.round(height * dpr);
+    if (overlay.width !== w || overlay.height !== h) {
+      overlay.width = w;
+      overlay.height = h;
+    }
+    hud.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const samples = reticleSamples(now, posed);
+    const points = samples ? Hud.reticle(samples, viewProj, width, height) : [];
+    const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
+    Hud.draw(hud, { width, height, points, lines });
   }
 
   // Aims the clone's look at `target` (world) from its head at `from`.
@@ -368,6 +470,7 @@
       if (cut) Cut.drop(cut.q);
       cut = null;
       flinch = null;
+      clearCloneCaps();
     }
     if (swing) holdClock(swing, prev, now);
     if (swing && Attack.phase(swing, now).stage === "done") swing = null;
@@ -423,8 +526,14 @@
         } else {
           demoT = 0;
           clonePose.t = t;
-          // its head (as last drawn) turns toward the player's eyes
-          if (cloneHead) lookAt(clonePose, cloneHead, eye);
+          clonePose.downFor = clonePose.down ? (now - cloneDownAt) / 1000 : 0;
+          // its head (as last drawn) turns toward the player's eyes while
+          // it is awake, and comes back to rest when it is not
+          if (!cloneAware) {
+            const k = Math.min(1, LOOK_EASE * dt);
+            clonePose.look.yaw -= clonePose.look.yaw * k;
+            clonePose.look.pitch -= clonePose.look.pitch * k;
+          } else if (cloneHead) lookAt(clonePose, cloneHead, eye);
           Cut.lean(flinch, now, Motion.angles(rig, clonePose, cloneAngles));
         }
         cloneBones = Rig.matrices(rig, clonePose, Rig.clamp(rig, cloneAngles), cloneBones || undefined);
@@ -438,8 +547,9 @@
     if (cut) cutFrame(now, posed);
 
     const aspect = Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight);
-    const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
-    Render.draw(renderer, { view: view(eye), proj, bodies });
+    const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100), viewM = view(eye);
+    Render.draw(renderer, { view: viewM, proj, bodies });
+    drawHud(now, posed, Mat.multiply(proj, viewM));
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

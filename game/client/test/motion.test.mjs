@@ -228,3 +228,89 @@ test("first_person_eye_bobs_only_a_little_and_only_on_the_ground", () => {
     prev = b;
   }
 });
+
+const LEFT_ARM = ["upper-left-arm", "lower-left-arm", "left-hand", "left-fingers"];
+const RIGHT_ARM = ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"];
+const bit = (id) => 1 << ix(id);
+
+test("limp_parts_do_not_swing", () => {
+  const limp = LEFT_ARM.reduce((m, id) => m | bit(id), 0);
+  const rest = Motion.angles(rig, { ...idle, limp });
+  let lo = Infinity, hi = -Infinity;
+  for (let st = 0; st < CYCLE; st += 0.05) {
+    const a = Motion.angles(rig, { ...idle, speed: 8, stride: st, t: st, limp });
+    for (const key of LEFT_ARM) a[key].forEach((v, k) => near(v, rest[key][k], `${key}[${k}] at stride ${st}`));
+    const f = get(a, "upper-right-arm", "flex");
+    lo = Math.min(lo, f); hi = Math.max(hi, f);
+  }
+  assert.ok(hi - lo > 40, `the right arm still swings (${lo}..${hi})`);
+  // the limp arm hangs: shoulder straight down, elbow barely bent
+  near(get(rest, "upper-left-arm", "flex"), 0, "shoulder flex", 1);
+  near(get(rest, "upper-left-arm", "abd"), 0, "shoulder abduction", 1);
+  assert.ok(get(rest, "lower-left-arm", "bend") <= 10, "elbow sags only a little");
+  // the right arm, not limp, is untouched by the mask
+  const free = Motion.angles(rig, { ...idle, speed: 8, stride: 0.3 });
+  const half = Motion.angles(rig, { ...idle, speed: 8, stride: 0.3, limp });
+  for (const key of RIGHT_ARM) free[key].forEach((v, k) => near(half[key][k], v, key));
+});
+
+test("one_lame_leg_shortens_its_stride", () => {
+  const range = (side, stand) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let st = 0; st < CYCLE; st += 0.02) {
+      const f = get(Motion.angles(rig, { ...idle, speed: 4, stride: st, stand }), `${side}-leg`, "flex");
+      lo = Math.min(lo, f); hi = Math.max(hi, f);
+    }
+    return hi - lo;
+  };
+  const lame = [false, true];
+  assert.ok(range("left", lame) < 0.7 * range("right", lame), "the lame leg swings less");
+  near(range("right", lame), range("right", [true, true]), "the good leg keeps its stride", 1e-6);
+  // the body leans over the lame side (−side bend leans left)
+  assert.ok(get(Motion.angles(rig, { ...idle, stand: lame }), "torso", "side") < -2);
+});
+
+const hipsY = (s) => Rig.pose(rig, s)[16 * ix("hips") + 13];
+
+test("down_lowers_the_body", () => {
+  const standing = hipsY(idle);
+  for (const downFor of [0.4, 3]) {
+    const s = { ...idle, down: true, downFor };
+    assert.ok(hipsY(s) <= standing - 0.35, `hips ${hipsY(s)} vs ${standing} after ${downFor}s`);
+    const a = Motion.angles(rig, s);
+    for (const key in rig.joints) rig.joints[key].dofs.forEach((d, k) => {
+      assert.ok(a[key][k] >= d.lo && a[key][k] <= d.hi, `${key} ${d.name} ${a[key][k]}`);
+    });
+    assert.ok(get(a, "left-knee", "bend") > 90 && get(a, "left-leg", "flex") > 5, "hips and knees flexed");
+    assert.ok(get(a, "torso", "bend") >= 20, "bent forward");
+    // kneeling: the knees on the floor, the feet not under it
+    const m = Rig.pose(rig, s), rest = Rig.pose(rig, idle);
+    for (const side of ["left", "right"]) {
+      const shin = rig.bones.findIndex((b) => b.id === `${side}-shin`);
+      const knee = Mat.transformPoint(m.subarray(16 * shin, 16 * shin + 16), rig.bones[shin].knee)[1];
+      assert.ok(knee >= 0 && knee <= 0.1, `${side} knee at ${knee}`);
+      const i = ix(`${side}-foot`), h = rest[16 * i + 13];
+      for (const z of [-0.07, 0.17]) {
+        const y = Mat.transformPoint(m.subarray(16 * i, 16 * i + 16), [0, -h, z])[1];
+        assert.ok(y >= -0.03, `${side} foot at ${y}`);
+      }
+    }
+  }
+  // dead: the head and arms hang limp as well
+  const dead = Motion.angles(rig, { ...idle, down: true, downFor: 1, dead: true, look: { yaw: 1, pitch: 0.5 } });
+  const alive = Motion.angles(rig, { ...idle, down: true, downFor: 1, look: { yaw: 1, pitch: 0.5 } });
+  assert.ok(get(dead, "head", "pitch") < 0 && get(dead, "head", "yaw") === 0, "a dead head droops");
+  assert.ok(get(alive, "head", "yaw") > 10, "a living one still looks");
+});
+
+test("down_is_continuous", () => {
+  let prev = null;
+  for (let i = 0; i <= 20; i++) {
+    const a = Motion.angles(rig, { ...idle, down: true, downFor: (0.4 * i) / 20 });
+    if (prev) for (const key in rig.joints) a[key].forEach((x, k) => {
+      assert.ok(Math.abs(x - prev[key][k]) <= 12, `${key}[${k}] jumps ${prev[key][k]} -> ${x} at step ${i}`);
+    });
+    if (i === 0) for (const key in rig.joints) a[key].forEach((x, k) => near(x, Motion.angles(rig, idle)[key][k], `starts standing: ${key}`));
+    prev = JSON.parse(JSON.stringify(a, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+  }
+});
