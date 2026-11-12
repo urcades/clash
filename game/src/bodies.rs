@@ -410,6 +410,7 @@ mod tests {
         assert_eq!(after.bodies, 2);
         assert_eq!(after.voxels, voxels);
         let gravity = tuning::effective(&db)
+            .unwrap()
             .into_iter()
             .find(|(k, _)| k == "move.sv_gravity")
             .unwrap()
@@ -420,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_data_is_reported() {
+    fn corrupt_store_is_reported() {
         let dir = temp_dir("stale");
         std::fs::create_dir_all(&dir).unwrap();
         // fold3 reads its manifest first when opening a directory

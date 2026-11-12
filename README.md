@@ -19,7 +19,7 @@ Then start the server and open the page:
 cargo run -p duel
 ```
 
-Open `http://localhost:8090`. The server listens on `127.0.0.1:$PORT`, and `PORT` defaults to 8090. `GET /healthz` returns `ok`.
+Open `http://localhost:8090`. The server listens on `127.0.0.1:$PORT` (`PORT` defaults to 8090), or on `0.0.0.0:$PORT` when `BOG_DATA_DIR` is set, as it is on a box. `GET /healthz` returns `ok`.
 
 Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the player and `/body/2.json` is the clone. To check an export, save it to a file and run `node crates/paperdoll/tests/schema.mjs <file>`. It exits 0 when the document is valid.
 
@@ -37,9 +37,9 @@ The panel on the right edge lists every live tuning value, one number field each
 
 ## State
 
-All stored state is a fold3 database in `data/arena`. The data directory is created at start; `BOG_DATA_DIR` changes it from `data`. On start the server spawns the two bodies only if none are stored, and tuning overrides persist across restarts.
+All stored state is a fold3 database in `data/arena` (`$BOG_DATA_DIR/arena` when `BOG_DATA_DIR` is set). The data directory is created at start. On start the server spawns the two bodies only if none are stored, and tuning overrides persist across restarts.
 
-Run `rm -rf data/arena` to clear everything. Do this after a change to the body shape or the schema. If the stored format is older than the code, the server exits and says so, rather than reading the old rows.
+Run `rm -rf data/arena` to clear everything. Do this after a change to the body shape or the schema. The store carries a format marker (`FORMAT_VERSION` in `game/src/schema.rs`). If it differs from the code's, or a store holding data has none, the server prints the store's path, tells you to delete it, and exits with status 1, rather than reading the old rows.
 
 ## Tests
 

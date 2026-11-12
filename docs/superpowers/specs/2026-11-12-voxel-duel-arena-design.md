@@ -1,6 +1,6 @@
 # Voxel duel arena: design
 
-Date: 2026-11-12. Status: awaiting approval.
+Date: 2026-11-12. Status: approved by the owner on 2026-11-12.
 
 Lines marked **(call)** are decisions made by the design's author, not by the project owner. Everything else was said or agreed by the owner in conversation.
 

@@ -7,6 +7,13 @@ use crate::schema::{BodyId, VoxelKey, VoxelRow};
 pub const REMOVED: u8 = 255;
 
 fn push_voxel(out: &mut Vec<u8>, key: &VoxelKey, tissue: u8, state: u8) {
+    for (axis, c) in [("x", key.x), ("y", key.y), ("z", key.z)] {
+        debug_assert!(
+            i8::try_from(c).is_ok(),
+            "part {} voxel {axis} coordinate {c} does not fit the wire's i8",
+            key.part
+        );
+    }
     out.extend([key.part, key.x as i8 as u8, key.y as i8 as u8, key.z as i8 as u8, tissue, state]);
 }
 

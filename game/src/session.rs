@@ -39,7 +39,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             let (key, row) = voxel?;
             by_body.entry(key.body).or_default().push((key, row));
         }
-        Ok((voxel_sub, tuning_sub, tuning::effective_in(r), by_body))
+        Ok((voxel_sub, tuning_sub, tuning::effective_in(r)?, by_body))
     });
     let (voxel_sub, tuning_sub, knobs, by_body) = match setup {
         Ok(s) => s,
@@ -91,8 +91,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Ok(Some(_)) => {
                         // one frame covers any commits queued behind this one
                         while let Ok(Some(_)) = tuning_sub.try_recv() {}
-                        if !out.text(&wire::tuning(&tuning::effective(&db))) {
-                            return;
+                        match tuning::effective(&db) {
+                            Ok(knobs) => {
+                                if !out.text(&wire::tuning(&knobs)) {
+                                    return;
+                                }
+                            }
+                            Err(e) => {
+                                error(&out, &format!("could not read tuning: {e}"));
+                                return;
+                            }
                         }
                     }
                     Ok(None) => {}

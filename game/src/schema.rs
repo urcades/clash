@@ -2,7 +2,9 @@
 //! live-editable tuning values. fold3 stores no floats, so everything is
 //! an integer (tuning values are thousandths).
 
-use fold3::schema::{Codec, Db, Declare, MapView, Schema, Table};
+use std::fmt;
+
+use fold3::schema::{Cell, Codec, Db, Declare, MapView, Schema, Table};
 
 pub type BodyId = u32; // 1 = player, 2 = clone
 pub type PartIx = u8; // index into anatomy::PARTS
@@ -70,6 +72,8 @@ pub struct Arena {
     pub baseline: Table<(BodyId, PartIx, Tissue), u32>,
     /// Thousandths.
     pub tuning: Table<String, i64>,
+    /// The stored-format marker; see `FORMAT_VERSION`.
+    pub format: Cell<u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -86,22 +90,123 @@ impl Declare for Arena {
     }
 }
 
+/// Version of the derived views; fold3 rebuilds them when it changes.
 pub const SCHEMA_VERSION: u64 = 1;
 
+/// The stored format. Bump whenever any stored row type or key changes:
+/// fold3 does not detect that, and old rows would be misread.
+pub const FORMAT_VERSION: u64 = 1;
+
+/// The store was written by a different format than this code reads.
+#[derive(Debug)]
+pub struct FormatMismatch {
+    pub stored: Option<u64>,
+}
+
+impl fmt::Display for FormatMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.stored {
+            Some(v) => write!(
+                f,
+                "stored format is {v}, this server reads {FORMAT_VERSION}"
+            ),
+            None => write!(
+                f,
+                "stored data has no format marker, this server reads {FORMAT_VERSION}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FormatMismatch {}
+
+/// Stamp an empty database with `FORMAT_VERSION`; refuse one stamped
+/// otherwise, or holding data but no stamp.
+fn check_format(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| {
+        let stored = tx.read().format.get()?;
+        match stored {
+            Some(FORMAT_VERSION) => Ok(()),
+            None if tx.read().bodies.is_empty()? && tx.read().tuning.is_empty()? => {
+                tx.format.set(FORMAT_VERSION)
+            }
+            stored => Err(fold3::Error::reject(FormatMismatch { stored })),
+        }
+    })
+}
+
 pub fn open(dir: &str) -> fold3::Result<Db<Arena>> {
-    Arena::open(dir).version(SCHEMA_VERSION).build()
+    let db = Arena::open(dir).version(SCHEMA_VERSION).build()?;
+    check_format(&db)?;
+    Ok(db)
 }
 
 pub fn memory() -> Db<Arena> {
-    Arena::memory()
+    let db = Arena::memory()
         .version(SCHEMA_VERSION)
         .build()
-        .expect("in-memory arena schema builds")
+        .expect("in-memory arena schema builds");
+    check_format(&db).expect("a fresh in-memory arena takes the format marker");
+    db
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("duel-schema-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn stored_format(db: &Db<Arena>) -> Option<u64> {
+        db.read(|r| r.format.get().unwrap())
+    }
+
+    #[test]
+    fn fresh_database_gets_the_format() {
+        let dir = temp_dir("fresh");
+        let db = open(dir.to_str().unwrap()).unwrap();
+        assert_eq!(stored_format(&db), Some(FORMAT_VERSION));
+        db.close().unwrap();
+        // and it reopens
+        let db = open(dir.to_str().unwrap()).unwrap();
+        assert_eq!(stored_format(&db), Some(FORMAT_VERSION));
+        db.close().unwrap();
+        assert_eq!(stored_format(&memory()), Some(FORMAT_VERSION));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_mismatch_is_refused() {
+        let dir = temp_dir("mismatch");
+        let path = dir.to_str().unwrap();
+        let db = open(path).unwrap();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        db.write(|tx| tx.format.set(FORMAT_VERSION + 1)).unwrap();
+        db.close().unwrap();
+
+        let err = open(path).err().expect("a different format is refused");
+        let text = err.to_string();
+        assert!(text.contains(&(FORMAT_VERSION + 1).to_string()), "{text}");
+        assert!(text.contains(&FORMAT_VERSION.to_string()), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmarked_nonempty_database_is_refused() {
+        let dir = temp_dir("unmarked");
+        let path = dir.to_str().unwrap();
+        let db = open(path).unwrap();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        db.write(|tx| tx.format.clear()).unwrap();
+        db.close().unwrap();
+
+        let err = open(path).err().expect("data without a marker is refused");
+        assert!(err.to_string().contains("no format marker"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn voxel(x: i16, state: VoxelState) -> (VoxelKey, VoxelRow) {
         (

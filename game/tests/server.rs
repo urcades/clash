@@ -265,12 +265,23 @@ fn voxel_removal_is_forwarded() {
 fn session_threads_end_with_the_socket() {
     let db = spawned();
     let addr = start(db.clone());
-    let c = Client::connect(addr);
+    let idle = Arc::strong_count(&db);
+    let mut c = Client::connect(addr);
+    c.frame(); // the session is up
+    assert!(
+        Arc::strong_count(&db) > idle,
+        "a live session holds the database"
+    );
     drop(c);
-    // the session's subscriptions go away with it: writes must not pile up
-    std::thread::sleep(Duration::from_millis(600));
-    let key = db.read(|r| r.voxels.iter().next().unwrap().unwrap().0);
-    db.write(|tx| tx.voxels.remove(&key)).unwrap();
+    // the session and its forwarding threads let go of the database
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&db) > idle {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session still holds the database 2 s after the socket closed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn get(addr: SocketAddr, path: &str) -> (String, String) {

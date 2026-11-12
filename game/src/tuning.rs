@@ -41,17 +41,17 @@ pub const KNOBS: &[Knob] = &[
 ];
 
 /// Every knob: the stored value, else the default.
-pub fn effective(db: &Db<Arena>) -> Vec<(String, i64)> {
+pub fn effective(db: &Db<Arena>) -> fold3::Result<Vec<(String, i64)>> {
     db.read(effective_in)
 }
 
 /// The same, read from a snapshot you already hold.
-pub fn effective_in(r: &ArenaRead<'_>) -> Vec<(String, i64)> {
+pub fn effective_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(String, i64)>> {
     KNOBS
         .iter()
         .map(|k| {
-            let stored = r.tuning.get(&k.key.to_string()).expect("tuning read");
-            (k.key.to_string(), stored.unwrap_or(k.default))
+            let stored = r.tuning.get(&k.key.to_string())?;
+            Ok((k.key.to_string(), stored.unwrap_or(k.default)))
         })
         .collect()
 }
@@ -84,6 +84,7 @@ mod tests {
 
     fn gravity(db: &fold3::schema::Db<crate::schema::Arena>) -> i64 {
         effective(db)
+            .unwrap()
             .into_iter()
             .find(|(k, _)| k == "move.sv_gravity")
             .unwrap()
@@ -93,7 +94,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).len(), 16);
+        assert_eq!(effective(&db).unwrap().len(), 16);
         assert_eq!(gravity(&db), 27500);
     }
 
