@@ -10,7 +10,7 @@ pub use body::{
     AcceptToken, Body, Connection, Element, Endpoint, PROTOCOL, ProtocolError, Side, Vessel,
     VesselId, is_accepted, is_id, matches,
 };
-pub use json::Json;
+pub use json::{Json, document_to_json};
 pub use ops::{
     InsertVessel, connect, delete_vessel, disconnect, insert_element, insert_vessel, move_element,
     remove_element,
