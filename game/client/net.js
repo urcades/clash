@@ -1,0 +1,71 @@
+// The WebSocket protocol. Text frames are `<kind>\n<body>`: `anatomy` (JSON),
+// `tuning` (`<key> <value>` lines), `error`. Binary frames are little-endian:
+// kind u8 (1 snapshot, 2 changes), body u32, count u32, then `count` voxels
+// of 6 bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed).
+window.Net = (() => {
+  const HEADER = 9, VOXEL = 6, REMOVED = 255;
+
+  function decodeText(text) {
+    const cut = text.indexOf("\n");
+    const kind = cut < 0 ? text : text.slice(0, cut);
+    const rest = cut < 0 ? "" : text.slice(cut + 1);
+    if (kind === "anatomy") {
+      try { return { type: "anatomy", parts: JSON.parse(rest) }; } catch { return null; }
+    }
+    if (kind === "tuning") {
+      const values = new Map();
+      for (const line of rest.split("\n")) {
+        const [name, value] = line.trim().split(/\s+/);
+        if (name && Number.isFinite(Number(value))) values.set(name, Number(value));
+      }
+      return { type: "tuning", values };
+    }
+    if (kind === "error") return { type: "error", message: rest };
+    return null;
+  }
+
+  function decodeBinary(data) {
+    if (data.byteLength < HEADER) return null;
+    const view = new DataView(data);
+    const kind = view.getUint8(0);
+    if (kind !== 1 && kind !== 2) return null;
+    const body = view.getUint32(1, true), count = view.getUint32(5, true);
+    if (data.byteLength < HEADER + VOXEL * count) return null;
+    const voxels = [];
+    for (let i = 0; i < count; i++) {
+      const at = HEADER + VOXEL * i, state = view.getUint8(at + 5);
+      const v = {
+        part: view.getUint8(at), x: view.getInt8(at + 1), y: view.getInt8(at + 2), z: view.getInt8(at + 3),
+        tissue: view.getUint8(at + 4), state,
+      };
+      if (kind === 2) v.removed = state === REMOVED;
+      voxels.push(v);
+    }
+    return kind === 1 ? { type: "snapshot", body, voxels } : { type: "changes", body, changes: voxels };
+  }
+
+  // One message, or null for a frame this client does not know.
+  function decode(data) {
+    return typeof data === "string" ? decodeText(data) : decodeBinary(data);
+  }
+
+  // Opens `url`, hands each decoded message to `handlers[type]`, and
+  // reconnects a second after a close. `send` drops text while disconnected.
+  function connect(url, handlers) {
+    let socket = null;
+    const open = () => {
+      socket = new WebSocket(url);
+      socket.binaryType = "arraybuffer";
+      socket.onmessage = (event) => {
+        const msg = decode(event.data);
+        const handler = msg && handlers[msg.type];
+        if (handler) handler(msg);
+      };
+      socket.onclose = () => setTimeout(open, 1000);
+    };
+    open();
+    return { send: (text) => { if (socket && socket.readyState === 1) socket.send(text); } };
+  }
+
+  return { decode, connect };
+})();
