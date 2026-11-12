@@ -14,7 +14,13 @@ window.Voxels = (() => {
   const AO_FLOOR = 0.3; // ao = 255 × (floor + (1 − floor) × open fraction)
 
   // part u8 and three i8 coordinates packed into one number.
-  const key = (part, x, y, z) => ((part * 256 + x + 128) * 256 + y + 128) * 256 + z + 128;
+  const i8 = (c) => Number.isInteger(c) && c >= -128 && c <= 127;
+  function key(part, x, y, z) {
+    if (!(Number.isInteger(part) && part >= 0 && part < 256 && i8(x) && i8(y) && i8(z))) {
+      throw new Error(`voxel part ${part} at ${x},${y},${z} is out of range (part 0..255, cells -128..127)`);
+    }
+    return ((part * 256 + x + 128) * 256 + y + 128) * 256 + z + 128;
+  }
   const create = () => ({ voxels: new Map(), dirty: false });
 
   function put(set, part, x, y, z, tissue, state) {
@@ -30,17 +36,24 @@ window.Voxels = (() => {
   // Rest-pose origin of each part in body space, in whole voxels: the sum of
   // the pivots (millimetres, relative to the parent's pivot) from the root
   // down. `parts` is the `anatomy` list; `parent` is an id, an index or null.
-  // Throws if a pivot is not a multiple of the voxel size.
+  // The root's pivot may sit a fraction of a voxel off the grid (the server
+  // lifts the body so the soles rest on the floor); that remainder is shared
+  // by every part, so it is dropped. Throws unless there is exactly one root
+  // and every other pivot is a whole number of voxels.
   function origins(parts, voxelMm) {
     const byId = new Map(parts.map((p, i) => [p.id, i]));
+    const roots = parts.filter((p) => p.parent === null || p.parent === undefined);
+    if (roots.length !== 1) throw new Error(`anatomy has ${roots.length} root parts, not 1`);
+    const lift = roots[0].pivot.map((mm) => ((mm % voxelMm) + voxelMm) % voxelMm);
     const out = new Array(parts.length), visiting = new Set();
     const at = (i) => {
       if (out[i]) return out[i];
       const p = parts[i];
       if (visiting.has(i)) throw new Error(`part ${p.id}: its parents form a cycle`);
       visiting.add(i);
-      const cells = p.pivot.map((mm) => {
-        const c = mm / voxelMm;
+      const isRoot = p === roots[0];
+      const cells = p.pivot.map((mm, axis) => {
+        const c = (isRoot ? mm - lift[axis] : mm) / voxelMm;
         if (!Number.isFinite(c) || Math.abs(c - Math.round(c)) > 1e-6) {
           throw new Error(`part ${p.id}: pivot ${p.pivot} mm is off the ${voxelMm} mm grid`);
         }
@@ -107,7 +120,8 @@ window.Voxels = (() => {
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     group.forEach((v, i) => {
-      const o = (origins && origins[v.part]) || [0, 0, 0];
+      const o = origins ? origins[v.part] : [0, 0, 0];
+      if (!o) throw new Error(`voxel part ${v.part} has no rest-pose origin (${origins.length} parts)`);
       bx[i] = v.x + o[0]; by[i] = v.y + o[1]; bz[i] = v.z + o[2];
       x0 = Math.min(x0, bx[i]); y0 = Math.min(y0, by[i]); z0 = Math.min(z0, bz[i]);
       x1 = Math.max(x1, bx[i]); y1 = Math.max(y1, by[i]); z1 = Math.max(z1, bz[i]);

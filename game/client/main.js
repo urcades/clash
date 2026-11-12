@@ -32,12 +32,18 @@
   // `scale` and `anatomy` have come; null if the pivots are off the grid, in
   // which case each part is drawn on its own. Bodies wait for it.
   let voxelMm = null, anatomyParts = null, origins;
+  const logged = new Set(); // each distinct problem is reported once
+  const logOnce = (what, e) => {
+    if (logged.has(e.message)) return;
+    logged.add(e.message);
+    console.error(`${what}:`, e.message);
+  };
   function placeParts() {
     if (voxelMm === null || anatomyParts === null) return;
     try {
       origins = Voxels.origins(anatomyParts, voxelMm);
     } catch (e) {
-      console.error("anatomy:", e.message);
+      logOnce("anatomy", e);
       origins = null;
     }
     for (const set of sets.values()) set.dirty = true;
@@ -121,7 +127,15 @@
     }
 
     if (origins !== undefined) {
-      for (const [id, set] of sets) if (set.dirty) Render.setBody(renderer, id, Voxels.exposed(set, origins));
+      for (const [id, set] of sets) {
+        if (!set.dirty) continue;
+        try {
+          Render.setBody(renderer, id, Voxels.exposed(set, origins));
+        } catch (e) {
+          logOnce(`body ${id}`, e);
+          set.dirty = false; // retried on its next change
+        }
+      }
     }
 
     const bodies = [];

@@ -109,8 +109,24 @@ test("origins_follow_the_hierarchy", () => {
   assert.deepEqual(Voxels.origins(parts, 20), [[0, 50, 0], [10, 70, 0], [10, 55, 0]]);
   // children may come before their parents in the list
   assert.deepEqual(Voxels.origins([parts[2], parts[0], parts[1]], 20), [[10, 55, 0], [0, 50, 0], [10, 70, 0]]);
-  assert.throws(() => Voxels.origins([{ id: "root", parent: null, pivot: [0, 1010, 0] }], 20), /grid/);
-  assert.throws(() => Voxels.origins([{ id: "a", parent: "nope", pivot: [0, 0, 0] }], 20), /parent/);
+  // The root may sit a fraction of a voxel off the grid (the server lifts the
+  // body half a voxel so the soles rest on the floor); every part shares it.
+  const lifted = [{ ...parts[0], pivot: [0, 950, 0] }, parts[1], parts[2]];
+  assert.deepEqual(Voxels.origins(lifted, 20), [[0, 47, 0], [10, 67, 0], [10, 52, 0]]);
+  // relative pivots must still be whole voxels
+  assert.throws(() => Voxels.origins([parts[0], { ...parts[1], pivot: [200, 410, 0] }], 20), /child.*grid/);
+  assert.throws(() => Voxels.origins([parts[0], { ...parts[1], parent: null }], 20), /root/);
+  assert.throws(() => Voxels.origins([parts[0], { id: "a", parent: "nope", pivot: [0, 0, 0] }], 20), /parent/);
+});
+
+test("out_of_range_cells_and_parts_without_origins_are_rejected", () => {
+  const set = Voxels.create();
+  assert.throws(() => Voxels.put(set, 0, 128, 0, 0, 0, 0), /range/);
+  assert.throws(() => Voxels.put(set, 0, 0, -129, 0, 0, 0), /range/);
+  assert.throws(() => Voxels.put(set, 256, 0, 0, 0, 0, 0), /range/);
+  Voxels.put(set, 0, 127, -128, 0, 0, 0);
+  Voxels.put(set, 1, 0, 0, 0, 0, 0);
+  assert.throws(() => Voxels.exposed(set, [[0, 0, 0]]), /origin/);
 });
 
 test("parts_hide_each_other_in_body_space", () => {
