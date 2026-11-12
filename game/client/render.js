@@ -2,7 +2,8 @@
 // It draws what it is given and knows nothing of the game.
 //
 // `setBody(r, id, exposed)` uploads a body's instances (`Voxels.exposed`:
-// parts Uint8Array, positions Int8Array × 3, colors Uint8Array × 3).
+// parts Uint8Array, positions Int8Array × 3, colors Uint8Array × 3, normals
+// Int8Array × 3 (smooth, ×127, part rest frame), ao Uint8Array).
 // `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, hide }] }`,
 // `bones` 16 column-major mat4s (Float32Array(256)) and `hide` a Set of part
 // indices not to draw. Bodies with no instances uploaded are skipped.
@@ -16,37 +17,54 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in uint aPart;
 layout(location = 3) in vec3 aCell;
 layout(location = 4) in vec3 aColor;
+layout(location = 5) in vec3 aSmooth;
+layout(location = 6) in float aAo;
 uniform mat4 uViewProj;
 uniform mat4 uBones[16];
 uniform uint uHide;
 uniform float uVoxel;
 out vec3 vNormal;
+out vec3 vSmooth;
 out vec3 vColor;
+out float vAo;
 void main() {
   uint part = min(aPart, 15u);
   vColor = aColor;
+  vAo = aAo;
   if (((uHide >> part) & 1u) != 0u) {
     vNormal = vec3(0.0, 1.0, 0.0);
+    vSmooth = vec3(0.0);
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
   mat4 bone = uBones[int(part)];
+  // bones are rotation + translation, so mat3(bone) rotates normals
   vNormal = mat3(bone) * aNormal;
+  vSmooth = mat3(bone) * aSmooth;
   gl_Position = uViewProj * bone * vec4((aCell + aCorner) * uVoxel, 1.0);
 }`;
 
-  // Flat shading, wrapped: 0.8 + 0.2 × n·L spans 0.6 to 1.0, so a face away
-  // from the light keeps its tissue's hue and each side face of a cube gets
-  // its own shade (top 0.96, sides 0.90 / 0.86 / 0.74 / 0.70, bottom 0.64).
+  // Light follows the sculpted surface: the smooth normal (from occupancy)
+  // carries three quarters of the weight, the cube face one quarter so the
+  // voxels stay faintly readable. Half-Lambert diffuse, darkened in creases
+  // by the per-voxel ambient occlusion. A zero smooth normal (no clear
+  // outside) leaves the face normal alone.
   const VOXEL_FS = `#version 300 es
 precision mediump float;
 in vec3 vNormal;
+in vec3 vSmooth;
 in vec3 vColor;
+in float vAo;
 out vec4 outColor;
 void main() {
-  vec3 light = normalize(vec3(0.3, 0.8, 0.52));
-  float shade = 0.8 + 0.2 * dot(normalize(vNormal), light);
-  outColor = vec4(vColor * shade, 1.0);
+  vec3 light = normalize(vec3(0.35, 0.8, 0.5));
+  vec3 face = normalize(vNormal);
+  vec3 m = mix(face, vSmooth, 0.75);
+  float len = length(m);
+  vec3 n = len > 1e-4 ? m / len : face;
+  float diffuse = 0.5 + 0.5 * dot(n, light);
+  float shade = (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
+  outColor = vec4(min(vColor * shade, vec3(1.0)), 1.0);
 }`;
 
   const ARENA_VS = `#version 300 es
@@ -206,7 +224,7 @@ void main() {
   }
 
   // Instance buffer layout for n voxels: parts (n bytes), positions (3n),
-  // colours (3n).
+  // colours (3n), smooth normals (3n), ao (n).
   function setBody(r, id, exposed) {
     if (r.failed) return;
     const gl = r.gl, n = exposed.count;
@@ -219,22 +237,27 @@ void main() {
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      for (const loc of [2, 3, 4]) {
+      for (const loc of [2, 3, 4, 5, 6]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribDivisor(loc, 1);
       }
       r.bodies.set(id, body);
     }
-    const data = new Uint8Array(7 * n);
+    const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
+    const data = new Uint8Array(11 * n);
     data.set(exposed.parts, 0);
-    data.set(new Uint8Array(exposed.positions.buffer, exposed.positions.byteOffset, 3 * n), n);
+    data.set(bytes(exposed.positions), n);
     data.set(exposed.colors, 4 * n);
+    data.set(bytes(exposed.normals), 7 * n);
+    data.set(exposed.ao, 10 * n);
     gl.bindVertexArray(body.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_BYTE, 1, 0);
     gl.vertexAttribPointer(3, 3, gl.BYTE, false, 3, n);
     gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, true, 3, 4 * n);
+    gl.vertexAttribPointer(5, 3, gl.BYTE, true, 3, 7 * n);
+    gl.vertexAttribPointer(6, 1, gl.UNSIGNED_BYTE, true, 1, 10 * n);
     gl.bindVertexArray(null);
     body.count = n;
   }

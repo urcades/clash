@@ -1,15 +1,20 @@
 // Voxel sets: the voxels of one body, keyed by part and signed 8-bit grid
-// coordinates, and the filter that keeps only those a camera could see.
+// coordinates, and the filter that keeps only those a camera could see, with
+// a smooth normal and an ambient-occlusion value for each.
 window.Voxels = (() => {
   // Tissue index (0 Skin ... 9 Armor) to [r, g, b].
   const COLORS = [
     [222, 184, 150], [240, 220, 130], [170, 50, 50], [240, 238, 225], [250, 230, 60],
     [200, 170, 215], [120, 10, 20], [220, 130, 140], [150, 100, 70], [140, 145, 155],
   ];
-  const CRUSHED = 1;
+  const SKIN = 0, CRUSHED = 1;
   const NEIGHBOURS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  const REACH = 2; // smooth normals and AO look at the 5×5×5 cells around a voxel
+  const CAP_REACH = 3; // caps further than this (Chebyshev) from the surface are skipped
+  const AO_FLOOR = 0.3; // ao = 255 × (floor + (1 − floor) × open fraction)
 
-  const key = (part, x, y, z) => `${part},${x},${y},${z}`;
+  // part u8 and three i8 coordinates packed into one number.
+  const key = (part, x, y, z) => ((part * 256 + x + 128) * 256 + y + 128) * 256 + z + 128;
   const create = () => ({ voxels: new Map(), dirty: false });
 
   function put(set, part, x, y, z, tissue, state) {
@@ -22,24 +27,159 @@ window.Voxels = (() => {
     set.dirty = true;
   }
 
-  // Voxels with a missing face-neighbour in their own part; clears `dirty`.
-  function exposed(set) {
-    const shown = [];
-    for (const v of set.voxels.values()) {
-      if (NEIGHBOURS.some(([dx, dy, dz]) => !set.voxels.has(key(v.part, v.x + dx, v.y + dy, v.z + dz)))) shown.push(v);
-    }
-    const parts = new Uint8Array(shown.length);
-    const positions = new Int8Array(3 * shown.length);
-    const colors = new Uint8Array(3 * shown.length);
-    shown.forEach((v, i) => {
-      parts[i] = v.part;
-      positions.set([v.x, v.y, v.z], 3 * i);
-      const rgb = COLORS[v.tissue] || COLORS[0];
-      colors.set(v.state === CRUSHED ? rgb.map((c) => c >> 1) : rgb, 3 * i);
-    });
-    set.dirty = false;
-    return { count: shown.length, parts, positions, colors };
+  // Rest-pose origin of each part in body space, in whole voxels: the sum of
+  // the pivots (millimetres, relative to the parent's pivot) from the root
+  // down. `parts` is the `anatomy` list; `parent` is an id, an index or null.
+  // Throws if a pivot is not a multiple of the voxel size.
+  function origins(parts, voxelMm) {
+    const byId = new Map(parts.map((p, i) => [p.id, i]));
+    const out = new Array(parts.length), visiting = new Set();
+    const at = (i) => {
+      if (out[i]) return out[i];
+      const p = parts[i];
+      if (visiting.has(i)) throw new Error(`part ${p.id}: its parents form a cycle`);
+      visiting.add(i);
+      const cells = p.pivot.map((mm) => {
+        const c = mm / voxelMm;
+        if (!Number.isFinite(c) || Math.abs(c - Math.round(c)) > 1e-6) {
+          throw new Error(`part ${p.id}: pivot ${p.pivot} mm is off the ${voxelMm} mm grid`);
+        }
+        return Math.round(c);
+      });
+      let base = [0, 0, 0];
+      if (p.parent !== null && p.parent !== undefined) {
+        const ix = typeof p.parent === "number" ? p.parent : byId.get(p.parent);
+        if (ix === undefined || !parts[ix]) throw new Error(`part ${p.id}: unknown parent ${JSON.stringify(p.parent)}`);
+        base = at(ix);
+      }
+      return (out[i] = [base[0] + cells[0], base[1] + cells[1], base[2] + cells[2]]);
+    };
+    parts.forEach((_, i) => at(i));
+    return out;
   }
 
-  return { create, put, remove, exposed, COLORS };
+  // The voxels a camera could see, as instance arrays: parts, positions
+  // (part cells), colors, normals (smooth, ×127, in the part's rest frame)
+  // and ao (0 = deep crease .. 255 = open). With `origins` (from `origins`),
+  // parts are placed in rest-pose body space and hide each other; voxels on
+  // a cut between parts that a rotating limb could reveal come last, as
+  // `caps` instances. Without it each part stands alone (and caps is 0).
+  // Clears `dirty`.
+  function exposed(set, origins) {
+    const all = Array.from(set.voxels.values());
+    let groups = [all];
+    if (!origins) {
+      const byPart = new Map();
+      for (const v of all) {
+        if (!byPart.has(v.part)) byPart.set(v.part, []);
+        byPart.get(v.part).push(v);
+      }
+      groups = Array.from(byPart.values());
+    }
+    const shown = [], caps = [];
+    for (const group of groups) surface(group, origins, shown, caps);
+    const out = shown.concat(caps), n = out.length;
+    const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
+    const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
+    out.forEach((s, i) => {
+      const v = s.voxel;
+      parts[i] = v.part;
+      positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;
+      // An intact joint never shows its inside, so caps wear skin. Stage 2
+      // (detached parts) will need the real tissue colours on cut surfaces.
+      const rgb = (s.cap ? COLORS[SKIN] : COLORS[v.tissue]) || COLORS[SKIN];
+      for (let c = 0; c < 3; c++) {
+        colors[3 * i + c] = v.state === CRUSHED ? rgb[c] >> 1 : rgb[c];
+        normals[3 * i + c] = Math.round(s.normal[c] * 127);
+      }
+      ao[i] = s.ao;
+    });
+    set.dirty = false;
+    return { count: n, caps: caps.length, parts, positions, colors, normals, ao };
+  }
+
+  // Classifies the voxels of one space (the whole body, or one part) on a
+  // dense grid over their bounding box, padded so every neighbourhood lookup
+  // stays inside it. Pushes `{ voxel, cap, normal, ao }` to shown or caps.
+  function surface(group, origins, shown, caps) {
+    if (group.length === 0) return;
+    const PAD = CAP_REACH, n = group.length;
+    const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    group.forEach((v, i) => {
+      const o = (origins && origins[v.part]) || [0, 0, 0];
+      bx[i] = v.x + o[0]; by[i] = v.y + o[1]; bz[i] = v.z + o[2];
+      x0 = Math.min(x0, bx[i]); y0 = Math.min(y0, by[i]); z0 = Math.min(z0, bz[i]);
+      x1 = Math.max(x1, bx[i]); y1 = Math.max(y1, by[i]); z1 = Math.max(z1, bz[i]);
+    });
+    const sx = x1 - x0 + 1 + 2 * PAD, sy = y1 - y0 + 1 + 2 * PAD, sz = z1 - z0 + 1 + 2 * PAD;
+    const grid = new Int32Array(sx * sy * sz); // voxel index + 1, 0 when empty
+    const cell = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      cell[i] = bx[i] - x0 + PAD + sx * (by[i] - y0 + PAD + sy * (bz[i] - z0 + PAD));
+      grid[cell[i]] = i + 1;
+    }
+    const delta = (x, y, z) => x + sx * (y + sy * z);
+    const faces = NEIGHBOURS.map(([x, y, z]) => delta(x, y, z));
+    const near = [], cube = [];
+    for (let z = -CAP_REACH; z <= CAP_REACH; z++) for (let y = -CAP_REACH; y <= CAP_REACH; y++) {
+      for (let x = -CAP_REACH; x <= CAP_REACH; x++) {
+        near.push(delta(x, y, z));
+        if ((x || y || z) && Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= REACH) cube.push([delta(x, y, z), x, y, z]);
+      }
+    }
+
+    // `part` < 0: any voxel counts as solid; otherwise only that part's.
+    const solid = (c, part) => {
+      const g = grid[c];
+      return g !== 0 && (part < 0 || group[g - 1].part === part);
+    };
+    // Direction toward empty space: minus the sum of offsets to solid cells.
+    const normal = (c, part) => {
+      let x = 0, y = 0, z = 0;
+      for (const [d, dx, dy, dz] of cube) if (solid(c + d, part)) { x -= dx; y -= dy; z -= dz; }
+      const len = Math.hypot(x, y, z);
+      return len === 0 ? [0, 0, 0] : [x / len, y / len, z / len];
+    };
+    // Fraction of empty cells in the outward half of the neighbourhood.
+    const openness = (c, nrm, part) => {
+      let cells = 0, empty = 0;
+      const flat = nrm[0] === 0 && nrm[1] === 0 && nrm[2] === 0;
+      for (const [d, dx, dy, dz] of cube) {
+        if (!flat && dx * nrm[0] + dy * nrm[1] + dz * nrm[2] <= 0) continue;
+        cells++;
+        if (!solid(c + d, part)) empty++;
+      }
+      const open = cells === 0 ? 1 : empty / cells;
+      return Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
+    };
+    const shade = (i, part, cap) => {
+      const nrm = normal(cell[i], part);
+      return { voxel: group[i], cap, normal: nrm, ao: openness(cell[i], nrm, part) };
+    };
+
+    const isExposed = new Uint8Array(sx * sy * sz);
+    const boundary = [];
+    for (let i = 0; i < n; i++) {
+      const c = cell[i], part = group[i].part;
+      let open = false, cut = false;
+      for (const d of faces) {
+        const g = grid[c + d];
+        if (g === 0) open = true;
+        else if (group[g - 1].part !== part) cut = true;
+      }
+      if (open) {
+        isExposed[c] = 1;
+        shown.push(shade(i, -1, false));
+      } else if (cut) boundary.push(i);
+    }
+    // Joint caps: hidden in the rest pose, but on a cut a limb rotating about
+    // its pivot can open. Shaded as their own part's surface, which is what
+    // shows when it opens.
+    for (const i of boundary) {
+      if (near.some((d) => isExposed[cell[i] + d])) caps.push(shade(i, group[i].part, true));
+    }
+  }
+
+  return { create, put, remove, origins, exposed, COLORS };
 })();

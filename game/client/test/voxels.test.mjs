@@ -76,3 +76,191 @@ test("dirty_flag", () => {
   Voxels.remove(set, 0, 0, 0, 0);
   assert.equal(set.dirty, true);
 });
+
+// --- body space, caps, smooth normals, ambient occlusion ---
+
+const SKIN = Voxels.COLORS[0], MUSCLE = 2;
+// Index of the instance of `part` at part cell (x, y, z), or -1.
+const find = (r, part, x, y, z) => {
+  for (let i = 0; i < r.count; i++) {
+    if (r.parts[i] === part && r.positions[3 * i] === x && r.positions[3 * i + 1] === y && r.positions[3 * i + 2] === z) return i;
+  }
+  return -1;
+};
+const normalOf = (r, i) => Array.from(r.normals.subarray(3 * i, 3 * i + 3)).map((c) => c / 127);
+const colourOf = (r, i) => Array.from(r.colors.subarray(3 * i, 3 * i + 3));
+const isCap = (r, i) => i >= r.count - r.caps;
+// Fill the box [x0, x1) × [y0, y1) × [z0, z1) of body cells; `partOf(x, y, z)`
+// picks the part, whose origin is subtracted to get the part cell.
+const fill = (set, origins, box, partOf, tissue = MUSCLE) => {
+  const [x0, x1, y0, y1, z0, z1] = box;
+  for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) {
+    const p = partOf(x, y, z), o = origins[p];
+    Voxels.put(set, p, x - o[0], y - o[1], z - o[2], tissue, 0);
+  }
+};
+
+test("origins_follow_the_hierarchy", () => {
+  const parts = [
+    { id: "root", parent: null, pivot: [0, 1000, 0] },
+    { id: "child", parent: "root", pivot: [200, 400, 0] },
+    { id: "grandchild", parent: "child", pivot: [0, -300, 0] },
+  ];
+  assert.deepEqual(Voxels.origins(parts, 20), [[0, 50, 0], [10, 70, 0], [10, 55, 0]]);
+  // children may come before their parents in the list
+  assert.deepEqual(Voxels.origins([parts[2], parts[0], parts[1]], 20), [[10, 55, 0], [0, 50, 0], [10, 70, 0]]);
+  assert.throws(() => Voxels.origins([{ id: "root", parent: null, pivot: [0, 1010, 0] }], 20), /grid/);
+  assert.throws(() => Voxels.origins([{ id: "a", parent: "nope", pivot: [0, 0, 0] }], 20), /parent/);
+});
+
+test("parts_hide_each_other_in_body_space", () => {
+  // Two single voxels whose body cells are adjacent along x: the shared
+  // face counts as covered, so each one's normal leans away from the other.
+  const origins = [[0, 0, 0], [1, 0, 0]];
+  const set = Voxels.create();
+  Voxels.put(set, 0, 0, 0, 0, MUSCLE, 0);
+  Voxels.put(set, 1, 0, 0, 0, MUSCLE, 0);
+  const r = Voxels.exposed(set, origins);
+  assert.equal(r.count, 2);
+  assert.equal(r.caps, 0);
+  assert.ok(normalOf(r, find(r, 0, 0, 0, 0))[0] < -0.9);
+  assert.ok(normalOf(r, find(r, 1, 0, 0, 0))[0] > 0.9);
+
+  // A 4×3×3 block split at x = 2: the inner pair (1,1,1)/(2,1,1) is enclosed
+  // in body space, so neither is exposed (they are joint caps instead).
+  const set2 = Voxels.create();
+  const o2 = [[0, 0, 0], [2, 0, 0]];
+  fill(set2, o2, [0, 4, 0, 3, 0, 3], (x) => (x < 2 ? 0 : 1));
+  const r2 = Voxels.exposed(set2, o2);
+  assert.equal(r2.count - r2.caps, 4 * 3 * 3 - 2);
+  assert.ok(isCap(r2, find(r2, 0, 1, 1, 1)));
+  assert.ok(isCap(r2, find(r2, 1, 0, 1, 1)));
+});
+
+test("joint_voxels_are_capped_in_skin", () => {
+  const o = [[0, 0, 0], [3, 0, 0]];
+  const set = Voxels.create();
+  fill(set, o, [0, 6, 0, 6, 0, 6], (x) => (x < 3 ? 0 : 1));
+  const r = Voxels.exposed(set, o);
+  assert.equal(r.count - r.caps, 6 * 6 * 6 - 4 * 4 * 4);
+  assert.equal(r.caps, 2 * 4 * 4);
+  for (let y = 1; y < 5; y++) for (let z = 1; z < 5; z++) {
+    for (const i of [find(r, 0, 2, y, z), find(r, 1, 0, y, z)]) {
+      assert.ok(i >= 0 && isCap(r, i));
+      assert.deepEqual(colourOf(r, i), SKIN);
+    }
+  }
+  // the shell keeps its tissue colour
+  assert.deepEqual(colourOf(r, find(r, 0, 0, 0, 0)), Voxels.COLORS[MUSCLE]);
+  // interior voxels away from the cut are not drawn
+  assert.equal(find(r, 0, 1, 2, 2), -1);
+
+  // A 10³ block split at x = 5: cut voxels 4 or more from the shell are skipped.
+  const o3 = [[0, 0, 0], [5, 0, 0]];
+  const set3 = Voxels.create();
+  fill(set3, o3, [0, 10, 0, 10, 0, 10], (x) => (x < 5 ? 0 : 1));
+  const r3 = Voxels.exposed(set3, o3);
+  assert.equal(r3.caps, 2 * (8 * 8 - 2 * 2));
+  assert.equal(find(r3, 0, 4, 4, 4), -1);
+  assert.equal(find(r3, 1, 0, 5, 5), -1);
+  assert.ok(isCap(r3, find(r3, 0, 4, 4, 3)));
+});
+
+test("smooth_normals_point_outward", () => {
+  const set = Voxels.create();
+  fill(set, [[0, 0, 0]], [0, 7, 0, 7, 0, 7], () => 0);
+  const r = Voxels.exposed(set, [[0, 0, 0]]);
+  const face = normalOf(r, find(r, 0, 6, 3, 3));
+  assert.ok(face[0] > 0.99 && Math.abs(face[1]) < 0.01 && Math.abs(face[2]) < 0.01, `${face}`);
+  const corner = normalOf(r, find(r, 0, 6, 6, 6));
+  assert.ok(corner[0] > 0.5 && corner[0] === corner[1] && corner[1] === corner[2], `${corner}`);
+
+  const ball = Voxels.create();
+  const R = 6;
+  for (let x = -R; x <= R; x++) for (let y = -R; y <= R; y++) for (let z = -R; z <= R; z++) {
+    if (x * x + y * y + z * z <= R * R) Voxels.put(ball, 0, x, y, z, MUSCLE, 0);
+  }
+  const rb = Voxels.exposed(ball, [[0, 0, 0]]);
+  assert.ok(rb.count > 100);
+  for (let i = 0; i < rb.count; i++) {
+    const p = Array.from(rb.positions.subarray(3 * i, 3 * i + 3));
+    const n = normalOf(rb, i);
+    const cos = (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) / (Math.hypot(...p) * Math.hypot(...n));
+    assert.ok(cos > Math.cos((25 * Math.PI) / 180), `voxel ${p}: normal ${n}`);
+  }
+});
+
+test("ao_darkens_creases", () => {
+  const slab = Voxels.create();
+  fill(slab, [[0, 0, 0]], [0, 9, 0, 3, 0, 9], () => 0);
+  const rs = Voxels.exposed(slab, [[0, 0, 0]]);
+  assert.ok(rs.ao[find(rs, 0, 4, 2, 4)] >= 230, `${rs.ao[find(rs, 0, 4, 2, 4)]}`);
+
+  // a 1-wide, 3-deep groove along z at x = 4, cut into a 9×6×9 block
+  const block9 = Voxels.create();
+  fill(block9, [[0, 0, 0]], [0, 9, 0, 6, 0, 9], () => 0);
+  for (let y = 3; y < 6; y++) for (let z = 0; z < 9; z++) Voxels.remove(block9, 0, 4, y, z);
+  const rg = Voxels.exposed(block9, [[0, 0, 0]]);
+  const bottom = find(rg, 0, 4, 2, 4);
+  assert.ok(rg.ao[bottom] <= 140, `${rg.ao[bottom]}`);
+  assert.ok(normalOf(rg, bottom)[1] > 0.99);
+});
+
+test("per_part_mode_still_fills_normals_and_ao", () => {
+  const set = Voxels.create();
+  block(set, 0);
+  const r = Voxels.exposed(set);
+  assert.equal(r.caps, 0);
+  assert.equal(r.normals.length, 3 * r.count);
+  assert.equal(r.ao.length, r.count);
+});
+
+// A capsule-and-sphere figure split into six parts, at `mm` per voxel. All
+// pivots are multiples of 60 mm, so they lie on both the 15 and 20 mm grids.
+function figure(mm) {
+  const anatomy = [
+    { id: "torso", parent: null, pivot: [0, 960, 0] },
+    { id: "head", parent: "torso", pivot: [0, 480, 0] },
+    { id: "left-arm", parent: "torso", pivot: [240, 420, 0] },
+    { id: "right-arm", parent: "torso", pivot: [-240, 420, 0] },
+    { id: "left-leg", parent: "torso", pivot: [120, -60, 0] },
+    { id: "right-leg", parent: "torso", pivot: [-120, -60, 0] },
+  ];
+  const origins = Voxels.origins(anatomy, mm);
+  const capsule = (a, b, r) => (p) => {
+    const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    const t = Math.max(0, Math.min(1, (ab[0] * ap[0] + ab[1] * ap[1] + ab[2] * ap[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2)));
+    return Math.hypot(ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]) <= r;
+  };
+  const shapes = [ // first match wins
+    [1, capsule([0, 1600, 0], [0, 1600, 0], 110)],
+    [2, capsule([250, 1380, 0], [280, 800, 0], 50)],
+    [3, capsule([-250, 1380, 0], [-280, 800, 0], 50)],
+    [4, capsule([110, 900, 0], [110, 80, 0], 64)],
+    [5, capsule([-110, 900, 0], [-110, 80, 0], 64)],
+    [0, capsule([0, 950, 0], [0, 1350, 0], 135)],
+  ];
+  const set = Voxels.create();
+  const lo = Math.floor(-400 / mm), hi = Math.ceil(1800 / mm);
+  for (let x = lo; x <= hi; x++) for (let y = 0; y <= hi; y++) for (let z = lo; z <= hi; z++) {
+    const p = [x * mm, y * mm, z * mm];
+    const hit = shapes.find(([, inside]) => inside(p));
+    if (!hit) continue;
+    const part = hit[0], o = origins[part];
+    Voxels.put(set, part, x - o[0], y - o[1], z - o[2], MUSCLE, 0);
+  }
+  return { set, origins };
+}
+
+test("rebuild_is_fast_enough", () => {
+  for (const mm of [20, 15]) {
+    const { set, origins } = figure(mm);
+    Voxels.exposed(set, origins); // warm up
+    const runs = 5, start = performance.now();
+    let r;
+    for (let i = 0; i < runs; i++) r = Voxels.exposed(set, origins);
+    const ms = (performance.now() - start) / runs;
+    console.log(`# ${mm} mm figure: ${set.voxels.size} voxels, ${r.count - r.caps} exposed, ${r.caps} caps, ${ms.toFixed(1)} ms per rebuild`);
+    assert.ok(ms < 250, `${ms} ms`);
+  }
+});

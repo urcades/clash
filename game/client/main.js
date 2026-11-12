@@ -28,6 +28,20 @@
 
   let rig = null, head = -1, firstPersonHide = new Set();
   const sets = new Map(); // body id → voxel set, once its snapshot has come
+  // Rest-pose part origins in body space (`Voxels.origins`), known once both
+  // `scale` and `anatomy` have come; null if the pivots are off the grid, in
+  // which case each part is drawn on its own. Bodies wait for it.
+  let voxelMm = null, anatomyParts = null, origins;
+  function placeParts() {
+    if (voxelMm === null || anatomyParts === null) return;
+    try {
+      origins = Voxels.origins(anatomyParts, voxelMm);
+    } catch (e) {
+      console.error("anatomy:", e.message);
+      origins = null;
+    }
+    for (const set of sets.values()) set.dirty = true;
+  }
 
   let net = null;
   const panel = Panel.create((text) => net && net.send(text));
@@ -36,12 +50,16 @@
   const handlers = {
     scale(msg) {
       Render.setVoxelSize(renderer, msg.mm / 1000);
+      voxelMm = msg.mm;
+      placeParts();
     },
     anatomy(msg) {
       rig = Rig.build(msg.parts);
       const index = (id) => rig.parts.findIndex((p) => p.id === id);
       head = index("head");
       firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
+      anatomyParts = msg.parts;
+      placeParts();
     },
     snapshot(msg) {
       const set = Voxels.create();
@@ -102,7 +120,9 @@
       Panel.setOpen(panel, panelOpen);
     }
 
-    for (const [id, set] of sets) if (set.dirty) Render.setBody(renderer, id, Voxels.exposed(set));
+    if (origins !== undefined) {
+      for (const [id, set] of sets) if (set.dirty) Render.setBody(renderer, id, Voxels.exposed(set, origins));
+    }
 
     const bodies = [];
     // Until the anatomy frame arrives there is no rig, so no head to follow:
