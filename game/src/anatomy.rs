@@ -15,9 +15,11 @@ use crate::voxels;
 /// Half-extents and radii in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
-    /// Long axis y. `len` is the total length, caps included, so a limb
-    /// spans pivot to pivot. When `len` is under the caps' diameter they
-    /// merge into one rounded blob, still cut off at ±len/2.
+    /// A limb: an elliptical cylinder (radii `rx`, `rz`) along y, hanging
+    /// down from its rig parent. `len` is the length pivot to pivot: the
+    /// lower end is flat at −len/2, and the upper end is flat one voxel
+    /// (25 mm) past +len/2, so the limb seats into its parent and its
+    /// child seats against its flat lower end, with no gap at either joint.
     Capsule {
         rx: i32,
         rz: i32,
@@ -116,10 +118,12 @@ const FOOT: Shape = Shape::Box {
 };
 
 /// In the order of the plan's Global Constraints; a part's index is its `PartIx`.
+/// The head's centre sits 100 mm above its pivot (not 120), so its lowest
+/// voxel layer is wide enough to cover the top of the neck.
 #[rustfmt::skip]
 pub const PARTS: [Part; 16] = [
-    part("head", Some(NECK), [0, 80, 0], Shape::Ellipsoid { rx: 95, ry: 120, rz: 105 }, [0, 120, 0], false),
-    part("neck", Some(TORSO), [0, 520, 0], Shape::Capsule { rx: 55, rz: 55, len: 80 }, [0, 40, 0], true),
+    part("head", Some(NECK), [0, 80, 0], Shape::Ellipsoid { rx: 95, ry: 120, rz: 105 }, [0, 100, 0], false),
+    part("neck", Some(TORSO), [0, 520, 0], Shape::Box { hx: 55, hy: 40, hz: 55 }, [0, 40, 0], true),
     part("torso", Some(HIPS), [0, 90, 0], Shape::Box { hx: 180, hy: 260, hz: 115 }, [0, 260, 0], true),
     part("hips", None, [0, 950, 0], Shape::Box { hx: 170, hy: 90, hz: 110 }, [0, 0, 0], false),
     part("upper-left-arm", Some(TORSO), [225, 470, 0], UPPER_ARM, [0, -145, 0], true),
@@ -332,6 +336,41 @@ mod tests {
                 .unwrap();
             let sole = origin_y(ix) + low as i32 * VOXEL_MM - half;
             assert!(sole.abs() <= 40, "{foot} sole at {sole} mm");
+        }
+    }
+
+    #[test]
+    fn parts_touch_at_joints() {
+        // the body-space origin of a part: its pivots summed up the rig
+        fn origin(ix: PartIx) -> [i32; 3] {
+            let p = &PARTS[ix as usize];
+            let up = p.rig_parent.map_or([0; 3], origin);
+            [0, 1, 2].map(|a| p.pivot[a] + up[a])
+        }
+        let placed = |ix: PartIx| -> Vec<[i32; 3]> {
+            let o = origin(ix);
+            fill(&PARTS[ix as usize])
+                .iter()
+                .map(|((x, y, z), _)| {
+                    let v = [*x, *y, *z].map(i32::from);
+                    [0, 1, 2].map(|a| o[a] + v[a] * VOXEL_MM)
+                })
+                .collect()
+        };
+        for (ix, p) in PARTS.iter().enumerate() {
+            let Some(parent) = p.rig_parent else { continue };
+            let child = placed(ix as PartIx);
+            let parent_voxels = placed(parent);
+            let touching = child.iter().any(|c| {
+                parent_voxels
+                    .iter()
+                    .any(|q| (0..3).all(|a| (c[a] - q[a]).abs() <= VOXEL_MM))
+            });
+            assert!(
+                touching,
+                "{} does not touch {}",
+                p.id, PARTS[parent as usize].id
+            );
         }
     }
 

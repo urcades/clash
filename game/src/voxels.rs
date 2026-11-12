@@ -50,13 +50,17 @@ pub fn tissue_named(name: &str) -> Option<Tissue> {
 /// voxel with a missing face-neighbour). Skin at d = 0 and Muscle deeper
 /// (Fat at d = 1 only in the torso and hips), with these exceptions,
 /// first match wins:
-/// - limbs, neck, hands, fingers, feet: the bone core (voxels within
-///   20 mm, or 12 mm for hands, fingers and feet, of the long axis) and,
-///   if `nerve`, the column just behind it (−z) take any depth, Skin
-///   included: thin parts would otherwise be skin through and through.
-///   This is a recorded design decision: bone and nerve may show at the
-///   surface of thin parts. A capsule's axis is the segment between its
-///   cap centres, so its rounded ends stay skin.
+/// - limbs, hands, fingers, feet: the bone core (voxels within 20 mm, or
+///   12 mm for hands, fingers and feet, of the long axis through the
+///   shape's centre) and, if `nerve`, the column just behind it (−z) take
+///   any depth, Skin included: thin parts would otherwise be skin through
+///   and through. This is a recorded design decision: bone and nerve may
+///   show on the sides of thin parts. Exception: in a part more than one
+///   voxel across, the first and last voxel layers along the long axis
+///   are never bone or nerve, so limb tips stay skin.
+/// - neck: a Bone column on the y axis (x = z = 0) and a Nerve column
+///   just behind it (z = −1), both through the full height, ends included
+///   (they meet the torso and head); Skin at d = 0, Muscle deeper.
 /// - head: d = 1 is Bone (skull), deeper is Brain.
 /// - torso: the spine (a Nerve column two voxels in from the back, Bone
 ///   either side) from d = 1; Bone ribs at d = 2 in the upper two thirds;
@@ -91,7 +95,7 @@ struct Grid {
 impl Grid {
     fn of(part: &Part) -> Grid {
         let extent = match part.shape {
-            Shape::Capsule { rx, rz, len } => [rx, len / 2, rz],
+            Shape::Capsule { rx, rz, len } => [rx, len / 2 + VOXEL_MM, rz],
             Shape::Ellipsoid { rx, ry, rz } => [rx, ry, rz],
             Shape::Box { hx, hy, hz } => [hx, hy, hz],
         };
@@ -158,6 +162,13 @@ impl Grid {
         v
     }
 
+    /// Every voxel inside the shape.
+    fn voxels(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
+        (0..self.depth.len())
+            .filter(|&i| self.depth[i].is_some())
+            .map(|i| self.at(i))
+    }
+
     fn depth(&self, v: [i32; 3]) -> Option<u32> {
         self.index(v).and_then(|i| self.depth[i])
     }
@@ -175,27 +186,14 @@ fn neighbours([x, y, z]: [i32; 3]) -> [[i32; 3]; 6] {
     ]
 }
 
-/// The y radius of a capsule's end caps.
-fn cap_ry(rx: i32, rz: i32) -> i32 {
-    rx.max(rz)
-}
-
-/// How far a capsule's cap centres sit from its centre along y: the caps
-/// fit inside its total length, and meet at the centre when it is shorter
-/// than their diameter.
-fn cap_offset(rx: i32, rz: i32, len: i32) -> i32 {
-    (len / 2 - cap_ry(rx, rz)).max(0)
-}
-
 /// Whether a point `p` (mm, relative to the shape's centre) is inside.
 fn contains(shape: Shape, p: [i32; 3]) -> bool {
     match shape {
         Shape::Box { hx, hy, hz } => p[0].abs() <= hx && p[1].abs() <= hy && p[2].abs() <= hz,
         Shape::Ellipsoid { rx, ry, rz } => in_ellipsoid(p, [rx, ry, rz]),
         Shape::Capsule { rx, rz, len } => {
-            let h = cap_offset(rx, rz, len);
-            let off = p[1] - p[1].clamp(-h, h);
-            p[1].abs() <= len / 2 && in_ellipsoid([p[0], off, p[2]], [rx, cap_ry(rx, rz), rz])
+            (-len / 2..=len / 2 + VOXEL_MM).contains(&p[1])
+                && in_ellipsoid([p[0], 0, p[2]], [rx, 1, rz])
         }
     }
 }
@@ -213,14 +211,20 @@ fn distance_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
 
 /// The tissue rules of one part.
 enum Rule {
-    /// Bone core along the long axis (from `from` to `to`, mm in the part
-    /// frame) and, with `nerve`, a nerve column just behind it.
+    /// Bone core within `bone_mm` of the long axis (index `axis`, through
+    /// `centre`), except in the first and last layers along it (`ends`,
+    /// voxel indices; `None` for a part one voxel across), and with
+    /// `nerve` a nerve column just behind it.
     Limb {
-        from: [i32; 3],
-        to: [i32; 3],
+        axis: usize,
+        centre: [i32; 3],
+        ends: Option<(i32, i32)>,
         bone_mm: i32,
         nerve: bool,
     },
+    /// Skin over Muscle, with a full-height Bone column on the y axis and
+    /// a Nerve column behind it.
+    Neck,
     Head,
     Torso {
         centre: [i32; 3],
@@ -256,16 +260,24 @@ impl Rule {
                 }
             }
             ("hips", _) => Rule::Hips { centre: c },
-            (id, shape) => {
+            ("neck", _) => Rule::Neck,
+            (id, _) => {
                 let small = ["hand", "fingers", "foot"].iter().any(|s| id.ends_with(s));
-                let half = match shape {
-                    Shape::Capsule { rx, rz, len } => [0, cap_offset(rx, rz, len), 0],
-                    Shape::Ellipsoid { rx, ry, rz } => long_axis([rx, ry, rz]),
-                    Shape::Box { hx, hy, hz } => long_axis([hx, hy, hz]),
-                };
+                let axis = long_axis_of(part);
+                let along: Vec<i32> = grid.voxels().map(|v| v[axis]).collect();
+                let across: std::collections::BTreeSet<[i32; 2]> = grid
+                    .voxels()
+                    .map(|v| [v[(axis + 1) % 3], v[(axis + 2) % 3]])
+                    .collect();
+                let ends = (across.len() > 1).then(|| {
+                    let lo = *along.iter().min().expect("the part has voxels");
+                    let hi = *along.iter().max().expect("the part has voxels");
+                    (lo, hi)
+                });
                 Rule::Limb {
-                    from: [0, 1, 2].map(|a| c[a] - half[a]),
-                    to: [0, 1, 2].map(|a| c[a] + half[a]),
+                    axis,
+                    centre: c,
+                    ends,
                     bone_mm: if small { 12 } else { 20 },
                     nerve: part.nerve,
                 }
@@ -277,15 +289,19 @@ impl Rule {
         let mm = v.map(|c| c * VOXEL_MM);
         match *self {
             Rule::Limb {
-                from,
-                to,
+                axis,
+                centre,
+                ends,
                 bone_mm,
                 nerve,
             } => {
                 let bone = |v: [i32; 3]| {
-                    grid.depth(v).is_some()
-                        && segment_distance_sq(v.map(|c| c * VOXEL_MM), from, to)
-                            <= i64::from(bone_mm).pow(2)
+                    let off_axis: i64 = (0..3)
+                        .filter(|&a| a != axis)
+                        .map(|a| i64::from(v[a] * VOXEL_MM - centre[a]).pow(2))
+                        .sum();
+                    let at_end = ends.is_some_and(|(lo, hi)| v[axis] == lo || v[axis] == hi);
+                    grid.depth(v).is_some() && !at_end && off_axis <= i64::from(bone_mm).pow(2)
                 };
                 if bone(v) {
                     Tissue::Bone
@@ -295,6 +311,11 @@ impl Rule {
                     layers(d)
                 }
             }
+            Rule::Neck => match (v[0], v[2]) {
+                (0, 0) => Tissue::Bone,
+                (0, -1) => Tissue::Nerve,
+                _ => layers(d),
+            },
             Rule::Head => match d {
                 0 => Tissue::Skin,
                 1 => Tissue::Bone,
@@ -352,35 +373,21 @@ fn layers(d: u32) -> Tissue {
     if d == 0 { Tissue::Skin } else { Tissue::Muscle }
 }
 
-/// Half the long axis as a vector: the largest half-extent, ties going to y.
-fn long_axis(h: [i32; 3]) -> [i32; 3] {
-    let a = if h[1] >= h[0] && h[1] >= h[2] {
+/// The index (0 = x, 1 = y, 2 = z) of a part's long axis: y for a
+/// capsule, else the largest half-extent, ties going to y.
+pub fn long_axis_of(part: &Part) -> usize {
+    let h = match part.shape {
+        Shape::Capsule { .. } => return 1,
+        Shape::Ellipsoid { rx, ry, rz } => [rx, ry, rz],
+        Shape::Box { hx, hy, hz } => [hx, hy, hz],
+    };
+    if h[1] >= h[0] && h[1] >= h[2] {
         1
     } else if h[2] >= h[0] {
         2
     } else {
         0
-    };
-    let mut half = [0; 3];
-    half[a] = h[a];
-    half
-}
-
-/// Squared distance from `p` to the segment `a`–`b`, in mm² (floored).
-fn segment_distance_sq(p: [i32; 3], a: [i32; 3], b: [i32; 3]) -> i64 {
-    let ab = [0, 1, 2].map(|i| i64::from(b[i] - a[i]));
-    let ap = [0, 1, 2].map(|i| i64::from(p[i] - a[i]));
-    let len_sq: i64 = ab.iter().map(|c| c * c).sum();
-    let t_num: i64 = (0..3).map(|i| ab[i] * ap[i]).sum();
-    if len_sq == 0 || t_num <= 0 {
-        return distance_sq(p, a);
     }
-    if t_num >= len_sq {
-        return distance_sq(p, b);
-    }
-    // |ap|² - (ap·ab)²/|ab|²
-    let ap_sq: i64 = ap.iter().map(|c| c * c).sum();
-    ap_sq - (i128::from(t_num).pow(2) / i128::from(len_sq)) as i64
 }
 
 pub type Fill = Vec<((i16, i16, i16), Tissue)>;
@@ -517,6 +524,45 @@ mod tests {
             .map(|p| fill(p).iter().filter(|(_, t)| *t == Tissue::Muscle).count())
             .sum();
         assert!(muscle >= 800, "{muscle} muscle voxels");
+    }
+
+    #[test]
+    fn neck_has_a_spinal_column() {
+        let neck = fill(&PARTS[part_ix("neck").unwrap() as usize]);
+        let layers: BTreeSet<i16> = neck.iter().map(|((_, y, _), _)| *y).collect();
+        let at = |t: Tissue| -> Vec<(i16, i16, i16)> {
+            neck.iter()
+                .filter(|(_, x)| *x == t)
+                .map(|(c, _)| *c)
+                .collect()
+        };
+        let bone = at(Tissue::Bone);
+        let nerve = at(Tissue::Nerve);
+        // full height: one bone and one nerve voxel in every layer
+        assert_eq!(bone.len(), layers.len());
+        assert_eq!(nerve.len(), layers.len());
+        assert!(bone.len() >= 4 && nerve.len() >= 3);
+        assert!(bone.iter().all(|&(x, _, z)| (x, z) == (0, 0)));
+        assert!(nerve.iter().all(|&(x, _, z)| (x, z) == (0, -1)));
+    }
+
+    #[test]
+    fn limb_ends_are_skin() {
+        for p in PARTS
+            .iter()
+            .filter(|p| !["head", "neck", "torso", "hips"].contains(&p.id))
+        {
+            let a = long_axis_of(p);
+            let f = fill(p);
+            let along = |c: &(i16, i16, i16)| [c.0, c.1, c.2][a];
+            let lo = f.iter().map(|(c, _)| along(c)).min().unwrap();
+            let hi = f.iter().map(|(c, _)| along(c)).max().unwrap();
+            for (c, t) in &f {
+                if along(c) == lo || along(c) == hi {
+                    assert_eq!(*t, Tissue::Skin, "{} end voxel {c:?}", p.id);
+                }
+            }
+        }
     }
 
     #[test]
