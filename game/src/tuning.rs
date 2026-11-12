@@ -1,0 +1,126 @@
+//! Live-editable tuning values. Values are thousandths; the table holds
+//! only overrides, and every knob falls back to its default.
+
+use fold3::schema::Db;
+
+use crate::schema::Arena;
+
+pub struct Knob {
+    pub key: &'static str,
+    pub default: i64,
+    pub min: i64,
+    pub max: i64,
+}
+
+const fn knob(key: &'static str, default: i64, min: i64, max: i64) -> Knob {
+    Knob {
+        key,
+        default,
+        min,
+        max,
+    }
+}
+
+pub const KNOBS: &[Knob] = &[
+    knob("move.sv_gravity", 27500, 1000, 100000),
+    knob("move.sv_maxspeed", 8000, 500, 40000),
+    knob("move.sv_accelerate", 10000, 0, 100000),
+    knob("move.sv_airaccelerate", 100000, 0, 1000000),
+    knob("move.sv_friction", 4000, 0, 50000),
+    knob("move.sv_stopspeed", 2500, 0, 20000),
+    knob("move.JUMP_HEIGHT", 1200, 100, 10000),
+    knob("move.BOOST_SPEED", 40000, 1000, 200000),
+    knob("move.BOOST_MS", 225000, 20000, 2000000),
+    knob("move.BOOST_EXIT", 13000, 0, 100000),
+    knob("move.BOOST_COOLDOWN", 2600000, 0, 30000000),
+    knob("move.TAP_MS", 250000, 50000, 1000000),
+    knob("cam.fov_deg", 90000, 40000, 130000),
+    knob("cam.third_back", 3000, 500, 10000),
+    knob("cam.third_up", 600, -1000, 5000),
+    knob("cam.sensitivity", 2500, 100, 20000),
+];
+
+/// Every knob: the stored value, else the default.
+pub fn effective(db: &Db<Arena>) -> Vec<(String, i64)> {
+    db.read(|r| {
+        KNOBS
+            .iter()
+            .map(|k| {
+                let stored = r.tuning.get(&k.key.to_string()).expect("tuning read");
+                (k.key.to_string(), stored.unwrap_or(k.default))
+            })
+            .collect()
+    })
+}
+
+/// Store an override. Errs for an unknown key or a value outside the knob's bounds.
+pub fn set(db: &Db<Arena>, key: &str, value: i64) -> Result<(), String> {
+    let knob = KNOBS
+        .iter()
+        .find(|k| k.key == key)
+        .ok_or_else(|| format!("unknown tuning key {key:?}"))?;
+    if !(knob.min..=knob.max).contains(&value) {
+        return Err(format!(
+            "{key} must be within {}..={}, got {value}",
+            knob.min, knob.max
+        ));
+    }
+    db.write(|tx| tx.tuning.upsert(key.to_string(), value))
+        .map_err(|e| e.to_string())
+}
+
+/// Drop every override.
+pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| tx.tuning.clear())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::memory;
+
+    fn gravity(db: &fold3::schema::Db<crate::schema::Arena>) -> i64 {
+        effective(db)
+            .into_iter()
+            .find(|(k, _)| k == "move.sv_gravity")
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn effective_uses_defaults_when_empty() {
+        let db = memory();
+        assert_eq!(effective(&db).len(), 16);
+        assert_eq!(gravity(&db), 27500);
+    }
+
+    #[test]
+    fn stored_value_wins() {
+        let db = memory();
+        set(&db, "move.sv_gravity", 20000).unwrap();
+        assert_eq!(gravity(&db), 20000);
+    }
+
+    #[test]
+    fn set_rejects_unknown_key() {
+        let db = memory();
+        assert!(set(&db, "move.nope", 1).is_err());
+        db.read(|r| assert_eq!(r.tuning.len().unwrap(), 0));
+    }
+
+    #[test]
+    fn set_rejects_out_of_bounds() {
+        let db = memory();
+        assert!(set(&db, "move.sv_gravity", -5).is_err());
+        assert!(set(&db, "move.sv_gravity", 100001).is_err());
+        assert_eq!(gravity(&db), 27500);
+    }
+
+    #[test]
+    fn reset_restores_defaults() {
+        let db = memory();
+        set(&db, "move.sv_gravity", 20000).unwrap();
+        reset(&db).unwrap();
+        assert_eq!(gravity(&db), 27500);
+    }
+}
