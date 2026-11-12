@@ -164,3 +164,14 @@ test("r_requests_a_reset_once", () => {
   Input.keyDown(i, "KeyR", 20, false);
   assert.equal(Input.takeReset(i), true, "locked or not");
 });
+
+test("shortcuts_with_ctrl_meta_or_alt_are_not_game_keys", () => {
+  const i = Input.create();
+  for (const code of ["KeyF", "KeyG", "KeyR"]) Input.keyDown(i, code, 0, false, true);
+  assert.equal(Input.takeAttack(i), null, "Ctrl+F (find), Ctrl+G, Cmd+R (reload) do not attack");
+  assert.equal(Input.takeReset(i), false);
+  Input.keyDown(i, "KeyF", 0, false, false);
+  assert.equal(Input.takeAttack(i), "light", "plain F still attacks");
+  Input.keyDown(i, "KeyR", 0, false);
+  assert.equal(Input.takeReset(i), true, "no modifiers given counts as none");
+});

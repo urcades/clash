@@ -359,3 +359,24 @@ test("preview_benchmark", (t) => {
   assert.equal(out["out of reach"].hits, 0, "the far one does not");
   for (const name in out) assert.ok(out[name].ms < 0.5, `${name}: ${out[name].ms} ms`);
 });
+
+test("replies_go_to_the_swing_that_sent_the_strike", () => {
+  const q = Cut.replies();
+  assert.equal(Cut.answered(q), null, "no strike sent: no swing to answer");
+  Cut.sent(q, 3);
+  Cut.sent(q, 4);
+  assert.equal(Cut.answered(q), 3);
+  assert.equal(Cut.answered(q), 4);
+  assert.equal(Cut.answered(q), null);
+  Cut.sent(q, 5);
+  Cut.forget(q); // the socket closed: nothing will answer
+  assert.equal(Cut.answered(q), null);
+});
+
+test("a_late_stop_never_takes_the_blade_back", () => {
+  // contact at u 0.4, stopped 500‰ into the rest of the stage: u 0.7
+  assert.ok(Math.abs(Cut.stopAt(0.4, 500, 0.5) - 0.7) < 1e-12);
+  // the blade is already at 0.85: it stops where it is
+  assert.equal(Cut.stopAt(0.4, 500, 0.85), 0.85);
+  assert.equal(Cut.stopAt(0.4, 5000, 0.5), 1, "per mille is capped at 1000");
+});

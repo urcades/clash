@@ -83,3 +83,50 @@ test("decodes_struck_and_caps", () => {
   // a malformed line is skipped
   assert.deepEqual(Net.decode("caps\n1 2\n3 4 5").bodies, new Map([[3, { parts: 4, caps: 5 }]]));
 });
+
+test("arms_without_the_weapon_are_not_usable", () => {
+  const ok = { weapons: { broadsword: { half_thickness_mm: 2 } }, attacks: { "broadsword/light": {} } };
+  assert.equal(Net.usableArms(ok, "broadsword"), true);
+  assert.equal(Net.usableArms({ weapons: {}, attacks: {} }, "broadsword"), false, "no current weapon");
+  assert.equal(Net.usableArms({ weapons: ok.weapons }, "broadsword"), false, "no attacks");
+  assert.equal(Net.usableArms({ attacks: ok.attacks }, "broadsword"), false, "no weapons");
+  assert.equal(Net.usableArms({ weapons: { broadsword: 3 }, attacks: {} }, "broadsword"), false, "not a row");
+  assert.equal(Net.usableArms(null, "broadsword"), false);
+});
+
+test("a_closed_socket_is_reported_then_reopened", () => {
+  const sockets = [], timers = [];
+  const saved = { WebSocket: globalThis.WebSocket, setTimeout: globalThis.setTimeout };
+  globalThis.WebSocket = class { constructor(url) { this.url = url; this.readyState = 1; sockets.push(this); } };
+  globalThis.setTimeout = (fn, ms) => timers.push({ fn, ms });
+  try {
+    let closed = 0;
+    Net.connect("ws://x/ws", { close: () => closed++ });
+    assert.equal(sockets.length, 1);
+    sockets[0].onclose();
+    assert.equal(closed, 1, "the handler hears of it");
+    assert.equal(timers.length, 1);
+    timers[0].fn();
+    assert.equal(sockets.length, 2, "and the socket reopens");
+    Net.connect("ws://x/ws", {}).send; // no close handler: nothing breaks
+    sockets[2].onclose();
+  } finally {
+    globalThis.WebSocket = saved.WebSocket;
+    globalThis.setTimeout = saved.setTimeout;
+  }
+});
+
+test("send_says_whether_the_text_went", () => {
+  const saved = globalThis.WebSocket;
+  let socket = null;
+  globalThis.WebSocket = class { constructor() { this.readyState = 1; this.sent = []; socket = this; } send(t) { this.sent.push(t); } };
+  try {
+    const net = Net.connect("ws://x/ws", {});
+    assert.equal(net.send("strike 1"), true);
+    socket.readyState = 3;
+    assert.equal(net.send("strike 2"), false, "dropped while disconnected");
+    assert.deepEqual(socket.sent, ["strike 1"]);
+  } finally {
+    globalThis.WebSocket = saved;
+  }
+});

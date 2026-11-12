@@ -86,8 +86,17 @@ window.Net = (() => {
     return typeof data === "string" ? decodeText(data) : decodeBinary(data);
   }
 
-  // Opens `url`, hands each decoded message to `handlers[type]`, and
-  // reconnects a second after a close. `send` drops text while disconnected.
+  // Whether an `arms` message can stand in for the current arms: it has
+  // its `weapons` and `attacks` objects, and a row for the weapon `weaponId`.
+  function usableArms(msg, weaponId) {
+    const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    return isObj(msg) && isObj(msg.weapons) && isObj(msg.attacks) && isObj(msg.weapons[weaponId]);
+  }
+
+  // Opens `url`, hands each decoded message to `handlers[type]`, calls
+  // `handlers.close()` (if given) when the socket closes, and reconnects a
+  // second later. `send` drops text while disconnected, and returns whether
+  // it went.
   function connect(url, handlers) {
     let socket = null;
     const open = () => {
@@ -98,11 +107,20 @@ window.Net = (() => {
         const handler = msg && handlers[msg.type];
         if (handler) handler(msg);
       };
-      socket.onclose = () => setTimeout(open, 1000);
+      socket.onclose = () => {
+        if (handlers.close) handlers.close();
+        setTimeout(open, 1000);
+      };
     };
     open();
-    return { send: (text) => { if (socket && socket.readyState === 1) socket.send(text); } };
+    return {
+      send: (text) => {
+        if (!socket || socket.readyState !== 1) return false;
+        socket.send(text);
+        return true;
+      },
+    };
   }
 
-  return { decode, connect };
+  return { decode, usableArms, connect };
 })();

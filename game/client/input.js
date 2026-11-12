@@ -17,7 +17,8 @@
 // Attacks and resets are one-shot requests, kept until taken (`takeAttack`,
 // `takeReset`). R asks for a reset, locked or not. F and G also ask for a
 // light and a heavy attack, locked or not: testing aids for browsers (such
-// as automated ones) that cannot lock the pointer.
+// as automated ones) that cannot lock the pointer. None of the three counts
+// with Ctrl, Meta or Alt held (the browser's find, reload and the like).
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
@@ -33,11 +34,12 @@ window.Input = (() => {
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
 
-  function keyDown(i, code, t, repeat) {
+  // `modified`: Ctrl, Meta or Alt is held.
+  function keyDown(i, code, t, repeat, modified) {
     if (repeat) return;
     if (code === "KeyV") i.third = !i.third;
-    else if (ATTACK_KEYS[code]) { if (!i.panel) i.attack = ATTACK_KEYS[code]; }
-    else if (code === "KeyR") { if (!i.panel) i.reset = true; }
+    else if (ATTACK_KEYS[code]) { if (!i.panel && !modified) i.attack = ATTACK_KEYS[code]; }
+    else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
@@ -122,7 +124,7 @@ window.Input = (() => {
     window.addEventListener("keydown", (e) => {
       // While the panel is open, keys belong to its fields.
       if (i.panel && e.code !== "Backquote") return;
-      keyDown(i, e.code, now(), e.repeat);
+      keyDown(i, e.code, now(), e.repeat, e.ctrlKey || e.metaKey || e.altKey);
       if (i.panel && isLocked()) document.exitPointerLock();
       if (MOVE_KEYS.has(e.code) || e.code === "Space") e.preventDefault();
     });

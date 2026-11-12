@@ -16,10 +16,13 @@
 // parts that do not work, bit i for part i), stand: [left, right] (whether
 // each leg can stand; missing means both), down (true when it cannot stand
 // on either leg, is unconscious or dead), downFor (seconds since it went
-// down; the caller keeps that clock), dead }.
+// down; the caller keeps that clock), limpFor (optional: per part, seconds
+// since it went limp, indexed like `limp`'s bits; the caller keeps those
+// clocks; without it a limp part is fully limp), dead }.
 //
 // A limp part's own joint (the one to its parent) goes to its slack pose
-// and takes no gait, look or pose; the legs are left to `stand` and `down`.
+// over LIMP_S (eased by its `limpFor`) and then takes no gait, look or
+// pose; the legs are left to `stand` and `down`.
 // One leg that cannot stand limps: its stride is halved and stiff, and the
 // body leans over it. Down sinks to the knees over DOWN_S (hips and knees
 // flexed, waist bent forward, arms hanging), the knees on the floor; a dead
@@ -89,6 +92,7 @@ window.Motion = (() => {
   const DOWN_FOOT = -35; // ankle pitch, the foot stretched back along the floor
   const HEEL = -0.07, TOE = 0.17; // metres in front of the ankle, on the sole
   const DOWN_SIDE = { leg: [15, 4, 0], knee: [130], arm: [30, 8, 0], forearm: [25], hand: [0, 0], fingers: [20] };
+  const LIMP_S = 0.2; // seconds a part takes to go limp
 
   // Writes `v` to dof k of joint `key`, when this rig has that joint.
   const put = (a, key, k, v) => { if (a[key]) a[key][k] = v; };
@@ -532,9 +536,15 @@ window.Motion = (() => {
     add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, 0.3 * ly);
     add(a, "neck", PITCH, 0.2 * lp); add(a, "torso", BEND, -0.2 * lp);
     const limp = s.limp | 0, dead = !!s.dead;
-    slacken(L, a, limp, dead, wDown);
+    const limpOf = (part) => ((limp >> part) & 1 ? (s.limpFor ? smoothstep(0, LIMP_S, Number(s.limpFor[part]) || 0) : 1) : 0);
+    slacken(L, a, limp, dead, wDown, limpOf);
     Rig.clamp(rig, a);
-    if (a.head && !(dead || (L.head >= 0 && (limp >> L.head) & 1))) face(L, a, ly, lp);
+    // a head going limp leaves the look as it goes slack
+    const headLimp = L.head >= 0 ? limpOf(L.head) : 0;
+    if (a.head && !dead && headLimp < 1) {
+      face(L, a, ly, lp);
+      if (headLimp > 0) for (let k = 0; k < a.head.length; k++) a.head[k] = lerp(a.head[k], SLACK.head[k], headLimp);
+    }
     Rig.clamp(rig, a);
     a.lift = wWalk > 0 ? (1 - wAir) * L.walk.lift : 0;
     if (wDown > 0) {
@@ -560,17 +570,21 @@ window.Motion = (() => {
   }
 
   // Limp joints (the parts in `limp`, and a dead body's head and arms) to
-  // their slack pose, in place; the waist first, so a limp shoulder can
-  // follow its bend while down.
-  function slacken(L, a, limp, dead, wDown) {
+  // their slack pose, in place, each by its weight (`limpOf(part)`, 0..1; a
+  // dead body's at once); the waist first, so a limp shoulder can follow its
+  // bend while down.
+  const slackTarget = [0, 0, 0];
+  function slacken(L, a, limp, dead, wDown, limpOf) {
     if (!limp && !dead) return;
     for (const j of L.slack) {
       const slack = SLACK[j.type];
-      if (!((limp >> j.part) & 1 || (dead && DEAD_LIMP.has(j.type)))) continue;
-      const v = a[j.key];
-      for (let k = 0; k < v.length; k++) v[k] = slack[k];
-      if (j.type === "waist") v[BEND] = lerp(slack[BEND], L.down.torso[BEND], wDown);
-      if (j.type === "shoulder") v[FLEX] += at(a, "torso", BEND) * wDown;
+      const w = dead && DEAD_LIMP.has(j.type) ? 1 : limpOf(j.part);
+      if (!(w > 0)) continue;
+      const v = a[j.key], t = slackTarget;
+      for (let k = 0; k < v.length; k++) t[k] = slack[k];
+      if (j.type === "waist") t[BEND] = lerp(slack[BEND], L.down.torso[BEND], wDown);
+      if (j.type === "shoulder") t[FLEX] += at(a, "torso", BEND) * wDown;
+      for (let k = 0; k < v.length; k++) v[k] = lerp(v[k], t[k], w);
     }
   }
 

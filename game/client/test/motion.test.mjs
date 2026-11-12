@@ -315,3 +315,39 @@ test("down_is_continuous", () => {
     prev = JSON.parse(JSON.stringify(a, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
   }
 });
+
+test("going_limp_eases_in", () => {
+  // the left arm goes limp mid-swing: over LIMP_S (0.2 s) its joints pass
+  // from the swing to hanging, with no jump; with no clock given, at once
+  const limp = LEFT_ARM.reduce((m, id) => m | bit(id), 0);
+  const base = { ...idle, speed: 4, stride: 0.5, t: 1 };
+  const free = Motion.angles(rig, base), hanging = Motion.angles(rig, { ...base, limp });
+  const limpFor = new Float32Array(16);
+  const at = (s) => { limpFor.fill(s); return Motion.angles(rig, { ...base, limp, limpFor }); };
+  for (const key of LEFT_ARM) {
+    at(0)[key].forEach((v, k) => near(v, free[key][k], `${key}[${k}] starts where it was`));
+    at(0.2)[key].forEach((v, k) => near(v, hanging[key][k], `${key}[${k}] hangs after 0.2 s`));
+    at(5)[key].forEach((v, k) => near(v, hanging[key][k], `${key}[${k}] stays hanging`));
+  }
+  let prev = at(0);
+  prev = JSON.parse(JSON.stringify(prev, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+  let moved = 0;
+  for (let i = 1; i <= 40; i++) {
+    const a = at((0.25 * i) / 40);
+    for (const key in rig.joints) a[key].forEach((x, k) => {
+      const d = Math.abs(x - prev[key][k]);
+      assert.ok(d <= 4, `${key}[${k}] jumps ${prev[key][k]} -> ${x} at step ${i}`);
+      moved = Math.max(moved, d);
+    });
+    prev = JSON.parse(JSON.stringify(a, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+  }
+  assert.ok(moved > 0, "it does move");
+  // a limp head eases from the look to its slack, too
+  const head = bit("head"), look = { yaw: 1, pitch: 0.4 };
+  const looking = Motion.angles(rig, { ...idle, look });
+  const startHead = Motion.angles(rig, { ...idle, look, limp: head, limpFor: new Float32Array(16) });
+  near(get(startHead, "head", "yaw"), get(looking, "head", "yaw"), "the head starts on the look");
+  const slack = Motion.angles(rig, { ...idle, look, limp: head });
+  const done = Motion.angles(rig, { ...idle, look, limp: head, limpFor: new Float32Array(16).fill(1) });
+  near(get(done, "head", "pitch"), get(slack, "head", "pitch"), "and ends slack");
+});

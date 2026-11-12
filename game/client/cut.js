@@ -146,6 +146,22 @@ window.Cut = (() => {
     return { hits: out, first: out.length ? out[0] : -1 };
   }
 
+  // The strikes awaiting their reply, as the ids of the swings that sent
+  // them: the server answers every strike, in order, with one `struck` or
+  // `error`, so the oldest id is the swing a reply is for.
+  const replies = () => ({ ids: [] });
+  const sent = (q, swingId) => { q.ids.push(swingId); };
+  // The swing the reply that has just come is for, or null if no strike awaits one.
+  const answered = (q) => (q.ids.length ? q.ids.shift() : null);
+  // Nothing sent will be answered (the socket closed).
+  const forget = (q) => { q.ids.length = 0; };
+
+  // Where (u, 0..1 of the active stage) a blade that touched at `uAt` stops,
+  // for a `struck` reply's `stoppedPm` (per mille of the sent path's time,
+  // which ran from the contact to the end of the active stage), the blade
+  // being at `uNow` when the reply comes: never behind where it already is.
+  const stopAt = (uAt, stoppedPm, uNow) => Math.max(uNow, uAt + ((1 - uAt) * Math.min(1000, stoppedPm)) / 1000);
+
   const int = (x, what) => {
     if (!Number.isFinite(x)) throw new Error(`strike: ${what} is not a finite number`);
     const r = Math.round(x);
@@ -309,7 +325,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, reach, touches, firstTouch, preview,
+    JOINT_ORDER, PREVIEW_CAP, reach, touches, firstTouch, preview, replies, sent, answered, forget, stopAt,
     request, rigid, place, point, pending, hold, release, flush, drop, flinch, lean,
   };
 })();
