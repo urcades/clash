@@ -1,0 +1,9 @@
+[package]
+name = "duel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fold3 = { path = "../.reference/fold3" }
+paperdoll = { path = "../crates/paperdoll" }
+kit = { path = "../crates/kit" }
