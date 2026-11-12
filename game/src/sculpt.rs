@@ -168,21 +168,19 @@ fn neck(p: Point) -> f64 {
 
 fn trunk(p: Point) -> f64 {
     let chest = ellipsoid(p, [0.0, 1292.0, 6.0], [150.0, 180.0, 124.0]);
-    let girdle = capsule(p, [0.0, 1420.0, -14.0], [190.0, 1392.0, -6.0], 44.0, 34.0);
-    // the upper trapezius drops a short way from the neck, then the
-    // shoulder runs nearly level out to the deltoid
-    let trapezius = capsule(p, [40.0, 1500.0, -32.0], [110.0, 1440.0, -24.0], 28.0, 26.0);
-    let shoulder = capsule(p, [80.0, 1412.0, -16.0], [200.0, 1402.0, -6.0], 30.0, 30.0);
+    let girdle = capsule(p, [0.0, 1450.0, -14.0], [176.0, 1378.0, -8.0], 50.0, 40.0);
+    // the upper trapezius: a ridge whose top falls evenly from beside the
+    // neck to the deltoid, 1 mm down for every 2 mm out
+    let trapezius = capsule(p, [40.0, 1488.0, -24.0], [230.0, 1393.0, -14.0], 32.0, 28.0);
     let pec = ellipsoid(p, [64.0, 1320.0, 70.0], [70.0, 56.0, 46.0]);
     let lat = ellipsoid(p, [112.0, 1236.0, -34.0], [52.0, 110.0, 74.0]);
-    // the deltoid cap: rounder and wider than the upper arm below it
-    let deltoid = ellipsoid(p, [214.0, 1356.0, 0.0], [60.0, 80.0, 62.0]);
+    // a modest deltoid: a rounded cap a little wider than the arm below
+    let deltoid = ellipsoid(p, [212.0, 1356.0, 0.0], [64.0, 64.0, 62.0]);
     let abdomen = ellipsoid(p, [0.0, 1090.0, 8.0], [128.0, 160.0, 98.0]);
     let pelvis = ellipsoid(p, [0.0, 942.0, -4.0], [156.0, 118.0, 104.0]);
     let glute = ellipsoid(p, [64.0, 892.0, -66.0], [84.0, 100.0, 76.0]);
     let d = smin(chest, girdle, 36.0);
     let d = smin(d, trapezius, 30.0);
-    let d = smin(d, shoulder, 24.0);
     let d = smin(d, pec, 24.0);
     let d = smin(d, lat, 30.0);
     let d = smin(d, deltoid, 30.0);
@@ -196,8 +194,8 @@ fn arm(p: Point) -> f64 {
     // the upper arm: biceps in front and triceps behind make its belly,
     // narrowing to a slim elbow
     let upper = capsule(p, s, e, 44.0, 24.0);
-    let biceps = ellipsoid(p, [218.0, 1270.0, 18.0], [54.0, 76.0, 42.0]);
-    let triceps = ellipsoid(p, [216.0, 1286.0, -26.0], [44.0, 82.0, 44.0]);
+    let biceps = ellipsoid(p, [218.0, 1240.0, 18.0], [54.0, 70.0, 42.0]);
+    let triceps = ellipsoid(p, [216.0, 1256.0, -26.0], [40.0, 80.0, 44.0]);
     // the forearm: a belly just below the elbow, tapering to a round wrist
     let forearm = capsule(p, e, w, 24.0, 28.0);
     // the elbow: narrow across, deep front to back

@@ -449,25 +449,39 @@ mod tests {
             "chest depth {chest}, waist depth {waist_depth}"
         );
 
-        // the shoulder line, seen from the front: a short trapezius drop
-        // (the line lies 40 to 100 mm below mid-neck), then nearly level
-        // (within one row) from 120 to 40 mm in from the deltoid's edge
+        // the shoulders slope from the neck: from the widest shoulder row
+        // up to the first row back at neck width takes at least 100 mm (5
+        // rows at 20 mm), and no row is more than 4 voxels (2 per side)
+        // wider than the row above it; seen from the front, the slope's
+        // run per row does not depend on the voxel size
         let neck_mid = (pivot_cell("neck")[1] + pivot_cell("head")[1]) / 2;
-        let top = |x: i32| {
-            all.iter()
-                .filter(|c| c[0] == x && c[1] <= neck_mid)
-                .map(|c| c[1])
-                .max()
-                .unwrap()
-        };
-        let edge = span(&all, shoulder, 0).unwrap().1;
-        let line: Vec<i32> = (edge - rows(120)..=edge - rows(40)).map(top).collect();
-        let (lo, hi) = (*line.iter().min().unwrap(), *line.iter().max().unwrap());
-        assert!(hi - lo <= 1, "the shoulder line is not level: {line:?}");
-        let drop = neck_mid - hi;
+        let neck_w = width(neck_mid);
+        let (widest, _) = (shoulder - rows(60)..=neck_mid)
+            .map(|y| (y, width(y)))
+            .max_by_key(|&(y, w)| (w, y))
+            .unwrap();
+        let top = (widest..=neck_mid).find(|&y| width(y) <= neck_w).unwrap();
+        let slope: Vec<i32> = (widest..=top).map(width).collect();
         assert!(
-            (rows(40)..=rows(100)).contains(&drop),
-            "the shoulder line {line:?} lies {drop} rows below mid-neck"
+            top - widest >= rows(100),
+            "a short shoulder slope: {slope:?}"
+        );
+        assert!(
+            slope.windows(2).all(|w| w[0] - w[1] <= 4),
+            "a step in the shoulder slope: {slope:?}"
+        );
+        // a modest deltoid: the widest shoulder row stands at least one
+        // voxel out past the upper arm (its own part) 80 mm below it
+        let arm_outer = cells_of(Some("upper-left-arm"))
+            .iter()
+            .filter(|c| c[1] == widest - rows(80))
+            .map(|c| c[0])
+            .max()
+            .unwrap();
+        let shoulder_outer = span(&all, widest, 0).unwrap().1;
+        assert!(
+            shoulder_outer > arm_outer,
+            "the shoulder (to {shoulder_outer}) does not stand past the arm (to {arm_outer})"
         );
 
         // a V: the torso just under the armpit (the torso part alone: the
