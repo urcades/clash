@@ -40,7 +40,7 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const dist = (a, b) => Math.hypot(...sub(a, b));
 const origin = (m, i) => [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
 const copy = (a) => {
-  const out = { lift: a.lift };
+  const out = { lift: a.lift, speed: a.speed };
   for (const key in rig.joints) out[key] = Float64Array.from(a[key]);
   return out;
 };
@@ -302,6 +302,48 @@ test("low_sweeps_crouch_to_reach_the_legs", () => {
   assert.ok(lowest >= -0.01, `a sole at ${lowest}`);
   assert.ok(worstFoot < 0.005, `a standing foot moves ${worstFoot}`);
   assert.ok(worstLeg <= 12 && worstLift <= 0.01, `legs ${worstLeg}°, root ${worstLift} m in 1 ms`);
+  // at a run the crouch is a shallow dip: the legs stay inside their
+  // limits without Motion.crouch's clamp binding (it changes nothing), and
+  // no leg joint turns more than 8° in 1 ms (swings begun at three points
+  // of a stride)
+  const crouch = Motion.crouch, figures = [];
+  for (const speed of [0, 2, 5, 8]) {
+    let bind = 0, leg = 0, where = "";
+    Motion.crouch = (r, a, lift) => {
+      const free = copy(a);
+      crouch(r, free, lift, true);
+      crouch(r, a, lift);
+      for (const k of LEGS) a[k].forEach((v, i) => { bind = Math.max(bind, Math.abs(v - free[k][i])); });
+      return a;
+    };
+    const heights = [];
+    try {
+      const offsets = speed > 0 ? [0, 1, 2].map((i) => Math.round((1000 * Motion.cycle(speed) * i) / 3 / speed)) : [0];
+      for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) for (const offset of offsets) {
+        const swing = swingOf(kind, variant, -0.6, 30 + offset), next = walkStates(speed), a = Rig.zero(rig);
+        let prev = null;
+        for (let t = 0; t <= swing.t0 + length(swing) + 30; t++) {
+          Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, next(), a), swing, t));
+          const legs = LEGS.flatMap((k) => Array.from(a[k]));
+          if (prev) legs.forEach((v, k) => {
+            const d = Math.abs(v - prev[k]);
+            if (d > leg) { leg = d; where = `${kind} ${variant} ${LEGS[Math.floor(k / 3)]} at ${t - swing.t0} ms`; }
+          });
+          prev = legs;
+          if (t === Math.round(midStrike(swing))) heights.push(Attack.blade(rig, Rig.matrices(rig, fixed, a, bones), SWORD).tip[1]);
+        }
+      }
+    } finally {
+      Motion.crouch = crouch;
+    }
+    figures.push({ speed, bind, leg, where, text: `${speed} m/s: clamp moves ${bind.toFixed(2)}°, 1 ms leg step ${leg.toFixed(2)}° (${where}), mid-sweep tip ${Math.min(...heights).toFixed(2)}-${Math.max(...heights).toFixed(2)} m` });
+  }
+  console.log(`# low sweep (pitch -0.6) by speed: ${figures.map((f) => f.text).join("; ")}`);
+  for (const { speed, bind, leg, where } of figures) {
+    if (speed < 5) continue;
+    assert.ok(bind < 1e-6, `${speed} m/s: the crouch's clamp moves a leg ${bind.toFixed(2)}°`);
+    assert.ok(leg < 8, `${speed} m/s: a leg turns ${leg.toFixed(2)}° in 1 ms (${where})`);
+  }
 });
 
 test("thrust_goes_forward", () => {
@@ -375,9 +417,9 @@ test("chop_ends_where_the_player_looks", () => {
 });
 
 test("heavy_winds_up_further_and_follows_through_longer", () => {
-  const draws = [];
+  const draws = [], follows = [];
   for (const variant of VARIANTS) {
-    const draw = {}, twist = {}, after = {};
+    const draw = {}, twist = {}, after = {}, follow = {};
     for (const kind of KINDS) {
       // how far back the windup draws the blade: the furthest its tip gets
       // from where the strike passes at its middle; and the waist's twist
@@ -390,6 +432,12 @@ test("heavy_winds_up_further_and_follows_through_longer", () => {
       // the tip's travel from mid-strike to the end of the active stage
       const p = Attack.path(rig, root, Motion.angles(rig, standing), SWORD, s, 0.5, 12);
       after[kind] = p.slice(1).reduce((sum, b, i) => sum + dist(b.tip, p[i].tip), 0);
+      // and on in the recovery: how far the tip carries on past the active
+      // stage's end, along the way it was going there
+      const end = s.t0 + s.windup + s.active, last = tipAt(s, end).at, way = sub(last, tipAt(s, end - 5).at);
+      const unit = way.map((v) => v / Math.hypot(...way));
+      follow[kind] = 0;
+      for (let t = end; t <= end + s.recover; t += s.recover / 40) follow[kind] = Math.max(follow[kind], dot(sub(tipAt(s, t).at, last), unit));
     }
     // a heavy windup draws the blade visibly further back: 0.25 m more for
     // the sweeps and the chop, 0.15 m for the thrusts
@@ -397,9 +445,15 @@ test("heavy_winds_up_further_and_follows_through_longer", () => {
     const more = variant === "thrust" || variant === "lunge" ? 0.15 : 0.25;
     assert.ok(draw.heavy >= draw.light + more, `${variant}: heavy draws ${draw.heavy.toFixed(2)} m, light ${draw.light.toFixed(2)} m`);
     assert.ok(twist.heavy > twist.light, `${variant}: waist ${twist.heavy}° vs ${twist.light}°`);
-    assert.ok(after.heavy > after.light, `${variant}: follow-through ${after.heavy.toFixed(2)} vs ${after.light.toFixed(2)} m`);
+    assert.ok(after.heavy > after.light, `${variant}: active stage's second half ${after.heavy.toFixed(2)} vs ${after.light.toFixed(2)} m`);
+    // heavy sweeps and the chop follow through in the recovery; thrusts
+    // hold extended (no further than light, which eases straight back)
+    follows.push(`${variant} ${follow.light.toFixed(2)}/${follow.heavy.toFixed(2)}`);
+    if (variant === "thrust" || variant === "lunge") assert.ok(follow.heavy < 0.05 && follow.light < 0.05, `${variant}: carries on ${follow.light.toFixed(2)}/${follow.heavy.toFixed(2)} m`);
+    else assert.ok(follow.heavy >= follow.light + 0.1, `${variant}: follow-through ${follow.heavy.toFixed(2)} vs ${follow.light.toFixed(2)} m`);
   }
   console.log(`# windup draw, light/heavy (m): ${draws.join(", ")}`);
+  console.log(`# recovery follow-through, light/heavy (m): ${follows.join(", ")}`);
 });
 
 test("blade_has_the_weapon_length", () => {
@@ -448,8 +502,9 @@ test("path_is_continuous", () => {
   const before = copy(base);
   for (const kind of KINDS) for (const variant of VARIANTS) for (const pitch of PITCHES) {
     // a prospective swing: made by start, never applied
-    const swing = swingOf(kind, variant, pitch);
+    const swing = swingOf(kind, variant, pitch), was = structuredClone(swing);
     const p = Attack.path(rig, root, base, SWORD, swing, 0, 12);
+    assert.deepEqual(swing, was, "path leaves the swing alone");
     assert.equal(p.length, 12);
     for (let i = 1; i < p.length; i++) assert.ok(dist(p[i].tip, p[i - 1].tip) < 0.5, `${kind} ${variant} step ${i}: ${dist(p[i].tip, p[i - 1].tip).toFixed(2)} m`);
     // the samples are the blade at those points of the active stage
@@ -691,4 +746,49 @@ test("reticle_path_is_fast", () => {
   const ms = (performance.now() - t0) / n;
   console.log(`# reticle path (16 samples): ${(ms * 1000).toFixed(1)} µs a frame`);
   assert.ok(ms < 0.15, `${ms} ms`);
+});
+
+test("reticle_path_is_fast_cold", () => {
+  // the reticle's path with no swivel plan made yet (a fresh rig) while the
+  // aim sweeps from looking down to looking up over 120 frames: each frame
+  // the best of three such runs, so a stray pause does not count
+  const def = ARMS.attacks["broadsword/light"], figures = [];
+  for (const variant of VARIANTS) {
+    const best = new Array(120).fill(Infinity);
+    for (let run = 0; run < 3; run++) {
+      const cold = Rig.build(fixture.anatomy, fixture.voxel_mm);
+      const base = Rig.clamp(cold, Attack.apply(cold, Motion.angles(cold, walking), null, 0));
+      const aim = Attack.start(def, "light", variant, 0, { pitch: -0.6 });
+      for (let i = 0; i < 120; i++) {
+        aim.aim.pitch = -0.6 + (1.2 * i) / 119;
+        const t0 = performance.now();
+        Attack.path(cold, root, base, SWORD, aim, 0, 16);
+        best[i] = Math.min(best[i], performance.now() - t0);
+      }
+    }
+    const mean = best.reduce((a, b) => a + b) / best.length, most = Math.max(...best);
+    figures.push(`${variant} ${(mean * 1000).toFixed(0)}/${(most * 1000).toFixed(0)}`);
+    assert.ok(mean < 0.3 && most < 2, `${variant}: ${mean.toFixed(3)} ms a frame, ${most.toFixed(3)} ms at most`);
+  }
+  console.log(`# cold reticle path (16 samples), mean/most per frame (µs): ${figures.join(", ")}`);
+});
+
+test("the_sword_arm_is_continuous_in_the_aim", () => {
+  // swivel plans are made on a grid of aims and blended: as the aim moves
+  // (here 0.005 rad at a time, through the windup, the active stage and the
+  // recovery) the arm moves with it, never jumping (as it would were two
+  // neighbouring plans on different swivel branches)
+  const ARM3 = ["upper-right-arm", "lower-right-arm", "right-hand"], base = Motion.angles(rig, standing);
+  let worst = 0, where = "";
+  for (const kind of KINDS) for (const variant of VARIANTS) for (const at of [0.6, 1, 1.5, 2, 2.2]) {
+    let prev = null;
+    for (let pitch = -0.65; pitch <= 0.65; pitch += 0.005) {
+      const s = swingOf(kind, variant, pitch), t = at <= 1 ? s.t0 + at * s.windup : at <= 2 ? s.t0 + s.windup + (at - 1) * s.active : s.t0 + s.windup + s.active + (at - 2) * s.recover;
+      const a = Attack.apply(rig, copy(base), s, t), arm = ARM3.flatMap((k) => Array.from(a[k]));
+      if (prev) arm.forEach((v, k) => { const d = Math.abs(v - prev[k]); if (d > worst) { worst = d; where = `${kind} ${variant} at ${at} pitch ${pitch.toFixed(3)}`; } });
+      prev = arm;
+    }
+  }
+  console.log(`# largest arm joint change per 0.005 rad of aim: ${worst.toFixed(2)}° (${where})`);
+  assert.ok(worst <= 5, `${worst.toFixed(2)}° (${where})`);
 });

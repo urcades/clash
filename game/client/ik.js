@@ -21,12 +21,12 @@ window.Ik = (() => {
 
   // a × b, aᵀ × b, m v, mᵀ v
   function mul(a, b) {
-    const o = new Array(9);
+    const o = [0, 0, 0, 0, 0, 0, 0, 0, 0];
     for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) o[3 * c + r] = a[r] * b[3 * c] + a[3 + r] * b[3 * c + 1] + a[6 + r] * b[3 * c + 2];
     return o;
   }
   function tmul(a, b) {
-    const o = new Array(9);
+    const o = [0, 0, 0, 0, 0, 0, 0, 0, 0];
     for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) o[3 * c + r] = a[3 * r] * b[3 * c] + a[3 * r + 1] * b[3 * c + 1] + a[3 * r + 2] * b[3 * c + 2];
     return o;
   }
@@ -49,9 +49,12 @@ window.Ik = (() => {
   // The rotation of joint `j` (a rig joint: { dofs: [{ axis, sign, lo, hi }] })
   // at dof angles `v` (degrees), composed as Rig.matrices does.
   function rotation(j, v) {
-    let m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-    for (let k = 0; k < j.dofs.length; k++) m = mul(m, axisTurn(AXIS[j.dofs[k].axis], j.dofs[k].sign * v[k] * DEG));
-    return m;
+    let m = null;
+    for (let k = 0; k < j.dofs.length; k++) {
+      const t = axisTurn(AXIS[j.dofs[k].axis], j.dofs[k].sign * v[k] * DEG);
+      m = m ? mul(m, t) : t;
+    }
+    return m || [1, 0, 0, 0, 1, 0, 0, 0, 1];
   }
 
   // How far angles `v` are outside their dofs' limits (degrees, summed).
@@ -112,7 +115,8 @@ window.Ik = (() => {
   // The angle (radians) of the turn about unit axis `a` that brings `v`
   // nearest `w`.
   function turnAbout(a, v, w) {
-    const vp = v.map((x, k) => x - a[k] * dot(v, a)), wp = w.map((x, k) => x - a[k] * dot(w, a));
+    const dv = dot(v, a), dw = dot(w, a);
+    const vp = [v[0] - a[0] * dv, v[1] - a[1] * dv, v[2] - a[2] * dv], wp = [w[0] - a[0] * dw, w[1] - a[1] * dw, w[2] - a[2] * dw];
     return Math.atan2(dot(a, cross(vp, wp)), dot(vp, wp));
   }
   const clampDof = (d, v) => (v < d.lo ? d.lo : v > d.hi ? d.hi : v);

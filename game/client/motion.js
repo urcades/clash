@@ -1,12 +1,14 @@
 // Procedural motion: joint angles for a pose state, as an angle set (see
 // rig.js: degrees, one array per joint key, plus `lift`, a root offset in
-// metres). A pure function of the state: `angles` reads its arguments and
-// writes only its output (the rig's scratch aside). Where a foot is planted
-// stays where it is however the speed changes, so the walk's feet are a
-// record the caller keeps on the state (`feet`: Motion.feet(), one per
-// body), moved on by Motion.step once a frame before posing; `angles` only
-// reads it, and without one poses the steady walk at the state's speed.
-// Nothing keeps time except `t`, `stride` and that record.
+// metres, and `speed`, the walk's speed in m/s the legs are posed for, for
+// what is posed on top: Attack's crouch). A pure function of the state:
+// `angles` reads its arguments and writes only its output (the rig's
+// scratch aside). Where a foot is planted stays where it is however the
+// speed changes, so the walk's feet are a record the caller keeps on the
+// state (`feet`: Motion.feet(), one per body), moved on by Motion.step
+// once a frame before posing; `angles` only reads it, and without one
+// poses the steady walk at the state's speed. Nothing keeps time except
+// `t`, `stride` and that record.
 //
 // State: { pos, yaw, speed (m/s, horizontal), stride (metres walked on the
 // ground), air (0 grounded .. 1 airborne; the caller ramps it; a boolean
@@ -731,6 +733,7 @@ window.Motion = (() => {
     }
     Rig.clamp(rig, a);
     a.lift = L.gaits && wAir < 1 ? (1 - wAir) * L.walk.lift : 0;
+    a.speed = k ? k.v : 0;
     if (wDown > 0) {
       // on whatever reaches the floor (soles, then knees), taken over
       // early in the fall; never lower than the floor allows
@@ -815,8 +818,9 @@ window.Motion = (() => {
   // again by IK so its foot stays where `a` has it, the toe tip held and
   // the heel rising as far as the ankle cannot bend further (so a deep
   // crouch goes onto the balls of the feet), every leg dof held in its
-  // limits. For a crouching swing (Attack).
-  function crouch(rig, a, lift) {
+  // limits (or, with `unclamped`, not: for judging whether that binds). For
+  // a crouching swing (Attack).
+  function crouch(rig, a, lift, unclamped) {
     const L = cache(rig);
     if (!L.gaits || !(lift < (a.lift || 0))) return a;
     const toeOf = (g, n, lift, out) => {
@@ -848,7 +852,7 @@ window.Motion = (() => {
         if (over > 0) th -= over;
         for (let i = 0; i < 3; i++) corr[i] += e[i];
       }
-      for (const key of [n.leg, n.knee, n.foot]) L.joint[key].dofs.forEach((d, i) => { a[key][i] = Math.min(d.hi, Math.max(d.lo, a[key][i])); });
+      if (!unclamped) for (const key of [n.leg, n.knee, n.foot]) L.joint[key].dofs.forEach((d, i) => { a[key][i] = Math.min(d.hi, Math.max(d.lo, a[key][i])); });
     }
     a.lift = lift;
     return a;

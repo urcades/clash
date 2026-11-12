@@ -1,7 +1,9 @@
 // Sword attacks: which swing a click makes, the swing's timeline, the right
 // arm's pose through it, where the blade is, and the sword's voxel model.
-// Pure functions of their arguments; the caller keeps the swing object and
-// the clock (ms).
+// Pure functions of their arguments (`apply` writes only the angle set it
+// is given; nothing writes the swing; what is kept per rig, the swivel
+// plans, are functions of their keys); the caller keeps the swing object
+// and the clock (ms).
 //
 // The rig's conventions hold (rig.js): metres, degrees, +x the body's left,
 // +z its front. The sword is in the right hand (bone 10): its grip runs
@@ -24,7 +26,8 @@
 //   SWEEP_HIGH (the view ray lowered by 0.32 m, so a level look sweeps at
 //   chest height); aimed low, the body crouches into it (the root lowered,
 //   hips and knees bent over the feet where they stand, the waist leaning
-//   in: CROUCH_*), so the blade reaches down to the shins;
+//   in: CROUCH_*; at a run only a shallow dip), so the blade reaches down to
+//   the shins;
 // - a thrust or lunge drives the point along its line from beside the ribs,
 //   the line pitched with the aim (up to THRUST_AIM);
 // - a chop brings the blade down through a vertical arc; the aim (up to
@@ -39,10 +42,10 @@
 // hand's frame is the sword's pose times the inverse grip, the wrist target
 // falls out of it, and the shoulder and elbow are solved by two-bone IK
 // with the elbow's swivel about the shoulder-wrist line taken from the
-// swing's plan (found once per swing, continuous along it; see planOf),
-// so the arm never jumps between frames; the wrist's two dofs then point
-// the blade as near the posed direction as they can, and the edge takes
-// what is left.
+// swing's plan (made per kind, variant and aim, continuous along the
+// swing and in the aim; see planOf), so the arm never jumps between
+// frames; the wrist's two dofs then point the blade as near the posed
+// direction as they can, and the edge takes what is left.
 // The waist turns with the swing: its twist and lean take over from
 // motion's by a weight that rises with the windup's ease, holds at 1
 // through the active stage and falls with the recovery's (0 with no swing),
@@ -75,6 +78,10 @@ window.Attack = (() => {
   // waist leans in by up to CROUCH_LEAN, which lets the plane tilt down
   // that much further than the arm alone could.
   const CROUCH_FROM = 1.0, CROUCH_FULL = 0.35, CROUCH_DROP = 0.3, CROUCH_LEAN = 25; // metres, degrees
+  // Moving, the legs are busy: the crouch's drop is full walking (up to
+  // CROUCH_RUN[0] m/s), fading to a shallow dip, CROUCH_DIP of it, at a run
+  // (from CROUCH_RUN[1]), so the running legs stay inside their limits.
+  const CROUCH_RUN = [2.5, 4.5], CROUCH_DIP = 0.3;
   // How far ahead of the shoulder a sweep's tip passes at mid-swing with
   // the broadsword (grip and blade), whatever is carried: the tilt that
   // puts it at the aimed height is worked out for it.
@@ -259,7 +266,7 @@ window.Attack = (() => {
 
   // What this module keeps per rig: bone indices, the chain from the root to
   // the right shoulder, the arm's rest vectors and lengths, its joints, and
-  // the swivel plans made so far (see planOf).
+  // the last swivel plans made (see planOf).
   function cache(rig) {
     if (rig.attack) return rig.attack;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
@@ -373,8 +380,8 @@ window.Attack = (() => {
   // swivelling the elbow out and twisting. It is never searched frame by
   // frame (two nearly as good swivels would trade places and the arm would
   // jump): the carried pose has one swivel, found once per rig, and each
-  // swing a swivel plan along its path (planOf), found once per swing and
-  // followed continuously.
+  // swing a swivel plan along its path (planOf), made for its kind, variant
+  // and aim and followed continuously.
   //
   // A swivel's cost: the wrist's miss (after the limits) and the blade's
   // residual, with a small pull toward ELBOW_POLE and against twisting the
@@ -468,7 +475,8 @@ window.Attack = (() => {
       const ca = clamp((E[0] + E[4] + E[8] - 1) / 2, -1, 1), ang = Math.acos(ca), sn = Math.sin(ang);
       const k = sn > 1e-6 ? ang / (2 * sn) : 0.5;
       const e = [(E[5] - E[7]) * k, (E[6] - E[2]) * k, (E[1] - E[3]) * k];
-      const A = [Ik.tapply(R23, UNIT[AX[d[0].axis]]), Ik.tapply(R3, UNIT[AX[d[1].axis]]), UNIT[AX[d[2].axis]]].map((v, m) => v.map((x) => x * d[m].sign));
+      const A = [Ik.tapply(R23, UNIT[AX[d[0].axis]]), Ik.tapply(R3, UNIT[AX[d[1].axis]]), UNIT[AX[d[2].axis]].slice()];
+      for (let m = 0; m < 3; m++) for (let n = 0; n < 3; n++) A[m][n] *= d[m].sign;
       // (AᵀA + λ²) Δ = Aᵀ e
       const M = [0, 0, 0, 0, 0, 0, 0, 0, 0], b = [0, 0, 0];
       for (let m = 0; m < 3; m++) {
@@ -492,7 +500,8 @@ window.Attack = (() => {
       const R1 = Ik.axisTurn(AX[d[0].axis], d[0].sign * w[0] * DEG), R2 = Ik.axisTurn(AX[d[1].axis], d[1].sign * w[1] * DEG);
       const b = Ik.apply(Ik.mul(R1, R2), GRIP), e = [want[0] - b[0], want[1] - b[1], want[2] - b[2]];
       // how each dof moves the blade: its axis (the forearm's frame) × b
-      const A = [Ik.cross(UNIT[AX[d[0].axis]].map((x) => x * d[0].sign), b), Ik.cross(Ik.apply(R1, UNIT[AX[d[1].axis]]).map((x) => x * d[1].sign), b)];
+      const a0 = UNIT[AX[d[0].axis]], a1 = Ik.apply(R1, UNIT[AX[d[1].axis]]), s0 = d[0].sign, s1 = d[1].sign;
+      const A = [Ik.cross([a0[0] * s0, a0[1] * s0, a0[2] * s0], b), Ik.cross([a1[0] * s1, a1[1] * s1, a1[2] * s1], b)];
       const m00 = Ik.dot(A[0], A[0]) + WRIST_DAMP * WRIST_DAMP, m01 = Ik.dot(A[0], A[1]), m11 = Ik.dot(A[1], A[1]) + WRIST_DAMP * WRIST_DAMP;
       const b0 = Ik.dot(A[0], e), b1 = Ik.dot(A[1], e), det = m00 * m11 - m01 * m01;
       w[0] = clamp(w[0] + (m11 * b0 - m01 * b1) / det / DEG, d[0].lo, d[0].hi);
@@ -527,40 +536,48 @@ window.Attack = (() => {
     return bestPhi;
   }
 
-  // A swing's swivel plan: the swivel at PLAN_N points of σ through the
-  // stretch of its path the arm follows (from the windup's far point, if
-  // any, to the active stage's end), chosen together so that neighbours
-  // stay close: each point's cost over a ring of PLAN_RING swivels, plus
-  // PLAN_SMOOTH per radian² of change from the point before, the cheapest
-  // run through all of them (dynamic programming), each then narrowed
-  // within its ring step. Made for the swing's own waist at each point and
-  // the body upright, so it depends on the swing alone (its kind, variant
-  // and aim, the aim in steps of PLAN_AIM): kept on the swing (and per
-  // rig), so a swing made just to ask `path` follows the same plan as the
-  // swing it foretells.
-  const PLAN_N = 24, PLAN_RING = 16, PLAN_SMOOTH = 0.6;
-  // The aim a plan is made for: the pitch as far as the swing takes it (a
-  // thrust's and a chop's up to their limits, in steps of half a degree; a
-  // sweep's aimed height, in steps of 5 mm), as a pitch (radians).
+  // A swivel plan: the swivel at PLAN_N points of σ through the stretch of
+  // a swing's path the arm follows (from the windup's far point, if any, to
+  // the active stage's end and its follow-through), chosen together so
+  // that neighbours stay close: each point's cost over a ring of PLAN_RING
+  // swivels, plus PLAN_SMOOTH per radian² of change from the point before,
+  // the cheapest run through all of them (dynamic programming), each then
+  // narrowed within its ring step. Made for the swing's own waist at each
+  // point and the body upright, so it depends on the swing's kind, variant
+  // and aim alone. Plans are made on a grid of aims, every PLAN_STEP of the
+  // aim as far as the swing takes it (planAim), and a swing follows the
+  // blend of the two either side of its aim (planOf), so it is continuous
+  // in the aim; each rig keeps the last PLAN_KEEP grid plans made.
+  const PLAN_N = 24, PLAN_RING = 16, PLAN_SMOOTH = 0.6, PLAN_STEP = 0.1, PLAN_KEEP = 128;
+  // The aim plans are made for: the pitch as far as the swing takes it (a
+  // thrust's and a chop's up to their limits; a sweep's aimed height, as
+  // the pitch that aims there), radians.
   function planAim(swing) {
     const v = swing.variant, p = pitchOf(swing);
     if (v === "thrust" || v === "lunge" || v === "chop") {
-      const most = v === "chop" ? CHOP_AIM : THRUST_AIM;
-      return (Math.round(2 * clamp(p / DEG, -most, most)) / 2) * DEG;
+      const most = (v === "chop" ? CHOP_AIM : THRUST_AIM) * DEG;
+      return clamp(p, -most, most);
     }
-    const height = Math.round(200 * clamp(SWEEP_LEVEL + AIM_AHEAD * Math.tan(p), SWEEP_LOW, SWEEP_HIGH)) / 200;
+    const height = clamp(SWEEP_LEVEL + AIM_AHEAD * Math.tan(p), SWEEP_LOW, SWEEP_HIGH);
     return Math.atan((height - SWEEP_LEVEL) / AIM_AHEAD);
   }
+  // The swing's plan: { a, b, f }, the grid plans below and above its aim
+  // (b null on a grid aim) and how far it is from a to b.
   function planOf(c, swing, span) {
-    const pitch = planAim(swing);
-    const key = `${swing.kind in SPANS ? swing.kind : "light"}|${swing.variant}|${pitch}`;
-    if (swing.plan && swing.plan.key === key) return swing.plan;
+    const x = planAim(swing) / PLAN_STEP, i = Math.floor(x), f = x - i;
+    return { a: gridPlan(c, swing, span, i), b: f > 0 ? gridPlan(c, swing, span, i + 1) : null, f };
+  }
+  // Grid plan i (the aim i × PLAN_STEP) for the swing's kind and variant.
+  function gridPlan(c, swing, span, i) {
+    const kind = swing.kind in SPANS ? swing.kind : "light", key = `${kind}|${swing.variant}|${i}`;
     let plan = c.plans.get(key);
-    if (!plan) c.plans.set(key, (plan = makePlan(c, { ...swing, aim: { pitch } }, span, key)));
-    swing.plan = plan;
+    if (plan) c.plans.delete(key); // (to the back: the least lately used go first)
+    else plan = makePlan(c, { kind, variant: swing.variant, aim: { pitch: i * PLAN_STEP } }, span);
+    c.plans.set(key, plan);
+    if (c.plans.size > PLAN_KEEP) c.plans.delete(c.plans.keys().next().value);
     return plan;
   }
-  function makePlan(c, swing, span, key) {
+  function makePlan(c, swing, span) {
     const lo = span.via === undefined ? span.a[0] : Math.min(span.via, span.a[0]), hi = span.a[1] + (span.follow || 0);
     const ring = Array.from({ length: PLAN_RING }, (_, j) => -Math.PI + (2 * Math.PI * j) / PLAN_RING);
     const reaches = [], cost = [], total = [], from = [];
@@ -608,7 +625,7 @@ window.Attack = (() => {
       // point before (the first solved exactly)
       trial(c, r, p, T, null);
       const wrist = [T.w[0], T.w[1]];
-      if (i > 0) trial(c, r, p, T, [q[5 * i - 5], q[5 * i - 4], q[5 * i - 3], ...wrist], 24);
+      if (i > 0) trial(c, r, p, T, [q[5 * i - 5], q[5 * i - 4], q[5 * i - 3], ...wrist], 8);
       q.set(T.s, 5 * i); q.set(wrist, 5 * i + 3);
     }
     // a drawn-back pose's own swivel and arm, for the waist wound round
@@ -618,13 +635,32 @@ window.Attack = (() => {
       const o = place(drawAt(span, span.viaWaist[0], {}), sh), r = reach(c, o), p = bestSwivel(c, r), t = trial(c, r, p, T);
       draw = { phi: p, ref: [...t.s, ...t.w] };
     }
-    return { key, lo, hi, phi, q, draw };
+    return { lo, hi, phi, q, draw };
   }
-  // The plan's swivel and arm at σ (linear between its points), into o.
+  // The plan's swivel and arm at σ (linear between its points, and between
+  // the grid plans a and b by f), into o. Grid plans' swivels are each
+  // unwrapped along σ; b's is taken by whole turns to where a's starts.
   function swivelAt(plan, sig, o) {
-    const x = clamp01((sig - plan.lo) / (plan.hi - plan.lo)) * (PLAN_N - 1), i = Math.min(PLAN_N - 2, Math.floor(x)), f = x - i;
-    o.phi = lerp(plan.phi[i], plan.phi[i + 1], f);
-    o.ref = [0, 1, 2, 3, 4].map((k) => lerp(plan.q[5 * i + k], plan.q[5 * i + 5 + k], f));
+    const { a, b, f } = plan;
+    const x = clamp01((sig - a.lo) / (a.hi - a.lo)) * (PLAN_N - 1), i = Math.min(PLAN_N - 2, Math.floor(x)), t = x - i;
+    o.phi = lerp(a.phi[i], a.phi[i + 1], t);
+    o.ref = [0, 1, 2, 3, 4].map((k) => lerp(a.q[5 * i + k], a.q[5 * i + 5 + k], t));
+    if (b) {
+      const turn = 2 * Math.PI * Math.round((b.phi[0] - a.phi[0]) / (2 * Math.PI));
+      o.phi = lerp(o.phi, lerp(b.phi[i], b.phi[i + 1], t) - turn, f);
+      for (let k = 0; k < 5; k++) o.ref[k] = lerp(o.ref[k], lerp(b.q[5 * i + k], b.q[5 * i + 5 + k], t), f);
+    }
+    return o;
+  }
+  // The plan's drawn-back swivel and arm (blended as swivelAt does), into o.
+  function drawSwivel(plan, o) {
+    const { a, b, f } = plan;
+    o.phi = a.draw.phi; o.ref = a.draw.ref.slice();
+    if (b) {
+      const turn = 2 * Math.PI * Math.round((b.draw.phi - a.draw.phi) / (2 * Math.PI));
+      o.phi = lerp(o.phi, b.draw.phi - turn, f);
+      for (let k = 0; k < 5; k++) o.ref[k] = lerp(o.ref[k], b.draw.ref[k], f);
+    }
     return o;
   }
 
@@ -684,7 +720,7 @@ window.Attack = (() => {
       // drawn back over the first DRAW_AT (easing in and out), then on to
       // a0: along the path from `via`, or from the `draw` pose
       const drawn = () => (span.via !== undefined ? on(span.via) : drawn0());
-      const drawn0 = () => { const o = place(drawAt(span, sh.waist[0], {}), sh); o.phi = plan.draw.phi; o.ref = plan.draw.ref; return o; };
+      const drawn0 = () => drawSwivel(plan, place(drawAt(span, sh.waist[0], {}), sh));
       if (u < DRAW_AT) return between(held(), drawn(), smoothstep(u / DRAW_AT));
       const e = smoothstep((u - DRAW_AT) / (1 - DRAW_AT));
       return span.via !== undefined ? on(lerp(span.via, a0, e)) : between(drawn0(), on(a0), e);
@@ -748,7 +784,9 @@ window.Attack = (() => {
       // a low sweep crouches by the same weight: the root down to its
       // crouch (never up), the legs bent over the feet where they are
       const low = crouchOf(swing), lift = angles.lift || 0;
-      if (low.drop > 0 && w[2] > 0) window.Motion.crouch(rig, angles, lift + (Math.min(lift, -low.drop) - lift) * w[2]);
+      const run = smoothstep(clamp01(((angles.speed || 0) - CROUCH_RUN[0]) / (CROUCH_RUN[1] - CROUCH_RUN[0])));
+      const drop = low.drop * lerp(1, CROUCH_DIP, run);
+      if (drop > 0 && w[2] > 0) window.Motion.crouch(rig, angles, lift + (Math.min(lift, -drop) - lift) * w[2]);
     }
     const o = posedIn(c, angles, swing, t);
     if (!o.between) return solveArm(c, angles, o);
@@ -788,8 +826,7 @@ window.Attack = (() => {
   // the swing would go. `swing` may be one made by `start` just to ask.
   function path(rig, root, baseAngles, weapon, swing, fromU, n) {
     const out = [], bones = new Float32Array(16 * rig.bones.length);
-    const a = { lift: baseAngles.lift }, c = cache(rig);
-    if (TRACKS[swing.variant]) planOf(c, swing, spanOf(swing)); // kept on `swing`, for the copy too
+    const a = { lift: baseAngles.lift, speed: baseAngles.speed };
     const at = { ...swing, stoppedAt: null };
     for (let i = 0; i < n; i++) {
       const u = n === 1 ? fromU : fromU + ((1 - fromU) * i) / (n - 1);
