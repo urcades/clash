@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use duel::{app, bodies, schema};
+use duel::{app, arms, bodies, schema};
 
 fn main() {
     let data = kit::data_dir().expect("data directory");
     let store = format!("{data}/arena");
     let opened = schema::open(&store).and_then(|db| {
         bodies::ensure_spawned(&db)?;
+        arms::seed(&db)?;
         Ok(db)
     });
     let db = match opened {

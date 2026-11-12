@@ -2,6 +2,7 @@
 //! served to browsers over one WebSocket each.
 
 pub mod anatomy;
+pub mod arms;
 pub mod bodies;
 pub mod schema;
 pub mod sculpt;

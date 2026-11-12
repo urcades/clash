@@ -99,10 +99,14 @@ impl Client {
 
     /// Whether nothing arrives for a while.
     fn quiet(&mut self) -> bool {
-        self.0.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        self.0
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
         let mut b = [0u8];
         let quiet = matches!(self.0.read(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut);
-        self.0.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        self.0
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         quiet
     }
 }
@@ -142,7 +146,11 @@ fn counts(db: &Db<Arena>) -> Vec<(u32, u32)> {
     db.read(|r| {
         [bodies::PLAYER, bodies::CLONE]
             .map(|body| {
-                let n = r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == body).count();
+                let n = r
+                    .voxels
+                    .iter()
+                    .filter(|v| v.as_ref().unwrap().0.body == body)
+                    .count();
                 (body, n as u32)
             })
             .to_vec()
@@ -152,8 +160,17 @@ fn counts(db: &Db<Arena>) -> Vec<(u32, u32)> {
 #[test]
 fn snapshot_layout() {
     let voxel = (
-        VoxelKey { body: 1, part: 3, x: -2, y: 5, z: 1 },
-        schema::VoxelRow { tissue: schema::Tissue::Bone, state: schema::VoxelState::Intact },
+        VoxelKey {
+            body: 1,
+            part: 3,
+            x: -2,
+            y: 5,
+            z: 1,
+        },
+        schema::VoxelRow {
+            tissue: schema::Tissue::Bone,
+            state: schema::VoxelState::Intact,
+        },
     );
     assert_eq!(
         wire::snapshot(1, &[voxel]),
@@ -163,11 +180,22 @@ fn snapshot_layout() {
 
 #[test]
 fn changes_layout() {
-    let key = VoxelKey { body: 2, part: 4, x: 1, y: -1, z: 0 };
-    let row = schema::VoxelRow { tissue: schema::Tissue::Muscle, state: schema::VoxelState::Crushed };
+    let key = VoxelKey {
+        body: 2,
+        part: 4,
+        x: 1,
+        y: -1,
+        z: 0,
+    };
+    let row = schema::VoxelRow {
+        tissue: schema::Tissue::Muscle,
+        state: schema::VoxelState::Crushed,
+    };
     assert_eq!(
         wire::changes(2, &[(key.clone(), Some(row)), (key, None)]),
-        [2, 2, 0, 0, 0, 2, 0, 0, 0, 4, 1, 0xFF, 0, 2, 1, 4, 1, 0xFF, 0, 0, 255]
+        [
+            2, 2, 0, 0, 0, 2, 0, 0, 0, 4, 1, 0xFF, 0, 2, 1, 4, 1, 0xFF, 0, 0, 255
+        ]
     );
 }
 
@@ -177,8 +205,18 @@ fn parse_client_messages() {
         wire::parse("set move.sv_gravity 20000"),
         Ok(wire::ClientMsg::Set(k, 20000)) if k == "move.sv_gravity"
     ));
-    assert!(matches!(wire::parse("reset-tuning"), Ok(wire::ClientMsg::ResetTuning)));
-    for bad in ["set x", "set x y", "", "fly", "set a 1 2", "reset-tuning now"] {
+    assert!(matches!(
+        wire::parse("reset-tuning"),
+        Ok(wire::ClientMsg::ResetTuning)
+    ));
+    for bad in [
+        "set x",
+        "set x y",
+        "",
+        "fly",
+        "set a 1 2",
+        "reset-tuning now",
+    ] {
         assert!(wire::parse(bad).is_err(), "{bad:?}");
     }
 }
@@ -191,7 +229,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 16);
+    assert_eq!(s.tuning.len() - 1, 21);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
@@ -247,7 +285,11 @@ fn bad_set_is_refused() {
     let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
     initial(&mut a);
     initial(&mut b);
-    for bad in ["set move.sv_gravity banana", "set move.sv_gravity -1", "fly"] {
+    for bad in [
+        "set move.sv_gravity banana",
+        "set move.sv_gravity -1",
+        "fly",
+    ] {
         a.send(bad);
         assert!(a.text().starts_with("error\n"), "{bad}");
     }
@@ -310,7 +352,11 @@ fn export_route() {
     let addr = start(spawned());
     let (status, body) = get(addr, "/body/1.json");
     assert!(status.contains(" 200 "), "{status}");
-    assert!(body.starts_with("{\"protocol\":\"paper-doll/v3\""), "{}", &body[..60]);
+    assert!(
+        body.starts_with("{\"protocol\":\"paper-doll/v3\""),
+        "{}",
+        &body[..60]
+    );
     assert!(get(addr, "/body/9.json").0.contains(" 404 "));
     assert!(get(addr, "/body/x.json").0.contains(" 404 "));
 }

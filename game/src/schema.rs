@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use fold3::schema::{Cell, Codec, Db, Declare, MapView, Schema, Table};
+use fold3::schema::{Cell, Codec, Db, Declare, Events, MapView, Retain, Schema, Table};
 
 pub type BodyId = u32; // 1 = player, 2 = clone
 pub type PartIx = u8; // index into anatomy::PARTS
@@ -59,6 +59,60 @@ pub struct ElementRow {
     pub id: String,
 }
 
+/// How a tissue yields, in the viewer demo's units (`absorb_pm` is per mille).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Material {
+    pub shear_y: i32,
+    pub shear_f: i32,
+    pub impact_y: i32,
+    pub impact_f: i32,
+    pub absorb_pm: i32,
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub enum Contact {
+    Edged,
+    Blunt,
+    Piercing,
+}
+
+/// A weapon's geometry, in millimetres.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Weapon {
+    pub contact: Contact,
+    pub grip_mm: i32,
+    pub blade_mm: i32,
+    pub half_thickness_mm: i32,
+    pub contact_area: i32,
+}
+
+/// One way to swing a weapon; times in milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Attack {
+    pub base_momentum: i32,
+    pub windup_ms: i32,
+    pub active_ms: i32,
+    pub recover_ms: i32,
+}
+
+/// One resolved strike. `stopped_pm` is -1 when the blade was not stopped,
+/// else the fraction of the path at which it stopped, per mille.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Strike {
+    pub attacker: BodyId,
+    pub target: BodyId,
+    pub weapon: String,
+    pub attack: String,
+    pub variant: String,
+    pub speed_mm_s: i32,
+    pub momentum: i32,
+    pub removed: u32,
+    pub crushed: u32,
+    pub stopped_pm: i32,
+    pub at_ms: u64,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -74,6 +128,14 @@ pub struct Arena {
     pub tuning: Table<String, i64>,
     /// The stored-format marker; see `FORMAT_VERSION`.
     pub format: Cell<u64>,
+    pub materials: Table<Tissue, Material>,
+    pub weapons: Table<String, Weapon>,
+    /// (weapon, attack).
+    pub attacks: Table<(String, String), Attack>,
+    /// The last 256 strikes.
+    pub strikes: Events<Strike>,
+    /// Does this part's nerve still reach the brain.
+    pub signal: Table<(BodyId, PartIx), bool>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -81,6 +143,7 @@ pub struct Arena {
 
 impl Declare for Arena {
     fn declare(b: &mut ArenaBuilder) {
+        b.strikes.retain(Retain::Count(256));
         b.intact.define(
             &b.voxels
                 .filter(|_, v| v.state == VoxelState::Intact)
@@ -95,7 +158,7 @@ pub const SCHEMA_VERSION: u64 = 1;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread.
-pub const FORMAT_VERSION: u64 = 5;
+pub const FORMAT_VERSION: u64 = 6;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
