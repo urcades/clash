@@ -1,0 +1,85 @@
+// Keyboard and mouse state. All logic lives in the pure functions; `attach`
+// only forwards DOM events to them.
+//
+// Angles follow the rig: positive yaw is a right-handed turn about +y (to the
+// body's left), positive pitch looks up. `mouse` adds what it is given, so
+// `attach` negates the browser's deltas (moving right turns right, moving up
+// looks up).
+window.Input = (() => {
+  const { taps, tapDown, tapUp } = window.Move;
+  const PITCH_LIMIT = 1.55;
+  const SENSITIVITY = 2.2; // milliradians per pixel
+  const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
+
+  const create = () => ({
+    yaw: 0, pitch: 0, third: false, panel: false, locked: false,
+    held: new Set(), boost: null, taps: taps(),
+  });
+
+  function keyDown(i, code, t, repeat) {
+    if (repeat) return;
+    if (code === "KeyV") i.third = !i.third;
+    else if (code === "Backquote") {
+      i.panel = !i.panel;
+      if (i.panel) releaseAll(i);
+    } else if (MOVE_KEYS.has(code) || code === "Space") {
+      i.held.add(code);
+      if (MOVE_KEYS.has(code) && tapDown(i.taps, code, t)) i.boost = code;
+    }
+  }
+
+  function keyUp(i, code, t) {
+    i.held.delete(code);
+    if (MOVE_KEYS.has(code)) tapUp(i.taps, code, t);
+  }
+
+  function mouse(i, dx, dy, sensitivity) {
+    i.yaw += (dx * sensitivity) / 1000;
+    i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch + (dy * sensitivity) / 1000));
+  }
+
+  // Forget every held key and half-finished tap, for when keyups may be lost
+  // (focus or pointer lock leaving the page).
+  function releaseAll(i) {
+    i.held.clear();
+    i.boost = null;
+    i.taps = taps();
+  }
+
+  // Input for one movement tick; the boost request is consumed.
+  function sample(i) {
+    const axis = (pos, neg) => (i.held.has(pos) ? 1 : 0) - (i.held.has(neg) ? 1 : 0);
+    const boost = i.boost;
+    i.boost = null;
+    return { yaw: i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost };
+  }
+
+  function attach(i, canvas) {
+    const now = () => performance.now();
+    const unlocked = () => document.pointerLockElement !== canvas;
+    canvas.addEventListener("click", () => {
+      if (!i.panel && unlocked()) canvas.requestPointerLock();
+    });
+    document.addEventListener("pointerlockchange", () => {
+      i.locked = !unlocked();
+      if (!i.locked) releaseAll(i);
+    });
+    window.addEventListener("blur", () => releaseAll(i));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") releaseAll(i);
+    });
+    window.addEventListener("keydown", (e) => {
+      // While the panel is open, keys belong to its fields.
+      if (i.panel && e.code !== "Backquote") return;
+      keyDown(i, e.code, now(), e.repeat);
+      if (i.panel && !unlocked()) document.exitPointerLock();
+      if (MOVE_KEYS.has(e.code) || e.code === "Space") e.preventDefault();
+    });
+    window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
+    document.addEventListener("mousemove", (e) => {
+      if (i.locked) mouse(i, -e.movementX, -e.movementY, SENSITIVITY);
+    });
+  }
+
+  return { create, keyDown, keyUp, mouse, releaseAll, sample, attach };
+})();
