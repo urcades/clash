@@ -124,8 +124,8 @@ pub fn write_signal(
 
 /// The most samples a blade path may have; the caller enforces it.
 pub const MAX_SAMPLES: usize = 64;
-/// Instants checked between two consecutive samples.
-pub const SUBSTEPS: usize = 4;
+/// The most instants checked between two consecutive samples.
+pub const MAX_SUBSTEPS: usize = 64;
 
 /// The blade's two ends at one instant, world millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,14 +165,18 @@ pub struct Outcome {
 /// in integer thousandths; only distances are floats.
 ///
 /// - The blade is the segment base→tip. Between consecutive samples it
-///   moves linearly and is checked at `SUBSTEPS` evenly spaced instants
-///   (`(n − 1) × SUBSTEPS + 1` instants, the last at the last sample; a
-///   path of fewer than two samples meets nothing).
-/// - A voxel is met at the first instant its centre is strictly closer than
-///   `half_thickness_mm + VOXEL_MM / 2` to the segment. Voxels are handled
-///   in order of that instant, then distance, then `VoxelKey`.
+///   moves linearly and is checked at evenly spaced instants, as many as
+///   `ceil(max(base travel, tip travel) / (VOXEL_MM / 2))`, at least 1 and
+///   at most `MAX_SUBSTEPS`, so the blade never jumps a voxel; the first
+///   instant is the first sample and the last is the last sample. A path of
+///   fewer than two samples meets nothing.
+/// - A voxel is met at the first instant its centre is closer than
+///   `half_thickness_mm + VOXEL_MM / 2` to the segment (see [`meetings`]).
+///   Voxels are handled in order of that instant, then distance, then
+///   `VoxelKey`.
 /// - Starting momentum = `base_momentum × roll_pm / 1000 + speed_mm_s ×
-///   speed_gain / 1_000_000`.
+///   speed_gain / 1_000_000`; a negative speed counts as 0. `roll_pm` is
+///   850..=1150.
 /// - For each met voxel while momentum ≥ `floor / 1000`:
 ///   - edged or piercing, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
@@ -181,12 +185,14 @@ pub struct Outcome {
 ///     stops here and this voxel takes the blunt rule;
 ///   - blunt, or a stopped blade: if momentum ≥ `impact_y × spread`, with
 ///     `spread = 1 + contact_area / 100` as a ratio, an intact voxel becomes
-///     `Crushed` (a crushed one stays so), momentum drops by `impact_f ×
-///     crush_cost / 1000` and is then multiplied by `(1000 − absorb_pm) /
-///     1000`; otherwise it is multiplied by `0.15 × (1000 − absorb_pm) /
+///     `Crushed` and momentum drops by `impact_f × crush_cost / 1000`; an
+///     already crushed voxel stays so and costs half that; either way
+///     momentum is then multiplied by `(1000 − absorb_pm) / 1000`.
+///     Otherwise momentum is multiplied by `0.15 × (1000 − absorb_pm) /
 ///     1000`.
-/// - `stopped_pm` is the stopping instant as a fraction of the path, per
-///   mille, or −1 (always −1 for a blunt weapon).
+/// - `stopped_pm` is the stopping instant's index over the index of the
+///   last instant, per mille (0..=1000), or −1 if the edge was never stopped
+///   (always −1 for a blunt weapon).
 #[allow(clippy::too_many_arguments)]
 pub fn resolve(
     placed: &[Placed],
@@ -217,12 +223,17 @@ fn carve(
     knobs: &Knobs,
 ) -> (Outcome, i64) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
+    debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
     // momentum is carried in thousandths
     let start = i64::from(attack.base_momentum) * i64::from(roll_pm)
-        + i64::from(speed_mm_s) * knobs.speed_gain / 1000;
+        + i64::from(speed_mm_s.max(0)) * knobs.speed_gain / 1000;
     let mut outcome = Outcome {
         effects: Vec::new(),
-        momentum: (start / 1000) as i32,
+        momentum: i32::try_from(start / 1000).unwrap_or(if start < 0 {
+            i32::MIN
+        } else {
+            i32::MAX
+        }),
         stopped_pm: -1,
         met: 0,
     };
@@ -231,8 +242,8 @@ fn carve(
         return (outcome, start);
     }
 
-    let met = meetings(placed, path, weapon);
-    let steps = ((path.len() - 1) * SUBSTEPS) as i64;
+    let (met, instants) = meetings(placed, path, weapon);
+    let last = (instants - 1) as i64;
     let spread_pm = 1000 + 10 * i64::from(weapon.contact_area);
     let edged = weapon.contact != Contact::Blunt;
     let mut m = start;
@@ -256,14 +267,18 @@ fn carve(
                 continue;
             }
             stopped = true;
-            outcome.stopped_pm = (instant as i64 * 1000 / steps) as i32;
+            outcome.stopped_pm = (instant as i64 * 1000 / last) as i32;
         }
         let keep = i64::from(1000 - mat.absorb_pm);
         if m >= i64::from(mat.impact_y) * spread_pm {
             if !crushed {
                 outcome.effects.push((p.key.clone(), Effect::Crushed));
             }
-            m -= i64::from(mat.impact_f) * knobs.crush_cost;
+            let mut cost = i64::from(mat.impact_f) * knobs.crush_cost;
+            if crushed {
+                cost /= 2;
+            }
+            m -= cost;
             m = m * keep / 1000;
         } else {
             m = m * 150 * keep / 1_000_000;
@@ -273,25 +288,30 @@ fn carve(
 }
 
 /// Every voxel the blade meets, as (instant, index into `placed`), in the
-/// order it meets them: by instant, then distance to the blade, then key.
-fn meetings(placed: &[Placed], path: &[Sample], weapon: &Weapon) -> Vec<(usize, usize)> {
+/// order it meets them: by instant, then distance to the blade, then key;
+/// and how many instants the path has. `path` has at least two samples.
+///
+/// A voxel is met when the squared distance from its centre to the blade
+/// is below `reach² − 1e-3` mm², reach = `half_thickness_mm + VOXEL_MM /
+/// 2`. The margin keeps a voxel exactly one reach away (for the broadsword,
+/// the next row up or down from a blade at a row centre) out, whatever the
+/// float rounding.
+fn meetings(placed: &[Placed], path: &[Sample], weapon: &Weapon) -> (Vec<(usize, usize)>, usize) {
     let reach = f64::from(weapon.half_thickness_mm) + f64::from(VOXEL_MM) / 2.0;
-    let reach2 = reach * reach;
+    let reach2 = reach * reach - 1e-3;
     let v = |a: [f32; 3]| a.map(f64::from);
     // the blade at every instant
-    let steps = (path.len() - 1) * SUBSTEPS;
-    let blades: Vec<([f64; 3], [f64; 3])> = (0..=steps)
-        .map(|i| {
-            let k = (i / SUBSTEPS).min(path.len() - 2);
-            let t = (i - k * SUBSTEPS) as f64 / SUBSTEPS as f64;
-            let (a, b) = (&path[k], &path[k + 1]);
-            let lerp = |p: [f32; 3], q: [f32; 3]| {
-                let (p, q) = (v(p), v(q));
-                [0, 1, 2].map(|j| p[j] + (q[j] - p[j]) * t)
-            };
-            (lerp(a.base, b.base), lerp(a.tip, b.tip))
-        })
-        .collect();
+    let mut blades: Vec<([f64; 3], [f64; 3])> = vec![(v(path[0].base), v(path[0].tip))];
+    for w in path.windows(2) {
+        let (a0, a1, b0, b1) = (v(w[0].base), v(w[1].base), v(w[0].tip), v(w[1].tip));
+        let travel = distance2(a0, a1, a1).max(distance2(b0, b1, b1)).sqrt();
+        let n = ((travel / (f64::from(VOXEL_MM) / 2.0)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        for j in 1..=n {
+            let t = j as f64 / n as f64;
+            let lerp = |p: [f64; 3], q: [f64; 3]| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * t);
+            blades.push((lerp(a0, a1), lerp(b0, b1)));
+        }
+    }
     // everything the blade can reach lies in this box
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -323,9 +343,11 @@ fn meetings(placed: &[Placed], path: &[Sample], weapon: &Weapon) -> Vec<(usize, 
             .then(x.1.total_cmp(&y.1))
             .then_with(|| placed[x.2].key.cmp(&placed[y.2].key))
     });
-    met.into_iter()
+    let met = met
+        .into_iter()
         .map(|(instant, _, i)| (instant, i))
-        .collect()
+        .collect();
+    (met, blades.len())
 }
 
 /// Squared distance from `c` to the segment `a`–`b`.
@@ -703,6 +725,119 @@ mod carve_tests {
         placed.iter().find(|p| &p.key == key).unwrap().row.tissue
     }
 
+    /// A blade lying along x at height `y`, swept along z from `z0` to `z1`.
+    fn sweep_z(y: f32, z0: f32, z1: f32) -> Vec<Sample> {
+        let n = 41;
+        (0..n)
+            .map(|i| {
+                let z = z0 + (z1 - z0) * i as f32 / (n - 1) as f32;
+                Sample {
+                    base: [-300.0, y, z],
+                    tip: [300.0, y, z],
+                }
+            })
+            .collect()
+    }
+
+    const MID_MM: f32 = MID as f32 * 20.0 + 10.0;
+
+    #[test]
+    fn a_sweep_in_minus_x_meets_the_plus_x_side_first() {
+        let arms = Arms::new();
+        let placed = limb(false);
+        let o = arms.cut(&placed, &sweep(MID_MM, 200.0, -200.0), &arms.light, 0);
+        let (first, _) = &o.effects[0];
+        assert_eq!(first.x, 2);
+        assert_eq!(tissue_of(&placed, first), Tissue::Skin);
+        assert!(
+            o.effects.windows(2).all(|w| w[0].0.x >= w[1].0.x),
+            "{:?}",
+            o.effects
+        );
+    }
+
+    #[test]
+    fn a_sweep_along_z_meets_voxels_in_z_order() {
+        let arms = Arms::new();
+        let placed = limb(false);
+        let o = arms.cut(&placed, &sweep_z(MID_MM, -200.0, 200.0), &arms.light, 0);
+        assert!(o.effects.len() > 3);
+        assert_eq!(o.effects[0].0.z, -2);
+        assert!(
+            o.effects.windows(2).all(|w| w[0].0.z <= w[1].0.z),
+            "{:?}",
+            o.effects
+        );
+    }
+
+    #[test]
+    fn far_apart_samples_do_not_tunnel() {
+        // two samples 600 mm apart: four fixed instants would be 150 mm
+        // apart and meet only the middle column
+        let arms = Arms::new();
+        let placed = limb(false);
+        let path = [
+            Sample {
+                base: [-300.0, MID_MM, -300.0],
+                tip: [-300.0, MID_MM, 300.0],
+            },
+            Sample {
+                base: [300.0, MID_MM, -300.0],
+                tip: [300.0, MID_MM, 300.0],
+            },
+        ];
+        let o = arms.cut(&placed, &path, &arms.heavy, 0);
+        let gone: BTreeSet<&VoxelKey> = removed(&o).into_iter().collect();
+        let slab: Vec<&Placed> = placed.iter().filter(|p| p.key.y == MID).collect();
+        assert_eq!(slab.len(), 21);
+        for p in slab {
+            assert!(gone.contains(&p.key), "{:?} skipped", p.key);
+        }
+        assert_eq!(o.stopped_pm, -1);
+    }
+
+    #[test]
+    fn blunt_blows_on_crushed_tissue_reach_deeper() {
+        let arms = Arms::new();
+        let mut column: Vec<Placed> = (0..30i16)
+            .map(|x| Placed {
+                key: VoxelKey {
+                    body: CLONE,
+                    part: LOWER_LEFT_ARM,
+                    x,
+                    y: 0,
+                    z: 0,
+                },
+                row: VoxelRow {
+                    tissue: Tissue::Skin,
+                    state: VoxelState::Intact,
+                },
+                world_mm: [f32::from(x) * 20.0, 10.0, 0.0],
+            })
+            .collect();
+        let mut club = arms.sword.clone();
+        club.contact = Contact::Blunt;
+        let m = |t: Tissue| arms.materials[&t].clone();
+        let path = sweep(10.0, -100.0, 700.0);
+        let blow = |placed: &[Placed]| {
+            carve(placed, &path, &club, &arms.heavy, &m, 0, 1000, &arms.knobs).0
+        };
+        let first = blow(&column);
+        assert!(first.met > 0 && (first.met as usize) < column.len());
+        assert_eq!(first.stopped_pm, -1, "a blunt weapon is never stopped");
+        for (k, e) in &first.effects {
+            assert_eq!(*e, Effect::Crushed);
+            column.iter_mut().find(|p| &p.key == k).unwrap().row.state = VoxelState::Crushed;
+        }
+        let second = blow(&column);
+        assert!(
+            second.met > first.met,
+            "second blow met {}, first {}",
+            second.met,
+            first.met
+        );
+    }
+
     #[test]
     fn a_miss_changes_nothing() {
         let arms = Arms::new();
@@ -906,6 +1041,32 @@ mod carve_tests {
         assert_eq!(o.momentum, 177);
         let o = resolve(&[], &[], &arms.sword, &arms.light, &m, 0, 850, &arms.knobs);
         assert_eq!(o.momentum, 76); // 76.5, truncated
+        // moving away adds nothing, and takes nothing
+        let o = resolve(
+            &[],
+            &[],
+            &arms.sword,
+            &arms.light,
+            &m,
+            -8000,
+            1000,
+            &arms.knobs,
+        );
+        assert_eq!(o.momentum, 90);
+        // an absurd attack saturates rather than wrapping
+        let mut huge = arms.heavy.clone();
+        huge.base_momentum = i32::MAX;
+        let o = resolve(
+            &[],
+            &[],
+            &arms.sword,
+            &huge,
+            &m,
+            i32::MAX,
+            1150,
+            &arms.knobs,
+        );
+        assert_eq!(o.momentum, i32::MAX);
     }
 
     // -- calibration on the real body ------------------------------------
