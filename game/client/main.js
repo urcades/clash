@@ -29,10 +29,8 @@
   let rig = null, head = -1, firstPersonHide = new Set();
   const sets = new Map(); // body id → voxel set, once its snapshot has come
 
-  // The tuning panel is a later addition; wire it only if it is there.
-  const Panel = window.Panel && typeof window.Panel.create === "function" ? window.Panel : null;
   let net = null;
-  const panel = Panel ? Panel.create((text) => net && net.send(text)) : null;
+  const panel = Panel.create((text) => net && net.send(text));
   let panelOpen = false;
 
   const handlers = {
@@ -61,11 +59,11 @@
         if (key.startsWith("move.")) Move.applyTuning(key.slice(5), value / 1000);
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
       }
-      if (panel) Panel.update(panel, msg.values);
+      Panel.update(panel, msg.values);
     },
     error(msg) {
       console.error("server:", msg.message);
-      if (panel) Panel.error(panel, msg.message);
+      Panel.error(panel, msg.message);
     },
   };
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
@@ -96,7 +94,7 @@
     if (lastPos && player.ground) stride += Math.hypot(pos[0] - lastPos[0], pos[2] - lastPos[2]);
     lastPos = pos;
 
-    if (panel && panelOpen !== input.panel) {
+    if (panelOpen !== input.panel) {
       panelOpen = input.panel;
       Panel.setOpen(panel, panelOpen);
     }
@@ -104,6 +102,8 @@
     for (const [id, set] of sets) if (set.dirty) Render.setBody(renderer, id, Voxels.exposed(set));
 
     const bodies = [];
+    // Until the anatomy frame arrives there is no rig, so no head to follow:
+    // the camera sits at the player's standing eye height.
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
     if (rig) {
       const bones = Rig.pose(rig, {
