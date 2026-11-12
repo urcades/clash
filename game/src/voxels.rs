@@ -1,15 +1,26 @@
-//! Fills one part's shape with tissue-typed voxels.
+//! The sculpted body as tissue-typed voxels, divided among the 16 parts.
 //!
-//! A voxel at integer `(x, y, z)` occupies the 25 mm cube centred at
-//! `(x, y, z) × 25 mm` in the part's frame, and belongs to the part when
-//! that centre lies inside the shape.
+//! Body-space grid cell `c` is the `VOXEL_MM` cube centred at `c × VOXEL_MM`
+//! (floor y = 0). Every part pivot is on this grid, so a voxel's coordinates
+//! in its part's frame are the integers `c − pivot / VOXEL_MM`, and the
+//! client draws it as a cube centred at those × `VOXEL_MM`.
+//!
+//! Generation: sample the skin of [`sculpt`] at cell centres; lay
+//! face-connected chains of Bone along each limb and of Nerve from the brain
+//! down the cord and limbs, and make each chain cell's face-neighbours
+//! solid so the chains are always under the skin; measure depth in body
+//! space; give each cell to a part by region ([`part_at`]) and a tissue
+//! ([`tissue_at`]). Left and right are mirrored throughout.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::sync::OnceLock;
 
-use crate::anatomy::{Part, Shape};
-use crate::schema::Tissue;
+use crate::anatomy::{self, body_pivot};
+use crate::schema::{PartIx, Tissue};
+use crate::sculpt::{self, Point};
 
-pub const VOXEL_MM: i32 = 25;
+pub const VOXEL_MM: i32 = 20;
 
 pub const TISSUES: [Tissue; 10] = [
     Tissue::Skin,
@@ -44,352 +55,8 @@ pub fn tissue_named(name: &str) -> Option<Tissue> {
     TISSUES.into_iter().find(|&t| tissue_name(t) == name)
 }
 
-/// Every voxel of the part with its tissue, sorted by coordinate.
-///
-/// Depth `d` counts face steps in from the shape's surface (d = 0 is a
-/// voxel with a missing face-neighbour). Skin at d = 0 and Muscle deeper
-/// (Fat at d = 1 only in the torso and hips), with these exceptions,
-/// first match wins:
-/// - limbs, hands, fingers, feet: the bone core (voxels within 20 mm, or
-///   12 mm for hands, fingers and feet, of the long axis through the
-///   shape's centre) and, if `nerve`, the column just behind it (−z) take
-///   any depth, Skin included: thin parts would otherwise be skin through
-///   and through. This is a recorded design decision: bone and nerve may
-///   show on the sides of thin parts. Exception: in a part more than one
-///   voxel across, the first and last voxel layers along the long axis
-///   are never bone or nerve, so limb tips stay skin.
-/// - neck: a Bone column on the y axis (x = z = 0) and a Nerve column
-///   just behind it (z = −1), both through the full height, ends included
-///   (they meet the torso and head); Skin at d = 0, Muscle deeper.
-/// - head: d = 1 is Bone (skull), deeper is Brain.
-/// - torso: the spine (a Nerve column two voxels in from the back, Bone
-///   either side) from d = 1; Bone ribs at d = 2 in the upper two thirds;
-///   inside them Heart, then Lungs, then Gut below y = 260 mm.
-/// - hips: Bone within 40 mm of the x axis from d = 1; Gut inside.
-pub fn fill(part: &Part) -> Fill {
-    let grid = Grid::of(part);
-    let rule = Rule::of(part, &grid);
-    let mut out = Vec::new();
-    for x in grid.lo[0]..=grid.hi[0] {
-        for y in grid.lo[1]..=grid.hi[1] {
-            for z in grid.lo[2]..=grid.hi[2] {
-                let v = [x, y, z];
-                if let Some(d) = grid.depth(v) {
-                    out.push(((x as i16, y as i16, z as i16), rule.tissue(&grid, v, d)));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The part's voxels in a dense box one voxel larger than the shape on
-/// every side, with each voxel's depth (`None` outside the shape).
-struct Grid {
-    lo: [i32; 3],
-    hi: [i32; 3],
-    dims: [usize; 3],
-    depth: Vec<Option<u32>>,
-}
-
-impl Grid {
-    fn of(part: &Part) -> Grid {
-        let extent = match part.shape {
-            Shape::Capsule { rx, rz, len } => [rx, len / 2 + VOXEL_MM, rz],
-            Shape::Ellipsoid { rx, ry, rz } => [rx, ry, rz],
-            Shape::Box { hx, hy, hz } => [hx, hy, hz],
-        };
-        let mut lo = [0; 3];
-        let mut hi = [0; 3];
-        let mut dims = [0; 3];
-        for a in 0..3 {
-            lo[a] = (part.centre[a] - extent[a]).div_euclid(VOXEL_MM) - 1;
-            hi[a] = (part.centre[a] + extent[a]).div_euclid(VOXEL_MM) + 2;
-            dims[a] = (hi[a] - lo[a] + 1) as usize;
-        }
-        let mut grid = Grid {
-            lo,
-            hi,
-            dims,
-            depth: vec![None; dims[0] * dims[1] * dims[2]],
-        };
-
-        // breadth-first from every outside voxel: depth = steps to the outside - 1
-        let inside: Vec<bool> = (0..grid.depth.len())
-            .map(|i| {
-                let v = grid.at(i);
-                contains(
-                    part.shape,
-                    [0, 1, 2].map(|a| v[a] * VOXEL_MM - part.centre[a]),
-                )
-            })
-            .collect();
-        let mut queue: VecDeque<(usize, i64)> = (0..inside.len())
-            .filter(|&i| !inside[i])
-            .map(|i| (i, -1))
-            .collect();
-        while let Some((i, d)) = queue.pop_front() {
-            for n in neighbours(grid.at(i)) {
-                if let Some(j) = grid.index(n)
-                    && inside[j]
-                    && grid.depth[j].is_none()
-                {
-                    grid.depth[j] = Some((d + 1) as u32);
-                    queue.push_back((j, d + 1));
-                }
-            }
-        }
-        grid
-    }
-
-    fn index(&self, v: [i32; 3]) -> Option<usize> {
-        let mut i = 0;
-        for (a, &c) in v.iter().enumerate() {
-            if c < self.lo[a] || c > self.hi[a] {
-                return None;
-            }
-            i = i * self.dims[a] + (c - self.lo[a]) as usize;
-        }
-        Some(i)
-    }
-
-    fn at(&self, mut i: usize) -> [i32; 3] {
-        let mut v = [0; 3];
-        for a in (0..3).rev() {
-            v[a] = self.lo[a] + (i % self.dims[a]) as i32;
-            i /= self.dims[a];
-        }
-        v
-    }
-
-    /// Every voxel inside the shape.
-    fn voxels(&self) -> impl Iterator<Item = [i32; 3]> + '_ {
-        (0..self.depth.len())
-            .filter(|&i| self.depth[i].is_some())
-            .map(|i| self.at(i))
-    }
-
-    fn depth(&self, v: [i32; 3]) -> Option<u32> {
-        self.index(v).and_then(|i| self.depth[i])
-    }
-}
-
-/// The six face-neighbours of a voxel.
-fn neighbours([x, y, z]: [i32; 3]) -> [[i32; 3]; 6] {
-    [
-        [x + 1, y, z],
-        [x - 1, y, z],
-        [x, y + 1, z],
-        [x, y - 1, z],
-        [x, y, z + 1],
-        [x, y, z - 1],
-    ]
-}
-
-/// Whether a point `p` (mm, relative to the shape's centre) is inside.
-fn contains(shape: Shape, p: [i32; 3]) -> bool {
-    match shape {
-        Shape::Box { hx, hy, hz } => p[0].abs() <= hx && p[1].abs() <= hy && p[2].abs() <= hz,
-        Shape::Ellipsoid { rx, ry, rz } => in_ellipsoid(p, [rx, ry, rz]),
-        Shape::Capsule { rx, rz, len } => {
-            (-len / 2..=len / 2 + VOXEL_MM).contains(&p[1])
-                && in_ellipsoid([p[0], 0, p[2]], [rx, 1, rz])
-        }
-    }
-}
-
-/// (x/rx)² + (y/ry)² + (z/rz)² ≤ 1, in exact integer arithmetic.
-fn in_ellipsoid(p: [i32; 3], r: [i32; 3]) -> bool {
-    let [x, y, z] = p.map(i128::from);
-    let [a, b, c] = r.map(|v| i128::from(v) * i128::from(v));
-    x * x * b * c + y * y * a * c + z * z * a * b <= a * b * c
-}
-
-fn distance_sq(a: [i32; 3], b: [i32; 3]) -> i64 {
-    (0..3).map(|i| i64::from(a[i] - b[i]).pow(2)).sum()
-}
-
-/// The tissue rules of one part.
-enum Rule {
-    /// Bone core within `bone_mm` of the long axis (index `axis`, through
-    /// `centre`), except in the first and last layers along it (`ends`,
-    /// voxel indices; `None` for a part one voxel across), and with
-    /// `nerve` a nerve column just behind it.
-    Limb {
-        axis: usize,
-        centre: [i32; 3],
-        ends: Option<(i32, i32)>,
-        bone_mm: i32,
-        nerve: bool,
-    },
-    /// Skin over Muscle, with a full-height Bone column on the y axis and
-    /// a Nerve column behind it.
-    Neck,
-    Head,
-    Torso {
-        centre: [i32; 3],
-        hy: i32,
-        spine_z: i32,
-        nerve: bool,
-    },
-    Hips {
-        centre: [i32; 3],
-    },
-}
-
-const HEART: ([i32; 3], i32) = ([20, 380, 20], 45);
-const LUNGS: [[i32; 3]; 2] = [[85, 370, 0], [-85, 370, 0]];
-const LUNG_RADII: [i32; 3] = [55, 90, 60];
-const GUT_BELOW_MM: i32 = 260;
-const PELVIS_MM: i32 = 40;
-
-impl Rule {
-    fn of(part: &Part, grid: &Grid) -> Rule {
-        let c = part.centre;
-        match (part.id, part.shape) {
-            ("head", _) => Rule::Head,
-            ("torso", Shape::Box { hy, .. }) => {
-                let back = (grid.lo[2]..=grid.hi[2])
-                    .find(|&z| grid.depth([0, c[1] / VOXEL_MM, z]).is_some())
-                    .expect("the torso has voxels on its centre line");
-                Rule::Torso {
-                    centre: c,
-                    hy,
-                    spine_z: back + 2,
-                    nerve: part.nerve,
-                }
-            }
-            ("hips", _) => Rule::Hips { centre: c },
-            ("neck", _) => Rule::Neck,
-            (id, _) => {
-                let small = ["hand", "fingers", "foot"].iter().any(|s| id.ends_with(s));
-                let axis = long_axis_of(part);
-                let along: Vec<i32> = grid.voxels().map(|v| v[axis]).collect();
-                let across: std::collections::BTreeSet<[i32; 2]> = grid
-                    .voxels()
-                    .map(|v| [v[(axis + 1) % 3], v[(axis + 2) % 3]])
-                    .collect();
-                let ends = (across.len() > 1).then(|| {
-                    let lo = *along.iter().min().expect("the part has voxels");
-                    let hi = *along.iter().max().expect("the part has voxels");
-                    (lo, hi)
-                });
-                Rule::Limb {
-                    axis,
-                    centre: c,
-                    ends,
-                    bone_mm: if small { 12 } else { 20 },
-                    nerve: part.nerve,
-                }
-            }
-        }
-    }
-
-    fn tissue(&self, grid: &Grid, v: [i32; 3], d: u32) -> Tissue {
-        let mm = v.map(|c| c * VOXEL_MM);
-        match *self {
-            Rule::Limb {
-                axis,
-                centre,
-                ends,
-                bone_mm,
-                nerve,
-            } => {
-                let bone = |v: [i32; 3]| {
-                    let off_axis: i64 = (0..3)
-                        .filter(|&a| a != axis)
-                        .map(|a| i64::from(v[a] * VOXEL_MM - centre[a]).pow(2))
-                        .sum();
-                    let at_end = ends.is_some_and(|(lo, hi)| v[axis] == lo || v[axis] == hi);
-                    grid.depth(v).is_some() && !at_end && off_axis <= i64::from(bone_mm).pow(2)
-                };
-                if bone(v) {
-                    Tissue::Bone
-                } else if nerve && bone([v[0], v[1], v[2] + 1]) {
-                    Tissue::Nerve
-                } else {
-                    layers(d)
-                }
-            }
-            Rule::Neck => match (v[0], v[2]) {
-                (0, 0) => Tissue::Bone,
-                (0, -1) => Tissue::Nerve,
-                _ => layers(d),
-            },
-            Rule::Head => match d {
-                0 => Tissue::Skin,
-                1 => Tissue::Bone,
-                _ => Tissue::Brain,
-            },
-            Rule::Torso {
-                centre,
-                hy,
-                spine_z,
-                nerve,
-            } => {
-                let spine = nerve && v[2] == spine_z && v[0].abs() <= 1;
-                let upper = 3 * (mm[1] - (centre[1] - hy)) >= 2 * hy;
-                if d == 0 {
-                    Tissue::Skin
-                } else if spine {
-                    if v[0] == 0 {
-                        Tissue::Nerve
-                    } else {
-                        Tissue::Bone
-                    }
-                } else if d == 1 {
-                    Tissue::Fat
-                } else if d == 2 && upper {
-                    Tissue::Bone
-                } else if distance_sq(mm, HEART.0) <= i64::from(HEART.1).pow(2) {
-                    Tissue::Heart
-                } else if LUNGS
-                    .iter()
-                    .any(|&l| in_ellipsoid([0, 1, 2].map(|a| mm[a] - l[a]), LUNG_RADII))
-                {
-                    Tissue::Lung
-                } else if mm[1] < GUT_BELOW_MM {
-                    Tissue::Gut
-                } else {
-                    Tissue::Muscle
-                }
-            }
-            Rule::Hips { centre } => {
-                let rod = distance_sq([0, mm[1], mm[2]], [0, centre[1], centre[2]])
-                    <= i64::from(PELVIS_MM).pow(2);
-                match d {
-                    0 => Tissue::Skin,
-                    _ if rod => Tissue::Bone,
-                    1 => Tissue::Fat,
-                    _ => Tissue::Gut,
-                }
-            }
-        }
-    }
-}
-
-/// Outside the trunk: Skin over Muscle, no fat layer.
-fn layers(d: u32) -> Tissue {
-    if d == 0 { Tissue::Skin } else { Tissue::Muscle }
-}
-
-/// The index (0 = x, 1 = y, 2 = z) of a part's long axis: y for a
-/// capsule, else the largest half-extent, ties going to y.
-pub fn long_axis_of(part: &Part) -> usize {
-    let h = match part.shape {
-        Shape::Capsule { .. } => return 1,
-        Shape::Ellipsoid { rx, ry, rz } => [rx, ry, rz],
-        Shape::Box { hx, hy, hz } => [hx, hy, hz],
-    };
-    if h[1] >= h[0] && h[1] >= h[2] {
-        1
-    } else if h[2] >= h[0] {
-        2
-    } else {
-        0
-    }
-}
-
+/// One part's voxels in its own frame with their tissues, sorted by
+/// coordinate.
 pub type Fill = Vec<((i16, i16, i16), Tissue)>;
 
 /// The tissues in a part's fill, outermost first (`Tissue` order).
@@ -400,169 +67,705 @@ pub fn tissues_in(fill: &Fill) -> Vec<Tissue> {
     present
 }
 
+/// Every part's voxels, in `PARTS` order. Generated once (deterministic).
+pub fn fills() -> &'static [Fill; 16] {
+    static FILLS: OnceLock<[Fill; 16]> = OnceLock::new();
+    FILLS.get_or_init(generate)
+}
+
+/// Every voxel as (part, body-space grid cell, tissue), read back from
+/// [`fills`] through the pivots, for tests that look at the whole body.
+#[cfg(test)]
+pub(crate) fn placed() -> Vec<(PartIx, [i32; 3], Tissue)> {
+    let mut out = Vec::new();
+    for (ix, f) in fills().iter().enumerate() {
+        let ix = ix as PartIx;
+        let o = body_pivot(ix).map(|c| c.div_euclid(VOXEL_MM));
+        for &((x, y, z), t) in f {
+            let c = [
+                o[0] + i32::from(x),
+                o[1] + i32::from(y),
+                o[2] + i32::from(z),
+            ];
+            out.push((ix, c, t));
+        }
+    }
+    out
+}
+
+type Cell = [i32; 3];
+
+/// A dense box of body-space cells around [`sculpt::BOUNDS_MM`], one cell
+/// of margin on every side.
+struct Grid {
+    lo: Cell,
+    dims: [usize; 3],
+}
+
+impl Grid {
+    fn new() -> Grid {
+        let mut lo = [0; 3];
+        let mut dims = [0; 3];
+        for (a, [min, max]) in sculpt::BOUNDS_MM.into_iter().enumerate() {
+            lo[a] = min.div_euclid(VOXEL_MM) - 1;
+            dims[a] = (max.div_euclid(VOXEL_MM) + 2 - lo[a] + 1) as usize;
+        }
+        Grid { lo, dims }
+    }
+
+    fn len(&self) -> usize {
+        self.dims.iter().product()
+    }
+
+    fn index(&self, c: Cell) -> Option<usize> {
+        let mut i = 0;
+        for ((v, lo), dim) in c.into_iter().zip(self.lo).zip(self.dims) {
+            let k = usize::try_from(v - lo).ok().filter(|&k| k < dim)?;
+            i = i * dim + k;
+        }
+        Some(i)
+    }
+
+    fn cell(&self, mut i: usize) -> Cell {
+        let mut c = [0; 3];
+        for a in (0..3).rev() {
+            c[a] = self.lo[a] + (i % self.dims[a]) as i32;
+            i /= self.dims[a];
+        }
+        c
+    }
+}
+
+/// The cell whose centre is nearest a point in mm.
+fn nearest(mm: [i32; 3]) -> Cell {
+    mm.map(|v| (f64::from(v) / f64::from(VOXEL_MM)).round() as i32)
+}
+
+fn centre(c: Cell) -> Point {
+    c.map(|v| f64::from(v * VOXEL_MM))
+}
+
+fn around([x, y, z]: Cell) -> [Cell; 6] {
+    [
+        [x + 1, y, z],
+        [x - 1, y, z],
+        [x, y + 1, z],
+        [x, y - 1, z],
+        [x, y, z + 1],
+        [x, y, z - 1],
+    ]
+}
+
+fn mirror([x, y, z]: Cell) -> Cell {
+    [-x, y, z]
+}
+
+/// Distance in mm from `p` to the polyline through `line`.
+fn to_line(p: Point, line: &[[i32; 3]]) -> f64 {
+    line.windows(2)
+        .map(|w| {
+            let (a, b) = (sculpt::at(w[0]), sculpt::at(w[1]));
+            let ba = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let pa = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let dot = |u: Point, v: Point| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+            let t = (dot(pa, ba) / dot(ba, ba)).clamp(0.0, 1.0);
+            let d = [pa[0] - ba[0] * t, pa[1] - ba[1] * t, pa[2] - ba[2] * t];
+            dot(d, d).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A face-connected chain of cells along `line`: the cheapest path from
+/// any of `from` to the free cell nearest the line's end, through cells
+/// near the line (cost grows with the square of the distance from it),
+/// never through `blocked` cells or cells `allowed` rejects.
+fn chain(
+    grid: &Grid,
+    line: &[[i32; 3]],
+    from: &[Cell],
+    blocked: &[bool],
+    allowed: impl Fn(Cell) -> bool,
+) -> Vec<Cell> {
+    let v = f64::from(VOXEL_MM);
+    let reach = (2.5 * v).max(40.0);
+    let near = |c: Cell| to_line(centre(c), line);
+    let free = |c: Cell| {
+        grid.index(c)
+            .is_some_and(|i| !blocked[i] && allowed(c) && near(c) <= reach)
+    };
+    let end = sculpt::at(line[line.len() - 1]);
+    let target = nearest(line[line.len() - 1]);
+    let span = (reach / v).ceil() as i32 + 1;
+    let mut best: Option<(i64, Cell)> = None;
+    for dx in -span..=span {
+        for dy in -span..=span {
+            for dz in -span..=span {
+                let c = [target[0] + dx, target[1] + dy, target[2] + dz];
+                if free(c) {
+                    let p = centre(c);
+                    let d2 = (0..3).map(|a| (p[a] - end[a]).powi(2)).sum::<f64>() as i64;
+                    if best.is_none_or(|b| (d2, c) < b) {
+                        best = Some((d2, c));
+                    }
+                }
+            }
+        }
+    }
+    let target = best.expect("a free cell near the chain's end").1;
+
+    let mut cost = vec![u32::MAX; grid.len()];
+    let mut came = vec![usize::MAX; grid.len()];
+    let mut heap = BinaryHeap::new();
+    for &c in from {
+        let i = grid.index(c).expect("chain sources are on the grid");
+        cost[i] = 0;
+        heap.push(Reverse((0, i)));
+    }
+    while let Some(Reverse((k, i))) = heap.pop() {
+        if k > cost[i] {
+            continue;
+        }
+        let c = grid.cell(i);
+        if c == target {
+            let mut out = vec![c];
+            let mut j = i;
+            while came[j] != usize::MAX {
+                j = came[j];
+                out.push(grid.cell(j));
+            }
+            out.reverse();
+            return out;
+        }
+        for n in around(c) {
+            if !free(n) {
+                continue;
+            }
+            let j = grid.index(n).expect("free cells are on the grid");
+            let step = 16 + (16.0 * (near(n) / v).powi(2)) as u32;
+            if k + step < cost[j] {
+                cost[j] = k + step;
+                came[j] = i;
+                heap.push(Reverse((k + step, j)));
+            }
+        }
+    }
+    panic!("no chain along {line:?}")
+}
+
+/// Marks `cells` and their mirror images.
+fn mark_mirrored(grid: &Grid, set: &mut [bool], cells: &[Cell]) {
+    for &c in cells {
+        for c in [c, mirror(c)] {
+            set[grid.index(c).expect("chains stay on the grid")] = true;
+        }
+    }
+}
+
+fn generate() -> [Fill; 16] {
+    let grid = Grid::new();
+    let n = grid.len();
+    let mut solid: Vec<bool> = (0..n)
+        .map(|i| sculpt::skin(centre(grid.cell(i))) <= 0.0)
+        .collect();
+
+    let none = vec![false; n];
+    let mut bone = vec![false; n];
+    for line in [&sculpt::ARM_BONE[..], &sculpt::LEG_BONE[..]] {
+        let start = [nearest(line[0])];
+        mark_mirrored(
+            &grid,
+            &mut bone,
+            &chain(&grid, line, &start, &none, |_| true),
+        );
+    }
+    let mut nerve = vec![false; n];
+    let cord = chain(
+        &grid,
+        &sculpt::CORD,
+        &[nearest(sculpt::CORD[0])],
+        &none,
+        |c| c[0] == 0,
+    );
+    mark_mirrored(&grid, &mut nerve, &cord);
+    for line in [&sculpt::ARM_NERVE[..], &sculpt::LEG_NERVE[..]] {
+        let branch = chain(&grid, line, &cord, &bone, |_| true);
+        mark_mirrored(&grid, &mut nerve, &branch);
+    }
+
+    // every chain cell gets all six neighbours, so it is never on the skin
+    for i in 0..n {
+        if bone[i] || nerve[i] {
+            let c = grid.cell(i);
+            for m in std::iter::once(c).chain(around(c)) {
+                if m[1] >= 1 {
+                    solid[grid.index(m).expect("chains stay inside the grid's margin")] = true;
+                }
+            }
+        }
+    }
+    let depth = depths(&grid, &solid);
+
+    let mut fills: [Fill; 16] = Default::default();
+    for i in (0..n).filter(|&i| solid[i]) {
+        let c = grid.cell(i);
+        let part = part_at(c);
+        let d = depth[i];
+        let tissue = if nerve[i] && d > 0 {
+            Tissue::Nerve
+        } else {
+            tissue_at(part, d, centre(c), bone[i])
+        };
+        let o = body_pivot(part).map(|v| v / VOXEL_MM);
+        let local = [0, 1, 2].map(|a| {
+            let v = c[a] - o[a];
+            assert!(
+                i8::try_from(v).is_ok(),
+                "{} voxel coordinate {v} does not fit the wire's i8",
+                anatomy::PARTS[part as usize].id
+            );
+            v as i16
+        });
+        fills[part as usize].push(((local[0], local[1], local[2]), tissue));
+    }
+    for f in &mut fills {
+        f.sort();
+    }
+    fills
+}
+
+/// Steps from each solid cell to the outside, minus one: 0 for a cell with
+/// a missing face-neighbour. Measured in body space, across parts.
+fn depths(grid: &Grid, solid: &[bool]) -> Vec<u32> {
+    let mut depth = vec![u32::MAX; solid.len()];
+    let mut queue: VecDeque<usize> = (0..solid.len()).filter(|&i| !solid[i]).collect();
+    for &i in &queue {
+        depth[i] = 0;
+    }
+    while let Some(i) = queue.pop_front() {
+        for m in around(grid.cell(i)) {
+            if let Some(j) = grid.index(m)
+                && solid[j]
+                && depth[j] == u32::MAX
+            {
+                depth[j] = if solid[i] { depth[i] + 1 } else { 0 };
+                queue.push_back(j);
+            }
+        }
+    }
+    depth
+}
+
+// Region sizes for the part division, in mm.
+/// The ball of voxels around a shoulder pivot that moves with the arm.
+const SHOULDER_BALL: i32 = 62;
+/// The ball around a hip pivot that moves with the leg; below the hip
+/// pivot by more than half of it, everything off the midline is leg.
+const HIP_BALL: i32 = 84;
+/// The armpit: below the shoulder pivot, cells at least this far out
+/// (|x|, by height y) belong to the arm. Linear between the points.
+const ARMPIT: [(i32, i32); 3] = [(1390, 148), (1150, 182), (1000, 240)];
+/// The neck is a column of this radius about this z; outside it, above
+/// the neck pivot, is the torso (the trapezius).
+const NECK_RADIUS: i32 = 72;
+const NECK_Z: i32 = -12;
+/// The skull-base cut leans: forward of the head pivot it drops by this
+/// many mm per mm of z, so the jaw is head and the throat is neck.
+const JAW_SLOPE: f64 = 0.5;
+
+fn armpit_x(y: i32) -> i32 {
+    let (top, bottom) = (ARMPIT[0], ARMPIT[ARMPIT.len() - 1]);
+    if y >= top.0 {
+        return top.1;
+    }
+    if y <= bottom.0 {
+        return bottom.1;
+    }
+    let w = ARMPIT
+        .windows(2)
+        .find(|w| (w[1].0..=w[0].0).contains(&y))
+        .expect("y is within the armpit's range");
+    let ((y0, x0), (y1, x1)) = (w[0], w[1]);
+    x0 + (x1 - x0) * (y0 - y) / (y0 - y1)
+}
+
+/// The part a body-space cell belongs to: by side and joint planes.
+/// Arms first (a ball around the shoulder pivot, or out past the armpit
+/// below it), then legs (a ball around the hip pivot, or off the midline
+/// below it), then head, neck, torso and hips by height. Along a limb the
+/// cut is the horizontal plane through each joint pivot; the pivot's own
+/// row goes to the lower part.
+fn part_at(c: Cell) -> PartIx {
+    use crate::anatomy::{
+        HEAD, HIPS, LEFT_FINGERS, LEFT_FOOT, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, LOWER_RIGHT_ARM,
+        NECK, RIGHT_FINGERS, RIGHT_FOOT, RIGHT_HAND, RIGHT_LEG, TORSO, UPPER_LEFT_ARM,
+        UPPER_RIGHT_ARM,
+    };
+    let [x, y, z] = c.map(|v| v * VOXEL_MM);
+    let q = [x.abs(), y, z];
+    let side = |l: PartIx, r: PartIx| if x > 0 { l } else { r };
+    let below = |ix: PartIx| y <= body_pivot(ix)[1];
+    let within = |ix: PartIx, r: i32| {
+        let p = body_pivot(ix);
+        (0..3).map(|a| (q[a] - p[a]).pow(2)).sum::<i32>() <= r * r
+    };
+    if x != 0 {
+        let shoulder = body_pivot(UPPER_LEFT_ARM);
+        if within(UPPER_LEFT_ARM, SHOULDER_BALL) || (y < shoulder[1] && q[0] >= armpit_x(y)) {
+            return if below(LEFT_FINGERS) {
+                side(LEFT_FINGERS, RIGHT_FINGERS)
+            } else if below(LEFT_HAND) {
+                side(LEFT_HAND, RIGHT_HAND)
+            } else if below(LOWER_LEFT_ARM) {
+                side(LOWER_LEFT_ARM, LOWER_RIGHT_ARM)
+            } else {
+                side(UPPER_LEFT_ARM, UPPER_RIGHT_ARM)
+            };
+        }
+        if within(LEFT_LEG, HIP_BALL) || y <= body_pivot(LEFT_LEG)[1] - HIP_BALL / 2 {
+            return if below(LEFT_FOOT) {
+                side(LEFT_FOOT, RIGHT_FOOT)
+            } else {
+                side(LEFT_LEG, RIGHT_LEG)
+            };
+        }
+    }
+    let head = body_pivot(HEAD);
+    if f64::from(y - head[1]) >= -JAW_SLOPE * f64::from(z - head[2]) {
+        HEAD
+    } else if y >= body_pivot(NECK)[1] && x * x + (z - NECK_Z).pow(2) <= NECK_RADIUS.pow(2) {
+        NECK
+    } else if y >= body_pivot(TORSO)[1] {
+        TORSO
+    } else {
+        HIPS
+    }
+}
+
+/// The tissue of a cell that is not on a nerve chain, from its part, its
+/// depth (0 = skin) and its centre; `on_bone_chain` for bone chain cells.
+/// Skin outside; one layer of Fat under it in the torso and hips; then
+/// Bone, organs (each only in its own part) and Muscle.
+fn tissue_at(part: PartIx, depth: u32, p: Point, on_bone_chain: bool) -> Tissue {
+    use crate::anatomy::{HEAD, HIPS, TORSO};
+    let trunk = part == TORSO || part == HIPS;
+    if depth == 0 {
+        Tissue::Skin
+    } else if trunk && depth == 1 {
+        Tissue::Fat
+    } else if on_bone_chain || sculpt::bone(p) <= 0.0 {
+        Tissue::Bone
+    } else if part == HEAD && sculpt::brain(p) {
+        Tissue::Brain
+    } else if part == TORSO && sculpt::heart(p) {
+        Tissue::Heart
+    } else if part == TORSO && sculpt::lung(p) {
+        Tissue::Lung
+    } else if trunk && sculpt::gut(p) {
+        Tissue::Gut
+    } else {
+        Tissue::Muscle
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
     use super::*;
     use crate::anatomy::{PARTS, part_ix};
+    use crate::schema::PartIx;
 
-    fn has(part: &Part, tissue: Tissue) -> bool {
-        fill(part).iter().any(|(_, t)| *t == tissue)
+    type Cell = [i32; 3];
+
+    /// The body keyed by body-space cell (the last part wins on overlap;
+    /// `parts_tile_the_body` checks there is none).
+    fn body() -> BTreeMap<Cell, (PartIx, Tissue)> {
+        placed().into_iter().map(|(p, c, t)| (c, (p, t))).collect()
+    }
+
+    fn around([x, y, z]: Cell) -> [Cell; 6] {
+        [
+            [x + 1, y, z],
+            [x - 1, y, z],
+            [x, y + 1, z],
+            [x, y - 1, z],
+            [x, y, z + 1],
+            [x, y, z - 1],
+        ]
+    }
+
+    fn ix(id: &str) -> PartIx {
+        part_ix(id).unwrap()
+    }
+
+    fn has(part: &str, tissue: Tissue) -> bool {
+        fills()[ix(part) as usize].iter().any(|(_, t)| *t == tissue)
+    }
+
+    fn count(tissue: Tissue) -> usize {
+        placed().iter().filter(|(_, _, t)| *t == tissue).count()
     }
 
     #[test]
-    fn fill_is_deterministic() {
-        for p in &PARTS {
-            let first = fill(p);
-            assert_eq!(first, fill(p), "{}", p.id);
-            let mut sorted = first.clone();
+    fn fills_are_deterministic_and_sorted() {
+        let first = fills();
+        assert_eq!(first, fills());
+        for (p, f) in PARTS.iter().zip(first) {
+            let mut sorted = f.clone();
             sorted.sort();
             sorted.dedup_by_key(|(c, _)| *c);
-            assert_eq!(first, sorted, "{} is sorted with unique coordinates", p.id);
+            assert_eq!(f, &sorted, "{} is sorted with unique coordinates", p.id);
         }
     }
 
     #[test]
-    fn every_part_has_skin_and_bone() {
-        for p in &PARTS {
-            assert!(has(p, Tissue::Skin), "{} has skin", p.id);
-            assert!(has(p, Tissue::Bone), "{} has bone", p.id);
+    fn parts_tile_the_body() {
+        let mut owner: BTreeMap<Cell, PartIx> = BTreeMap::new();
+        for (p, c, _) in placed() {
+            if let Some(q) = owner.insert(c, p) {
+                panic!(
+                    "cell {c:?} is in both {} and {}",
+                    PARTS[q as usize].id, PARTS[p as usize].id
+                );
+            }
+        }
+        for (i, p) in PARTS.iter().enumerate() {
+            assert!(
+                owner.values().any(|&q| q as usize == i),
+                "{} has no voxels",
+                p.id
+            );
+        }
+    }
+
+    #[test]
+    fn body_is_one_piece() {
+        let body = body();
+        let start = *body.keys().next().unwrap();
+        let mut seen = BTreeSet::from([start]);
+        let mut queue = VecDeque::from([start]);
+        while let Some(c) = queue.pop_front() {
+            for n in around(c) {
+                if body.contains_key(&n) && seen.insert(n) {
+                    queue.push_back(n);
+                }
+            }
+        }
+        assert_eq!(seen.len(), body.len(), "face-connected component sizes");
+    }
+
+    #[test]
+    fn surface_is_skin_everywhere() {
+        let body = body();
+        let mut skin = 0;
+        for (&c, &(p, t)) in &body {
+            let surface = around(c).iter().any(|n| !body.contains_key(n));
+            assert_eq!(
+                surface,
+                t == Tissue::Skin,
+                "{} cell {c:?} is {t:?}, surface: {surface}",
+                PARTS[p as usize].id
+            );
+            skin += usize::from(surface);
+        }
+        assert!(skin > 0 && skin < body.len());
+    }
+
+    /// The part on the other side: left <-> right, central parts unchanged.
+    fn mirror_part(p: PartIx) -> PartIx {
+        let id = PARTS[p as usize].id;
+        let other = if id.contains("left") {
+            id.replace("left", "right")
+        } else {
+            id.replace("right", "left")
+        };
+        ix(&other)
+    }
+
+    #[test]
+    fn mirror_symmetry() {
+        let body = body();
+        for (&[x, y, z], &(p, t)) in &body {
+            let other = body.get(&[-x, y, z]);
+            assert_eq!(
+                other,
+                Some(&(mirror_part(p), t)),
+                "{} {t:?} at {:?} has no mirror image",
+                PARTS[p as usize].id,
+                [x, y, z]
+            );
+        }
+    }
+
+    #[test]
+    fn nerve_reaches_the_brain() {
+        let body = body();
+        let conducts = |c: &Cell| {
+            body.get(c)
+                .is_some_and(|(_, t)| matches!(t, Tissue::Nerve | Tissue::Brain))
+        };
+        let mut reached: BTreeSet<Cell> = body
+            .iter()
+            .filter(|(_, (_, t))| *t == Tissue::Brain)
+            .map(|(c, _)| *c)
+            .collect();
+        assert!(!reached.is_empty(), "there is a brain");
+        let mut queue: VecDeque<Cell> = reached.iter().copied().collect();
+        while let Some(c) = queue.pop_front() {
+            for n in around(c) {
+                if conducts(&n) && reached.insert(n) {
+                    queue.push_back(n);
+                }
+            }
+        }
+        for part in [
+            "lower-left-arm",
+            "left-hand",
+            "left-leg",
+            "lower-right-arm",
+            "right-hand",
+            "right-leg",
+        ] {
+            assert!(
+                body.iter().any(|(c, (p, t))| *p == ix(part)
+                    && *t == Tissue::Nerve
+                    && reached.contains(c)),
+                "no nerve in {part} reaches the brain"
+            );
+        }
+        for (c, (p, t)) in &body {
+            if *t == Tissue::Nerve {
+                assert!(
+                    reached.contains(c),
+                    "{} nerve at {c:?} is cut off from the brain",
+                    PARTS[*p as usize].id
+                );
+            }
         }
     }
 
     #[test]
     fn nerve_presence_follows_flag() {
         for p in &PARTS {
-            assert_eq!(has(p, Tissue::Nerve), p.nerve, "{}", p.id);
+            assert_eq!(has(p.id, Tissue::Nerve), p.nerve, "{}", p.id);
+        }
+        assert!(!PARTS[ix("left-fingers") as usize].nerve);
+        assert!(!PARTS[ix("left-foot") as usize].nerve);
+    }
+
+    #[test]
+    fn bones_cross_joints() {
+        let body = body();
+        let pairs = [
+            ("upper-left-arm", "lower-left-arm"),
+            ("lower-left-arm", "left-hand"),
+            ("left-leg", "left-foot"),
+            ("upper-right-arm", "lower-right-arm"),
+            ("lower-right-arm", "right-hand"),
+            ("right-leg", "right-foot"),
+        ];
+        for (parent, child) in pairs {
+            let bone_of = |c: &Cell, part: &str| body.get(c) == Some(&(ix(part), Tissue::Bone));
+            let joined = body
+                .keys()
+                .any(|c| bone_of(c, child) && around(*c).iter().any(|n| bone_of(n, parent)));
+            assert!(joined, "no bone of {child} touches bone of {parent}");
+        }
+    }
+
+    #[test]
+    fn every_part_has_skin_and_most_have_bone() {
+        for p in &PARTS {
+            assert!(has(p.id, Tissue::Skin), "{} has skin", p.id);
+            if !p.id.ends_with("fingers") {
+                assert!(has(p.id, Tissue::Bone), "{} has bone", p.id);
+            }
         }
     }
 
     #[test]
     fn organs_are_where_expected() {
-        let head = &PARTS[part_ix("head").unwrap() as usize];
-        let torso = &PARTS[part_ix("torso").unwrap() as usize];
-        assert!(has(head, Tissue::Brain));
+        let body = body();
+        let only = |tissue: Tissue, parts: &[&str]| {
+            for (c, (p, t)) in &body {
+                if *t == tissue {
+                    assert!(
+                        parts.contains(&PARTS[*p as usize].id),
+                        "{tissue:?} at {c:?} in {}",
+                        PARTS[*p as usize].id
+                    );
+                }
+            }
+        };
+        only(Tissue::Brain, &["head"]);
+        only(Tissue::Heart, &["torso"]);
+        only(Tissue::Lung, &["torso"]);
+        only(Tissue::Gut, &["torso", "hips"]);
         for organ in [Tissue::Heart, Tissue::Lung, Tissue::Gut] {
-            assert!(has(torso, organ), "torso has {organ:?}");
+            assert!(has("torso", organ), "torso has {organ:?}");
         }
-        for p in PARTS.iter().filter(|p| p.id != "head" && p.id != "torso") {
-            for organ in [Tissue::Brain, Tissue::Heart, Tissue::Lung] {
-                assert!(!has(p, organ), "{} has no {organ:?}", p.id);
-            }
-        }
-        for p in PARTS.iter().filter(|p| p.id != "head") {
-            assert!(!has(p, Tissue::Brain), "{} has no brain", p.id);
+        let brain = count(Tissue::Brain) as f64;
+        let least = 50.0 * (25.0 / f64::from(VOXEL_MM)).powi(3) / 2.0;
+        assert!(brain >= least, "{brain} brain voxels, want {least}");
+    }
+
+    #[test]
+    fn ribcage_guards_the_heart() {
+        let body = body();
+        let cells = |keep: &dyn Fn(PartIx, Tissue) -> bool| -> Vec<Cell> {
+            body.iter()
+                .filter(|(_, (p, t))| keep(*p, *t))
+                .map(|(c, _)| *c)
+                .collect()
+        };
+        let torso = ix("torso");
+        let bone = cells(&|p, t| p == torso && t == Tissue::Bone);
+        let skin = cells(&|_, t| t == Tissue::Skin);
+        let nearest = |c: &Cell, set: &[Cell]| {
+            set.iter()
+                .map(|s| (0..3).map(|a| i64::from(s[a] - c[a]).pow(2)).sum::<i64>())
+                .min()
+                .unwrap()
+        };
+        let heart = cells(&|_, t| t == Tissue::Heart);
+        assert!(!heart.is_empty());
+        for c in &heart {
+            assert!(
+                nearest(c, &bone) < nearest(c, &skin),
+                "heart at {c:?} is nearer the surface than the ribcage"
+            );
         }
     }
 
     #[test]
-    fn surface_is_skin() {
-        let leg = fill(&PARTS[part_ix("left-leg").unwrap() as usize]);
-        let at: BTreeMap<(i16, i16, i16), Tissue> = leg.iter().copied().collect();
-        let mut surface = 0;
-        for (&(x, y, z), &tissue) in &at {
-            let neighbours = [
-                (x + 1, y, z),
-                (x - 1, y, z),
-                (x, y + 1, z),
-                (x, y - 1, z),
-                (x, y, z + 1),
-                (x, y, z - 1),
-            ];
-            if neighbours.iter().any(|n| !at.contains_key(n)) {
-                surface += 1;
-                assert_eq!(tissue, Tissue::Skin, "surface voxel {:?}", (x, y, z));
-            }
-        }
-        assert!(surface > 0);
-        assert!(
-            at.values().any(|t| *t != Tissue::Skin),
-            "the leg has an inside"
-        );
-    }
-
-    #[test]
-    fn body_size_is_in_range() {
-        let total: usize = PARTS.iter().map(|p| fill(p).len()).sum();
-        assert!((4000..=9000).contains(&total), "{total} voxels");
-    }
-
-    #[test]
-    fn fat_only_in_trunk() {
+    fn fat_only_in_trunk_and_limbs_have_muscle() {
         for p in &PARTS {
             let trunk = p.id == "torso" || p.id == "hips";
-            assert_eq!(has(p, Tissue::Fat), trunk, "{}", p.id);
+            assert_eq!(has(p.id, Tissue::Fat), trunk, "{} fat", p.id);
         }
-    }
-
-    #[test]
-    fn brain_is_substantial() {
-        let head = fill(&PARTS[part_ix("head").unwrap() as usize]);
-        let brain = head.iter().filter(|(_, t)| *t == Tissue::Brain).count();
-        assert!(brain >= 50, "{brain} brain voxels");
-    }
-
-    #[test]
-    fn limbs_have_muscle() {
-        let limbs = [
+        for id in [
             "upper-left-arm",
             "lower-left-arm",
             "left-leg",
             "upper-right-arm",
             "lower-right-arm",
             "right-leg",
-        ];
-        for id in limbs {
-            assert!(
-                has(&PARTS[part_ix(id).unwrap() as usize], Tissue::Muscle),
-                "{id} has muscle"
-            );
+        ] {
+            assert!(has(id, Tissue::Muscle), "{id} has muscle");
         }
-        let muscle: usize = PARTS
-            .iter()
-            .map(|p| fill(p).iter().filter(|(_, t)| *t == Tissue::Muscle).count())
-            .sum();
+        let muscle = count(Tissue::Muscle);
         assert!(muscle >= 800, "{muscle} muscle voxels");
     }
 
     #[test]
-    fn neck_has_a_spinal_column() {
-        let neck = fill(&PARTS[part_ix("neck").unwrap() as usize]);
-        let layers: BTreeSet<i16> = neck.iter().map(|((_, y, _), _)| *y).collect();
-        let at = |t: Tissue| -> Vec<(i16, i16, i16)> {
-            neck.iter()
-                .filter(|(_, x)| *x == t)
-                .map(|(c, _)| *c)
-                .collect()
-        };
-        let bone = at(Tissue::Bone);
-        let nerve = at(Tissue::Nerve);
-        // full height: one bone and one nerve voxel in every layer
-        assert_eq!(bone.len(), layers.len());
-        assert_eq!(nerve.len(), layers.len());
-        assert!(bone.len() >= 4 && nerve.len() >= 3);
-        assert!(bone.iter().all(|&(x, _, z)| (x, z) == (0, 0)));
-        assert!(nerve.iter().all(|&(x, _, z)| (x, z) == (0, -1)));
-    }
-
-    #[test]
-    fn limb_ends_are_skin() {
-        for p in PARTS
-            .iter()
-            .filter(|p| !["head", "neck", "torso", "hips"].contains(&p.id))
-        {
-            let a = long_axis_of(p);
-            let f = fill(p);
-            let along = |c: &(i16, i16, i16)| [c.0, c.1, c.2][a];
-            let lo = f.iter().map(|(c, _)| along(c)).min().unwrap();
-            let hi = f.iter().map(|(c, _)| along(c)).max().unwrap();
-            for (c, t) in &f {
-                if along(c) == lo || along(c) == hi {
-                    assert_eq!(*t, Tissue::Skin, "{} end voxel {c:?}", p.id);
-                }
-            }
-        }
+    fn body_size_is_in_range() {
+        // 8,000 to 22,000 voxels at 20 mm, scaled with the voxel volume
+        let scale = (20.0 / f64::from(VOXEL_MM)).powi(3);
+        let total = placed().len() as f64;
+        assert!(
+            (8000.0 * scale..=22000.0 * scale).contains(&total),
+            "{total} voxels at {VOXEL_MM} mm"
+        );
     }
 
     #[test]

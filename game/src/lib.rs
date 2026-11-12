@@ -4,6 +4,7 @@
 pub mod anatomy;
 pub mod bodies;
 pub mod schema;
+pub mod sculpt;
 pub mod tuning;
 pub mod voxels;
 pub mod page;

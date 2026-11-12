@@ -10,7 +10,7 @@ use crate::anatomy::{self, PARTS};
 use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, ElementRow, PartIx, Tissue, VoxelKey, VoxelRow, VoxelState,
 };
-use crate::voxels::{self, fill};
+use crate::voxels;
 
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
@@ -35,8 +35,8 @@ pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
 fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
     remove_body(tx, body)?;
 
-    let fills = PARTS.map(|p| fill(&p));
-    let doll = anatomy::body_of(&fills);
+    let fills = voxels::fills();
+    let doll = anatomy::body_of(fills);
     let root = anatomy::part_ix(&doll.root).expect("the root is a part");
     tx.bodies.upsert(
         body,
@@ -61,7 +61,7 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
             tx.elements.upsert((body, ix, pos as u16), row)?;
         }
         let mut baseline: BTreeMap<Tissue, u32> = BTreeMap::new();
-        for ((x, y, z), tissue) in fill {
+        for &((x, y, z), tissue) in fill {
             *baseline.entry(tissue).or_default() += 1;
             let key = VoxelKey {
                 body,
@@ -277,10 +277,10 @@ mod tests {
     use crate::anatomy::PARTS;
     use crate::schema::{self, Tissue, memory};
     use crate::tuning;
-    use crate::voxels::{fill, tissue_named};
+    use crate::voxels::{fills, tissue_named};
 
     fn total_fill() -> usize {
-        PARTS.iter().map(|p| fill(p).len()).sum()
+        fills().iter().map(Vec::len).sum()
     }
 
     fn voxel_count(db: &Db<Arena>, body: BodyId) -> usize {

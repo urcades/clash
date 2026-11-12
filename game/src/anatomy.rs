@@ -1,143 +1,128 @@
-//! The 16 parts of the combatant: ids, rig hierarchy, pivots and shapes,
-//! and the paperdoll body built from them.
+//! The 16 parts of the combatant: ids, rig hierarchy and pivots, and the
+//! paperdoll body built from their voxels.
 //!
 //! Lengths are millimetres. y is up, x is the body's left (+) to right (−),
 //! z is forward (+). A part's `pivot` is where it hinges, in its rig
 //! parent's frame (for the rig root, `hips`, in the body frame with the
-//! floor at y = 0); its `centre` is the shape's centre in its own frame.
-//! Rest pose: standing, arms straight down.
+//! floor at y = 0). Pivots are the sculpt's joint centres snapped to the
+//! voxel grid, so every voxel has integer coordinates in its part's frame.
+//! Rest pose: standing, arms hanging slightly away from the sides.
 
 use paperdoll::{AcceptToken, Body, Element, Endpoint, InsertVessel, Json, Side, Vessel};
 
 use crate::schema::PartIx;
-use crate::voxels;
-
-/// Half-extents and radii in millimetres.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shape {
-    /// A limb: an elliptical cylinder (radii `rx`, `rz`) along y, hanging
-    /// down from its rig parent. `len` is the length pivot to pivot: the
-    /// lower end is flat at −len/2, and the upper end is flat one voxel
-    /// (25 mm) past +len/2, so the limb seats into its parent and its
-    /// child seats against its flat lower end, with no gap at either joint.
-    Capsule {
-        rx: i32,
-        rz: i32,
-        len: i32,
-    },
-    Ellipsoid {
-        rx: i32,
-        ry: i32,
-        rz: i32,
-    },
-    Box {
-        hx: i32,
-        hy: i32,
-        hz: i32,
-    },
-}
+use crate::sculpt;
+use crate::voxels::{self, VOXEL_MM};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
     pub id: &'static str,
     pub rig_parent: Option<PartIx>,
     pub pivot: [i32; 3],
-    pub shape: Shape,
-    pub centre: [i32; 3],
     pub nerve: bool,
 }
 
-const fn part(
-    id: &'static str,
-    rig_parent: Option<PartIx>,
-    pivot: [i32; 3],
-    shape: Shape,
-    centre: [i32; 3],
-    nerve: bool,
-) -> Part {
+pub const HEAD: PartIx = 0;
+pub const NECK: PartIx = 1;
+pub const TORSO: PartIx = 2;
+pub const HIPS: PartIx = 3;
+pub const UPPER_LEFT_ARM: PartIx = 4;
+pub const LOWER_LEFT_ARM: PartIx = 5;
+pub const LEFT_HAND: PartIx = 6;
+pub const LEFT_FINGERS: PartIx = 7;
+pub const UPPER_RIGHT_ARM: PartIx = 8;
+pub const LOWER_RIGHT_ARM: PartIx = 9;
+pub const RIGHT_HAND: PartIx = 10;
+pub const RIGHT_FINGERS: PartIx = 11;
+pub const LEFT_LEG: PartIx = 12;
+pub const LEFT_FOOT: PartIx = 13;
+pub const RIGHT_LEG: PartIx = 14;
+pub const RIGHT_FOOT: PartIx = 15;
+
+/// To the nearest multiple of `VOXEL_MM`, halves away from zero (so
+/// mirrored joints snap to mirrored cells).
+const fn snap(v: i32) -> i32 {
+    let half = VOXEL_MM / 2;
+    if v >= 0 {
+        (v + half) / VOXEL_MM * VOXEL_MM
+    } else {
+        -((-v + half) / VOXEL_MM * VOXEL_MM)
+    }
+}
+
+const fn on_grid(j: [i32; 3]) -> [i32; 3] {
+    [snap(j[0]), snap(j[1]), snap(j[2])]
+}
+
+const fn mirrored(j: [i32; 3]) -> [i32; 3] {
+    [-j[0], j[1], j[2]]
+}
+
+/// Every part's pivot in the body frame, rest pose, in `PARTS` order.
+#[rustfmt::skip]
+const BODY_PIVOTS: [[i32; 3]; 16] = [
+    on_grid(sculpt::SKULL_BASE),
+    on_grid(sculpt::NECK_BASE),
+    on_grid(sculpt::WAIST),
+    on_grid(sculpt::PELVIS),
+    on_grid(sculpt::SHOULDER),
+    on_grid(sculpt::ELBOW),
+    on_grid(sculpt::WRIST),
+    on_grid(sculpt::KNUCKLES),
+    mirrored(on_grid(sculpt::SHOULDER)),
+    mirrored(on_grid(sculpt::ELBOW)),
+    mirrored(on_grid(sculpt::WRIST)),
+    mirrored(on_grid(sculpt::KNUCKLES)),
+    on_grid(sculpt::HIP),
+    on_grid(sculpt::ANKLE),
+    mirrored(on_grid(sculpt::HIP)),
+    mirrored(on_grid(sculpt::ANKLE)),
+];
+
+/// A part's pivot in the body frame, rest pose: on the voxel grid.
+pub const fn body_pivot(ix: PartIx) -> [i32; 3] {
+    BODY_PIVOTS[ix as usize]
+}
+
+const fn part(id: &'static str, ix: PartIx, rig_parent: Option<PartIx>, nerve: bool) -> Part {
+    let at = body_pivot(ix);
+    let pivot = match rig_parent {
+        Some(p) => {
+            let up = body_pivot(p);
+            [at[0] - up[0], at[1] - up[1], at[2] - up[2]]
+        }
+        None => at,
+    };
     Part {
         id,
         rig_parent,
         pivot,
-        shape,
-        centre,
         nerve,
     }
 }
 
-const HEAD: PartIx = 0;
-const NECK: PartIx = 1;
-const TORSO: PartIx = 2;
-const HIPS: PartIx = 3;
-const UPPER_LEFT_ARM: PartIx = 4;
-const LOWER_LEFT_ARM: PartIx = 5;
-const LEFT_HAND: PartIx = 6;
-const LEFT_FINGERS: PartIx = 7;
-const UPPER_RIGHT_ARM: PartIx = 8;
-const LOWER_RIGHT_ARM: PartIx = 9;
-const RIGHT_HAND: PartIx = 10;
-const RIGHT_FINGERS: PartIx = 11;
-const LEFT_LEG: PartIx = 12;
-const LEFT_FOOT: PartIx = 13;
-const RIGHT_LEG: PartIx = 14;
-const RIGHT_FOOT: PartIx = 15;
-
-// Radii 55 and 50 (the brief had 50 and 42): at 42 mm a forearm is three
-// voxels across, all skin around the bone core, with no room for muscle.
-const UPPER_ARM: Shape = Shape::Capsule {
-    rx: 55,
-    rz: 55,
-    len: 290,
-};
-const LOWER_ARM: Shape = Shape::Capsule {
-    rx: 50,
-    rz: 50,
-    len: 260,
-};
-// hz is 25, not 20: a hand must be three voxels thick for its nerve to sit
-// behind the bone inside the part (20 mm leaves a single voxel layer).
-const HAND: Shape = Shape::Box {
-    hx: 45,
-    hy: 50,
-    hz: 25,
-};
-const FINGERS: Shape = Shape::Box {
-    hx: 40,
-    hy: 40,
-    hz: 15,
-};
-const LEG: Shape = Shape::Capsule {
-    rx: 75,
-    rz: 75,
-    len: 760,
-};
-const FOOT: Shape = Shape::Box {
-    hx: 50,
-    hy: 50,
-    hz: 125,
-};
-
-/// In the order of the plan's Global Constraints; a part's index is its `PartIx`.
-/// The head's centre sits 100 mm above its pivot (not 120), so its lowest
-/// voxel layer is wide enough to cover the top of the neck.
+/// In the order of the plan's Global Constraints; a part's index is its
+/// `PartIx`. `nerve`: the part holds Nerve (the cord runs from the brain
+/// through head, neck and torso to the hips; branches reach the hands and
+/// the ankles; fingers and feet have none).
 #[rustfmt::skip]
 pub const PARTS: [Part; 16] = [
-    part("head", Some(NECK), [0, 80, 0], Shape::Ellipsoid { rx: 95, ry: 120, rz: 105 }, [0, 100, 0], false),
-    part("neck", Some(TORSO), [0, 520, 0], Shape::Box { hx: 55, hy: 40, hz: 55 }, [0, 40, 0], true),
-    part("torso", Some(HIPS), [0, 90, 0], Shape::Box { hx: 180, hy: 260, hz: 115 }, [0, 260, 0], true),
-    part("hips", None, [0, 950, 0], Shape::Box { hx: 170, hy: 90, hz: 110 }, [0, 0, 0], false),
-    part("upper-left-arm", Some(TORSO), [225, 470, 0], UPPER_ARM, [0, -145, 0], true),
-    part("lower-left-arm", Some(UPPER_LEFT_ARM), [0, -290, 0], LOWER_ARM, [0, -130, 0], true),
-    part("left-hand", Some(LOWER_LEFT_ARM), [0, -260, 0], HAND, [0, -50, 0], true),
-    part("left-fingers", Some(LEFT_HAND), [0, -100, 0], FINGERS, [0, -40, 0], false),
-    part("upper-right-arm", Some(TORSO), [-225, 470, 0], UPPER_ARM, [0, -145, 0], true),
-    part("lower-right-arm", Some(UPPER_RIGHT_ARM), [0, -290, 0], LOWER_ARM, [0, -130, 0], true),
-    part("right-hand", Some(LOWER_RIGHT_ARM), [0, -260, 0], HAND, [0, -50, 0], true),
-    part("right-fingers", Some(RIGHT_HAND), [0, -100, 0], FINGERS, [0, -40, 0], false),
-    part("left-leg", Some(HIPS), [95, -60, 0], LEG, [0, -380, 0], true),
-    part("left-foot", Some(LEFT_LEG), [0, -760, 0], FOOT, [0, -50, 60], false),
-    part("right-leg", Some(HIPS), [-95, -60, 0], LEG, [0, -380, 0], true),
-    part("right-foot", Some(RIGHT_LEG), [0, -760, 0], FOOT, [0, -50, 60], false),
+    part("head", HEAD, Some(NECK), true),
+    part("neck", NECK, Some(TORSO), true),
+    part("torso", TORSO, Some(HIPS), true),
+    part("hips", HIPS, None, true),
+    part("upper-left-arm", UPPER_LEFT_ARM, Some(TORSO), true),
+    part("lower-left-arm", LOWER_LEFT_ARM, Some(UPPER_LEFT_ARM), true),
+    part("left-hand", LEFT_HAND, Some(LOWER_LEFT_ARM), true),
+    part("left-fingers", LEFT_FINGERS, Some(LEFT_HAND), false),
+    part("upper-right-arm", UPPER_RIGHT_ARM, Some(TORSO), true),
+    part("lower-right-arm", LOWER_RIGHT_ARM, Some(UPPER_RIGHT_ARM), true),
+    part("right-hand", RIGHT_HAND, Some(LOWER_RIGHT_ARM), true),
+    part("right-fingers", RIGHT_FINGERS, Some(RIGHT_HAND), false),
+    part("left-leg", LEFT_LEG, Some(HIPS), true),
+    part("left-foot", LEFT_FOOT, Some(LEFT_LEG), false),
+    part("right-leg", RIGHT_LEG, Some(HIPS), true),
+    part("right-foot", RIGHT_FOOT, Some(RIGHT_LEG), false),
 ];
 
 /// Paperdoll topology, copied from the viewer's combatant document:
@@ -196,9 +181,9 @@ pub fn tissue_element(tissue: crate::schema::Tissue, data: Option<Json>) -> Elem
 
 /// The combatant as a paperdoll body: one vessel per part, wired as in the
 /// viewer's combatant document, each containing one element per tissue its
-/// voxel fill holds, outermost first.
+/// voxels hold, outermost first.
 pub fn body() -> Body {
-    body_of(&PARTS.map(|p| voxels::fill(&p)))
+    body_of(voxels::fills())
 }
 
 /// [`body`] from fills already computed, one per part in `PARTS` order.
@@ -261,9 +246,9 @@ pub fn anatomy_json() -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
 
-    use crate::voxels::{VOXEL_MM, fill};
+    use crate::voxels::VOXEL_MM;
 
     #[test]
     fn anatomy_body_is_valid_paperdoll() {
@@ -308,131 +293,283 @@ mod tests {
         assert_eq!(PARTS[HIPS as usize].rig_parent, None);
     }
 
-    /// The y of a part's origin in the body frame, walking rig pivots.
-    fn origin_y(ix: PartIx) -> i32 {
-        let p = &PARTS[ix as usize];
-        p.pivot[1] + p.rig_parent.map_or(0, origin_y)
+    type Cell = [i32; 3];
+
+    fn ix(id: &str) -> PartIx {
+        part_ix(id).unwrap()
+    }
+
+    /// A body-space pivot as a grid cell.
+    fn pivot_cell(id: &str) -> Cell {
+        body_pivot(ix(id)).map(|c| c / VOXEL_MM)
+    }
+
+    #[test]
+    fn pivots_are_on_the_grid() {
+        let Json::Arr(rig) = anatomy_json() else {
+            panic!("array")
+        };
+        for (i, (p, json)) in PARTS.iter().zip(&rig).enumerate() {
+            let at = body_pivot(i as PartIx);
+            assert!(
+                at.iter().all(|c| c % VOXEL_MM == 0),
+                "{} pivot {at:?} is off the {VOXEL_MM} mm grid",
+                p.id
+            );
+            let up = p.rig_parent.map_or([0; 3], body_pivot);
+            assert_eq!([0, 1, 2].map(|a| up[a] + p.pivot[a]), at, "{}", p.id);
+            let emitted = Json::Arr(p.pivot.iter().map(|&v| Json::Int(v.into())).collect());
+            let (json, emitted) = (json.to_string(), emitted.to_string());
+            assert!(json.contains(&format!("\"pivot\":{emitted}")), "{json}");
+        }
     }
 
     #[test]
     fn rest_pose_height() {
-        let half = VOXEL_MM / 2;
-        let head = part_ix("head").unwrap();
-        let top = fill(&PARTS[head as usize])
-            .iter()
-            .map(|((_, y, _), _)| *y)
-            .max()
-            .unwrap();
-        let head_top = origin_y(head) + top as i32 * VOXEL_MM + half;
+        let cells = voxels::placed();
+        let top = cells.iter().map(|(_, c, _)| c[1]).max().unwrap() * VOXEL_MM + VOXEL_MM / 2;
+        let low = cells.iter().map(|(_, c, _)| c[1]).min().unwrap() * VOXEL_MM - VOXEL_MM / 2;
+        assert!((1700..=1900).contains(&top), "top of head at {top} mm");
         assert!(
-            (1700..=1900).contains(&head_top),
-            "top of head at {head_top} mm"
+            (0..=VOXEL_MM).contains(&low),
+            "lowest voxel face at {low} mm"
         );
-
-        for foot in ["left-foot", "right-foot"] {
-            let ix = part_ix(foot).unwrap();
-            let low = fill(&PARTS[ix as usize])
-                .iter()
-                .map(|((_, y, _), _)| *y)
-                .min()
-                .unwrap();
-            let sole = origin_y(ix) + low as i32 * VOXEL_MM - half;
-            assert!(sole.abs() <= 40, "{foot} sole at {sole} mm");
-        }
     }
 
-    /// The body-space origin of a part in the rest pose: its pivots summed
-    /// up the rig.
-    fn origin(ix: PartIx) -> [i32; 3] {
-        let p = &PARTS[ix as usize];
-        let up = p.rig_parent.map_or([0; 3], origin);
-        [0, 1, 2].map(|a| p.pivot[a] + up[a])
-    }
-
-    /// A part's voxel centres in body-space millimetres, rest pose.
-    fn placed(ix: PartIx) -> Vec<[i32; 3]> {
-        let o = origin(ix);
-        fill(&PARTS[ix as usize])
-            .iter()
-            .map(|((x, y, z), _)| {
-                let v = [*x, *y, *z].map(i32::from);
-                [0, 1, 2].map(|a| o[a] + v[a] * VOXEL_MM)
-            })
+    /// Body-space cells, optionally of one part only.
+    fn cells_of(part: Option<&str>) -> Vec<Cell> {
+        voxels::placed()
+            .into_iter()
+            .filter(|(p, _, _)| part.is_none_or(|id| *p == ix(id)))
+            .map(|(_, c, _)| c)
             .collect()
     }
 
-    #[test]
-    fn parts_touch_at_joints() {
-        for (ix, p) in PARTS.iter().enumerate() {
-            let Some(parent) = p.rig_parent else { continue };
-            let child = placed(ix as PartIx);
-            let parent_voxels = placed(parent);
-            let touching = child.iter().any(|c| {
-                parent_voxels
-                    .iter()
-                    .any(|q| (0..3).all(|a| (c[a] - q[a]).abs() <= VOXEL_MM))
-            });
-            assert!(
-                touching,
-                "{} does not touch {}",
-                p.id, PARTS[parent as usize].id
-            );
+    /// The width in cells of the unbroken run of x columns (seen from the
+    /// front, any z) at row `y` that contains column `x0`; 0 if empty.
+    fn run(cells: &[Cell], y: i32, x0: i32) -> i32 {
+        let xs: BTreeSet<i32> = cells.iter().filter(|c| c[1] == y).map(|c| c[0]).collect();
+        if !xs.contains(&x0) {
+            return 0;
+        }
+        let hi = (x0..).take_while(|x| xs.contains(x)).last().unwrap();
+        let lo = (i32::MIN..=x0)
+            .rev()
+            .take_while(|x| xs.contains(x))
+            .last()
+            .unwrap();
+        hi - lo + 1
+    }
+
+    /// Extent in cells along `axis` of the cells at row `y`; 0 if none.
+    fn extent(cells: &[Cell], y: i32, axis: usize) -> i32 {
+        let vs: Vec<i32> = cells
+            .iter()
+            .filter(|c| c[1] == y)
+            .map(|c| c[axis])
+            .collect();
+        match (vs.iter().min(), vs.iter().max()) {
+            (Some(lo), Some(hi)) => hi - lo + 1,
+            _ => 0,
         }
     }
 
-    /// The axis along which each joint closes, by child part. In the rest
-    /// pose every joint is a vertical stack (limbs hang from their pivots;
-    /// torso, neck and head rise from theirs), so it is y for all of them.
-    /// A shoulder checked along x instead would also flag the slot between
-    /// a round arm and the flat side of the torso below the armpit.
-    fn joint_axis(_child: &str) -> usize {
-        1
+    #[test]
+    fn silhouette_is_sculpted() {
+        let all = cells_of(None);
+        let shoulder = pivot_cell("upper-left-arm")[1];
+        let hip = pivot_cell("left-leg");
+        let ankle = pivot_cell("left-foot")[1];
+        let width = |y: i32| run(&all, y, 0);
+
+        let shoulders = width(shoulder);
+        let hips = width(hip[1]);
+        let (waist_y, waist) = (hip[1] + 1..shoulder)
+            .map(|y| (y, width(y)))
+            .min_by_key(|&(y, w)| (w, -y))
+            .unwrap();
+        assert!(
+            shoulders > hips && hips > waist,
+            "shoulders {shoulders}, hips {hips}, waist {waist} (row {waist_y})"
+        );
+
+        let chest_y = shoulder - (shoulder - pivot_cell("torso")[1]) / 3;
+        let centre: Vec<Cell> = all.iter().copied().filter(|c| c[0] == 0).collect();
+        let (chest, waist_depth) = (extent(&centre, chest_y, 2), extent(&centre, waist_y, 2));
+        assert!(
+            chest > waist_depth,
+            "chest depth {chest}, waist depth {waist_depth}"
+        );
+
+        let head = cells_of(Some("head"));
+        let head_rows: BTreeSet<i32> = head.iter().map(|c| c[1]).collect();
+        let head_width = |y: i32| extent(&head, y, 0);
+        let widest = *head_rows
+            .iter()
+            .max_by_key(|&&y| (head_width(y), y))
+            .unwrap();
+        let narrowest_lower = *head_rows
+            .iter()
+            .filter(|&&y| y < widest)
+            .min_by_key(|&&y| (head_width(y), y))
+            .unwrap();
+        assert!(head_width(narrowest_lower) < head_width(widest));
+        let neck_y = (pivot_cell("neck")[1] + pivot_cell("head")[1]) / 2;
+        assert!(
+            width(neck_y) < head_width(widest),
+            "neck {} vs head {}",
+            width(neck_y),
+            head_width(widest)
+        );
+        // the jaw, just above the skull base, is narrower than the cranium
+        let jaw = width(pivot_cell("head")[1] + 1);
+        assert!(
+            (jaw + 1) * VOXEL_MM <= head_width(widest) * VOXEL_MM,
+            "jaw {jaw} vs cranium {}",
+            head_width(widest)
+        );
+
+        let leg = cells_of(Some("left-leg"));
+        let crotch = (0..hip[1]).find(|&y| width(y) > 0).unwrap();
+        let thigh = run(&leg, crotch - 2, hip[0]);
+        let knee = run(&leg, (hip[1] + ankle) / 2, hip[0]);
+        assert!(thigh > knee, "thigh {thigh}, knee {knee}");
+
+        let calf = extent(&leg, ankle + (hip[1] - ankle) / 4, 2);
+        let ankle_depth = extent(&leg, ankle + 2, 2);
+        assert!(calf > ankle_depth, "calf {calf}, ankle {ankle_depth}");
+        let foot = cells_of(Some("left-foot"));
+        let zs = foot.iter().map(|c| c[2]);
+        let foot_len = zs.clone().max().unwrap() - zs.min().unwrap() + 1;
+        assert!(
+            foot_len > 2 * ankle_depth,
+            "foot {foot_len}, ankle {ankle_depth}"
+        );
     }
 
-    /// The one documented exception: the head's lowest layer is a rounded
-    /// plus shape, leaving a 5 mm slit over this many edge columns of the
-    /// neck's square top. It is not see-through: the head's centre voxels
-    /// sit behind it.
-    const HEAD_ON_NECK_SLIT: (&str, i32, usize) = ("head", 5, 8);
-
+    /// `cargo test -p duel print_body -- --ignored --nocapture`: front and
+    /// side silhouettes (one character per voxel), the z = 0 cross-section
+    /// by tissue, and the counts, for looking at the shape without a browser.
     #[test]
-    fn joints_have_no_air_gap() {
-        for (ix, p) in PARTS.iter().enumerate() {
-            let Some(parent) = p.rig_parent else { continue };
-            let axis = joint_axis(p.id);
-            let across = [0, 1, 2].map(|a| a != axis);
-            let column = |v: &[i32; 3]| [0, 1, 2].map(|a| if across[a] { v[a] } else { 0 });
-            // gap between the nearest cube faces, per pair of overlapping columns
-            let mut gaps: BTreeMap<([i32; 3], [i32; 3]), i32> = BTreeMap::new();
-            let parent_voxels = placed(parent);
-            for c in placed(ix as PartIx) {
-                for q in &parent_voxels {
-                    if (0..3).all(|a| !across[a] || (c[a] - q[a]).abs() < VOXEL_MM) {
-                        let gap = (c[axis] - q[axis]).abs() - VOXEL_MM;
-                        let g = gaps.entry((column(&c), column(q))).or_insert(gap);
-                        *g = (*g).min(gap);
+    #[ignore]
+    fn print_body() {
+        use crate::schema::Tissue;
+        let placed = voxels::placed();
+        let range = |a: usize| {
+            let vs = placed.iter().map(|(_, c, _)| c[a]);
+            (vs.clone().min().unwrap(), vs.max().unwrap())
+        };
+        let ((x0, x1), (y0, y1), (z0, z1)) = (range(0), range(1), range(2));
+        let filled: BTreeSet<Cell> = placed.iter().map(|(_, c, _)| *c).collect();
+        println!(
+            "front (facing the viewer: the body's right on the page's left), {VOXEL_MM} mm voxels:"
+        );
+        for y in (y0..=y1).rev() {
+            let row: String = (x0..=x1)
+                .map(|x| {
+                    if (z0..=z1).any(|z| filled.contains(&[x, y, z])) {
+                        '#'
+                    } else {
+                        ' '
                     }
+                })
+                .collect();
+            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+        }
+        println!("side (facing right, +z to the right):");
+        for y in (y0..=y1).rev() {
+            let row: String = (z0..=z1)
+                .map(|z| {
+                    if (x0..=x1).any(|x| filled.contains(&[x, y, z])) {
+                        '#'
+                    } else {
+                        ' '
+                    }
+                })
+                .collect();
+            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+        }
+        let letter = |t: Tissue| match t {
+            Tissue::Skin => 's',
+            Tissue::Fat => 'f',
+            Tissue::Muscle => 'm',
+            Tissue::Bone => 'B',
+            Tissue::Nerve => 'N',
+            Tissue::Brain => 'O',
+            Tissue::Heart => 'H',
+            Tissue::Lung => 'L',
+            Tissue::Gut => 'g',
+            Tissue::Armor => 'A',
+        };
+        let at: std::collections::BTreeMap<Cell, Tissue> =
+            placed.iter().map(|(_, c, t)| (*c, *t)).collect();
+        println!(
+            "front cross-section at z = 0 \
+             (s skin, f fat, m muscle, B bone, N nerve, O brain, H heart, L lung, g gut):"
+        );
+        for y in (y0..=y1).rev() {
+            let row: String = (x0..=x1)
+                .map(|x| at.get(&[x, y, 0]).map_or(' ', |t| letter(*t)))
+                .collect();
+            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+        }
+        println!("side cross-section at x = 0:");
+        for y in (y0..=y1).rev() {
+            let row: String = (z0..=z1)
+                .map(|z| at.get(&[0, y, z]).map_or(' ', |t| letter(*t)))
+                .collect();
+            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+        }
+        println!("left-arm cross-section at the shoulder pivot's z:");
+        let sz = body_pivot(UPPER_LEFT_ARM)[2] / VOXEL_MM;
+        for y in (y0..=y1).rev() {
+            let row: String = (0..=x1)
+                .map(|x| at.get(&[x, y, sz]).map_or(' ', |t| letter(*t)))
+                .collect();
+            if !row.trim().is_empty() {
+                println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+            }
+        }
+        println!("part map at z = 0 (hex part index):");
+        let part_at: std::collections::BTreeMap<Cell, PartIx> =
+            placed.iter().map(|(p, c, _)| (*c, *p)).collect();
+        for y in (y0..=y1).rev() {
+            let row: String = (x0..=x1)
+                .map(|x| {
+                    part_at
+                        .get(&[x, y, 0])
+                        .map_or(' ', |p| char::from_digit(u32::from(*p), 16).unwrap())
+                })
+                .collect();
+            println!("{:5} |{}", y * VOXEL_MM, row.trim_end());
+        }
+        println!("counts:");
+        let mut total = 0;
+        for (i, p) in PARTS.iter().enumerate() {
+            let mut by: std::collections::BTreeMap<Tissue, usize> = Default::default();
+            for (q, _, t) in &placed {
+                if *q as usize == i {
+                    *by.entry(*t).or_default() += 1;
                 }
             }
-            assert!(!gaps.is_empty(), "{} has no column over its parent", p.id);
-            let open: Vec<i32> = gaps.values().copied().filter(|&g| g > 0).collect();
-            let (allowed_part, allowed_mm, allowed_columns) = HEAD_ON_NECK_SLIT;
-            if p.id == allowed_part {
-                assert!(
-                    open.iter().all(|&g| g <= allowed_mm),
-                    "{}: gaps {open:?}",
-                    p.id
-                );
-                assert_eq!(open.len(), allowed_columns, "{}: gaps {open:?}", p.id);
-            } else {
-                assert!(
-                    open.is_empty(),
-                    "{} -> {}: air gaps {open:?} mm",
-                    p.id,
-                    PARTS[parent as usize].id
-                );
-            }
+            let n: usize = by.values().sum();
+            total += n;
+            let list: Vec<String> = by
+                .iter()
+                .map(|(t, n)| format!("{} {n}", voxels::tissue_name(*t)))
+                .collect();
+            println!(
+                "| {} | {n} | {} | {:?} |",
+                p.id,
+                list.join(", "),
+                body_pivot(i as PartIx)
+            );
         }
+        let mut by: std::collections::BTreeMap<Tissue, usize> = Default::default();
+        for (_, _, t) in &placed {
+            *by.entry(*t).or_default() += 1;
+        }
+        println!("total {total}: {by:?}");
     }
 
     #[test]
@@ -441,13 +578,18 @@ mod tests {
             panic!("array")
         };
         assert_eq!(parts.len(), 16);
+        let hips = body_pivot(ix("hips")).map(|v| v.to_string()).join(",");
         assert_eq!(
             parts[3].to_string(),
-            r#"{"id":"hips","parent":null,"pivot":[0,950,0]}"#
+            format!(r#"{{"id":"hips","parent":null,"pivot":[{hips}]}}"#)
         );
+        let [x, y, z] = PARTS[8].pivot;
         assert_eq!(
             parts[8].to_string(),
-            r#"{"id":"upper-right-arm","parent":"torso","pivot":[-225,470,0]}"#
+            format!(r#"{{"id":"upper-right-arm","parent":"torso","pivot":[{x},{y},{z}]}}"#)
         );
+        // left and right arms hang from mirrored shoulders
+        let [lx, ly, lz] = PARTS[4].pivot;
+        assert_eq!([lx, ly, lz], [-x, y, z]);
     }
 }
