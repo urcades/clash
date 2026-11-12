@@ -1,0 +1,275 @@
+// WebGL2 renderer: the walled arena and one instanced draw per voxel body.
+// It draws what it is given and knows nothing of the game.
+//
+// `setBody(r, id, exposed)` uploads a body's instances (`Voxels.exposed`:
+// parts Uint8Array, positions Int8Array × 3, colors Uint8Array × 3).
+// `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, hide }] }`,
+// `bones` 16 column-major mat4s (Float32Array(256)) and `hide` a Set of part
+// indices not to draw. Bodies with no instances uploaded are skipped.
+window.Render = (() => {
+  const VOXEL = 0.025;
+  const ARENA_HALF = 12, WALL_HEIGHT = 4;
+
+  const VOXEL_VS = `#version 300 es
+layout(location = 0) in vec3 aCorner;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in uint aPart;
+layout(location = 3) in vec3 aCell;
+layout(location = 4) in vec3 aColor;
+uniform mat4 uViewProj;
+uniform mat4 uBones[16];
+uniform uint uHide;
+out vec3 vNormal;
+out vec3 vColor;
+void main() {
+  uint part = min(aPart, 15u);
+  vColor = aColor;
+  if (((uHide >> part) & 1u) != 0u) {
+    vNormal = vec3(0.0, 1.0, 0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  mat4 bone = uBones[int(part)];
+  vNormal = mat3(bone) * aNormal;
+  gl_Position = uViewProj * bone * vec4((aCell + aCorner) * ${VOXEL}, 1.0);
+}`;
+
+  const VOXEL_FS = `#version 300 es
+precision mediump float;
+in vec3 vNormal;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+  vec3 light = normalize(vec3(0.4, 0.85, 0.3));
+  float shade = 0.5 + 0.5 * max(dot(normalize(vNormal), light), 0.0);
+  outColor = vec4(vColor * shade, 1.0);
+}`;
+
+  const ARENA_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+uniform mat4 uViewProj;
+out vec3 vPos;
+out vec3 vNormal;
+void main() {
+  vPos = aPos;
+  vNormal = aNormal;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+}`;
+
+  // A 1 m grid on the floor, antialiased with the screen-space derivative.
+  const ARENA_FS = `#version 300 es
+precision highp float;
+in vec3 vPos;
+in vec3 vNormal;
+out vec4 outColor;
+void main() {
+  vec3 light = normalize(vec3(0.4, 0.85, 0.3));
+  float shade = 0.5 + 0.5 * max(dot(vNormal, light), 0.0);
+  vec3 color;
+  if (vNormal.y > 0.5) {
+    vec2 g = abs(fract(vPos.xz - 0.5) - 0.5) / fwidth(vPos.xz);
+    float line = 1.0 - min(min(g.x, g.y), 1.0);
+    color = mix(vec3(0.34, 0.36, 0.40), vec3(0.75, 0.78, 0.82), line);
+  } else {
+    color = vec3(0.45, 0.47, 0.55);
+  }
+  outColor = vec4(color * shade, 1.0);
+}`;
+
+  function showError(message, detail) {
+    console.error(message, detail || "");
+    const box = document.createElement("pre");
+    box.textContent = detail ? `${message}\n\n${detail}` : message;
+    box.style.cssText = "position:fixed;left:16px;top:16px;right:16px;margin:0;padding:12px;" +
+      "background:#300;color:#fdd;font:14px/1.4 monospace;white-space:pre-wrap;z-index:10";
+    document.body.appendChild(box);
+  }
+
+  function compile(gl, type, source, name) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      showError(`The ${name} shader failed to compile.`, gl.getShaderInfoLog(shader));
+      return null;
+    }
+    return shader;
+  }
+
+  function program(gl, vs, fs, name) {
+    const v = compile(gl, gl.VERTEX_SHADER, vs, `${name} vertex`);
+    const f = compile(gl, gl.FRAGMENT_SHADER, fs, `${name} fragment`);
+    if (!v || !f) return null;
+    const p = gl.createProgram();
+    gl.attachShader(p, v);
+    gl.attachShader(p, f);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      showError(`The ${name} program failed to link.`, gl.getProgramInfoLog(p));
+      return null;
+    }
+    return p;
+  }
+
+  // Two triangles of the rectangle centre ± u ± v, wound counter-clockwise
+  // seen from the side `n` points to; each vertex is position then normal.
+  function quad(out, c, u, v, n) {
+    const cross = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    if (cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2] < 0) [u, v] = [v, u];
+    const at = (a, b) => [c[0] + a * u[0] + b * v[0], c[1] + a * u[1] + b * v[1], c[2] + a * u[2] + b * v[2]];
+    for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) out.push(...at(a, b), ...n);
+  }
+
+  // The unit cube centred on the origin, 36 vertices.
+  function cube() {
+    const out = [];
+    for (let axis = 0; axis < 3; axis++) {
+      for (const sign of [1, -1]) {
+        const n = [0, 0, 0], u = [0, 0, 0], v = [0, 0, 0];
+        n[axis] = sign;
+        u[(axis + 1) % 3] = 0.5;
+        v[(axis + 2) % 3] = 0.5;
+        quad(out, n.map((x) => x * 0.5), u, v, n);
+      }
+    }
+    return new Float32Array(out);
+  }
+
+  // Floor and four inward-facing walls, in world coordinates.
+  function arena() {
+    const out = [], H = ARENA_HALF, h = WALL_HEIGHT / 2;
+    quad(out, [0, 0, 0], [H, 0, 0], [0, 0, H], [0, 1, 0]);
+    quad(out, [H, h, 0], [0, h, 0], [0, 0, H], [-1, 0, 0]);
+    quad(out, [-H, h, 0], [0, h, 0], [0, 0, H], [1, 0, 0]);
+    quad(out, [0, h, H], [0, h, 0], [H, 0, 0], [0, 0, -1]);
+    quad(out, [0, h, -H], [0, h, 0], [H, 0, 0], [0, 0, 1]);
+    return new Float32Array(out);
+  }
+
+  // Position (location 0) and normal (location 1), 24-byte stride.
+  function vertexBuffer(gl, data) {
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    return buf;
+  }
+
+  function create(canvas) {
+    const gl = canvas.getContext("webgl2", { antialias: true });
+    if (!gl) {
+      showError("WebGL2 is not available in this browser, so the arena cannot be drawn.");
+      return { failed: true };
+    }
+    const voxel = program(gl, VOXEL_VS, VOXEL_FS, "voxel");
+    const walls = program(gl, ARENA_VS, ARENA_FS, "arena");
+    if (!voxel || !walls) return { failed: true };
+
+    const cubeData = cube();
+    const cubeBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, cubeData, gl.STATIC_DRAW);
+
+    const arenaData = arena();
+    const arenaVao = gl.createVertexArray();
+    gl.bindVertexArray(arenaVao);
+    vertexBuffer(gl, arenaData);
+    gl.bindVertexArray(null);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.clearColor(0.55, 0.68, 0.82, 1);
+
+    return {
+      gl, canvas, failed: false,
+      voxel: {
+        prog: voxel,
+        viewProj: gl.getUniformLocation(voxel, "uViewProj"),
+        bones: gl.getUniformLocation(voxel, "uBones"),
+        hide: gl.getUniformLocation(voxel, "uHide"),
+      },
+      arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
+      cubeBuf, cubeCount: cubeData.length / 6,
+      bodies: new Map(),
+    };
+  }
+
+  // Instance buffer layout for n voxels: parts (n bytes), positions (3n),
+  // colours (3n).
+  function setBody(r, id, exposed) {
+    if (r.failed) return;
+    const gl = r.gl, n = exposed.count;
+    let body = r.bodies.get(id);
+    if (!body) {
+      body = { vao: gl.createVertexArray(), buf: gl.createBuffer(), count: 0 };
+      gl.bindVertexArray(body.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, r.cubeBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      for (const loc of [2, 3, 4]) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribDivisor(loc, 1);
+      }
+      r.bodies.set(id, body);
+    }
+    const data = new Uint8Array(7 * n);
+    data.set(exposed.parts, 0);
+    data.set(new Uint8Array(exposed.positions.buffer, exposed.positions.byteOffset, 3 * n), n);
+    data.set(exposed.colors, 4 * n);
+    gl.bindVertexArray(body.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+    gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_BYTE, 1, 0);
+    gl.vertexAttribPointer(3, 3, gl.BYTE, false, 3, n);
+    gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, true, 3, 4 * n);
+    gl.bindVertexArray(null);
+    body.count = n;
+  }
+
+  // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
+  function fit(r) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.round(r.canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(r.canvas.clientHeight * dpr));
+    if (r.canvas.width !== w || r.canvas.height !== h) {
+      r.canvas.width = w;
+      r.canvas.height = h;
+    }
+    r.gl.viewport(0, 0, w, h);
+  }
+
+  function draw(r, frame) {
+    if (r.failed) return;
+    const gl = r.gl;
+    fit(r);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const viewProj = window.Mat.multiply(frame.proj, frame.view);
+
+    gl.useProgram(r.arena.prog);
+    gl.uniformMatrix4fv(r.arena.viewProj, false, viewProj);
+    gl.bindVertexArray(r.arena.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, r.arena.count);
+
+    gl.useProgram(r.voxel.prog);
+    gl.uniformMatrix4fv(r.voxel.viewProj, false, viewProj);
+    for (const b of frame.bodies) {
+      const body = r.bodies.get(b.id);
+      if (!body || body.count === 0) continue;
+      let mask = 0;
+      if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
+      gl.uniformMatrix4fv(r.voxel.bones, false, b.bones);
+      gl.uniform1ui(r.voxel.hide, mask >>> 0);
+      gl.bindVertexArray(body.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  return { create, setBody, draw };
+})();
