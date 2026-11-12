@@ -42,6 +42,7 @@ pub const KNOBS: &[Knob] = &[
     knob("strike.crush_cost", 20, 0, 1000),
     knob("strike.speed_gain", 10000, 0, 50000),
     knob("strike.floor", 8000, 0, 100000),
+    knob("strike.bind", 200, 0, 1000),
     knob("strike.hit_pause_ms", 60000, 0, 500000),
 ];
 
@@ -99,7 +100,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 21);
+        assert_eq!(effective(&db).unwrap().len(), 22);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -107,10 +108,11 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 21);
+        assert_eq!(all.len(), 22);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
+        assert_eq!(get("strike.bind"), 200);
         assert_eq!(get("strike.hit_pause_ms"), 60000);
     }
 

@@ -40,7 +40,7 @@ const ATTACKS: [(&str, &str, Attack); 2] = [
         "broadsword",
         "light",
         Attack {
-            base_momentum: 100,
+            base_momentum: 88,
             windup_ms: 180,
             active_ms: 160,
             recover_ms: 260,
@@ -50,7 +50,7 @@ const ATTACKS: [(&str, &str, Attack); 2] = [
         "broadsword",
         "heavy",
         Attack {
-            base_momentum: 345,
+            base_momentum: 500,
             windup_ms: 420,
             active_ms: 200,
             recover_ms: 480,
@@ -212,7 +212,7 @@ mod tests {
         let blade = member(member(member(&json, "weapons"), "broadsword"), "blade_mm");
         assert_eq!(blade, &Json::Int(900));
         let heavy = member(member(&json, "attacks"), "broadsword/heavy");
-        assert_eq!(member(heavy, "base_momentum"), &Json::Int(345));
+        assert_eq!(member(heavy, "base_momentum"), &Json::Int(500));
     }
 
     #[test]
@@ -242,6 +242,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 8);
+        assert_eq!(FORMAT_VERSION, 9);
     }
 }

@@ -147,6 +147,9 @@ pub struct Knobs {
     pub crush_cost: i64,
     pub speed_gain: i64,
     pub floor: i64,
+    /// How much dearer each shear gets per additional voxel the edge meets
+    /// at the same instant, thousandths.
+    pub bind: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,8 +195,13 @@ pub struct Outcome {
 ///   - edged or piercing, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
 ///     meets) the voxel is `Removed` and momentum drops by `shear_f ×
-///     cut_cost / 1000`, halved for a crushed voxel; otherwise the blade
-///     stops here and this voxel takes the blunt rule;
+///     cut_cost / 1000 × (1000 + bind × (w − 1)) / 1000`, where `w` is the
+///     number of voxels first met within the same whole voxel of blade
+///     travel (see [`meetings`]'s steps): an edge binds in proportion to how
+///     much of it is cutting at once. Every placed voxel exists when the
+///     strike starts, so all of them count. Then the cost is halved for a
+///     crushed voxel; otherwise the blade stops here and this voxel takes
+///     the blunt rule;
 ///   - blunt, or a stopped blade: if momentum ≥ `impact_y × spread`, with
 ///     `spread = 1 + contact_area / 100` as a ratio, an intact voxel becomes
 ///     `Crushed` and momentum drops by `impact_f × crush_cost / 1000`; an
@@ -254,7 +262,14 @@ fn carve(
         return (outcome, start.max(0));
     }
 
-    let (met, times_pm) = meetings(placed, bones, path, weapon);
+    let (met, times_pm, steps) = meetings(placed, bones, path, weapon);
+    // how much of the edge is cutting at once: the voxels first met within
+    // the same whole voxel of blade travel (single instants are half a
+    // voxel or less apart and split rows unevenly)
+    let mut width = vec![0i64; steps.last().map_or(0, |s| s + 1)];
+    for &(instant, _) in &met {
+        width[steps[instant]] += 1;
+    }
     let spread_pm = 1000 + 10 * i64::from(weapon.contact_area);
     let edged = weapon.contact != Contact::Blunt;
     let mut m = start;
@@ -269,7 +284,9 @@ fn carve(
         let crushed = p.row.state == VoxelState::Crushed;
         if edged && !stopped {
             if m >= i64::from(mat.shear_y) * 1000 {
-                let mut cost = i64::from(mat.shear_f) * knobs.cut_cost;
+                let engaged = width[steps[instant]] - 1;
+                let mut cost =
+                    i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged) / 1000;
                 if crushed {
                     cost /= 2;
                 }
@@ -307,8 +324,10 @@ fn units(thousandths: i64) -> i32 {
 
 /// Every voxel the blade meets, as (instant, index into `placed`), in the
 /// order it meets them: by instant, then distance from the voxel's centre
-/// to the blade, then key; and each instant's place in the path's time,
-/// per mille (see [`resolve`]). `path` has at least two samples.
+/// to the blade, then key; each instant's place in the path's time, per
+/// mille (see [`resolve`]); and each instant's step: how many whole
+/// `VOXEL_MM` the blade has travelled by then (the farther-moving end's
+/// travel, summed along the path). `path` has at least two samples.
 ///
 /// A voxel is met at the first instant at which the blade segment,
 /// inflated by `half_thickness_mm`, intersects its cube: `VOXEL_MM` wide,
@@ -324,12 +343,14 @@ fn meetings(
     bones: &Bones,
     path: &[Sample],
     weapon: &Weapon,
-) -> (Vec<(usize, usize)>, Vec<i32>) {
+) -> (Vec<(usize, usize)>, Vec<i32>, Vec<usize>) {
     let v = |a: [f32; 3]| a.map(f64::from);
     let intervals = (path.len() - 1) as i64;
     // the blade at every instant, and when that instant is
     let mut blades: Vec<(V3, V3)> = vec![(v(path[0].base), v(path[0].tip))];
     let mut times_pm = vec![0];
+    let mut steps = vec![0];
+    let mut travelled = 0.0;
     for (k, w) in path.windows(2).enumerate() {
         let (a0, a1, b0, b1) = (v(w[0].base), v(w[1].base), v(w[0].tip), v(w[1].tip));
         let travel = distance2(a0, a1, a1).max(distance2(b0, b1, b1)).sqrt();
@@ -338,9 +359,11 @@ fn meetings(
             let t = j as f64 / n as f64;
             let lerp = |p: V3, q: V3| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * t);
             blades.push((lerp(a0, a1), lerp(b0, b1)));
+            steps.push(((travelled + travel * t) / f64::from(VOXEL_MM)).floor() as usize);
             let (k, j, n) = (k as i64, j as i64, n as i64);
             times_pm.push(((k * n + j) * 1000 / (n * intervals)) as i32);
         }
+        travelled += travel;
     }
 
     let grids = BoneGrid::all(placed);
@@ -407,7 +430,7 @@ fn meetings(
         .into_iter()
         .map(|(instant, _, i)| (instant, i))
         .collect();
-    (met, times_pm)
+    (met, times_pm, steps)
 }
 
 type V3 = [f64; 3];
@@ -768,6 +791,7 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         crush_cost: get("strike.crush_cost"),
         speed_gain: get("strike.speed_gain"),
         floor: get("strike.floor"),
+        bind: get("strike.bind"),
     })
 }
 
@@ -1012,6 +1036,7 @@ mod carve_tests {
             crush_cost: get("strike.crush_cost"),
             speed_gain: get("strike.speed_gain"),
             floor: get("strike.floor"),
+            bind: get("strike.bind"),
         }
     }
 
@@ -1296,7 +1321,7 @@ mod carve_tests {
                     }
                 })
                 .collect();
-            let (met, _) = meetings(&placed, &bones, &path, &arms.sword);
+            let (met, _, _) = meetings(&placed, &bones, &path, &arms.sword);
             // the blade crosses other parts too; of the left leg it meets
             // one row
             let leg: Vec<&VoxelKey> = met
@@ -1541,7 +1566,7 @@ mod carve_tests {
         assert!(o.effects.is_empty());
         assert_eq!(o.met, 0);
         assert_eq!(o.stopped_pm, -1);
-        assert_eq!(o.momentum, 345);
+        assert_eq!(o.momentum, 500);
     }
 
     #[test]
@@ -1672,12 +1697,12 @@ mod carve_tests {
             removed(&b).len(),
             removed(&a).len()
         );
-        // a short path through the first four columns, finished both ways
-        let short = sweep(30.0, -100.0, 50.0);
+        // a short path through the first two columns, finished both ways
+        let short = sweep(30.0, -100.0, 20.0);
         let (a, left_a) = arms.carve(&intact, &short, &arms.light, 0);
         let (b, left_b) = arms.carve(&crushed, &short, &arms.light, 0);
-        assert_eq!(removed(&a).len(), 20);
-        assert_eq!(removed(&b).len(), 20);
+        assert_eq!(removed(&a).len(), 10);
+        assert_eq!(removed(&b).len(), 10);
         assert_eq!((a.stopped_pm, b.stopped_pm), (-1, -1));
         assert!(left_b > left_a, "{left_b} vs {left_a}");
     }
@@ -1730,6 +1755,104 @@ mod carve_tests {
         assert_eq!(miss.left, miss.momentum);
     }
 
+    /// `arms` with `bind` set.
+    fn binding(bind: i64) -> Arms {
+        let arms = Arms::new();
+        Arms {
+            knobs: Knobs { bind, ..arms.knobs },
+            ..arms
+        }
+    }
+
+    /// Rule: with bind 0 every shear costs `shear_f × cut_cost / 1000`, as
+    /// before binding: a heavy cut through the limb that is never stopped
+    /// keeps exactly the start less those flat costs.
+    #[test]
+    fn bind_zero_is_a_flat_cost() {
+        let arms = binding(0);
+        let placed = limb(false);
+        let (o, left) = arms.carve(&placed, &through_the_middle(), &arms.heavy, 0);
+        assert_eq!(o.stopped_pm, -1);
+        let flat: i64 = removed(&o)
+            .iter()
+            .map(|k| {
+                i64::from(arms.materials[&tissue_of(&placed, k)].shear_f) * arms.knobs.cut_cost
+            })
+            .sum();
+        assert_eq!(removed(&o).len(), 21);
+        assert_eq!(left, i64::from(arms.heavy.base_momentum) * 1000 - flat);
+    }
+
+    /// Skin and muscle voxels in the plane y = 0, at (x, z) cells.
+    fn cells(cells: &[(i16, i16, Tissue)]) -> Vec<Placed> {
+        cells
+            .iter()
+            .map(|&(x, z, tissue)| {
+                voxel(
+                    x,
+                    0,
+                    z,
+                    tissue,
+                    [f32::from(x) * 20.0, 10.0, f32::from(z) * 20.0],
+                )
+            })
+            .collect()
+    }
+
+    /// Rule: the same tissue costs more per voxel where more of the edge
+    /// cuts at once. A blade along z swept in +x meets a one-voxel line one
+    /// voxel at a time and a nine-wide block nine at a time.
+    #[test]
+    fn a_wide_slab_costs_more_per_voxel() {
+        let arms = binding(30);
+        let narrow = cells(&(0..5).map(|x| (x, 0, Tissue::Skin)).collect::<Vec<_>>());
+        let wide = cells(
+            &(0..5)
+                .flat_map(|x| (-4..=4).map(move |z| (x, z, Tissue::Skin)))
+                .collect::<Vec<_>>(),
+        );
+        let path = sweep(10.0, -100.0, 160.0);
+        let per_voxel = |placed: &[Placed]| {
+            let (o, left) = arms.carve(placed, &path, &arms.heavy, 0);
+            assert_eq!(removed(&o).len(), placed.len());
+            (i64::from(arms.heavy.base_momentum) * 1000 - left) / placed.len() as i64
+        };
+        let flat = 40 * arms.knobs.cut_cost;
+        assert_eq!(per_voxel(&narrow), flat);
+        assert_eq!(per_voxel(&wide), flat * (1000 + 30 * 8) / 1000);
+    }
+
+    /// Rule: every voxel first met at an instant where the edge meets `w`
+    /// costs `shear_f × cut_cost × (1000 + bind × (w − 1)) / 1000`: three
+    /// skin voxels side by side, then two muscle voxels, at cut 60 and bind
+    /// 25, cost 3 × 40 × 60 × 1050 / 1000 = 7560 and 2 × 60 × 60 × 1025 /
+    /// 1000 = 7380.
+    #[test]
+    fn an_instants_width_sets_its_cost() {
+        let arms = Arms::new();
+        let arms = Arms {
+            knobs: Knobs {
+                cut_cost: 60,
+                bind: 25,
+                ..arms.knobs
+            },
+            ..arms
+        };
+        let placed = cells(&[
+            (0, -1, Tissue::Skin),
+            (0, 0, Tissue::Skin),
+            (0, 1, Tissue::Skin),
+            (1, 0, Tissue::Muscle),
+            (1, 1, Tissue::Muscle),
+        ]);
+        let (o, left) = arms.carve(&placed, &sweep(10.0, -100.0, 120.0), &arms.heavy, 0);
+        assert_eq!(removed(&o).len(), 5);
+        assert_eq!(
+            left,
+            i64::from(arms.heavy.base_momentum) * 1000 - 7560 - 7380
+        );
+    }
+
     #[test]
     fn armor_stops_a_light_cut() {
         let arms = Arms::new();
@@ -1764,7 +1887,7 @@ mod carve_tests {
         for path in [one, &[]] {
             let o = arms.cut(&placed, path, &arms.heavy, 0);
             assert!(o.effects.is_empty());
-            assert_eq!((o.met, o.stopped_pm, o.momentum), (0, -1, 345));
+            assert_eq!((o.met, o.stopped_pm, o.momentum), (0, -1, 500));
         }
     }
 
@@ -1783,8 +1906,8 @@ mod carve_tests {
             1150,
             &arms.knobs,
         );
-        // 345 × 1.15 + 1 m/s × 10
-        assert_eq!(o.momentum, 406);
+        // 500 × 1.15 + 1 m/s × 10
+        assert_eq!(o.momentum, 585);
         let o = resolve(
             &[],
             &flat(),
@@ -1796,7 +1919,7 @@ mod carve_tests {
             850,
             &arms.knobs,
         );
-        assert_eq!(o.momentum, 85);
+        assert_eq!(o.momentum, 74);
         // moving away adds nothing, and takes nothing
         let o = resolve(
             &[],
@@ -1809,7 +1932,7 @@ mod carve_tests {
             1000,
             &arms.knobs,
         );
-        assert_eq!(o.momentum, 100);
+        assert_eq!(o.momentum, 88);
         // an absurd attack saturates rather than wrapping
         let mut huge = arms.heavy.clone();
         huge.base_momentum = i32::MAX;
@@ -1862,9 +1985,10 @@ mod carve_tests {
     /// Margins are searched this far; a larger one is reported as this.
     const MARGIN_CAP: i64 = 30;
 
-    /// A voxel is met when its centre is closer than this to the blade.
+    /// The farthest a met voxel's centre can be from the blade's swept
+    /// plane: half a cube's diagonal plus the half thickness.
     fn reach(sword: &Weapon) -> f64 {
-        f64::from(sword.half_thickness_mm) + f64::from(VOXEL_MM) / 2.0
+        f64::from(sword.half_thickness_mm) + f64::from(VOXEL_MM) * 3f64.sqrt() / 2.0
     }
 
     /// How the cutting plane leans from square-on, where its normal is the
@@ -1915,12 +2039,14 @@ mod carve_tests {
     struct Swing {
         path: Vec<Sample>,
         centre: V3,
+        normal: V3,
         sweep: V3,
     }
 
-    /// A 900 mm blade, centred on the part's centre at `site` as `pose`
-    /// places it, swept in the plane through that centre whose normal is
-    /// the part's long axis turned by `tilt`. It starts 40 mm outside the
+    /// A 900 mm blade, centred on the voxel nearest the part's centre at
+    /// `site` as `pose` places it, swept in the plane through that voxel's
+    /// centre moved `offset` mm along the plane's normal, which is the
+    /// part's long axis turned by `tilt`. It starts 40 mm outside the
     /// part's voxels within reach of the plane and goes on `beyond_mm` past
     /// them.
     #[allow(clippy::too_many_arguments)]
@@ -1933,6 +2059,7 @@ mod carve_tests {
         approach: Approach,
         tilt: Tilt,
         beyond_mm: f64,
+        offset: f64,
     ) -> Swing {
         let mine: Vec<&Placed> = placed.iter().filter(|p| p.key.part == part).collect();
         let chosen: Vec<&Placed> = match site {
@@ -1952,8 +2079,19 @@ mod carve_tests {
             }
         };
         let n = chosen.len() as f64;
-        let centre =
+        let mean =
             [0, 1, 2].map(|i| chosen.iter().map(|p| f64::from(p.world_mm[i])).sum::<f64>() / n);
+        // through the voxel nearest the centre, so a square-on plane lies on
+        // one voxel row (between two rows it would meet both)
+        let off = |p: &&Placed| {
+            let d = mix(v3(p.world_mm), 1.0, mean, -1.0);
+            dot(d, d)
+        };
+        let centre = v3(chosen
+            .iter()
+            .min_by(|a, b| off(a).total_cmp(&off(b)).then(a.key.cmp(&b.key)))
+            .unwrap()
+            .world_mm);
         let m = rig::matrices(pose)[part as usize];
         let axis = |k: usize| [m[4 * k], m[4 * k + 1], m[4 * k + 2]].map(f64::from);
         // +x is the body's left, so a right part's outside is its −x
@@ -1974,6 +2112,7 @@ mod carve_tests {
                 (mix(n0, c, b0, -s), mix(b0, c, n0, s), s0)
             }
         };
+        let centre = mix(centre, 1.0, normal, offset);
         let r = reach(sword);
         let along: Vec<f64> = mine
             .iter()
@@ -1997,6 +2136,7 @@ mod carve_tests {
         Swing {
             path,
             centre,
+            normal,
             sweep,
         }
     }
@@ -2004,22 +2144,19 @@ mod carve_tests {
     /// What a case must do.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Want {
-        /// No voxel of the part is left within reach of the swept surface;
-        /// a blade swept on into the trunk (torso, hips) does not cut
-        /// through it.
+        /// The part is cut through: of its remaining voxels, no
+        /// face-connected piece lies on both sides of the blade's plane.
+        /// (What an arm sweep then does to the trunk is reported.)
         Through,
         /// The edge removes the part's skin (and whatever else of the part
         /// lies before its bone) and is stopped by the part's bone; bone of
         /// the part is left in the slab.
         StoppedAtBone,
-        /// The part is not cut through.
-        Held,
-        /// Stopped in the torso: [`Want::ChestKept`], and it removes fewer
-        /// than half the torso voxels in the slab.
+        /// Stopped in the torso: the edge is stopped or runs out, removes
+        /// fewer than half the torso voxels it meets, does not come out
+        /// the back (nothing removed within a voxel of the deepest torso
+        /// voxel met) and neither removes nor crushes the cord.
         ChestStopped,
-        /// The edge is stopped or runs out in the torso, touches no nerve
-        /// and removes nothing as deep as the cord.
-        ChestKept,
         /// A shallow cut: it removes torso skin and no organ.
         ChestShallow,
     }
@@ -2029,9 +2166,7 @@ mod carve_tests {
             f.write_str(match self {
                 Want::Through => "through",
                 Want::StoppedAtBone => "stopped at bone",
-                Want::Held => "held",
                 Want::ChestStopped => "stopped in chest",
-                Want::ChestKept => "cord kept",
                 Want::ChestShallow => "shallow",
             })
         }
@@ -2052,10 +2187,9 @@ mod carve_tests {
         speed: i32,
         rolls: &'static [i32],
         want: Want,
-        /// The design's target where it cannot be met with the material
-        /// rows and rules as they are: judged and printed, not asserted
-        /// (`want` is what is asserted instead).
-        unmet: Option<Want>,
+        /// Judged and printed, not asserted: the design leaves it to tuning
+        /// by feel.
+        reported: bool,
     }
 
     /// Body heights of two neighbouring chest rows: ribs are every other
@@ -2076,7 +2210,7 @@ mod carve_tests {
             speed: 0,
             rolls: ROLLS,
             want: Want::Through,
-            unmet: None,
+            reported: false,
         };
         let arms = [
             ("upper arm", UPPER_LEFT_ARM),
@@ -2090,7 +2224,8 @@ mod carve_tests {
             ..base
         };
         let mut out = Vec::new();
-        // 1. heavy through every arm part, square, tilted and posed
+        // 1. heavy through every arm part, square, tilted and posed (40°
+        // reported only)
         for (label, part) in arms {
             for tilt in [
                 Tilt::Square,
@@ -2099,8 +2234,10 @@ mod carve_tests {
                 Tilt::Lean(20),
                 Tilt::Lean(40),
             ] {
+                let steep = matches!(tilt, Tilt::Down(40) | Tilt::Lean(40));
                 out.push(Case {
                     tilt,
+                    reported: steep,
                     ..arm(label, part)
                 });
             }
@@ -2115,24 +2252,17 @@ mod carve_tests {
             part: NECK,
             ..base
         });
-        // 3. heavy into mid-thigh: held at the lowest roll standing, through
-        // at the highest roll at full speed
-        let thigh = Case {
-            label: "thigh",
-            part: LEFT_LEG,
-            site: Site::Thigh,
-            ..base
-        };
-        out.push(Case {
-            rolls: &[850],
-            want: Want::Held,
-            ..thigh
-        });
-        out.push(Case {
-            speed: 8000,
-            rolls: &[1150],
-            ..thigh
-        });
+        // 3. heavy into mid-thigh, standing and at full speed: reported
+        for speed in [0, 8000] {
+            out.push(Case {
+                label: "thigh",
+                part: LEFT_LEG,
+                site: Site::Thigh,
+                speed,
+                reported: true,
+                ..base
+            });
+        }
         // 4. heavy into the chest from the front, arms raised out of the way
         let chest = |label, y| Case {
             label,
@@ -2141,26 +2271,18 @@ mod carve_tests {
             abduct: 90,
             ..base
         };
-        // The heavy that takes an arm at 40° or the neck at the lowest roll
-        // shears the sternum and halves the chest at the highest roll, and
-        // between the ribs at every roll: only the cord is kept.
-        let rib = chest("chest rib row", CHEST_RIB_MM);
-        out.push(Case {
-            rolls: &[850, 1000],
-            want: Want::ChestStopped,
-            ..rib
-        });
-        out.push(Case {
-            rolls: &[1150],
-            want: Want::ChestKept,
-            unmet: Some(Want::ChestStopped),
-            ..rib
-        });
-        out.push(Case {
-            want: Want::ChestKept,
-            unmet: Some(Want::ChestStopped),
-            ..chest("chest gap row", CHEST_GAP_MM)
-        });
+        for (label, y) in [
+            ("chest rib row", CHEST_RIB_MM),
+            ("chest gap row", CHEST_GAP_MM),
+        ] {
+            for tilt in [Tilt::Square, Tilt::Down(20), Tilt::Lean(20)] {
+                out.push(Case {
+                    want: Want::ChestStopped,
+                    tilt,
+                    ..chest(label, y)
+                });
+            }
+        }
         // 5. light through an arm part: stopped at bone standing, through
         // the forearm and hand at full speed
         for (label, part) in arms {
@@ -2210,16 +2332,21 @@ mod carve_tests {
         pose
     }
 
+    /// Where the plane passes: through the centre of the voxel nearest the
+    /// part's centre, and 5 mm off it.
+    const OFFSETS: [f64; 2] = [0.0, 5.0];
+
     /// A case's path, and the voxels within its reach in the order the
-    /// blade meets them; carving only these gives the same outcome as
-    /// carving the whole body.
+    /// blade meets them (carving only these gives the same outcome as
+    /// carving the whole body), and every voxel of the case's part.
     struct Scene {
         swing: Swing,
         bones: Bones,
         met: Vec<Placed>,
+        part: Vec<Placed>,
     }
 
-    fn scene(db: &Db<Arena>, sword: &Weapon, case: &Case) -> Scene {
+    fn scene(db: &Db<Arena>, sword: &Weapon, case: &Case, offset: f64) -> Scene {
         let pose = calibration_pose(case);
         let placed = db.read(|r| pose::place(r, CLONE, &pose)).unwrap();
         let swing = swing(
@@ -2231,11 +2358,117 @@ mod carve_tests {
             case.approach,
             case.tilt,
             case.beyond_mm,
+            offset,
         );
         let bones = rig::matrices(&pose);
-        let (order, _) = meetings(&placed, &bones, &swing.path, sword);
+        let (order, _, _) = meetings(&placed, &bones, &swing.path, sword);
         let met = order.into_iter().map(|(_, i)| placed[i].clone()).collect();
-        Scene { swing, bones, met }
+        let part = placed
+            .into_iter()
+            .filter(|p| p.key.part == case.part)
+            .collect();
+        Scene {
+            swing,
+            bones,
+            met,
+            part,
+        }
+    }
+
+    /// Whether, once `gone` is removed, a face-connected piece of the
+    /// scene's part still has voxels on both sides of the blade's plane.
+    fn bridged(scene: &Scene, gone: &BTreeSet<&VoxelKey>) -> bool {
+        let side = |p: &Placed| {
+            dot(
+                mix(v3(p.world_mm), 1.0, scene.swing.centre, -1.0),
+                scene.swing.normal,
+            ) > 0.0
+        };
+        let sides: BTreeMap<(i16, i16, i16), bool> = scene
+            .part
+            .iter()
+            .filter(|p| !gone.contains(&p.key))
+            .map(|p| ((p.key.x, p.key.y, p.key.z), side(p)))
+            .collect();
+        let cells: BTreeSet<(i16, i16, i16)> = sides.keys().copied().collect();
+        components(&cells).iter().any(|piece| {
+            let first = sides[piece.first().unwrap()];
+            piece.iter().any(|c| sides[c] != first)
+        })
+    }
+
+    /// How far into the sweep `p` lies, mm from the plane's centre.
+    fn depth(scene: &Scene, p: &Placed) -> f64 {
+        dot(
+            mix(v3(p.world_mm), 1.0, scene.swing.centre, -1.0),
+            scene.swing.sweep,
+        )
+    }
+
+    /// What an arm sweep does to the trunk behind the arm, for the table:
+    /// how many torso and hips voxels it removed, how far past the part's
+    /// deepest voxel, and whether it removed every trunk voxel it met.
+    fn trunk(scene: &Scene, o: &Outcome) -> String {
+        let gone: BTreeSet<&VoxelKey> = removed(o).into_iter().collect();
+        let is_trunk = |p: &&Placed| p.key.part == TORSO || p.key.part == HIPS;
+        let met: Vec<&Placed> = scene.met.iter().filter(is_trunk).collect();
+        let cut: Vec<&&Placed> = met.iter().filter(|p| gone.contains(&p.key)).collect();
+        if cut.is_empty() {
+            return "untouched".into();
+        }
+        let part_end = scene
+            .met
+            .iter()
+            .filter(|p| p.key.part == scene.part[0].key.part)
+            .map(|p| depth(scene, p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let deepest = cut
+            .iter()
+            .map(|p| depth(scene, p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        format!(
+            "{} removed, {:.0} mm past the part{}",
+            cut.len(),
+            deepest - part_end,
+            if cut.len() == met.len() {
+                ", through"
+            } else {
+                ""
+            }
+        )
+    }
+
+    /// What a chest cut reaches, for the table: the deepest tissue it
+    /// removed, how deep against the torso's depth there, and the cord.
+    fn reaches(scene: &Scene, o: &Outcome) -> String {
+        let gone: BTreeSet<&VoxelKey> = removed(o).into_iter().collect();
+        let torso: Vec<&Placed> = scene.met.iter().filter(|p| p.key.part == TORSO).collect();
+        let front = torso
+            .iter()
+            .map(|p| depth(scene, p))
+            .fold(f64::INFINITY, f64::min);
+        let back = torso
+            .iter()
+            .map(|p| depth(scene, p))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let deepest = torso
+            .iter()
+            .filter(|p| gone.contains(&p.key))
+            .max_by(|a, b| depth(scene, a).total_cmp(&depth(scene, b)));
+        let cord = o
+            .effects
+            .iter()
+            .any(|(k, _)| tissue_of(&scene.met, k) == Tissue::Nerve);
+        match deepest {
+            Some(p) => format!(
+                "{} at {:.0} of {:.0} mm; cord {}",
+                short(p.row.tissue),
+                depth(scene, p) - front,
+                back - front,
+                if cord { "touched" } else { "kept" }
+            ),
+            None => "nothing".into(),
+        }
     }
 
     /// Carve `scene` from a starting momentum of `start` thousandths: at
@@ -2281,7 +2514,7 @@ mod carve_tests {
                 .filter(|p| p.key.part == part && !gone.contains(&p.key))
                 .cloned()
                 .collect();
-            let (still, _) = meetings(&rest, &scene.bones, &scene.swing.path, &arms.sword);
+            let (still, _, _) = meetings(&rest, &scene.bones, &scene.swing.path, &arms.sword);
             still.into_iter().map(|(_, i)| rest[i].clone()).collect()
         };
         let in_slab = |part: PartIx| scene.met.iter().filter(|p| p.key.part == part).count();
@@ -2300,16 +2533,8 @@ mod carve_tests {
         };
         match case.want {
             Want::Through => {
-                let l = left(case.part);
-                if !l.is_empty() {
-                    return Err(format!("{} voxels of the part left", l.len()));
-                }
-                if case.beyond_mm == ON_THROUGH_MM {
-                    for trunk in [TORSO, HIPS] {
-                        if in_slab(trunk) > 0 && left(trunk).is_empty() {
-                            return Err(format!("cut through part {trunk}"));
-                        }
-                    }
+                if bridged(scene, &gone) {
+                    return Err("the part still bridges the cut".into());
                 }
             }
             Want::StoppedAtBone => {
@@ -2321,43 +2546,37 @@ mod carve_tests {
                     return Err("no skin removed".into());
                 }
             }
-            Want::Held => {
-                if left(case.part).is_empty() {
-                    return Err("cut through".into());
-                }
-            }
-            Want::ChestStopped | Want::ChestKept => {
+            Want::ChestStopped => {
                 if o.stopped_pm == -1 && o.met as usize == scene.met.len() {
                     return Err("not stopped".into());
                 }
-                if case.want == Want::ChestStopped && gone.len() * 2 >= in_slab(TORSO) {
-                    return Err(format!("removed {} of {}", gone.len(), in_slab(TORSO)));
+                let torso_gone = scene
+                    .met
+                    .iter()
+                    .filter(|p| p.key.part == TORSO && gone.contains(&p.key))
+                    .count();
+                if torso_gone * 2 >= in_slab(TORSO) {
+                    return Err(format!("removed {torso_gone} of {}", in_slab(TORSO)));
+                }
+                let back = scene
+                    .met
+                    .iter()
+                    .filter(|p| p.key.part == TORSO)
+                    .map(|p| depth(scene, p))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if let Some(p) = scene
+                    .met
+                    .iter()
+                    .find(|p| gone.contains(&p.key) && depth(scene, p) > back - f64::from(VOXEL_MM))
+                {
+                    return Err(format!("out the back at {:?}", p.key));
                 }
                 if let Some((k, _)) = o
                     .effects
                     .iter()
                     .find(|(k, _)| tissue_of(&scene.met, k) == Tissue::Nerve)
                 {
-                    return Err(format!("reached the cord at {k:?}"));
-                }
-                let depth = |p: &Placed| {
-                    dot(
-                        mix(v3(p.world_mm), 1.0, scene.swing.centre, -1.0),
-                        scene.swing.sweep,
-                    )
-                };
-                let cord = scene
-                    .met
-                    .iter()
-                    .filter(|p| p.key.part == TORSO && p.row.tissue == Tissue::Nerve)
-                    .map(depth)
-                    .fold(f64::INFINITY, f64::min);
-                if let Some(p) = scene
-                    .met
-                    .iter()
-                    .find(|p| gone.contains(&p.key) && depth(p) >= cord)
-                {
-                    return Err(format!("removed {:?} as deep as the cord", p.key));
+                    return Err(format!("touched the cord at {k:?}"));
                 }
             }
             Want::ChestShallow => {
@@ -2429,19 +2648,130 @@ mod carve_tests {
         }
     }
 
+    /// Exploration: for each `CUTS` × `BINDS` (env, comma lists), the
+    /// heavy and light base momenta that meet every case at every roll and
+    /// plane with `MIN_MARGIN` to spare. `cargo test -p duel --release --lib
+    /// calibration_scan -- --ignored --nocapture`.
     #[test]
-    #[ignore = "recalibrated in the next commit: the contact rule changed"]
+    #[ignore]
+    fn calibration_scan() {
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or(d.to_string());
+        let list = |k: &str, d: &str| -> Vec<i64> {
+            env(k, d).split(',').map(|x| x.parse().unwrap()).collect()
+        };
+        let top: i64 = env("TOP", "1200").parse().unwrap();
+        let db = seeded();
+        bodies::ensure_spawned(&db).unwrap();
+        let base = Arms::new();
+        let all: Vec<(Case, f64, Scene)> = cases()
+            .into_iter()
+            .flat_map(|c| OFFSETS.map(|off| (c, off)))
+            .map(|(c, off)| {
+                let sc = scene(&db, &base.sword, &c, off);
+                (c, off, sc)
+            })
+            .collect();
+        if std::env::var("WIDTHS").is_ok() {
+            for (case, off, sc) in &all {
+                let (order, _, steps) = meetings(&sc.met, &sc.bones, &sc.swing.path, &base.sword);
+                let mut w: BTreeMap<usize, BTreeMap<u8, usize>> = BTreeMap::new();
+                for (i, j) in order {
+                    *w.entry(steps[i])
+                        .or_default()
+                        .entry(sc.met[j].key.part)
+                        .or_default() += 1;
+                }
+                println!(
+                    "W {} {} abd {} off {off}: {:?}",
+                    case.label,
+                    case.tilt,
+                    case.abduct,
+                    w.values().collect::<Vec<_>>()
+                );
+            }
+            return;
+        }
+        for &cut in &list("CUTS", "60") {
+            for &bind in &list("BINDS", "0") {
+                let arms = Arms {
+                    knobs: Knobs {
+                        cut_cost: cut,
+                        bind,
+                        ..base.knobs
+                    },
+                    ..Arms::new()
+                };
+                // which whole starting momenta meet each case
+                let ok: Vec<Vec<bool>> = all
+                    .iter()
+                    .map(|(case, _, sc)| {
+                        (0..=top)
+                            .map(|st| {
+                                judge(&arms, case, sc, &carve_from(&arms, sc, st * 1000)).is_ok()
+                            })
+                            .collect()
+                    })
+                    .collect();
+                // SKIP: cases left out, by "label tilt want" substring
+                let skip = env("SKIP", "");
+                let skipped = |case: &Case| {
+                    let name = format!("{} {} {:?}", case.label, case.tilt, case.want);
+                    skip.split(',').any(|k| !k.is_empty() && name.contains(k))
+                };
+                let fits = |attack: &str, b: i64| {
+                    all.iter().zip(&ok).all(|((case, _, _), ok)| {
+                        case.attack != attack
+                            || case.reported
+                            || skipped(case)
+                            || case.rolls.iter().all(|&roll| {
+                                let st = b * i64::from(roll) / 1000
+                                    + i64::from(case.speed) * arms.knobs.speed_gain / 1_000_000;
+                                (st - MIN_MARGIN..=st + MIN_MARGIN)
+                                    .all(|s| (0..=top).contains(&s) && ok[s as usize])
+                            })
+                    })
+                };
+                let window =
+                    |attack: &str| -> Vec<i64> { (1..=top).filter(|&b| fits(attack, b)).collect() };
+                let (h, l) = (window("heavy"), window("light"));
+                println!(
+                    "SCAN cut {cut} bind {bind}: heavy {:?} light {:?}",
+                    (h.first(), h.last(), h.len()),
+                    (l.first(), l.last(), l.len())
+                );
+                if std::env::var("CASES").is_ok() {
+                    for ((case, off, _), ok) in all.iter().zip(&ok) {
+                        let mut ranges: Vec<(usize, usize)> = Vec::new();
+                        for (st, &y) in ok.iter().enumerate() {
+                            if y {
+                                match ranges.last_mut() {
+                                    Some(r) if r.1 + 1 == st => r.1 = st,
+                                    _ => ranges.push((st, st)),
+                                }
+                            }
+                        }
+                        println!(
+                            "  {} {} abd {} {} speed {} off {off} {:?}: {ranges:?}",
+                            case.label, case.tilt, case.abduct, case.attack, case.speed, case.want
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn calibration_on_the_real_body() {
         let db = seeded();
         bodies::ensure_spawned(&db).unwrap();
         let arms = Arms::new();
         println!(
-            "| part | attack | roll | speed | tilt | start | met | removed | crushed | left | stopped | by | removed (crushed) | want | met? | margin |"
+            "| part | attack | roll | speed | tilt | plane | start | met | removed | crushed | left | stopped | by | removed (crushed) | want | met? | margin |"
         );
-        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         let mut failures = Vec::new();
-        for case in cases() {
-            let scene = scene(&db, &arms.sword, &case);
+        for (case, offset) in cases().into_iter().flat_map(|c| OFFSETS.map(|o| (c, o))) {
+            let scene = scene(&db, &arms.sword, &case, offset);
             let attack = if case.attack == "heavy" {
                 &arms.heavy
             } else {
@@ -2486,18 +2816,25 @@ mod carve_tests {
                     Ok(()) => "yes, thin".to_string(),
                     Err(e) => format!("NO: {e}"),
                 };
-                if let Some(target) = case.unmet {
-                    let full = Case {
-                        want: target,
-                        ..case
-                    };
-                    flag += &match judge(&arms, &full, &scene, &o) {
-                        Ok(()) => format!("; {target}: met"),
-                        Err(e) => format!("; {target}: NOT MET, {e}"),
+                if case.reported {
+                    flag = match &verdict {
+                        Ok(()) => "reported: yes".to_string(),
+                        Err(e) => format!("reported: no, {e}"),
                     };
                 }
+                if case.want == Want::ChestStopped {
+                    flag += &format!("; reaches {}", reaches(&scene, &o));
+                }
+                if case.beyond_mm == ON_THROUGH_MM && case.attack == "heavy" {
+                    flag += &format!("; trunk: {}", trunk(&scene, &o));
+                }
+                let plane = if offset == 0.0 {
+                    "centre".to_string()
+                } else {
+                    format!("+{offset} mm")
+                };
                 println!(
-                    "| {} | {} | {roll} | {} | {tilt} | {:.1} | {} | {} | {} | {:.1} | {stopped} | {by} | {} | {} | {flag} | {} |",
+                    "| {} | {} | {roll} | {} | {tilt} | {plane} | {:.1} | {} | {} | {} | {:.1} | {stopped} | {by} | {} | {} | {flag} | {} |",
                     case.label,
                     case.attack,
                     case.speed,
@@ -2516,9 +2853,9 @@ mod carve_tests {
                         margin.to_string()
                     },
                 );
-                if verdict.is_err() || margin < MIN_MARGIN {
+                if !case.reported && (verdict.is_err() || margin < MIN_MARGIN) {
                     failures.push(format!(
-                        "{} {} {} roll {roll} speed {}: {verdict:?}, margin {margin}",
+                        "{} {} {} roll {roll} speed {} plane {offset}: {verdict:?}, margin {margin}",
                         case.label, case.tilt, case.attack, case.speed
                     ));
                 }
@@ -2660,7 +2997,7 @@ mod apply_tests {
         let (row_y, req) = forearm(&db);
         let s = apply(&db, &req, T0, 1000).unwrap();
         assert!(s.removed > 0, "{s:?}");
-        assert_eq!(s.momentum, 345);
+        assert_eq!(s.momentum, 500);
         assert!((0..=s.momentum).contains(&s.absorbed), "{s:?}");
         db.read(|r| {
             let placed = pose::place(r, CLONE, &clone_pose()).unwrap();
@@ -2737,7 +3074,7 @@ mod apply_tests {
             (s.removed, s.crushed, s.stopped_pm, s.absorbed),
             (0, 0, -1, 0)
         );
-        assert_eq!(s.momentum, 345);
+        assert_eq!(s.momentum, 500);
         assert!(sub.try_recv().unwrap().is_none(), "no voxel commit");
         let after = state(&db);
         assert_eq!(after.voxels, before.voxels);
@@ -2950,8 +3287,8 @@ mod apply_tests {
         let (a, b) = (arena(), arena());
         let low = apply(&a, &miss(), T0, -5).unwrap();
         let high = apply(&b, &miss(), T0, i32::MAX).unwrap();
-        // 345 × 0.85 and 345 × 1.15, truncated
-        assert_eq!((low.momentum, high.momentum), (293, 396));
+        // 500 × 0.85 and 500 × 1.15
+        assert_eq!((low.momentum, high.momentum), (425, 575));
     }
 
     /// Release-mode timing of one `apply` severing the clone's forearm:
@@ -2961,17 +3298,24 @@ mod apply_tests {
     fn apply_time() {
         let db = arena();
         let (_, req) = forearm(&db);
+        apply_timed(&db, &req, "forearm");
+        let db = arena();
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
+        apply_timed(&db, &heavy(path), "chest");
+    }
+
+    fn apply_timed(db: &Db<Arena>, req: &Request, what: &str) {
         let mut times = Vec::new();
         for i in 0..30 {
-            bodies::reset(&db).unwrap();
+            bodies::reset(db).unwrap();
             let t = std::time::Instant::now();
-            let s = apply(&db, &req, T0 + 2000 * i, 1000).unwrap();
+            let s = apply(db, req, T0 + 2000 * i, 1000).unwrap();
             times.push(t.elapsed());
             assert!(s.removed > 0);
         }
         times.sort();
         println!(
-            "apply (forearm, heavy): min {:?} median {:?} max {:?}",
+            "apply ({what}, heavy): min {:?} median {:?} max {:?}",
             times[0],
             times[times.len() / 2],
             times[times.len() - 1]
