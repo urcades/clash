@@ -4,6 +4,8 @@
 pub mod anatomy;
 pub mod arms;
 pub mod bodies;
+pub mod pose;
+pub mod rig;
 pub mod schema;
 pub mod sculpt;
 pub mod tuning;

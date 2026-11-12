@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { load } from "./load.mjs";
 
 load(["mat.js", "rig.js", "motion.js", "movement.js"]);
@@ -334,4 +335,34 @@ test("rest_origins_let_blended_voxels_keep_their_rest_place", () => {
   close(skinned(bent, rest, ix("lower-left-arm"), ix("upper-left-arm"), w, below),
     lower.map((v, k) => (1 - w) * v + w * upper[k]), 1e-5, "off-axis blend");
   assert.ok(Math.hypot(...lower.map((v, k) => v - upper[k])) > 0.05, "the two bones disagree here");
+});
+
+// --- the contract with the server's port (game/src/rig.rs) ---
+
+test("matches_the_server_rig", () => {
+  const url = new URL("../../tests/fixtures/poses.json", import.meta.url);
+  const fx = JSON.parse(fs.readFileSync(url, "utf8"));
+  const srv = Rig.build(fx.anatomy, fx.voxel_mm);
+  // the server lists a pose's angles joint by joint in this order
+  assert.equal(fx.joint_order.length, Object.keys(srv.joints).length);
+  for (const [key, count] of fx.joint_order) assert.equal(srv.joints[key].dofs.length, count, key);
+  const worst = [0, 0]; // translation (mm), rotation
+  for (const { pose, matrices } of fx.cases) {
+    assert.equal(pose.length, 40);
+    const root = { pos: pose.slice(0, 3).map((v) => v / 1000), yaw: pose[3] / 1000 };
+    const a = Rig.zero(srv);
+    a.lift = pose[4] / 1000;
+    let n = 5;
+    for (const [key, count] of fx.joint_order) for (let k = 0; k < count; k++) a[key][k] = pose[n++] / 100;
+    const m = Rig.matrices(srv, root, a);
+    assert.equal(matrices.length, srv.bones.length);
+    matrices.forEach((want, b) => want.forEach((w, e) => {
+      const translation = e >= 12 && e < 15;
+      const got = translation ? m[16 * b + e] * 1000 : m[16 * b + e];
+      const err = Math.abs(got - w);
+      worst[translation ? 0 : 1] = Math.max(worst[translation ? 0 : 1], err);
+      assert.ok(err <= (translation ? 0.02 : 1e-4), `pose ${pose.slice(0, 5)}: bone ${srv.bones[b].id} [${e}] ${got} vs ${w}`);
+    }));
+  }
+  console.log(`rig contract: largest difference ${worst[0]} mm (translation), ${worst[1]} (rotation)`);
 });
