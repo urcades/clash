@@ -261,6 +261,8 @@ pub fn anatomy_json() -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
     use crate::voxels::{VOXEL_MM, fill};
 
     #[test]
@@ -339,24 +341,28 @@ mod tests {
         }
     }
 
+    /// The body-space origin of a part in the rest pose: its pivots summed
+    /// up the rig.
+    fn origin(ix: PartIx) -> [i32; 3] {
+        let p = &PARTS[ix as usize];
+        let up = p.rig_parent.map_or([0; 3], origin);
+        [0, 1, 2].map(|a| p.pivot[a] + up[a])
+    }
+
+    /// A part's voxel centres in body-space millimetres, rest pose.
+    fn placed(ix: PartIx) -> Vec<[i32; 3]> {
+        let o = origin(ix);
+        fill(&PARTS[ix as usize])
+            .iter()
+            .map(|((x, y, z), _)| {
+                let v = [*x, *y, *z].map(i32::from);
+                [0, 1, 2].map(|a| o[a] + v[a] * VOXEL_MM)
+            })
+            .collect()
+    }
+
     #[test]
     fn parts_touch_at_joints() {
-        // the body-space origin of a part: its pivots summed up the rig
-        fn origin(ix: PartIx) -> [i32; 3] {
-            let p = &PARTS[ix as usize];
-            let up = p.rig_parent.map_or([0; 3], origin);
-            [0, 1, 2].map(|a| p.pivot[a] + up[a])
-        }
-        let placed = |ix: PartIx| -> Vec<[i32; 3]> {
-            let o = origin(ix);
-            fill(&PARTS[ix as usize])
-                .iter()
-                .map(|((x, y, z), _)| {
-                    let v = [*x, *y, *z].map(i32::from);
-                    [0, 1, 2].map(|a| o[a] + v[a] * VOXEL_MM)
-                })
-                .collect()
-        };
         for (ix, p) in PARTS.iter().enumerate() {
             let Some(parent) = p.rig_parent else { continue };
             let child = placed(ix as PartIx);
@@ -371,6 +377,61 @@ mod tests {
                 "{} does not touch {}",
                 p.id, PARTS[parent as usize].id
             );
+        }
+    }
+
+    /// The axis along which each joint closes, by child part. In the rest
+    /// pose every joint is a vertical stack (limbs hang from their pivots;
+    /// torso, neck and head rise from theirs), so it is y for all of them.
+    /// A shoulder checked along x instead would also flag the slot between
+    /// a round arm and the flat side of the torso below the armpit.
+    fn joint_axis(_child: &str) -> usize {
+        1
+    }
+
+    /// The one documented exception: the head's lowest layer is a rounded
+    /// plus shape, leaving a 5 mm slit over this many edge columns of the
+    /// neck's square top. It is not see-through: the head's centre voxels
+    /// sit behind it.
+    const HEAD_ON_NECK_SLIT: (&str, i32, usize) = ("head", 5, 8);
+
+    #[test]
+    fn joints_have_no_air_gap() {
+        for (ix, p) in PARTS.iter().enumerate() {
+            let Some(parent) = p.rig_parent else { continue };
+            let axis = joint_axis(p.id);
+            let across = [0, 1, 2].map(|a| a != axis);
+            let column = |v: &[i32; 3]| [0, 1, 2].map(|a| if across[a] { v[a] } else { 0 });
+            // gap between the nearest cube faces, per pair of overlapping columns
+            let mut gaps: BTreeMap<([i32; 3], [i32; 3]), i32> = BTreeMap::new();
+            let parent_voxels = placed(parent);
+            for c in placed(ix as PartIx) {
+                for q in &parent_voxels {
+                    if (0..3).all(|a| !across[a] || (c[a] - q[a]).abs() < VOXEL_MM) {
+                        let gap = (c[axis] - q[axis]).abs() - VOXEL_MM;
+                        let g = gaps.entry((column(&c), column(q))).or_insert(gap);
+                        *g = (*g).min(gap);
+                    }
+                }
+            }
+            assert!(!gaps.is_empty(), "{} has no column over its parent", p.id);
+            let open: Vec<i32> = gaps.values().copied().filter(|&g| g > 0).collect();
+            let (allowed_part, allowed_mm, allowed_columns) = HEAD_ON_NECK_SLIT;
+            if p.id == allowed_part {
+                assert!(
+                    open.iter().all(|&g| g <= allowed_mm),
+                    "{}: gaps {open:?}",
+                    p.id
+                );
+                assert_eq!(open.len(), allowed_columns, "{}: gaps {open:?}", p.id);
+            } else {
+                assert!(
+                    open.is_empty(),
+                    "{} -> {}: air gaps {open:?} mm",
+                    p.id,
+                    PARTS[parent as usize].id
+                );
+            }
         }
     }
 
