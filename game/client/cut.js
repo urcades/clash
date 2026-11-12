@@ -1,0 +1,238 @@
+// A cut, on the browser's side: whether the blade has reached the target,
+// the `strike` line that asks the server to carve it, where the target's
+// voxels are (rigid bones, as the server places them), the queue that
+// reveals the server's changes as the blade passes them, and the target's
+// flinch. Pure functions of their arguments; the caller keeps the state.
+//
+// A blade is { base, tip } in world metres (Attack.blade). Rigid bones: a
+// voxel moves with its part's bone, or with the shin for a leg voxel below
+// the knee (Rig.skin's splits); its centre is its cell × the voxel size in
+// that bone's frame. The browser draws blended joints, which may differ by
+// a few centimetres: the accepted tolerance.
+window.Cut = (() => {
+  // The server's joints and their dof counts, in the order a pose's angles
+  // follow (game/src/rig.rs JOINT_ORDER); the client's angle sets use the
+  // same keys and dof order.
+  const JOINT_ORDER = [
+    ["torso", 3], ["neck", 3], ["head", 3],
+    ["upper-left-arm", 3], ["lower-left-arm", 1], ["left-hand", 2], ["left-fingers", 1],
+    ["upper-right-arm", 3], ["lower-right-arm", 1], ["right-hand", 2], ["right-fingers", 1],
+    ["left-leg", 3], ["left-foot", 2], ["right-leg", 3], ["right-foot", 2],
+    ["left-knee", 1], ["right-knee", 1],
+  ];
+  const MAX_SAMPLES = 64;
+  const MAX_SUBSTEPS = 32; // per frame, between two blade positions
+  const FLINCH_CAP = 15, FLINCH_PER_MOMENTUM = 0.1, FLINCH_MS = 300; // degrees, degrees per unit absorbed, ms
+  const TWO_PI = 2 * Math.PI;
+
+  // Whether the segment a→b is within `reach` of any point in the flat
+  // array `points` (x, y, z, x, y, z, ...).
+  function near(a, b, points, reach) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const len2 = dx * dx + dy * dy + dz * dz, r2 = reach * reach;
+    // the segment's box, grown by reach: most points fail this cheaply
+    const x0 = Math.min(a[0], b[0]) - reach, x1 = Math.max(a[0], b[0]) + reach;
+    const y0 = Math.min(a[1], b[1]) - reach, y1 = Math.max(a[1], b[1]) + reach;
+    const z0 = Math.min(a[2], b[2]) - reach, z1 = Math.max(a[2], b[2]) + reach;
+    for (let i = 0; i + 2 < points.length; i += 3) {
+      const px = points[i], py = points[i + 1], pz = points[i + 2];
+      if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) continue;
+      const qx = px - a[0], qy = py - a[1], qz = pz - a[2];
+      let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz;
+      if (ex * ex + ey * ey + ez * ez < r2) return true;
+    }
+    return false;
+  }
+
+  // Whether `blade` is within `reach` (metres: the blade's half thickness
+  // plus half a voxel) of any of `targetPoints`, the flat world positions of
+  // the target's voxel centres this frame.
+  const touches = (blade, targetPoints, reach) => near(blade.base, blade.tip, targetPoints, reach);
+
+  const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  // How many even steps take the blade from `from` to `to` without either
+  // end moving more than `step`.
+  const steps = (from, to, step) =>
+    Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(Math.max(dist(from.base, to.base), dist(from.tip, to.tip)) / Math.max(step, 1e-6))));
+
+  // The first point between last frame's blade `from` and this frame's
+  // `to`, as a fraction (0..1] of the way, at which the blade touches the
+  // target (moving linearly, in steps no longer than `reach`, so it never
+  // passes a voxel); −1 if it does not. With `from` null, `to` alone: 1 or −1.
+  function firstTouch(from, to, targetPoints, reach) {
+    if (!from) return touches(to, targetPoints, reach) ? 1 : -1;
+    const n = steps(from, to, reach);
+    for (let i = 1; i <= n; i++) {
+      const f = i / n;
+      if (near(mix(from.base, to.base, f), mix(from.tip, to.tip, f), targetPoints, reach)) return f;
+    }
+    return -1;
+  }
+
+  const int = (x, what) => {
+    if (!Number.isFinite(x)) throw new Error(`strike: ${what} is not a finite number`);
+    const r = Math.round(x);
+    return r === 0 ? 0 : r; // never "-0"
+  };
+  // Radians to the same heading in (−π, π].
+  const wrapYaw = (a) => a - TWO_PI * Math.ceil((a - Math.PI) / TWO_PI);
+
+  // The `strike` line: `strike <attacker> <target> <weapon> <attack>
+  // <variant> <speed mm/s> <pose> <n> <samples>`. `ids` = { attacker,
+  // target }; `speed` in m/s (toward the target; never sent negative);
+  // `targetPose` = { pos (metres), yaw (radians), angles (an angle set,
+  // degrees, with `lift` in metres) }: sent as position mm ×3, yaw mrad
+  // wrapped to (−π, π], lift mm, then every angle in JOINT_ORDER in
+  // centidegrees (a joint the angle set lacks is sent as 0; keys the server
+  // does not know are not sent). `samples` are blades (world metres), sent
+  // as base and tip in mm; more than 64 are thinned to 64 evenly spread
+  // ones, keeping the first and last. Throws on a non-finite number.
+  function request(ids, weaponId, kind, variant, speed, targetPose, samples) {
+    const words = ["strike", int(ids.attacker, "attacker"), int(ids.target, "target"), weaponId, kind, variant,
+      Math.max(0, int(speed * 1000, "speed"))];
+    const { pos, yaw, angles } = targetPose;
+    for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
+    words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"));
+    for (const [key, count] of JOINT_ORDER) {
+      const v = angles[key];
+      for (let d = 0; d < count; d++) words.push(v && d < v.length ? int(v[d] * 100, `${key} angle`) : 0);
+    }
+    let path = samples;
+    if (path.length > MAX_SAMPLES) {
+      path = Array.from({ length: MAX_SAMPLES }, (_, i) => samples[Math.round((i * (samples.length - 1)) / (MAX_SAMPLES - 1))]);
+    }
+    words.push(path.length);
+    for (const s of path) for (const end of [s.base, s.tip]) for (let k = 0; k < 3; k++) words.push(int(end[k] * 1000, "blade"));
+    return words.join(" ");
+  }
+
+  // The bone a voxel at part-local cell y of `part` moves with.
+  function boneOf(part, y, skin) {
+    if (skin) for (const sp of skin.splits) if (part === sp.part && y < sp.below) return sp.bone;
+    return part;
+  }
+
+  // What placing a voxel set needs, made once per change of the set: per
+  // voxel its bone and its centre in that bone's frame (metres), in the
+  // set's order. `skin` is Rig.skin's; `voxelMetres` the voxel size.
+  function rigid(set, skin, voxelMetres) {
+    const voxels = Array.from(set.voxels.values()), n = voxels.length;
+    const bone = new Uint16Array(n), local = new Float32Array(3 * n);
+    voxels.forEach((v, i) => {
+      bone[i] = boneOf(v.part, v.y, skin);
+      local[3 * i] = v.x * voxelMetres; local[3 * i + 1] = v.y * voxelMetres; local[3 * i + 2] = v.z * voxelMetres;
+    });
+    return { count: n, bone, local, world: new Float32Array(3 * n) };
+  }
+
+  // The world positions of `body`'s voxels (from `rigid`) for bone matrices
+  // `bones` (Rig.matrices), as a flat array (body.world, reused). A voxel
+  // whose bone has no matrix is put at infinity.
+  function place(body, bones) {
+    const { count, bone, local, world } = body, nb = bones.length / 16;
+    for (let i = 0; i < count; i++) {
+      const b = bone[i], j = 3 * i;
+      if (b >= nb) { world[j] = world[j + 1] = world[j + 2] = Infinity; continue; }
+      const o = 16 * b, x = local[j], y = local[j + 1], z = local[j + 2];
+      world[j] = bones[o] * x + bones[o + 4] * y + bones[o + 8] * z + bones[o + 12];
+      world[j + 1] = bones[o + 1] * x + bones[o + 5] * y + bones[o + 9] * z + bones[o + 13];
+      world[j + 2] = bones[o + 2] * x + bones[o + 6] * y + bones[o + 10] * z + bones[o + 14];
+    }
+    return world;
+  }
+
+  // The world position of one voxel (or change) { part, x, y, z }, or null
+  // if its bone has no matrix.
+  function point(v, bones, skin, voxelMetres) {
+    const b = boneOf(v.part, v.y, skin);
+    if (!(b >= 0 && 16 * b + 16 <= bones.length)) return null;
+    const o = 16 * b, x = v.x * voxelMetres, y = v.y * voxelMetres, z = v.z * voxelMetres;
+    return [0, 1, 2].map((r) => bones[o + r] * x + bones[o + 4 + r] * y + bones[o + 8 + r] * z + bones[o + 12 + r]);
+  }
+
+  // The reveal queue: the target's removals and crushes, held while a
+  // swing runs and handed back as the blade reaches each one's voxel. It
+  // keeps the blade's trail (every position given to `release`, with steps
+  // between), so a change that arrives after the blade went by is handed
+  // back at once.
+  const pending = () => ({ held: [], trail: [], last: null });
+
+  function hold(q, changes) {
+    for (const change of changes) q.held.push({ change, checked: 0 });
+  }
+
+  // Adds `blade` (or nothing, if null) to the trail, then returns the held
+  // changes whose voxel the trail has come within `reach` of. `pointOf(change)`
+  // gives a change's voxel in world metres, or null (kept until `flush`).
+  function release(q, blade, pointOf, reach) {
+    if (blade) {
+      if (!q.last) q.trail.push([blade.base, blade.tip]);
+      else {
+        const n = steps(q.last, blade, reach);
+        for (let i = 1; i <= n; i++) q.trail.push([mix(q.last.base, blade.base, i / n), mix(q.last.tip, blade.tip, i / n)]);
+      }
+      q.last = { base: blade.base.slice(), tip: blade.tip.slice() };
+    }
+    const out = [], keep = [];
+    for (const h of q.held) {
+      const p = pointOf(h.change);
+      let reached = false;
+      if (p) {
+        for (let i = h.checked; i < q.trail.length && !reached; i++) reached = near(q.trail[i][0], q.trail[i][1], p, reach);
+        h.checked = q.trail.length;
+      }
+      (reached ? out : keep).push(reached ? h.change : h);
+    }
+    q.held = keep;
+    return out;
+  }
+
+  // Every change still held, in the order they came; the queue is then empty.
+  function flush(q) {
+    const out = q.held.map((h) => h.change);
+    q.held = [];
+    return out;
+  }
+
+  // Forgets every held change and the trail.
+  function drop(q) {
+    q.held = [];
+    q.trail = [];
+    q.last = null;
+  }
+
+  // A flinch for a blow that took `absorbed` momentum, the blade travelling
+  // along `travel` (world, horizontal part used) into a body facing `yaw`,
+  // at `t` (ms): the waist bends away from the blow (with it), by
+  // FLINCH_PER_MOMENTUM degrees per unit absorbed, at most FLINCH_CAP; null
+  // for none.
+  function flinch(absorbed, travel, yaw, t) {
+    const len = Math.hypot(travel[0], travel[2]);
+    const amount = Math.min(FLINCH_CAP, Math.max(0, absorbed) * FLINCH_PER_MOMENTUM);
+    if (!(len > 0) || !(amount > 0)) return null;
+    // travel in the body frame: +x the body's left, +z its front
+    const sy = Math.sin(yaw), cy = Math.cos(yaw);
+    const left = (-cy * travel[0] + sy * travel[2]) / len, front = (-sy * travel[0] - cy * travel[2]) / len;
+    // waist bend (+ tips the chest to the front) and side (+ tips it to the
+    // body's right), so the chest moves along the travel
+    return { t0: t, bend: amount * front, side: -amount * left };
+  }
+
+  // Adds flinch `f` at `t` (ms) to the angle set `angles` (after
+  // Motion.angles, before Rig.clamp), in place; it fades to nothing over
+  // FLINCH_MS. Returns `angles`.
+  function lean(f, t, angles) {
+    if (!f || !angles.torso) return angles;
+    const e = (t - f.t0) / FLINCH_MS;
+    if (e < 0 || e >= 1) return angles;
+    const k = (1 - e) * (1 - e);
+    angles.torso[1] += f.bend * k;
+    angles.torso[2] += f.side * k;
+    return angles;
+  }
+
+  return { JOINT_ORDER, touches, firstTouch, request, rigid, place, point, pending, hold, release, flush, drop, flinch, lean };
+})();

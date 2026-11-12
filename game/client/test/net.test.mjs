@@ -68,3 +68,18 @@ test("decodes_arms", () => {
     assert.equal(Net.decode(bad), null, bad);
   }
 });
+
+test("decodes_struck_and_caps", () => {
+  assert.deepEqual(Net.decode("struck\n7 120 14 430 172 160"), {
+    type: "struck", id: 7, removed: 120, crushed: 14, stoppedPm: 430, momentum: 172, absorbed: 160,
+  });
+  assert.equal(Net.decode("struck\n7 120 14 -1 172 160").stoppedPm, -1);
+  for (const bad of ["struck\n7 120 14 430 172", "struck\n7 120 14 430 172 x", "struck\n", "struck\n1.5 2 3 4 5 6"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+  assert.deepEqual(Net.decode("caps\n2 65535 63"), { type: "caps", bodies: new Map([[2, { parts: 65535, caps: 63 }]]) });
+  const two = Net.decode("caps\n1 65535 63\n2 65503 62\n");
+  assert.deepEqual(two.bodies, new Map([[1, { parts: 65535, caps: 63 }], [2, { parts: 65503, caps: 62 }]]));
+  // a malformed line is skipped
+  assert.deepEqual(Net.decode("caps\n1 2\n3 4 5").bodies, new Map([[3, { parts: 4, caps: 5 }]]));
+});

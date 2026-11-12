@@ -1,11 +1,21 @@
 // The WebSocket protocol. Text frames are `<kind>\n<body>`: `anatomy` (JSON),
 // `scale` (millimetres per voxel), `tuning` (`<key> <value>` lines), `arms`
 // (JSON: `{"weapons": {id: row}, "attacks": {"weapon/attack": row}}`),
-// `error`. Binary frames are little-endian: kind u8 (1 snapshot, 2
+// `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
+// <momentum> <absorbed>`), `caps` (one `<body> <part_works bits> <caps
+// bits>` line per body), `error`. Binary frames are little-endian: kind u8 (1 snapshot, 2
 // changes), body u32, count u32, then `count` voxels of 6 bytes: part u8,
 // x i8, y i8, z i8, tissue u8, state u8 (255 removed).
 window.Net = (() => {
   const HEADER = 9, VOXEL = 6, REMOVED = 255;
+
+  // The whitespace-separated integers of `text`, or null if any word is not one.
+  function ints(text) {
+    const words = text.trim().split(/\s+/);
+    if (words[0] === "") return null;
+    const out = words.map(Number);
+    return out.every(Number.isSafeInteger) && words.every((w) => /^-?\d+$/.test(w)) ? out : null;
+  }
 
   function decodeText(text) {
     const cut = text.indexOf("\n");
@@ -34,6 +44,20 @@ window.Net = (() => {
       return { type: "arms", weapons: arms.weapons, attacks: arms.attacks };
     }
     if (kind === "error") return { type: "error", message: rest };
+    if (kind === "struck") {
+      const n = ints(rest);
+      if (!n || n.length !== 6) return null;
+      const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
+      return { type: "struck", id, removed, crushed, stoppedPm, momentum, absorbed };
+    }
+    if (kind === "caps") {
+      const bodies = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 3) bodies.set(n[0], { parts: n[1], caps: n[2] });
+      }
+      return { type: "caps", bodies };
+    }
     return null;
   }
 
