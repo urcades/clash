@@ -1,0 +1,322 @@
+// Player movement: Source's player physics (the Source SDK 2013
+// gamemovement, re-implemented) on a fixed tick, plus a double-tap boost
+// dash. Lifted from the "blocks" game's movement.js
+// (flowerpanel-gallery/demos/blocks/src/blocks/movement.js) and trimmed: the
+// physics and constants below are that file's, unchanged; ducking, wall
+// running and jumping, auto-climb, sliding, the Shift air dash, moving
+// platforms and water are left out.
+//
+// Units. Source measures in units, its standing hull 32 × 72 with the eye at
+// 64; here the player is 1.8 blocks tall with the eye at 1.62 (a block is a
+// metre). A block is 40 units (`UNITS`), and every Source value below is
+// written in units and converted once: the hull is 0.8 × 1.8 blocks,
+// gravity 27.5 blocks/s², running 8 blocks/s.
+//
+// What's ported, function by function:
+//   CategorizePosition: on the ground if a probe 2 units under the hull
+//     meets something and you're not rising faster than 140 u/s.
+//   Friction: speed loses max(speed, sv_stopspeed) × sv_friction × dt.
+//   Accelerate: addspeed = wishspeed − v·wishdir; accelspeed =
+//     sv_accelerate × dt × wishspeed, at most addspeed.
+//   AirAccelerate: the same, with wishspeed capped at 30 units for
+//     addspeed (but not accelspeed): strafing while turning adds up to 30
+//     u/s a tick across your velocity, which is all air strafing is.
+//   Gravity: half before the move, half after (as Source's Start- and
+//     FinishGravity), none on the ground.
+//   CheckJumpButton: v.y = sqrt(2 × sv_gravity × jump height), only on
+//     the ground; held, it needs a fresh press unless auto-hop is on (the
+//     common server setting, and ours). Jumping on the tick you land
+//     skips that tick's friction, so a chain of hops keeps its speed.
+//   TryPlayerMove: the move swept an axis at a time against the blocks
+//     (boxes, axis-aligned, so clipping against a face is zeroing that
+//     axis: ClipVelocity with overbounce 1), each contact found by
+//     bisection to a hair off the face.
+//   StepMove: on the ground, a move that meets something is also tried
+//     lifted 18 units and set back down; the one that gets further wins.
+//   CheckVelocity: each axis clamped to sv_maxvelocity (3500 u/s).
+//
+// Layered on: a move key tapped twice is a boost dash that way (Apex's and
+// Halo Infinite's, more or less): nine blocks in a quarter second, no
+// gravity, the world collided with as any move, then out at a run and a
+// half, so it carries into a hop; once every 2.6 s.
+//
+// Everything here is pure: `step(state, input, env)` advances one tick;
+// `advance` runs as many ticks as a frame's time holds and says how far
+// into the next the frame is, for drawing between ticks. The page (and the
+// tests, in node) give it the world as `env.hits(p, height)`: whether a
+// hull of that height standing at feet `p` overlaps anything.
+window.Move = (() => {
+  // Source units in a block: the 72-unit standing hull is 1.8.
+  const UNITS = 40;
+  const u = (x) => x / UNITS;
+  // Source's defaults (HL2DM's speeds), named as their cvars
+  const C = {
+    TICK: 0.015, // 66.67 ticks a second, as Source servers run
+    // Source's default is 800, which at this scale hung players in the air
+    // (0.69 s a jump against the old 0.61): 1100 keeps the jump's height
+    // with the snappier fall Blocks had before
+    sv_gravity: u(1100),
+    sv_friction: 4,
+    sv_stopspeed: u(100),
+    sv_accelerate: 10,
+    // 100, as bhop servers run it, for big air-strafe gains (HL2DM's is 10)
+    sv_airaccelerate: 100,
+    AIR_WISH_CAP: u(30),
+    sv_maxspeed: u(320), // HL2DM's sprint, our run
+    // Source's GAMEMOVEMENT_JUMP_HEIGHT is 45 in HL2DM (CS:S 57): 48 here
+    JUMP_HEIGHT: u(48),
+    STEP: u(18),
+    sv_maxvelocity: u(3500),
+    HEIGHT: u(72),
+    EYE: 1.62, // Source's 64 units is 1.6; Blocks' eye has always been 1.62
+    GROUND_PROBE: u(2),
+    NON_GROUND_VY: u(140),
+    // the boost dash: a move key tapped twice (the second press within
+    // TAP_MS of the first, the first let go within TAP_HOLD, no other move
+    // key between), on the ground or in the air: BOOST_SPEED along that
+    // key's way for BOOST_MS (9 blocks), no gravity and no friction, the
+    // world collided with as ever; then the speed down to the most of what
+    // you had going in and BOOST_EXIT, so it carries into a hop. Once each
+    // BOOST_COOLDOWN.
+    TAP_MS: 250,
+    TAP_HOLD: 220,
+    BOOST_SPEED: 40, // blocks a second (1600 u/s)
+    BOOST_MS: 225,
+    BOOST_EXIT: 13,
+    BOOST_COOLDOWN: 2600,
+  };
+  C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
+
+  // the `C` fields the tuning panel may set
+  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS"];
+  // Set one of them (any other key is ignored), and the jump's speed with it.
+  function applyTuning(key, value) {
+    if (!TUNABLE.includes(key)) return;
+    C[key] = value;
+    C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
+  }
+
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const hlen = (v) => Math.hypot(v[0], v[2]);
+
+  function make(p) {
+    return { p: p.slice(), v: [0, 0, 0], ground: false, oldJump: false, t: 0, landed: 0, hopped: false, boost: null, boostAt: -1e9, boostReady: -1e9 };
+  }
+  const eye = () => C.EYE;
+
+  // ---- the move, swept an axis at a time ----
+  // move `s` by v × dt along `axis`; on contact, back to a hair off the
+  // face (bisection) and that axis of the velocity clipped. The face's
+  // normal sign, or 0 if it moved freely.
+  function sweep(s, axis, dist, env) {
+    if (dist === 0) return 0;
+    const base = s.p[axis];
+    s.p[axis] = base + dist;
+    if (!env.hits(s.p, C.HEIGHT)) return 0;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      s.p[axis] = base + dist * mid;
+      if (env.hits(s.p, C.HEIGHT)) hi = mid;
+      else lo = mid;
+    }
+    s.p[axis] = base + dist * lo;
+    if (env.hits(s.p, C.HEIGHT)) s.p[axis] = base;
+    return dist > 0 ? -1 : 1;
+  }
+  // TryPlayerMove: y, then x, then z; contact zeroes that axis
+  function tryMove(s, dt, env) {
+    const hit = [0, 0, 0];
+    for (const a of [1, 0, 2]) {
+      const n = sweep(s, a, s.v[a] * dt, env);
+      if (n) { hit[a] = n; s.v[a] = 0; }
+    }
+    return hit;
+  }
+  // StepMove: the plain move, and the move lifted a step and set back
+  // down; the further one wins (Source's rule, by horizontal distance)
+  function stepMove(s, dt, env) {
+    const p0 = s.p.slice(), v0 = s.v.slice();
+    tryMove(s, dt, env);
+    const down = { p: s.p.slice(), v: s.v.slice() };
+    s.p = p0.slice();
+    s.v = v0.slice();
+    const lifted = s.p.slice();
+    lifted[1] += C.STEP;
+    if (env.hits(lifted, C.HEIGHT)) { s.p = down.p; s.v = down.v; return; }
+    s.p = lifted;
+    const vy = s.v[1];
+    s.v[1] = 0;
+    tryMove(s, dt, env);
+    s.v[1] = vy;
+    // back down onto what's there
+    sweep(s, 1, -C.STEP - C.GROUND_PROBE, env);
+    const up = { p: s.p.slice(), v: s.v.slice() };
+    const far = (q) => Math.hypot(q.p[0] - p0[0], q.p[2] - p0[2]);
+    // a step that leaves you in the air (off an edge) is no step
+    const grounded = env.hits([up.p[0], up.p[1] - C.GROUND_PROBE, up.p[2]], C.HEIGHT);
+    const pick = grounded && far(up) > far(down) + 1e-6 ? up : down;
+    s.p = pick.p;
+    s.v = pick.v;
+    if (pick === up) s.v[1] = Math.min(s.v[1], 0);
+  }
+
+  // ---- Source's pieces ----
+  function friction(s, dt) {
+    const speed = hlen(s.v);
+    if (speed < 0.1 / UNITS) return;
+    const control = speed < C.sv_stopspeed ? C.sv_stopspeed : speed;
+    const drop = control * C.sv_friction * dt;
+    const k = Math.max(speed - drop, 0) / speed;
+    s.v[0] *= k;
+    s.v[2] *= k;
+  }
+  function accelerate(s, wishdir, wishspeed, accel, dt) {
+    const current = dot(s.v, wishdir), add = wishspeed - current;
+    if (add <= 0) return;
+    const a = Math.min(accel * dt * wishspeed, add);
+    for (let i = 0; i < 3; i++) s.v[i] += a * wishdir[i];
+  }
+  function airAccelerate(s, wishdir, wishspeed, accel, dt) {
+    const capped = Math.min(wishspeed, C.AIR_WISH_CAP), current = dot(s.v, wishdir), add = capped - current;
+    if (add <= 0) return;
+    const a = Math.min(accel * wishspeed * dt, add);
+    for (let i = 0; i < 3; i++) s.v[i] += a * wishdir[i];
+  }
+  function checkVelocity(s) {
+    for (let i = 0; i < 3; i++) s.v[i] = Math.max(-C.sv_maxvelocity, Math.min(C.sv_maxvelocity, s.v[i]));
+  }
+  function categorize(s, env) {
+    const was = s.ground;
+    if (s.v[1] > C.NON_GROUND_VY) { s.ground = false; return; }
+    s.ground = env.hits([s.p[0], s.p[1] - C.GROUND_PROBE, s.p[2]], C.HEIGHT);
+    // on it: down onto it (Source sets the origin to the probe's end)
+    if (s.ground) { const vy = s.v[1]; sweep(s, 1, -C.GROUND_PROBE, env); s.v[1] = vy; }
+    if (s.ground && !was) s.landed = s.v[1];
+  }
+  // what the keys ask for: a direction (horizontal) and a speed
+  function wish(input) {
+    const y = input.yaw, f = [-Math.sin(y), 0, -Math.cos(y)], r = [Math.cos(y), 0, -Math.sin(y)];
+    const v = [f[0] * input.fwd + r[0] * input.side, 0, f[2] * input.fwd + r[2] * input.side];
+    const len = hlen(v);
+    if (len < 1e-6) return { dir: [0, 0, 0], speed: 0 };
+    return { dir: [v[0] / len, 0, v[2] / len], speed: C.sv_maxspeed * Math.min(1, len) };
+  }
+
+  // ---- one tick ----
+  // input: { yaw, fwd, side (−1 to 1), jump, boost ("KeyW", "KeyA", "KeyS"
+  // or "KeyD" on the tick a double tap fires, else null) }
+  // env: { hits(p, height), autohop }
+  function step(s, input, env) {
+    const dt = C.TICK;
+    s.t += dt * 1000;
+    s.landed = 0;
+    s.hopped = false;
+    // a boost dash asked for (a double tap), off its cooldown; while one
+    // runs, it takes the tick
+    if (input.boost && !s.boost && s.t >= s.boostReady) startBoost(s, input);
+    if (s.boost) { boosting(s, input, env, dt); return s; }
+    const w = wish(input);
+    const g = C.sv_gravity;
+    // StartGravity
+    if (!s.ground) s.v[1] -= g * 0.5 * dt;
+    // CheckJumpButton
+    const press = input.jump && (!s.oldJump || env.autohop !== false);
+    if (s.ground && press) {
+      // Source's CheckJumpButton finishes this tick's gravity itself
+      s.v[1] = C.JUMP_SPEED - g * 0.5 * dt;
+      s.ground = false;
+      s.hopped = true;
+    }
+    s.oldJump = input.jump;
+    if (s.ground) {
+      s.v[1] = 0;
+      friction(s, dt);
+    }
+    checkVelocity(s);
+    if (s.ground) {
+      // WalkMove
+      if (w.speed > 0) accelerate(s, w.dir, w.speed, C.sv_accelerate, dt);
+      s.v[1] = 0;
+      if (hlen(s.v) < 1 / UNITS && w.speed === 0) { s.v[0] = 0; s.v[2] = 0; }
+      const dest = [s.p[0] + s.v[0] * dt, s.p[1], s.p[2] + s.v[2] * dt];
+      if (!env.hits(dest, C.HEIGHT)) s.p = dest;
+      else stepMove(s, dt, env);
+    } else {
+      // AirMove
+      if (w.speed > 0) airAccelerate(s, w.dir, w.speed, C.sv_airaccelerate, dt);
+      tryMove(s, dt, env);
+    }
+    categorize(s, env);
+    // FinishGravity
+    if (!s.ground) s.v[1] -= g * 0.5 * dt;
+    else s.v[1] = 0;
+    checkVelocity(s);
+    return s;
+  }
+
+  // ---- the boost dash ----
+  // the way each key says, from the look: { fwd, side } as the keys
+  const BOOST_KEYS = { KeyW: [1, 0], KeyS: [-1, 0], KeyA: [0, -1], KeyD: [0, 1] };
+  function startBoost(s, input) {
+    const k = BOOST_KEYS[input.boost];
+    if (!k) return;
+    const y = input.yaw;
+    let dx = -Math.sin(y) * k[0] + Math.cos(y) * k[1], dz = -Math.cos(y) * k[0] - Math.sin(y) * k[1];
+    const n = Math.hypot(dx, dz);
+    dx /= n; dz /= n;
+    s.boost = { since: s.t, prior: hlen(s.v), elapsed: 0 };
+    s.boostAt = s.t;
+    s.boostReady = s.t + C.BOOST_COOLDOWN;
+    s.v = [dx * C.BOOST_SPEED, 0, dz * C.BOOST_SPEED];
+  }
+  // a tick of it: along at its speed, no gravity, against the world as
+  // any move (a wall stops it; on the ground it still steps up); then out
+  function boosting(s, input, env, dt) {
+    s.oldJump = input.jump;
+    s.v[1] = 0;
+    const travel = Math.min(dt, Math.max(0, (C.BOOST_MS - s.boost.elapsed) / 1000));
+    if (s.ground) stepMove(s, travel, env); else tryMove(s, travel, env);
+    s.boost.elapsed += travel * 1000;
+    s.v[1] = 0;
+    categorize(s, env);
+    if (s.ground) s.v[1] = 0;
+    checkVelocity(s);
+    if (s.boost.elapsed >= C.BOOST_MS - 1e-6) {
+      const sp = hlen(s.v), out = Math.min(sp, Math.max(s.boost.prior, C.BOOST_EXIT));
+      if (sp > 1e-6) { s.v[0] *= out / sp; s.v[2] *= out / sp; }
+      s.boost = null;
+    }
+  }
+  // Double taps, from key presses as they come (not ticks): `tapDown`
+  // says whether this press of a move key is a double tap's second;
+  // `tapUp` its letting go. Holding a key (its repeats aren't presses)
+  // or alternating keys never is.
+  const taps = () => ({ code: null, at: -1e9, up: false });
+  function tapDown(T, code, t) {
+    if (T.code === code && T.up && t - T.at <= C.TAP_MS) { T.code = null; return true; }
+    T.code = code; T.at = t; T.up = false;
+    return false;
+  }
+  function tapUp(T, code, t) {
+    if (T.code !== code || T.up) return;
+    if (t - T.at > C.TAP_HOLD) T.code = null; else T.up = true;
+  }
+
+  // Run the ticks a frame of `frameMs` holds (input read per tick by
+  // `input(s)`), carrying the remainder: the ticks run, and how far into
+  // the next tick the frame is (0 to 1), to draw between ticks. `s.prev` is
+  // the position at the last tick's start.
+  function advance(s, frameMs, input, env) {
+    s.acc = Math.min((s.acc || 0) + frameMs, 250);
+    let n = 0;
+    while (s.acc >= C.TICK * 1000) {
+      s.prev = s.p.slice();
+      step(s, input(s), env);
+      s.acc -= C.TICK * 1000;
+      n++;
+    }
+    return { ticks: n, alpha: s.acc / (C.TICK * 1000) };
+  }
+  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning };
+})();
