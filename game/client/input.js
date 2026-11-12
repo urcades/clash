@@ -5,6 +5,12 @@
 // body's left), positive pitch looks up. `mouse` adds what it is given, so
 // `attach` negates the browser's deltas (moving right turns right, moving up
 // looks up).
+//
+// `attach(i, canvas, getSensitivity)` wires the DOM: a click on the canvas
+// asks for pointer lock (a refusal is ignored and the game stays usable
+// unlocked), and each locked mousemove turns by `getSensitivity()`
+// milliradians per pixel, read on every event so tuning applies at once
+// (`SENSITIVITY` when no getter is given).
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
@@ -54,11 +60,19 @@ window.Input = (() => {
     return { yaw: i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost };
   }
 
-  function attach(i, canvas) {
+  function attach(i, canvas, getSensitivity = () => SENSITIVITY) {
     const now = () => performance.now();
     const isLocked = () => document.pointerLockElement === canvas;
     canvas.addEventListener("click", () => {
-      if (!i.panel && !isLocked()) canvas.requestPointerLock();
+      if (i.panel || isLocked()) return;
+      // Newer browsers return a promise that rejects when the lock is
+      // refused (e.g. inside an embedding document); older ones may throw.
+      try {
+        const asked = canvas.requestPointerLock();
+        if (asked && typeof asked.catch === "function") asked.catch(() => {});
+      } catch {
+        // stay unlocked
+      }
     });
     document.addEventListener("pointerlockchange", () => {
       i.locked = isLocked();
@@ -77,7 +91,7 @@ window.Input = (() => {
     });
     window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
     document.addEventListener("mousemove", (e) => {
-      if (i.locked) mouse(i, -e.movementX, -e.movementY, SENSITIVITY);
+      if (i.locked) mouse(i, -e.movementX, -e.movementY, getSensitivity());
     });
   }
 

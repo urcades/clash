@@ -15,21 +15,12 @@
   const canvas = document.getElementById("world");
   const renderer = Render.create(canvas);
   const input = Input.create();
-  Input.attach(input, canvas);
-  input.yaw = Math.PI; // at z = −4, facing the clone along +z
-
   // `cam.*` tuning values, in their natural units (the server sends
   // thousandths); these are the server's defaults until it says otherwise.
+  // `sensitivity` is milliradians per pixel, as `Input.mouse` takes it.
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5 };
-
-  // Input.attach turns the mouse at a fixed sensitivity; while the pointer is
-  // locked, take the event first (window, capture phase) and turn by
-  // `cam.sensitivity` instead.
-  window.addEventListener("mousemove", (e) => {
-    if (!input.locked) return;
-    e.stopPropagation();
-    Input.mouse(input, -e.movementX, -e.movementY, cam.sensitivity);
-  }, true);
+  Input.attach(input, canvas, () => cam.sensitivity);
+  input.yaw = Math.PI; // at z = −4, facing the clone along +z
 
   const env = { hits: (p) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT };
   const player = Move.make([0, 0, -4]);

@@ -34,14 +34,17 @@ void main() {
   gl_Position = uViewProj * bone * vec4((aCell + aCorner) * ${VOXEL}, 1.0);
 }`;
 
+  // Flat shading, wrapped: 0.8 + 0.2 × n·L spans 0.6 to 1.0, so a face away
+  // from the light keeps its tissue's hue and each side face of a cube gets
+  // its own shade (top 0.96, sides 0.90 / 0.86 / 0.74 / 0.70, bottom 0.64).
   const VOXEL_FS = `#version 300 es
 precision mediump float;
 in vec3 vNormal;
 in vec3 vColor;
 out vec4 outColor;
 void main() {
-  vec3 light = normalize(vec3(0.4, 0.85, 0.3));
-  float shade = 0.5 + 0.5 * max(dot(normalize(vNormal), light), 0.0);
+  vec3 light = normalize(vec3(0.3, 0.8, 0.52));
+  float shade = 0.8 + 0.2 * dot(normalize(vNormal), light);
   outColor = vec4(vColor * shade, 1.0);
 }`;
 
@@ -64,11 +67,13 @@ in vec3 vPos;
 in vec3 vNormal;
 out vec4 outColor;
 void main() {
-  vec3 light = normalize(vec3(0.4, 0.85, 0.3));
-  float shade = 0.5 + 0.5 * max(dot(vNormal, light), 0.0);
+  vec3 light = normalize(vec3(0.3, 0.8, 0.52));
+  float shade = 0.8 + 0.2 * dot(vNormal, light);
+  // derivatives outside the branch: they need every pixel of the quad
+  vec2 width = fwidth(vPos.xz);
   vec3 color;
   if (vNormal.y > 0.5) {
-    vec2 g = abs(fract(vPos.xz - 0.5) - 0.5) / fwidth(vPos.xz);
+    vec2 g = abs(fract(vPos.xz - 0.5) - 0.5) / width;
     float line = 1.0 - min(min(g.x, g.y), 1.0);
     color = mix(vec3(0.34, 0.36, 0.40), vec3(0.75, 0.78, 0.82), line);
   } else {
