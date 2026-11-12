@@ -47,20 +47,22 @@ pub fn tissue_named(name: &str) -> Option<Tissue> {
 /// Every voxel of the part with its tissue, sorted by coordinate.
 ///
 /// Depth `d` counts face steps in from the shape's surface (d = 0 is a
-/// voxel with a missing face-neighbour). Skin at d = 0, Fat at d = 1,
-/// Muscle deeper, with these exceptions, first match wins:
+/// voxel with a missing face-neighbour). Skin at d = 0 and Muscle deeper
+/// (Fat at d = 1 only in the torso and hips), with these exceptions,
+/// first match wins:
 /// - limbs, neck, hands, fingers, feet: the bone core (voxels within
 ///   20 mm, or 12 mm for hands, fingers and feet, of the long axis) and,
 ///   if `nerve`, the column just behind it (−z) take any depth, Skin
 ///   included: thin parts would otherwise be skin through and through.
-///   A capsule's axis is the segment between its cap centres, so its
-///   rounded ends stay skin.
-/// - head: d = 2 is Bone (skull), deeper is Brain.
+///   This is a recorded design decision: bone and nerve may show at the
+///   surface of thin parts. A capsule's axis is the segment between its
+///   cap centres, so its rounded ends stay skin.
+/// - head: d = 1 is Bone (skull), deeper is Brain.
 /// - torso: the spine (a Nerve column two voxels in from the back, Bone
 ///   either side) from d = 1; Bone ribs at d = 2 in the upper two thirds;
 ///   inside them Heart, then Lungs, then Gut below y = 260 mm.
 /// - hips: Bone within 40 mm of the x axis from d = 1; Gut inside.
-pub fn fill(part: &Part) -> Vec<((i16, i16, i16), Tissue)> {
+pub fn fill(part: &Part) -> Fill {
     let grid = Grid::of(part);
     let rule = Rule::of(part, &grid);
     let mut out = Vec::new();
@@ -89,7 +91,7 @@ struct Grid {
 impl Grid {
     fn of(part: &Part) -> Grid {
         let extent = match part.shape {
-            Shape::Capsule { rx, rz, len } => [rx, len / 2 + cap_ry(rx, rz), rz],
+            Shape::Capsule { rx, rz, len } => [rx, len / 2, rz],
             Shape::Ellipsoid { rx, ry, rz } => [rx, ry, rz],
             Shape::Box { hx, hy, hz } => [hx, hy, hz],
         };
@@ -178,15 +180,22 @@ fn cap_ry(rx: i32, rz: i32) -> i32 {
     rx.max(rz)
 }
 
+/// How far a capsule's cap centres sit from its centre along y: the caps
+/// fit inside its total length, and meet at the centre when it is shorter
+/// than their diameter.
+fn cap_offset(rx: i32, rz: i32, len: i32) -> i32 {
+    (len / 2 - cap_ry(rx, rz)).max(0)
+}
+
 /// Whether a point `p` (mm, relative to the shape's centre) is inside.
 fn contains(shape: Shape, p: [i32; 3]) -> bool {
     match shape {
         Shape::Box { hx, hy, hz } => p[0].abs() <= hx && p[1].abs() <= hy && p[2].abs() <= hz,
         Shape::Ellipsoid { rx, ry, rz } => in_ellipsoid(p, [rx, ry, rz]),
         Shape::Capsule { rx, rz, len } => {
-            let half = len / 2;
-            let off = p[1] - p[1].clamp(-half, half);
-            in_ellipsoid([p[0], off, p[2]], [rx, cap_ry(rx, rz), rz])
+            let h = cap_offset(rx, rz, len);
+            let off = p[1] - p[1].clamp(-h, h);
+            p[1].abs() <= len / 2 && in_ellipsoid([p[0], off, p[2]], [rx, cap_ry(rx, rz), rz])
         }
     }
 }
@@ -250,7 +259,7 @@ impl Rule {
             (id, shape) => {
                 let small = ["hand", "fingers", "foot"].iter().any(|s| id.ends_with(s));
                 let half = match shape {
-                    Shape::Capsule { len, .. } => [0, len / 2, 0],
+                    Shape::Capsule { rx, rz, len } => [0, cap_offset(rx, rz, len), 0],
                     Shape::Ellipsoid { rx, ry, rz } => long_axis([rx, ry, rz]),
                     Shape::Box { hx, hy, hz } => long_axis([hx, hy, hz]),
                 };
@@ -287,8 +296,8 @@ impl Rule {
                 }
             }
             Rule::Head => match d {
-                0 | 1 => layers(d),
-                2 => Tissue::Bone,
+                0 => Tissue::Skin,
+                1 => Tissue::Bone,
                 _ => Tissue::Brain,
             },
             Rule::Torso {
@@ -338,12 +347,9 @@ impl Rule {
     }
 }
 
+/// Outside the trunk: Skin over Muscle, no fat layer.
 fn layers(d: u32) -> Tissue {
-    match d {
-        0 => Tissue::Skin,
-        1 => Tissue::Fat,
-        _ => Tissue::Muscle,
-    }
+    if d == 0 { Tissue::Skin } else { Tissue::Muscle }
 }
 
 /// Half the long axis as a vector: the largest half-extent, ties going to y.
@@ -377,9 +383,11 @@ fn segment_distance_sq(p: [i32; 3], a: [i32; 3], b: [i32; 3]) -> i64 {
     ap_sq - (i128::from(t_num).pow(2) / i128::from(len_sq)) as i64
 }
 
-/// The tissues `fill` produces for the part, outermost first (`Tissue` order).
-pub fn tissues_present(part: &Part) -> Vec<Tissue> {
-    let mut present: Vec<Tissue> = fill(part).into_iter().map(|(_, t)| t).collect();
+pub type Fill = Vec<((i16, i16, i16), Tissue)>;
+
+/// The tissues in a part's fill, outermost first (`Tissue` order).
+pub fn tissues_in(fill: &Fill) -> Vec<Tissue> {
+    let mut present: Vec<Tissue> = fill.iter().map(|(_, t)| *t).collect();
     present.sort();
     present.dedup();
     present
@@ -471,6 +479,44 @@ mod tests {
     fn body_size_is_in_range() {
         let total: usize = PARTS.iter().map(|p| fill(p).len()).sum();
         assert!((4000..=9000).contains(&total), "{total} voxels");
+    }
+
+    #[test]
+    fn fat_only_in_trunk() {
+        for p in &PARTS {
+            let trunk = p.id == "torso" || p.id == "hips";
+            assert_eq!(has(p, Tissue::Fat), trunk, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn brain_is_substantial() {
+        let head = fill(&PARTS[part_ix("head").unwrap() as usize]);
+        let brain = head.iter().filter(|(_, t)| *t == Tissue::Brain).count();
+        assert!(brain >= 50, "{brain} brain voxels");
+    }
+
+    #[test]
+    fn limbs_have_muscle() {
+        let limbs = [
+            "upper-left-arm",
+            "lower-left-arm",
+            "left-leg",
+            "upper-right-arm",
+            "lower-right-arm",
+            "right-leg",
+        ];
+        for id in limbs {
+            assert!(
+                has(&PARTS[part_ix(id).unwrap() as usize], Tissue::Muscle),
+                "{id} has muscle"
+            );
+        }
+        let muscle: usize = PARTS
+            .iter()
+            .map(|p| fill(p).iter().filter(|(_, t)| *t == Tissue::Muscle).count())
+            .sum();
+        assert!(muscle >= 800, "{muscle} muscle voxels");
     }
 
     #[test]

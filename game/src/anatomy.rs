@@ -15,8 +15,9 @@ use crate::voxels;
 /// Half-extents and radii in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
-    /// Long axis y. `len` is the distance between the centres of the two
-    /// end caps; the caps add their radius beyond it at each end.
+    /// Long axis y. `len` is the total length, caps included, so a limb
+    /// spans pivot to pivot. When `len` is under the caps' diameter they
+    /// merge into one rounded blob, still cut off at ±len/2.
     Capsule {
         rx: i32,
         rz: i32,
@@ -79,14 +80,16 @@ const LEFT_FOOT: PartIx = 13;
 const RIGHT_LEG: PartIx = 14;
 const RIGHT_FOOT: PartIx = 15;
 
+// Radii 55 and 50 (the brief had 50 and 42): at 42 mm a forearm is three
+// voxels across, all skin around the bone core, with no room for muscle.
 const UPPER_ARM: Shape = Shape::Capsule {
-    rx: 50,
-    rz: 50,
+    rx: 55,
+    rz: 55,
     len: 290,
 };
 const LOWER_ARM: Shape = Shape::Capsule {
-    rx: 42,
-    rz: 42,
+    rx: 50,
+    rz: 50,
     len: 260,
 };
 // hz is 25, not 20: a hand must be three voxels thick for its nerve to sit
@@ -191,6 +194,11 @@ pub fn tissue_element(tissue: crate::schema::Tissue, data: Option<Json>) -> Elem
 /// viewer's combatant document, each containing one element per tissue its
 /// voxel fill holds, outermost first.
 pub fn body() -> Body {
+    body_of(&PARTS.map(|p| voxels::fill(&p)))
+}
+
+/// [`body`] from fills already computed, one per part in `PARTS` order.
+pub fn body_of(fills: &[voxels::Fill; 16]) -> Body {
     let empty = || Vessel {
         accepts: Some(accepts()),
         contains: vec![],
@@ -213,8 +221,8 @@ pub fn body() -> Body {
             .expect("anatomy attachments are valid")
             .0;
     }
-    for p in &PARTS {
-        for tissue in voxels::tissues_present(p) {
+    for (p, fill) in PARTS.iter().zip(fills) {
+        for tissue in voxels::tissues_in(fill) {
             body = paperdoll::insert_element(&body, p.id, tissue_element(tissue, None), None)
                 .expect("tissue elements are accepted and unique")
         }

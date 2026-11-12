@@ -35,7 +35,8 @@ pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
 fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
     remove_body(tx, body)?;
 
-    let doll = anatomy::body();
+    let fills = PARTS.map(|p| fill(&p));
+    let doll = anatomy::body_of(&fills);
     let root = anatomy::part_ix(&doll.root).expect("the root is a part");
     tx.bodies.upsert(
         body,
@@ -44,7 +45,7 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
             root,
         },
     )?;
-    for (ix, p) in PARTS.iter().enumerate() {
+    for (ix, (p, fill)) in PARTS.iter().zip(fills).enumerate() {
         let ix = ix as PartIx;
         let vessel = &doll.vessels[p.id];
         for (side, to) in &vessel.ports {
@@ -60,7 +61,7 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
             tx.elements.upsert((body, ix, pos as u16), row)?;
         }
         let mut baseline: BTreeMap<Tissue, u32> = BTreeMap::new();
-        for ((x, y, z), tissue) in fill(p) {
+        for ((x, y, z), tissue) in fill {
             *baseline.entry(tissue).or_default() += 1;
             let key = VoxelKey {
                 body,
@@ -146,13 +147,49 @@ fn side_index(side: Side) -> u8 {
         .expect("ALL holds every side") as u8
 }
 
+/// A stored body that does not form a valid paperdoll body: an
+/// out-of-range part or side, or a paperdoll law broken.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InvalidBody {
+    pub body: BodyId,
+    pub problems: Vec<String>,
+}
+
+impl std::fmt::Display for InvalidBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "body {} is not a valid paperdoll body: {}",
+            self.body,
+            self.problems.join("; ")
+        )
+    }
+}
+
+impl std::error::Error for InvalidBody {}
+
 /// The body as a `paper-doll/v3` document, each tissue element carrying
-/// `{"integrity": intact voxels, "max": voxels at spawn}`. Rebuilt from
-/// `ports` and `elements` and validated; `None` when the body does not
-/// exist or its stored rows do not form a valid paperdoll body.
-pub fn export(db: &Db<Arena>, body: BodyId) -> Option<Json> {
+/// `{"integrity": intact voxels, "max": voxels at spawn}`, rebuilt from
+/// `ports` and `elements` and validated. `Ok(None)` when the body does not
+/// exist; `Err` for a storage error, or for stored rows that do not form a
+/// valid body (an [`InvalidBody`] inside `fold3::Error::Rejected`).
+pub fn export(db: &Db<Arena>, body: BodyId) -> fold3::Result<Option<Json>> {
+    let invalid = |problem: String| {
+        fold3::Error::reject(InvalidBody {
+            body,
+            problems: vec![problem],
+        })
+    };
+    let part_id = |ix: PartIx| {
+        PARTS
+            .get(ix as usize)
+            .map(|p| p.id.to_string())
+            .ok_or_else(|| invalid(format!("no part {ix}")))
+    };
     db.read(|r| {
-        let row = r.bodies.get(&body).expect("bodies read")?;
+        let Some(row) = r.bodies.get(&body)? else {
+            return Ok(None);
+        };
         let mut vessels: BTreeMap<String, Vessel> = PARTS
             .iter()
             .map(|p| {
@@ -164,29 +201,33 @@ pub fn export(db: &Db<Arena>, body: BodyId) -> Option<Json> {
                 (p.id.to_string(), vessel)
             })
             .collect();
-        let part_id = |ix: PartIx| PARTS.get(ix as usize).map(|p| p.id.to_string());
 
-        let ports = r.ports.range((body, 0, 0)..=(body, PartIx::MAX, u8::MAX));
-        for row in ports {
-            let ((_, ix, side), neighbour) = row.expect("ports read");
-            let side = *Side::ALL.get(side as usize)?;
+        for row in r.ports.range((body, 0, 0)..=(body, PartIx::MAX, u8::MAX)) {
+            let ((_, ix, side), neighbour) = row?;
+            let side = *Side::ALL
+                .get(side as usize)
+                .ok_or_else(|| invalid(format!("no side {side}")))?;
             let endpoint = Endpoint {
                 vessel: part_id(neighbour)?,
                 side: side.opposite(),
             };
-            vessels.get_mut(&part_id(ix)?)?.ports.insert(side, endpoint);
+            vessels
+                .get_mut(&part_id(ix)?)
+                .expect("every part has a vessel")
+                .ports
+                .insert(side, endpoint);
         }
 
-        let elements = r
+        for row in r
             .elements
-            .range((body, 0, 0)..=(body, PartIx::MAX, u16::MAX));
-        for row in elements {
-            let ((_, ix, _), e) = row.expect("elements read");
+            .range((body, 0, 0)..=(body, PartIx::MAX, u16::MAX))
+        {
+            let ((_, ix, _), e) = row?;
             let data = match voxels::tissue_named(&e.ty).filter(|_| e.kind == "tissue") {
                 Some(tissue) => {
                     let key = (body, ix, tissue);
-                    let intact = r.intact.get(&key).expect("intact read").unwrap_or(0);
-                    let max = r.baseline.get(&key).expect("baseline read").unwrap_or(0);
+                    let intact = r.intact.get(&key)?.unwrap_or(0);
+                    let max = r.baseline.get(&key)?.unwrap_or(0);
                     Some(Json::Obj(vec![
                         ("integrity".into(), Json::Int(intact)),
                         ("max".into(), Json::Int(max.into())),
@@ -201,16 +242,28 @@ pub fn export(db: &Db<Arena>, body: BodyId) -> Option<Json> {
                 data,
                 body: None,
             };
-            vessels.get_mut(&part_id(ix)?)?.contains.push(element);
+            vessels
+                .get_mut(&part_id(ix)?)
+                .expect("every part has a vessel")
+                .contains
+                .push(element);
         }
 
         let doll = Body {
             root: part_id(row.root)?,
             vessels,
         };
-        paperdoll::validate(&doll)
-            .is_empty()
-            .then(|| paperdoll::document_to_json(&doll))
+        let problems = paperdoll::validate(&doll);
+        if !problems.is_empty() {
+            return Err(fold3::Error::reject(InvalidBody {
+                body,
+                problems: problems
+                    .into_iter()
+                    .map(|p| format!("{}: {}", p.path, p.message))
+                    .collect(),
+            }));
+        }
+        Ok(Some(paperdoll::document_to_json(&doll)))
     })
 }
 
@@ -393,11 +446,51 @@ mod tests {
     }
 
     #[test]
+    fn export_rejects_a_corrupt_body() {
+        let db = memory();
+        spawn(&db, PLAYER, "player").unwrap();
+        // a one-sided port: torso.top still points at the neck, neck.bottom is gone
+        let neck = crate::anatomy::part_ix("neck").unwrap();
+        db.write(|tx| tx.ports.remove(&(PLAYER, neck, side_index(Side::Bottom))))
+            .unwrap();
+        let err = export(&db, PLAYER).unwrap_err();
+        let invalid = err
+            .rejected::<InvalidBody>()
+            .expect("an InvalidBody rejection");
+        assert_eq!(invalid.body, PLAYER);
+        assert!(!invalid.problems.is_empty());
+
+        // an element in a part that does not exist
+        db.write(|tx| {
+            let row = ElementRow {
+                kind: "tissue".into(),
+                ty: "skin".into(),
+                id: "skin".into(),
+            };
+            tx.elements.upsert((CLONE, 99, 0), row)?;
+            tx.bodies.upsert(
+                CLONE,
+                BodyRow {
+                    name: "clone".into(),
+                    root: 2,
+                },
+            )
+        })
+        .unwrap();
+        assert!(
+            export(&db, CLONE)
+                .unwrap_err()
+                .rejected::<InvalidBody>()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn export_is_valid_paperdoll() {
         let db = memory();
         spawn(&db, PLAYER, "player").unwrap();
-        let doc = export(&db, PLAYER).expect("player exists");
-        assert_eq!(export(&db, CLONE), None);
+        let doc = export(&db, PLAYER).unwrap().expect("player exists");
+        assert_eq!(export(&db, CLONE).unwrap(), None);
 
         // each tissue element's data is its baseline count, all intact
         let Json::Obj(vessels) = member(member(&doc, "body"), "vessels") else {
