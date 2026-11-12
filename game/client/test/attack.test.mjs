@@ -138,23 +138,29 @@ test("a_stopped_swing_freezes", () => {
 });
 
 test("apply_only_touches_the_right_arm_and_waist", () => {
-  for (const kind of KINDS) for (const variant of [...VARIANTS, null]) {
+  // apply writes the right arm and fingers and the waist's twist and lean;
+  // a sweep aimed low (it crouches) also the legs (hips, knees, ankles) and
+  // the root's lift. Nothing else, ever.
+  const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
+  for (const kind of KINDS) for (const variant of [...VARIANTS, null]) for (const pitch of [0, 0.4, -0.6]) {
     const base = Motion.angles(rig, walking);
-    const swing = variant && swingOf(kind, variant);
+    const swing = variant && swingOf(kind, variant, pitch);
+    const crouches = pitch < 0 && variant && variant.startsWith("sweep");
     for (const dt of [0, 100, 300, 500, 2000]) {
       const a = Attack.apply(rig, copy(base), swing, 1000 + dt);
-      assert.equal(a.lift, base.lift);
+      const done = !swing || Attack.phase(swing, 1000 + dt).stage === "done";
+      if (!crouches || done || dt === 0) assert.equal(a.lift, base.lift, `${kind} ${variant} ${pitch} lift at ${dt}`);
       for (const key in rig.joints) {
         if (ARM_JOINTS.includes(key)) continue;
+        if (crouches && LEGS.includes(key)) continue;
         if (key === "torso") {
           assert.equal(a.torso[2], base.torso[2], "the waist does not bend sideways");
-          if (!swing || Attack.phase(swing, 1000 + dt).stage === "done") {
-            assert.deepEqual(Array.from(a.torso), Array.from(base.torso), `${kind} ${variant}: no swing, the waist is motion's`);
-          }
+          if (done) assert.deepEqual(Array.from(a.torso), Array.from(base.torso), `${kind} ${variant}: no swing, the waist is motion's`);
           continue;
         }
         assert.deepEqual(Array.from(a[key]), Array.from(base[key]), `${kind} ${variant} ${key} at ${dt}`);
       }
+      if (crouches && done) for (const key of LEGS) assert.deepEqual(Array.from(a[key]), Array.from(base[key]), `${kind} ${variant}: no swing, the legs are motion's`);
     }
   }
   // through the active stage the waist's twist and lean are the swing's own,
@@ -247,6 +253,57 @@ test("sweep_follows_the_pitch", () => {
   }
 });
 
+test("low_sweeps_crouch_to_reach_the_legs", () => {
+  // the sweep's mid-swing tip follows the view from the shins to above the
+  // head: crouching (the root lowered, hips and knees bent, feet where they
+  // were) and leaning in where the arm alone cannot reach
+  const PITCH = [-0.6, -0.4, -0.2, 0, 0.2, 0.4], heights = [];
+  for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) {
+    const h = PITCH.map((pitch) => tipAt(swingOf(kind, variant, pitch), midStrike(swingOf(kind, variant, pitch))).up);
+    heights.push(`${kind} ${variant} ${h.map((x) => x.toFixed(2)).join("/")}`);
+    for (let i = 1; i < h.length; i++) assert.ok(h[i] > h[i - 1], `${kind} ${variant}: ${h.map((x) => x.toFixed(2))}`);
+    assert.ok(h[0] <= 0.5, `${kind} ${variant} at pitch -0.6: ${h[0].toFixed(2)} m`);
+    assert.ok(h[h.length - 1] >= 1.6, `${kind} ${variant} at pitch 0.4: ${h[h.length - 1].toFixed(2)} m`);
+  }
+  console.log(`# mid-sweep tip height at pitch ${PITCH.join("/")} (m): ${heights.join(", ")}`);
+  // through a low sweep, standing and walking: the legs and the root move
+  // continuously, the soles stay on (never under) the floor, and a foot
+  // standing still stays where it is
+  const fixed = { pos: [0, 0, 0], yaw: 0 }, bones = new Float32Array(16 * rig.bones.length);
+  const FOOT = ["left-foot", "right-foot"].map((id) => rig.parts.findIndex((p) => p.id === id));
+  const SOLE = Rig.rest(rig)[3 * FOOT[0] + 1];
+  const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
+  let lowest = Infinity, worstLeg = 0, worstLift = 0, worstFoot = 0;
+  for (const speed of [0, 2]) for (const kind of KINDS) {
+    const swing = swingOf(kind, "sweep-right", -0.6, 30), next = walkStates(speed), a = Rig.zero(rig);
+    let prev = null, first = null;
+    for (let t = 0; t <= 30 + length(swing) + 30; t++) {
+      Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, next(), a), swing, t));
+      const m = Rig.matrices(rig, fixed, a, bones);
+      const soles = FOOT.flatMap((f) => [-0.07, 0.17].map((z) => {
+        const o = 16 * f;
+        return [0, 1, 2].map((r) => m[o + r] * 0 + m[o + 4 + r] * -SOLE + m[o + 8 + r] * z + m[o + 12 + r]);
+      }));
+      lowest = Math.min(lowest, ...soles.map((p) => p[1]));
+      if (speed === 0) {
+        // standing, each foot's toe tip stays put (the heel may rise)
+        if (!first) first = soles;
+        worstFoot = Math.max(worstFoot, dist(soles[1], first[1]), dist(soles[3], first[3]));
+      }
+      const legs = LEGS.flatMap((k) => Array.from(a[k]));
+      if (prev) {
+        worstLeg = Math.max(worstLeg, ...legs.map((v, k) => Math.abs(v - prev.legs[k])));
+        worstLift = Math.max(worstLift, Math.abs(a.lift - prev.lift));
+      }
+      prev = { legs, lift: a.lift };
+    }
+  }
+  console.log(`# low sweep: lowest sole ${(lowest * 1000).toFixed(1)} mm, standing toe drift ${(worstFoot * 1000).toFixed(1)} mm, largest 1 ms step: leg ${worstLeg.toFixed(2)}°, root ${(worstLift * 1000).toFixed(2)} mm`);
+  assert.ok(lowest >= -0.01, `a sole at ${lowest}`);
+  assert.ok(worstFoot < 0.005, `a standing foot moves ${worstFoot}`);
+  assert.ok(worstLeg <= 12 && worstLift <= 0.01, `legs ${worstLeg}°, root ${worstLift} m in 1 ms`);
+});
+
 test("thrust_goes_forward", () => {
   for (const kind of KINDS) for (const variant of ["thrust", "lunge"]) {
     const rel = relative(sweepOf(kind, variant), kind, variant);
@@ -334,10 +391,11 @@ test("heavy_winds_up_further_and_follows_through_longer", () => {
       const p = Attack.path(rig, root, Motion.angles(rig, standing), SWORD, s, 0.5, 12);
       after[kind] = p.slice(1).reduce((sum, b, i) => sum + dist(b.tip, p[i].tip), 0);
     }
-    // (0.2 m with the old keys: the extra draw now comes from the waist,
-    // which turns at most 35°, the arm already drawing as far as it goes)
+    // a heavy windup draws the blade visibly further back: 0.25 m more for
+    // the sweeps and the chop, 0.15 m for the thrusts
     draws.push(`${variant} ${draw.light.toFixed(2)}/${draw.heavy.toFixed(2)}`);
-    assert.ok(draw.heavy >= draw.light + 0.05, `${variant}: heavy draws ${draw.heavy.toFixed(2)} m, light ${draw.light.toFixed(2)} m`);
+    const more = variant === "thrust" || variant === "lunge" ? 0.15 : 0.25;
+    assert.ok(draw.heavy >= draw.light + more, `${variant}: heavy draws ${draw.heavy.toFixed(2)} m, light ${draw.light.toFixed(2)} m`);
     assert.ok(twist.heavy > twist.light, `${variant}: waist ${twist.heavy}° vs ${twist.light}°`);
     assert.ok(after.heavy > after.light, `${variant}: follow-through ${after.heavy.toFixed(2)} vs ${after.light.toFixed(2)} m`);
   }
@@ -402,6 +460,20 @@ test("path_is_continuous", () => {
     assert.ok(dist(p[11].tip, Attack.path(rig, root, base, SWORD, swing, 1, 1)[0].tip) < 1e-6);
   }
   assert.deepEqual(base, before, "path leaves its angles alone");
+  // asked from a frame already posed by the swing (as main.js asks the
+  // reticle's and the strike's paths), the path is the same: in the active
+  // stage applying a swing to its own result changes nothing
+  for (const kind of KINDS) for (const variant of VARIANTS) for (const pitch of PITCHES) {
+    const swing = swingOf(kind, variant, pitch);
+    for (const u of [0.1, 0.5, 0.9]) {
+      const t = swing.t0 + swing.windup + u * swing.active;
+      const once = Rig.clamp(rig, Attack.apply(rig, copy(base), swing, t));
+      const twice = Rig.clamp(rig, Attack.apply(rig, copy(once), swing, t));
+      const tip = (a) => Attack.blade(rig, Rig.matrices(rig, root, a), SWORD).tip;
+      assert.ok(dist(tip(once), tip(twice)) < 0.002, `${kind} ${variant} ${pitch} at ${u}: ${dist(tip(once), tip(twice))}`);
+      assert.ok(Math.abs(once.lift - twice.lift) < 1e-9);
+    }
+  }
 });
 
 test("sword_model_matches_the_weapon_row", () => {

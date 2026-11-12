@@ -22,16 +22,20 @@
 //   line, tilted so the mid-swing tip is at the aimed height: AIM_AHEAD in
 //   front, at SWEEP_LEVEL + AIM_AHEAD × tan(pitch), within SWEEP_LOW..
 //   SWEEP_HIGH (the view ray lowered by 0.32 m, so a level look sweeps at
-//   chest height);
+//   chest height); aimed low, the body crouches into it (the root lowered,
+//   hips and knees bent over the feet where they stand, the waist leaning
+//   in: CROUCH_*), so the blade reaches down to the shins;
 // - a thrust or lunge drives the point along its line from beside the ribs,
 //   the line pitched with the aim (up to THRUST_AIM);
 // - a chop brings the blade down through a vertical arc; the aim (up to
 //   CHOP_AIM) tilts it, none at its start and all at its end.
 // Windup, active stage and follow-through are stretches of the same path;
-// heavy swings start further back (through a point the windup passes) and
-// follow through further. Getting there from the carried pose, and back to
-// it, is off any path: there the arm eases from its solution for one pose
-// to its solution for the other (in the limits throughout). Each frame the
+// heavy swings draw back first, the waist wound round as far as it goes
+// (through a point further back on the path, or to a drawn-back pose of
+// their own), and follow through further along the path before the
+// recovery. Getting there from the carried pose, and back to it, is off
+// any path: there the arm eases from its solution for one pose to its
+// solution for the other (in the limits throughout). Each frame the
 // hand's frame is the sword's pose times the inverse grip, the wrist target
 // falls out of it, and the shoulder and elbow are solved by two-bone IK
 // with the elbow's swivel about the shoulder-wrist line taken from the
@@ -42,7 +46,8 @@
 // The waist turns with the swing: its twist and lean take over from
 // motion's by a weight that rises with the windup's ease, holds at 1
 // through the active stage and falls with the recovery's (0 with no swing),
-// so twist = motion + (swing − motion) × weight.
+// so twist = motion + (swing − motion) × weight; a low sweep's crouch comes
+// and goes by the same weight.
 window.Attack = (() => {
   const DEG = Math.PI / 180;
   const GRIP = [0, Math.sin(15 * DEG), Math.cos(15 * DEG)];
@@ -64,6 +69,12 @@ window.Attack = (() => {
   // a sweep's plane tilts down and up this far at most (degrees): further
   // down, the arm out to the side cannot keep the blade in it
   const SWEEP_TILT = [19, 45];
+  // Aimed low, a sweep crouches: from an aimed height of CROUCH_FROM down to
+  // CROUCH_FULL the body lowers (the root's `lift`) by up to CROUCH_DROP,
+  // the knees and hips bending with the feet kept where they are, and the
+  // waist leans in by up to CROUCH_LEAN, which lets the plane tilt down
+  // that much further than the arm alone could.
+  const CROUCH_FROM = 1.0, CROUCH_FULL = 0.35, CROUCH_DROP = 0.3, CROUCH_LEAN = 25; // metres, degrees
   // How far ahead of the shoulder a sweep's tip passes at mid-swing with
   // the broadsword (grip and blade), whatever is carried: the tilt that
   // puts it at the aimed height is worked out for it.
@@ -144,9 +155,12 @@ window.Attack = (() => {
   }
 
   // Each swing's stretch of its path: the active stage runs σ a0..a1 at an
-  // even pace; `via`, when set, is a point further back the windup passes
-  // on its way to a0. The waist's [twist, lean] keys run through the active
-  // stage (and `viaWaist` through the windup).
+  // even pace. A heavy swing draws back first: through `via`, a point
+  // further back on its path, or to `draw`, a sword pose of its own (the
+  // grip `p` from the shoulder and the blade `y`, in the chest's frame),
+  // with the waist wound round to `viaWaist` there; and it follows through
+  // `follow` further along its path before the recovery eases back. The
+  // waist's [twist, lean] keys run through the active stage.
   const SPANS = {
     light: {
       "sweep-right": { a: [-0.55, 0.9], waist: [[-28, 0], [0, 0], [28, 0]] },
@@ -157,17 +171,22 @@ window.Attack = (() => {
       lunge: { a: [-0.9, 0.9], waist: [[-5, 15], [5, 15], [25, 15]] },
     },
     heavy: {
-      "sweep-right": { a: [-0.62, 1.0], via: -0.68, viaWaist: [-35, 0], waist: [[-31, 0], [0, 0], [31, 0]] },
-      "sweep-left": { a: [-1.0, 0.62], via: -1.06, viaWaist: [35, 0], waist: [[31, 0], [0, 0], [-31, 0]] },
+      // drawn back level over the right shoulder, the hand before it
+      "sweep-right": { a: [-0.62, 1.0], draw: { p: [0.11, -0.28, 0.16], y: [-0.33, 0.9, -0.29] }, viaWaist: [-35, 0], follow: 0.25, waist: [[-31, 0], [0, 0], [31, 0]] },
+      // drawn back across, up over the left shoulder
+      "sweep-left": { a: [-1.0, 0.62], draw: { p: [-0.3, -0.01, 0.28], y: [0.66, 0.21, -0.72] }, viaWaist: [35, 0], follow: 0.25, waist: [[31, 0], [0, 0], [-31, 0]] },
       // the windup leans back with the blade drawn back past the head, then
       // from over the head through to low in front, leaning in
-      chop: { a: [-1.0, 1.2], via: -1.5, viaWaist: [-25, -12], waist: [[-25, -8], [-5, 0], [12, 6], [30, 14]] },
+      chop: { a: [-1.0, 1.2], via: -1.5, viaWaist: [-35, -12], follow: 0.3, waist: [[-25, -8], [-5, 0], [12, 6], [30, 14]] },
       // the windup draws the blade back past light's start, the point
       // raised and the body leaning back; a longer, leaning finish
-      thrust: { a: [-0.95, 1.0], via: -1.1, viaWaist: [-35, -4], waist: [[-3, 0], [5, 0], [26, 6]] },
-      lunge: { a: [-0.95, 1.0], via: -1.1, viaWaist: [-35, 8], waist: [[-3, 15], [5, 15], [26, 21]] },
+      thrust: { a: [-0.95, 1.0], via: -1.1, viaWaist: [-35, -4], follow: 0, waist: [[-3, 0], [5, 0], [26, 6]] },
+      lunge: { a: [-0.95, 1.0], via: -1.1, viaWaist: [-35, 8], follow: 0, waist: [[-3, 15], [5, 15], [26, 21]] },
     },
   };
+  // of a heavy windup, when it is drawn back (`via` or `draw`); of its
+  // recovery, how long it follows through
+  const DRAW_AT = 0.55, FOLLOW_FOR = 0.35;
   const spanOf = (swing) => {
     const kind = swing.kind in SPANS ? swing.kind : "light";
     return SPANS[kind][swing.variant] || null;
@@ -269,6 +288,11 @@ window.Attack = (() => {
     return c;
   }
   const UPRIGHT = { torso: [0, 0, 0], lift: 0 };
+  // The shoulder's height for a swing's crouch, the body otherwise upright.
+  function crouchedY(c, swing) {
+    const k = crouchOf(swing);
+    return k === NO_CROUCH ? c.restY : shoulderOf(c, { torso: [0, k.lean, 0], lift: -k.drop }).at[1];
+  }
 
   // The right shoulder (the upper arm's pivot) in the body frame for the
   // angle set `a`, the torso's rotation, and the waist's twist and lean.
@@ -282,7 +306,17 @@ window.Attack = (() => {
   function waistAt(span, sig, out) {
     const a0 = span.a[0], a1 = span.a[1];
     if (sig >= a0 || span.via === undefined) return along(span.waist, clamp01((sig - a0) / (a1 - a0)), out);
-    return along([span.viaWaist, span.waist[0]], 0.6 + 0.4 * clamp01((sig - span.via) / (a0 - span.via)), out);
+    return along([span.viaWaist, span.waist[0]], clamp01((sig - span.via) / (a0 - span.via)), out);
+  }
+
+  // A swing's crouch: { lean (degrees), drop (metres) } at its full weight
+  // (none but for a sweep aimed low).
+  const NO_CROUCH = { lean: 0, drop: 0 };
+  function crouchOf(swing) {
+    if (swing.variant !== "sweep-left" && swing.variant !== "sweep-right") return NO_CROUCH;
+    const height = clamp(SWEEP_LEVEL + AIM_AHEAD * Math.tan(pitchOf(swing)), SWEEP_LOW, SWEEP_HIGH);
+    const k = smoothstep(clamp01((CROUCH_FROM - height) / (CROUCH_FROM - CROUCH_FULL)));
+    return k > 0 ? { lean: CROUCH_LEAN * k, drop: CROUCH_DROP * k } : NO_CROUCH;
   }
 
   // The aim's turn (degrees, + up, about the shoulder's left-right axis)
@@ -294,7 +328,7 @@ window.Attack = (() => {
     // a sweep: its mid-swing tip (SWEEP_REACH ahead of the shoulder) at the
     // aimed height
     const height = clamp(SWEEP_LEVEL + AIM_AHEAD * Math.tan(pitchOf(swing)), SWEEP_LOW, SWEEP_HIGH);
-    return clamp(Math.asin(clamp((height - sy) / SWEEP_REACH, -1, 1)) / DEG, -SWEEP_TILT[0], SWEEP_TILT[1]);
+    return clamp(Math.asin(clamp((height - sy) / SWEEP_REACH, -1, 1)) / DEG, -SWEEP_TILT[0] - crouchOf(swing).lean, SWEEP_TILT[1]);
   }
 
   // The swing's sword at σ (level frame, pitched, origin the shoulder) into
@@ -313,7 +347,12 @@ window.Attack = (() => {
       const back = Ik.axisTurn(1, -Math.max(0, twist) * DEG);
       o.y = Ik.apply(back, o.y); o.z = Ik.apply(back, o.z);
     }
-    const R = Ik.mul(Ik.axisTurn(0, -aimTurn(swing, span, sig, c.restY) * DEG), Ik.axisTurn(1, twist * DEG));
+    // a crouch's share of a low sweep's tilt is the chest's lean, turned
+    // with it (so the arm meets the plane as it would at that much less
+    // tilt); the rest about the body's left-right axis
+    const lean = crouchOf(swing).lean, tilt = aimTurn(swing, span, sig, crouchedY(c, swing)) + lean;
+    let R = Ik.mul(Ik.axisTurn(0, -tilt * DEG), Ik.axisTurn(1, twist * DEG));
+    if (lean > 0) R = Ik.mul(R, Ik.axisTurn(0, lean * DEG));
     o.p = Ik.apply(R, o.p); o.y = Ik.apply(R, o.y); o.z = Ik.apply(R, o.z);
     o.normal = Ik.apply(R, UP);
     return o;
@@ -522,14 +561,14 @@ window.Attack = (() => {
     return plan;
   }
   function makePlan(c, swing, span, key) {
-    const lo = span.via === undefined ? span.a[0] : Math.min(span.via, span.a[0]), hi = span.a[1];
+    const lo = span.via === undefined ? span.a[0] : Math.min(span.via, span.a[0]), hi = span.a[1] + (span.follow || 0);
     const ring = Array.from({ length: PLAN_RING }, (_, j) => -Math.PI + (2 * Math.PI * j) / PLAN_RING);
     const reaches = [], cost = [], total = [], from = [];
-    const T = c.trials[0], w = [0, 0];
+    const T = c.trials[0], w = [0, 0], low = crouchOf(swing);
     for (let i = 0; i < PLAN_N; i++) {
       const sig = lo + ((hi - lo) * i) / (PLAN_N - 1);
       waistAt(span, sig, w);
-      const sh = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 });
+      const sh = shoulderOf(c, { torso: [w[0], w[1] + low.lean, 0], lift: -low.drop });
       const o = swordAt(c, swing, span, sig, w[0], {});
       o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]); o.sh = sh;
       const r = reach(c, o);
@@ -572,7 +611,14 @@ window.Attack = (() => {
       if (i > 0) trial(c, r, p, T, [q[5 * i - 5], q[5 * i - 4], q[5 * i - 3], ...wrist], 24);
       q.set(T.s, 5 * i); q.set(wrist, 5 * i + 3);
     }
-    return { key, lo, hi, phi, q };
+    // a drawn-back pose's own swivel and arm, for the waist wound round
+    let draw = null;
+    if (span.draw) {
+      const sh = shoulderOf(c, { torso: [span.viaWaist[0], span.viaWaist[1] + low.lean, 0], lift: -low.drop });
+      const o = place(drawAt(span, span.viaWaist[0], {}), sh), r = reach(c, o), p = bestSwivel(c, r), t = trial(c, r, p, T);
+      draw = { phi: p, ref: [...t.s, ...t.w] };
+    }
+    return { key, lo, hi, phi, q, draw };
   }
   // The plan's swivel and arm at σ (linear between its points), into o.
   function swivelAt(plan, sig, o) {
@@ -598,15 +644,21 @@ window.Attack = (() => {
   function waistOf(span, stage, u, swing, out) {
     if (stage === "active") { along(span.waist, u, out); out[2] = 1; }
     else if (stage === "windup") {
-      const w = smoothstep(u);
-      if (span.via !== undefined) along([span.viaWaist, span.waist[0]], w, out);
-      else { out[0] = span.waist[0][0]; out[1] = span.waist[0][1]; }
-      out[2] = w;
+      if (span.viaWaist) {
+        // all the way round to `viaWaist` as the blade is drawn back, then
+        // on to the active stage's first key
+        along([span.viaWaist, span.waist[0]], smoothstep(clamp01((u - DRAW_AT) / (1 - DRAW_AT))), out);
+        out[2] = smoothstep(clamp01(u / DRAW_AT));
+      } else {
+        out[0] = span.waist[0][0]; out[1] = span.waist[0][1];
+        out[2] = smoothstep(u);
+      }
     } else {
-      const s = stopped(swing);
+      const s = stopped(swing), follow = s === null && span.follow !== undefined;
       along(span.waist, s === null ? 1 : s, out);
-      out[2] = stage === "done" ? 0 : 1 - smoothstep(u);
+      out[2] = stage === "done" ? 0 : 1 - smoothstep(follow ? clamp01((u - FOLLOW_FOR) / (1 - FOLLOW_FOR)) : u);
     }
+    out[1] += crouchOf(swing).lean;
     return out;
   }
 
@@ -628,13 +680,29 @@ window.Attack = (() => {
     const on = (sig) => place(swivelAt(plan, sig, swordAt(c, swing, span, sig, sh.waist[0], {})), sh);
     if (stage === "active") return on(lerp(a0, a1, u));
     if (stage === "windup") {
-      const w = smoothstep(u);
-      if (span.via === undefined) return between(held(), on(a0), w);
-      // to the far point over the first 60%, then along the path to a0
-      return w < 0.6 ? between(held(), on(span.via), w / 0.6) : on(lerp(span.via, a0, (w - 0.6) / 0.4));
+      if (span.via === undefined && !span.draw) return between(held(), on(a0), smoothstep(u));
+      // drawn back over the first DRAW_AT (easing in and out), then on to
+      // a0: along the path from `via`, or from the `draw` pose
+      const drawn = () => (span.via !== undefined ? on(span.via) : drawn0());
+      const drawn0 = () => { const o = place(drawAt(span, sh.waist[0], {}), sh); o.phi = plan.draw.phi; o.ref = plan.draw.ref; return o; };
+      if (u < DRAW_AT) return between(held(), drawn(), smoothstep(u / DRAW_AT));
+      const e = smoothstep((u - DRAW_AT) / (1 - DRAW_AT));
+      return span.via !== undefined ? on(lerp(span.via, a0, e)) : between(drawn0(), on(a0), e);
     }
     const s = stopped(swing);
-    return between(on(lerp(a0, a1, s === null ? 1 : s)), held(), smoothstep(u));
+    if (s !== null || span.follow === undefined) return between(on(lerp(a0, a1, s === null ? 1 : s)), held(), smoothstep(u));
+    // following through `follow` further along the path, slowing, then
+    // easing back
+    const end = a1 + span.follow;
+    if (u < FOLLOW_FOR) { const f = u / FOLLOW_FOR; return on(a1 + span.follow * (1 - (1 - f) * (1 - f))); }
+    return between(on(end), held(), smoothstep((u - FOLLOW_FOR) / (1 - FOLLOW_FOR)));
+  }
+  // A heavy swing's drawn-back pose (origin the shoulder), turned with the
+  // waist's twist `twist` (degrees), into o.
+  function drawAt(span, twist, o) {
+    const R = Ik.axisTurn(1, twist * DEG);
+    o.p = Ik.apply(R, span.draw.p); o.y = Ik.apply(R, norm(span.draw.y)); o.z = across(UP, o.y); o.normal = UP;
+    return o;
   }
   // `o` (origin the shoulder) moved to the body frame, on shoulder `sh`.
   function place(o, sh) {
@@ -660,10 +728,14 @@ window.Attack = (() => {
   const DONE = { stage: "done", u: 1 };
 
   // The swing's pose at `t` on top of the angles `angles` (from
-  // Motion.angles, clamped), in place; returns `angles`. With `swing` null
-  // (or a finished swing) this is the carried pose, so the sword arm never
-  // swings like an empty hand, and the waist is left to motion. Every pose
-  // is within the joint limits as made, and continuous in `t`.
+  // Motion.angles, clamped), in place; returns `angles`. It writes the
+  // right arm and fingers and the waist's twist and lean, and for a sweep
+  // aimed low (crouching) also the legs and the root's `lift`. With `swing`
+  // null (or a finished swing) this is the carried pose, so the sword arm
+  // never swings like an empty hand, and the waist and legs are left to
+  // motion. Every pose is within the joint limits as made, and continuous
+  // in `t`; at the active stage (full weight) applying it again to its own
+  // result changes nothing, so `path` may start from a posed frame.
   const WAIST = [0, 0, 0];
   function apply(rig, angles, swing, t) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
@@ -673,6 +745,10 @@ window.Attack = (() => {
       const ph = phase(swing, t), w = waistOf(spanOf(swing), ph.stage, ph.u, swing, WAIST), tw = angles.torso;
       tw[0] = tw[0] * (1 - w[2]) + w[0] * w[2];
       tw[1] = tw[1] * (1 - w[2]) + w[1] * w[2];
+      // a low sweep crouches by the same weight: the root down to its
+      // crouch (never up), the legs bent over the feet where they are
+      const low = crouchOf(swing), lift = angles.lift || 0;
+      if (low.drop > 0 && w[2] > 0) window.Motion.crouch(rig, angles, lift + (Math.min(lift, -low.drop) - lift) * w[2]);
     }
     const o = posedIn(c, angles, swing, t);
     if (!o.between) return solveArm(c, angles, o);

@@ -720,5 +720,49 @@ window.Motion = (() => {
     return gait(rig, s, out || window.Rig.zero(rig), smoothstep(WALK_FROM, WALK_FULL, s.speed || 0));
   }
 
-  return { angles, demo, eyeBob, cycle, gait: gaitOnly };
+  // The angle set `a` (in the limits, as `angles` makes it) with its root
+  // lowered to `lift` (metres; never raised), in place: each leg solved
+  // again by IK so its foot stays where `a` has it, the toe tip held and
+  // the heel rising as far as the ankle cannot bend further (so a deep
+  // crouch goes onto the balls of the feet), every leg dof held in its
+  // limits. For a crouching swing (Attack).
+  function crouch(rig, a, lift) {
+    const L = cache(rig);
+    if (!L.gaits || !(lift < (a.lift || 0))) return a;
+    const toeOf = (g, n, lift, out) => {
+      const Rt = Ik.rotation(L.joint[n.leg], a[n.leg]), Rs = Ik.mul(Rt, Ik.rotation(L.joint[n.knee], a[n.knee]));
+      const Rf = Ik.mul(Rs, Ik.rotation(L.joint[n.foot], a[n.foot]));
+      const k = Ik.apply(Rt, g.knee), sh = Ik.apply(Rs, g.shin), to = Ik.apply(Rf, [0, -g.ankle[1], TOE]);
+      for (let i = 0; i < 3; i++) out.A[i] = g.hip[i] + (i === 1 ? lift : 0) + k[i] + sh[i];
+      for (let i = 0; i < 3; i++) out.toe[i] = out.A[i] + to[i];
+      const fwd = Ik.apply(Rf, [0, 0, 1]);
+      out.th = Math.atan2(fwd[1], Math.hypot(fwd[0], fwd[2])) * RAD;
+      return out;
+    };
+    for (const side of SIDES) {
+      const g = L.geo[side], n = N[side], ankle = L.joint[n.foot].dofs[ANKLE_PITCH];
+      // where the foot is now: its ankle, pitch (toes up +) and toe tip
+      const was = toeOf(g, n, a.lift || 0, { A: [0, 0, 0], toe: [0, 0, 0] }), now = { A: [0, 0, 0], toe: [0, 0, 0] };
+      const sole = [0, -g.ankle[1], TOE], corr = [0, 0, 0];
+      let th = was.th;
+      for (let pass = 0; pass < 6; pass++) {
+        // the ankle where a foot at pitch th puts its toe tip back where it
+        // was, less what the last pass missed by (the shin's turn swings
+        // the foot about the ankle)
+        const off = Ik.apply(Ik.axisTurn(0, -th / RAD), sole);
+        const p = solveLeg(L, side, [0, 1, 2].map((i) => was.toe[i] - off[i] + corr[i]), th, lift, a);
+        toeOf(g, n, lift, now);
+        const over = p - (ankle.hi - 1), e = [0, 1, 2].map((i) => was.toe[i] - now.toe[i]);
+        if (over <= 0 && Math.hypot(e[0], e[1], e[2]) < 1e-4) break;
+        // the heel up as far as the ankle cannot bend
+        if (over > 0) th -= over;
+        for (let i = 0; i < 3; i++) corr[i] += e[i];
+      }
+      for (const key of [n.leg, n.knee, n.foot]) L.joint[key].dofs.forEach((d, i) => { a[key][i] = Math.min(d.hi, Math.max(d.lo, a[key][i])); });
+    }
+    a.lift = lift;
+    return a;
+  }
+
+  return { angles, demo, eyeBob, cycle, gait: gaitOnly, crouch };
 })();
