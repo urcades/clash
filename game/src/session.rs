@@ -2,16 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fold3::schema::{Change, Db};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
-use crate::schema::{Arena, BodyId, VoxelKey, VoxelRow};
+use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow};
 use crate::wire::{self, ClientMsg};
-use crate::{anatomy, tuning};
+use crate::{anatomy, arms, bodies, caps, strike, tuning};
 
 /// How often a forwarding thread looks up from its subscription to see
 /// whether the socket has closed.
@@ -21,9 +21,54 @@ fn error(out: &Outbox, message: &str) {
     out.text(&format!("error\n{message}"));
 }
 
+/// Milliseconds since the Unix epoch, by the wall clock.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// A strike's momentum roll: a xorshift64 generator, seeded per session
+/// from the clock and a counter of sessions, giving 850..=1150 per mille.
+struct Rolls(u64);
+
+impl Rolls {
+    fn new() -> Rolls {
+        static SESSIONS: AtomicU64 = AtomicU64::new(0);
+        let n = SESSIONS.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        // never zero: xorshift stays at zero once there
+        Rolls((nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1)
+    }
+
+    fn next_pm(&mut self) -> i32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        850 + (x % 301) as i32
+    }
+}
+
+/// The `caps` frame for every body, as committed in `r`.
+fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let mut lines = Vec::new();
+    for body in r.bodies.iter() {
+        let (body, _) = body?;
+        let (parts, held) = caps::read(r, body)?;
+        lines.push((body, parts, held));
+    }
+    Ok(wire::caps(&lines))
+}
+
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
-    let Ok(mut sock) = Socket::accept(stream, offer) else { return };
+    let Ok(mut sock) = Socket::accept(stream, offer) else {
+        return;
+    };
     let out = sock.outbox();
 
     // Subscriptions and snapshot come from one read, so a commit lands in
@@ -31,6 +76,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let setup = db.read(|r| -> fold3::Result<_> {
         let voxel_sub = r.voxels.subscribe();
         let tuning_sub = r.tuning.subscribe();
+        let caps_sub = r.caps.subscribe();
+        let parts_sub = r.part_works.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -39,20 +86,29 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             let (key, row) = voxel?;
             by_body.entry(key.body).or_default().push((key, row));
         }
-        Ok((voxel_sub, tuning_sub, tuning::effective_in(r)?, by_body))
+        Ok((
+            (voxel_sub, tuning_sub, caps_sub, parts_sub),
+            tuning::effective_in(r)?,
+            arms::arms_json(r)?.to_string(),
+            by_body,
+            caps_frame(r)?,
+        ))
     });
-    let (voxel_sub, tuning_sub, knobs, by_body) = match setup {
-        Ok(s) => s,
-        Err(e) => return error(&out, &format!("could not read the arena: {e}")),
-    };
+    let ((voxel_sub, tuning_sub, caps_sub, parts_sub), knobs, arms_json, by_body, caps_now) =
+        match setup {
+            Ok(s) => s,
+            Err(e) => return error(&out, &format!("could not read the arena: {e}")),
+        };
 
     out.text(&wire::scale(crate::voxels::VOXEL_MM));
     out.text(&format!("anatomy\n{}", anatomy::anatomy_json().to_string()));
     out.text(&wire::tuning(&knobs));
+    out.text(&wire::arms(&arms_json));
     for (body, voxels) in &by_body {
         out.send(&Frame::Binary(wire::snapshot(*body, voxels)));
     }
     drop(by_body);
+    out.text(&caps_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
     // (the reading loop below ended), when its outbox is gone, or when the
@@ -110,12 +166,62 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
         });
     }
+    {
+        // The caps frame carries `part_works` and `caps`. It waits on
+        // `caps` and, at each wake-up, also takes what `part_works` has
+        // queued, so a change to `part_works` alone goes out within POLL.
+        // A commit seen on both is sent once: the frame is read after
+        // every commit through the latest epoch seen, and any epoch at or
+        // below the last one sent is skipped.
+        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
+        std::thread::spawn(move || {
+            let mut sent = 0u64;
+            while !closed.load(Ordering::Relaxed) {
+                let mut latest = match caps_sub.recv_timeout(POLL) {
+                    Ok(c) => c.map(|c| c.epoch),
+                    Err(_) => break,
+                };
+                loop {
+                    let next = match (caps_sub.try_recv(), parts_sub.try_recv()) {
+                        (Ok(a), Ok(b)) => a.map(|c| c.epoch).max(b.map(|c| c.epoch)),
+                        _ => return,
+                    };
+                    match next {
+                        Some(e) => latest = latest.max(Some(e)),
+                        None => break,
+                    }
+                }
+                let Some(epoch) = latest.filter(|&e| e > sent) else {
+                    continue;
+                };
+                match db.read(caps_frame) {
+                    Ok(frame) => {
+                        if !out.text(&frame) {
+                            return;
+                        }
+                        sent = epoch;
+                    }
+                    Err(e) => {
+                        error(&out, &format!("could not read capabilities: {e}"));
+                        return;
+                    }
+                }
+            }
+        });
+    }
 
+    let mut rolls = Rolls::new();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         let result = match wire::parse(&line) {
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
+            Ok(ClientMsg::Strike(req)) => {
+                strike::apply(&db, &req, now_ms(), rolls.next_pm()).map(|s| {
+                    out.text(&wire::struck(&s));
+                })
+            }
+            Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
             Err(e) => Err(e),
         };
         if let Err(e) = result {

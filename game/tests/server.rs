@@ -3,8 +3,10 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+use duel::anatomy::{LEFT_HAND, LOWER_LEFT_ARM, body_pivot};
+use duel::pose::{self, Pose};
 use duel::schema::{self, Arena, VoxelKey};
-use duel::{bodies, wire};
+use duel::{arms, bodies, wire};
 use fold3::schema::Db;
 
 fn start(db: Arc<Db<Arena>>) -> SocketAddr {
@@ -18,6 +20,7 @@ fn start(db: Arc<Db<Arena>>) -> SocketAddr {
 fn spawned() -> Arc<Db<Arena>> {
     let db = Arc::new(schema::memory());
     bodies::ensure_spawned(&db).unwrap();
+    arms::seed(&db).unwrap();
     db
 }
 
@@ -51,8 +54,14 @@ impl Client {
 
     fn send(&mut self, text: &str) {
         let mask = [1u8, 2, 3, 4];
-        assert!(text.len() < 126);
-        let mut frame = vec![0x81, 0x80 | text.len() as u8];
+        let mut frame = vec![0x81];
+        match text.len() {
+            n if n < 126 => frame.push(0x80 | n as u8),
+            n => {
+                frame.push(0x80 | 126);
+                frame.extend(u16::try_from(n).unwrap().to_be_bytes());
+            }
+        }
         frame.extend(mask);
         frame.extend(text.bytes().enumerate().map(|(i, b)| b ^ mask[i % 4]));
         self.0.write_all(&frame).unwrap();
@@ -115,7 +124,9 @@ struct State {
     scale: String,
     anatomy: String,
     tuning: Vec<String>,
+    arms: String,
     snapshots: Vec<(u32, u32)>,
+    caps: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -126,6 +137,7 @@ fn initial(c: &mut Client) -> State {
     let scale = c.text();
     let anatomy = c.text();
     let tuning = c.text();
+    let arms = c.text();
     let snapshots = (0..2)
         .map(|_| {
             let b = c.binary();
@@ -134,11 +146,14 @@ fn initial(c: &mut Client) -> State {
             (u32_at(&b, 1), u32_at(&b, 5))
         })
         .collect();
+    let caps = c.text();
     State {
         scale,
         anatomy,
         tuning: tuning.lines().map(str::to_string).collect(),
+        arms,
         snapshots,
+        caps,
     }
 }
 
@@ -235,6 +250,19 @@ fn connect_gets_full_state() {
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
 }
 
+const FULLY_CAPABLE: &str = "caps\n1 65535 63\n2 65535 63\n";
+
+#[test]
+fn connect_sends_arms_and_caps() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let s = initial(&mut Client::connect(addr));
+    let json = db.read(arms::arms_json).unwrap().to_string();
+    assert_eq!(s.arms, format!("arms\n{json}"));
+    assert!(s.arms.contains("\"broadsword\""));
+    assert_eq!(s.caps, FULLY_CAPABLE);
+}
+
 #[test]
 fn connect_announces_the_voxel_size() {
     let addr = start(spawned());
@@ -251,7 +279,9 @@ fn second_connection_gets_the_same() {
     let second = initial(&mut Client::connect(addr));
     assert_eq!(first.anatomy, second.anatomy);
     assert_eq!(first.tuning, second.tuning);
+    assert_eq!(first.arms, second.arms);
     assert_eq!(first.snapshots, second.snapshots);
+    assert_eq!(first.caps, second.caps);
 }
 
 #[test]
@@ -336,6 +366,192 @@ fn session_threads_end_with_the_socket() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A heavy strike by the player through the clone's left forearm, the
+/// clone standing at rest facing −z (body axes are world axes).
+fn forearm_strike(db: &Db<Arena>) -> String {
+    let pose = Pose::rest([0, 0, -1500], 0);
+    let placed = db.read(|r| pose::place(r, bodies::CLONE, &pose)).unwrap();
+    let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
+    let mine: Vec<_> = placed
+        .iter()
+        .filter(|p| p.key.part == LOWER_LEFT_ARM)
+        .collect();
+    let row_y = mine
+        .iter()
+        .map(|p| p.key.y)
+        .min_by_key(|&y| (body_pivot(LOWER_LEFT_ARM)[1] + 20 * i32::from(y) - mid).abs())
+        .unwrap();
+    let row: Vec<[f32; 3]> = mine
+        .iter()
+        .filter(|p| p.key.y == row_y)
+        .map(|p| p.world_mm)
+        .collect();
+    let lo = |i: usize| row.iter().map(|c| c[i]).fold(f32::INFINITY, f32::min) as i64;
+    let hi = |i: usize| row.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max) as i64;
+    let y = row[0][1] as i64;
+    let n = 33;
+    let mut words: Vec<String> = "strike 1 2 broadsword heavy sweep-right 0 0 0 -1500 0 0"
+        .split(' ')
+        .map(str::to_string)
+        .collect();
+    words.extend(std::iter::repeat_n("0".to_string(), duel::rig::DOFS));
+    words.push(n.to_string());
+    for i in 0..n {
+        let z = hi(2) + 40 + (lo(2) - hi(2) - 80) * i / (n - 1);
+        for v in [hi(0), y, z, lo(0), y, z] {
+            words.push(v.to_string());
+        }
+    }
+    words.join(" ")
+}
+
+/// Frames until `done` says everything wanted has arrived.
+fn frames_until(c: &mut Client, mut done: impl FnMut(&Frame) -> bool) -> Vec<Frame> {
+    let mut seen = Vec::new();
+    loop {
+        let f = c.frame();
+        let stop = done(&f);
+        seen.push(f);
+        if stop {
+            return seen;
+        }
+        assert!(seen.len() < 10, "too many frames: {seen:?}");
+    }
+}
+
+fn is_changes_for(f: &Frame, body: u32) -> bool {
+    matches!(f, Frame::Binary(b) if b[0] == 2 && u32_at(b, 1) == body)
+}
+
+fn is_caps(f: &Frame) -> bool {
+    matches!(f, Frame::Text(t) if t.starts_with("caps\n"))
+}
+
+#[test]
+fn strike_round_trip() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    initial(&mut a);
+    initial(&mut b);
+    let line = forearm_strike(&db);
+    println!("a forearm strike line is {} bytes", line.len());
+    a.send(&line);
+
+    let (mut struck, mut changes, mut caps) = (None, false, None);
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            if let Some(rest) = t.strip_prefix("struck\n") {
+                struck = Some(rest.to_string());
+            }
+            if t.starts_with("caps\n") {
+                caps = Some(t.clone());
+            }
+        }
+        changes |= is_changes_for(f, 2);
+        struck.is_some() && changes && caps.is_some()
+    });
+    let fields: Vec<i64> = struck
+        .unwrap()
+        .split(' ')
+        .map(|w| w.parse().unwrap())
+        .collect();
+    assert_eq!(fields.len(), 6);
+    assert!(fields[1] > 0, "removed: {fields:?}");
+    // the clone can no longer grasp with its left hand
+    let caps = caps.unwrap();
+    assert!(caps.contains("\n1 65535 63\n"), "{caps}");
+    let clone_caps: u8 = caps
+        .lines()
+        .nth(2)
+        .unwrap()
+        .split(' ')
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(clone_caps & 1, 0, "{caps}");
+
+    let (mut changes, mut caps) = (false, false);
+    let other = frames_until(&mut b, |f| {
+        changes |= is_changes_for(f, 2);
+        caps |= is_caps(f);
+        changes && caps
+    });
+    assert!(
+        !other
+            .iter()
+            .any(|f| matches!(f, Frame::Text(t) if t.starts_with("struck"))),
+        "{other:?}"
+    );
+    assert!(b.quiet());
+}
+
+#[test]
+fn bad_strike_gets_an_error_frame() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    initial(&mut a);
+    initial(&mut b);
+    let good = forearm_strike(&db);
+    for bad in [
+        "strike banana".to_string(),
+        "strike".to_string(),
+        good.replace("broadsword", "spoon"),
+        good.replacen(" 33 ", " 34 ", 1),
+        good.replace("strike 1 2", "strike 2 2"),
+    ] {
+        a.send(&bad);
+        assert!(a.text().starts_with("error\n"), "{bad:.60}");
+    }
+    assert!(b.quiet());
+    assert!(a.quiet());
+    db.read(|r| assert_eq!(r.strikes.len().unwrap(), 0));
+}
+
+#[test]
+fn reset_resends_whole_bodies() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    let fresh = initial(&mut a).snapshots;
+    initial(&mut b);
+    a.send(&forearm_strike(&db));
+    for (c, sender) in [(&mut a, true), (&mut b, false)] {
+        let (mut changes, mut caps, mut struck) = (false, false, !sender);
+        frames_until(c, |f| {
+            changes |= is_changes_for(f, 2);
+            caps |= is_caps(f);
+            struck |= matches!(f, Frame::Text(t) if t.starts_with("struck\n"));
+            changes && caps && struck
+        });
+    }
+    let damaged = counts(&db);
+    assert!(damaged[1].1 < fresh[1].1);
+
+    a.send("reset");
+    for c in [&mut a, &mut b] {
+        let (mut restored, mut caps) = (0usize, None);
+        frames_until(c, |f| {
+            if is_changes_for(f, 2)
+                && let Frame::Binary(bytes) = f
+            {
+                restored += bytes[9..].chunks(6).filter(|v| v[5] != 255).count();
+            }
+            if is_caps(f)
+                && let Frame::Text(t) = f
+            {
+                caps = Some(t.clone());
+            }
+            restored > 0 && caps.is_some()
+        });
+        assert!(restored >= (fresh[1].1 - damaged[1].1) as usize);
+        assert_eq!(caps.unwrap(), FULLY_CAPABLE);
+    }
+    assert_eq!(counts(&db), fresh);
 }
 
 fn get(addr: SocketAddr, path: &str) -> (String, String) {

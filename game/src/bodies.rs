@@ -1,7 +1,7 @@
 //! Spawning voxel bodies into the database, and exporting one as a
 //! `paper-doll/v3` document.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use fold3::schema::Db;
 use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
@@ -31,11 +31,39 @@ pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
     })
 }
 
-/// Remove every row `body` has, then write it fresh from the anatomy.
-fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
-    remove_body(tx, body)?;
+/// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
+/// intact, signal everywhere. Strikes are kept.
+pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| {
+        write_body(tx, PLAYER, "player")?;
+        write_body(tx, CLONE, "clone")
+    })
+}
 
+/// Remove every row `body` has, then write it fresh from the anatomy.
+///
+/// Voxels the fresh body also has are not removed but written over: in
+/// fold3, removing a row and writing it again in one transaction costs
+/// hundreds of times more than writing it over itself (about 460 ms
+/// against 1 ms for a body, release build), and the net change is the
+/// same.
+fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
     let fills = voxels::fills();
+    let fresh: HashSet<VoxelKey> = fills
+        .iter()
+        .enumerate()
+        .flat_map(|(ix, fill)| {
+            fill.iter().map(move |&((x, y, z), _)| VoxelKey {
+                body,
+                part: ix as PartIx,
+                x,
+                y,
+                z,
+            })
+        })
+        .collect();
+    remove_body(tx, body, &fresh)?;
+
     let doll = anatomy::body_of(fills);
     let root = anatomy::part_ix(&doll.root).expect("the root is a part");
     tx.bodies.upsert(
@@ -86,8 +114,12 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
 }
 
 /// Remove `body`'s rows from every table, as committed when the
-/// transaction began.
-fn remove_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+/// transaction began, except the voxels in `keep`.
+fn remove_body(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    keep: &HashSet<VoxelKey>,
+) -> fold3::Result<()> {
     let r = tx.read();
     let lo = VoxelKey {
         body,
@@ -128,7 +160,7 @@ fn remove_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
         .range((body, 0)..=(body, PartIx::MAX))
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
-    for k in &voxels {
+    for k in voxels.iter().filter(|k| !keep.contains(k)) {
         tx.voxels.remove(k)?;
     }
     for k in &ports {
@@ -394,6 +426,33 @@ mod tests {
             );
         });
         assert_eq!(counts(&db).voxels, 2 * total_fill());
+    }
+
+    /// One commit restores what was damaged, on both bodies, and nothing
+    /// else changes.
+    #[test]
+    fn reset_restores_both_bodies_in_one_commit() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let fresh: Vec<_> = db.read(|r| r.voxels.iter().map(|v| v.unwrap()).collect());
+        let (gone, crushed) = (fresh[10].0.clone(), fresh[fresh.len() - 10].0.clone());
+        assert_eq!((gone.body, crushed.body), (PLAYER, CLONE));
+        db.write(|tx| {
+            tx.voxels.remove(&gone)?;
+            tx.voxels
+                .update(&crushed, |v| v.state = VoxelState::Crushed)?;
+            tx.signal.upsert((CLONE, 5), false)
+        })
+        .unwrap();
+        let sub = db.read(|r| r.voxels.subscribe());
+        reset(&db).unwrap();
+        let commit = sub.try_recv().unwrap().expect("a commit");
+        let keys: Vec<_> = commit.changes.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(keys, vec![gone, crushed]);
+        assert!(sub.try_recv().unwrap().is_none());
+        let after: Vec<_> = db.read(|r| r.voxels.iter().map(|v| v.unwrap()).collect());
+        assert_eq!(after, fresh);
+        db.read(|r| assert_eq!(r.signal.get(&(CLONE, 5)).unwrap(), Some(true)));
     }
 
     fn temp_dir(name: &str) -> PathBuf {

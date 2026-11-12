@@ -5,12 +5,15 @@
 //! body-frame origin on the floor), yaw (mrad), lift (mm, a vertical root
 //! offset), then every dof's angle (centidegrees) in `rig::JOINT_ORDER`.
 
+use crate::anatomy::PARTS;
 use crate::rig::{self, DOFS};
 use crate::schema::{ArenaRead, BodyId, PartIx, VoxelKey, VoxelRow};
 use crate::voxels::VOXEL_MM;
 
 /// The largest position coordinate a pose may carry, in mm.
 pub const MAX_POS_MM: u64 = 100_000;
+/// The largest root lift a pose may carry, either way, in mm.
+pub const MAX_LIFT_MM: i32 = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pose {
@@ -31,13 +34,35 @@ impl Pose {
         }
     }
 
-    /// Every angle held to its joint's limits.
+    /// Every angle held to its joint's limits, and the yaw reduced to the
+    /// same heading within −π..=π (in mrad, rounded to a whole mrad).
     pub fn clamped(mut self) -> Pose {
         for (a, (lo, hi)) in self.angles_cdeg.iter_mut().zip(rig::limits()) {
             *a = (*a).clamp((lo * 100.0) as i32, (hi * 100.0) as i32);
         }
+        let turn = 2000.0 * std::f64::consts::PI;
+        let yaw = f64::from(self.yaw_mrad);
+        self.yaw_mrad = (yaw - turn * (yaw / turn).round()).round() as i32;
         self
     }
+}
+
+/// Refuse a pose whose position is more than `MAX_POS_MM` from the origin
+/// on any axis, or whose lift is beyond `MAX_LIFT_MM` either way. Angles
+/// and yaw are never refused: [`Pose::clamped`] brings them into range.
+pub fn check(pose: &Pose) -> Result<(), String> {
+    for p in pose.pos_mm {
+        if u64::from(p.unsigned_abs()) > MAX_POS_MM {
+            return Err(format!("pose position {p} mm is beyond {MAX_POS_MM}"));
+        }
+    }
+    if pose.lift_mm.unsigned_abs() > MAX_LIFT_MM.unsigned_abs() {
+        return Err(format!(
+            "pose lift {} mm is beyond {MAX_LIFT_MM}",
+            pose.lift_mm
+        ));
+    }
+    Ok(())
 }
 
 /// A pose from its `5 + DOFS` integers.
@@ -54,24 +79,20 @@ pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
     };
     let mut pos_mm = [0; 3];
     for (k, p) in pos_mm.iter_mut().enumerate() {
-        if ints[k].unsigned_abs() > MAX_POS_MM {
-            return Err(format!(
-                "pose position {} mm is beyond {MAX_POS_MM}",
-                ints[k]
-            ));
-        }
         *p = int(k)?;
     }
     let mut angles_cdeg = [0; DOFS];
     for (k, a) in angles_cdeg.iter_mut().enumerate() {
         *a = int(5 + k)?;
     }
-    Ok(Pose {
+    let pose = Pose {
         pos_mm,
         yaw_mrad: int(3)?,
         lift_mm: int(4)?,
         angles_cdeg,
-    })
+    };
+    check(&pose)?;
+    Ok(pose)
 }
 
 /// A voxel and the world position of its centre, in mm.
@@ -83,7 +104,8 @@ pub struct Placed {
 }
 
 /// Every voxel of `body` posed by `pose` (angles used as given), in
-/// `VoxelKey` order.
+/// `VoxelKey` order. A stored voxel whose part is not in `PARTS` has no
+/// bone and is skipped.
 pub fn place(r: &ArenaRead<'_>, body: BodyId, pose: &Pose) -> fold3::Result<Vec<Placed>> {
     let bones = rig::matrices(pose);
     let lo = VoxelKey {
@@ -95,7 +117,7 @@ pub fn place(r: &ArenaRead<'_>, body: BodyId, pose: &Pose) -> fold3::Result<Vec<
     };
     let hi = VoxelKey {
         body,
-        part: PartIx::MAX,
+        part: (PARTS.len() - 1) as PartIx,
         x: i16::MAX,
         y: i16::MAX,
         z: i16::MAX,
@@ -278,6 +300,76 @@ mod tests {
         huge[5] = 0;
         huge[1] = i64::MIN;
         assert!(parse_pose(&huge).is_err());
+    }
+
+    #[test]
+    fn lift_is_bounded() {
+        let mut ints = vec![0i64; 5 + DOFS];
+        for lift in [-2000, 2000] {
+            ints[4] = lift;
+            assert_eq!(parse_pose(&ints).unwrap().lift_mm, lift as i32);
+        }
+        for lift in [-2001, 2001, i64::from(i32::MAX)] {
+            ints[4] = lift;
+            assert!(parse_pose(&ints).is_err(), "lift {lift}");
+        }
+        let mut p = Pose::rest([0, 0, 0], 0);
+        assert!(check(&p).is_ok());
+        p.lift_mm = -2001;
+        assert!(check(&p).is_err());
+        p.lift_mm = 0;
+        p.pos_mm[2] = 100_001;
+        assert!(check(&p).is_err());
+    }
+
+    #[test]
+    fn yaw_is_reduced_modulo_a_turn() {
+        for yaw in [i32::MAX, i32::MIN, 7000, -7000, 3141, -3141, 400, 0] {
+            let raw = Pose::rest([100, 0, -300], yaw);
+            let c = raw.clamped();
+            assert!(c.yaw_mrad.abs() <= 3142, "{yaw} -> {}", c.yaw_mrad);
+            let (a, b) = (matrices(&raw), matrices(&c));
+            // rounding to whole mrad moves a bone at most ~0.5 mrad
+            for (ma, mb) in a.iter().zip(&b) {
+                for (i, (x, y)) in ma.iter().zip(mb).enumerate() {
+                    let tol = if (12..15).contains(&i) { 1.0 } else { 1e-3 };
+                    assert!((x - y).abs() < tol, "{yaw}: element {i}: {x} vs {y}");
+                }
+            }
+        }
+        assert_eq!(Pose::rest([0, 0, 0], 400).clamped().yaw_mrad, 400);
+        assert_eq!(Pose::rest([0, 0, 0], 7000).clamped().yaw_mrad, 717);
+    }
+
+    /// A stored voxel whose part is not in `PARTS` is skipped, not a panic.
+    #[test]
+    fn place_skips_unknown_parts() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        let pose = Pose::rest([0, 0, 0], 0);
+        let before = db.read(|r| place(r, PLAYER, &pose)).unwrap();
+        db.write(|tx| {
+            for part in [16, 17, 200, PartIx::MAX] {
+                let key = VoxelKey {
+                    body: PLAYER,
+                    part,
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                };
+                let row = VoxelRow {
+                    tissue: schema::Tissue::Bone,
+                    state: schema::VoxelState::Intact,
+                };
+                tx.voxels.upsert(key, row)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let after = db.read(|r| place(r, PLAYER, &pose)).unwrap();
+        assert_eq!(after, before);
+        let cells = db.read(|r| crate::strike::body_cells(r, PLAYER)).unwrap();
+        assert!(cells.iter().all(|(k, _, _)| (k.part as usize) < 16));
     }
 
     /// The poses pinned by the shared fixture.
