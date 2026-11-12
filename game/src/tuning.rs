@@ -38,7 +38,7 @@ pub const KNOBS: &[Knob] = &[
     knob("cam.third_back", 3000, 500, 10000),
     knob("cam.third_up", 600, -1000, 5000),
     knob("cam.sensitivity", 2500, 100, 20000),
-    knob("strike.cut_cost", 20, 0, 1000),
+    knob("strike.cut_cost", 40, 0, 1000),
     knob("strike.crush_cost", 20, 0, 1000),
     knob("strike.speed_gain", 5000, 0, 50000),
     knob("strike.floor", 8000, 0, 100000),
@@ -109,7 +109,7 @@ mod tests {
         let all = effective(&db).unwrap();
         assert_eq!(all.len(), 21);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
-        assert_eq!(get("strike.cut_cost"), 20);
+        assert_eq!(get("strike.cut_cost"), 40);
         assert_eq!(get("strike.hit_pause_ms"), 60000);
     }
 
