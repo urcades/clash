@@ -268,6 +268,7 @@
     s.pos = pos;
     s.speed = speed;
     s.stride = stride;
+    s.gait = gait;
     s.t = t;
     s.vy = v[1];
     s.air = toward(s.air, player.ground ? 0 : 1, AIR_RAMP * dt);
@@ -449,13 +450,20 @@
     return Mat.lookAt(from, eye, UP);
   }
 
-  let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
+  // stride: metres walked on the ground; gait: gait cycles walked (each
+  // step's distance over the cycle length at the speed then, so the phase
+  // never jumps when the speed changes)
+  let last = performance.now(), stride = 0, gait = 0, lastPos = null, cloneHead = null;
   function frame(now) {
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
     const { alpha } = Move.advance(player, frameMs, () => Input.sample(input), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
-    if (lastPos && player.ground) stride += Math.hypot(pos[0] - lastPos[0], pos[2] - lastPos[2]);
+    if (lastPos && player.ground) {
+      const d = Math.hypot(pos[0] - lastPos[0], pos[2] - lastPos[2]);
+      stride += d;
+      gait += d / Motion.cycle(Math.hypot(player.v[0], player.v[2]));
+    }
     lastPos = pos;
 
     if (panelOpen !== input.panel) {

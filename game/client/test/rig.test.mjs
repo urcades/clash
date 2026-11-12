@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "motion.js", "movement.js"]);
+load(["mat.js", "rig.js", "ik.js", "motion.js", "movement.js"]);
 const { Mat, Rig, Move } = window;
 
 // The server's anatomy message, as `anatomy_json()` sends it: `parent` is the
@@ -110,9 +110,16 @@ test("pitch_looks_up", () => {
 });
 
 test("legs_alternate", () => {
-  const m = Rig.pose(rig, { ...calm, speed: 8, stride: 0.45 });
+  // at the point of the stride where the left thigh is furthest ahead of
+  // the right
+  const L = Motion.cycle(8);
+  let m = null, best = -Infinity;
+  for (let st = 0; st < L; st += L / 60) {
+    const p = Rig.pose(rig, { ...calm, speed: 8, stride: st }), d = rotX(p, ix("left-leg")) - rotX(p, ix("right-leg"));
+    if (Math.abs(d) > best) { best = Math.abs(d); m = p; }
+  }
   const l = rotX(m, ix("left-leg")), r = rotX(m, ix("right-leg"));
-  assert.ok(Math.abs(l) > 0.3 && Math.abs(r) > 0.3);
+  assert.ok(Math.abs(l) > 0.15 && Math.abs(r) > 0.15 && Math.abs(l - r) > 0.8, `${l} ${r}`);
   assert.ok(Math.sign(l) === -Math.sign(r), `${l} ${r}`);
   const arm = rotX(m, ix("upper-left-arm"));
   assert.ok(Math.sign(arm) === -Math.sign(l), "arm swings against its leg");

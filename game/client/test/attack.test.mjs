@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "motion.js", "attack.js", "voxels.js"]);
+load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js"]);
 const { Rig, Motion, Attack, Voxels } = window;
 
 // The real anatomy and voxel size, from the fixture the server shares.

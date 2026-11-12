@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "motion.js"]);
+load(["mat.js", "rig.js", "ik.js", "motion.js"]);
 const { Mat, Rig, Motion } = window;
 
 // A sculpted body's anatomy as the server sent it at 15 mm voxels (fixture
@@ -67,35 +67,36 @@ test("idle_hangs_the_arms_and_breathes", () => {
   assert.ok(rise >= 1 && rise <= 1.5, `shoulder rise ±${rise}`);
 });
 
-const CYCLE = 1.8; // two strides of 0.9 m: one full gait cycle
+// one full gait cycle (two steps) at a speed
+const CYCLE = (speed) => Motion.cycle(speed);
 const walk = (speed, stride) => Motion.angles(rig, { ...idle, speed, stride });
 
-test("walk_moves_the_hips_in_antiphase_and_flexes_the_knees", () => {
-  let maxKnee = 0;
-  for (let st = 0; st < CYCLE; st += 0.01) {
-    const a = walk(8, st), b = walk(8, st + CYCLE / 2);
-    near(get(a, "left-leg", "flex"), get(b, "right-leg", "flex"), "antiphase", 1e-6);
-    for (const side of ["left", "right"]) {
-      const k = get(a, `${side}-knee`, "bend");
-      assert.ok(k >= 0, `knee ${k}`);
-      maxKnee = Math.max(maxKnee, k);
+test("walk_moves_the_legs_in_antiphase_and_flexes_the_knees", () => {
+  for (const speed of [2, 5, 8]) {
+    const L = CYCLE(speed);
+    let maxKnee = 0, lo = Infinity, hi = -Infinity;
+    for (let st = 0; st < L; st += L / 120) {
+      const a = walk(speed, st), b = walk(speed, st + L / 2);
+      // the right leg does half a cycle later what the left does
+      for (const name of ["flex", "abd"]) near(get(a, "left-leg", name), get(b, "right-leg", name), `${speed} m/s antiphase ${name}`, 1e-6);
+      near(get(a, "left-knee", "bend"), get(b, "right-knee", "bend"), `${speed} m/s antiphase knee`, 1e-6);
+      for (const side of ["left", "right"]) {
+        const k = get(a, `${side}-knee`, "bend");
+        assert.ok(k >= 0, `knee ${k}`);
+        maxKnee = Math.max(maxKnee, k);
+      }
+      lo = Math.min(lo, get(a, "left-leg", "flex")); hi = Math.max(hi, get(a, "left-leg", "flex"));
     }
+    // the knee folds through the swing (a run tucks the heel up behind)
+    assert.ok(maxKnee > (speed > 4 ? 80 : 40), `${speed} m/s: knee reaches ${maxKnee}`);
+    // the thigh swings through a good range, inside the hip's extension
+    assert.ok(hi - lo > (speed > 4 ? 50 : 30) && lo >= -20, `${speed} m/s: hip ${lo}..${hi}`);
   }
-  assert.ok(maxKnee > 50, `knee reaches ${maxKnee}`);
-  // the swing is ±40° at full speed (held clear of the -20° extension limit)
-  let lo = Infinity, hi = -Infinity;
-  for (let st = 0; st < CYCLE; st += 0.01) {
-    const f = get(walk(8, st), "left-leg", "flex");
-    lo = Math.min(lo, f); hi = Math.max(hi, f);
-  }
-  near((hi - lo) / 2, 40, "hip amplitude", 0.1);
-  assert.ok(lo >= -20, `${lo}`);
-  // arms swing against their legs, elbows bent with speed
-  const a = walk(8, 0.45);
-  assert.ok(get(a, "left-leg", "flex") > 0 && get(a, "upper-left-arm", "flex") < 0);
-  near(get(a, "lower-left-arm", "bend"), 70, "running elbow");
-  near(get(walk(2, 0.45), "lower-left-arm", "bend"), 15 + 55 * 2 / 8, "walking elbow");
-  assert.ok(get(a, "torso", "bend") > 11, "leans forward at speed");
+  // elbows bent more at a run (near 90°) than walking; leaning in at speed
+  const mean = (speed, f) => { let t = 0; for (let i = 0; i < 40; i++) t += f(walk(speed, (CYCLE(speed) * i) / 40)); return t / 40; };
+  const elbow = (a) => get(a, "lower-left-arm", "bend"), lean = (a) => get(a, "torso", "bend");
+  assert.ok(Math.abs(mean(8, elbow) - 90) < 15 && mean(2, elbow) < 40, "running elbow near 90°, walking less");
+  assert.ok(mean(8, lean) > 11 && mean(8, lean) > mean(2, lean) + 4, "leans forward at speed");
 });
 
 test("feet_stay_above_the_floor_while_walking", () => {
@@ -104,7 +105,7 @@ test("feet_stay_above_the_floor_while_walking", () => {
   const rest = Rig.pose(rig, idle);
   for (const speed of [2, 5, 8]) {
     let lowest = Infinity;
-    for (let st = 0; st < CYCLE; st += 0.005) {
+    for (let st = 0; st < CYCLE(speed); st += CYCLE(speed) / 360) {
       const m = Rig.pose(rig, { ...idle, speed, stride: st });
       for (const id of ["left-foot", "right-foot"]) {
         const i = ix(id), h = rest[16 * i + 13];
@@ -115,7 +116,7 @@ test("feet_stay_above_the_floor_while_walking", () => {
       }
     }
     console.log(`# speed ${speed}: lowest sole point ${lowest.toFixed(3)} m`);
-    assert.ok(lowest >= -0.03, `speed ${speed}: a foot reaches y ${lowest}`);
+    assert.ok(lowest >= -0.01, `speed ${speed}: a foot reaches y ${lowest}`);
     assert.ok(lowest <= 0.02, `speed ${speed}: feet stay on the ground (lowest ${lowest})`);
   }
 });
@@ -207,7 +208,7 @@ test("first_person_eye_bobs_only_a_little_and_only_on_the_ground", () => {
   near(Motion.eyeBob({ ...idle }), 0, "idle");
   near(Motion.eyeBob({ ...idle, t: 3.3 }), 0, "idle, breathing");
   let worst = 0, moved = 0;
-  for (let st = 0; st < CYCLE; st += 0.01) {
+  for (let st = 0; st < CYCLE(12); st += CYCLE(12) / 180) {
     worst = Math.max(worst, Math.abs(Motion.eyeBob({ ...idle, speed: 12, stride: st })));
     moved = Math.max(moved, Math.abs(Motion.eyeBob({ ...idle, speed: 8, stride: st })));
     near(Motion.eyeBob({ ...idle, speed: 8, stride: st, air: 1 }), 0, "in the air");
@@ -237,7 +238,7 @@ test("limp_parts_do_not_swing", () => {
   const limp = LEFT_ARM.reduce((m, id) => m | bit(id), 0);
   const rest = Motion.angles(rig, { ...idle, limp });
   let lo = Infinity, hi = -Infinity;
-  for (let st = 0; st < CYCLE; st += 0.05) {
+  for (let st = 0; st < CYCLE(8); st += CYCLE(8) / 40) {
     const a = Motion.angles(rig, { ...idle, speed: 8, stride: st, t: st, limp });
     for (const key of LEFT_ARM) a[key].forEach((v, k) => near(v, rest[key][k], `${key}[${k}] at stride ${st}`));
     const f = get(a, "upper-right-arm", "flex");
@@ -257,7 +258,7 @@ test("limp_parts_do_not_swing", () => {
 test("one_lame_leg_shortens_its_stride", () => {
   const range = (side, stand) => {
     let lo = Infinity, hi = -Infinity;
-    for (let st = 0; st < CYCLE; st += 0.02) {
+    for (let st = 0; st < CYCLE(4); st += CYCLE(4) / 90) {
       const f = get(Motion.angles(rig, { ...idle, speed: 4, stride: st, stand }), `${side}-leg`, "flex");
       lo = Math.min(lo, f); hi = Math.max(hi, f);
     }
