@@ -1,0 +1,370 @@
+//! What a body can still do. The logic lives in the fold3 views
+//! `bone_ok`, `part_works`, `organs`, `brain_half` and `caps` (see
+//! `schema.rs`), which fold3 keeps current inside every commit; this
+//! module only names the capability indices and packs the views' rows
+//! for one body into bits. A key a view lacks reads as false.
+
+use fold3::schema::MapRead;
+
+use crate::anatomy::{
+    LEFT_FOOT, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, LOWER_RIGHT_ARM, RIGHT_FOOT, RIGHT_HAND,
+    RIGHT_LEG, UPPER_LEFT_ARM, UPPER_RIGHT_ARM,
+};
+use crate::schema::{ArenaRead, ArenaWrite, BodyId, PartIx};
+
+pub const GRASP_LEFT: u8 = 0;
+pub const GRASP_RIGHT: u8 = 1;
+pub const STAND_LEFT: u8 = 2;
+pub const STAND_RIGHT: u8 = 3;
+pub const CONSCIOUS: u8 = 4;
+pub const ALIVE: u8 = 5;
+pub const CAPS: usize = 6;
+
+/// The capability a working part counts toward, if any: the `caps` view
+/// feeds each `part_works` row to it.
+pub(crate) fn cap_of_part(part: PartIx) -> Option<u8> {
+    match part {
+        UPPER_LEFT_ARM | LOWER_LEFT_ARM | LEFT_HAND => Some(GRASP_LEFT),
+        UPPER_RIGHT_ARM | LOWER_RIGHT_ARM | RIGHT_HAND => Some(GRASP_RIGHT),
+        LEFT_LEG | LEFT_FOOT => Some(STAND_LEFT),
+        RIGHT_LEG | RIGHT_FOOT => Some(STAND_RIGHT),
+        _ => None,
+    }
+}
+
+/// How many conditions must hold for the capability: the parts above
+/// for grasp and stand; Brain and Heart present for alive; those and
+/// half the brain for conscious.
+pub(crate) fn conditions_of(cap: u8) -> i64 {
+    match cap {
+        GRASP_LEFT | GRASP_RIGHT => 3,
+        STAND_LEFT | STAND_RIGHT => 2,
+        ALIVE => 2,
+        CONSCIOUS => 3,
+        _ => i64::MAX,
+    }
+}
+
+/// `(part_works bits by PartIx, caps bits by capability index)` for
+/// `body`, as committed in `r`.
+pub fn read(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<(u16, u8)> {
+    bits(&r.part_works, &r.caps, body)
+}
+
+/// As [`read`], but inside a write transaction, including its own
+/// writes: fold3 has already brought the views up to date with them.
+pub fn read_in(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<(u16, u8)> {
+    bits(&tx.part_works, &tx.caps, body)
+}
+
+fn bits(
+    part_works: &MapRead<'_, (BodyId, PartIx), bool>,
+    caps: &MapRead<'_, (BodyId, u8), bool>,
+    body: BodyId,
+) -> fold3::Result<(u16, u8)> {
+    let mut parts = 0u16;
+    for row in part_works.range((body, 0)..=(body, PartIx::MAX)) {
+        let ((_, part), works) = row?;
+        if works && (part as u32) < u16::BITS {
+            parts |= 1 << part;
+        }
+    }
+    let mut held = 0u8;
+    for row in caps.range((body, 0)..(body, CAPS as u8)) {
+        let ((_, cap), holds) = row?;
+        if holds {
+            held |= 1 << cap;
+        }
+    }
+    Ok((parts, held))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{self, CLONE, PLAYER};
+    use crate::schema::{self, Arena, Tissue, VoxelKey, VoxelRow, VoxelState};
+    use fold3::schema::Db;
+
+    const ALL_PARTS: u16 = u16::MAX;
+    const ALL_CAPS: u8 = (1 << CAPS) - 1;
+
+    fn spawned() -> Db<Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        db
+    }
+
+    fn bits_of(db: &Db<Arena>, body: BodyId) -> (u16, u8) {
+        db.read(|r| read(r, body)).unwrap()
+    }
+
+    fn has(caps: u8, cap: u8) -> bool {
+        caps & (1 << cap) != 0
+    }
+
+    /// Every voxel of `tissue` in `body` (in `part`, or in every part).
+    fn voxels_of(
+        r: &ArenaRead<'_>,
+        body: BodyId,
+        part: Option<PartIx>,
+        tissue: Tissue,
+    ) -> Vec<(VoxelKey, VoxelRow)> {
+        let (p0, p1) = part.map_or((0, PartIx::MAX), |p| (p, p));
+        let key = |part, v| VoxelKey {
+            body,
+            part,
+            x: v,
+            y: v,
+            z: v,
+        };
+        r.voxels
+            .range(key(p0, i16::MIN)..=key(p1, i16::MAX))
+            .map(|row| row.unwrap())
+            .filter(|(_, v)| v.tissue == tissue)
+            .collect()
+    }
+
+    /// The first `per_mille` of the matching voxels, rounded up.
+    fn some_of(
+        db: &Db<Arena>,
+        body: BodyId,
+        part: Option<PartIx>,
+        tissue: Tissue,
+        per_mille: usize,
+    ) -> Vec<(VoxelKey, VoxelRow)> {
+        let all = db.read(|r| voxels_of(r, body, part, tissue));
+        assert!(!all.is_empty(), "no {tissue:?} in {part:?}");
+        let n = (all.len() * per_mille).div_ceil(1000);
+        all.into_iter().take(n).collect()
+    }
+
+    fn remove(db: &Db<Arena>, rows: &[(VoxelKey, VoxelRow)]) {
+        db.write(|tx| {
+            for (k, _) in rows {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn fresh_body_can_do_everything() {
+        let db = spawned();
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
+        assert_eq!(bits_of(&db, CLONE), (ALL_PARTS, ALL_CAPS));
+    }
+
+    #[test]
+    fn half_the_forearm_bone_gone_stops_the_grasp() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Bone, 600);
+        remove(&db, &gone);
+        let (parts, caps) = bits_of(&db, PLAYER);
+        assert_eq!(parts, ALL_PARTS & !(1 << LOWER_LEFT_ARM));
+        assert!(!has(caps, GRASP_LEFT));
+        assert!(has(caps, GRASP_RIGHT));
+        assert!(has(caps, STAND_LEFT) && has(caps, ALIVE) && has(caps, CONSCIOUS));
+    }
+
+    #[test]
+    fn less_than_half_the_bone_gone_still_works() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Bone, 400);
+        remove(&db, &gone);
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
+    }
+
+    #[test]
+    fn all_the_bone_gone_is_not_working() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Bone, 1000);
+        remove(&db, &gone);
+        db.read(|r| {
+            // the count is gone from `intact`, but the part still has a
+            // row, and it says false
+            assert_eq!(
+                r.intact
+                    .get(&(PLAYER, LOWER_LEFT_ARM, Tissue::Bone))
+                    .unwrap(),
+                None
+            );
+            assert_eq!(
+                r.bone_ok.get(&(PLAYER, LOWER_LEFT_ARM)).unwrap(),
+                Some(false)
+            );
+            assert_eq!(
+                r.part_works.get(&(PLAYER, LOWER_LEFT_ARM)).unwrap(),
+                Some(false)
+            );
+            assert_eq!(r.caps.get(&(PLAYER, GRASP_LEFT)).unwrap(), Some(false));
+        });
+    }
+
+    #[test]
+    fn no_signal_no_function() {
+        let db = spawned();
+        db.write(|tx| tx.signal.upsert((PLAYER, LEFT_LEG), false))
+            .unwrap();
+        let (parts, caps) = bits_of(&db, PLAYER);
+        assert_eq!(parts, ALL_PARTS & !(1 << LEFT_LEG));
+        assert!(!has(caps, STAND_LEFT));
+        assert!(has(caps, STAND_RIGHT));
+    }
+
+    #[test]
+    fn crushed_bone_counts_as_gone() {
+        let db = spawned();
+        let crushed = some_of(&db, PLAYER, Some(LEFT_LEG), Tissue::Bone, 600);
+        db.write(|tx| {
+            for (k, v) in &crushed {
+                let row = VoxelRow {
+                    state: VoxelState::Crushed,
+                    ..v.clone()
+                };
+                tx.voxels.upsert(k.clone(), row)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (parts, caps) = bits_of(&db, PLAYER);
+        assert_eq!(parts, ALL_PARTS & !(1 << LEFT_LEG));
+        assert!(!has(caps, STAND_LEFT));
+    }
+
+    #[test]
+    fn no_heart_no_life() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, None, Tissue::Heart, 1000);
+        remove(&db, &gone);
+        let (_, caps) = bits_of(&db, PLAYER);
+        assert!(!has(caps, ALIVE));
+        assert!(!has(caps, CONSCIOUS));
+        // a row that says false, not a missing one
+        db.read(|r| {
+            assert_eq!(r.organs.get(&(PLAYER, Tissue::Heart)).unwrap(), Some(0));
+            assert_eq!(r.caps.get(&(PLAYER, ALIVE)).unwrap(), Some(false));
+        });
+    }
+
+    #[test]
+    fn no_brain_no_life() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, None, Tissue::Brain, 1000);
+        remove(&db, &gone);
+        let (_, caps) = bits_of(&db, PLAYER);
+        assert!(!has(caps, ALIVE));
+        assert!(!has(caps, CONSCIOUS));
+        db.read(|r| {
+            assert_eq!(r.organs.get(&(PLAYER, Tissue::Brain)).unwrap(), Some(0));
+            assert_eq!(r.brain_half.get(&PLAYER).unwrap(), Some(false));
+            assert_eq!(r.caps.get(&(PLAYER, ALIVE)).unwrap(), Some(false));
+            assert_eq!(r.caps.get(&(PLAYER, CONSCIOUS)).unwrap(), Some(false));
+        });
+    }
+
+    #[test]
+    fn half_a_brain_is_not_conscious() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, None, Tissue::Brain, 600);
+        remove(&db, &gone);
+        let (_, caps) = bits_of(&db, PLAYER);
+        assert!(has(caps, ALIVE));
+        assert!(!has(caps, CONSCIOUS));
+    }
+
+    #[test]
+    fn views_update_in_the_same_commit() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Bone, 600);
+        let (before, during) = db
+            .write(|tx| {
+                for (k, _) in &gone {
+                    tx.voxels.remove(k)?;
+                }
+                Ok((read(&tx.read(), PLAYER)?, read_in(tx, PLAYER)?))
+            })
+            .unwrap();
+        assert_eq!(before, (ALL_PARTS, ALL_CAPS));
+        assert!(!has(during.1, GRASP_LEFT));
+        assert_eq!(during.0, ALL_PARTS & !(1 << LOWER_LEFT_ARM));
+        assert_eq!(bits_of(&db, PLAYER), during);
+    }
+
+    #[test]
+    fn bodies_do_not_leak() {
+        let db = spawned();
+        let before = bits_of(&db, PLAYER);
+        let gone = some_of(&db, CLONE, None, Tissue::Heart, 1000);
+        remove(&db, &gone);
+        let gone = some_of(&db, CLONE, Some(LOWER_LEFT_ARM), Tissue::Bone, 1000);
+        remove(&db, &gone);
+        assert!(!has(bits_of(&db, CLONE).1, ALIVE));
+        assert_eq!(bits_of(&db, PLAYER), before);
+    }
+
+    #[test]
+    fn respawn_restores_everything() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, None, Tissue::Brain, 1000);
+        remove(&db, &gone);
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
+    }
+
+    #[test]
+    fn an_unknown_body_can_do_nothing() {
+        let db = spawned();
+        assert_eq!(bits_of(&db, 99), (0, 0));
+    }
+    /// Release-mode timing of one commit removing 300 voxels from three
+    /// parts: `cargo test -p duel --release -- --ignored strike_sized_commit_time --nocapture`.
+    #[test]
+    #[ignore]
+    fn strike_sized_commit_time() {
+        use crate::schema::{PartIx, VoxelKey};
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        let pick = |part: PartIx| -> Vec<VoxelKey> {
+            let key = |v| VoxelKey {
+                body: 1,
+                part,
+                x: v,
+                y: v,
+                z: v,
+            };
+            db.read(|r| {
+                r.voxels
+                    .range(key(i16::MIN)..=key(i16::MAX))
+                    .take(100)
+                    .map(|row| row.unwrap().0)
+                    .collect()
+            })
+        };
+        let mut gone = pick(2);
+        gone.extend(pick(5));
+        gone.extend(pick(12));
+        assert_eq!(gone.len(), 300);
+        let mut times = Vec::new();
+        for _ in 0..30 {
+            crate::bodies::spawn(&db, 1, "player").unwrap();
+            let t = std::time::Instant::now();
+            db.write(|tx| {
+                for k in &gone {
+                    tx.voxels.remove(k)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            times.push(t.elapsed());
+        }
+        times.sort();
+        println!(
+            "300-voxel commit: min {:?} median {:?} max {:?}",
+            times[0],
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
+    }
+}

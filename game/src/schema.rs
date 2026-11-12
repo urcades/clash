@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::caps;
 use fold3::schema::{Cell, Codec, Db, Declare, Events, MapView, Retain, Schema, Table};
 
 pub type BodyId = u32; // 1 = player, 2 = clone
@@ -139,6 +140,26 @@ pub struct Arena {
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
+    /// Does this part keep enough of its spawn bone (`BONE_KEEP_PM`).
+    /// Only parts with Bone at spawn have a row; one whose bone is all
+    /// gone has a row that says false.
+    #[view]
+    pub bone_ok: MapView<(BodyId, PartIx), bool>,
+    /// Does this part work: it has signal, and enough bone if it had any.
+    /// Every part with a `signal` row has a row here.
+    #[view]
+    pub part_works: MapView<(BodyId, PartIx), bool>,
+    /// Intact Brain and Heart voxels per body; 0, not absent, when all
+    /// are gone.
+    #[view]
+    pub organs: MapView<(BodyId, Tissue), i64>,
+    /// Does this body keep at least `BRAIN_KEEP_PM` of its spawn brain.
+    #[view]
+    pub brain_half: MapView<BodyId, bool>,
+    /// (body, capability index in `caps`) -> does it hold. Every
+    /// capability of a spawned body has a row.
+    #[view]
+    pub caps: MapView<(BodyId, u8), bool>,
 }
 
 impl Declare for Arena {
@@ -150,11 +171,123 @@ impl Declare for Arena {
                 .key_by_with(|k, v| (k.body, k.part, v.tissue))
                 .count(),
         );
+        declare_caps(b);
     }
 }
 
+/// A part works while it keeps at least this much of its spawn bone,
+/// per mille. A constant, not a tuning value: a view's closures run
+/// inside fold3's graph and cannot read the `tuning` table.
+const BONE_KEEP_PM: i64 = 500;
+
+/// A body is conscious while it keeps at least this much of its spawn
+/// brain, per mille. A constant for the same reason.
+const BRAIN_KEEP_PM: i64 = 500;
+
+/// The gates `part_works` combines per part: tags on its input rows.
+const GATE_BONE: u8 = 0;
+const GATE_SIGNAL: u8 = 1;
+
+fn is_organ(t: Tissue) -> bool {
+    matches!(t, Tissue::Brain | Tissue::Heart)
+}
+
+/// What a body can still do: `bone_ok`, `part_works`, `organs`,
+/// `brain_half` and `caps`, from `baseline`, `intact` and `signal`.
+///
+/// Missing keys are the trap here: `intact` drops a group whose count
+/// reaches zero, and a join drops a key one side lacks. So every
+/// "all gone" case is built to stay a row: thresholds are a `sum` over
+/// the spawn count (always present while the body exists) concatenated
+/// with the intact count (absent at zero, which is then simply nothing
+/// added), and capabilities count their conditions that hold rather
+/// than trusting that each condition has a row.
+fn declare_caps(b: &mut ArenaBuilder) {
+    // bone_ok: Σ(1000·intact − BONE_KEEP_PM·baseline) ≥ 0, per part
+    // with bone at spawn.
+    let bone_owed = b
+        .baseline
+        .filter(|k, _| k.2 == Tissue::Bone)
+        .key_by_with(|k, _| (k.0, k.1))
+        .map(|n| -BONE_KEEP_PM * i64::from(*n));
+    let bone_left = b
+        .intact
+        .filter(|k, _| k.2 == Tissue::Bone)
+        .key_by_with(|k, _| (k.0, k.1))
+        .map(|n| 1000 * n);
+    b.bone_ok
+        .define(&bone_owed.concat(&bone_left).sum().map(|m| *m >= 0));
+
+    // part_works: the part's signal and, if it has one, its bone_ok
+    // row, tagged and gathered per part: works when the signal row is
+    // there and true and nothing gathered is false.
+    let signal_gate = b.signal.map(|s| (GATE_SIGNAL, *s)).grouped();
+    let bone_gate = b.bone_ok.map(|ok| (GATE_BONE, *ok)).grouped();
+    b.part_works
+        .define(&signal_gate.concat(&bone_gate).aggregate(|_, gates| {
+            gates.iter().any(|((g, on), _)| *g == GATE_SIGNAL && *on)
+                && gates.iter().all(|((_, on), _)| *on)
+        }));
+
+    // organs: intact Brain/Heart per body, with a 0 from each spawn
+    // count so the key stays when every voxel is gone.
+    let organ_spawned = b
+        .baseline
+        .filter(|k, _| is_organ(k.2))
+        .key_by_with(|k, _| (k.0, k.2))
+        .map(|_| 0i64);
+    let organ_left = b
+        .intact
+        .filter(|k, _| is_organ(k.2))
+        .key_by_with(|k, _| (k.0, k.2))
+        .map(|n| *n);
+    b.organs.define(&organ_spawned.concat(&organ_left).sum());
+
+    // brain_half: as bone_ok, over the body's Brain in every part.
+    let brain_owed = b
+        .baseline
+        .filter(|k, _| k.2 == Tissue::Brain)
+        .key_by_with(|k, _| k.0)
+        .map(|n| -BRAIN_KEEP_PM * i64::from(*n));
+    let brain_left = b
+        .intact
+        .filter(|k, _| k.2 == Tissue::Brain)
+        .key_by_with(|k, _| k.0)
+        .map(|n| 1000 * n);
+    b.brain_half
+        .define(&brain_owed.concat(&brain_left).sum().map(|m| *m >= 0));
+
+    // caps: one condition row per (body, capability), from the parts it
+    // needs, the organs present, and brain_half; a capability holds when
+    // the conditions that hold number `conditions_of(cap)` and none fails.
+    let from_parts = b.part_works.entries().filter_map(|&((body, part), works)| {
+        caps::cap_of_part(part).map(|cap| ((body, cap), works))
+    });
+    let from_organs = b.organs.entries().flat_map(|&((body, _), left)| {
+        [
+            ((body, caps::ALIVE), left > 0),
+            ((body, caps::CONSCIOUS), left > 0),
+        ]
+    });
+    let from_brain = b
+        .brain_half
+        .entries()
+        .map(|&(body, half)| ((body, caps::CONSCIOUS), half));
+    b.caps.define(
+        &from_parts
+            .concat(&from_organs)
+            .concat(&from_brain)
+            .key_by(|(k, _)| *k)
+            .map(|(_, on)| *on)
+            .aggregate(|&(_, cap), conds| {
+                let held: i64 = conds.iter().filter(|(on, _)| *on).map(|(_, n)| n).sum();
+                held == caps::conditions_of(cap) && conds.iter().all(|(on, _)| *on)
+            }),
+    );
+}
+
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 1;
+pub const SCHEMA_VERSION: u64 = 2;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread.

@@ -4,6 +4,7 @@
 pub mod anatomy;
 pub mod arms;
 pub mod bodies;
+pub mod caps;
 pub mod pose;
 pub mod rig;
 pub mod schema;
