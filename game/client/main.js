@@ -65,6 +65,7 @@
     },
     error(msg) {
       console.error("server:", msg.message);
+      if (panel) Panel.error(panel, msg.message);
     },
   };
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
