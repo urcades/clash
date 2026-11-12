@@ -31,11 +31,14 @@
 // heavy swings start further back (through a point the windup passes) and
 // follow through further. Getting there from the carried pose, and back to
 // it, is off any path: there the arm eases from its solution for one pose
-// to its solution for the other (no elbow flips, in the limits throughout). Each frame the hand's frame is the sword's pose
-// times the inverse grip, the wrist target falls out of it, and the shoulder
-// and elbow are solved by two-bone IK (Ik) with the elbow toward ELBOW_POLE
-// (down, out and slightly back); the wrist's two dofs then point the blade
-// as near the posed direction as they can, and the edge takes what is left.
+// to its solution for the other (in the limits throughout). Each frame the
+// hand's frame is the sword's pose times the inverse grip, the wrist target
+// falls out of it, and the shoulder and elbow are solved by two-bone IK
+// with the elbow's swivel about the shoulder-wrist line taken from the
+// swing's plan (found once per swing, continuous along it; see planOf),
+// so the arm never jumps between frames; the wrist's two dofs then point
+// the blade as near the posed direction as they can, and the edge takes
+// what is left.
 // The waist turns with the swing: its twist and lean take over from
 // motion's by a weight that rises with the windup's ease, holds at 1
 // through the active stage and falls with the recovery's (0 with no swing),
@@ -58,7 +61,6 @@ window.Attack = (() => {
   const FINGERS = "right-fingers";
   const SWEEP_LEVEL = 1.3, SWEEP_LOW = 0.25, SWEEP_HIGH = 2.0, AIM_AHEAD = 1.5; // metres
   const THRUST_AIM = 35, CHOP_AIM = 20; // degrees
-  const THRUST_TURN = 0; // the share of the chest's turn to the left a thrust's point follows
   // a sweep's plane tilts down and up this far at most (degrees): further
   // down, the arm out to the side cannot keep the blade in it
   const SWEEP_TILT = [19, 45];
@@ -237,7 +239,8 @@ window.Attack = (() => {
   }
 
   // What this module keeps per rig: bone indices, the chain from the root to
-  // the right shoulder, the arm's rest vectors and lengths, and its joints.
+  // the right shoulder, the arm's rest vectors and lengths, its joints, and
+  // the swivel plans made so far (see planOf).
   function cache(rig) {
     if (rig.attack) return rig.attack;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
@@ -247,14 +250,25 @@ window.Attack = (() => {
     const base = [0, 0, 0];
     for (let p = rig.parts[torso]; p; p = p.parent === null ? null : rig.parts[p.parent]) for (let k = 0; k < 3; k++) base[k] += p.pivot[k];
     const upper = pivot(elbow), fore = pivot(hand);
-    return (rig.attack = {
+    const c = (rig.attack = {
       hand, shoulder, base, shoulderAt: pivot(shoulder).slice(), upper, fore,
       l1: Math.hypot(...upper), l2: Math.hypot(...fore),
       joint: { torso: rig.joints.torso, shoulder: rig.joints[ARM[0]], elbow: rig.joints[ARM[1]], wrist: rig.joints[ARM[2]] },
-      trials: [0, 1].map(() => ({ s: new Float64Array(3), e: new Float64Array(1), w: new Float64Array(2), cost: 0 })),
-      from: new Float64Array(6),
+      trials: [{ s: new Float64Array(3), e: new Float64Array(1), w: new Float64Array(2), cost: 0 }],
+      from: new Float64Array(6), plans: new Map(), carryPhi: 0, carryRef: null,
     });
+    // the shoulder's height standing upright, for the sweeps' tilt
+    c.restY = shoulderOf(c, UPRIGHT).at[1];
+    // the carried pose's swivel, found once for the upright body
+    const o = carry({}), sh = shoulderOf(c, UPRIGHT);
+    o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]); o.sh = sh;
+    const r = reach(c, o);
+    c.carryPhi = bestSwivel(c, r);
+    const t = trial(c, r, c.carryPhi, c.trials[0]);
+    c.carryRef = [...t.s, ...t.w];
+    return c;
   }
+  const UPRIGHT = { torso: [0, 0, 0], lift: 0 };
 
   // The right shoulder (the upper arm's pivot) in the body frame for the
   // angle set `a`, the torso's rotation, and the waist's twist and lean.
@@ -262,10 +276,17 @@ window.Attack = (() => {
     const Rw = Ik.rotation(c.joint.torso, a.torso), s = Ik.apply(Rw, c.shoulderAt);
     return { Rw, at: [c.base[0] + s[0], c.base[1] + (a.lift || 0) + s[1], c.base[2] + s[2]], waist: [a.torso[0], a.torso[1]] };
   }
-  const NO_SHOULDER = { at: [0, 0, 0], waist: [0, 0] }; // for asking a pose only its waist
+
+  // The swing's own waist [twist, lean] at σ along its path (into out): the
+  // active stage's keys, and before a0 the windup's (from `viaWaist`).
+  function waistAt(span, sig, out) {
+    const a0 = span.a[0], a1 = span.a[1];
+    if (sig >= a0 || span.via === undefined) return along(span.waist, clamp01((sig - a0) / (a1 - a0)), out);
+    return along([span.viaWaist, span.waist[0]], 0.6 + 0.4 * clamp01((sig - span.via) / (a0 - span.via)), out);
+  }
 
   // The aim's turn (degrees, + up, about the shoulder's left-right axis)
-  // for a swing at σ, with the shoulder `sy` metres above the floor.
+  // for a swing at σ, the shoulder `sy` metres above the floor.
   function aimTurn(swing, span, sig, sy) {
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
     if (v === "thrust" || v === "lunge") return 0; // taken in the path
@@ -277,115 +298,50 @@ window.Attack = (() => {
   }
 
   // The swing's sword at σ (level frame, pitched, origin the shoulder) into
-  // o: its path in the chest's frame turned with the waist's twist as it is
-  // (`waist`: [twist, lean], degrees; a thrust's point only THRUST_TURN of
-  // it), then by the aim.
-  function swordAt(swing, span, sig, sh, o) {
-    const waist = sh.waist;
-    TRACKS[swing.variant](sig, o, waist[1], pitchOf(swing) / DEG);
+  // o: its path in the chest's frame (shaped by the swing's own lean there)
+  // turned with the waist's twist `twist` (degrees) as it is, then by the
+  // aim. All but the twist is the swing's own, so the path is the same
+  // whatever the legs do.
+  const W2 = [0, 0];
+  function swordAt(c, swing, span, sig, twist, o) {
+    TRACKS[swing.variant](sig, o, waistAt(span, sig, W2)[1], pitchOf(swing) / DEG);
     if (swing.variant === "thrust" || swing.variant === "lunge") {
-      // the point turned back against most of the chest's turn to the left
-      // (the arm cannot: that would bring it across the body), so it stays
-      // on the aim; turned right, it points outward, which the hand cannot
-      // turn back, so the swing starts near square
-      const back = Ik.axisTurn(1, -(1 - THRUST_TURN) * Math.max(0, waist[0]) * DEG);
+      // the point turned back against the chest's turn to the left (the
+      // arm cannot follow it: that would bring it across the body), so it
+      // stays on the aim; turned right, it points outward, which the hand
+      // cannot turn back, so the swing starts near square
+      const back = Ik.axisTurn(1, -Math.max(0, twist) * DEG);
       o.y = Ik.apply(back, o.y); o.z = Ik.apply(back, o.z);
     }
-    const R = Ik.mul(Ik.axisTurn(0, -aimTurn(swing, span, sig, sh.at[1]) * DEG), Ik.axisTurn(1, waist[0] * DEG));
+    const R = Ik.mul(Ik.axisTurn(0, -aimTurn(swing, span, sig, c.restY) * DEG), Ik.axisTurn(1, twist * DEG));
     o.p = Ik.apply(R, o.p); o.y = Ik.apply(R, o.y); o.z = Ik.apply(R, o.z);
     o.normal = Ik.apply(R, UP);
     return o;
   }
-  // `o` moved toward `b` by w (positions straight, directions turned).
-  function blendInto(o, b, w) {
-    for (let k = 0; k < 3; k++) o.p[k] = lerp(o.p[k], b.p[k], w);
-    const y = norm([0, 1, 2].map((k) => lerp(o.y[k], b.y[k], w)));
-    o.z = across([0, 1, 2].map((k) => lerp(o.z[k], b.z[k], w)), y);
-    o.y = y;
-    return o;
-  }
 
-  // A move between two sword poses that are not on one path (the carried
-  // pose and a swing's start or end): kept as both ends and how far along
-  // (`out.between`), for the arm to ease between its solutions for them;
-  // `out` itself gets the swords' own blend, roughly where it will be.
-  function between(out, a, b, w) {
-    out.between = { a, b, w };
-    const m = blendInto({ p: a.p.slice(), y: a.y, z: a.z }, b, w);
-    out.p = m.p; out.y = m.y; out.z = m.z;
-  }
-
-  // The sword (level frame, origin the shoulder) and the waist's twist,
-  // lean and weight for a swing at a stage and point in it, the shoulder
-  // and waist as `sh` has them ({ at, waist }, from shoulderOf). The windup eases from the carried pose to the
-  // active stage's start (through `via` first, if the swing has one); the
-  // active stage runs its stretch of the path at an even pace; the recovery
-  // eases back from where the active stage left off.
-  function poseAt(swing, stage, u, sh) {
-    const out = { p: null, y: null, z: null, normal: UP, twist: 0, lean: 0, weight: 0 };
-    const span = swing && TRACKS[swing.variant] ? spanOf(swing) : null;
-    if (!span || stage === "done") { carry(out); return out; }
-    const a0 = span.a[0], a1 = span.a[1], w2 = [0, 0];
-    if (stage === "active") {
-      swordAt(swing, span, lerp(a0, a1, u), sh, out);
-      along(span.waist, u, w2);
-      out.weight = 1;
-    } else if (stage === "windup") {
-      const w = smoothstep(u), from = carry({});
-      if (span.via !== undefined) {
-        // to the far point over the first 60%, then along the path to a0
-        if (w < 0.6) between(out, from, swordAt(swing, span, span.via, sh, {}), w / 0.6);
-        else swordAt(swing, span, lerp(span.via, a0, (w - 0.6) / 0.4), sh, out);
-        along([span.viaWaist, span.waist[0]], w, w2);
-      } else {
-        between(out, from, swordAt(swing, span, a0, sh, {}), w);
-        w2[0] = span.waist[0][0]; w2[1] = span.waist[0][1];
-      }
-      out.normal = UP;
-      out.weight = w;
-    } else {
-      const s = stopped(swing), at = s === null ? 1 : s, w = smoothstep(u);
-      const end = swordAt(swing, span, lerp(a0, a1, at), sh, {});
-      between(out, end, carry({}), w);
-      out.normal = UP;
-      along(span.waist, at, w2);
-      out.weight = 1 - w;
-    }
-    out.twist = w2[0]; out.lean = w2[1];
-    return out;
-  }
-
-  // The posed sword in the body frame, for the angle set `a` (the waist as
-  // it will be posed) and the swing at `t`: { p (grip centre), y (blade),
-  // z (edge), origin (the shoulder), normal (a sweep's plane's; else up) }.
-  function posedIn(c, a, swing, t) {
-    const sh = shoulderOf(c, a), ph = swing ? phase(swing, t) : { stage: "done", u: 1 };
-    const o = poseAt(swing, ph.stage, ph.u, sh);
-    o.origin = sh.at;
-    o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]);
-    o.sh = sh;
-    if (o.between) for (const e of [o.between.a, o.between.b]) { e.p = [0, 1, 2].map((k) => sh.at[k] + e.p[k]); e.sh = sh; }
-    return o;
-  }
-
-  // The right arm's joints that put the hand on the sword `o` (body frame):
-  // the hand's frame is the sword's times the inverse grip, so the wrist is
-  // the grip centre less the palm. The shoulder and elbow come from two-bone
-  // IK toward the wrist (solved for this arm's own bones), held to their
-  // limits; the wrist's two dofs then
-  // point the blade as near as they can. Where the elbow sits on its circle
-  // round the shoulder-wrist line (its swivel) is free: this rig's shoulder
-  // cannot bring the upper arm across the body, so reaching across is done
-  // by swivelling the elbow out and twisting. The swivel is searched (a
-  // ring of SWIVEL_RING, then narrowed SWIVEL_REFINE times) for the least
-  // wrist miss (after the limits) plus blade residual, with a small pull
-  // toward ELBOW_POLE (down, out and slightly back).
-  const SWIVEL_RING = 16, SWIVEL_REFINE = 6;
-  const MISS_WEIGHT = 20, POLE_WEIGHT = 0.3; // cost per metre of wrist miss, per radian of swivel
-  // and for the shoulder's twist (squared, as a share of its range): where a
-  // straight arm leaves the swivel free, the least twisted is taken, the
-  // same one frame after frame
-  const TWIST_WEIGHT = 0.5;
+  // ---- the arm ----
+  // The right arm's joints that put the hand on a sword pose `o` (body
+  // frame, with `o.sh` its shoulder): the hand's frame is the sword's times
+  // the inverse grip, so the wrist is the grip centre less the palm. The
+  // elbow's bend comes from the reach (solved for this arm's own bones),
+  // the shoulder from where the elbow sits on its circle round the
+  // shoulder-wrist line (its swivel, an angle about that line from
+  // ELBOW_POLE), in its limits; the wrist's two dofs then point the blade
+  // as near as they can.
+  //
+  // The swivel is free, and it matters: this rig's shoulder cannot bring
+  // the upper arm across the body, so reaching across is done by
+  // swivelling the elbow out and twisting. It is never searched frame by
+  // frame (two nearly as good swivels would trade places and the arm would
+  // jump): the carried pose has one swivel, found once per rig, and each
+  // swing a swivel plan along its path (planOf), found once per swing and
+  // followed continuously.
+  //
+  // A swivel's cost: the wrist's miss (after the limits) and the blade's
+  // residual, with a small pull toward ELBOW_POLE and against twisting the
+  // shoulder (squared, as a share of its range: where a straight arm leaves
+  // the swivel free, the least twisted is taken).
+  const MISS_WEIGHT = 20, POLE_WEIGHT = 0.3, TWIST_WEIGHT = 0.5; // per metre, per radian
   // The elbow bend (degrees, in its limits) that puts the wrist `d` from
   // the shoulder, for this rig's rest arm (its bones are not in line, and
   // the elbow's hinge is not square to the upper arm): the wrist is at
@@ -405,78 +361,323 @@ window.Attack = (() => {
     }
     return best;
   }
-  function trial(c, o, Rw, S, W, u, phi, out) {
-    const J = c.joint, sh = out.s, el = out.e, wr = out.w;
-    // the bent arm in the upper arm's frame: wrist v, and the elbow's
-    // offset from the shoulder-wrist line
-    el[0] = c.bend;
-    const v = c.chain, off = c.offset;
-    // the shoulder takes v onto the wrist's direction, the elbow's offset
-    // toward the swivelled pole
-    const pole = Ik.apply(Ik.axisAngle(u, phi), ELBOW_POLE);
-    Ik.dofs(J.shoulder, Ik.mul(Ik.frame(Ik.tapply(Rw, u), Ik.tapply(Rw, pole)), tr(Ik.frame(v, off))), sh);
-    for (let k = 0; k < 3; k++) sh[k] = clamp(sh[k], J.shoulder.dofs[k].lo, J.shoulder.dofs[k].hi);
-    const Ru = Ik.mul(Rw, Ik.rotation(J.shoulder, sh)), Rf = Ik.mul(Ru, Ik.rotation(J.elbow, el));
-    const k = Ik.apply(Ru, c.upper), f = Ik.apply(Rf, c.fore);
+  const tr = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+  const GRIP_RT = tr(GRIP_R);
+  // What every swivel of the arm for sword pose `o` shares: the wrist
+  // target W, the shoulder S, the chest's rotation, the shoulder-wrist
+  // direction in the chest's frame, and the bent arm (in `c`: its bend, the
+  // shoulder-wrist vector and the elbow's offset from it, in the upper
+  // arm's frame).
+  function reach(c, o) {
+    const Rw = o.sh.Rw, S = o.sh.at;
+    const Rh = Ik.mul([...Ik.cross(o.y, o.z), ...o.y, ...o.z], GRIP_RT);
+    const palm = Ik.apply(Rh, PALM), W = [o.p[0] - palm[0], o.p[1] - palm[1], o.p[2] - palm[2]];
+    const d = [W[0] - S[0], W[1] - S[1], W[2] - S[2]];
+    c.bend = elbowFor(c, Math.hypot(d[0], d[1], d[2]));
+    const f = Ik.apply(Ik.rotation(c.joint.elbow, [c.bend]), c.fore);
+    c.chain = [c.upper[0] + f[0], c.upper[1] + f[1], c.upper[2] + f[2]];
+    const vd = Ik.dot(c.upper, c.chain) / Ik.dot(c.chain, c.chain);
+    c.offset = [c.upper[0] - c.chain[0] * vd, c.upper[1] - c.chain[1] * vd, c.upper[2] - c.chain[2] * vd];
+    c.chainT = tr(Ik.frame(c.chain, c.offset));
+    return { Rw, S, W, uc: Ik.tapply(Rw, norm(d)), blade: Ik.tapply(Rw, o.y), pole: Ik.tapply(Rw, ELBOW_POLE) };
+  }
+  // The arm at swivel phi (radians) for what `reach` found, into `out`
+  // (shoulder s, elbow e, wrist w, and its cost).
+  // With `ref` (the shoulder's three dofs, then the wrist's two), the
+  // shoulder and wrist are solved from there (see shoulderTo, wristTo),
+  // else exactly (the shoulder then held to its limits).
+  function trial(c, r, phi, out, ref, iters) {
+    const J = c.joint, sh = out.s, wr = out.w;
+    out.e[0] = c.bend;
+    // the shoulder takes the bent arm onto the wrist's direction, the
+    // elbow's offset toward the swivelled pole (chest frame)
+    const pole = Ik.apply(Ik.axisAngle(r.uc, phi), r.pole), Rt = Ik.mul(Ik.frame(r.uc, pole), c.chainT);
+    if (ref) shoulderTo(J.shoulder, Rt, ref, sh, iters || SHOULDER_ITER);
+    else {
+      Ik.dofs(J.shoulder, Rt, sh);
+      for (let k = 0; k < 3; k++) sh[k] = clamp(sh[k], J.shoulder.dofs[k].lo, J.shoulder.dofs[k].hi);
+    }
+    const Ru = Ik.rotation(J.shoulder, sh), Rf = Ik.mul(Ru, Ik.rotation(J.elbow, out.e));
+    const k = Ik.apply(Ik.mul(r.Rw, Ru), c.upper), f = Ik.apply(Ik.mul(r.Rw, Rf), c.fore), S = r.S, W = r.W;
     const miss = Math.hypot(S[0] + k[0] + f[0] - W[0], S[1] + k[1] + f[1] - W[1], S[2] + k[2] + f[2] - W[2]);
-    Ik.aim(J.wrist, GRIP, Ik.tapply(Rf, o.y), wr);
+    if (ref) wristTo(J.wrist, Ik.tapply(Rf, r.blade), ref, wr, iters || SHOULDER_ITER);
+    else Ik.aim(J.wrist, GRIP, Ik.tapply(Rf, r.blade), wr);
     const blade = Ik.apply(Ik.mul(Rf, Ik.rotation(J.wrist, wr)), GRIP);
-    const res = Math.acos(clamp(blade[0] * o.y[0] + blade[1] * o.y[1] + blade[2] * o.y[2], -1, 1));
+    const res = Math.acos(clamp(Ik.dot(blade, r.blade), -1, 1));
     const turn = Math.abs(Math.atan2(Math.sin(phi), Math.cos(phi)));
     const twist = sh[2] / J.shoulder.dofs[2].hi;
     out.cost = MISS_WEIGHT * miss + res + POLE_WEIGHT * turn + TWIST_WEIGHT * twist * twist;
     return out;
   }
-  const tr = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
-  function solveArm(c, a, o) {
-    const Rw = o.sh.Rw, S = o.sh.at;
-    const item = [...Ik.cross(o.y, o.z), ...o.y, ...o.z];
-    const Rh = Ik.mul(item, [GRIP_R[0], GRIP_R[3], GRIP_R[6], GRIP_R[1], GRIP_R[4], GRIP_R[7], GRIP_R[2], GRIP_R[5], GRIP_R[8]]);
-    const palm = Ik.apply(Rh, PALM), W = [o.p[0] - palm[0], o.p[1] - palm[1], o.p[2] - palm[2]];
-    const u = norm([W[0] - S[0], W[1] - S[1], W[2] - S[2]]);
-    // the elbow from the reach alone; then the chain it makes
-    c.bend = elbowFor(c, Math.hypot(W[0] - S[0], W[1] - S[1], W[2] - S[2]));
-    const f = Ik.apply(Ik.rotation(c.joint.elbow, [c.bend]), c.fore);
-    c.chain = [c.upper[0] + f[0], c.upper[1] + f[1], c.upper[2] + f[2]];
-    const vd = Ik.dot(c.upper, c.chain) / Ik.dot(c.chain, c.chain);
-    c.offset = [c.upper[0] - c.chain[0] * vd, c.upper[1] - c.chain[1] * vd, c.upper[2] - c.chain[2] * vd];
-    const T = c.trials;
-    let best = trial(c, o, Rw, S, W, u, 0, T[0]), bestPhi = 0, other = T[1];
-    for (let i = 1; i < SWIVEL_RING; i++) {
-      const phi = -Math.PI + (2 * Math.PI * i) / SWIVEL_RING;
-      const t = trial(c, o, Rw, S, W, u, phi, other);
-      if (t.cost < best.cost) { other = best; best = t; bestPhi = phi; }
+  // The shoulder's dofs (degrees, into q) that turn it nearest the rotation
+  // Rt (chest frame), found from `ref` by damped least squares (each step
+  // held to the limits). Where the shoulder is all but singular (the upper
+  // arm straight out to the side, where its flexion and twist both roll
+  // it), an exact split of the turn between them leaps about with the
+  // slightest change of Rt; damped, the split stays near `ref`, which the
+  // swing's plan carries along its path, so the arm follows continuously.
+  const SHOULDER_ITER = 4, SHOULDER_DAMP = 0.06; // steps, radians
+  const AX = { x: 0, y: 1, z: 2 }, UNIT = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  function shoulderTo(j, Rt, ref, q, iters) {
+    const d = j.dofs;
+    for (let k = 0; k < 3; k++) q[k] = clamp(ref[k], d[k].lo, d[k].hi);
+    for (let it = 0; it < iters; it++) {
+      const R1 = Ik.axisTurn(AX[d[0].axis], d[0].sign * q[0] * DEG), R2 = Ik.axisTurn(AX[d[1].axis], d[1].sign * q[1] * DEG);
+      const R3 = Ik.axisTurn(AX[d[2].axis], d[2].sign * q[2] * DEG), R23 = Ik.mul(R2, R3);
+      const E = Ik.tmul(Ik.mul(R1, R23), Rt);
+      // the turn left (local frame), and each dof's axis there
+      const ca = clamp((E[0] + E[4] + E[8] - 1) / 2, -1, 1), ang = Math.acos(ca), sn = Math.sin(ang);
+      const k = sn > 1e-6 ? ang / (2 * sn) : 0.5;
+      const e = [(E[5] - E[7]) * k, (E[6] - E[2]) * k, (E[1] - E[3]) * k];
+      const A = [Ik.tapply(R23, UNIT[AX[d[0].axis]]), Ik.tapply(R3, UNIT[AX[d[1].axis]]), UNIT[AX[d[2].axis]]].map((v, m) => v.map((x) => x * d[m].sign));
+      // (AᵀA + λ²) Δ = Aᵀ e
+      const M = [0, 0, 0, 0, 0, 0, 0, 0, 0], b = [0, 0, 0];
+      for (let m = 0; m < 3; m++) {
+        b[m] = Ik.dot(A[m], e);
+        for (let n = 0; n < 3; n++) M[3 * m + n] = Ik.dot(A[m], A[n]) + (m === n ? SHOULDER_DAMP * SHOULDER_DAMP : 0);
+      }
+      const x = solve3(M, b);
+      for (let m = 0; m < 3; m++) q[m] = clamp(q[m] + x[m] / DEG, d[m].lo, d[m].hi);
     }
-    let step = Math.PI / SWIVEL_RING;
-    for (let r = 0; r < SWIVEL_REFINE; r++, step /= 2) {
-      for (const phi of [bestPhi - step, bestPhi + step]) {
-        const t = trial(c, o, Rw, S, W, u, phi, other);
-        if (t.cost < best.cost) { other = best; best = t; bestPhi = phi; }
+    return q;
+  }
+  // The wrist's dofs (degrees, into w) that point GRIP nearest `want` (the
+  // forearm's frame), found from `ref` (its wrist dofs at ref[3], ref[4])
+  // by damped least squares in the limits: where the blade is out of the
+  // wrist's reach either way about equally, an exact choice would flip
+  // from one limit to the other; damped, it stays near `ref`.
+  function wristTo(j, want, ref, w, iters) {
+    const d = j.dofs;
+    for (let k = 0; k < 2; k++) w[k] = clamp(ref[3 + k], d[k].lo, d[k].hi);
+    for (let it = 0; it < iters; it++) {
+      const R1 = Ik.axisTurn(AX[d[0].axis], d[0].sign * w[0] * DEG), R2 = Ik.axisTurn(AX[d[1].axis], d[1].sign * w[1] * DEG);
+      const b = Ik.apply(Ik.mul(R1, R2), GRIP), e = [want[0] - b[0], want[1] - b[1], want[2] - b[2]];
+      // how each dof moves the blade: its axis (the forearm's frame) × b
+      const A = [Ik.cross(UNIT[AX[d[0].axis]].map((x) => x * d[0].sign), b), Ik.cross(Ik.apply(R1, UNIT[AX[d[1].axis]]).map((x) => x * d[1].sign), b)];
+      const m00 = Ik.dot(A[0], A[0]) + WRIST_DAMP * WRIST_DAMP, m01 = Ik.dot(A[0], A[1]), m11 = Ik.dot(A[1], A[1]) + WRIST_DAMP * WRIST_DAMP;
+      const b0 = Ik.dot(A[0], e), b1 = Ik.dot(A[1], e), det = m00 * m11 - m01 * m01;
+      w[0] = clamp(w[0] + (m11 * b0 - m01 * b1) / det / DEG, d[0].lo, d[0].hi);
+      w[1] = clamp(w[1] + (m00 * b1 - m01 * b0) / det / DEG, d[1].lo, d[1].hi);
+    }
+    return w;
+  }
+  const WRIST_DAMP = 0.1;
+  // M x = b for a 3×3 M (row-major), by Cramer's rule.
+  function solve3(M, b) {
+    const det = (a) => a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6]);
+    const D = det(M), out = [0, 0, 0];
+    for (let c = 0; c < 3; c++) {
+      const m = M.slice();
+      for (let r = 0; r < 3; r++) m[3 * r + c] = b[r];
+      out[c] = det(m) / D;
+    }
+    return out;
+  }
+  // The least costly swivel for `r` (a ring, then narrowed): only for
+  // finding the carried pose's swivel once.
+  function bestSwivel(c, r) {
+    const T = c.trials[0];
+    let best = Infinity, bestPhi = 0;
+    for (let i = 0; i < 24; i++) {
+      const phi = -Math.PI + (2 * Math.PI * i) / 24;
+      if (trial(c, r, phi, T).cost < best) { best = T.cost; bestPhi = phi; }
+    }
+    for (let step = Math.PI / 24; step > 0.002; step /= 2) {
+      for (const phi of [bestPhi - step, bestPhi + step]) if (trial(c, r, phi, T).cost < best) { best = T.cost; bestPhi = phi; }
+    }
+    return bestPhi;
+  }
+
+  // A swing's swivel plan: the swivel at PLAN_N points of σ through the
+  // stretch of its path the arm follows (from the windup's far point, if
+  // any, to the active stage's end), chosen together so that neighbours
+  // stay close: each point's cost over a ring of PLAN_RING swivels, plus
+  // PLAN_SMOOTH per radian² of change from the point before, the cheapest
+  // run through all of them (dynamic programming), each then narrowed
+  // within its ring step. Made for the swing's own waist at each point and
+  // the body upright, so it depends on the swing alone (its kind, variant
+  // and aim, the aim in steps of PLAN_AIM): kept on the swing (and per
+  // rig), so a swing made just to ask `path` follows the same plan as the
+  // swing it foretells.
+  const PLAN_N = 24, PLAN_RING = 16, PLAN_SMOOTH = 0.6;
+  // The aim a plan is made for: the pitch as far as the swing takes it (a
+  // thrust's and a chop's up to their limits, in steps of half a degree; a
+  // sweep's aimed height, in steps of 5 mm), as a pitch (radians).
+  function planAim(swing) {
+    const v = swing.variant, p = pitchOf(swing);
+    if (v === "thrust" || v === "lunge" || v === "chop") {
+      const most = v === "chop" ? CHOP_AIM : THRUST_AIM;
+      return (Math.round(2 * clamp(p / DEG, -most, most)) / 2) * DEG;
+    }
+    const height = Math.round(200 * clamp(SWEEP_LEVEL + AIM_AHEAD * Math.tan(p), SWEEP_LOW, SWEEP_HIGH)) / 200;
+    return Math.atan((height - SWEEP_LEVEL) / AIM_AHEAD);
+  }
+  function planOf(c, swing, span) {
+    const pitch = planAim(swing);
+    const key = `${swing.kind in SPANS ? swing.kind : "light"}|${swing.variant}|${pitch}`;
+    if (swing.plan && swing.plan.key === key) return swing.plan;
+    let plan = c.plans.get(key);
+    if (!plan) c.plans.set(key, (plan = makePlan(c, { ...swing, aim: { pitch } }, span, key)));
+    swing.plan = plan;
+    return plan;
+  }
+  function makePlan(c, swing, span, key) {
+    const lo = span.via === undefined ? span.a[0] : Math.min(span.via, span.a[0]), hi = span.a[1];
+    const ring = Array.from({ length: PLAN_RING }, (_, j) => -Math.PI + (2 * Math.PI * j) / PLAN_RING);
+    const reaches = [], cost = [], total = [], from = [];
+    const T = c.trials[0], w = [0, 0];
+    for (let i = 0; i < PLAN_N; i++) {
+      const sig = lo + ((hi - lo) * i) / (PLAN_N - 1);
+      waistAt(span, sig, w);
+      const sh = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 });
+      const o = swordAt(c, swing, span, sig, w[0], {});
+      o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]); o.sh = sh;
+      const r = reach(c, o);
+      r.bend = c.bend; r.chainT = c.chainT;
+      reaches.push(r);
+      cost.push(ring.map((phi) => trial(c, r, phi, T).cost));
+      total.push(new Float64Array(PLAN_RING)); from.push(new Int32Array(PLAN_RING));
+      for (let j = 0; j < PLAN_RING; j++) {
+        if (i === 0) { total[i][j] = cost[i][j]; continue; }
+        let best = Infinity;
+        for (let k = 0; k < PLAN_RING; k++) {
+          const d = Math.abs(ring[j] - ring[k]), turn = Math.min(d, 2 * Math.PI - d);
+          const t = total[i - 1][k] + PLAN_SMOOTH * turn * turn;
+          if (t < best) { best = t; from[i][j] = k; }
+        }
+        total[i][j] = best + cost[i][j];
       }
     }
-    a[ARM[0]].set(best.s); a[ARM[1]].set(best.e); a[ARM[2]].set(best.w);
+    let j = 0;
+    for (let k = 1; k < PLAN_RING; k++) if (total[PLAN_N - 1][k] < total[PLAN_N - 1][j]) j = k;
+    const pick = new Int32Array(PLAN_N);
+    for (let i = PLAN_N - 1; i >= 0; i--) { pick[i] = j; j = from[i][j]; }
+    // each narrowed within half a ring step of its pick, then unwrapped so
+    // neighbours differ by less than half a turn
+    const phi = new Float64Array(PLAN_N), q = new Float64Array(5 * PLAN_N);
+    for (let i = 0; i < PLAN_N; i++) {
+      const r = reaches[i];
+      c.bend = r.bend; c.chainT = r.chainT;
+      let p = ring[pick[i]], best = cost[i][pick[i]];
+      for (let s = Math.PI / PLAN_RING / 2; s > 0.01; s /= 2) {
+        for (const q of [p - s, p + s]) if (trial(c, r, q, T).cost < best) { best = T.cost; p = q; }
+      }
+      if (i > 0) p -= 2 * Math.PI * Math.round((p - phi[i - 1]) / (2 * Math.PI));
+      phi[i] = p;
+      // the arm there, the reference it is solved from: the wrist as near
+      // as it gets at this point alone; the shoulder followed on from the
+      // point before (the first solved exactly)
+      trial(c, r, p, T, null);
+      const wrist = [T.w[0], T.w[1]];
+      if (i > 0) trial(c, r, p, T, [q[5 * i - 5], q[5 * i - 4], q[5 * i - 3], ...wrist], 24);
+      q.set(T.s, 5 * i); q.set(wrist, 5 * i + 3);
+    }
+    return { key, lo, hi, phi, q };
+  }
+  // The plan's swivel and arm at σ (linear between its points), into o.
+  function swivelAt(plan, sig, o) {
+    const x = clamp01((sig - plan.lo) / (plan.hi - plan.lo)) * (PLAN_N - 1), i = Math.min(PLAN_N - 2, Math.floor(x)), f = x - i;
+    o.phi = lerp(plan.phi[i], plan.phi[i + 1], f);
+    o.ref = [0, 1, 2, 3, 4].map((k) => lerp(plan.q[5 * i + k], plan.q[5 * i + 5 + k], f));
+    return o;
+  }
+
+  // The arm's joints (into `a`) for sword pose `o` at its swivel `o.phi`,
+  // the shoulder solved from `o.ref`.
+  function solveArm(c, a, o) {
+    const t = trial(c, reach(c, o), o.phi, c.trials[0], o.ref);
+    a[ARM[0]].set(t.s); a[ARM[1]].set(t.e); a[ARM[2]].set(t.w);
     if (a[FINGERS]) a[FINGERS][0] = HOLD_CURL;
     return a;
   }
+
+  // The waist's twist, lean and weight for a swing at a stage and point in
+  // it: the windup eases from motion's waist toward the active stage's
+  // (through `viaWaist` first, if the swing has one), the active stage runs
+  // its keys, the recovery eases back from where it left off.
+  function waistOf(span, stage, u, swing, out) {
+    if (stage === "active") { along(span.waist, u, out); out[2] = 1; }
+    else if (stage === "windup") {
+      const w = smoothstep(u);
+      if (span.via !== undefined) along([span.viaWaist, span.waist[0]], w, out);
+      else { out[0] = span.waist[0][0]; out[1] = span.waist[0][1]; }
+      out[2] = w;
+    } else {
+      const s = stopped(swing);
+      along(span.waist, s === null ? 1 : s, out);
+      out[2] = stage === "done" ? 0 : 1 - smoothstep(u);
+    }
+    return out;
+  }
+
+  // The sword (body frame) for a swing at a stage and point in it, the
+  // shoulder and waist as `sh` has them ({ at, Rw, waist }, from
+  // shoulderOf), with its swivel `phi`: the windup eases from the carried
+  // pose to the active stage's start (through `via` first, if the swing
+  // has one), the active stage runs its stretch of the path at an even
+  // pace, the recovery eases back from where it left off. An ease between
+  // two poses not on one path (the carried pose and a swing's start or
+  // end) is kept as both ends and how far along (`between`), for the arm to
+  // ease from its solution for one to its solution for the other; the
+  // pose itself is then the swords' own blend, roughly where it will be.
+  function poseAt(c, swing, stage, u, sh) {
+    const span = swing && TRACKS[swing.variant] ? spanOf(swing) : null;
+    const held = () => { const o = carry({}); o.normal = UP; o.phi = c.carryPhi; o.ref = c.carryRef; return place(o, sh); };
+    if (!span || stage === "done") return held();
+    const plan = planOf(c, swing, span), a0 = span.a[0], a1 = span.a[1];
+    const on = (sig) => place(swivelAt(plan, sig, swordAt(c, swing, span, sig, sh.waist[0], {})), sh);
+    if (stage === "active") return on(lerp(a0, a1, u));
+    if (stage === "windup") {
+      const w = smoothstep(u);
+      if (span.via === undefined) return between(held(), on(a0), w);
+      // to the far point over the first 60%, then along the path to a0
+      return w < 0.6 ? between(held(), on(span.via), w / 0.6) : on(lerp(span.via, a0, (w - 0.6) / 0.4));
+    }
+    const s = stopped(swing);
+    return between(on(lerp(a0, a1, s === null ? 1 : s)), held(), smoothstep(u));
+  }
+  // `o` (origin the shoulder) moved to the body frame, on shoulder `sh`.
+  function place(o, sh) {
+    o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]);
+    o.origin = sh.at; o.sh = sh;
+    return o;
+  }
+  function between(a, b, w) {
+    const o = { p: a.p.map((v, k) => lerp(v, b.p[k], w)), origin: a.origin, sh: a.sh, normal: UP, between: { a, b, w } };
+    o.y = norm([0, 1, 2].map((k) => lerp(a.y[k], b.y[k], w)));
+    o.z = across([0, 1, 2].map((k) => lerp(a.z[k], b.z[k], w)), o.y);
+    return o;
+  }
+
+  // The posed sword in the body frame, for the angle set `a` (the waist as
+  // it will be posed) and the swing at `t`: { p (grip centre), y (blade),
+  // z (edge), origin (the shoulder), normal (a sweep's plane's; else up),
+  // phi (the arm's swivel) }.
+  function posedIn(c, a, swing, t) {
+    const ph = swing ? phase(swing, t) : DONE;
+    return poseAt(c, swing, ph.stage, ph.u, shoulderOf(c, a));
+  }
+  const DONE = { stage: "done", u: 1 };
 
   // The swing's pose at `t` on top of the angles `angles` (from
   // Motion.angles, clamped), in place; returns `angles`. With `swing` null
   // (or a finished swing) this is the carried pose, so the sword arm never
   // swings like an empty hand, and the waist is left to motion. Every pose
-  // is within the joint limits as made.
+  // is within the joint limits as made, and continuous in `t`.
+  const WAIST = [0, 0, 0];
   function apply(rig, angles, swing, t) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
     const c = cache(rig);
     if (swing && TRACKS[swing.variant]) {
       // the waist first: the sword's frame sits on the shoulder it moves
-      const ph = phase(swing, t), o = poseAt(swing, ph.stage, ph.u, NO_SHOULDER), tw = angles.torso;
-      tw[0] = tw[0] * (1 - o.weight) + o.twist * o.weight;
-      tw[1] = tw[1] * (1 - o.weight) + o.lean * o.weight;
+      const ph = phase(swing, t), w = waistOf(spanOf(swing), ph.stage, ph.u, swing, WAIST), tw = angles.torso;
+      tw[0] = tw[0] * (1 - w[2]) + w[0] * w[2];
+      tw[1] = tw[1] * (1 - w[2]) + w[1] * w[2];
     }
     const o = posedIn(c, angles, swing, t);
     if (!o.between) return solveArm(c, angles, o);
     // between two poses: the arm eased from its solution for one to its
-    // solution for the other (in the limits all the way, and no flips)
+    // solution for the other (in the limits all the way)
     const { a, b, w } = o.between, from = c.from;
     solveArm(c, angles, a);
     for (let k = 0; k < 3; k++) from[k] = angles[ARM[0]][k];
@@ -492,9 +693,7 @@ window.Attack = (() => {
   // at `t`, in the body frame: { p, y, z, origin, normal } (see posedIn).
   function posed(rig, a, swing, t) {
     const o = posedIn(cache(rig), a, swing, t);
-    delete o.sh;
-    delete o.between;
-    return o;
+    return { p: o.p, y: o.y, z: o.z, origin: o.origin, normal: o.normal };
   }
 
   // The blade in world metres for bone matrices `bones` (Rig.matrices) and
@@ -513,7 +712,8 @@ window.Attack = (() => {
   // the swing would go. `swing` may be one made by `start` just to ask.
   function path(rig, root, baseAngles, weapon, swing, fromU, n) {
     const out = [], bones = new Float32Array(16 * rig.bones.length);
-    const a = { lift: baseAngles.lift };
+    const a = { lift: baseAngles.lift }, c = cache(rig);
+    if (TRACKS[swing.variant]) planOf(c, swing, spanOf(swing)); // kept on `swing`, for the copy too
     const at = { ...swing, stoppedAt: null };
     for (let i = 0; i < n; i++) {
       const u = n === 1 ? fromU : fromU + ((1 - fromU) * i) / (n - 1);
