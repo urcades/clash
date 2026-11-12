@@ -46,6 +46,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
     };
 
+    out.text(&wire::scale(crate::voxels::VOXEL_MM));
     out.text(&format!("anatomy\n{}", anatomy::anatomy_json().to_string()));
     out.text(&wire::tuning(&knobs));
     for (body, voxels) in &by_body {

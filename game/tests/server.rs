@@ -108,6 +108,7 @@ impl Client {
 }
 
 struct State {
+    scale: String,
     anatomy: String,
     tuning: Vec<String>,
     snapshots: Vec<(u32, u32)>,
@@ -118,6 +119,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 
 fn initial(c: &mut Client) -> State {
+    let scale = c.text();
     let anatomy = c.text();
     let tuning = c.text();
     let snapshots = (0..2)
@@ -129,6 +131,7 @@ fn initial(c: &mut Client) -> State {
         })
         .collect();
     State {
+        scale,
         anatomy,
         tuning: tuning.lines().map(str::to_string).collect(),
         snapshots,
@@ -185,12 +188,21 @@ fn connect_gets_full_state() {
     let db = spawned();
     let addr = start(db.clone());
     let s = initial(&mut Client::connect(addr));
+    assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
     assert_eq!(s.tuning.len() - 1, 16);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
+}
+
+#[test]
+fn connect_announces_the_voxel_size() {
+    let addr = start(spawned());
+    let mut c = Client::connect(addr);
+    assert_eq!(c.text(), format!("scale\n{}", duel::voxels::VOXEL_MM));
+    assert!(c.text().starts_with("anatomy\n"));
 }
 
 #[test]

@@ -7,7 +7,7 @@
 // `bones` 16 column-major mat4s (Float32Array(256)) and `hide` a Set of part
 // indices not to draw. Bodies with no instances uploaded are skipped.
 window.Render = (() => {
-  const VOXEL = 0.025;
+  const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
 
   const VOXEL_VS = `#version 300 es
@@ -19,6 +19,7 @@ layout(location = 4) in vec3 aColor;
 uniform mat4 uViewProj;
 uniform mat4 uBones[16];
 uniform uint uHide;
+uniform float uVoxel;
 out vec3 vNormal;
 out vec3 vColor;
 void main() {
@@ -31,7 +32,7 @@ void main() {
   }
   mat4 bone = uBones[int(part)];
   vNormal = mat3(bone) * aNormal;
-  gl_Position = uViewProj * bone * vec4((aCell + aCorner) * ${VOXEL}, 1.0);
+  gl_Position = uViewProj * bone * vec4((aCell + aCorner) * uVoxel, 1.0);
 }`;
 
   // Flat shading, wrapped: 0.8 + 0.2 × n·L spans 0.6 to 1.0, so a face away
@@ -190,12 +191,13 @@ void main() {
     gl.clearColor(0.55, 0.68, 0.82, 1);
 
     return {
-      gl, canvas, failed: false,
+      gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
       voxel: {
         prog: voxel,
         viewProj: gl.getUniformLocation(voxel, "uViewProj"),
         bones: gl.getUniformLocation(voxel, "uBones"),
         hide: gl.getUniformLocation(voxel, "uHide"),
+        size: gl.getUniformLocation(voxel, "uVoxel"),
       },
       arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
       cubeBuf, cubeCount: cubeData.length / 6,
@@ -263,6 +265,7 @@ void main() {
 
     gl.useProgram(r.voxel.prog);
     gl.uniformMatrix4fv(r.voxel.viewProj, false, viewProj);
+    gl.uniform1f(r.voxel.size, r.voxelSize);
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
@@ -276,5 +279,10 @@ void main() {
     gl.bindVertexArray(null);
   }
 
-  return { create, setBody, draw };
+  // Metres per voxel; takes effect on the next draw.
+  function setVoxelSize(r, metres) {
+    if (Number.isFinite(metres) && metres > 0) r.voxelSize = metres;
+  }
+
+  return { create, setBody, setVoxelSize, draw };
 })();

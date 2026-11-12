@@ -1,5 +1,5 @@
 // The WebSocket protocol. Text frames are `<kind>\n<body>`: `anatomy` (JSON),
-// `tuning` (`<key> <value>` lines), `error`. Binary frames are little-endian:
+// `scale` (millimetres per voxel), `tuning` (`<key> <value>` lines), `error`. Binary frames are little-endian:
 // kind u8 (1 snapshot, 2 changes), body u32, count u32, then `count` voxels
 // of 6 bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed).
 window.Net = (() => {
@@ -11,6 +11,10 @@ window.Net = (() => {
     const rest = cut < 0 ? "" : text.slice(cut + 1);
     if (kind === "anatomy") {
       try { return { type: "anatomy", parts: JSON.parse(rest) }; } catch { return null; }
+    }
+    if (kind === "scale") {
+      const mm = Number(rest.trim());
+      return rest.trim() !== "" && Number.isFinite(mm) && mm > 0 ? { type: "scale", mm } : null;
     }
     if (kind === "tuning") {
       const values = new Map();

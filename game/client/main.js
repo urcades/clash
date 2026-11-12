@@ -34,6 +34,9 @@
   let panelOpen = false;
 
   const handlers = {
+    scale(msg) {
+      Render.setVoxelSize(renderer, msg.mm / 1000);
+    },
     anatomy(msg) {
       rig = Rig.build(msg.parts);
       const index = (id) => rig.parts.findIndex((p) => p.id === id);

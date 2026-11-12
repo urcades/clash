@@ -47,6 +47,11 @@ pub fn changes(body: BodyId, changes: &[(VoxelKey, Option<VoxelRow>)]) -> Vec<u8
     out
 }
 
+/// The `scale` text frame: millimetres per voxel, sent before `anatomy`.
+pub fn scale(mm: i32) -> String {
+    format!("scale\n{mm}")
+}
+
 /// The `tuning` text frame: one `<key> <value>` line per knob.
 pub fn tuning(values: &[(String, i64)]) -> String {
     let mut out = String::from("tuning\n");
@@ -71,5 +76,16 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             .map(|v| ClientMsg::Set(key.to_string(), v))
             .map_err(|_| format!("{value:?} is not an integer")),
         _ => Err(format!("unknown request {line:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_frame_is_kind_newline_millimetres() {
+        assert_eq!(scale(20), "scale\n20");
+        assert_eq!(scale(25), "scale\n25");
     }
 }

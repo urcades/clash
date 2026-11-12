@@ -47,3 +47,10 @@ test("unknown_frames_are_ignored", () => {
 test("truncated_binary_frames_are_ignored", () => {
   assert.equal(Net.decode(buf([1, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0xfe])), null);
 });
+
+test("decodes_scale", () => {
+  assert.deepEqual(Net.decode("scale\n20"), { type: "scale", mm: 20 });
+  for (const bad of ["scale\nabc", "scale\n0", "scale\n-5", "scale\n", "scale"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
