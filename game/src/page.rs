@@ -1,0 +1,38 @@
+//! The page and its script. The client's files are embedded and joined in
+//! dependency order.
+
+use kit::http::{Response, fnv};
+
+const FILES: [&str; 9] = [
+    include_str!("../client/movement.js"),
+    include_str!("../client/mat.js"),
+    include_str!("../client/rig.js"),
+    include_str!("../client/voxels.js"),
+    include_str!("../client/input.js"),
+    include_str!("../client/net.js"),
+    include_str!("../client/render.js"),
+    include_str!("../client/panel.js"),
+    include_str!("../client/main.js"),
+];
+
+fn script() -> String {
+    FILES.join("\n")
+}
+
+/// `GET /`: a full-window canvas and the script, versioned by its hash.
+pub fn page() -> Response {
+    let v = fnv(script().as_bytes());
+    Response::html(format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Duel</title>\n\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+         <style>html,body{{margin:0;height:100%;overflow:hidden;background:#111}}\
+         canvas{{display:block;width:100vw;height:100vh}}</style></head>\n\
+         <body><canvas id=\"world\"></canvas>\n\
+         <script src=\"/game.js?v={v:016x}\"></script></body></html>\n"
+    ))
+}
+
+/// `GET /game.js`.
+pub fn game_js() -> Response {
+    Response::file("text/javascript; charset=utf-8", script().into_bytes())
+}

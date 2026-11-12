@@ -3,7 +3,7 @@
 
 use fold3::schema::Db;
 
-use crate::schema::Arena;
+use crate::schema::{Arena, ArenaRead};
 
 pub struct Knob {
     pub key: &'static str,
@@ -42,15 +42,18 @@ pub const KNOBS: &[Knob] = &[
 
 /// Every knob: the stored value, else the default.
 pub fn effective(db: &Db<Arena>) -> Vec<(String, i64)> {
-    db.read(|r| {
-        KNOBS
-            .iter()
-            .map(|k| {
-                let stored = r.tuning.get(&k.key.to_string()).expect("tuning read");
-                (k.key.to_string(), stored.unwrap_or(k.default))
-            })
-            .collect()
-    })
+    db.read(effective_in)
+}
+
+/// The same, read from a snapshot you already hold.
+pub fn effective_in(r: &ArenaRead<'_>) -> Vec<(String, i64)> {
+    KNOBS
+        .iter()
+        .map(|k| {
+            let stored = r.tuning.get(&k.key.to_string()).expect("tuning read");
+            (k.key.to_string(), stored.unwrap_or(k.default))
+        })
+        .collect()
 }
 
 /// Store an override. Errs for an unknown key or a value outside the knob's bounds.
