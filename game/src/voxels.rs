@@ -201,13 +201,11 @@ fn to_line(p: Point, line: &[[i32; 3]]) -> f64 {
 /// A face-connected chain of cells along `line`: the cheapest path from
 /// any of `from` to the allowed cell nearest the line's end, through cells
 /// near the line (cost grows with the square of the distance from it),
-/// never through cells `allowed` rejects, and through `avoid` cells only
-/// at a steep price (where nothing else gets through).
+/// never through cells `allowed` rejects.
 fn chain(
     grid: &Grid,
     line: &[[i32; 3]],
     from: &[Cell],
-    avoid: &[bool],
     allowed: impl Fn(Cell) -> bool,
 ) -> Vec<Cell> {
     let v = f64::from(VOXEL_MM);
@@ -222,7 +220,7 @@ fn chain(
         for dy in -span..=span {
             for dz in -span..=span {
                 let c = [target[0] + dx, target[1] + dy, target[2] + dz];
-                if free(c) && !avoid[grid.index(c).expect("free cells are on the grid")] {
+                if free(c) {
                     let p = centre(c);
                     let d2 = (0..3)
                         .map(|a| (p[a] - end[a]) * (p[a] - end[a]))
@@ -265,7 +263,7 @@ fn chain(
             }
             let j = grid.index(n).expect("free cells are on the grid");
             let off = near(n) / v;
-            let step = 16 + (16.0 * off * off) as u32 + if avoid[j] { AVOID } else { 0 };
+            let step = 16 + (16.0 * off * off) as u32;
             if k + step < cost[j] {
                 cost[j] = k + step;
                 came[j] = i;
@@ -285,10 +283,6 @@ fn chain(
         centre_mm(target)
     )
 }
-
-/// The extra cost of a chain step into a cell it should avoid: the price
-/// of a detour of 64 cells.
-const AVOID: u32 = 64 * 16;
 
 /// Marks `cells` and their mirror images.
 fn mark_mirrored(grid: &Grid, set: &mut [bool], cells: &[Cell]) {
@@ -314,26 +308,25 @@ fn generate() -> [Fill; 16] {
     let buriable = |c: Cell| forcible(c) && around(c).into_iter().all(forcible);
     let behind = |c: Cell| [c[0], c[1], c[2] - 1];
 
-    let none = vec![false; n];
+    // nerves first; the bone chains then go round them, so both stay
+    // whole through the narrow wrist
+    let mut nerve = vec![false; n];
+    // the cord, with room behind every cell for a shield of bone
+    let cord = chain(&grid, &sculpt::CORD, &[nearest(sculpt::CORD[0])], |c| {
+        c[0] == 0 && buriable(c) && buriable(behind(c))
+    });
+    mark_mirrored(&grid, &mut nerve, &cord);
+    for line in [&sculpt::ARM_NERVE[..], &sculpt::LEG_NERVE[..]] {
+        let branch = chain(&grid, line, &cord, buriable);
+        mark_mirrored(&grid, &mut nerve, &branch);
+    }
     let mut bone = vec![false; n];
     for line in [&sculpt::ARM_BONE[..], &sculpt::LEG_BONE[..]] {
         let start = [nearest(line[0])];
-        let path = chain(&grid, line, &start, &none, buriable);
+        let path = chain(&grid, line, &start, |c| {
+            buriable(c) && !grid.index(c).is_some_and(|i| nerve[i])
+        });
         mark_mirrored(&grid, &mut bone, &path);
-    }
-    let mut nerve = vec![false; n];
-    // the cord, with room behind every cell for a shield of bone
-    let cord = chain(
-        &grid,
-        &sculpt::CORD,
-        &[nearest(sculpt::CORD[0])],
-        &none,
-        |c| c[0] == 0 && buriable(c) && buriable(behind(c)),
-    );
-    mark_mirrored(&grid, &mut nerve, &cord);
-    for line in [&sculpt::ARM_NERVE[..], &sculpt::LEG_NERVE[..]] {
-        let branch = chain(&grid, line, &cord, &bone, buriable);
-        mark_mirrored(&grid, &mut nerve, &branch);
     }
     // the spine shields the cord: bone right behind every midline nerve
     // cell below the skull, so no graze across the back reaches the cord
@@ -360,6 +353,7 @@ fn generate() -> [Fill; 16] {
             }
         }
     }
+    fill_pits(&grid, &mut solid);
     let depth = depths(&grid, &solid);
 
     let mut fills: [Fill; 16] = Default::default();
@@ -388,6 +382,28 @@ fn generate() -> [Fill; 16] {
         f.sort();
     }
     fills
+}
+
+/// Fills every one-voxel pit (an empty cell walled on five or six sides,
+/// such as a crease in the armpit), until none is left.
+fn fill_pits(grid: &Grid, solid: &mut [bool]) {
+    let walled = |solid: &[bool], c: Cell| {
+        around(c)
+            .into_iter()
+            .filter(|&m| grid.index(m).is_some_and(|j| solid[j]))
+            .count()
+    };
+    loop {
+        let pits: Vec<usize> = (0..solid.len())
+            .filter(|&i| !solid[i] && grid.cell(i)[1] >= 0 && walled(solid, grid.cell(i)) >= 5)
+            .collect();
+        if pits.is_empty() {
+            return;
+        }
+        for i in pits {
+            solid[i] = true;
+        }
+    }
 }
 
 /// Steps from each solid cell to the outside, minus one: 0 for a cell with
@@ -421,10 +437,18 @@ const TRAPEZIUS_X: i32 = 150;
 /// The ball around a hip pivot that moves with the leg; below the hip
 /// pivot by more than a quarter of it, everything off the midline is leg,
 /// and so is everything outside the hip pivot up to the ball's top.
-const HIP_BALL: i32 = 84;
+const HIP_BALL: i32 = 72;
 /// The armpit: below the shoulder pivot, cells at least this far out
-/// (|x|, by height y) belong to the arm. Linear between the points.
-const ARMPIT: [(i32, i32); 3] = [(1390, 150), (1150, 196), (1000, 262)];
+/// (|x|, by height y) belong to the arm. Linear between the points. The
+/// arm hangs against the lats just under the armpit; the line runs
+/// between them.
+const ARMPIT: [(i32, i32); 5] = [
+    (1390, 150),
+    (1310, 154),
+    (1250, 176),
+    (1150, 180),
+    (1000, 196),
+];
 /// The neck is a column of this radius about this z; outside it, above
 /// the neck pivot, is the torso (the trapezius).
 const NECK_RADIUS: i32 = 80;
@@ -669,10 +693,15 @@ mod tests {
                         }
                     }
                 }
-                sizes.push(size);
+                sizes.push((size, start));
             }
             sizes.sort_unstable_by(|a, b| b.cmp(a));
-            assert_eq!(sizes.len(), 1, "{} has components {sizes:?}", p.id);
+            assert_eq!(
+                sizes.len(),
+                1,
+                "{} has components (size, a cell) {sizes:?}",
+                p.id
+            );
         }
     }
 
@@ -782,23 +811,70 @@ mod tests {
         assert!(!PARTS[ix("left-foot") as usize].nerve);
     }
 
+    /// Each limb's bone is one face-connected run through its parts:
+    /// shoulder to hand bones, hip to foot bones.
     #[test]
     fn bones_cross_joints() {
         let body = body();
-        let pairs = [
-            ("upper-left-arm", "lower-left-arm"),
-            ("lower-left-arm", "left-hand"),
-            ("left-leg", "left-foot"),
-            ("upper-right-arm", "lower-right-arm"),
-            ("lower-right-arm", "right-hand"),
-            ("right-leg", "right-foot"),
+        let limbs: [&[&str]; 4] = [
+            &["upper-left-arm", "lower-left-arm", "left-hand"],
+            &["upper-right-arm", "lower-right-arm", "right-hand"],
+            &["left-leg", "left-foot"],
+            &["right-leg", "right-foot"],
         ];
-        for (parent, child) in pairs {
-            let bone_of = |c: &Cell, part: &str| body.get(c) == Some(&(ix(part), Tissue::Bone));
-            let joined = body
-                .keys()
-                .any(|c| bone_of(c, child) && around(*c).iter().any(|n| bone_of(n, parent)));
-            assert!(joined, "no bone of {child} touches bone of {parent}");
+        for parts in limbs {
+            let mine: Vec<PartIx> = parts.iter().map(|id| ix(id)).collect();
+            let bone = |c: &Cell| {
+                body.get(c)
+                    .is_some_and(|(p, t)| *t == Tissue::Bone && mine.contains(p))
+            };
+            // some component of the limb's bone reaches every part of it
+            let mut seen: BTreeSet<Cell> = BTreeSet::new();
+            let mut whole = false;
+            for &start in body.keys().filter(|c| body[*c] == (mine[0], Tissue::Bone)) {
+                if !seen.insert(start) {
+                    continue;
+                }
+                let mut run = BTreeSet::from([start]);
+                let mut queue = VecDeque::from([start]);
+                while let Some(c) = queue.pop_front() {
+                    for n in around(c) {
+                        if bone(&n) && seen.insert(n) {
+                            run.insert(n);
+                            queue.push_back(n);
+                        }
+                    }
+                }
+                whole |= mine.iter().all(|&p| run.iter().any(|c| body[c].0 == p));
+            }
+            assert!(whole, "no bone runs unbroken through {parts:?}");
+        }
+    }
+
+    #[test]
+    fn no_single_voxel_pits() {
+        let body = body();
+        let mut empty: BTreeSet<Cell> = BTreeSet::new();
+        for &c in body.keys() {
+            empty.extend(around(c).into_iter().filter(|n| !body.contains_key(n)));
+        }
+        for c in empty {
+            let walls = around(c).iter().filter(|n| body.contains_key(*n)).count();
+            assert!(walls < 5, "a one-voxel pit at {c:?}");
+        }
+    }
+
+    /// No one-voxel wedge of hips between the legs, which would show when
+    /// they swing: midline hips cells never have leg on both sides.
+    #[test]
+    fn no_hips_wedge_between_the_legs() {
+        let body = body();
+        let legs = [ix("left-leg"), ix("right-leg")];
+        for (&[x, y, z], &(p, _)) in &body {
+            if x == 0 && p == ix("hips") {
+                let side = |dx: i32| body.get(&[dx, y, z]).is_some_and(|(q, _)| legs.contains(q));
+                assert!(!(side(1) && side(-1)), "hips wedge at {:?}", [x, y, z]);
+            }
         }
     }
 
@@ -888,11 +964,11 @@ mod tests {
 
     #[test]
     fn body_size_is_in_range() {
-        // 8,000 to 26,000 voxels at 20 mm, scaled with the voxel volume
+        // 8,000 to 22,000 voxels at 20 mm, scaled with the voxel volume
         let scale = (20.0 / f64::from(VOXEL_MM)).powi(3);
         let total = placed().len() as f64;
         assert!(
-            (8000.0 * scale..=26000.0 * scale).contains(&total),
+            (8000.0 * scale..=22000.0 * scale).contains(&total),
             "{total} voxels at {VOXEL_MM} mm"
         );
     }

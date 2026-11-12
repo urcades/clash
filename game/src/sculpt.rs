@@ -19,20 +19,22 @@ pub const SKULL_BASE: [i32; 3] = [0, 1572, -10];
 pub const NECK_BASE: [i32; 3] = [0, 1452, 0];
 pub const WAIST: [i32; 3] = [0, 1062, 0];
 pub const PELVIS: [i32; 3] = [0, 952, 0];
-pub const SHOULDER: [i32; 3] = [182, 1388, 0];
-pub const ELBOW: [i32; 3] = [292, 1122, -14];
-pub const WRIST: [i32; 3] = [366, 890, 0];
+/// The arms hang 10° out from vertical (the client's idle pose adds 12°).
+pub const SHOULDER: [i32; 3] = [196, 1390, 0];
+pub const ELBOW: [i32; 3] = [238, 1126, -14];
+pub const WRIST: [i32; 3] = [279, 890, 0];
 /// The hand continues the forearm's line: palm centre 58 mm and knuckles
 /// 104 mm past the wrist.
-pub const KNUCKLES: [i32; 3] = [398, 791, 0];
-const PALM: [i32; 3] = [384, 835, 0];
+pub const KNUCKLES: [i32; 3] = [297, 788, 0];
+const PALM: [i32; 3] = [289, 833, 0];
 pub const HIP: [i32; 3] = [90, 908, 0];
 const KNEE: [i32; 3] = [98, 502, 8];
 pub const ANKLE: [i32; 3] = [106, 92, -10];
 
 /// Where the bone chains run: a face-connected line of Bone is laid along
-/// each, so every limb's bones meet across its joints.
-pub const ARM_BONE: [[i32; 3]; 4] = [SHOULDER, ELBOW, WRIST, PALM];
+/// each, so every limb's bones meet across its joints. The arm's ends
+/// just inside the hand; the hand's own bones come from [`bone`].
+pub const ARM_BONE: [[i32; 3]; 4] = [SHOULDER, ELBOW, WRIST, [281, 880, 0]];
 pub const LEG_BONE: [[i32; 3]; 4] = [HIP, KNEE, ANKLE, [108, 52, 40]];
 
 /// The spinal cord, from the base of the brain down the spine (x = 0),
@@ -47,16 +49,16 @@ pub const CORD: [[i32; 3]; 8] = [
     [0, 1060, -24],
     [0, 962, -40],
 ];
-/// Nerve branches, each leaving the cord: down the back of the arm to the
-/// palm, and down the back of the leg to just above the ankle.
-pub const ARM_NERVE: [[i32; 3]; 7] = [
+/// Nerve branches, each leaving the cord: down the back of the arm into
+/// the top of the hand (behind the bone, which the thin palm has no room
+/// to pass at 25 mm), and down the back of the leg to just above the ankle.
+pub const ARM_NERVE: [[i32; 3]; 6] = [
     [0, 1440, -30],
     [70, 1428, -30],
     [150, 1392, -26],
-    [176, 1370, -24],
-    [284, 1122, -40],
-    [358, 890, -14],
-    [370, 838, 0],
+    [184, 1370, -24],
+    [250, 1126, -36],
+    [281, 880, -28],
 ];
 pub const LEG_NERVE: [[i32; 3]; 5] = [
     [0, 980, -40],
@@ -128,7 +130,7 @@ fn chain(p: Point, points: &[[i32; 3]], r: f64) -> f64 {
 }
 
 /// Below this height the midline is cut open, so the thighs stand apart.
-const CROTCH: f64 = 880.0;
+const CROTCH: f64 = 900.0;
 
 /// The skin: negative inside the body, positive outside, cut flat at the
 /// floor, and open on the midline below the crotch.
@@ -137,7 +139,7 @@ pub fn skin(p: Point) -> f64 {
     let d = smin(head(p), neck(p), 22.0);
     let d = smin(d, trunk(p), 26.0);
     let d = smin(d, arm(p), 16.0);
-    let d = smin(d, leg(p), 24.0);
+    let d = smin(d, leg(p), 40.0);
     let d = d.max(-p[1]);
     if p[1] < CROTCH {
         d.max(V / 2.0 - p[0])
@@ -153,13 +155,11 @@ fn head(p: Point) -> f64 {
     let chin = ellipsoid(p, [0.0, 1566.0, 56.0], [30.0, 18.0, 22.0]);
     let brow = capsule(p, [0.0, 1692.0, 84.0], [46.0, 1690.0, 68.0], 14.0, 11.0);
     let nose = capsule(p, [0.0, 1662.0, 90.0], [0.0, 1624.0, 104.0], 11.0, 14.0);
-    let ear = ellipsoid(p, [72.0, 1650.0, -8.0], [10.0, 26.0, 16.0]);
     let d = smin(cranium, face, 30.0);
     let d = smin(d, jaw, 18.0);
     let d = smin(d, chin, 14.0);
     let d = smin(d, brow, 10.0);
-    let d = smin(d, nose, 8.0);
-    smin(d, ear, 8.0)
+    smin(d, nose, 8.0)
 }
 
 fn neck(p: Point) -> f64 {
@@ -167,18 +167,22 @@ fn neck(p: Point) -> f64 {
 }
 
 fn trunk(p: Point) -> f64 {
-    let chest = ellipsoid(p, [0.0, 1292.0, 6.0], [150.0, 180.0, 118.0]);
-    let girdle = capsule(p, [0.0, 1450.0, -14.0], [164.0, 1378.0, -8.0], 50.0, 40.0);
-    // the upper trapezius: a ridge from the back of the neck to the shoulder
-    let trapezius = capsule(p, [0.0, 1506.0, -30.0], [156.0, 1418.0, -20.0], 40.0, 32.0);
+    let chest = ellipsoid(p, [0.0, 1292.0, 6.0], [150.0, 180.0, 124.0]);
+    let girdle = capsule(p, [0.0, 1420.0, -14.0], [190.0, 1392.0, -6.0], 44.0, 34.0);
+    // the upper trapezius drops a short way from the neck, then the
+    // shoulder runs nearly level out to the deltoid
+    let trapezius = capsule(p, [40.0, 1500.0, -32.0], [110.0, 1440.0, -24.0], 28.0, 26.0);
+    let shoulder = capsule(p, [80.0, 1412.0, -16.0], [200.0, 1402.0, -6.0], 30.0, 30.0);
     let pec = ellipsoid(p, [64.0, 1320.0, 70.0], [70.0, 56.0, 46.0]);
-    let lat = ellipsoid(p, [116.0, 1220.0, -32.0], [52.0, 110.0, 68.0]);
-    let deltoid = ellipsoid(p, [188.0, 1356.0, 0.0], [56.0, 72.0, 62.0]);
-    let abdomen = ellipsoid(p, [0.0, 1104.0, 8.0], [116.0, 140.0, 92.0]);
-    let pelvis = ellipsoid(p, [0.0, 948.0, -4.0], [148.0, 112.0, 104.0]);
-    let glute = ellipsoid(p, [64.0, 892.0, -62.0], [82.0, 96.0, 72.0]);
+    let lat = ellipsoid(p, [112.0, 1236.0, -34.0], [52.0, 110.0, 74.0]);
+    // the deltoid cap: rounder and wider than the upper arm below it
+    let deltoid = ellipsoid(p, [214.0, 1356.0, 0.0], [60.0, 80.0, 62.0]);
+    let abdomen = ellipsoid(p, [0.0, 1090.0, 8.0], [128.0, 160.0, 98.0]);
+    let pelvis = ellipsoid(p, [0.0, 942.0, -4.0], [156.0, 118.0, 104.0]);
+    let glute = ellipsoid(p, [64.0, 892.0, -66.0], [84.0, 100.0, 76.0]);
     let d = smin(chest, girdle, 36.0);
     let d = smin(d, trapezius, 30.0);
+    let d = smin(d, shoulder, 24.0);
     let d = smin(d, pec, 24.0);
     let d = smin(d, lat, 30.0);
     let d = smin(d, deltoid, 30.0);
@@ -189,22 +193,30 @@ fn trunk(p: Point) -> f64 {
 
 fn arm(p: Point) -> f64 {
     let (s, e, w) = (at(SHOULDER), at(ELBOW), at(WRIST));
-    let upper = capsule(p, s, e, 52.0, 38.0);
-    let biceps = ellipsoid(p, [232.0, 1262.0, 24.0], [42.0, 84.0, 40.0]);
-    let triceps = ellipsoid(p, [226.0, 1276.0, -26.0], [44.0, 92.0, 44.0]);
-    let forearm = capsule(p, e, w, 42.0, 26.0);
-    // the wrist is broad across and thin front to back, like the hand
-    let wrist = ellipsoid(p, w, [32.0, 40.0, 26.0]);
-    let lower = ellipsoid(p, [346.0, 956.0, -6.0], [34.0, 90.0, 30.0]);
-    let belly = ellipsoid(p, [314.0, 1052.0, -8.0], [44.0, 84.0, 42.0]);
+    // the upper arm: biceps in front and triceps behind make its belly,
+    // narrowing to a slim elbow
+    let upper = capsule(p, s, e, 44.0, 24.0);
+    let biceps = ellipsoid(p, [218.0, 1270.0, 18.0], [54.0, 76.0, 42.0]);
+    let triceps = ellipsoid(p, [216.0, 1286.0, -26.0], [44.0, 82.0, 44.0]);
+    // the forearm: a belly just below the elbow, tapering to a round wrist
+    let forearm = capsule(p, e, w, 24.0, 28.0);
+    // the elbow: narrow across, deep front to back
+    let elbow = ellipsoid(p, e, [24.0, 36.0, 40.0]);
+    let belly = ellipsoid(p, [246.0, 1062.0, -8.0], [48.0, 66.0, 42.0]);
+    // narrow across, but never too thin front to back for the bone and
+    // the nerve to pass one behind the other, buried
+    let deep = 30.0_f64.max(1.5 * V);
+    let lower = ellipsoid(p, [268.0, 956.0, -4.0], [32.0, 90.0, deep]);
+    let wrist = ellipsoid(p, w, [30.0, 40.0, deep]);
     // the hand: a paddle broad across, thin front to back; the fingers
     // are its lower half; the thumb bulges on the outer side
     let palm = ellipsoid(p, at(PALM), [46.0, 58.0, 22.0]);
-    let fingers = ellipsoid(p, [412.0, 747.0, 0.0], [40.0, 56.0, 15.0]);
-    let thumb = capsule(p, [414.0, 868.0, 6.0], [436.0, 830.0, 10.0], 15.0, 12.0);
+    let fingers = ellipsoid(p, [305.0, 742.0, 0.0], [40.0, 56.0, 15.0]);
+    let thumb = capsule(p, [323.0, 867.0, 6.0], [342.0, 820.0, 10.0], 15.0, 12.0);
     let d = smin(upper, biceps, 20.0);
     let d = smin(d, triceps, 20.0);
-    let d = smin(d, forearm, 24.0);
+    let d = smin(d, forearm, 20.0);
+    let d = smin(d, elbow, 12.0);
     let d = smin(d, belly, 24.0);
     let d = smin(d, lower, 16.0);
     let d = smin(d, wrist, 14.0);
@@ -215,17 +227,21 @@ fn arm(p: Point) -> f64 {
 
 fn leg(p: Point) -> f64 {
     let (h, k, a) = (at(HIP), at(KNEE), at(ANKLE));
-    let thigh = capsule(p, h, k, 88.0, 42.0);
-    let quad = ellipsoid(p, [104.0, 740.0, 24.0], [76.0, 190.0, 72.0]);
-    let knee = ellipsoid(p, [98.0, 500.0, 14.0], [40.0, 54.0, 50.0]);
-    let shin = capsule(p, k, a, 41.0, 34.0);
-    let calf = ellipsoid(p, [106.0, 362.0, -32.0], [62.0, 128.0, 62.0]);
-    let heel = capsule(p, [106.0, 48.0, -40.0], [110.0, 34.0, 120.0], 40.0, 34.0);
+    // the thigh tapers steadily to the knee; the quads add depth in front
+    let thigh = capsule(p, h, k, 86.0, 46.0);
+    let quad = ellipsoid(p, [98.0, 720.0, 40.0], [52.0, 210.0, 60.0]);
+    let knee = ellipsoid(p, [98.0, 500.0, 14.0], [50.0, 50.0, 48.0]);
+    let shin = capsule(p, k, a, 40.0, 40.0);
+    let calf = ellipsoid(p, [108.0, 334.0, -30.0], [68.0, 160.0, 68.0]);
+    // the ankle bones stand out either side, so the ankle is short
+    let ankle = ellipsoid(p, [106.0, 100.0, -10.0], [46.0, 36.0, 44.0]);
+    let heel = capsule(p, [106.0, 48.0, -40.0], [110.0, 34.0, 120.0], 44.0, 36.0);
     let toes = capsule(p, [110.0, 30.0, 110.0], [112.0, 26.0, 172.0], 30.0, 24.0);
     let d = smin(thigh, quad, 30.0);
     let d = smin(d, knee, 14.0);
     let d = smin(d, shin, 18.0);
     let d = smin(d, calf, 30.0);
+    let d = smin(d, ankle, 20.0);
     let d = smin(d, heel, 28.0);
     smin(d, toes, 16.0)
 }
@@ -271,7 +287,7 @@ pub fn bone(p: Point) -> f64 {
         .min(ellipsoid(p, e, [24.0, 20.0, 22.0]));
     let forearm = capsule(p, e, w, thick(13.0), thick(14.0));
     let hand = capsule(p, w, at(PALM), thick(10.0), thick(10.0));
-    let finger = capsule(p, at(KNUCKLES), [420.0, 712.0, 0.0], thick(8.0), thick(8.0));
+    let finger = capsule(p, at(KNUCKLES), [312.0, 700.0, 0.0], thick(8.0), thick(8.0));
 
     let (h, k, a) = (at(HIP), at(KNEE), at(ANKLE));
     let femur = capsule(p, h, k, thick(18.0), thick(18.0))

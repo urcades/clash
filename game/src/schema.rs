@@ -95,7 +95,7 @@ pub const SCHEMA_VERSION: u64 = 1;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread.
-pub const FORMAT_VERSION: u64 = 3;
+pub const FORMAT_VERSION: u64 = 4;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

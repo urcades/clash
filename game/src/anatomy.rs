@@ -306,24 +306,56 @@ mod tests {
         voxels::cell_of(body_pivot(ix(id)))
     }
 
+    /// The client's contract, read from what `anatomy_json()` emits: one
+    /// root; every other part's pivot (relative to its parent) a whole
+    /// number of voxels on every axis; the root's pivot whole voxels in x
+    /// and z, and whole voxels plus `GRID_Y0` in y (the rows sit half a
+    /// voxel up so the soles rest on the floor).
     #[test]
     fn pivots_are_on_the_grid() {
         let Json::Arr(rig) = anatomy_json() else {
             panic!("array")
         };
-        for (i, (p, json)) in PARTS.iter().zip(&rig).enumerate() {
-            let at = body_pivot(i as PartIx);
-            let centred = [at[0], at[1] - voxels::GRID_Y0, at[2]];
-            assert!(
-                centred.iter().all(|c| c % VOXEL_MM == 0),
-                "{} pivot {at:?} is not on a voxel centre",
-                p.id
-            );
+        let field = |part: &Json, key: &str| -> Json {
+            let Json::Obj(members) = part else {
+                panic!("object")
+            };
+            members.iter().find(|(k, _)| k == key).expect(key).1.clone()
+        };
+        let mut roots = 0;
+        for part in &rig {
+            let Json::Arr(pivot) = field(part, "pivot") else {
+                panic!("pivot array")
+            };
+            let pivot: Vec<i64> = pivot
+                .iter()
+                .map(|v| match v {
+                    Json::Int(n) => *n,
+                    other => panic!("pivot component {other:?}"),
+                })
+                .collect();
+            assert_eq!(pivot.len(), 3);
+            let v = i64::from(VOXEL_MM);
+            let whole = |n: i64| n % v == 0;
+            if field(part, "parent") == Json::Null {
+                roots += 1;
+                let y0 = i64::from(voxels::GRID_Y0);
+                assert!(
+                    whole(pivot[0]) && whole(pivot[1] - y0) && whole(pivot[2]),
+                    "root pivot {pivot:?}"
+                );
+            } else {
+                assert!(pivot.iter().all(|&n| whole(n)), "{part:?}");
+            }
+        }
+        assert_eq!(roots, 1);
+        // and the emitted pivots are the ones the voxels were placed with
+        for (i, p) in PARTS.iter().enumerate() {
             let up = p.rig_parent.map_or([0; 3], body_pivot);
-            assert_eq!([0, 1, 2].map(|a| up[a] + p.pivot[a]), at, "{}", p.id);
-            let emitted = Json::Arr(p.pivot.iter().map(|&v| Json::Int(v.into())).collect());
-            let (json, emitted) = (json.to_string(), emitted.to_string());
-            assert!(json.contains(&format!("\"pivot\":{emitted}")), "{json}");
+            assert_eq!(
+                [0, 1, 2].map(|a| up[a] + p.pivot[a]),
+                body_pivot(i as PartIx)
+            );
         }
     }
 
@@ -417,38 +449,83 @@ mod tests {
             "chest depth {chest}, waist depth {waist_depth}"
         );
 
-        // the trapezius slopes: from neck width + 2 to shoulder width - 2
-        // takes at least 80 mm of height (4 rows at 20 mm)
+        // the shoulder line, seen from the front: a short trapezius drop
+        // (the line lies 40 to 100 mm below mid-neck), then nearly level
+        // (within one row) from 120 to 40 mm in from the deltoid's edge
         let neck_mid = (pivot_cell("neck")[1] + pivot_cell("head")[1]) / 2;
-        let neck_w = width(neck_mid);
-        let full = (shoulder - 3..=neck_mid).map(width).max().unwrap();
-        let slope_top = (shoulder..=neck_mid)
-            .rev()
-            .find(|&y| width(y) >= neck_w + 2)
-            .unwrap();
-        let slope_end = (shoulder - 3..=neck_mid)
-            .rev()
-            .find(|&y| width(y) >= full - 2)
-            .unwrap();
+        let top = |x: i32| {
+            all.iter()
+                .filter(|c| c[0] == x && c[1] <= neck_mid)
+                .map(|c| c[1])
+                .max()
+                .unwrap()
+        };
+        let edge = span(&all, shoulder, 0).unwrap().1;
+        let line: Vec<i32> = (edge - rows(120)..=edge - rows(40)).map(top).collect();
+        let (lo, hi) = (*line.iter().min().unwrap(), *line.iter().max().unwrap());
+        assert!(hi - lo <= 1, "the shoulder line is not level: {line:?}");
+        let drop = neck_mid - hi;
         assert!(
-            slope_top - slope_end >= rows(80),
-            "shoulder slope from row {slope_top} to {slope_end} (neck {neck_w}, shoulders {full})"
+            (rows(40)..=rows(100)).contains(&drop),
+            "the shoulder line {line:?} lies {drop} rows below mid-neck"
         );
 
-        // a V: widest just under the armpit, at least 80 mm (4 voxels at
-        // 20 mm) wider than the waist
-        let arm = cells_of(Some("upper-left-arm"));
-        let armpit = (hip[1]..shoulder)
-            .rev()
-            .find(|&y| {
-                let arm_lo = arm.iter().filter(|c| c[1] == y).map(|c| c[0]).min();
-                matches!((span(&all, y, 0), arm_lo), (Some((_, hi)), Some(a)) if hi + 1 < a)
-            })
-            .expect("the arm hangs free of the torso below the armpit");
-        let under = width(armpit);
+        // a V: the torso just under the armpit (the torso part alone: the
+        // arm hangs against it) is at least 80 mm (4 voxels at 20 mm) wider
+        // than the waist; the waist is 0.44 to 0.62 of the shoulders (at
+        // 20 mm: 13 of 27; see the round 3 report on why not 0.55)
+        let torso = cells_of(Some("torso"));
+        let under = (shoulder - rows(160)..=shoulder - rows(60))
+            .map(|y| extent(&torso, y, 0))
+            .max()
+            .unwrap();
         assert!(
             under - waist >= rows(80),
-            "under the armpit (row {armpit}) {under}, waist {waist}"
+            "under the armpit {under}, waist {waist}"
+        );
+        let ratio = f64::from(waist) / f64::from(shoulders);
+        assert!(
+            (0.44..=0.62).contains(&ratio),
+            "waist {waist} / shoulders {shoulders}"
+        );
+
+        // the arm, by its own parts: a deltoid cap that stands out past the
+        // upper arm below it for at least 80 mm of height; the upper arm
+        // narrowing from the biceps to the elbow by 40 mm; the forearm from
+        // its belly to the wrist by 20 mm
+        let upper = cells_of(Some("upper-left-arm"));
+        let lower = cells_of(Some("lower-left-arm"));
+        let elbow = pivot_cell("lower-left-arm")[1];
+        let wrist = pivot_cell("left-hand")[1];
+        let mid = (shoulder + elbow) / 2;
+        let biceps = (elbow + 2..=mid)
+            .map(|y| extent(&upper, y, 0))
+            .max()
+            .unwrap();
+        let cap = (mid + 1..=shoulder + rows(100))
+            .filter(|&y| extent(&upper, y, 0) > biceps)
+            .count() as i32;
+        assert!(
+            cap >= rows(80),
+            "the deltoid is wider than the biceps over {cap} rows"
+        );
+
+        let at_elbow = extent(&upper, elbow + 1, 0);
+        // whole voxels, rounded down: a buried bone or nerve cell has solid
+        // cells either side, so no elbow is under 3 voxels, which at 25 mm
+        // leaves room for 1 voxel of taper, not 2
+        assert!(
+            biceps - at_elbow >= 40 / VOXEL_MM,
+            "upper arm {biceps} to elbow {at_elbow}"
+        );
+        let belly = (wrist + (elbow - wrist) / 2..elbow)
+            .map(|y| extent(&lower, y, 0))
+            .max()
+            .unwrap();
+        let at_wrist = extent(&lower, wrist + 1, 0);
+        assert!(
+            belly - at_wrist >= rows(20),
+            "forearm {belly} to wrist {at_wrist}"
         );
 
         // the hand is a paddle broader than the wrist, seen from the front
@@ -496,6 +573,28 @@ mod tests {
             thigh - knee >= rows(60),
             "thigh {thigh}, knee {knee}: the thigh tapers by 3 voxels at 20 mm"
         );
+        // the thigh tapers steadily to just above the knee
+        let knee_y = (hip[1] + ankle) / 2;
+        for y in knee_y + rows(80)..hip[1] - 80 / VOXEL_MM {
+            assert!(
+                run(&leg, y, hip[0]) <= run(&leg, y + 1, hip[0]),
+                "thigh widens going down at row {y}"
+            );
+        }
+        // a calf wider from the front than the leg just below the knee, and
+        // an ankle at least 80 mm (4 voxels at 20 mm) wide
+        let calf_w = (ankle + 2..knee_y)
+            .map(|y| extent(&leg, y, 0))
+            .max()
+            .unwrap();
+        let below_knee = extent(&leg, knee_y - rows(40), 0);
+        assert!(
+            calf_w > below_knee,
+            "calf {calf_w}, below the knee {below_knee}"
+        );
+        let ankle_w = extent(&leg, ankle + 2, 0);
+        assert!(ankle_w >= rows(80), "ankle {ankle_w}");
+
         // nothing on the midline below the crotch: the legs stand apart
         let crotch = (0..hip[1]).rev().find(|&y| width(y) == 0).unwrap();
         assert!(
@@ -595,6 +694,39 @@ mod tests {
                 .map(|x| at.get(&[x, y, sz]).map_or(' ', |t| letter(*t)))
                 .collect();
             if !row.trim().is_empty() {
+                println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
+            }
+        }
+        for (name, ids) in [
+            (
+                "left arm alone, front (upper arm, lower arm, hand, fingers)",
+                &[
+                    "upper-left-arm",
+                    "lower-left-arm",
+                    "left-hand",
+                    "left-fingers",
+                ][..],
+            ),
+            (
+                "left leg alone, front (leg, foot)",
+                &["left-leg", "left-foot"][..],
+            ),
+        ] {
+            println!("{name}:");
+            let mine: BTreeSet<[i32; 2]> = placed
+                .iter()
+                .filter(|(p, _, _)| ids.iter().any(|id| *p == ix(id)))
+                .map(|(_, c, _)| [c[0], c[1]])
+                .collect();
+            let (lo, hi) = (
+                mine.iter().map(|c| c[0]).min().unwrap(),
+                mine.iter().map(|c| c[0]).max().unwrap(),
+            );
+            let rows: BTreeSet<i32> = mine.iter().map(|c| c[1]).collect();
+            for &y in rows.iter().rev() {
+                let row: String = (lo..=hi)
+                    .map(|x| if mine.contains(&[x, y]) { '#' } else { ' ' })
+                    .collect();
                 println!("{:5} |{}", y * VOXEL_MM + GRID_Y0, row.trim_end());
             }
         }
