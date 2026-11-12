@@ -10,7 +10,7 @@ use crate::anatomy::{self, PARTS};
 use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, ElementRow, PartIx, Tissue, VoxelKey, VoxelRow, VoxelState,
 };
-use crate::voxels;
+use crate::{strike, voxels};
 
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
@@ -82,7 +82,7 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
             tx.baseline.upsert((body, ix, tissue), n)?;
         }
     }
-    Ok(())
+    strike::write_signal(tx, body, [true; 16])
 }
 
 /// Remove `body`'s rows from every table, as committed when the
@@ -123,6 +123,11 @@ fn remove_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
         .range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::Armor))
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
+    let signal: Vec<_> = r
+        .signal
+        .range((body, 0)..=(body, PartIx::MAX))
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
     for k in &voxels {
         tx.voxels.remove(k)?;
     }
@@ -134,6 +139,9 @@ fn remove_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     }
     for k in &baseline {
         tx.baseline.remove(k)?;
+    }
+    for k in &signal {
+        tx.signal.remove(k)?;
     }
     tx.bodies.remove(&body)?;
     Ok(())
