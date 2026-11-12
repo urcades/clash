@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "motion.js", "attack.js"]);
-const { Rig, Motion, Attack } = window;
+load(["mat.js", "rig.js", "motion.js", "attack.js", "voxels.js"]);
+const { Rig, Motion, Attack, Voxels } = window;
 
 // The real anatomy and voxel size, from the fixture the server shares.
 const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
@@ -23,7 +23,7 @@ const ARMS = {
 const SWORD = ARMS.weapons.broadsword;
 const KINDS = ["light", "heavy"];
 const VARIANTS = ["sweep-left", "sweep-right", "thrust", "chop", "lunge"];
-const ARM_JOINTS = ["upper-right-arm", "lower-right-arm", "right-hand"];
+const ARM_JOINTS = ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"];
 
 // Somewhere off the origin, turned, so nothing depends on the body frame
 // coinciding with the world.
@@ -32,6 +32,8 @@ const FWD = [-Math.sin(root.yaw), 0, -Math.cos(root.yaw)];
 const LEFT = [-Math.cos(root.yaw), 0, Math.sin(root.yaw)];
 const standing = { speed: 0, stride: 0, air: 0, boost: 0, t: 3 };
 const walking = { speed: 5, stride: 2.3, air: 0, boost: 0, t: 3 };
+// dashing (motion.js's boost pose) forward, and to the left and right
+const boosting = [[0, 1], [1, 0], [-1, 0]].map((travel) => ({ speed: 12, stride: 1.1, air: 0, boost: 1, t: 3, travel }));
 
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -42,20 +44,22 @@ const copy = (a) => {
   for (const key in rig.joints) out[key] = Float64Array.from(a[key]);
   return out;
 };
-const swingOf = (kind, variant, t0 = 1000) => Attack.start(ARMS.attacks[`broadsword/${kind}`], kind, variant, t0);
+const swingOf = (kind, variant, pitch = 0, t0 = 1000) =>
+  Attack.start(ARMS.attacks[`broadsword/${kind}`], kind, variant, t0, { pitch });
 const length = (s) => s.windup + s.active + s.recover;
+const PITCHES = [-0.6, 0, 0.6];
 
 // The blade over the active stage, from a standing pose.
-function sweepOf(kind, variant, n = 24, base = standing) {
-  const angles = Motion.angles(rig, base);
-  return Attack.path(rig, root, angles, SWORD, swingOf(kind, variant), 0, n);
+function sweepOf(kind, variant, n = 24, pitch = 0) {
+  const angles = Motion.angles(rig, standing);
+  return Attack.path(rig, root, angles, SWORD, swingOf(kind, variant, pitch), 0, n);
 }
 // Those samples' tips relative to the hips, in the body's terms: forward,
 // left, and height above the floor. The hips move with the pose, so each is
 // posed again (path returns only the blade).
-function relative(samples, kind, variant) {
+function relative(samples, kind, variant, pitch = 0) {
   const angles = Motion.angles(rig, standing);
-  const swing = swingOf(kind, variant);
+  const swing = swingOf(kind, variant, pitch);
   return samples.map((s, i) => {
     const u = i / (samples.length - 1);
     const t = swing.t0 + swing.windup + u * swing.active;
@@ -65,6 +69,14 @@ function relative(samples, kind, variant) {
     return { fwd: dot(v, FWD), left: dot(v, LEFT), up: s.tip[1] - root.pos[1] };
   });
 }
+// The tip in the body's terms at clock `t` of a swing, from a standing pose.
+function tipAt(swing, t) {
+  const a = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing), swing, t));
+  const m = Rig.matrices(rig, root, a);
+  const v = sub(Attack.blade(rig, m, SWORD).tip, origin(m, HIPS));
+  return { fwd: dot(v, FWD), left: dot(v, LEFT), up: Attack.blade(rig, m, SWORD).tip[1] - root.pos[1], at: Attack.blade(rig, m, SWORD).tip };
+}
+const midStrike = (s) => s.t0 + s.windup + s.active / 2;
 
 test("variant_follows_movement", () => {
   const still = { fwd: 0, side: 0, ground: true, boost: null };
@@ -98,6 +110,13 @@ test("phases_follow_the_attack_row", () => {
   assert.ok(Math.abs(Attack.phase(s, 1000 + 470).u - 0.5) < 1e-9);
   assert.equal(Attack.phase(s, 900).stage, "windup", "a clock behind the start holds at the start");
   assert.equal(Attack.phase(s, 900).u, 0);
+  // the aim taken at the click; none means level
+  assert.deepEqual(s.aim, { pitch: 0 });
+  assert.deepEqual(swingOf("light", "thrust", -0.3).aim, { pitch: -0.3 });
+  // a swing whose stoppedAt was never set behaves as one not stopped
+  const loose = { ...s };
+  delete loose.stoppedAt;
+  assert.deepEqual(Attack.phase(loose, 1000 + 260), Attack.phase(s, 1000 + 260));
 });
 
 test("a_stopped_swing_freezes", () => {
@@ -129,32 +148,50 @@ test("apply_only_touches_the_right_arm_and_waist", () => {
         if (ARM_JOINTS.includes(key)) continue;
         if (key === "torso") {
           assert.equal(a.torso[2], base.torso[2], "the waist does not bend sideways");
-          if (variant !== "lunge") assert.equal(a.torso[1], base.torso[1], `${variant} leaves the lean alone`);
+          if (!swing || Attack.phase(swing, 1000 + dt).stage === "done") {
+            assert.deepEqual(Array.from(a.torso), Array.from(base.torso), `${kind} ${variant}: no swing, the waist is motion's`);
+          }
           continue;
         }
         assert.deepEqual(Array.from(a[key]), Array.from(base[key]), `${kind} ${variant} ${key} at ${dt}`);
       }
     }
   }
-});
-
-test("apply_stays_within_limits_after_clamp", () => {
+  // through the active stage the waist's twist and lean are the swing's own,
+  // whatever the legs were doing
   for (const kind of KINDS) for (const variant of VARIANTS) {
     const swing = swingOf(kind, variant);
-    for (let t = swing.t0 - 10; t <= swing.t0 + length(swing) + 10; t += 4) {
-      const a = Attack.apply(rig, Motion.angles(rig, walking), swing, t);
-      // the arm's poses are in range as made, so clamping cannot bend a swing
-      for (const key of ARM_JOINTS) {
-        rig.joints[key].dofs.forEach((d, k) => {
-          assert.ok(a[key][k] >= d.lo - 1e-9 && a[key][k] <= d.hi + 1e-9, `${variant} ${key}[${k}] = ${a[key][k]} at ${t}`);
-        });
+    const t = midStrike(swing);
+    const still = Attack.apply(rig, Motion.angles(rig, standing), swing, t);
+    for (const s of [walking, ...boosting]) {
+      const a = Attack.apply(rig, Motion.angles(rig, s), swing, t);
+      assert.deepEqual([a.torso[0], a.torso[1]], [still.torso[0], still.torso[1]], `${kind} ${variant}`);
+    }
+  }
+});
+
+test("poses_stay_inside_the_limits_without_clamping", () => {
+  // walking at speed 8 across a whole gait cycle (two steps of 0.9 m), and
+  // boosting forward and to each side
+  const bases = [standing];
+  for (let stride = 0; stride < 1.8; stride += 0.2) bases.push({ speed: 8, stride, air: 0, boost: 0, t: 3 });
+  bases.push(...boosting);
+  for (const kind of KINDS) for (const variant of VARIANTS) for (const pitch of PITCHES) {
+    const swing = swingOf(kind, variant, pitch);
+    for (const b of bases) {
+      const base = Motion.angles(rig, b);
+      for (let t = swing.t0 - 10; t <= swing.t0 + length(swing) + 10; t += 10) {
+        const a = Attack.apply(rig, copy(base), swing, t);
+        const clamped = Rig.clamp(rig, copy(a));
+        for (const key in rig.joints) {
+          assert.deepEqual(Array.from(a[key]), Array.from(clamped[key]), `${kind} ${variant} pitch ${pitch} ${key} at ${t - swing.t0} ms, base ${JSON.stringify(b)}`);
+        }
       }
-      Rig.clamp(rig, a);
-      for (const key in rig.joints) {
-        rig.joints[key].dofs.forEach((d, k) => {
-          assert.ok(Number.isFinite(a[key][k]) && a[key][k] >= d.lo && a[key][k] <= d.hi, `${variant} ${key}[${k}]`);
-        });
-      }
+    }
+    // the predicted path's poses too
+    for (const p of [0, 0.5, 1]) {
+      const a = Attack.apply(rig, Motion.angles(rig, standing), swing, swing.t0 + swing.windup + p * swing.active);
+      assert.ok(a.torso.every((v, k) => v >= rig.joints.torso.dofs[k].lo && v <= rig.joints.torso.dofs[k].hi));
     }
   }
 });
@@ -184,9 +221,27 @@ test("sweep_is_horizontal_and_wide", () => {
       assert.ok(Math.abs(travel[variant]) >= 100, `${kind} ${variant}: ${travel[variant].toFixed(0)}°`);
       // one way only: the bearing never turns back
       for (let i = 1; i < b.length; i++) assert.ok((b[i] - b[i - 1]) * Math.sign(travel[variant]) > -1, `${kind} ${variant} turns back at ${i}`);
+      // it starts on the side it is named for and crosses the front, never the back
+      const side = variant === "sweep-right" ? -1 : 1;
+      assert.ok(b[0] * side > 30, `${kind} ${variant} starts at ${b[0].toFixed(0)}°`);
+      assert.ok(Math.min(...b.map(Math.abs)) < 15, `${kind} ${variant} never passes in front: ${b.map((x) => x.toFixed(0))}`);
+      for (const x of b) assert.ok(Math.abs(x) < 150, `${kind} ${variant} goes behind: ${x.toFixed(0)}°`);
     }
     // from the side named, across the front: a right sweep goes right to left
     assert.ok(travel["sweep-right"] > 0 && travel["sweep-left"] < 0, JSON.stringify(travel));
+  }
+});
+
+test("sweep_follows_the_pitch", () => {
+  for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) {
+    // looking level, the sweep runs at chest height
+    for (const r of relative(sweepOf(kind, variant), kind, variant)) {
+      assert.ok(Math.abs(r.up - 1.3) <= 0.2, `${kind} ${variant}: tip at ${r.up.toFixed(2)} m`);
+    }
+    const mid = (pitch) => tipAt(swingOf(kind, variant, pitch), midStrike(swingOf(kind, variant, pitch))).up;
+    const level = mid(0), down = mid(-0.5), up = mid(0.3);
+    assert.ok(level - down >= 0.5, `${kind} ${variant}: ${level.toFixed(2)} m level, ${down.toFixed(2)} m looking down`);
+    assert.ok(up - level >= 0.3, `${kind} ${variant}: ${level.toFixed(2)} m level, ${up.toFixed(2)} m looking up`);
   }
 });
 
@@ -195,16 +250,36 @@ test("thrust_goes_forward", () => {
     const rel = relative(sweepOf(kind, variant), kind, variant);
     const first = rel[0], last = rel[rel.length - 1];
     assert.ok(last.fwd - first.fwd >= 0.8, `${kind} ${variant}: ${first.fwd.toFixed(2)} → ${last.fwd.toFixed(2)} m`);
-    // the point leads: it stays in front and on the right of the centre line
-    for (const r of rel) assert.ok(r.up > 1.0 && r.up < 1.6, `${variant} tip at ${r.up.toFixed(2)} m`);
+    assert.ok(Math.abs(last.left - first.left) < 0.35, `${kind} ${variant}: drifts ${(last.left - first.left).toFixed(2)} m sideways`);
+    // the point leads at chest height, right of the centre line (right-handed)
+    for (const r of rel) {
+      assert.ok(r.up > 1.0 && r.up < 1.6, `${kind} ${variant} tip at ${r.up.toFixed(2)} m`);
+      assert.ok(r.left < 0, `${kind} ${variant} tip ${r.left.toFixed(2)} m left of the centre line`);
+    }
   }
   // a lunge leans 15° further than a thrust at the waist
   const base = Motion.angles(rig, standing);
   for (const kind of KINDS) {
     const t = swingOf(kind, "thrust"), l = swingOf(kind, "lunge");
-    const mid = t.t0 + t.windup + t.active / 2;
+    const mid = midStrike(t);
     const bend = (s) => Attack.apply(rig, copy(base), s, mid).torso[1];
     assert.ok(Math.abs(bend(l) - bend(t) - 15) < 1e-9, `${kind}: ${bend(l)} vs ${bend(t)}`);
+  }
+});
+
+test("thrust_follows_the_pitch", () => {
+  for (const kind of KINDS) for (const variant of ["thrust", "lunge"]) {
+    const ends = (pitch) => {
+      const rel = relative(sweepOf(kind, variant, 12, pitch), kind, variant, pitch);
+      return [rel[0], rel[rel.length - 1]];
+    };
+    const [a, b] = ends(-0.4);
+    assert.ok(a.up - b.up >= 0.3, `${kind} ${variant} looking down: ${a.up.toFixed(2)} → ${b.up.toFixed(2)} m`);
+    const [c, d] = ends(0.4);
+    assert.ok(d.up - c.up >= 0.3, `${kind} ${variant} looking up: ${c.up.toFixed(2)} → ${d.up.toFixed(2)} m`);
+    // past 35° the aim holds
+    const [e, f] = ends(1.2), [g, h] = ends(35 * Math.PI / 180);
+    assert.ok(Math.abs(e.up - g.up) < 1e-6 && Math.abs(f.up - h.up) < 1e-6 && Math.abs(f.fwd - h.fwd) < 1e-6);
   }
 });
 
@@ -220,14 +295,58 @@ test("chop_comes_down", () => {
   }
 });
 
+test("chop_ends_where_the_player_looks", () => {
+  for (const kind of KINDS) {
+    const end = (pitch) => { const r = relative(sweepOf(kind, "chop", 2, pitch), kind, "chop", pitch); return r[1]; };
+    const level = end(0), down = end(-0.3), up = end(0.3);
+    assert.ok(down.up < level.up - 0.05 && down.fwd < level.fwd - 0.1, `${kind} down: ${JSON.stringify(down)} vs ${JSON.stringify(level)}`);
+    assert.ok(up.up > level.up + 0.1, `${kind} up: ${up.up.toFixed(2)} vs ${level.up.toFixed(2)} m`);
+    // the shift stops at 20°
+    const far = end(-1), limit = end(-20 * Math.PI / 180);
+    assert.ok(Math.abs(far.up - limit.up) < 1e-6 && Math.abs(far.fwd - limit.fwd) < 1e-6);
+    // its start does not move
+    const first = (pitch) => relative(sweepOf(kind, "chop", 2, pitch), kind, "chop", pitch)[0];
+    assert.ok(dist([first(0.3).fwd, first(0.3).up, 0], [first(-0.3).fwd, first(-0.3).up, 0]) < 1e-6);
+  }
+});
+
+test("heavy_winds_up_further_and_follows_through_longer", () => {
+  for (const variant of VARIANTS) {
+    const draw = {}, twist = {}, after = {};
+    for (const kind of KINDS) {
+      // how far back the windup draws the blade: the furthest its tip gets
+      // from where the strike passes at its middle; and the waist's twist
+      const s = swingOf(kind, variant), aim = tipAt(s, midStrike(s)).at;
+      draw[kind] = 0; twist[kind] = 0;
+      for (let t = s.t0; t <= s.t0 + s.windup; t += s.windup / 20) {
+        draw[kind] = Math.max(draw[kind], dist(tipAt(s, t).at, aim));
+        twist[kind] = Math.max(twist[kind], Math.abs(Attack.apply(rig, Motion.angles(rig, standing), s, t).torso[0]));
+      }
+      // the tip's travel from mid-strike to the end of the active stage
+      const p = Attack.path(rig, root, Motion.angles(rig, standing), SWORD, s, 0.5, 12);
+      after[kind] = p.slice(1).reduce((sum, b, i) => sum + dist(b.tip, p[i].tip), 0);
+    }
+    assert.ok(draw.heavy >= draw.light + 0.2, `${variant}: heavy draws ${draw.heavy.toFixed(2)} m, light ${draw.light.toFixed(2)} m`);
+    assert.ok(twist.heavy > twist.light, `${variant}: waist ${twist.heavy}° vs ${twist.light}°`);
+    assert.ok(after.heavy > after.light, `${variant}: follow-through ${after.heavy.toFixed(2)} vs ${after.light.toFixed(2)} m`);
+  }
+});
+
 test("blade_has_the_weapon_length", () => {
   const poses = [Rig.zero(rig), Motion.angles(rig, walking)];
   for (const variant of VARIANTS) poses.push(Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing), swingOf("light", variant), 1250)));
+  // the grip is fixed in the hand: base and tip keep their distances from
+  // the hand bone's origin (the wrist) whatever the pose
+  const rest = Attack.blade(rig, Rig.matrices(rig, root, Rig.zero(rig)), SWORD);
+  const restM = Rig.matrices(rig, root, Rig.zero(rig));
+  const fromWrist = [dist(rest.base, origin(restM, HAND)), dist(rest.tip, origin(restM, HAND))];
+  assert.ok(fromWrist[0] > 0.08 && fromWrist[0] < 0.16, `the blade starts ${fromWrist[0]} m from the wrist`);
   for (const a of poses) {
     const m = Rig.matrices(rig, root, a);
     const b = Attack.blade(rig, m, SWORD);
     assert.ok(Math.abs(dist(b.tip, b.base) - 0.9) < 1e-5, `blade ${dist(b.tip, b.base)}`);
-    assert.ok(Math.abs(dist(b.base, origin(m, HAND)) - 0.12) < 1e-5, `grip ${dist(b.base, origin(m, HAND))}`);
+    assert.ok(Math.abs(dist(b.base, origin(m, HAND)) - fromWrist[0]) < 1e-5, `grip ${dist(b.base, origin(m, HAND))}`);
+    assert.ok(Math.abs(dist(b.tip, origin(m, HAND)) - fromWrist[1]) < 1e-5);
   }
   // at rest the blade points forward and slightly up
   const b = Attack.blade(rig, Rig.matrices(rig, root, Rig.zero(rig)), SWORD);
@@ -257,8 +376,9 @@ test("carried_sword_is_held_forward_in_front_of_the_hip", () => {
 test("path_is_continuous", () => {
   const base = Motion.angles(rig, walking);
   const before = copy(base);
-  for (const kind of KINDS) for (const variant of VARIANTS) {
-    const swing = swingOf(kind, variant);
+  for (const kind of KINDS) for (const variant of VARIANTS) for (const pitch of PITCHES) {
+    // a prospective swing: made by start, never applied
+    const swing = swingOf(kind, variant, pitch);
     const p = Attack.path(rig, root, base, SWORD, swing, 0, 12);
     assert.equal(p.length, 12);
     for (let i = 1; i < p.length; i++) assert.ok(dist(p[i].tip, p[i - 1].tip) < 0.5, `${kind} ${variant} step ${i}: ${dist(p[i].tip, p[i - 1].tip).toFixed(2)} m`);
@@ -270,4 +390,57 @@ test("path_is_continuous", () => {
     assert.ok(dist(p[11].tip, Attack.path(rig, root, base, SWORD, swing, 1, 1)[0].tip) < 1e-6);
   }
   assert.deepEqual(base, before, "path leaves its angles alone");
+});
+
+test("sword_model_matches_the_weapon_row", () => {
+  const voxelMm = 20, cells = Attack.sword(SWORD, voxelMm);
+  const STEEL = [188, 194, 204], GUARD = [120, 96, 60], GRIPC = [70, 52, 40];
+  assert.ok(cells.every((c) => c.part === 0), "every voxel is part 0");
+  const steel = cells.filter((c) => c.rgb.join() === STEEL.join());
+  const rows = new Map();
+  for (const c of steel) rows.set(c.y, (rows.get(c.y) || 0) + 1);
+  const n = SWORD.blade_mm / voxelMm;
+  assert.deepEqual([...rows.keys()].sort((a, b) => a - b), Array.from({ length: n }, (_, i) => i), "the blade is blade_mm long");
+  assert.ok(steel.every((c) => c.z === 0 && (c.x === -1 || c.x === 0)), "2 wide, 1 thick");
+  assert.equal(rows.get(0), 2);
+  for (let y = 1; y < n; y++) assert.ok(rows.get(y) <= rows.get(y - 1), `the blade narrows toward the tip (row ${y})`);
+  assert.equal(rows.get(n - 1), 1, "it ends in a point");
+  assert.ok(rows.get(n - 3) > rows.get(n - 1));
+  // a crossguard 6 wide right under the blade, the grip below it to the hand
+  const guard = cells.filter((c) => c.y === -1 && c.z === 0);
+  assert.equal(guard.length, 6);
+  assert.ok(guard.every((c) => c.rgb.join() === GUARD.join()));
+  const grip = cells.filter((c) => c.rgb.join() === GRIPC.join());
+  assert.ok(grip.length > 0 && grip.every((c) => c.y < -1 && c.y >= -SWORD.grip_mm / voxelMm));
+  assert.ok(cells.some((c) => c.y < -SWORD.grip_mm / voxelMm + 1 && c.rgb.join() === GUARD.join()), "a pommel");
+  // drawn as its own body: every voxel on bone 0, unblended, no skin caps,
+  // in the colours given
+  const set = Voxels.create();
+  for (const c of cells) Voxels.put(set, c.part, c.x, c.y, c.z, 0, 0, c.rgb);
+  const e = Voxels.exposed(set, null, null);
+  assert.ok(e.count > 0 && e.caps === 0);
+  assert.ok(e.bones.every((b) => b === 0) && e.bones2.every((b) => b === 0) && e.weights.every((w) => w === 0));
+  const colours = new Set();
+  for (let i = 0; i < e.count; i++) colours.add(Array.from(e.colors.subarray(3 * i, 3 * i + 3)).join());
+  assert.deepEqual([...colours].sort(), [STEEL, GUARD, GRIPC].map((c) => c.join()).sort());
+});
+
+test("sword_matrix_lays_the_model_along_the_blade", () => {
+  const v = 0.02, n = SWORD.blade_mm / 20;
+  const poses = [Rig.zero(rig), Motion.angles(rig, walking)];
+  for (const variant of VARIANTS) poses.push(Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing), swingOf("heavy", variant, 0.4), 1500)));
+  for (const a of poses) {
+    const bones = Rig.matrices(rig, root, a);
+    const m = Attack.swordMatrix(rig, bones, SWORD, v);
+    const at = (p) => [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+    const b = Attack.blade(rig, bones, SWORD);
+    // the blade's centre line: half a voxel in from the two columns' outer faces
+    assert.ok(dist(at([-0.5 * v, -0.5 * v, 0]), b.base) < 1e-5, "base");
+    assert.ok(dist(at([-0.5 * v, (n - 0.5) * v, 0]), b.tip) < 1e-5, "tip");
+    // a rigid placement: unit, perpendicular axes
+    for (const [i, j] of [[0, 0], [4, 4], [8, 8], [0, 4], [0, 8], [4, 8]]) {
+      const d = m[i] * m[j] + m[i + 1] * m[j + 1] + m[i + 2] * m[j + 2];
+      assert.ok(Math.abs(d - (i === j ? 1 : 0)) < 1e-5);
+    }
+  }
 });

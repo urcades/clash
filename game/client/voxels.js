@@ -23,8 +23,12 @@ window.Voxels = (() => {
   }
   const create = () => ({ voxels: new Map(), dirty: false });
 
-  function put(set, part, x, y, z, tissue, state) {
-    set.voxels.set(key(part, x, y, z), { part, x, y, z, tissue, state });
+  // `rgb` (optional, [r, g, b]) colours the voxel instead of its tissue:
+  // for client-made models such as the sword.
+  function put(set, part, x, y, z, tissue, state, rgb) {
+    const v = { part, x, y, z, tissue, state };
+    if (rgb) v.rgb = rgb;
+    set.voxels.set(key(part, x, y, z), v);
     set.dirty = true;
   }
 
@@ -114,7 +118,7 @@ window.Voxels = (() => {
       positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;
       // An intact joint never shows its inside, so caps wear skin. Stage 2
       // (detached parts) will need the real tissue colours on cut surfaces.
-      const rgb = (s.cap ? COLORS[SKIN] : COLORS[v.tissue]) || COLORS[SKIN];
+      const rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
       for (let c = 0; c < 3; c++) {
         colors[3 * i + c] = v.state === CRUSHED ? rgb[c] >> 1 : rgb[c];
         normals[3 * i + c] = Math.round(s.normal[c] * 127);

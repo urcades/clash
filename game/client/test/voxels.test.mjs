@@ -366,3 +366,17 @@ test("a_split_gives_the_voxels_below_a_plane_their_own_bone", () => {
   }
   assert.ok(seen > 0);
 });
+
+test("a_voxel_may_carry_its_own_colour", () => {
+  const set = Voxels.create();
+  Voxels.put(set, 0, 0, 0, 0, 3, 0, [188, 194, 204]);
+  Voxels.put(set, 0, 5, 0, 0, 3, 1, [100, 50, 20]);
+  Voxels.put(set, 0, 9, 0, 0, 3, 0);
+  const r = Voxels.exposed(set);
+  const colour = (x) => {
+    for (let i = 0; i < r.count; i++) if (r.positions[3 * i] === x) return Array.from(r.colors.subarray(3 * i, 3 * i + 3));
+  };
+  assert.deepEqual(colour(0), [188, 194, 204]);
+  assert.deepEqual(colour(5), [50, 25, 10], "crushed still darkens");
+  assert.deepEqual(colour(9), [240, 238, 225], "without one, the tissue's");
+});
