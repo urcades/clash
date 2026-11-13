@@ -18,7 +18,9 @@ pub const STAND_LEFT: u8 = 2;
 pub const STAND_RIGHT: u8 = 3;
 pub const CONSCIOUS: u8 = 4;
 pub const ALIVE: u8 = 5;
-pub const CAPS: usize = 6;
+pub const EYE_LEFT: u8 = 6;
+pub const EYE_RIGHT: u8 = 7;
+pub const CAPS: usize = 8;
 
 /// The capability a working part counts toward, if any: the `caps` view
 /// feeds each `part_works` row to it.
@@ -44,6 +46,7 @@ pub(crate) fn conditions_of(cap: u8) -> i64 {
         GRASP_LEFT | GRASP_RIGHT => 3 + 3,
         STAND_LEFT | STAND_RIGHT => 2 + 3,
         ALIVE => 3,
+        EYE_LEFT | EYE_RIGHT => 1,
         CONSCIOUS => 4,
         _ => i64::MAX,
     }
@@ -91,7 +94,9 @@ mod tests {
     use fold3::schema::Db;
 
     const ALL_PARTS: u16 = u16::MAX;
-    const ALL_CAPS: u8 = (1 << CAPS) - 1;
+    const ALL_CAPS: u8 = u8::MAX;
+    /// Dead, with both eyes in their sockets: the eyes do not depend on life.
+    const EYES_ONLY: u8 = (1 << EYE_LEFT) | (1 << EYE_RIGHT);
 
     fn spawned() -> Db<Arena> {
         let db = schema::memory();
@@ -151,6 +156,84 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    const EYES: [(u8, Tissue); 2] = [(EYE_LEFT, Tissue::EyeLeft), (EYE_RIGHT, Tissue::EyeRight)];
+
+    fn crush(db: &Db<Arena>, rows: &[(VoxelKey, VoxelRow)]) {
+        db.write(|tx| {
+            for (k, v) in rows {
+                let row = VoxelRow {
+                    state: VoxelState::Crushed,
+                    ..v.clone()
+                };
+                tx.voxels.upsert(k.clone(), row)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_fresh_body_has_both_eyes() {
+        let db = spawned();
+        for body in [PLAYER, CLONE] {
+            let (_, caps) = bits_of(&db, body);
+            assert!(has(caps, EYE_LEFT) && has(caps, EYE_RIGHT), "{caps:b}");
+        }
+    }
+
+    #[test]
+    fn an_eye_is_lost_past_half() {
+        for (cap, tissue) in EYES {
+            let other = if cap == EYE_LEFT { EYE_RIGHT } else { EYE_LEFT };
+            let db = spawned();
+            let eye = db.read(|r| voxels_of(r, PLAYER, Some(0), tissue));
+            assert_eq!(eye.len(), 4);
+            remove(&db, &eye[..2]);
+            assert!(has(bits_of(&db, PLAYER).1, cap), "2 of 4 gone still has it");
+            remove(&db, &eye[2..3]);
+            let (_, caps) = bits_of(&db, PLAYER);
+            assert!(!has(caps, cap), "3 of 4 gone loses it");
+            assert!(has(caps, other), "the other eye is unaffected");
+            assert!(has(caps, ALIVE) && has(caps, CONSCIOUS));
+
+            let db = spawned();
+            let eye = db.read(|r| voxels_of(r, PLAYER, Some(0), tissue));
+            remove(&db, &eye[..2]);
+            crush(&db, &eye[2..3]);
+            let (_, caps) = bits_of(&db, PLAYER);
+            assert!(!has(caps, cap), "2 gone and 1 crushed loses it");
+            assert!(has(caps, other));
+
+            remove(&db, &eye[2..]);
+            assert!(!has(bits_of(&db, PLAYER).1, cap), "all gone: a false row");
+        }
+    }
+
+    #[test]
+    fn a_severed_head_leaves_the_body_without_eyes() {
+        let db = spawned();
+        let piece: BodyId = crate::schema::FIRST_PIECE;
+        let head = db.read(|r| voxels_of(r, CLONE, Some(0), Tissue::Skin));
+        assert!(!head.is_empty());
+        let mut moved = Vec::new();
+        for (_, tissue) in EYES {
+            moved.extend(db.read(|r| voxels_of(r, CLONE, Some(0), tissue)));
+        }
+        db.write(|tx| {
+            for (k, v) in &moved {
+                tx.voxels.remove(k)?;
+                tx.voxels.upsert(VoxelKey { body: piece, ..k.clone() }, v.clone())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (_, caps) = bits_of(&db, CLONE);
+        assert!(!has(caps, EYE_LEFT) && !has(caps, EYE_RIGHT), "{caps:b}");
+        db.read(|r| {
+            assert_eq!(r.caps.range((piece, 0)..=(piece, u8::MAX)).count(), 0);
+        });
     }
 
     #[test]
@@ -259,7 +342,7 @@ mod tests {
         let db = spawned();
         let gone = some_of(&db, PLAYER, None, Tissue::Heart, 1000);
         remove(&db, &gone);
-        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, 0));
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, EYES_ONLY));
         db.read(|r| {
             for cap in [GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT] {
                 assert_eq!(r.caps.get(&(PLAYER, cap)).unwrap(), Some(false));
@@ -536,7 +619,7 @@ mod tests {
         assert_eq!(parts, ALL_PARTS & !(1 << LOWER_LEFT_ARM));
         // a body that is not alive grasps and stands with nothing (ruling
         // Q27), though its other parts still work
-        assert_eq!(caps, 0);
+        assert_eq!(caps, EYES_ONLY);
         assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
         db.read(|r| {
             let bone = |body| r.bone_ok.get(&(body, LOWER_LEFT_ARM)).unwrap();

@@ -579,8 +579,8 @@ mod tests {
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003");
         assert_eq!(
-            caps(&[(1, 65535, 63), (2, 65503, 62)]),
-            "caps\n1 65535 63\n2 65503 62\n"
+            caps(&[(1, 65535, 255), (2, 65503, 254)]),
+            "caps\n1 65535 255\n2 65503 254\n"
         );
         assert_eq!(arms("{\"weapons\":{}}"), "arms\n{\"weapons\":{}}");
     }

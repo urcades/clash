@@ -886,7 +886,7 @@ fn connect_sends_an_empty_pieces_frame() {
     assert_eq!(s.pieces, "pieces\n");
 }
 
-const FULLY_CAPABLE: &str = "caps\n1 65535 63\n2 65535 63\n";
+const FULLY_CAPABLE: &str = "caps\n1 65535 255\n2 65535 255\n";
 
 #[test]
 fn connect_sends_arms_and_caps() {
@@ -1128,7 +1128,7 @@ fn strike_round_trip() {
     assert_eq!(&fields[6..], [1, 1000]);
     // the clone can no longer grasp with its left hand
     let caps = caps.unwrap();
-    assert!(caps.contains("\n1 65535 63\n"), "{caps}");
+    assert!(caps.contains("\n1 65535 255\n"), "{caps}");
     let clone_caps: u8 = caps
         .lines()
         .nth(2)

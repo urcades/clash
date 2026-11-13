@@ -394,6 +394,10 @@ const BONE_KEEP_PM: i64 = 500;
 /// brain, per mille. A constant for the same reason.
 const BRAIN_KEEP_PM: i64 = 500;
 
+/// A body has an eye while it keeps at least this much of that eye's
+/// spawn voxels intact, per mille. A constant for the same reason.
+const EYE_KEEP_PM: i64 = 500;
+
 /// A body is alive while it keeps at least this much of its spawn brain
 /// still there, per mille: removed voxels and voxels a stopped blade or
 /// point crushed are gone (a blade or point that destroys more than a
@@ -584,8 +588,28 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .brain_half
         .entries()
         .map(|&(body, half)| ((body, caps::CONSCIOUS), half));
+    // eye held: as bone_ok, per (body, eye capability) over its intact
+    // eye voxels. The spawn count keeps the row when every voxel is
+    // gone, and a severed head's voxels belong to a loose body (no
+    // intact count), so the body reads as having neither eye.
+    let eye_owed = b
+        .baseline
+        .filter(|k, _| eye_of(k.2).is_some())
+        .key_by_with(|k, _| (k.0, caps::EYE_LEFT + eye_of(k.2).unwrap_or(0)))
+        .map(|n| -EYE_KEEP_PM * i64::from(*n));
+    let eye_left = b
+        .intact
+        .filter(|k, _| eye_of(k.2).is_some() && !is_loose(k.0))
+        .key_by_with(|k, _| (k.0, caps::EYE_LEFT + eye_of(k.2).unwrap_or(0)))
+        .map(|n| 1000 * n);
+    let from_eyes = eye_owed
+        .concat(&eye_left)
+        .sum()
+        .entries()
+        .map(|&(k, m)| (k, m >= 0));
     b.caps.define(
         &from_parts
+            .concat(&from_eyes)
             .concat(&from_organs)
             .concat(&from_sound)
             .concat(&from_brain)
@@ -599,7 +623,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 10;
+pub const SCHEMA_VERSION: u64 = 11;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too

@@ -6260,14 +6260,14 @@ mod apply_tests {
     use crate::arms;
     use crate::bodies::{self, CLONE, PLAYER};
     use crate::breaks;
-    use crate::caps::{self, CAPS, GRASP_LEFT};
+    use crate::caps::{self, GRASP_LEFT};
     use crate::pose::{self, Pose};
     use crate::rig::{self, DOFS};
     use crate::schema::{self, Strike};
 
     const T0: u64 = 1_000_000;
     const ALL_PARTS: u16 = u16::MAX;
-    const ALL_CAPS: u8 = (1 << CAPS) - 1;
+    const ALL_CAPS: u8 = u8::MAX;
 
     fn arena() -> Db<Arena> {
         let db = schema::memory();
