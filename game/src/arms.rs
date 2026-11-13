@@ -3,7 +3,7 @@
 use fold3::schema::Db;
 use paperdoll::Json;
 
-use crate::schema::{Arena, ArenaRead, Attack, Contact, Material, Tissue, Weapon};
+use crate::schema::{Arena, ArenaRead, Attack, Contact, Material, Tissue, Weapon, Zone};
 
 const fn material(
     shear_y: i32,
@@ -35,28 +35,134 @@ const MATERIALS: [(Tissue, Material); 10] = [
     (Tissue::Armor, material(145, 160, 70, 120, 150)),
 ];
 
-const ATTACKS: [(&str, &str, Attack); 2] = [
-    (
-        "broadsword",
-        "light",
-        Attack {
-            base_momentum: 88,
-            windup_ms: 180,
-            active_ms: 160,
-            recover_ms: 260,
-        },
-    ),
-    (
-        "broadsword",
-        "heavy",
-        Attack {
-            base_momentum: 500,
-            windup_ms: 420,
-            active_ms: 200,
-            recover_ms: 480,
-        },
-    ),
+/// (base_momentum, windup_ms, active_ms, recover_ms).
+const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: i32) -> Attack {
+    Attack {
+        base_momentum,
+        windup_ms,
+        active_ms,
+        recover_ms,
+    }
+}
+
+/// The broadsword's rows are the calibrated ones; the others are starting
+/// points.
+const ATTACKS: [(&str, &str, Attack); 12] = [
+    ("broadsword", "light", attack(88, 180, 160, 260)),
+    ("broadsword", "heavy", attack(500, 420, 200, 480)),
+    ("dagger", "light", attack(50, 120, 110, 180)),
+    ("dagger", "heavy", attack(220, 280, 140, 320)),
+    ("spear", "light", attack(120, 220, 180, 300)),
+    ("spear", "heavy", attack(520, 460, 220, 520)),
+    ("mace", "light", attack(140, 260, 180, 340)),
+    ("mace", "heavy", attack(620, 520, 220, 600)),
+    ("morning-star", "light", attack(160, 300, 190, 380)),
+    ("morning-star", "heavy", attack(680, 580, 230, 660)),
+    ("gloves", "light", attack(40, 100, 120, 160)),
+    ("gloves", "heavy", attack(160, 220, 140, 260)),
 ];
+
+/// A plain zone: not pointed, not soft, no spikes.
+const fn zone(
+    from_mm: i32,
+    to_mm: i32,
+    contact: Contact,
+    half_thickness_mm: i32,
+    contact_area: i32,
+) -> Zone {
+    Zone {
+        from_mm,
+        to_mm,
+        contact,
+        half_thickness_mm,
+        contact_area,
+        pointed: false,
+        soft: false,
+        spikes: 0,
+    }
+}
+
+/// The six weapons. The broadsword is one plain edged zone, exactly the
+/// single-contact sword of before; the others' numbers are starting
+/// points.
+fn weapons() -> [(&'static str, Weapon); 6] {
+    use Contact::{Blunt, Edged, Piercing};
+    let weapon = |grip_mm, length_mm, hands, zones| Weapon {
+        grip_mm,
+        length_mm,
+        hands,
+        zones,
+    };
+    [
+        (
+            "broadsword",
+            weapon(120, 900, 1, vec![zone(0, 900, Edged, 2, 45)]),
+        ),
+        (
+            "dagger",
+            weapon(
+                100,
+                280,
+                1,
+                vec![Zone {
+                    pointed: true,
+                    ..zone(0, 280, Edged, 2, 25)
+                }],
+            ),
+        ),
+        (
+            "spear",
+            weapon(
+                300,
+                2100,
+                2,
+                vec![
+                    zone(0, 1800, Blunt, 15, 20),
+                    Zone {
+                        pointed: true,
+                        ..zone(1800, 2100, Piercing, 6, 4)
+                    },
+                ],
+            ),
+        ),
+        (
+            "mace",
+            weapon(
+                120,
+                700,
+                1,
+                vec![zone(0, 520, Blunt, 12, 10), zone(520, 700, Blunt, 55, 60)],
+            ),
+        ),
+        (
+            "morning-star",
+            weapon(
+                120,
+                850,
+                1,
+                vec![
+                    zone(0, 660, Blunt, 12, 10),
+                    Zone {
+                        spikes: 4,
+                        ..zone(660, 850, Blunt, 60, 55)
+                    },
+                ],
+            ),
+        ),
+        (
+            "gloves",
+            weapon(
+                0,
+                110,
+                2,
+                vec![Zone {
+                    soft: true,
+                    ..zone(0, 110, Blunt, 45, 40)
+                }],
+            ),
+        ),
+    ]
+}
 
 /// Write the rows that are missing; never overwrite an existing row.
 pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
@@ -66,18 +172,11 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
                 tx.materials.upsert(tissue, m)?;
             }
         }
-        let sword = "broadsword".to_string();
-        if !tx.read().weapons.contains(&sword)? {
-            tx.weapons.upsert(
-                sword,
-                Weapon {
-                    contact: Contact::Edged,
-                    grip_mm: 120,
-                    blade_mm: 900,
-                    half_thickness_mm: 2,
-                    contact_area: 45,
-                },
-            )?;
+        for (id, w) in weapons() {
+            let id = id.to_string();
+            if !tx.read().weapons.contains(&id)? {
+                tx.weapons.upsert(id, w)?;
+            }
         }
         for (weapon, attack, a) in ATTACKS {
             let key = (weapon.to_string(), attack.to_string());
@@ -97,6 +196,19 @@ fn contact_name(c: Contact) -> &'static str {
     }
 }
 
+fn zone_json(z: &Zone) -> Json {
+    obj(vec![
+        ("from_mm", Json::Int(z.from_mm.into())),
+        ("to_mm", Json::Int(z.to_mm.into())),
+        ("contact", Json::Str(contact_name(z.contact).into())),
+        ("half_thickness_mm", Json::Int(z.half_thickness_mm.into())),
+        ("contact_area", Json::Int(z.contact_area.into())),
+        ("pointed", Json::Bool(z.pointed)),
+        ("soft", Json::Bool(z.soft)),
+        ("spikes", Json::Int(z.spikes.into())),
+    ])
+}
+
 fn obj(members: Vec<(&str, Json)>) -> Json {
     Json::Obj(
         members
@@ -106,21 +218,33 @@ fn obj(members: Vec<(&str, Json)>) -> Json {
     )
 }
 
-/// `{"weapons": {id: {...}}, "attacks": {"weapon/attack": {...}}}`.
+/// `{"weapons": {id: {...}}, "attacks": {"weapon/attack": {...}}}`. Each
+/// weapon carries `grip_mm`, `length_mm`, `hands` and its `zones`, and,
+/// for readers of the single-contact rows, `blade_mm` (= `length_mm`) and
+/// its first zone's `contact`, `half_thickness_mm` and `contact_area`.
 pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     let mut weapons = Vec::new();
     for row in r.weapons.iter() {
         let (id, w) = row?;
-        weapons.push((
-            id,
-            obj(vec![
-                ("contact", Json::Str(contact_name(w.contact).into())),
-                ("grip_mm", Json::Int(w.grip_mm.into())),
-                ("blade_mm", Json::Int(w.blade_mm.into())),
-                ("half_thickness_mm", Json::Int(w.half_thickness_mm.into())),
-                ("contact_area", Json::Int(w.contact_area.into())),
-            ]),
-        ));
+        let zones = w.zones.iter().map(zone_json).collect();
+        let mut members = vec![("grip_mm", Json::Int(w.grip_mm.into()))];
+        if let Some(first) = w.zones.first() {
+            members.extend([
+                ("contact", Json::Str(contact_name(first.contact).into())),
+                (
+                    "half_thickness_mm",
+                    Json::Int(first.half_thickness_mm.into()),
+                ),
+                ("contact_area", Json::Int(first.contact_area.into())),
+            ]);
+        }
+        members.extend([
+            ("blade_mm", Json::Int(w.length_mm.into())),
+            ("length_mm", Json::Int(w.length_mm.into())),
+            ("hands", Json::Int(w.hands.into())),
+            ("zones", Json::Arr(zones)),
+        ]);
+        weapons.push((id, obj(members)));
     }
     let mut attacks = Vec::new();
     for row in r.attacks.iter() {
@@ -187,7 +311,7 @@ mod tests {
         seed(&db).unwrap();
         db.write(|tx| {
             tx.weapons
-                .update(&"broadsword".to_string(), |w| w.blade_mm = 700)
+                .update(&"broadsword".to_string(), |w| w.length_mm = 700)
                 .map(|_| ())
         })
         .unwrap();
@@ -198,7 +322,7 @@ mod tests {
                     .get(&"broadsword".to_string())
                     .unwrap()
                     .unwrap()
-                    .blade_mm,
+                    .length_mm,
                 700
             )
         });
@@ -213,6 +337,131 @@ mod tests {
         assert_eq!(blade, &Json::Int(900));
         let heavy = member(member(&json, "attacks"), "broadsword/heavy");
         assert_eq!(member(heavy, "base_momentum"), &Json::Int(500));
+        // the zones, and the first zone's fields at the top for old readers
+        let mace = member(member(&json, "weapons"), "mace");
+        assert_eq!(member(mace, "length_mm"), &Json::Int(700));
+        assert_eq!(member(mace, "blade_mm"), &Json::Int(700));
+        assert_eq!(member(mace, "hands"), &Json::Int(1));
+        assert_eq!(member(mace, "contact"), &Json::Str("blunt".into()));
+        assert_eq!(member(mace, "half_thickness_mm"), &Json::Int(12));
+        assert_eq!(member(mace, "contact_area"), &Json::Int(10));
+        let Json::Arr(zones) = member(mace, "zones") else {
+            panic!("zones")
+        };
+        assert_eq!(zones.len(), 2);
+        let head = &zones[1];
+        for (key, want) in [
+            ("from_mm", Json::Int(520)),
+            ("to_mm", Json::Int(700)),
+            ("contact", Json::Str("blunt".into())),
+            ("half_thickness_mm", Json::Int(55)),
+            ("contact_area", Json::Int(60)),
+            ("pointed", Json::Bool(false)),
+            ("soft", Json::Bool(false)),
+            ("spikes", Json::Int(0)),
+        ] {
+            assert_eq!(member(head, key), &want, "{key}");
+        }
+    }
+
+    #[test]
+    fn seed_gives_six_weapons_with_zones() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
+            let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(
+                ids,
+                [
+                    "broadsword",
+                    "dagger",
+                    "gloves",
+                    "mace",
+                    "morning-star",
+                    "spear"
+                ]
+            );
+            for (id, w) in &rows {
+                // zones run from the base to the tip with no gap or overlap
+                assert!(!w.zones.is_empty(), "{id}");
+                assert_eq!(w.zones[0].from_mm, 0, "{id}");
+                assert_eq!(w.zones.last().unwrap().to_mm, w.length_mm, "{id}");
+                for pair in w.zones.windows(2) {
+                    assert_eq!(pair[0].to_mm, pair[1].from_mm, "{id}");
+                }
+                assert!(w.zones.iter().all(|z| z.from_mm < z.to_mm), "{id}");
+                let hands = if matches!(id.as_str(), "spear" | "gloves") {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(w.hands, hands, "{id}");
+                for attack in ["light", "heavy"] {
+                    let key = (id.clone(), attack.to_string());
+                    assert!(r.attacks.get(&key).unwrap().is_some(), "{id}/{attack}");
+                }
+            }
+            let get = |id: &str| rows.iter().find(|(k, _)| k == id).unwrap().1.clone();
+            let spear = get("spear");
+            assert_eq!(spear.length_mm, 2100);
+            assert_eq!(spear.zone_at(100).unwrap().contact, Contact::Blunt);
+            let head = spear.zone_at(2100).unwrap();
+            assert_eq!((head.contact, head.pointed), (Contact::Piercing, true));
+            assert!(get("dagger").zones[0].pointed);
+            assert_eq!(get("dagger").zones[0].contact, Contact::Edged);
+            let star = get("morning-star");
+            assert_eq!(star.zone_at(700).unwrap().spikes, 4);
+            assert_eq!(star.zone_at(659).unwrap().spikes, 0);
+            let mace = get("mace");
+            assert_eq!(mace.zone_at(520).unwrap().half_thickness_mm, 55);
+            assert_eq!(mace.zone_at(519).unwrap().half_thickness_mm, 12);
+            assert_eq!(mace.zone_at(701), None);
+            assert_eq!(mace.zone_at(-1), None);
+            let gloves = get("gloves");
+            assert_eq!(gloves.length_mm, 110);
+            assert!(gloves.zones[0].soft && gloves.zones[0].contact == Contact::Blunt);
+        });
+    }
+
+    /// The sword does not change: one plain edged zone with the numbers
+    /// of the single-contact row it replaces.
+    #[test]
+    fn the_broadsword_row_is_one_plain_edged_zone() {
+        let db = memory();
+        seed(&db).unwrap();
+        let sword = db
+            .read(|r| r.weapons.get(&"broadsword".to_string()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            sword,
+            Weapon {
+                grip_mm: 120,
+                length_mm: 900,
+                hands: 1,
+                zones: vec![Zone {
+                    from_mm: 0,
+                    to_mm: 900,
+                    contact: Contact::Edged,
+                    half_thickness_mm: 2,
+                    contact_area: 45,
+                    pointed: false,
+                    soft: false,
+                    spikes: 0,
+                }],
+            }
+        );
+        db.read(|r| {
+            let attack = |a: &str| {
+                r.attacks
+                    .get(&("broadsword".to_string(), a.to_string()))
+                    .unwrap()
+                    .unwrap()
+            };
+            assert_eq!(attack("light"), super::attack(88, 180, 160, 260));
+            assert_eq!(attack("heavy"), super::attack(500, 420, 200, 480));
+        });
     }
 
     #[test]
@@ -243,6 +492,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 16);
+        assert_eq!(FORMAT_VERSION, 17);
     }
 }

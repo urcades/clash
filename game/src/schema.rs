@@ -57,6 +57,9 @@ pub struct VoxelKey {
 pub struct VoxelRow {
     pub tissue: Tissue,
     pub state: VoxelState,
+    /// A spare byte per voxel for blunt damage (a bruise level on skin, a
+    /// dent direction on crushed tissue); 0 until a rule writes it.
+    pub mark: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -148,14 +151,73 @@ pub enum Contact {
     Piercing,
 }
 
-/// A weapon's geometry, in millimetres.
+/// One stretch of a weapon along its length, from `from_mm` to `to_mm`
+/// measured from the weapon's base (the end of the grip, where the
+/// business end starts): how it meets what it hits. `pointed` when the
+/// zone ends in a point (it pierces on a thrust), `soft` when it only
+/// ever bruises skin and fat, `spikes` how many short piercing points it
+/// carries over a blunt blow.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
-pub struct Weapon {
+pub struct Zone {
+    pub from_mm: i32,
+    pub to_mm: i32,
     pub contact: Contact,
-    pub grip_mm: i32,
-    pub blade_mm: i32,
     pub half_thickness_mm: i32,
     pub contact_area: i32,
+    pub pointed: bool,
+    pub soft: bool,
+    pub spikes: u8,
+}
+
+/// A weapon's geometry, in millimetres: the grip, then `length_mm` of
+/// business end from its base, laid out as `zones` (in order, from the
+/// base). `hands` is 1 or 2.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Weapon {
+    pub grip_mm: i32,
+    pub length_mm: i32,
+    pub hands: u8,
+    pub zones: Vec<Zone>,
+}
+
+impl Weapon {
+    /// The zone at `mm` from the base: the one with `from_mm <= mm <
+    /// to_mm`, or the last zone at its own `to_mm` (the tip). `None` off
+    /// the weapon.
+    pub fn zone_at(&self, mm: i32) -> Option<&Zone> {
+        self.zones
+            .iter()
+            .find(|z| z.from_mm <= mm && mm < z.to_mm)
+            .or_else(|| self.zones.last().filter(|z| mm == z.to_mm))
+    }
+}
+
+/// An individual weapon (an item), by number.
+pub type ItemId = u32;
+
+/// How many places the rack has.
+pub const RACK_PLACES: u8 = 6;
+
+/// Where an item is. Every item is in exactly one place.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub enum Place {
+    /// In one hand of a body (hand 0 left, 1 right); `holds` has the row.
+    Held { body: BodyId, hand: u8 },
+    /// On both hands of a body (the gloves); `holds` has both rows.
+    Worn { body: BodyId },
+    /// On the rack, at place 0..`RACK_PLACES`.
+    Rack(u8),
+    /// Lying loose: the item body (a `pieces` row of kind `Item`).
+    Floor(BodyId),
+}
+
+/// One item: which weapon it is (a `weapons` key), its home place on the
+/// rack (−1 for none) and where it is now.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ItemRow {
+    pub weapon: String,
+    pub home: i32,
+    pub at: Place,
 }
 
 /// One way to swing a weapon; times in milliseconds.
@@ -224,10 +286,12 @@ pub struct Arena {
     /// 0 the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside`
     /// gives the ranges). Strength 1..=3.
     pub paint_arena: Table<(u8, i16, i16), u8>,
-    /// (body, hand: 0 left, 1 right) -> the weapon id that hand holds.
-    pub holds: Table<(BodyId, u8), String>,
+    /// (body, hand: 0 left, 1 right) -> the item that hand holds.
+    pub holds: Table<(BodyId, u8), ItemId>,
     /// Where a body the browser moves stands (only the clone, for now).
     pub stance: Table<BodyId, Stance>,
+    /// Every individual weapon and where it is.
+    pub items: Table<ItemId, ItemRow>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -394,7 +458,7 @@ pub const SCHEMA_VERSION: u64 = 4;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 16;
+pub const FORMAT_VERSION: u64 = 17;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
@@ -874,6 +938,7 @@ mod tests {
             VoxelRow {
                 tissue: Tissue::Bone,
                 state,
+                mark: 0,
             },
         )
     }

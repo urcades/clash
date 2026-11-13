@@ -275,7 +275,11 @@ mod tests {
                 y: at[1] as i16,
                 z: at[2] as i16,
             },
-            row: VoxelRow { tissue, state },
+            row: VoxelRow {
+                tissue,
+                state,
+                mark: 0,
+            },
             at,
         }
     }

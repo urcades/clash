@@ -10,7 +10,9 @@ use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
 use crate::rate::Rate;
-use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow, is_loose};
+use crate::schema::{
+    Arena, ArenaRead, BodyId, ItemId, Place, RACK_PLACES, VoxelKey, VoxelRow, is_loose,
+};
 use crate::wire::{self, ClientMsg};
 use crate::{anatomy, arms, bodies, caps, paint, strike, tuning};
 
@@ -66,10 +68,30 @@ fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::wounds(&rows))
 }
 
-/// The `holds` frame for every held weapon, as committed in `r`.
+/// The `holds` frame for every held item, as committed in `r`. A hold
+/// whose item has no row names the weapon `-`.
 fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
-    let rows = r.holds.iter().collect::<fold3::Result<Vec<_>>>()?;
+    let mut rows = Vec::new();
+    for row in r.holds.iter() {
+        let (key, item) = row?;
+        let weapon = r.items.get(&item)?.map_or_else(|| "-".into(), |i| i.weapon);
+        rows.push((key, item, weapon));
+    }
     Ok(wire::holds(&rows))
+}
+
+/// The `rack` frame: what lies on each rack place, as committed in `r`.
+fn rack_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] = Default::default();
+    for row in r.items.iter() {
+        let (item, row) = row?;
+        if let Place::Rack(place) = row.at
+            && let Some(slot) = places.get_mut(place as usize)
+        {
+            *slot = Some((item, row.weapon));
+        }
+    }
+    Ok(wire::rack(&places))
 }
 
 /// The `stance` frame for every stored stance, as committed in `r`.
@@ -157,6 +179,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let pieces_sub = r.pieces.subscribe();
         let wounds_sub = r.wounds.subscribe();
         let holds_sub = r.holds.subscribe();
+        let items_sub = r.items.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -168,6 +191,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Ok((
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub,
+                items_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -176,12 +200,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             wounds_frame(r)?,
             paint_frame(r)?,
             holds_frame(r)?,
+            rack_frame(r)?,
             stance_frame(r)?,
             caps_frame(r)?,
         ))
     });
     let (
-        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub),
+        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub, items_sub),
         knobs,
         arms_json,
         by_body,
@@ -189,6 +214,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         wounds_now,
         paint_now,
         holds_now,
+        rack_now,
         stance_now,
         caps_now,
     ) = match setup {
@@ -211,6 +237,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // browser that painted it already shows it
     out.send(&Frame::Binary(paint_now));
     out.text(&holds_now);
+    out.text(&rack_now);
     // sent once, here: only the browser that moves the clone sends it, and
     // it already knows
     out.text(&stance_now);
@@ -246,8 +273,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
         });
     }
-    // The pieces, wounds and holds frames are re-read whole when their table
-    // commits and sent only if they differ from the last one sent here.
+    // The pieces, wounds, holds and rack frames are re-read whole when their
+    // table commits and sent only if they differ from the last one sent
+    // here (`rack` follows `items`).
     forward_frame(
         pieces_sub,
         db.clone(),
@@ -265,6 +293,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         holds_now,
         holds_frame,
         "holds",
+    );
+    forward_frame(
+        items_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        rack_now,
+        rack_frame,
+        "the rack",
     );
     forward_frame(
         wounds_sub,

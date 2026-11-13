@@ -576,6 +576,7 @@ mod tests {
                 let row = VoxelRow {
                     tissue: schema::Tissue::Bone,
                     state: schema::VoxelState::Intact,
+                    mark: 0,
                 };
                 tx.voxels.upsert(key, row)?;
             }

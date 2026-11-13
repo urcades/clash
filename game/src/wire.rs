@@ -3,7 +3,7 @@
 
 use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
-use crate::schema::{BodyId, PieceRow, Stance, VoxelKey, VoxelRow, Wound};
+use crate::schema::{BodyId, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound};
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
     check_rigid, clip, valid_name,
@@ -12,7 +12,10 @@ use crate::strike::{
 /// Marks a removed voxel in a changes frame.
 pub const REMOVED: u8 = 255;
 
-fn push_voxel(out: &mut Vec<u8>, key: &VoxelKey, tissue: u8, state: u8) {
+/// Bytes per voxel record: part, x, y, z, tissue, state, mark.
+pub const VOXEL_RECORD: usize = 7;
+
+fn push_voxel(out: &mut Vec<u8>, key: &VoxelKey, tissue: u8, state: u8, mark: u8) {
     for (axis, c) in [("x", key.x), ("y", key.y), ("z", key.z)] {
         debug_assert!(
             i8::try_from(c).is_ok(),
@@ -27,34 +30,35 @@ fn push_voxel(out: &mut Vec<u8>, key: &VoxelKey, tissue: u8, state: u8) {
         key.z as i8 as u8,
         tissue,
         state,
+        mark,
     ]);
 }
 
 fn header(kind: u8, body: BodyId, count: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(9 + 6 * count);
+    let mut out = Vec::with_capacity(9 + VOXEL_RECORD * count);
     out.push(kind);
     out.extend(body.to_le_bytes());
     out.extend((count as u32).to_le_bytes());
     out
 }
 
-/// Frame 1: every voxel of one body.
+/// Frame 1: every voxel of one body, `VOXEL_RECORD` bytes each.
 pub fn snapshot(body: BodyId, voxels: &[(VoxelKey, VoxelRow)]) -> Vec<u8> {
     let mut out = header(1, body, voxels.len());
     for (key, row) in voxels {
-        push_voxel(&mut out, key, row.tissue as u8, row.state as u8);
+        push_voxel(&mut out, key, row.tissue as u8, row.state as u8, row.mark);
     }
     out
 }
 
 /// Frame 2: voxels of one body that changed; `None` is a removal (state
-/// 255, tissue 0).
+/// 255, tissue 0, mark 0).
 pub fn changes(body: BodyId, changes: &[(VoxelKey, Option<VoxelRow>)]) -> Vec<u8> {
     let mut out = header(2, body, changes.len());
     for (key, row) in changes {
         match row {
-            Some(row) => push_voxel(&mut out, key, row.tissue as u8, row.state as u8),
-            None => push_voxel(&mut out, key, 0, REMOVED),
+            Some(row) => push_voxel(&mut out, key, row.tissue as u8, row.state as u8, row.mark),
+            None => push_voxel(&mut out, key, 0, REMOVED, 0),
         }
     }
     out
@@ -155,20 +159,34 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
     out
 }
 
-/// The `holds` text frame: one `<body> <hand> <weapon>` line per held
-/// weapon (hand 0 left, 1 right). With none it is just `holds\n`; it is
-/// always sent on connect, after `paint`.
-pub fn holds(rows: &[((BodyId, u8), String)]) -> String {
+/// The `holds` text frame: one `<body> <hand> <item> <weapon>` line per
+/// held item (hand 0 left, 1 right; `weapon` the item's weapon id). With
+/// none it is just `holds\n`; it is always sent on connect, after `paint`.
+pub fn holds(rows: &[((BodyId, u8), ItemId, String)]) -> String {
     let mut out = String::from("holds\n");
-    for ((body, hand), weapon) in rows {
-        out.push_str(&format!("{body} {hand} {weapon}\n"));
+    for ((body, hand), item, weapon) in rows {
+        out.push_str(&format!("{body} {hand} {item} {weapon}\n"));
+    }
+    out
+}
+
+/// The `rack` text frame: one `<place> <item> <weapon>` line for each rack
+/// place 0..`RACK_PLACES`, in order, `- -` for an empty place. It is
+/// always sent on connect, after `holds`.
+pub fn rack(places: &[Option<(ItemId, String)>; RACK_PLACES as usize]) -> String {
+    let mut out = String::from("rack\n");
+    for (place, on) in places.iter().enumerate() {
+        match on {
+            Some((item, weapon)) => out.push_str(&format!("{place} {item} {weapon}\n")),
+            None => out.push_str(&format!("{place} - -\n")),
+        }
     }
     out
 }
 
 /// The `stance` text frame: one `<body> <x> <y> <z> <yaw> <pitch> <roll>
 /// <posture>` line per stored stance (mm, mrad). With none it is just
-/// `stance\n`; it is always sent on connect, after `holds`.
+/// `stance\n`; it is always sent on connect, after `rack`.
 pub fn stance(rows: &[(BodyId, Stance)]) -> String {
     let mut out = String::from("stance\n");
     for (body, s) in rows {

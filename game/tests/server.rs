@@ -132,6 +132,7 @@ struct State {
     /// The binary `paint` frame after `wounds`.
     paint: Vec<u8>,
     holds: String,
+    rack: String,
     stance: String,
     caps: String,
 }
@@ -151,7 +152,7 @@ fn initial(c: &mut Client) -> State {
         match c.frame() {
             Frame::Binary(b) => {
                 assert_eq!(b[0], 1);
-                assert_eq!(b.len(), 9 + 6 * u32_at(&b, 5) as usize);
+                assert_eq!(b.len(), 9 + wire::VOXEL_RECORD * u32_at(&b, 5) as usize);
                 snapshots.push((u32_at(&b, 1), u32_at(&b, 5)));
             }
             Frame::Text(t) => {
@@ -166,6 +167,8 @@ fn initial(c: &mut Client) -> State {
     assert_eq!(paint[0], 3);
     let holds = c.text();
     assert!(holds.starts_with("holds\n"), "{holds:?}");
+    let rack = c.text();
+    assert!(rack.starts_with("rack\n"), "{rack:?}");
     let stance = c.text();
     assert!(stance.starts_with("stance\n"), "{stance:?}");
     let caps = c.text();
@@ -179,6 +182,7 @@ fn initial(c: &mut Client) -> State {
         wounds,
         paint,
         holds,
+        rack,
         stance,
         caps,
     }
@@ -212,12 +216,37 @@ fn snapshot_layout() {
         schema::VoxelRow {
             tissue: schema::Tissue::Bone,
             state: schema::VoxelState::Intact,
+            mark: 0,
         },
     );
     assert_eq!(
         wire::snapshot(1, &[voxel]),
-        [1, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0xFE, 5, 1, 3, 0]
+        [1, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0xFE, 5, 1, 3, 0, 0]
     );
+}
+
+/// A voxel record is part, x, y, z, tissue, state and the mark byte.
+#[test]
+fn voxel_records_are_seven_bytes() {
+    assert_eq!(wire::VOXEL_RECORD, 7);
+    let key = VoxelKey {
+        body: 1,
+        part: 2,
+        x: 3,
+        y: -4,
+        z: 5,
+    };
+    let row = schema::VoxelRow {
+        tissue: schema::Tissue::Skin,
+        state: schema::VoxelState::Crushed,
+        mark: 9,
+    };
+    let snap = wire::snapshot(1, &[(key.clone(), row.clone()), (key.clone(), row.clone())]);
+    assert_eq!(snap.len(), 9 + 2 * 7);
+    assert_eq!(&snap[9..16], &[2, 3, 0xFC, 5, 0, 1, 9]);
+    let ch = wire::changes(1, &[(key.clone(), Some(row)), (key, None)]);
+    assert_eq!(ch.len(), 9 + 2 * 7);
+    assert_eq!(&ch[16..23], &[2, 3, 0xFC, 5, 0, 255, 0]);
 }
 
 #[test]
@@ -232,11 +261,12 @@ fn changes_layout() {
     let row = schema::VoxelRow {
         tissue: schema::Tissue::Muscle,
         state: schema::VoxelState::Crushed,
+        mark: 0,
     };
     assert_eq!(
         wire::changes(2, &[(key.clone(), Some(row)), (key, None)]),
         [
-            2, 2, 0, 0, 0, 2, 0, 0, 0, 4, 1, 0xFF, 0, 2, 1, 4, 1, 0xFF, 0, 0, 255
+            2, 2, 0, 0, 0, 2, 0, 0, 0, 4, 1, 0xFF, 0, 2, 1, 0, 4, 1, 0xFF, 0, 0, 255, 0
         ]
     );
 }
@@ -407,15 +437,61 @@ fn too_many_paint_messages_are_refused() {
     assert_eq!(paint_rows(&db), (0, 20));
 }
 
-const SWORDS: &str = "holds\n1 1 broadsword\n2 1 broadsword\n";
+const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n";
+
+const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n";
 
 #[test]
 fn holds_layout() {
     assert_eq!(wire::holds(&[]), "holds\n");
     assert_eq!(
-        wire::holds(&[((1, 1), "broadsword".into()), ((2, 0), "dagger".into())]),
-        "holds\n1 1 broadsword\n2 0 dagger\n"
+        wire::holds(&[
+            ((1, 1), 1, "broadsword".into()),
+            ((2, 0), 6, "dagger".into())
+        ]),
+        "holds\n1 1 1 broadsword\n2 0 6 dagger\n"
     );
+}
+
+#[test]
+fn rack_layout() {
+    assert_eq!(
+        wire::rack(&Default::default()),
+        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n"
+    );
+    let mut places: [Option<(u32, String)>; 6] = Default::default();
+    places[2] = Some((4, "morning-star".into()));
+    places[5] = Some((7, "gloves".into()));
+    assert_eq!(
+        wire::rack(&places),
+        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n"
+    );
+}
+
+/// What is on the rack is sent on connect, after `holds`, again to every
+/// viewer when an item moves on or off it, and reset puts it back.
+#[test]
+fn the_rack_is_sent_on_connect_and_when_it_changes() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    assert_eq!(initial(&mut a).rack, RACK);
+    db.write(|tx| {
+        tx.items
+            .update(&3, |i| i.at = schema::Place::Rack(0))
+            .map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(
+        a.text(),
+        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n"
+    );
+    bodies::reset(&db).unwrap();
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("rack\n")),
+    );
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == RACK));
 }
 
 /// Who holds what is sent on connect, again to every viewer when it
@@ -429,11 +505,11 @@ fn holds_are_sent_on_connect_and_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.holds.remove(&(2, 1))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "holds\n1 1 broadsword\n");
+        assert_eq!(c.text(), "holds\n1 1 1 broadsword\n");
     }
     assert_eq!(
         initial(&mut Client::connect(addr)).holds,
-        "holds\n1 1 broadsword\n"
+        "holds\n1 1 1 broadsword\n"
     );
     db.write(|tx| tx.holds.remove(&(1, 1))).unwrap();
     assert_eq!(a.text(), "holds\n");
@@ -552,6 +628,7 @@ fn a_stored_piece_is_sent_on_connect() {
                     schema::VoxelRow {
                         tissue: schema::Tissue::Muscle,
                         state: schema::VoxelState::Intact,
+                        mark: 0,
                     },
                 )?;
             }
@@ -670,9 +747,10 @@ fn voxel_removal_is_forwarded() {
     assert_eq!(b[0], 2);
     assert_eq!(u32_at(&b, 1), key.body);
     assert_eq!(u32_at(&b, 5), 1);
-    assert_eq!(b.len(), 15);
+    assert_eq!(b.len(), 16);
     assert_eq!(b[9], key.part);
     assert_eq!(b[14], 255);
+    assert_eq!(b[15], 0);
 }
 
 #[test]
@@ -985,6 +1063,7 @@ fn refusals() {
         let row = schema::VoxelRow {
             tissue: schema::Tissue::Bone,
             state: schema::VoxelState::Intact,
+            mark: 0,
         };
         tx.voxels.upsert(key, row)?;
         tx.bodies.upsert(
@@ -1183,6 +1262,7 @@ fn caps_go_out_only_when_they_change() {
         let row = schema::VoxelRow {
             tissue: schema::Tissue::Bone,
             state: schema::VoxelState::Intact,
+            mark: 0,
         };
         tx.voxels.upsert(key, row)
     })
@@ -1253,7 +1333,10 @@ fn reset_resends_whole_bodies() {
             if is_changes_for(f, 2)
                 && let Frame::Binary(bytes) = f
             {
-                restored += bytes[9..].chunks(6).filter(|v| v[5] != 255).count();
+                restored += bytes[9..]
+                    .chunks(wire::VOXEL_RECORD)
+                    .filter(|v| v[5] != 255)
+                    .count();
             }
             if is_caps(f)
                 && let Frame::Text(t) = f

@@ -7,9 +7,10 @@ use fold3::schema::Db;
 use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
 
 use crate::anatomy::{self, PARTS};
+use crate::schema::RACK_PLACES;
 use crate::schema::{
-    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, PieceRow, Stance, Tissue,
-    VoxelKey, VoxelRow, VoxelState,
+    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, ItemId, ItemRow, PartIx, PieceRow,
+    Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState,
 };
 use crate::{paint, strike, voxels, wounds};
 
@@ -20,14 +21,42 @@ pub const CLONE: BodyId = 2;
 pub const LEFT: u8 = 0;
 pub const RIGHT: u8 = 1;
 
-/// What the two bodies hold at spawn: a broadsword in each right hand.
-pub const SPAWN_HOLDS: [((BodyId, u8), &str); 2] = [
-    ((PLAYER, RIGHT), "broadsword"),
-    ((CLONE, RIGHT), "broadsword"),
+/// What the two bodies hold at spawn: a broadsword (items 1 and 2) in
+/// each right hand.
+pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 2] = [((PLAYER, RIGHT), 1), ((CLONE, RIGHT), 2)];
+
+/// Every item at spawn, and after a reset: (id, weapon, home rack place or
+/// −1, where it is). The player's broadsword lives on rack place 0, which
+/// starts empty; the clone's has no home.
+pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 7] = [
+    (
+        1,
+        "broadsword",
+        0,
+        Place::Held {
+            body: PLAYER,
+            hand: RIGHT,
+        },
+    ),
+    (
+        2,
+        "broadsword",
+        -1,
+        Place::Held {
+            body: CLONE,
+            hand: RIGHT,
+        },
+    ),
+    (3, "mace", 1, Place::Rack(1)),
+    (4, "morning-star", 2, Place::Rack(2)),
+    (5, "spear", 3, Place::Rack(3)),
+    (6, "dagger", 4, Place::Rack(4)),
+    (7, "gloves", 5, Place::Rack(5)),
 ];
 
-/// Make `holds` exactly `SPAWN_HOLDS`: rows not in it removed, its rows
-/// written (over what is there, never removed and written again).
+/// Make `holds` exactly `SPAWN_HOLDS` and `items` exactly `SPAWN_ITEMS`:
+/// rows not in them removed, their rows written (over what is there, never
+/// removed and written again; a row already right is not written).
 fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let r = tx.read();
     let stale: Vec<(BodyId, u8)> = r
@@ -39,9 +68,28 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     for k in &stale {
         tx.holds.remove(k)?;
     }
-    for (k, weapon) in SPAWN_HOLDS {
-        if r.holds.get(&k)?.as_deref() != Some(weapon) {
-            tx.holds.upsert(k, weapon.to_string())?;
+    for (k, item) in SPAWN_HOLDS {
+        if r.holds.get(&k)? != Some(item) {
+            tx.holds.upsert(k, item)?;
+        }
+    }
+    let stale: Vec<ItemId> = r
+        .items
+        .iter()
+        .map(|row| row.map(|(k, _)| k))
+        .filter(|k| !matches!(k, Ok(k) if SPAWN_ITEMS.iter().any(|(s, ..)| s == k)))
+        .collect::<fold3::Result<_>>()?;
+    for k in &stale {
+        tx.items.remove(k)?;
+    }
+    for (id, weapon, home, at) in SPAWN_ITEMS {
+        let row = ItemRow {
+            weapon: weapon.to_string(),
+            home,
+            at,
+        };
+        if r.items.get(&id)?.as_ref() != Some(&row) {
+            tx.items.upsert(id, row)?;
         }
     }
     Ok(())
@@ -52,8 +100,8 @@ pub fn spawn(db: &Db<Arena>, body: BodyId, name: &str) -> fold3::Result<()> {
     db.write(|tx| write_body(tx, body, name))
 }
 
-/// Spawn `PLAYER` and `CLONE` (in one transaction), with `SPAWN_HOLDS`, only
-/// if `bodies` is empty.
+/// Spawn `PLAYER` and `CLONE` (in one transaction), with `SPAWN_HOLDS` and
+/// `SPAWN_ITEMS`, only if `bodies` is empty.
 pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         if !tx.read().bodies.is_empty()? {
@@ -90,8 +138,54 @@ impl std::fmt::Display for NoIdsLeft {
 impl std::error::Error for NoIdsLeft {}
 
 /// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
-/// `elements`, `baseline`, `signal`, `wounds` and `paint_body`.
+/// `elements`, `baseline`, `signal`, `wounds` and `paint_body`. An item
+/// lying there (`Place::Floor(id)`) goes back to its home rack place when
+/// it has one and nothing else is there; otherwise its `items` row goes.
 pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
+    remove_loose(tx, id)?;
+    let mut lying = None;
+    let mut taken = [false; RACK_PLACES as usize];
+    // the ids as committed, each read with this transaction's writes
+    let ids: Vec<ItemId> = tx
+        .read()
+        .items
+        .iter()
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
+    for item in ids {
+        let Some(row) = tx.items.get(&item)? else {
+            continue;
+        };
+        match row.at {
+            Place::Floor(body) if body == id => lying = Some((item, row.clone())),
+            Place::Rack(place) => {
+                if let Some(t) = taken.get_mut(place as usize) {
+                    *t = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some((item, row)) = lying else {
+        return Ok(());
+    };
+    let home = u8::try_from(row.home)
+        .ok()
+        .filter(|&h| h < RACK_PLACES && !taken[h as usize]);
+    match home {
+        Some(place) => tx.items.upsert(
+            item,
+            ItemRow {
+                at: Place::Rack(place),
+                ..row
+            },
+        ),
+        None => tx.items.remove(&item).map(|_| ()),
+    }
+}
+
+/// [`remove_piece`] without touching `items`.
+fn remove_loose(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     remove_body(tx, id, &HashSet::new())?;
     if tx.read().pieces.get(&id)?.is_some() {
         tx.pieces.remove(&id)?;
@@ -186,7 +280,8 @@ impl std::error::Error for NotLoose {}
 
 /// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
 /// intact, signal everywhere, each holding what it held at spawn
-/// (`SPAWN_HOLDS`). Every piece and item is removed, and all paint on
+/// (`SPAWN_HOLDS`), every item back where it started (`SPAWN_ITEMS`).
+/// Every piece and item body is removed, and all paint on
 /// bodies and on the arena, and every stance (the clone goes back to its
 /// spawn place). Strikes are kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
@@ -209,8 +304,9 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         clear_body(tx, CLONE)?;
         fill_body(tx, PLAYER, "player")?;
         fill_body(tx, CLONE, "clone")?;
+        // items are put back whole by `seed_holds` below
         for id in loose {
-            remove_piece(tx, id)?;
+            remove_loose(tx, id)?;
         }
         tx.paint_arena.clear()?;
         tx.stance.clear()?;
@@ -314,6 +410,7 @@ fn fill_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result
             let row = VoxelRow {
                 tissue,
                 state: VoxelState::Intact,
+                mark: 0,
             };
             if had.get(&key) != Some(&row) {
                 tx.voxels.upsert(key, row)?;
@@ -620,24 +717,214 @@ mod tests {
         assert!(stances(&db).is_empty());
     }
 
-    fn holds_of(db: &Db<Arena>) -> Vec<((BodyId, u8), String)> {
+    fn holds_of(db: &Db<Arena>) -> Vec<((BodyId, u8), ItemId)> {
         db.read(|r| r.holds.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
     }
 
+    fn items_of(db: &Db<Arena>) -> Vec<(ItemId, ItemRow)> {
+        db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    /// Each item is in exactly one place: a hand matches its `holds` row
+    /// both ways, no two items share a rack place or a floor body, and a
+    /// floor body is an item body.
+    fn each_item_in_one_place(db: &Db<Arena>) {
+        let items = items_of(db);
+        let holds = holds_of(db);
+        let mut seen = HashSet::new();
+        for (id, row) in &items {
+            assert!(seen.insert(row.at.clone()), "item {id} shares {:?}", row.at);
+            match row.at {
+                Place::Held { body, hand } => {
+                    assert!(holds.contains(&((body, hand), *id)), "item {id}")
+                }
+                Place::Rack(p) => assert!(p < RACK_PLACES, "item {id}"),
+                Place::Floor(body) => db.read(|r| {
+                    let piece = r.pieces.get(&body).unwrap().expect("an item body");
+                    assert_eq!(piece.kind, Kind::Item);
+                    assert_eq!(piece.item, row.weapon);
+                }),
+                Place::Worn { .. } => {}
+            }
+        }
+        for ((body, hand), id) in &holds {
+            let row = &items.iter().find(|(i, _)| i == id).expect("held item").1;
+            assert!(
+                row.at
+                    == Place::Held {
+                        body: *body,
+                        hand: *hand
+                    }
+                    || row.at == Place::Worn { body: *body },
+                "{row:?}"
+            );
+        }
+    }
+
+    fn spawn_items() -> Vec<(ItemId, ItemRow)> {
+        SPAWN_ITEMS
+            .iter()
+            .map(|(id, weapon, home, at)| {
+                (
+                    *id,
+                    ItemRow {
+                        weapon: weapon.to_string(),
+                        home: *home,
+                        at: at.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn seven_items_after_spawn_and_after_reset() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let rack = |db: &Db<Arena>| -> Vec<(u8, String)> {
+            let mut on: Vec<(u8, String)> = items_of(db)
+                .into_iter()
+                .filter_map(|(_, row)| match row.at {
+                    Place::Rack(p) => Some((p, row.weapon)),
+                    _ => None,
+                })
+                .collect();
+            on.sort();
+            on
+        };
+        let want_rack: Vec<(u8, String)> = [
+            (1, "mace"),
+            (2, "morning-star"),
+            (3, "spear"),
+            (4, "dagger"),
+            (5, "gloves"),
+        ]
+        .map(|(p, w)| (p, w.to_string()))
+        .to_vec();
+        assert_eq!(items_of(&db), spawn_items());
+        assert_eq!(rack(&db), want_rack, "places 1-5 filled, 0 empty");
+        each_item_in_one_place(&db);
+        // items moved about, a stray one added: reset puts all seven back
+        db.write(|tx| {
+            tx.holds.remove(&(PLAYER, RIGHT))?;
+            tx.items.update(&1, |i| i.at = Place::Rack(0))?;
+            tx.items.update(&3, |i| {
+                i.at = Place::Held {
+                    body: PLAYER,
+                    hand: LEFT,
+                }
+            })?;
+            tx.holds.upsert((PLAYER, LEFT), 3)?;
+            tx.items.upsert(
+                9,
+                ItemRow {
+                    weapon: "dagger".into(),
+                    home: -1,
+                    at: Place::Floor(5000),
+                },
+            )
+        })
+        .unwrap();
+        reset(&db).unwrap();
+        assert_eq!(items_of(&db), spawn_items());
+        assert_eq!(rack(&db), want_rack);
+        each_item_in_one_place(&db);
+        // a reset that changes nothing writes nothing to `items`
+        let sub = db.read(|r| r.items.subscribe());
+        reset(&db).unwrap();
+        assert!(sub.try_recv().unwrap().is_none());
+    }
+
+    /// An item body lying loose, holding item `item`.
+    fn drop_item(db: &Db<Arena>, item: ItemId) -> BodyId {
+        db.write(|tx| {
+            let id = new_body(tx)?;
+            let weapon = tx.items.get(&item)?.unwrap().weapon;
+            for hand in [LEFT, RIGHT] {
+                for body in [PLAYER, CLONE] {
+                    if tx.holds.get(&(body, hand))? == Some(item) {
+                        tx.holds.remove(&(body, hand))?;
+                    }
+                }
+            }
+            tx.items.update(&item, |i| i.at = Place::Floor(id))?;
+            tx.pieces.upsert(
+                id,
+                PieceRow {
+                    kind: Kind::Item,
+                    origin: CLONE,
+                    born_ms: 0,
+                    item: weapon,
+                    frozen: vec![],
+                    vel: [0; 6],
+                    at: [0, 0, 0, 0, 0, 0, 10000],
+                    rested: true,
+                },
+            )?;
+            Ok(id)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn an_evicted_floor_item_goes_home_or_is_removed() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let at = |db: &Db<Arena>, item| db.read(|r| r.items.get(&item)).unwrap().map(|i| i.at);
+        // the mace (home 1) goes back to its place
+        let mace = drop_item(&db, 3);
+        each_item_in_one_place(&db);
+        db.write(|tx| remove_piece(tx, mace)).unwrap();
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        db.read(|r| assert!(r.pieces.get(&mace).unwrap().is_none()));
+        each_item_in_one_place(&db);
+        // the clone's sword has no home: its row goes
+        let sword = drop_item(&db, 2);
+        db.write(|tx| remove_piece(tx, sword)).unwrap();
+        assert_eq!(at(&db, 2), None);
+        // the player's sword (home 0, free) goes home
+        let sword = drop_item(&db, 1);
+        db.write(|tx| remove_piece(tx, sword)).unwrap();
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        // the spear's home taken by the dagger: the spear's row goes
+        let spear = drop_item(&db, 5);
+        db.write(|tx| tx.items.update(&6, |i| i.at = Place::Rack(3)))
+            .unwrap();
+        db.write(|tx| remove_piece(tx, spear)).unwrap();
+        assert_eq!(at(&db, 5), None);
+        assert_eq!(at(&db, 6), Some(Place::Rack(3)));
+        each_item_in_one_place(&db);
+        // two evictions in one transaction: the second sees the first's
+        // return (both would go home to place 1; only one fits)
+        let (a, b) = (drop_item(&db, 3), drop_item(&db, 4));
+        db.write(|tx| tx.items.update(&4, |i| i.home = 1)).unwrap();
+        db.write(|tx| {
+            remove_piece(tx, a)?;
+            remove_piece(tx, b)
+        })
+        .unwrap();
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        assert_eq!(at(&db, 4), None);
+        each_item_in_one_place(&db);
+        // a piece that is not an item leaves `items` alone
+        let before = items_of(&db);
+        let piece = db.write(stored_piece).unwrap();
+        db.write(|tx| remove_piece(tx, piece)).unwrap();
+        assert_eq!(items_of(&db), before);
+    }
+
     #[test]
     fn both_bodies_hold_a_sword_after_spawn_and_reset() {
-        let want = vec![
-            ((PLAYER, RIGHT), "broadsword".to_string()),
-            ((CLONE, RIGHT), "broadsword".to_string()),
-        ];
+        let want = vec![((PLAYER, RIGHT), 1), ((CLONE, RIGHT), 2)];
         let db = memory();
         ensure_spawned(&db).unwrap();
         assert_eq!(holds_of(&db), want);
         // a stray row goes, a lost one comes back
         db.write(|tx| {
             tx.holds.remove(&(CLONE, RIGHT))?;
-            tx.holds.upsert((PLAYER, LEFT), "dagger".into())
+            tx.holds.upsert((PLAYER, LEFT), 6)
         })
         .unwrap();
         reset(&db).unwrap();
@@ -790,6 +1077,7 @@ mod tests {
                     VoxelRow {
                         tissue: Tissue::Bone,
                         state: VoxelState::Intact,
+                        mark: 0,
                     },
                 )?;
             }
@@ -845,6 +1133,7 @@ mod tests {
                 VoxelRow {
                     tissue: Tissue::Bone,
                     state: VoxelState::Intact,
+                    mark: 0,
                 },
             )?;
         }

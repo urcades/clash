@@ -9,8 +9,8 @@ use fold3::schema::Db;
 use crate::anatomy::{PARTS, TORSO, body_pivot};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
-    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Contact, Kind, Material, PartIx,
-    PieceRow, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound,
+    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Contact, ItemRow, Kind, Material,
+    PartIx, PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
@@ -350,6 +350,11 @@ pub fn resolve_bodies(
     if path.len() < 2 {
         return outcome;
     }
+    // one contact for the whole weapon, its first zone's (the broadsword
+    // has only the one)
+    let Some(zone) = weapon.zones.first() else {
+        return outcome;
+    };
 
     let (met, instants) = meetings_in(groups, path, weapon);
     // each group's entry in `outcome.per_body`, once it is met
@@ -363,8 +368,8 @@ pub fn resolve_bodies(
     for &(instant, g, _) in &met {
         width[g][instants[instant].step] += 1;
     }
-    let spread_pm = 1000 + 10 * i64::from(weapon.contact_area);
-    let edged = weapon.contact != Contact::Blunt;
+    let spread_pm = 1000 + 10 * i64::from(zone.contact_area);
+    let edged = zone.contact != Contact::Blunt;
     let mut m = start;
     let mut stopped = false;
     for (instant, g, i) in met {
@@ -518,7 +523,8 @@ fn meetings_in(
     }
 
     let size = f64::from(VOXEL_MM);
-    let grow = size / 2.0 + f64::from(weapon.half_thickness_mm.max(0));
+    let half_thickness = weapon.zones.first().map_or(0, |z| z.half_thickness_mm);
+    let grow = size / 2.0 + f64::from(half_thickness.max(0));
     // per group, the first instant each voxel is met, and its centre's
     // squared distance to the blade then
     let mut met: Vec<(usize, f64, usize, usize)> = Vec::new();
@@ -874,6 +880,9 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let Some(weapon) = r.weapons.get(&req.weapon)? else {
             return refuse(format!("there is no weapon {:?}", req.weapon));
         };
+        if !holds_weapon(&r, req.attacker, &req.weapon)? {
+            return refuse(format!("not holding {}", req.weapon));
+        }
         let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
         };
@@ -1469,7 +1478,8 @@ fn start_velocity(blade: V3, left: i64, piece: &[V3], rest: &[V3], knobs: &Sever
 /// writes) or its hand went off with a piece made in this strike (`made`;
 /// the piece holding most of the hand part holds more of it than the body
 /// keeps, by `kept`, so a chip off the hand is not the hand), the `holds`
-/// row is removed and the weapon becomes an item body: no voxels, the
+/// row is removed and the item goes to the floor (`Place::Floor`) as a new
+/// item body whose `PieceRow.item` is the weapon id: no voxels, the
 /// identity transform until the browser reports its rest, and that
 /// piece's velocity if the hand left, else none. Returns the new items'
 /// ids.
@@ -1492,7 +1502,7 @@ fn release(
             (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT),
             (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT),
         ] {
-            let Some(weapon) = tx.holds.get(&(body, hand))? else {
+            let Some(item) = tx.holds.get(&(body, hand))? else {
                 continue;
             };
             // the piece from this body holding most of the hand
@@ -1520,7 +1530,19 @@ fn release(
                 None => [0; 6],
             };
             tx.holds.remove(&(body, hand))?;
+            // a hold with no item row is stale: it just goes
+            let Some(row) = tx.items.get(&item)? else {
+                continue;
+            };
             let id = bodies::new_body(tx)?;
+            let weapon = row.weapon.clone();
+            tx.items.upsert(
+                item,
+                ItemRow {
+                    at: Place::Floor(id),
+                    ..row
+                },
+            )?;
             tx.pieces.upsert(
                 id,
                 PieceRow {
@@ -1538,6 +1560,20 @@ fn release(
         }
     }
     Ok(items)
+}
+
+/// Does `body` hold (in either hand) an item of `weapon`, as committed in
+/// `r`.
+fn holds_weapon(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool> {
+    for hand in [bodies::LEFT, bodies::RIGHT] {
+        let Some(item) = r.holds.get(&(body, hand))? else {
+            continue;
+        };
+        if r.items.get(&item)?.is_some_and(|i| i.weapon == weapon) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Hold the arena to `max` loose pieces: remove the oldest resting pieces
@@ -2092,6 +2128,7 @@ mod carve_tests {
                         row: VoxelRow {
                             tissue,
                             state: VoxelState::Intact,
+                            mark: 0,
                         },
                         bone: LOWER_LEFT_ARM,
                         world_mm: [
@@ -2167,6 +2204,7 @@ mod carve_tests {
             row: VoxelRow {
                 tissue,
                 state: VoxelState::Intact,
+                mark: 0,
             },
             bone: LOWER_LEFT_ARM,
             world_mm,
@@ -2189,7 +2227,7 @@ mod carve_tests {
     #[test]
     fn a_blade_meets_the_cubes_it_passes_through() {
         let arms = Arms::new();
-        assert_eq!(arms.sword.half_thickness_mm, 2);
+        assert_eq!(arms.sword.zones[0].half_thickness_mm, 2);
         let one = [voxel(0, 0, 0, Tissue::Skin, [0.0, 10.0, 0.0])];
         let met = |x: f32, y: f32| meetings(&one, &flat(), &held(x, y), &arms.sword).0.len();
         assert_eq!(met(11.0, 21.0), 1, "through the cube's edge, grown by 2");
@@ -2348,7 +2386,7 @@ mod carve_tests {
     #[test]
     fn cuts_are_watertight_and_one_voxel_thick() {
         let arms = Arms::new();
-        let h = f64::from(arms.sword.half_thickness_mm);
+        let h = f64::from(arms.sword.zones[0].half_thickness_mm);
         let mut block = Vec::new();
         for y in 0..30i16 {
             for x in -4..=4i16 {
@@ -2517,13 +2555,14 @@ mod carve_tests {
                 row: VoxelRow {
                     tissue: Tissue::Skin,
                     state: VoxelState::Intact,
+                    mark: 0,
                 },
                 bone: LOWER_LEFT_ARM,
                 world_mm: [f32::from(x) * 20.0, 10.0, 0.0],
             })
             .collect();
         let mut club = arms.sword.clone();
-        club.contact = Contact::Blunt;
+        club.zones[0].contact = Contact::Blunt;
         let m = |t: Tissue| arms.materials[&t].clone();
         let path = sweep(10.0, -100.0, 700.0);
         let blow = |placed: &[Placed]| {
@@ -2825,6 +2864,7 @@ mod carve_tests {
                         row: VoxelRow {
                             tissue: if face { Tissue::Skin } else { Tissue::Muscle },
                             state,
+                            mark: 0,
                         },
                         bone: LOWER_LEFT_ARM,
                         world_mm: [
@@ -3202,7 +3242,7 @@ mod carve_tests {
     /// The farthest a met voxel's centre can be from the blade's swept
     /// plane: half a cube's diagonal plus the half thickness.
     fn reach(sword: &Weapon) -> f64 {
-        f64::from(sword.half_thickness_mm) + f64::from(VOXEL_MM) * 3f64.sqrt() / 2.0
+        f64::from(sword.zones[0].half_thickness_mm) + f64::from(VOXEL_MM) * 3f64.sqrt() / 2.0
     }
 
     /// How the cutting plane leans from square-on, where its normal is the
@@ -5292,9 +5332,9 @@ mod apply_tests {
     fn the_piece_limit_holds() {
         let three = |rest_second: bool| {
             let db = arena();
-            // nothing held, so the right hand drops no item (items have
+            // the clone holds nothing, so its right hand drops no item (items have
             // their own limit test)
-            db.write(|tx| tx.holds.clear()).unwrap();
+            clone_holds_nothing(&db);
             tuning::set(&db, "sever.max_pieces", 2000).unwrap();
             let a = sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
             let b = sever(
@@ -5557,16 +5597,23 @@ mod apply_tests {
         assert!(left.contains(&wound(HEAD)), "{left:?}");
     }
 
-    fn holds_rows(db: &Db<Arena>) -> Vec<((BodyId, u8), String)> {
+    /// The clone's hand empty and its sword gone, so a strike on it drops
+    /// no item; the player keeps its sword, so it can still strike.
+    fn clone_holds_nothing(db: &Db<Arena>) {
+        db.write(|tx| {
+            tx.holds.remove(&(CLONE, bodies::RIGHT))?;
+            tx.items.remove(&2).map(|_| ())
+        })
+        .unwrap();
+    }
+
+    fn holds_rows(db: &Db<Arena>) -> Vec<((BodyId, u8), schema::ItemId)> {
         db.read(|r| r.holds.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
     }
 
-    fn sword_holds() -> Vec<((BodyId, u8), String)> {
-        vec![
-            ((PLAYER, bodies::RIGHT), "broadsword".to_string()),
-            ((CLONE, bodies::RIGHT), "broadsword".to_string()),
-        ]
+    fn sword_holds() -> Vec<((BodyId, u8), schema::ItemId)> {
+        vec![((PLAYER, bodies::RIGHT), 1), ((CLONE, bodies::RIGHT), 2)]
     }
 
     fn items(db: &Db<Arena>) -> Vec<(BodyId, schema::PieceRow)> {
@@ -5711,6 +5758,58 @@ mod apply_tests {
         assert!(items(&db).is_empty());
     }
 
+    /// The dropped sword is the clone's item 2, now on the floor as the
+    /// new item body; the `PieceRow` names the weapon.
+    #[test]
+    fn a_dropped_sword_is_an_item_on_the_floor() {
+        let db = arena();
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        let item = *s.pieces.last().unwrap();
+        db.read(|r| {
+            let row = r.items.get(&2).unwrap().unwrap();
+            assert_eq!(row.at, schema::Place::Floor(item));
+            assert_eq!((row.weapon.as_str(), row.home), ("broadsword", -1));
+            assert_eq!(r.pieces.get(&item).unwrap().unwrap().item, "broadsword");
+            assert_eq!(r.holds.get(&(CLONE, bodies::RIGHT)).unwrap(), None);
+            // the player's sword did not move
+            assert_eq!(
+                r.items.get(&1).unwrap().unwrap().at,
+                schema::Place::Held {
+                    body: PLAYER,
+                    hand: bodies::RIGHT
+                }
+            );
+        });
+    }
+
+    /// A strike names a weapon the attacker holds, or it is refused with
+    /// nothing written.
+    #[test]
+    fn a_strike_with_a_weapon_not_held_is_refused() {
+        let db = arena();
+        let before = state(&db);
+        let mut mace = miss();
+        mace.weapon = "mace".into();
+        let err = apply(&db, &mace, T0, 1000).unwrap_err();
+        assert_eq!(err, "not holding mace");
+        assert_eq!(state(&db), before);
+        assert!(strikes(&db).is_empty());
+        // an empty hand holds no broadsword either
+        db.write(|tx| tx.holds.remove(&(PLAYER, bodies::RIGHT)).map(|_| ()))
+            .unwrap();
+        let err = apply(&db, &miss(), T0, 1000).unwrap_err();
+        assert_eq!(err, "not holding broadsword");
+        // held in the left hand counts
+        db.write(|tx| tx.holds.upsert((PLAYER, bodies::LEFT), 1))
+            .unwrap();
+        apply(&db, &miss(), T0, 1000).unwrap();
+        // the clone holds its own sword
+        let mut back = miss();
+        back.attacker = CLONE;
+        back.targets[0].body = PLAYER;
+        apply(&db, &back, T0, 1000).unwrap();
+    }
+
     #[test]
     fn reset_gives_it_back() {
         let db = arena();
@@ -5755,6 +5854,8 @@ mod apply_tests {
         assert_eq!(s2.pieces.len(), 1, "{s2:?}");
         let ids: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, s2.pieces);
+        // the evicted sword had no home place: it is gone
+        db.read(|r| assert_eq!(r.items.get(&2).unwrap(), None));
     }
 
     /// Everything a restart must keep, as stored.
@@ -5767,7 +5868,8 @@ mod apply_tests {
         wounds: Vec<((BodyId, u32), schema::Wound)>,
         paint_body: Vec<(VoxelKey, u8)>,
         paint_arena: Vec<((u8, i16, i16), u8)>,
-        holds: Vec<((BodyId, u8), String)>,
+        holds: Vec<((BodyId, u8), schema::ItemId)>,
+        items: Vec<(schema::ItemId, schema::ItemRow)>,
         stance: Vec<(BodyId, schema::Stance)>,
         signal: Vec<((BodyId, PartIx), bool)>,
         next_body: Option<u32>,
@@ -5783,6 +5885,7 @@ mod apply_tests {
                 paint_body: r.paint_body.iter().collect::<fold3::Result<_>>()?,
                 paint_arena: r.paint_arena.iter().collect::<fold3::Result<_>>()?,
                 holds: r.holds.iter().collect::<fold3::Result<_>>()?,
+                items: r.items.iter().collect::<fold3::Result<_>>()?,
                 stance: r.stance.iter().collect::<fold3::Result<_>>()?,
                 signal: r.signal.iter().collect::<fold3::Result<_>>()?,
                 next_body: r.next_body.get()?,
@@ -5922,7 +6025,7 @@ mod apply_tests {
     #[test]
     fn an_evicted_piece_loses_its_paint() {
         let db = arena();
-        db.write(|tx| tx.holds.clear()).unwrap();
+        clone_holds_nothing(&db);
         tuning::set(&db, "sever.max_pieces", 1000).unwrap();
         sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
         assert!(paint_all(&db, PIECE) > 0);
@@ -6086,8 +6189,8 @@ mod apply_tests {
     #[test]
     fn the_limit_does_not_evict_a_target() {
         let db = arena();
-        // nothing held, so the right hand drops no item
-        db.write(|tx| tx.holds.clear()).unwrap();
+        // the clone holds nothing, so its right hand drops no item
+        clone_holds_nothing(&db);
         sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
         bodies::set_rest(&db, PIECE, [0, 0, 0, 0, 0, 0, 10000]).unwrap();
         tuning::set(&db, "sever.max_pieces", 1000).unwrap();
