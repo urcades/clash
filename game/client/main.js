@@ -231,7 +231,6 @@
   // and a refused swap's words shown a moment ({ text, until } or null).
   let swapTarget = null, swapError = null;
   const holdE = Rack.holdState();
-  const SWAP_ERROR_MS = 2000;
   let bladeWeapon = null; // the weapon type whose paint body 100 carries now (Paint.swapBlade)
   // Gloves worn: the wearer's hand and finger skin drawn a dark brown
   // (browser only; the base colour, so bruises and paint show on top), by
@@ -267,6 +266,10 @@
   // (`cloneBreak`, Rig.breakage: its hinges are made with its voxels, and
   // with them `cloneSkin`, its skin with the break bones, and `cloneRest`).
   let breaks = [], breaksHeld = null, cloneSkin = null, cloneRest = null;
+  // A strike's hinges as they hung when it was sent, kept for the pieces
+  // it freed ({ hinges (Rig.snapshot), ids (piece ids not yet carried) },
+  // or null).
+  let carrySnap = null;
   const cloneBreak = Rig.breakage();
   // The weapon whose model each weapon body (the hands' and the items')
   // has uploaded: body id → weapon id.
@@ -456,6 +459,7 @@
       }
       c.pending = false;
       c.removed = msg.removed;
+      if (c.hinges && c.hinges.length && msg.pieces.length) carrySnap = { hinges: c.hinges, ids: new Set(msg.pieces) };
       if (msg.removed > 0) stain(c);
       else if (c.stains) c.stains.clear();
       Cut.free(c.q, msg.pieces);
@@ -499,16 +503,14 @@
       // the oldest awaiting strike's reply: no hit; that swing finishes and
       // its held changes are applied as usual. Any other error answers no
       // strike.
-      // a refused swap: said a moment over the HUD (too many: silently)
-      if (/^swap:/.test(msg.message)) {
-        if (!/^swap: slow down/.test(msg.message)) swapError = { text: msg.message, until: performance.now() + SWAP_ERROR_MS };
-        return;
-      }
+      // (how each is shown: Rack.errorKind; a refused swap said a moment
+      // over the HUD, harmless races not at all)
+      const how = Rack.errorKind(msg.message);
+      if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
+      if (/^swap:/.test(msg.message)) return;
       const c = cutFor(Cut.refused(replies, msg.message));
       if (c) { c.pending = false; c.removed = 0; if (c.stains) c.stains.clear(); }
-      // a rest for a piece already gone (evicted, or a reset crossed it) is
-      // a harmless race
-      if (/^rest:/.test(msg.message)) return;
+      if (how === "hidden") return;
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);
     },
@@ -1001,6 +1003,7 @@
       return;
     }
     cut.targets = new Set(targets.map((t) => t.body));
+    cut.hinges = Rig.snapshot(cloneBreak.hinges); // (where its pieces leave from, if a limb hangs)
     cut.pending = !!net && net.send(line);
     if (cut.pending) Cut.sent(replies, swing.id);
   }
@@ -1138,7 +1141,7 @@
       const at = Hud.project(headAt, viewProj, width, height), r = Hud.discRadius(headAt, aim.head.radius, viewProj, width, height);
       head = at && r > 0 ? { x: at.x, y: at.y, r } : null;
     }
-    const hint = Rack.hint(swapTarget, Weapons.held(holds, PLAYER));
+    const hint = Rack.hint(swapTarget);
     const error = swapError && now < swapError.until ? swapError.text : null;
     if (swapError && !error) swapError = null;
     const swap = hint || error ? { text: hint, progress: Rack.progress(holdE), error } : null;
@@ -1204,7 +1207,11 @@
   function drawRack(bodies) {
     if (!rackModels || voxelMm === null) return;
     if (showRackModel(Rack.BAR, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR, bones: rackBarAt, rest: swordRest, hide: NO_HIDE });
-    for (const s of Rack.shown(rack)) {
+    // (a place whose weapon some hand holds is drawn empty; an emptied
+    // place's body is freed)
+    const hung = Rack.shown(rack, holds), on = new Set(hung.map((s) => s.body));
+    for (let p = 0; p < Rack.COUNT; p++) if (!on.has(Rack.FIRST + p) && itemShown.has(Rack.FIRST + p)) dropSet(Rack.FIRST + p);
+    for (const s of hung) {
       const row = arms.weapons[s.weapon] || null, style = row ? Weapons.style(row) : "fists";
       const model = models.get(s.weapon);
       const drawn = style === "fists" || !model || !model.cells.length
@@ -1230,7 +1237,8 @@
   function swapFrame(dt) {
     const can = Rack.allowed(input.panel, !!swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, input.yaw, rack, floorItems()) : null;
-    if (Rack.hold(holdE, input.held.has("KeyE"), dt, !!swapTarget)) net.send(Rack.line(swapTarget));
+    const ask = Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
+    if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget))) net.send(Rack.line(swapTarget));
   }
 
   // R, sent: the server's whole-body changes follow; nothing held is
@@ -1249,9 +1257,13 @@
     Motion.settle(clonePose, 0); // at once
     Blood.clear(blood); // and every wound
     Paint.clear(paint); // and every stain
-    rack = Rack.SPAWN(); // and every weapon in its starting place (frames follow)
-    Rack.clearHold(holdE);
-    swapTarget = swapError = null;
+    // and every weapon in its starting place, no hold (frames follow)
+    const back = Rack.afterReset();
+    rack = back.rack;
+    Object.assign(holdE, back.hold);
+    swapError = back.error;
+    swapTarget = null;
+    carrySnap = null;
     rewear();
     breaks = []; // and every break (its frame follows)
     breaksHeld = null;
@@ -1460,8 +1472,7 @@
       const metres = (voxelMm || 25) / 1000;
       // a weapon just dropped is where the clone's was until it is released
       // (one the player put down falls at its feet, a little ahead)
-      const ahead = 0.35, feetAt = [player.p[0] - Math.sin(input.yaw) * ahead, player.p[1], player.p[2] - Math.cos(input.yaw) * ahead];
-      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), feetAt);
+      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, input.yaw));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);
@@ -1474,7 +1485,7 @@
         if (piece.kind === Pieces.ITEM) {
           // drawn as its own weapon, by its own transform (no voxels of its
           // own; never cut, struck or landed on)
-          if (piece.placed === false || !showWeapon(piece.id, piece.item, piece.origin === PLAYER)) continue;
+          if (piece.placed === false || !showWeapon(piece.id, piece.item, true)) continue;
           bodies.push({ id: piece.id, bones: Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16))), rest: swordRest, hide: NO_HIDE });
           continue;
         }
@@ -1485,9 +1496,19 @@
           // not where the unbroken pose the server froze would put it
           if (!piece.loaded && !piece.sim && !piece.carried && piece.origin === CLONE) {
             piece.carried = true;
-            const now = cloneBreak.hinges, was = (cloneBreak.was || []).filter((h) => !now.some((c) => c.key === h.key));
+            // (the hinges as they hung when its strike was sent, kept until
+            // its pieces are carried; else those of the last two rebuilds)
+            let hs;
+            if (carrySnap && carrySnap.ids.has(piece.id)) {
+              hs = carrySnap.hinges;
+              carrySnap.ids.delete(piece.id);
+              if (!carrySnap.ids.size) carrySnap = null;
+            } else {
+              const now = cloneBreak.hinges, was = (cloneBreak.was || []).filter((h) => !now.some((c) => c.key === h.key));
+              hs = was.concat(now);
+            }
             const before = piece.at.join();
-            Rig.carry(rig, was.concat(now), v.voxels, piece.at);
+            Rig.carry(rig, hs, v.voxels, piece.at);
             if (piece.at.join() !== before) piece.placedHere = true; // (the server's copy is the unbroken one)
           }
           // new voxels: its shape, from where they are under the frozen pose

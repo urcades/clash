@@ -51,6 +51,8 @@ window.Input = (() => {
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
+    } else if (code === "KeyE" && modified) {
+      // (Ctrl/Meta/Alt+E: the browser's, not a swap)
     } else if (MOVE_KEYS.has(code) || HELD_KEYS.has(code)) {
       i.held.add(code);
       if (MOVE_KEYS.has(code) && tapDown(i.taps, code, t)) i.boost = code;

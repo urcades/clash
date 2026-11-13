@@ -322,9 +322,10 @@ window.Rig = (() => {
         reach = Math.max(reach, Math.hypot(origin[o] + v.x * m - hx, origin[o + 1] + v.y * m - hy, origin[o + 2] + v.z * m - hz));
       }
       reach += (m * Math.sqrt(3)) / 2;
-      // the kink bends the far part toward where the blow came from (against
-      // its dents, along the owner's z), forward when that is not known
-      const kink = (w.dz > 0 ? 1 : -1) * KINK;
+      // the kink folds the far part away from the striker: the way the
+      // weapon was travelling (its dents, along the owner's z), forward when
+      // that is not known (a turn of +KINK about x takes −y toward −z)
+      const kink = (w.dz < 0 ? 1 : -1) * KINK;
       out.push({
         key, part: w.part, segment: w.segment, y: w.y, owner: w.owner, bone: n + k, h, reach, kink, kids: Int16Array.from(kids),
         swing: old ? old.swing : {
@@ -569,7 +570,10 @@ window.Rig = (() => {
   // `at` (a piece's transform, Pieces': metres x y z then a unit quaternion
   // x y z w, applied after its frozen, unbroken pose) turned, in place, by
   // the hinges of `hs` (as last hung) that carry more than half of its
-  // `voxels` ({ part, y }), outermost first. Returns `at`.
+  // `voxels` ({ part, y }). They are taken in rig order and each turns
+  // what the ones before it turned, as `hinge` hangs them, so the whole is
+  // the inner hinge's turn composed after the outer's (M_inner · M_outer).
+  // Returns `at`.
   function carry(rig, hs, voxels, at) {
     const list = Array.from(voxels);
     if (!list.length) return at;
@@ -594,6 +598,15 @@ window.Rig = (() => {
     }
     return at;
   }
+  // A copy of hinges `hs` as hung now, for `carry` later (a strike's: its
+  // pieces leave from where the limb hung when it was sent, whatever
+  // rebuilds come between).
+  function snapshot(hs) {
+    return hs.map((h) => ({
+      key: h.key, part: h.part, segment: h.segment, y: h.y, owner: h.owner, bone: h.bone, kids: Int16Array.from(h.kids),
+      swing: { fresh: h.swing.fresh, R: Float64Array.from(h.swing.R), H: Float64Array.from(h.swing.H) },
+    }));
+  }
   // The unit quaternion [x, y, z, w] of the row-major 3×3 turn R.
   function quatOf(R) {
     const t = R[0] + R[4] + R[8];
@@ -615,7 +628,7 @@ window.Rig = (() => {
   }
 
   return {
-    build, zero, clamp, matrices, pose, rest, skin, carry,
+    build, zero, clamp, matrices, pose, rest, skin, carry, snapshot,
     BREAK_BONES, breaksOf, breakage, setBreaks, clearBreaks, hinges, breakSkin, breakRest, hinge,
   };
 })();

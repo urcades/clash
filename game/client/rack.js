@@ -46,11 +46,14 @@ window.Rack = (() => {
   // The swap target from where the player stands (`pos`, world, feet) and
   // looks (`yaw`): a filled rack place within REACH and within FACING of
   // straight ahead, or a weapon on the floor (`items`: { id, weapon, pos })
-  // within ITEM_REACH, whichever is nearer (horizontal distances):
-  // { kind: "rack", place, item, weapon, d } or { kind: "floor", id,
-  // weapon, d }; null when there is none.
+  // within ITEM_REACH, whichever is nearer (horizontal distances); but a
+  // faced rack place wins over a floor item unless that item is within
+  // FLOOR_FIRST and faced too (a weapon just put down at the rack is not
+  // offered straight back): { kind: "rack", place, item, weapon, d } or
+  // { kind: "floor", id, weapon, d }; null when there is none.
+  const FLOOR_FIRST = 0.6;
   function nearest(pos, yaw, rack, items) {
-    let best = null;
+    let best = null, floor = null;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw), cosMax = Math.cos(FACING);
     for (const p of PLACES) {
       const r = rack && rack.get(p.place);
@@ -64,10 +67,49 @@ window.Rack = (() => {
       if (!it || !it.weapon || !it.pos) continue;
       const d = Math.hypot(it.pos[0] - pos[0], it.pos[2] - pos[2]);
       if (!(d <= ITEM_REACH)) continue;
-      if (!best || d < best.d) best = { kind: "floor", id: it.id, weapon: it.weapon, d };
+      const faced = d < 1e-6 || ((it.pos[0] - pos[0]) * fx + (it.pos[2] - pos[2]) * fz) / d >= cosMax;
+      if (!floor || d < floor.d) floor = { kind: "floor", id: it.id, weapon: it.weapon, d, faced };
     }
+    if (floor && (!best || (floor.d <= FLOOR_FIRST && floor.faced))) best = floor;
+    if (best && best.kind === "floor") delete best.faced;
     return best;
   }
+
+  // Where a weapon the player gives up with no home falls from (world):
+  // AHEAD in front of its feet (`pos`, facing `yaw`), or BEHIND it when that
+  // spot ahead is within WALL_KEEP of a wall (at the rack: not into the
+  // wall, nor nearer than the rack's places).
+  const AHEAD = 0.35, BEHIND = 0.8, WALL_KEEP = 0.6, WALL = 12;
+  function dropAt(pos, yaw) {
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    const ahead = [pos[0] + fx * AHEAD, pos[1], pos[2] + fz * AHEAD];
+    if (Math.max(Math.abs(ahead[0]), Math.abs(ahead[2])) <= WALL - WALL_KEEP) return ahead;
+    return [pos[0] - fx * BEHIND, pos[1], pos[2] - fz * BEHIND];
+  }
+
+  // What the swap's key is (the target's identity: "rack:<place>" or
+  // "floor:<id>"; null for none): a hold that changes target starts over.
+  const targetKey = (target) => (!target ? null : target.kind === "rack" ? `rack:${target.place}` : `floor:${target.id}`);
+
+  // Whether a swap may be asked for this frame: there is a target, the
+  // panel is shut, no swing or charge runs, the socket is open.
+  const mayRequest = ({ target, panel, swinging, connected }) => !!target && allowed(panel, swinging, connected);
+
+  // How the page treats a server error line: "swap" (a refused swap: shown
+  // over the HUD for SWAP_ERROR_MS), "hidden" (a harmless race: a `rest:`
+  // for a piece already gone, too many swaps, a swap refused while the last
+  // strike still recovers, right after a swing ends), else "shown" (the
+  // panel's error line and the console).
+  const SWAP_ERROR_MS = 2000;
+  function errorKind(message) {
+    if (/^rest:/.test(message)) return "hidden";
+    if (/^swap:/.test(message)) return /^swap: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    return "shown";
+  }
+
+  // What R puts back at once (the server's frames follow, only if they
+  // changed): the rack as at spawn, no hold, no refused swap shown.
+  const afterReset = () => ({ rack: SPAWN(), hold: holdState(), error: null });
 
   // Whether a swap may be aimed at all: the panel shut (`panel` false), no
   // swing or charge running (`swinging` false), the socket open.
@@ -77,22 +119,28 @@ window.Rack = (() => {
   const line = (target) => (target.kind === "rack" ? `swap rack ${target.place}` : `swap floor ${target.id}`);
 
   // Holding E: { t (seconds held toward a swap), fired (this hold has
-  // swapped) }.
-  const holdState = () => ({ t: 0, fired: false });
+  // swapped), key (the target held toward, targetKey) }.
+  const holdState = () => ({ t: 0, fired: false, key: null });
   // One frame of the hold: `down` (E is held), `dt` seconds, `allowed` (a
   // target, no swing or charge, the panel shut, connected: otherwise the
-  // hold starts over). True once, on the frame it has been held HOLD_S; it
-  // fires again only after E is let go.
-  function hold(state, down, dt, allowed = true) {
+  // hold starts over), `key` (the target's targetKey: another target starts
+  // the hold over). True once, on the frame it has been held HOLD_S on one
+  // target; it fires again only after E is let go.
+  function hold(state, down, dt, allowed = true, key = null) {
     if (!down) {
       state.t = 0;
       state.fired = false;
+      state.key = null;
       return false;
     }
     if (state.fired) return false;
     if (!allowed) {
       state.t = 0;
       return false;
+    }
+    if (key !== state.key) {
+      state.key = key;
+      state.t = 0;
     }
     state.t += dt > 0 ? Math.min(dt, 0.1) : 0;
     if (state.t < HOLD_S) return false;
@@ -102,20 +150,23 @@ window.Rack = (() => {
   }
   // How far the hold has come, 0..1.
   const progress = (state) => Math.max(0, Math.min(1, state.t / HOLD_S));
-  const clearHold = (state) => { state.t = 0; state.fired = false; };
+  const clearHold = (state) => { state.t = 0; state.fired = false; state.key = null; };
 
   // The hint for `target` (from `nearest`), or null when there is none.
-  // `held` (what the player holds, Weapons.held) is not named: the swap
-  // takes the faced weapon whatever is in the hand.
-  const hint = (target, held) => (target ? `hold E: take the ${name(target.weapon)}` : null);
+  const hint = (target) => (target ? `hold E: take the ${name(target.weapon)}` : null);
 
   // What the rack shows for the `rack` frame: per filled place its body id
-  // and weapon, in place order.
-  function shown(rack) {
+  // and weapon, in place order; but a place whose item `holds` (Net's map,
+  // optional) says some hand holds is drawn empty: the `holds` and `rack`
+  // frames of one swap may come in either order, a moment apart, and a
+  // weapon is never drawn in two places.
+  function shown(rack, holds) {
+    const held = new Set();
+    if (holds) for (const h of holds.values()) if (h && Number.isInteger(h.item)) held.add(h.item);
     const out = [];
     for (const p of PLACES) {
       const r = rack && rack.get(p.place);
-      if (r && r.weapon) out.push({ place: p.place, body: FIRST + p.place, weapon: r.weapon });
+      if (r && r.weapon && !held.has(r.item)) out.push({ place: p.place, body: FIRST + p.place, weapon: r.weapon });
     }
     return out;
   }
@@ -181,7 +232,7 @@ window.Rack = (() => {
   }
 
   return {
-    places, nearest, allowed, line, holdState, hold, progress, clearHold, hint, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
+    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, holdState, hold, progress, clearHold, hint, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };
 })();

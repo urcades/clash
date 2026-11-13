@@ -403,18 +403,23 @@ test("a_break_shows_a_kink_even_hanging_at_rest", () => {
   // the far end (the fingers) has moved
   const moved = Math.hypot(...[12, 13, 14].map((k) => bones[16 * FINGERS + k] - unbroken[16 * FINGERS + k]));
   assert.ok(moved >= 0.06, `the fingers moved ${(moved * 1000).toFixed(0)} mm`);
-  // with no dents it bends forward (+z of the forearm); dents running +z
-  // (a blow from behind) bend it back, toward the blow
+  // with no dents it bends forward (+z of the forearm); otherwise it folds
+  // away from the striker, the way the weapon travelled: dents running −z
+  // (a blow from the front) fold it back, dents running +z (from behind)
+  // fold it forward
   const fwd = localIn(bones, FOREARM, worldOf(bones, HAND, [0, 0, 0]));
   assert.ok(fwd[2] > 0.03, `forward: ${fwd}`);
-  const set = cloneSet();
-  for (const v of Array.from(set.voxels.values())) {
-    if (v.part === FOREARM && v.y === -6) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, 1, null, Voxels.dentCode(0, 0, 1));
-  }
-  const back = Rig.hinges(rig, [brk(FOREARM, 0, -6)], set.voxels.values(), MM, null);
-  const bb = swing(back, a, 1);
-  const bk = localIn(bb, FOREARM, worldOf(bb, HAND, [0, 0, 0]));
-  assert.ok(bk[2] < -0.03, `back: ${bk}`);
+  const folded = (dz) => {
+    const set = cloneSet();
+    for (const v of Array.from(set.voxels.values())) {
+      if (v.part === FOREARM && v.y === -6) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, 1, null, Voxels.dentCode(0, 0, dz));
+    }
+    const hs = Rig.hinges(rig, [brk(FOREARM, 0, -6)], set.voxels.values(), MM, null), b = swing(hs, a, 1);
+    return localIn(b, FOREARM, worldOf(b, HAND, [0, 0, 0]));
+  };
+  const fromFront = folded(-1), fromBehind = folded(1);
+  assert.ok(fromFront[2] < -0.03, `a blow from the front folds it back: ${fromFront}`);
+  assert.ok(fromBehind[2] > 0.03, `a blow from behind folds it forward: ${fromBehind}`);
 });
 
 test("a_piece_leaves_a_hanging_limb_from_where_it_hangs", () => {
@@ -495,3 +500,52 @@ test("raising_a_broken_arm_never_flips_it", () => {
   for (let f = 170; f >= 0; f -= 1) step(f);
   assert.ok(worst < 15, `the largest jump in a frame: ${worst.toFixed(1)}°`);
 });
+
+test("a_piece_cut_off_a_hand_broken_below_a_broken_forearm_starts_where_it_was_drawn", () => {
+  // nested: the forearm's hinge, and the hand's hanging from it
+  const a = anglesWith({ "upper-left-arm": [90, 0, 0] });
+  const hs = hingesOf([brk(HAND, 0, -2), brk(FOREARM, 0, -6)]);
+  const drawn = swing(hs, a, 1.5), frozen = Rig.matrices(rig, ROOT, a, new Float32Array(16 * ALL));
+  const bs = Rig.breakSkin(rig, skin, hs);
+  const piece = Array.from(SET.voxels.values()).filter((v) => v.part === FINGERS || (v.part === HAND && v.y <= -2));
+  const at = Rig.carry(rig, hs, piece, [0, 0, 0, 0, 0, 0, 1]);
+  let worst = 0;
+  for (const v of piece) {
+    const was = Cut.point(v, drawn, bs, M), now = turnBy(at, Cut.point(v, frozen, skin, M));
+    worst = Math.max(worst, Math.hypot(was[0] - now[0], was[1] - now[1], was[2] - now[2]));
+  }
+  assert.ok(worst < 0.02, `the hand's piece starts ${(worst * 1000).toFixed(0)} mm from where it was drawn`);
+});
+
+test("a_strikes_pieces_leave_from_where_the_limb_hung_whatever_rebuilds_come_between", () => {
+  // the hinges as they hung when the strike was sent (Rig.snapshot); then
+  // the break goes (the far part is cut off) and another rebuild comes
+  // before the piece's voxels: the piece still starts where it was drawn
+  const a = anglesWith({ "upper-left-arm": [90, 0, 0] });
+  let hs = hingesOf([brk(FOREARM, 0, -6)]);
+  const drawn = swing(hs, a, 1), frozen = Rig.matrices(rig, ROOT, a, new Float32Array(16 * ALL));
+  const bs = Rig.breakSkin(rig, skin, hs);
+  const snap = Rig.snapshot(hs);
+  hs = hingesOf([], hs); // the rebuild with the break gone
+  swing(hingesOf([brk(LEG, 0, -8)], hs), a, 0.2); // and another, with something else
+  const piece = Array.from(SET.voxels.values()).filter((v) => v.part === HAND || v.part === FINGERS || (v.part === FOREARM && v.y <= -6));
+  assert.deepEqual(Rig.carry(rig, hs, piece, [0, 0, 0, 0, 0, 0, 1]), [0, 0, 0, 0, 0, 0, 1], "the live hinges have lost it");
+  const at = Rig.carry(rig, snap, piece, [0, 0, 0, 0, 0, 0, 1]);
+  let worst = 0;
+  for (const v of piece.slice(0, 200)) {
+    const was = Cut.point(v, drawn, bs, M), now = turnBy(at, Cut.point(v, frozen, skin, M));
+    worst = Math.max(worst, Math.hypot(was[0] - now[0], was[1] - now[1], was[2] - now[2]));
+  }
+  assert.ok(worst < 0.02, `${(worst * 1000).toFixed(0)} mm`);
+  // a snapshot is a copy: later swinging does not move it
+  const R0 = Array.from(snap[0].swing.R);
+  swing(hingesOf([brk(FOREARM, 0, -6)]), anglesWith({}), 0.5);
+  assert.deepEqual(Array.from(snap[0].swing.R), R0);
+});
+
+// p turned by a piece transform `at` (x y z, then a unit quaternion x y z w)
+function turnBy(at, p) {
+  const [x, y, z, qx, qy, qz, qw] = at;
+  const tx = 2 * (qy * p[2] - qz * p[1]), ty = 2 * (qz * p[0] - qx * p[2]), tz = 2 * (qx * p[1] - qy * p[0]);
+  return [p[0] + qw * tx + (qy * tz - qz * ty) + x, p[1] + qw * ty + (qz * tx - qx * tz) + y, p[2] + qw * tz + (qx * ty - qy * tx) + z];
+}
