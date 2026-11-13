@@ -33,8 +33,9 @@ pub(crate) fn cap_of_part(part: PartIx) -> Option<u8> {
 }
 
 /// How many conditions must hold for the capability: the parts above
-/// for grasp and stand; Brain and Heart present for alive; those and
-/// half the brain for conscious.
+/// for grasp and stand; enough of the brain and of the heart kept intact
+/// for alive (the `organ_ok` view: 95% and 90%); those and half the brain
+/// for conscious.
 pub(crate) fn conditions_of(cap: u8) -> i64 {
     match cap {
         GRASP_LEFT | GRASP_RIGHT => 3,
@@ -264,14 +265,54 @@ mod tests {
         });
     }
 
+    /// Ruling (stage 2B-2): a body lives while it keeps at least 95% of
+    /// its brain and 90% of its heart intact. (This replaces "half a brain
+    /// is not conscious, but alive": at 60% gone it is now dead.)
     #[test]
-    fn half_a_brain_is_not_conscious() {
+    fn half_a_brain_is_dead() {
         let db = spawned();
         let gone = some_of(&db, PLAYER, None, Tissue::Brain, 600);
         remove(&db, &gone);
         let (_, caps) = bits_of(&db, PLAYER);
-        assert!(has(caps, ALIVE));
+        assert!(!has(caps, ALIVE));
         assert!(!has(caps, CONSCIOUS));
+    }
+
+    /// The limits: 4% of the brain lost lives, 6% dies; 9% of the heart
+    /// lost lives, 11% dies; a crushed voxel is lost as a removed one is.
+    #[test]
+    fn brain_and_heart_damage_kills() {
+        let at = |tissue: Tissue, per_mille: usize, crush: bool| {
+            let db = spawned();
+            let gone = some_of(&db, PLAYER, None, tissue, per_mille);
+            if crush {
+                db.write(|tx| {
+                    for (k, _) in &gone {
+                        tx.voxels.update(k, |v| v.state = VoxelState::Crushed)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            } else {
+                remove(&db, &gone);
+            }
+            let (_, caps) = bits_of(&db, PLAYER);
+            (has(caps, ALIVE), has(caps, CONSCIOUS))
+        };
+        let n = |t: Tissue| {
+            let db = spawned();
+            db.read(|r| voxels_of(r, PLAYER, None, t)).len()
+        };
+        // whole voxels, rounded up: pick shares safely either side
+        let brain = n(Tissue::Brain);
+        let heart = n(Tissue::Heart);
+        let under = |count: usize, pm: usize| (count * pm / 1000).saturating_sub(1) * 1000 / count;
+        let over = |count: usize, pm: usize| (count * pm).div_ceil(1000) * 1000 / count + 1;
+        assert_eq!(at(Tissue::Brain, under(brain, 50), false), (true, true));
+        assert_eq!(at(Tissue::Brain, over(brain, 50), false), (false, false));
+        assert_eq!(at(Tissue::Brain, over(brain, 50), true), (false, false));
+        assert_eq!(at(Tissue::Heart, under(heart, 100), false), (true, true));
+        assert_eq!(at(Tissue::Heart, over(heart, 100), true), (false, false));
     }
 
     #[test]

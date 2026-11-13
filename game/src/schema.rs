@@ -327,6 +327,11 @@ pub struct Arena {
     /// are gone.
     #[view]
     pub organs: MapView<(BodyId, Tissue), i64>,
+    /// Does this body keep enough of its spawn Brain (`BRAIN_ALIVE_PM`)
+    /// and of its spawn Heart (`HEART_ALIVE_PM`) intact to live: one row
+    /// per (body, organ).
+    #[view]
+    pub organ_ok: MapView<(BodyId, Tissue), bool>,
     /// Does this body keep at least `BRAIN_KEEP_PM` of its spawn brain.
     #[view]
     pub brain_half: MapView<BodyId, bool>,
@@ -363,6 +368,22 @@ const BONE_KEEP_PM: i64 = 500;
 /// A body is conscious while it keeps at least this much of its spawn
 /// brain, per mille. A constant for the same reason.
 const BRAIN_KEEP_PM: i64 = 500;
+
+/// A body is alive while it keeps at least this much of its spawn brain
+/// intact, per mille (crushed and removed voxels are lost alike).
+const BRAIN_ALIVE_PM: i64 = 950;
+
+/// A body is alive while it keeps at least this much of its spawn heart
+/// intact, per mille.
+const HEART_ALIVE_PM: i64 = 900;
+
+/// What share of an organ a body must keep intact to live, per mille.
+fn alive_pm(t: Tissue) -> i64 {
+    match t {
+        Tissue::Brain => BRAIN_ALIVE_PM,
+        _ => HEART_ALIVE_PM,
+    }
+}
 
 /// The gates `part_works` combines per part: tags on its input rows.
 const GATE_BONE: u8 = 0;
@@ -439,6 +460,21 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| *n);
     b.organs.define(&organ_spawned.concat(&organ_left).sum());
 
+    // organ_ok: Σ(1000·intact − alive_pm·baseline) ≥ 0 per (body, organ),
+    // as bone_ok.
+    let organ_owed = b
+        .baseline
+        .filter(|k, _| is_organ(k.2))
+        .key_by_with(|k, _| (k.0, k.2))
+        .map_with(|k, n| -alive_pm(k.1) * i64::from(*n));
+    let organ_kept = b
+        .intact
+        .filter(|k, _| is_organ(k.2) && !is_loose(k.0))
+        .key_by_with(|k, _| (k.0, k.2))
+        .map(|n| 1000 * n);
+    b.organ_ok
+        .define(&organ_owed.concat(&organ_kept).sum().map(|m| *m >= 0));
+
     // brain_half: as bone_ok, over the body's Brain in every part.
     let brain_owed = b
         .baseline
@@ -459,12 +495,12 @@ fn declare_caps(b: &mut ArenaBuilder) {
     let from_parts = b.part_works.entries().filter_map(|&((body, part), works)| {
         caps::cap_of_part(part).map(|cap| ((body, cap), works))
     });
-    let from_organs = b.organs.entries().flat_map(|&((body, _), left)| {
-        [
-            ((body, caps::ALIVE), left > 0),
-            ((body, caps::CONSCIOUS), left > 0),
-        ]
-    });
+    // alive and conscious each need both organs kept (conscious also half
+    // the brain, below)
+    let from_organs = b
+        .organ_ok
+        .entries()
+        .flat_map(|&((body, _), ok)| [((body, caps::ALIVE), ok), ((body, caps::CONSCIOUS), ok)]);
     let from_brain = b
         .brain_half
         .entries()
@@ -483,7 +519,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 5;
+pub const SCHEMA_VERSION: u64 = 6;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
