@@ -508,3 +508,14 @@ test("contact_span_says_which_stretch_of_the_blade_met_voxels", () => {
   assert.ok(Math.abs(span.t0 - 0.3) < 1e-6 && Math.abs(span.t1 - 0.5) < 1e-6, JSON.stringify(span));
   assert.equal(Cut.contactSpan({ base: [0, 1, 0], tip: [1, 1, 0] }, world, 4, 0.02), null);
 });
+
+test("a_cut_finishes_as_the_blade_passes_once_answered", () => {
+  // strike at 1000 ms; the active stage ends 150 ms after contact
+  const c = { activeEnd: 1150, sentAt: 1000, replyAt: null };
+  assert.equal(Cut.finishAt(c), 1000 + Cut.REVEAL_AFTER_MS, "no reply yet: the fallback");
+  c.replyAt = 1040;
+  assert.equal(Cut.finishAt(c), 1150, "answered: at the active stage's end");
+  c.replyAt = 1300;
+  assert.equal(Cut.finishAt(c), 1350, "answered late: just after the reply");
+  assert.equal(Cut.finishAt({ activeEnd: 1150, sentAt: null, replyAt: null }), 1150, "nothing struck");
+});

@@ -403,6 +403,18 @@ window.Cut = (() => {
     return out;
   }
 
+  // When a cut `c` ({ activeEnd, sentAt, replyAt }, ms; sentAt and replyAt
+  // null until sent or answered) is over and what it holds is shown, the
+  // pieces it freed starting to move: at the active stage's end, or
+  // AFTER_REPLY_MS after its reply if that comes later; while no reply has
+  // come, not before REVEAL_AFTER_MS after the strike (a reply on its way
+  // brings the pieces to free). So a cut-off part leaves as the blade passes.
+  const REVEAL_AFTER_MS = 400, AFTER_REPLY_MS = 50;
+  function finishAt(c) {
+    if (c.replyAt !== null && c.replyAt !== undefined) return Math.max(c.activeEnd, c.replyAt + AFTER_REPLY_MS);
+    return Math.max(c.activeEnd, c.sentAt === null || c.sentAt === undefined ? -Infinity : c.sentAt + REVEAL_AFTER_MS);
+  }
+
   // Forgets every held change, the trail and the freed pieces.
   function drop(q) {
     q.held = [];
@@ -443,6 +455,6 @@ window.Cut = (() => {
 
   return {
     JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
-    request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean,
+    request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

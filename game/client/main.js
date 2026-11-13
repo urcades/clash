@@ -9,7 +9,8 @@
 // transform now, moving or not). The changes frames of the clone, of the
 // pieces struck and of pieces the strike frees are held while the swing runs
 // and revealed as the blade reaches each voxel (Cut.pending), the rest when
-// the active stage ends or 400 ms after the strike, whichever is later; the
+// the active stage ends or shortly after the strike's reply, whichever is
+// later (400 ms after the strike while no reply has come: Cut.finishAt); the
 // pieces the strike freed (named by their changes or by the reply) start
 // moving then, so a limb leaves as the blade passes (or as soon as both its
 // record and its voxels have come, if they come later). The `struck` reply
@@ -102,7 +103,6 @@
   const AIR_RAMP = 6, BOOST_RAMP = 8; // per second, the pose's air and boost factors
   const UP = [0, 1, 0];
   const PATH_SAMPLES = 12; // blade samples sent with a strike, contact to the end of the active stage
-  const REVEAL_AFTER_MS = 400; // held changes wait at most this long after the strike (or the active stage)
   const RETICLE_SAMPLES = 16; // blade samples of the reticle's path, every frame
   const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
@@ -161,6 +161,7 @@
   // waiting for the cut (or null), when it went down (ms) and whether it is
   // awake to look at the player.
   let cloneCaps = null, cloneCapsHeld = null, cloneDownAt = 0, cloneAware = true;
+  let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
 
@@ -342,7 +343,9 @@
       sweepSets(now);
     },
     wounds(msg) {
-      Blood.wounds(blood, msg.wounds, performance.now());
+      // a cut's wounds bleed from its reveal, with the part leaving
+      if (cut) woundsHeld = msg.wounds;
+      else Blood.wounds(blood, msg.wounds, performance.now());
     },
     paint(msg) {
       Paint.load(paint, msg.entries);
@@ -377,6 +380,7 @@
       c.pending = false;
       Cut.free(c.q, msg.pieces);
       const now = performance.now();
+      c.replyAt = now; // the cut can finish soon after (Cut.finishAt)
       if (msg.stoppedPm >= 0 && swing === c.swing) {
         // stopped where the server says (per mille of the sent path's time,
         // contact to the end of the active stage), or where the blade is if
@@ -416,6 +420,9 @@
       // strike.
       const c = cutFor(Cut.refused(replies, msg.message));
       if (c) c.pending = false;
+      // a rest for a piece already gone (evicted, or a reset crossed it) is
+      // a harmless race
+      if (/^rest:/.test(msg.message)) return;
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);
     },
@@ -470,12 +477,19 @@
     if (cloneCapsHeld) showCloneCaps(cloneCapsHeld);
     cloneCapsHeld = null;
     holds = Clone.holdsReveal(holdsWait).shown;
+    showWounds();
+  }
+  // The wounds that waited for the cut, now (their bleeding starts now).
+  function showWounds() {
+    if (woundsHeld) Blood.wounds(blood, woundsHeld, performance.now());
+    woundsHeld = null;
   }
   // Back to a whole clone (a reset): the server's caps confirm it.
   function clearCloneCaps() {
     const s = clonePose;
     cloneCaps = cloneCapsHeld = null;
     holds = Clone.holdsReveal(holdsWait).shown; // the server's word stands (R replaces it after)
+    showWounds();
     s.limp = 0;
     s.stand[0] = s.stand[1] = true;
     s.down = s.dead = false;
@@ -601,7 +615,7 @@
     s.id = ++swingSeq;
     if (cut) finishCut();
     cut = {
-      swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null,
+      swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, replyAt: null, uAt: 0, travel: null,
       targets: new Set(), pending: false,
     };
   }
@@ -669,8 +683,7 @@
       const released = Cut.release(cut.q, blade, (c) => heldPoint(c, metres), reach);
       if (released.length) applyHeld(released);
     } else if (blade) Cut.release(cut.q, blade, () => null, reach); // keep the trail
-    const until = Math.max(cut.activeEnd, cut.sentAt === null ? -Infinity : cut.sentAt + REVEAL_AFTER_MS);
-    if (now >= until) finishCut();
+    if (now >= Cut.finishAt(cut)) finishCut();
   }
 
   // Where a held change's voxel is now (world), on the clone or on a piece
@@ -994,6 +1007,24 @@
     return Mat.lookAt(from, eye, UP);
   }
 
+  // R, sent: the server's whole-body changes follow; nothing held is
+  // wanted, and everything here goes back to the start.
+  function resetHere() {
+    swing = null;
+    early = null;
+    if (cut) Cut.drop(cut.q);
+    cut = null;
+    flinch = null;
+    clearCloneCaps();
+    for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
+    holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back
+    Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
+    clonePose.yaw = cloneState.yaw;
+    Motion.settle(clonePose, 0); // at once
+    Blood.clear(blood); // and every wound
+    Paint.clear(paint); // and every stain
+  }
+
   // stride: metres walked on the ground (the walker record on the pose
   // state keeps the gait's phase and the planted feet from it)
   let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
@@ -1017,21 +1048,9 @@
     }
 
     if (Input.takeReset(input)) {
-      // the server's whole-body changes follow; nothing held is wanted
-      if (net) net.send("reset");
-      swing = null;
-      early = null;
-      if (cut) Cut.drop(cut.q);
-      cut = null;
-      flinch = null;
-      clearCloneCaps();
-      for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
-      holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back
-      Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
-      clonePose.yaw = cloneState.yaw;
-      Motion.settle(clonePose, 0); // at once
-      Blood.clear(blood); // and every wound
-      Paint.clear(paint); // and every stain
+      // not sent (the socket is closed): nothing is reset, here or there
+      if (!(net && net.send("reset"))) Panel.error(panel, "not connected: nothing was reset");
+      else resetHere();
     }
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click

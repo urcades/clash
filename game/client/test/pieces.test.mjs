@@ -408,3 +408,35 @@ test("an_item_placed_here_keeps_its_place_over_a_later_pieces_frame", () => {
   Pieces.sync(state, new Map([[1001, zero], [1002, { ...zero, kind: 1, at: [700, 0, 0, 0, 0, 0, 10000] }]]), 300);
   assert.equal(state.pieces.get(1002).at[0], 0.7);
 });
+
+test("a_round_piece_rests_on_the_floor_not_in_it", () => {
+  // a ball of voxels, and the clone's real head (20 mm voxels), dropped
+  // turning several ways: at rest the lowest corner is within 5 mm of the floor
+  load(["voxels.js", "net.js"]);
+  const ball = [];
+  for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) for (let k = -4; k <= 4; k++) if (i * i + j * j + k * k <= 16.5) ball.push(i * VOX, j * VOX, k * VOX);
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const msg = window.Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const head = [];
+  for (const v of msg.voxels) if (v.part === 0) head.push(v.x * 0.02, v.y * 0.02, v.z * 0.02);
+  assert.ok(head.length > 300, `${head.length} head voxels`);
+  for (const [name, pts, half] of [["ball", Float32Array.from(ball), VOX / 2], ["head", Float32Array.from(head), 0.01]]) {
+    for (const vel of [[0, 0, 0, 0, 0, 0], [1500, 0, 0, 4000, 0, 2500], [0, 0, -1200, -3000, 6000, 0], [800, 0, 800, 0, 0, -7000]]) {
+      const state = Pieces.create();
+      Pieces.sync(state, new Map(), 0);
+      Pieces.sync(state, new Map([[1000, entry(1000, { at: [0, 600, 0, 0, 0, 0, 10000], vel })]]), 0);
+      const piece = state.pieces.get(1000);
+      Pieces.setShape(piece, pts, half);
+      Pieces.release(state, 1000);
+      const run = stepper(state);
+      run(5, () => !piece.rested);
+      assert.ok(piece.rested, `${name} ${vel}: rested`);
+      const m = Pieces.transform(piece);
+      let low = Infinity;
+      for (let i = 0; i < pts.length; i += 3) for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+        low = Math.min(low, Mat.transformPoint(m, [pts[i] + sx * half, pts[i + 1] + sy * half, pts[i + 2] + sz * half])[1]);
+      }
+      assert.ok(Math.abs(low) <= 0.005, `${name} ${vel}: lowest corner ${(low * 1000).toFixed(1)} mm`);
+    }
+  }
+});

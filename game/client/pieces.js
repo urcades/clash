@@ -15,8 +15,8 @@
 //
 // Motion: the browser moves each piece as one rigid body (`step`). Its shape
 // (`setShape`: the voxel centres under the frozen pose) gives the centre of
-// mass c0, a single moment of inertia and up to 14 extreme corners that touch
-// the floor and the walls (an item, more: see ITEM_DIRS). The body's centre c and rotation R are simulated;
+// mass c0, a single moment of inertia and the extreme corners (along every
+// direction of DIRS) that touch the floor and the walls. The body's centre c and rotation R are simulated;
 // the transform drawn and reported is quat = R, pos = c − R·c0, which starts
 // at the stored `at`. A piece in the first `pieces` frame after connecting
 // was already there: at rest if the server says it rested, else falling from
@@ -169,19 +169,16 @@ window.Pieces = (() => {
   const SLEEP_SPEED = 0.05, SLEEP_SPIN = 0.3, SLEEP_S = 0.4;
   const SUBSTEP = 1 / 240, MAX_SUBSTEPS = 24;
   const KNEE = 0.5, NUDGE_REACH = 0.35, NUDGE_SHARE = 0.5, NUDGE_MIN_SPEED = 0.1;
-  // the 14 directions whose farthest voxel corner is a contact point
-  const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) DIRS.push([x, y, z]);
-  // an item's: every direction of whole steps up to 4 each way, so a long
-  // thin blade's edges touch too, not only its ends
-  const ITEM_DIRS = [];
+  // the directions whose farthest voxel corner is a contact point: every
+  // direction of whole steps up to 4 each way, so a long thin blade's edges
+  // and a round head's underside touch too, not only their ends
+  const DIRS = [];
   const gcd = (a, b) => (b ? gcd(b, a % b) : Math.abs(a));
   for (let x = -4; x <= 4; x++) for (let y = -4; y <= 4; y++) for (let z = -4; z <= 4; z++) {
-    if ((x || y || z) && gcd(gcd(x, y), z) === 1) ITEM_DIRS.push([x, y, z]);
+    if ((x || y || z) && gcd(gcd(x, y), z) === 1) DIRS.push([x, y, z]);
   }
   // each direction's corner signs, worked out once (setShape allocates nothing per voxel)
-  const signsOf = (dirs) => Float64Array.from(dirs.flatMap((d) => d.map(Math.sign)));
-  const DIR_SIGNS = signsOf(DIRS), ITEM_SIGNS = signsOf(ITEM_DIRS);
+  const SIGNS = Float64Array.from(DIRS.flatMap((d) => d.map(Math.sign)));
   // the planes a piece stays on the inside of: normal, offset (n · p ≥ offset)
   const PLANES = [[[0, 1, 0], 0], [[-1, 0, 0], -WALL], [[1, 0, 0], -WALL], [[0, 0, -1], -WALL], [[0, 0, 1], -WALL]];
 
@@ -205,7 +202,7 @@ window.Pieces = (() => {
     const c0 = [0, 0, 0];
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) c0[k] += points[3 * i + k] / n;
     let r2 = 0;
-    const dirs = piece.kind === ITEM ? ITEM_DIRS : DIRS, sg = piece.kind === ITEM ? ITEM_SIGNS : DIR_SIGNS, nd = dirs.length;
+    const dirs = DIRS, sg = SIGNS, nd = dirs.length;
     const bestD = new Float64Array(nd).fill(-Infinity), bestP = new Float64Array(3 * nd);
     for (let i = 0; i < n; i++) {
       const rx = points[3 * i] - c0[0], ry = points[3 * i + 1] - c0[1], rz = points[3 * i + 2] - c0[2];
@@ -224,7 +221,7 @@ window.Pieces = (() => {
     }
     const old = piece.shape && piece.sim ? { pos: piece.at.slice(0, 3), q: piece.sim.q, n: piece.shape.n } : null;
     // a solid's moment about its centre, taken as the same about every axis
-    piece.shape = { n, c0, pts, inertia: Math.max(1e-5, (2 / 3) * r2 + (half * half * 2) / 3) };
+    piece.shape = { n, c0, pts, points, half, inertia: Math.max(1e-5, (2 / 3) * r2 + (half * half * 2) / 3) };
     if (old) {
       const rc = rotate(old.q, c0);
       piece.sim.c = [old.pos[0] + rc[0], old.pos[1] + rc[1], old.pos[2] + rc[2]];
@@ -341,6 +338,7 @@ window.Pieces = (() => {
         sim.asleep = true;
         sim.v = [0, 0, 0];
         sim.w = [0, 0, 0];
+        outOfFloor(piece);
       }
       draw(piece);
       if (sim.asleep) {
@@ -348,6 +346,19 @@ window.Pieces = (() => {
         state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) });
       }
     }
+  }
+
+  // A piece falling asleep with a voxel corner under the floor (its contact
+  // corners are a sample: a round one can rest between them) is lifted out.
+  function outOfFloor(piece) {
+    const sh = piece.shape, sim = piece.sim, p = sh.points;
+    if (!p) return;
+    const [x, y, z, w] = sim.q, r0 = 2 * (x * y + w * z), r1 = 1 - 2 * (x * x + z * z), r2 = 2 * (y * z - w * x);
+    const reach = sh.half * (Math.abs(r0) + Math.abs(r1) + Math.abs(r2));
+    let lo = Infinity;
+    for (let i = 0; i < p.length; i += 3) lo = Math.min(lo, r0 * (p[i] - sh.c0[0]) + r1 * (p[i + 1] - sh.c0[1]) + r2 * (p[i + 2] - sh.c0[2]));
+    lo += sim.c[1] - reach;
+    if (lo < 0) sim.c[1] -= lo;
   }
 
   // `piece`'s transform set to the rigid matrix `m` (column-major 4×4; its

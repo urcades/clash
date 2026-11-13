@@ -39,7 +39,7 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 
 What happens to the clone:
 
-- A part cut through comes off the body at once and falls. Whatever its hand held falls with it. A piece lying on the floor can be cut again where it lies.
+- A part cut through comes off the body as the blade passes and falls. Whatever its hand held falls with it. A piece lying on the floor can be cut again where it lies.
 - Walking into a resting piece nudges it. Pieces never block you.
 - Walking into the clone is blocked: the two of you stand apart like upright cylinders. The clone turns to face you and edges away when you are close (slower the more it has lost).
 - `R` also removes every piece, wound and stain, puts the swords back in both hands and stands the clone up at its starting place.
@@ -50,7 +50,7 @@ What happens to the clone:
 2. Do the same with a charged sweep: the forearm is flung further.
 3. Cut the sword hand off, or cut the nerve above it: the sword falls separately.
 4. Cut a leg below the knee: the clone goes down onto the stump and shuffles away from you. Cut a leg at the thigh: it goes down onto the other knee and a hand. Cut both: it drags itself by the arms.
-5. Cut the neck part-way: it sprays without the head coming off. Cut it through: the head falls (further with a harder blow), the body crumples and a pool grows.
+5. Cut the neck part-way: it sprays without the head coming off. Cut it through with a heavy (a light blow, even fully charged, does not take the head off): the head falls (a charged heavy throws it further), the body crumples and a pool grows.
 6. Cut a loose piece in two.
 7. Reload the page: pieces, the dropped sword, stains, wounds, and the clone's place and posture are as they were. Blood on your own blade is not kept.
 8. Walk into the clone: you do not pass through.

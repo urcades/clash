@@ -351,3 +351,13 @@ test("a_body_made_anew_in_play_loses_its_unsent_spots_and_a_reconnect_keeps_them
     assert.equal(sent.filter((e) => e.body === 1000).length, 1);
   }
 });
+
+test("a_wall_drip_stops_running_once_it_has_fed_the_cell_below", () => {
+  const s = Paint.create();
+  for (let i = 0; i < 3; i++) Paint.land(s, { kind: "wall", surface: 4, u: 5, v: 80 });
+  for (let i = 0; i < 3; i++) Paint.land(s, { kind: "wall", surface: 2, u: 0, v: 0 }); // the bottom row
+  assert.equal(s.runners.size, 2);
+  run(s, 2);
+  assert.equal(Paint.arenaLevel(s, 4, 5, 79), 2);
+  assert.equal(s.runners.size, 0, "nothing left running");
+});

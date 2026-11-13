@@ -279,14 +279,15 @@ window.Paint = (() => {
     state.cursor = (state.cursor + count) % total;
   }
 
-  // One wall step: each full wall cell feeds the cell below it, up to 2.
+  // One wall step: each full wall cell feeds the cell below it, up to 2;
+  // one at the bottom row, or whose cell below is fed, runs no more.
   function wallStep(state) {
     for (const i of state.runners) {
       if (texLevel(state.walls, i) < 3) { state.runners.delete(i); continue; }
       const up = Math.floor(i / SIDE) % WALL_UP;
-      if (up === 0) continue;
-      const j = i - SIDE, lv = texLevel(state.walls, j);
-      if (lv < 2) setTexel(state, 1 + Math.floor(Math.floor(i / SIDE) / WALL_UP), j, lv + 1, true);
+      const j = i - SIDE, lv = up === 0 ? 3 : texLevel(state.walls, j);
+      if (lv >= 2) { state.runners.delete(i); continue; }
+      setTexel(state, 1 + Math.floor(Math.floor(i / SIDE) / WALL_UP), j, lv + 1, true);
     }
   }
 
