@@ -53,11 +53,21 @@ impl Rolls {
     }
 }
 
-/// The `caps` frame for every body, as committed in `r`.
+/// The `pieces` frame for every loose body, as committed in `r`.
+fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let rows = r.pieces.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::pieces(&rows))
+}
+
+/// The `caps` frame for every body that is not a piece or item, as
+/// committed in `r`.
 fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut lines = Vec::new();
     for body in r.bodies.iter() {
         let (body, _) = body?;
+        if r.pieces.get(&body)?.is_some() {
+            continue;
+        }
         let (parts, held) = caps::read(r, body)?;
         lines.push((body, parts, held));
     }
@@ -78,6 +88,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let tuning_sub = r.tuning.subscribe();
         let caps_sub = r.caps.subscribe();
         let parts_sub = r.part_works.subscribe();
+        let pieces_sub = r.pieces.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -87,18 +98,25 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             by_body.entry(key.body).or_default().push((key, row));
         }
         Ok((
-            (voxel_sub, tuning_sub, caps_sub, parts_sub),
+            (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
             by_body,
+            pieces_frame(r)?,
             caps_frame(r)?,
         ))
     });
-    let ((voxel_sub, tuning_sub, caps_sub, parts_sub), knobs, arms_json, by_body, caps_now) =
-        match setup {
-            Ok(s) => s,
-            Err(e) => return error(&out, &format!("could not read the arena: {e}")),
-        };
+    let (
+        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub),
+        knobs,
+        arms_json,
+        by_body,
+        pieces_now,
+        caps_now,
+    ) = match setup {
+        Ok(s) => s,
+        Err(e) => return error(&out, &format!("could not read the arena: {e}")),
+    };
 
     out.text(&wire::scale(crate::voxels::VOXEL_MM));
     out.text(&format!("anatomy\n{}", anatomy::anatomy_json().to_string()));
@@ -108,6 +126,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         out.send(&Frame::Binary(wire::snapshot(*body, voxels)));
     }
     drop(by_body);
+    // always sent, even bare: it ends the snapshots
+    out.text(&pieces_now);
     out.text(&caps_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
@@ -136,6 +156,36 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     if !out.send(&Frame::Binary(wire::changes(body, &changes))) {
                         return;
                     }
+                }
+            }
+        });
+    }
+    {
+        // The pieces frame is re-read whole when `pieces` commits and sent
+        // only if it differs from the last one sent on this connection.
+        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
+        std::thread::spawn(move || {
+            let mut last = pieces_now;
+            while !closed.load(Ordering::Relaxed) {
+                match pieces_sub.recv_timeout(POLL) {
+                    Ok(Some(_)) => {
+                        while let Ok(Some(_)) = pieces_sub.try_recv() {}
+                        match db.read(pieces_frame) {
+                            Ok(frame) if frame == last => {}
+                            Ok(frame) => {
+                                if !out.text(&frame) {
+                                    return;
+                                }
+                                last = frame;
+                            }
+                            Err(e) => {
+                                error(&out, &format!("could not read pieces: {e}"));
+                                return;
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
             }
         });

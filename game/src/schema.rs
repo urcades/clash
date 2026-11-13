@@ -7,8 +7,12 @@ use std::fmt;
 use crate::caps;
 use fold3::schema::{Cell, Codec, Db, Declare, Events, MapView, Retain, Schema, Table};
 
-pub type BodyId = u32; // 1 = player, 2 = clone
+pub type BodyId = u32; // 1 = player, 2 = clone, 1000 and up made by the server
 pub type PartIx = u8; // index into anatomy::PARTS
+
+/// The first id `bodies::new_body` hands out. Ids below it are fixed
+/// (1 player, 2 clone, 100 is the browser's own sword body).
+pub const FIRST_PIECE: BodyId = 1000;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -51,6 +55,35 @@ pub struct VoxelRow {
 pub struct BodyRow {
     pub name: String,
     pub root: PartIx,
+}
+
+/// What a server-made body is.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub enum Kind {
+    Body,
+    Piece,
+    Item,
+}
+
+/// A loose body: a piece cut free of `origin`, or an item. Only bodies
+/// at or above `FIRST_PIECE` have a row. Lengths are mm, angles mrad,
+/// the rotation a unit quaternion ×10000.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct PieceRow {
+    pub kind: Kind,
+    /// The body it was cut from.
+    pub origin: BodyId,
+    pub born_ms: u64,
+    /// The item id, empty for a piece.
+    pub item: String,
+    /// The source pose it keeps, as ints.
+    pub frozen: Vec<i32>,
+    /// mm/s xyz, then mrad/s xyz.
+    pub vel: [i32; 6],
+    /// Position mm xyz, then quaternion xyzw ×10000.
+    pub at: [i32; 7],
+    pub rested: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -139,6 +172,10 @@ pub struct Arena {
     pub strikes: Events<Strike>,
     /// Does this part's nerve still reach the brain.
     pub signal: Table<(BodyId, PartIx), bool>,
+    /// Loose bodies by id (pieces and items).
+    pub pieces: Table<BodyId, PieceRow>,
+    /// The next id `bodies::new_body` returns; absent means `FIRST_PIECE`.
+    pub next_body: Cell<u32>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -295,7 +332,7 @@ pub const SCHEMA_VERSION: u64 = 2;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 10;
+pub const FORMAT_VERSION: u64 = 11;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
@@ -572,6 +609,16 @@ mod tests {
     }
 
     #[test]
+    fn new_body_starts_at_1000_and_counts_up() {
+        let db = memory();
+        let ids: Vec<BodyId> = (0..3)
+            .map(|_| db.write(crate::bodies::new_body).unwrap())
+            .collect();
+        assert_eq!(ids, [FIRST_PIECE, FIRST_PIECE + 1, FIRST_PIECE + 2]);
+        assert_eq!(FIRST_PIECE, 1000);
+    }
+
+    #[test]
     fn a_fresh_directory_gets_the_marker() {
         let (parent, store) = store_in("marker-fresh");
         let (db, moved) = open_store(&store, 1234).unwrap();
@@ -674,7 +721,7 @@ mod tests {
         let (live, _) = open_store(&store, 1234).unwrap();
         crate::bodies::ensure_spawned(&live).unwrap();
         std::fs::remove_file(marker_path(&store)).unwrap();
-        for marker in [None, Some("9"), Some("10")] {
+        for marker in [None, Some("9"), Some("11")] {
             if let Some(text) = marker {
                 std::fs::write(marker_path(&store), text).unwrap();
             }
@@ -733,7 +780,7 @@ mod tests {
         db.close().unwrap();
         assert_eq!(inode(), first, "the same marker: left alone");
         // the same format, written differently: rewritten as the code writes it
-        std::fs::write(marker_path(&store), " 10 ").unwrap();
+        std::fs::write(marker_path(&store), " 11 ").unwrap();
         let (db, moved) = open_store(&store, 1234).unwrap();
         db.close().unwrap();
         assert!(moved.is_none());

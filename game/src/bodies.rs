@@ -1,14 +1,15 @@
 //! Spawning voxel bodies into the database, and exporting one as a
 //! `paper-doll/v3` document.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use fold3::schema::Db;
 use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
 
 use crate::anatomy::{self, PARTS};
 use crate::schema::{
-    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, PartIx, Tissue, VoxelKey, VoxelRow, VoxelState,
+    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, Tissue, VoxelKey,
+    VoxelRow, VoxelState,
 };
 use crate::{strike, voxels};
 
@@ -31,10 +32,41 @@ pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
     })
 }
 
+/// Allocate a body id for a piece or item: `FIRST_PIECE` the first time,
+/// then one more each call. An id is never handed out twice, even after
+/// its body is removed.
+pub fn new_body(tx: &mut ArenaWrite<'_>) -> fold3::Result<BodyId> {
+    let id = tx.read().next_body.get()?.unwrap_or(FIRST_PIECE);
+    tx.next_body.set(id + 1)?;
+    Ok(id)
+}
+
+/// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
+/// `elements`, `baseline` and `signal`.
+pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
+    remove_body(tx, id, &HashSet::new())?;
+    if tx.read().pieces.get(&id)?.is_some() {
+        tx.pieces.remove(&id)?;
+    }
+    Ok(())
+}
+
 /// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
-/// intact, signal everywhere. Strikes are kept.
+/// intact, signal everywhere. Every piece and item is removed. Strikes are
+/// kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
+        let r = tx.read();
+        let mut loose: BTreeSet<BodyId> = BTreeSet::new();
+        for row in r.pieces.iter() {
+            loose.insert(row?.0);
+        }
+        for row in r.bodies.range(FIRST_PIECE..) {
+            loose.insert(row?.0);
+        }
+        for id in loose {
+            remove_piece(tx, id)?;
+        }
         write_body(tx, PLAYER, "player")?;
         write_body(tx, CLONE, "clone")
     })
@@ -315,7 +347,7 @@ mod tests {
 
     use super::*;
     use crate::anatomy::PARTS;
-    use crate::schema::{self, Tissue, memory};
+    use crate::schema::{self, Kind, PieceRow, Tissue, memory};
     use crate::tuning;
     use crate::voxels::{fills, tissue_named};
 
@@ -453,6 +485,64 @@ mod tests {
         let after: Vec<_> = db.read(|r| r.voxels.iter().map(|v| v.unwrap()).collect());
         assert_eq!(after, fresh);
         db.read(|r| assert_eq!(r.signal.get(&(CLONE, 5)).unwrap(), Some(true)));
+    }
+
+    #[test]
+    fn reset_removes_pieces() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        db.write(|tx| {
+            let id = new_body(tx)?;
+            tx.pieces.upsert(
+                id,
+                PieceRow {
+                    kind: Kind::Piece,
+                    origin: CLONE,
+                    born_ms: 0,
+                    item: String::new(),
+                    frozen: vec![],
+                    vel: [0; 6],
+                    at: [0, 0, 0, 0, 0, 0, 10000],
+                    rested: true,
+                },
+            )?;
+            tx.bodies.upsert(
+                id,
+                BodyRow {
+                    name: "piece".into(),
+                    root: 0,
+                },
+            )?;
+            for x in 0..3 {
+                tx.voxels.upsert(
+                    VoxelKey {
+                        body: id,
+                        part: 0,
+                        x,
+                        y: 0,
+                        z: 0,
+                    },
+                    VoxelRow {
+                        tissue: Tissue::Bone,
+                        state: VoxelState::Intact,
+                    },
+                )?;
+            }
+            tx.baseline.upsert((id, 0, Tissue::Bone), 3)?;
+            tx.signal.upsert((id, 0), true)
+        })
+        .unwrap();
+        reset(&db).unwrap();
+        db.read(|r| {
+            assert_eq!(r.pieces.len().unwrap(), 0);
+            assert_eq!(r.bodies.len().unwrap(), 2);
+            assert!(r.voxels.iter().all(|v| v.unwrap().0.body < FIRST_PIECE));
+            assert!(r.baseline.iter().all(|v| v.unwrap().0.0 < FIRST_PIECE));
+            assert!(r.signal.iter().all(|v| v.unwrap().0.0 < FIRST_PIECE));
+        });
+        assert_eq!(voxel_count(&db, PLAYER), total_fill());
+        assert_eq!(voxel_count(&db, CLONE), total_fill());
+        assert_eq!(voxel_count(&db, FIRST_PIECE), 0);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

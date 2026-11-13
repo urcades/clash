@@ -126,6 +126,8 @@ struct State {
     tuning: Vec<String>,
     arms: String,
     snapshots: Vec<(u32, u32)>,
+    /// The `pieces` frame that ends the snapshots.
+    pieces: String,
     caps: String,
 }
 
@@ -138,14 +140,21 @@ fn initial(c: &mut Client) -> State {
     let anatomy = c.text();
     let tuning = c.text();
     let arms = c.text();
-    let snapshots = (0..2)
-        .map(|_| {
-            let b = c.binary();
-            assert_eq!(b[0], 1);
-            assert_eq!(b.len(), 9 + 6 * u32_at(&b, 5) as usize);
-            (u32_at(&b, 1), u32_at(&b, 5))
-        })
-        .collect();
+    // snapshots come one per body with voxels, then the `pieces` frame
+    let mut snapshots = Vec::new();
+    let pieces = loop {
+        match c.frame() {
+            Frame::Binary(b) => {
+                assert_eq!(b[0], 1);
+                assert_eq!(b.len(), 9 + 6 * u32_at(&b, 5) as usize);
+                snapshots.push((u32_at(&b, 1), u32_at(&b, 5)));
+            }
+            Frame::Text(t) => {
+                assert!(t.starts_with("pieces\n"), "{t:?}");
+                break t;
+            }
+        }
+    };
     let caps = c.text();
     State {
         scale,
@@ -153,6 +162,7 @@ fn initial(c: &mut Client) -> State {
         tuning: tuning.lines().map(str::to_string).collect(),
         arms,
         snapshots,
+        pieces,
         caps,
     }
 }
@@ -215,6 +225,25 @@ fn changes_layout() {
 }
 
 #[test]
+fn pieces_layout() {
+    let piece = schema::PieceRow {
+        kind: schema::Kind::Piece,
+        origin: 2,
+        born_ms: 77,
+        item: String::new(),
+        frozen: vec![5, -6],
+        vel: [1, 2, 3, 4, 5, 6],
+        at: [10, 20, 30, 1, 2, 3, 4],
+        rested: true,
+    };
+    assert_eq!(wire::pieces(&[]), "pieces\n");
+    assert_eq!(
+        wire::pieces(&[(1000, piece)]),
+        "pieces\n1000 1 2 77 - 1 10 20 30 1 2 3 4 1 2 3 4 5 6 2 5 -6\n"
+    );
+}
+
+#[test]
 fn parse_client_messages() {
     assert!(matches!(
         wire::parse("set move.sv_gravity 20000"),
@@ -244,10 +273,67 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 25);
+    assert_eq!(s.tuning.len() - 1, 26);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
+}
+
+#[test]
+fn a_stored_piece_is_sent_on_connect() {
+    let db = spawned();
+    let id = db
+        .write(|tx| {
+            let id = bodies::new_body(tx)?;
+            tx.pieces.upsert(
+                id,
+                schema::PieceRow {
+                    kind: schema::Kind::Piece,
+                    origin: 2,
+                    born_ms: 5,
+                    item: String::new(),
+                    frozen: vec![],
+                    vel: [0; 6],
+                    at: [0, 0, 0, 0, 0, 0, 10000],
+                    rested: false,
+                },
+            )?;
+            for x in 0..3 {
+                tx.voxels.upsert(
+                    VoxelKey {
+                        body: id,
+                        part: 0,
+                        x,
+                        y: 0,
+                        z: 0,
+                    },
+                    schema::VoxelRow {
+                        tissue: schema::Tissue::Muscle,
+                        state: schema::VoxelState::Intact,
+                    },
+                )?;
+            }
+            Ok(id)
+        })
+        .unwrap();
+    assert_eq!(id, 1000);
+    let addr = start(db);
+    let s = initial(&mut Client::connect(addr));
+    let bodies: Vec<u32> = s.snapshots.iter().map(|&(b, _)| b).collect();
+    assert_eq!(bodies, [1, 2, 1000]);
+    assert_eq!(s.snapshots[2].1, 3);
+    let lines: Vec<&str> = s.pieces.lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], "pieces");
+    assert!(lines[1].starts_with("1000 1 2 "), "{}", lines[1]);
+    assert_eq!(s.caps, FULLY_CAPABLE);
+}
+
+#[test]
+fn connect_sends_an_empty_pieces_frame() {
+    let addr = start(spawned());
+    let s = initial(&mut Client::connect(addr));
+    assert_eq!(s.pieces, "pieces\n");
 }
 
 const FULLY_CAPABLE: &str = "caps\n1 65535 63\n2 65535 63\n";

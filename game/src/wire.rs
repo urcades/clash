@@ -3,7 +3,7 @@
 
 use crate::pose::parse_pose;
 use crate::rig::DOFS;
-use crate::schema::{BodyId, VoxelKey, VoxelRow};
+use crate::schema::{BodyId, PieceRow, VoxelKey, VoxelRow};
 use crate::strike::{MAX_NAME, MAX_SAMPLES, Request, Sample, Struck, clip, valid_name};
 
 /// Marks a removed voxel in a changes frame.
@@ -93,6 +93,30 @@ pub fn caps(bodies: &[(BodyId, u16, u8)]) -> String {
     let mut out = String::from("caps\n");
     for (body, parts, held) in bodies {
         out.push_str(&format!("{body} {parts} {held}\n"));
+    }
+    out
+}
+
+/// The `pieces` text frame: one line per loose body, `<id> <kind> <origin>
+/// <born_ms> <item or -> <rested 0|1> <7 at ints> <6 vel ints> <n> <n
+/// frozen ints>`. With no pieces it is just `pieces\n`; it is always sent
+/// on connect, after the snapshots.
+pub fn pieces(rows: &[(BodyId, PieceRow)]) -> String {
+    let mut out = String::from("pieces\n");
+    for (id, p) in rows {
+        let item = if p.item.is_empty() { "-" } else { &p.item };
+        out.push_str(&format!(
+            "{id} {} {} {} {item} {}",
+            p.kind as u8, p.origin, p.born_ms, p.rested as u8
+        ));
+        for v in p.at.iter().chain(&p.vel) {
+            out.push_str(&format!(" {v}"));
+        }
+        out.push_str(&format!(" {}", p.frozen.len()));
+        for v in &p.frozen {
+            out.push_str(&format!(" {v}"));
+        }
+        out.push('\n');
     }
     out
 }
