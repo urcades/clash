@@ -496,11 +496,19 @@ fn declare_caps(b: &mut ArenaBuilder) {
         caps::cap_of_part(part).map(|cap| ((body, cap), works))
     });
     // alive and conscious each need both organs kept (conscious also half
-    // the brain, below)
-    let from_organs = b
-        .organ_ok
-        .entries()
-        .flat_map(|&((body, _), ok)| [((body, caps::ALIVE), ok), ((body, caps::CONSCIOUS), ok)]);
+    // the brain, below); so do grasp and stand: a body that is not alive
+    // holds nothing and stands on nothing
+    let from_organs = b.organ_ok.entries().flat_map(|&((body, _), ok)| {
+        [
+            caps::ALIVE,
+            caps::CONSCIOUS,
+            caps::GRASP_LEFT,
+            caps::GRASP_RIGHT,
+            caps::STAND_LEFT,
+            caps::STAND_RIGHT,
+        ]
+        .map(|cap| ((body, cap), ok))
+    });
     let from_brain = b
         .brain_half
         .entries()
@@ -519,7 +527,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 6;
+pub const SCHEMA_VERSION: u64 = 7;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too

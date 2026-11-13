@@ -80,7 +80,8 @@ pub fn spawn_rows(part: PartIx, segment: u8) -> BTreeMap<i16, u32> {
 /// count.
 ///
 /// - Fully broken (2): starting from the Intact bone of the nearest row
-///   that still has bone, a flood through face-adjacent Intact bone does
+///   that still has bone, a flood through Intact bone (any of the 26
+///   neighbours, so a diagonal join holds) does
 ///   not reach every row that still has bone: `y` is the first row beyond
 ///   the farthest one it reached (or the nearest row itself, when its bone
 ///   is all crushed). So a bone crushed through anywhere, even in a
@@ -153,23 +154,21 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
     }
 }
 
-/// Every cell of `cells` reached from `start` through face neighbours in
-/// `cells`.
+/// Every cell of `cells` reached from `start` through any of the 26
+/// neighbours in `cells` (bone joined only diagonally, as a slanted cut
+/// can leave it, is still joined).
 fn flood(cells: &HashSet<[i16; 3]>, start: Vec<[i16; 3]>) -> HashSet<[i16; 3]> {
     let mut seen: HashSet<[i16; 3]> = start.iter().copied().collect();
     let mut queue: VecDeque<[i16; 3]> = start.into();
     while let Some(c) = queue.pop_front() {
-        for d in [
-            [1, 0, 0],
-            [-1, 0, 0],
-            [0, 1, 0],
-            [0, -1, 0],
-            [0, 0, 1],
-            [0, 0, -1],
-        ] {
-            let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
-            if cells.contains(&n) && seen.insert(n) {
-                queue.push_back(n);
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let n = [c[0] + dx, c[1] + dy, c[2] + dz];
+                    if n != c && cells.contains(&n) && seen.insert(n) {
+                        queue.push_back(n);
+                    }
+                }
             }
         }
     }
@@ -360,18 +359,46 @@ mod tests {
         assert_eq!(of(&cells, &spawn, 500).level, FULLY);
     }
 
-    /// Ruling: crushing staggered so no face path of intact bone runs end
-    /// to end (row −4 keeps only x = 0, row −5 only x = 1) breaks the bone
-    /// though no row is emptied: fully, at the first row the path does not
-    /// reach.
+    /// Ruling: crushing staggered so no path of intact bone runs end to
+    /// end breaks the bone though no row is emptied: fully, at the first
+    /// row the path does not reach. In a rod 3 wide (x 0..=2), row −4
+    /// keeps only x = 0 and row −5 only x = 2: not even a corner joins
+    /// them.
     #[test]
     fn staggered_crushing_is_a_full_break() {
-        let (cells, spawn) = rod(|c| (c[1] == -4 && c[0] == 1) || (c[1] == -5 && c[0] == 0));
+        let mut cells = Vec::new();
+        let mut spawn = BTreeMap::new();
+        for y in -9..=0i16 {
+            spawn.insert(y, 6);
+            for x in 0..3 {
+                for z in 0..2 {
+                    let c = [x, y, z];
+                    let crushed = (y == -4 && x != 0) || (y == -5 && x != 2);
+                    cells.push((c, row(Tissue::Bone, !crushed)));
+                }
+            }
+        }
         assert_eq!(
             of(&cells, &spawn, 500),
             Break {
                 level: FULLY,
                 y: -5
+            }
+        );
+    }
+
+    /// Ruling Q28: bone joined only at an edge or a corner is still
+    /// joined. The 2 × 2 rod with row −4 keeping only x = 0 and row −5
+    /// only x = 1 is held together diagonally: not fully broken, only
+    /// cracked (each of those rows keeps half), at the nearer row.
+    #[test]
+    fn staggered_crushing_joined_diagonally_is_only_a_crack() {
+        let (cells, spawn) = rod(|c| (c[1] == -4 && c[0] == 1) || (c[1] == -5 && c[0] == 0));
+        assert_eq!(
+            of(&cells, &spawn, 500),
+            Break {
+                level: PARTLY,
+                y: -4
             }
         );
     }

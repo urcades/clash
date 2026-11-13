@@ -65,7 +65,7 @@ pub const KNOBS: &[Knob] = &[
     knob("blunt.bruise_1", 80000, 0, 100000000),
     knob("blunt.bruise_2", 560000, 0, 100000000),
     knob("blunt.bruise_3", 600000, 0, 100000000),
-    // a limb bone is partly broken where a row keeps less than this share
+    // a limb bone is partly broken where a row keeps at most this share
     // of its spawn bone intact
     knob("break.partly", 500, 100, 900),
     // severing: the most loose pieces the arena keeps

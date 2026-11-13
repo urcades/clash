@@ -144,6 +144,10 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
 /// nearest the joint), so skin lying against another part (an arm against
 /// the flank at rest) holds nothing across. In a row that has lost any
 /// voxel skin and fat hold nothing, and crushed skin and fat never do.
+/// Skin and fat extend or bridge a group but never make one: a conducting
+/// group holding no other structural voxel is dissolved, and its voxels
+/// join the group they reach first as any non-structural voxel does (so
+/// the whole-row skin beyond a partial cut in a finger stays on).
 pub fn split_with(
     cells: &[Cell],
     anchor: Anchor,
@@ -261,6 +265,46 @@ pub fn split_with(
             }
         }
         sizes.push(size);
+    }
+    // Skin and fat may extend or bridge a group, never seed one: a group
+    // is real only when it holds a voxel that is not skin or fat and
+    // conducts by its other such neighbours alone (as if no skin held);
+    // any other group is dissolved, and its voxels join a real group
+    // below like any non-structural voxel.
+    let seeds = |i: usize| {
+        !skin_like(&cells[i]) && {
+            let s = slot[i] as isize;
+            around
+                .iter()
+                .filter(|&&d| {
+                    let g = grid[(s + d) as usize];
+                    g != NONE && structural[g as usize] && !skin_like(&cells[g as usize])
+                })
+                .count() as u32
+                >= bridge_min
+        }
+    };
+    let mut core = vec![false; sizes.len()];
+    for i in 0..n {
+        if label[i] != NONE && !core[label[i] as usize] && seeds(i) {
+            core[label[i] as usize] = true;
+        }
+    }
+    if core.iter().any(|c| !c) {
+        let mut renumber = vec![NONE; sizes.len()];
+        let mut kept_sizes = Vec::new();
+        for (g, &size) in sizes.iter().enumerate() {
+            if core[g] {
+                renumber[g] = kept_sizes.len() as u32;
+                kept_sizes.push(size);
+            }
+        }
+        for l in label.iter_mut() {
+            if *l != NONE {
+                *l = renumber[*l as usize];
+            }
+        }
+        sizes = kept_sizes;
     }
     let conducting_groups = sizes.len();
 

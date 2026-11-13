@@ -2926,15 +2926,23 @@ mod carve_tests {
                 assert_eq!((m.zone, m.contact), (zone, Contact::Blunt), "x {x}");
             }
         }
-        // a sideways blow with it, at the default knobs: whatever it does
-        // (it may crush or burst), nothing is pierced
+        // a sideways blow with it, at the default knobs, on a row of skin
+        // under the head alone: it bruises (so contacts are recorded) and
+        // nothing is pierced or removed (pierced, the skin would go)
         let arms = Arms {
             sword: spear,
             ..Arms::new()
         };
-        let head_only = block(92..=105, 0..=0, 0..=0, Tissue::Muscle);
+        let head_only = block(92..=105, 0..=0, 0..=0, Tissue::Skin);
         let o = arms.cut(&head_only, &path, &arms.heavy, 0);
+        assert!(!o.contacts.is_empty(), "{o:?}");
         assert!(o.contacts.iter().all(|c| *c == Contact::Blunt), "{o:?}");
+        assert!(
+            o.effects
+                .iter()
+                .all(|(_, e)| matches!(e, Effect::Bruised(_))),
+            "{o:?}"
+        );
     }
 
     /// Rule: a voxel by a zone boundary that the thick zone's cube puts in
@@ -8349,7 +8357,16 @@ mod apply_tests {
         assert_eq!(s.pieces, vec![PIECE], "{s:?}");
         assert!(voxels_of(&db, PIECE).keys().any(|k| k.part == LEFT_HAND));
         let s = club_blow(&db, TORSO, 1310, T0 + 5000);
-        assert!(s.pieces.is_empty(), "{s:?}");
+        // (the blow may crush the heart and kill, and a dead clone drops
+        // its sword: an item, not a piece)
+        assert_eq!(
+            loose_pieces(&db)
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec![PIECE],
+            "{s:?}"
+        );
     }
 
     /// Ruling Q15a on clean cuts: a fully charged heavy across each part
@@ -8475,6 +8492,145 @@ mod apply_tests {
         let s = club_blow(&db, UPPER_LEFT_ARM, y_mm, T0);
         assert!(s.crushed > 0, "{s:?}");
         assert!(s.pieces.is_empty(), "{s:?}");
+    }
+
+    /// A sword blade lying along x across `part`'s row nearest body height
+    /// `y_mm` (the middle row when `None`), tilted by `slant` mm each way,
+    /// swept along −z from 40 mm in front of the row to depth fraction
+    /// `to` of the way to 40 mm behind it.
+    fn depth_sweep(
+        db: &Db<Arena>,
+        part: PartIx,
+        y_mm: Option<i32>,
+        slant: f32,
+        to: f32,
+    ) -> Vec<Sample> {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let mine: Vec<&Placed> = placed.iter().filter(|p| p.key.part == part).collect();
+        let mut ys: Vec<i16> = mine.iter().map(|p| p.key.y).collect();
+        ys.sort_unstable();
+        let row = match y_mm {
+            Some(y) => mine
+                .iter()
+                .map(|p| p.key.y)
+                .min_by_key(|&r| (body_pivot(part)[1] + 20 * i32::from(r) - y).abs())
+                .unwrap(),
+            None => ys[ys.len() / 2],
+        };
+        let r: Vec<&&Placed> = mine.iter().filter(|p| p.key.y == row).collect();
+        let lo = |i: usize| {
+            r.iter()
+                .map(|p| p.world_mm[i])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let hi = |i: usize| {
+            r.iter()
+                .map(|p| p.world_mm[i])
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        let cy = (lo(1) + hi(1)) / 2.0;
+        let (z0, z1) = (hi(2) + 40.0, lo(2) - 40.0);
+        (0..33)
+            .map(|i| {
+                let z = z0 + (z1 - z0) * to * i as f32 / 32.0;
+                Sample {
+                    base: [hi(0) + 10.0, cy + slant, z],
+                    tip: [lo(0) - 10.0, cy - slant, z],
+                }
+            })
+            .collect()
+    }
+
+    /// The pieces (not items) a strike left in the arena: (id, voxels).
+    fn loose_pieces(db: &Db<Arena>) -> Vec<(BodyId, BTreeMap<VoxelKey, VoxelRow>)> {
+        pieces_rows(db)
+            .into_iter()
+            .filter(|(_, row)| row.kind == schema::Kind::Piece)
+            .map(|(id, _)| (id, voxels_of(db, id)))
+            .collect()
+    }
+
+    /// Ruling Q24 (review C1): skin never makes a group of its own. A fully
+    /// charged light sword nick 35% of the way into the fingers takes a
+    /// little skin and frees nothing (the whole-row skin beyond it stays
+    /// on, as before Q15a; Q15a alone freed a 10-voxel finger piece).
+    #[test]
+    fn a_nick_into_the_fingers_frees_nothing() {
+        use crate::anatomy::LEFT_FINGERS;
+        let db = arena();
+        let y = body_pivot(LEFT_FINGERS)[1] - 40;
+        let path = depth_sweep(&db, LEFT_FINGERS, Some(y), 0.0, 0.35);
+        let s = apply(&db, &charged(light(path), 1000), T0, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        assert_eq!(loose_pieces(&db), vec![], "{s:?}");
+    }
+
+    /// Ruling Q24 (review C1): a fully charged light cut 45% of the way into
+    /// the hand frees nothing (Q15a alone freed hand and fingers, 35
+    /// voxels).
+    #[test]
+    fn a_cut_halfway_into_the_hand_frees_nothing() {
+        let db = arena();
+        let path = depth_sweep(&db, LEFT_HAND, None, 0.0, 0.45);
+        let s = apply(&db, &charged(light(path), 1000), T0, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        assert_eq!(loose_pieces(&db), vec![], "{s:?}");
+    }
+
+    /// Ruling Q24 (review C1): a fully charged light slash across the hand,
+    /// slanted 60 mm, at roll 1150, stops in it and frees nothing (Q15a
+    /// alone freed 29 voxels of hand and fingers).
+    #[test]
+    fn a_slanted_cut_on_the_hand_frees_nothing() {
+        let db = arena();
+        let path = depth_sweep(&db, LEFT_HAND, None, 60.0, 1.0);
+        let s = apply(&db, &charged(light(path), 1000), T0, 1150).unwrap();
+        assert!(s.removed > 0 && s.stopped_pm >= 0, "{s:?}");
+        assert_eq!(loose_pieces(&db), vec![], "{s:?}");
+    }
+
+    /// Ruling Q24 (review C1): a heavy slanted 60 mm across the neck at roll
+    /// 1150 stops in it and tears no flap of torso skin away (Q15a alone
+    /// freed a 14-voxel piece of torso skin).
+    #[test]
+    fn a_slanted_heavy_at_the_neck_frees_no_torso_skin() {
+        let db = arena();
+        let path = depth_sweep(&db, NECK, Some(between(NECK, HEAD)), 60.0, 1.0);
+        let s = apply(&db, &heavy(path), T0, 1150).unwrap();
+        assert!(s.removed > 0 && s.stopped_pm >= 0, "{s:?}");
+        assert_eq!(loose_pieces(&db), vec![], "{s:?}");
+    }
+
+    /// Ruling Q28 (review M1): a heavy slanted 60 mm through the forearm
+    /// frees the hand and leaves a stump whose bone columns are joined only
+    /// diagonally where the cut passed; that is not a full break, and the
+    /// forearm still works (a face-only flood read it fully broken at row
+    /// −4). The slant thins the stump's last two rows, so it may read
+    /// partly broken (only its outermost row is left out of that count).
+    #[test]
+    fn a_slanted_cut_leaves_a_stump_that_is_not_fully_broken() {
+        let db = arena();
+        let path = depth_sweep(&db, LOWER_LEFT_ARM, Some(forearm_mid()), 60.0, 1.0);
+        let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        let freed = loose_pieces(&db);
+        assert!(
+            freed
+                .iter()
+                .any(|(_, v)| v.keys().any(|k| k.part == LEFT_HAND)),
+            "{s:?}"
+        );
+        assert!(
+            voxels_of(&db, CLONE)
+                .iter()
+                .any(|(k, v)| k.part == LOWER_LEFT_ARM && v.tissue == Tissue::Bone),
+            "a stump is left"
+        );
+        let full: Vec<_> = breaks_rows(&db)
+            .into_iter()
+            .filter(|((b, _, _), br)| *b == CLONE && br.level >= breaks::FULLY)
+            .collect();
+        assert_eq!(full, vec![], "{s:?}");
+        assert!(clone_caps(&db).0 & (1 << LOWER_LEFT_ARM) != 0, "{s:?}");
     }
 
     // -- the new weapons on the real body -------------------------------------
@@ -9923,6 +10079,91 @@ mod apply_tests {
             }
         }
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    /// Ruling Q27 (review I3): a body that is not alive cannot grasp or
+    /// stand, so the strike that kills the clone by its head (a fully
+    /// charged mace blow crushing the brain, a fully charged spear thrust
+    /// into it) also makes it drop its sword: the clone holds nothing
+    /// after it, and the sword is an item on the floor.
+    #[test]
+    fn a_kill_to_the_head_drops_the_sword() {
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        const ACROSS: V3 = [1.0, 0.0, 0.0];
+        let mace = |db: &Db<Arena>| {
+            let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+            let brain: Vec<&Placed> = placed
+                .iter()
+                .filter(|p| p.row.tissue == Tissue::Brain)
+                .collect();
+            let n = brain.len() as f64;
+            let site =
+                [0, 1, 2].map(|i| brain.iter().map(|p| f64::from(p.world_mm[i])).sum::<f64>() / n);
+            let w = weapon_row(db, "mace");
+            let along = f64::from(w.zones[1].from_mm + w.zones[1].to_mm) / 2.0;
+            swing_at(
+                db,
+                &clone_pose(),
+                HEAD,
+                site,
+                "mace",
+                along,
+                ACROSS,
+                FORE,
+                "heavy",
+                1000,
+            )
+        };
+        let spear = |db: &Db<Arena>| {
+            thrust_at(
+                db,
+                &clone_pose(),
+                [0.0, 1690.0, -1630.0],
+                FORE,
+                "spear",
+                "heavy",
+                1000,
+                40.0,
+                240.0,
+            )
+        };
+        let cases: [(&str, &dyn Fn(&Db<Arena>) -> Request); 2] =
+            [("mace", &mace), ("spear", &spear)];
+        for (weapon, req) in cases {
+            let db = arena();
+            holding(&db, weapon);
+            assert_eq!(
+                holds_rows(&db)
+                    .iter()
+                    .filter(|((b, _), _)| *b == CLONE)
+                    .count(),
+                1
+            );
+            let s = apply(&db, &req(&db), T0, 1000).unwrap();
+            let (_, held) = clone_caps(&db);
+            for cap in [
+                caps::ALIVE,
+                caps::CONSCIOUS,
+                caps::GRASP_LEFT,
+                caps::GRASP_RIGHT,
+                caps::STAND_LEFT,
+                caps::STAND_RIGHT,
+            ] {
+                assert!(
+                    !holds(held, cap),
+                    "{weapon}: cap {cap} still holds ({held:b})"
+                );
+            }
+            assert!(
+                holds_rows(&db).iter().all(|((b, _), _)| *b != CLONE),
+                "{weapon}: {:?}",
+                holds_rows(&db)
+            );
+            assert!(
+                items(&db).iter().any(|(id, _)| s.pieces.contains(id)),
+                "{weapon}: the sword is not on the floor: {s:?}"
+            );
+        }
     }
 
     /// Prints what each row of the weapons table measures at each roll

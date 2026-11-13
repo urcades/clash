@@ -32,14 +32,15 @@ pub(crate) fn cap_of_part(part: PartIx) -> Option<u8> {
     }
 }
 
-/// How many conditions must hold for the capability: the parts above
-/// for grasp and stand; enough of the brain and of the heart kept intact
-/// for alive (the `organ_ok` view: 95% and 90%); those and half the brain
-/// for conscious.
+/// How many conditions must hold for the capability: enough of the brain
+/// and of the heart kept intact for alive (the `organ_ok` view: 95% and
+/// 90%); those and half the brain for conscious; those two and the parts
+/// above for grasp and stand (a body that is not alive cannot grasp or
+/// stand, so it lets go of what it holds).
 pub(crate) fn conditions_of(cap: u8) -> i64 {
     match cap {
-        GRASP_LEFT | GRASP_RIGHT => 3,
-        STAND_LEFT | STAND_RIGHT => 2,
+        GRASP_LEFT | GRASP_RIGHT => 3 + 2,
+        STAND_LEFT | STAND_RIGHT => 2 + 2,
         ALIVE => 2,
         CONSCIOUS => 3,
         _ => i64::MAX,
@@ -249,6 +250,23 @@ mod tests {
         });
     }
 
+    /// Ruling Q27: a body that is not alive cannot grasp or stand, though
+    /// its limbs still work; it lives again with them all on respawn.
+    #[test]
+    fn a_dead_body_cannot_grasp_or_stand() {
+        let db = spawned();
+        let gone = some_of(&db, PLAYER, None, Tissue::Heart, 1000);
+        remove(&db, &gone);
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, 0));
+        db.read(|r| {
+            for cap in [GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT] {
+                assert_eq!(r.caps.get(&(PLAYER, cap)).unwrap(), Some(false));
+            }
+        });
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
+    }
+
     #[test]
     fn no_brain_no_life() {
         let db = spawned();
@@ -349,8 +367,9 @@ mod tests {
 
         let (parts, caps) = bits_of(&db, CLONE);
         assert_eq!(parts, ALL_PARTS & !(1 << LOWER_LEFT_ARM));
-        assert!(!has(caps, ALIVE) && !has(caps, CONSCIOUS) && !has(caps, GRASP_LEFT));
-        assert!(has(caps, GRASP_RIGHT) && has(caps, STAND_LEFT));
+        // a body that is not alive grasps and stands with nothing (ruling
+        // Q27), though its other parts still work
+        assert_eq!(caps, 0);
         assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
         db.read(|r| {
             let bone = |body| r.bone_ok.get(&(body, LOWER_LEFT_ARM)).unwrap();
