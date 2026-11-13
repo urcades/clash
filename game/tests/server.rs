@@ -790,6 +790,73 @@ fn refusals() {
     assert!(a.text().starts_with("struck\n"));
 }
 
+/// A `rest` line stores where a loose body lies and every viewer gets the
+/// new `pieces` frame. The five refusals are labelled `rest: ` and write
+/// nothing; the same rest again sends nothing.
+#[test]
+fn rest_is_stored_and_checked() {
+    let db = spawned();
+    let id = db
+        .write(|tx| {
+            let id = bodies::new_body(tx)?;
+            tx.pieces.upsert(
+                id,
+                schema::PieceRow {
+                    kind: schema::Kind::Piece,
+                    origin: 2,
+                    born_ms: 5,
+                    item: String::new(),
+                    frozen: vec![],
+                    vel: [100, 0, 0, 0, 0, 0],
+                    at: [0, 0, 0, 0, 0, 0, 10000],
+                    rested: false,
+                },
+            )?;
+            tx.bodies.upsert(
+                id,
+                schema::BodyRow {
+                    name: "piece".into(),
+                    root: 0,
+                },
+            )?;
+            Ok(id)
+        })
+        .unwrap();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    initial(&mut a);
+    initial(&mut b);
+    let rows = || db.read(|r| r.pieces.iter().collect::<fold3::Result<Vec<_>>>().unwrap());
+    let before = rows();
+    for (why, line) in [
+        ("unknown id", "rest 4242 10 20 30 0 0 0 10000".to_string()),
+        ("not a piece", "rest 2 10 20 30 0 0 0 10000".to_string()),
+        ("zero quaternion", format!("rest {id} 10 20 30 0 0 0 0")),
+        ("too far", format!("rest {id} 10 100001 30 0 0 0 10000")),
+        ("malformed", format!("rest {id} 10 20 30 0 0 0")),
+    ] {
+        a.send(&line);
+        let t = a.text();
+        assert!(t.starts_with("error\nrest: "), "{why}: {t}");
+        assert_eq!(rows(), before, "{why}");
+    }
+    assert!(a.quiet());
+    assert!(b.quiet());
+
+    let line = format!("rest {id} 10 20 -30 0 7071 0 7071");
+    a.send(&line);
+    for c in [&mut a, &mut b] {
+        let t = c.text();
+        assert_eq!(
+            t,
+            format!("pieces\n{id} 1 2 5 - 1 10 20 -30 0 7071 0 7071 100 0 0 0 0 0 0\n")
+        );
+    }
+    a.send(&line);
+    assert!(a.quiet());
+    assert!(b.quiet());
+}
+
 #[test]
 fn a_refused_strike_is_labelled() {
     let db = spawned();

@@ -271,7 +271,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut rolls = Rolls::new();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        let is_strike = line.split_whitespace().next() == Some("strike");
+        // a strike's or a rest's refusal is labelled, so the client can
+        // tell it apart as the answer to what it sent
+        let label = match line.split_whitespace().next() {
+            Some(word @ ("strike" | "rest")) => Some(word),
+            _ => None,
+        };
         let result = match wire::parse(&line) {
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
@@ -281,14 +286,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 })
             }
             Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
+            Ok(ClientMsg::Rest(id, at)) => bodies::set_rest(&db, id, at),
             Err(e) => Err(e),
         };
-        match result {
-            // a strike's refusal is labelled, so the client can tell it
-            // apart as the answer to its pending strike
-            Err(e) if is_strike => error(&out, &format!("strike: {e}")),
-            Err(e) => error(&out, &e),
-            Ok(()) => {}
+        match (result, label) {
+            (Err(e), Some(label)) => error(&out, &format!("{label}: {e}")),
+            (Err(e), None) => error(&out, &e),
+            (Ok(()), _) => {}
         }
     }
     closed.store(true, Ordering::Relaxed);

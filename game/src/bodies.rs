@@ -8,8 +8,8 @@ use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
 
 use crate::anatomy::{self, PARTS};
 use crate::schema::{
-    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, Tissue, VoxelKey,
-    VoxelRow, VoxelState,
+    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, PieceRow, Tissue,
+    VoxelKey, VoxelRow, VoxelState,
 };
 use crate::{strike, voxels};
 
@@ -65,6 +65,47 @@ pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     }
     Ok(())
 }
+
+/// Store where loose body `id` (a piece or an item) came to rest: position
+/// mm, quaternion × 10000 (see [`strike::check_rigid`]). Its velocity is
+/// left as it was. Refused, with nothing written, for an id with no
+/// `pieces` row, a zero quaternion or a position beyond
+/// `pose::MAX_POS_MM`. A rest already stored is not written again.
+pub fn set_rest(db: &Db<Arena>, id: BodyId, at: [i32; 7]) -> Result<(), String> {
+    strike::check_rigid(&at)?;
+    db.write(|tx| {
+        let Some(row) = tx.pieces.get(&id)? else {
+            return Err(fold3::Error::reject(NotLoose(id)));
+        };
+        if row.rested && row.at == at {
+            return Ok(());
+        }
+        tx.pieces.upsert(
+            id,
+            PieceRow {
+                at,
+                rested: true,
+                ..row
+            },
+        )
+    })
+    .map_err(|e| match e.rejected::<NotLoose>() {
+        Some(why) => why.to_string(),
+        None => format!("could not store the rest: {e}"),
+    })
+}
+
+/// A body that has no `pieces` row, so it cannot be put at rest.
+#[derive(Debug)]
+struct NotLoose(BodyId);
+
+impl std::fmt::Display for NotLoose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "body {} is not a loose piece or item", self.0)
+    }
+}
+
+impl std::error::Error for NotLoose {}
 
 /// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
 /// intact, signal everywhere. Every piece and item is removed. Strikes are
@@ -621,6 +662,71 @@ mod tests {
         assert_eq!(voxel_count(&db, CLONE), total_fill());
         // the id is not handed out again
         assert_eq!(db.write(new_body).unwrap(), FIRST_PIECE + 2);
+    }
+
+    /// A piece that is moving: not rested, a velocity, at the identity.
+    fn moving_piece(db: &Db<Arena>, kind: Kind) -> BodyId {
+        db.write(|tx| {
+            let id = stored_piece(tx)?;
+            tx.pieces.update(&id, |p| {
+                p.kind = kind;
+                p.rested = false;
+                p.vel = [1, 2, 3, 4, 5, 6];
+            })?;
+            Ok(id)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn rest_is_stored_and_checked() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let id = moving_piece(&db, Kind::Piece);
+        let pieces = |db: &Db<Arena>| {
+            db.read(|r| r.pieces.iter().collect::<fold3::Result<Vec<_>>>())
+                .unwrap()
+        };
+        let before = pieces(&db);
+        let sub = db.read(|r| r.pieces.subscribe());
+        let here = [10, 20, 30, 0, 7071, 0, 7071];
+        for (why, body, at) in [
+            ("unknown id", 5555, here),
+            ("not a piece", CLONE, here),
+            ("zero quaternion", id, [10, 20, 30, 0, 0, 0, 0]),
+            ("too far", id, [100_001, 20, 30, 0, 0, 0, 10000]),
+            ("too far below", id, [10, -100_001, 30, 0, 0, 0, 10000]),
+        ] {
+            let err = set_rest(&db, body, at).expect_err(why);
+            assert!(!err.is_empty() && err.len() < 200, "{why}: {err}");
+            assert_eq!(pieces(&db), before, "{why}");
+        }
+        assert!(
+            sub.try_recv().unwrap().is_none(),
+            "a refusal writes nothing"
+        );
+
+        // the edge of the arena is allowed
+        set_rest(&db, id, [100_000, 20, -100_000, 0, 7071, 0, 7071]).unwrap();
+        set_rest(&db, id, here).unwrap();
+        let row = db.read(|r| r.pieces.get(&id)).unwrap().unwrap();
+        assert_eq!(row.at, here);
+        assert!(row.rested);
+        assert_eq!(
+            row.vel,
+            [1, 2, 3, 4, 5, 6],
+            "the velocity is left as it was"
+        );
+        while sub.try_recv().unwrap().is_some() {}
+        // the same rest again writes nothing
+        set_rest(&db, id, here).unwrap();
+        assert!(sub.try_recv().unwrap().is_none());
+
+        // an item rests the same way
+        let item = moving_piece(&db, Kind::Item);
+        set_rest(&db, item, here).unwrap();
+        let row = db.read(|r| r.pieces.get(&item)).unwrap().unwrap();
+        assert!(row.rested && row.at == here);
     }
 
     #[derive(Debug)]

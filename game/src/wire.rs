@@ -260,13 +260,40 @@ pub enum ClientMsg {
     ResetTuning,
     Strike(Box<Request>),
     Reset,
+    /// A loose body came to rest: its id and transform (position mm,
+    /// quaternion × 10000), not yet checked.
+    Rest(BodyId, [i32; 7]),
+}
+
+/// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: nine words, every one
+/// after `rest` an integer (the id a `BodyId`, the rest `i32`).
+fn parse_rest(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(10).collect();
+    let [_, id, at @ ..] = words.as_slice() else {
+        return Err("a rest line is `rest <id>` and 7 integers".into());
+    };
+    if at.len() != 7 {
+        return Err("a rest line is `rest <id>` and 7 integers".into());
+    }
+    let id: BodyId = id
+        .parse()
+        .map_err(|_| format!("body {:?} is not an id", clip(id)))?;
+    let mut out = [0i32; 7];
+    for (v, w) in out.iter_mut().zip(at) {
+        *v = w
+            .parse()
+            .map_err(|_| format!("{:?} is not an integer in range", clip(w)))?;
+    }
+    Ok(ClientMsg::Rest(id, out))
 }
 
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
-    // no request has more than three words: a fourth makes any unknown
+    // no other request has more than three words: a fourth makes any
+    // unknown
     let words: Vec<&str> = line.split_whitespace().take(4).collect();
     match words.as_slice() {
         ["strike", ..] => parse_strike(line).map(|r| ClientMsg::Strike(Box::new(r))),
+        ["rest", ..] => parse_rest(line),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
@@ -488,6 +515,37 @@ mod tests {
         }
         let beyond = "strike 1 broadsword heavy slash 2500 3000000000 400";
         assert!(parse(&line(beyond, "2", &two(), &clone_target())).is_err());
+    }
+
+    /// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: integers only, exactly
+    /// that many. Whether the transform is usable is `bodies::set_rest`'s
+    /// to say.
+    #[test]
+    fn parses_a_rest_line() {
+        assert_eq!(
+            parse("rest 1000 10 -20 30 0 7071 0 7071"),
+            Ok(ClientMsg::Rest(1000, [10, -20, 30, 0, 7071, 0, 7071]))
+        );
+        assert_eq!(
+            parse("  rest\t1001 0 0 0 0 0 0 0 "),
+            Ok(ClientMsg::Rest(1001, [0; 7]))
+        );
+        for bad in [
+            "rest",
+            "rest 1000",
+            "rest 1000 1 2 3 0 0 0",
+            "rest 1000 1 2 3 0 0 0 1 9",
+            "rest x 1 2 3 0 0 0 1",
+            "rest -1 1 2 3 0 0 0 1",
+            "rest 1000 1.5 2 3 0 0 0 1",
+            "rest 1000 3000000000 2 3 0 0 0 1",
+            "rest 1000 NaN 2 3 0 0 0 1",
+        ] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+        let long = format!("rest {}", "1 ".repeat(100_000));
+        assert!(parse(&long).unwrap_err().len() < 200);
     }
 
     #[test]
