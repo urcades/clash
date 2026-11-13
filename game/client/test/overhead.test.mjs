@@ -450,3 +450,18 @@ test("in overhead a swing aims at the hovered part's middle, else at the chest; 
     window.Attack = saved;
   }
 });
+
+test("the hovered part is tinted bright when the swing meets its body, dim when it cannot reach", () => {
+  assert.equal(Overhead.hoverTint(null, new Set([2]), false), null, "nothing hovered");
+  const head = { body: 2, part: HEAD, centre: [0, 1.65, -6] };
+  const bright = Overhead.hoverTint(head, new Set([2]), false), dim = Overhead.hoverTint(head, new Set(), false);
+  assert.equal(bright.body, 2);
+  assert.equal(bright.part, HEAD);
+  near(dim.amount / bright.amount, 0.4, 1e-9, "dim is 40 % of bright");
+  const spread = (c) => Math.max(...c) - Math.min(...c);
+  assert.ok(spread(dim.color) < spread(bright.color), "dim is less saturated");
+  assert.ok(bright.color[0] >= bright.color[1] && bright.color[1] > bright.color[2], "bright is warm: toward white-yellow");
+  assert.deepEqual(Overhead.hoverTint(head, new Set([1004]), false), dim, "another body met: this one cannot be reached");
+  assert.deepEqual(Overhead.hoverTint(head, new Set([2]), true), dim, "too close counts as cannot reach");
+  assert.equal(Overhead.hoverTint({ body: 1004, part: -1, centre: [1, 0.1, -5] }, new Set([1004]), false).part, -1, "a loose piece: the whole of it");
+});

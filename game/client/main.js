@@ -164,6 +164,10 @@
   // the body to turn to }, each frame) and the last swing keys picked from
   // the screen-relative movement.
   let overFocus = null, overInvViewProj = null, lastAxes = null, lastView = input.view;
+  // when the view last changed (ms; null: not since the page loaded: its
+  // name shows a moment after a change, Hud.viewLabel), and the canvas's
+  // cursor style before overhead made it a crosshair
+  let viewChangedAt = null, cursorStyle = "";
   const overAim = { ray: null, floor: null, yaw: playerPose.yaw };
   // The yaw the rack's facing test and a dropped weapon's place go by: the
   // body's in overhead (the cursor plays no part), the camera's in first
@@ -343,7 +347,9 @@
   // where the head lands, and the path ends in a disc of its size.
   // `close`: only a zone short of the head (a shaft, a haft) would meet a
   // body (Cut.tooClose): the path is drawn thin and dim, with no ring.
-  const aim = { samples: null, contact: null, head: null, close: false };
+  // `met`: the ids of the bodies the preview met (the hovered part is
+  // tinted bright on one of them, Overhead.hoverTint).
+  const aim = { samples: null, contact: null, head: null, close: false, met: new Set() };
   const headAt = [0, 0, 0]; // the head's middle at the path's end, reused
   let highlightStale = true;
 
@@ -1158,6 +1164,7 @@
     aim.samples = ret && ret.samples;
     aim.contact = null;
     aim.close = false;
+    aim.met.clear();
     const head = weapon && Cut.head(weapon, voxelMm || 25);
     aim.head = head && head.contact === "blunt" ? head : null;
     const met = new Map(); // body id → its hits
@@ -1173,6 +1180,7 @@
         if (!m.hits.length) continue;
         budget -= m.hits.length;
         met.set(v.id, m.hits);
+        aim.met.add(v.id);
         if (m.firstAt < firstAt) {
           firstAt = m.firstAt;
           const w = v.rigid.world, j = 3 * m.first;
@@ -1250,7 +1258,9 @@
     const error = swapError && now < swapError.until ? swapError.text : null;
     if (swapError && !error) swapError = null;
     const swap = hint || error ? { text: hint, progress: Rack.progress(holdE), error } : null;
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close });
+    const cursor = input.cursor.known ? { x: input.cursor.x, y: input.cursor.y } : null;
+    const label = Hud.viewLabel(input.view, viewChangedAt, now);
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label });
   }
 
   // Whether the clone can lean on hand n (0 left, 1 right): its arm and
@@ -1392,16 +1402,21 @@
     if (input.view !== lastView) {
       // entering overhead the body keeps its heading and the camera starts
       // over the feet; leaving it, the look is the body's heading, level
+      // (and a visible cursor is a crosshair over the arena in overhead)
       if (input.view === "over") {
         overFocus = overInvViewProj = lastAxes = hover = null;
         overAim.ray = overAim.floor = null;
         overAim.yaw = playerPose.yaw;
+        cursorStyle = canvas.style.cursor;
+        canvas.style.cursor = "crosshair";
       } else if (lastView === "over") {
         hover = null;
         input.yaw = playerPose.yaw;
         input.pitch = 0;
+        canvas.style.cursor = cursorStyle;
       }
       lastView = input.view;
+      viewChangedAt = now;
     }
     // (overhead moves in screen directions: yaw 0 is up the screen)
     const { alpha } = Move.advance(player, frameMs, () => Input.sample(input, Input.over(input) ? 0 : undefined), env);
@@ -1683,6 +1698,11 @@
       const viewProj = Mat.multiply(proj, viewM);
       overInvViewProj = Mat.invert(viewProj);
       hover = rig ? Overhead.pick(input.cursor, Overhead.parts(placedBodies()), viewProj, size.width, size.height, cam.over_pick_px, hover) : null;
+      // the hovered part tinted on its body: bright when this frame's swing
+      // would meet that body, dim when it cannot reach
+      const tint = Overhead.hoverTint(hover, aim.met, aim.close);
+      const tinted = tint && bodies.find((b) => b.id === tint.body);
+      if (tinted) tinted.tint = tint;
     }
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,

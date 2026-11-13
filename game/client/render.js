@@ -19,6 +19,11 @@
 // (`glow`, 0..1, its strength). `frame.floor` (optional) is a Float32Array of points
 // (x, y, z, ...; metres) drawn as a faint line strip, behind what stands in
 // front of it, with `frame.floorAlpha` (0..1) its opacity.
+// A body may carry `tint` (optional): `{ part, color: [r, g, b] (0..1),
+// amount (0..1) }`: that part's voxels (part −1: all of the body's) are
+// drawn mixed `amount` of the way toward `color` (the hovered part, in the
+// overhead view). Two uniforms per body; no instances are uploaded for it,
+// and a body without one is drawn exactly as before.
 // `frame.hideWalls` (optional) is a Set of indices into WALLS: those walls
 // are not drawn this frame (the floor and the others are).
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
@@ -44,6 +49,7 @@ window.Render = (() => {
   const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
+  const NO_TINT = -2; // uTintPart for a body drawn untinted
   const PAINT_SIDE = 1200, PAINT_UP = 200; // paint texels: the floor's side, a wall's height
 
   const VOXEL_VS = `#version 300 es
@@ -64,14 +70,17 @@ uniform vec3 uRest[${BONES}];
 uniform uint uHide;
 uniform float uVoxel;
 uniform float uGrow;
+uniform int uTintPart; // the tinted part, −1 every part, NO_TINT (−2) none
 out vec3 vNormal;
 out vec3 vSmooth;
 out vec3 vColor;
 out float vAo;
+flat out float vTint;
 void main() {
   uint part = min(aPart, 15u);
   vColor = aColor;
   vAo = aAo;
+  vTint = uTintPart == -1 || uTintPart == int(part) ? 1.0 : 0.0;
   if (((uHide >> part) & 1u) != 0u) {
     vNormal = vec3(0.0, 1.0, 0.0);
     vSmooth = vec3(0.0);
@@ -105,6 +114,8 @@ in vec3 vNormal;
 in vec3 vSmooth;
 in vec3 vColor;
 in float vAo;
+flat in float vTint;
+uniform vec4 uTint; // the tint's colour and amount
 out vec4 outColor;
 void main() {
   vec3 light = normalize(vec3(0.35, 0.8, 0.5));
@@ -114,7 +125,9 @@ void main() {
   vec3 n = len > 1e-4 ? m / len : face;
   float diffuse = 0.5 + 0.5 * dot(n, light);
   float shade = (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
-  outColor = vec4(min(vColor * shade, vec3(1.0)), 1.0);
+  vec3 c = min(vColor * shade, vec3(1.0));
+  if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
+  outColor = vec4(c, 1.0);
 }`;
 
   // A highlight: the cube's faces lit a little, in a pale warm light, to be
@@ -393,7 +406,7 @@ void main() {
     });
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
-      voxel: skinned(voxel),
+      voxel: { ...skinned(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { prog: drop, viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
@@ -614,6 +627,11 @@ void main() {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
       gl.useProgram(r.voxel.prog);
+      const t = b.tint;
+      if (t && t.amount > 0) {
+        gl.uniform1i(r.voxel.tintPart, t.part >= 0 && t.part < 16 ? t.part : -1);
+        gl.uniform4f(r.voxel.tint, t.color[0], t.color[1], t.color[2], Math.min(1, t.amount));
+      } else gl.uniform1i(r.voxel.tintPart, NO_TINT);
       drawWith(r.voxel, b, body, 1);
       const lit = hl && r.highlights.get(b.id);
       if (lit && lit.count > 0) {

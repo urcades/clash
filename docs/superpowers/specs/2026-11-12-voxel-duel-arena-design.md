@@ -574,3 +574,45 @@ Known and left from the review, for the owner to judge by eye:
 - **Remaining pieces of stage 2B:** 2B-3 eyes and blindness when they are damaged (owner); 2B-4 an overhead fixed camera with screen-relative WASD, aiming by hovering the cursor over the body with the same glow (owner).
 - **Later stages:** the clone fights back, parrying and deflecting (the spear's thrust is built to be knocked off line), bleeding with consequences, armor that dents (the dent direction is the hook) and weapons that take damage.
 - **The owner's later request:** projectile weapons, a bow and arrows and thrown knives.
+
+## 18. The overhead camera (stage 2B-4, 2026-11-13)
+
+The owner's 2B-4 has its own design, `docs/superpowers/specs/2026-11-13-overhead-camera-design.md` ("the overhead design" below), and plan, `docs/superpowers/plans/2026-11-13-overhead-camera.md`. This section records what was built against it, the figures measured, and what is known and left. The client does it all; the server only seeds the tuning values.
+
+### What was built, by section of the overhead design
+
+- **3, the view:** a fixed camera south of the look-at point, 50° below level, a 30° field of view, 22 m back (`over_dist`; the plan's 34 m drew the character 68 px tall at 1080, against the asked tenth of the screen). The look-at point is the feet at 1 m, eased at 8/s. It leans toward the cursor by 15 % of the cursor's offset from the feet as seen through the camera with no lean (`Overhead.LEAN_SHARE`), at most 1 m. Going by the camera with no lean stops the lean chasing a still cursor; the share stops the scene sliding under a moving one. A wall between the camera and the look-at point is not drawn, nor the rack if it hangs on that wall; in practice that is the south wall only. The camera is not clamped to the arena.
+- **4, switching:** `V` cycles first, third, overhead, first. The view's name shows top centre for 1.5 s after each change (not on load). In overhead the pointer lock is let go, the cursor is a crosshair, it is tracked in canvas CSS pixels, and clicks (and F/G) attack without the lock. Entering overhead keeps the heading. Leaving it, the look is the body's heading, level. `input.third` is unchanged for its readers.
+- **5, moving and facing:** WASD moves in screen directions (yaw 0). The cursor's floor point, or the hovered part's, gives a yaw. A point within 0.2 m of the feet gives none, and the body keeps its yaw. The body turns toward that yaw at up to 540°/s. The look leads through the waist, whose share of the look yaw is 0.5 in overhead (`over_waist`) and 0.3 elsewhere as before.
+- **6, aiming:** picking uses the parts' screen boxes. For each part with voxels, its centre and up to 8 extreme voxels are projected as the HUD projects. The box is grown by 12 px, the nearest centre wins, and a tie (within 0.5 px) goes to the part nearer the camera. The previous hover is held while it is still a candidate, unless another centre is more than 4 px nearer (`Overhead.HOLD_PX`). A loose piece is one target. Parts are rebuilt from the present voxels every frame, so a part cut away is gone. A click aims the swing at the hovered part's middle height above the feet (`Attack.aimPitch`, each style inverted within its limits), or level at chest height (1.3 m) with nothing hovered. While a charge is held the aim follows the hover. A swing begun in one view keeps its aim through a change of view. Per style:
+  - the blade's slash: its real path, standing, where the weapon crosses the line through the aimed spot 1 m ahead, tabled every 0.05 rad;
+  - the other blade swings: the rule `SLASH_LEVEL + AIM_AHEAD·tan(pitch)`. A blade stab or lunge is held to the pitches its turn accepts. The chop's pitch is held to ±20°;
+  - spear and dagger: their `strokeSpot`;
+  - fists: their `fistAim` spot.
+  The swing then runs unchanged, so the same position, yaw, pitch, variant and charge send the same strike line from either view (tested through the helpers `main.js` itself calls, `Overhead.beginSwing` and `heldAim`).
+- **7, what is shown:** the hovered part is tinted on its body. A per-body uniform (the part, or −1 for a whole loose piece, and a colour and amount) mixes those voxels' lit colour toward warm white-yellow (amount 0.7) when this frame's aim preview meets that body, and 40 % of that toward pale grey when it does not or is too close. Bodies without a tint take the shader's old path, so first and third person are unchanged. The aim preview's voxel glow is kept. The swing's path is drawn from above (dashed and dim with no contact; a thrust's short path is a ring), the mace's head disc is kept, the centre dot and contact ring are not drawn, and the charge ring is at the cursor (screen centre while the cursor is unknown).
+- **8, choosing the swing:** the keys are read in the body's frame, with ties near a diagonal holding the last pick (`snapAxes`). The rack's facing test and where a dropped weapon lands use the body's yaw in overhead and the camera's yaw elsewhere, as before.
+
+### Stored data
+
+`FORMAT_VERSION` is 29 (it was 27). 60 knobs (8 new: `cam.over_pitch_deg` 50°, `cam.over_fov_deg` 30°, `cam.over_dist` 22 m, `cam.over_follow` 8/s, `cam.over_lean` 1 m, `cam.over_turn` 540°/s, `cam.over_pick_px` 12 px, `cam.over_waist` 0.5). No schema change.
+
+### Figures measured
+
+- **Character height:** a 1.8 m segment is 105 px on a 1080 px view at the seeds. The whole sculpted body (with its depth seen at 50°) spans about 121 px at 1080 in the browser.
+- **Waist twist:** at 90° of cursor offset the waist takes 0.5 × 90° = 45°, held at the rig's 35°. At 60° it takes 30° (18° with the old share). At 540°/s a large offset lasts at most about 0.17 s.
+- **Picking cost:** parts plus pick over the real clone (8614 voxels) and 20 pieces (16614 voxels): 0.21 ms a frame.
+- **The lean:** a player keeping the cursor on a part about 3 m away sees the cursor come within 2 px of where it rests in 19 frames at 60 Hz. The scene moves 34 px; with the old 1:1 lean it moved 63 to 94 px and took 27 to 29 frames. A part far enough for the lean to reach 1 m settles at the follow ease's pace, about 25 frames.
+- **The tint:** a torso pixel goes from (199, 165, 134) to (238, 219, 151) when it is in reach, and a forearm pixel from (232, 192, 157) to (232, 204, 178) when it is out of reach.
+- **Frame time** (the frame's JS plus `gl.finish`, the in-app browser, 1280 × 720 at device pixel ratio 2, the clone and no loose pieces): median 1.4 ms in overhead against 1.2 ms in first person.
+- **The aim against the real path** (worst miss inside each style's limits, at 0.3, 0.6, 0.9, 1.3 and 1.7 m): sword and mace slash 3 mm (the rule alone was 121 mm at 0.3 m), sword stab 19 mm, spear 0, dagger 5 mm, gloves jab 12 mm.
+
+### Known and left
+
+- A slash aimed at a far limb meets the nearer limb first, as in first person. The clone's left arm hangs in front of its left thigh, on the blade's entry side.
+- The dagger (highest aim 1.55 m) and the fists (1.65 m) cannot reach the middle of a standing head (1.67 m) by their styles' existing limits: they aim at the limit, and the dagger cuts head and upper torso together.
+- Small parts drawn on top of each other (a forearm, its hand and fingers project within 1.5 px of each other) are kept from flickering by the 4 px hold. Moving onto another of them needs its centre clearly nearer.
+- The lean is a share (0.15) of the cursor's offset. It is a constant, not a knob, and the owner may want it moved.
+- The slash's aim table is measured with the body standing at rest. Walking or crouching moves the real pass a little. The table costs about 8 to 18 ms once per weapon row, kind and variant, on the first hover.
+- The sweep and the backhand pass 0.1 to 0.26 m beside the aimed line, so they keep the rule.
+- The tint out of reach is faint on pale skin.

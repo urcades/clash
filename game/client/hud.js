@@ -5,9 +5,13 @@
 // text (the hint, or null), progress (0..1, E held toward it: a ring that
 // fills), error (a refused swap's words, or null) }). With `close` (only a
 // shaft or a haft would meet the target: Cut.tooClose) the path is drawn
-// thin and dim with a small "too close", and no ring, contact or head. `project`, `reticle`, `discRadius`, `chargeLook` and
-// `conditions` are pure; `draw` paints them on a 2D canvas
-// context, in CSS pixels, clearing it first.
+// thin and dim with a small "too close", and no ring, contact or head.
+// In the overhead view (`view` "over") the same path is drawn, seen from
+// above, but not the centre dot or the contact ring, and a held charge's
+// meter rings the cursor. After a change of view its name shows at the top
+// centre for a moment (`viewLabel`). `project`, `reticle`, `discRadius`,
+// `chargeLook`, `conditions` and `viewLabel` are pure; `draw` paints them
+// on a 2D canvas context, in CSS pixels, clearing it first.
 //
 // Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
 // gives the ids, in that order); capability bits are GRASP_LEFT 0,
@@ -30,6 +34,8 @@ window.Hud = (() => {
   const PALE = [255, 244, 214], CHARGED = [255, 176, 64];
   const FONT_PX = 12, LINE_PX = 16, PAD = 6, MARGIN = 10;
   const HINT_PX = 15, HINT_BOTTOM = 56, HINT_RING = 8, ERROR = "#ffb4a0";
+  const LABEL_MS = 1500, LABEL_PX = 16, LABEL_TOP = 18; // the view's name after a change
+  const VIEW_NAMES = { first: "first person", third: "third person", over: "overhead" };
 
   // The world point `p` (metres) projected by `viewProj` (Mat, column-major)
   // to pixels of a `width` × `height` view, x right and y down: { x, y }, or
@@ -134,6 +140,14 @@ window.Hud = (() => {
     return { width: PATH_WIDTH + CHARGE_WIDTH * c, glow: c, color: `rgba(${rgb.join(", ")}, ${0.9 + 0.1 * c})`, full: c >= 1 };
   }
 
+  // The view's name to show at `now` (ms) for the view `view` entered at
+  // `since` (ms; null: the view never changed since the page loaded): for
+  // LABEL_MS after the change, else null.
+  function viewLabel(view, since, now) {
+    if (since === null || since === undefined || !(now - since < LABEL_MS)) return null;
+    return VIEW_NAMES[view] || null;
+  }
+
   const length = (pts) => {
     let n = 0;
     for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -178,8 +192,11 @@ window.Hud = (() => {
   // pixels, and r its radius there; or null or missing), a line path ends
   // in a filled disc there of that radius (HEAD_MIN..HEAD_MAX px), dimmed
   // with the path when out of reach; a ring path (a thrust) stays a ring.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false }) {
-    const look = chargeLook(charge);
+  // With `view` "over" (overhead) the centre dot and the contact ring are
+  // not drawn, and the charge meter rings `cursor` ({ x, y } CSS px, or
+  // null: the centre). `label` (a string, or null): drawn at the top centre.
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null }) {
+    const look = chargeLook(charge), over = view === "over";
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -223,7 +240,7 @@ window.Hud = (() => {
       }
       ctx.globalAlpha = 1;
     }
-    if (reach && contact && !close) {
+    if (reach && contact && !close && !over) {
       ctx.beginPath();
       ctx.arc(contact.x, contact.y, CONTACT_RADIUS, 0, 2 * Math.PI);
       ctx.strokeStyle = OUTLINE;
@@ -233,16 +250,30 @@ window.Hud = (() => {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-    if (look && look.glow > 0) meter(ctx, width / 2, height / 2, look);
-    ctx.beginPath();
-    ctx.arc(width / 2, height / 2, DOT_RADIUS, 0, 2 * Math.PI);
-    ctx.fillStyle = OUTLINE;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(width / 2, height / 2, DOT_RADIUS - 0.75, 0, 2 * Math.PI);
-    ctx.fillStyle = PATH;
-    ctx.fill();
+    if (look && look.glow > 0) {
+      const at = over && cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y) ? cursor : { x: width / 2, y: height / 2 };
+      meter(ctx, at.x, at.y, look);
+    }
+    if (!over) {
+      ctx.beginPath();
+      ctx.arc(width / 2, height / 2, DOT_RADIUS, 0, 2 * Math.PI);
+      ctx.fillStyle = OUTLINE;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(width / 2, height / 2, DOT_RADIUS - 0.75, 0, 2 * Math.PI);
+      ctx.fillStyle = PATH;
+      ctx.fill();
+    }
     if (swap) hintAt(ctx, width, height, swap);
+    if (label) {
+      ctx.font = `${LABEL_PX}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.textBaseline = "top";
+      const w = ctx.measureText(label).width;
+      ctx.fillStyle = BACKING;
+      ctx.fillRect(width / 2 - w / 2 - PAD, LABEL_TOP - PAD, w + 2 * PAD, LABEL_PX + 2 * PAD);
+      ctx.fillStyle = TEXT;
+      ctx.fillText(label, width / 2 - w / 2, LABEL_TOP);
+    }
     if (lines && lines.length) {
       ctx.font = `${FONT_PX}px ui-monospace, Menlo, Consolas, monospace`;
       ctx.textBaseline = "top";
@@ -289,5 +320,5 @@ window.Hud = (() => {
     ctx.textBaseline = "top";
   }
 
-  return { project, reticle, discRadius, chargeLook, conditions, draw };
+  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, draw };
 })();

@@ -275,6 +275,21 @@ window.Overhead = (() => {
   // anyway; no swing keeps nothing.
   const keepsAim = (swing, over) => !!swing && !!swing.held && !!swing.aimedOver !== !!over;
 
+  // How the hovered part is tinted on its body (Render: a body's `tint`):
+  // a warm lift toward white-yellow when the swing a click would make now
+  // meets that body (`met`: a Set of the body ids the aim preview met this
+  // frame) and is not too close (`close`: only a shaft would meet), else
+  // about 40 % of that toward a pale grey (desaturated: it cannot reach).
+  // { body, part (−1: the whole body, a loose piece), color, amount }, or
+  // null with nothing hovered.
+  const TINT_REACH = { color: [1, 0.95, 0.62], amount: 0.7 };
+  const TINT_SHORT = { color: [0.92, 0.92, 0.92], amount: 0.4 * TINT_REACH.amount };
+  function hoverTint(hover, met, close) {
+    if (!hover) return null;
+    const look = !close && met && met.has(hover.body) ? TINT_REACH : TINT_SHORT;
+    return { body: hover.body, part: hover.part, color: look.color, amount: look.amount };
+  }
+
   // Whether the wall `wall` ({ axis: "x" | "z", at }) lies between `eye`
   // and `focus` along its axis.
   function hides(wall, eye, focus) {
@@ -282,5 +297,5 @@ window.Overhead = (() => {
     return (eye[k] - wall.at) * (focus[k] - wall.at) < 0;
   }
 
-  return { DEFAULTS, LEAN_SHARE, HOLD_PX, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, beginSwing, heldAim, CHEST };
+  return { DEFAULTS, LEAN_SHARE, HOLD_PX, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, beginSwing, heldAim, hoverTint, CHEST };
 })();

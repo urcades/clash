@@ -159,3 +159,64 @@ test("a_held_attack_draws_its_charge_round_the_centre", () => {
   Hud.draw(alone, { width: W, height: H, points: [], lines: [], reach: false, contact: null, charge: 0.3 });
   assert.ok(centreArcs(alone).length > 0);
 });
+
+// -- the overhead view ---------------------------------------------------------
+
+test("the view's name shows for 1.5 s after a change", () => {
+  assert.equal(Hud.viewLabel("first", null, 5000), null, "never changed (the page's load): nothing");
+  assert.equal(Hud.viewLabel("over", 1000, 1000), "overhead");
+  assert.equal(Hud.viewLabel("over", 1000, 2499), "overhead");
+  assert.equal(Hud.viewLabel("over", 1000, 2500), null, "gone at 1.5 s");
+  assert.equal(Hud.viewLabel("third", 1000, 1200), "third person");
+  assert.equal(Hud.viewLabel("first", 1000, 1200), "first person");
+  // drawn top centre
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null, label: "overhead" });
+  const text = ctx.calls.find((c) => c[0] === "fillText" && c[1] === "overhead");
+  assert.ok(text, "the name is drawn");
+  assert.ok(Math.abs(text[2] + ("overhead".length * 7) / 2 - W / 2) < 1e-9, "centred");
+  assert.ok(text[3] < H / 4, "at the top");
+  const none = recorder();
+  Hud.draw(none, { width: W, height: H, points: [], lines: [], reach: false, contact: null });
+  assert.ok(!none.calls.some((c) => c[0] === "fillText"), "no name, no text");
+});
+
+test("in overhead the centre reticle is not drawn and the path is", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: path, lines: [], reach: true, contact: { x: 180, y: 205 }, view: "over" });
+  assert.equal(ctx.calls.filter((c) => c[0] === "arc" && c[1] === W / 2 && c[2] === H / 2).length, 0, "no centre dot");
+  assert.ok(!ctx.calls.some((c) => c[0] === "arc" && c[1] === 180 && c[2] === 205), "no contact mark");
+  const to = ctx.calls.filter((c) => c[0] === "lineTo").map((c) => [c[1], c[2]]);
+  assert.deepEqual(to, [[200, 210], [300, 200]], "the path");
+  assert.ok(ctx.calls.some((c) => c[0] === "moveTo" && c[1] === 100 && c[2] === 200));
+  // a held charge rings the cursor, not the centre
+  const held = recorder();
+  Hud.draw(held, { width: W, height: H, points: path, lines: [], reach: true, contact: null, view: "over", charge: 0.5, cursor: { x: 420, y: 130 } });
+  assert.equal(centreArcs(held).length, 0, "nothing at the centre");
+  assert.ok(held.calls.some((c) => c[0] === "arc" && c[1] === 420 && c[2] === 130 && c[3] > 3), "the meter at the cursor");
+  // the cursor not known: the meter at the centre
+  const lost = recorder();
+  Hud.draw(lost, { width: W, height: H, points: path, lines: [], reach: true, contact: null, view: "over", charge: 0.5, cursor: null });
+  assert.ok(centreArcs(lost).length > 0, "the meter at the centre");
+  // a blunt head's disc is kept
+  const mace = recorder();
+  Hud.draw(mace, { width: W, height: H, points: path, lines: [], reach: true, contact: null, view: "over", head: { x: 300, y: 200, r: 6 } });
+  assert.ok(mace.calls.some((c) => c[0] === "arc" && c[1] === 300 && c[2] === 200 && c[3] === 6), "the head's disc");
+  // first person is as before: the dot and the contact
+  const first = recorder();
+  Hud.draw(first, { width: W, height: H, points: path, lines: [], reach: true, contact: { x: 180, y: 205 }, view: "first" });
+  assert.ok(first.calls.some((c) => c[0] === "arc" && c[1] === W / 2 && c[2] === H / 2));
+  assert.ok(first.calls.some((c) => c[0] === "arc" && c[1] === 180 && c[2] === 205));
+});
+
+test("the path is dim without contact", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: path, lines: [], reach: false, contact: null, view: "over" });
+  const alphas = ctx.calls.filter((c) => c[0] === "=globalAlpha").map((c) => c[1]);
+  assert.ok(alphas.some((a) => a < 1), "dimmed");
+  assert.ok(ctx.calls.some((c) => c[0] === "setLineDash" && c[1].length > 0), "dashed");
+  assert.ok(ctx.calls.some((c) => c[0] === "lineTo"), "still drawn");
+  const lit = recorder();
+  Hud.draw(lit, { width: W, height: H, points: path, lines: [], reach: true, contact: null, view: "over" });
+  assert.ok(lit.calls.filter((c) => c[0] === "=globalAlpha").every((c) => c[1] === 1), "full strength with contact");
+});
