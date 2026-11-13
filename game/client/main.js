@@ -181,7 +181,6 @@
   // The pitch the swing `s` (wielded, with its row) is aimed with: the
   // camera's in first and third person; in overhead the one that aims it at
   // the hovered part's middle, or at chest height (Overhead.swingPitch).
-  // (the view as the swing's aim reads it: Overhead.swingPitch)
   const aimState = () => ({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1] });
   const aimPitch = (s) => Overhead.swingPitch(aimState(), s, s && s.row, rig);
   // The clone's place (Clone: it faces the player and edges away; its

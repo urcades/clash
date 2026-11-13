@@ -457,9 +457,8 @@ test("the hovered part is tinted bright when the swing meets its body, dim when 
   const bright = Overhead.hoverTint(head, new Set([2]), false), dim = Overhead.hoverTint(head, new Set(), false);
   assert.equal(bright.body, 2);
   assert.equal(bright.part, HEAD);
-  near(dim.amount / bright.amount, 0.4, 1e-9, "dim is 40 % of bright");
-  const spread = (c) => Math.max(...c) - Math.min(...c);
-  assert.ok(spread(dim.color) < spread(bright.color), "dim is less saturated");
+  assert.ok(dim.amount >= 0.45, "out of reach still shows at a few pixels wide");
+  assert.ok(dim.color[2] > dim.color[1] && dim.color[1] > dim.color[0], "out of reach is cool: a blue-grey, not a fainter yellow");
   assert.ok(bright.color[0] >= bright.color[1] && bright.color[1] > bright.color[2], "bright is warm: toward white-yellow");
   assert.deepEqual(Overhead.hoverTint(head, new Set([1004]), false), dim, "another body met: this one cannot be reached");
   assert.deepEqual(Overhead.hoverTint(head, new Set([2]), true), dim, "too close counts as cannot reach");
