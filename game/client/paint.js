@@ -239,6 +239,9 @@ window.Paint = (() => {
   // (level CARRY_FROM) give a level too, to what touched them: it leaves
   // with the sole, so a step in a pool leaves its print there. So paint is
   // moved or taken away, never made: the total of the levels never grows
+  // in this browser (the server keeps the higher of a cell's old and new
+  // level, so after a reload lowered cells are back and stored blood has
+  // grown by the streaks and prints)
   // (a streak that runs into full cells or off the surface lays down less
   // and lifts as much less, but for the full cells), and a solid pool
   // under one step comes down by a level at most. Every change

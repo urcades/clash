@@ -681,3 +681,10 @@ Not built now, as the eyes design agreed with the owner:
 - In third person and overhead the blind side's edge is sharp where it crosses the player's own body near the head (the blend is an angle from the head); in first person the soft edge is wide at the horizon and narrow at the feet.
 - The centre dot still shows when fully blind.
 - The clone's eye lines now appear with the blow's reveal, as its caps do.
+- The builder and the reviewers suggest raising `sight.murk_keep` from 0.12 to about 0.2 to 0.25.
+- Left as found (ruling E4): one cell on the forehead's midline, head cell (0,6,5), has skin directly over brain with no bone, from before the eyes; and a morning-star click to the head now removes 1 to 2 brain voxels through an eye socket (the clone stays alive and conscious).
+- A dagger or spear thrust into an eye takes one of its two voxels, so the eye still counts as had; the clone's list shows only "dead", since every such thrust kills.
+- Not seen by eye, only by tests: the blood's opening gush and the wider pools' edge film; smears on walls, by pieces and dropped weapons, by a boost along the floor and by the lying clone. Seen: footprints, the dent a foot leaves in a pool, and the sole reloading.
+- Walking through a pool wears it down a level per step on the cells stepped on; at a run (strides of about 2.7 m) a small pool is often caught by one foot only, so the trail of prints comes from that foot; a body near a wall smears a fixed patch at shoulder height, not where a limb touches.
+- After a reload the cells a smear lowered are back at their old level while its streaks and prints stay (the server keeps the higher level), so walking through a pool repeatedly and reloading adds blood.
+- A loud blow's ring can be cut short: the noise list keeps eight and drops the oldest, so several footfalls from two walking bodies can push out a blow's ring before its fade ends.
