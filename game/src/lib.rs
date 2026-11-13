@@ -5,16 +5,17 @@ pub mod anatomy;
 pub mod arms;
 pub mod bodies;
 pub mod caps;
+pub mod page;
+pub mod paint;
 pub mod pose;
 pub mod rig;
 pub mod schema;
 pub mod sculpt;
+pub mod session;
 pub mod sever;
 pub mod strike;
 pub mod tuning;
 pub mod voxels;
-pub mod page;
-pub mod session;
 pub mod wire;
 pub mod wounds;
 
@@ -56,7 +57,9 @@ pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
         if req.path != "/ws" {
             return Some(stream);
         }
-        let Some(offer) = kit::ws::wants(headers) else { return Some(stream) };
+        let Some(offer) = kit::ws::wants(headers) else {
+            return Some(stream);
+        };
         session::run(db.clone(), stream, &offer);
         None
     });

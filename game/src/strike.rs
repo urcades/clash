@@ -14,7 +14,7 @@ use crate::schema::{
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
-use crate::{bodies, rig, tuning, wounds};
+use crate::{bodies, paint, rig, tuning, wounds};
 
 /// Every voxel of `body` with its body grid cell at rest, in `VoxelKey`
 /// order. A stored voxel whose part is not in `PARTS` is skipped.
@@ -972,6 +972,22 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     .filter(|(k, e)| k.body == *body && *e == Effect::Removed)
                     .map(|(k, _)| (k.clone(), rows[k].tissue))
                     .collect();
+                // paint goes with its voxel: gone with what the blade and
+                // the walk removed, along with what moved to a piece
+                let crumbs = split.crumbs.iter().chain(&split.torn);
+                let moved =
+                    split.free.iter().zip(&made).flat_map(|(group, (id, _))| {
+                        group.iter().map(move |&i| (&cells[i].key, *id))
+                    });
+                paint::follow(
+                    tx,
+                    *body,
+                    opened
+                        .iter()
+                        .map(|(k, _)| k)
+                        .chain(crumbs.map(|&i| &cells[i].key)),
+                    moved,
+                )?;
                 let blade = first_met_in(&outcome, *body)
                     .map_or([0.0; 3], |k| blade_velocity(&req.path, req.span_ms, k));
                 let cut = Cut {
@@ -5300,6 +5316,84 @@ mod apply_tests {
         db.read(|r| assert!(r.wounds.len().unwrap() > 0));
         bodies::reset(&db).unwrap();
         db.read(|r| assert_eq!(r.wounds.len().unwrap(), 0));
+    }
+
+    fn paint_rows(db: &Db<Arena>) -> BTreeMap<VoxelKey, u8> {
+        db.read(|r| r.paint_body.iter().collect::<fold3::Result<_>>())
+            .unwrap()
+    }
+
+    /// Paint every voxel of the clone's left forearm, hand and fingers,
+    /// and one on the player.
+    fn paint_the_forearm(db: &Db<Arena>) -> BTreeMap<VoxelKey, u8> {
+        let mut entries: Vec<crate::paint::Entry> = voxels_of(db, CLONE)
+            .into_keys()
+            .filter(|k| [LOWER_LEFT_ARM, LEFT_HAND, LEFT_FINGERS].contains(&k.part))
+            .enumerate()
+            .map(|(i, k)| crate::paint::Entry::Body(k, (i % 3) as u8 + 1))
+            .collect();
+        let player = voxels_of(db, PLAYER).into_keys().next().unwrap();
+        entries.push(crate::paint::Entry::Body(player, 2));
+        crate::paint::apply(db, &entries, T0).unwrap();
+        let rows = paint_rows(db);
+        assert_eq!(rows.len(), entries.len());
+        rows
+    }
+
+    /// A voxel the blade or the walk removes takes its paint with it.
+    #[test]
+    fn a_removed_voxel_loses_its_paint() {
+        let db = arena();
+        let before = paint_the_forearm(&db);
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert!(s.removed > 0);
+        let after = paint_rows(&db);
+        let voxels: BTreeSet<VoxelKey> = state(&db).voxels.into_iter().map(|(k, _)| k).collect();
+        // every paint row is on a voxel that exists
+        assert!(after.keys().all(|k| voxels.contains(k)), "{after:?}");
+        let gone: Vec<&VoxelKey> = before
+            .keys()
+            .filter(|k| {
+                !voxels.contains(*k)
+                    && !voxels.contains(&VoxelKey {
+                        body: PIECE,
+                        ..(*k).clone()
+                    })
+            })
+            .collect();
+        assert_eq!(gone.len(), s.removed as usize);
+        assert_eq!(after.len(), before.len() - gone.len());
+    }
+
+    /// A voxel that moves to a piece keeps its paint, under the piece's
+    /// key; paint on what stays and on other bodies is untouched.
+    #[test]
+    fn a_moved_voxel_keeps_its_paint() {
+        let db = arena();
+        let before = paint_the_forearm(&db);
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.pieces, vec![PIECE]);
+        let after = paint_rows(&db);
+        let piece = voxels_of(&db, PIECE);
+        assert!(!piece.is_empty());
+        for k in piece.keys() {
+            let was = VoxelKey {
+                body: CLONE,
+                ..k.clone()
+            };
+            assert_eq!(after.get(k), before.get(&was), "{k:?}");
+            assert!(!after.contains_key(&was), "{was:?}");
+        }
+        for (k, s) in &before {
+            if voxels_of(&db, k.body).contains_key(k) {
+                assert_eq!(after.get(k), Some(s), "{k:?}");
+            }
+        }
+        // a piece evicted or removed loses its paint
+        db.write(|tx| bodies::remove_piece(tx, PIECE)).unwrap();
+        assert!(paint_rows(&db).keys().all(|k| k.body != PIECE));
     }
 
     /// A strike that only crushes opens no wound.

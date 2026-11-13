@@ -129,6 +129,8 @@ struct State {
     /// The `pieces` frame that ends the snapshots.
     pieces: String,
     wounds: String,
+    /// The binary `paint` frame after `wounds`.
+    paint: Vec<u8>,
     caps: String,
 }
 
@@ -158,6 +160,8 @@ fn initial(c: &mut Client) -> State {
     };
     let wounds = c.text();
     assert!(wounds.starts_with("wounds\n"), "{wounds:?}");
+    let paint = c.binary();
+    assert_eq!(paint[0], 3);
     let caps = c.text();
     State {
         scale,
@@ -167,6 +171,7 @@ fn initial(c: &mut Client) -> State {
         snapshots,
         pieces,
         wounds,
+        paint,
         caps,
     }
 }
@@ -310,6 +315,91 @@ fn wounds_are_forwarded_when_they_change() {
 }
 
 #[test]
+fn paint_is_sent_on_connect() {
+    let db = spawned();
+    let s = initial(&mut Client::connect(start(db.clone())));
+    assert_eq!(s.paint, [3, 0, 0, 0, 0]);
+    let key = VoxelKey {
+        body: 2,
+        part: 7,
+        x: -1,
+        y: 3,
+        z: 2,
+    };
+    db.write(|tx| {
+        tx.paint_body.upsert(key.clone(), 2)?;
+        tx.paint_arena.upsert((0, -600, 5), 3)?;
+        tx.paint_arena.upsert((3, 300, 199), 1)
+    })
+    .unwrap();
+    let s = initial(&mut Client::connect(start(db)));
+    assert_eq!(
+        s.paint,
+        [
+            3, 3, 0, 0, 0, // kind, count
+            0, 2, 0, 0, 0, 7, 0xFF, 3, 2, 2, // body 2
+            1, 0, 0xA8, 0xFD, 5, 0, 3, // floor (-600, 5)
+            1, 3, 0x2C, 0x01, 199, 0, 1, // +z wall (300, 199)
+        ]
+    );
+}
+
+fn paint_rows(db: &Db<Arena>) -> (usize, usize) {
+    db.read(|r| (r.paint_body.len().unwrap(), r.paint_arena.len().unwrap()))
+}
+
+/// Paint is stored and not sent to anyone during play; a malformed line is
+/// refused with `paint: ` and writes nothing.
+#[test]
+fn paint_is_stored_quietly_and_malformed_lines_are_refused() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    initial(&mut a);
+    initial(&mut b);
+    let key = db.read(|r| r.voxels.iter().next().unwrap().unwrap().0);
+    a.send(&format!(
+        "paint 2 b {} {} {} {} {} 2 a 0 4 -4 1",
+        key.body, key.part, key.x, key.y, key.z
+    ));
+    assert!(a.quiet());
+    assert!(b.quiet());
+    assert_eq!(paint_rows(&db), (1, 1));
+    for bad in [
+        "paint 2 a 0 1 1 1".to_string(),
+        "paint 1 a 0 1 1 1 a 0 2 2 2".into(),
+        "paint 1 a 0 x 1 1".into(),
+        "paint 1 a 0 1 1 3.5".into(),
+        format!("paint 257 {}", "a 0 1 1 1 ".repeat(257)),
+    ] {
+        a.send(&bad);
+        let t = a.text();
+        assert!(t.starts_with("error\npaint: "), "{bad:.60}: {t}");
+        assert_eq!(paint_rows(&db), (1, 1), "{bad:.60}");
+    }
+    assert!(b.quiet());
+}
+
+/// More than 20 `paint` messages in a second: the extra ones are refused
+/// with `paint: slow down` and write nothing.
+#[test]
+fn too_many_paint_messages_are_refused() {
+    let db = spawned();
+    let mut a = Client::connect(start(db.clone()));
+    initial(&mut a);
+    for u in 0..25 {
+        a.send(&format!("paint 1 a 0 {u} 0 1"));
+    }
+    let mut refused = 0;
+    while !a.quiet() {
+        assert_eq!(a.text(), "error\npaint: slow down");
+        refused += 1;
+    }
+    assert_eq!(refused, 5);
+    assert_eq!(paint_rows(&db), (0, 20));
+}
+
+#[test]
 fn parse_client_messages() {
     assert!(matches!(
         wire::parse("set move.sv_gravity 20000"),
@@ -339,7 +429,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 32);
+    assert_eq!(s.tuning.len() - 1, 38);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));

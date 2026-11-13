@@ -64,6 +64,16 @@ pub const KNOBS: &[Knob] = &[
     knob("sever.max_speed_mm_s", 9000000, 0, 100000000),
     // the most open wounds one body keeps
     knob("blood.max_wounds", 16000, 0, 1000000),
+    // read by the browser's blood code only: how much a wound bleeds, how
+    // long its flow takes to fall to a drip on a body and to run dry on a
+    // piece (ms), the drip it falls to, and the most drops in the air
+    knob("blood.rate", 1000, 0, 10000),
+    knob("blood.fade_ms", 6000000, 100000, 60000000),
+    knob("blood.piece_dry_ms", 4000000, 100000, 60000000),
+    knob("blood.drip", 1500, 0, 50000),
+    knob("blood.max_drops", 800000, 0, 5000000),
+    // the most painted cells the arena's floor and walls keep
+    knob("blood.max_cells", 60000000, 0, 400000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -80,6 +90,16 @@ pub fn effective_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(String, i64)>> {
             Ok((k.key.to_string(), stored.unwrap_or(k.default)))
         })
         .collect()
+}
+
+/// One knob's value as `r` holds it: the stored value, else the default.
+/// Panics for a key that is not in `KNOBS` (a programming error).
+pub fn value_in(r: &ArenaRead<'_>, key: &str) -> fold3::Result<i64> {
+    let knob = KNOBS
+        .iter()
+        .find(|k| k.key == key)
+        .unwrap_or_else(|| panic!("{key} is not in tuning::KNOBS"));
+    Ok(r.tuning.get(&key.to_string())?.unwrap_or(knob.default))
 }
 
 /// Store an override. Errs for an unknown key or a value outside the knob's bounds.
@@ -120,7 +140,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 32);
+        assert_eq!(effective(&db).unwrap().len(), 38);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -128,7 +148,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 32);
+        assert_eq!(all.len(), 38);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -142,6 +162,12 @@ mod tests {
         assert_eq!(get("sever.push_mm_s"), 600000);
         assert_eq!(get("sever.max_speed_mm_s"), 9000000);
         assert_eq!(get("blood.max_wounds"), 16000);
+        assert_eq!(get("blood.rate"), 1000);
+        assert_eq!(get("blood.fade_ms"), 6000000);
+        assert_eq!(get("blood.piece_dry_ms"), 4000000);
+        assert_eq!(get("blood.drip"), 1500);
+        assert_eq!(get("blood.max_drops"), 800000);
+        assert_eq!(get("blood.max_cells"), 60000000);
     }
 
     #[test]

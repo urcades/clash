@@ -205,6 +205,13 @@ pub struct Arena {
     pub next_body: Cell<u32>,
     /// (body, sequence number within the body) -> an open wound.
     pub wounds: Table<(BodyId, u32), Wound>,
+    /// Blood on a body voxel: strength 1..=3. A row goes with its voxel
+    /// (removed with it, re-keyed when it moves to a piece).
+    pub paint_body: Table<VoxelKey, u8>,
+    /// Blood on a 20 mm cell of the arena, keyed (surface, u, v): surface
+    /// 0 the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside`
+    /// gives the ranges). Strength 1..=3.
+    pub paint_arena: Table<(u8, i16, i16), u8>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -228,6 +235,10 @@ pub struct Arena {
     /// capability of a spawned body has a row.
     #[view]
     pub caps: MapView<(BodyId, u8), bool>,
+    /// How many `paint_arena` rows there are, under key 0 (absent when
+    /// there are none), so the cell limit is checked without a scan.
+    #[view]
+    pub paint_cells: MapView<u8, i64>,
 }
 
 impl Declare for Arena {
@@ -239,6 +250,8 @@ impl Declare for Arena {
                 .key_by_with(|k, v| (k.body, k.part, v.tissue))
                 .count(),
         );
+        b.paint_cells
+            .define(&b.paint_arena.key_by_with(|_, _| 0u8).count());
         declare_caps(b);
     }
 }
@@ -359,13 +372,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 3;
+pub const SCHEMA_VERSION: u64 = 4;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 13;
+pub const FORMAT_VERSION: u64 = 14;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

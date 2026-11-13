@@ -11,7 +11,7 @@ use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, PieceRow, Tissue,
     VoxelKey, VoxelRow, VoxelState,
 };
-use crate::{strike, voxels, wounds};
+use crate::{paint, strike, voxels, wounds};
 
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
@@ -57,7 +57,7 @@ impl std::fmt::Display for NoIdsLeft {
 impl std::error::Error for NoIdsLeft {}
 
 /// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
-/// `elements`, `baseline`, `signal` and `wounds`.
+/// `elements`, `baseline`, `signal`, `wounds` and `paint_body`.
 pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     remove_body(tx, id, &HashSet::new())?;
     if tx.read().pieces.get(&id)?.is_some() {
@@ -108,8 +108,8 @@ impl std::fmt::Display for NotLoose {
 impl std::error::Error for NotLoose {}
 
 /// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
-/// intact, signal everywhere. Every piece and item is removed. Strikes are
-/// kept.
+/// intact, signal everywhere. Every piece and item is removed, and all
+/// paint on bodies and on the arena. Strikes are kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let r = tx.read();
@@ -123,6 +123,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         for id in loose {
             remove_piece(tx, id)?;
         }
+        tx.paint_arena.clear()?;
         write_body(tx, PLAYER, "player")?;
         write_body(tx, CLONE, "clone")
     })
@@ -201,8 +202,9 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
     strike::write_signal(tx, body, [true; 16])
 }
 
-/// Remove `body`'s rows from every table (its wounds too), as committed
-/// when the transaction began, except the voxels in `keep`.
+/// Remove `body`'s rows from every table (its wounds and paint too), as
+/// committed when the transaction began, except the voxels in `keep`
+/// (their paint goes all the same).
 fn remove_body(
     tx: &mut ArenaWrite<'_>,
     body: BodyId,
@@ -264,7 +266,8 @@ fn remove_body(
         tx.signal.remove(k)?;
     }
     tx.bodies.remove(&body)?;
-    wounds::remove_all(tx, body)
+    wounds::remove_all(tx, body)?;
+    paint::remove_all(tx, body)
 }
 
 /// A side's position in `Side::ALL`, as stored in `ports`.

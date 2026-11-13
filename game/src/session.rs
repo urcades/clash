@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
 use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow, is_loose};
 use crate::wire::{self, ClientMsg};
-use crate::{anatomy, arms, bodies, caps, strike, tuning};
+use crate::{anatomy, arms, bodies, caps, paint, strike, tuning};
 
 /// How often a forwarding thread looks up from its subscription to see
 /// whether the socket has closed.
@@ -63,6 +63,13 @@ fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
     Ok(wire::wounds(&rows))
+}
+
+/// The binary `paint` frame for every painted spot, as committed in `r`.
+fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
+    let body = r.paint_body.iter().collect::<fold3::Result<Vec<_>>>()?;
+    let arena = r.paint_arena.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::paint(&body, &arena))
 }
 
 /// Send a whole text frame again, re-read by `read`, each time `sub`
@@ -153,6 +160,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             by_body,
             pieces_frame(r)?,
             wounds_frame(r)?,
+            paint_frame(r)?,
             caps_frame(r)?,
         ))
     });
@@ -163,6 +171,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         by_body,
         pieces_now,
         wounds_now,
+        paint_now,
         caps_now,
     ) = match setup {
         Ok(s) => s,
@@ -180,6 +189,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // always sent, even bare: it ends the snapshots
     out.text(&pieces_now);
     out.text(&wounds_now);
+    // paint is sent once, here, and not forwarded during play: the
+    // browser that painted it already shows it
+    out.send(&Frame::Binary(paint_now));
     out.text(&caps_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
@@ -304,12 +316,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     }
 
     let mut rolls = Rolls::new();
+    let mut paint_rate = paint::Rate::new();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's or a rest's refusal is labelled, so the client can
+        // a strike's, a rest's or a paint's refusal is labelled, so the client can
         // tell it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
-            Some(word @ ("strike" | "rest")) => Some(word),
+            Some(word @ ("strike" | "rest" | "paint")) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
@@ -322,6 +335,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
             Ok(ClientMsg::Rest(id, at)) => bodies::set_rest(&db, id, at),
+            Ok(ClientMsg::Paint(entries)) => {
+                if paint_rate.allow(Instant::now()) {
+                    paint::apply(&db, &entries, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Err(e) => Err(e),
         };
         match (result, label) {
