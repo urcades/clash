@@ -173,10 +173,16 @@ test("zones_and_reach", () => {
   assert.equal(Weapons.zoneAt(mace, 700).half_thickness_mm, 55, "the tip");
   assert.equal(Weapons.zoneAt(mace, 701), null);
   assert.equal(Weapons.zoneAt(mace, -1), null);
-  // the reach is the thickest zone's; the sword's is what it was
+  // the reach is each zone's own (a profile along the weapon); the
+  // sword's, one zone, is the number it was
   const r = (half) => ((VOXEL / 2 + half) * Math.sqrt(3)) / 1000;
-  assert.ok(Math.abs(Cut.reach(mace, VOXEL) - r(55)) < 1e-12);
-  assert.ok(Math.abs(Weapons.reach(ARMS.weapons.spear, VOXEL) - r(15)) < 1e-12);
+  const m = Cut.reach(mace, VOXEL);
+  assert.deepEqual(m.zones.map((z) => [z.from, z.to]), [[0, 520 / 700], [520 / 700, 1]]);
+  assert.ok(Math.abs(m.zones[0].r - r(12)) < 1e-12 && Math.abs(m.zones[1].r - r(55)) < 1e-12);
+  assert.ok(Math.abs(m.max - r(55)) < 1e-12 && Math.abs(m.min - r(12)) < 1e-12);
+  assert.ok(Math.abs(Cut.reachAt(mace, 100, VOXEL) - r(12)) < 1e-12 && Math.abs(Cut.reachAt(mace, 520, VOXEL) - r(55)) < 1e-12);
+  assert.ok(Math.abs(Cut.reachAt(mace, 700, VOXEL) - r(55)) < 1e-12, "the tip is the head's");
+  assert.ok(Math.abs(Weapons.reach(ARMS.weapons.spear, VOXEL).max - r(15)) < 1e-12);
   assert.ok(Math.abs(Cut.reach(ARMS.weapons.broadsword, VOXEL) - r(2)) < 1e-12);
   assert.ok(Math.abs(Cut.reach({ half_thickness_mm: 10 }, VOXEL) - r(10)) < 1e-12, "a row without zones");
 });

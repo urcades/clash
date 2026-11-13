@@ -44,9 +44,10 @@
 // blade would meet (Cut.preview against the clone and the pieces near it,
 // where they are now); a held swing's charge shows on it (Hud). All of it
 // follows the held weapon: its length, its stage times and, for a weapon
-// whose head (last zone) is blunt, the head alone: the voxels its head
-// would meet where it first lands (Cut.headPreview), and a disc the head's
-// size at the end of the path. In the world: the voxels in the blade's way
+// whose head (last zone) is blunt, the blow as it lands: the voxels the
+// weapon would meet where it first lands (Cut.landing, each zone with its
+// own reach, as the contact test has it), and a disc the head's size on
+// the head where the path ends. In the world: the voxels in the blade's way
 // glow (the first few hundred in all, surface voxels only), and the tip
 // path's shadow lies on the floor. Over it (Hud): the tip path, solid with a
 // ring at the first contact when the swing would connect, dimmed and dashed
@@ -255,6 +256,7 @@
   // For a blunt weapon, `head` is its head (Cut.head): the preview is
   // where the head lands, and the path ends in a disc of its size.
   const aim = { samples: null, contact: null, head: null };
+  const headAt = [0, 0, 0]; // the head's middle at the path's end, reused
   let highlightStale = true;
 
   // The rig and its skinning description wait for both `scale` and
@@ -957,7 +959,7 @@
       let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
       for (const v of Cut.nearby(aim.samples, placedBodies(), reach, Infinity)) {
         if (budget <= 0) break;
-        const m = aim.head ? Cut.headPreview(aim.samples, v.rigid, aim.head, budget) : Cut.preview(aim.samples, v.rigid, reach, budget);
+        const m = aim.head ? Cut.landing(aim.samples, v.rigid, reach, budget) : Cut.preview(aim.samples, v.rigid, reach, budget);
         if (!m.hits.length) continue;
         budget -= m.hits.length;
         met.set(v.id, m.hits);
@@ -1025,9 +1027,15 @@
     const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
     const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
     const charge = swing && swing.held ? Attack.charge(swing, now) : null;
-    // a blunt weapon's head, its size where the path ends
-    const end = samples && samples.length ? samples[samples.length - 1].tip : null;
-    const head = aim.head && end ? Hud.discRadius(end, aim.head.radius, viewProj, width, height) : null;
+    // a blunt weapon's head: a disc on its middle where the path ends, its
+    // size there
+    let head = null;
+    if (aim.head && samples && samples.length) {
+      const s = samples[samples.length - 1], f = (aim.head.from + aim.head.to) / 2;
+      for (let k = 0; k < 3; k++) headAt[k] = s.base[k] + (s.tip[k] - s.base[k]) * f;
+      const at = Hud.project(headAt, viewProj, width, height), r = Hud.discRadius(headAt, aim.head.radius, viewProj, width, height);
+      head = at && r > 0 ? { x: at.x, y: at.y, r } : null;
+    }
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head });
   }
 

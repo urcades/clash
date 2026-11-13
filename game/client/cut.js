@@ -49,30 +49,59 @@ window.Cut = (() => {
   // The contact distance (metres) for the weapon row `weapon` and voxels of
   // `voxelMm`: the server cuts a voxel when the blade, grown by its half
   // thickness, meets the voxel's cube, so a centre as far as the grown
-  // cube's corner, (voxel / 2 + half thickness) × √3, may be cut. The half
-  // thickness is the thickest zone's (a row without zones: its own). The
-  // one reach for the contact test, the reveal queue and the preview, all
-  // along the whole weapon, base to tip.
+  // cube's corner, (voxel / 2 + half thickness) × √3, may be cut. Each zone
+  // of the weapon has its own half thickness (`reachAt`): a weapon of one
+  // zone (the sword; a row without zones) has one reach, a number; one of
+  // several zones (the mace's haft and head) a reach profile, { zones: [{
+  // from, to (fractions of base→tip), r (metres) }], max, min }. Either is
+  // "a reach" to the functions here, the one reach for the contact test,
+  // the reveal queue, `nearby` and the preview, so they cannot disagree.
+  const reachOf = (half, voxelMm) => ((voxelMm / 2 + Math.max(0, Number(half) || 0)) * Math.sqrt(3)) / 1000;
+  const zonesOf = (weapon) => (weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : null);
   function reach(weapon, voxelMm) {
-    let half = 0;
-    if (weapon) {
-      const zones = Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : [weapon];
-      for (const z of zones) half = Math.max(half, Number(z.half_thickness_mm) || 0);
+    const zones = zonesOf(weapon);
+    if (!zones || zones.length === 1) return reachOf(weapon ? (zones ? zones[0] : weapon).half_thickness_mm : 0, voxelMm);
+    const len = Number(weapon.length_mm ?? weapon.blade_mm) || zones[zones.length - 1].to_mm || 1;
+    const out = { zones: zones.map((z) => ({ from: z.from_mm / len, to: z.to_mm / len, r: reachOf(z.half_thickness_mm, voxelMm) })) };
+    out.zones[0].from = 0;
+    out.zones[out.zones.length - 1].to = 1;
+    out.max = Math.max(...out.zones.map((z) => z.r));
+    out.min = Math.min(...out.zones.map((z) => z.r));
+    return out;
+  }
+  // The contact distance (metres) at `alongMm` from the weapon's base: its
+  // zone's (the one starting there at a boundary, the last at the tip).
+  function reachAt(weapon, alongMm, voxelMm) {
+    const zones = zonesOf(weapon);
+    if (!zones) return reachOf(weapon ? weapon.half_thickness_mm : 0, voxelMm);
+    let z = zones.find((q) => q.from_mm <= alongMm && alongMm < q.to_mm);
+    if (!z) z = alongMm < zones[0].from_mm ? zones[0] : zones[zones.length - 1];
+    return reachOf(z.half_thickness_mm, voxelMm);
+  }
+  // A reach's largest and smallest distance.
+  const most = (reach) => (typeof reach === "number" ? reach : reach.max);
+  const least = (reach) => (typeof reach === "number" ? reach : reach.min);
+  // Whether the segment a→b (a weapon, base to tip) is within its reach of
+  // any of `points`: a profile's zones each over its own stretch.
+  function nearR(a, b, points, reach) {
+    if (typeof reach === "number") return near(a, b, points, reach);
+    for (const z of reach.zones) {
+      if (near(z.from === 0 ? a : mix(a, b, z.from), z.to === 1 ? b : mix(a, b, z.to), points, z.r)) return true;
     }
-    return ((voxelMm / 2 + half) * Math.sqrt(3)) / 1000;
+    return false;
   }
 
   // Whether `blade` is within `reach` (metres, from `reach`) of any of
   // `targetPoints`, the flat world positions of the target's voxel centres
   // this frame.
-  const touches = (blade, targetPoints, reach) => near(blade.base, blade.tip, targetPoints, reach);
+  const touches = (blade, targetPoints, reach) => nearR(blade.base, blade.tip, targetPoints, reach);
 
   const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   // How many even steps take the blade from `from` to `to` without either
   // end moving more than `step`.
   const steps = (from, to, step) =>
-    Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(Math.max(dist(from.base, to.base), dist(from.tip, to.tip)) / Math.max(step, 1e-6))));
+    Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(Math.max(dist(from.base, to.base), dist(from.tip, to.tip)) / Math.max(least(step), 1e-6))));
 
   // The first point between last frame's blade `from` and this frame's
   // `to`, as a fraction (0..1] of the way, at which the blade touches the
@@ -83,7 +112,7 @@ window.Cut = (() => {
     const n = steps(from, to, reach);
     for (let i = 1; i <= n; i++) {
       const f = i / n;
-      if (near(mix(from.base, to.base, f), mix(from.tip, to.tip, f), targetPoints, reach)) return f;
+      if (nearR(mix(from.base, to.base, f), mix(from.tip, to.tip, f), targetPoints, reach)) return f;
     }
     return -1;
   }
@@ -108,7 +137,8 @@ window.Cut = (() => {
     if (!body.scratch || body.scratch.met.length < n) {
       body.scratch = { met: new Int32Array(n), near: new Float64Array(n), candidates: new Int32Array(n), round: 0 };
     }
-    const sc = body.scratch, met = sc.met, near2 = sc.near, cand = sc.candidates, round = ++sc.round, r2 = reach * reach;
+    const sc = body.scratch, met = sc.met, near2 = sc.near, cand = sc.candidates, round = ++sc.round;
+    const zoned = typeof reach !== "number", r2 = zoned ? 0 : reach * reach, grow = most(reach);
     const hits = [], now = [];
     // tests the blade a→b against the candidates `cand[0..count)`; the ones
     // met are added to `hits`, nearest first
@@ -119,6 +149,19 @@ window.Cut = (() => {
         const i = cand[c];
         if (met[i] === round) continue;
         const qx = world[3 * i] - a[0], qy = world[3 * i + 1] - a[1], qz = world[3 * i + 2] - a[2];
+        if (zoned) {
+          // each zone over its stretch of the weapon: met by any, ordered
+          // by how far inside its zone's reach (d² / r²)
+          let best = Infinity;
+          const t0 = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+          for (const z of reach.zones) {
+            const t = t0 < z.from ? z.from : t0 > z.to ? z.to : t0;
+            const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, k = (ex * ex + ey * ey + ez * ez) / (z.r * z.r);
+            if (k < best) best = k;
+          }
+          if (best < 1) { met[i] = round; near2[i] = best; now.push(i); }
+          continue;
+        }
         let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, d2 = ex * ex + ey * ey + ez * ez;
@@ -135,7 +178,7 @@ window.Cut = (() => {
         if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
         if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
       }
-      x0 -= reach; y0 -= reach; z0 -= reach; x1 += reach; y1 += reach; z1 += reach;
+      x0 -= grow; y0 -= grow; z0 -= grow; x1 += grow; y1 += grow; z1 += grow;
       let count = 0;
       for (let i = 0; i < n; i++) {
         const x = world[3 * i], y = world[3 * i + 1], z = world[3 * i + 2];
@@ -158,7 +201,8 @@ window.Cut = (() => {
     return { hits: out, first: out.length ? out[0] : -1, firstAt };
   }
 
-  // A weapon's head, for the preview of a blunt blow: its last zone (from
+  // A weapon's head, for the reticle (a blunt head's blow is previewed as
+  // it lands, `landing`, and drawn as a disc of its size): its last zone (from
   // `from_mm` to `to_mm` along the weapon, from the base) as fractions of
   // base→tip, and its `radius` (metres): the zone's half thickness and half
   // a voxel. Null for a row without zones or with no length.
@@ -173,23 +217,24 @@ window.Cut = (() => {
     };
   }
 
-  // What a blunt head (`head`, from `head`) would meet swinging along
-  // `samples` (as `preview` takes them): where the head segment first
-  // comes within its radius of the placed `body` (the blow lands there:
-  // `firstAt`, as `preview` counts it), the voxels within that radius of
-  // the head segment at that instant, nearest first, at most `cap`, as
-  // `hits` (`first` hits[0]); none (first −1, firstAt Infinity) when the
-  // head passes the body by.
-  function headPreview(samples, body, h, cap = PREVIEW_CAP) {
-    const none = { hits: new Uint32Array(0), first: -1, firstAt: Infinity };
-    if (!h || !samples.length) return none;
-    const seg = (s) => ({ base: mix(s.base, s.tip, h.from), tip: mix(s.base, s.tip, h.to) });
-    const heads = samples.map(seg);
-    const at = preview(heads, body, h.radius, 1).firstAt;
-    if (at === Infinity) return none;
-    const k = Math.min(heads.length - 1, Math.floor(at)), f = at - k, next = heads[Math.min(heads.length - 1, k + 1)];
-    const landed = { base: mix(heads[k].base, next.base, f), tip: mix(heads[k].tip, next.tip, f) };
-    const m = preview([landed], body, h.radius, cap);
+  // What a blow that lands would meet (a blunt weapon: it stops where it
+  // lands, it does not cut on): where the weapon moving along `samples`
+  // first comes within its reach (`reach`, zone by zone) of the placed
+  // `body` (`firstAt`, as `preview` counts it; that is where the contact
+  // test fires), and the voxels within that reach of the weapon at that
+  // instant, nearest first, at most `cap` (`hits`, `first` hits[0]): the
+  // head's, and the haft's if it is the haft that lands. None (first −1,
+  // firstAt Infinity) when it passes the body by.
+  const NONE = { hits: new Uint32Array(0), first: -1, firstAt: Infinity };
+  const LANDED = [{ base: [0, 0, 0], tip: [0, 0, 0] }];
+  function landing(samples, body, reach, cap = PREVIEW_CAP) {
+    if (!samples.length) return NONE;
+    const at = preview(samples, body, reach, 1).firstAt;
+    if (at === Infinity) return NONE;
+    const k = Math.min(samples.length - 1, Math.floor(at)), f = at - k, a = samples[k], b = samples[Math.min(samples.length - 1, k + 1)];
+    const l = LANDED[0];
+    for (let i = 0; i < 3; i++) { l.base[i] = a.base[i] + (b.base[i] - a.base[i]) * f; l.tip[i] = a.tip[i] + (b.tip[i] - a.tip[i]) * f; }
+    const m = preview(LANDED, body, reach, cap);
     return { hits: m.hits, first: m.first, firstAt: m.hits.length ? at : Infinity };
   }
 
@@ -219,21 +264,24 @@ window.Cut = (() => {
   // the way from base to tip, or null when it meets none.
   function contactSpan(blade, world, count, reach) {
     const a = blade.base, b = blade.tip, dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
-    const len2 = dx * dx + dy * dy + dz * dz, r2 = reach * reach;
-    const x0 = Math.min(a[0], b[0]) - reach, x1 = Math.max(a[0], b[0]) + reach;
-    const y0 = Math.min(a[1], b[1]) - reach, y1 = Math.max(a[1], b[1]) + reach;
-    const z0 = Math.min(a[2], b[2]) - reach, z1 = Math.max(a[2], b[2]) + reach;
+    const zones = typeof reach === "number" ? [{ from: 0, to: 1, r: reach }] : reach.zones, g = most(reach);
+    const len2 = dx * dx + dy * dy + dz * dz;
+    const x0 = Math.min(a[0], b[0]) - g, x1 = Math.max(a[0], b[0]) + g;
+    const y0 = Math.min(a[1], b[1]) - g, y1 = Math.max(a[1], b[1]) + g;
+    const z0 = Math.min(a[2], b[2]) - g, z1 = Math.max(a[2], b[2]) + g;
     let t0 = Infinity, t1 = -Infinity;
     for (let i = 0; i < count; i++) {
       const px = world[3 * i], py = world[3 * i + 1], pz = world[3 * i + 2];
       if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) continue;
       const qx = px - a[0], qy = py - a[1], qz = pz - a[2];
-      let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz;
-      if (ex * ex + ey * ey + ez * ez >= r2) continue;
-      if (t < t0) t0 = t;
-      if (t > t1) t1 = t;
+      const tt = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+      for (const z of zones) {
+        const t = tt < z.from ? z.from : tt > z.to ? z.to : tt;
+        const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz;
+        if (ex * ex + ey * ey + ez * ez >= z.r * z.r) continue;
+        if (t < t0) t0 = t;
+        if (t > t1) t1 = t;
+      }
     }
     return t1 < 0 ? null : { t0, t1 };
   }
@@ -250,10 +298,10 @@ window.Cut = (() => {
       if (p[k] > hi[k]) hi[k] = p[k];
     }
     for (const b of bodies) {
-      const c = b.centre, g = b.radius + reach;
+      const c = b.centre, g = b.radius + most(reach);
       if (c[0] < lo[0] - g || c[0] > hi[0] + g || c[1] < lo[1] - g || c[1] > hi[1] + g || c[2] < lo[2] - g || c[2] > hi[2] + g) continue;
       const d = pathDistance(samples, b.centre) - b.radius;
-      if (d < reach) near.push({ b, d });
+      if (d < most(reach)) near.push({ b, d });
     }
     near.sort((p, q) => p.d - q.d);
     return near.slice(0, max).map((x) => x.b);
@@ -417,7 +465,7 @@ window.Cut = (() => {
       const p = pointOf(h.change);
       let reached = false;
       if (p) {
-        for (let i = h.checked; i < q.trail.length && !reached; i++) reached = near(q.trail[i][0], q.trail[i][1], p, reach);
+        for (let i = h.checked; i < q.trail.length && !reached; i++) reached = nearR(q.trail[i][0], q.trail[i][1], p, reach);
         h.checked = q.trail.length;
       }
       (reached ? out : keep).push(reached ? h.change : h);
@@ -495,7 +543,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, head, headPreview, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

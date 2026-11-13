@@ -13,7 +13,7 @@ window.Hud = (() => {
   const NEAR_W = 0.05; // clip w below this (metres in front of the eye) is behind or at the camera
   const RING_UNDER = 24; // px: a path shorter than this is drawn as a ring (a stab, a lunge)
   const RING_RADIUS = 7, DOT_RADIUS = 2, CONTACT_RADIUS = 6;
-  const HEAD_MIN = 3; // px: the smallest head disc drawn
+  const HEAD_MIN = 3, HEAD_MAX = 28; // px: the smallest and largest head disc drawn
   const PATH = "rgba(255, 244, 214, 0.9)", OUTLINE = "rgba(0, 0, 0, 0.75)";
   const CONTACT = "rgba(255, 196, 120, 1)";
   const OUT_OF_REACH = { alpha: 0.45, dash: [5, 6] }; // the path when it meets nothing
@@ -53,8 +53,12 @@ window.Hud = (() => {
   // projections of `p` and of a point `radius` above it); 0 when `p` is
   // behind the camera.
   function discRadius(p, radius, viewProj, width, height) {
-    const a = project(p, viewProj, width, height), b = project([p[0], p[1] + radius, p[2]], viewProj, width, height);
-    return a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+    const m = viewProj;
+    const w0 = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15], w1 = w0 + m[7] * radius;
+    if (!(w0 > NEAR_W) || !(w1 > NEAR_W)) return 0;
+    const x0 = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], y0 = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+    const x1 = x0 + m[4] * radius, y1 = y0 + m[5] * radius;
+    return Math.hypot((x1 / w1 - x0 / w0) * width / 2, (y1 / w1 - y0 / w0) * height / 2);
   }
 
   // The limbs, each from its highest part down (anatomy ids), and the
@@ -144,10 +148,10 @@ window.Hud = (() => {
   // and the condition `lines` at the top left (nothing when empty). With a
   // held attack's `charge` (0..1, else null or missing), the path looks as
   // `chargeLook` says and the charge meter rings the centre dot. With
-  // `head` (pixels: the radius of a blunt weapon's head, or null or
-  // missing), a line path ends in a filled disc of that radius (at least
-  // HEAD_MIN px), dimmed with the path when out of reach; a ring path (a
-  // thrust) stays a ring.
+  // `head` ({ x, y } the blunt weapon's head's middle where the path ends,
+  // pixels, and r its radius there; or null or missing), a line path ends
+  // in a filled disc there of that radius (HEAD_MIN..HEAD_MAX px), dimmed
+  // with the path when out of reach; a ring path (a thrust) stays a ring.
   function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null }) {
     const look = chargeLook(charge);
     ctx.clearRect(0, 0, width, height);
@@ -168,10 +172,9 @@ window.Hud = (() => {
       if (look) stroke(ctx, look.width, look.color);
       else stroke(ctx, PATH_WIDTH);
       ctx.setLineDash([]);
-      if (line && head > 0) {
-        const end = points[points.length - 1];
+      if (line && head && head.r > 0) {
         ctx.beginPath();
-        ctx.arc(end.x, end.y, Math.max(HEAD_MIN, head), 0, 2 * Math.PI);
+        ctx.arc(head.x, head.y, Math.min(HEAD_MAX, Math.max(HEAD_MIN, head.r)), 0, 2 * Math.PI);
         ctx.fillStyle = look ? look.color : PATH;
         ctx.fill();
         ctx.strokeStyle = OUTLINE;

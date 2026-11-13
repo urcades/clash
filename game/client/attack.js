@@ -252,8 +252,15 @@ window.Attack = (() => {
   const spanOf = (swing) => {
     const kind = swing.kind in SPANS ? swing.kind : "light";
     const span = SPANS[kind][swing.variant] || null, k = swing.followScale;
-    return span && span.follow && Number.isFinite(k) && k !== 1 ? { ...span, follow: span.follow * k } : span;
+    if (!(span && span.follow && Number.isFinite(k) && k !== 1)) return span;
+    // made once per span and scale (not per frame)
+    let by = SCALED.get(span);
+    if (!by) SCALED.set(span, (by = new Map()));
+    let out = by.get(k);
+    if (!out) by.set(k, (out = { ...span, follow: span.follow * k }));
+    return out;
   };
+  const SCALED = new Map();
 
   // A heavy blunt blow carries further: the follow-through of a swing with
   // a weapon whose last zone (its head) is blunt is this much longer.

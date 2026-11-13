@@ -118,9 +118,11 @@ test("stage_times_come_from_the_weapon", () => {
     assert.deepEqual([swing.windup, swing.active, swing.recover], [def.windup_ms, def.active_ms, def.recover_ms], `${id} ${kind}`);
     assert.equal(Attack.activeEnd(swing), swing.t0 + def.windup_ms + def.active_ms);
   }
-  // longer rows, a longer swing: the mace's heavy against the sword's
-  const mace = ARMS.attacks["mace/heavy"], sword = ARMS.attacks["broadsword/heavy"];
-  if (mace.active_ms > sword.active_ms) assert.ok(swingOf("mace", "heavy", "slash").active > swingOf("broadsword", "heavy", "slash").active);
+  // longer rows, a longer swing: rows made here, the mace's active stage
+  // 60 ms longer than the sword's
+  const rows = (id, active) => ({ ...ARMS, attacks: { ...ARMS.attacks, [`${id}/heavy`]: { ...ARMS.attacks["broadsword/heavy"], active_ms: active } } });
+  const long = Weapons.swingFor(rows("mace", 260), holds("mace"), 1, "heavy"), short = Weapons.swingFor(rows("broadsword", 200), holds("broadsword"), 1, "heavy");
+  assert.ok(Attack.start(long.def, "heavy", "slash", 0).active > Attack.start(short.def, "heavy", "slash", 0).active);
   // the same keyed arm, its own timing: halfway through each one's active
   // stage the hand is in the same place
   for (const variant of VARIANTS) {
@@ -128,8 +130,11 @@ test("stage_times_come_from_the_weapon", () => {
     const hm = handAt(m, m.t0 + m.windup + m.active / 2), hs = handAt(s, s.t0 + s.windup + s.active / 2);
     assert.ok(dist(hm, hs) < 1e-9, `${variant}: the hand path is the sword's`);
   }
-  // the carried pose is the same guard
-  assert.deepEqual(Attack.apply(rig, copy(base), null, 0), Attack.apply(rig, copy(base), null, 0));
+  // the carried pose is the same guard: a mace's and a morning star's (no
+  // swing, the weapon held) are the sword's
+  const guard = (id) => Attack.apply(rig, copy(base), null, 0, ARMS.weapons[id]);
+  for (const id of ["mace", "morning-star"]) assert.deepEqual(guard(id), guard("broadsword"), id);
+  assert.deepEqual(guard("broadsword"), Attack.apply(rig, copy(base), null, 0), "and the one with no weapon given");
 });
 
 test("a_blunt_heavy_follows_through_further", () => {
@@ -173,7 +178,7 @@ test("a_dagger_swing_reaches_less_far_than_a_sword_swing", () => {
 });
 
 test("the_head_is_what_is_previewed_for_a_blunt_weapon", () => {
-  const mace = ARMS.weapons.mace, h = Cut.head(mace, VOXEL), v = VOXEL / 1000;
+  const mace = ARMS.weapons.mace, h = Cut.head(mace, VOXEL), v = VOXEL / 1000, reach = Cut.reach(mace, VOXEL);
   assert.equal(h.contact, "blunt");
   assert.ok(Math.abs(h.from - 520 / 700) < 1e-12 && h.to === 1);
   assert.ok(Math.abs(h.radius - (55 + VOXEL / 2) / 1000) < 1e-12);
@@ -186,32 +191,76 @@ test("the_head_is_what_is_previewed_for_a_blunt_weapon", () => {
   const body = { count: pts.length / 3, world: Float64Array.from(pts) };
   const samples = [];
   for (let i = 0; i <= 10; i++) { const z = -0.4 + (0.8 * i) / 10; samples.push({ base: [0, 0, z], tip: [0.7, 0, z] }); }
-  const m = Cut.headPreview(samples, body, h);
+  const m = Cut.landing(samples, body, reach);
   assert.ok(m.hits.length > 0 && m.first === m.hits[0]);
-  // where it lands: the face it meets, within the head's radius of the
-  // head as it is then; nothing by the haft, nothing deep in the block
-  const head0 = 0.7 * h.from;
+  // where it lands: the face it meets, each voxel within its zone's reach
+  // of the weapon as it is then, nothing deep in the block; the head's
+  // reach is the thicker, so its voxels lead
+  const zoneR = (x) => (x / 0.7 >= 520 / 700 ? reach.zones[1].r : reach.zones[0].r);
   for (const i of m.hits) {
     const [x, , z] = [pts[3 * i], pts[3 * i + 1], pts[3 * i + 2]];
-    assert.ok(x > head0 - h.radius - 1e-9, `voxel at x ${x.toFixed(2)} is by the haft`);
-    assert.ok(z < 2 * h.radius + v, `voxel at depth ${z.toFixed(2)} is past where the head lands`);
+    assert.ok(z < 2 * reach.max + v, `voxel at depth ${z.toFixed(2)} is past where the mace lands`);
+    assert.ok(x <= 0.7 + zoneR(0.7), `voxel at x ${x.toFixed(2)} is past the tip`);
   }
+  assert.ok(pts[3 * m.first] >= 0.7 * h.from - h.radius, "the head meets first");
+  // the contact test fires at the same instant the preview lands
+  let fired = -1;
+  for (let k = 1; k < samples.length && fired < 0; k++) {
+    const f = Cut.firstTouch(samples[k - 1], samples[k], body.world, reach);
+    if (f >= 0) fired = k - 1 + f;
+  }
+  assert.ok(Math.abs(fired - m.firstAt) < 1e-9, `the trigger at ${fired}, the preview at ${m.firstAt}`);
   // the edge's preview of the same swing cuts all along the weapon, deep
-  const edge = Cut.preview(samples, body, Cut.reach(mace, VOXEL));
+  const edge = Cut.preview(samples, body, reach);
   assert.ok(edge.hits.length > m.hits.length);
-  assert.ok([...edge.hits].some((i) => pts[3 * i] < head0 - h.radius - 0.05));
-  // the head lands where the haft has not yet met anything... and with the
-  // block only under the haft, the head meets nothing
-  const low = { count: 0, world: new Float64Array(0) };
+  // a block only under the haft: the haft lands, it is previewed AND the
+  // contact test fires (the reticle and the trigger agree)
   const under = [];
   for (let i = 0; i < pts.length; i += 3) if (pts[i] < 0.3) under.push(pts[i], pts[i + 1], pts[i + 2]);
-  low.world = Float64Array.from(under); low.count = under.length / 3;
-  const miss = Cut.headPreview(samples, low, h);
-  assert.equal(miss.hits.length, 0);
-  assert.equal(miss.first, -1);
-  assert.equal(miss.firstAt, Infinity);
+  const low = { count: under.length / 3, world: Float64Array.from(under) };
+  const haft = Cut.landing(samples, low, reach);
+  assert.ok(haft.hits.length > 0 && Number.isFinite(haft.firstAt), "the haft's blow is previewed");
+  let haftFired = -1;
+  for (let k = 1; k < samples.length && haftFired < 0; k++) {
+    const f = Cut.firstTouch(samples[k - 1], samples[k], low.world, reach);
+    if (f >= 0) haftFired = k - 1 + f;
+  }
+  assert.ok(Math.abs(haftFired - haft.firstAt) < 1e-9, "and it triggers there");
+  // the haft's reach is its own: a voxel just inside the head's reach of
+  // the haft, but outside the haft's, is not met
+  const r0 = reach.zones[0].r, r1 = reach.zones[1].r, gap = (r0 + r1) / 2;
+  const lone = { count: 1, world: Float64Array.from([0.2, 0, gap]) };
+  assert.equal(Cut.landing([{ base: [0, 0, 0], tip: [0.7, 0, 0] }], lone, reach).hits.length, 0);
+  assert.equal(Cut.firstTouch(null, { base: [0, 0, 0], tip: [0.7, 0, 0] }, lone.world, reach), -1);
+  const atHead = { count: 1, world: Float64Array.from([0.65, 0, gap]) };
+  assert.equal(Cut.landing([{ base: [0, 0, 0], tip: [0.7, 0, 0] }], atHead, reach).hits.length, 1);
+  assert.equal(Cut.firstTouch(null, { base: [0, 0, 0], tip: [0.7, 0, 0] }, atHead.world, reach), 1);
   // the cap holds
-  assert.ok(Cut.headPreview(samples, body, h, 5).hits.length <= 5);
+  assert.ok(Cut.landing(samples, body, reach, 5).hits.length <= 5);
+});
+
+test("the_swords_contact_is_unchanged", () => {
+  // recorded with the commit before zone-aware reach (scratch contact.mjs
+  // on HEAD 6cf7a34): the sword's reach, preview, triggers, contact span
+  // and nearby bodies for a fixed scene
+  const want = JSON.parse(fs.readFileSync(new URL("./fixtures/sword-contact.json", import.meta.url), "utf8"));
+  const SWORD = ARMS.weapons.broadsword, PLAIN = { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2, contact_area: 45 };
+  const v = 0.02, pts = [];
+  for (let x = 0.3; x <= 0.7 + 1e-9; x += v) for (let y = 0.9; y <= 1.3 + 1e-9; y += v) for (let z = 0.1; z <= 0.3 + 1e-9; z += v) pts.push(x, y, z);
+  const body = { count: pts.length / 3, world: Float64Array.from(pts) };
+  const samples = [];
+  for (let i = 0; i <= 12; i++) { const a = -0.6 + (1.4 * i) / 12; samples.push({ base: [0.1, 1.1, 0.2 + 0 * a], tip: [0.1 + 0.9 * Math.cos(a), 1.1 + 0.9 * Math.sin(a), 0.2] }); }
+  const reach = Cut.reach(SWORD, 20);
+  assert.equal(reach, want.reach);
+  assert.equal(Cut.reach(PLAIN, 20), want.plain);
+  const p = Cut.preview(samples, body, reach);
+  assert.deepEqual(Array.from(p.hits), want.hits);
+  assert.equal(p.firstAt, want.firstAt);
+  const touch = [];
+  for (let i = 1; i < samples.length; i++) touch.push(Cut.firstTouch(samples[i - 1], samples[i], body.world, reach));
+  assert.deepEqual(touch, want.touch);
+  assert.deepEqual(Cut.contactSpan(samples[6], body.world, body.count, reach), want.span);
+  assert.deepEqual(Cut.nearby(samples, [{ id: 1, centre: [0.5, 1.1, 0.2], radius: 0.3 }, { id: 2, centre: [3, 1, 3], radius: 0.3 }], reach).map((b) => b.id), want.near);
 });
 
 test("the_reticle_ends_in_the_head", () => {
@@ -220,6 +269,8 @@ test("the_reticle_ends_in_the_head", () => {
   // a head 6 cm across at 2 m: the disc's radius in pixels shrinks with distance
   const near = Hud.discRadius([0, 0, -2], 0.06, viewProj, W, H), far = Hud.discRadius([0, 0, -4], 0.06, viewProj, W, H);
   assert.ok(near > 0 && Math.abs(near / far - 2) < 0.01, `${near} at 2 m, ${far} at 4 m`);
+  const a = Hud.project([0, 0, -2], viewProj, W, H), b = Hud.project([0, 0.06, -2], viewProj, W, H);
+  assert.ok(Math.abs(near - Math.hypot(b.x - a.x, b.y - a.y)) < 1e-9, "as the two projections have it");
   assert.equal(Hud.discRadius([0, 0, 2], 0.06, viewProj, W, H), 0, "behind the camera");
   const recorder = () => {
     const calls = [];
@@ -235,21 +286,27 @@ test("the_reticle_ends_in_the_head", () => {
   const path = [{ x: 100, y: 200 }, { x: 200, y: 210 }, { x: 300, y: 200 }];
   const arcsAt = (calls, x, y) => calls.filter((c) => c[0] === "arc" && c[1] === x && c[2] === y);
   const filledAfter = (calls, arc) => calls.slice(calls.indexOf(arc)).findIndex((c) => c[0] === "fill") >= 0;
-  // a line path ends in a filled disc of the head's radius
+  // a line path's disc is filled, on the head's middle, at the head's radius
   const ctx = recorder();
-  Hud.draw(ctx, { width: W, height: H, points: path, lines: [], reach: true, contact: null, head: 12 });
-  const disc = arcsAt(ctx.calls, 300, 200);
+  Hud.draw(ctx, { width: W, height: H, points: path, lines: [], reach: true, contact: null, head: { x: 290, y: 204, r: 12 } });
+  const disc = arcsAt(ctx.calls, 290, 204);
   assert.equal(disc.length, 1);
   assert.equal(disc[0][3], 12);
   assert.ok(filledAfter(ctx.calls, disc[0]));
+  // capped at 28 px, at least 3
+  const big = recorder();
+  Hud.draw(big, { width: W, height: H, points: path, lines: [], reach: true, contact: null, head: { x: 290, y: 204, r: 90 } });
+  assert.equal(arcsAt(big.calls, 290, 204)[0][3], 28);
+  const small = recorder();
+  Hud.draw(small, { width: W, height: H, points: path, lines: [], reach: true, contact: null, head: { x: 290, y: 204, r: 1 } });
+  assert.equal(arcsAt(small.calls, 290, 204)[0][3], 3);
   // no head (the sword): no disc
   const plain = recorder();
   Hud.draw(plain, { width: W, height: H, points: path, lines: [], reach: true, contact: null });
-  assert.equal(arcsAt(plain.calls, 300, 200).length, 0);
-  // a thrust's short path stays the ring
+  assert.equal(arcsAt(plain.calls, 290, 204).length, 0);
+  // a thrust's short path stays the ring, with no disc
   const ring = recorder();
-  Hud.draw(ring, { width: W, height: H, points: [{ x: 300, y: 200 }, { x: 305, y: 202 }], lines: [], reach: true, contact: null, head: 12 });
-  const r = arcsAt(ring.calls, 305, 202);
-  assert.equal(r.length, 1);
-  assert.notEqual(r[0][3], 12);
+  Hud.draw(ring, { width: W, height: H, points: [{ x: 300, y: 200 }, { x: 305, y: 202 }], lines: [], reach: true, contact: null, head: { x: 304, y: 201, r: 12 } });
+  assert.equal(arcsAt(ring.calls, 305, 202).length, 1);
+  assert.equal(arcsAt(ring.calls, 304, 201).length, 0);
 });
