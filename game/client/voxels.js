@@ -116,8 +116,9 @@ window.Voxels = (() => {
       parts[i] = v.part;
       bones[i] = s.bone; bones2[i] = s.bone2; weights[i] = Math.round(s.w * 255);
       positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;
-      // An intact joint never shows its inside, so caps wear skin. Stage 2
-      // (detached parts) will need the real tissue colours on cut surfaces.
+      // A cap has a neighbouring part across the joint, so it never shows its
+      // inside and wears skin. A voxel whose neighbour is gone is open, not a
+      // cap, and shows its own tissue: that is a cut face.
       const rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
       for (let c = 0; c < 3; c++) {
         colors[3 * i + c] = v.state === CRUSHED ? rgb[c] >> 1 : rgb[c];

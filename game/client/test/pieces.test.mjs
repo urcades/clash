@@ -35,11 +35,9 @@ test("sync_reports_removed_ids", () => {
 });
 
 test("transform_is_translation_times_rotation", () => {
-  const h = Math.SQRT1_2;
   const m = Pieces.transform({ at: [1, 2, 3, 0, 0, 0.7071, 0.7071] }, new Float32Array(16));
   const p = Mat.transformPoint(m, [1, 0, 0]);
   assert.ok(Math.abs(p[0] - 1) < 1e-4 && Math.abs(p[1] - 3) < 1e-4 && Math.abs(p[2] - 3) < 1e-4, String(p));
-  assert.ok(h > 0);
 });
 
 test("a_fresh_piece_is_drawn_where_it_was_on_the_body", () => {
@@ -65,4 +63,30 @@ test("the_transform_moves_every_bone", () => {
   for (let b = 0; b < rig.bones.length; b++) {
     for (let k = 0; k < 3; k++) assert.ok(Math.abs(moved[16 * b + 12 + k] - still[16 * b + 12 + k] - [1, 2, 3][k]) < 1e-5);
   }
+});
+
+// --- which voxel sets to free ---
+
+test("sweep_frees_unlisted_old_piece_sets", () => {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map([[1000, entry(1000)]]), 0);
+  const sets = new Map([[1, { madeAt: 0 }], [2, { madeAt: 0 }], [1000, { madeAt: 0 }], [1001, { madeAt: 0 }]]);
+  assert.deepEqual(Pieces.unlisted(state, sets, 10000), [1001]); // never 1 or 2, never a listed piece
+});
+
+test("sweep_spares_a_young_set_not_yet_listed", () => {
+  const state = Pieces.create();
+  const sets = new Map([[1001, { madeAt: 9000 }]]);
+  assert.deepEqual(Pieces.unlisted(state, sets, 10000), []); // voxels may beat their `pieces` line
+  assert.deepEqual(Pieces.unlisted(state, sets, 11000), [1001]); // swept after the grace period
+});
+
+test("sweep_frees_dropped_pieces_at_once", () => {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map([[1000, entry(1000)]]), 0);
+  const gone = Pieces.sync(state, new Map(), 1);
+  assert.deepEqual(gone, [1000]);
+  const sets = new Map([[1000, { madeAt: 0 }]]);
+  assert.deepEqual(Pieces.unlisted(state, sets, 2), [], "a young set is left to the grace period");
+  assert.deepEqual(Pieces.unlisted(state, sets, 5000), [1000]);
 });

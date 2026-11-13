@@ -177,6 +177,15 @@
     for (const set of sets.values()) set.dirty = true;
   }
 
+  function dropSet(id) {
+    sets.delete(id);
+    Render.dropBody(renderer, id);
+  }
+  // Frees the sets of loose bodies that are not (or no longer) pieces.
+  function sweepSets(now) {
+    for (const id of Pieces.unlisted(pieces, sets, now)) dropSet(id);
+  }
+
   let net = null;
   const panel = Panel.create((text) => net && net.send(text));
   let panelOpen = false;
@@ -200,18 +209,24 @@
       const set = Voxels.create();
       for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
       set.dirty = true; // an empty snapshot still replaces what was drawn
+      set.madeAt = performance.now();
       sets.set(msg.body, set);
     },
     changes(msg) {
-      if (!sets.has(msg.body)) sets.set(msg.body, Voxels.create()); // a new body's voxels arrive as changes
+      if (!sets.has(msg.body)) {
+        if (msg.body < Pieces.FIRST_LOOSE) return; // its snapshot will carry these
+        // a piece's voxels arrive as changes, perhaps before its `pieces` line
+        const set = Voxels.create();
+        set.madeAt = performance.now();
+        sets.set(msg.body, set);
+      }
       if (msg.body === CLONE && cut) Cut.hold(cut.q, msg.changes); // revealed with the blade
       else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
-      for (const id of Pieces.sync(pieces, msg.pieces, performance.now())) {
-        sets.delete(id);
-        Render.dropBody(renderer, id);
-      }
+      const now = performance.now();
+      for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
+      sweepSets(now);
     },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
@@ -645,6 +660,7 @@
     stepSwing(now); // a press let go within the frame is a click
     if (swordDirty) buildSword();
 
+    sweepSets(now);
     if (origins !== undefined) {
       for (const [id, set] of sets) {
         if (!set.dirty) continue;

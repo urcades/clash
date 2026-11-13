@@ -5,6 +5,11 @@
 // moment of the cut. A piece's voxels keep the part indices and cells they
 // had on the body, so it is drawn with the bones of its frozen pose, each
 // moved by the piece's own transform. Pieces do not move yet.
+//
+// Convention: a point's world position on a piece is R(quat) · p_frozen + pos,
+// where p_frozen is that point's WORLD position under the frozen pose. So `at`
+// is a rigid transform of the world applied after the frozen pose, and the
+// identity for a fresh piece.
 window.Pieces = (() => {
   const create = () => ({ pieces: new Map() });
 
@@ -26,6 +31,21 @@ window.Pieces = (() => {
       state.pieces.set(id, rec);
     }
     return gone;
+  }
+
+  const FIRST_LOOSE = 1000; // ids below are the player, the clone and the like
+  const GRACE_MS = 2000; // a piece's voxels may arrive before its `pieces` line
+
+  // Ids of the voxel sets to free: loose-body ids (>= 1000) that are not in
+  // `state` and whose set (`madeAt`, ms) is at least GRACE_MS old. `sets` is
+  // a Map of id to set.
+  function unlisted(state, sets, now) {
+    const out = [];
+    for (const [id, set] of sets) {
+      if (id < FIRST_LOOSE || state.pieces.has(id)) continue;
+      if (now - (set.madeAt || 0) >= GRACE_MS) out.push(id);
+    }
+    return out;
   }
 
   const list = (state) => Array.from(state.pieces.values());
@@ -75,5 +95,5 @@ window.Pieces = (() => {
     return out;
   }
 
-  return { create, sync, list, transform, pose, bones };
+  return { create, sync, unlisted, FIRST_LOOSE, list, transform, pose, bones };
 })();
