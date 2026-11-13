@@ -9,8 +9,8 @@ use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
 use crate::anatomy::{self, PARTS};
 use crate::schema::RACK_PLACES;
 use crate::schema::{
-    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, ItemId, ItemRow, PartIx, PieceRow,
-    Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState,
+    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, ItemId, ItemRow, Kind, PartIx,
+    PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState,
 };
 use crate::{paint, strike, voxels, wounds};
 
@@ -137,14 +137,163 @@ impl std::fmt::Display for NoIdsLeft {
 
 impl std::error::Error for NoIdsLeft {}
 
+/// The identity transform a new item body starts with, until the browser
+/// reports where it came to rest.
+pub const STILL: [i32; 7] = [0, 0, 0, 0, 0, 0, 10000];
+
+/// Is `weapon` held in both hands (its row says `hands: 2`), read with
+/// this transaction's writes. A weapon with no row counts as one-handed.
+fn two_handed(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<bool> {
+    Ok(tx
+        .weapons
+        .get(&weapon.to_string())?
+        .is_some_and(|w| w.hands >= 2))
+}
+
+/// The `holds` keys an item of `weapon` at `place` fills: one hand for a
+/// one-handed weapon held, both for a two-handed one held (its place is
+/// `Held { hand: RIGHT }`) and for one worn, none elsewhere.
+fn hands_at(tx: &ArenaWrite<'_>, weapon: &str, place: &Place) -> fold3::Result<Vec<(BodyId, u8)>> {
+    Ok(match *place {
+        Place::Held { body, hand } => {
+            if two_handed(tx, weapon)? {
+                vec![(body, LEFT), (body, RIGHT)]
+            } else {
+                vec![(body, hand)]
+            }
+        }
+        Place::Worn { body } => vec![(body, LEFT), (body, RIGHT)],
+        Place::Rack(_) | Place::Floor(_) => Vec::new(),
+    })
+}
+
+/// Move item `item` to `to`, writing its `items` row and the `holds` rows
+/// together, read with this transaction's writes: the rows of the body it
+/// was on that still hold it and that `to` does not fill are removed, the
+/// rows `to` fills are written over whatever they hold. A two-handed
+/// weapon held is always at `Held { hand: RIGHT }` with both hands' rows;
+/// worn, both hands' rows. A row already right is not written again, and
+/// no row is removed and written again. An item with no row is left
+/// alone. The caller frees the hands `to` fills first, or moves what they
+/// held afterwards (its rows are then no longer its own, so they stay).
+pub(crate) fn move_item(tx: &mut ArenaWrite<'_>, item: ItemId, to: Place) -> fold3::Result<()> {
+    let Some(row) = tx.items.get(&item)? else {
+        return Ok(());
+    };
+    let to = match to {
+        Place::Held { body, .. } if two_handed(tx, &row.weapon)? => {
+            Place::Held { body, hand: RIGHT }
+        }
+        to => to,
+    };
+    let fills = hands_at(tx, &row.weapon, &to)?;
+    if let Place::Held { body, .. } | Place::Worn { body } = row.at {
+        for key in [(body, LEFT), (body, RIGHT)] {
+            if !fills.contains(&key) && tx.holds.get(&key)? == Some(item) {
+                tx.holds.remove(&key)?;
+            }
+        }
+    }
+    for key in fills {
+        if tx.holds.get(&key)? != Some(item) {
+            tx.holds.upsert(key, item)?;
+        }
+    }
+    if row.at != to {
+        tx.items.upsert(item, ItemRow { at: to, ..row })?;
+    }
+    Ok(())
+}
+
+/// Put item `item` on the floor: a new item body (`PieceRow` of kind
+/// `Item` naming its weapon, cut from `origin`, born `now_ms`, no voxels,
+/// at [`STILL`] until the browser reports its rest, moving at `vel`) and
+/// the item moved there with [`move_item`]. Returns the new body's id.
+pub(crate) fn put_on_floor(
+    tx: &mut ArenaWrite<'_>,
+    item: ItemId,
+    origin: BodyId,
+    now_ms: u64,
+    vel: [i32; 6],
+) -> fold3::Result<BodyId> {
+    let weapon = tx.items.get(&item)?.map(|i| i.weapon).unwrap_or_default();
+    let id = new_body(tx)?;
+    tx.pieces.upsert(
+        id,
+        PieceRow {
+            kind: Kind::Item,
+            origin,
+            born_ms: now_ms,
+            item: weapon,
+            frozen: Vec::new(),
+            vel,
+            at: STILL,
+            rested: false,
+        },
+    )?;
+    move_item(tx, item, Place::Floor(id))?;
+    Ok(id)
+}
+
+/// Which rack places hold an item, read with this transaction's writes.
+pub(crate) fn rack_taken(tx: &ArenaWrite<'_>) -> fold3::Result<[bool; RACK_PLACES as usize]> {
+    let mut taken = [false; RACK_PLACES as usize];
+    let ids: Vec<ItemId> = tx
+        .read()
+        .items
+        .iter()
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
+    for item in ids {
+        if let Some(ItemRow {
+            at: Place::Rack(place),
+            ..
+        }) = tx.items.get(&item)?
+            && let Some(t) = taken.get_mut(place as usize)
+        {
+            *t = true;
+        }
+    }
+    Ok(taken)
+}
+
+/// Item `row`'s home rack place, if it has one and nothing lies there
+/// (`taken`, from [`rack_taken`]).
+pub(crate) fn free_home(row: &ItemRow, taken: &[bool; RACK_PLACES as usize]) -> Option<u8> {
+    u8::try_from(row.home)
+        .ok()
+        .filter(|&h| h < RACK_PLACES && !taken[h as usize])
+}
+
 /// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
 /// `elements`, `baseline`, `signal`, `breaks`, `wounds` and `paint_body`. An item
 /// lying there (`Place::Floor(id)`) goes back to its home rack place when
 /// it has one and nothing else is there; otherwise its `items` row goes.
 pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     remove_loose(tx, id)?;
-    let mut lying = None;
-    let mut taken = [false; RACK_PLACES as usize];
+    let Some((item, row)) = item_on_floor(tx, id)? else {
+        return Ok(());
+    };
+    match free_home(&row, &rack_taken(tx)?) {
+        Some(place) => move_item(tx, item, Place::Rack(place)),
+        None => tx.items.remove(&item).map(|_| ()),
+    }
+}
+
+/// The item lying as loose body `id` (`Place::Floor(id)`), if any, read
+/// with this transaction's writes.
+pub(crate) fn item_on_floor(
+    tx: &ArenaWrite<'_>,
+    id: BodyId,
+) -> fold3::Result<Option<(ItemId, ItemRow)>> {
+    item_at(tx, &Place::Floor(id))
+}
+
+/// The item at `place`, if any, read with this transaction's writes.
+pub(crate) fn item_at(
+    tx: &ArenaWrite<'_>,
+    place: &Place,
+) -> fold3::Result<Option<(ItemId, ItemRow)>> {
     // the ids as committed, each read with this transaction's writes
     let ids: Vec<ItemId> = tx
         .read()
@@ -153,39 +302,17 @@ pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
     for item in ids {
-        let Some(row) = tx.items.get(&item)? else {
-            continue;
-        };
-        match row.at {
-            Place::Floor(body) if body == id => lying = Some((item, row.clone())),
-            Place::Rack(place) => {
-                if let Some(t) = taken.get_mut(place as usize) {
-                    *t = true;
-                }
-            }
-            _ => {}
+        if let Some(row) = tx.items.get(&item)?
+            && row.at == *place
+        {
+            return Ok(Some((item, row)));
         }
     }
-    let Some((item, row)) = lying else {
-        return Ok(());
-    };
-    let home = u8::try_from(row.home)
-        .ok()
-        .filter(|&h| h < RACK_PLACES && !taken[h as usize]);
-    match home {
-        Some(place) => tx.items.upsert(
-            item,
-            ItemRow {
-                at: Place::Rack(place),
-                ..row
-            },
-        ),
-        None => tx.items.remove(&item).map(|_| ()),
-    }
+    Ok(None)
 }
 
 /// [`remove_piece`] without touching `items`.
-fn remove_loose(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
+pub(crate) fn remove_loose(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     remove_body(tx, id, &HashSet::new())?;
     if tx.read().pieces.get(&id)?.is_some() {
         tx.pieces.remove(&id)?;
@@ -627,6 +754,83 @@ pub fn export(db: &Db<Arena>, body: BodyId) -> fold3::Result<Option<Json>> {
     })
 }
 
+/// Every item is in exactly one place, as committed (a test check):
+///
+/// - no two items share a place;
+/// - `holds` and `items` agree both ways: an item `Held` in one hand has
+///   that hand's row; a two-handed one is `Held { hand: RIGHT }` with both
+///   hands' rows; one `Worn` has both rows; every row names an item that
+///   says so;
+/// - a rack place holds only the item whose home it is;
+/// - a floor item's body exists, is of kind `Item` and names the same
+///   weapon; every item body has its item.
+///
+/// A weapon with no `weapons` row counts as one-handed.
+#[cfg(test)]
+pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
+    db.read(|r| -> fold3::Result<()> {
+        let items: Vec<(ItemId, ItemRow)> = r.items.iter().collect::<fold3::Result<_>>()?;
+        let holds: Vec<((BodyId, u8), ItemId)> = r.holds.iter().collect::<fold3::Result<_>>()?;
+        let pieces: Vec<(BodyId, PieceRow)> = r.pieces.iter().collect::<fold3::Result<_>>()?;
+        let two = |weapon: &str| -> fold3::Result<bool> {
+            Ok(r.weapons.get(&weapon.to_string())?.is_some_and(|w| w.hands >= 2))
+        };
+        let mut seen = HashSet::new();
+        for (id, row) in &items {
+            assert!(seen.insert(row.at.clone()), "item {id} shares {:?}", row.at);
+            let rows: Vec<(BodyId, u8)> = holds
+                .iter()
+                .filter(|(_, i)| i == id)
+                .map(|(k, _)| *k)
+                .collect();
+            match row.at {
+                Place::Held { body, hand } if two(&row.weapon)? => {
+                    assert_eq!(hand, RIGHT, "two-handed item {id}");
+                    assert_eq!(rows, vec![(body, LEFT), (body, RIGHT)], "item {id}");
+                }
+                Place::Held { body, hand } => assert_eq!(rows, vec![(body, hand)], "item {id}"),
+                Place::Worn { body } => {
+                    assert_eq!(rows, vec![(body, LEFT), (body, RIGHT)], "item {id}")
+                }
+                Place::Rack(p) => {
+                    assert!(p < RACK_PLACES, "item {id}");
+                    assert_eq!(row.home, i32::from(p), "item {id} on another's place");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                Place::Floor(body) => {
+                    let piece = &pieces
+                        .iter()
+                        .find(|(b, _)| *b == body)
+                        .unwrap_or_else(|| panic!("item {id}: no body {body}"))
+                        .1;
+                    assert_eq!(piece.kind, Kind::Item, "item {id}");
+                    assert_eq!(piece.item, row.weapon, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+            }
+        }
+        for ((body, _), id) in &holds {
+            let row = &items
+                .iter()
+                .find(|(i, _)| i == id)
+                .unwrap_or_else(|| panic!("held item {id} has no row"))
+                .1;
+            assert!(
+                matches!(row.at, Place::Held { body: b, .. } | Place::Worn { body: b } if b == *body),
+                "{row:?}"
+            );
+        }
+        for (body, piece) in &pieces {
+            if piece.kind == Kind::Item {
+                let lying = items.iter().filter(|(_, i)| i.at == Place::Floor(*body)).count();
+                assert_eq!(lying, 1, "item body {body}");
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -733,42 +937,6 @@ mod tests {
     fn items_of(db: &Db<Arena>) -> Vec<(ItemId, ItemRow)> {
         db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
-    }
-
-    /// Each item is in exactly one place: a hand matches its `holds` row
-    /// both ways, no two items share a rack place or a floor body, and a
-    /// floor body is an item body.
-    fn each_item_in_one_place(db: &Db<Arena>) {
-        let items = items_of(db);
-        let holds = holds_of(db);
-        let mut seen = HashSet::new();
-        for (id, row) in &items {
-            assert!(seen.insert(row.at.clone()), "item {id} shares {:?}", row.at);
-            match row.at {
-                Place::Held { body, hand } => {
-                    assert!(holds.contains(&((body, hand), *id)), "item {id}")
-                }
-                Place::Rack(p) => assert!(p < RACK_PLACES, "item {id}"),
-                Place::Floor(body) => db.read(|r| {
-                    let piece = r.pieces.get(&body).unwrap().expect("an item body");
-                    assert_eq!(piece.kind, Kind::Item);
-                    assert_eq!(piece.item, row.weapon);
-                }),
-                Place::Worn { .. } => {}
-            }
-        }
-        for ((body, hand), id) in &holds {
-            let row = &items.iter().find(|(i, _)| i == id).expect("held item").1;
-            assert!(
-                row.at
-                    == Place::Held {
-                        body: *body,
-                        hand: *hand
-                    }
-                    || row.at == Place::Worn { body: *body },
-                "{row:?}"
-            );
-        }
     }
 
     fn spawn_items() -> Vec<(ItemId, ItemRow)> {
@@ -903,9 +1071,13 @@ mod tests {
         db.write(|tx| remove_piece(tx, spear)).unwrap();
         assert_eq!(at(&db, 5), None);
         assert_eq!(at(&db, 6), Some(Place::Rack(3)));
-        each_item_in_one_place(&db);
+        // (the dagger on the spear's place is not a state play reaches,
+        // so the full check is not run here)
         // two evictions in one transaction: the second sees the first's
         // return (both would go home to place 1; only one fits)
+        db.write(|tx| tx.items.update(&6, |i| i.at = Place::Rack(4)))
+            .unwrap();
+        each_item_in_one_place(&db);
         let (a, b) = (drop_item(&db, 3), drop_item(&db, 4));
         db.write(|tx| tx.items.update(&4, |i| i.home = 1)).unwrap();
         db.write(|tx| {

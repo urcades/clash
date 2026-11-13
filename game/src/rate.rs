@@ -67,6 +67,18 @@ mod tests {
         assert!(!rate.allow(ms(t1, 900)));
     }
 
+    /// 4 `swap` messages a second; the fifth waits for the next window.
+    #[test]
+    fn four_swaps_a_second() {
+        let t0 = Instant::now();
+        let mut rate = Rate::per_second(crate::rack::SWAPS_PER_SECOND);
+        for at in [0, 250, 500, 999] {
+            assert!(rate.allow(ms(t0, at)), "{at}");
+        }
+        assert!(!rate.allow(ms(t0, 999)));
+        assert!(rate.allow(ms(t0, 1000)));
+    }
+
     /// 5 `stance` messages a second, however they are spread over it.
     #[test]
     fn five_stances_a_second() {

@@ -9,8 +9,8 @@ use fold3::schema::Db;
 use crate::anatomy::{PARTS, TORSO, body_pivot};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
-    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Contact, ItemRow, Kind, Material,
-    PartIx, PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound,
+    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Contact, ItemId, Kind, Material, PartIx,
+    PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
@@ -1993,17 +1993,36 @@ fn start_velocity(blade: V3, left: i64, piece: &[V3], rest: &[V3], knobs: &Sever
     ]
 }
 
-/// Hands that let go: for each hand of a struck body (not the player's:
-/// its sword hand cannot be lost yet) that holds a weapon, if the hand
-/// can no longer grasp (`caps::GRASP_*`, read with this transaction's
-/// writes) or its hand went off with a piece made in this strike (`made`;
-/// the piece holding most of the hand part holds more of it than the body
-/// keeps, by `kept`, so a chip off the hand is not the hand), the `holds`
-/// row is removed and the item goes to the floor (`Place::Floor`) as a new
-/// item body whose `PieceRow.item` is the weapon id: no voxels, the
-/// identity transform until the browser reports its rest, and that
-/// piece's velocity if the hand left, else none. Returns the new items'
-/// ids.
+/// What a struck body's hand did in this strike.
+#[derive(Clone, Copy)]
+struct HandFate {
+    /// It can still grasp (`caps::GRASP_*`, with this transaction's writes).
+    grasps: bool,
+    /// The piece made in this strike that took the hand away, if one did.
+    carrier: Option<BodyId>,
+    /// None of the hand is left on the body (taken now or before).
+    gone: bool,
+}
+
+/// Hands that let go. For each struck body (not the player's: its hands
+/// cannot be lost yet), each item it holds or wears, once however many
+/// hands carry it:
+///
+/// - held (one hand, or both for a two-handed weapon): if any hand that
+///   holds it can no longer grasp or went off with a piece made in this
+///   strike (`made`; the piece holding most of the hand part holds more of
+///   it than the body keeps, by `kept`, so a chip off the hand is not the
+///   hand), it drops: one new item body on the floor
+///   ([`bodies::put_on_floor`]: no voxels, the identity transform until the
+///   browser reports its rest, the velocity of the piece that took a hand
+///   away, else none) and every `holds` row of it goes;
+/// - worn (the gloves): never dropped. They stay worn while either hand is
+///   still on the body; when neither is (both taken, in this strike or
+///   before), they go home to their rack place if it is free, else to the
+///   floor as above.
+///
+/// A hold whose item has no row is stale: it just goes when its hand lets
+/// go. Returns the new item bodies' ids.
 fn release(
     tx: &mut ArenaWrite<'_>,
     req: &Request,
@@ -2019,6 +2038,8 @@ fn release(
             continue;
         }
         let (_, held) = caps::read_in(tx, body)?;
+        // (hand, item) for each hand that holds something, and its fate
+        let mut holding: Vec<(u8, ItemId, HandFate)> = Vec::new();
         for (hand, part, grasp) in [
             (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT),
             (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT),
@@ -2037,47 +2058,66 @@ fn release(
                     carrier = Some((n, *id));
                 }
             }
-            let stays = kept
-                .get(&body)
-                .and_then(|k| k.get(part as usize))
-                .copied()
-                .unwrap_or(0);
-            let carrier = carrier.filter(|&(n, _)| n > stays);
-            if held & (1 << grasp) != 0 && carrier.is_none() {
+            let stays = kept.get(&body).and_then(|k| k.get(part as usize)).copied();
+            let carrier = carrier.filter(|&(n, _)| n > stays.unwrap_or(0));
+            let fate = HandFate {
+                grasps: held & (1 << grasp) != 0,
+                carrier: carrier.map(|(_, id)| id),
+                gone: carrier.is_some() || stays == Some(0),
+            };
+            holding.push((hand, item, fate));
+        }
+        let mut done: Vec<ItemId> = Vec::new();
+        for &(_, item, _) in &holding {
+            if done.contains(&item) {
                 continue;
             }
-            let vel = match carrier {
-                Some((_, id)) => tx.pieces.get(&id)?.map_or([0; 6], |p| p.vel),
-                None => [0; 6],
-            };
-            tx.holds.remove(&(body, hand))?;
-            // a hold with no item row is stale: it just goes
+            done.push(item);
+            let fates: Vec<(u8, HandFate)> = holding
+                .iter()
+                .filter(|(_, i, _)| *i == item)
+                .map(|&(hand, _, fate)| (hand, fate))
+                .collect();
             let Some(row) = tx.items.get(&item)? else {
+                for &(hand, fate) in &fates {
+                    if !fate.grasps || fate.carrier.is_some() {
+                        tx.holds.remove(&(body, hand))?;
+                    }
+                }
                 continue;
             };
-            let id = bodies::new_body(tx)?;
-            let weapon = row.weapon.clone();
-            tx.items.upsert(
-                item,
-                ItemRow {
-                    at: Place::Floor(id),
-                    ..row
-                },
-            )?;
-            tx.pieces.upsert(
-                id,
-                PieceRow {
-                    kind: Kind::Item,
-                    origin: body,
-                    born_ms: now_ms,
-                    item: weapon,
-                    frozen: Vec::new(),
-                    vel,
-                    at: STILL,
-                    rested: false,
-                },
-            )?;
-            items.push(id);
+            if row.at == (Place::Worn { body }) {
+                // a hand off the body earlier keeps its row: both rows go
+                // together, when the gloves come off
+                let both_gone = [bodies::LEFT, bodies::RIGHT].iter().all(|hand| {
+                    fates
+                        .iter()
+                        .find(|(h, _)| h == hand)
+                        .is_none_or(|(_, f)| f.gone)
+                });
+                if !both_gone {
+                    continue;
+                }
+                match bodies::free_home(&row, &bodies::rack_taken(tx)?) {
+                    Some(place) => bodies::move_item(tx, item, Place::Rack(place))?,
+                    None => items.push(bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?),
+                }
+                continue;
+            }
+            if fates.iter().all(|(_, f)| f.grasps && f.carrier.is_none()) {
+                continue;
+            }
+            let vel = match fates.iter().find_map(|(_, f)| f.carrier) {
+                Some(id) => tx.pieces.get(&id)?.map_or([0; 6], |p| p.vel),
+                None => [0; 6],
+            };
+            items.push(bodies::put_on_floor(tx, item, body, now_ms, vel)?);
+            // a hold the item's row did not name (it said elsewhere) goes too
+            for &(hand, _) in &fates {
+                if tx.holds.get(&(body, hand))? == Some(item) {
+                    tx.holds.remove(&(body, hand))?;
+                }
+            }
         }
     }
     Ok(items)
@@ -2211,6 +2251,24 @@ pub fn check_rigid(at: &[i32; 7]) -> Result<(), String> {
 /// row comes from a machine whose clock ran ahead) counts as that bound
 /// ago: the attacker is ready at `now_ms`, and the strike is recorded at
 /// `now_ms`, so the cadence resumes from there at once.
+/// The earliest time, ms, at which `body` has recovered from its most
+/// recent strike: [`ready_at`] for an attack with no wind-up, the moment
+/// it could begin a new one (`None` if it has never struck). A swap is
+/// allowed from then.
+pub(crate) fn recovered_at(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    now_ms: u64,
+) -> fold3::Result<Option<u64>> {
+    let no_windup = Attack {
+        base_momentum: 0,
+        windup_ms: 0,
+        active_ms: 0,
+        recover_ms: 0,
+    };
+    ready_at(r, body, &no_windup, now_ms)
+}
+
 fn ready_at(
     r: &ArenaRead<'_>,
     attacker: BodyId,
@@ -10285,6 +10343,205 @@ mod apply_tests {
                 }
             );
         });
+    }
+
+    /// The clone (doctored: it only ever holds its sword in play) holding
+    /// item `item` instead, as a swap would put it.
+    fn clone_takes(db: &Db<Arena>, item: schema::ItemId, to: Place) {
+        clone_holds_nothing(db);
+        db.write(|tx| bodies::move_item(tx, item, to)).unwrap();
+        bodies::each_item_in_one_place(db);
+    }
+
+    fn clone_holds_rows(db: &Db<Arena>) -> Vec<((BodyId, u8), schema::ItemId)> {
+        holds_rows(db)
+            .into_iter()
+            .filter(|((b, _), _)| *b == CLONE)
+            .collect()
+    }
+
+    /// The spear is held in both hands: losing either hand, or the grasp
+    /// of either, drops it once (one item body) and both rows go.
+    #[test]
+    fn a_two_handed_weapon_drops_once() {
+        let held = Place::Held {
+            body: CLONE,
+            hand: bodies::RIGHT,
+        };
+        // the right hand cut off
+        let db = arena();
+        clone_takes(&db, 5, held.clone());
+        assert_eq!(
+            clone_holds_rows(&db),
+            vec![((CLONE, bodies::LEFT), 5), ((CLONE, bodies::RIGHT), 5)]
+        );
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        let lying = items(&db);
+        assert_eq!(lying.len(), 1, "{s:?}");
+        assert_eq!(lying[0].1.item, "spear");
+        assert_ne!(lying[0].1.vel, [0; 6], "the hand's velocity");
+        db.read(|r| {
+            assert_eq!(
+                r.items.get(&5).unwrap().unwrap().at,
+                Place::Floor(lying[0].0)
+            )
+        });
+        assert!(clone_holds_rows(&db).is_empty());
+        bodies::each_item_in_one_place(&db);
+        // the left hand cut off
+        let db = arena();
+        clone_takes(&db, 5, held.clone());
+        let (_, req) = forearm(&db);
+        apply(&db, &req, T0, 1000).unwrap();
+        let lying = items(&db);
+        assert_eq!(lying.len(), 1);
+        assert_eq!(lying[0].1.item, "spear");
+        assert!(clone_holds_rows(&db).is_empty());
+        bodies::each_item_in_one_place(&db);
+        // the right arm's nerve gone: it cannot grasp, nothing comes off
+        let db = arena();
+        clone_takes(&db, 5, held);
+        let nerve: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_iter()
+            .filter(|(k, v)| k.part == crate::anatomy::UPPER_RIGHT_ARM && v.tissue == Tissue::Nerve)
+            .map(|(k, _)| k)
+            .collect();
+        db.write(|tx| {
+            for k in &nerve {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
+        let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        let lying = items(&db);
+        assert_eq!(s.pieces, vec![lying[0].0]);
+        assert_eq!(lying[0].1.vel, [0; 6]);
+        assert!(clone_holds_rows(&db).is_empty());
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// Worn gloves are never dropped: they stay on while either hand is on
+    /// the body (both rows kept), and go home to their rack place when
+    /// both hands are gone.
+    #[test]
+    fn worn_gloves_stay_on_until_both_hands_are_gone() {
+        let db = arena();
+        clone_takes(&db, 7, Place::Worn { body: CLONE });
+        let worn = vec![((CLONE, bodies::LEFT), 7), ((CLONE, bodies::RIGHT), 7)];
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        assert!(!s.pieces.is_empty(), "{s:?}");
+        assert!(items(&db).is_empty(), "nothing dropped");
+        assert_eq!(clone_holds_rows(&db), worn);
+        db.read(|r| {
+            let (_, held) = caps::read(r, CLONE).unwrap();
+            assert!(!holds(held, caps::GRASP_RIGHT));
+            assert_eq!(
+                r.items.get(&7).unwrap().unwrap().at,
+                Place::Worn { body: CLONE }
+            );
+        });
+        bodies::each_item_in_one_place(&db);
+        // the left hand goes too: the gloves go home
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0 + 5000, 1000).unwrap();
+        assert!(items(&db).is_empty(), "{s:?}");
+        assert!(clone_holds_rows(&db).is_empty());
+        db.read(|r| assert_eq!(r.items.get(&7).unwrap().unwrap().at, Place::Rack(5)));
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// A walk of 200 seeded steps (swaps at the rack and the floor, valid
+    /// or not; strikes that may drop the clone's sword; evictions of loose
+    /// bodies, as the piece limit does them; resets): after every step
+    /// each item is in exactly one place, and a refused swap writes
+    /// nothing.
+    #[test]
+    fn every_item_is_in_exactly_one_place() {
+        let db = arena();
+        tuning::set(&db, "sever.max_pieces", 3000).unwrap();
+        let mut seed: u64 = 0x05EE_D2B2_0006;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let places = |db: &Db<Arena>| {
+            db.read(|r| -> fold3::Result<_> {
+                Ok((
+                    r.holds.iter().collect::<fold3::Result<Vec<_>>>()?,
+                    r.items.iter().collect::<fold3::Result<Vec<_>>>()?,
+                    r.pieces.iter().collect::<fold3::Result<Vec<_>>>()?,
+                ))
+            })
+            .unwrap()
+        };
+        let (mut swaps, mut pickups, mut drops, mut evictions, mut resets) = (0, 0, 0, 0, 0);
+        for step in 0..200u64 {
+            let now = T0 + step * 5000;
+            let loose: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
+            match next(20) {
+                0..=8 => {
+                    let take = crate::rack::Take::Rack(next(7) as u8);
+                    let before = places(&db);
+                    match crate::rack::swap(&db, PLAYER, take, now) {
+                        Ok(()) => swaps += 1,
+                        Err(_) => assert_eq!(places(&db), before, "step {step}"),
+                    }
+                }
+                9..=12 => {
+                    // mostly an item body; sometimes a piece, a posed body
+                    // or no body at all
+                    let mut ids: Vec<BodyId> = items(&db).into_iter().map(|(id, _)| id).collect();
+                    if ids.is_empty() || next(4) == 0 {
+                        ids = loose.clone();
+                        ids.extend([CLONE, 99_999]);
+                    }
+                    let id = ids[next(ids.len() as u64) as usize];
+                    let before = places(&db);
+                    match crate::rack::swap(&db, PLAYER, crate::rack::Take::Floor(id), now) {
+                        Ok(()) => pickups += 1,
+                        Err(_) => assert_eq!(places(&db), before, "step {step}"),
+                    }
+                }
+                13..=15 => {
+                    if clone_holds_rows(&db).is_empty() {
+                        continue;
+                    }
+                    // with whatever the player holds
+                    let weapon = db.read(|r| {
+                        let item = r.holds.get(&(PLAYER, bodies::RIGHT)).unwrap()?;
+                        Some(r.items.get(&item).unwrap()?.weapon)
+                    });
+                    let mut req = right_forearm(&db);
+                    if let Some(w) = weapon {
+                        req.weapon = w;
+                    }
+                    if apply(&db, &req, now, 1000).is_ok() && clone_holds_rows(&db).is_empty() {
+                        drops += 1;
+                    }
+                }
+                16..=18 => {
+                    if let Some(&id) = loose.get(next(loose.len().max(1) as u64) as usize) {
+                        db.write(|tx| bodies::remove_piece(tx, id)).unwrap();
+                        evictions += 1;
+                    }
+                }
+                _ => {
+                    bodies::reset(&db).unwrap();
+                    resets += 1;
+                }
+            }
+            bodies::each_item_in_one_place(&db);
+        }
+        // the walk went everywhere it should
+        assert!(swaps > 30, "{swaps} swaps");
+        assert!(pickups > 2, "{pickups} pickups from the floor");
+        assert!(drops > 2, "{drops} drops");
+        assert!(evictions > 2, "{evictions} evictions");
+        assert!(resets > 2, "{resets} resets");
     }
 
     /// A strike names a weapon the attacker holds, or it is refused with

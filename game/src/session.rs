@@ -14,7 +14,7 @@ use crate::schema::{
     Arena, ArenaRead, BodyId, ItemId, Place, RACK_PLACES, VoxelKey, VoxelRow, is_loose,
 };
 use crate::wire::{self, ClientMsg};
-use crate::{anatomy, arms, bodies, caps, paint, strike, tuning};
+use crate::{anatomy, arms, bodies, caps, paint, rack, strike, tuning};
 
 /// How often a forwarding thread looks up from its subscription to see
 /// whether the socket has closed.
@@ -113,13 +113,50 @@ fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
     Ok(wire::paint(&body, &arena))
 }
 
+/// What a forwarding thread waits on: one subscription, or two.
+trait Wake: Send + 'static {
+    /// Wait up to `POLL` for a commit; `Ok(true)` if any came (and take
+    /// every one queued behind it), `Err` once the database is gone.
+    fn wait(&self) -> Result<bool, ()>;
+}
+
+impl<T: Send + 'static> Wake for Subscription<T> {
+    fn wait(&self) -> Result<bool, ()> {
+        match self.recv_timeout(POLL) {
+            Ok(Some(_)) => {
+                while let Ok(Some(_)) = self.try_recv() {}
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(_) => Err(()),
+        }
+    }
+}
+
+/// Wakes on either subscription: waits on the first, and at each wake-up
+/// also takes what the second has queued, so a commit to the second alone
+/// is seen within `POLL`.
+impl<A: Send + 'static, B: Send + 'static> Wake for (Subscription<A>, Subscription<B>) {
+    fn wait(&self) -> Result<bool, ()> {
+        let mut woke = self.0.wait()?;
+        loop {
+            match self.1.try_recv() {
+                Ok(Some(_)) => woke = true,
+                Ok(None) => break,
+                Err(_) => return Err(()),
+            }
+        }
+        Ok(woke)
+    }
+}
+
 /// Send a whole text frame again, re-read by `read`, each time `sub`
 /// commits, but only when it differs from the last one sent on this
 /// connection (`last`, at first the one sent on connect). Stops when
 /// `closed` is set, the outbox or the database is gone, or a read fails
 /// (after an error frame naming `what`).
-fn forward_frame<T: Send + 'static>(
-    sub: Subscription<T>,
+fn forward_frame(
+    sub: impl Wake,
     db: Arc<Db<Arena>>,
     out: Outbox,
     closed: Arc<AtomicBool>,
@@ -129,25 +166,22 @@ fn forward_frame<T: Send + 'static>(
 ) {
     std::thread::spawn(move || {
         while !closed.load(Ordering::Relaxed) {
-            match sub.recv_timeout(POLL) {
-                Ok(Some(_)) => {
-                    while let Ok(Some(_)) = sub.try_recv() {}
-                    match db.read(read) {
-                        Ok(frame) if frame == last => {}
-                        Ok(frame) => {
-                            if !out.text(&frame) {
-                                return;
-                            }
-                            last = frame;
-                        }
-                        Err(e) => {
-                            error(&out, &format!("could not read {what}: {e}"));
+            match sub.wait() {
+                Ok(true) => match db.read(read) {
+                    Ok(frame) if frame == last => {}
+                    Ok(frame) => {
+                        if !out.text(&frame) {
                             return;
                         }
+                        last = frame;
                     }
-                }
-                Ok(None) => {}
-                Err(_) => break,
+                    Err(e) => {
+                        error(&out, &format!("could not read {what}: {e}"));
+                        return;
+                    }
+                },
+                Ok(false) => {}
+                Err(()) => break,
             }
         }
     });
@@ -184,7 +218,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let parts_sub = r.part_works.subscribe();
         let pieces_sub = r.pieces.subscribe();
         let wounds_sub = r.wounds.subscribe();
-        let holds_sub = r.holds.subscribe();
+        // `holds` names each item's weapon, so it follows `items` too
+        let holds_sub = (r.holds.subscribe(), r.items.subscribe());
         let items_sub = r.items.subscribe();
         let breaks_sub = r.breaks.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
@@ -295,7 +330,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     }
     // The pieces, wounds, holds and rack frames are re-read whole when their
     // table commits and sent only if they differ from the last one sent
-    // here (`rack` follows `items`).
+    // here (`holds` follows `holds` and `items`, `rack` follows `items`).
     forward_frame(
         pieces_sub,
         db.clone(),
@@ -415,12 +450,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut rolls = Rolls::new();
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
+    let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's, a rest's, a paint's or a stance's refusal is labelled, so the client can
-        // tell it apart as the answer to what it sent
+        // a strike's, a rest's, a paint's, a stance's or a swap's refusal is
+        // labelled, so the client can tell it apart as the answer to what
+        // it sent
         let label = match line.split_whitespace().next() {
-            Some(word @ ("strike" | "rest" | "paint" | "stance")) => Some(word),
+            Some(word @ ("strike" | "rest" | "paint" | "stance" | "swap")) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
@@ -443,6 +480,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Stance(body, stance)) => {
                 if stance_rate.allow(Instant::now()) {
                     bodies::set_stance(&db, body, stance)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // only the player swaps: a browser plays the player
+            Ok(ClientMsg::Swap(take)) => {
+                if swap_rate.allow(Instant::now()) {
+                    rack::swap(&db, bodies::PLAYER, take, now_ms())
                 } else {
                     Err("slow down".into())
                 }

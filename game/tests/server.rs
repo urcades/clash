@@ -566,6 +566,192 @@ fn holds_are_sent_on_connect_and_when_they_change() {
     assert!(matches!(got.last(), Some(Frame::Text(t)) if t == SWORDS));
 }
 
+/// The `holds` frame names each item's weapon, so a change to `items`
+/// alone (no `holds` row changes) sends it too.
+#[test]
+fn holds_follow_the_items_table() {
+    let db = spawned();
+    let mut a = Client::connect(start(db.clone()));
+    assert_eq!(initial(&mut a).holds, SWORDS);
+    db.write(|tx| {
+        tx.items
+            .update(&2, |i| i.weapon = "dagger".into())
+            .map(|_| ())
+    })
+    .unwrap();
+    assert_eq!(a.text(), "holds\n1 1 1 broadsword\n2 1 2 dagger\n");
+    assert!(a.quiet());
+}
+
+/// The next `n` text frames, in the order they came; with a wall-clock
+/// `born_ms` in a `pieces` line replaced by `T`.
+fn next_texts(c: &mut Client, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            let t = c.text();
+            if !t.starts_with("pieces\n") {
+                return t;
+            }
+            let mut out = String::from("pieces\n");
+            for line in t.lines().skip(1) {
+                let mut words: Vec<&str> = line.split(' ').collect();
+                words[3] = "T";
+                out.push_str(&words.join(" "));
+                out.push('\n');
+            }
+            out
+        })
+        .collect()
+}
+
+/// `want`, in any order, is exactly what `c` gets next, and then nothing.
+fn gets(c: &mut Client, want: &[&str]) {
+    let mut got = next_texts(c, want.len());
+    got.sort();
+    let mut want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert!(c.quiet());
+}
+
+/// Each kind of swap changes only the `holds`, `rack` and `pieces`
+/// frames, sent to every viewer; a successful swap gets no reply of its
+/// own.
+#[test]
+fn swaps_send_holds_rack_and_pieces() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    // the mace: the sword goes to its own place, 0
+    a.send("swap rack 1");
+    gets(
+        &mut a,
+        &[
+            "holds\n1 1 3 mace\n2 1 2 broadsword\n",
+            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n",
+        ],
+    );
+    // the spear: both hands
+    a.send("swap rack 3");
+    gets(
+        &mut a,
+        &[
+            "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n",
+        ],
+    );
+    // the gloves: worn on both hands
+    a.send("swap rack 5");
+    gets(
+        &mut a,
+        &[
+            "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n",
+        ],
+    );
+    // the clone's sword dropped (as a strike that frees its hand does)
+    db.write(|tx| {
+        let id = bodies::new_body(tx)?;
+        tx.holds.remove(&(2, 1))?;
+        tx.items.update(&2, |i| i.at = schema::Place::Floor(id))?;
+        tx.pieces.upsert(
+            id,
+            schema::PieceRow {
+                kind: schema::Kind::Item,
+                origin: 2,
+                born_ms: 5,
+                item: "broadsword".into(),
+                frozen: vec![],
+                vel: [0; 6],
+                at: [0, 0, 0, 0, 0, 0, 10000],
+                rested: false,
+            },
+        )
+    })
+    .unwrap();
+    gets(
+        &mut a,
+        &[
+            "holds\n1 0 7 gloves\n1 1 7 gloves\n",
+            "pieces\n1000 2 2 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
+        ],
+    );
+    // picked up from the floor: its body goes, the gloves go home
+    a.send("swap floor 1000");
+    gets(
+        &mut a,
+        &[
+            "holds\n1 1 2 broadsword\n",
+            "pieces\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n",
+        ],
+    );
+    // from another browser: the homeless sword is put on the floor as a
+    // new item body at the identity transform, not yet at rest
+    let mut b = Client::connect(addr);
+    initial(&mut b);
+    b.send("swap rack 1");
+    let want = [
+        "holds\n1 1 3 mace\n",
+        "pieces\n1001 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
+        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n",
+    ];
+    gets(&mut a, &want);
+    gets(&mut b, &want);
+    // the browser puts it at the player's feet and reports its rest
+    b.send("rest 1001 300 0 -200 0 0 0 10000");
+    let rested = ["pieces\n1001 2 1 T broadsword 1 300 0 -200 0 0 0 10000 0 0 0 0 0 0 0\n"];
+    gets(&mut a, &rested);
+    gets(&mut b, &rested);
+    // a reset puts every weapon back where it started
+    bodies::reset(&db).unwrap();
+    let fresh = initial(&mut Client::connect(addr));
+    assert_eq!(
+        (
+            fresh.holds.as_str(),
+            fresh.rack.as_str(),
+            fresh.pieces.as_str()
+        ),
+        (SWORDS, RACK, "pieces\n")
+    );
+}
+
+/// A refused swap gets `error\nswap: <why>` and writes nothing; more than
+/// four swaps a second are refused with `swap: slow down`. A malformed line
+/// is refused before it counts.
+#[test]
+fn swap_refusals_are_labelled() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    for (line, why) in [
+        ("swap rack 6", "there is no rack place 6"),
+        (
+            "swap",
+            "a swap line is `swap rack <place>` or `swap floor <item body id>`",
+        ),
+        ("swap rack 0", "rack place 0 is empty"),
+        (
+            "swap shelf 1",
+            "a swap line is `swap rack <place>` or `swap floor <item body id>`",
+        ),
+        ("swap rack x", "place \"x\" is not a rack place"),
+        ("swap floor 2", "there is no item body 2"),
+        ("swap floor -1", "body \"-1\" is not an id"),
+        ("swap floor 99999", "there is no item body 99999"),
+        // the fifth that counts in this second
+        ("swap rack 1", "slow down"),
+    ] {
+        a.send(line);
+        assert_eq!(a.text(), format!("error\nswap: {why}"), "{line}");
+    }
+    assert!(a.quiet());
+    let fresh = initial(&mut Client::connect(addr));
+    assert_eq!((fresh.holds.as_str(), fresh.rack.as_str()), (SWORDS, RACK));
+}
+
 /// A `stance` line stores the clone's place, sent to the next viewer on
 /// connect. Refusals are labelled `stance: ` and write nothing. Reset
 /// removes it. (The five-a-second limit is `rate::tests`'; this sends no

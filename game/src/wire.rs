@@ -3,6 +3,7 @@
 
 use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
+use crate::rack::Take;
 use crate::schema::{
     BodyId, Break, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
 };
@@ -446,6 +447,27 @@ pub enum ClientMsg {
     Paint(Vec<Entry>),
     /// Where a body stands, not yet checked.
     Stance(BodyId, Stance),
+    /// The player takes what is at a rack place or on the floor, not yet
+    /// checked.
+    Swap(Take),
+}
+
+/// `swap rack <place>` or `swap floor <item body id>`: three words, the
+/// place a `u8`, the id a `BodyId`. Whether there is anything to take is
+/// `rack::swap`'s to say.
+fn parse_swap(words: &[&str]) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a swap line is `swap rack <place>` or `swap floor <item body id>`";
+    match words {
+        ["swap", "rack", place] => place
+            .parse()
+            .map(|p| ClientMsg::Swap(Take::Rack(p)))
+            .map_err(|_| format!("place {:?} is not a rack place", clip(place))),
+        ["swap", "floor", id] => id
+            .parse()
+            .map(|id| ClientMsg::Swap(Take::Floor(id)))
+            .map_err(|_| format!("body {:?} is not an id", clip(id))),
+        _ => Err(USAGE.into()),
+    }
 }
 
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
@@ -516,6 +538,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
+        ["swap", ..] => parse_swap(&words),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
@@ -767,6 +790,36 @@ mod tests {
             assert!(err.len() < 200, "{bad}: {err}");
         }
         let long = format!("rest {}", "1 ".repeat(100_000));
+        assert!(parse(&long).unwrap_err().len() < 200);
+    }
+
+    /// `swap rack <place>` and `swap floor <id>`: exactly three words.
+    /// Whether the place or body has anything is `rack::swap`'s to say.
+    #[test]
+    fn parses_a_swap_line() {
+        assert_eq!(parse("swap rack 3"), Ok(ClientMsg::Swap(Take::Rack(3))));
+        assert_eq!(
+            parse(" swap\tfloor  1004 "),
+            Ok(ClientMsg::Swap(Take::Floor(1004)))
+        );
+        // out of the rack's range but a place number: refused later
+        assert_eq!(parse("swap rack 6"), Ok(ClientMsg::Swap(Take::Rack(6))));
+        for bad in [
+            "swap",
+            "swap rack",
+            "swap floor",
+            "swap shelf 1",
+            "swap rack -1",
+            "swap rack 256",
+            "swap rack x",
+            "swap floor -5",
+            "swap floor 1.5",
+            "swap rack 1 2",
+        ] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+        let long = format!("swap rack {}", "9".repeat(100_000));
         assert!(parse(&long).unwrap_err().len() < 200);
     }
 
