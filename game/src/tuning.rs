@@ -38,6 +38,10 @@ pub const KNOBS: &[Knob] = &[
     knob("cam.third_back", 3000, 500, 10000),
     knob("cam.third_up", 600, -1000, 5000),
     knob("cam.sensitivity", 2500, 100, 20000),
+    // read by the browser only: looking down 60°, how far the first-person
+    // eye leans forward and how much lower it sits (mm)
+    knob("cam.down_forward", 250, 0, 600),
+    knob("cam.down_drop", 50, 0, 300),
     knob("strike.cut_cost", 60, 0, 1000),
     knob("strike.crush_cost", 20, 0, 1000),
     knob("strike.speed_gain", 10000, 0, 50000),
@@ -166,7 +170,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 50);
+        assert_eq!(effective(&db).unwrap().len(), 52);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -185,7 +189,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 50);
+        assert_eq!(all.len(), 52);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);

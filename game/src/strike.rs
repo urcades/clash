@@ -273,9 +273,11 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///   toward the target and `speed_pm` the weapon's share of it. `roll_pm` is 850..=1150 and `charge_pm` 0..=1000 (how long the
 ///   attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
-///   - piercing, not yet stopped: as edged below, but the cost is
-///     `shear_f × cut_cost / 1000 × pierce_cost / 1000 × pierce_pm / 1000`
-///     (the zone's `pierce_pm`), never bound by
+///   - piercing, not yet stopped: as edged below, but the voxel shears at
+///     `shear_y × pierce_pm / 1000` (the zone's `pierce_pm`: a keen point
+///     passes what a blunter one cannot) and the cost is
+///     `shear_f × cut_cost / 1000 × pierce_cost / 1000 × pierce_pm / 1000`,
+///     never bound by
 ///     width (pierced voxels do not count toward an edge's width either);
 ///   - edged, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
@@ -291,7 +293,8 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     with `T = impact_y × spread` (spread as below): a spiked zone
 ///     first drives a spike into intact skin (up to `spikes` holes, 2
 ///     cells apart; the skin voxel and up to two more along the blow,
-///     each while momentum ≥ its `shear_y`, at the piercing cost, recorded
+///     each while momentum ≥ its `shear_y` × the zone's `pierce_pm` / 1000,
+///     at the piercing cost, recorded
 ///     `Piercing`); crushed tissue bursts (`Removed`) at `T × burst` unless
 ///     the zone is soft, costing `impact_f × crush_cost`, else takes the
 ///     old half-cost crush (crushed tissue absorbs half as much as intact
@@ -596,7 +599,7 @@ pub fn resolve_bodies(
                 && usize::from(z.spikes) > holes[zone].len()
                 && p.row.tissue == Tissue::Skin
                 && !crushed
-                && m >= i64::from(mat.shear_y) * 1000
+                && m >= i64::from(mat.shear_y) * i64::from(z.pierce_pm)
                 && far(&p.key)
             {
                 holes[zone].push((g, p.key.clone()));
@@ -621,7 +624,7 @@ pub fn resolve_bodies(
                         if q.row.tissue == Tissue::Bone
                             || gone.contains(&(g, j))
                             || done.contains(&(g, j))
-                            || m < i64::from(qm.shear_y) * 1000
+                            || m < i64::from(qm.shear_y) * i64::from(z.pierce_pm)
                         {
                             break;
                         }
@@ -682,7 +685,14 @@ pub fn resolve_bodies(
         }
         let cut = 'voxel: {
             if !stopped {
-                if m >= i64::from(mat.shear_y) * 1000 {
+                // a keen point (a zone's pierce_pm under 1000) shears at
+                // that share of the voxel's threshold
+                let shear_at = if contact == Contact::Piercing {
+                    i64::from(mat.shear_y) * i64::from(weapon.zones[zone].pierce_pm)
+                } else {
+                    i64::from(mat.shear_y) * 1000
+                };
+                if m >= shear_at {
                     let mut cost = if contact == Contact::Piercing {
                         i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
                             * i64::from(weapon.zones[zone].pierce_pm)
@@ -2846,8 +2856,9 @@ mod carve_tests {
     /// with no binding, so on the same momentum it goes at least twice as
     /// deep as the same dagger cutting across, through a cross-section no
     /// wider than 3 × 3 voxels.
-    /// The owner: the dagger's point goes deeper. Its zone pays half the
-    /// piercing cost (`pierce_pm` 500), so a thrust of the same, small
+    /// The owner: the dagger's point goes deeper. Its zone pays 59% of the
+    /// piercing cost and shears at 59% of a voxel's threshold (`pierce_pm`
+    /// 590), so a thrust of the same, small
     /// momentum down a muscle column removes more of it than the same point
     /// paying the full cost (`pierce_pm` 1000). (At a stab's real momentum
     /// the cost is small beside it, and bone or the reach stops the point
@@ -2855,7 +2866,7 @@ mod carve_tests {
     #[test]
     fn a_dagger_point_goes_deeper_for_the_same_momentum() {
         let dagger = weapon_named("dagger");
-        assert_eq!(dagger.zones[0].pierce_pm, 500);
+        assert_eq!(dagger.zones[0].pierce_pm, 590);
         let mut plain = dagger.clone();
         plain.zones[0].pierce_pm = 1000;
         let placed = block(-4..=4, 0..=29, -4..=4, Tissue::Muscle);
@@ -9739,6 +9750,31 @@ mod apply_tests {
                 }
                 if roll <= 850 && organs > 0 {
                     fails.push("an organ at 850");
+                }
+                verdict(m, fails)
+            }),
+        ));
+        rows.push((
+            "dagger light stab (click), upper chest over a rib: through the rib into the lung at 1000/1150, stops at the rib at 850",
+            Box::new(move |roll| {
+                let h = hit("dagger", roll, &|db: &Db<Arena>| {
+                    dagger_stab(db, RIB_STAB.0, RIB_STAB.1, "light", 0, HEAVY_STAB_MM)
+                });
+                let (deep, by) = stab_measure(&h);
+                let lung = h.removed(None, &[Tissue::Lung, Tissue::Heart]);
+                let bone = h.removed(None, &[Tissue::Bone]);
+                let m = format!(
+                    "momentum {} deep {deep} removed {by:?} wound class {:?} stopped {}",
+                    h.s.momentum,
+                    h.class(),
+                    h.s.stopped_pm
+                );
+                let mut fails = Vec::new();
+                if roll >= 1000 && lung == 0 {
+                    fails.push("no lung at roll 1000 or more");
+                }
+                if roll <= 850 && (lung > 0 || bone > 0) {
+                    fails.push("passed the rib at 850");
                 }
                 verdict(m, fails)
             }),

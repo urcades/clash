@@ -109,7 +109,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 500,
                 vec![Zone {
                     pointed: true,
-                    pierce_pm: 500,
+                    pierce_pm: 590,
                     ..zone(0, 280, Edged, 2, 25)
                 }],
             ),
@@ -430,7 +430,7 @@ mod tests {
             let head = spear.zone_at(1600).unwrap();
             assert_eq!((head.contact, head.pointed), (Contact::Piercing, true));
             assert!(get("dagger").zones[0].pointed);
-            assert_eq!(get("dagger").zones[0].pierce_pm, 500);
+            assert_eq!(get("dagger").zones[0].pierce_pm, 590);
             assert_eq!(get("dagger").zones[0].contact, Contact::Edged);
             let star = get("morning-star");
             assert_eq!(star.zone_at(700).unwrap().spikes, 3);
@@ -516,6 +516,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 25);
+        assert_eq!(FORMAT_VERSION, 26);
     }
 }
