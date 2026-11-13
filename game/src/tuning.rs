@@ -42,6 +42,15 @@ pub const KNOBS: &[Knob] = &[
     // eye leans forward and how much lower it sits (mm)
     knob("cam.down_forward", 250, 0, 600),
     knob("cam.down_drop", 50, 0, 300),
+    // overhead camera, read by the browser only (metres, degrees, seconds)
+    knob("cam.over_pitch_deg", 50000, 20000, 85000),
+    knob("cam.over_fov_deg", 30000, 10000, 90000),
+    knob("cam.over_dist", 34000, 5000, 80000),
+    knob("cam.over_follow", 8000, 500, 30000),
+    knob("cam.over_lean", 1000, 0, 4000),
+    knob("cam.over_turn", 540000, 90000, 2000000),
+    knob("cam.over_pick_px", 12000, 2000, 40000),
+    knob("cam.over_waist", 500, 300, 1000),
     knob("strike.cut_cost", 60, 0, 1000),
     knob("strike.crush_cost", 20, 0, 1000),
     knob("strike.speed_gain", 10000, 0, 50000),
@@ -168,9 +177,28 @@ mod tests {
     }
 
     #[test]
+    fn overhead_camera_knobs_are_seeded() {
+        let want = [
+            ("cam.over_pitch_deg", 50000, 20000, 85000),
+            ("cam.over_fov_deg", 30000, 10000, 90000),
+            ("cam.over_dist", 34000, 5000, 80000),
+            ("cam.over_follow", 8000, 500, 30000),
+            ("cam.over_lean", 1000, 0, 4000),
+            ("cam.over_turn", 540000, 90000, 2000000),
+            ("cam.over_pick_px", 12000, 2000, 40000),
+            ("cam.over_waist", 500, 300, 1000),
+        ];
+        for (key, default, min, max) in want {
+            let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
+        }
+        assert_eq!(KNOBS.len(), 60);
+    }
+
+    #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 52);
+        assert_eq!(effective(&db).unwrap().len(), 60);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -189,7 +217,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 52);
+        assert_eq!(all.len(), 60);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
