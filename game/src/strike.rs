@@ -1341,10 +1341,12 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         // committed before this strike less what the blade did)
         let mut struck = Vec::new();
         for (body, placed, bones, origin) in &placed_bodies {
-            let cut = outcome
-                .effects
-                .iter()
-                .any(|(k, e)| k.body == *body && *e == Effect::Removed);
+            // what holds the body together is walked again when the strike
+            // removed or crushed any of it: crushing alone can let a part go
+            let cut = outcome.effects.iter().any(|(k, e)| {
+                k.body == *body
+                    && matches!(e, Effect::Removed | Effect::Crushed | Effect::Dented(_))
+            });
             let touched = outcome.effects.iter().any(|(k, _)| k.body == *body);
             let keeps_signal = r.signal.get(&(*body, 0))?.is_some();
             if !(cut || touched && keeps_signal) {
@@ -1437,20 +1439,37 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     tx.pieces.upsert(*body, row)?;
                 }
                 // a broken bone goes with a part that went whole to a piece
-                // (none of it cut away, all of it in that piece); any other
-                // break of a part that left is recomputed below
+                // (all that is left of it in that one piece): as it was if
+                // this strike did not touch the part, else as it is now; any
+                // other break of a part that left is recomputed below
                 for ((_, part, segment), b) in &broken {
-                    let cut_into = outcome
-                        .effects
-                        .iter()
-                        .any(|(k, e)| k.body == *body && k.part == *part && *e == Effect::Removed);
                     let total = cells.iter().filter(|c| c.key.part == *part).count();
                     let whole_in = made
                         .iter()
                         .find(|(_, keys)| keys.iter().filter(|k| k.part == *part).count() == total);
-                    if let (false, true, Some((id, _))) = (cut_into, total > 0, whole_in) {
-                        tx.breaks.remove(&(*body, *part, *segment))?;
-                        tx.breaks.upsert((*id, *part, *segment), b.clone())?;
+                    let (true, Some((id, _))) = (total > 0, whole_in) else {
+                        continue;
+                    };
+                    let touched = outcome
+                        .effects
+                        .iter()
+                        .any(|(k, _)| k.body == *body && k.part == *part);
+                    let now = if touched {
+                        let mine: Vec<([i16; 3], VoxelRow)> = cells
+                            .iter()
+                            .filter(|c| {
+                                c.key.part == *part
+                                    && breaks::segment_of(*part, c.key.y) == *segment
+                            })
+                            .map(|c| ([c.key.x, c.key.y, c.key.z], c.row.clone()))
+                            .collect();
+                        breaks::of(&mine, &breaks::spawn_rows(*part, *segment), partly)
+                    } else {
+                        b.clone()
+                    };
+                    tx.breaks.remove(&(*body, *part, *segment))?;
+                    if now.level > 0 {
+                        tx.breaks.upsert((*id, *part, *segment), now)?;
                     }
                 }
                 pieces.extend(made);
@@ -2768,23 +2787,16 @@ mod carve_tests {
                 assert_eq!((m.zone, m.contact), (zone, Contact::Blunt), "x {x}");
             }
         }
-        // (with bursting out of reach: this is about piercing)
+        // a sideways blow with it, at the default knobs: whatever it does
+        // (it may crush or burst), nothing is pierced
         let arms = Arms {
             sword: spear,
-            knobs: Knobs {
-                burst: 100_000,
-                ..default_knobs()
-            },
             ..Arms::new()
         };
         let head_only = block(92..=105, 0..=0, 0..=0, Tissue::Muscle);
         let o = arms.cut(&head_only, &path, &arms.heavy, 0);
         assert!(!o.effects.is_empty());
-        assert!(
-            o.effects.iter().all(|(_, e)| *e != Effect::Removed),
-            "{o:?}"
-        );
-        assert!(o.contacts.iter().all(|c| *c == Contact::Blunt));
+        assert!(o.contacts.iter().all(|c| *c == Contact::Blunt), "{o:?}");
     }
 
     /// Rule: a voxel by a zone boundary that the thick zone's cube puts in
@@ -3433,6 +3445,13 @@ mod carve_tests {
         );
         assert_eq!(effect_on(&o, &muscle, 0), Some(Effect::Removed));
         assert_eq!(o.contacts, vec![Contact::Blunt]);
+        // it costs twice a crush, then the tissue absorbs as usual
+        let mat = materials(&seeded())[&Tissue::Muscle].clone();
+        let start = o.start_pm;
+        let left = (start - 2 * i64::from(mat.impact_f) * k.crush_cost)
+            * i64::from(1000 - mat.absorb_pm)
+            / 1000;
+        assert_eq!(o.left_pm, left.max(0));
         let skin = layers(&[Tissue::Skin]);
         let split = threshold(Tissue::Skin) * k.split / 1000;
         let o = blow(&skin, &club(), split * k.burst / 1000, &k);
@@ -7332,7 +7351,12 @@ mod apply_tests {
         };
         let s = apply(&db, &req, T0, 1000).unwrap();
         assert_eq!(s.stopped_pm, -1);
-        let after = voxels_of(&db, CLONE);
+        let mut after = voxels_of(&db, CLONE);
+        for (id, _) in pieces_rows(&db) {
+            for (k, v) in voxels_of(&db, id) {
+                after.insert(VoxelKey { body: CLONE, ..k }, v);
+            }
+        }
         let (mut bruised, mut crushed) = (0, 0);
         for (k, v) in &after {
             let was = &before[k];
@@ -7474,6 +7498,41 @@ mod apply_tests {
             .unwrap();
     }
 
+    /// The bone voxels of `part`'s row `y` to crush (keeping `keep` of
+    /// them, chosen so the bone still joins end to end round the gap) for a
+    /// crack there, given what is already crushed; at `partly_pm`.
+    fn crack(db: &Db<Arena>, part: PartIx, y: i16, keep: usize, partly_pm: i64) -> Vec<VoxelKey> {
+        let segment = breaks::segment_of(part, y);
+        let all = voxels_of(db, CLONE);
+        let row = bone_row(db, part, y);
+        // every way to keep `keep` of the row (rows are three at most)
+        let n = row.len();
+        for mask in 0u32..(1 << n) {
+            if mask.count_ones() as usize != keep {
+                continue;
+            }
+            let crushed: Vec<VoxelKey> = (0..n)
+                .filter(|i| mask & (1 << i) == 0)
+                .map(|i| row[i].clone())
+                .collect();
+            let cells: Vec<([i16; 3], VoxelRow)> = all
+                .iter()
+                .filter(|(k, _)| k.part == part && breaks::segment_of(part, k.y) == segment)
+                .map(|(k, v)| {
+                    let mut v = v.clone();
+                    if crushed.contains(k) {
+                        v.state = VoxelState::Crushed;
+                    }
+                    ([k.x, k.y, k.z], v)
+                })
+                .collect();
+            if breaks::of(&cells, &breaks::spawn_rows(part, segment), partly_pm).level == 1 {
+                return crushed;
+            }
+        }
+        panic!("no crack of row {y} keeping {keep}");
+    }
+
     fn breaks_rows(db: &Db<Arena>) -> Vec<((BodyId, PartIx, u8), schema::Break)> {
         db.read(|r| r.breaks.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
@@ -7533,7 +7592,7 @@ mod apply_tests {
         let y = rows_with(LEFT_LEG, 0, 3)[0];
         let row = bone_row(&db, LEFT_LEG, y);
         assert_eq!(row.len(), 3, "{row:?}");
-        crush(&db, &row[1..]);
+        crush(&db, &crack(&db, LEFT_LEG, y, 1, 500));
         assert_eq!(
             breaks_rows(&db),
             vec![((CLONE, LEFT_LEG, 0), schema::Break { level: 1, y })]
@@ -7551,10 +7610,9 @@ mod apply_tests {
         let rows = rows_with(LEFT_LEG, 0, 3);
         let (near, far) = (rows[0], rows[rows.len() - 1]);
         assert_ne!(near, far);
-        // `near` keeps two of three, `far` one of three
-        let mut keys = bone_row(&db, LEFT_LEG, near)[2..].to_vec();
-        keys.extend(bone_row(&db, LEFT_LEG, far)[1..].iter().cloned());
-        crush(&db, &keys);
+        // `near` keeps two of three, `far` one of three, the bone joined
+        crush(&db, &crack(&db, LEFT_LEG, far, 1, 500));
+        crush(&db, &bone_row(&db, LEFT_LEG, near)[2..]);
         let got = breaks_rows(&db);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].1, schema::Break { level: 1, y: far });
@@ -7595,7 +7653,7 @@ mod apply_tests {
         let db = arena();
         tuning::set(&db, "break.partly", 900).unwrap();
         let y = rows_with(LOWER_LEFT_ARM, 0, 2)[0];
-        crush(&db, &bone_row(&db, LOWER_LEFT_ARM, y)[1..]);
+        crush(&db, &crack(&db, LOWER_LEFT_ARM, y, 1, 900));
         let before = breaks_rows(&db);
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].1.level, 1);
@@ -7636,6 +7694,49 @@ mod apply_tests {
         }
     }
 
+    /// A stump is not a break (the review's cases): a light cut through
+    /// the forearm at rest, a cut through the wrist, and a slanted heavy
+    /// through the upper arm each leave the part on the clone ending where
+    /// it was cut, with no break row.
+    #[test]
+    fn a_stump_left_by_a_cut_is_not_broken() {
+        let cases: Vec<(&str, PartIx, i32, f32, &str)> = vec![
+            ("forearm light", LOWER_LEFT_ARM, forearm_mid(), 0.0, "light"),
+            (
+                "wrist heavy",
+                LOWER_LEFT_ARM,
+                between(LOWER_LEFT_ARM, LEFT_HAND),
+                0.0,
+                "heavy",
+            ),
+            (
+                "upper arm heavy, slanted",
+                UPPER_LEFT_ARM,
+                upper_arm_mid(),
+                30.0,
+                "heavy",
+            ),
+        ];
+        for (label, part, y, slant, attack) in cases {
+            let db = arena();
+            let (_, mut path) = row_sweep(&db, &clone_pose(), part, y);
+            if slant != 0.0 {
+                path = slanted(path, slant);
+            }
+            let req = Request {
+                attack: attack.into(),
+                ..heavy(path)
+            };
+            let s = apply(&db, &req, T0, 1000).unwrap();
+            assert!(!s.pieces.is_empty(), "{label}: {s:?}");
+            let got: Vec<_> = breaks_rows(&db)
+                .into_iter()
+                .filter(|((b, p, _), _)| *b == CLONE && (*p == part || *p == UPPER_LEFT_ARM))
+                .collect();
+            assert!(got.is_empty(), "{label}: {got:?}");
+        }
+    }
+
     #[test]
     fn reset_clears_breaks() {
         let db = arena();
@@ -7647,30 +7748,50 @@ mod apply_tests {
         assert_ne!(clone_caps(&db).1 & (1 << GRASP_LEFT), 0);
     }
 
-    /// End to end, through `apply`: the player swings the seeded mace,
-    /// head on, hard (a full charge, crushing free and nothing absorbing,
-    /// so the outcome does not hang on the provisional numbers), across
-    /// the clone's forearm. The bone crushed right across is a full break, the
-    /// hand cannot grasp, and the forearm stays on: crushed muscle holds.
-    #[test]
-    fn a_mace_blow_breaks_the_forearm_and_it_hangs() {
-        let db = arena();
+    /// The player holds a thin test club: one blunt zone, 2 mm half thick,
+    /// no contact area, so a row sweep meets one row; crushing costs
+    /// nothing, nothing bursts and no tissue absorbs, so the blow crushes
+    /// right across what it meets.
+    fn crushing_club(db: &Db<Arena>) {
+        let club = Weapon {
+            grip_mm: 0,
+            length_mm: 900,
+            hands: 1,
+            zones: vec![schema::Zone {
+                from_mm: 0,
+                to_mm: 900,
+                contact: Contact::Blunt,
+                half_thickness_mm: 2,
+                contact_area: 0,
+                pointed: false,
+                soft: false,
+                spikes: 0,
+            }],
+        };
         db.write(|tx| {
+            tx.weapons.upsert("club".into(), club)?;
+            tx.attacks.upsert(
+                ("club".into(), "heavy".into()),
+                Attack {
+                    base_momentum: 2000,
+                    windup_ms: 400,
+                    active_ms: 200,
+                    recover_ms: 400,
+                },
+            )?;
             tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
-            tx.items.update(&3, |i| {
-                i.at = schema::Place::Held {
-                    body: PLAYER,
-                    hand: bodies::RIGHT,
-                }
-            })?;
-            tx.holds.upsert((PLAYER, bodies::RIGHT), 3)
-        })
-        .unwrap();
-        tuning::set(&db, "strike.crush_cost", 0).unwrap();
-        // and nothing bursts: this is a break, not a knock-off
-        tuning::set(&db, "blunt.burst", 100_000).unwrap();
-        // no tissue absorbs: the blow certainly reaches the bone
-        db.write(|tx| {
+            tx.items.upsert(
+                8,
+                schema::ItemRow {
+                    weapon: "club".into(),
+                    home: -1,
+                    at: schema::Place::Held {
+                        body: PLAYER,
+                        hand: bodies::RIGHT,
+                    },
+                },
+            )?;
+            tx.holds.upsert((PLAYER, bodies::RIGHT), 8)?;
             let tissues: Vec<Tissue> = tx
                 .read()
                 .materials
@@ -7683,22 +7804,74 @@ mod apply_tests {
             Ok(())
         })
         .unwrap();
-        let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        tuning::set(db, "strike.crush_cost", 0).unwrap();
+        tuning::set(db, "blunt.burst", 100_000).unwrap();
+    }
+
+    /// The crushing club's blow across `part`'s row nearest body height
+    /// `y_mm`.
+    fn club_blow(db: &Db<Arena>, part: PartIx, y_mm: i32, at_ms: u64) -> Struck {
+        let (_, path) = row_sweep(db, &clone_pose(), part, y_mm);
         let req = Request {
-            weapon: "mace".into(),
-            ..charged(heavy(path), 1000)
+            weapon: "club".into(),
+            ..heavy(path)
         };
-        let s = apply(&db, &req, T0, 1000).unwrap();
+        apply(db, &req, at_ms, 1000).unwrap()
+    }
+
+    /// Crushed muscle holds a part on, in the blow that crushes: a thigh
+    /// row crushed right across (bone, muscle, skin) is a full break, the
+    /// leg cannot stand, and the leg stays on, held by its crushed muscle.
+    /// Under the old rule (crushed muscle not holding) the walk that now
+    /// runs on any crush would free it.
+    #[test]
+    fn a_blow_crushing_the_thigh_across_breaks_it_and_it_hangs_on() {
+        use crate::anatomy::LEFT_LEG;
+        let db = arena();
+        crushing_club(&db);
+        let before = voxels_of(&db, CLONE);
+        let s = club_blow(&db, LEFT_LEG, 700, T0);
         assert_eq!(s.removed, 0, "{s:?}");
-        assert!(s.pieces.is_empty(), "{s:?}");
+        let after = voxels_of(&db, CLONE);
+        let crushed: Vec<&VoxelKey> = after
+            .iter()
+            .filter(|(k, v)| {
+                v.state == VoxelState::Crushed && before[*k].state == VoxelState::Intact
+            })
+            .map(|(k, _)| k)
+            .collect();
+        assert!(crushed.iter().any(|k| after[*k].tissue == Tissue::Muscle));
+        assert!(s.pieces.is_empty(), "the leg hangs on: {s:?}");
         let got = breaks_rows(&db);
         assert!(
             got.iter()
-                .any(|(k, b)| *k == (CLONE, LOWER_LEFT_ARM, 0) && b.level == 2),
+                .any(|(k, b)| *k == (CLONE, LEFT_LEG, 0) && b.level == 2),
             "{got:?}"
         );
-        assert_eq!(clone_caps(&db).1 & (1 << GRASP_LEFT), 0);
-        assert!(voxels_of(&db, CLONE).keys().any(|k| k.part == LEFT_HAND));
+        assert_eq!(clone_caps(&db).1 & (1 << caps::STAND_LEFT), 0);
+    }
+
+    /// Ruling: the attachment walk runs on any crush. Forearm row −7 has no
+    /// muscle (skin, nerve and bone): crushed right across, nothing there
+    /// holds, and the hand comes off in that same blow; a later strike
+    /// elsewhere frees nothing more.
+    #[test]
+    fn crushing_the_wrist_row_without_muscle_frees_the_hand_at_once() {
+        let db = arena();
+        crushing_club(&db);
+        let row: Vec<(VoxelKey, VoxelRow)> = voxels_of(&db, CLONE)
+            .into_iter()
+            .filter(|(k, _)| k.part == LOWER_LEFT_ARM && k.y == -7)
+            .collect();
+        assert!(row.iter().all(|(_, v)| v.tissue != Tissue::Muscle));
+        let y_mm = body_pivot(LOWER_LEFT_ARM)[1] + 20 * -7;
+        let s = club_blow(&db, LOWER_LEFT_ARM, y_mm, T0);
+        assert_eq!(s.removed, 0, "{s:?}");
+        assert_eq!(s.pieces, vec![PIECE], "{s:?}");
+        assert!(voxels_of(&db, PIECE).keys().any(|k| k.part == LEFT_HAND));
+        // a later blow on the chest frees nothing more
+        let s = club_blow(&db, TORSO, 1310, T0 + 5000);
+        assert!(s.pieces.is_empty(), "{s:?}");
     }
 
     /// What a sword strike does, recorded before weapons became zones

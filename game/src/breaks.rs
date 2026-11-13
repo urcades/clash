@@ -75,65 +75,90 @@ pub fn spawn_rows(part: PartIx, segment: u8) -> BTreeMap<i16, u32> {
 
 /// The state of one segment from its voxels on one body (`cells`: part-
 /// local cells and rows, all of this segment) and its rows' spawn bone
-/// counts (`spawn`). Only rows that had bone at spawn and still have a
-/// voxel on this body count (where the limb was cut off, it just ends).
+/// counts (`spawn`). Rows run from the end nearest the body (the smallest
+/// |y|) outward; only bone voxels still on this body, Intact or Crushed,
+/// count.
 ///
-/// - Fully broken (2): some counted row has no Intact bone left, and no
-///   face-connected path of Intact bone joins the counted rows at the two
-///   ends of the segment.
-/// - Partly broken (1): not fully, and some counted row keeps less than
-///   `partly_pm / 1000` of its spawn bone Intact.
-/// - `y`: the counted row keeping the least of its spawn bone (ties: the
-///   one nearest the body, the smallest |y|); 0 with no counted row.
+/// - Fully broken (2): starting from the Intact bone of the nearest row
+///   that still has bone, a flood through face-adjacent Intact bone does
+///   not reach every row that still has bone: `y` is the first row beyond
+///   the farthest one it reached (or the nearest row itself, when its bone
+///   is all crushed). So a bone crushed through anywhere, even in a
+///   staggered pattern, with bone beyond, is broken; a stump (no bone
+///   beyond the cut) is not; a hole that leaves a path round it is not.
+/// - Partly broken (1): not fully, and some row keeps at most `partly_pm /
+///   1000` of its spawn bone Intact. The outermost row of a stump (a
+///   segment whose farthest bone is gone) is not counted: the cut thins
+///   it. `y` is the weakest counted row (ties: the nearest the body).
+/// - Whole otherwise, with `y` 0.
 pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm: i64) -> Break {
-    let present: BTreeSet<i16> = cells.iter().map(|(c, _)| c[1]).collect();
-    let rows: Vec<(i16, u32)> = spawn
+    let whole = Break { level: 0, y: 0 };
+    let bone: Vec<([i16; 3], bool)> = cells
         .iter()
-        .filter(|&(y, &n)| n > 0 && present.contains(y))
-        .map(|(&y, &n)| (y, n))
+        .filter(|(_, r)| r.tissue == Tissue::Bone)
+        .map(|(c, r)| (*c, r.state == VoxelState::Intact))
         .collect();
-    let (Some(&(lo, _)), Some(&(hi, _))) = (rows.first(), rows.last()) else {
-        return Break { level: 0, y: 0 };
+    // the rows that still have bone, nearest the body first
+    let mut rows: Vec<i16> = bone.iter().map(|(c, _)| c[1]).collect();
+    rows.sort_by_key(|y| (y.abs(), *y));
+    rows.dedup();
+    let Some(&first) = rows.first() else {
+        return whole;
     };
-    let bone: HashSet<[i16; 3]> = cells
+    let intact: HashSet<[i16; 3]> = bone.iter().filter(|(_, ok)| *ok).map(|(c, _)| *c).collect();
+    let start: Vec<[i16; 3]> = intact.iter().filter(|c| c[1] == first).copied().collect();
+    if start.is_empty() {
+        return Break {
+            level: FULLY,
+            y: first,
+        };
+    }
+    let reached = flood(&intact, start);
+    let far = reached
         .iter()
-        .filter(|(_, r)| r.tissue == Tissue::Bone && r.state == VoxelState::Intact)
-        .map(|(c, _)| *c)
-        .collect();
-    let intact = |y: i16| bone.iter().filter(|c| c[1] == y).count() as i64;
-    // the weakest row: least intact / spawn, then nearest the body
-    let (y, _, _) = rows
+        .map(|c| c[1].abs())
+        .max()
+        .expect("the start is reached");
+    if let Some(&y) = rows.iter().find(|y| y.abs() > far) {
+        return Break { level: FULLY, y };
+    }
+    // a stump: its farthest row of bone is nearer than the segment's end
+    let end = spawn
         .iter()
-        .map(|&(y, n)| (y, intact(y), i64::from(n)))
+        .filter(|&(_, &n)| n > 0)
+        .map(|(y, _)| y.abs())
+        .max()
+        .unwrap_or(0);
+    let last = *rows.last().expect("rows is not empty");
+    let stump = last.abs() < end;
+    let count = |y: i16| intact.iter().filter(|c| c[1] == y).count() as i64;
+    let weakest = rows
+        .iter()
+        .filter(|&&y| !(stump && y == last))
+        .filter_map(|&y| {
+            spawn
+                .get(&y)
+                .filter(|&&n| n > 0)
+                .map(|&n| (y, count(y), i64::from(n)))
+        })
+        .filter(|&(_, k, n)| k * 1000 <= partly_pm * n)
         .min_by(|a, b| {
             (a.1 * b.2)
                 .cmp(&(b.1 * a.2))
                 .then(a.0.abs().cmp(&b.0.abs()))
-        })
-        .expect("rows is not empty");
-    let emptied = rows.iter().any(|&(y, _)| intact(y) == 0);
-    let fully = emptied && !joined(&bone, lo, hi);
-    let level = if fully {
-        FULLY
-    } else if rows
-        .iter()
-        .any(|&(y, n)| intact(y) * 1000 < partly_pm * i64::from(n))
-    {
-        PARTLY
-    } else {
-        0
-    };
-    Break { level, y }
+        });
+    match weakest {
+        Some((y, _, _)) => Break { level: PARTLY, y },
+        None => whole,
+    }
 }
 
-/// Whether a face-connected path of `bone` cells joins row `lo` to row `hi`.
-fn joined(bone: &HashSet<[i16; 3]>, lo: i16, hi: i16) -> bool {
-    let mut seen: HashSet<[i16; 3]> = bone.iter().filter(|c| c[1] == lo).copied().collect();
-    let mut queue: VecDeque<[i16; 3]> = seen.iter().copied().collect();
+/// Every cell of `cells` reached from `start` through face neighbours in
+/// `cells`.
+fn flood(cells: &HashSet<[i16; 3]>, start: Vec<[i16; 3]>) -> HashSet<[i16; 3]> {
+    let mut seen: HashSet<[i16; 3]> = start.iter().copied().collect();
+    let mut queue: VecDeque<[i16; 3]> = start.into();
     while let Some(c) = queue.pop_front() {
-        if c[1] == hi {
-            return true;
-        }
         for d in [
             [1, 0, 0],
             [-1, 0, 0],
@@ -143,12 +168,12 @@ fn joined(bone: &HashSet<[i16; 3]>, lo: i16, hi: i16) -> bool {
             [0, 0, -1],
         ] {
             let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
-            if bone.contains(&n) && seen.insert(n) {
+            if cells.contains(&n) && seen.insert(n) {
                 queue.push_back(n);
             }
         }
     }
-    false
+    seen
 }
 
 /// Write `body`'s `breaks` rows for `parts` from `cells`, the voxels the
@@ -277,12 +302,21 @@ mod tests {
         );
     }
 
+    /// Ruling: at most half a row intact is a crack.
     #[test]
-    fn half_a_row_is_partly_broken_and_three_quarters_is_whole_at_half() {
+    fn at_most_half_a_row_is_partly_broken() {
         let (cells, spawn) = rod(|c| c[1] == -4 && c[0] == 0);
-        assert_eq!(of(&cells, &spawn, 500), Break { level: 0, y: -4 });
         assert_eq!(
-            of(&cells, &spawn, 600),
+            of(&cells, &spawn, 500),
+            Break {
+                level: PARTLY,
+                y: -4
+            }
+        );
+        let (cells, spawn) = rod(|c| c == [0, -4, 0]);
+        assert_eq!(of(&cells, &spawn, 500).level, 0, "three quarters is whole");
+        assert_eq!(
+            of(&cells, &spawn, 750),
             Break {
                 level: PARTLY,
                 y: -4
@@ -298,23 +332,48 @@ mod tests {
         );
     }
 
-    /// A hole drilled through the middle (three of a row's four bone
-    /// voxels crushed, one left at the side) leaves the rod joined end to
-    /// end around it: partly broken, not fully. Crushing the last one too
-    /// cuts the path, and that is fully broken.
+    /// Half of a two-voxel row is a crack; a one-voxel row can only be
+    /// whole or fully broken.
+    #[test]
+    fn half_of_a_two_voxel_row_is_a_crack() {
+        let cells: Cells = (-4..=0)
+            .flat_map(|y| (0..2).map(move |x| ([x, y, 0], row(Tissue::Bone, !(y == -2 && x == 0)))))
+            .collect();
+        let spawn: BTreeMap<i16, u32> = (-4..=0).map(|y| (y, 2)).collect();
+        assert_eq!(
+            of(&cells, &spawn, 500),
+            Break {
+                level: PARTLY,
+                y: -2
+            }
+        );
+    }
+
+    /// A hole through the middle that leaves bone round it, joined end to
+    /// end, is not a full break (three of four crushed: a crack); the last
+    /// one crushed too cuts the bone through.
     #[test]
     fn a_hole_with_bone_around_it_is_not_fully_broken() {
-        let drilled = |c: [i16; 3]| c[1] == -4 && c != [1, -4, 1];
-        let (cells, spawn) = rod(drilled);
-        let bone: HashSet<[i16; 3]> = cells
-            .iter()
-            .filter(|(_, r)| r.state == VoxelState::Intact)
-            .map(|(c, _)| *c)
-            .collect();
-        assert!(joined(&bone, -9, 0));
+        let (cells, spawn) = rod(|c| c[1] == -4 && c != [1, -4, 1]);
         assert_eq!(of(&cells, &spawn, 500).level, PARTLY);
         let (cells, spawn) = rod(|c| c[1] == -4);
         assert_eq!(of(&cells, &spawn, 500).level, FULLY);
+    }
+
+    /// Ruling: crushing staggered so no face path of intact bone runs end
+    /// to end (row −4 keeps only x = 0, row −5 only x = 1) breaks the bone
+    /// though no row is emptied: fully, at the first row the path does not
+    /// reach.
+    #[test]
+    fn staggered_crushing_is_a_full_break() {
+        let (cells, spawn) = rod(|c| (c[1] == -4 && c[0] == 1) || (c[1] == -5 && c[0] == 0));
+        assert_eq!(
+            of(&cells, &spawn, 500),
+            Break {
+                level: FULLY,
+                y: -5
+            }
+        );
     }
 
     /// The weakest row wins; between equals, the one nearest the body.
@@ -322,18 +381,90 @@ mod tests {
     fn the_break_row_is_the_weakest() {
         let (cells, spawn) = rod(|c| (c[1] == -7 && c[0] == 0) || (c[1] == -2 && c[0] == 0));
         assert_eq!(of(&cells, &spawn, 600).y, -2, "a tie: nearer the body");
-        let (cells, spawn) = rod(|c| (c[1] == -7) || (c[1] == -2 && c[0] == 0));
+        let (cells, spawn) = rod(|c| (c[1] == -7 && c != [1, -7, 1]) || (c[1] == -2 && c[0] == 0));
         assert_eq!(of(&cells, &spawn, 600).y, -7);
     }
 
-    /// Where the limb was cut off it simply ends: rows with no voxel left
-    /// do not count, so a stump is whole.
+    /// Where the limb was cut off it simply ends: no bone beyond the cut is
+    /// not a break, and the last row of the stump, thinned by the cut, is
+    /// not counted for a crack either (here it keeps one of four, no skin
+    /// voxel counted, only bone). A whole rod keeping a little bone in its
+    /// last row is still cracked there, because it is not a stump.
     #[test]
     fn a_stump_is_not_broken() {
-        let (cells, spawn) = rod(|_| false);
-        let stump: Vec<_> = cells.into_iter().filter(|(c, _)| c[1] >= -4).collect();
+        let (cells, spawn) = rod(|c| c[1] == -4 && c != [0, -4, 0]);
+        let stump: Cells = cells.into_iter().filter(|(c, _)| c[1] >= -4).collect();
         assert_eq!(of(&stump, &spawn, 500).level, 0);
         assert_eq!(of(&[], &spawn, 500), Break { level: 0, y: 0 });
+        let (cells, spawn) = rod(|c| c[1] == -9 && c != [0, -9, 0]);
+        assert_eq!(
+            of(&cells, &spawn, 500),
+            Break {
+                level: PARTLY,
+                y: -9
+            }
+        );
+    }
+
+    /// The nearest row with bone, all crushed: broken there.
+    #[test]
+    fn a_crushed_first_row_is_a_full_break() {
+        let (cells, spawn) = rod(|c| c[1] == 0);
+        assert_eq!(of(&cells, &spawn, 500), Break { level: FULLY, y: 0 });
+    }
+
+    /// Bone crushed from the middle to the far end: broken at the first
+    /// crushed row.
+    #[test]
+    fn crushed_to_the_end_is_broken_where_it_starts() {
+        let (cells, spawn) = rod(|c| c[1] <= -5);
+        assert_eq!(
+            of(&cells, &spawn, 500),
+            Break {
+                level: FULLY,
+                y: -5
+            }
+        );
+    }
+
+    /// A thick row (eight bone voxels, as at the hip): a hole of three is
+    /// whole, of four a crack (at most half intact), and the bone still
+    /// joins round either.
+    #[test]
+    fn a_hole_in_a_thick_row() {
+        let thick = |holes: usize| -> (Cells, BTreeMap<i16, u32>) {
+            let mut cells = Vec::new();
+            let mut spawn = BTreeMap::new();
+            for y in -4..=0i16 {
+                spawn.insert(y, 8);
+                for (k, (x, z)) in [
+                    (0, 0),
+                    (1, 0),
+                    (2, 0),
+                    (3, 0),
+                    (0, 1),
+                    (1, 1),
+                    (2, 1),
+                    (3, 1),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    cells.push(([x, y, z], row(Tissue::Bone, !(y == -2 && k < holes))));
+                }
+            }
+            (cells, spawn)
+        };
+        let (cells, spawn) = thick(3);
+        assert_eq!(of(&cells, &spawn, 500).level, 0);
+        let (cells, spawn) = thick(4);
+        assert_eq!(
+            of(&cells, &spawn, 500),
+            Break {
+                level: PARTLY,
+                y: -2
+            }
+        );
     }
 
     #[test]
