@@ -56,6 +56,24 @@ window.Clone = (() => {
   const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
   const arm = (rig, angles, holds, t, posture) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t) : angles);
 
+  // What the clone holds as shown (`shown`, Net's holds map) and a `holds`
+  // frame waiting for a running cut's reveal (`waiting`): a sword a strike
+  // makes it let go leaves its hand with that reveal, as its capabilities
+  // do, so until then it is carried (and a dropped one starts where it was
+  // carried). `holdsArrive` takes a frame (at once when no cut runs),
+  // `holdsReveal` shows what waited. Both return the record.
+  const holdsGate = (shown = null) => ({ shown, waiting: null });
+  function holdsArrive(g, next, cutRunning) {
+    if (cutRunning) g.waiting = next;
+    else { g.shown = next; g.waiting = null; }
+    return g;
+  }
+  function holdsReveal(g) {
+    if (g.waiting) g.shown = g.waiting;
+    g.waiting = null;
+    return g;
+  }
+
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); // to [−π, π]
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
@@ -95,6 +113,7 @@ window.Clone = (() => {
     else if (dist > knobs.range + HYSTERESIS) s.backing = false;
     const target = s.backing ? SPEEDS[posture] : 0;
     s.v = Math.max(0, s.v + clamp(target - s.v, -ACCEL * dt, ACCEL * dt));
+    const v0 = s.v;
     let mx = 0, mz = 0;
     if (s.v > 0 && dist > 1e-6 && Number.isFinite(dist)) {
       // straight away from the player, held off the walls (sliding along them)
@@ -107,6 +126,9 @@ window.Clone = (() => {
     }
     const moved = Math.hypot(mx, mz);
     s.speed = dt > 0 ? moved / dt : 0;
+    // held by a wall or a corner, it is no faster than it moved: it eases
+    // away once free, not off at full speed
+    if (v0 > 0 && dt > 0) s.v = Math.min(v0, s.speed);
     s.stride += moved;
     if (moved > 1e-9) {
       const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
@@ -131,11 +153,10 @@ window.Clone = (() => {
   // still for STILL_S or its posture changed, and MIN_GAP_MS after the last.
   function report(s, now) {
     if (!s.known) return null;
-    const l = line(s);
-    if (l === s.sent) return null;
     if (s.posture === s.sentPosture && s.still < STILL_S - 1e-9) return null;
     if (now - s.sentAt < MIN_GAP_MS) return null;
-    return l;
+    const l = line(s);
+    return l === s.sent ? null : l;
   }
 
   // `l` (from report) went at `now` (ms).
@@ -243,7 +264,7 @@ window.Clone = (() => {
   });
 
   return {
-    weapon, carries, arm, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
+    weapon, carries, arm, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
     HOME, SPEEDS, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };
 })();

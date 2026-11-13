@@ -142,6 +142,7 @@
   const cloneState = Clone.create();
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   let stanceSeen = false;
+  let reopened = false; // the socket closed since the clone's last snapshot
   let cloneLegs = null, cloneLegsOf = null; // what is left of its legs (Clone.legs), for the entry it was counted from
   const BLOCK_MIN_TOP = 1.0; // metres: the clone blocks the player at least this high (a lying clone is not a step)
   const clonePose = {
@@ -204,6 +205,7 @@
   // matrix this frame (null when the clone is not drawn), where a sword the
   // server has just dropped starts from.
   let holds = null;
+  const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
   const SPAWN_HOLDS = () => new Map([[`${PLAYER}:1`, WEAPON], [`${CLONE}:1`, WEAPON]]);
   const cloneSwordBones = new Float32Array(16);
   let cloneSwordAt = null;
@@ -305,10 +307,13 @@
         clearCloneCaps(); // a fresh body: its caps follow
         if (sets.has(CLONE)) {
           // made anew (a respawn or a reconnect): its stains, wounds and
-          // drops go, as for R; a connect's `wounds` and `paint` follow
-          Paint.dropBody(paint, CLONE);
+          // drops go, as for R; a connect's `wounds` and `paint` follow.
+          // Spots not yet sent are kept over a reconnect (they are sent
+          // then), but a body respawned during play has none of them
+          Paint.dropBody(paint, CLONE, !reopened);
           Blood.dropBody(blood, CLONE);
         }
+        reopened = false;
       }
       const set = Voxels.create();
       for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
@@ -343,7 +348,9 @@
       Paint.load(paint, msg.entries);
     },
     holds(msg) {
-      holds = msg.holds;
+      // a sword let go by a strike leaves the hand with the cut's reveal,
+      // as the clone's capabilities do: until then it is carried
+      holds = Clone.holdsArrive(holdsWait, msg.holds, !!cut).shown;
     },
     stance(msg) {
       Clone.restore(cloneState, msg.stances.get(CLONE) || null);
@@ -424,6 +431,7 @@
       // told until then
       stanceSeen = false;
       cloneState.known = false;
+      reopened = true; // the next clone snapshot is the reconnect's
     },
   };
   // The cut a reply for swing number `id` applies to, or null when that
@@ -461,11 +469,13 @@
   function releaseCloneCaps() {
     if (cloneCapsHeld) showCloneCaps(cloneCapsHeld);
     cloneCapsHeld = null;
+    holds = Clone.holdsReveal(holdsWait).shown;
   }
   // Back to a whole clone (a reset): the server's caps confirm it.
   function clearCloneCaps() {
     const s = clonePose;
     cloneCaps = cloneCapsHeld = null;
+    holds = Clone.holdsReveal(holdsWait).shown; // the server's word stands (R replaces it after)
     s.limp = 0;
     s.stand[0] = s.stand[1] = true;
     s.down = s.dead = false;
@@ -1016,7 +1026,7 @@
       flinch = null;
       clearCloneCaps();
       for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
-      holds = SPAWN_HOLDS(); // and gives both swords back
+      holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back
       Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
       clonePose.yaw = cloneState.yaw;
       Motion.settle(clonePose, 0); // at once
@@ -1155,11 +1165,12 @@
       const metres = (voxelMm || 25) / 1000;
       // a sword just dropped is where the clone's sword was until it is released
       Pieces.placeItems(pieces, cloneSwordAt, itemDropAt());
-      for (const piece of Pieces.list(pieces)) if (piece.kind === Pieces.ITEM && !piece.shape && swordPoints) Pieces.setShape(piece, swordPoints, metres / 2);
+      const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
+      for (const piece of listed) if (piece.kind === Pieces.ITEM && !piece.shape && swordPoints) Pieces.setShape(piece, swordPoints, metres / 2);
       Pieces.nudge(pieces, player.p, player.v);
       Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now });
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
-      for (const piece of Pieces.list(pieces)) {
+      for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {
           // drawn as the sword, by its own transform (no voxels of its own;
           // never cut, struck or landed on)

@@ -389,3 +389,22 @@ test("early_releases_do_not_pile_up", () => {
   Pieces.reset(state);
   assert.equal(state.early.size, 0);
 });
+
+test("an_item_placed_here_keeps_its_place_over_a_later_pieces_frame", () => {
+  // loaded unreported (the server's zero transform), dropped above the
+  // clone's place by this browser before its shape is known; the next
+  // `pieces` frame still says zero, and must not put it back at the origin
+  const state = Pieces.create();
+  const zero = { kind: 2, origin: 2, bornMs: 1000, item: "broadsword", rested: 0, at: [0, 0, 0, 0, 0, 0, 10000], vel: [0, 0, 0, 0, 0, 0], frozen: [] };
+  Pieces.sync(state, new Map([[1001, zero]]), 0);
+  const rec = state.pieces.get(1001);
+  Pieces.placeItems(state, null, [2, 0, 3]);
+  const placed = rec.at.slice();
+  assert.ok(Math.abs(placed[0] - 2) < 1e-9 && placed[1] > 0.5, "dropped from above the clone");
+  Pieces.sync(state, new Map([[1001, { ...zero }]]), 100);
+  assert.deepEqual(rec.at, placed);
+  // a piece (not an item) still follows the server until it moves
+  Pieces.sync(state, new Map([[1001, zero], [1002, { ...zero, kind: 1, at: [500, 0, 0, 0, 0, 0, 10000] }]]), 200);
+  Pieces.sync(state, new Map([[1001, zero], [1002, { ...zero, kind: 1, at: [700, 0, 0, 0, 0, 0, 10000] }]]), 300);
+  assert.equal(state.pieces.get(1002).at[0], 0.7);
+});

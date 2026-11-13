@@ -65,7 +65,8 @@ window.Pieces = (() => {
       if (!rec.sim) {
         const q = d.at.slice(3, 7), len = Math.hypot(...q) || 1;
         rec.rested = !!d.rested;
-        rec.at = [d.at[0] / 1000, d.at[1] / 1000, d.at[2] / 1000, q[0] / len, q[1] / len, q[2] / len, q[3] / len];
+        // (an item this browser has placed keeps that place: the server's is older)
+        if (!rec.placedHere) rec.at = [d.at[0] / 1000, d.at[1] / 1000, d.at[2] / 1000, q[0] / len, q[1] / len, q[2] / len, q[3] / len];
         rec.vel = [d.vel[0] / 1000, d.vel[1] / 1000, d.vel[2] / 1000, d.vel[3] / 1000, d.vel[4] / 1000, d.vel[5] / 1000];
       }
       state.pieces.set(id, rec);
@@ -178,6 +179,9 @@ window.Pieces = (() => {
   for (let x = -4; x <= 4; x++) for (let y = -4; y <= 4; y++) for (let z = -4; z <= 4; z++) {
     if ((x || y || z) && gcd(gcd(x, y), z) === 1) ITEM_DIRS.push([x, y, z]);
   }
+  // each direction's corner signs, worked out once (setShape allocates nothing per voxel)
+  const signsOf = (dirs) => Float64Array.from(dirs.flatMap((d) => d.map(Math.sign)));
+  const DIR_SIGNS = signsOf(DIRS), ITEM_SIGNS = signsOf(ITEM_DIRS);
   // the planes a piece stays on the inside of: normal, offset (n · p ≥ offset)
   const PLANES = [[[0, 1, 0], 0], [[-1, 0, 0], -WALL], [[1, 0, 0], -WALL], [[0, 0, -1], -WALL], [[0, 0, 1], -WALL]];
 
@@ -201,21 +205,23 @@ window.Pieces = (() => {
     const c0 = [0, 0, 0];
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) c0[k] += points[3 * i + k] / n;
     let r2 = 0;
-    const dirs = piece.kind === ITEM ? ITEM_DIRS : DIRS;
-    const best = dirs.map(() => ({ d: -Infinity, p: null }));
+    const dirs = piece.kind === ITEM ? ITEM_DIRS : DIRS, sg = piece.kind === ITEM ? ITEM_SIGNS : DIR_SIGNS, nd = dirs.length;
+    const bestD = new Float64Array(nd).fill(-Infinity), bestP = new Float64Array(3 * nd);
     for (let i = 0; i < n; i++) {
-      const r = [points[3 * i] - c0[0], points[3 * i + 1] - c0[1], points[3 * i + 2] - c0[2]];
-      const rr = dot(r, r);
-      r2 += rr / n;
-      dirs.forEach((dir, j) => {
+      const rx = points[3 * i] - c0[0], ry = points[3 * i + 1] - c0[1], rz = points[3 * i + 2] - c0[2];
+      r2 += (rx * rx + ry * ry + rz * rz) / n;
+      for (let j = 0; j < nd; j++) {
         // the voxel's corner that way, and how far it lies along it
-        const p = [r[0] + Math.sign(dir[0]) * half, r[1] + Math.sign(dir[1]) * half, r[2] + Math.sign(dir[2]) * half];
-        const d = dot(p, dir);
-        if (d > best[j].d) best[j] = { d, p };
-      });
+        const dir = dirs[j], px = rx + sg[3 * j] * half, py = ry + sg[3 * j + 1] * half, pz = rz + sg[3 * j + 2] * half;
+        const d = px * dir[0] + py * dir[1] + pz * dir[2];
+        if (d > bestD[j]) { bestD[j] = d; bestP[3 * j] = px; bestP[3 * j + 1] = py; bestP[3 * j + 2] = pz; }
+      }
     }
     const pts = [];
-    for (const b of best) if (!pts.some((p) => p[0] === b.p[0] && p[1] === b.p[1] && p[2] === b.p[2])) pts.push(b.p);
+    for (let j = 0; j < nd; j++) {
+      const p = [bestP[3 * j], bestP[3 * j + 1], bestP[3 * j + 2]];
+      if (!pts.some((q) => q[0] === p[0] && q[1] === p[1] && q[2] === p[2])) pts.push(p);
+    }
     const old = piece.shape && piece.sim ? { pos: piece.at.slice(0, 3), q: piece.sim.q, n: piece.shape.n } : null;
     // a solid's moment about its centre, taken as the same about every axis
     piece.shape = { n, c0, pts, inertia: Math.max(1e-5, (2 / 3) * r2 + (half * half * 2) / 3) };
@@ -379,10 +385,10 @@ window.Pieces = (() => {
       if (piece.kind !== ITEM || piece.sim) continue;
       if (!piece.loaded && swordAt) {
         setAt(piece, swordAt);
-        piece.placed = true;
+        piece.placed = piece.placedHere = true;
       } else if (!piece.placed && dropAt) {
         piece.at = [dropAt[0], dropAt[1] + DROP_HEIGHT, dropAt[2], ...DROP_TURN];
-        piece.placed = true;
+        piece.placed = piece.placedHere = true;
       }
     }
   }

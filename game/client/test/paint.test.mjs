@@ -322,3 +322,32 @@ test("many_scattered_rows_upload_as_one_band", () => {
     assert.ok(x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h, `cell ${x},${y} inside the band`);
   }
 });
+
+test("a_raised_spot_is_the_newest_in_the_queue", () => {
+  // 4096 spots wait (the cap); the first is raised, then one more lands:
+  // the oldest that went is the second, not the raised first
+  const s = Paint.create();
+  Paint.land(s, floor(0, 0));
+  for (let u = 1; u < 4096; u++) Paint.land(s, floor((u % 1000) - 500, 1 + Math.floor(u / 1000)));
+  Paint.land(s, floor(0, 0)); // raised
+  Paint.land(s, floor(0, 50)); // over the cap
+  const all = [];
+  for (let i = 0; i < 200; i++) all.push(...Paint.step(s, 0.1, new Map()).arena);
+  assert.equal(all.length, 4096);
+  const first = all.find((e) => e.u === 0 && e.v === 0);
+  assert.ok(first && first.s === 2, "the raised spot is still waiting, at its new level");
+  assert.ok(!all.some((e) => e.u === -499 && e.v === 1), "the second spot, now the oldest, went");
+  assert.ok(all.some((e) => e.u === -498 && e.v === 1), "and only it");
+});
+
+test("a_body_made_anew_in_play_loses_its_unsent_spots_and_a_reconnect_keeps_them", () => {
+  for (const [unsent, kept] of [[true, 0], [false, 1]]) {
+    const s = Paint.create();
+    Paint.land(s, body(2, 3, 0, 0, 0));
+    Paint.land(s, body(1000, 3, 0, 0, 0)); // another body's stays either way
+    Paint.dropBody(s, 2, unsent);
+    const sent = run(s, 0.5).flatMap((x) => x.body);
+    assert.equal(sent.filter((e) => e.body === 2).length, kept, unsent ? "respawned in play" : "sent again on a reconnect");
+    assert.equal(sent.filter((e) => e.body === 1000).length, 1);
+  }
+});

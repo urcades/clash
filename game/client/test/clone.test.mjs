@@ -409,3 +409,56 @@ test("the_strike_targets_the_live_clone_position", () => {
   assert.equal(words[at - 1], "2");
   assert.deepEqual(words.slice(at + 1, at + 5).map(Number), [Math.round(s.pos[0] * 1000), 0, Math.round(s.pos[2] * 1000), Math.round(s.yaw * 1000)]);
 });
+
+test("the_sword_leaves_the_hand_with_the_cut", () => {
+  // the strike that cuts the sword hand is answered (holds without it)
+  // before the blade reaches the forearm: the frame waits for the reveal,
+  // so the arm still carries and a new item starts where the sword was
+  const root = { pos: [1, 0, 3], yaw: 0.4 };
+  const gate = Clone.holdsGate(HOLDING);
+  const atStrike = Attack.swordMatrix(rig, poseClone(root, gate.shown), SWORD, VOXEL);
+  Clone.holdsArrive(gate, Net.decode("holds\n1 1 broadsword").holds, true); // a cut runs
+  assert.equal(Clone.weapon(gate.shown), "broadsword", "still carried until the reveal");
+  const state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  Pieces.sync(state, new Map([[1001, item(1001)]]), 10);
+  const rec = state.pieces.get(1001);
+  Pieces.setShape(rec, swordPoints(), VOXEL / 2);
+  // frames while the blade travels: the sword where the carried arm has it
+  Pieces.placeItems(state, Attack.swordMatrix(rig, poseClone(root, gate.shown), SWORD, VOXEL), root.pos);
+  // the reveal: the hand piece and the item go, the frame is shown
+  Pieces.release(state, 1001);
+  Clone.holdsReveal(gate);
+  assert.equal(Clone.weapon(gate.shown), null);
+  Pieces.step(state, 1 / 60, { gravity: 9.8, now: 30 });
+  const d = Math.hypot(rec.at[0] - atStrike[12], rec.at[1] - atStrike[13], rec.at[2] - atStrike[14]);
+  assert.ok(d < 0.05, `the item starts ${d.toFixed(3)} m from the sword at the strike`);
+  // (shown at once, the arm would have dropped it from the hanging hand)
+  const hanging = Attack.swordMatrix(rig, poseClone(root, gate.shown), SWORD, VOXEL);
+  assert.ok(Math.hypot(hanging[12] - atStrike[12], hanging[13] - atStrike[13], hanging[14] - atStrike[14]) > 0.05);
+  // with no cut running, a frame is shown at once
+  Clone.holdsArrive(gate, HOLDING, false);
+  assert.equal(Clone.weapon(gate.shown), "broadsword");
+});
+
+test("a_dragging_or_crumpled_clone_never_carries_the_sword", () => {
+  const s = { pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
+  for (const posture of [Clone.DRAGGING, Clone.CRUMPLED]) {
+    const a = Motion.angles(rig, s, Rig.zero(rig)), before = Float64Array.from(a["upper-right-arm"]);
+    Clone.arm(rig, a, HOLDING, 1000, posture);
+    assert.deepEqual(Array.from(a["upper-right-arm"]), Array.from(before), `posture ${posture}`);
+    assert.equal(Clone.carries(HOLDING, posture), false);
+  }
+  assert.equal(Clone.carries(HOLDING, Clone.KNEELING), true);
+});
+
+test("cornered_it_does_not_bank_speed", () => {
+  // held in a corner with the player close, then the player moves round:
+  // it eases away instead of leaving at full speed
+  const c = known();
+  c.pos[0] = 11.4; c.pos[2] = 11.4;
+  run(c, 1, [10.8, 0, 10.8]);
+  assert.equal(c.v, 0);
+  Clone.step(c, 1 / 60, [11.4, 0, 10.2], 0, KNOBS); // now it can go along the wall
+  assert.ok(c.speed <= 6 / 60 + 1e-9, `left at ${c.speed.toFixed(2)} m/s`);
+});

@@ -116,6 +116,7 @@ window.Paint = (() => {
   // Queues `entry` under `id` in `map` (outBody or outArena), the oldest
   // waiting entries dropped beyond MAX_UNSENT.
   function enqueue(state, map, id, entry) {
+    map.delete(id); // (a raised spot is the newest: the oldest go first)
     map.set(id, entry);
     while (state.outBody.size + state.outArena.size > MAX_UNSENT) {
       const from = state.outBody.size && (map === state.outBody || !state.outArena.size) ? state.outBody : state.outArena;
@@ -456,8 +457,11 @@ window.Paint = (() => {
     state.added.set(k, { body, at: state.clock });
   }
 
-  // A whole body is gone (its set dropped): its paint goes.
-  function dropBody(state, body) {
+  // A whole body is gone (its set dropped): its paint goes; with `unsent`,
+  // its spots still waiting to be sent too (a body made anew in play, not
+  // one sent again on a reconnect).
+  function dropBody(state, body, unsent) {
+    if (unsent) for (const [id, e] of state.outBody) if (e.body === body) state.outBody.delete(id);
     state.bodies.delete(body);
     state.active.delete(body);
     state.tints.delete(body);
