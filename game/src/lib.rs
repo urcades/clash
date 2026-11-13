@@ -9,6 +9,7 @@ pub mod pose;
 pub mod rig;
 pub mod schema;
 pub mod sculpt;
+pub mod sever;
 pub mod strike;
 pub mod tuning;
 pub mod voxels;

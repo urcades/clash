@@ -52,6 +52,10 @@ pub const KNOBS: &[Knob] = &[
     knob("strike.charge_quicken", 250, 0, 900),
     // severing: the most loose pieces the arena keeps
     knob("sever.max_pieces", 64000, 0, 1000000),
+    // a structural voxel holds only with this many structural neighbours of
+    // its 26; a loose group smaller than crumb_max voxels is only crumbs
+    knob("sever.bridge_min", 3000, 0, 26000),
+    knob("sever.crumb_max", 6000, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -108,7 +112,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 26);
+        assert_eq!(effective(&db).unwrap().len(), 28);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -116,7 +120,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 26);
+        assert_eq!(all.len(), 28);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
