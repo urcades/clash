@@ -94,9 +94,20 @@ test("each_weapon_has_a_model_as_long_as_its_row", () => {
       assert.deepEqual(cells, [], "the gloves are the hands: no model");
       continue;
     }
-    const n = Math.round(w.length_mm / VOXEL), g = Math.round(w.grip_mm / VOXEL);
+    // (the rows are whole voxels: the last one ends at the length, or the
+    // last whole voxel short of it, never past it)
+    const n = Math.floor(w.length_mm / VOXEL), g = Math.round(w.grip_mm / VOXEL);
     const ys = cells.map((c) => c.y);
     assert.equal(Math.max(...ys), n - 1, `${id}: its tip is the last row`);
+    assert.ok(n * VOXEL <= w.length_mm && (n + 1) * VOXEL > w.length_mm, `${id}: ends within a voxel of its length, not past it`);
+    // each zone after the first starts where its row says: below it only
+    // the haft's (shaft's) colour, at it the head's
+    const cs = Weapons.colours(w), stick = (cs.haft || cs.shaft || cs.blade).join();
+    for (const z of w.zones.slice(1)) {
+      const from = Math.round(z.from_mm / VOXEL);
+      assert.ok(cells.filter((c) => c.y >= 0 && c.y < from).every((c) => c.rgb.join() === stick), `${id}: only the haft below ${z.from_mm} mm`);
+      assert.ok(cells.some((c) => c.y === from && c.rgb.join() !== stick), `${id}: the head starts at ${z.from_mm} mm (row ${from})`);
+    }
     assert.ok(Math.min(...ys) >= -g - 1 && Math.min(...ys) <= -g, `${id}: its grip runs down to the palm`);
     assert.ok(cells.every((c) => c.part === 0 && Array.isArray(c.rgb)), `${id}: part 0, coloured`);
     const colours = new Set(Object.values(Weapons.colours(w)).map((c) => c.join()));

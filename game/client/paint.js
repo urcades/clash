@@ -453,9 +453,13 @@ window.Paint = (() => {
   }
   function stainReply(q, id, removed) {
     const e = q.get(id);
-    if (!(removed > 0)) { q.delete(id); return []; }
+    // removed nothing: kept as answered (removed 0), so a late contact frame
+    // neither paints nor starts a new entry
+    if (!(removed > 0)) {
+      if (e) { e.keys.clear(); e.removed = 0; return []; }
+    }
     if (!e) {
-      q.set(id, { keys: new Set(), removed });
+      q.set(id, { keys: new Set(), removed: removed > 0 ? removed : 0 });
       while (q.size > STAIN_STRIKES) q.delete(q.keys().next().value);
       return [];
     }

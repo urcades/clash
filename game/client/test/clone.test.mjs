@@ -441,6 +441,21 @@ test("the_sword_leaves_the_hand_with_the_cut", () => {
   assert.equal(Clone.weapon(gate.shown), "broadsword");
 });
 
+test("a_swap_during_a_reveal_is_shown_at_once", () => {
+  // the player's own hands (a swap) never wait for a cut; the clone's do
+  const gate = Clone.holdsGate(Net.decode("holds\n1 1 1 broadsword\n2 1 2 broadsword").holds);
+  Clone.holdsArrive(gate, Net.decode("holds\n1 1 3 mace\n2 1 2 broadsword").holds, true);
+  assert.deepEqual(gate.shown.get("1:1"), { item: 3, weapon: "mace" }, "the taken weapon is in the hand at once");
+  assert.deepEqual(gate.shown.get("2:1"), { item: 2, weapon: "broadsword" });
+  // the clone lets its sword go in the same running cut: that waits
+  Clone.holdsArrive(gate, Net.decode("holds\n1 1 3 mace").holds, true);
+  assert.deepEqual(gate.shown.get("1:1"), { item: 3, weapon: "mace" });
+  assert.deepEqual(gate.shown.get("2:1"), { item: 2, weapon: "broadsword" }, "the clone still carries until the reveal");
+  Clone.holdsReveal(gate);
+  assert.equal(gate.shown.has("2:1"), false);
+  assert.deepEqual(gate.shown.get("1:1"), { item: 3, weapon: "mace" });
+});
+
 test("a_dragging_or_crumpled_clone_never_carries_the_sword", () => {
   const s = { pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
   for (const posture of [Clone.DRAGGING, Clone.CRUMPLED]) {

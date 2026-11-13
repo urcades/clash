@@ -9,8 +9,8 @@
 // spikes). A row without zones is one zone of its top-level figures.
 //
 // Every model is laid out as the sword's (Attack.sword): part 0, the weapon
-// running up +y from y = 0 at the base to row n − 1 at the tip (n = length /
-// voxel, at least 3), the grip below y = 0 down to −grip / voxel, its centre
+// running up +y from y = 0 at the base to row n − 1 at the tip (n = the
+// whole voxels in its length, at least 3: never drawn past the tip), the grip below y = 0 down to −grip / voxel, its centre
 // line half a voxel in from x = 0 (between columns −1 and 0) at z = 0. So
 // Attack.swordMatrix and Attack.blade place any of them in the hand from
 // `grip_mm` and `length_mm`. Its shape follows its zones:
@@ -78,6 +78,9 @@ window.Weapons = (() => {
   // The colours the weapon's model uses, by name.
   const colours = (weapon) => COLOURS[shape(weapon)];
 
+  // How many rows the model has: the whole voxels in its length (at least 3).
+  const rowsOf = (weapon, voxelMm) => Math.max(3, Math.floor(lengthOf(weapon) / voxelMm + 1e-9));
+
   // The weapon's voxels: [{ part: 0, x, y, z, rgb }] (see the header).
   function model(weapon, voxelMm) {
     const kind = shape(weapon), c = COLOURS[kind];
@@ -89,7 +92,7 @@ window.Weapons = (() => {
       if (cells.has(k)) out[cells.get(k)].rgb = rgb;
       else { cells.set(k, out.length); out.push({ part: 0, x, y, z, rgb }); }
     };
-    const n = Math.max(3, Math.round(lengthOf(weapon) / voxelMm)), g = Math.max(2, Math.round(weapon.grip_mm / voxelMm));
+    const n = rowsOf(weapon, voxelMm), g = Math.max(2, Math.round(weapon.grip_mm / voxelMm));
     const list = zones(weapon), last = list[list.length - 1];
     const row = (mm) => Math.max(0, Math.min(n, Math.round(mm / voxelMm))); // the first row at or past `mm`
     const bar = (y0, y1, rgb) => { for (let y = y0; y <= y1; y++) for (const x of [-1, 0]) put(x, y, 0, rgb); };
@@ -137,13 +140,15 @@ window.Weapons = (() => {
       }
       return out;
     }
-    // the morning star: a ball of radius r with its top spike at the tip
-    const cy = n - 2 - r;
+    // the morning star: a ball of radius r across, over its head zone from
+    // the zone's first row to the row under the tip, and its top spike at
+    // the tip
+    const top = n - 2, ry = (top - head) / 2, cy = Math.floor((head + top) / 2), cyf = head + ry;
     bar(-g, cy, c.haft);
-    const R2 = (r + 0.25) * (r + 0.25);
-    for (let y = cy - r; y <= cy + r; y++) for (let x = -r - 1; x <= r; x++) for (let z = -r; z <= r; z++) {
-      const dx = x + 0.5, dy = y - cy;
-      if (dx * dx + dy * dy + z * z <= R2) put(x, y, z, c.head);
+    const R2 = (r + 0.25) * (r + 0.25), RY2 = (ry + 0.25) * (ry + 0.25);
+    for (let y = head; y <= top; y++) for (let x = -r - 1; x <= r; x++) for (let z = -r; z <= r; z++) {
+      const dx = x + 0.5, dy = y - cyf;
+      if ((dx * dx + z * z) / R2 + (dy * dy) / RY2 <= 1) put(x, y, z, c.head);
     }
     const spikes = Math.max(1, last.spikes | 0);
     for (let i = 0; i < spikes; i++) {
@@ -151,8 +156,8 @@ window.Weapons = (() => {
       const sx = Math.round((r + 1) * Math.cos(a) * 1e6) / 1e6, sz = Math.round((r + 1) * Math.sin(a));
       put(sx >= 0 ? Math.floor(sx) : Math.ceil(sx) - 1, cy, sz, c.spikes);
     }
-    put(-1, cy + r + 1, 0, c.spikes);
-    put(0, cy + r + 1, 0, c.spikes);
+    put(-1, n - 1, 0, c.spikes);
+    put(0, n - 1, 0, c.spikes);
     return out;
   }
 
@@ -186,7 +191,7 @@ window.Weapons = (() => {
   // from `t0` to `t1` (fractions of base→tip): those of the rows from the
   // base up whose row that stretch covers.
   function stretch(cells, weapon, voxelMm, t0, t1) {
-    const n = Math.max(3, Math.round(lengthOf(weapon) / voxelMm));
+    const n = rowsOf(weapon, voxelMm);
     const y0 = Math.max(0, Math.floor(t0 * n)), y1 = Math.min(n - 1, Math.floor(t1 * n));
     return cells.filter((c) => c.y >= y0 && c.y <= y1);
   }

@@ -430,8 +430,9 @@
       rewear(); // (the stored paint was replaced; weapons put on their kept stains again)
     },
     holds(msg) {
-      // a sword let go by a strike leaves the hand with the cut's reveal,
-      // as the clone's capabilities do: until then it is carried
+      // a sword the clone lets go by a strike leaves its hand with the cut's
+      // reveal, as its capabilities do: until then it is carried; the
+      // player's own hands (a swap) are shown at once, with the rack frame
       holds = Clone.holdsArrive(holdsWait, msg.holds, !!cut).shown;
     },
     rack(msg) {

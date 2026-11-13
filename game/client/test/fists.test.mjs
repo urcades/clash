@@ -260,6 +260,7 @@ test("stains_wait_for_their_strikes_reply", () => {
   Paint.stainKeep(q, 2, ["d"]);
   assert.deepEqual(Paint.stainReply(q, 2, 0), []);
   assert.deepEqual(Paint.stainKeep(q, 2, ["e"]), []);
+  assert.equal(q.get(2).keys.size, 0, "a late frame after a bruise keeps nothing");
   // a late reply (its cut long over) still paints
   Paint.stainKeep(q, 3, ["f"]);
   Paint.stainKeep(q, 4, ["g"]); // a second strike before the first's reply
