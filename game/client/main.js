@@ -106,7 +106,7 @@
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
   const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101;
@@ -137,7 +137,10 @@
   // `cam.*` tuning values, in their natural units (the server sends
   // thousandths); these are the server's defaults until it says otherwise.
   // `sensitivity` is milliradians per pixel, as `Input.mouse` takes it.
-  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5 };
+  // `down_forward` and `down_drop` (metres): how far the first-person eye
+  // leans forward and down looking down (Camera; the server may not send
+  // them yet, and these defaults stand until it does).
+  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity);
   input.yaw = Math.PI; // at z = −4, facing the clone along +z
 
@@ -340,7 +343,7 @@
     cloneSkin = cloneRest = null;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
-    firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
+    firstPersonHide = Camera.hidden(rig.parts.map((p) => p.id), { firstPerson: true });
     try {
       origins = Voxels.origins(anatomyParts, voxelMm);
     } catch (e) {
@@ -1409,9 +1412,12 @@
       const bones = Rig.matrices(rig, playerPose, angles);
       posed = { angles, bones };
       // Third person looks at the head; first person keeps the steady
-      // standing eye, with only a small footfall bob.
-      if (!input.third) eye[1] += Motion.eyeBob(playerPose);
-      else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
+      // standing eye, with only a small footfall bob, leaning forward and
+      // down over the feet looking down (Camera).
+      if (!input.third) {
+        eye[1] += Motion.eyeBob(playerPose);
+        eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT);
+      } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         bodies.push({ id: PLAYER, bones, rest, hide: input.third ? NO_HIDE : firstPersonHide });
