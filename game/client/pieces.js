@@ -25,7 +25,9 @@
 // where it was cut until `release` (the cut that made it is revealed), then
 // leaves with the server's starting velocity. A piece that falls asleep
 // queues one `rest` line for the server (`reports`), and again each time it
-// is woken and settles.
+// is woken and settles. Each step notes the planes a moving piece touched
+// (`sim.touch`, a bit per PLANES index) and where (`sim.touchAt`), so its
+// sliding can smear paint.
 window.Pieces = (() => {
   // pieces: id → record; connected: the first frame after connecting has
   // come; early: ids released before their record came (id → the frames
@@ -294,15 +296,19 @@ window.Pieces = (() => {
     ]);
     const rs = pts.map((p) => rotate(sim.q, p));
     let touched = false;
-    for (const [n, offset] of PLANES) {
+    PLANES.forEach(([n, offset], plane) => {
       // how far each corner is through the plane; the deepest is pushed out
       const depth = rs.map((r) => offset - dot(n, [sim.c[0] + r[0], sim.c[1] + r[1], sim.c[2] + r[2]]));
       const deepest = Math.max(...depth);
-      if (deepest <= 0) continue;
+      if (deepest <= 0) return;
       touched = true;
+      // where it touches (the deepest corner, on the plane), for paint to smear
+      const r = rs[depth.indexOf(deepest)];
+      sim.touch |= 1 << plane;
+      sim.touchAt[plane] = [sim.c[0] + r[0] + n[0] * deepest, sim.c[1] + r[1] + n[1] * deepest, sim.c[2] + r[2] + n[2] * deepest];
       for (let k = 0; k < 3; k++) sim.c[k] += n[k] * deepest;
       for (let pass = 0; pass < 6; pass++) rs.forEach((r, i) => { if (depth[i] > 0) contact(sim, inertia, r, n); });
-    }
+    });
     if (touched) {
       // touching, spin dies away; nearly still, it settles quickly
       const settling = Math.hypot(...sim.v) < SETTLE_SPEED && Math.hypot(...sim.w) < SETTLE_SPIN;
@@ -325,6 +331,8 @@ window.Pieces = (() => {
         else continue;
       }
       const sim = piece.sim;
+      sim.touch = 0; // the planes it touched this step (bit = PLANES index: 0 the floor, 1..4 the walls as Paint numbers them), where in `touchAt`
+      if (!sim.touchAt) sim.touchAt = [];
       if (sim.asleep) continue;
       const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dt / SUBSTEP))), h = dt / n;
       for (let i = 0; i < n; i++) substep(piece, h, g);

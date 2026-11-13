@@ -74,6 +74,7 @@ window.Paint = (() => {
     return {
       random: generator(opts.seed ?? 1),
       clock: 0, runAcc: 0, wallAcc: 0, sinceSend: Infinity, cursor: 0,
+      smearTokens: SMEAR_BURST, // cells smears and prints may still change now (refilled by `step`)
       bodies: new Map(), // body → Map(voxel key → level + 4 × wetness)
       active: new Map(), // body → Set(voxel key): level ≥ 2 and wet
       tints: new Map(), // body → Set(voxel key) changed since takeTints
@@ -226,6 +227,192 @@ window.Paint = (() => {
     }
   }
 
+  // ---- smears and prints ----
+  // Something moving over painted floor or wall drags its paint along: the
+  // contact's cells (`cells`, flat u, v pairs: a sole, a piece's patch)
+  // are cut into lanes along `dir` (a unit vector in the surface's u, v);
+  // each lane's paint is laid down in a streak just past the contact's
+  // leading edge, at most SMEAR_THIN[j] in the j-th cell ahead (and no more
+  // than the lane's richest cell), thinning as it goes, and the same amount
+  // is lifted from the lane's painted cells, one level from each at most,
+  // the ones nearest the leading edge first. The lane's other full cells
+  // (level CARRY_FROM) give a level too, to what touched them: it leaves
+  // with the sole, so a step in a pool leaves its print there. So paint is
+  // moved or taken away, never made: the total of the levels never grows
+  // (a streak that runs into full cells or off the surface lays down less
+  // and lifts as much less, but for the full cells), and a solid pool
+  // under one step comes down by a level at most. Every change
+  // goes the way a landing's does (drawn, queued, sent). A smear changes at
+  // most SMEAR_MAX cells, and smears and prints together at most
+  // SMEAR_RATE cells a second (SMEAR_BURST at once): a lane that would go
+  // over is left as it is. A contact with no paint under it changes
+  // nothing and costs one read per cell.
+  //
+  // A sole (`sole()`, one per foot) carries blood: a plant (`plant`) on
+  // painted floor (at least LOAD_MIN cells under it) smears and loads the
+  // sole with PRINT_STEPS steps; a plant on clean floor with a loaded sole
+  // leaves a print (`print`): its cells at level 2 for the first two, then
+  // 1, the last two only partly (a share load / 3 of the cells, picked by
+  // the state's generator), so prints fade out over about six steps. A
+  // print only raises cells.
+  const SMEAR_THIN = [3, 2, 2, 1, 1, 1]; // the most a streak lays in its j-th cell ahead
+  const SMEAR_MAX = 128, SMEAR_RATE = 1500, SMEAR_BURST = 384; // cells: one smear; a second; at once
+  const LOAD_MIN = 4, PRINT_STEPS = 6;
+  const CARRY_FROM = 3; // a full cell under a smear that the streak had no room for still gives a level (to the sole: lost)
+  const CELL_M = 0.02; // a cell's side, metres (Blood's CELL_MM)
+  const NO_SMEAR = Object.freeze({ changed: 0, painted: 0, laid: 0, lifted: 0 });
+
+  // Drags paint on `surface` (0 floor, 1..4 walls) from under `cells` along
+  // `dir`; `opts.max`: at most this many cells changed (SMEAR_MAX).
+  // Returns { changed (cells), painted (contact cells with paint), laid
+  // (levels moved), lifted (levels lifted: laid and carried off) }.
+  function smear(state, surface, cells, dir, opts = {}) {
+    const n = cells.length >> 1;
+    if (!n) return NO_SMEAR;
+    const tex = surface === 0 ? state.floor : state.walls;
+    let painted = 0;
+    for (let c = 0; c < n; c++) {
+      const i = texel(surface, cells[2 * c], cells[2 * c + 1]);
+      if (i >= 0 && tex[i]) painted++;
+    }
+    if (!painted) return NO_SMEAR;
+    const len = Math.hypot(dir[0], dir[1]);
+    if (!(len > 1e-6)) return { changed: 0, painted, laid: 0, lifted: 0 };
+    const dx = dir[0] / len, dy = dir[1] / len, px = -dy, py = dx;
+    let cu = 0, cv = 0;
+    for (let c = 0; c < n; c++) { cu += cells[2 * c] / n; cv += cells[2 * c + 1] / n; }
+    // the lanes: the contact's leading edge in each, and its painted cells
+    const inside = new Set(), lanes = new Map();
+    for (let c = 0; c < n; c++) {
+      const u = cells[2 * c], v = cells[2 * c + 1], i = texel(surface, u, v);
+      if (i < 0 || inside.has(i)) continue;
+      inside.add(i);
+      const t = (u - cu) * dx + (v - cv) * dy, lane = Math.round((u - cu) * px + (v - cv) * py);
+      let l = lanes.get(lane);
+      if (!l) lanes.set(lane, (l = { front: -Infinity, sources: [], top: 0 }));
+      if (t > l.front) l.front = t;
+      const lv = texLevel(tex, i);
+      if (lv > 0) { l.sources.push({ i, t }); if (lv > l.top) l.top = lv; }
+    }
+    const limit = Math.min(opts.max ?? SMEAR_MAX, Math.floor(state.smearTokens));
+    let changed = 0, laid = 0, lifted = 0;
+    for (const lane of Array.from(lanes.keys()).sort((a, b) => a - b)) {
+      const l = lanes.get(lane);
+      if (!l.sources.length) continue;
+      // the streak: what each cell ahead takes
+      let budget = l.sources.length;
+      const give = [], seen = new Set();
+      for (let j = 0; j < SMEAR_THIN.length && budget > 0; j++) {
+        const s = l.front + 1 + j;
+        const u = Math.round(cu + px * lane + dx * s), v = Math.round(cv + py * lane + dy * s);
+        const i = texel(surface, u, v);
+        if (i < 0) break; // off the surface
+        if (inside.has(i) || seen.has(i)) continue;
+        seen.add(i);
+        const room = Math.min(SMEAR_THIN[j], l.top) - texLevel(tex, i);
+        if (room <= 0) continue;
+        const g = Math.min(room, budget);
+        give.push(i, g);
+        budget -= g;
+      }
+      const total = l.sources.length - budget;
+      // the rest of the lane's full cells give a level to what touched them
+      l.sources.sort((a, b) => b.t - a.t || a.i - b.i);
+      let carried = 0;
+      for (let k = total; k < l.sources.length; k++) if (texLevel(tex, l.sources[k].i) >= CARRY_FROM) carried++;
+      if (!(total + carried) || changed + give.length / 2 + total + carried > limit) continue;
+      for (let k = 0; k < give.length; k += 2) setTexel(state, surface, give[k], texLevel(tex, give[k]) + give[k + 1], true);
+      for (let k = 0; k < l.sources.length; k++) {
+        const i = l.sources[k].i, lv = texLevel(tex, i);
+        if (k < total || lv >= CARRY_FROM) setTexel(state, surface, i, lv - 1, true);
+      }
+      changed += give.length / 2 + total + carried;
+      laid += total;
+      lifted += total + carried;
+    }
+    state.smearTokens -= changed;
+    return { changed, painted, laid, lifted };
+  }
+  const smearFloor = (state, cells, dir, opts) => smear(state, 0, cells, dir, opts);
+  // A wall's cells: u along it (z on walls 1 and 2, x on 3 and 4), v up.
+  const smearWall = (state, surface, cells, dir, opts) => (surface >= 1 && surface <= 4 ? smear(state, surface, cells, dir, opts) : NO_SMEAR);
+
+  // A foot's carried blood.
+  const sole = () => ({ load: 0 });
+
+  // Leaves a print of a sole carrying `load` steps on floor `cells`: see
+  // above. Returns the cells changed.
+  function print(state, cells, load) {
+    if (!(load > 0)) return 0;
+    const level = load >= PRINT_STEPS - 1 ? 2 : 1, cover = Math.min(1, load / 3);
+    const limit = Math.min(SMEAR_MAX, Math.floor(state.smearTokens));
+    let changed = 0;
+    for (let c = 0; c + 1 < cells.length && changed < limit; c += 2) {
+      if (cover < 1 && state.random() >= cover) continue;
+      const i = texel(0, cells[c], cells[c + 1]);
+      if (i < 0 || texLevel(state.floor, i) >= level) continue;
+      setTexel(state, 0, i, level, true);
+      changed++;
+    }
+    state.smearTokens -= changed;
+    return changed;
+  }
+
+  // A foot planted on floor `cells`, moving along `dir` (unit, floor u v:
+  // world x z): it smears what is under it and loads `s` (its sole) if it
+  // stood in blood, else prints from its load. Returns the smear's result
+  // and `printed` (cells).
+  function plant(state, s, cells, dir, opts) {
+    const r = smear(state, 0, cells, dir, opts);
+    if (r.painted >= LOAD_MIN) { s.load = PRINT_STEPS; return { ...r, printed: 0 }; }
+    let printed = 0;
+    if (s.load > 0) { printed = print(state, cells, s.load); s.load--; }
+    return { ...r, printed };
+  }
+
+  // The cells (flat u, v) of a w × l metre rectangle on a surface centred
+  // at (x, y) metres (floor: world x, z; a wall: along, up), its length
+  // along the unit (fx, fy).
+  function rect(x, y, fx, fy, w, l) {
+    const out = [], seen = new Set(), nl = Math.max(1, Math.round(l / CELL_M)), nw = Math.max(1, Math.round(w / CELL_M));
+    for (let a = 0; a < nl; a++) {
+      const al = (a + 0.5) * CELL_M - l / 2;
+      for (let b = 0; b < nw; b++) {
+        const bw = (b + 0.5) * CELL_M - w / 2;
+        const u = Math.floor((x + fx * al - fy * bw) / CELL_M), v = Math.floor((y + fy * al + fx * bw) / CELL_M);
+        const id = (u + 4096) * 8192 + v + 4096;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push(u, v);
+      }
+    }
+    return out;
+  }
+  // The cells of a disc of radius r metres centred at (x, y).
+  function patch(x, y, r) {
+    const out = [], u0 = Math.floor((x - r) / CELL_M), u1 = Math.floor((x + r) / CELL_M);
+    const v0 = Math.floor((y - r) / CELL_M), v1 = Math.floor((y + r) / CELL_M);
+    for (let u = u0; u <= u1; u++) for (let v = v0; v <= v1; v++) {
+      if (Math.hypot((u + 0.5) * CELL_M - x, (v + 0.5) * CELL_M - y) <= r + CELL_M / 2) out.push(u, v);
+    }
+    return out;
+  }
+
+  // A contact followed while it slides: `track()` makes one; `moved(t, a,
+  // b, touching, step)` takes the contact's place (a, b metres on its
+  // surface) and returns the unit direction it moved since it last did, once
+  // it has moved `step` metres while touching (else null); losing contact
+  // forgets the place.
+  const track = () => ({ at: null });
+  function moved(t, a, b, touching, step = 2 * CELL_M) {
+    if (!touching) { t.at = null; return null; }
+    if (!t.at) { t.at = [a, b]; return null; }
+    const da = a - t.at[0], db = b - t.at[1], d = Math.hypot(da, db);
+    if (d < step) return null;
+    t.at = [a, b];
+    return [da / d, db / d];
+  }
+
   // The level of floor (surface 0) or wall cell (u, v); 0 outside.
   function arenaLevel(state, surface, u, v) {
     const i = texel(surface, u, v);
@@ -330,6 +517,7 @@ window.Paint = (() => {
     dt = Math.max(0, Math.min(1, dt));
     state.clock += dt;
     state.sinceSend += dt;
+    state.smearTokens = Math.min(SMEAR_BURST, state.smearTokens + SMEAR_RATE * dt);
     state.runAcc += dt;
     for (let t = 0; state.runAcc >= RUN_S && t < MAX_TICKS; t++) { state.runAcc -= RUN_S; run(state, bodies); }
     if (state.runAcc >= RUN_S) state.runAcc = 0;
@@ -606,6 +794,8 @@ window.Paint = (() => {
 
   return {
     create, land, step, putBack, line, load, clear, clearBlade, swapBlade, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    smear, smearFloor, smearWall, sole, plant, print, rect, patch, track, moved,
+    SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, POOL_WALK, POOL_FILM, WALL_WALK, WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
   };
 })();

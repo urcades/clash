@@ -440,3 +440,20 @@ test("a_round_piece_rests_on_the_floor_not_in_it", () => {
     }
   }
 });
+
+test("a_moving_piece_says_which_planes_it_touched_and_where", () => {
+  // sliding along the floor toward the +x wall
+  const { state, piece, run } = struck({ at: [11000, 60, 0, 0, 0, 0, 10000], vel: [6000, 0, 0, 0, 0, 0] });
+  Pieces.release(state, 1000);
+  let floor = null, wall = null;
+  run(1.5, () => {
+    if (piece.sim.touch & 1) floor = piece.sim.touchAt[0];
+    if (piece.sim.touch & 2) wall = piece.sim.touchAt[1];
+  });
+  assert.ok(floor && Math.abs(floor[1]) < 1e-6, `on the floor: ${floor}`);
+  assert.ok(wall && Math.abs(wall[0] - 11.6) < 1e-6, `at wall 1: ${wall}`);
+  // asleep: touching nothing new
+  run(3);
+  assert.ok(piece.rested);
+  assert.equal(piece.sim.touch, 0);
+});

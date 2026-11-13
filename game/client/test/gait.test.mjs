@@ -314,3 +314,23 @@ test("arms_swing_against_the_legs", () => {
     assert.ok(best.a["upper-left-arm"][0] < 0 && best.a["upper-right-arm"][0] > 0, `speed ${speed}: ${best.a["upper-left-arm"][0]}, ${best.a["upper-right-arm"][0]}`);
   }
 });
+
+test("each_foot_counts_its_landings_whatever_the_frame_rate", () => {
+  // the same walk at 60 and at 5 frames a second lands each foot as often
+  const walk = (fps) => {
+    const s = stateAt(2, 0, { feet: Motion.feet() });
+    Motion.step(rig, s, 0);
+    for (let t = 0; t < 3 - 1e-9; t += 1 / fps) {
+      s.stride += 2 / fps;
+      Motion.step(rig, s, 1 / fps);
+    }
+    return s.feet.feet.map((f) => f.lands || 0);
+  };
+  const fast = walk(60), slow = walk(5);
+  // 6 m at 2 m/s: about 6 / cycle(2) landings per foot
+  const expect = 6 / Motion.cycle(2);
+  for (const n of [0, 1]) {
+    assert.ok(Math.abs(fast[n] - expect) <= 1.5, `foot ${n}: ${fast[n]} landings, about ${expect.toFixed(1)}`);
+    assert.ok(Math.abs(slow[n] - fast[n]) <= 1, `foot ${n}: ${slow[n]} at 5 fps, ${fast[n]} at 60`);
+  }
+});

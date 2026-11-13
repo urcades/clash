@@ -102,6 +102,16 @@
 // forgotten when another weapon is in the hand). A voxel that
 // moves to a new piece keeps its paint; one removed loses it.
 //
+// Moving through paint smears it (`smearFrame`, Paint.smear): a foot newly
+// planted (its walker's count of landings, `lands`, moved on) on the floor drags what is
+// under its sole along its body's ground velocity (its facing when nearly
+// still), and a sole that stood in blood leaves fading prints
+// (Paint.plant); a boost along the floor smears under both feet as it
+// goes; a lying clone, and a piece or dropped weapon touching the floor
+// while it moves, smear where they touch; a body near a wall, or a piece
+// touching one, smears the wall beside it as it moves along. A smear's
+// cells go the way a landing's do (drawn, queued, sent as `paint`).
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
@@ -355,6 +365,7 @@
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
   let rig = null, skin = null, rest = null, head = -1;
+  let footBones = [-1, -1]; // the left and right feet's bones (smearFrame)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
@@ -383,6 +394,7 @@
     cloneSkin = cloneRest = null;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
+    footBones = [index("left-foot"), index("right-foot")];
     const ids = rig.parts.map((p) => p.id);
     hides = [false, true].map((firstPerson) => [false, true].map((gloves) => Camera.hidden(ids, { firstPerson, gloves })));
     try {
@@ -986,6 +998,89 @@
     const batch = Paint.step(paint, dt, running, !!net && net.connected());
     const line = Paint.line(batch);
     if (line && !net.send(line)) Paint.putBack(paint, batch);
+  }
+
+  // ---- smears (see the header) ----
+  const FOOT_W = 0.1, FOOT_L = 0.24, FOOT_AHEAD = 0.05; // metres: a sole, and how far its middle is ahead of the ankle
+  const FOOT_DOWN = 0.2; // metres: an ankle higher than this is not on the floor
+  const STILL_SPEED = 0.2; // m/s: slower, a foot smears along its facing
+  const SMEAR_STEP = 0.04; // metres a sliding contact moves between smears
+  const WALL_AT = 12, WALL_REACH = 0.45; // the walls as paint has them (Blood's LIMIT); a body's centre this close to one brushes it
+  const BODY_WALL = { w: 0.2, h: 0.3, y: 1.2 }; // metres: the patch of wall a body brushes (a shoulder's), its middle's height
+  const PIECE_PATCH = 0.04, LYING_PATCH = 0.12; // metres: the radius of floor a piece, a lying body, touches
+  // id (a body's or a piece's) → { soles, lands (each foot's landings counted, last frame), prev (its place), slide, wall, surface, lie }
+  const smearers = new Map();
+  function smearer(id) {
+    let r = smearers.get(id);
+    if (!r) smearers.set(id, (r = { soles: [Paint.sole(), Paint.sole()], lands: [null, null], prev: null, slide: Paint.track(), wall: Paint.track(), surface: 0, lie: Paint.track() }));
+    return r;
+  }
+  // The feet of body `id` (walker record `walker`, drawn by `bones`, at
+  // `pos` facing `yaw`, moving at `vel`): a foot newly planted smears and
+  // prints; `sliding` (a boost on the floor) smears under both feet.
+  function smearFeet(id, walker, bones, pos, yaw, vel, grounded, sliding, hasFoot) {
+    const r = smearer(id), fx = -Math.sin(yaw), fz = -Math.cos(yaw), sp = Math.hypot(vel[0], vel[2]);
+    const dir = sp > STILL_SPEED ? [vel[0] / sp, vel[2] / sp] : [fx, fz];
+    const slide = Paint.moved(r.slide, pos[0], pos[2], grounded && sliding, SMEAR_STEP);
+    for (let n = 0; n < 2; n++) {
+      // (a landing counted since the last frame: a slow frame may hold a whole step)
+      const f = walker && walker.feet && walker.feet[n], lands = (f && f.lands) || 0, planted = r.lands[n] !== null && lands !== r.lands[n];
+      r.lands[n] = lands;
+      if (!grounded || footBones[n] < 0 || !hasFoot(n) || !(planted || slide)) continue;
+      const b = 16 * footBones[n];
+      if (bones[b + 13] > FOOT_DOWN) continue;
+      const cells = Paint.rect(bones[b + 12] + fx * FOOT_AHEAD, bones[b + 14] + fz * FOOT_AHEAD, fx, fz, FOOT_W, FOOT_L);
+      if (planted) Paint.plant(paint, r.soles[n], cells, dir);
+      else if (Paint.smearFloor(paint, cells, slide).painted >= Paint.LOAD_MIN) r.soles[n].load = Paint.PRINT_STEPS;
+    }
+  }
+  // Something of record `r` at (x, y, z) beside a wall (`near`: touching
+  // it) smears that wall's `cells` (made by `cellsAt(along, up)`) as it
+  // moves along.
+  function smearWallAt(r, x, y, z, near, cellsAt) {
+    const dx = WALL_AT - Math.abs(x), dz = WALL_AT - Math.abs(z);
+    const surface = dx <= dz ? (x > 0 ? 1 : 2) : z > 0 ? 3 : 4;
+    if (surface !== r.surface) { r.surface = surface; r.wall.at = null; }
+    const along = surface <= 2 ? z : x, d = Paint.moved(r.wall, along, y, near, SMEAR_STEP);
+    if (d) Paint.smearWall(paint, surface, cellsAt(along, y), d);
+  }
+  const bodyWall = (along, up) => Paint.rect(along, up, 0, 1, BODY_WALL.w, BODY_WALL.h);
+  const pieceWall = (along, up) => Paint.patch(along, up, PIECE_PATCH);
+  // This frame's smears: the player's and the clone's feet and walls, the
+  // lying clone, and the moving pieces (`listed`) on the floor and walls.
+  function smearFrame(dt, posed, listed) {
+    if (posed && playerPose.pos) {
+      const p = playerPose.pos, r = smearer(PLAYER);
+      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerPose.yaw, player.v, player.ground && p[1] < 0.05, !!player.boost, () => true);
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+    }
+    if (sets.has(CLONE) && cloneBones) {
+      const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
+      if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
+      r.prev = p.slice();
+      const side = ["left", "right"], hasFoot = (n) => !cloneLegs || !cloneLegs[side[n]] || cloneLegs[side[n]].foot > 0;
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, false, hasFoot);
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      // lying: where it lies on the floor, as it slides or rolls
+      const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < 0.4);
+      const d = Paint.moved(r.lie, lying ? cv.centre[0] : 0, lying ? cv.centre[2] : 0, lying, SMEAR_STEP);
+      if (d) Paint.smearFloor(paint, Paint.patch(cv.centre[0], cv.centre[2], LYING_PATCH), d);
+    }
+    for (const piece of listed) {
+      const sim = piece.sim, r = smearer(piece.id);
+      const touch = sim && !sim.asleep ? sim.touch | 0 : 0, at = touch & 1 ? sim.touchAt[0] : null;
+      const d = Paint.moved(r.lie, at ? at[0] : 0, at ? at[2] : 0, !!at, SMEAR_STEP);
+      if (d) Paint.smearFloor(paint, Paint.patch(at[0], at[2], PIECE_PATCH), d);
+      let wall = null;
+      for (let w = 1; w <= 4 && !wall; w++) if (touch & (1 << w)) wall = sim.touchAt[w];
+      // (pieces stop a little short of the drawn walls: touching is brushing)
+      if (wall) smearWallAt(r, wall[0], wall[1], wall[2], true, pieceWall);
+      else r.wall.at = null;
+    }
+    if (smearers.size > listed.length + 2) {
+      const live = new Set(listed.map((pc) => pc.id));
+      for (const id of smearers.keys()) if (id !== PLAYER && id !== CLONE && !live.has(id)) smearers.delete(id);
+    }
   }
 
   // A body's drawn instances, uploaded, with its paint put back on them.
@@ -1679,6 +1774,7 @@
         if (v) placeBody(v, bones);
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
+      smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000);

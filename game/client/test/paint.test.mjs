@@ -433,3 +433,250 @@ test("a_landing_on_a_body_is_wet_longer", () => {
   for (let y = 0; y < 29; y++) if (Paint.bodyLevel(s, 2, Paint.key(0, 0, y, 0)) > 0) painted++;
   assert.ok(painted >= 14, String(painted));
 });
+
+// ---- smears and prints ----
+
+// The sum of the floor's (or a wall's) levels over a box of cells.
+function total(s, surface, u0, u1, v0, v1) {
+  let t = 0;
+  for (let u = u0; u <= u1; u++) for (let v = v0; v <= v1; v++) t += Paint.arenaLevel(s, surface, u, v);
+  return t;
+}
+// Sets cells of a box to `level` (as loaded paint: dry, not sent).
+function fill(s, surface, u0, u1, v0, v1, level) {
+  const entries = [];
+  for (let u = u0; u <= u1; u++) for (let v = v0; v <= v1; v++) entries.push({ kind: surface ? "wall" : "floor", surface, u, v, s: level });
+  Paint.load(s, entries);
+}
+// A box of cells as flat u, v pairs.
+function box(u0, u1, v0, v1) {
+  const out = [];
+  for (let u = u0; u <= u1; u++) for (let v = v0; v <= v1; v++) out.push(u, v);
+  return out;
+}
+
+test("a_smear_moves_paint_and_never_makes_it", () => {
+  for (const level of [1, 2, 3]) {
+    const s = Paint.create();
+    fill(s, 0, 0, 4, 0, 11, level); // a 5 × 12 patch
+    const before = total(s, 0, -20, 30, -20, 40);
+    const r = Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
+    assert.ok(r.changed > 0, `level ${level}: something moved`);
+    const after = total(s, 0, -20, 30, -20, 40);
+    assert.ok(after <= before, `level ${level}: never more paint`);
+    // what was laid was lifted; only full cells give more (carried off)
+    assert.equal(before - after, r.lifted - r.laid);
+    if (level < Paint.CARRY_FROM) assert.equal(after, before, `level ${level}: as much paint as before`);
+  }
+  // into a pool already full: nothing can be laid; the step's cells give a
+  // level to the sole (a print in the pool), no more
+  const s = Paint.create();
+  fill(s, 0, -10, 10, -10, 30, 3);
+  const before = total(s, 0, -12, 12, -12, 32);
+  const r = Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
+  assert.equal(r.laid, 0);
+  assert.equal(total(s, 0, -12, 12, -12, 32), before - 60);
+  assert.equal(Paint.arenaLevel(s, 0, 2, 5), 2);
+  assert.equal(Paint.arenaLevel(s, 0, 2, 12), 3);
+});
+
+test("a_smear_runs_along_its_direction_not_across", () => {
+  const s = Paint.create();
+  fill(s, 0, 0, 4, 0, 11, 3);
+  Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]); // toward +v
+  let ahead = 0, side = 0, behind = 0;
+  for (let u = -10; u <= 14; u++) for (let v = -10; v <= 25; v++) {
+    const lv = Paint.arenaLevel(s, 0, u, v);
+    if (!lv || (u >= 0 && u <= 4 && v >= 0 && v <= 11)) continue;
+    if (v > 11 && u >= 0 && u <= 4) ahead += lv;
+    else if (v < 0) behind += lv;
+    else side += lv;
+  }
+  assert.ok(ahead > 0);
+  assert.equal(side, 0);
+  assert.equal(behind, 0);
+  // along u instead: the streak lies past u = 4
+  const t = Paint.create();
+  fill(t, 0, 0, 4, 0, 11, 3);
+  Paint.smearFloor(t, box(0, 4, 0, 11), [1, 0]);
+  assert.ok(Paint.arenaLevel(t, 0, 5, 5) > 0);
+  assert.equal(Paint.arenaLevel(t, 0, 2, 12), 0);
+  // a diagonal one runs diagonally
+  const d = Paint.create();
+  fill(d, 0, 0, 4, 0, 4, 3);
+  Paint.smearFloor(d, box(0, 4, 0, 4), [Math.SQRT1_2, Math.SQRT1_2]);
+  assert.ok(Paint.arenaLevel(d, 0, 6, 6) > 0 || Paint.arenaLevel(d, 0, 5, 5) > 0);
+  assert.equal(Paint.arenaLevel(d, 0, -2, 6) + Paint.arenaLevel(d, 0, 6, -2), 0);
+});
+
+test("a_streak_thins_as_it_goes", () => {
+  const s = Paint.create();
+  fill(s, 0, 0, 4, 0, 11, 3);
+  Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
+  const col = [12, 13, 14, 15, 16, 17].map((v) => Paint.arenaLevel(s, 0, 2, v));
+  assert.deepEqual(col, Paint.SMEAR_THIN);
+  for (let j = 1; j < col.length; j++) assert.ok(col[j] <= col[j - 1]);
+  assert.equal(Paint.arenaLevel(s, 0, 2, 18), 0);
+  // a film (level 1) streaks no thicker than itself
+  const f = Paint.create();
+  fill(f, 0, 0, 4, 0, 11, 1);
+  Paint.smearFloor(f, box(0, 4, 0, 11), [0, 1]);
+  assert.equal(Paint.arenaLevel(f, 0, 2, 12), 1);
+  // a short trail of paint lays a short streak
+  const g = Paint.create();
+  fill(g, 0, 2, 2, 11, 11, 3); // one painted cell at the sole's front
+  Paint.smearFloor(g, box(0, 4, 0, 11), [0, 1]);
+  assert.equal(Paint.arenaLevel(g, 0, 2, 12), 1);
+  assert.equal(Paint.arenaLevel(g, 0, 2, 13), 0);
+  assert.equal(Paint.arenaLevel(g, 0, 2, 11), 2);
+});
+
+test("a_smear_lifts_at_most_one_level_from_each_cell", () => {
+  const s = Paint.create();
+  fill(s, 0, 0, 4, 0, 11, 3);
+  Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
+  for (let u = 0; u <= 4; u++) for (let v = 0; v <= 11; v++) assert.ok(Paint.arenaLevel(s, 0, u, v) >= 2, `${u},${v}`);
+  // a solid pool does not vanish under one step
+  const p = Paint.create();
+  fill(p, 0, -20, 20, -20, 20, 3);
+  Paint.smearFloor(p, box(0, 4, 0, 11), [0, 1]);
+  for (let u = 0; u <= 4; u++) for (let v = 0; v <= 11; v++) assert.ok(Paint.arenaLevel(p, 0, u, v) >= 2);
+});
+
+test("clean_floor_is_left_alone", () => {
+  const s = Paint.create();
+  Paint.takeTexels(s);
+  const r = Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
+  assert.deepEqual([r.changed, r.painted], [0, 0]);
+  assert.equal(Paint.takeTexels(s).floor.length, 0);
+  assert.equal(run(s, 0.5).length, 0); // nothing to send
+  // and a planted foot with a clean sole prints nothing
+  const sole = Paint.sole();
+  assert.equal(Paint.plant(s, sole, box(0, 4, 0, 11), [0, 1]).printed, 0);
+  assert.equal(total(s, 0, -5, 10, -5, 20), 0);
+});
+
+test("smeared_cells_are_drawn_and_sent_as_landings_are", () => {
+  const s = Paint.create();
+  fill(s, 0, 0, 4, 0, 11, 3);
+  Paint.takeTexels(s);
+  const r = Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
+  assert.equal(Paint.takeTexels(s).floor.length, r.changed);
+  const sent = run(s, 1).flatMap((b) => b.arena);
+  assert.equal(sent.length, r.changed);
+  assert.equal(sent.find((e) => e.u === 2 && e.v === 12).s, 3);
+  assert.equal(sent.find((e) => e.u === 2 && e.v === 11).s, 2);
+  assert.ok(Paint.line({ body: [], arena: sent }).startsWith(`paint ${sent.length} a 0 `));
+});
+
+test("a_smear_changes_a_bounded_number_of_cells", () => {
+  // a huge contact over paint: at most SMEAR_MAX cells change in one smear
+  const s = Paint.create();
+  fill(s, 0, -30, 30, -30, 30, 2);
+  const r = Paint.smearFloor(s, box(-30, 30, -30, 30), [0, 1]);
+  assert.ok(r.changed > 0 && r.changed <= Paint.SMEAR_MAX, `${r.changed}`);
+  // and an explicit bound holds
+  const t = Paint.create();
+  fill(t, 0, 0, 4, 0, 11, 3);
+  assert.ok(Paint.smearFloor(t, box(0, 4, 0, 11), [0, 1], { max: 10 }).changed <= 10);
+  // many smears at once run out of room (SMEAR_BURST), and refill with time
+  const u = Paint.create();
+  fill(u, 0, -100, 100, 0, 11, 2);
+  let changed = 0;
+  for (let k = 0; k < 40; k++) changed += Paint.smearFloor(u, box(-80 + 4 * k, -76 + 4 * k, 0, 11), [0, 1]).changed;
+  assert.ok(changed <= Paint.SMEAR_BURST, `${changed}`);
+  assert.equal(Paint.smearFloor(u, box(90, 94, 0, 11), [0, 1]).changed, 0);
+  Paint.step(u, 0.2, new Map());
+  assert.ok(Paint.smearFloor(u, box(90, 94, 0, 11), [0, 1]).changed > 0);
+  // the queue never holds more than it may
+  assert.ok(u.outArena.size <= 4096);
+});
+
+test("a_sole_that_stood_in_blood_prints_fading_over_six_steps_and_reloads", () => {
+  const s = Paint.create({ seed: 5 });
+  fill(s, 0, 0, 4, 0, 11, 3);
+  const sole = Paint.sole();
+  Paint.plant(s, sole, box(0, 4, 0, 11), [0, 1]);
+  assert.equal(sole.load, Paint.PRINT_STEPS);
+  // steps on clean floor, 30 cells apart
+  const prints = [];
+  for (let k = 1; k <= 8; k++) {
+    const v0 = 40 * k;
+    Paint.plant(s, sole, box(0, 4, v0, v0 + 11), [0, 1]);
+    const cells = box(0, 4, v0, v0 + 11).reduce((a, x, i, arr) => (i % 2 ? a : a.concat([Paint.arenaLevel(s, 0, x, arr[i + 1])])), []);
+    prints.push({ sum: cells.reduce((a, b) => a + b, 0), top: Math.max(...cells), covered: cells.filter((x) => x).length });
+  }
+  assert.deepEqual(prints.map((p) => p.top), [2, 2, 1, 1, 1, 1, 0, 0]);
+  for (let k = 1; k < prints.length; k++) assert.ok(prints[k].sum <= prints[k - 1].sum, `step ${k}`);
+  assert.equal(prints[0].covered, 60);
+  assert.ok(prints[5].covered < 60 && prints[5].covered > 0);
+  assert.equal(sole.load, 0);
+  // stepping in blood again reloads it
+  fill(s, 0, 100, 104, 0, 11, 2);
+  Paint.plant(s, sole, box(100, 104, 0, 11), [0, 1]);
+  assert.equal(sole.load, Paint.PRINT_STEPS);
+  // a print never lowers a cell
+  const t = Paint.create();
+  fill(t, 0, 0, 4, 0, 11, 3);
+  Paint.print(t, box(0, 4, 0, 11), 6);
+  assert.equal(Paint.arenaLevel(t, 0, 2, 5), 3);
+});
+
+test("smears_and_prints_are_the_same_under_a_seed", () => {
+  const go = (seed) => {
+    const s = Paint.create({ seed });
+    fill(s, 0, 0, 4, 0, 11, 3);
+    const sole = Paint.sole();
+    Paint.plant(s, sole, box(0, 4, 0, 11), [0.6, 0.8]);
+    for (let k = 1; k <= 6; k++) Paint.plant(s, sole, Paint.rect(0.05, 0.3 * k, 0.6, 0.8, 0.1, 0.24), [0.6, 0.8]);
+    return Array.from(s.floor);
+  };
+  assert.deepEqual(go(9), go(9));
+  assert.notDeepEqual(go(9), go(10)); // (the partial prints are picked by the seed)
+});
+
+test("a_wall_smears_along_its_own_axes", () => {
+  // wall 1: u along it, v up; a hand dragged along u
+  const s = Paint.create();
+  fill(s, 1, 10, 14, 50, 59, 3);
+  const before = total(s, 1, 0, 40, 30, 80);
+  const r = Paint.smearWall(s, 1, box(10, 14, 50, 59), [1, 0]);
+  assert.ok(r.changed > 0);
+  assert.equal(total(s, 1, 0, 40, 30, 80), before - (r.lifted - r.laid));
+  assert.equal(Paint.arenaLevel(s, 1, 15, 55), 3);
+  assert.equal(Paint.arenaLevel(s, 1, 12, 60), 0); // not up
+  assert.equal(Paint.arenaLevel(s, 2, 15, 55), 0); // nor on another wall
+  // dragged down: the streak lies below
+  const d = Paint.create();
+  fill(d, 3, 0, 4, 50, 59, 2);
+  Paint.smearWall(d, 3, box(0, 4, 50, 59), [0, -1]);
+  assert.equal(Paint.arenaLevel(d, 3, 2, 49), 2);
+  assert.equal(Paint.arenaLevel(d, 3, 5, 55), 0);
+  // a streak stops at the wall's foot (no paint goes off it)
+  const b = Paint.create();
+  fill(b, 4, 0, 4, 0, 5, 2);
+  const was = total(b, 4, -5, 10, 0, 10);
+  Paint.smearWall(b, 4, box(0, 4, 0, 5), [0, -1]);
+  assert.equal(total(b, 4, -5, 10, 0, 10), was);
+  // not a wall: nothing
+  assert.equal(Paint.smearWall(b, 0, box(0, 4, 0, 5), [0, -1]).changed, 0);
+});
+
+test("footprints_and_contacts", () => {
+  // a sole: about 5 × 12 cells, its length along its facing
+  const along = Paint.rect(0.05, 0.05, 0, 1, 0.1, 0.24);
+  const us = along.filter((_, i) => i % 2 === 0), vs = along.filter((_, i) => i % 2 === 1);
+  assert.equal(along.length / 2, 60);
+  assert.equal(Math.max(...us) - Math.min(...us) + 1, 5);
+  assert.equal(Math.max(...vs) - Math.min(...vs) + 1, 12);
+  const across = Paint.rect(0.05, 0.05, 1, 0, 0.1, 0.24);
+  assert.equal(Math.max(...across.filter((_, i) => i % 2 === 0)) - Math.min(...across.filter((_, i) => i % 2 === 0)) + 1, 12);
+  assert.ok(Paint.patch(0, 0, 0.04).length >= 9);
+  // a contact's track: a direction once it has moved far enough, while touching
+  const t = Paint.track();
+  assert.equal(Paint.moved(t, 0, 0, true), null);
+  assert.equal(Paint.moved(t, 0.01, 0, true), null);
+  assert.deepEqual(Paint.moved(t, 0.05, 0, true), [1, 0]);
+  assert.equal(Paint.moved(t, 0.2, 0, false), null);
+  assert.equal(Paint.moved(t, 0.3, 0, true), null); // (contact again: starts afresh)
+});

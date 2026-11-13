@@ -193,7 +193,7 @@ window.Motion = (() => {
   // legs change their gait no faster than they move in it), the root's
   // `lift` (following what the legs allow at no more than LIFT_RATE: should
   // a leg ever pull the hips down, they come down, never pop), and per foot
-  // whether it stands, where (`e`: its place in metres walked,
+  // whether it stands (`lands`: how many times it has landed), where (`e`: its place in metres walked,
   // so it is at e − stride ahead of its rest place; `dx`: how far toward the
   // midline), or, swinging, where it lifted (zlo, dxlo), at which phase
   // (glo) and for how long (len, cycles). The phase moves by each frame's
@@ -296,6 +296,7 @@ window.Motion = (() => {
         f.stance = false; f.zlo = f.e - D; f.dxlo = f.dx; f.glo = G; f.len = 1 - Math.min(f.b, p);
       } else {
         f.stance = true; f.e = D + land; f.dx = narrowing(v); f.b = b;
+        f.lands = (f.lands || 0) + 1; // (counted: a frame may hold a whole step, for paint's footfalls)
       }
     }
     k.G = G0 + dG;
