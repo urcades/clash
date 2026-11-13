@@ -292,7 +292,8 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     each while momentum ≥ its `shear_y`, at the piercing cost, recorded
 ///     `Piercing`); crushed tissue bursts (`Removed`) at `T × burst` unless
 ///     the zone is soft, costing `impact_f × crush_cost`, else takes the
-///     old half-cost crush; intact flesh bursts in one blow at `burst`
+///     old half-cost crush (crushed tissue absorbs half as much as intact
+///     tissue: it keeps `1000 − absorb_pm / 2`); intact flesh bursts in one blow at `burst`
 ///     times its crush threshold (skin and fat: their split threshold),
 ///     costing twice `impact_f × crush_cost`, unless the zone is soft (a
 ///     soft zone has no spikes either); else intact skin or fat is crushed (`Dented`) only
@@ -616,7 +617,10 @@ pub fn resolve_bodies(
                 }
                 (cost, 1000)
             } else if crushed {
-                // crushed flesh bursts under a hard enough blow
+                // crushed tissue gives way: it absorbs half as much as
+                // intact tissue (and costs half), so repeated blows reach
+                // deeper; it bursts under a hard enough blow
+                let keep = i64::from(1000 - mat.absorb_pm / 2);
                 if !z.soft && m >= impact * knobs.burst / 1000 {
                     push(Effect::Removed, Contact::Blunt, &p.key);
                     (i64::from(mat.impact_f) * knobs.crush_cost, keep)
@@ -3769,6 +3773,51 @@ mod carve_tests {
             (m - i64::from(mat.impact_f) * k.crush_cost) * i64::from(1000 - mat.absorb_pm) / 1000
         };
         assert_eq!(o.left_pm, once(once(o.start_pm)));
+    }
+
+    /// Ruling Q20: under a blunt blow crushed tissue absorbs half as much
+    /// as intact tissue (and costs half): a layer of nine crushed muscle
+    /// voxels leaves `(m − cost/2) × (1000 − absorb/2) / 1000`; and so a
+    /// second like blow down a column of muscle reaches deeper than the
+    /// first did.
+    #[test]
+    fn crushed_tissue_gives_way_under_repeated_blows() {
+        let k = Knobs {
+            burst: 100_000,
+            ..blunt_knobs()
+        };
+        let mut wide = club();
+        wide.zones[0].half_thickness_mm = 40;
+        let mut nine = block(0..=0, -1..=1, -1..=1, Tissue::Muscle);
+        for p in &mut nine {
+            p.row.state = VoxelState::Crushed;
+        }
+        let start = threshold(Tissue::Muscle) * 2;
+        let o = blow(&nine, &wide, start, &k);
+        let mat = materials(&seeded())[&Tissue::Muscle].clone();
+        let want = (o.start_pm - i64::from(mat.impact_f) * k.crush_cost / 2)
+            * i64::from(1000 - mat.absorb_pm / 2)
+            / 1000;
+        assert_eq!(o.left_pm, want);
+        // a column of muscle: the first blow crushes some way in, the second
+        // goes further
+        let mut column = layers(&[Tissue::Muscle; 12]);
+        let start = threshold(Tissue::Muscle) * 3;
+        let depth = |o: &Outcome| o.effects.len();
+        let first = blow(&column, &club(), start, &k);
+        for (key, e) in &first.effects {
+            let p = column.iter_mut().find(|p| &p.key == key).unwrap();
+            p.row = e.after(&p.row).unwrap();
+        }
+        let crushed_first = depth(&first);
+        let second = blow(&column, &club(), start, &k);
+        let reached = column
+            .iter()
+            .filter(|p| p.row.state == VoxelState::Crushed)
+            .count()
+            + second.effects.len();
+        assert!(crushed_first > 0 && crushed_first < 12, "{crushed_first}");
+        assert!(reached > crushed_first, "{reached} vs {crushed_first}");
     }
 
     /// Rule: only the weapon from the end of its grip to its tip meets
