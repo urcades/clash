@@ -837,7 +837,21 @@
       if (cut.sentAt !== null) paintBlade(cut, blade, cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
-    } else cut.prevBlade = null;
+    } else {
+      // the active stage ended between two frames: the last stretch, to
+      // where it ends (u 1), is tested too, as the reticle's path has it
+      // (not for the sword, whose strikes stay as they were)
+      if (typeof reach !== "number" && ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon && cut.prevU < 1) {
+        const end = Attack.path(rig, playerPose, posed.angles, weapon, swing, 1, 1)[0];
+        let f = -1;
+        for (const v of Cut.nearby([cut.prevBlade, end], placedBodies(), reach, Infinity)) {
+          const g = Cut.firstTouch(cut.prevBlade, end, v.rigid, reach);
+          if (g >= 0 && (f < 0 || g < f)) f = g;
+        }
+        if (f >= 0) sendStrike(now, posed, weapon, cut.prevU + (1 - cut.prevU) * f, false);
+      }
+      cut.prevBlade = null;
+    }
     if (skin && cut.q.held.length) {
       const released = Cut.release(cut.q, blade, (c) => heldPoint(c, metres), reach);
       if (released.length) applyHeld(released);
