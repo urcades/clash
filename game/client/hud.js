@@ -3,7 +3,9 @@
 // attack is, and for a blunt weapon its head at the end of the path), a
 // body's conditions, and the swap hint at the bottom centre (`swap`: {
 // text (the hint, or null), progress (0..1, E held toward it: a ring that
-// fills), error (a refused swap's words, or null) }). `project`, `reticle`, `discRadius`, `chargeLook` and
+// fills), error (a refused swap's words, or null) }). With `close` (only a
+// shaft or a haft would meet the target: Cut.tooClose) the path is drawn
+// thin and dim with a small "too close", and no ring, contact or head. `project`, `reticle`, `discRadius`, `chargeLook` and
 // `conditions` are pure; `draw` paints them on a 2D canvas
 // context, in CSS pixels, clearing it first.
 //
@@ -19,6 +21,7 @@ window.Hud = (() => {
   const PATH = "rgba(255, 244, 214, 0.9)", OUTLINE = "rgba(0, 0, 0, 0.75)";
   const CONTACT = "rgba(255, 196, 120, 1)";
   const OUT_OF_REACH = { alpha: 0.45, dash: [5, 6] }; // the path when it meets nothing
+  const TOO_CLOSE = { alpha: 0.45, width: 0.75, ring: 4, text: "too close", px: 11 }; // the path when only a shaft would meet
   const TEXT = "#f2efe6", BACKING = "rgba(0, 0, 0, 0.55)";
   // a held attack's charge: the path thickens from PATH_WIDTH by up to
   // CHARGE_WIDTH and warms toward CHARGED; a meter round the centre dot
@@ -175,12 +178,26 @@ window.Hud = (() => {
   // pixels, and r its radius there; or null or missing), a line path ends
   // in a filled disc there of that radius (HEAD_MIN..HEAD_MAX px), dimmed
   // with the path when out of reach; a ring path (a thrust) stays a ring.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null }) {
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false }) {
     const look = chargeLook(charge);
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
-    if (points && points.length) {
+    if (close && points && points.length) {
+      ctx.globalAlpha = TOO_CLOSE.alpha;
+      ctx.beginPath();
+      const end = points[points.length - 1];
+      if (points.length > 1 && length(points) >= RING_UNDER) {
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+      } else ctx.arc(end.x, end.y, TOO_CLOSE.ring, 0, 2 * Math.PI);
+      stroke(ctx, TOO_CLOSE.width);
+      ctx.font = `${TOO_CLOSE.px}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = PATH;
+      ctx.fillText(TOO_CLOSE.text, end.x + TOO_CLOSE.ring + 4, end.y);
+      ctx.globalAlpha = 1;
+    } else if (points && points.length) {
       ctx.globalAlpha = reach ? 1 : OUT_OF_REACH.alpha;
       ctx.setLineDash(reach ? [] : OUT_OF_REACH.dash);
       ctx.beginPath();
@@ -206,7 +223,7 @@ window.Hud = (() => {
       }
       ctx.globalAlpha = 1;
     }
-    if (reach && contact) {
+    if (reach && contact && !close) {
       ctx.beginPath();
       ctx.arc(contact.x, contact.y, CONTACT_RADIUS, 0, 2 * Math.PI);
       ctx.strokeStyle = OUTLINE;

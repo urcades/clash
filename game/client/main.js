@@ -120,6 +120,7 @@
   const UP = [0, 1, 0];
   const PATH_SAMPLES = 12; // blade samples sent with a strike, contact to the end of the active stage
   const RETICLE_SAMPLES = 16; // blade samples of the reticle's path, every frame
+  const PUNCH_LEFT = 0.03; // m: the least stroke and carry left after a punch touches for the reticle to show it landing
   const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
@@ -199,7 +200,8 @@
   // swing's start until its held changes are all applied: { swing, q (the
   // reveal queue), activeEnd (ms), prevBlade, prevU (last frame's blade and
   // u in the active stage), sentAt (ms, null until a strike is sent), uAt
-  // (u at contact), travel (the blade's direction then), targets (the
+  // and uEnd (u where the sent path starts and ends: the contact and 1,
+  // unless samples were added before or after, see sendStrike), travel (the blade's direction then), targets (the
   // bodies the strike named), pending (a reply is awaited) }; null when none.
   let cut = null;
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
@@ -302,7 +304,9 @@
   // meet a body (world, or null).
   // For a blunt weapon, `head` is its head (Cut.head): the preview is
   // where the head lands, and the path ends in a disc of its size.
-  const aim = { samples: null, contact: null, head: null };
+  // `close`: only a zone short of the head (a shaft, a haft) would meet a
+  // body (Cut.tooClose): the path is drawn thin and dim, with no ring.
+  const aim = { samples: null, contact: null, head: null, close: false };
   const headAt = [0, 0, 0]; // the head's middle at the path's end, reused
   let highlightStale = true;
 
@@ -478,7 +482,7 @@
         // it has gone further; past the active stage it is not stopped
         const ph = Attack.phase(swing, now);
         if (ph.stage === "windup" || ph.stage === "active") {
-          swing.stoppedAt = Cut.stopAt(c.uAt, msg.stoppedPm, ph.stage === "active" ? ph.u : 0);
+          swing.stoppedAt = Cut.stopAt(c.uAt, msg.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
           swing.pause = { from: now, until: now + hitPauseMs };
         }
       }
@@ -769,7 +773,7 @@
     s.id = ++swingSeq;
     if (cut) finishCut();
     cut = {
-      swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, replyAt: null, uAt: 0, travel: null,
+      swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, replyAt: null, uAt: 0, uEnd: 1, travel: null,
       targets: new Set(), pending: false,
     };
   }
@@ -827,7 +831,7 @@
           const g = Cut.firstTouch(cut.prevBlade, blade, v.rigid, reach);
           if (g >= 0 && (f < 0 || g < f)) f = g;
         }
-        if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
+        if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u, !cut.prevBlade);
       }
       if (cut.sentAt !== null) paintBlade(cut, blade, cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
@@ -974,10 +978,20 @@
     v.placed = v.rigid.count > 0 && Number.isFinite(v.radius);
   }
 
-  // Sends the strike for the contact at `u` of the active stage.
-  function sendStrike(now, posed, weapon, u) {
-    const samples = Attack.path(rig, playerPose, posed.angles, weapon, swing, u, PATH_SAMPLES);
-    const near = Cut.nearby(samples, placedBodies(), Cut.reach(weapon, voxelMm || 25));
+  // Sends the strike for the contact at `u` of the active stage (`first`:
+  // on the active stage's first frame). A punch's path carries on past the
+  // active stage (Attack.carryThrough); a thrust or a punch whose head was
+  // already inside a body on that first frame starts outside the skin
+  // (Cut.fromSkin). Either adds samples, each the same share of time.
+  function sendStrike(now, posed, weapon, u, first) {
+    const reach = Cut.reach(weapon, voxelMm || 25);
+    const stroke = Attack.path(rig, playerPose, posed.angles, weapon, swing, u, PATH_SAMPLES);
+    let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, playerPose, posed.angles, weapon, swing) : null);
+    const after = samples.length - stroke.length;
+    let near = Cut.nearby(samples, placedBodies(), reach);
+    if (first && Attack.drivesIn(swing, weapon)) samples = Cut.fromSkin(samples, near.map((v) => v.rigid), reach);
+    const before = samples.length - stroke.length - after;
+    if (before) near = Cut.nearby(samples, placedBodies(), reach);
     const targets = [];
     for (const v of near) {
       if (v.id === CLONE) {
@@ -992,12 +1006,14 @@
     const a = mid(samples[0]), b = mid(samples[1]);
     cut.travel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     cut.sentAt = now;
-    cut.uAt = u;
+    // the stroke's samples run from the contact to the end of the active
+    // stage (already shortened by the charge); added ones take as long each
+    const per = (1 - u) / (stroke.length - 1);
+    cut.uAt = u - before * per;
+    cut.uEnd = 1 + after * per;
     let line;
     try {
-      // the samples run from the contact to the end of the active stage
-      // (already shortened by the charge)
-      const spanMs = Math.max(1, (1 - u) * swing.active);
+      const spanMs = Math.max(1, (1 - u) * swing.active * (samples.length - 1) / (stroke.length - 1));
       line = Cut.request(PLAYER, swing.weapon, swing.kind, swing.variant, speedToward(near[0].centre),
         Attack.charge(swing, now), spanMs, samples, targets);
     } catch (e) {
@@ -1064,13 +1080,16 @@
     const ret = reticleSamples(now, posed), weapon = ret && ret.weapon;
     aim.samples = ret && ret.samples;
     aim.contact = null;
+    aim.close = false;
     const head = weapon && Cut.head(weapon, voxelMm || 25);
     aim.head = head && head.contact === "blunt" ? head : null;
     const met = new Map(); // body id → its hits
     if (aim.samples && weapon) {
       const reach = Cut.reach(weapon, voxelMm || 25);
       let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
-      for (const v of Cut.nearby(aim.samples, placedBodies(), reach, Infinity)) {
+      const near = Cut.nearby(aim.samples, placedBodies(), reach, Infinity);
+      aim.close = Cut.tooClose(aim.samples, near.map((v) => v.rigid), reach);
+      for (const v of aim.close ? [] : near) {
         if (budget <= 0) break;
         const m = aim.head ? Cut.landing(aim.samples, v.rigid, reach, budget) : Cut.preview(aim.samples, v.rigid, reach, budget);
         if (!m.hits.length) continue;
@@ -1081,6 +1100,12 @@
           const w = v.rigid.world, j = 3 * m.first;
           aim.contact = [w[j], w[j + 1], w[j + 2]];
         }
+      }
+      // a punch lands only with enough of its stroke and carry left after
+      // it touches (it carries Attack.CARRY past the stroke's end)
+      if (aim.contact && Weapons.style(weapon) === "fists" && Cut.travelAfter(aim.samples, firstAt) + Attack.CARRY < PUNCH_LEFT) {
+        aim.contact = null;
+        met.clear();
       }
     }
     for (const v of cuttable.values()) {
@@ -1153,7 +1178,7 @@
     const error = swapError && now < swapError.until ? swapError.text : null;
     if (swapError && !error) swapError = null;
     const swap = hint || error ? { text: hint, progress: Rack.progress(holdE), error } : null;
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head, swap });
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close });
   }
 
   // Whether the clone can lean on hand n (0 left, 1 right): its arm and

@@ -365,6 +365,66 @@ window.Cut = (() => {
     return { hits: m.hits, first: m.first, firstAt: m.hits.length ? at : Infinity };
   }
 
+  // The last zone (the head, the point, the fist) of a reach: its index
+  // in a box profile; −1 (the whole weapon) for the sword's number.
+  const headZone = (reach) => (typeof reach === "number" ? -1 : reach.zones.length - 1);
+
+  // Whether the reticle's path `samples` meets the placed `bodies` only with
+  // a zone that is not the weapon's last (the spear's shaft, a haft): the
+  // weapon is too close for its head, and the reticle says so instead of
+  // showing the head's ring on what lies behind. False when nothing is met,
+  // when the head meets anything, or for a weapon of one zone.
+  function tooClose(samples, bodies, reach) {
+    if (typeof reach === "number" || reach.zones.length < 2) return false;
+    let met = false;
+    for (const b of bodies) {
+      if (preview(samples, b, reach, 1, headZone(reach)).first >= 0) return false;
+      if (!met) met = preview(samples, b, reach, 1).first >= 0;
+    }
+    return met;
+  }
+
+  // A thrust (or a punch) whose head is already inside a body where its
+  // path begins (the first active frame touched: the player stood closer
+  // than the point's reach) would be resolved from inside. The path
+  // `samples` as the strike should send it: when the head meets any of the
+  // placed `bodies` at samples[0], one sample put before it, the weapon
+  // backed along its own axis until its head meets none of them, then
+  // `margin` (metres) further, so the server resolves it from the skin
+  // inward; else `samples` itself.
+  const SKIN_MARGIN = 0.04, BACK_MOST = 1.5, BACK_STEP = 0.01;
+  function fromSkin(samples, bodies, reach, margin = SKIN_MARGIN) {
+    if (!samples.length || !bodies.length) return samples;
+    const s0 = samples[0], zone = headZone(reach);
+    const len = dist(s0.base, s0.tip);
+    if (!(len > 0)) return samples;
+    const axis = [0, 1, 2].map((k) => (s0.tip[k] - s0.base[k]) / len);
+    const back = (d) => ({ base: s0.base.map((v, k) => v - axis[k] * d), tip: s0.tip.map((v, k) => v - axis[k] * d) });
+    const inside = (d) => {
+      const one = [back(d)];
+      return bodies.some((b) => preview(one, b, reach, 1, zone).first >= 0);
+    };
+    if (!inside(0)) return samples;
+    let lo = 0, hi = BACK_STEP;
+    while (inside(hi)) {
+      lo = hi;
+      hi += BACK_STEP;
+      if (hi > BACK_MOST) return samples; // (never out: leave it to the server)
+    }
+    for (let i = 0; i < 10; i++) { const m = (lo + hi) / 2; if (inside(m)) lo = m; else hi = m; }
+    return [back(hi + margin), ...samples];
+  }
+
+  // How far (metres) the weapon's tip travels along `samples` from `at`
+  // (as `preview` counts it: k at sample k, fractions between) to the end.
+  function travelAfter(samples, at) {
+    if (!(at < samples.length - 1)) return 0;
+    const k = Math.max(0, Math.floor(at)), f = Math.max(0, at - k);
+    let out = (1 - f) * dist(samples[k].tip, samples[k + 1].tip);
+    for (let i = k + 1; i + 1 < samples.length; i++) out += dist(samples[i].tip, samples[i + 1].tip);
+    return out;
+  }
+
   // The distance (metres) from `point` to the blade as it moves along
   // `samples` (linearly from one to the next, looked at every 5 cm or so of
   // either end's travel); Infinity for no samples.
@@ -462,7 +522,9 @@ window.Cut = (() => {
   // for a `struck` reply's `stoppedPm` (per mille of the sent path's time,
   // which ran from the contact to the end of the active stage), the blade
   // being at `uNow` when the reply comes: never behind where it already is.
-  const stopAt = (uAt, stoppedPm, uNow) => Math.max(uNow, uAt + ((1 - uAt) * Math.min(1000, stoppedPm)) / 1000);
+  // `uEnd` is where the sent path ended (past 1 when it carried on past the
+  // active stage; `uAt` below the contact when a sample was put before it).
+  const stopAt = (uAt, stoppedPm, uNow, uEnd = 1) => Math.max(uNow, uAt + ((uEnd - uAt) * Math.min(1000, stoppedPm)) / 1000);
 
   const int = (x, what) => {
     if (!Number.isFinite(x)) throw new Error(`strike: ${what} is not a finite number`);
@@ -694,7 +756,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, reach, tooClose, fromSkin, travelAfter, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

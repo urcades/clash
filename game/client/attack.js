@@ -1437,6 +1437,49 @@ window.Attack = (() => {
     return out;
   }
 
+  // A punch carries through: a blunt blow spends its momentum over the
+  // travel left after it first touches, so a fist that touched late in its
+  // stroke would only bruise. The strike's path for the fists (style
+  // "fists") goes on CARRY metres past the end of the active stage, in
+  // CARRY_STEPS more samples, along `toward` (the punch's final direction:
+  // `endTravel`; when not given, the knuckles' travel over the last two
+  // samples, or the hand's axis if they barely moved); the drawn punch is
+  // unchanged. Other weapons' paths are returned as they are.
+  const CARRY = 0.1, CARRY_STEPS = 3;
+  function carryThrough(samples, weapon, toward) {
+    if (style(weapon) !== "fists" || samples.length < 2) return samples;
+    const n = samples.length, last = samples[n - 1];
+    let d = toward && Math.hypot(...toward) > 0 ? toward : sub3(last.tip, samples[Math.max(0, n - 3)].tip);
+    if (Math.hypot(...d) < 0.005) d = sub3(last.tip, last.base);
+    const l = Math.hypot(...d);
+    if (!(l > 0)) return samples;
+    const out = samples.slice();
+    for (let i = 1; i <= CARRY_STEPS; i++) {
+      const k = (CARRY * i) / CARRY_STEPS / l;
+      out.push({ base: last.base.map((v, j) => v + d[j] * k), tip: last.tip.map((v, j) => v + d[j] * k) });
+    }
+    return out;
+  }
+  // The weapon tip's travel over the last END_SPAN of the active stage
+  // (world metres, as `path` places it): a punch's final direction.
+  const END_SPAN = 0.15;
+  function endTravel(rig, root, baseAngles, weapon, swing) {
+    const p = path(rig, root, baseAngles, weapon, swing, 1 - END_SPAN, 2);
+    return sub3(p[1].tip, p[0].tip);
+  }
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
+  // Whether the swing drives its head straight in, so that a strike begun
+  // with the head already in a body starts outside the skin (Cut.fromSkin):
+  // every spear thrust, every punch, and a pointed blade's stab or lunge
+  // (the dagger's).
+  function drivesIn(swing, weapon) {
+    const st = style(weapon);
+    if (st === "spear" || st === "fists") return true;
+    const zones = zonesOf(weapon), last = zones[zones.length - 1];
+    return !!(last && last.pointed) && (swing.variant === "stab" || swing.variant === "lunge");
+  }
+
   // The sword's voxels, in a frame where the blade runs up +y from y = 0
   // (cells `blade_mm / voxelMm` long, two wide in x = -1..0, one thick at
   // z = 0, the last two rows one wide so it ends in a point), a crossguard
@@ -1674,5 +1717,5 @@ window.Attack = (() => {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, SPEAR_KEYS, SPEAR_WAIST, SPEAR_DRAW, SPEAR_STAGES, PALM, PALM_L, GRIP,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
-  return { FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
+  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
 })();
