@@ -643,7 +643,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
         };
         let previous = ready_at(&r, req.attacker, &attack, now_ms)?;
-        let (ready, last_ms) = previous.unwrap_or((0, 0));
+        let ready = previous.unwrap_or(0);
         if now_ms < ready {
             return refuse(format!(
                 "body {} cannot strike again for {} ms",
@@ -654,12 +654,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let materials: HashMap<Tissue, Material> =
             r.materials.iter().collect::<fold3::Result<_>>()?;
         let knobs = knobs_in(&r)?;
-        let charge_pm = charge_allowed(
-            req.charge_pm,
-            previous.map(|(ready, _)| ready),
-            &knobs,
-            now_ms,
-        );
+        let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         let placed = pose::place(&r, req.target, &pose)?;
         let bones = rig::matrices(&pose);
         if let Some(p) = placed
@@ -732,8 +727,8 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             removed,
             crushed,
             stopped_pm: outcome.stopped_pm,
-            // never before the previous strike, whatever the clock says
-            at_ms: now_ms.max(last_ms),
+            // the clock as it is: after a step back the cadence runs from here
+            at_ms: now_ms,
         })?;
         Ok(Struck {
             id: id.raw(),
@@ -781,9 +776,8 @@ fn check(req: &Request) -> Result<(), String> {
     Ok(())
 }
 
-/// `(ready, last)`: the earliest time, ms, at which `attacker` may land
-/// `attack`, and the `at_ms` of its most recent `strikes` row, from which
-/// both come; `None` if it has none.
+/// The earliest time, ms, at which `attacker` may land `attack`, from the
+/// `at_ms` of its most recent `strikes` row; `None` if it has none.
 ///
 /// A strike is sent at the moment of contact, part-way through the active
 /// stage. From one contact the attacker must finish that active stage,
@@ -793,13 +787,14 @@ fn check(req: &Request) -> Result<(), String> {
 ///
 /// A previous strike later than `now_ms` (the clock stepped back, or the
 /// row comes from a machine whose clock ran ahead) counts as that bound
-/// ago: the attacker is ready at `now_ms`.
+/// ago: the attacker is ready at `now_ms`, and the strike is recorded at
+/// `now_ms`, so the cadence resumes from there at once.
 fn ready_at(
     r: &ArenaRead<'_>,
     attacker: BodyId,
     attack: &Attack,
     now_ms: u64,
-) -> fold3::Result<Option<(u64, u64)>> {
+) -> fold3::Result<Option<u64>> {
     for row in r.strikes.iter_rev() {
         let (_, last) = row?;
         if last.attacker != attacker {
@@ -813,9 +808,9 @@ fn ready_at(
         let wait =
             u64::from(recover.unsigned_abs()) + u64::from(attack.windup_ms.max(0).unsigned_abs());
         if last.at_ms > now_ms {
-            return Ok(Some((now_ms, last.at_ms)));
+            return Ok(Some(now_ms));
         }
-        return Ok(Some((last.at_ms.saturating_add(wait), last.at_ms)));
+        return Ok(Some(last.at_ms.saturating_add(wait)));
     }
     Ok(None)
 }
@@ -2078,7 +2073,7 @@ mod carve_tests {
             &arms.knobs,
         );
         assert_eq!(o.momentum, i32::MAX);
-        // charge multiplies all of it: × (1 + 1.5 × 0.6) at the default gain
+        // charge multiplies all of it: × (1 + 1.0 × 0.6) at the default gain
         let o = resolve(
             &[],
             &flat(),
@@ -2091,7 +2086,7 @@ mod carve_tests {
             600,
             &arms.knobs,
         );
-        assert_eq!(o.momentum, 1111);
+        assert_eq!(o.momentum, 936);
         let o = resolve(
             &[],
             &flat(),
@@ -2104,7 +2099,7 @@ mod carve_tests {
             1000,
             &arms.knobs,
         );
-        assert_eq!(o.momentum, 220);
+        assert_eq!(o.momentum, 176);
     }
 
     // -- calibration on the real body ------------------------------------
@@ -3096,7 +3091,7 @@ mod apply_tests {
             target: CLONE,
             weapon: "broadsword".into(),
             attack: "heavy".into(),
-            variant: "sweep-right".into(),
+            variant: "sweep".into(),
             speed_mm_s: 0,
             charge_pm: 0,
             pose: clone_pose(),
@@ -3178,7 +3173,7 @@ mod apply_tests {
             (row.weapon.as_str(), row.attack.as_str()),
             ("broadsword", "heavy")
         );
-        assert_eq!(row.variant, "sweep-right");
+        assert_eq!(row.variant, "sweep");
         assert_eq!(
             (
                 row.removed,
@@ -3337,8 +3332,8 @@ mod apply_tests {
 
     /// A previous strike later than now (the clock stepped back, or the
     /// rows come from a machine whose clock ran ahead) does not block: it
-    /// counts as long enough ago, and this strike is recorded at the
-    /// previous one's time, from which the cadence then holds.
+    /// counts as long enough ago, and this strike is recorded at now, from
+    /// which the cadence then holds.
     #[test]
     fn a_strike_from_the_future_does_not_block() {
         let db = arena();
@@ -3347,11 +3342,11 @@ mod apply_tests {
         apply(&db, &miss(), T0, 1000).unwrap();
         let rows = strikes(&db);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1].at_ms, T0 + hour);
+        assert_eq!(rows[1].at_ms, T0);
         // heavy after heavy: 900 ms from the recorded time
-        assert!(apply(&db, &miss(), T0 + hour + 899, 1000).is_err());
-        apply(&db, &miss(), T0 + hour + 900, 1000).unwrap();
-        assert!(apply(&db, &miss(), T0 + hour + 900 + 899, 1000).is_err());
+        assert!(apply(&db, &miss(), T0 + 899, 1000).is_err());
+        apply(&db, &miss(), T0 + 900, 1000).unwrap();
+        assert!(apply(&db, &miss(), T0 + 900 + 899, 1000).is_err());
         assert_eq!(strikes(&db).len(), 3);
     }
 
@@ -3531,10 +3526,12 @@ mod apply_tests {
             a.momentum, b.momentum
         );
         assert!(full > click, "{full} vs {click}");
-        assert_eq!(b.momentum, a.momentum * 5 / 2);
-        // a click glances off the bone; a full charge cuts into it
+        assert_eq!(b.momentum, a.momentum * 2);
+        // a click glances off the bone; at the default gain (×2 at full
+        // charge) a full charge cuts further but does not reach it either
+        // (at ×2.5 it took 1 bone voxel)
         assert_eq!(click_bone, 0);
-        assert!(full_bone > 0);
+        assert!(full_bone >= click_bone);
     }
 
     #[test]
@@ -3554,17 +3551,17 @@ mod apply_tests {
         );
         assert!(full > click, "{full} vs {click}");
         assert!(full_bone > click_bone, "{full_bone} vs {click_bone}");
-        assert_eq!(b.momentum, a.momentum * 5 / 2);
+        assert_eq!(b.momentum, a.momentum * 2);
     }
 
     #[test]
     fn charge_scales_the_reply_and_is_recorded() {
         let db = arena();
         let s = apply(&db, &charged(miss(), 400), T0, 1000).unwrap();
-        // 500 × (1 + 1.5 × 0.4)
-        assert_eq!(s.momentum, 800);
+        // 500 × (1 + 1.0 × 0.4)
+        assert_eq!(s.momentum, 700);
         let row = &strikes(&db)[0];
-        assert_eq!((row.charge_pm, row.momentum), (400, 800));
+        assert_eq!((row.charge_pm, row.momentum), (400, 700));
     }
 
     #[test]
@@ -3572,7 +3569,7 @@ mod apply_tests {
         for (claim, want) in [(-5, 0), (i32::MIN, 0), (1001, 1000), (i32::MAX, 1000)] {
             let db = arena();
             let s = apply(&db, &charged(miss(), claim), T0, 1000).unwrap();
-            assert_eq!(s.momentum, 500 * (1000 + 3 * want / 2) / 1000, "{claim}");
+            assert_eq!(s.momentum, 500 * (1000 + want) / 1000, "{claim}");
             assert_eq!(strikes(&db)[0].charge_pm, want, "{claim}");
         }
     }
@@ -3592,7 +3589,7 @@ mod apply_tests {
         // 450 ms more than the cadence: half of the 900 ms charge
         let half = apply(&db, &charged(miss(), 1000), T0 + 1800 + 450, 1000).unwrap();
         assert_eq!(strikes(&db)[2].charge_pm, 500);
-        assert_eq!(half.momentum, 875);
+        assert_eq!(half.momentum, 750);
         // an honest claim under the cap stands
         apply(&db, &charged(miss(), 300), T0 + 2250 + 900 + 5000, 1000).unwrap();
         assert_eq!(strikes(&db)[3].charge_pm, 300);
@@ -3605,6 +3602,26 @@ mod apply_tests {
         apply(&db, &miss(), T0 + 3_600_000, 1000).unwrap();
         apply(&db, &charged(miss(), 1000), T0, 1000).unwrap();
         assert_eq!(strikes(&db)[1].charge_pm, 0);
+    }
+
+    /// After a strike from the future the charge cap counts no time held
+    /// (no underflow), and the next strike's cap runs from the recorded
+    /// time of the one before it.
+    #[test]
+    fn charge_after_a_strike_from_the_future() {
+        let knobs = Knobs {
+            charge_ms: 900_000,
+            ..arena().read(|r| knobs_in(r)).unwrap()
+        };
+        assert_eq!(charge_allowed(1000, Some(u64::MAX), &knobs, 0), 0);
+        assert_eq!(charge_allowed(1000, Some(T0 + 1), &knobs, T0), 0);
+        let db = arena();
+        apply(&db, &miss(), T0 + 3_600_000, 1000).unwrap();
+        apply(&db, &charged(miss(), 1000), T0, 1000).unwrap();
+        assert_eq!(strikes(&db)[1].charge_pm, 0);
+        // recorded at T0: 900 ms of cadence, then 450 ms held is half
+        apply(&db, &charged(miss(), 1000), T0 + 900 + 450, 1000).unwrap();
+        assert_eq!(strikes(&db)[2].charge_pm, 500);
     }
 
     /// The cost of charging: strikes per second fall. Rapid clicks

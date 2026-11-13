@@ -242,7 +242,7 @@ mod tests {
         words.join(" ")
     }
 
-    const HEAD: &str = "strike 1 2 broadsword heavy sweep-left 2500 750";
+    const HEAD: &str = "strike 1 2 broadsword heavy backhand 2500 750";
 
     fn pose_ints() -> Vec<i64> {
         let mut v = vec![0i64; 5 + DOFS];
@@ -269,7 +269,7 @@ mod tests {
             target: 2,
             weapon: "broadsword".into(),
             attack: "heavy".into(),
-            variant: "sweep-left".into(),
+            variant: "backhand".into(),
             speed_mm_s: 2500,
             charge_pm: 750,
             pose,
@@ -357,7 +357,7 @@ mod tests {
             (
                 "bad body",
                 line(
-                    "strike x 2 broadsword heavy sweep-left 0 0",
+                    "strike x 2 broadsword heavy backhand 0 0",
                     &pose,
                     "2",
                     &two(),
@@ -366,7 +366,7 @@ mod tests {
             (
                 "bad speed",
                 line(
-                    "strike 1 2 broadsword heavy sweep-left fast 0",
+                    "strike 1 2 broadsword heavy backhand fast 0",
                     &pose,
                     "2",
                     &two(),
@@ -375,7 +375,7 @@ mod tests {
             (
                 "bad charge",
                 line(
-                    "strike 1 2 broadsword heavy sweep-left 0 full",
+                    "strike 1 2 broadsword heavy backhand 0 full",
                     &pose,
                     "2",
                     &two(),
@@ -384,7 +384,7 @@ mod tests {
             (
                 "bad name",
                 line(
-                    "strike 1 2 broad/sword heavy sweep-left 0 0",
+                    "strike 1 2 broad/sword heavy backhand 0 0",
                     &pose,
                     "2",
                     &two(),

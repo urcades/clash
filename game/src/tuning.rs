@@ -48,7 +48,7 @@ pub const KNOBS: &[Knob] = &[
     // momentum gain at full charge (×(1 + gain × charge)) and how much
     // shorter its active stage is then
     knob("strike.charge_ms", 900000, 1000, 10000000),
-    knob("strike.charge_gain", 1500, 0, 10000),
+    knob("strike.charge_gain", 1000, 0, 10000),
     knob("strike.charge_quicken", 250, 0, 900),
 ];
 
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(get("strike.bind"), 200);
         assert_eq!(get("strike.hit_pause_ms"), 60000);
         assert_eq!(get("strike.charge_ms"), 900_000);
-        assert_eq!(get("strike.charge_gain"), 1500);
+        assert_eq!(get("strike.charge_gain"), 1000);
         assert_eq!(get("strike.charge_quicken"), 250);
     }
 

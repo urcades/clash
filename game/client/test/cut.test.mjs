@@ -62,10 +62,10 @@ const twoSamples = [
 ];
 
 test("request_has_the_server_format", () => {
-  const line = Cut.request({ attacker: 1, target: 2 }, "broadsword", "heavy", "sweep-left", 2.5, 0.75, knownPose(), twoSamples);
+  const line = Cut.request({ attacker: 1, target: 2 }, "broadsword", "heavy", "backhand", 2.5, 0.75, knownPose(), twoSamples);
   const w = line.split(" ");
   assert.equal(w.length, 1 + 7 + 40 + 1 + 12);
-  assert.deepEqual(w.slice(0, 8), ["strike", "1", "2", "broadsword", "heavy", "sweep-left", "2500", "750"]);
+  assert.deepEqual(w.slice(0, 8), ["strike", "1", "2", "broadsword", "heavy", "backhand", "2500", "750"]);
   const pose = w.slice(8, 48).map(Number);
   assert.deepEqual(pose.slice(0, 5), [1500, 0, -2000, Math.round((4 - 2 * Math.PI) * 1000), -40]);
   const angles = pose.slice(5);
@@ -376,7 +376,7 @@ test("preview_benchmark", (t) => {
   for (const [name, z] of [["in reach", 2.9], ["out of reach", 1.5]]) {
     const root = { pos: [0, 0, z], yaw: Math.PI }; // facing the clone, along +z
     const angles = window.Motion.angles(rig, { pos: root.pos, yaw: root.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0 });
-    const swing = Attack.start(def, "light", "sweep-right", 0, { pitch: 0 });
+    const swing = Attack.start(def, "light", "slash", 0, { pitch: 0 });
     out[name] = time(Attack.path(rig, root, angles, weapon, swing, 0, 16));
     t.diagnostic(`${name}: ${out[name].ms.toFixed(3)} ms per preview (slowest batch ${out[name].worst.toFixed(3)}), ${out[name].hits} voxels met`);
   }
