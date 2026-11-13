@@ -23,7 +23,10 @@
 // on either leg, is unconscious or dead), downFor (seconds since it went
 // down; the caller keeps that clock), limpFor (optional: per part, seconds
 // since it went limp, indexed like `limp`'s bits; the caller keeps those
-// clocks; without it a limp part is fully limp), dead }.
+// clocks; without it a limp part is fully limp), dead }, and for a body
+// that may kneel, sit, drag itself or crumple (the clone) its posture
+// record (`posture`, Motion.posture; see "postures" below) with lame,
+// hands, hull and fall.
 //
 // A limp part's own joint (the one to its parent) goes to its slack pose
 // over LIMP_S (eased by its `limpFor`) and then takes no gait, look or
@@ -662,6 +665,423 @@ window.Motion = (() => {
     });
   }
 
+  // ---- postures (the clone's): kneeling, sitting, dragging, crumpled ----
+  // A body that cannot stand takes one of four postures (Clone.posture: 1
+  // kneeling, 2 sitting, 3 dragging, 4 crumpled; 0 is standing, the rest of
+  // this file). Each is an explicit pose with a tilted root (`pitch`,
+  // `roll`, radians, on the angle set beside `lift`), its supports put on
+  // the floor by the same two-bone IK the walk uses, and the root lowered
+  // until the lowest of them touches: what touches is read from the body's
+  // own voxels (`s.hull`, Motion.hull: a few extreme points per bone, so a
+  // stump rests on its own end). The root turns about the hips, not the
+  // feet (`shift`, metres in the body frame, keeps the hips over `pos`;
+  // Motion.root gives the root to draw and to send).
+  //   kneeling (side `s.lame` lost below the knee, or unable to stand): that
+  //     knee on the floor, the shin back along it, the other foot planted
+  //     ahead, the root rolled a little toward the lost side;
+  //   sitting (side `s.lame` lost above the knee): pitched forward, on the
+  //     other knee and the working hands (`s.hands`), the stump forward;
+  //   dragging (neither leg stands): lying forward, the hands reaching ahead;
+  //   crumpled: slack, lying forward, on the back or on a side (`fall`, from
+  //     the last blow), still.
+  // Moving (by `s.stride`, along `s.travel`), the supports step in turn as
+  // the walk's feet do: each planted where it lands while the body passes
+  // over it, then brought ahead along a smooth curve, a stride a step.
+  // Changing posture (`Motion.posture`, once a frame) blends from the pose
+  // last drawn over STUMBLE_S, eased; going down on a side the root tips
+  // toward it on the way (up to STUMBLE_ROLL), then rights itself.
+  const STUMBLE_S = 1.0, STUMBLE_ROLL = 12;
+  const STRIDES = [0, 0.18, 0.12, 0.25]; // metres a support moves per step, by posture
+  const SWING_UP = { knee: 0.04, foot: 0.06, hand: 0.06 }; // metres a stepping support lifts
+  const SHIN_RISE = 15; // degrees: a shin on the floor behind its knee rises this much toward the foot
+  const GO_RATE = 3; // per second: the steps' lift fades in and out as the body starts and stops
+  const FALLS = { forward: 0, back: 1, left: 2, right: 3 };
+  const HULL_DIRS = [];
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) if (x || y || z) HULL_DIRS.push([x, y, z]);
+
+  // A few points per bone that stand for its voxels' extent (the extreme
+  // voxel along each of 26 directions, by its lower corner), from a body
+  // as Cut.rigid gives it ({ count, bone, local }); `half` is half a voxel
+  // (metres). { bone: Uint16Array, local: Float32Array (3 per point) }.
+  function hull(rig, body, half) {
+    const nb = rig.bones.length, best = [];
+    for (let b = 0; b < nb; b++) best.push(HULL_DIRS.map(() => ({ d: -Infinity, i: -1 })));
+    for (let i = 0; i < body.count; i++) {
+      const b = body.bone[i], x = body.local[3 * i], y = body.local[3 * i + 1], z = body.local[3 * i + 2];
+      if (b >= nb) continue;
+      const row = best[b];
+      for (let k = 0; k < HULL_DIRS.length; k++) {
+        const u = HULL_DIRS[k], d = u[0] * x + u[1] * y + u[2] * z;
+        if (d > row[k].d) { row[k].d = d; row[k].i = i; }
+      }
+    }
+    const bone = [], local = [];
+    best.forEach((row, b) => {
+      const seen = new Set();
+      row.forEach((r, k) => {
+        if (r.i < 0 || seen.has(r.i * 32 + k)) return;
+        seen.add(r.i * 32 + k);
+        const u = HULL_DIRS[k];
+        bone.push(b);
+        for (let c = 0; c < 3; c++) local.push(body.local[3 * r.i + c] + Math.sign(u[c]) * (half || 0));
+      });
+    });
+    return { bone: Uint16Array.from(bone), local: Float32Array.from(local) };
+  }
+  // Without the body's voxels: the joints' places, a crude stand-in.
+  function jointHull(rig) {
+    const bone = [], local = [];
+    rig.bones.forEach((b, i) => {
+      bone.push(i); local.push(0, 0, 0);
+      if (b.knee) { bone.push(i); local.push(b.knee[0], b.knee[1] - KNEE_PAD, b.knee[2]); }
+      else if (b.parent !== null) { bone.push(b.parent); local.push(...rig.parts[i].pivot); }
+    });
+    return { bone: Uint16Array.from(bone), local: Float32Array.from(local) };
+  }
+
+  // The posture record on `s` (made at `target`, already there), moved on
+  // by dt seconds toward `target` (0..4). A change starts a blend from
+  // `last` (the angle set last drawn, with its root's tilt), or, without
+  // one, from the pose it was in. Going to crumpled takes `s.fall` (a
+  // FALLS name or index, from the last blow; Motion.fallOf) as its way down.
+  function posture(rig, s, target, dt, last) {
+    target = target | 0;
+    let p = s.posture;
+    if (!p) p = settle(s, target);
+    if (target !== p.to) {
+      p.snap = last ? copyPose(rig, last, p.snap) : null;
+      p.from = p.to; p.to = target; p.u = 0;
+      if (target === 4) p.fall = fallIndex(s.fall);
+    }
+    dt = Math.max(0, Number(dt) || 0);
+    p.u = Math.min(1, p.u + dt / STUMBLE_S);
+    p.go = toward(p.go, (Number(s.speed) || 0) > 0.02 ? 1 : 0, GO_RATE * dt);
+    return p;
+  }
+  // The posture record on `s` set to `target`, the blend finished (a
+  // reload, a reset): no stumble. `fall` for a crumpled body.
+  function settle(s, target, fall) {
+    const p = s.posture || (s.posture = { from: 0, to: 0, u: 1, snap: null, fall: 0, go: 0 });
+    p.from = p.to = target | 0; p.u = 1; p.snap = null; p.go = 0;
+    if (fall !== undefined) p.fall = fallIndex(fall);
+    return p;
+  }
+  const fallIndex = (f) => (typeof f === "string" ? FALLS[f] || 0 : (f | 0) & 3);
+  // Which way a body struck by flinch `f` (Cut.flinch: bend + tips the
+  // chest to the front, side + to the body's right) falls: "forward",
+  // "back", "left" or "right" (onto that side); forward without one.
+  function fallOf(f) {
+    if (!f || !(Math.abs(f.bend) + Math.abs(f.side) > 0)) return "forward";
+    if (Math.abs(f.bend) >= Math.abs(f.side)) return f.bend >= 0 ? "forward" : "back";
+    return f.side > 0 ? "right" : "left";
+  }
+  // The lying pose a stored tilt (radians) was in.
+  function fallOfTilt(pitch, roll) {
+    if (Math.abs(roll) > Math.abs(pitch)) return roll > 0 ? "right" : "left";
+    return pitch >= 0 ? "forward" : "back";
+  }
+  function copyPose(rig, a, out) {
+    out = out || window.Rig.zero(rig);
+    for (const key in rig.joints) if (a[key]) out[key].set(a[key]);
+    out.lift = a.lift || 0; out.pitch = a.pitch || 0; out.roll = a.roll || 0;
+    return out;
+  }
+
+  // The root to draw (and to send with a strike) for state s posed as `a`:
+  // { pos (world, shifted so the hips stay over s.pos), yaw, pitch, roll,
+  // lift }. Standing, that is s's own place, untilted.
+  function root(s, a, out) {
+    out = out || { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+    const pitch = (a && a.pitch) || 0, roll = (a && a.roll) || 0, yaw = Number(s.yaw) || 0;
+    const sh = shiftOf(pitch, roll), sy = Math.sin(yaw), cy = Math.cos(yaw);
+    // body +x (left) is world [−cos yaw, 0, sin yaw]; +z (front) [−sin yaw, 0, −cos yaw]
+    out.pos[0] = s.pos[0] - cy * sh[0] - sy * sh[1];
+    out.pos[1] = s.pos[1];
+    out.pos[2] = s.pos[2] + sy * sh[0] - cy * sh[1];
+    out.yaw = yaw; out.pitch = pitch; out.roll = roll; out.lift = (a && a.lift) || 0;
+    return out;
+  }
+  // The body-frame shift [x, z] that keeps the hips over the body's place
+  // under tilt (pitch, roll): minus where the tilt moves them.
+  const HIP_H = 0.95;
+  function shiftOf(pitch, roll) {
+    // Rx(pitch) Rz(roll) (0, h, 0): Rz gives (−h sin r, h cos r, 0)
+    const x = -HIP_H * Math.sin(roll), y = HIP_H * Math.cos(roll);
+    return [-x, -(Math.sin(pitch) * y)];
+  }
+
+  // Per rig: bone indices and geometry the postures need.
+  function postureCache(rig, L) {
+    if (L.post) return L.post;
+    const bi = (id) => rig.bones.findIndex((b) => b.id === id);
+    const pi = (id) => rig.parts.findIndex((p) => p.id === id);
+    const side = {};
+    for (const s of SIDES) {
+      const n = N[s];
+      const ua = rig.parts[pi(n.arm)], la = rig.parts[pi(n.forearm)], hd = rig.parts[pi(n.hand)];
+      side[s] = {
+        leg: bi(n.leg), shin: bi(n.shin), foot: bi(n.foot), arm: bi(n.arm), forearm: bi(n.forearm), hand: bi(n.hand), fingers: bi(n.fingers),
+        c1: la ? la.pivot.slice() : null, c2: hd ? hd.pivot.slice() : null, armParent: ua ? ua.parent : -1,
+      };
+    }
+    const legBones = (s) => [side[s].leg, side[s].shin, side[s].foot];
+    const armBones = (s) => [side[s].arm, side[s].forearm, side[s].hand, side[s].fingers];
+    return (L.post = {
+      side, legBones, armBones, hips: pi("hips"), gm: new Float32Array(16 * rig.bones.length),
+      target: window.Rig.zero(rig), from: window.Rig.zero(rig), joints: jointHull(rig),
+      ROOT: { pos: [0, 0, 0], yaw: -Math.PI, pitch: 0, roll: 0 },
+    });
+  }
+
+  // Bone matrices with the root at the origin, unturned (the ground frame:
+  // +x the body's left, +z its front, y up), tilted, at a's lift.
+  function groundBones(rig, P, a, pitch, roll) {
+    P.ROOT.pitch = pitch; P.ROOT.roll = roll;
+    return window.Rig.matrices(rig, P.ROOT, a, P.gm);
+  }
+  // The lowest point (y) of hull h under ground bones gm, over the bones in
+  // `only` (a Set; all when null); the point itself into `at` if given.
+  function lowest(h, gm, only, at) {
+    let lo = Infinity;
+    for (let i = 0; i < h.bone.length; i++) {
+      const b = h.bone[i];
+      if (only && !only.has(b)) continue;
+      const o = 16 * b, x = h.local[3 * i], y = h.local[3 * i + 1], z = h.local[3 * i + 2];
+      const wy = gm[o + 1] * x + gm[o + 5] * y + gm[o + 9] * z + gm[o + 13];
+      if (wy < lo) {
+        lo = wy;
+        if (at) { at[0] = gm[o] * x + gm[o + 4] * y + gm[o + 8] * z + gm[o + 12]; at[1] = wy; at[2] = gm[o + 2] * x + gm[o + 6] * y + gm[o + 10] * z + gm[o + 14]; }
+      }
+    }
+    return lo;
+  }
+  const rot3 = (gm, b) => { const o = 16 * b; return [gm[o], gm[o + 1], gm[o + 2], gm[o + 4], gm[o + 5], gm[o + 6], gm[o + 8], gm[o + 9], gm[o + 10]]; };
+  const pos3 = (gm, b) => [gm[16 * b + 12], gm[16 * b + 13], gm[16 * b + 14]];
+  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+
+  // Two bones by IK in ground bones gm: joint j1 (3 dofs, on a bone whose
+  // parent bone is `parent`, its pivot at P1, ground) with the middle
+  // joint's offset c1 (j1's frame), joint j2 (1 dof) with the end's offset
+  // c2 (j2's frame, from the middle joint); the end to T (ground), the
+  // middle joint toward poleG (ground; poleRest: the same at rest).
+  function limb(L, gm, parent, k1, k2, c1, c2, P1, T, poleG, poleRest, a) {
+    const Rp = rot3(gm, parent), Tl = Ik.tapply(Rp, sub(T, P1)), pole = Ik.tapply(Rp, poleG);
+    const ik = Ik.twoBone([0, 0, 0], Tl, Math.hypot(...c1), Math.hypot(...c2), pole);
+    const u = Ik.norm(Tl), pd = Ik.dot(pole, u);
+    const hinge = Ik.cross(Ik.norm([pole[0] - u[0] * pd, pole[1] - u[1] * pd, pole[2] - u[2] * pd]), u);
+    const r = Ik.norm([c1[0] + c2[0], c1[1] + c2[1], c1[2] + c2[2]]), rd = Ik.dot(poleRest, r);
+    const restSide = Ik.cross(Ik.norm([poleRest[0] - r[0] * rd, poleRest[1] - r[1] * rd, poleRest[2] - r[2] * rd]), r);
+    Ik.aim(L.joint[k1], c1, ik.mid, a[k1], restSide, hinge);
+    L.joint[k1].dofs.forEach((d, i) => { a[k1][i] = Math.min(d.hi, Math.max(d.lo, a[k1][i])); }); // (the end follows what the limits allow)
+    const R1 = Ik.rotation(L.joint[k1], a[k1]), m = Ik.apply(R1, c1);
+    Ik.aim(L.joint[k2], c2, Ik.tapply(R1, sub(Tl, m)), a[k2]);
+    return Ik.mul(Ik.mul(Rp, R1), Ik.rotation(L.joint[k2], a[k2]));
+  }
+  // One bone (the thigh) of `side` aimed along dG (ground), its knee hinge
+  // kept across.
+  function aimThigh(L, gm, P, side, dG, a) {
+    const Rp = rot3(gm, P.hips), n = N[side];
+    Ik.aim(L.joint[n.leg], L.geo[side].knee, Ik.tapply(Rp, dG), a[n.leg], [1, 0, 0], Ik.tapply(Rp, [1, 0, 0]));
+  }
+
+  // Where support i of n is, along the travel (metres from its home), and
+  // how high it is lifted (0..1), at distance walked D with a stride per
+  // step: planted it moves back exactly as the body moves on, then swings
+  // ahead; one at a time.
+  function stepOf(i, n, D, stride, out) {
+    const swing = Math.min(0.4, 0.8 / n), b = 1 - swing, S = b * stride;
+    const x = D / stride + i / n, p = x - Math.floor(x);
+    if (p < b) { out.o = S / 2 - (S * p) / b; out.up = 0; }
+    else {
+      const q = (p - b) / swing, h = q * q * (3 - 2 * q);
+      out.o = -S / 2 + S * h; out.up = Math.sin(Math.PI * q);
+    }
+    return out;
+  }
+
+  // The pose of posture `which` (1..4) for state s, into `a` (with lift,
+  // pitch and roll): unclamped by design, inside the limits as made.
+  const STEP = { o: 0, up: 0 };
+  function posturePose(rig, L, s, which, fall, a) {
+    const P = postureCache(rig, L), h = s.hull || P.joints, rec = s.posture;
+    reset(rig, a);
+    a.lift = 0;
+    const m = (s.lame | 0) === 1 ? 1 : 0, M = SIDES[m], G = SIDES[1 - m], sm = m === 0 ? 1 : -1;
+    const hands = s.hands || [true, true];
+    const go = rec ? rec.go : 0, D = Number(s.stride) || 0, tr = s.travel || AHEAD;
+    const trLen = Math.hypot(tr[0], tr[1]) || 1, tx = tr[0] / trLen, tz = tr[1] / trLen;
+    let pitch = 0, roll = 0;
+    // supports that step, in turn: { kind, home: [x, z] relative to the hips' ground place }
+    const steps = [];
+    const at = (i, n) => { stepOf(i, n, D, STRIDES[which] || 0.2, STEP); return { dx: tx * STEP.o, dz: tz * STEP.o, up: STEP.up * go }; };
+    const hangArm = (side, flex) => { put(a, N[side].arm, FLEX, flex); put(a, N[side].arm, ABD, 8); put(a, N[side].forearm, 0, 15); put(a, N[side].fingers, 0, 20); };
+    if (which === 4) {
+      // slack, lying: forward, on the back, or on a side
+      const f = fall | 0;
+      put(a, "torso", BEND, 12); put(a, "neck", PITCH, -10);
+      for (const side of SIDES) {
+        put(a, N[side].leg, FLEX, 10); put(a, N[side].knee, 0, 15); put(a, N[side].foot, ANKLE_PITCH, -25);
+        put(a, N[side].arm, ABD, 15); put(a, N[side].forearm, 0, 20); put(a, N[side].fingers, 0, 25);
+      }
+      if (f === 0) { pitch = 88; put(a, "head", YAW, 40); }
+      else if (f === 1) { pitch = -86; put(a, "torso", BEND, -5); put(a, "head", YAW, -35); }
+      else {
+        const k = f === 3 ? 1 : -1; // onto the right side: the left (+x) comes up, roll +
+        roll = 72 * k; pitch = 50; // (rolled most of the way over: lower than square on the shoulder)
+        put(a, "torso", BEND, 20);
+        for (const side of SIDES) { put(a, N[side].leg, FLEX, 0); put(a, N[side].knee, 0, 27); }
+        // the arm underneath up past the head, the one on top bent across
+        const under = N[f === 3 ? "right" : "left"], over = N[f === 3 ? "left" : "right"];
+        put(a, under.arm, FLEX, 165); put(a, under.arm, ABD, -30); put(a, under.forearm, 0, 22);
+        put(a, over.arm, FLEX, 32); put(a, over.arm, ABD, 0); put(a, over.forearm, 0, 105);
+        put(a, "torso", SIDE, 8 * k);
+      }
+      pitch /= RAD; roll /= RAD;
+      groundBones(rig, P, a, pitch, roll);
+      a.lift = -lowest(h, P.gm, null);
+      a.pitch = pitch; a.roll = roll;
+      return a;
+    }
+    if (which === 1) {
+      // kneeling: the lost side's knee down, the other foot planted ahead
+      pitch = 4 / RAD; roll = (-sm * 8) / RAD;
+      put(a, "torso", BEND, 4);
+      put(a, "torso", SIDE, -sm * 4); // the chest a little back over the knee
+      for (const side of SIDES) hangArm(side, 10);
+      const kn = at(0, 2), ft = at(1, 2);
+      groundBones(rig, P, a, pitch, roll);
+      const hipG = pos3(P.gm, P.side[G].leg);
+      // the knee under the hip, a little ahead; the shin back along the floor
+      const l1 = L.geo[M].l1, kdx = kn.dx, kdz = 0.06 + kn.dz;
+      aimThigh(L, P.gm, P, M, [kdx, -Math.sqrt(Math.max(0.01, l1 * l1 - kdx * kdx - kdz * kdz)), kdz], a);
+      put(a, N[M].knee, 0, Math.min(138, at2(a, N[M].leg, FLEX) - pitch * RAD + 90 + SHIN_RISE)); put(a, N[M].foot, ANKLE_PITCH, DOWN_FOOT);
+      groundBones(rig, P, a, pitch, roll);
+      a.lift = -lowest(h, P.gm, new Set(P.legBones(M))) + SWING_UP.knee * kn.up;
+      groundBones(rig, P, a, pitch, roll);
+      // the planted foot: flat, its ankle a thigh's length ahead of the hip
+      const g = L.geo[G], T = [hipG[0] - g.out * 0.04 + ft.dx, g.ankle[1] + SWING_UP.foot * ft.up, hipG[2] + 0.4 + ft.dz];
+      footTo(L, P, G, T, a);
+    } else if (which === 2) {
+      // sitting: pitched forward over the remaining knee, the hands down
+      pitch = 52 / RAD; roll = (-sm * 5) / RAD;
+      put(a, "torso", BEND, 20);
+      put(a, N[M].leg, FLEX, 100); put(a, N[M].knee, 0, 30); // the stump forward, clear of the floor
+      const n = 1 + (hands[0] ? 1 : 0) + (hands[1] ? 1 : 0);
+      const kn = at(0, n);
+      groundBones(rig, P, a, pitch, roll);
+      const l1 = L.geo[G].l1, kdz = 0.2 + kn.dz, kdx = kn.dx;
+      aimThigh(L, P.gm, P, G, [kdx, -Math.sqrt(Math.max(0.01, l1 * l1 - kdx * kdx - kdz * kdz)), kdz], a);
+      // the shin kept at one slope behind (rising SHIN_RISE), however the thigh swings
+      put(a, N[G].knee, 0, Math.min(138, at2(a, N[G].leg, FLEX) - pitch * RAD + 90 + SHIN_RISE)); put(a, N[G].foot, ANKLE_PITCH, DOWN_FOOT);
+      groundBones(rig, P, a, pitch, roll);
+      a.lift = -lowest(h, P.gm, new Set(P.legBones(G))) + SWING_UP.knee * kn.up;
+      let i = 1;
+      SIDES.forEach((side, k) => {
+        if (!hands[k]) { hangArm(side, 30); put(a, N[side].forearm, 0, 110); return; } // folded, clear of the floor
+        const st = at(i++, n);
+        handTo(rig, L, P, h, side, pitch, roll, [0.05, 0.03], st, a, [side === "left" ? 0.5 : -0.5, 0, -1], [0, -1, 0]);
+      });
+    } else {
+      // dragging: lying forward, the hands reaching ahead
+      pitch = 84 / RAD;
+      for (const side of SIDES) { put(a, N[side].leg, FLEX, 0); put(a, N[side].knee, 0, 10); put(a, N[side].foot, ANKLE_PITCH, DOWN_FOOT); }
+      put(a, "torso", BEND, -10);
+      const n = (hands[0] ? 1 : 0) + (hands[1] ? 1 : 0);
+      groundBones(rig, P, a, pitch, roll);
+      const arms = new Set([...P.armBones("left"), ...P.armBones("right")]);
+      const rest = new Set(); for (let b = 0; b < rig.bones.length; b++) if (!arms.has(b)) rest.add(b);
+      a.lift = -lowest(h, P.gm, rest);
+      let i = 0;
+      SIDES.forEach((side, k) => {
+        if (!hands[k]) { hangArm(side, 0); return; }
+        const st = at(i++, Math.max(1, n));
+        handTo(rig, L, P, h, side, pitch, roll, [0.1, 0.36], st, a, [side === "left" ? 1 : -1, 1, 0], [0, -1, 1]);
+      });
+    }
+    a.pitch = pitch; a.roll = roll;
+    return a;
+  }
+  const at2 = (a, key, k) => (a[key] ? a[key][k] : 0);
+  // The foot of `side` flat on the floor, its ankle at T (ground, at the
+  // angle set's lift).
+  function footTo(L, P, side, T, a) {
+    const n = N[side], g = L.geo[side];
+    const gm = P.gm;
+    const Rf = limb(L, gm, P.hips, n.leg, n.knee, g.knee, g.shin, pos3(gm, P.side[side].leg), T, [0, 0, 1], [0, 0, 1], a);
+    Ik.dofs(L.joint[n.foot], Ik.tmul(Rf, [1, 0, 0, 0, 1, 0, 0, 0, 1]), a[n.foot]);
+  }
+  // The hand of `side` on the floor: the wrist placed `off` [out, ahead]
+  // (metres) from the shoulder's ground place, plus the step `st`; lowered
+  // until the hand's lowest point is on the floor (or `up` above it), the
+  // hand pointing along handDir (ground) as far as the wrist allows.
+  function handTo(rig, L, P, h, side, pitch, roll, off, st, a, poleG, handDir) {
+    const ps = P.side[side];
+    if (!ps.c1 || ps.armParent < 0) return;
+    const n = N[side], out = side === "left" ? 1 : -1;
+    const handBones = new Set([ps.hand, ps.fingers]);
+    put(a, n.fingers, 0, 30);
+    // the wrist placed so the hand's lowest point is at `up` over the
+    // support's place: its height found by halving (the hand turns as the
+    // elbow straightens, so its lowest point does not follow the wrist one
+    // for one), then the wrist moved across by what that point missed by
+    const up = SWING_UP.hand * st.up, at = [0, 0, 0];
+    const S = pos3(groundBones(rig, P, a, pitch, roll), ps.arm);
+    const want = [S[0] + out * off[0] + st.dx, S[2] + off[1] + st.dz], T = [want[0], 0, want[1]];
+    const place = (y) => {
+      const gm = groundBones(rig, P, a, pitch, roll);
+      T[1] = y;
+      const Rf = limb(L, gm, ps.armParent, n.arm, n.forearm, ps.c1, ps.c2, S, T, poleG, [0, 0, -1], a);
+      // the hand along handDir, as far as the wrist allows
+      Ik.aim(L.joint[n.hand], [0, -1, 0], Ik.tapply(Rf, handDir), a[n.hand]);
+      return lowest(h, groundBones(rig, P, a, pitch, roll), handBones, at) - up;
+    };
+    for (let pass = 0; pass < 3; pass++) {
+      let lo = -0.1, hi = 0.4;
+      for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (place(mid) > 0) hi = mid; else lo = mid; }
+      place(hi);
+      T[0] += want[0] - at[0]; T[2] += want[1] - at[2];
+    }
+    let lo = -0.1, hi = 0.4;
+    for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (place(mid) > 0) hi = mid; else lo = mid; }
+    place(hi);
+  }
+
+  // The posture layer on `a` (the standing pose for s, as made): the pose
+  // of the posture blended from where it was, the look faced, the root
+  // kept off the floor.
+  function postured(rig, L, s, a) {
+    const P = postureCache(rig, L), p = s.posture, h = s.hull || P.joints;
+    const e = smoothstep(0, 1, p.u);
+    const tgt = p.to === 0 ? null : posturePose(rig, L, s, p.to, p.fall, P.target);
+    let from = p.snap;
+    if (!from) from = p.from === 0 ? copyPose(rig, a, P.from) : posturePose(rig, L, s, p.from, p.fall, P.from);
+    const T = tgt || a;
+    const tp = (tgt && tgt.pitch) || 0, troll = (tgt && tgt.roll) || 0;
+    for (const key in rig.joints) {
+      const v = a[key], f = from[key], t = T[key];
+      for (let k = 0; k < v.length; k++) v[k] = lerp(f[k], t[k], e);
+    }
+    a.lift = lerp(from.lift || 0, T.lift || 0, e);
+    a.pitch = lerp(from.pitch || 0, tp, e);
+    a.roll = lerp(from.roll || 0, troll, e);
+    // the stumble: going down onto a side, the root tips toward it and back
+    if (p.u < 1 && (p.to === 1 || p.to === 2)) a.roll += ((s.lame | 0) === 1 ? 1 : -1) * (STUMBLE_ROLL / RAD) * Math.sin(Math.PI * p.u);
+    // the look, for a body that is awake
+    if (p.to !== 4 && a.head && !s.dead) {
+      const look = s.look || NO_LOOK;
+      face(L, a, look.yaw * RAD, look.pitch * RAD);
+      const hd = L.joint.head.dofs;
+      for (let k = 0; k < a.head.length; k++) {
+        const want = Math.min(hd[k].hi, Math.max(hd[k].lo, a.head[k]));
+        a.head[k] = lerp(from.head[k], want, e);
+      }
+    }
+    // never under the floor
+    groundBones(rig, P, a, a.pitch, a.roll);
+    a.lift = Math.max(a.lift, a.lift - lowest(h, P.gm, null));
+    return a;
+  }
+
   // Joint angles for state `s`, clamped, into `out` (or a new angle set).
   function angles(rig, s, out) {
     const Rig = window.Rig;
@@ -691,7 +1111,9 @@ window.Motion = (() => {
       put(a, side.knee, 0, LAME_KNEE + 0.4 * at(a, side.knee, 0));
       add(a, "torso", SIDE, n === 0 ? -LAME_LEAN : LAME_LEAN);
     }
-    const wDown = s.down ? smoothstep(0, DOWN_S, Number(s.downFor) || 0) : 0;
+    // (a body in a posture other than standing is posed by its posture, not by `down`)
+    const posing = !!(s.posture && (s.posture.to !== 0 || s.posture.u < 1));
+    const wDown = s.down && !posing ? smoothstep(0, DOWN_S, Number(s.downFor) || 0) : 0;
     if (wDown > 0) {
       for (const key in L.down) {
         const v = a[key], d = L.down[key];
@@ -740,6 +1162,8 @@ window.Motion = (() => {
       const floor = support(L, a);
       a.lift = Math.max(floor, lerp(a.lift, floor, Math.min(1, 4 * wDown)));
     }
+    if (posing) postured(rig, L, s, a);
+    else if (a.pitch || a.roll) a.pitch = a.roll = 0;
     return a;
   }
 
@@ -858,5 +1282,8 @@ window.Motion = (() => {
     return a;
   }
 
-  return { angles, feet: walker, step, demo, eyeBob, cycle, gait: gaitOnly, crouch };
+  return {
+    angles, feet: walker, step, demo, eyeBob, cycle, gait: gaitOnly, crouch,
+    posture, settle, root, hull, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
+  };
 })();

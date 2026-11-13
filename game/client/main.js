@@ -53,6 +53,11 @@
 // posture comes from its capabilities and what is left of its legs; its
 // place and posture go to the server (`stance`) when it settles or its
 // posture changes, and the server's `stance` frame on connect puts it back.
+// Its posture is posed by Motion (kneeling, sitting, dragging, crumpled,
+// blended over a stumble from the pose last drawn); the root that posture
+// gives (Motion.root: moved, lowered and tilted) is the one it is drawn,
+// struck, cut and bled from, and its settled tilt goes into the stance. A
+// reload or R puts it in its posture at once.
 // Everything aimed at the clone (strikes, contact, the reticle, blocking,
 // wounds, its sword, its look) takes it where it is now.
 //
@@ -143,7 +148,13 @@
     pos: cloneState.pos, yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, feet: Motion.feet(),
     look: { yaw: 0, pitch: 0 }, travel: [0, 1],
     limp: 0, limpFor: new Float32Array(16), stand: [true, true], down: false, downFor: 0, dead: false,
+    // its posture (Motion.posture): the side it cannot stand on, the hands
+    // it can lean on, its voxels' extremes (Motion.hull) and which way a
+    // blow would fell it
+    posture: null, lame: 0, hands: [true, true], hull: null, fall: "forward",
   };
+  Motion.settle(clonePose, 0);
+  const cloneRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 }; // where it is drawn (Motion.root)
   const cloneLimpAt = new Float64Array(16); // when each of the clone's parts went limp (ms)
   // The clone's latest `caps` line ({ parts, caps }) as shown, the one
   // waiting for the cut (or null), when it went down (ms) and whether it is
@@ -337,6 +348,8 @@
     stance(msg) {
       Clone.restore(cloneState, msg.stances.get(CLONE) || null);
       clonePose.yaw = cloneState.yaw;
+      // already in its stored posture, lying as it was: no fall replayed
+      Motion.settle(clonePose, cloneState.posture, Motion.fallOfTilt(cloneState.pitch, cloneState.roll));
       stanceSeen = true;
     },
     caps(msg) {
@@ -784,7 +797,7 @@
     const targets = [];
     for (const v of near) {
       if (v.id === CLONE) {
-        targets.push(Clone.target(cloneState, cloneAngles)); // where it is now
+        targets.push(Clone.target(cloneState, cloneAngles, cloneRoot)); // as it is drawn now
       } else {
         const rec = pieces.pieces.get(v.id);
         if (rec && rec.kind === 1) targets.push({ body: v.id, at: rec.at });
@@ -934,6 +947,20 @@
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge });
   }
 
+  // Whether the clone can lean on hand n (0 left, 1 right): its arm and
+  // hand work (by its caps; a lost part does not), and the right does not
+  // hold the sword.
+  function handWorks(n) {
+    if (n === 1 && Clone.weapon(holds)) return false;
+    if (!anatomyParts) return true;
+    const side = n === 0 ? "left" : "right";
+    for (const id of [`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`]) {
+      const i = anatomyParts.findIndex((p) => p.id === id);
+      if (i >= 0 && (clonePose.limp >> i) & 1) return false;
+    }
+    return true;
+  }
+
   // Aims the clone's look at `target` (world) from its head at `from`.
   function lookAt(s, from, target) {
     const dx = target[0] - from[0], dy = target[1] - from[1], dz = target[2] - from[2];
@@ -992,6 +1019,7 @@
       holds = SPAWN_HOLDS(); // and gives both swords back
       Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
       clonePose.yaw = cloneState.yaw;
+      Motion.settle(clonePose, 0); // at once
       Blood.clear(blood); // and every wound
       Paint.clear(paint); // and every stain
     }
@@ -1059,8 +1087,12 @@
         if (cv0 && skin && cv0 !== cloneLegsOf) {
           cloneLegsOf = cv0;
           cloneLegs = Clone.legs(cv0.voxels, skin, anatomyParts && anatomyParts.map((p) => p.id));
+          clonePose.hull = Motion.hull(rig, cv0.rigid, (voxelMm || 25) / 2000); // what it rests on
         }
         const posture = cloneCaps ? Clone.posture(cloneCaps, cloneLegs) : cloneState.posture;
+        clonePose.lame = cloneCaps ? Clone.lameSide(cloneCaps, cloneLegs) : clonePose.lame;
+        for (let n = 0; n < 2; n++) clonePose.hands[n] = handWorks(n);
+        clonePose.fall = Motion.fallOf(flinch); // the last blow fells it its way
         const moved = Clone.step(cloneState, dt, player.p, posture, cloneKnobs);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;
@@ -1075,6 +1107,7 @@
           const a = Motion.demo(rig, demoT, demoAngles);
           for (const key in rig.joints) cloneAngles[key].set(a[key]);
           cloneAngles.lift = a.lift || 0;
+          cloneAngles.pitch = cloneAngles.roll = 0;
         } else {
           demoT = 0;
           clonePose.t = t;
@@ -1088,11 +1121,19 @@
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, eye);
           Motion.step(rig, clonePose, dt);
+          // its posture, blending (the stumble) from the pose last drawn
+          Motion.posture(rig, clonePose, posture, dt, cloneAngles);
           Motion.angles(rig, clonePose, cloneAngles);
-          Clone.arm(rig, cloneAngles, holds, now); // the sword carried as the player carries it
+          Clone.arm(rig, cloneAngles, holds, now, clonePose.posture.to); // the sword carried as the player carries it
           Cut.lean(flinch, now, cloneAngles);
         }
-        cloneBones = Rig.matrices(rig, clonePose, Rig.clamp(rig, cloneAngles), cloneBones || undefined);
+        // drawn (and struck, cut and bled from) where its posture puts it
+        Motion.root(clonePose, cloneAngles, cloneRoot);
+        if (clonePose.posture.u >= 1) {
+          cloneState.pitch = cloneRoot.pitch; // the settled tilt is what the stance keeps
+          cloneState.roll = cloneRoot.roll;
+        }
+        cloneBones = Rig.matrices(rig, cloneRoot, Rig.clamp(rig, cloneAngles), cloneBones || undefined);
         if (head >= 0) {
           cloneHead = cloneHead || [0, 0, 0];
           for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
@@ -1106,7 +1147,7 @@
         // its sword in its right hand, drawn while the server says it holds it
         const weapon = arms.weapons[WEAPON];
         cloneSwordAt = weapon ? Attack.swordMatrix(rig, cloneBones, weapon, (voxelMm || 25) / 1000, cloneSwordBones) : null;
-        if (cloneSwordAt && Clone.weapon(holds)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
+        if (cloneSwordAt && Clone.carries(holds, clonePose.posture.to)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
       } else cloneSwordAt = null;
     }
     if (rig) {

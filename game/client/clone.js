@@ -20,7 +20,8 @@
 // crumpled, from its capabilities and what is left of its legs (`legs`).
 //
 // What is kept (`report`, `sent`, `restore`): the browser tells the server
-// `stance 2 <x y z mm> <yaw pitch roll mrad> <posture>` once the clone has
+// `stance 2 <x y z mm> <yaw pitch roll mrad> <posture>` (the tilt of the
+// posture it has settled in) once the clone has
 // been still for STILL_S or its posture changed, never when the line would
 // say what was last sent, and at most one every MIN_GAP_MS (the server
 // takes at most 5 a second); the server's `stance` frame on connect puts it
@@ -49,8 +50,11 @@ window.Clone = (() => {
 
   // The clone's angle set `angles` (from Motion.angles) with its right arm
   // carrying the sword while `holds` says it holds one (Attack.apply with no
-  // swing: the carried pose), in place; returns `angles`.
-  const arm = (rig, angles, holds, t) => (weapon(holds) ? window.Attack.apply(rig, angles, null, t) : angles);
+  // swing: the carried pose), in place; returns `angles`. Not while it is
+  // dragging itself or crumpled (`posture` 3, 4, or going to one), when the
+  // arm is left to its posture (and the sword is not drawn: `carries`).
+  const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
+  const arm = (rig, angles, holds, t, posture) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t) : angles);
 
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); // to [−π, π]
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -59,7 +63,7 @@ window.Clone = (() => {
   // place is known (`restore`).
   function create() {
     const s = {
-      pos: HOME.slice(), yaw: 0, posture: STANDING, v: 0, speed: 0, travel: [0, 1], stride: 0, backing: false,
+      pos: HOME.slice(), yaw: 0, pitch: 0, roll: 0, posture: STANDING, v: 0, speed: 0, travel: [0, 1], stride: 0, backing: false,
       still: 0, known: false, sent: null, sentPosture: STANDING, sentAt: -Infinity,
     };
     return s;
@@ -113,10 +117,13 @@ window.Clone = (() => {
     return { pos: s.pos, yaw: s.yaw, speed: s.speed, travel: s.travel };
   }
 
-  // The `stance` line for where the clone is now (pitch and roll 0).
+  // The `stance` line for where the clone is now: its place, heading, the
+  // tilt of its settled posture (`pitch`, `roll`, radians: what main last
+  // drew once the posture's blend was done) and posture.
   function line(s) {
     const int = (v) => Math.round(v) || 0;
-    return ["stance", CLONE, int(s.pos[0] * 1000), int(s.pos[1] * 1000), int(s.pos[2] * 1000), int(wrap(s.yaw) * 1000), 0, 0, s.posture].join(" ");
+    return ["stance", CLONE, int(s.pos[0] * 1000), int(s.pos[1] * 1000), int(s.pos[2] * 1000), int(wrap(s.yaw) * 1000),
+      int(wrap(s.pitch || 0) * 1000), int(wrap(s.roll || 0) * 1000), s.posture].join(" ");
   }
 
   // The `stance` line to send now (`now` ms), or null: once the place is
@@ -145,10 +152,12 @@ window.Clone = (() => {
     if (entry) {
       for (let k = 0; k < 3; k++) s.pos[k] = entry.pos[k] / 1000;
       s.yaw = wrap(entry.yaw / 1000);
+      s.pitch = wrap((entry.pitch || 0) / 1000);
+      s.roll = wrap((entry.roll || 0) / 1000);
       s.posture = entry.posture >= STANDING && entry.posture <= CRUMPLED ? entry.posture : STANDING;
     } else {
       for (let k = 0; k < 3; k++) s.pos[k] = HOME[k];
-      s.yaw = 0;
+      s.yaw = s.pitch = s.roll = 0;
       s.posture = STANDING;
     }
     s.v = s.speed = 0;
@@ -199,23 +208,42 @@ window.Clone = (() => {
   function posture(caps, legsLeft) {
     const has = (bit) => !caps || ((caps.caps >> bit) & 1) === 1;
     if (!has(ALIVE) || !has(CONSCIOUS)) return CRUMPLED;
+    const [left, right] = legSides(caps, legsLeft);
+    if (left.usable && right.usable) return STANDING;
+    if (!left.usable && !right.usable) return DRAGGING;
+    return (left.usable ? right : left).above ? SITTING : KNEELING;
+  }
+  // Per leg (left, right): { usable (it stands on its foot), above (lost
+  // with no knee left) }.
+  function legSides(caps, legsLeft) {
+    const has = (bit) => !caps || ((caps.caps >> bit) & 1) === 1;
     const side = (name, bit) => {
       const l = legsLeft && legsLeft[name];
       const lost = !!l && l.foot === 0;
       const knee = !l || l.shin >= KNEE_STUMP_SHARE * (l.shin + l.thigh) && l.shin > 0;
       return { usable: has(bit) && !lost, above: lost && !knee };
     };
-    const left = side("left", STAND_LEFT), right = side("right", STAND_RIGHT);
-    if (left.usable && right.usable) return STANDING;
-    if (!left.usable && !right.usable) return DRAGGING;
-    return (left.usable ? right : left).above ? SITTING : KNEELING;
+    return [side("left", STAND_LEFT), side("right", STAND_RIGHT)];
+  }
+  // The side (0 left, 1 right) of the leg it cannot stand on when it stands
+  // on one (kneeling, sitting); 0 otherwise.
+  function lameSide(caps, legsLeft) {
+    const [left, right] = legSides(caps, legsLeft);
+    return left.usable && !right.usable ? 1 : 0;
   }
 
-  // The clone as a strike's target: its pose where it is now.
-  const target = (s, angles) => ({ body: CLONE, pose: { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, angles } });
+  // The clone as a strike's target: its pose as drawn, `root` ({ pos, yaw,
+  // pitch, roll }: Motion.root; without it, its place untilted) and the
+  // angle set `angles` (with its lift).
+  const target = (s, angles, root) => ({
+    body: CLONE,
+    pose: root
+      ? { pos: root.pos.slice(), yaw: root.yaw, pitch: root.pitch || 0, roll: root.roll || 0, angles }
+      : { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, angles },
+  });
 
   return {
-    weapon, arm, create, step, line, report, sent, restore, reset, legs, posture, target,
+    weapon, carries, arm, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
     HOME, SPEEDS, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };
 })();
