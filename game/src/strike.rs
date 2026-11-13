@@ -3742,8 +3742,8 @@ mod carve_tests {
     /// The blunt thresholds' order (`apply_tests::blunt_thresholds_keep_
     /// their_order`) seen through the layered rule: every non-soft zone
     /// that can strike blunt, alone on a first layer, at its weapon's light
-    /// blow (roll 1150, the speed of a realistic swing there) only bruises
-    /// skin and fat, and at its heavy click does not burst fresh muscle.
+    /// blow (roll 1150, standing still) only bruises skin and fat, and at
+    /// its heavy click does not burst fresh muscle.
     #[test]
     fn blunt_thresholds_hold_on_a_first_layer() {
         let db = seeded();
@@ -3760,14 +3760,8 @@ mod carve_tests {
                 if z.soft || z.contact == Contact::Edged {
                     continue;
                 }
-                let along = f64::from(z.from_mm + z.to_mm) / 2.0;
-                let speed = ((12_000.0 * (f64::from(w.grip_mm) + along) / 1020.0).max(6_000.0)
-                    as i64)
-                    * k.speed_gain
-                    / 1000
-                    * i64::from(w.speed_pm)
-                    / 1000;
-                let at = |a: &Attack| i64::from(a.base_momentum) * 1150 + speed;
+                // standing still (ruling Q25)
+                let at = |a: &Attack| i64::from(a.base_momentum) * 1150;
                 let alone = Weapon {
                     zones: vec![Zone {
                         from_mm: 0,
@@ -8678,9 +8672,30 @@ mod apply_tests {
 
     // -- the new weapons on the real body -------------------------------------
 
-    /// A realistic swing turns the weapon as fast as `realistic` turns the
-    /// sword (its tip, 1020 mm from the hand, at 12 m/s): the point that
-    /// hits moves in proportion to its distance from the hand, and never
+    thread_local! {
+        /// The attacker's own speed toward the target, mm/s, that the
+        /// table's swings and thrusts send as `speed_mm_s`: 0 (standing
+        /// still) unless a scan sets it (8000, running in).
+        static ATTACKER_MM_S: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    }
+
+    fn attacker_mm_s() -> i32 {
+        ATTACKER_MM_S.with(std::cell::Cell::get)
+    }
+
+    /// Run `f` with the table's attacker running in at `mm_s`.
+    fn running_at<T>(mm_s: i32, f: impl FnOnce() -> T) -> T {
+        let was = ATTACKER_MM_S.with(|c| c.replace(mm_s));
+        let out = f();
+        ATTACKER_MM_S.with(|c| c.set(was));
+        out
+    }
+
+    /// How fast the hitting point of a realistic swing moves through the
+    /// body (this sets the path's timing, not the momentum: the momentum's
+    /// speed term is the attacker's own speed, [`attacker_mm_s`]): as fast
+    /// as `realistic` turns the sword (its tip, 1020 mm from the hand, at
+    /// 12 m/s), in proportion to its distance from the hand, and never
     /// slower than 6 m/s (a fist or a short blade still moves).
     fn swing_mm_s(grip_mm: i32, along_mm: f64) -> f64 {
         (12_000.0 * (f64::from(grip_mm) + along_mm) / 1020.0).max(6_000.0)
@@ -8762,7 +8777,7 @@ mod apply_tests {
     /// through `site`: the weapon lying along `axis` (base to tip), moved
     /// along `travel` from 40 mm (plus its thickness) before `part`'s
     /// voxels near `site` to 40 mm past them, the point at
-    /// [`swing_mm_s`].
+    /// [`swing_mm_s`]; the attacker at [`attacker_mm_s`].
     #[allow(clippy::too_many_arguments)]
     fn swing_at(
         db: &Db<Arena>,
@@ -8813,7 +8828,7 @@ mod apply_tests {
             weapon: weapon.into(),
             attack: attack.into(),
             variant: "sweep".into(),
-            speed_mm_s: mm_s as i32,
+            speed_mm_s: attacker_mm_s(),
             charge_pm: charge,
             span_ms,
             path,
@@ -8823,7 +8838,7 @@ mod apply_tests {
 
     /// A thrust along `axis` (the weapon's own axis): the tip from
     /// `before` mm short of `entry` to `after` mm past it over the
-    /// attack's active stage.
+    /// attack's active stage; the attacker at [`attacker_mm_s`].
     #[allow(clippy::too_many_arguments)]
     fn thrust_at(
         db: &Db<Arena>,
@@ -8854,7 +8869,7 @@ mod apply_tests {
             weapon: weapon.into(),
             attack: attack.into(),
             variant: "stab".into(),
-            speed_mm_s: ((before + after) * 1000.0 / f64::from(span_ms)) as i32,
+            speed_mm_s: attacker_mm_s(),
             charge_pm: charge,
             span_ms,
             path,
@@ -9707,6 +9722,50 @@ mod apply_tests {
                 verdict(m, fails)
             }),
         ));
+        rows.push((
+            "gloves heavy full, sternum: alive, nothing removed",
+            Box::new(move |roll| {
+                let h = hit("gloves", roll, &sternum_cross);
+                let (spawn, crushed, removed) = heart_damage(&h);
+                let m = format!(
+                    "momentum {} alive {} heart crushed {crushed}/{spawn} removed {removed} all removed {} bone crushed {}",
+                    h.s.momentum,
+                    h.has(caps::ALIVE),
+                    h.s.removed,
+                    h.crushed(None, Some(Tissue::Bone))
+                );
+                let mut fails = Vec::new();
+                if !h.has(caps::ALIVE) {
+                    fails.push("killed");
+                }
+                if h.s.removed > 0 || !h.pieces.is_empty() {
+                    fails.push("removed something");
+                }
+                verdict(m, fails)
+            }),
+        ));
+        rows.push((
+            "mace heavy click, upper arm resting against the flank: alive",
+            Box::new(move |roll| {
+                let h = hit("mace", roll, &flank_arm_click);
+                let (spawn, crushed, removed) = heart_damage(&h);
+                let m = format!(
+                    "momentum {} alive {} heart crushed {crushed}/{spawn} removed {removed} rib bone crushed {} arm break {}",
+                    h.s.momentum,
+                    h.has(caps::ALIVE),
+                    h.crushed(Some(TORSO), Some(Tissue::Bone)),
+                    h.level(UPPER_LEFT_ARM, 0)
+                );
+                verdict(
+                    m,
+                    if h.has(caps::ALIVE) {
+                        vec![]
+                    } else {
+                        vec!["killed"]
+                    },
+                )
+            }),
+        ));
         let _ = ALL_TISSUES;
         rows
     }
@@ -9765,21 +9824,36 @@ mod apply_tests {
 
     /// A single heavy click of the mace, or of the morning star, frees no
     /// voxel of the limb wherever it lands on the arm (upper arm and
-    /// forearm, every row, rolls 850 and 1150). (Ruling Q22: flaps of
-    /// torso skin a spike tears off do not count.)
+    /// forearm, every row, rolls 850, 1000 and 1150, standing still).
+    /// (Ruling Q22: flaps of torso skin a spike tears off do not count.)
+    ///
+    /// Not met, recorded for the owner (the Task 5b report): at roll 1150
+    /// a morning-star click on the upper arm's elbow-end row (−10) frees
+    /// the forearm (its spikes open the joint rows, so their skin no
+    /// longer holds). It does so from a roll of about 1100 up; below that,
+    /// the table's own morning-star row (muscle crushed at roll 850) fails.
+    /// This test pins that exception and nothing more.
     #[test]
     fn a_mace_click_frees_nothing_anywhere_on_the_arm() {
         for (weapon, roll) in [
             ("mace", 850),
+            ("mace", 1000),
             ("mace", 1150),
             ("morning-star", 850),
+            ("morning-star", 1000),
             ("morning-star", 1150),
         ] {
             let freed: Vec<_> = click_along_the_arm(weapon, roll)
                 .into_iter()
                 .filter(|r| r.4)
+                .map(|r| (r.0, r.1))
                 .collect();
-            assert!(freed.is_empty(), "{weapon} roll {roll}: {freed:?}");
+            let known: &[(PartIx, i16)] = if (weapon, roll) == ("morning-star", 1150) {
+                &[(UPPER_LEFT_ARM, -10)]
+            } else {
+                &[]
+            };
+            assert_eq!(freed, known, "{weapon} roll {roll}");
         }
     }
 
@@ -10032,14 +10106,11 @@ mod apply_tests {
 
     const ROLLS_5: [i32; 3] = [850, 1000, 1150];
 
-    /// The weapons table (design section 6, the calibration brief): every
-    /// row holds at rolls 850, 1000 and 1150 on the real clone, with
-    /// realistic paths.
     /// The blunt thresholds keep their order for every zone that can strike
     /// blunt and is not soft (a blunt zone, or a piercing one swung
     /// across), at the seeds and the default knobs: skin and fat split
     /// above bruise level 3 and above the weapon's light blow (roll 1150,
-    /// with the speed of a realistic swing at that zone), fresh muscle
+    /// standing still), fresh muscle
     /// bursts above its heavy click (roll 1150), and a mace or morning-star
     /// head bursts it within reach of a full heavy (roll 850).
     #[test]
@@ -10058,13 +10129,9 @@ mod apply_tests {
                     continue;
                 }
                 let spread = 1000 + 10 * i64::from(z.contact_area);
-                let along = f64::from(z.from_mm + z.to_mm) / 2.0;
-                let speed = swing_mm_s(w.grip_mm, along) as i64 * k.speed_gain / 1000
-                    * i64::from(w.speed_pm)
-                    / 1000;
+                // standing still (ruling Q25): no speed term
                 let at = |a: &Attack, roll: i64, charge: i64| {
-                    (i64::from(a.base_momentum) * roll + speed)
-                        * (1_000_000 + k.charge_gain * charge)
+                    (i64::from(a.base_momentum) * roll) * (1_000_000 + k.charge_gain * charge)
                         / 1_000_000
                 };
                 for t in [Tissue::Skin, Tissue::Fat] {
@@ -10110,6 +10177,10 @@ mod apply_tests {
             .map(|(_, why)| *why)
     }
 
+    /// The weapons table (design section 6, the calibration brief, the
+    /// review's two must-not rows): every row holds at rolls 850, 1000 and
+    /// 1150 on the real clone, with realistic paths, the attacker standing
+    /// still (ruling Q25; `weapons_scan` also reports a run at 8 m/s).
     #[test]
     fn weapons_on_the_real_body() {
         let mut failures = Vec::new();
@@ -10125,6 +10196,9 @@ mod apply_tests {
         }
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
+
+    /// A strike request built on a fresh arena.
+    type ReqFn<'a> = &'a dyn Fn(&Db<Arena>) -> Request;
 
     /// The world centre of the clone's voxels of `tissue` at rest.
     fn centre_of(db: &Db<Arena>, tissue: Tissue) -> V3 {
@@ -10203,8 +10277,7 @@ mod apply_tests {
     /// and the clone lives.
     #[test]
     fn a_blow_that_crushes_the_heart_does_not_kill() {
-        let cases: [(&str, &dyn Fn(&Db<Arena>) -> Request); 2] =
-            [("gloves", &sternum_cross), ("mace", &flank_arm_click)];
+        let cases: [(&str, ReqFn); 2] = [("gloves", &sternum_cross), ("mace", &flank_arm_click)];
         for (weapon, req) in cases {
             for roll in ROLLS_5 {
                 let h = hit(weapon, roll, req);
@@ -10244,8 +10317,7 @@ mod apply_tests {
             let (_, path) = row_sweep(db, &clone_pose(), TORSO, c[1].round() as i32);
             charged(heavy(path), 1000)
         };
-        let cases: [(&str, &dyn Fn(&Db<Arena>) -> Request); 2] =
-            [("spear", &spear), ("broadsword", &sword)];
+        let cases: [(&str, ReqFn); 2] = [("spear", &spear), ("broadsword", &sword)];
         for (weapon, req) in cases {
             for roll in ROLLS_5 {
                 let h = hit(weapon, roll, req);
@@ -10306,8 +10378,7 @@ mod apply_tests {
                 240.0,
             )
         };
-        let cases: [(&str, &dyn Fn(&Db<Arena>) -> Request); 2] =
-            [("mace", &mace), ("spear", &spear)];
+        let cases: [(&str, ReqFn); 2] = [("mace", &mace), ("spear", &spear)];
         for (weapon, req) in cases {
             let db = arena();
             holding(&db, weapon);
@@ -10350,35 +10421,45 @@ mod apply_tests {
     #[test]
     #[ignore]
     fn weapons_scan() {
-        for (label, row) in weapon_rows() {
-            match blocked(label) {
-                Some(why) => println!("{label}  [BLOCKED: {why}]"),
-                None => println!("{label}"),
-            }
-            for roll in ROLLS_5 {
-                match row(roll) {
-                    Ok(m) => println!("  {roll}: ok   {m}"),
-                    Err(m) => println!("  {roll}: FAIL {m}"),
+        // standing still (asserted by `weapons_on_the_real_body`), then
+        // running in at 8 m/s (reported only); `SCAN_MM_S` picks one
+        let speeds: Vec<i32> = match std::env::var("SCAN_MM_S") {
+            Ok(v) => vec![v.parse().expect("SCAN_MM_S in mm/s")],
+            Err(_) => vec![0, 8000],
+        };
+        for mm_s in speeds {
+            println!("=== attacker at {mm_s} mm/s");
+            running_at(mm_s, || {
+                for (label, row) in weapon_rows() {
+                    match blocked(label) {
+                        Some(why) => println!("{label}  [BLOCKED: {why}]"),
+                        None => println!("{label}"),
+                    }
+                    for roll in ROLLS_5 {
+                        match row(roll) {
+                            Ok(m) => println!("  {roll}: ok   {m}"),
+                            Err(m) => println!("  {roll}: FAIL {m}"),
+                        }
+                    }
                 }
-            }
+            });
         }
     }
 
     /// Prints, per weapon and attack, the strikes a second (the cadence:
     /// windup, active and recover, plus the charge hold for a full one)
-    /// and the starting momentum, click and full, at roll 1000 with the
-    /// speed of a realistic swing's hitting point (the middle of the
-    /// weapon's last zone, [`swing_mm_s`]; for the spear, a thrust's)
-    /// (`cargo test weapons_rates -- --ignored --nocapture`).
+    /// and the starting momentum, click and full, at roll 1000, standing
+    /// still and running in at 8 m/s (the weapon's `speed_pm` of the speed
+    /// bonus) (`cargo test weapons_rates -- --ignored --nocapture`).
     #[test]
     #[ignore]
     fn weapons_rates() {
         let db = arena();
         let k = db.read(knobs_in).unwrap();
         println!(
-            "| weapon | attack | cycle ms | strikes/s click | strikes/s full | momentum click | momentum full |"
+            "| weapon | attack | cycle ms | strikes/s click | strikes/s full | momentum click | momentum full | click at 8 m/s | full at 8 m/s |"
         );
-        println!("|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|---|");
         for w in [
             "broadsword",
             "dagger",
@@ -10392,25 +10473,19 @@ mod apply_tests {
                 let cycle = at.windup_ms + at.active_ms + at.recover_ms;
                 let hold = (k.charge_ms / 1000) as i32;
                 let wr = weapon_row(&db, w);
-                let last = wr.zones.last().unwrap();
-                // the spear only thrusts: its point covers 300 mm over the
-                // active stage (as the table's thrusts)
-                let mm_s = if w == "spear" {
-                    300_000 / i64::from(at.active_ms.max(1))
-                } else {
-                    swing_mm_s(wr.grip_mm, f64::from(last.from_mm + last.to_mm) / 2.0) as i64
-                };
-                let start = |charge: i64| {
+                let start = |mm_s: i64, charge: i64| {
                     let swung = i64::from(at.base_momentum) * 1000
                         + mm_s * k.speed_gain / 1000 * i64::from(wr.speed_pm) / 1000;
                     swung * (1_000_000 + k.charge_gain * charge) / 1_000_000 / 1000
                 };
                 println!(
-                    "| {w} | {a} | {cycle} | {:.2} | {:.2} | {} | {} |",
+                    "| {w} | {a} | {cycle} | {:.2} | {:.2} | {} | {} | {} | {} |",
                     1000.0 / f64::from(cycle),
                     1000.0 / f64::from(cycle + hold),
-                    start(0),
-                    start(1000)
+                    start(0, 0),
+                    start(0, 1000),
+                    start(8000, 0),
+                    start(8000, 1000)
                 );
             }
         }

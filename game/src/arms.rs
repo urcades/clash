@@ -50,16 +50,16 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 const ATTACKS: [(&str, &str, Attack); 12] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
-    ("dagger", "light", attack(50, 120, 110, 180)),
+    ("dagger", "light", attack(105, 120, 110, 180)),
     ("dagger", "heavy", attack(220, 280, 140, 320)),
     ("spear", "light", attack(80, 220, 180, 300)),
     ("spear", "heavy", attack(90, 460, 220, 520)),
     ("mace", "light", attack(140, 260, 180, 340)),
-    ("mace", "heavy", attack(700, 520, 220, 600)),
+    ("mace", "heavy", attack(785, 520, 220, 600)),
     ("morning-star", "light", attack(160, 300, 190, 380)),
-    ("morning-star", "heavy", attack(640, 580, 230, 660)),
-    ("gloves", "light", attack(40, 100, 120, 160)),
-    ("gloves", "heavy", attack(160, 220, 140, 260)),
+    ("morning-star", "heavy", attack(780, 580, 230, 660)),
+    ("gloves", "light", attack(100, 100, 120, 160)),
+    ("gloves", "heavy", attack(230, 220, 140, 260)),
 ];
 
 /// A plain zone: not pointed, not soft, no spikes.
@@ -105,7 +105,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 100,
                 280,
                 1,
-                1000,
+                500,
                 vec![Zone {
                     pointed: true,
                     ..zone(0, 280, Edged, 2, 25)
@@ -118,7 +118,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 300,
                 2100,
                 2,
-                1000,
+                250,
                 vec![
                     zone(0, 1800, Blunt, 15, 2000),
                     Zone {
@@ -134,7 +134,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 700,
                 1,
-                1000,
+                250,
                 vec![
                     zone(0, 520, Blunt, 12, 1900),
                     zone(520, 700, Blunt, 45, 1700),
@@ -147,7 +147,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 850,
                 1,
-                1000,
+                250,
                 vec![
                     zone(0, 660, Blunt, 12, 1900),
                     Zone {
@@ -163,7 +163,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 0,
                 110,
                 2,
-                1000,
+                150,
                 vec![Zone {
                     soft: true,
                     ..zone(0, 110, Blunt, 42, 300)
@@ -507,6 +507,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 22);
+        assert_eq!(FORMAT_VERSION, 23);
     }
 }
