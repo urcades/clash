@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { load } from "./load.mjs";
-import { spearLines, SPEAR_LIMITS, SPEAR_VARIANTS, thrustFigures, thrustMisses, thrustText, segmentGap } from "../tools/swing-metrics.mjs";
+import { spearLines, SPEAR_LIMITS, SPEAR_VARIANTS, thrustFigures, thrustMisses, thrustText, segmentGap, serverCos } from "../tools/swing-metrics.mjs";
 
 load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js", "voxels.js", "weapons.js"]);
 const { Move, Mat, Rig, Motion, Attack, Weapons } = window;
@@ -49,8 +49,8 @@ const swingOf = (kind, variant, pitch = 0, t0 = 1000, hold) => Attack.wield(Atta
 const SPEAR_LINES = spearLines(Attack.spearSpot(SPEAR));
 // The posed angles (the left hand on the shaft; `state` carries its easing
 // from call to call, as main.js keeps it per body) and the spear, body frame.
-function poseAt(swing, t, weapon = SPEAR, state) {
-  const a = Rig.clamp(rig, Attack.apply(rig, copy(base), swing, t, weapon));
+function poseAt(swing, t, weapon = SPEAR, state, from = base) {
+  const a = Rig.clamp(rig, Attack.apply(rig, copy(from), swing, t, weapon));
   const hold = Attack.twoHands(rig, a, weapon, state, t);
   const m = Rig.matrices(rig, root, a), b = Attack.blade(rig, m, weapon);
   const tip = body(b.tip), bse = body(b.base), y = unit(sub(tip, bse));
@@ -123,6 +123,33 @@ test("thrusts_run_straight_along_the_aim_line", () => {
   console.log(`# spear thrusts: ${report.join("; ")}`);
 });
 
+test("the_server_finds_every_thrust_running_along_its_shaft", () => {
+  // As the server judges a strike (swing-metrics serverCos, after
+  // game/src/strike.rs): the 12 samples main.js sends, from a contact at u
+  // to the end of the active stage, stepped in half voxels, each step's
+  // point (on the head, 1.8..2.1 m along) judged by its travel since a
+  // quarter voxel back against the shaft: at least 0.9 everywhere (the
+  // server pierces from 0.82). Every variant, light and heavy, aimed low,
+  // level and high, standing and walking, uncharged, half and fully
+  // charged (the charge quickening the stage).
+  const rows = [];
+  for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) for (const charge of [0, 0.5, 1]) {
+    let worst = 1;
+    for (const pitch of [-0.4, 0, 0.4]) for (const speed of [0, 4]) {
+      const from = speed ? Motion.angles(rig, { speed, stride: 0.75, air: 0, boost: 0, t: 3 }) : base;
+      const s = swingOf(kind, variant, pitch, 1000, { chargeMs: 900, quicken: 0.25 });
+      Attack.release(s, 1000 + s.windup + 900 * charge);
+      for (const u of [0, 0.25, 0.5, 0.75, 0.9]) {
+        const c = serverCos(Attack.path(rig, root, from, SPEAR, s, u, 12));
+        worst = Math.min(worst, c);
+        assert.ok(c >= 0.9, `${kind} ${variant} charge ${charge} pitch ${pitch}${speed ? " walking" : ""} from u ${u}: the server finds only ${c.toFixed(3)}`);
+      }
+    }
+    rows.push(`${kind} ${variant} ${charge}: ${worst.toFixed(3)}`);
+  }
+  console.log(`# the server's least cosine (uncharged / half / full): ${rows.join(", ")}`);
+});
+
 test("no_spear_variant_sweeps", () => {
   for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) for (const pitch of [-0.4, 0, 0.4]) {
     const st = activeStage(swingOf(kind, variant, pitch), 40);
@@ -133,57 +160,74 @@ test("no_spear_variant_sweeps", () => {
 
 test("the_left_hand_holds_the_shaft_and_lets_it_run", () => {
   // The reach test (Attack.twoHands): the shaft is in reach when the left
-  // arm, held to its limits, puts the palm within 1 cm of some point of it
-  // from its own place (0.45 m up the shaft) back to the right hand. In the
-  // guard, through the windup and the hold of every variant the shaft is
-  // in reach and the palm within 0.03 m of the shaft (between the right
-  // hand and the tip), the left arm inside its limits; in the active stage
-  // it holds while it can, then lets go (easing over ≥ 80 ms, never past a
-  // limit); by the end of the recovery it holds the shaft again. Time runs
-  // on in 10 ms steps with the easing carried over.
-  const PALM_L = [0.02, -0.045, -0.01];
-  let slideLo = Infinity, slideHi = -Infinity, worst = 0;
+  // arm, held to its limits, puts the palm within 1.5 cm of some point of
+  // it from its own place (0.45 m up the shaft) back to the right hand.
+  // Light and heavy, uncharged and fully charged, standing and walking,
+  // time running on in 5 ms steps with the hand's state carried over (from
+  // a fresh state 300 ms before the guard is judged: it takes hold over its
+  // own ease): in the guard, through the windup and the hold the shaft is
+  // in reach and the palm within 0.03 m of it (between the right hand and
+  // the tip); in the active stage it holds while it can, then lets go; by
+  // the end of the recovery it holds again. Throughout: the left arm inside
+  // its limits, no left-arm joint turning more than 12° in 5 ms, and while
+  // it holds the palm moving at most 15 mm in 5 ms along the shaft (in the
+  // right hand's frame).
+  const PALM_L = Attack._internals.PALM_L;
+  let slideLo = Infinity, slideHi = -Infinity, worst = 0, worstSlip = 0, worstTurn = 0;
   const report = [];
-  const gapOf = (o) => {
+  const palmOf = (o) => {
     const m = o.m, h = 16 * LEFT_HAND;
-    const palm = [0, 1, 2].map((r) => m[h + 12 + r] + m[h + r] * PALM_L[0] + m[h + 4 + r] * PALM_L[1] + m[h + 8 + r] * PALM_L[2]);
-    return segmentGap(body(palm), o.grip, o.tip);
+    return [0, 1, 2].map((r) => m[h + 12 + r] + m[h + r] * PALM_L[0] + m[h + 4 + r] * PALM_L[1] + m[h + 8 + r] * PALM_L[2]);
   };
+  const gapOf = (o) => segmentGap(body(palmOf(o)), o.grip, o.tip);
+  // the palm in the right hand's frame
+  const inShaft = (o) => {
+    const m = o.m, r = 16 * HAND, p = palmOf(o), q = [0, 1, 2].map((k) => p[k] - m[r + 12 + k]);
+    return [0, 1, 2].map((c) => m[r + 4 * c] * q[0] + m[r + 4 * c + 1] * q[1] + m[r + 4 * c + 2] * q[2]);
+  };
+  const ARMJ = ["upper-left-arm", "lower-left-arm", "left-hand"];
+  const anglesOf = (o) => ARMJ.flatMap((j) => Array.from(o.a[j]));
   const inLimits = (o, what) => {
     const c = Rig.clamp(rig, copy(o.a));
-    for (const j of ["upper-left-arm", "lower-left-arm", "left-hand"]) for (let d = 0; d < o.a[j].length; d++) assert.ok(Math.abs(c[j][d] - o.a[j][d]) < 1e-6, `${what}: ${j} past its limit`);
+    for (const j of ARMJ) for (let d = 0; d < o.a[j].length; d++) assert.ok(Math.abs(c[j][d] - o.a[j][d]) < 1e-6, `${what}: ${j} past its limit`);
   };
   const holds = (o, what) => {
-    assert.ok(o.hold.reach, `${what}: the shaft is out of the left hand's reach (misses ${o.hold.miss.toFixed(3)} m)`);
+    assert.ok(o.hold.reach && o.hold.on, `${what}: the left hand does not hold the shaft (misses ${o.hold.miss.toFixed(3)} m)`);
     const gap = gapOf(o);
     worst = Math.max(worst, gap);
     assert.ok(gap <= 0.03, `${what}: the left palm is ${gap.toFixed(3)} m off the shaft`);
     slideLo = Math.min(slideLo, o.hold.slide); slideHi = Math.max(slideHi, o.hold.slide);
   };
   holds(poseAt(null, 0), "carried");
-  for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) {
-    const state = {}, held = swingOf(kind, variant, 0, 1000, { chargeMs: 900, quicken: 0.25 });
-    for (let t = 900; t < 1000; t += 10) holds(poseAt(null, t, SPEAR, state), `${kind} ${variant} guard`);
-    for (let t = 1000; t <= 1000 + held.windup + 900; t += 10) {
-      const o = poseAt(held, t, SPEAR, state);
-      holds(o, `${kind} ${variant} ${t - 1000 < held.windup ? "windup" : "hold"} at ${t - 1000} ms`);
-      inLimits(o, `${kind} ${variant}`);
+  for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) for (const charge of [0, 1]) for (const speed of [0, 4]) {
+    const what = `${kind} ${variant}${charge ? " charged" : ""}${speed ? " walking" : ""}`;
+    const from = Motion.angles(rig, { speed, stride: 0.3, air: 0, boost: 0, t: 3 });
+    const state = {}, s = swingOf(kind, variant, 0, 1000, { chargeMs: 900, quicken: 0.25 });
+    const rel = 1000 + s.windup + 900 * charge;
+    let prev = null, on = 0, n = 0, end = Infinity;
+    for (let t = 600; t <= end; t += 5) {
+      if (t === rel) { Attack.release(s, rel); end = s.t0 + s.windup + s.holdMs + s.active + s.recover; }
+      const swing = t < 1000 ? null : s, o = poseAt(swing, t, SPEAR, state, from), ph = swing ? Attack.phase(s, t).stage : "guard";
+      inLimits(o, `${what} at ${t - 1000} ms`);
+      if (t >= 900 && (ph === "guard" || ph === "windup" || ph === "hold")) holds(o, `${what} ${ph} at ${t - 1000} ms`);
+      if (ph === "active") { n++; if (o.hold.on && gapOf(o) <= 0.03) on++; }
+      const now = { ang: anglesOf(o), rel: inShaft(o), on: o.hold.on };
+      if (prev && t >= 900) {
+        const turn = Math.max(...now.ang.map((x, k) => Math.abs(x - prev.ang[k])));
+        worstTurn = Math.max(worstTurn, turn);
+        assert.ok(turn <= 12, `${what} at ${t - 1000} ms: a left-arm joint turns ${turn.toFixed(1)}° in 5 ms`);
+        if (now.on && prev.on) {
+          const slip = Math.hypot(...now.rel.map((x, k) => x - prev.rel[k]));
+          worstSlip = Math.max(worstSlip, slip);
+          assert.ok(slip <= 0.015, `${what} at ${t - 1000} ms: the palm jumps ${(1000 * slip).toFixed(1)} mm along the shaft in 5 ms`);
+        }
+      }
+      prev = now;
+      if (t > end - 5) assert.ok(o.hold.on && gapOf(o) <= 0.03, `${what}: back on the shaft by the end of the recovery (${gapOf(o).toFixed(3)} m)`);
     }
-    const s = Attack.release(held, 1000 + held.windup + 900);
-    const a0 = s.t0 + s.windup + s.holdMs, a1 = a0 + s.active, end = a1 + s.recover;
-    let on = 0, n = 0, lastW = 1;
-    for (let t = a0 + 10; t <= end; t += 10) {
-      const o = poseAt(s, t, SPEAR, state);
-      inLimits(o, `${kind} ${variant} at ${(t - s.t0).toFixed(0)} ms`);
-      assert.ok(Math.abs(o.hold.w - lastW) <= 10 / 80 + 1e-9, `${kind} ${variant}: the left hand snaps (${lastW.toFixed(2)} → ${o.hold.w.toFixed(2)} in 10 ms)`);
-      lastW = o.hold.w;
-      if (t <= a1) { n++; if (o.hold.on && gapOf(o) <= 0.03) on++; }
-    }
-    const last = poseAt(s, end, SPEAR, state);
-    assert.ok(last.hold.on && gapOf(last) <= 0.03, `${kind} ${variant}: back on the shaft by the end of the recovery (${gapOf(last).toFixed(3)} m)`);
-    report.push(`${kind} ${variant} ${(100 * on / n).toFixed(0)}%`);
+    if (!speed) report.push(`${kind} ${variant}${charge ? " charged" : ""} ${(100 * on / n).toFixed(0)}%`);
   }
-  console.log(`# the left hand: within ${worst.toFixed(4)} m of the shaft in guard, windup and hold, sliding ${slideLo.toFixed(3)}..${slideHi.toFixed(3)} m toward the right hand; on the shaft for this share of the active stage: ${report.join(", ")}`);
+  console.log(`# the left hand: within ${worst.toFixed(4)} m of the shaft in guard, windup and hold, sliding ${slideLo.toFixed(3)}..${slideHi.toFixed(3)} m toward the right hand; holding, the palm moves at most ${(1000 * worstSlip).toFixed(1)} mm along the shaft in 5 ms; a joint turns at most ${worstTurn.toFixed(1)}° in 5 ms; on the shaft for this share of the active stage (standing): ${report.join(", ")}`);
 });
 
 test("a_released_thrust_does_not_follow_the_camera", () => {
@@ -228,6 +272,10 @@ test("the_dagger_is_in_view_and_the_swords_guard_is_unchanged", () => {
   assert.equal(Attack.carryOf(DAGGER), "short");
   assert.equal(Attack.carryOf(SWORD), "blade");
   assert.equal(Attack.carryOf(SPEAR), "spear");
+  // the gloves (style fists, 110 mm) are not a short weapon: no carried
+  // weapon pose, the right arm left as motion has it
+  assert.equal(Attack.carryOf(GLOVES), "fists");
+  assert.deepEqual(Attack.apply(rig, copy(base), null, 0, GLOVES), copy(base));
   // a swing's windup and recovery ease from and to its weapon's guard
   const s = Attack.wield(Attack.start(DEFS.light, "light", "slash", 0), DAGGER);
   assert.deepEqual(Attack.apply(rig, copy(base), s, s.windup + s.active + s.recover + 1), guard(DAGGER));

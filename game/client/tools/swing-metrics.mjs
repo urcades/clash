@@ -157,8 +157,42 @@ export function thrustMisses(variant, f, margin = 0) {
   if (f.off > (plunge ? L.plungeOff : L.off) - margin) out.push(`the point leaves the aim line by ${f.off.toFixed(3)} m`);
   if (f.share < L.share + margin) out.push(`${(100 * f.share).toFixed(1)}% of the point's motion is along the shaft`);
   if (f.cos < L.cos + margin) out.push(`a step of the point is only ${f.cos.toFixed(2)} along the shaft`);
+  if (f.server !== undefined && f.server < L.cos + margin) out.push(`the server finds the point only ${f.server.toFixed(3)} along the shaft`);
+  if (f.pitched !== undefined && f.pitched < L.cos + margin) out.push(`aimed off level, the server finds the point only ${f.pitched.toFixed(3)} along the shaft`);
   if (f.travel < L.travel + margin) out.push(`the point travels ${f.travel.toFixed(2)} m`);
   if (f.near > (plunge ? L.plungeNear : L.near) - margin) out.push(`the point passes ${f.near.toFixed(3)} m from the spot`);
   return out;
 }
-export const thrustText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the shaft (each step ≥ ${f.cos.toFixed(2)}), travels ${f.travel.toFixed(2)} m, passes ${f.near.toFixed(3)} m from the spot, point z ${f.from[2].toFixed(2)} → ${f.to[2].toFixed(2)} m`;
+export const thrustText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the shaft (each step ≥ ${f.cos.toFixed(2)}${f.server !== undefined ? `, the server's ≥ ${f.server.toFixed(3)}` : ""}${f.pitched !== undefined ? `, aimed ±0.4 ≥ ${f.pitched.toFixed(3)}` : ""}), travels ${f.travel.toFixed(2)} m, passes ${f.near.toFixed(3)} m from the spot, point z ${f.from[2].toFixed(2)} → ${f.to[2].toFixed(2)} m`;
+
+// The least cosine the server finds between a thrust's point travel and its
+// shaft (game/src/strike.rs meetings_in) for the blade samples a strike
+// sends (`samples`: { base, tip }, metres, contact to the end of the active
+// stage, as Attack.path gives them and main.js sends PATH_SAMPLES of them):
+// the server steps between samples in at most half a voxel, judges each
+// step's point at fractions `ts` along the weapon by its travel since the
+// latest step at least a quarter voxel back (else to the first one ahead),
+// within STILL_WINDOW steps, against the weapon's axis there.
+export const SERVER_VOXEL = 20, STILL_WINDOW = 16;
+export function serverCos(samples, ts = [1800 / 2100, 0.9, 0.95, 1.0]) {
+  const mm = (p) => p.map((x) => x * 1000), still = SERVER_VOXEL / 4, nrm = (v) => Math.hypot(...v);
+  const blades = [[mm(samples[0].base), mm(samples[0].tip)]];
+  for (let k = 0; k + 1 < samples.length; k++) {
+    const a0 = mm(samples[k].base), a1 = mm(samples[k + 1].base), b0 = mm(samples[k].tip), b1 = mm(samples[k + 1].tip);
+    const travel = Math.max(nrm(sub(a1, a0)), nrm(sub(b1, b0)));
+    const n = Math.min(64, Math.max(1, Math.ceil(travel / (SERVER_VOXEL / 2))));
+    for (let j = 1; j <= n; j++) { const t = j / n; blades.push([a0.map((v, i) => v + (a1[i] - v) * t), b0.map((v, i) => v + (b1[i] - v) * t)]); }
+  }
+  let min = 1;
+  for (const t of ts) for (let I = 0; I < blades.length; I++) {
+    const point = (k) => blades[k][0].map((v, i) => v + (blades[k][1][i] - v) * t);
+    const here = point(I);
+    let d = [0, 0, 0], found = false;
+    for (let f = I - 1; f >= Math.max(0, I - STILL_WINDOW); f--) { d = sub(here, point(f)); if (nrm(d) >= still) { found = true; break; } }
+    if (!found) for (let g = I + 1; g < Math.min(blades.length, I + 1 + STILL_WINDOW); g++) { const a = sub(point(g), here); if (nrm(a) >= still) { d = a; found = true; break; } }
+    const axis = sub(blades[I][1], blades[I][0]);
+    const c = nrm(d) < still ? 0 : Math.abs(dot(d, axis)) / (nrm(d) * nrm(axis));
+    if (c < min) min = c;
+  }
+  return min;
+}

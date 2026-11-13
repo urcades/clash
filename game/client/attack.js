@@ -287,12 +287,12 @@ window.Attack = (() => {
       [44.5, -16.9, -5.2, 3, -47, 4.1],
     ],
     "jab-right": [
-      [-31.3, 7.4, -32, 10.9, 22.4, -7],
-      [-38.6, 10.8, -29.1, 31.3, 9.4, -1.6],
-      [-37.9, 12.8, -27.3, 37, 3.9, -1.9],
-      [-34.6, 6.6, -28.6, 32.5, 3.4, 3.2],
-      [8, -5.4, -19.8, 19, -24.6, 3.4],
-      [43.4, -14.3, -14.1, 3, -47, 1.3],
+      [-31.1, 7.2, -31.9, 11.4, 21.5, -6.4],
+      [-38.6, 11, -29, 31, 9.6, -1.5],
+      [-37.9, 12.8, -27.4, 36.9, 3.9, -1.9],
+      [-34.5, 6.7, -28.6, 32.4, 3.4, 3.2],
+      [7.6, -5.7, -20.2, 19.2, -24.5, 3.5],
+      [43.4, -14.7, -14.1, 3.4, -47.6, 2.6],
     ],
     "draw-thrust": [
       [-37.7, 10.5, -32.5, 15.1, 22.4, -11.5],
@@ -303,21 +303,21 @@ window.Attack = (() => {
       [41.2, -13.6, -9.8, 3, -47, 4.8],
     ],
     "plunge": [
-      [-32.2, 12.2, -33.3, 17.1, 19.4, -10.9],
-      [-36.7, 11.2, -31.2, 28.7, 11, -1.5],
-      [-34.6, 9.5, -29.9, 36.1, 1.4, -1],
-      [-28.8, 2.6, -28.6, 30.9, -0.6, 3],
-      [8.9, -8.6, -18.2, 18.3, -25.2, 3],
-      [43.3, -19, -8.6, 3.3, -47, 3.5],
+      [-32, 12.2, -33.3, 17, 19.4, -10.8],
+      [-36.7, 11.2, -31.2, 28.6, 11.1, -1.4],
+      [-34.7, 9.5, -29.9, 36.1, 1.5, -1],
+      [-28.8, 2.4, -28.7, 30.7, -0.4, 2.9],
+      [9.1, -8.7, -18.5, 17.8, -24.9, 2.8],
+      [43.1, -19.3, -8.8, 3.3, -47, 3.8],
     ],
   };
   const SPEAR_WAIST = {
     "thrust": [[-22, 8], [-19.9, 8], [-11.3, 8]],
     "lunge": [[-20.7, 15], [-19.3, 15], [-12.3, 15]],
     "jab-left": [[-18.3, 8], [-16.5, 8], [-7.8, 8]],
-    "jab-right": [[-18.9, 8], [-19.1, 8], [-12.8, 8]],
+    "jab-right": [[-18.9, 8], [-19.1, 8], [-13.2, 8]],
     "draw-thrust": [[-19.6, 5], [-16.7, 5], [-10.8, 5]],
-    "plunge": [[-21.8, 10], [-19.4, 10], [-11.4, 10]],
+    "plunge": [[-21.8, 10], [-19.3, 10], [-11.6, 10]],
   };
   // a heavy windup's waist twist where it is drawn back (and the
   // draw-thrust's, light or heavy)
@@ -409,7 +409,9 @@ window.Attack = (() => {
   // weapon's (under SHORT_MM long), else the blade's guard.
   const SHORT_MM = 400;
   function carryOf(weapon) {
-    if (style(weapon) === "spear") return "spear";
+    const st = style(weapon);
+    if (st === "spear") return "spear";
+    if (st === "fists") return "fists"; // (no weapon carried: the fists' guard is theirs to define)
     const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
     return len > 0 && len < SHORT_MM ? "short" : "blade";
   }
@@ -1128,6 +1130,11 @@ window.Attack = (() => {
   const HOLD_WIND = 1.5, HOLD_TREMOR = 0.3, HOLD_HZ = 7, RELEASE_EASE = 0.3; // degrees, degrees, Hz, of the active stage
   function holdLife(swing, span, ph, t, out) {
     out[0] = out[1] = 0;
+    // a spear's hold keeps its shaft's axis still: a waist turning on a
+    // 2.4 m lever would swing the point sideways as the thrust begins
+    // (and the server judges a point that does not run along its shaft
+    // blunt)
+    if (swing.style === "spear") return out;
     let at = t, fade = 1;
     if (ph.stage === "active" && swing.holdMs > 0) {
       at = activeStart(swing);
@@ -1151,6 +1158,9 @@ window.Attack = (() => {
   const WAIST = [0, 0, 0], LIFE = [0, 0];
   function apply(rig, angles, swing, t, weapon) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
+    // the fists carry no weapon: no carried pose of one (their guard is
+    // the fists' own, to come)
+    if (!swing && weapon && carryOf(weapon) === "fists") return angles;
     const c = cache(rig);
     if (swing && known(swing)) {
       // the waist first: the sword's frame sits on the shoulder it moves
@@ -1282,8 +1292,8 @@ window.Attack = (() => {
   const LEFT = ["upper-left-arm", "lower-left-arm", "left-hand"], LEFT_FINGERS = "left-fingers";
   const PALM_L = [-PALM[0], PALM[1], PALM[2]];
   const LEFT_POLE = (() => { const v = [0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
-  const GRIPS = 0.01, HOLDS = 0.025, SLIDE_STEP = 0.05; // metres: a palm this near its point holds the shaft snugly, or at all; the slide's search step
-  const HAND_ROOT = { pos: [0, 0, 0], yaw: 0 };
+  const GRIPS = 0.01, HOLDS = 0.02, SLIDE_STEP = 0.05, SLIDE_SPEED = 1.5; // (m/s: the fastest the hand slides along the shaft) // metres: a palm this near its point holds the shaft snugly, or at all; the slide's search step
+  const HAND_ROOT = { pos: [0, 0, 0], yaw: 0 }, ORIGIN = [0, 0, 0];
   function leftCache(rig) {
     if (rig.leftHand) return rig.leftHand;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
@@ -1295,6 +1305,7 @@ window.Attack = (() => {
       arm, parent: rig.parts[arm].parent, c1, c2, l: Math.hypot(...c1) + Math.hypot(...c2),
       restSide: Ik.cross(norm([rest[0] - r[0] * rd, rest[1] - r[1] * rd, rest[2] - r[2] * rd]), r),
       bones: new Float32Array(16 * rig.bones.length), right: cache(rig).hand,
+      point: [0, 0, 0], wrist: [0, 0, 0], palm: [0, 0, 0], start: new Float64Array(6), out: new Float64Array(6), // scratch
     });
   }
   const rot3 = (m, b) => { const o = 16 * b; return [m[o], m[o + 1], m[o + 2], m[o + 4], m[o + 5], m[o + 6], m[o + 8], m[o + 9], m[o + 10]]; };
@@ -1319,84 +1330,132 @@ window.Attack = (() => {
     const m = window.Rig.matrices(rig, HAND_ROOT, angles, L.bones);
     const Rr = rot3(m, L.right), palmR = Ik.apply(Rr, PALM).map((v, k) => v + m[16 * L.right + 12 + k]), d = Ik.apply(Rr, GRIP);
     const Rp = rot3(m, L.parent), S = pos3(m, L.arm);
-    const point = (t) => [palmR[0] + d[0] * t, palmR[1] + d[1] * t, palmR[2] + d[2] * t];
-    const a1 = angles[LEFT[0]], a2 = angles[LEFT[1]], a3 = angles[LEFT[2]], start = [...a1, ...a2, ...a3];
+    const P = L.point, W = L.wrist, pal = L.palm, st = L.start;
+    const point = (t) => { for (let k = 0; k < 3; k++) P[k] = palmR[k] + d[k] * t; return P; };
+    const a1 = angles[LEFT[0]], a2 = angles[LEFT[1]], a3 = angles[LEFT[2]];
+    st[0] = a1[0]; st[1] = a1[1]; st[2] = a1[2]; st[3] = a2[0]; st[4] = a3[0]; st[5] = a3[1];
     const J1 = rig.joints[LEFT[0]], J2 = rig.joints[LEFT[1]], J3 = rig.joints[LEFT[2]], pole = LEFT_POLE;
     const hold = (j, v) => j.dofs.forEach((q, i) => { v[i] = clamp(v[i], q.lo, q.hi); });
+    const l1 = Math.hypot(...L.c1), l2 = Math.hypot(...L.c2);
     // the left arm onto the shaft's point `t` along it (from the arm's
     // pose before): what the palm misses it by
     function solve(t) {
       const T = point(t);
-      a1.set(start.slice(0, 3)); a2.set(start.slice(3, 4)); a3.set(start.slice(4, 6));
-      let palm = null, Rh = Ik.mul(Rp, Ik.mul(Ik.mul(Ik.rotation(J1, a1), Ik.rotation(J2, a2)), Ik.rotation(J3, a3)));
+      a1[0] = st[0]; a1[1] = st[1]; a1[2] = st[2]; a2[0] = st[3]; a3[0] = st[4]; a3[1] = st[5];
+      let Rh = Ik.mul(Rp, Ik.mul(Ik.mul(Ik.rotation(J1, a1), Ik.rotation(J2, a2)), Ik.rotation(J3, a3)));
       for (let it = 0; it < 3; it++) {
-        const off = Ik.apply(Rh, PALM_L), W = [T[0] - off[0], T[1] - off[1], T[2] - off[2]];
-        const Tl = Ik.tapply(Rp, [W[0] - S[0], W[1] - S[1], W[2] - S[2]]);
-        const ik = Ik.twoBone([0, 0, 0], Tl, Math.hypot(...L.c1), Math.hypot(...L.c2), pole);
+        const off = Ik.apply(Rh, PALM_L);
+        for (let k = 0; k < 3; k++) W[k] = T[k] - off[k] - S[k];
+        const Tl = Ik.tapply(Rp, W);
+        const ik = Ik.twoBone(ORIGIN, Tl, l1, l2, pole);
         const u = norm(Tl), pd = Ik.dot(pole, u);
-        const hinge = Ik.cross(norm([pole[0] - u[0] * pd, pole[1] - u[1] * pd, pole[2] - u[2] * pd]), u);
+        for (let k = 0; k < 3; k++) W[k] = pole[k] - u[k] * pd;
+        const hinge = Ik.cross(norm(W), u);
         Ik.aim(J1, L.c1, ik.mid, a1, L.restSide, hinge);
         hold(J1, a1);
         const R1 = Ik.rotation(J1, a1), e = Ik.apply(R1, L.c1);
-        Ik.aim(J2, L.c2, Ik.tapply(R1, [Tl[0] - e[0], Tl[1] - e[1], Tl[2] - e[2]]), a2);
+        for (let k = 0; k < 3; k++) W[k] = Tl[k] - e[k];
+        Ik.aim(J2, L.c2, Ik.tapply(R1, W), a2);
         hold(J2, a2);
         const Rf = Ik.mul(Rp, Ik.mul(R1, Ik.rotation(J2, a2)));
         Ik.aim(J3, GRIP, Ik.tapply(Rf, d), a3);
         hold(J3, a3);
         Rh = Ik.mul(Rf, Ik.rotation(J3, a3));
         const ew = Ik.apply(Rp, e), fw = Ik.apply(Rf, L.c2), pw = Ik.apply(Rh, PALM_L);
-        palm = [0, 1, 2].map((k) => S[k] + ew[k] + fw[k] + pw[k]);
+        for (let k = 0; k < 3; k++) pal[k] = S[k] + ew[k] + fw[k] + pw[k];
       }
-      return Math.hypot(palm[0] - T[0], palm[1] - T[1], palm[2] - T[2]);
+      return Math.hypot(pal[0] - T[0], pal[1] - T[1], pal[2] - T[2]);
     }
-    // its own place if it holds there; else slid back toward the right
-    // hand, as little as will do (in SLIDE_STEP steps, then halved): a
-    // place it holds snugly (GRIPS) if there is one, else one it holds at
-    // all (HOLDS); where none holds, the place it misses by least
+    // Where on the shaft. Not holding (no `state`, its first frame, or let
+    // go: the hand comes onto the shaft by the ease below): its own place
+    // if it holds there, else slid back toward the right hand as
+    // little as will do (in SLIDE_STEP steps, then halved): a place it
+    // holds snugly (GRIPS) if there is one, else one it holds at all
+    // (HOLDS), else the place it misses by least. Holding, frame to frame,
+    // the place nearest the last one that holds, moving at most
+    // SLIDE_SPEED along the shaft: a step back toward its own place if it
+    // holds snugly there, else where it is, else a step toward the right
+    // hand; snugly first, then at all.
+    let best = FORWARD_HAND, bestMiss = Infinity;
+    const tryAt = (x) => { const m = solve(x); if (m < bestMiss) { best = x; bestMiss = m; } return m; };
     function slideTo(limit) {
       let ok = -1;
-      for (let x = FORWARD_HAND - SLIDE_STEP; x > -1e-9; x -= SLIDE_STEP) {
-        const m = solve(Math.max(0, x));
-        if (m < bestMiss) { best = Math.max(0, x); bestMiss = m; }
-        if (m <= limit) { ok = Math.max(0, x); break; }
-      }
+      for (let x = FORWARD_HAND - SLIDE_STEP; x > -1e-9; x -= SLIDE_STEP) if (tryAt(Math.max(0, x)) <= limit) { ok = Math.max(0, x); break; }
       if (ok < 0) return -1;
       let lo = ok, hi = Math.min(FORWARD_HAND, ok + SLIDE_STEP);
-      for (let i = 0; i < 4; i++) { const mid = (lo + hi) / 2; if (solve(mid) <= limit) lo = mid; else hi = mid; }
+      for (let i = 0; i < 4; i++) { const mid = (lo + hi) / 2; if (tryAt(mid) <= limit) lo = mid; else hi = mid; }
       return lo;
     }
-    let t = FORWARD_HAND, miss = solve(t), best = t, bestMiss = miss;
-    if (miss > GRIPS) {
-      let at = slideTo(GRIPS);
-      if (at < 0 && miss > HOLDS) at = slideTo(HOLDS);
-      t = at >= 0 ? at : miss <= HOLDS ? FORWARD_HAND : best;
-      miss = solve(t);
-    }
-    const T = point(t), s = t, reach = miss <= HOLDS;
-    // holding, or letting go (eased)
-    let w = reach ? 1 : 0;
-    if (state) {
-      const dt = Number.isFinite(state.t) && Number.isFinite(clock) ? clock - state.t : Infinity;
-      if (Number.isFinite(dt) && Number.isFinite(state.w)) w = state.w + clamp(w - state.w, -Math.max(0, dt) / LET_GO_MS, Math.max(0, dt) / LET_GO_MS);
-      state.w = w; state.t = clock;
-    }
-    const k = smoothstep(w);
-    if (k < 1) {
-      for (const [id, v] of RELAXED_LEFT) {
-        const a = angles[id], j = rig.joints[id];
-        for (let i = 0; i < a.length; i++) a[i] = clamp(v[i] + (a[i] - v[i]) * k, j.dofs[i].lo, j.dofs[i].hi);
+    const dt = state && Number.isFinite(state.t) && Number.isFinite(clock) ? Math.max(0, clock - state.t) : Infinity;
+    let t;
+    if (Number.isFinite(dt) && Number.isFinite(state.place) && state.on) {
+      const step = (SLIDE_SPEED * dt) / 1000, last = state.place;
+      const options = [Math.min(FORWARD_HAND, last + step), Math.min(FORWARD_HAND, last + step / 2), last, Math.max(0, last - step / 2), Math.max(0, last - step)];
+      const misses = options.map(tryAt);
+      let pick = misses.findIndex((m) => m <= GRIPS);
+      if (pick < 0) pick = misses.findIndex((m) => m <= HOLDS);
+      t = pick >= 0 ? options[pick] : best;
+    } else {
+      const own = tryAt(FORWARD_HAND);
+      t = FORWARD_HAND;
+      if (own > GRIPS) {
+        let at = slideTo(GRIPS);
+        if (at < 0 && own > HOLDS) at = slideTo(HOLDS);
+        t = at >= 0 ? at : own <= HOLDS ? FORWARD_HAND : best;
       }
     }
-    if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = RELAXED_CURL + (HOLD_CURL - RELAXED_CURL) * k;
-    return { on: reach && w >= 1, reach, slide: FORWARD_HAND - s, miss, at: T, w };
+    const miss = solve(t); // (the arm left where it holds there)
+    const T = point(t).slice(), s = t, reach = miss <= HOLDS;
+    // Holding, letting go and taking hold again. Without `state` the arm
+    // holds where it reaches, else it is relaxed (RELAXED_LEFT) at once.
+    // With it, the arm shown moves at most EASE_RATE per joint toward its
+    // target, except while it holds and keeps holding (it then follows the
+    // shaft): its target is the hold while the shaft is in reach, else,
+    // let go, a pose RELAX_SHARE of the way from where it last was to
+    // RELAXED_LEFT (the open hand stays about where it held while the shaft
+    // runs through it). A fresh state takes hold from the arm's own pose.
+    const out = L.out;
+    out[0] = a1[0]; out[1] = a1[1]; out[2] = a1[2]; out[3] = a2[0]; out[4] = a3[0]; out[5] = a3[1];
+    let on = reach;
+    if (!state) {
+      if (!reach) for (let n = 0; n < 6; n++) out[n] = RELAXED_FLAT[n];
+    } else {
+      const shown = state.shown || (state.shown = Float64Array.from(st)), rest = state.rest || (state.rest = new Float64Array(6));
+      const e = Number.isFinite(dt) ? dt : 0, most = EASE_RATE * e;
+      if (!reach && state.on) for (let n = 0; n < 6; n++) rest[n] = shown[n] + (RELAXED_FLAT[n] - shown[n]) * RELAX_SHARE;
+      if (!reach) for (let n = 0; n < 6; n++) out[n] = state.on || state.resting ? rest[n] : RELAXED_FLAT[n];
+      state.resting = !reach && (state.on || state.resting);
+      on = reach && !!state.on;
+      if (!on) {
+        // toward the target at EASE_RATE; taken hold once on the hold
+        let left = 0;
+        for (let n = 0; n < 6; n++) {
+          const want = out[n];
+          out[n] = shown[n] + clamp(want - shown[n], -most, most);
+          left = Math.max(left, Math.abs(want - out[n]));
+        }
+        on = reach && left < 0.5;
+      }
+      state.on = on; state.t = clock; state.place = t;
+      shown.set(out);
+      const curl = state.curl ?? RELAXED_CURL, want = on ? HOLD_CURL : reach ? HOLD_CURL : RELAXED_CURL;
+      state.curl = curl + clamp(want - curl, -most, most);
+    }
+    a1[0] = out[0]; a1[1] = out[1]; a1[2] = out[2]; a2[0] = out[3]; a3[0] = out[4]; a3[1] = out[5];
+    for (const [id] of RELAXED_LEFT) { const a = angles[id], j = rig.joints[id]; for (let i = 0; i < a.length; i++) a[i] = clamp(a[i], j.dofs[i].lo, j.dofs[i].hi); }
+    if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = state ? state.curl : on ? HOLD_CURL : RELAXED_CURL;
+    return { on, reach, slide: FORWARD_HAND - s, miss, at: T, w: on ? 1 : 0 };
   }
   // The left arm let go of the shaft: forward a little, the elbow bent, the
   // hand open; and how long letting go or taking hold again takes
   const RELAXED_LEFT = [[LEFT[0], [25, 15, 0]], [LEFT[1], [70]], [LEFT[2], [0, 0]]];
-  const RELAXED_CURL = 20, LET_GO_MS = 80;
+  const RELAXED_FLAT = RELAXED_LEFT.flatMap(([, v]) => v);
+  // degrees per ms a joint turns letting go or taking hold (a 64° change
+  // takes 80 ms); how far toward RELAXED_LEFT a let-go arm goes
+  const RELAXED_CURL = 20, EASE_RATE = 0.8, RELAX_SHARE = 0.3;
 
   // `_internals`: for tools/swing-keys.mjs, which searches ARM_KEYS (not
   // for the game)
-  const _internals = { cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, SPEAR_KEYS, SPEAR_WAIST, PALM, GRIP };
+  const _internals = { cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, SPEAR_KEYS, SPEAR_WAIST, SPEAR_DRAW, SPEAR_STAGES, PALM, PALM_L, GRIP };
   return { variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
 })();

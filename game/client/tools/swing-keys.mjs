@@ -33,15 +33,18 @@
 // its figures (swing-metrics.mjs thrustFigures) against its own aim line,
 // the left hand on the shaft as Attack.twoHands solves it (what it misses
 // by, and how far it slides back from its own place), and its heavy
-// windup drawn back. SWING_SIGMA (environment) sets the search's first
-// step size (default 2): larger explores further from the seed.
+// windup drawn back; and as the server judges the 12 samples a strike
+// sends (swing-metrics serverCos). SWING_SIGMA (environment) sets the
+// search's first step size (default 2): larger explores further from the
+// seed. SWING_PITCHED=1 also scores a spear thrust aimed ±0.4 rad through
+// Attack.path (slower).
 import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
   LIMITS, TARGET, segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText,
-  spearLines, SPEAR_LIMITS, SPEAR_VARIANTS, thrustFigures, thrustMisses, thrustText,
+  spearLines, SPEAR_LIMITS, SPEAR_VARIANTS, thrustFigures, thrustMisses, thrustText, serverCos,
 } from "./swing-metrics.mjs";
 
 const client = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -54,7 +57,9 @@ const I = Attack._internals, c = I.cache(rig), J = c.joint;
 const DEG = Math.PI / 180, NK = 6;
 // each style's weapon: the broadsword (grip 120 mm, blade 900 mm) and the
 // spear (game/src/arms.rs: grip 300 mm, length 2100 mm)
-const WEAPON = { blade: { grip: 0.12, tip: 1.02 }, spear: { grip: 0.3, tip: 2.4 } };
+// the spear's row as game/src/arms.rs seeds it (the one copy here)
+const SPEAR_ROW = { grip_mm: 300, length_mm: 2100, blade_mm: 2100, hands: 2, zones: [{ from_mm: 0, to_mm: 1800, contact: "blunt" }, { from_mm: 1800, to_mm: 2100, contact: "piercing", pointed: true }] };
+const WEAPON = { blade: { grip: 0.12, tip: 1.02 }, spear: { grip: SPEAR_ROW.grip_mm / 1000, tip: (SPEAR_ROW.grip_mm + SPEAR_ROW.length_mm) / 1000 } };
 const DOFS = [...J.shoulder.dofs, ...J.elbow.dofs, ...J.wrist.dofs];
 const VARIANTS = ["slash", "sweep", "backhand", "stab", "lunge", ...SPEAR_VARIANTS.map((v) => `spear:${v}`)];
 // a variant's style, its own name, and its tables
@@ -89,9 +94,9 @@ function poseAt(d, sig) {
 }
 // The spear's left hand at σ (Attack.twoHands on the rig standing upright,
 // the waist and right arm as the keys have them): { slide, miss }.
-const SPEAR_ROW = { grip_mm: 300, length_mm: 2100, blade_mm: 2100, hands: 2, zones: [{ from_mm: 0, to_mm: 1800, contact: "blunt" }, { from_mm: 1800, to_mm: 2100, contact: "piercing", pointed: true }] };
+
 const SPEAR_LINES = spearLines(Attack.spearSpot(SPEAR_ROW));
-const SPEAR_DRAW = -1.25; // a heavy spear thrust's windup draws back to here (attack.js)
+const SPEAR_DRAW = I.SPEAR_DRAW; // a heavy spear thrust's windup draws back to here
 const UPRIGHT = Rig.zero(rig);
 function leftHand(d, sig) {
   I.along(d.keys, (sig + I.ARM_SPAN) / (2 * I.ARM_SPAN), Q);
@@ -102,6 +107,27 @@ function leftHand(d, sig) {
   a["upper-right-arm"][0] = Q[0]; a["upper-right-arm"][1] = Q[1]; a["upper-right-arm"][2] = Q[2];
   a["lower-right-arm"][0] = Q[3]; a["right-hand"][0] = Q[4]; a["right-hand"][1] = Q[5];
   return Attack.twoHands(rig, a, SPEAR_ROW);
+}
+// The server's least cosine for spear variant `v` with keys `x` (flat), a
+// `kind` swing aimed at ±0.4 rad through Attack.path from contacts at u 0.25
+// and 0.5 (where it is worst): the keys written into attack.js's tables
+// for the call and put back after.
+const PITCHED = !!process.env.SWING_PITCHED;
+const STANDING = Rig.zero(rig), AT = { pos: [0, 0, 0], yaw: 0 };
+const DEFS = { light: { windup_ms: 220, active_ms: 180, recover_ms: 300 }, heavy: { windup_ms: 460, active_ms: 220, recover_ms: 520 } };
+function pitchedCos(v, x, kind) {
+  const name = nameOf(v), keys = I.SPEAR_KEYS[name], waist = I.SPEAR_WAIST[name];
+  const was = [keys.map((k) => k.slice()), waist.map((w) => w[0])];
+  for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) keys[i][k] = x[6 * i + k];
+  for (let k = 0; k < 3; k++) waist[k][0] = x[6 * NK + k];
+  let min = 1;
+  for (const pitch of [0.4, -0.4]) {
+    const s = Attack.wield(Attack.start(DEFS[kind], kind, name, 0, { pitch }), SPEAR_ROW);
+    for (const u of [0.25, 0.5]) min = Math.min(min, serverCos(Attack.path(rig, AT, STANDING, SPEAR_ROW, s, u, 12)));
+  }
+  for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) keys[i][k] = was[0][i][k];
+  for (let k = 0; k < 3; k++) waist[k][0] = was[1][k];
+  return min;
 }
 // The active stage σ lo..hi at n + 1 samples, each with the tip's velocity.
 function stage(d, lo, hi, n) {
@@ -114,7 +140,7 @@ function stage(d, lo, hi, n) {
   return out;
 }
 const STAGES = [["light", -1, 1], ["heavy", -1.1, 1.1]];
-const SPEAR_STAGES = [["light", -1.1, 1.1], ["heavy", -1.12, 1.15]]; // attack.js SPEAR_STAGES
+const SPEAR_STAGES = [["light", ...I.SPEAR_STAGES.light], ["heavy", ...I.SPEAR_STAGES.heavy]];
 
 // The score (0 is as good as it gets) and, with `report`, the figures.
 function score(v, x, report) {
@@ -125,7 +151,22 @@ function score(v, x, report) {
     const st = stage(d, lo, hi, stab ? 80 : 120);
     if (spear) {
       const L = SPEAR_LIMITS, plunge = nameOf(v) === "plunge", f = (figures[kind] = thrustFigures(st, SPEAR_LINES[nameOf(v)]));
-      cost += 60 * hinge(f.off - ((plunge ? L.plungeOff : L.off) - 0.012)) + 80 * hinge(L.share + 0.015 - f.share) + 300 * hinge(L.cos + 0.03 - f.cos);
+      cost += 300 * hinge(f.off - ((plunge ? L.plungeOff : L.off) - 0.008)) + 80 * hinge(L.share + 0.015 - f.share) + 300 * hinge(L.cos + 0.03 - f.cos);
+      // and as the server judges the samples a strike sends (12, from a
+      // contact at u to the stage's end)
+      f.server = 1;
+      for (const u of [0, 0.25, 0.5, 0.75]) {
+        const smp = [];
+        for (let i = 0; i < 12; i++) { const o = poseAt(d, lo + (hi - lo) * (u + ((1 - u) * i) / 11)); smp.push({ base: o.base, tip: o.tip }); }
+        f.server = Math.min(f.server, serverCos(smp));
+      }
+      cost += 300 * hinge(L.cos + 0.04 - f.server);
+      // (with SWING_PITCHED, also through Attack.path aimed high and low,
+      // the candidate's keys put in attack.js's own tables)
+      if (PITCHED) {
+        f.pitched = pitchedCos(v, x, kind);
+        cost += 300 * hinge(L.cos + 0.02 - f.pitched);
+      }
       cost += 80 * hinge(L.travel + 0.05 - f.travel) + 2 * hinge(0.65 - f.travel) + 40 * hinge(f.near - ((plunge ? L.plungeNear : L.near) - 0.02));
     } else if (stab) {
       const f = (figures[kind] = stabFigures(st));
