@@ -166,3 +166,144 @@ test("a_cancel_ends_a_hold_without_a_strike", () => {
     assert.equal(Attack.follow(c, { down: false, cancel: true, pitch: 0 }, T0 + 20), c, what);
   }
 });
+
+test("the_reticle_path_while_holding_is_the_path_of_a_release_then", () => {
+  for (const [kind, variant] of EACH) {
+    for (const after of [0, 300, 900, 1500]) {
+      const what = `${kind} ${variant} holding +${after} ms`;
+      const s = press(kind, variant), t = windupEnd(s) + after;
+      assert.equal(Attack.phase(s, t).stage, "hold", what);
+      // what the reticle asks about while it is held (the swing stays held)
+      const shown = pathOf(Attack.asReleased(s, t));
+      assert.equal(s.held, true, `${what}: asking does not let it go`);
+      // let go at that moment, the blade goes where the reticle showed
+      Attack.release(s, t);
+      const n = shown.length;
+      shown.forEach((sample, i) => {
+        const at = t + (i / (n - 1)) * s.active;
+        const blade = posedAt(s, at).blade;
+        assert.ok(dist(sample.tip, blade.tip) < 1e-6 && dist(sample.base, blade.base) < 1e-6, `${what}: sample ${i}`);
+      });
+      assert.deepEqual(shown, pathOf(s), what);
+    }
+  }
+});
+
+// -- one frame of the swing's control (Attack.step) ------------------------
+
+// Runs Attack.step over `frames`: [t, { pressed, down: [kinds held], cancel }],
+// starting from no swing; `begin` makes held swings of the row's kind (the
+// variant and aim recorded with the time each began). Returns the swings
+// begun, in order, and the last state.
+function run(frames, variant = "slash") {
+  let state = { swing: null, early: null };
+  const begun = [];
+  for (const [t, f] of frames) {
+    const down = new Set(f.down || []);
+    const input = { pressed: f.pressed || null, down: (k) => down.has(k), cancel: !!f.cancel, pitch: f.pitch ?? 0 };
+    const out = Attack.step(state, input, t, (k) => Attack.start(ATTACKS[k], k, variant, t, { pitch: input.pitch }, HOLD));
+    if (out.begun) begun.push({ kind: out.begun.kind, t, pitch: out.begun.aim.pitch, swing: out.begun });
+    state = { swing: out.swing, early: out.early };
+  }
+  return { begun, state };
+}
+// The light click's timeline from T0: windup 180, active 160, recover 260 → done at T0 + 600.
+const LIGHT_DONE = T0 + 600;
+
+test("a_press_held_through_the_end_of_a_swing_starts_a_held_swing_then", () => {
+  for (const [stage, at] of [["active", T0 + 250], ["recover", T0 + 450]]) {
+    const { begun, state } = run([
+      [T0, { pressed: "light", down: ["light"] }],
+      [T0 + 20, { down: [] }], // a click
+      [at, { pressed: "heavy", down: ["heavy"] }], // pressed early …
+      [LIGHT_DONE - 10, { down: ["heavy"], pitch: 0.2 }],
+      [LIGHT_DONE + 5, { down: ["heavy"], pitch: -0.25 }], // … and still held when the swing ends
+      [LIGHT_DONE + 400, { down: ["heavy"], pitch: -0.3 }],
+    ]);
+    assert.deepEqual(begun.map((b) => [b.kind, b.t]), [["light", T0], ["heavy", LIGHT_DONE + 5]], stage);
+    // its aim taken when it began, then following the camera while held
+    assert.equal(begun[1].pitch, -0.25, stage);
+    assert.equal(begun[1].swing.aim.pitch, -0.3, stage);
+    assert.equal(begun[1].swing.t0, LIGHT_DONE + 5, stage);
+    assert.equal(state.swing, begun[1].swing, stage);
+    assert.equal(state.swing.held, true, `${stage}: held, charging`);
+    assert.equal(Attack.phase(state.swing, LIGHT_DONE + 400).stage, "windup", stage);
+  }
+});
+
+test("an_early_press_let_go_before_the_swing_ends_is_dropped", () => {
+  const { begun, state } = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 20, { down: [] }],
+    [T0 + 300, { pressed: "light", down: ["light"] }],
+    [T0 + 350, { down: [] }], // let go during the recovery
+    [LIGHT_DONE + 5, { down: [] }],
+    [LIGHT_DONE + 300, { down: [] }],
+  ]);
+  assert.deepEqual(begun.map((b) => b.t), [T0]);
+  assert.equal(state.swing, null);
+  assert.equal(state.early, null);
+  // pressed again later and held through the end: that one counts
+  const again = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 20, { down: [] }],
+    [T0 + 300, { pressed: "light", down: ["light"] }],
+    [T0 + 350, { down: [] }],
+    [T0 + 400, { pressed: "light", down: ["light"] }],
+    [LIGHT_DONE + 1, { down: ["light"] }],
+  ]);
+  assert.deepEqual(again.begun.map((b) => b.t), [T0, LIGHT_DONE + 1]);
+});
+
+test("pressing_the_other_kind_while_holding_is_dropped", () => {
+  const { begun, state } = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 500, { pressed: "heavy", down: ["light", "heavy"] }], // holding the light, charging
+    [T0 + 900, { down: ["heavy"] }], // the light let go: it strikes …
+    [T0 + 900 + 720 + 260 + 50, { down: ["heavy"] }], // … and ends, the heavy still down
+    [T0 + 3000, { down: ["heavy"] }],
+  ]);
+  assert.deepEqual(begun.map((b) => b.kind), ["light"], "no heavy from a press made while holding");
+  assert.equal(state.swing, null);
+  // a press in a click's windup is dropped too (only the active stage and recovery keep one)
+  const windup = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 20, { down: [] }],
+    [T0 + 100, { pressed: "heavy", down: ["heavy"] }],
+    [LIGHT_DONE + 5, { down: ["heavy"] }],
+  ]);
+  assert.deepEqual(windup.begun.map((b) => b.kind), ["light"]);
+});
+
+test("a_cancel_drops_a_held_swing_and_an_early_press", () => {
+  const held = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 500, { cancel: true }],
+  ]);
+  assert.equal(held.state.swing, null);
+  // dropped is reported for the caller to end its cut
+  let state = { swing: Attack.start(ATTACKS.light, "light", "slash", T0, { pitch: 0 }, HOLD), early: null };
+  const input = { pressed: null, down: () => true, cancel: true, pitch: 0 };
+  const out = Attack.step(state, input, T0 + 500, () => assert.fail("nothing begins"));
+  assert.equal(out.dropped, state.swing);
+  assert.equal(out.swing, null);
+  const early = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 20, { down: [] }],
+    [T0 + 300, { pressed: "heavy", down: ["heavy"] }],
+    [T0 + 400, { cancel: true }],
+    [LIGHT_DONE + 5, { down: ["heavy"] }],
+  ]);
+  assert.deepEqual(early.begun.map((b) => b.kind), ["light"]);
+  // a click let go (in its windup) is the player's: a cancel does not stop it
+  const clicked = run([
+    [T0, { pressed: "light", down: ["light"] }],
+    [T0 + 20, { down: [] }],
+    [T0 + 100, { cancel: true }],
+  ]);
+  assert.ok(clicked.state.swing, "still swinging");
+  // no swing can begin (no grasp): the press is lost, nothing kept
+  const none = { swing: null, early: null };
+  const o = Attack.step(none, { pressed: "light", down: () => true, cancel: false, pitch: 0 }, T0, () => null);
+  assert.deepEqual([o.swing, o.early, o.begun], [null, null, null]);
+});

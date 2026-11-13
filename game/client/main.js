@@ -19,7 +19,10 @@
 // stays down (Attack.follow): past its windup it holds the drawn-back pose
 // and charges, aiming with the camera; let go, it strikes, its charge going
 // with the strike. A reset, losing focus or the pointer lock, or opening
-// the panel while it is held ends it unstruck.
+// the panel while it is held ends it unstruck. A press during another
+// swing's active stage or recovery that is still held when that swing ends
+// starts its own held swing then; any other press while a swing runs is
+// dropped.
 //
 // The reticle: the path the light attack the player would make now would
 // take (that variant, aimed with the camera pitch), or what is left of the
@@ -105,6 +108,7 @@
     },
   };
   let swing = null; // the player's swing (Attack.start, plus its number `id`), null when none runs
+  let early = null; // the kind of an early press kept for when the swing ends (Attack.step), or null
   let swingSeq = 0; // the last swing's number
   const replies = Cut.replies(); // the swings whose strikes await the server's reply
   // The cut of the current (or last) swing against the clone, from the
@@ -368,34 +372,43 @@
     });
   }
 
-  // A press's swing, held until its button is let go: none while one runs
-  // or the right hand cannot grasp; which one comes from the movement keys
-  // and state, aimed with the camera's pitch.
-  function startSwing(kind, now) {
-    if (swing || !rightGrasp) return;
+  // A press's swing, held until its button is let go (or null: none when
+  // the right hand cannot grasp); which one comes from the movement keys and
+  // state, aimed with the camera's pitch.
+  function makeSwing(kind, now) {
     const def = arms.attacks[`${WEAPON}/${kind}`];
-    if (!def) return;
-    swing = Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
-    swing.id = ++swingSeq;
-    if (cut) {
-      applyChanges(CLONE, Cut.flush(cut.q)); // the last swing's leftovers
-      releaseCloneCaps();
-    }
-    cut = { swing, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null, pending: false };
+    if (!def || !rightGrasp) return null;
+    return Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
   }
 
-  // The held swing at `now` (see Attack.follow): aimed with the camera while
-  // its button is down, let go when it is not; cancelled, it ends unstruck,
-  // and so does its cut (nothing was sent, nothing is held).
-  function followSwing(now, cancel) {
-    if (!swing || !swing.held) return;
-    const was = swing;
-    swing = Attack.follow(swing, { down: Input.attackHeld(input, swing.kind), cancel, pitch: input.pitch }, now);
-    if (!swing && cut && cut.swing === was) {
+  // A swing has begun: it gets its number and its cut (the last swing's
+  // leftovers applied first).
+  function beginCut(s) {
+    s.id = ++swingSeq;
+    if (cut) {
+      applyChanges(CLONE, Cut.flush(cut.q));
+      releaseCloneCaps();
+    }
+    cut = { swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null, pending: false };
+  }
+
+  // This frame of the player's swing (Attack.step): presses, early presses
+  // held through the end of a swing, holding, letting go and cancels. A
+  // held swing cancelled ends unstruck, and so does its cut (nothing was
+  // sent, nothing is held).
+  function stepSwing(now) {
+    const out = Attack.step({ swing, early }, {
+      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind),
+      cancel: Input.takeCancel(input), pitch: input.pitch,
+    }, now, (kind) => makeSwing(kind, now));
+    swing = out.swing;
+    early = out.early;
+    if (out.dropped && cut && cut.swing === out.dropped) {
       applyChanges(CLONE, Cut.flush(cut.q));
       cut = null;
       releaseCloneCaps();
     }
+    if (out.begun) beginCut(out.begun);
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its
@@ -478,8 +491,7 @@
     if (swing) {
       const ph = Attack.phase(swing, now);
       if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "hold" && ph.stage !== "active")) return null;
-      const asked = swing.held ? Attack.release({ ...swing }, now) : swing;
-      return Attack.path(rig, playerPose, posed.angles, weapon, asked, ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
+      return Attack.path(rig, playerPose, posed.angles, weapon, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
     }
     const def = arms.attacks[`${WEAPON}/light`];
     if (!rightGrasp || !def) return null;
@@ -616,17 +628,14 @@
       // the server's whole-body changes follow; nothing held is wanted
       if (net) net.send("reset");
       swing = null;
+      early = null;
       if (cut) Cut.drop(cut.q);
       cut = null;
       flinch = null;
       clearCloneCaps();
     }
     if (swing) holdClock(swing, prev, now);
-    if (swing && Attack.phase(swing, now).stage === "done") swing = null;
-    if (Input.takeCancel(input)) followSwing(now, true);
-    const attack = Input.takeAttack(input);
-    if (attack) startSwing(attack, now);
-    followSwing(now, false); // a press let go within the frame is a click
+    stepSwing(now); // a press let go within the frame is a click
     if (swordDirty) buildSword();
 
     if (origins !== undefined) {

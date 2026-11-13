@@ -323,6 +323,49 @@ window.Attack = (() => {
     return swing;
   }
 
+  // The swing as it would be let go at `t`: a released copy of a held swing
+  // (the swing itself untouched), else the swing; what the reticle asks
+  // `path` about.
+  const asReleased = (swing, t) => (swing.held ? release({ ...swing, aim: { ...swing.aim } }, t) : swing);
+
+  // Whether a press made at `t` while `swing` runs is kept for when it ends
+  // (an early press): only while it is let go and in its active stage or
+  // recovery; any other press while a swing runs is dropped.
+  function keeps(swing, t) {
+    if (swing.held) return false;
+    const stage = phase(swing, t).stage;
+    return stage === "active" || stage === "recover";
+  }
+
+  // One frame of the player's swing at `t`. `now` = { swing (the running
+  // swing, or null), early (the kind of a kept early press, or null) };
+  // `input` = { pressed (the kind pressed since the last frame, or null),
+  // down(kind) (whether a button for it is held), cancel, pitch }; `begin(kind)`
+  // makes the held swing a press starts now (its variant and aim taken now),
+  // or null when none can start. In order: a finished swing ends; a cancel
+  // drops a held swing (reported as `dropped`) and any early press; an early
+  // press let go is dropped; a press starts a swing if none runs, else is
+  // kept if `keeps` says so; a swing that ended with its early press still
+  // held is followed at once by that press's swing; a held swing then
+  // follows its button (`follow`). Returns { swing, early, begun (the swing
+  // begun this frame, or null), dropped }.
+  function step(now, input, t, begin) {
+    let swing = now.swing, early = now.early, begun = null, dropped = null;
+    if (swing && phase(swing, t).stage === "done") swing = null;
+    if (input.cancel) {
+      early = null;
+      if (swing && swing.held) { dropped = swing; swing = null; }
+    }
+    if (early && !input.down(early)) early = null;
+    if (!swing && early) { swing = begun = begin(early); early = null; }
+    if (input.pressed) {
+      if (!swing) swing = begun = begin(input.pressed);
+      else if (!early && keeps(swing, t)) early = input.pressed;
+    }
+    if (swing && swing.held) swing = follow(swing, { down: input.down(swing.kind), cancel: false, pitch: input.pitch }, t);
+    return { swing, early, begun, dropped };
+  }
+
   // When the active stage starts and ends (ms; never while held).
   const activeStart = (swing) => (swing.held ? Infinity : swing.t0 + swing.windup + (swing.holdMs || 0));
   const activeEnd = (swing) => activeStart(swing) + swing.active;
@@ -1029,5 +1072,5 @@ window.Attack = (() => {
   // `_internals`: for tools/swing-keys.mjs, which searches ARM_KEYS (not
   // for the game)
   const _internals = { cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS };
-  return { variant, start, release, charge, follow, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
+  return { variant, start, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
 })();
