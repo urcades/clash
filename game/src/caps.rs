@@ -292,16 +292,83 @@ mod tests {
         assert_eq!(bits_of(&db, PLAYER), during);
     }
 
+    /// Each body's rows stand alone: a view keyed by part or tissue
+    /// without the body would mix the clone's losses with the player's.
     #[test]
     fn bodies_do_not_leak() {
         let db = spawned();
-        let before = bits_of(&db, PLAYER);
         let gone = some_of(&db, CLONE, None, Tissue::Heart, 1000);
         remove(&db, &gone);
         let gone = some_of(&db, CLONE, Some(LOWER_LEFT_ARM), Tissue::Bone, 1000);
         remove(&db, &gone);
-        assert!(!has(bits_of(&db, CLONE).1, ALIVE));
-        assert_eq!(bits_of(&db, PLAYER), before);
+        // less than half: the player's forearm still works, though pooled
+        // with the clone's it would be 30% of the pair's bone
+        let gone = some_of(&db, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Bone, 400);
+        remove(&db, &gone);
+
+        let (parts, caps) = bits_of(&db, CLONE);
+        assert_eq!(parts, ALL_PARTS & !(1 << LOWER_LEFT_ARM));
+        assert!(!has(caps, ALIVE) && !has(caps, CONSCIOUS) && !has(caps, GRASP_LEFT));
+        assert!(has(caps, GRASP_RIGHT) && has(caps, STAND_LEFT));
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
+        db.read(|r| {
+            let bone = |body| r.bone_ok.get(&(body, LOWER_LEFT_ARM)).unwrap();
+            assert_eq!((bone(PLAYER), bone(CLONE)), (Some(true), Some(false)));
+            let heart = |body| r.organs.get(&(body, Tissue::Heart)).unwrap();
+            assert_eq!(heart(CLONE), Some(0));
+            assert!(heart(PLAYER).is_some_and(|n| n > 0));
+        });
+    }
+
+    /// `(part, count of its Bone voxels)` for every part of `body`.
+    fn bone_counts(db: &Db<Arena>, body: BodyId) -> Vec<(PartIx, usize)> {
+        db.read(|r| {
+            (0..16)
+                .map(|part| (part, voxels_of(r, body, Some(part), Tissue::Bone).len()))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn exactly_half_the_bone_still_works() {
+        let db = spawned();
+        let (part, n) = bone_counts(&db, PLAYER)
+            .into_iter()
+            .find(|&(_, n)| n > 0 && n % 2 == 0)
+            .expect("a part with an even count of Bone voxels");
+        let all = db.read(|r| voxels_of(r, PLAYER, Some(part), Tissue::Bone));
+        remove(&db, &all[..n / 2]);
+        db.read(|r| {
+            assert_eq!(r.part_works.get(&(PLAYER, part)).unwrap(), Some(true));
+        });
+        remove(&db, &all[n / 2..n / 2 + 1]);
+        db.read(|r| {
+            assert_eq!(r.part_works.get(&(PLAYER, part)).unwrap(), Some(false));
+        });
+    }
+
+    #[test]
+    fn a_part_with_no_bone_needs_only_signal() {
+        let db = spawned();
+        let bone = db.read(|r| voxels_of(r, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Bone));
+        assert!(!bone.is_empty());
+        db.write(|tx| {
+            tx.baseline
+                .remove(&(PLAYER, LOWER_LEFT_ARM, Tissue::Bone))?;
+            for (k, _) in &bone {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        db.read(|r| {
+            assert_eq!(r.bone_ok.get(&(PLAYER, LOWER_LEFT_ARM)).unwrap(), None);
+            assert_eq!(
+                r.part_works.get(&(PLAYER, LOWER_LEFT_ARM)).unwrap(),
+                Some(true)
+            );
+        });
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
     }
 
     #[test]

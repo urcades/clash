@@ -450,6 +450,10 @@ mod tests {
             .iter()
             .map(|(k, n)| format!("[\"{k}\",{n}]"))
             .collect();
+        let limits: Vec<String> = rig::limits()
+            .iter()
+            .map(|(lo, hi)| format!("[{lo},{hi}]"))
+            .collect();
         let cases: Vec<String> = fixture_poses()
             .iter()
             .map(|p| {
@@ -474,8 +478,12 @@ mod tests {
             })
             .collect();
         format!(
-            "{{\"voxel_mm\":{VOXEL_MM},\"joint_order\":[{}],\"anatomy\":{},\"cases\":[\n{}\n]}}\n",
+            "{{\"voxel_mm\":{VOXEL_MM},\"joint_order\":[{}],\"limits\":[{}],\
+             \"knee_below\":{{\"left\":{},\"right\":{}}},\"anatomy\":{},\"cases\":[\n{}\n]}}\n",
             order.join(","),
+            limits.join(","),
+            rig::knee_y_cells(crate::anatomy::LEFT_LEG),
+            rig::knee_y_cells(crate::anatomy::RIGHT_LEG),
             crate::anatomy::anatomy_json().to_string(),
             cases.join(",\n")
         )

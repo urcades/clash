@@ -346,9 +346,26 @@ test("rest_origins_let_blended_voxels_keep_their_rest_place", () => {
 
 // --- the contract with the server's port (game/src/rig.rs) ---
 
+const fixture = () => JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
+
+test("matches_the_server_limits_and_knee", () => {
+  const fx = fixture();
+  const srv = Rig.build(fx.anatomy, fx.voxel_mm);
+  // every dof's limits, in the server's joint order then dof order
+  const got = fx.joint_order.flatMap(([key]) => srv.joints[key].dofs.map((d) => [d.lo, d.hi]));
+  assert.equal(fx.limits.length, 35);
+  assert.deepEqual(got, fx.limits);
+  // the part-local y, in cells, below which a leg voxel follows its shin
+  const splits = Rig.skin(srv, fx.voxel_mm).splits;
+  assert.equal(splits.length, 2);
+  for (const sp of splits) {
+    const side = srv.parts[sp.part].id.replace("-leg", "");
+    assert.equal(sp.below, fx.knee_below[side], side);
+  }
+});
+
 test("matches_the_server_rig", () => {
-  const url = new URL("../../tests/fixtures/poses.json", import.meta.url);
-  const fx = JSON.parse(fs.readFileSync(url, "utf8"));
+  const fx = fixture();
   const srv = Rig.build(fx.anatomy, fx.voxel_mm);
   // the server lists a pose's angles joint by joint in this order
   assert.equal(fx.joint_order.length, Object.keys(srv.joints).length);

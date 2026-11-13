@@ -1282,19 +1282,57 @@ mod carve_tests {
     /// about y, the cube of cell (0, 0, 0) reaches 14.1 mm along world x
     /// (17 mm grown), so a blade along world z at x = 13 cuts its corner;
     /// at x = 18 it misses.
+    ///
+    /// Turned 30° about y (local +x to world `(cos, 0, −sin)`), the cube of
+    /// cell (2, 0, 0), 40 mm along local x, is centred at world z = −20 and
+    /// spans z −36.4..−3.6 grown: a blade along world x at z = −20 meets it,
+    /// one at z = +20 (where the inverse turn would put it, as it would if
+    /// the world point were taken into the bone's frame by R and not Rᵀ)
+    /// misses.
     #[test]
     fn cubes_are_tested_in_their_bones_frame() {
         let arms = Arms::new();
-        let (s, c) = std::f32::consts::FRAC_PI_4.sin_cos();
-        let mut bones = flat();
-        bones[LOWER_LEFT_ARM as usize] = [
-            c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ];
+        let turned = |deg: f32| {
+            let (s, c) = deg.to_radians().sin_cos();
+            let mut bones = flat();
+            bones[LOWER_LEFT_ARM as usize] = [
+                c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ];
+            bones
+        };
+        let bones = turned(45.0);
         let one = [voxel(0, 0, 0, Tissue::Skin, [0.0; 3])];
         let met = |x: f32| meetings(&one, &bones, &held(x, 0.0), &arms.sword).0.len();
         assert_eq!(met(13.0), 1);
         assert_eq!(met(18.0), 0);
         assert_eq!(met(-13.0), 1);
+
+        let bones = turned(30.0);
+        let (s, c) = 30f32.to_radians().sin_cos();
+        let one = [voxel(2, 0, 0, Tissue::Skin, [40.0 * c, 10.0, -40.0 * s])];
+        // a blade held still, lying along world x through (y, z)
+        let along_x = |y: f32, z: f32| {
+            let s = Sample {
+                base: [-300.0, y, z],
+                tip: [300.0, y, z],
+            };
+            vec![s, s]
+        };
+        let met = |z: f32| {
+            meetings(&one, &bones, &along_x(10.0, z), &arms.sword)
+                .0
+                .len()
+        };
+        assert_eq!(met(-20.0), 1);
+        assert_eq!(met(-35.0), 1);
+        assert_eq!(met(-5.0), 1);
+        assert_eq!(
+            met(20.0),
+            0,
+            "where R, not its transpose, would put the cube"
+        );
+        assert_eq!(met(-38.0), 0);
+        assert_eq!(met(-2.0), 0);
     }
 
     /// Rule: leg voxels below the knee are cubes in the shin's frame, at
@@ -1383,8 +1421,9 @@ mod carve_tests {
     /// block of muscle, 9 × 9 voxels across and 30 tall, is swept through
     /// by a blade with momentum to spare, in planes tilted 0..45° about x
     /// and about z and 0, 3, 7 and 10 mm off a row centre. What remains is
-    /// exactly two face-connected pieces, and no removed voxel's centre is
-    /// further than `0.87 × VOXEL_MM + half_thickness` from the plane.
+    /// exactly two face-connected pieces, one wholly on each side of the
+    /// plane, and no removed voxel's centre is further than
+    /// `0.87 × VOXEL_MM + half_thickness` from the plane.
     #[test]
     fn cuts_are_watertight_and_one_voxel_thick() {
         let arms = Arms::new();
@@ -1459,6 +1498,29 @@ mod carve_tests {
                         pieces.iter().map(|p| p.len()).collect::<Vec<_>>(),
                         gone.len()
                     );
+                    // one piece wholly on each side of the cut plane
+                    let side = |&(x, y, z): &(i16, i16, i16)| {
+                        let centre = [
+                            f64::from(x) * 20.0,
+                            f64::from(y) * 20.0 + 10.0,
+                            f64::from(z) * 20.0,
+                        ];
+                        let d: f64 = (0..3).map(|i| (centre[i] - p0[i]) * n[i]).sum();
+                        assert!(d != 0.0, "{what}: ({x}, {y}, {z}) is on the plane");
+                        d > 0.0
+                    };
+                    let sides: Vec<bool> = pieces
+                        .iter()
+                        .map(|piece| {
+                            let first = side(piece.first().unwrap());
+                            assert!(
+                                piece.iter().all(|c| side(c) == first),
+                                "{what}: a piece straddles the plane"
+                            );
+                            first
+                        })
+                        .collect();
+                    assert_ne!(sides[0], sides[1], "{what}: both pieces on one side");
                 }
             }
         }
