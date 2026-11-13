@@ -59,12 +59,12 @@ pub const KNOBS: &[Knob] = &[
     // their crush threshold, and bruise otherwise, paying skin_cost of a
     // crush; crushed tissue bursts at burst thousandths of its threshold;
     // the momentum reaching skin or fat that bruises it to level 1, 2, 3
-    knob("blunt.split", 4000, 0, 100000),
-    knob("blunt.burst", 3000, 0, 100000),
+    knob("blunt.split", 30000, 0, 100000),
+    knob("blunt.burst", 10000, 0, 100000),
     knob("blunt.skin_cost", 300, 0, 10000),
-    knob("blunt.bruise_1", 20000, 0, 100000000),
-    knob("blunt.bruise_2", 60000, 0, 100000000),
-    knob("blunt.bruise_3", 150000, 0, 100000000),
+    knob("blunt.bruise_1", 80000, 0, 100000000),
+    knob("blunt.bruise_2", 560000, 0, 100000000),
+    knob("blunt.bruise_3", 600000, 0, 100000000),
     // a limb bone is partly broken where a row keeps less than this share
     // of its spawn bone intact
     knob("break.partly", 500, 100, 900),
@@ -196,12 +196,12 @@ mod tests {
         assert_eq!(get("strike.charge_quicken"), 250);
         assert_eq!(get("strike.thrust_cos"), 820);
         assert_eq!(get("strike.pierce_cost"), 500);
-        assert_eq!(get("blunt.split"), 4000);
-        assert_eq!(get("blunt.burst"), 3000);
+        assert_eq!(get("blunt.split"), 30000);
+        assert_eq!(get("blunt.burst"), 10000);
         assert_eq!(get("blunt.skin_cost"), 300);
-        assert_eq!(get("blunt.bruise_1"), 20000);
-        assert_eq!(get("blunt.bruise_2"), 60000);
-        assert_eq!(get("blunt.bruise_3"), 150000);
+        assert_eq!(get("blunt.bruise_1"), 80000);
+        assert_eq!(get("blunt.bruise_2"), 560000);
+        assert_eq!(get("blunt.bruise_3"), 600000);
         assert_eq!(get("break.partly"), 500);
         assert_eq!(get("sever.max_pieces"), 64000);
         assert_eq!(get("sever.fling"), 5000);

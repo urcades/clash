@@ -52,10 +52,10 @@ const ATTACKS: [(&str, &str, Attack); 12] = [
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(50, 120, 110, 180)),
     ("dagger", "heavy", attack(220, 280, 140, 320)),
-    ("spear", "light", attack(120, 220, 180, 300)),
-    ("spear", "heavy", attack(520, 460, 220, 520)),
+    ("spear", "light", attack(80, 220, 180, 300)),
+    ("spear", "heavy", attack(90, 460, 220, 520)),
     ("mace", "light", attack(140, 260, 180, 340)),
-    ("mace", "heavy", attack(620, 520, 220, 600)),
+    ("mace", "heavy", attack(700, 520, 220, 600)),
     ("morning-star", "light", attack(160, 300, 190, 380)),
     ("morning-star", "heavy", attack(680, 580, 230, 660)),
     ("gloves", "light", attack(40, 100, 120, 160)),
@@ -117,10 +117,10 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 2100,
                 2,
                 vec![
-                    zone(0, 1800, Blunt, 15, 20),
+                    zone(0, 1800, Blunt, 15, 2000),
                     Zone {
                         pointed: true,
-                        ..zone(1800, 2100, Piercing, 6, 4)
+                        ..zone(1800, 2100, Piercing, 6, 300)
                     },
                 ],
             ),
@@ -131,7 +131,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 700,
                 1,
-                vec![zone(0, 520, Blunt, 12, 10), zone(520, 700, Blunt, 55, 60)],
+                vec![zone(0, 520, Blunt, 12, 300), zone(520, 700, Blunt, 4, 360)],
             ),
         ),
         (
@@ -141,10 +141,10 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 850,
                 1,
                 vec![
-                    zone(0, 660, Blunt, 12, 10),
+                    zone(0, 660, Blunt, 12, 300),
                     Zone {
                         spikes: 4,
-                        ..zone(660, 850, Blunt, 60, 55)
+                        ..zone(660, 850, Blunt, 4, 360)
                     },
                 ],
             ),
@@ -157,7 +157,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 2,
                 vec![Zone {
                     soft: true,
-                    ..zone(0, 110, Blunt, 45, 40)
+                    ..zone(0, 110, Blunt, 4, 400)
                 }],
             ),
         ),
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(member(mace, "hands"), &Json::Int(1));
         assert_eq!(member(mace, "contact"), &Json::Str("blunt".into()));
         assert_eq!(member(mace, "half_thickness_mm"), &Json::Int(12));
-        assert_eq!(member(mace, "contact_area"), &Json::Int(10));
+        assert_eq!(member(mace, "contact_area"), &Json::Int(300));
         let Json::Arr(zones) = member(mace, "zones") else {
             panic!("zones")
         };
@@ -354,8 +354,8 @@ mod tests {
             ("from_mm", Json::Int(520)),
             ("to_mm", Json::Int(700)),
             ("contact", Json::Str("blunt".into())),
-            ("half_thickness_mm", Json::Int(55)),
-            ("contact_area", Json::Int(60)),
+            ("half_thickness_mm", Json::Int(4)),
+            ("contact_area", Json::Int(360)),
             ("pointed", Json::Bool(false)),
             ("soft", Json::Bool(false)),
             ("spikes", Json::Int(0)),
@@ -414,7 +414,7 @@ mod tests {
             assert_eq!(star.zone_at(700).unwrap().spikes, 4);
             assert_eq!(star.zone_at(659).unwrap().spikes, 0);
             let mace = get("mace");
-            assert_eq!(mace.zone_at(520).unwrap().half_thickness_mm, 55);
+            assert_eq!(mace.zone_at(520).unwrap().half_thickness_mm, 4);
             assert_eq!(mace.zone_at(519).unwrap().half_thickness_mm, 12);
             assert_eq!(mace.zone_at(701), None);
             assert_eq!(mace.zone_at(-1), None);
@@ -492,6 +492,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 18);
+        assert_eq!(FORMAT_VERSION, 19);
     }
 }
