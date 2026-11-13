@@ -165,3 +165,75 @@ test("a cursor on the feet does not spin the body", () => {
   }
   assert.equal(yaw, -0.7);
 });
+
+// The lean goes by the cursor through the camera with no lean.
+test("the unleaned floor point is the floor under the cursor through the camera looking at the feet", () => {
+  const feet = [2, 0, -3], vp = camera([2, 1, -3]), inv = Mat.invert(vp);
+  for (const c of [{ x: 960, y: 540 }, { x: 300, y: 200 }, { x: 1700, y: 1000 }]) {
+    const cursor = { ...c, known: true };
+    const want = Overhead.floorPoint(Overhead.ray(cursor, inv, 1920, 1080)), got = Overhead.unleanedFloor(cursor, feet, K, 1920, 1080);
+    for (let k = 0; k < 3; k++) near(got[k], want[k], 1e-4, `${c.x},${c.y}[${k}]`);
+  }
+  assert.equal(Overhead.unleanedFloor({ x: 1, y: 1, known: false }, feet, K, 1920, 1080), null);
+  assert.equal(Overhead.unleanedFloor(null, feet, K, 1920, 1080), null);
+});
+
+// The whole loop as main.js runs it, 120 frames at 60 Hz, the cursor never
+// moving: the drawn camera (last frame's) → the cursor's ray → its floor
+// point (what the body turns to) and, through the camera with no lean, the
+// lean's target → the focus → the next drawn camera.
+function settle(cursorAt, yaw0, frames = 120) {
+  const feet = [1, 0, -4], dt = 1 / 60;
+  const cursor = { ...pixel(camera([feet[0], 1, feet[2]]), cursorAt), known: true }; // placed through the camera with no lean
+  let focus = null, inv = null, yaw = yaw0;
+  const trace = [];
+  for (let i = 0; i < frames; i++) {
+    const floor = Overhead.floorPoint(Overhead.ray(cursor, inv, 1920, 1080));
+    yaw = Overhead.turn(yaw, Overhead.cursorYaw(feet, floor, yaw), K, dt);
+    focus = Overhead.focus(focus, feet, Overhead.unleanedFloor(cursor, feet, K, 1920, 1080), K, dt);
+    inv = Mat.invert(camera(focus));
+    trace.push({ focus, yaw, floor });
+  }
+  return { feet, trace };
+}
+
+test("a still cursor settles the lean: no chase, the lean the unleaned offset within over_lean", () => {
+  for (const [east, south] of [[0.15, 0], [0.6, 0.3], [3, -2]]) {
+    const { feet, trace } = settle([1 + east, 0, -4 + south], 0.3);
+    const a = trace[trace.length - 2].focus, b = trace[trace.length - 1].focus;
+    assert.ok(Math.hypot(b[0] - a[0], b[2] - a[2]) < 0.001, `${east},${south}: converged`);
+    const off = Math.hypot(east, south), lean = Math.min(off, K.over_lean);
+    near(b[0] - feet[0], (east / off) * lean, 1e-3, `${east},${south}: lean x`);
+    near(b[2] - feet[2], (south / off) * lean, 1e-3, `${east},${south}: lean z`);
+  }
+});
+
+test("once settled a still cursor's floor point is fixed, so the body's yaw is constant", () => {
+  // 0.15 m east through the camera with no lean: the camera leans 0.15 m
+  // east, so the drawn cursor sits 0.30 m east of the feet (outside the
+  // 0.2 m slack): the body turns to face east (yaw −π/2) and stays there
+  const { feet, trace } = settle([1.15, 0, -4], 0.3);
+  const end = trace[trace.length - 1];
+  near(end.floor[0] - feet[0], 0.3, 2e-3, "the drawn floor point");
+  near(end.yaw, -Math.PI / 2, 1e-3, "faces it");
+  for (const f of trace.slice(60)) near(f.yaw, end.yaw, 1e-9, "constant once settled");
+});
+
+test("a cursor drawn on the character's feet keeps the yaw", () => {
+  // 0.08 m through the camera with no lean: drawn 0.16 m off the feet once
+  // leaned, within the slack every frame
+  for (const at of [[1.08, 0, -4], [1, 0, -3.92], [0.95, 0, -4.05]]) {
+    const { feet, trace } = settle(at, 1.1);
+    for (const f of trace) {
+      assert.ok(!f.floor || Math.hypot(f.floor[0] - feet[0], f.floor[2] - feet[2]) < 0.2, "drawn within the slack");
+      assert.equal(f.yaw, 1.1);
+    }
+  }
+});
+
+test("a held tie keeps the last pick only while it goes the same way", () => {
+  const s = (fwd, side, last) => Overhead.snapAxes({ fwd, side }, last);
+  assert.deepEqual(s(-0.72, -0.65, { fwd: 1, side: 1 }), { fwd: -1, side: -1 }, "W+D to S+A in one frame");
+  assert.deepEqual(s(0.72, -0.65, { fwd: 1, side: 1 }), { fwd: 1, side: -1 }, "one key turned");
+  assert.deepEqual(s(0.72, 0.65, { fwd: 1, side: 0 }), { fwd: 1, side: 0 }, "the same way holds");
+});

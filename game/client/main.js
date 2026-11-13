@@ -1380,7 +1380,7 @@
       // entering overhead the body keeps its heading and the camera starts
       // over the feet; leaving it, the look is the body's heading, level
       if (input.view === "over") {
-        overFocus = overInvViewProj = null;
+        overFocus = overInvViewProj = lastAxes = null;
         overAim.ray = overAim.floor = null;
         overAim.yaw = playerPose.yaw;
       } else if (lastView === "over") {
@@ -1389,14 +1389,6 @@
       }
       lastView = input.view;
     }
-    if (Input.over(input)) {
-      // where the cursor points, through last frame's camera (none, or on
-      // the feet: the body keeps its yaw)
-      const size = viewSize();
-      overAim.ray = Overhead.ray(input.cursor, overInvViewProj, size.width, size.height);
-      overAim.floor = Overhead.floorPoint(overAim.ray);
-      overAim.yaw = Overhead.cursorYaw(player.p, overAim.floor, playerPose.yaw);
-    }
     // (overhead moves in screen directions: yaw 0 is up the screen)
     const { alpha } = Move.advance(player, frameMs, () => Input.sample(input, Input.over(input) ? 0 : undefined), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
@@ -1404,7 +1396,16 @@
     // it and the camera are not drawn (nor the rack on one)
     let wallsHidden = null;
     if (Input.over(input)) {
-      overFocus = Overhead.focus(overFocus, pos, overAim.floor, cam, Math.min(0.1, frameMs / 1000));
+      // where the cursor points, through last frame's (drawn) camera: what
+      // the body turns to (none, or on the feet: it keeps its yaw)
+      const size = viewSize();
+      overAim.ray = Overhead.ray(input.cursor, overInvViewProj, size.width, size.height);
+      overAim.floor = Overhead.floorPoint(overAim.ray);
+      overAim.yaw = Overhead.cursorYaw(pos, overAim.floor, playerPose.yaw);
+      // the lean goes by the cursor through the camera with no lean, so it
+      // does not chase itself under a still cursor
+      const leanTo = Overhead.unleanedFloor(input.cursor, pos, cam, size.width, size.height);
+      overFocus = Overhead.focus(overFocus, pos, leanTo, cam, Math.min(0.1, frameMs / 1000));
       const from = Overhead.eye(overFocus, cam);
       wallsHidden = new Set();
       Render.WALLS.forEach((w, k) => { if (Overhead.hides(w, from, overFocus)) wallsHidden.add(k); });

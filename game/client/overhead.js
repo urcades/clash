@@ -68,6 +68,26 @@ window.Overhead = (() => {
     return { from, dir: [d[0] / len, d[1] / len, d[2] / len] };
   }
 
+  // Where the cursor (as `ray` takes it) points on the floor through the
+  // camera as it would be with no lean: looking at the feet `feet` at
+  // FOCUS_Y, for a view `width` × `height` px (the drawn projection's field
+  // of view and aspect). This is what the lean goes by: a still cursor gives
+  // a still point however far the camera has leaned, so the lean does not
+  // chase itself. Null when the cursor is not known or its ray does not
+  // come down to the floor ahead.
+  function unleanedFloor(cursor, feet, knobs, width, height) {
+    if (!cursor || !cursor.known || !finite(feet) || !(width > 0) || !(height > 0)) return null;
+    const pitch = knob(knobs, "over_pitch_deg") * DEG, t = Math.tan((knob(knobs, "over_fov_deg") * DEG) / 2);
+    const x = ((2 * cursor.x) / width - 1) * t * (width / height), y = (1 - (2 * cursor.y) / height) * t;
+    const s = Math.sin(pitch), c = Math.cos(pitch), from = eye([feet[0], FOCUS_Y, feet[2]], knobs);
+    // forward [0, −s, −c], right [1, 0, 0], up [0, c, −s]
+    const dir = [x, -s + y * c, -c - y * s];
+    if (!(dir[1] < 0)) return null;
+    const k = -from[1] / dir[1];
+    const p = [from[0] + dir[0] * k, 0, from[2] + dir[2] * k];
+    return finite(p) ? p : null;
+  }
+
   // Where `ray` meets the floor (y = 0), or null (no ray, or it does not
   // come down to the floor ahead).
   function floorPoint(ray) {
@@ -108,11 +128,14 @@ window.Overhead = (() => {
   // `axes` as keys ({ fwd, side }, each −1, 0 or 1): the larger component
   // always, the smaller too unless under DROP of it; when the two are within
   // TIE of each other the last pick `last` holds (a last pick of no keys
-  // does not count). No input: no keys.
+  // does not count, nor one whose keys' signs differ from the present
+  // axes'). No input: no keys.
   function snapAxes(axes, last) {
     const a = Math.abs(axes.fwd), b = Math.abs(axes.side), big = Math.max(a, b);
     if (!(big > 1e-9)) return { fwd: 0, side: 0 };
-    if (last && (last.fwd || last.side) && Math.abs(a - b) < TIE) return { fwd: last.fwd, side: last.side };
+    // (a last pick going another way than the keys now is no pick to hold)
+    const agrees = (l, v) => l === 0 || Math.sign(v) === l;
+    if (last && (last.fwd || last.side) && Math.abs(a - b) < TIE && agrees(last.fwd, axes.fwd) && agrees(last.side, axes.side)) return { fwd: last.fwd, side: last.side };
     return { fwd: a < DROP * big ? 0 : Math.sign(axes.fwd), side: b < DROP * big ? 0 : Math.sign(axes.side) };
   }
 
@@ -123,5 +146,5 @@ window.Overhead = (() => {
     return (eye[k] - wall.at) * (focus[k] - wall.at) < 0;
   }
 
-  return { DEFAULTS, focus, eye, ray, floorPoint, cursorYaw, turn, axes, snapAxes, hides };
+  return { DEFAULTS, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides };
 })();
