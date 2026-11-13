@@ -10081,6 +10081,140 @@ mod apply_tests {
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
 
+    /// The world centre of the clone's voxels of `tissue` at rest.
+    fn centre_of(db: &Db<Arena>, tissue: Tissue) -> V3 {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let mine: Vec<&Placed> = placed.iter().filter(|p| p.row.tissue == tissue).collect();
+        let n = mine.len() as f64;
+        [0, 1, 2].map(|i| mine.iter().map(|p| f64::from(p.world_mm[i])).sum::<f64>() / n)
+    }
+
+    /// A fully charged gloves cross straight into the front of the chest at
+    /// rest, at the heart's height, on the midline (the sternum).
+    fn sternum_cross(db: &Db<Arena>) -> Request {
+        let heart = centre_of(db, Tissue::Heart);
+        let site = [0.0, heart[1], heart[2]];
+        swing_at(
+            db,
+            &clone_pose(),
+            TORSO,
+            site,
+            "gloves",
+            55.0,
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            "heavy",
+            1000,
+        )
+    }
+
+    /// A mace heavy click from the side on the left upper arm hanging at
+    /// rest against the flank, the head along z, travelling in toward the
+    /// body through the arm (its two-bone row nearest its middle).
+    fn flank_arm_click(db: &Db<Arena>) -> Request {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let spawn = crate::breaks::spawn_rows(UPPER_LEFT_ARM, 0);
+        let (mid, _) = row_centre(&placed, UPPER_LEFT_ARM, None);
+        let row = spawn
+            .iter()
+            .filter(|&(_, &n)| n == 2)
+            .map(|(&y, _)| y)
+            .min_by_key(|y| (y - mid).abs())
+            .unwrap();
+        let site = row_centre(&placed, UPPER_LEFT_ARM, Some(row)).1;
+        let w = weapon_row(db, "mace");
+        let along = f64::from(w.zones[1].from_mm + w.zones[1].to_mm) / 2.0;
+        swing_at(
+            db,
+            &clone_pose(),
+            UPPER_LEFT_ARM,
+            site,
+            "mace",
+            along,
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+            "heavy",
+            0,
+        )
+    }
+
+    /// Heart voxels of the clone at spawn, crushed now, and taken away now.
+    fn heart_damage(h: &Hit) -> (usize, usize, usize) {
+        let spawn = h
+            .before
+            .values()
+            .filter(|v| v.tissue == Tissue::Heart)
+            .count();
+        (
+            spawn,
+            h.crushed(None, Some(Tissue::Heart)),
+            h.removed(None, &[Tissue::Heart]),
+        )
+    }
+
+    /// Ruling Q26 (review I2): only a heart taken away kills. A fully
+    /// charged gloves cross to the sternum and a mace heavy click into an
+    /// arm resting against the flank crush heart voxels through the ribs,
+    /// and the clone lives.
+    #[test]
+    fn a_blow_that_crushes_the_heart_does_not_kill() {
+        let cases: [(&str, &dyn Fn(&Db<Arena>) -> Request); 2] =
+            [("gloves", &sternum_cross), ("mace", &flank_arm_click)];
+        for (weapon, req) in cases {
+            for roll in ROLLS_5 {
+                let h = hit(weapon, roll, req);
+                let heart = heart_damage(&h);
+                assert!(
+                    h.has(caps::ALIVE),
+                    "{weapon} @ {roll}: heart {heart:?} {:?}",
+                    h.s
+                );
+                assert_eq!(heart.2, 0, "{weapon} @ {roll}: heart {heart:?}");
+            }
+        }
+    }
+
+    /// Ruling Q26: a point or a blade that takes more than a tenth of the
+    /// heart away kills: a fully charged spear thrust into the heart from
+    /// the front, and a fully charged sword heavy across the chest at the
+    /// heart's height.
+    #[test]
+    fn a_point_or_blade_through_the_heart_kills() {
+        let spear = |db: &Db<Arena>| {
+            let c = centre_of(db, Tissue::Heart);
+            thrust_at(
+                db,
+                &clone_pose(),
+                [c[0], c[1], c[2] - 160.0],
+                [0.0, 0.0, 1.0],
+                "spear",
+                "heavy",
+                1000,
+                40.0,
+                260.0,
+            )
+        };
+        let sword = |db: &Db<Arena>| {
+            let c = centre_of(db, Tissue::Heart);
+            let (_, path) = row_sweep(db, &clone_pose(), TORSO, c[1].round() as i32);
+            charged(heavy(path), 1000)
+        };
+        let cases: [(&str, &dyn Fn(&Db<Arena>) -> Request); 2] =
+            [("spear", &spear), ("broadsword", &sword)];
+        for (weapon, req) in cases {
+            for roll in ROLLS_5 {
+                let h = hit(weapon, roll, req);
+                let heart = heart_damage(&h);
+                assert!(
+                    10 * heart.2 > heart.0,
+                    "{weapon} @ {roll}: heart {heart:?} {:?}",
+                    h.s
+                );
+                assert!(!h.has(caps::ALIVE), "{weapon} @ {roll}: heart {heart:?}");
+            }
+        }
+    }
+
     /// Ruling Q27 (review I3): a body that is not alive cannot grasp or
     /// stand, so the strike that kills the clone by its head (a fully
     /// charged mace blow crushing the brain, a fully charged spear thrust
