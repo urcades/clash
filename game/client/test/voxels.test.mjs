@@ -380,3 +380,20 @@ test("a_voxel_may_carry_its_own_colour", () => {
   assert.deepEqual(colour(5), [50, 25, 10], "crushed still darkens");
   assert.deepEqual(colour(9), [240, 238, 225], "without one, the tissue's");
 });
+
+test("a_joint_face_with_no_neighbour_shows_tissue", () => {
+  // two 5-cell blocks meeting at x = 5; the cell of part 1 right at the joint
+  // in the middle is cut away, so part 0 shows its own tissue (red muscle)
+  // there, while joint faces that still have a neighbour stay skin
+  const o = [[0, 0, 0], [5, 0, 0]];
+  const set = Voxels.create();
+  fill(set, o, [0, 10, 0, 5, 0, 5], (x) => (x < 5 ? 0 : 1), MUSCLE);
+  Voxels.remove(set, 1, 0, 2, 2);
+  const r = Voxels.exposed(set, o);
+  const open = find(r, 0, 4, 2, 2);
+  assert.ok(open >= 0 && !isCap(r, open));
+  assert.deepEqual(colourOf(r, open), Voxels.COLORS[MUSCLE]);
+  const joint = find(r, 0, 4, 2, 3);
+  assert.ok(joint >= 0 && isCap(r, joint));
+  assert.deepEqual(colourOf(r, joint), SKIN);
+});

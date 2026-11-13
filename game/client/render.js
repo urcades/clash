@@ -329,6 +329,14 @@ void main() {
     if (!body) r.bodies.set(id, (body = instances(r)));
     upload(r, body, exposed);
   }
+  // Frees the instances of a body that is gone.
+  function dropBody(r, id) {
+    const body = r.bodies.get(id);
+    if (!body) return;
+    r.gl.deleteBuffer(body.buf);
+    r.gl.deleteVertexArray(body.vao);
+    r.bodies.delete(id);
+  }
   function upload(r, body, exposed) {
     const gl = r.gl, n = exposed.count;
     const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
@@ -449,5 +457,5 @@ void main() {
     if (Number.isFinite(metres) && metres > 0) r.voxelSize = metres;
   }
 
-  return { create, setBody, setHighlight, setVoxelSize, draw };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw };
 })();

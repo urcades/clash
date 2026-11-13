@@ -130,3 +130,34 @@ test("send_says_whether_the_text_went", () => {
     globalThis.WebSocket = saved;
   }
 });
+
+test("decodes_pieces", () => {
+  const frozen = "100 0 200 300 0" + " 0".repeat(35);
+  const m = Net.decode(
+    "pieces\n1000 1 2 5000 - 0 10 20 30 0 0 0 10000 1 2 3 4 5 6 40 " + frozen + "\n" +
+    "1001 2 1 6000 sword 1 0 0 0 0 0 0 10000 0 0 0 0 0 0 0",
+  );
+  assert.equal(m.type, "pieces");
+  assert.equal(m.pieces.size, 2);
+  const p = m.pieces.get(1000);
+  assert.equal(p.kind, 1);
+  assert.equal(p.origin, 2);
+  assert.equal(p.bornMs, 5000);
+  assert.equal(p.item, null);
+  assert.equal(p.rested, false);
+  assert.deepEqual(p.at, [10, 20, 30, 0, 0, 0, 10000]);
+  assert.deepEqual(p.vel, [1, 2, 3, 4, 5, 6]);
+  assert.equal(p.frozen.length, 40);
+  assert.equal(p.frozen[2], 200);
+  const q = m.pieces.get(1001);
+  assert.equal(q.item, "sword");
+  assert.equal(q.rested, true);
+  assert.deepEqual(q.frozen, []);
+});
+
+test("decodes_a_bare_pieces_frame_and_skips_bad_lines", () => {
+  assert.deepEqual(Net.decode("pieces\n").pieces.size, 0);
+  assert.equal(Net.decode("pieces").pieces.size, 0);
+  const m = Net.decode("pieces\n1000 1 2 5000 - 0 1 2\n1002 1 2 5000 - 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0");
+  assert.deepEqual([...m.pieces.keys()], [1002]);
+});

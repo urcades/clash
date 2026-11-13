@@ -41,7 +41,7 @@
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces } = window;
   const PLAYER = 1, CLONE = 2, SWORD = 100; // SWORD: the player's sword, a client-made voxel body
   const WEAPON = "broadsword";
   const NO_HIDE = new Set();
@@ -144,7 +144,8 @@
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
   let rig = null, skin = null, rest = null, head = -1, firstPersonHide = new Set();
-  const sets = new Map(); // body id → voxel set, once its snapshot has come
+  const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
+  const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
   // Rest-pose part origins in body space (`Voxels.origins`), known once both
   // `scale` and `anatomy` have come; null if the pivots are off the grid, in
   // which case each part is drawn on its own. Bodies wait for it.
@@ -202,9 +203,15 @@
       sets.set(msg.body, set);
     },
     changes(msg) {
-      if (!sets.has(msg.body)) return; // its snapshot will carry these
+      if (!sets.has(msg.body)) sets.set(msg.body, Voxels.create()); // a new body's voxels arrive as changes
       if (msg.body === CLONE && cut) Cut.hold(cut.q, msg.changes); // revealed with the blade
       else applyChanges(msg.body, msg.changes);
+    },
+    pieces(msg) {
+      for (const id of Pieces.sync(pieces, msg.pieces, performance.now())) {
+        sets.delete(id);
+        Render.dropBody(renderer, id);
+      }
     },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
@@ -712,6 +719,12 @@
         }
         if (cloneRigid) Cut.place(cloneRigid, cloneBones); // where the cut and the preview find it
         bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
+      }
+    }
+    if (rig) {
+      for (const piece of Pieces.list(pieces)) {
+        if (!sets.has(piece.id)) continue; // items have no voxels; a piece waits for its own
+        bodies.push({ id: piece.id, bones: Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length))), rest, hide: NO_HIDE });
       }
     }
     if (cut) cutFrame(now, posed);

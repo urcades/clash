@@ -3,7 +3,11 @@
 // (JSON: `{"weapons": {id: row}, "attacks": {"weapon/attack": row}}`),
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
 // <momentum> <absorbed>`), `caps` (one `<body> <part_works bits> <caps
-// bits>` line per body), `error`. Binary frames are little-endian: kind u8 (1 snapshot, 2
+// bits>` line per body), `pieces` (one line per loose body: `<id> <kind> <origin>
+// <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
+// 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
+// 1/10000; `vel` mm/s then mrad/s; `frozen` the source's pose ints, any
+// count), `error`. Binary frames are little-endian: kind u8 (1 snapshot, 2
 // changes), body u32, count u32, then `count` voxels of 6 bytes: part u8,
 // x i8, y i8, z i8, tissue u8, state u8 (255 removed).
 window.Net = (() => {
@@ -57,6 +61,23 @@ window.Net = (() => {
         if (n && n.length === 3) bodies.set(n[0], { parts: n[1], caps: n[2] });
       }
       return { type: "caps", bodies };
+    }
+    if (kind === "pieces") {
+      const pieces = new Map();
+      for (const line of rest.split("\n")) {
+        const words = line.trim().split(/\s+/);
+        if (words.length < 20 || words[0] === "") continue;
+        const head = ints([words[0], words[1], words[2], words[3]].join(" "));
+        const flags = ints([words[5], ...words.slice(6, 19)].join(" "));
+        const n = Number(words[19]);
+        const frozen = n === 0 ? [] : ints(words.slice(20).join(" "));
+        if (!head || !flags || !Number.isSafeInteger(n) || n < 0 || !frozen || frozen.length !== n) continue;
+        pieces.set(head[0], {
+          kind: head[1], origin: head[2], bornMs: head[3], item: words[4] === "-" ? null : words[4],
+          rested: flags[0] !== 0, at: flags.slice(1, 8), vel: flags.slice(8, 14), frozen,
+        });
+      }
+      return { type: "pieces", pieces };
     }
     return null;
   }
