@@ -895,3 +895,72 @@ test("the_sword_arm_is_continuous_in_the_aim", () => {
   console.log(`# largest arm joint change per 0.005 rad of aim: ${worst.toFixed(2)}° (${where})`);
   assert.ok(worst <= 5, `${worst.toFixed(2)}° (${where})`);
 });
+
+// ---- the pitch that aims a swing at a height (the overhead view) ----
+// Rows as the server seeds them (game/src/arms.rs), for their styles.
+const AIM_ZONE = (from_mm, to_mm, contact, h, a, f = {}) => ({ from_mm, to_mm, contact, half_thickness_mm: h, contact_area: a, pointed: false, soft: false, spikes: 0, ...f });
+const AIM_ROW = (grip_mm, length_mm, hands, zones) => ({ grip_mm, contact: zones[0].contact, half_thickness_mm: zones[0].half_thickness_mm, contact_area: zones[0].contact_area, blade_mm: length_mm, length_mm, hands, zones });
+const AIM_ROWS = {
+  sword: AIM_ROW(120, 900, 1, [AIM_ZONE(0, 900, "edged", 2, 45)]),
+  spear: AIM_ROW(800, 1600, 2, [AIM_ZONE(0, 1300, "blunt", 15, 20), AIM_ZONE(1300, 1600, "piercing", 6, 4, { pointed: true })]),
+  dagger: AIM_ROW(100, 280, 1, [AIM_ZONE(0, 280, "edged", 2, 25, { pointed: true })]),
+  gloves: AIM_ROW(0, 110, 2, [AIM_ZONE(0, 110, "blunt", 42, 300, { soft: true })]),
+};
+const AIM_DEF = { windup_ms: 180, active_ms: 160, recover_ms: 260 };
+const DEG_ = Math.PI / 180;
+// Each style's forward rule, as the swing applies it (attack.js): the
+// height above the feet it aims at for a pitch.
+const AIM_STYLES = [
+  ["sword", "slash", (s, p) => Math.min(2, Math.max(0.25, 1.3 + 1.5 * Math.tan(p)))],
+  ["sword", "chop", (s, p) => 1.3 + 1.5 * Math.tan(Math.max(-20 * DEG_, Math.min(20 * DEG_, p)))],
+  ["spear", "thrust", (s, p) => Attack._internals.strokeSpot("spear", AIM_ROWS.spear, "light", 0, s.variant, p)[1]],
+  ["dagger", "stab", (s, p) => Attack._internals.strokeSpot("dagger", AIM_ROWS.dagger, "light", 0, s.variant, p)[1]],
+  // the spot the punch passes, its turn within ±35° (aimTurn)
+  ["gloves", "jab", (s, p) => Attack.fistSpot(rig, { ...s, aim: { ...s.aim, pitch: p } })[1]],
+];
+const aimSwingOf = (w, variant) => Attack.wield(Attack.start(AIM_DEF, "light", variant, 0, { pitch: 0, height: 0 }), AIM_ROWS[w]);
+
+test("the pitch for a height is the inverse of each style's rule", () => {
+  const report = [];
+  for (const [w, variant, forward] of AIM_STYLES) {
+    const s = aimSwingOf(w, variant), row = AIM_ROWS[w];
+    // the style's limits: the heights it aims at for the lowest and highest pitches it takes
+    const lowP = Attack.aimPitch(s, row, -5, rig), highP = Attack.aimPitch(s, row, 5, rig);
+    const low = forward(s, lowP), high = forward(s, highP);
+    const line = [];
+    for (const h of [0.3, 0.9, 1.3, 1.7]) {
+      const p = Attack.aimPitch(s, row, h, rig), got = forward(s, p);
+      assert.ok(Number.isFinite(p) && Math.abs(p) <= 1.2 + 1e-9, `${w} ${variant} ${h}: pitch ${p}`);
+      if (h < low) assert.equal(p, lowP, `${w} ${variant} ${h} m below its lowest ${low.toFixed(3)}: the limit's pitch`);
+      else if (h > high) assert.equal(p, highP, `${w} ${variant} ${h} m above its highest ${high.toFixed(3)}: the limit's pitch`);
+      else assert.ok(Math.abs(got - h) <= 0.01, `${w} ${variant} ${h}: aims at ${got.toFixed(4)} m`);
+      line.push(`${h}→${got.toFixed(3)}`);
+    }
+    // the limit's pitch is where the limit begins: a little less far gives less
+    const back = lowP + 0.01 * Math.sign(highP - lowP);
+    assert.ok(forward(s, back) > low + 1e-4 || lowP === -1.2, `${w} ${variant}: the low limit's pitch is the flat's end`);
+    report.push(`${w} ${variant} [${low.toFixed(3)}..${high.toFixed(3)}] ${line.join(" ")}`);
+  }
+  console.log(`# aimed heights: ${report.join("; ")}`);
+});
+
+test("pitch 0 is returned for the style's level height", () => {
+  for (const [w, variant] of AIM_STYLES) {
+    const s = aimSwingOf(w, variant);
+    assert.ok(Math.abs(Attack.aimPitch(s, AIM_ROWS[w], 1.3, rig)) < 1e-6, `${w} ${variant}`);
+  }
+  // the fists without a rig: their aim line FIST_SPOT ahead
+  assert.equal(Attack.aimPitch(aimSwingOf("gloves", "jab"), AIM_ROWS.gloves, 1.3), 0);
+  assert.ok(Math.abs(Attack.aimPitch(aimSwingOf("gloves", "jab"), AIM_ROWS.gloves, 1.0) - Math.atan(-0.3 / Attack.FIST_SPOT)) < 1e-12);
+  // no height: level
+  assert.equal(Attack.aimPitch(aimSwingOf("sword", "slash"), AIM_ROWS.sword, NaN, rig), 0);
+});
+
+test("aiming at a height is cheap", () => {
+  for (const [w, variant] of AIM_STYLES) {
+    const s = aimSwingOf(w, variant), t0 = performance.now();
+    for (let i = 0; i < 50; i++) Attack.aimPitch(s, AIM_ROWS[w], 0.4 + i * 0.03, rig);
+    const ms = (performance.now() - t0) / 50;
+    assert.ok(ms < 1, `${w} ${variant}: ${ms.toFixed(3)} ms`);
+  }
+});

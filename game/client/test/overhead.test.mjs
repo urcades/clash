@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["mat.js", "overhead.js"]);
-const { Mat, Overhead } = window;
+load(["mat.js", "overhead.js", "hud.js"]);
+const { Mat, Overhead, Hud } = window;
 const DEG = Math.PI / 180;
 const K = Overhead.DEFAULTS;
 const UP = [0, 1, 0];
@@ -236,4 +236,136 @@ test("a held tie keeps the last pick only while it goes the same way", () => {
   assert.deepEqual(s(-0.72, -0.65, { fwd: 1, side: 1 }), { fwd: -1, side: -1 }, "W+D to S+A in one frame");
   assert.deepEqual(s(0.72, -0.65, { fwd: 1, side: 1 }), { fwd: 1, side: -1 }, "one key turned");
   assert.deepEqual(s(0.72, 0.65, { fwd: 1, side: 0 }), { fwd: 1, side: 0 }, "the same way holds");
+});
+
+// ---- picking the part under the cursor ----
+const VOX = 0.025;
+// A body `id` of blocks: each { part, at (centre), size [x, y, z] metres },
+// filled with voxels VOX apart, as main.js keeps a placed body (rigid's
+// world positions and its voxels' parts, in one order).
+function bodyOf(id, blocks) {
+  const pts = [], voxels = [];
+  for (const b of blocks) {
+    const n = b.size.map((d) => Math.max(1, Math.round(d / VOX)));
+    for (let i = 0; i < n[0]; i++) for (let j = 0; j < n[1]; j++) for (let k = 0; k < n[2]; k++) {
+      pts.push(b.at[0] + (i - (n[0] - 1) / 2) * VOX, b.at[1] + (j - (n[1] - 1) / 2) * VOX, b.at[2] + (k - (n[2] - 1) / 2) * VOX);
+      voxels.push({ part: b.part });
+    }
+  }
+  return { id, rigid: { count: voxels.length, world: Float32Array.from(pts) }, voxels };
+}
+const FOCUS = [0, 1, -4], VP = camera(FOCUS), W_ = 1920, H_ = 1080, SLACK = K.over_pick_px;
+const cur = (p, dx = 0, dy = 0, w = W_, h = H_, vp = VP) => { const q = Hud.project(p, vp, w, h); return { x: q.x + dx, y: q.y + dy, known: true }; };
+const HEAD = 3, TORSO = 1, FOREARM = 9;
+const clone = () => bodyOf(2, [
+  { part: HEAD, at: [0, 1.65, -6], size: [0.2, 0.25, 0.2] },
+  { part: TORSO, at: [0, 1.2, -6], size: [0.35, 0.55, 0.2] },
+  { part: FOREARM, at: [0.45, 1.1, -6], size: [0.3, 0.05, 0.05] },
+]);
+
+test("the part under the cursor is picked", () => {
+  const parts = Overhead.parts([clone()]);
+  assert.deepEqual(parts.map((p) => p.part).sort(), [TORSO, HEAD, FOREARM].sort());
+  const head = parts.find((p) => p.part === HEAD);
+  for (let k = 0; k < 3; k++) near(head.centre[k], [0, 1.65, -6][k], 1e-5, `the head's centre [${k}]`);
+  assert.ok(head.points.length <= 8 && head.points.length >= 2);
+  for (const [part, at] of [[HEAD, [0, 1.7, -6]], [TORSO, [0.05, 1.1, -6]], [FOREARM, [0.5, 1.1, -6]]]) {
+    const got = Overhead.pick(cur(at), parts, VP, W_, H_, SLACK);
+    assert.equal(got && got.body, 2);
+    assert.equal(got.part, part, `at ${at}`);
+  }
+});
+
+test("a cursor 10 px beside a 6 px wide forearm still picks it; 30 px away picks nothing", () => {
+  const parts = Overhead.parts([bodyOf(2, [{ part: FOREARM, at: [0, 1.1, -6], size: [0.3, 0.1, 0.05] }])]);
+  const ys = parts[0].points.map((p) => Hud.project(p, VP, W_, H_).y), wide = Math.max(...ys) - Math.min(...ys);
+  assert.ok(wide > 4 && wide < 8, `the forearm is ${wide.toFixed(1)} px wide on screen`);
+  const mid = Hud.project(parts[0].centre, VP, W_, H_), edge = Math.max(...ys);
+  const at = (dy) => ({ x: mid.x, y: edge + dy, known: true });
+  assert.equal(Overhead.pick(at(10), parts, VP, W_, H_, SLACK)?.part, FOREARM, "10 px below its edge");
+  assert.equal(Overhead.pick({ x: mid.x, y: Math.min(...ys) - 10, known: true }, parts, VP, W_, H_, SLACK)?.part, FOREARM, "10 px above");
+  assert.equal(Overhead.pick(at(30), parts, VP, W_, H_, SLACK), null, "30 px away");
+});
+
+test("between two overlapping parts the nearer projected centre wins", () => {
+  const parts = Overhead.parts([clone()]);
+  // the cursor between the head and the torso, in both boxes (grown by the
+  // slack): the one whose centre is drawn nearer wins
+  const h = Hud.project([0, 1.65, -6], VP, W_, H_), t = Hud.project([0, 1.2, -6], VP, W_, H_);
+  const between = (k) => ({ x: h.x, y: h.y + (t.y - h.y) * k, known: true });
+  assert.equal(Overhead.pick(between(0.3), parts, VP, W_, H_, 40).part, HEAD);
+  assert.equal(Overhead.pick(between(0.7), parts, VP, W_, H_, 40).part, TORSO);
+  // drawn on the same spot, the one nearer the camera wins
+  const eye = Overhead.eye(FOCUS, K), far = [0, 0.6, -7], d = far.map((v, k) => eye[k] - v), l = Math.hypot(...d);
+  const nearer = far.map((v, k) => v + (d[k] / l) * 1.5);
+  const two = Overhead.parts([bodyOf(2, [{ part: TORSO, at: far, size: [0.2, 0.2, 0.2] }]), bodyOf(1005, [{ part: 0, at: nearer, size: [0.2, 0.2, 0.2] }])]);
+  for (const order of [two, [...two].reverse()]) assert.equal(Overhead.pick(cur(far), order, VP, W_, H_, SLACK).body, 1005);
+});
+
+// Review focus 4: the hovered part cut away, or the body changed, between
+// frames: the parts are made again from the voxels there are now.
+test("a part with no voxels left cannot be picked", () => {
+  const body = clone(), at = [0, 1.72, -6];
+  assert.equal(Overhead.pick(cur(at), Overhead.parts([body]), VP, W_, H_, SLACK).part, HEAD);
+  // the head cut away: main.js remakes the body's entry from its new set
+  const left = bodyOf(2, [{ part: TORSO, at: [0, 1.2, -6], size: [0.35, 0.55, 0.2] }, { part: FOREARM, at: [0.45, 1.1, -6], size: [0.3, 0.05, 0.05] }]);
+  Object.assign(body, left);
+  const parts = Overhead.parts([body]);
+  assert.ok(!parts.some((p) => p.part === HEAD), "no head");
+  const got = Overhead.pick(cur(at), parts, VP, W_, H_, SLACK);
+  assert.ok(got === null || got.part === TORSO, "the stump's part or nothing");
+  // a stump: the head's last voxels lie on the torso's top: they are the head
+  const stump = bodyOf(2, [{ part: TORSO, at: [0, 1.2, -6], size: [0.35, 0.55, 0.2] }, { part: HEAD, at: [0, 1.5, -6], size: [0.1, 0.05, 0.1] }]);
+  const sp = Overhead.parts([stump]).find((p) => p.part === HEAD);
+  near(sp.centre[1], 1.5, 1e-5, "the stump's middle");
+  // voxels with no bone (placed at infinity) are not there
+  const lost = clone(); lost.rigid.world.fill(Infinity, 0, 3 * 10 * 10 * 8);
+  assert.ok(!Overhead.parts([lost]).some((p) => p.part === HEAD));
+  assert.deepEqual(Overhead.parts([{ id: 2, rigid: { count: 0, world: new Float32Array(0) }, voxels: [] }]), []);
+});
+
+test("a loose piece is one target", () => {
+  const piece = bodyOf(1004, [{ part: 5, at: [1, 0.1, -5], size: [0.3, 0.1, 0.1] }, { part: 6, at: [1.3, 0.1, -5], size: [0.3, 0.1, 0.1] }]);
+  const parts = Overhead.parts([piece]);
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].part, -1);
+  near(parts[0].centre[0], 1.15, 1e-5, "the whole piece's middle");
+  assert.equal(Overhead.pick(cur([1.25, 0.1, -5]), parts, VP, W_, H_, SLACK).body, 1004);
+});
+
+test("an unknown cursor picks nothing", () => {
+  const parts = Overhead.parts([clone()]), c = cur([0, 1.65, -6]);
+  assert.equal(Overhead.pick({ ...c, known: false }, parts, VP, W_, H_, SLACK), null);
+  assert.equal(Overhead.pick(null, parts, VP, W_, H_, SLACK), null);
+  assert.equal(Overhead.pick({ x: NaN, y: 3, known: true }, parts, VP, W_, H_, SLACK), null);
+  assert.equal(Overhead.pick(c, parts, null, W_, H_, SLACK), null);
+  assert.equal(Overhead.pick(c, [], VP, W_, H_, SLACK), null);
+});
+
+// Review focus 5: picking is in the canvas's CSS pixels, as the HUD draws:
+// a resized view (any size, any device pixel ratio: CSS px either way)
+// picks what is drawn under the cursor.
+test("picking follows the view's CSS size as the HUD's projection does", () => {
+  const parts = Overhead.parts([clone()]);
+  for (const [w, h] of [[1280, 720], [640, 900], [2560, 1440]]) {
+    const proj = Mat.perspective(K.over_fov_deg * DEG, w / h, 1, 200), vp = Mat.multiply(proj, Mat.lookAt(Overhead.eye(FOCUS, K), FOCUS, UP));
+    assert.equal(Overhead.pick(cur([0, 1.7, -6], 0, 0, w, h, vp), parts, vp, w, h, SLACK).part, HEAD, `${w}×${h}`);
+    assert.equal(Overhead.pick(cur([0.5, 1.1, -6], 0, 0, w, h, vp), parts, vp, w, h, SLACK).part, FOREARM, `${w}×${h}`);
+  }
+});
+
+test("in overhead a swing aims at the hovered part's middle, else at the chest; elsewhere the camera's pitch", () => {
+  const calls = [];
+  const saved = window.Attack;
+  window.Attack = { aimPitch: (s, row, h, rig) => { calls.push(h); return 0.25; } };
+  try {
+    assert.equal(Overhead.swingPitch({ over: false, pitch: -0.3, hover: { centre: [0, 1.5, 0] }, feet: 0 }, {}, {}, null), -0.3);
+    assert.equal(calls.length, 0);
+    assert.equal(Overhead.swingPitch({ over: true, pitch: -0.3, hover: { centre: [0, 1.9, 0] }, feet: 0.4 }, {}, {}, null), 0.25);
+    assert.equal(Overhead.swingPitch({ over: true, pitch: -0.3, hover: null, feet: 0.4 }, {}, {}, null), 0.25);
+    near(calls[0], 1.5, 1e-12, "the part's middle above the feet");
+    assert.equal(calls[1], Overhead.CHEST);
+  } finally {
+    window.Attack = saved;
+  }
 });

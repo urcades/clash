@@ -1,0 +1,155 @@
+// The overhead view's swing aimed at a hovered part, end to end: the aim
+// built as main.js builds it (Overhead.swingPitch, Attack.aimPitch), the
+// swing's path (Attack.path) and the strike line (Cut.request); a change
+// of view while a swing is held; and what picking costs against the real
+// clone and pieces.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { load } from "./load.mjs";
+
+load(["mat.js", "overhead.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js", "hud.js", "voxels.js", "net.js"]);
+const { Mat, Overhead, Rig, Motion, Attack, Cut, Voxels } = window;
+
+const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
+const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);
+const DEG = Math.PI / 180;
+
+// The `arms` rows as the server seeds them (game/src/arms.rs).
+const zone = (from_mm, to_mm, contact, h, a, f = {}) => ({ from_mm, to_mm, contact, half_thickness_mm: h, contact_area: a, pointed: false, soft: false, spikes: 0, ...f });
+const row = (grip_mm, length_mm, hands, zones) => ({ grip_mm, contact: zones[0].contact, half_thickness_mm: zones[0].half_thickness_mm, contact_area: zones[0].contact_area, blade_mm: length_mm, length_mm, hands, zones });
+const ROWS = {
+  broadsword: row(120, 900, 1, [zone(0, 900, "edged", 2, 45)]),
+  mace: row(120, 700, 1, [zone(0, 520, "blunt", 12, 10), zone(520, 700, "blunt", 55, 60)]),
+  spear: row(800, 1600, 2, [zone(0, 1300, "blunt", 15, 20), zone(1300, 1600, "piercing", 6, 4, { pointed: true })]),
+  dagger: row(100, 280, 1, [zone(0, 280, "edged", 2, 25, { pointed: true })]),
+  gloves: row(0, 110, 2, [zone(0, 110, "blunt", 42, 300, { soft: true })]),
+};
+const DEF = { windup_ms: 180, active_ms: 160, recover_ms: 260 };
+const HOLD = { chargeMs: 600, quicken: 0.3 };
+const standing = { speed: 0, stride: 0, air: 0, boost: 0, t: 3 };
+const base = Motion.angles(rig, standing);
+const FEET = [0.7, 0, -3];
+
+// A swing made as main.js's makeSwing makes it, in the view `state`
+// (Overhead.swingPitch's): started level, wielded, then aimed.
+function makeSwing(state, weapon, kind, variant, t0) {
+  const s = Attack.wield(Attack.start(DEF, kind, variant, t0, { pitch: 0, height: FEET[1] }, HOLD), ROWS[weapon]);
+  s.weapon = weapon;
+  s.row = ROWS[weapon];
+  s.aimedOver = !!state.over;
+  const pitch = Overhead.swingPitch(state, s, s.row, rig);
+  if (Number.isFinite(pitch)) s.aim.pitch = pitch;
+  return s;
+}
+// The strike line that swing sends, held `heldMs` past its windup and
+// meeting a body at `u` of its active stage, the body turned to `yaw`
+// (playerPose.yaw: in first person input.yaw, in overhead the body's own).
+function strikeOf(state, yaw, weapon, kind, variant) {
+  const t0 = 1000, s = makeSwing(state, weapon, kind, variant, t0);
+  Attack.release(s, t0 + s.windup + 240);
+  const root = { pos: FEET, yaw }, u = 0.3;
+  const samples = Attack.path(rig, root, base, s.row, s, u, 9);
+  return Cut.request(1, weapon, kind, s.variant, 0.5, Attack.charge(s, t0 + 2000), (1 - u) * s.active, samples, [{ body: 2, at: [0.7, 0, -4.5, 0, 0, 0, 1] }]);
+}
+
+test("the same swing from first person and from overhead sends the same strike line", () => {
+  const cases = [["broadsword", "light", "slash"], ["broadsword", "heavy", "chop"], ["broadsword", "light", "stab"], ["mace", "heavy", "sweep"], ["spear", "light", "thrust"], ["dagger", "light", "stab"], ["gloves", "light", "jab"]];
+  for (const [weapon, kind, variant] of cases) {
+    const probe = makeSwing({ over: false, pitch: 0 }, weapon, kind, variant, 0);
+    const p = Attack.aimPitch(probe, ROWS[weapon], 1.5, rig);
+    // first person: input.yaw 0.4 (the body's yaw there), input.pitch p
+    const first = strikeOf({ over: false, pitch: p }, 0.4, weapon, kind, variant);
+    // overhead: playerPose.yaw 0.4, the hovered part's middle 1.5 m above the feet
+    const over = strikeOf({ over: true, pitch: -0.9, hover: { body: 2, part: 3, centre: [0.5, FEET[1] + 1.5, -4.2] }, feet: FEET[1] }, 0.4, weapon, kind, variant);
+    assert.equal(over, first, `${weapon} ${kind} ${variant}`);
+    // (and the aim mattered: level is another line)
+    assert.notEqual(strikeOf({ over: false, pitch: 0 }, 0.4, weapon, kind, variant), first, `${weapon} ${variant}: the aim is in the line`);
+  }
+});
+
+// Review focus 3: V while a swing is held: it finishes with the aim it had,
+// and letting the button go still strikes. Each frame as main.js's
+// stepSwing runs it.
+function frame(view, swing, down, t, state) {
+  const over = view === "over", keep = Overhead.keepsAim(swing, over);
+  if (over && !keep && swing && swing.held && down) swing.aim.pitch = Overhead.swingPitch(state, swing, swing.row, rig);
+  return Attack.step({ swing, early: null }, {
+    pressed: null, down: () => down, cancel: false, height: 0, pitch: over || keep ? undefined : state.pitch,
+  }, t, () => null).swing;
+}
+
+test("a change of view while a swing is held keeps its aim, and letting go strikes", () => {
+  const hover = (y) => ({ body: 2, part: 3, centre: [0.5, y, -4.2] });
+  // begun overhead, aimed at a head; the hover moves while it is held: it follows
+  let state = { over: true, pitch: 0, hover: hover(1.7), feet: 0 };
+  let s = makeSwing(state, "broadsword", "heavy", "slash", 0);
+  const atHead = s.aim.pitch;
+  s = frame("over", s, true, 300, { ...state, hover: hover(0.8) });
+  const atThigh = s.aim.pitch;
+  assert.ok(atThigh < atHead - 0.3, "it followed the hover while held overhead");
+  // V: first person, the camera's pitch elsewhere: the aim stays
+  s = frame("first", s, true, 400, { over: false, pitch: 0.4 });
+  assert.equal(s.aim.pitch, atThigh, "kept through the change of view");
+  assert.ok(s.held, "still charging");
+  s = frame("first", s, false, 500, { over: false, pitch: 0.4 });
+  assert.ok(s && !s.held && s.charge > 0, "let go: it strikes, charged");
+  assert.equal(s.aim.pitch, atThigh, "with the aim it had");
+  // and the other way: begun in first person, V into overhead
+  let f = makeSwing({ over: false, pitch: -0.2 }, "broadsword", "light", "stab", 0);
+  f = frame("first", f, true, 300, { over: false, pitch: 0.1 });
+  assert.equal(f.aim.pitch, 0.1, "follows the camera in first person");
+  f = frame("over", f, true, 400, { over: true, pitch: 0, hover: hover(1.9), feet: 0 });
+  assert.equal(f.aim.pitch, 0.1, "kept in overhead");
+  f = frame("over", f, false, 450, { over: true, pitch: 0, hover: null, feet: 0 });
+  assert.ok(f && !f.held, "let go: released, no stuck charge");
+  assert.equal(f.aim.pitch, 0.1);
+  // a swing let go in its own view keeps its aim too (the hover moving after)
+  let g = makeSwing({ over: true, pitch: 0, hover: hover(1.2), feet: 0 }, "broadsword", "light", "slash", 0);
+  g = frame("over", g, false, 300, { over: true, pitch: 0, hover: hover(1.2), feet: 0 });
+  const kept = g.aim.pitch;
+  g = frame("over", g, false, 350, { over: true, pitch: 0, hover: hover(0.5), feet: 0 });
+  assert.equal(g.aim.pitch, kept, "released: the aim no longer follows");
+  assert.equal(Overhead.keepsAim(null, true), false);
+});
+
+// Review focus 4 (cost): the parts are made afresh every overhead frame
+// from the placed voxels, not cached; with the real clone and 20 pieces,
+// making them and picking stays well under a millisecond.
+function fixtureClone() {
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const msg = window.Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const set = Voxels.create();
+  for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+  return set;
+}
+
+test("picking from the clone and 20 pieces costs well under a millisecond a frame", (t) => {
+  const skin = Rig.skin(rig, fixture.voxel_mm), metres = fixture.voxel_mm / 1000;
+  const set = fixtureClone(), voxels = Array.from(set.voxels.values());
+  const placed = (id, s, vs, root) => { const r = Cut.rigid(s, skin, metres); Cut.place(r, Rig.matrices(rig, root, Rig.zero(rig))); return { id, rigid: r, voxels: vs }; };
+  const bodies = [placed(2, set, voxels, { pos: [0, 0, -5], yaw: 0 })];
+  // 20 pieces: each a slice of the clone's voxels, laid about the floor
+  for (let i = 0; i < 20; i++) {
+    const part = Voxels.create(), mine = voxels.filter((_, k) => k % 20 === i).slice(0, 400);
+    for (const v of mine) Voxels.put(part, v.part, v.x, v.y, v.z, v.tissue, v.state);
+    bodies.push(placed(1000 + i, part, Array.from(part.voxels.values()), { pos: [-3 + (i % 5) * 1.5, -0.8, -2 - Math.floor(i / 5)], yaw: i }));
+  }
+  const count = bodies.reduce((n, b) => n + b.rigid.count, 0);
+  const focus = [0, 1, -3], vp = Mat.multiply(Mat.perspective(30 * DEG, 16 / 9, 1, 200), Mat.lookAt(Overhead.eye(focus, Overhead.DEFAULTS), focus, [0, 1, 0]));
+  const head = Overhead.parts(bodies).find((p) => p.body === 2 && p.part === rig.parts.findIndex((q) => q.id === "head"));
+  const cursor = { ...window.Hud.project(head.centre, vp, 1280, 720), known: true };
+  let got = null;
+  for (let i = 0; i < 20; i++) got = Overhead.pick(cursor, Overhead.parts(bodies), vp, 1280, 720, 12); // warm up
+  const batches = [];
+  for (let b = 0; b < 8; b++) {
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i++) got = Overhead.pick(cursor, Overhead.parts(bodies), vp, 1280, 720, 12);
+    batches.push((performance.now() - t0) / 20);
+  }
+  const ms = Math.min(...batches);
+  t.diagnostic(`parts + pick over ${count} voxels (the clone ${bodies[0].rigid.count}, 20 pieces): ${ms.toFixed(3)} ms a frame (slowest batch ${Math.max(...batches).toFixed(3)})`);
+  assert.equal(got.body, 2);
+  assert.equal(got.part, head.part, "the head is picked");
+  assert.ok(ms < 0.5, `${ms.toFixed(3)} ms`);
+});

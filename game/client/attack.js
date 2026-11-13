@@ -2164,10 +2164,64 @@ window.Attack = (() => {
   }
   // The spot a punch (a fists swing, `wield`) is aimed at (see fistAim).
   const fistSpot = (rig, swing) => fistAim(cache(rig), swing, spanOf(swing)).spot;
+
+  // ---- aiming at a height (the overhead view) ----
+  // The pitch (radians) for which the swing `swing` (made by `start` and
+  // `wield` with the weapon row `row`) aims at `height` metres above the
+  // attacker's feet, by the style's own rule; a height beyond what the
+  // style reaches gives the pitch of the nearest limit. The rules inverted:
+  //   blade (sword, mace, morning star), but the chop: `aimedHeight`,
+  //     SLASH_LEVEL + AIM_AHEAD·tan(pitch) in SLASH_LOW..SLASH_HIGH, in
+  //     closed form;
+  //   the chop: the same aim line, its turn held to ±CHOP_AIM (aimTurn), in
+  //     closed form;
+  //   spear and dagger: the point's height where the aim is judged (the
+  //     middle of an uncharged light stroke of the variant: `strokeSpot`,
+  //     its path families' and turn's limits included), by bisection;
+  //   fists: the spot the punch is turned to pass (`fistAim`, the hammer's
+  //     lowered by the feet's height as the swing carries it), within the
+  //     turn aimTurn allows it, by bisection; this needs the attacker's
+  //     `rig` (its shoulder); without one, the aim line's height FIST_SPOT
+  //     ahead (`aimedHeight`), in closed form.
+  // Bisection: AIM_STEPS halvings over ±AIM_PITCH. A height that is not a
+  // number aims level.
+  const AIM_PITCH = 1.2, AIM_STEPS = 40, AIM_FLAT = 1e-6; // radians, halvings, metres
+  function aimPitch(swing, row, height, rig) {
+    if (!Number.isFinite(height) || !swing) return 0;
+    const st = swing.style || style(row);
+    if (st === "spear" || st === "dagger") {
+      const variant = swing.variant || STROKES[st].fallback;
+      return pitchFor((p) => strokeSpot(st, row, "light", 0, variant, p)[1], height, -AIM_PITCH, AIM_PITCH);
+    }
+    if (st === "fists" && rig) {
+      const c = cache(rig), span = spanOf(swing), probe = { ...swing, aim: { ...swing.aim } };
+      if (!span) return 0;
+      const at = (p) => { probe.aim.pitch = p; return fistAim(c, probe, span); };
+      // the pitches whose turn is inside the limits (the turn rises with the pitch)
+      const down = swing.variant === "hammer" ? -HAMMER_DOWN : -STAB_AIM;
+      const lo = pitchFor((p) => at(p).turn, down, -AIM_PITCH, AIM_PITCH), hi = pitchFor((p) => at(p).turn, STAB_AIM, -AIM_PITCH, AIM_PITCH);
+      return pitchFor((p) => at(p).spot[1], height, lo, hi);
+    }
+    const ahead = st === "fists" ? FIST_SPOT : AIM_AHEAD;
+    const p = Math.atan((clamp(height, SLASH_LOW, SLASH_HIGH) - SLASH_LEVEL) / ahead);
+    return st === "blade" && swing.variant === "chop" ? clamp(p, -CHOP_AIM * DEG, CHOP_AIM * DEG) : p;
+  }
+  // The pitch in lo..hi at which the rising `f` (of the pitch) reaches
+  // `want`: beyond f's range, the end of its flat (the limit's pitch).
+  function pitchFor(f, want, lo, hi) {
+    const low = f(lo), high = f(hi);
+    if (want <= low + AIM_FLAT) { // the last pitch still at the lowest
+      for (let i = 0; i < AIM_STEPS; i++) { const m = (lo + hi) / 2; if (f(m) <= low + AIM_FLAT) lo = m; else hi = m; }
+      return lo;
+    }
+    if (want >= high - AIM_FLAT) want = high - AIM_FLAT; // the first pitch at the highest
+    for (let i = 0; i < AIM_STEPS; i++) { const m = (lo + hi) / 2; if (f(m) >= want) hi = m; else lo = m; }
+    return hi;
+  }
   const _internals = {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, PALM, PALM_L, GRIP,
     SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
-  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, daggerSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
 })();

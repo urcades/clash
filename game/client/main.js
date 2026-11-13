@@ -169,8 +169,15 @@
   // body's in overhead (the cursor plays no part), the camera's in first
   // and third person (as it always was there).
   const bodyYaw = () => (Input.over(input) ? playerPose.yaw : input.yaw);
-  // The pitch a swing is aimed with (level in overhead, for now).
-  const aimPitch = () => (Input.over(input) ? 0 : input.pitch);
+  // The part under the cursor in overhead ({ body, part, centre }, or
+  // null): picked at the end of each overhead frame from the bodies as they
+  // were placed and drawn then (Overhead.parts, afresh: a part cut away is
+  // gone), and used by the next frame's turn and swing.
+  let hover = null;
+  // The pitch the swing `s` (wielded, with its row) is aimed with: the
+  // camera's in first and third person; in overhead the one that aims it at
+  // the hovered part's middle, or at chest height (Overhead.swingPitch).
+  const aimPitch = (s) => Overhead.swingPitch({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1] }, s, s && s.row, rig);
   // The clone's place (Clone: it faces the player and edges away; its
   // stance is kept by the server), and whether this connection's `stance`
   // frame has come (until then a sword never placed waits for it).
@@ -794,9 +801,13 @@
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
     // (the fists punch with the kind's fist, which must grasp)
     if (!held || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
-    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: aimPitch(), height: player.p[1] }, charging), held.row);
+    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: 0, height: player.p[1] }, charging), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
+    // (its aim follows the view it began in only: Review Focus 3)
+    s.aimedOver = Input.over(input);
+    const pitch = aimPitch(s);
+    if (Number.isFinite(pitch)) s.aim.pitch = pitch;
     return s;
   }
 
@@ -824,10 +835,17 @@
   // held through the end of a swing, holding, letting go and cancels. A
   // held swing cancelled ends unstruck, and so does its cut (nothing was
   // sent, nothing is held).
+  // A held swing's aim follows the camera's pitch, or in overhead the
+  // hover, while the view is the one it began in; after a change of view it
+  // keeps the aim it had (a swing let go keeps its aim anyway).
   function stepSwing(now) {
+    const over = Input.over(input), keep = Overhead.keepsAim(swing, over);
+    // (in overhead the held swing's own pitch, while its button is down, as
+    // Attack.follow sets the camera's)
+    if (over && !keep && swing && swing.held && Input.attackHeld(input, swing.kind)) swing.aim.pitch = aimPitch(swing);
     const out = Attack.step({ swing, early }, {
       pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: player.p[1],
-      cancel: Input.takeCancel(input), pitch: aimPitch(),
+      cancel: Input.takeCancel(input), pitch: over || keep ? undefined : input.pitch,
     }, now, (kind) => makeSwing(kind, now));
     swing = out.swing;
     early = out.early;
@@ -1114,7 +1132,8 @@
     }
     aimSwing.variant = currentVariant();
     if (held.row && Weapons.style(held.row) === "fists") Attack.wield(aimSwing, held.row); // (the kind's own fist and variant name)
-    aimSwing.aim.pitch = aimPitch();
+    aimSwing.row = held.row;
+    aimSwing.aim.pitch = aimPitch(aimSwing);
     aimSwing.aim.height = player.p[1];
     return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row, swing: aimSwing };
   }
@@ -1380,10 +1399,11 @@
       // entering overhead the body keeps its heading and the camera starts
       // over the feet; leaving it, the look is the body's heading, level
       if (input.view === "over") {
-        overFocus = overInvViewProj = lastAxes = null;
+        overFocus = overInvViewProj = lastAxes = hover = null;
         overAim.ray = overAim.floor = null;
         overAim.yaw = playerPose.yaw;
       } else if (lastView === "over") {
+        hover = null;
         input.yaw = playerPose.yaw;
         input.pitch = 0;
       }
@@ -1401,6 +1421,8 @@
       const size = viewSize();
       overAim.ray = Overhead.ray(input.cursor, overInvViewProj, size.width, size.height);
       overAim.floor = Overhead.floorPoint(overAim.ray);
+      // (hovering a part: the body turns to it, not to the floor behind it)
+      if (hover) overAim.floor = [hover.centre[0], 0, hover.centre[2]];
       overAim.yaw = Overhead.cursorYaw(pos, overAim.floor, playerPose.yaw);
       // the lean goes by the cursor through the camera with no lean, so it
       // does not chase itself under a still cursor
@@ -1663,7 +1685,11 @@
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
     const viewM = view(eye);
     const reach = !!aim.contact;
-    if (Input.over(input)) overInvViewProj = Mat.invert(Mat.multiply(proj, viewM));
+    if (Input.over(input)) {
+      const viewProj = Mat.multiply(proj, viewM);
+      overInvViewProj = Mat.invert(viewProj);
+      hover = rig ? Overhead.pick(input.cursor, Overhead.parts(placedBodies()), viewProj, size.width, size.height, cam.over_pick_px) : null;
+    }
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,

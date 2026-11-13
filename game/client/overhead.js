@@ -15,7 +15,7 @@
 //   over_follow     the look-at point's ease rate toward its target, 1/s
 //   over_lean       at most this many metres toward the cursor
 //   over_turn       the body's turn limit, degrees/s
-//   over_pick_px    picking slack (Task 4)
+//   over_pick_px    picking slack, CSS px each way around a part's screen box
 //   over_waist      the share of the look yaw the waist takes (Motion)
 window.Overhead = (() => {
   const DEG = Math.PI / 180;
@@ -139,6 +139,98 @@ window.Overhead = (() => {
     return { fwd: a < DROP * big ? 0 : Math.sign(axes.fwd), side: b < DROP * big ? 0 : Math.sign(axes.side) };
   }
 
+  // ---- picking a part (the swing aims at the part under the cursor) ----
+  const LOOSE = 1000; // bodies from this id up are loose pieces: each one target
+  const CHEST = 1.3; // metres above the feet: what a swing aims at with nothing hovered
+  const TIE_PX = 0.5; // projected centres this close to the cursor are a tie
+  // The directions whose extreme voxels bound a part on screen (x, y, z
+  // and up-and-north, screen up from the camera south of it looking down),
+  // each both ways: 8 points at most.
+  const EXTREMES = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 1, -1]];
+
+  // The targets among the placed bodies `bodies` (each { id, rigid: { count,
+  // world } as Cut.place left it, voxels: in rigid's order, each with its
+  // `part` }): for each part with voxels { body, part, centre (the mean of
+  // its voxels' world positions), points (its extreme voxels, up to 8) };
+  // a loose piece (id LOOSE and up) is one entry, part −1. Made afresh from
+  // the voxels there are now: a part cut away is not there, a stump is the
+  // part it belongs to. Voxels placed at infinity (no bone) are left out.
+  function parts(bodies) {
+    const out = [];
+    for (const v of bodies || []) {
+      const r = v && v.rigid, w = r && r.world;
+      if (!w || !(r.count > 0)) continue;
+      const loose = v.id >= LOOSE, by = new Map(), E = EXTREMES.length;
+      for (let i = 0; i < r.count; i++) {
+        const x = w[3 * i], y = w[3 * i + 1], z = w[3 * i + 2];
+        if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) continue;
+        const part = loose ? -1 : v.voxels && v.voxels[i] ? v.voxels[i].part : -1;
+        let g = by.get(part);
+        // (per direction: the least and greatest reach and their voxels)
+        if (!g) by.set(part, (g = { n: 0, sx: 0, sy: 0, sz: 0, d: new Float64Array(2 * E).fill(Infinity).fill(-Infinity, E), at: new Int32Array(2 * E).fill(i) }));
+        g.n++; g.sx += x; g.sy += y; g.sz += z;
+        for (let k = 0; k < E; k++) {
+          const e = EXTREMES[k], d = e[0] * x + e[1] * y + e[2] * z;
+          if (d < g.d[k]) { g.d[k] = d; g.at[k] = i; }
+          if (d > g.d[E + k]) { g.d[E + k] = d; g.at[E + k] = i; }
+        }
+      }
+      for (const [part, g] of by) {
+        const seen = new Set(), points = [];
+        for (const i of g.at) if (!seen.has(i) && points.length < 8) { seen.add(i); points.push([w[3 * i], w[3 * i + 1], w[3 * i + 2]]); }
+        out.push({ body: v.id, part, centre: [g.sx / g.n, g.sy / g.n, g.sz / g.n], points });
+      }
+    }
+    return out;
+  }
+
+  // The target of `parts` under `cursor` ({ x, y, known }, CSS px from the
+  // view's top-left corner) for the view-projection `viewProj` of a view
+  // `width` × `height` CSS px: one whose points' screen box, grown by
+  // `slackPx` each way, holds the cursor; of several, the one whose centre
+  // is drawn nearest the cursor, a tie (within TIE_PX) to the one nearer
+  // the camera. Null when none, or no cursor is known. Points are projected
+  // as the HUD projects them (Hud.project, CSS px).
+  function pick(cursor, parts, viewProj, width, height, slackPx) {
+    if (!cursor || !cursor.known || !viewProj || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y)) return null;
+    const project = window.Hud.project, slack = Math.max(0, Number(slackPx) || 0), m = viewProj;
+    let best = null, bestD = Infinity, bestW = Infinity;
+    for (const t of parts || []) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const p of t.points) {
+        const q = project(p, viewProj, width, height);
+        if (!q) continue;
+        if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x;
+        if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y;
+      }
+      if (!(x0 <= x1) || cursor.x < x0 - slack || cursor.x > x1 + slack || cursor.y < y0 - slack || cursor.y > y1 + slack) continue;
+      const c = project(t.centre, viewProj, width, height);
+      if (!c) continue;
+      const d = Math.hypot(c.x - cursor.x, c.y - cursor.y), cw = m[3] * t.centre[0] + m[7] * t.centre[1] + m[11] * t.centre[2] + m[15];
+      if (d < bestD - TIE_PX || (d <= bestD + TIE_PX && cw < bestW)) { best = t; bestD = d; bestW = cw; }
+    }
+    return best;
+  }
+
+  // The pitch a swing is aimed with. In first and third person the
+  // camera's (`state.pitch`); in overhead (`state.over`) the pitch that
+  // aims the swing `swing` (with the weapon row `row`, by the attacker's
+  // `rig`: Attack.aimPitch) at the hovered part's middle (`state.hover`,
+  // its `centre` world) above the feet (`state.feet`, their world height),
+  // or at CHEST height with nothing hovered.
+  function swingPitch(state, swing, row, rig) {
+    if (!state.over) return state.pitch;
+    const h = state.hover && finite(state.hover.centre) ? state.hover.centre[1] - state.feet : CHEST;
+    return window.Attack.aimPitch(swing, row, h, rig);
+  }
+
+  // Whether the held swing `swing` keeps the aim it has rather than follow
+  // the present view's (`over`: overhead or not): it began in the other
+  // one (its `aimedOver`, set when it was made), so a change of view while
+  // it is held leaves its aim where it was. A swing let go keeps its aim
+  // anyway; no swing keeps nothing.
+  const keepsAim = (swing, over) => !!swing && !!swing.held && !!swing.aimedOver !== !!over;
+
   // Whether the wall `wall` ({ axis: "x" | "z", at }) lies between `eye`
   // and `focus` along its axis.
   function hides(wall, eye, focus) {
@@ -146,5 +238,5 @@ window.Overhead = (() => {
     return (eye[k] - wall.at) * (focus[k] - wall.at) < 0;
   }
 
-  return { DEFAULTS, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides };
+  return { DEFAULTS, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, CHEST };
 })();
