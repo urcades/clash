@@ -3,11 +3,10 @@
 // client tests check), plus a few preferences the figures do not state.
 //
 //   node game/client/tools/swing-keys.mjs check
-//     Each keyed swing (the sword's slash, sweep, backhand, stab, lunge; the
-//     spear's spear:thrust, spear:lunge, spear:jab-left, spear:jab-right,
-//     spear:draw-thrust, spear:plunge), light and heavy, measured from the
-//     committed keys: its figures, and whether they pass. Exits 1 if any
-//     does not.
+//     Each keyed swing (the sword's slash, sweep, backhand, stab, lunge),
+//     light and heavy, measured from the committed keys, the fists' punches
+//     and the spear's thrusts (below): their figures, and whether they
+//     pass. Exits 1 if any does not.
 //   node game/client/tools/swing-keys.mjs search <variant> [iterations] [seed.json]
 //     A (1+1) evolution strategy from the committed keys (or from seed.json,
 //     a flat array as it writes), default 40000 iterations: prints the
@@ -28,16 +27,29 @@
 // hand and blade out of the torso and head; slashes also draw back
 // further to σ -1.4 and follow through to 1.4 (heavy), the hand reaching the
 // centre line, the sweeps level; a stab's grip starts by the hip and the
-// point runs at least 0.62 m. A spear's thrust (style "spear": the rear
-// right hand at the end of the grip, the point the shaft's far end) scores
-// its figures (swing-metrics.mjs thrustFigures) against its own aim line,
-// the left hand on the shaft as Attack.twoHands solves it (what it misses
-// by, and how far it slides back from its own place), and its heavy
-// windup drawn back; and as the server judges the 12 samples a strike
-// sends (swing-metrics serverCos). SWING_SIGMA (environment) sets the
-// search's first step size (default 2): larger explores further from the
-// seed. SWING_PITCHED=1 also scores a spear thrust aimed ±0.4 rad through
-// Attack.path (slower).
+// point runs at least 0.62 m. SWING_SIGMA (environment) sets the search's
+// first step size (default 2): larger explores further from the seed.
+//
+// The spear (style "spear": attack.js SPEAR_PATHS): its thrusts are not
+// keyed but solved along straight paths of the rear palm (Attack's
+// spearArm, from the reference arm SPEAR_REF). `check` measures every
+// variant, light and heavy, aimed at -0.4, 0 and 0.4, uncharged, half and
+// fully charged, through Attack.path (swing-metrics strokeRun /
+// thrustFigures, the server's cosine serverCos), and the lead hand on the
+// shaft in the guard, windup and hold (Attack.twoHands).
+//   node game/client/tools/swing-keys.mjs spear-refs
+//     prints SPEAR_REF for the committed SPEAR_PATHS: the arm solved
+//     along each path from s = 0.5 both ways (the start the best of random
+//     ones), at 11 evenly spaced s, to paste into attack.js.
+//   node game/client/tools/swing-keys.mjs spear-path <low|level|high> [iterations]
+//     a local random search from the committed path: the rear palm's ends,
+//     the shaft's pitch and yaw and the waist's lean (the twist runs from
+//     -35°), scored by the arm's miss along it, the lead hand's reach
+//     through the draw (to s 0.75), the point's travel (at least 0.86 m)
+//     and its line along the shaft (cos 0.93), and the spot's height (low
+//     0.98 m, level 1.3 m, high 1.75 m, standing; aimed low the body also
+//     crouches) and its place on the centre line; prints each better path
+//     to paste into SPEAR_PATHS (then run spear-refs).
 //
 // The fists (style "fists": the gloves): `check` also measures every fist
 // variant, light (the left fist) and heavy (the right), aimed at pitch
@@ -56,7 +68,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
   LIMITS, TARGET, segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText,
-  spearLines, SPEAR_LIMITS, SPEAR_VARIANTS, thrustFigures, thrustMisses, thrustText, serverCos,
+  SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
   fistRun, fistFigures, fistMisses, fistText,
 } from "./swing-metrics.mjs";
 
@@ -68,18 +80,20 @@ const fixture = JSON.parse(fs.readFileSync(path.join(client, "../tests/fixtures/
 const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);
 const I = Attack._internals, c = I.cache(rig), J = c.joint;
 const DEG = Math.PI / 180, NK = 6;
-// each style's weapon: the broadsword (grip 120 mm, blade 900 mm) and the
-// spear (game/src/arms.rs: grip 300 mm, length 2100 mm)
-// the spear's row as game/src/arms.rs seeds it (the one copy here)
-const SPEAR_ROW = { grip_mm: 300, length_mm: 2100, blade_mm: 2100, hands: 2, zones: [{ from_mm: 0, to_mm: 1800, contact: "blunt" }, { from_mm: 1800, to_mm: 2100, contact: "piercing", pointed: true }] };
-const WEAPON = { blade: { grip: 0.12, tip: 1.02 }, spear: { grip: SPEAR_ROW.grip_mm / 1000, tip: (SPEAR_ROW.grip_mm + SPEAR_ROW.length_mm) / 1000 } };
+// the broadsword's weapon (grip 120 mm, blade 900 mm); the spear's row as
+// game/src/arms.rs seeds it (the one copy here: the rear hand a third of
+// the way up, 800 mm of butt behind it, 1600 mm ahead)
+const SPEAR_ROW = {
+  grip_mm: 800, length_mm: 1600, blade_mm: 1600, hands: 2,
+  zones: [{ from_mm: 0, to_mm: 1300, contact: "blunt", half_thickness_mm: 15 }, { from_mm: 1300, to_mm: 1600, contact: "piercing", half_thickness_mm: 6, pointed: true }],
+};
+const WEAPON = { blade: { grip: 0.12, tip: 1.02 } };
 const DOFS = [...J.shoulder.dofs, ...J.elbow.dofs, ...J.wrist.dofs];
-const VARIANTS = ["slash", "sweep", "backhand", "stab", "lunge", ...SPEAR_VARIANTS.map((v) => `spear:${v}`)];
-// a variant's style, its own name, and its tables
-const styleOf = (v) => (v.startsWith("spear:") ? "spear" : "blade");
-const nameOf = (v) => v.replace(/^spear:/, "");
-const keysOf = (v) => (styleOf(v) === "spear" ? I.SPEAR_KEYS : I.ARM_KEYS)[nameOf(v)];
-const waistOf = (v) => (styleOf(v) === "spear" ? I.SPEAR_WAIST : I.WAIST_KEYS)[nameOf(v)];
+const VARIANTS = ["slash", "sweep", "backhand", "stab", "lunge"];
+const styleOf = () => "blade";
+const nameOf = (v) => v;
+const keysOf = (v) => I.ARM_KEYS[v];
+const waistOf = (v) => I.WAIST_KEYS[v];
 
 const sub = (a, b) => a.map((v, i) => v - b[i]), dist = (a, b) => Math.hypot(...sub(a, b));
 const hinge = (x) => (x > 0 ? x : 0);
@@ -105,43 +119,7 @@ function poseAt(d, sig) {
     elbow: B(Ik.apply(Ik.rotation(J.shoulder, Q.slice(0, 3)), c.upper)).map((v, k) => v + sh.at[k]),
   };
 }
-// The spear's left hand at σ (Attack.twoHands on the rig standing upright,
-// the waist and right arm as the keys have them): { slide, miss }.
-
-const SPEAR_LINES = spearLines(Attack.spearSpot(SPEAR_ROW));
-const SPEAR_DRAW = I.SPEAR_DRAW; // a heavy spear thrust's windup draws back to here
-const UPRIGHT = Rig.zero(rig);
-function leftHand(d, sig) {
-  I.along(d.keys, (sig + I.ARM_SPAN) / (2 * I.ARM_SPAN), Q);
-  I.keysAt({ a: [-1, 1], w: [-1, 1], waist: d.waist }, sig, W);
-  const a = UPRIGHT;
-  for (const j of ["upper-left-arm", "lower-left-arm", "left-hand", "left-fingers"]) a[j].fill(0); // (each solve from the same start)
-  a.torso[0] = W[0]; a.torso[1] = W[1]; a.torso[2] = 0;
-  a["upper-right-arm"][0] = Q[0]; a["upper-right-arm"][1] = Q[1]; a["upper-right-arm"][2] = Q[2];
-  a["lower-right-arm"][0] = Q[3]; a["right-hand"][0] = Q[4]; a["right-hand"][1] = Q[5];
-  return Attack.twoHands(rig, a, SPEAR_ROW);
-}
-// The server's least cosine for spear variant `v` with keys `x` (flat), a
-// `kind` swing aimed at ±0.4 rad through Attack.path from contacts at u 0.25
-// and 0.5 (where it is worst): the keys written into attack.js's tables
-// for the call and put back after.
-const PITCHED = !!process.env.SWING_PITCHED;
-const STANDING = Rig.zero(rig), AT = { pos: [0, 0, 0], yaw: 0 };
-const DEFS = { light: { windup_ms: 220, active_ms: 180, recover_ms: 300 }, heavy: { windup_ms: 460, active_ms: 220, recover_ms: 520 } };
-function pitchedCos(v, x, kind) {
-  const name = nameOf(v), keys = I.SPEAR_KEYS[name], waist = I.SPEAR_WAIST[name];
-  const was = [keys.map((k) => k.slice()), waist.map((w) => w[0])];
-  for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) keys[i][k] = x[6 * i + k];
-  for (let k = 0; k < 3; k++) waist[k][0] = x[6 * NK + k];
-  let min = 1;
-  for (const pitch of [0.4, -0.4]) {
-    const s = Attack.wield(Attack.start(DEFS[kind], kind, name, 0, { pitch }), SPEAR_ROW);
-    for (const u of [0.25, 0.5]) min = Math.min(min, serverCos(Attack.path(rig, AT, STANDING, SPEAR_ROW, s, u, 12)));
-  }
-  for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) keys[i][k] = was[0][i][k];
-  for (let k = 0; k < 3; k++) waist[k][0] = was[1][k];
-  return min;
-}
+const STANDING = Rig.zero(rig);
 // The active stage σ lo..hi at n + 1 samples, each with the tip's velocity.
 function stage(d, lo, hi, n) {
   const out = [], h = (hi - lo) / n / 4;
@@ -153,35 +131,15 @@ function stage(d, lo, hi, n) {
   return out;
 }
 const STAGES = [["light", -1, 1], ["heavy", -1.1, 1.1]];
-const SPEAR_STAGES = [["light", ...I.SPEAR_STAGES.light], ["heavy", ...I.SPEAR_STAGES.heavy]];
 
 // The score (0 is as good as it gets) and, with `report`, the figures.
 function score(v, x, report) {
-  const d = decode(v, x), spear = styleOf(v) === "spear", stab = spear || v === "stab" || v === "lunge", figures = {};
+  const d = decode(v, x), stab = v === "stab" || v === "lunge", figures = {};
   let cost = 0;
   const parts = {}, mark = (name) => { parts[name] = cost - Object.values(parts).reduce((a, b) => a + b, 0); };
-  for (const [kind, lo, hi] of spear ? SPEAR_STAGES : STAGES) {
+  for (const [kind, lo, hi] of STAGES) {
     const st = stage(d, lo, hi, stab ? 80 : 120);
-    if (spear) {
-      const L = SPEAR_LIMITS, plunge = nameOf(v) === "plunge", f = (figures[kind] = thrustFigures(st, SPEAR_LINES[nameOf(v)]));
-      cost += 300 * hinge(f.off - ((plunge ? L.plungeOff : L.off) - 0.008)) + 80 * hinge(L.share + 0.015 - f.share) + 300 * hinge(L.cos + 0.03 - f.cos);
-      // and as the server judges the samples a strike sends (12, from a
-      // contact at u to the stage's end)
-      f.server = 1;
-      for (const u of [0, 0.25, 0.5, 0.75]) {
-        const smp = [];
-        for (let i = 0; i < 12; i++) { const o = poseAt(d, lo + (hi - lo) * (u + ((1 - u) * i) / 11)); smp.push({ base: o.base, tip: o.tip }); }
-        f.server = Math.min(f.server, serverCos(smp));
-      }
-      cost += 300 * hinge(L.cos + 0.04 - f.server);
-      // (with SWING_PITCHED, also through Attack.path aimed high and low,
-      // the candidate's keys put in attack.js's own tables)
-      if (PITCHED) {
-        f.pitched = pitchedCos(v, x, kind);
-        cost += 300 * hinge(L.cos + 0.02 - f.pitched);
-      }
-      cost += 80 * hinge(L.travel + 0.05 - f.travel) + 2 * hinge(0.65 - f.travel) + 40 * hinge(f.near - ((plunge ? L.plungeNear : L.near) - 0.02));
-    } else if (stab) {
+    if (stab) {
       const f = (figures[kind] = stabFigures(st));
       cost += 60 * hinge(f.off - (LIMITS.off - 0.015)) + 80 * hinge(LIMITS.share + 0.02 - f.share) + 10 * hinge(f.side - (LIMITS.side - 0.05));
       if (kind === "light") {
@@ -205,23 +163,10 @@ function score(v, x, report) {
     }
   }
   mark("figures");
-  // the spear's left hand: on the shaft, as Attack.twoHands puts it (its
-  // own place ahead of the right hand, or slid back toward it), through
-  // the windup and the hold (to σ -1, the light stage's start): what it misses the shaft by,
-  // and a little for each centimetre it slides; in the active stage, a
-  // little for each sample where it has had to let go
-  if (spear) {
-    for (let i = 0; i <= 26; i++) {
-      const sig = SPEAR_DRAW + i * 0.1, h = leftHand(d, sig);
-      if (sig <= SPEAR_STAGES[0][1] + 1e-9) cost += 200 * hinge(h.miss - 0.012) + 2 * h.slide;
-      else cost += 0.3 * (h.reach ? 0 : 1);
-    }
-  }
-  mark("left hand");
   // heavy: drawn back further along the path (and slashes follow through)
   const tip = (sig) => poseAt(d, sig).tip, mid = tip(0);
-  const draw = dist(tip(spear ? SPEAR_DRAW : -1.4), mid) - dist(tip(-1), mid);
-  cost += 10 * hinge((spear ? 0.1 : stab ? 0.22 : 0.32) - draw);
+  const draw = dist(tip(-1.4), mid) - dist(tip(-1), mid);
+  cost += 10 * hinge((stab ? 0.22 : 0.32) - draw);
   if (!stab) {
     const e1 = tip(1.1), way = sub(e1, tip(1.05)), wl = Math.hypot(...way);
     cost += 10 * hinge(0.2 - Ik.dot(sub(tip(1.4), e1), way) / wl);
@@ -232,7 +177,7 @@ function score(v, x, report) {
   let inside = 0;
   for (let i = 0; i <= 28; i++) {
     const o = poseAt(d, -1.4 + i * 0.1), Rt = Ik.axisTurn(1, -o.twist * DEG);
-    for (const P of [o.grip, o.elbow, ...(spear ? [0.15, 0.4, 0.7, 1.0, 1.5, 2.0] : [0.15, 0.4, 0.7, 1.0]).map((t) => o.grip.map((v, k) => v + o.y[k] * t))]) {
+    for (const P of [o.grip, o.elbow, ...[0.15, 0.4, 0.7, 1.0].map((t) => o.grip.map((v, k) => v + o.y[k] * t))]) {
       const L = Ik.apply(Rt, [P[0], P[1] - 1.07, P[2]]);
       if (L[1] > -0.2 && L[1] < 0.45) inside += 40 * hinge(0.17 - Math.abs(L[0])) * hinge(0.15 - Math.abs(L[2] - 0.01));
       inside += 5 * hinge(0.16 - Math.hypot(P[0], P[1] - 1.66, P[2] + 0.01));
@@ -269,8 +214,8 @@ function search(v, x0, iters) {
   return x.map((val) => Math.round(val * 10) / 10);
 }
 
-const missesOf = (v, f) => (styleOf(v) === "spear" ? thrustMisses(nameOf(v), f) : v === "stab" || v === "lunge" ? stabMisses(f) : slashMisses(v, f));
-const textOf = (v, f) => (styleOf(v) === "spear" ? thrustText(f) : v === "stab" || v === "lunge" ? stabText(f) : slashText(v, f));
+const missesOf = (v, f) => (v === "stab" || v === "lunge" ? stabMisses(f) : slashMisses(v, f));
+const textOf = (v, f) => (v === "stab" || v === "lunge" ? stabText(f) : slashText(v, f));
 const show = (v, figures) => {
   for (const kind in figures) {
     const f = figures[kind], misses = missesOf(v, f);
@@ -341,12 +286,139 @@ function searchFists(name, iters) {
   console.log(`\n    ${JSON.stringify(name)}: [\n${K.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
 }
 
-if (cmd === "search" && /^fists:/.test(variant || "")) {
+// The spear's check (see the header).
+const SPEAR_DEFS = { light: { windup_ms: 220, active_ms: 180, recover_ms: 300 }, heavy: { windup_ms: 460, active_ms: 220, recover_ms: 520 } };
+const SPEAR_TS = [1300 / 1600, 0.9, 0.95, 1.0]; // (the head, as fractions of base → tip, where the server judges the point)
+const STAND = globalThis.Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+const copyAngles = (a) => { const o = {}; for (const k in a) o[k] = a[k] instanceof Float64Array ? Float64Array.from(a[k]) : a[k]; return o; };
+function spearFigures(kind, variant, pitch, charge) {
+  const env = { rig, Attack, row: SPEAR_ROW, defs: SPEAR_DEFS, base: STAND };
+  const run = strokeRun(env, kind, variant, { pitch, charge }), f = thrustFigures(run.st, run.spot);
+  f.server = 1;
+  for (const u of [0, 0.25, 0.5, 0.75, 0.9]) f.server = Math.min(f.server, serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, SPEAR_ROW, run.swing, u, 12), SPEAR_TS));
+  return f;
+}
+// whether the lead hand holds the shaft (Attack.twoHands, no easing) for
+// the pose of `swing` at `t` (null: the guard)
+function leadHolds(swing, t) {
+  const a = Rig.clamp(rig, Attack.apply(rig, copyAngles(STAND), swing, t, SPEAR_ROW)), h = Attack.twoHands(rig, a, SPEAR_ROW);
+  return h.reach ? h : null;
+}
+function checkSpear() {
+  let ok = true;
+  const guard = leadHolds(null, 0);
+  if (!guard) ok = false;
+  console.log(`  spear guard: the lead hand ${guard ? `holds ${guard.place.toFixed(2)} m up the shaft` : "MISSES the shaft"}`);
+  for (const v of SPEAR_VARIANTS) for (const kind of ["light", "heavy"]) {
+    const misses = [], lines = [];
+    for (const pitch of [-0.4, 0, 0.4]) for (const charge of [0, 0.5, 1]) {
+      const f = spearFigures(kind, v, pitch, charge);
+      // (aimed high the spot is past the spear's reach: judged level and low)
+      const m = thrustMisses(v, f, { charge: pitch === 0 ? charge : null, aimed: pitch <= 0 });
+      if (m.length) misses.push(`pitch ${pitch} charge ${charge}: ${m.join("; ")}`);
+      if (pitch === 0 && charge !== 0.5) lines.push(`charge ${charge}: ${thrustText(f)}`);
+    }
+    // the lead hand through the windup and the hold (every 10% of the charge)
+    const s = Attack.wield(Attack.start(SPEAR_DEFS[kind], kind, v, 0, { pitch: 0 }, { chargeMs: 1000, quicken: 0.25 }), SPEAR_ROW);
+    const lost = [];
+    for (let i = 0; i <= 20; i++) { const t = (i / 20) * s.windup; if (!leadHolds(s, t)) lost.push(`windup ${(i / 20).toFixed(2)}`); }
+    for (let i = 0; i <= 10; i++) { const t = s.windup + i * 100; if (!leadHolds(s, t)) lost.push(`hold ${(i / 10).toFixed(1)}`); }
+    if (lost.length) misses.push(`the lead hand lets go at ${lost.join(", ")}`);
+    console.log(`  spear:${v} ${kind}: ${lines.join(" | ")}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    ok = ok && !misses.length;
+  }
+  return ok;
+}
+
+// The spear's reference arm along each path (see the header).
+function spearRefs() {
+  const lerp = (a, b, t) => a + (b - a) * t, L = SPEAR_ROW.length_mm / 1000;
+  for (const name of Object.keys(I.SPEAR_PATHS)) {
+    const P = I.SPEAR_PATHS[name], D = I.pathDir(P), W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
+    const missAt = (q, s) => {
+      const sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
+      return Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])) + Math.hypot(...p.map((v, k) => v - at[k]));
+    };
+    let best = null;
+    for (let k = 0; k < 80; k++) {
+      const q = I.spearArm(c, W(0.5), I.pathPalm(P, 0.5), D, L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 60);
+      if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
+    }
+    const rows = new Array(11);
+    let worst = 0;
+    for (const dir of [1, -1]) {
+      let q = best.slice();
+      for (let i = 0; i <= 50; i++) {
+        const s = 0.5 + (dir * i) / 100;
+        q = I.spearArm(c, W(s), I.pathPalm(P, s), D, L, q, new Array(6), 30);
+        worst = Math.max(worst, missAt(q, s));
+        if (i % 10 === 0) rows[Math.round(s * 10)] = q.map((v) => Math.round(v * 10) / 10);
+      }
+    }
+    console.log(`    ${name}: [ // the palm and point miss at most ${(1000 * worst).toFixed(0)} mm\n${rows.map((r) => `      [${r.join(", ")}],`).join("\n")}\n    ],`);
+  }
+}
+
+// A search for one of the spear's paths (see the header).
+function spearPathSearch(name, iters) {
+  const lerp = (a, b, t) => a + (b - a) * t, L = SPEAR_ROW.length_mm / 1000, target = { low: 0.98, level: 1.3, high: 1.75 }[name];
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  function judge(P) {
+    const D = I.pathDir(P), W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
+    const missAt = (q, s) => {
+      const sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
+      return Math.max(Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])), Math.hypot(...p.map((v, k) => v - at[k])));
+    };
+    let best = null;
+    for (let k = 0; k < 20; k++) {
+      const q = I.spearArm(c, W(0.5), I.pathPalm(P, 0.5), D, L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 40);
+      if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
+    }
+    let err = 0, lead = 0;
+    for (const dir of [1, -1]) {
+      let q = best.slice();
+      for (let i = 0; i <= 5; i++) {
+        const s = 0.5 + (dir * i) / 10;
+        q = I.spearArm(c, W(s), I.pathPalm(P, s), D, L, q, new Array(6), 25);
+        err = Math.max(err, missAt(q, s));
+        if (s <= 0.75) {
+          const a = copyAngles(STAND);
+          a.torso[0] = W(s)[0]; a.torso[1] = W(s)[1];
+          a["upper-right-arm"].set(q.slice(0, 3)); a["lower-right-arm"][0] = q[3]; a["right-hand"][0] = q[4]; a["right-hand"][1] = q[5];
+          lead = Math.max(lead, Attack.twoHands(rig, a, SPEAR_ROW).miss);
+        }
+      }
+    }
+    const T = P.to.map((v, k) => v - P.from[k]), travel = Math.hypot(...T), cos = T.reduce((x, v, k) => x + v * D[k], 0) / travel, spot = I.pathPoint(P, 0.745, L);
+    const score = 1000 * err + 300 * hinge(lead - 0.02) + 300 * hinge(0.86 - travel) + 1000 * hinge(0.93 - cos) + 200 * Math.abs(spot[1] - target) + 300 * hinge(Math.abs(spot[0] + 0.01) - 0.02);
+    return { score, err, lead, travel, cos, spot };
+  }
+  let best = { P: I.SPEAR_PATHS[name] };
+  best.r = judge(best.P);
+  console.log(`spear-path ${name}: score ${best.r.score.toFixed(1)} committed`);
+  for (let i = 0; i < iters; i++) {
+    const b = best.P, g = (x, sd) => x + sd * (Math.random() * 2 - 1);
+    const P = { from: b.from.map((v) => g(v, 0.03)), to: b.to.map((v) => g(v, 0.03)), pitch: g(b.pitch, 2), yaw: Math.max(0, g(b.yaw, 2)), waist: [[-35, Math.min(-1, g(b.waist[0][1], 2))], [Math.max(-34, Math.min(34, g(b.waist[1][0], 4))), Math.min(29, g(b.waist[1][1], 2))]] };
+    const r = judge(P);
+    if (r.score < best.r.score) {
+      best = { P, r };
+      const n = (v) => Math.round(v * 1000) / 1000;
+      console.log(`  ${r.score.toFixed(1)}: { from: [${P.from.map(n)}], to: [${P.to.map(n)}], pitch: ${n(P.pitch)}, yaw: ${n(P.yaw)}, waist: [[${P.waist[0].map(n)}], [${P.waist[1].map(n)}]] } (arm misses ${(1000 * r.err).toFixed(0)} mm, lead hand ${(1000 * r.lead).toFixed(0)} mm, travel ${r.travel.toFixed(2)} m, cos ${r.cos.toFixed(3)}, spot ${r.spot.map((v) => v.toFixed(2))})`);
+    }
+  }
+}
+
+if (cmd === "spear-refs") {
+  spearRefs();
+} else if (cmd === "spear-path" && I.SPEAR_PATHS[variant]) {
+  spearPathSearch(variant, Number(itersArg || 100));
+} else if (cmd === "search" && /^fists:/.test(variant || "")) {
   const name = variant.slice(6);
   if (!FIST_PATH_VARIANTS[name]) { console.log(`fists paths: ${Object.keys(FIST_PATH_VARIANTS).join(", ")}`); process.exit(2); }
   searchFists(name, Number(itersArg || 2000));
 } else if (cmd === "check") {
   let ok = checkFists();
+  ok = checkSpear() && ok;
   for (const v of VARIANTS) {
     const { cost, figures, parts } = score(v, flatOf(v), true);
     console.log(`${v}: score ${cost.toFixed(3)} (${Object.entries(parts).map(([k, x]) => `${k} ${x.toFixed(2)}`).join(", ")})`);
@@ -365,6 +437,6 @@ if (cmd === "search" && /^fists:/.test(variant || "")) {
   console.log(`\n    ${name}: [\n${d.keys.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
   console.log(`    ${name}: [${d.waist.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else {
-  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations]`);
+  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations]`);
   process.exit(2);
 }

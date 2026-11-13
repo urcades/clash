@@ -19,7 +19,10 @@ const zone = (from_mm, to_mm, contact, half_thickness_mm, flags = {}) => ({
   from_mm, to_mm, contact, half_thickness_mm, contact_area: 100, pointed: false, soft: false, spikes: 0, ...flags,
 });
 const row = (grip_mm, length_mm, hands, zones) => ({ grip_mm, blade_mm: length_mm, length_mm, hands, zones });
-const SPEAR = row(300, 2100, 2, [zone(0, 1800, "blunt", 15), zone(1800, 2100, "piercing", 6, { pointed: true })]);
+// the spear held a third of the way up (game/src/arms.rs): its base the
+// rear hand, 1600 mm ahead (the head from 1300)
+const SPEAR = row(800, 1600, 2, [zone(0, 1300, "blunt", 15), zone(1300, 1600, "piercing", 6, { pointed: true })]);
+const SPEAR_TS = [1300 / 1600, 0.9, 0.95, 1]; // (the head, where the server judges the point)
 const DAGGER = row(100, 280, 1, [zone(0, 280, "edged", 2, { pointed: true })]);
 const GLOVES = row(0, 110, 2, [zone(0, 110, "blunt", 42, { soft: true })]);
 const DEF = { windup_ms: 220, active_ms: 180, recover_ms: 300 };
@@ -42,10 +45,10 @@ test("a_spear_thrust_begun_inside_starts_outside_the_skin", () => {
   const reach = Cut.reach(SPEAR, VOXEL_MM, true), head = reach.zones.length - 1;
   for (const kind of ["light", "heavy"]) for (const pitch of [-0.2, 0, 0.2]) {
     const what = `${kind} pitch ${pitch}`;
-    // a body whose surface is 1.9 m ahead: the point (2.06 m out when the
-    // active stage starts) begins inside it
-    const body = slab(1.9, 0.3, [-0.4, 0.4], [0.4, 2.2]);
+    // a body whose surface is 0.1 m short of where the point is when the
+    // active stage starts: the point begins inside it
     const stroke = pathOf(SPEAR, swingOf(SPEAR, kind, "thrust", pitch));
+    const body = slab(-stroke[0].tip[2] - 0.1, 0.3, [-0.4, 0.4], [0.2, 2.2]);
     assert.ok(Cut.preview([stroke[0]], body, reach, 1, head).first >= 0, `${what}: the point begins inside`);
     const sent = Cut.fromSkin(stroke, [body], reach);
     assert.equal(sent.length, stroke.length + 1, `${what}: one sample put before`);
@@ -66,12 +69,12 @@ test("a_spear_thrust_begun_inside_starts_outside_the_skin", () => {
     const m = Cut.preview(sent, body, reach);
     assert.ok(m.first >= 0 && m.firstAt > 0, `${what}: first contact at ${m.firstAt}`);
     // the server still judges every step a thrust
-    const c = serverCos(sent);
+    const c = serverCos(sent, SPEAR_TS);
     assert.ok(c >= 0.9, `${what}: least cosine ${c.toFixed(3)}`);
   }
   // a path whose point is outside to begin with is sent as it is
   const far = pathOf(SPEAR, swingOf(SPEAR, "light", "thrust"));
-  assert.equal(Cut.fromSkin(far, [slab(2.3)], reach), far);
+  assert.equal(Cut.fromSkin(far, [slab(-far[0].tip[2] + 0.2)], reach), far);
 });
 
 test("a_dagger_stab_and_a_punch_begun_inside_start_outside_too", () => {
@@ -94,13 +97,15 @@ test("a_dagger_stab_and_a_punch_begun_inside_start_outside_too", () => {
 
 test("only_the_shaft_in_reach_dims_the_reticle", () => {
   const reach = Cut.reach(SPEAR, VOXEL_MM, true), samples = pathOf(SPEAR, swingOf(SPEAR, "light", "thrust"), 0, 16);
-  // 1.6 m: the body lies between 1.45 and 1.75 m, the point runs 2.06 →
-  // 2.56 m, past it: only the shaft crosses it
-  const close = slab(1.45, 0.3);
+  // a body 0.3 m deep, ending 0.45 m short of where the point starts
+  // (behind the head, 0.3 m long): the head runs on past it, only the
+  // shaft crosses it
+  const from = -samples[0].tip[2], to = -samples[samples.length - 1].tip[2];
+  const close = slab(from - 0.75, 0.3);
   assert.ok(Cut.preview(samples, close, reach).first >= 0, "the shaft meets it");
   assert.equal(Cut.tooClose(samples, [close], reach), true);
-  // 2.3 m: the point meets it, as before
-  assert.equal(Cut.tooClose(samples, [slab(2.3)], reach), false);
+  // a body the point reaches before the stroke ends: the point meets it
+  assert.equal(Cut.tooClose(samples, [slab(to - 0.15)], reach), false);
   // nothing in the way, or a weapon of one zone: never too close
   assert.equal(Cut.tooClose(samples, [slab(5)], reach), false);
   assert.equal(Cut.tooClose(pathOf(DAGGER, swingOf(DAGGER, "light", "slash")), [slab(0.2, 0.5)], Cut.reach(DAGGER, VOXEL_MM)), false);

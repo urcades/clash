@@ -100,39 +100,46 @@ export function stabMisses(f, margin = 0) {
 export const stabText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the blade, grip ${f.side.toFixed(2)} m out from the shoulder, point ${f.from.toFixed(2)} → ${f.to.toFixed(2)} m ahead`;
 
 // ---- the spear (style "spear") ----
-// Its thrusts are measured as the stabs are, standing and aimed level, the
-// point (the shaft's far end) against an aim line per variant: through the
-// spear's spot (Attack.spearSpot: where the point is at the middle of a
-// level thrust, from the weapon row), `spotZ` ahead on the aim line looking
-// level, along it; the plunge (a thrust down from the air) on a line
-// through the same spot falling PLUNGE_DOWN°.
-export const PLUNGE_DOWN = 15;
+// A thrust is measured through the real pose (Attack.path: Attack.apply on
+// the standing rig, the left hand left to Attack.twoHands), its point (the
+// shaft's far end) through the active stage, `strokeRun`: per sample
+// { base, tip, y (the shaft, unit) }, body frame. Every thrust is a
+// straight path, so its own line is the one from its first point to its
+// last. The figures (`thrustFigures`, against that line and the aimed
+// spot, Attack.spearSpot for the swing's charge): the point within `off`
+// m of its line (the plunge `plungeOff`), at least `share` of its motion
+// along the shaft and every step at least `cos` along it (the server
+// pierces only a point travelling along its shaft, from 0.82), passing
+// within `near` m of the spot (the plunge `plungeNear`); and how far it
+// travels: an uncharged light or heavy thrust within `jab` (a quick short
+// jab), a fully charged one at least `full` (the thrust, lunge,
+// draw-thrust: the jabs strafing and the plunge draw back less).
 export const SPEAR_VARIANTS = ["thrust", "lunge", "jab-left", "jab-right", "draw-thrust", "plunge"];
-export function spearLines(spotZ) {
-  const level = { spot: [0, 1.3, spotZ], dir: [0, 0, 1] }, d = (PLUNGE_DOWN * Math.PI) / 180;
-  const out = {};
-  for (const v of SPEAR_VARIANTS) out[v] = level;
-  out.plunge = { spot: [0, 1.3, spotZ], dir: [0, -Math.sin(d), Math.cos(d)] };
-  return out;
+export const SPEAR_LIMITS = { off: 0.04, share: 0.92, cos: 0.85, server: 0.9, near: 0.05, plungeOff: 0.06, plungeNear: 0.15, jab: [0.4, 0.55], full: 0.85 };
+export const SPEAR_FULL = new Set(["thrust", "lunge", "draw-thrust"]);
+export const SPEAR_JAB = new Set(["thrust", "lunge", "jab-left", "jab-right", "plunge"]);
+// `env` = { rig, Attack, row (the spear's), defs ({ light, heavy }) };
+// `opts` = { pitch, charge (0..1), base (motion's angles; standing when
+// not given), n (samples) }.
+export function strokeRun(env, kind, variant, opts = {}) {
+  const { rig, Attack, row, defs } = env, pitch = opts.pitch || 0, charge = opts.charge || 0;
+  const s = Attack.wield(Attack.start(defs[kind], kind, variant, 0, { pitch }, { chargeMs: 1000, quicken: 0.25 }), row);
+  Attack.release(s, s.windup + charge * 1000);
+  const root = { pos: [0, 0, 0], yaw: Math.PI }; // body frame = world
+  const path = Attack.path(rig, root, opts.base || env.base, row, s, 0, opts.n || 41);
+  const st = path.map((o) => { const d = sub(o.tip, o.base), l = Math.hypot(...d); return { base: o.base, tip: o.tip, y: d.map((v) => v / l) }; });
+  return { swing: s, st, spot: Attack.spearSpot(row, kind, charge, variant, pitch) };
 }
-// The spear's limits: the point stays within `off` m of its line through
-// the active stage, at least `share` of its motion is along the shaft and
-// every step of it at least `cos` along the shaft (the server pierces only
-// a point travelling along it, from 0.82), it travels at least `travel` m
-// along the line, and passes within `near` m of the spot; the plunge
-// within `plungeOff` and `plungeNear`.
-export const SPEAR_LIMITS = { off: 0.04, share: 0.92, cos: 0.9, travel: 0.45, near: 0.05, plungeOff: 0.06, plungeNear: 0.15 };
-
-// A thrust's figures, for samples as above and a line { spot, dir }: off,
-// share, cos (the least over the samples, judged as the server judges a
-// point's travel: from the latest earlier sample at least STILL away, else
-// to the first later one, against the shaft there; game/src/strike.rs),
-// travel (along the line), near (the point's path to the spot), and the
-// point's first and last place.
+// A thrust's figures, for samples as above, against its own line (from its
+// first point to its last) and `spot`: off, share, cos (the least over the
+// samples, judged as the server judges a point's travel: from the latest
+// earlier sample at least STILL away, else to the first later one, against
+// the shaft there; game/src/strike.rs), travel, near (the point's path to
+// the spot), and the point's first and last place.
 export const STILL = 0.005; // metres: a quarter of a 20 mm voxel
-export function thrustFigures(st, line) {
-  const d = unit(line.dir);
-  const offOf = (p) => { const q = sub(p, line.spot), t = dot(q, d); return Math.hypot(...q.map((v, k) => v - d[k] * t)); };
+export function thrustFigures(st, spot) {
+  const first = st[0].tip, last = st[st.length - 1].tip, d = unit(sub(last, first));
+  const offOf = (p) => { const q = sub(p, first), t = dot(q, d); return Math.hypot(...q.map((v, k) => v - d[k] * t)); };
   let off = 0, moved = 0, along = 0, cos = 1, near = Infinity;
   const travelAt = (i) => {
     let s = null;
@@ -147,23 +154,24 @@ export function thrustFigures(st, line) {
     if (!i) return;
     const step = sub(o.tip, st[i - 1].tip), len = Math.hypot(...step);
     moved += len; along += Math.abs(dot(step, o.y));
-    near = Math.min(near, segmentGap(line.spot, st[i - 1].tip, o.tip));
+    if (spot) near = Math.min(near, segmentGap(spot, st[i - 1].tip, o.tip));
   });
-  const first = st[0].tip, last = st[st.length - 1].tip;
-  return { off, share: moved > 0 ? along / moved : 0, cos, travel: dot(sub(last, first), d), near, from: first, to: last };
+  return { off, share: moved > 0 ? along / moved : 0, cos, travel: Math.hypot(...sub(last, first)), near, from: first, to: last };
 }
-export function thrustMisses(variant, f, margin = 0) {
+// Where a thrust's figures miss their limits (`charge` 0..1, `aimed`
+// whether the spot is judged), as messages.
+export function thrustMisses(variant, f, { charge = null, aimed = true, margin = 0 } = {}) {
   const L = SPEAR_LIMITS, out = [], plunge = variant === "plunge";
-  if (f.off > (plunge ? L.plungeOff : L.off) - margin) out.push(`the point leaves the aim line by ${f.off.toFixed(3)} m`);
+  if (f.off > (plunge ? L.plungeOff : L.off) - margin) out.push(`the point leaves its line by ${f.off.toFixed(3)} m`);
   if (f.share < L.share + margin) out.push(`${(100 * f.share).toFixed(1)}% of the point's motion is along the shaft`);
-  if (f.cos < L.cos + margin) out.push(`a step of the point is only ${f.cos.toFixed(2)} along the shaft`);
-  if (f.server !== undefined && f.server < L.cos + margin) out.push(`the server finds the point only ${f.server.toFixed(3)} along the shaft`);
-  if (f.pitched !== undefined && f.pitched < L.cos + margin) out.push(`aimed off level, the server finds the point only ${f.pitched.toFixed(3)} along the shaft`);
-  if (f.travel < L.travel + margin) out.push(`the point travels ${f.travel.toFixed(2)} m`);
-  if (f.near > (plunge ? L.plungeNear : L.near) - margin) out.push(`the point passes ${f.near.toFixed(3)} m from the spot`);
+  if (f.cos < L.cos + margin) out.push(`a step of the point is only ${f.cos.toFixed(3)} along the shaft`);
+  if (f.server !== undefined && f.server < L.server + margin) out.push(`the server finds the point only ${f.server.toFixed(3)} along the shaft`);
+  if (aimed && f.near > (plunge ? L.plungeNear : L.near) - margin) out.push(`the point passes ${f.near.toFixed(3)} m from the spot`);
+  if (charge === 0 && SPEAR_JAB.has(variant) && (f.travel < L.jab[0] || f.travel > L.jab[1])) out.push(`an uncharged thrust's point travels ${f.travel.toFixed(2)} m`);
+  if (charge === 1 && SPEAR_FULL.has(variant) && f.travel < L.full) out.push(`a charged thrust's point travels ${f.travel.toFixed(2)} m`);
   return out;
 }
-export const thrustText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the shaft (each step ≥ ${f.cos.toFixed(2)}${f.server !== undefined ? `, the server's ≥ ${f.server.toFixed(3)}` : ""}${f.pitched !== undefined ? `, aimed ±0.4 ≥ ${f.pitched.toFixed(3)}` : ""}), travels ${f.travel.toFixed(2)} m, passes ${f.near.toFixed(3)} m from the spot, point z ${f.from[2].toFixed(2)} → ${f.to[2].toFixed(2)} m`;
+export const thrustText = (f) => `travels ${f.travel.toFixed(2)} m, off its line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the shaft (each step ≥ ${f.cos.toFixed(3)}${f.server !== undefined ? `, the server's ≥ ${f.server.toFixed(3)}` : ""}), passes ${f.near.toFixed(3)} m from the spot, point ${f.to.map((v) => v.toFixed(2)).join(", ")}`;
 
 // The least cosine the server finds between a thrust's point travel and its
 // shaft (game/src/strike.rs meetings_in) for the blade samples a strike
