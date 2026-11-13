@@ -301,7 +301,9 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     soft zone has no spikes either); else intact skin or fat is crushed (`Dented`) only
 ///     at `T × split` and never by a soft zone, else it is `Bruised` to the
 ///     level its momentum reaches (`bruise`, never lowered) and costs
-///     `skin_cost` of a crush; other intact tissue is `Dented` at `T`. Each
+///     `skin_cost` of a crush; a soft zone never crushes Brain (it is
+///     handled as tissue below its threshold); other intact tissue is
+///     `Dented` at `T`. Each
 ///     would keep `(1000 − absorb_pm) / 1000`; below `T` only 0.15 of
 ///     that, as below. A blunt blow resolves a depth layer at a time: the
 ///     voxels of one body met within one travel step all meet the momentum
@@ -659,6 +661,10 @@ pub fn resolve_bodies(
                         keep,
                     )
                 }
+            } else if z.soft && p.row.tissue == Tissue::Brain {
+                // a fist never crushes the brain: it takes the blow as
+                // tissue below its threshold does, and stays intact
+                (0, 150 * keep / 1000)
             } else if m >= impact {
                 push(Effect::Dented(dent), Contact::Blunt, &p.key);
                 (i64::from(mat.impact_f) * knobs.crush_cost, keep)
@@ -3242,10 +3248,12 @@ mod carve_tests {
     }
 
     /// Rule: whatever the momentum and the knobs, a soft zone (the gloves)
-    /// never crushes, splits or bursts skin or fat; it only bruises them.
-    /// Checked at i32::MAX base momentum with the most speed, roll and
-    /// charge, every blunt and strike knob at its minimum and then its
-    /// maximum, on the limb and on a line of skin, fat and crushed fat.
+    /// never crushes, splits or bursts skin or fat; it only bruises them;
+    /// and it never crushes the brain (ruling Q33), though it still crushes
+    /// the skull's bone. Checked at i32::MAX base momentum with the most
+    /// speed, roll and charge, every blunt and strike knob at its minimum
+    /// and then its maximum, on the limb, on a line of skin, fat and crushed
+    /// fat, and on a skull of skin, bone and brain.
     #[test]
     fn a_soft_zone_never_crushes_skin_or_fat_at_any_momentum() {
         let plain = weapon_named("gloves");
@@ -3262,6 +3270,15 @@ mod carve_tests {
         let mut line = layers(&[Tissue::Skin, Tissue::Fat, Tissue::Fat, Tissue::Skin]);
         line[2].row.state = VoxelState::Crushed;
         let limb = limb(false);
+        // and a skull: skin, bone, then brain (one voxel already crushed)
+        let mut skull = layers(&[
+            Tissue::Skin,
+            Tissue::Bone,
+            Tissue::Brain,
+            Tissue::Brain,
+            Tissue::Brain,
+        ]);
+        skull[3].row.state = VoxelState::Crushed;
         for (gloves, max) in [
             (&plain, false),
             (&plain, true),
@@ -3294,6 +3311,7 @@ mod carve_tests {
             for (placed, path) in [
                 (&line[..], sweep(10.0, -100.0, 200.0)),
                 (&limb[..], through_the_middle()),
+                (&skull[..], sweep(10.0, -100.0, 200.0)),
             ] {
                 // the gloves' 110 mm zone, laid across the path's blade
                 let path: Vec<Sample> = path
@@ -3322,7 +3340,22 @@ mod carve_tests {
                     if matches!(p.row.tissue, Tissue::Skin | Tissue::Fat) {
                         assert!(matches!(e, Effect::Bruised(_)), "max {max}: {key:?} {e:?}");
                     }
+                    // ruling Q33: nor does it ever crush the brain
+                    assert_ne!(p.row.tissue, Tissue::Brain, "max {max}: {key:?} {e:?}");
                     assert_ne!(*e, Effect::Removed, "max {max}: {key:?}");
+                }
+                // it still crushes bone (the skull) at this momentum
+                if std::ptr::eq(placed.as_ptr(), skull.as_ptr()) {
+                    assert!(
+                        o.effects.iter().any(|(key, e)| {
+                            matches!(e, Effect::Dented(_))
+                                && placed
+                                    .iter()
+                                    .any(|p| &p.key == key && p.row.tissue == Tissue::Bone)
+                        }),
+                        "max {max}: {:?}",
+                        o.effects
+                    );
                 }
             }
         }
@@ -10269,6 +10302,56 @@ mod apply_tests {
             h.crushed(None, Some(Tissue::Heart)),
             h.removed(None, &[Tissue::Heart]),
         )
+    }
+
+    /// Ruling Q33 (final review I4): a fist never crushes the brain. A
+    /// fully charged gloves cross driven right through the head at the
+    /// brain's height, and one at the height the reviewer's play strikes
+    /// landed (about 1.55 m), at every roll: the clone lives, no Brain
+    /// voxel changes state, and no skin or fat is crushed or removed.
+    #[test]
+    fn a_charged_cross_to_the_head_does_not_kill() {
+        for height in [None, Some(1550.0)] {
+            let cross = move |db: &Db<Arena>| {
+                let mut site = centre_of(db, Tissue::Brain);
+                if let Some(y) = height {
+                    site[1] = y;
+                }
+                swing_at(
+                    db,
+                    &clone_pose(),
+                    HEAD,
+                    site,
+                    "gloves",
+                    55.0,
+                    [1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    "heavy",
+                    1000,
+                )
+            };
+            for roll in ROLLS_5 {
+                let h = hit("gloves", roll, &cross);
+                let label = format!("{height:?} @ {roll}");
+                assert!(h.has(caps::ALIVE), "{label}: {:?}", h.s);
+                let brain_changed = h
+                    .before
+                    .iter()
+                    .filter(|(_, v)| v.tissue == Tissue::Brain)
+                    .filter(|(k, v)| h.after.get(*k) != Some(*v))
+                    .count();
+                assert_eq!(brain_changed, 0, "{label}: {:?}", h.s);
+                let soft = h.crushed(None, Some(Tissue::Skin))
+                    + h.crushed(None, Some(Tissue::Fat))
+                    + h.removed(None, &[Tissue::Skin, Tissue::Fat]);
+                assert_eq!(soft, 0, "{label}");
+                assert!(
+                    h.s.momentum > 0 && h.bruise(HEAD) >= 1,
+                    "{label}: {:?}",
+                    h.s
+                );
+            }
+        }
     }
 
     /// Ruling Q26 (review I2): only a heart taken away kills. A fully
