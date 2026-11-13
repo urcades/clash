@@ -113,8 +113,12 @@ pub const KNOBS: &[Knob] = &[
     // away (mm)
     knob("clone.evade", 1000, 0, 1000),
     knob("clone.evade_range_mm", 1800000, 0, 20000000),
-    // an eye swollen shut by a blunt blow stays shut this long (in plain
-    // ms, added to the server clock) for a bruise level of 1, 2 or 3
+    // The sight.* knobs are in their own units, NOT thousandths: unlike
+    // every other `_ms` knob (stored in thousandths of a ms, so
+    // `blood.fade_ms` 14000000 is 14 s), `sight.*_ms` are plain
+    // milliseconds (3000 is 3 s); the browser reads them so.
+    // An eye swollen shut by a blunt blow stays shut this long (added to
+    // the server clock) for a bruise level of 1, 2 or 3
     knob("sight.shut_1_ms", 3000, 500, 30000),
     knob("sight.shut_2_ms", 5500, 500, 30000),
     knob("sight.shut_3_ms", 8000, 500, 30000),

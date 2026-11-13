@@ -490,6 +490,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
+    let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's or an eye's
@@ -525,7 +526,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // a testing aid: the sender's own eye (a browser plays the
             // player), seeing -> shut -> gone -> seeing
-            Ok(ClientMsg::Eye(eye)) => bodies::cycle_eye(&db, bodies::PLAYER, eye, now_ms()),
+            Ok(ClientMsg::Eye(eye)) => {
+                if eye_rate.allow(Instant::now()) {
+                    bodies::cycle_eye(&db, bodies::PLAYER, eye, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             // only the player swaps: a browser plays the player
             Ok(ClientMsg::Swap(take)) => {
                 if swap_rate.allow(Instant::now()) {

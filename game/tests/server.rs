@@ -1780,3 +1780,57 @@ fn reset_clears_a_deadline() {
     assert_eq!(next_eyes(&mut a), "eyes\n");
     assert_eq!(db.read(|r| r.shut.iter().count()), 0);
 }
+
+/// After the player's left eye is gone (caps 191), a reset sends the
+/// fresh caps (255) to the browser within a moment, with the `eyes`
+/// frame. (A reset that leaves every bit as it was sends no `caps` frame:
+/// a frame goes out only when it differs from the last one sent.)
+#[test]
+fn reset_sends_the_caps_an_eye_restores() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("eye left");
+    next_eyes(&mut a);
+    a.send("eye left");
+    assert_eq!(next_caps(&mut a), "caps\n1 65535 191\n2 65535 255\n");
+    let sent = std::time::Instant::now();
+    a.send("reset");
+    assert_eq!(next_caps(&mut a), FULLY_CAPABLE);
+    assert!(
+        sent.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        sent.elapsed()
+    );
+}
+
+/// `eye` is limited like `swap`: a burst beyond the limit is refused,
+/// labelled, and the connection stays usable.
+#[test]
+fn too_many_eye_messages_are_refused() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let n = bodies::EYES_PER_SECOND as usize;
+    for _ in 0..n + 2 {
+        a.send("eye right");
+    }
+    let mut refused = 0;
+    frames_until(&mut a, |f| {
+        if matches!(f, Frame::Text(t) if t == "error\neye: slow down") {
+            refused += 1;
+        }
+        refused == 2
+    });
+    assert_eq!(refused, 2);
+    // still connected: a new message after the second is answered
+    std::thread::sleep(Duration::from_millis(1100));
+    a.send("eye up");
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("error\neye: an eye line")),
+    );
+    assert!(!got.is_empty());
+}

@@ -393,6 +393,9 @@ pub fn set_stance(db: &Db<Arena>, body: BodyId, stance: Stance) -> Result<(), St
     .map_err(|e| format!("could not store the stance: {e}"))
 }
 
+/// The most `eye` messages one connection may send in a second.
+pub const EYES_PER_SECOND: u32 = 4;
+
 /// Why [`cycle_eye`] refused, carried out of its transaction.
 #[derive(Debug)]
 struct NoEye(String);
