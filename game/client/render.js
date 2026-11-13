@@ -43,6 +43,14 @@
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
 // pass a single matrix as `bones` and a single origin as `rest`; only the
 // matrices given are set, and the others are never read.
+// `frame.blind` (optional; Sight.frame: { plane, head, left, right, blend,
+// keep }, or null while both eyes see) is the murk: every program that
+// draws the world (voxels, arena, drops) mixes its final colour toward the
+// murk by Sight's amount at the fragment's world position, the highlight
+// and the floor line fade by it, and the sky behind is murked by a
+// full-screen pass drawn first (only while blind; at amount 0 it draws
+// nothing) over a clear colour murked by the lesser of the two eyes. Null
+// sets the amounts to zero: every colour is then exactly what it was.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
@@ -50,6 +58,8 @@ window.Render = (() => {
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
   const NO_TINT = -2; // uTintPart for a body drawn untinted
+  const SKY = [0.55, 0.68, 0.82]; // the clear colour
+  const MURK = window.Sight.GLSL; // the murk's uniforms and functions (Sight)
   const PAINT_SIDE = 1200, PAINT_UP = 200; // paint texels: the floor's side, a wall's height
 
   const VOXEL_VS = `#version 300 es
@@ -75,6 +85,7 @@ out vec3 vNormal;
 out vec3 vSmooth;
 out vec3 vColor;
 out float vAo;
+out vec3 vWorld;
 flat out float vTint;
 void main() {
   uint part = min(aPart, 15u);
@@ -84,6 +95,7 @@ void main() {
   if (((uHide >> part) & 1u) != 0u) {
     vNormal = vec3(0.0, 1.0, 0.0);
     vSmooth = vec3(0.0);
+    vWorld = vec3(0.0);
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
@@ -100,6 +112,7 @@ void main() {
   mat3 turn = mat3(uBones[i1]) * (1.0 - w) + mat3(uBones[i2]) * w;
   vNormal = turn * aNormal;
   vSmooth = turn * aSmooth;
+  vWorld = p.xyz;
   gl_Position = uViewProj * p;
 }`;
 
@@ -110,10 +123,12 @@ void main() {
   // outside) leaves the face normal alone.
   const VOXEL_FS = `#version 300 es
 precision mediump float;
+${MURK}
 in vec3 vNormal;
 in vec3 vSmooth;
 in vec3 vColor;
 in float vAo;
+in highp vec3 vWorld;
 flat in float vTint;
 uniform vec4 uTint; // the tint's colour and amount
 out vec4 outColor;
@@ -127,38 +142,44 @@ void main() {
   float shade = (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
   vec3 c = min(vColor * shade, vec3(1.0));
   if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
-  outColor = vec4(c, 1.0);
+  outColor = vec4(murked(c, vWorld), 1.0);
 }`;
 
   // A highlight: the cube's faces lit a little, in a pale warm light, to be
-  // added to what is drawn.
+  // added to what is drawn (none of it where the eyes do not see).
   const GLOW_FS = `#version 300 es
 precision mediump float;
+${MURK}
 in vec3 vNormal;
 in vec3 vSmooth;
 in vec3 vColor;
 in float vAo;
+in highp vec3 vWorld;
 uniform float uGlow;
 out vec4 outColor;
 void main() {
   vec3 light = normalize(vec3(0.35, 0.8, 0.5));
   float lit = 0.8 + 0.2 * dot(normalize(vNormal), light);
-  outColor = vec4(vec3(1.0, 0.82, 0.55) * lit * uGlow, 1.0);
+  outColor = vec4(vec3(1.0, 0.82, 0.55) * lit * uGlow * murkSeen(vWorld), 1.0);
 }`;
 
-  // A plain line, one colour.
+  // A plain line, one colour (none of it where the eyes do not see).
   const LINE_VS = `#version 300 es
 layout(location = 0) in vec3 aPos;
 uniform mat4 uViewProj;
+out vec3 vWorld;
 void main() {
+  vWorld = aPos;
   gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
   const LINE_FS = `#version 300 es
 precision mediump float;
+${MURK}
+in highp vec3 vWorld;
 uniform vec4 uColor;
 out vec4 outColor;
 void main() {
-  outColor = uColor;
+  outColor = vec4(uColor.rgb, uColor.a * murkSeen(vWorld));
 }`;
 
   // Blood drops: a cube per instance at its world position, one flat dark
@@ -171,18 +192,22 @@ layout(location = 3) in float aShade;
 uniform mat4 uViewProj;
 uniform float uSize;
 out vec3 vColor;
+out vec3 vWorld;
 void main() {
   const vec3 reds[4] = vec3[4](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015));
   float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
   vColor = reds[int(clamp(aShade, 0.0, 3.0))] * face;
-  gl_Position = uViewProj * vec4(aPos + aCorner * uSize, 1.0);
+  vWorld = aPos + aCorner * uSize;
+  gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
   const DROP_FS = `#version 300 es
 precision mediump float;
+${MURK}
 in vec3 vColor;
+in highp vec3 vWorld;
 out vec4 outColor;
 void main() {
-  outColor = vec4(vColor, 1.0);
+  outColor = vec4(murked(vColor, vWorld), 1.0);
 }`;
 
   const ARENA_VS = `#version 300 es
@@ -201,6 +226,7 @@ void main() {
   // and the paint over it (texelFetch: square cells).
   const ARENA_FS = `#version 300 es
 precision highp float;
+${MURK}
 in vec3 vPos;
 in vec3 vNormal;
 uniform sampler2D uFloorPaint;
@@ -234,7 +260,33 @@ void main() {
   int level = int(floor(paintAt() * 3.0 + 0.5));
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
   color = mix(color, vec3(0.42, 0.03, 0.04), mixes[clamp(level, 0, 3)]);
-  outColor = vec4(color * shade, 1.0);
+  outColor = vec4(murked(color * shade, vPos), 1.0);
+}`;
+
+  // The sky where the eyes do not see: one triangle over the screen, drawn
+  // first; each pixel's view ray, from the camera, is taken to where it
+  // meets the floor's plane (below the horizon) or far away (above it), and
+  // murked there as the world is. Nothing is drawn where the murk is 0.
+  const SKY_VS = `#version 300 es
+out vec2 vNdc;
+void main() {
+  vNdc = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  gl_Position = vec4(vNdc, 0.0, 1.0);
+}`;
+  const SKY_FS = `#version 300 es
+precision highp float;
+${MURK}
+in vec2 vNdc;
+uniform mat4 uInvViewProj;
+uniform vec3 uEye;
+uniform vec3 uSky;
+out vec4 outColor;
+void main() {
+  vec4 q = uInvViewProj * vec4(vNdc, 1.0, 1.0);
+  vec3 dir = q.xyz / q.w - uEye;
+  vec3 p = dir.y < -1e-6 ? uEye + dir * (-uEye.y / dir.y) : uEye + normalize(dir) * 1000.0;
+  if (!(murkAmount(p) > 0.0)) discard;
+  outColor = vec4(murked(uSky, p), 1.0);
 }`;
 
   function showError(message, detail) {
@@ -343,6 +395,7 @@ void main() {
     const glow = program(gl, VOXEL_VS, GLOW_FS, "highlight", warnOptional);
     const line = program(gl, LINE_VS, LINE_FS, "floor line", warnOptional);
     const drop = program(gl, DROP_VS, DROP_FS, "blood drop", warnOptional);
+    const sky = program(gl, SKY_VS, SKY_FS, "murked sky", warnOptional);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -392,11 +445,18 @@ void main() {
 
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
-    gl.clearColor(0.55, 0.68, 0.82, 1);
+    gl.clearColor(SKY[0], SKY[1], SKY[2], 1);
 
+    // the murk's uniforms of a program (Sight.GLSL)
+    const murk = (prog) => ({
+      prog,
+      blindPlane: gl.getUniformLocation(prog, "uBlindPlane"), blind: gl.getUniformLocation(prog, "uBlind"),
+      blindHead: gl.getUniformLocation(prog, "uBlindHead"), blindBlend: gl.getUniformLocation(prog, "uBlindBlend"),
+      murk: gl.getUniformLocation(prog, "uMurk"),
+    });
     // the uniforms of a program built on VOXEL_VS
     const skinned = (prog) => ({
-      prog,
+      ...murk(prog),
       viewProj: gl.getUniformLocation(prog, "uViewProj"),
       bones: gl.getUniformLocation(prog, "uBones"),
       rest: gl.getUniformLocation(prog, "uRest"),
@@ -408,10 +468,11 @@ void main() {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
       voxel: { ...skinned(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
-      line: line && { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
-      drop: drop && { prog: drop, viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
+      line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
+      drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
+      sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6,
+        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6,
         floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
       },
       cubeBuf, cubeCount: cubeData.length / 6,
@@ -585,14 +646,50 @@ void main() {
     r.gl.viewport(0, 0, w, h);
   }
 
+  // Sets program p's murk uniforms for `blind` (Sight.frame, or null: none).
+  function setMurk(gl, p, blind) {
+    if (!blind) {
+      gl.uniform2f(p.blind, 0, 0);
+      gl.uniform1f(p.blindBlend, 1); // (a soft edge, so the amount is a plain 0)
+      return;
+    }
+    const pl = blind.plane, h = blind.head, m = window.Sight.MURK;
+    gl.uniform4f(p.blindPlane, pl[0], pl[1], pl[2], pl[3]);
+    gl.uniform2f(p.blind, blind.left, blind.right);
+    gl.uniform3f(p.blindHead, h[0], h[1], h[2]);
+    gl.uniform1f(p.blindBlend, blind.blend);
+    gl.uniform4f(p.murk, m[0], m[1], m[2], blind.keep);
+  }
+
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
     fit(r);
+    const blind = frame.blind || null;
+    // the sky: murked by the lesser eye (all of it only when both are blind)
+    const clear = blind ? window.Sight.murkColor(SKY, Math.min(blind.left, blind.right), blind.keep) : SKY;
+    gl.clearColor(clear[0], clear[1], clear[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const viewProj = window.Mat.multiply(frame.proj, frame.view);
 
+    if (blind && r.sky) {
+      // where one eye's side shows sky, it is murked as the world is
+      const eye = window.Mat.invert(frame.view);
+      gl.useProgram(r.sky.prog);
+      setMurk(gl, r.sky, blind);
+      gl.uniformMatrix4fv(r.sky.invViewProj, false, window.Mat.invert(viewProj));
+      gl.uniform3f(r.sky.eye, eye[12], eye[13], eye[14]);
+      gl.uniform3f(r.sky.color, SKY[0], SKY[1], SKY[2]);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.bindVertexArray(r.sky.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+    }
+
     gl.useProgram(r.arena.prog);
+    setMurk(gl, r.arena, blind);
     gl.uniformMatrix4fv(r.arena.viewProj, false, viewProj);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, r.arena.floorPaint);
@@ -627,6 +724,7 @@ void main() {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
       gl.useProgram(r.voxel.prog);
+      setMurk(gl, r.voxel, blind);
       const t = b.tint;
       if (t && t.amount > 0) {
         gl.uniform1i(r.voxel.tintPart, t.part >= 0 && t.part < 16 ? t.part : -1);
@@ -638,6 +736,7 @@ void main() {
         // light added over the body, one layer deep: each pixel takes only
         // the nearest highlight face (depth is written, the test strict)
         gl.useProgram(r.glow.prog);
+        setMurk(gl, r.glow, blind);
         gl.uniform1f(r.glow.glow, Math.max(0, Math.min(1, hl.glow)));
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
@@ -653,6 +752,7 @@ void main() {
       d.bytes.set(new Uint8Array(drops.positions.buffer, drops.positions.byteOffset, 12 * n), 0);
       d.bytes.set(drops.shades.subarray(0, n), 12 * n);
       gl.useProgram(d.prog);
+      setMurk(gl, d, blind);
       gl.uniformMatrix4fv(d.viewProj, false, viewProj);
       gl.uniform1f(d.size, r.voxelSize * DROP);
       gl.bindVertexArray(d.vao);
@@ -664,6 +764,7 @@ void main() {
     }
     if (r.line && frame.floor && frame.floor.length >= 6) {
       gl.useProgram(r.line.prog);
+      setMurk(gl, r.line, blind);
       gl.uniformMatrix4fv(r.line.viewProj, false, viewProj);
       gl.uniform4f(r.line.color, 0, 0, 0, Math.max(0, Math.min(1, frame.floorAlpha ?? 0.5)));
       gl.bindVertexArray(r.line.vao);
@@ -684,5 +785,8 @@ void main() {
     if (Number.isFinite(metres) && metres > 0) r.voxelSize = metres;
   }
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF, WALLS };
+  // the shader sources (the tests read them)
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, DROP_VS, DROP_FS, ARENA_VS, ARENA_FS, SKY_VS, SKY_FS };
+
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF, WALLS, SHADERS };
 })();

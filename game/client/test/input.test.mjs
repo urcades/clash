@@ -356,3 +356,24 @@ test("F and G attack in every view", () => {
     Input.keyDown(i, "KeyV", 4, false);
   }
 });
+
+test("[ and ] are one-shot eye requests, not with the panel open", () => {
+  const i = Input.create();
+  assert.equal(Input.takeEye(i), null);
+  Input.keyDown(i, "BracketLeft", 0, false);
+  assert.equal(Input.takeEye(i), "left");
+  assert.equal(Input.takeEye(i), null, "taken once");
+  Input.keyDown(i, "BracketRight", 10, false);
+  assert.equal(Input.takeEye(i), "right");
+  Input.keyDown(i, "BracketRight", 20, true);
+  assert.equal(Input.takeEye(i), null, "a key repeat asks nothing");
+  Input.keyDown(i, "BracketLeft", 30, false, true);
+  assert.equal(Input.takeEye(i), null, "not with Ctrl, Meta or Alt");
+  Input.keyDown(i, "Backquote", 40, false);
+  Input.keyDown(i, "BracketLeft", 50, false);
+  assert.equal(Input.takeEye(i), null, "not with the panel open");
+  Input.keyDown(i, "Backquote", 60, false);
+  Input.keyDown(i, "BracketLeft", 70, false);
+  assert.equal(Input.takeEye(i), "left");
+  assert.equal(i.held.has("BracketLeft"), false, "not a held key");
+});

@@ -208,3 +208,11 @@ test("decodes_paint_and_ignores_unknown_binary_kinds", () => {
   assert.equal(Net.decode(buf([7, 1, 2, 3, 4, 5, 6, 7, 8, 9])), null); // an unknown kind: nothing
   assert.equal(Net.decode(buf([3])), null);
 });
+
+test("decodes_eyes", () => {
+  // one `<body> <left_ms> <right_ms>` line per body with a row; 0 is open
+  assert.deepEqual(Net.decode("eyes\n2 7400 0\n1 0 1200\n"), { type: "eyes", eyes: new Map([[2, [7400, 0]], [1, [0, 1200]]]) });
+  assert.deepEqual(Net.decode("eyes\n"), { type: "eyes", eyes: new Map() }, "bare: no eye is shut");
+  assert.deepEqual(Net.decode("eyes"), { type: "eyes", eyes: new Map() });
+  assert.deepEqual(Net.decode("eyes\n2 5\n2 -1 4\n3 10 20 30\n4 1 x\n1 10 20").eyes, new Map([[1, [10, 20]]]), "bad lines skipped");
+});

@@ -51,11 +51,15 @@ window.Hud = (() => {
 
   // The samples' blade tips (`{ tip }`, as Attack.path gives them), each
   // projected as `project` does; points behind the camera are dropped.
-  function reticle(samples, viewProj, width, height) {
+  // With `seeAt` (optional: world point → 0..1), each point carries `see`,
+  // what it says at its tip (`draw` fades the path by it).
+  function reticle(samples, viewProj, width, height, seeAt = null) {
     const out = [];
     for (const s of samples) {
       const q = project(s.tip, viewProj, width, height);
-      if (q) out.push(q);
+      if (!q) continue;
+      if (seeAt) q.see = seeAt(s.tip);
+      out.push(q);
     }
     return out;
   }
@@ -99,13 +103,18 @@ window.Hud = (() => {
   // `breaks`) adds `<segment> cracked` (level 1) and `<segment> broken`
   // (level 2; a leg's as `<side> thigh` or `<side> shin`) after their limb's
   // line, top down; a broken part says `broken` in place of `disabled`.
-  // At most MAX_LINES, the last `…` when there were more; `[]` when
+  // `eyes` (optional: { left, right }, each "lost", "shut" or "fine", as
+  // Sight.status says) comes first, after `unconscious`: `blind` when both
+  // are lost, else a line per eye that is not fine (`left eye lost`, `right
+  // eye shut`, ...). At most MAX_LINES, the last `…` when there were more; `[]` when
   // everything works.
-  function conditions(parts, caps, names, breaks) {
+  function conditions(parts, caps, names, breaks, eyes) {
     const has = (bit) => (caps & (1 << bit)) !== 0;
     if (!has(ALIVE)) return ["dead"];
     const out = [];
     if (!has(CONSCIOUS)) out.push("unconscious");
+    if (eyes && eyes.left === "lost" && eyes.right === "lost") out.push("blind");
+    else if (eyes) for (const side of ["left", "right"]) if (eyes[side] === "lost" || eyes[side] === "shut") out.push(`${side} eye ${eyes[side]}`);
     if (!has(GRASP_LEFT)) out.push("cannot grasp (left)");
     if (!has(GRASP_RIGHT)) out.push("cannot grasp (right)");
     if (!has(STAND_LEFT)) out.push("cannot stand (left)");
@@ -195,12 +204,19 @@ window.Hud = (() => {
   // With `view` "over" (overhead) the centre dot and the contact ring are
   // not drawn, and the charge meter rings `cursor` ({ x, y } CSS px, or
   // null: the centre). `label` (a string, or null): drawn at the top centre.
+  // A point of the path, `contact` and `head` may carry `see` (0..1: how
+  // much of it the eyes see there, 1 when missing): the path is then drawn a
+  // segment at a time, each at the lesser `see` of its ends (not at all at
+  // 0), and the ring, the contact ring and the head disc at their own.
   function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null }) {
     const look = chargeLook(charge), over = view === "over";
+    const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
-    if (close && points && points.length) {
+    if (!seen && points.length) {
+      unseenPath(ctx, points, close, reach, look, head);
+    } else if (close && points && points.length) {
       ctx.globalAlpha = TOO_CLOSE.alpha;
       ctx.beginPath();
       const end = points[points.length - 1];
@@ -229,7 +245,8 @@ window.Hud = (() => {
       if (look) stroke(ctx, look.width, look.color);
       else stroke(ctx, PATH_WIDTH);
       ctx.setLineDash([]);
-      if (line && head && head.r > 0) {
+      if (line && head && head.r > 0 && seeOf(head) > 0) {
+        if (seeOf(head) < 1) ctx.globalAlpha = (reach ? 1 : OUT_OF_REACH.alpha) * seeOf(head);
         ctx.beginPath();
         ctx.arc(head.x, head.y, Math.min(HEAD_MAX, Math.max(HEAD_MIN, head.r)), 0, 2 * Math.PI);
         ctx.fillStyle = look ? look.color : PATH;
@@ -240,7 +257,9 @@ window.Hud = (() => {
       }
       ctx.globalAlpha = 1;
     }
-    if (reach && contact && !close && !over) {
+    if (reach && contact && !close && !over && seeOf(contact) > 0) {
+      const fade = seeOf(contact) < 1;
+      if (fade) ctx.globalAlpha = seeOf(contact);
       ctx.beginPath();
       ctx.arc(contact.x, contact.y, CONTACT_RADIUS, 0, 2 * Math.PI);
       ctx.strokeStyle = OUTLINE;
@@ -249,6 +268,7 @@ window.Hud = (() => {
       ctx.strokeStyle = CONTACT;
       ctx.lineWidth = 2;
       ctx.stroke();
+      if (fade) ctx.globalAlpha = 1;
     }
     if (look && look.glow > 0) {
       const at = over && cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y) ? cursor : { x: width / 2, y: height / 2 };
@@ -283,6 +303,52 @@ window.Hud = (() => {
       ctx.fillStyle = TEXT;
       lines.forEach((l, i) => ctx.fillText(l, MARGIN + PAD, MARGIN + PAD + i * LINE_PX));
     }
+  }
+
+  const seeOf = (p) => (p && Number.isFinite(p.see) ? Math.max(0, Math.min(1, p.see)) : 1);
+
+  // The path (and its head, or its "too close") where the eyes see only
+  // some of it: as `draw` would, a segment at a time at the lesser `see` of
+  // its ends; a ring, the head disc and the words at their own point's.
+  function unseenPath(ctx, points, close, reach, look, head) {
+    const base = close ? TOO_CLOSE.alpha : reach ? 1 : OUT_OF_REACH.alpha;
+    const strokeIt = () => (close ? stroke(ctx, TOO_CLOSE.width) : look ? stroke(ctx, look.width, look.color) : stroke(ctx, PATH_WIDTH));
+    const end = points[points.length - 1], line = points.length > 1 && length(points) >= RING_UNDER;
+    ctx.setLineDash(reach || close ? [] : OUT_OF_REACH.dash);
+    if (line) {
+      for (let i = 1; i < points.length; i++) {
+        const a = Math.min(seeOf(points[i - 1]), seeOf(points[i]));
+        if (!(a > 0)) continue;
+        ctx.globalAlpha = base * a;
+        ctx.beginPath();
+        ctx.moveTo(points[i - 1].x, points[i - 1].y);
+        ctx.lineTo(points[i].x, points[i].y);
+        strokeIt();
+      }
+    } else if (seeOf(end) > 0) {
+      ctx.globalAlpha = base * seeOf(end);
+      ctx.beginPath();
+      ctx.arc(end.x, end.y, close ? TOO_CLOSE.ring : RING_RADIUS, 0, 2 * Math.PI);
+      strokeIt();
+    }
+    ctx.setLineDash([]);
+    if (close && seeOf(end) > 0) {
+      ctx.globalAlpha = base * seeOf(end);
+      ctx.font = `${TOO_CLOSE.px}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = PATH;
+      ctx.fillText(TOO_CLOSE.text, end.x + TOO_CLOSE.ring + 4, end.y);
+    } else if (!close && line && head && head.r > 0 && seeOf(head) > 0) {
+      ctx.globalAlpha = base * seeOf(head);
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, Math.min(HEAD_MAX, Math.max(HEAD_MIN, head.r)), 0, 2 * Math.PI);
+      ctx.fillStyle = look ? look.color : PATH;
+      ctx.fill();
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
   }
 
   // The swap hint at the bottom centre: a ring filling as E is held, then

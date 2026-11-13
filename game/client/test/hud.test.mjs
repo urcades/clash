@@ -32,6 +32,12 @@ test("reticle_drops_points_behind_the_camera", () => {
   assert.deepEqual(Hud.reticle([], viewProj, W, H), []);
 });
 
+test("reticle points carry what the eyes see at their tips, when asked", () => {
+  const pts = Hud.reticle([sample([-1, 0, -2]), sample([1, 0, -2]), sample([0, 0, 2])], viewProj, W, H, (tip) => (tip[0] < 0 ? 0 : 1));
+  assert.deepEqual(pts.map((p) => p.see), [0, 1]);
+  assert.ok(Hud.reticle([sample([-1, 0, -2])], viewProj, W, H).every((p) => !("see" in p)), "not asked: none");
+});
+
 test("project_puts_one_point_on_screen", () => {
   const p = Hud.project([0, 0, -2], viewProj, W, H);
   assert.ok(Math.abs(p.x - W / 2) < 1e-3 && Math.abs(p.y - H / 2) < 1e-3);
@@ -219,4 +225,45 @@ test("the path is dim without contact", () => {
   const lit = recorder();
   Hud.draw(lit, { width: W, height: H, points: path, lines: [], reach: true, contact: null, view: "over" });
   assert.ok(lit.calls.filter((c) => c[0] === "=globalAlpha").every((c) => c[1] === 1), "full strength with contact");
+});
+
+test("conditions name each eye that does not see, first; both lost is blind", () => {
+  const fine = { left: "fine", right: "fine" };
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], fine), []);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], undefined), [], "no eyes given: none said");
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "lost", right: "fine" }), ["left eye lost"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "shut", right: "fine" }), ["left eye shut"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "fine", right: "lost" }), ["right eye lost"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "fine", right: "shut" }), ["right eye shut"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "lost", right: "lost" }), ["blind"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "shut", right: "shut" }), ["left eye shut", "right eye shut"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "lost", right: "shut" }), ["left eye lost", "right eye shut"]);
+  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "shut", right: "lost" }), ["left eye shut", "right eye lost"]);
+  // first, after "unconscious", before what it cannot do
+  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, CONSCIOUS, GRASP_LEFT), NAMES, [], { left: "lost", right: "lost" }),
+    ["unconscious", "blind", "cannot grasp (left)"]);
+  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 0), ALL_CAPS, NAMES, [], { left: "fine", right: "shut" }), ["right eye shut", "head damaged"]);
+  // a dead body still says only that
+  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, ALIVE), NAMES, [], { left: "lost", right: "shut" }), ["dead"]);
+});
+
+test("the path, its contact ring and its head fade where the eyes do not see", () => {
+  // all seeing: drawn exactly as without `see`
+  const plain = recorder(), seen = recorder();
+  Hud.draw(plain, { width: W, height: H, points: path, lines: [], reach: true, contact: { x: 180, y: 205 } });
+  Hud.draw(seen, { width: W, height: H, points: path.map((p) => ({ ...p, see: 1 })), lines: [], reach: true, contact: { x: 180, y: 205, see: 1 } });
+  assert.deepEqual(seen.calls, plain.calls);
+  // nothing seen: no path and no ring (the centre dot stays)
+  const none = recorder();
+  Hud.draw(none, { width: W, height: H, points: path.map((p) => ({ ...p, see: 0 })), lines: [], reach: true, contact: { x: 180, y: 205, see: 0 } });
+  assert.ok(!none.calls.some((c) => c[0] === "lineTo"), "no path");
+  assert.ok(!none.calls.some((c) => c[0] === "arc" && c[1] === 180), "no contact ring");
+  assert.ok(none.calls.some((c) => c[0] === "arc" && c[1] === W / 2 && c[2] === H / 2), "the centre dot");
+  // half seen: the seen segment drawn at full strength, the unseen one not at all
+  const half = recorder();
+  Hud.draw(half, { width: W, height: H, points: [{ x: 100, y: 200, see: 1 }, { x: 200, y: 210, see: 1 }, { x: 300, y: 200, see: 0 }], lines: [], reach: true, contact: null });
+  const segs = half.calls.filter((c) => c[0] === "lineTo").map((c) => c[1]);
+  assert.deepEqual(segs, [200], "only the segment to x 200");
+  const alphas = half.calls.filter((c) => c[0] === "=globalAlpha").map((c) => c[1]);
+  assert.ok(alphas.every((a) => a === 0 || a === 1), `alphas ${alphas}`);
 });

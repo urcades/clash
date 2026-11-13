@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["voxels.js", "paint.js", "render.js"]);
+load(["voxels.js", "paint.js", "sight.js", "render.js"]);
 const { Paint, Voxels, Render } = window;
 
 const floor = (u, v) => ({ kind: "floor", surface: 0, u, v });

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "voxels.js", "net.js", "paint.js", "render.js"]);
+load(["mat.js", "rig.js", "voxels.js", "net.js", "paint.js", "sight.js", "render.js"]);
 const { Rig, Voxels, Net, Paint, Render } = window;
 
 const SKIN = 0, FAT = 1, MUSCLE = 2, BONE = 3;

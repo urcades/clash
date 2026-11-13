@@ -27,9 +27,11 @@
 // (`attackHeld`): holding it charges the attack. R asks for a reset, locked
 // or not. F and G also ask for a light and a heavy attack, locked or not,
 // and hold and release exactly as the buttons do: testing aids for
-// browsers (such as automated ones) that cannot lock the pointer. None of
-// the three counts with Ctrl, Meta or Alt held (the browser's find, reload
-// and the like). Losing focus or the pointer lock, or opening the panel,
+// browsers (such as automated ones) that cannot lock the pointer. `[` and
+// `]`, another testing aid, ask for the player's own left or right eye to
+// move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
+// "left" or "right". None of these counts with Ctrl, Meta or Alt held (the
+// browser's find, reload and the like) or with the panel open. Losing focus or the pointer lock, or opening the panel,
 // lets go of everything and asks for the held attack to be cancelled
 // (`takeCancel`).
 window.Input = (() => {
@@ -42,11 +44,12 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, reset: false,
+    attack: null, reset: false, eye: null,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
+  const EYE_KEYS = { BracketLeft: "left", BracketRight: "right" };
 
   const VIEWS = ["first", "third", "over"];
 
@@ -78,6 +81,7 @@ window.Input = (() => {
       if (!i.panel && !modified) { i.attack = ATTACK_KEYS[code]; i.down.add(code); }
     }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
+    else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
@@ -133,6 +137,13 @@ window.Input = (() => {
     const r = i.reset;
     i.reset = false;
     return r;
+  }
+
+  // The eye asked to move on since the last call ("left", "right" or null).
+  function takeEye(i) {
+    const e = i.eye;
+    i.eye = null;
+    return e;
   }
 
   function mouse(i, dx, dy, sensitivity) {
@@ -213,5 +224,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeCancel, mouse, releaseAll, sample, attach };
 })();

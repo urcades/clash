@@ -21,7 +21,10 @@
 // broken bone segment, level 1 partly, 2 fully broken, y a part-local row;
 // a list of { body, part, segment, level, y }), `stance` (one `<body> <x y
 // z mm> <yaw pitch roll mrad> <posture>` line per body whose place is
-// stored; a map body → { pos, yaw, pitch, roll, posture }), `error`. In
+// stored; a map body → { pos, yaw, pitch, roll, posture }), `eyes` (one
+// `<body> <left_ms> <right_ms>` line per body with a shut eye: the
+// milliseconds left on each eye's shut, 0 open; a map body → [left_ms,
+// right_ms], empty when none), `error`. In
 // `arms`, each weapon row has `grip_mm`, `length_mm`, `hands` and `zones`
 // (from_mm, to_mm along it from the end of the grip, contact,
 // half_thickness_mm, contact_area, pointed, soft, spikes), and still the
@@ -153,6 +156,14 @@ window.Net = (() => {
         stances.set(n[0], { pos: n.slice(1, 4), yaw: n[4], pitch: n[5], roll: n[6], posture: n[7] });
       }
       return { type: "stance", stances };
+    }
+    if (kind === "eyes") {
+      const eyes = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 3 && n[1] >= 0 && n[2] >= 0) eyes.set(n[0], [n[1], n[2]]);
+      }
+      return { type: "eyes", eyes };
     }
     if (kind === "wounds") {
       const wounds = new Map();

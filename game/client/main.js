@@ -218,6 +218,13 @@
   // waiting for the cut (or null), when it went down (ms) and whether it is
   // awake to look at the player.
   let cloneCaps = null, cloneCapsHeld = null, cloneDownAt = 0, cloneAware = true;
+  // Sight: the player's own caps bits as the server last sent them (null:
+  // not yet, or reset: seeing), the shut eyes of both bodies (the `eyes`
+  // frame) and the `sight.*` knobs in their natural units (Sight: seconds,
+  // shares, degrees); what the player cannot see is murked (Sight.frame).
+  let playerCaps = null;
+  const sightState = Sight.create();
+  const sight = { ...Sight.DEFAULTS };
   let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
@@ -507,6 +514,7 @@
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
       if (mine) {
+        playerCaps = mine.caps;
         setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
         leftGrasp = ((mine.caps >> GRASP_LEFT) & 1) === 1;
       }
@@ -514,6 +522,9 @@
         if (cut) cloneCapsHeld = clone; // shown with the cut
         else showCloneCaps(clone);
       }
+    },
+    eyes(msg) {
+      Sight.onEyes(sightState, msg.eyes, performance.now());
     },
     struck(msg) {
       const sid = Cut.answered(replies), c = cutFor(sid);
@@ -548,6 +559,7 @@
       for (const [key, value] of msg.values) {
         if (key.startsWith("move.")) Move.applyTuning(key.slice(5), value / 1000);
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
+        else if (key.startsWith("sight.")) sight[key.slice(6)] = value / 1000;
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
         else if (key === "strike.charge_ms") charging.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
@@ -1321,8 +1333,9 @@
   const viewSize = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight) });
 
   // Draws the HUD over this frame (viewProj: the camera's, for a view of
-  // `size`, from viewSize).
-  function drawHud(now, posed, viewProj, size) {
+  // `size`, from viewSize; `blind`: Sight.frame's, the path fading where the
+  // player cannot see; the HUD itself is never murked).
+  function drawHud(now, posed, viewProj, size, blind) {
     const dpr = window.devicePixelRatio || 1;
     const { width, height } = size;
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
@@ -1334,10 +1347,13 @@
     }
     hud.setTransform(dpr, 0, 0, dpr, 0, 0);
     const { samples } = aim;
-    const points = samples ? Hud.reticle(samples, viewProj, width, height) : [];
+    const seeAt = blind ? (p) => 1 - Sight.murkAt(blind, p) : null;
+    const points = samples ? Hud.reticle(samples, viewProj, width, height, seeAt) : [];
     const reach = !!aim.contact;
     const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
-    const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE)) : [];
+    if (contact && seeAt) contact.see = seeAt(aim.contact);
+    const eyes = cloneCaps && { left: Sight.status(sightState, CLONE, cloneCaps.caps, 0, now), right: Sight.status(sightState, CLONE, cloneCaps.caps, 1, now) };
+    const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE), eyes) : [];
     const charge = swing && swing.held ? Attack.charge(swing, now) : null;
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
@@ -1347,6 +1363,7 @@
       for (let k = 0; k < 3; k++) headAt[k] = s.base[k] + (s.tip[k] - s.base[k]) * f;
       const at = Hud.project(headAt, viewProj, width, height), r = Hud.discRadius(headAt, aim.head.radius, viewProj, width, height);
       head = at && r > 0 ? { x: at.x, y: at.y, r } : null;
+      if (head && seeAt) head.see = seeAt(headAt);
     }
     const hint = Rack.hint(swapTarget);
     const error = swapError && now < swapError.until ? swapError.text : null;
@@ -1482,6 +1499,10 @@
     Rig.clearBreaks(cloneBreak);
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true; // drawn whole again this frame
+    // and both bodies see again, with no murk left over (the server's caps
+    // and eyes frames confirm it)
+    Sight.clear(sightState);
+    playerCaps = null;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -1551,6 +1572,8 @@
       if (!(net && net.send("reset"))) Panel.error(panel, "not connected: nothing was reset");
       else resetHere();
     }
+    const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
+    if (eyeAsked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click
     if (modelsDirty) buildModels();
@@ -1789,6 +1812,14 @@
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
     const viewM = view(eye);
     const reach = !!aim.contact;
+    // what the player cannot see: the blind side of the plane through the
+    // eye along the camera in first person (its edge the screen's centre
+    // line), else through the head along the way the head faces
+    const firstPerson = !Input.over(input) && !input.third;
+    const headBone = !firstPerson && posed && head >= 0 ? 16 * head : -1;
+    const blind = headBone >= 0
+      ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), Array.from(posed.bones.subarray(headBone + 12, headBone + 15)))
+      : Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.viewPlane(eye, input.yaw), eye.slice());
     if (Input.over(input)) {
       const viewProj = Mat.multiply(proj, viewM);
       overInvViewProj = Mat.invert(viewProj);
@@ -1797,14 +1828,14 @@
       // would meet that body, dim when it cannot reach
       const tint = Overhead.hoverTint(hover, aim.met, aim.close);
       const tinted = tint && bodies.find((b) => b.id === tint.body);
-      if (tinted) tinted.tint = tint;
+      if (tinted) tinted.tint = blind ? { ...tint, amount: tint.amount * (1 - Sight.murkAt(blind, hover.centre)) } : tint;
     }
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35,
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind,
     });
-    drawHud(now, posed, Mat.multiply(proj, viewM), size);
+    drawHud(now, posed, Mat.multiply(proj, viewM), size, blind);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
