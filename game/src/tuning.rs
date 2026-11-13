@@ -60,7 +60,7 @@ pub const KNOBS: &[Knob] = &[
     // crush; crushed tissue bursts at burst thousandths of its threshold;
     // the momentum reaching skin or fat that bruises it to level 1, 2, 3
     knob("blunt.split", 30000, 0, 100000),
-    knob("blunt.burst", 2500, 0, 100000),
+    knob("blunt.burst", 2750, 0, 100000),
     knob("blunt.skin_cost", 300, 0, 10000),
     knob("blunt.bruise_1", 80000, 0, 100000000),
     knob("blunt.bruise_2", 560000, 0, 100000000),
@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(get("strike.thrust_cos"), 820);
         assert_eq!(get("strike.pierce_cost"), 500);
         assert_eq!(get("blunt.split"), 30000);
-        assert_eq!(get("blunt.burst"), 2500);
+        assert_eq!(get("blunt.burst"), 2750);
         assert_eq!(get("blunt.skin_cost"), 300);
         assert_eq!(get("blunt.bruise_1"), 80000);
         assert_eq!(get("blunt.bruise_2"), 560000);

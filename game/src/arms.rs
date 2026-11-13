@@ -57,7 +57,7 @@ const ATTACKS: [(&str, &str, Attack); 12] = [
     ("mace", "light", attack(140, 260, 180, 340)),
     ("mace", "heavy", attack(700, 520, 220, 600)),
     ("morning-star", "light", attack(160, 300, 190, 380)),
-    ("morning-star", "heavy", attack(680, 580, 230, 660)),
+    ("morning-star", "heavy", attack(640, 580, 230, 660)),
     ("gloves", "light", attack(40, 100, 120, 160)),
     ("gloves", "heavy", attack(160, 220, 140, 260)),
 ];
@@ -131,7 +131,10 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 700,
                 1,
-                vec![zone(0, 520, Blunt, 12, 1900), zone(520, 700, Blunt, 45, 1900)],
+                vec![
+                    zone(0, 520, Blunt, 12, 1900),
+                    zone(520, 700, Blunt, 45, 1700),
+                ],
             ),
         ),
         (
@@ -143,8 +146,8 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 vec![
                     zone(0, 660, Blunt, 12, 1900),
                     Zone {
-                        spikes: 4,
-                        ..zone(660, 850, Blunt, 50, 1900)
+                        spikes: 3,
+                        ..zone(660, 850, Blunt, 50, 1850)
                     },
                 ],
             ),
@@ -355,7 +358,7 @@ mod tests {
             ("to_mm", Json::Int(700)),
             ("contact", Json::Str("blunt".into())),
             ("half_thickness_mm", Json::Int(45)),
-            ("contact_area", Json::Int(1900)),
+            ("contact_area", Json::Int(1700)),
             ("pointed", Json::Bool(false)),
             ("soft", Json::Bool(false)),
             ("spikes", Json::Int(0)),
@@ -411,7 +414,7 @@ mod tests {
             assert!(get("dagger").zones[0].pointed);
             assert_eq!(get("dagger").zones[0].contact, Contact::Edged);
             let star = get("morning-star");
-            assert_eq!(star.zone_at(700).unwrap().spikes, 4);
+            assert_eq!(star.zone_at(700).unwrap().spikes, 3);
             assert_eq!(star.zone_at(659).unwrap().spikes, 0);
             let mace = get("mace");
             assert_eq!(mace.zone_at(520).unwrap().half_thickness_mm, 45);
@@ -492,6 +495,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 20);
+        assert_eq!(FORMAT_VERSION, 21);
     }
 }

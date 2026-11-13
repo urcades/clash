@@ -9457,7 +9457,7 @@ mod apply_tests {
     /// The mace's heavy click on every row of the raised upper arm and
     /// forearm: (part, row, bruise level, break level of that part, freed
     /// anything).
-    fn mace_click_along_the_arm(roll: i32) -> Vec<(PartIx, i16, u8, u8, bool)> {
+    fn click_along_the_arm(weapon: &str, roll: i32) -> Vec<(PartIx, i16, u8, u8, bool)> {
         let db0 = arena();
         let placed = db0.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
         let mut out = Vec::new();
@@ -9471,15 +9471,15 @@ mod apply_tests {
             rows.dedup();
             for y in rows {
                 let site = row_centre(&placed, part, Some(y)).1;
-                let h = hit("mace", roll, &|db: &Db<Arena>| {
-                    let w = weapon_row(db, "mace");
+                let h = hit(weapon, roll, &|db: &Db<Arena>| {
+                    let w = weapon_row(db, weapon);
                     let along = f64::from(w.zones[1].from_mm + w.zones[1].to_mm) / 2.0;
                     swing_at(
                         db,
                         &spread_pose(),
                         part,
                         site,
-                        "mace",
+                        weapon,
                         along,
                         [0.0, 0.0, 1.0],
                         [0.0, -1.0, 0.0],
@@ -9492,23 +9492,37 @@ mod apply_tests {
                     y,
                     h.bruise(part),
                     h.level(part, 0),
-                    !h.pieces.is_empty(),
+                    // freed: a piece holding voxels of the struck limb
+                    // (skin flaps a spike tears off the torso are gore)
+                    h.pieces.iter().any(|(_, _, v)| {
+                        v.keys().any(|k| {
+                            matches!(k.part, UPPER_LEFT_ARM | LOWER_LEFT_ARM | LEFT_HAND)
+                                || k.part == crate::anatomy::LEFT_FINGERS
+                        })
+                    }),
                 ));
             }
         }
         out
     }
 
-    /// A heavy click of the mace frees nothing wherever it lands on the
-    /// arm (upper arm and forearm, every row, rolls 850 and 1150).
+    /// A single heavy click of the mace, or of the morning star, frees no
+    /// voxel of the limb wherever it lands on the arm (upper arm and
+    /// forearm, every row, rolls 850 and 1150). (Ruling Q22: flaps of
+    /// torso skin a spike tears off do not count.)
     #[test]
     fn a_mace_click_frees_nothing_anywhere_on_the_arm() {
-        for roll in [850, 1150] {
-            let freed: Vec<_> = mace_click_along_the_arm(roll)
+        for (weapon, roll) in [
+            ("mace", 850),
+            ("mace", 1150),
+            ("morning-star", 850),
+            ("morning-star", 1150),
+        ] {
+            let freed: Vec<_> = click_along_the_arm(weapon, roll)
                 .into_iter()
                 .filter(|r| r.4)
                 .collect();
-            assert!(freed.is_empty(), "roll {roll}: {freed:?}");
+            assert!(freed.is_empty(), "{weapon} roll {roll}: {freed:?}");
         }
     }
 
@@ -9523,7 +9537,7 @@ mod apply_tests {
         println!("|---|---|---|---|---|");
         let all: Vec<_> = ROLLS_5
             .iter()
-            .map(|&r| mace_click_along_the_arm(r))
+            .map(|&r| click_along_the_arm("mace", r))
             .collect();
         for i in 0..all[0].len() {
             let (part, y, ..) = all[0][i];
@@ -9669,7 +9683,6 @@ mod apply_tests {
     /// forearm, does not break the bone at the first blow, has broken it
     /// fully by the fourth, and frees nothing through the sixth.
     #[test]
-    #[ignore = "waits on a ruling: under the present rules a click breaks the bone at the first blow or never (see the Task 5 report)"]
     fn repeated_clicks_break_the_arm() {
         for spot in [Spot::UpperArm, Spot::Forearm] {
             let got = repeated("mace", "heavy", 0, spot, 1000, 6);
