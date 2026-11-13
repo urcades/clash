@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
-use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow};
+use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow, is_loose};
 use crate::wire::{self, ClientMsg};
 use crate::{anatomy, arms, bodies, caps, strike, tuning};
 
@@ -111,7 +111,7 @@ fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut lines = Vec::new();
     for body in r.bodies.iter() {
         let (body, _) = body?;
-        if r.pieces.get(&body)?.is_some() {
+        if is_loose(body) {
             continue;
         }
         let (parts, held) = caps::read(r, body)?;
@@ -136,8 +136,6 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let parts_sub = r.part_works.subscribe();
         let pieces_sub = r.pieces.subscribe();
         let wounds_sub = r.wounds.subscribe();
-        // the caps frame leaves out loose bodies, so it changes with them
-        let loose_sub = r.pieces.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -148,7 +146,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         }
         Ok((
             (
-                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, loose_sub,
+                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -159,7 +157,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         ))
     });
     let (
-        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, loose_sub),
+        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub),
         knobs,
         arms_json,
         by_body,
@@ -262,9 +260,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     }
     {
         // The caps frame carries `part_works` and `caps` for every body
-        // that is not loose. It waits on `caps` and, at each wake-up, also
-        // takes what `part_works` and `pieces` have queued, so a change to
-        // either alone goes out within POLL.
+        // that is not loose (`schema::is_loose`, by id, so a body never
+        // turns loose). It waits on `caps` and, at each wake-up, also takes
+        // what `part_works` has queued, so a change to it alone goes out
+        // within POLL.
         // A frame goes out only when it differs from the last one sent on
         // this connection, so a commit seen on both subscriptions, or one
         // that moves the views but not what the frame shows, sends nothing
@@ -278,13 +277,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err(_) => break,
                 };
                 loop {
-                    match (
-                        caps_sub.try_recv(),
-                        parts_sub.try_recv(),
-                        loose_sub.try_recv(),
-                    ) {
-                        (Ok(None), Ok(None), Ok(None)) => break,
-                        (Ok(_), Ok(_), Ok(_)) => woke = true,
+                    match (caps_sub.try_recv(), parts_sub.try_recv()) {
+                        (Ok(None), Ok(None)) => break,
+                        (Ok(_), Ok(_)) => woke = true,
                         _ => return,
                     }
                 }

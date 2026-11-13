@@ -56,10 +56,10 @@ pub const KNOBS: &[Knob] = &[
     // its 26; a loose group smaller than crumb_max voxels is only crumbs
     knob("sever.bridge_min", 3000, 0, 7000),
     knob("sever.crumb_max", 6000, 0, 1000000),
-    // a new piece's start: the blade's velocity × fling × the share of the
-    // starting momentum left, plus a push away from the body, held to
-    // max_speed (mm/s)
-    knob("sever.fling", 1000, 0, 10000),
+    // a new piece's start: along the blade, fling mm/s per unit of the
+    // momentum the blade kept past the body, plus a push away from the
+    // body, held to max_speed (mm/s)
+    knob("sever.fling", 5000, 0, 100000),
     knob("sever.push_mm_s", 600000, 0, 10000000),
     knob("sever.max_speed_mm_s", 9000000, 0, 100000000),
     // the most open wounds one body keeps
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(get("strike.charge_gain"), 1500);
         assert_eq!(get("strike.charge_quicken"), 250);
         assert_eq!(get("sever.max_pieces"), 64000);
-        assert_eq!(get("sever.fling"), 1000);
+        assert_eq!(get("sever.fling"), 5000);
         assert_eq!(get("sever.push_mm_s"), 600000);
         assert_eq!(get("sever.max_speed_mm_s"), 9000000);
         assert_eq!(get("blood.max_wounds"), 16000);

@@ -1030,48 +1030,32 @@ fn caps_go_out_only_when_they_change() {
     assert_eq!(caps_frames_until_quiet(&mut c), 1);
 }
 
-/// A body that becomes loose leaves the caps frame even when no
-/// capability view moves: the forwarder also wakes on `pieces`.
+/// A loose body is told by its id alone: one from 1000 up is never in the
+/// caps frame, even with signal rows, while any other body is.
 #[test]
-fn a_body_turned_loose_leaves_the_caps_frame() {
+fn a_loose_id_is_never_in_the_caps_frame() {
     let db = spawned();
     let addr = start(db.clone());
     let mut c = Client::connect(addr);
     initial(&mut c);
-    db.write(|tx| {
-        tx.bodies.upsert(
-            3,
-            schema::BodyRow {
-                name: "third".into(),
-                root: 0,
-            },
-        )?;
-        tx.signal.upsert((3, LOWER_LEFT_ARM), true)
-    })
-    .unwrap();
+    let body = |id: u32| {
+        db.write(|tx| {
+            tx.bodies.upsert(
+                id,
+                schema::BodyRow {
+                    name: "other".into(),
+                    root: 0,
+                },
+            )?;
+            tx.signal.upsert((id, LOWER_LEFT_ARM), true)
+        })
+        .unwrap()
+    };
+    body(1000);
+    assert!(c.quiet(), "a loose body moves no capability view");
+    body(3);
     let f = c.text();
     assert_eq!(f, format!("{FULLY_CAPABLE}3 {} 0\n", 1 << LOWER_LEFT_ARM));
-    db.write(|tx| {
-        tx.pieces.upsert(
-            3,
-            schema::PieceRow {
-                kind: schema::Kind::Piece,
-                origin: 2,
-                born_ms: 0,
-                item: String::new(),
-                frozen: vec![],
-                vel: [0; 6],
-                at: [0, 0, 0, 0, 0, 0, 10000],
-                rested: true,
-            },
-        )
-    })
-    .unwrap();
-    let frames = frames_until(&mut c, is_caps);
-    assert!(
-        matches!(frames.last(), Some(Frame::Text(t)) if t == FULLY_CAPABLE),
-        "{frames:?}"
-    );
 }
 
 #[test]

@@ -14,6 +14,14 @@ pub type PartIx = u8; // index into anatomy::PARTS
 /// (1 player, 2 clone, 100 is the browser's own sword body).
 pub const FIRST_PIECE: BodyId = 1000;
 
+/// Is body `id` loose (a piece or an item, made by the server)? Decided by
+/// id alone, so the capability views can tell too: ids below
+/// `FIRST_PIECE` are only ever the two spawned bodies (and the browser's
+/// own sword body, which is never stored).
+pub fn is_loose(id: BodyId) -> bool {
+    id >= FIRST_PIECE
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub enum Tissue {
@@ -263,7 +271,7 @@ fn is_organ(t: Tissue) -> bool {
 /// added), and capabilities count their conditions that hold rather
 /// than trusting that each condition has a row.
 ///
-/// Loose bodies (ids from `FIRST_PIECE`) have no capabilities: their
+/// Loose bodies ([`is_loose`]) have no capabilities: their
 /// intact counts are left out, so with no spawn counts and no signal they
 /// have no rows here at all.
 fn declare_caps(b: &mut ArenaBuilder) {
@@ -276,7 +284,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| -BONE_KEEP_PM * i64::from(*n));
     let bone_left = b
         .intact
-        .filter(|k, _| k.2 == Tissue::Bone && k.0 < FIRST_PIECE)
+        .filter(|k, _| k.2 == Tissue::Bone && !is_loose(k.0))
         .key_by_with(|k, _| (k.0, k.1))
         .map(|n| 1000 * n);
     b.bone_ok
@@ -302,7 +310,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|_| 0i64);
     let organ_left = b
         .intact
-        .filter(|k, _| is_organ(k.2) && k.0 < FIRST_PIECE)
+        .filter(|k, _| is_organ(k.2) && !is_loose(k.0))
         .key_by_with(|k, _| (k.0, k.2))
         .map(|n| *n);
     b.organs.define(&organ_spawned.concat(&organ_left).sum());
@@ -315,7 +323,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| -BRAIN_KEEP_PM * i64::from(*n));
     let brain_left = b
         .intact
-        .filter(|k, _| k.2 == Tissue::Brain && k.0 < FIRST_PIECE)
+        .filter(|k, _| k.2 == Tissue::Brain && !is_loose(k.0))
         .key_by_with(|k, _| k.0)
         .map(|n| 1000 * n);
     b.brain_half

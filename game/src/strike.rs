@@ -982,6 +982,19 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     made: &made,
                 };
                 cut.record_wounds(&mut ledger, &tx.read(), &opened, blade, now_ms)?;
+                // a stored piece that was cut lies where the strike saw it
+                // and may topple: the browser reports its rest again
+                if origin.anchor == Anchor::Largest
+                    && let Some(row) = tx.pieces.get(body)?
+                {
+                    let row = PieceRow {
+                        at: origin.at,
+                        vel: [0; 6],
+                        rested: false,
+                        ..row
+                    };
+                    tx.pieces.upsert(*body, row)?;
+                }
                 pieces.extend(made);
                 split.kept
             } else {
@@ -995,7 +1008,16 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 write_signal(tx, *body, signal_of(&kept))?;
             }
         }
-        let evicted = limit_pieces(tx, sever_knobs.max_pieces, now_ms, &pieces)?;
+        // pieces evicted here take their voxels with them; those are not
+        // counted in `removed`, which is what this strike's blade and walk
+        // took
+        let spared: Vec<BodyId> = req
+            .targets
+            .iter()
+            .map(|t| t.body)
+            .chain(pieces.iter().map(|(id, _)| *id))
+            .collect();
+        let evicted = limit_pieces(tx, sever_knobs.max_pieces, &spared, pieces.len())?;
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
             ledger.forget(*id);
@@ -1078,7 +1100,7 @@ impl SeverKnobs {
 }
 
 /// The fastest a new piece spins, mrad/s.
-const MAX_SPIN_MRAD_S: f64 = 20_000.0;
+const MAX_SPIN_MRAD_S: f64 = 25_000.0;
 /// The least half-extent a piece's spin is figured over, mm.
 const MIN_SPIN_RADIUS_MM: f64 = 100.0;
 
@@ -1125,19 +1147,15 @@ impl Freed<'_> {
                 .collect()
         };
         let rest = world_of(&split.kept);
-        // the blade's speed where it met this body, and the share of the
-        // starting momentum it still had when it left (none if it stopped)
-        let (share, interval) = match outcome.per_body.iter().position(|e| e.0 == self.body) {
+        // the momentum the blade still had when it last met this body
+        // (none if it stopped inside), and where it first met it
+        let (left, interval) = match outcome.per_body.iter().position(|e| e.0 == self.body) {
             Some(at) => {
                 let (_, left_pm, stopped) = outcome.per_body[at];
-                let share = if stopped || outcome.start_pm <= 0 {
-                    0.0
-                } else {
-                    left_pm as f64 / outcome.start_pm as f64
-                };
-                (share, outcome.met_in[at])
+                let left = if stopped { 0 } else { left_pm.max(0) / 1000 };
+                (left, outcome.met_in[at])
             }
-            None => (0.0, 0),
+            None => (0, 0),
         };
         let blade = blade_velocity(&req.path, req.span_ms, interval);
 
@@ -1170,7 +1188,7 @@ impl Freed<'_> {
                     root,
                 },
             )?;
-            let vel = start_velocity(blade, share, &world_of(group), &rest, knobs);
+            let vel = start_velocity(blade, left, &world_of(group), &rest, knobs);
             tx.pieces.upsert(
                 id,
                 PieceRow {
@@ -1295,34 +1313,33 @@ fn length(v: V3) -> f64 {
 
 /// A new piece's velocity, world frame: mm/s x y z, then mrad/s x y z.
 ///
-/// Linear: `blade × fling × share + outward × push`, its length held to
-/// `max_speed`, where `outward` is the unit vector from the centroid of
-/// what the body kept (`rest`) to the piece's. Angular: about the
-/// horizontal axis perpendicular to the linear velocity, `|lin| /
-/// max(half-extent, 100 mm)` rad/s as mrad/s, held to 20000.
-fn start_velocity(
-    blade: V3,
-    share: f64,
-    piece: &[V3],
-    rest: &[V3],
-    knobs: &SeverKnobs,
-) -> [i32; 6] {
+/// Linear: `d × left × fling + outward × push`, its length held to
+/// `max_speed`, where `d` is the direction of `blade` (the blade's
+/// velocity where it first met the body; `outward` when it has none),
+/// `left` the momentum the blade kept past the body in whole units (0 if
+/// it stopped inside), `fling` mm/s per unit, and `outward` the unit
+/// vector from the centroid of what the body kept (`rest`) to the
+/// piece's. So the severity of the blow, not the blade's speed, decides
+/// how far a piece flies; a cut that only just gets through lets it drop.
+///
+/// Angular: `0.5 × |lin| / max(half-extent, 100 mm)` rad/s as mrad/s,
+/// held to 25000, about `outward × d` (a chop tips the piece over), or
+/// `up × d` when those are parallel, or x.
+fn start_velocity(blade: V3, left: i64, piece: &[V3], rest: &[V3], knobs: &SeverKnobs) -> [i32; 6] {
+    let unit = |v: V3| {
+        let len = length(v);
+        (len > 1e-9 && len.is_finite()).then(|| v.map(|c| c / len))
+    };
     let fling = knobs.fling as f64 / 1000.0;
     let push = knobs.push_mm_s as f64 / 1000.0;
     let most = knobs.max_speed_mm_s.max(0) as f64 / 1000.0;
     let outward = match (centroid(piece), centroid(rest)) {
-        (Some(p), Some(r)) => {
-            let d = [p[0] - r[0], p[1] - r[1], p[2] - r[2]];
-            let len = length(d);
-            if len > 0.0 {
-                d.map(|c| c / len)
-            } else {
-                [0.0; 3]
-            }
-        }
+        (Some(p), Some(r)) => unit([p[0] - r[0], p[1] - r[1], p[2] - r[2]]).unwrap_or([0.0; 3]),
         _ => [0.0; 3],
     };
-    let mut lin = [0, 1, 2].map(|i| blade[i] * fling * share + outward[i] * push);
+    let d = unit(blade).unwrap_or(outward);
+    let fly = left as f64 * fling;
+    let mut lin = [0, 1, 2].map(|i| d[i] * fly + outward[i] * push);
     let speed = length(lin);
     if speed > most {
         lin = lin.map(|c| c * most / speed);
@@ -1336,15 +1353,18 @@ fn start_velocity(
             (hi - lo + f64::from(VOXEL_MM)) / 2.0
         })
         .fold(0.0, f64::max);
-    let spin = (speed / half.max(MIN_SPIN_RADIUS_MM) * 1000.0).min(MAX_SPIN_MRAD_S);
-    // up × lin: horizontal, perpendicular to lin
-    let axis = [lin[2], 0.0, -lin[0]];
-    let axis_len = length(axis);
-    let ang = if axis_len > 0.0 {
-        axis.map(|c| c / axis_len * spin)
-    } else {
-        [0.0; 3]
+    let spin = (0.5 * speed / half.max(MIN_SPIN_RADIUS_MM) * 1000.0).min(MAX_SPIN_MRAD_S);
+    let cross = |a: V3, b: V3| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
     };
+    let axis = unit(cross(outward, d))
+        .or_else(|| unit(cross([0.0, 1.0, 0.0], d)))
+        .unwrap_or([1.0, 0.0, 0.0]);
+    let ang = axis.map(|c| c * spin);
     let int = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
     [
         int(lin[0]),
@@ -1357,42 +1377,39 @@ fn start_velocity(
 }
 
 /// Hold the arena to `max` loose pieces: remove the oldest resting pieces
-/// first, then the oldest of the rest (by `born_ms`, then id). `made` are
-/// the pieces this transaction has just written, with their voxels (they
-/// are not committed yet, so they are removed by key). Items do not count.
-/// Returns the ids removed.
+/// first, then the oldest of the rest (by `born_ms`, then id), but never
+/// one in `spared` (this strike's targets and the pieces it made). When
+/// only spared pieces are left the arena keeps more than `max` for now.
+/// `made` is how many pieces this transaction has just written (they are
+/// not committed, so the read below does not see them). Items do not
+/// count. Returns the ids removed.
 fn limit_pieces(
     tx: &mut ArenaWrite<'_>,
     max: usize,
-    now_ms: u64,
-    made: &[(BodyId, Vec<VoxelKey>)],
+    spared: &[BodyId],
+    made: usize,
 ) -> fold3::Result<Vec<BodyId>> {
     let r = tx.read();
-    // (resting first, born, id)
-    let mut all: Vec<(bool, u64, BodyId)> = Vec::new();
+    let mut total = made;
+    // (moving, born, id): resting first
+    let mut candidates: Vec<(bool, u64, BodyId)> = Vec::new();
     for row in r.pieces.iter() {
         let (id, p) = row?;
-        if p.kind == Kind::Piece {
-            all.push((!p.rested, p.born_ms, id));
+        if p.kind != Kind::Piece {
+            continue;
+        }
+        total += 1;
+        if !spared.contains(&id) {
+            candidates.push((!p.rested, p.born_ms, id));
         }
     }
-    all.extend(made.iter().map(|(id, _)| (true, now_ms, *id)));
-    if all.len() <= max {
+    if total <= max {
         return Ok(Vec::new());
     }
-    all.sort();
-    let evicted: Vec<BodyId> = all[..all.len() - max].iter().map(|e| e.2).collect();
+    candidates.sort();
+    let evicted: Vec<BodyId> = candidates.iter().take(total - max).map(|c| c.2).collect();
     for &id in &evicted {
-        match made.iter().find(|(m, _)| *m == id) {
-            Some((_, keys)) => {
-                for k in keys {
-                    tx.voxels.remove(k)?;
-                }
-                tx.bodies.remove(&id)?;
-                tx.pieces.remove(&id)?;
-            }
-            None => bodies::remove_piece(tx, id)?,
-        }
+        bodies::remove_piece(tx, id)?;
     }
     Ok(evicted)
 }
@@ -4989,15 +5006,14 @@ mod apply_tests {
         println!("charged {full:?} vel {fast:?} |v| {:.0}", speed(&fast));
         assert!(speed(&fast) > speed(&slow), "{slow:?} {fast:?}");
         assert!(speed(&fast) <= MAX_SPEED && speed(&slow) <= MAX_SPEED);
-        // spin is about a horizontal axis, within its cap
+        // it spins, within its cap
         for v in [slow, fast] {
-            assert_eq!(v[4], 0, "{v:?}");
             let spin = v[3..]
                 .iter()
                 .map(|&w| f64::from(w).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            assert!(spin > 0.0 && spin <= 20000.5, "{v:?}");
+            assert!(spin > 0.0 && spin <= 25000.5, "{v:?}");
         }
     }
 
@@ -5026,7 +5042,10 @@ mod apply_tests {
         let db = arena();
         let first = sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
         assert_eq!(first.pieces, vec![PIECE]);
+        // it came to rest, still moving a little as far as its row says
+        bodies::set_rest(&db, PIECE, [0, 0, 0, 0, 0, 0, 10000]).unwrap();
         let parent = pieces_rows(&db)[0].1.clone();
+        assert!(parent.rested && parent.vel != [0; 6]);
         let before = voxels_of(&db, PIECE).len();
         // the piece has flown 3000 mm along +x; the sweep across the hand
         // goes with it
@@ -5055,6 +5074,15 @@ mod apply_tests {
         assert_eq!(s.pieces, vec![PIECE + 1], "{s:?}");
         let rows = pieces_rows(&db);
         assert_eq!(rows.len(), 2);
+        // what the piece kept lies where the strike saw it, still, and may
+        // topple: it is no longer at rest
+        let kept_row = &rows[0].1;
+        assert_eq!((kept_row.at, kept_row.vel), (away, [0; 6]));
+        assert!(!kept_row.rested);
+        assert_eq!(
+            (kept_row.born_ms, &kept_row.frozen),
+            (parent.born_ms, &parent.frozen)
+        );
         let (id, row) = &rows[1];
         assert_eq!(*id, PIECE + 1);
         assert_eq!(row.origin, PIECE);
@@ -5280,6 +5308,199 @@ mod apply_tests {
         let db = arena();
         apply(&db, &miss(), T0, 1000).unwrap();
         db.read(|r| assert_eq!(r.wounds.len().unwrap(), 0));
+    }
+
+    // -- the piece limit spares this strike's bodies ------------------------
+
+    /// The forearm piece cut again across the hand, sent 3000 mm along +x.
+    fn cut_the_piece_again(db: &Db<Arena>, at_ms: u64) -> Struck {
+        let (_, path) = row_sweep(
+            &arena(),
+            &clone_pose(),
+            LEFT_HAND,
+            between(LEFT_HAND, LEFT_FINGERS),
+        );
+        let away = [3000, 0, 0, 0, 0, 0, 10000];
+        let shifted: Vec<Sample> = path
+            .iter()
+            .map(|s| Sample {
+                base: [s.base[0] + 3000.0, s.base[1], s.base[2]],
+                tip: [s.tip[0] + 3000.0, s.tip[1], s.tip[2]],
+            })
+            .collect();
+        let req = Request {
+            targets: vec![Target {
+                body: PIECE,
+                at: Placement::Rigid(away),
+            }],
+            ..heavy(shifted)
+        };
+        apply(db, &req, at_ms, 1000).unwrap()
+    }
+
+    /// With room for one piece, cutting the one there is (resting, so the
+    /// first to go) keeps both it and what came off it: a target of the
+    /// strike is never evicted. Nothing is lost.
+    #[test]
+    fn the_limit_does_not_evict_a_target() {
+        let db = arena();
+        sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
+        bodies::set_rest(&db, PIECE, [0, 0, 0, 0, 0, 0, 10000]).unwrap();
+        tuning::set(&db, "sever.max_pieces", 1000).unwrap();
+        let before = voxels_of(&db, PIECE).len();
+        let s = cut_the_piece_again(&db, T0 + 2000);
+        assert_eq!(s.pieces, vec![PIECE + 1], "{s:?}");
+        let ids: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [PIECE, PIECE + 1]);
+        let (kept, cut) = (voxels_of(&db, PIECE).len(), voxels_of(&db, PIECE + 1).len());
+        assert_eq!(kept + cut + s.removed as usize, before);
+        // the next piece made elsewhere spares neither: both go, to make
+        // room for it
+        let c = sever(
+            &db,
+            LOWER_RIGHT_ARM,
+            between(LOWER_RIGHT_ARM, RIGHT_HAND),
+            0,
+            T0 + 4000,
+        );
+        assert_eq!(c.pieces, vec![PIECE + 2]);
+        let ids: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [PIECE + 2]);
+    }
+
+    /// With room for none, the piece a strike makes is kept all the same:
+    /// a strike never evicts its own pieces. Nothing is lost.
+    #[test]
+    fn the_limit_does_not_evict_a_new_piece() {
+        let db = arena();
+        tuning::set(&db, "sever.max_pieces", 0).unwrap();
+        let s = sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
+        assert_eq!(s.pieces, vec![PIECE], "{s:?}");
+        assert_eq!(pieces_rows(&db).len(), 1);
+        let (clone, piece) = (voxels_of(&db, CLONE).len(), voxels_of(&db, PIECE).len());
+        assert!(piece > 0);
+        assert_eq!(clone + piece + s.removed as usize, BODY_VOXELS);
+    }
+
+    // -- how far a piece is flung ------------------------------------------
+
+    fn lin_speed(v: &[i32; 6]) -> f64 {
+        speed(v)
+    }
+
+    /// A realistic swing through `part`'s row at body height `y_mm`: the
+    /// tip moving `TIP_MM_S`, the span set to match, the speed sent as
+    /// that.
+    fn realistic(db: &Db<Arena>, part: PartIx, y_mm: i32, attack: &str, charge: i32) -> Request {
+        const TIP_MM_S: f64 = 12_000.0;
+        let (_, path) = row_sweep(db, &clone_pose(), part, y_mm);
+        let (a, b) = (path[0].tip, path[path.len() - 1].tip);
+        let travel = (0..3).map(|i| (b[i] - a[i]).powi(2)).sum::<f32>().sqrt();
+        let span_ms = (f64::from(travel) / TIP_MM_S * 1000.0).round().max(1.0) as i32;
+        Request {
+            attack: attack.into(),
+            speed_mm_s: TIP_MM_S as i32,
+            charge_pm: charge,
+            span_ms,
+            ..heavy(path)
+        }
+    }
+
+    /// The starting velocity of the piece one strike frees on a fresh
+    /// arena, with the reply; `None` when it frees nothing.
+    fn fling(req: &Request) -> (Struck, Option<[i32; 6]>) {
+        let db = arena();
+        let s = apply(&db, req, T0, 1000).unwrap();
+        let vel = s.pieces.first().map(|_| pieces_rows(&db)[0].1.vel);
+        (s, vel)
+    }
+
+    /// Severity decides the flight: on a realistic swing a fully charged
+    /// heavy flings the forearm at least 1.8 times as fast as a click,
+    /// neither held to the cap. Prints the numbers for the forearm and the
+    /// neck (`--nocapture`).
+    #[test]
+    fn severity_decides_how_far_a_piece_flies() {
+        let db = arena();
+        let mut forearm = Vec::new();
+        for (name, part, y) in [
+            ("forearm", LOWER_LEFT_ARM, forearm_mid()),
+            ("neck", NECK, between(NECK, HEAD)),
+        ] {
+            for attack in ["light", "heavy"] {
+                for charge in [0, 1000] {
+                    let (s, vel) = fling(&realistic(&db, part, y, attack, charge));
+                    let v = vel.map_or(0.0, |v| lin_speed(&v));
+                    println!(
+                        "{name} {attack} charge {charge}: momentum {} absorbed {} \
+                         pieces {:?} |lin| {v:.0} mm/s vel {vel:?}",
+                        s.momentum, s.absorbed, s.pieces
+                    );
+                    if name == "forearm" && attack == "heavy" {
+                        forearm.push(v);
+                    }
+                }
+            }
+        }
+        let (click, full) = (forearm[0], forearm[1]);
+        assert!(click > 0.0 && full >= 1.8 * click, "{click} {full}");
+        assert!(full < MAX_SPEED - 1.0, "not held to the cap: {full}");
+    }
+
+    /// A blow that only just gets through lets the piece drop: below
+    /// 1.2 m/s. Found by raising `strike.cut_cost` until a heavy click
+    /// barely gets through the forearm (the edge not stopped, momentum left
+    /// above `strike.floor`) and frees it.
+    #[test]
+    fn a_cut_that_only_just_gets_through_lets_it_drop() {
+        let db = arena();
+        let req = realistic(&db, LOWER_LEFT_ARM, forearm_mid(), "heavy", 0);
+        let severs = |cost: i64| {
+            let db = arena();
+            tuning::set(&db, "strike.cut_cost", cost).unwrap();
+            let s = apply(&db, &req, T0, 1000).unwrap();
+            // through: not stopped, and momentum left above the floor
+            (s.stopped_pm < 0 && s.momentum - s.absorbed >= 8)
+                .then_some(())
+                .and(s.pieces.first())
+                .map(|_| (s.momentum - s.absorbed, pieces_rows(&db)[0].1.vel))
+        };
+        // the dearest cut that still severs, by halving
+        let (mut lo, mut hi) = (60, 1000);
+        assert!(severs(lo).is_some() && severs(hi).is_none());
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if severs(mid).is_some() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (left, vel) = severs(lo).unwrap();
+        println!("just through: cut_cost {lo}, left {left}, vel {vel:?}");
+        assert!(lin_speed(&vel) < 1200.0, "{vel:?}");
+    }
+
+    /// A cut that stops inside the body frees nothing, or, if the walk
+    /// frees something anyway, gives it only the push away from the body.
+    /// Cuts made dear enough that a heavy click spends all its momentum in
+    /// the forearm (what is left falls under `strike.floor`, 8).
+    #[test]
+    fn a_cut_that_stops_inside_gives_only_the_push() {
+        let db = arena();
+        tuning::set(&db, "strike.cut_cost", 1000).unwrap();
+        let req = realistic(&db, LOWER_LEFT_ARM, forearm_mid(), "heavy", 0);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let vel = s.pieces.first().map(|_| pieces_rows(&db)[0].1.vel);
+        println!("stopped inside: {s:?} vel {vel:?}");
+        assert!(
+            s.stopped_pm >= 0 || s.momentum - s.absorbed < 8,
+            "the edge stops: {s:?}"
+        );
+        // the push, and at most what under the floor flings (8 × 5 mm/s)
+        if let Some(v) = vel {
+            assert!((lin_speed(&v) - 600.0).abs() <= 40.0, "{v:?}");
+        }
     }
 
     /// Release-mode timing of one `apply` severing the clone's forearm:
