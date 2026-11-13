@@ -46,31 +46,63 @@ window.Cut = (() => {
     return false;
   }
 
-  // The contact distance (metres) for the weapon row `weapon` and voxels of
-  // `voxelMm`: the server cuts a voxel when the blade, grown by its half
-  // thickness, meets the voxel's cube, so a centre as far as the grown
-  // cube's corner, (voxel / 2 + half thickness) × √3, may be cut. Each zone
-  // of the weapon has its own half thickness (`reachAt`): a weapon of one
-  // zone (the sword; a row without zones) has one reach, a number; one of
-  // several zones (the mace's haft and head) a reach profile, { zones: [{
-  // from, to (fractions of base→tip), r (metres) }], max, min }. Either is
-  // "a reach" to the functions here, the one reach for the contact test,
-  // the reveal queue, `nearby` and the preview, so they cannot disagree.
+  // "A reach": what the functions here test a weapon against a voxel with,
+  // the one reach for the contact test, the reveal queue, `nearby`, the
+  // contact span and the preview, so they cannot disagree. It is made by
+  // `reach` from the weapon row and the voxel size, in one of two forms.
+  //
+  // The broadsword's (one edged zone, not pointed; also a row without
+  // zones): a number, the contact distance (metres). The server cuts a voxel
+  // when the blade, grown by its half thickness, meets the voxel's cube, so
+  // a centre as far as the grown cube's corner, (voxel / 2 + half
+  // thickness) × √3, may be cut. With the sword's 2 mm that sphere is
+  // within a few mm of the cube, and its numbers are pinned (the sword does
+  // not change).
+  //
+  // Every other weapon's (the mace, the morning star, the spear, the
+  // dagger, the gloves): a box profile, the server's own test
+  // (strike.rs `meetings_in`). A voxel is met when the weapon segment base→
+  // tip meets the voxel's cube grown by voxel / 2 + a zone's half
+  // thickness, the cube axis-aligned in the voxel's bone frame: clipped
+  // against the cube grown by the thickest zone, the zone at the middle of
+  // that clip (along = t × length_mm, `zoneAt`) decides; a thinner zone
+  // must meet its own cube, and if the middle of that clip lies in another
+  // zone, that zone's own cube; a piercing zone (the spear's point, which
+  // only thrusts) must also have the voxel's centre within its grown half
+  // thickness of the segment. { box: true, lengthMm, zones: [{ fromMm, toMm,
+  // from, to (fractions of base→tip), g (the grown cube's half size,
+  // metres), r (its corner, g × √3: the bounding sphere every test culls
+  // with first), piercing }], grow (the thickest g), max (grow × √3), min
+  // (the least r), step (how far the weapon may move between tests: half a
+  // voxel, the server's instants) }.
   const reachOf = (half, voxelMm) => ((voxelMm / 2 + Math.max(0, Number(half) || 0)) * Math.sqrt(3)) / 1000;
   const zonesOf = (weapon) => (weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : null);
+  // Whether the row keeps the sword's sphere: one edged zone, not pointed
+  // nor soft, or no zones at all.
+  function sphereRow(weapon) {
+    const zones = zonesOf(weapon);
+    return !zones || (zones.length === 1 && zones[0].contact === "edged" && !zones[0].pointed && !zones[0].soft);
+  }
   function reach(weapon, voxelMm) {
     const zones = zonesOf(weapon);
-    if (!zones || zones.length === 1) return reachOf(weapon ? (zones ? zones[0] : weapon).half_thickness_mm : 0, voxelMm);
+    if (sphereRow(weapon)) return reachOf(weapon ? (zones ? zones[0] : weapon).half_thickness_mm : 0, voxelMm);
     const len = Number(weapon.length_mm ?? weapon.blade_mm) || zones[zones.length - 1].to_mm || 1;
-    const out = { zones: zones.map((z) => ({ from: z.from_mm / len, to: z.to_mm / len, r: reachOf(z.half_thickness_mm, voxelMm) })) };
+    const g = (z) => (voxelMm / 2 + Math.max(0, Number(z.half_thickness_mm) || 0)) / 1000;
+    const out = {
+      box: true, lengthMm: len,
+      zones: zones.map((z) => ({ fromMm: z.from_mm, toMm: z.to_mm, from: z.from_mm / len, to: z.to_mm / len, g: g(z), r: reachOf(z.half_thickness_mm, voxelMm), piercing: z.contact === "piercing" })),
+    };
     out.zones[0].from = 0;
     out.zones[out.zones.length - 1].to = 1;
-    out.max = Math.max(...out.zones.map((z) => z.r));
+    out.grow = Math.max(voxelMm / 2000, ...out.zones.map((z) => z.g));
+    out.max = out.grow * Math.sqrt(3);
     out.min = Math.min(...out.zones.map((z) => z.r));
+    out.step = Math.min(voxelMm / 2000, ...out.zones.map((z) => z.g));
     return out;
   }
-  // The contact distance (metres) at `alongMm` from the weapon's base: its
-  // zone's (the one starting there at a boundary, the last at the tip).
+  // The bounding contact distance (metres) at `alongMm` from the weapon's
+  // base: its zone's (the one starting there at a boundary, the last at the
+  // tip) grown cube's corner. (The sword's is its whole reach.)
   function reachAt(weapon, alongMm, voxelMm) {
     const zones = zonesOf(weapon);
     if (!zones) return reachOf(weapon ? weapon.half_thickness_mm : 0, voxelMm);
@@ -78,22 +110,120 @@ window.Cut = (() => {
     if (!z) z = alongMm < zones[0].from_mm ? zones[0] : zones[zones.length - 1];
     return reachOf(z.half_thickness_mm, voxelMm);
   }
-  // A reach's largest and smallest distance.
+  // A reach's largest distance (a box profile's bounding sphere) and the
+  // longest step the weapon may take between two tests.
   const most = (reach) => (typeof reach === "number" ? reach : reach.max);
-  const least = (reach) => (typeof reach === "number" ? reach : reach.min);
-  // Whether the segment a→b (a weapon, base to tip) is within its reach of
-  // any of `points`: a profile's zones each over its own stretch.
-  function nearR(a, b, points, reach) {
-    if (typeof reach === "number") return near(a, b, points, reach);
-    for (const z of reach.zones) {
-      if (near(z.from === 0 ? a : mix(a, b, z.from), z.to === 1 ? b : mix(a, b, z.to), points, z.r)) return true;
+  const least = (reach) => (typeof reach === "number" ? reach : reach.step);
+
+  // Points to test against: a flat array of world positions (x, y, z, ...;
+  // their cubes then axis-aligned in the world), or a placed body ({ world,
+  // bone, axes }: `place` fills `axes`, each bone's rotation, so each
+  // voxel's cube is aligned in its bone's frame, as the server has it).
+  const worldOf = (points) => (points && points.world ? points.world : points);
+
+  // The zone index of a box profile at `mm` along the weapon (the
+  // server's Weapon::zone_index_at), −1 off the weapon.
+  function zoneIndexAt(prof, mm) {
+    const zones = prof.zones;
+    for (let i = 0; i < zones.length; i++) if (zones[i].fromMm <= mm && mm < zones[i].toMm) return i;
+    return mm === zones[zones.length - 1].toMm ? zones.length - 1 : -1;
+  }
+  // The part t0..t1 (into CLIP) of the segment a + t (b − a), t in 0..1,
+  // inside the cube [−g, g]³ (slab method; the server's clip_segment).
+  const CLIP = [0, 0], LA = [0, 0, 0], LB = [0, 0, 0];
+  function clip(a, b, g) {
+    let t0 = 0, t1 = 1;
+    for (let i = 0; i < 3; i++) {
+      const d = b[i] - a[i];
+      if (d === 0) {
+        if (a[i] < -g || a[i] > g) return false;
+      } else {
+        const u = (-g - a[i]) / d, w = (g - a[i]) / d;
+        t0 = Math.max(t0, Math.min(u, w));
+        t1 = Math.min(t1, Math.max(u, w));
+        if (t0 > t1) return false;
+      }
+    }
+    CLIP[0] = t0; CLIP[1] = t1;
+    return true;
+  }
+  // The squared distance from the origin to the segment a→b.
+  function originDist2(a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len2 = dx * dx + dy * dy + dz * dz;
+    let t = len2 > 0 ? -(a[0] * dx + a[1] * dy + a[2] * dz) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = a[0] + t * dx, ey = a[1] + t * dy, ez = a[2] + t * dz;
+    return ex * ex + ey * ey + ez * ez;
+  }
+  // Which zone of box profile `prof` meets the voxel centred at world
+  // (cx, cy, cz), its bone's axes `axes` from `ax` (9 numbers: the bone's x,
+  // y and z axes in world, as a rigid matrix's columns; null for the
+  // world's), when the weapon lies a→b (world metres): its index, −1 for
+  // none. The met zone's clip (fractions of a→b) is left in CLIP. As the
+  // server's `meet` in strike.rs `meetings_in`.
+  function meetZone(a, b, cx, cy, cz, axes, ax, prof) {
+    const px = a[0] - cx, py = a[1] - cy, pz = a[2] - cz, qx = b[0] - cx, qy = b[1] - cy, qz = b[2] - cz;
+    if (axes) {
+      for (let c = 0; c < 3; c++) {
+        const o = ax + 3 * c, x = axes[o], y = axes[o + 1], z = axes[o + 2];
+        LA[c] = x * px + y * py + z * pz;
+        LB[c] = x * qx + y * qy + z * qz;
+      }
+    } else {
+      LA[0] = px; LA[1] = py; LA[2] = pz; LB[0] = qx; LB[1] = qy; LB[2] = qz;
+    }
+    if (!clip(LA, LB, prof.grow)) return -1;
+    const along = (t) => Math.round(t * prof.lengthMm);
+    let zi = zoneIndexAt(prof, along((CLIP[0] + CLIP[1]) / 2));
+    if (zi < 0) return -1;
+    let g = prof.zones[zi].g;
+    if (g < prof.grow) {
+      // a thinner zone: its own cube, and where along it that is
+      if (!clip(LA, LB, g)) return -1;
+      const other = zoneIndexAt(prof, along((CLIP[0] + CLIP[1]) / 2));
+      if (other >= 0 && other !== zi) {
+        // that lies in another zone: the voxel is that zone's, if its own
+        // cube is met too
+        zi = other;
+        g = prof.zones[zi].g;
+        if (!clip(LA, LB, g)) return -1;
+      }
+    }
+    if (prof.zones[zi].piercing && originDist2(LA, LB) > g * g) return -1;
+    return zi;
+  }
+  // Whether the segment a→b meets any of `points` (see worldOf) by box
+  // profile `prof`: each point culled by the bounding box and sphere first.
+  function nearBox(a, b, points, prof) {
+    const world = worldOf(points), axes = points && points.axes, bone = points && points.bone;
+    const reach = prof.max, r2 = reach * reach;
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len2 = dx * dx + dy * dy + dz * dz;
+    const x0 = Math.min(a[0], b[0]) - reach, x1 = Math.max(a[0], b[0]) + reach;
+    const y0 = Math.min(a[1], b[1]) - reach, y1 = Math.max(a[1], b[1]) + reach;
+    const z0 = Math.min(a[2], b[2]) - reach, z1 = Math.max(a[2], b[2]) + reach;
+    for (let i = 0; i + 2 < world.length; i += 3) {
+      const px = world[i], py = world[i + 1], pz = world[i + 2];
+      if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) continue;
+      const qx = px - a[0], qy = py - a[1], qz = pz - a[2];
+      let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz;
+      if (ex * ex + ey * ey + ez * ez > r2) continue;
+      if (meetZone(a, b, px, py, pz, axes && bone ? axes : null, axes && bone ? 9 * bone[i / 3] : 0, prof) >= 0) return true;
     }
     return false;
   }
+  // Whether the segment a→b (a weapon, base to tip) meets any of `points`
+  // by its reach.
+  function nearR(a, b, points, reach) {
+    if (typeof reach === "number") return near(a, b, worldOf(points), reach);
+    return nearBox(a, b, points, reach);
+  }
 
-  // Whether `blade` is within `reach` (metres, from `reach`) of any of
-  // `targetPoints`, the flat world positions of the target's voxel centres
-  // this frame.
+  // Whether `blade` meets, by `reach` (from `reach`), any of
+  // `targetPoints`: the flat world positions of the target's voxel centres
+  // this frame, or the placed body itself (see worldOf: a box profile then
+  // tests each cube in its bone's frame).
   const touches = (blade, targetPoints, reach) => nearR(blade.base, blade.tip, targetPoints, reach);
 
   const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
@@ -128,8 +258,10 @@ window.Cut = (() => {
   // sample in the steps `firstTouch` takes, so preview meets something
   // exactly when the contact test, run from sample to sample, would fire.
   // At most `cap` hits: the sweep stops once that many are met.
+  // With a box profile, `zone` (an index into its zones) counts only the
+  // voxels that zone meets: whether the head itself meets anything.
   const PREVIEW_CAP = 300;
-  function preview(samples, body, reach, cap = PREVIEW_CAP) {
+  function preview(samples, body, reach, cap = PREVIEW_CAP, zone = -1) {
     const n = body.count, world = body.world;
     if (!samples.length || !n || !(cap > 0)) return { hits: new Uint32Array(0), first: -1, firstAt: Infinity };
     // scratch kept on the body: which voxels are met (stamped per call)
@@ -138,7 +270,8 @@ window.Cut = (() => {
       body.scratch = { met: new Int32Array(n), near: new Float64Array(n), candidates: new Int32Array(n), round: 0 };
     }
     const sc = body.scratch, met = sc.met, near2 = sc.near, cand = sc.candidates, round = ++sc.round;
-    const zoned = typeof reach !== "number", r2 = zoned ? 0 : reach * reach, grow = most(reach);
+    const boxed = typeof reach !== "number", r2 = boxed ? reach.max * reach.max : reach * reach, grow = most(reach);
+    const axes = boxed && body.axes && body.bone ? body.axes : null;
     const hits = [], now = [];
     // tests the blade a→b against the candidates `cand[0..count)`; the ones
     // met are added to `hits`, nearest first
@@ -149,23 +282,17 @@ window.Cut = (() => {
         const i = cand[c];
         if (met[i] === round) continue;
         const qx = world[3 * i] - a[0], qy = world[3 * i + 1] - a[1], qz = world[3 * i + 2] - a[2];
-        if (zoned) {
-          // each zone over its stretch of the weapon: met by any, ordered
-          // by how far inside its zone's reach (d² / r²)
-          let best = Infinity;
-          const t0 = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
-          for (const z of reach.zones) {
-            const t = t0 < z.from ? z.from : t0 > z.to ? z.to : t0;
-            const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, k = (ex * ex + ey * ey + ez * ez) / (z.r * z.r);
-            if (k < best) best = k;
-          }
-          if (best < 1) { met[i] = round; near2[i] = best; now.push(i); }
-          continue;
-        }
         let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, d2 = ex * ex + ey * ey + ez * ez;
-        if (d2 < r2) { met[i] = round; near2[i] = d2; now.push(i); }
+        if (!(d2 < r2)) continue;
+        if (boxed) {
+          // the server's box (culled by its bounding sphere above), ordered
+          // as the server orders, by the centre's distance to the blade
+          const zi = meetZone(a, b, world[3 * i], world[3 * i + 1], world[3 * i + 2], axes, axes ? 9 * body.bone[i] : 0, reach);
+          if (zi < 0 || (zone >= 0 && zi !== zone)) continue;
+        }
+        met[i] = round; near2[i] = d2; now.push(i);
       }
       if (now.length > 1) now.sort((p, q) => near2[p] - near2[q] || p - q);
       for (const i of now) hits.push(i);
@@ -262,9 +389,12 @@ window.Cut = (() => {
   // The stretch of `blade` that is within `reach` of any of the first
   // `count` points of `world` (flat, metres): { t0, t1 } as fractions of
   // the way from base to tip, or null when it meets none.
-  function contactSpan(blade, world, count, reach) {
+  // `world` may be a placed body (see worldOf).
+  function contactSpan(blade, points, count, reach) {
+    const world = worldOf(points), boxed = typeof reach !== "number";
+    const axes = boxed && points.axes && points.bone ? points.axes : null;
     const a = blade.base, b = blade.tip, dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
-    const zones = typeof reach === "number" ? [{ from: 0, to: 1, r: reach }] : reach.zones, g = most(reach);
+    const zones = boxed ? [] : [{ from: 0, to: 1, r: reach }], g = most(reach);
     const len2 = dx * dx + dy * dy + dz * dz;
     const x0 = Math.min(a[0], b[0]) - g, x1 = Math.max(a[0], b[0]) + g;
     const y0 = Math.min(a[1], b[1]) - g, y1 = Math.max(a[1], b[1]) + g;
@@ -273,6 +403,13 @@ window.Cut = (() => {
     for (let i = 0; i < count; i++) {
       const px = world[3 * i], py = world[3 * i + 1], pz = world[3 * i + 2];
       if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) continue;
+      if (boxed) {
+        // the stretch of the weapon inside the met zone's grown cube
+        if (meetZone(a, b, px, py, pz, axes, axes ? 9 * points.bone[i] : 0, reach) < 0) continue;
+        if (CLIP[0] < t0) t0 = CLIP[0];
+        if (CLIP[1] > t1) t1 = CLIP[1];
+        continue;
+      }
       const qx = px - a[0], qy = py - a[1], qz = pz - a[2];
       const tt = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
       for (const z of zones) {
@@ -411,9 +548,13 @@ window.Cut = (() => {
 
   // The world positions of `body`'s voxels (from `rigid`) for bone matrices
   // `bones` (Rig.matrices), as a flat array (body.world, reused). A voxel
-  // whose bone has no matrix is put at infinity.
+  // whose bone has no matrix is put at infinity. Each bone's rotation (its
+  // matrix's three axes, 9 numbers per bone) is kept in body.axes: the
+  // frame a box profile tests each voxel's cube in.
   function place(body, bones) {
     const { count, bone, local, world } = body, nb = bones.length / 16;
+    if (!body.axes || body.axes.length !== 9 * nb) body.axes = new Float64Array(9 * nb);
+    for (let b = 0; b < nb; b++) for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) body.axes[9 * b + 3 * c + r] = bones[16 * b + 4 * c + r];
     for (let i = 0; i < count; i++) {
       const b = bone[i], j = 3 * i;
       if (b >= nb) { world[j] = world[j + 1] = world[j + 2] = Infinity; continue; }
@@ -433,6 +574,15 @@ window.Cut = (() => {
     const o = 16 * b, x = v.x * voxelMetres, y = v.y * voxelMetres, z = v.z * voxelMetres;
     return [0, 1, 2].map((r) => bones[o + r] * x + bones[o + 4 + r] * y + bones[o + 8 + r] * z + bones[o + 12 + r]);
   }
+  // The same voxel as a placed body of one ({ world, bone, axes }: what
+  // the reveal queue tests a box profile against), or null.
+  function voxelAt(v, bones, skin, voxelMetres) {
+    const p = point(v, bones, skin, voxelMetres);
+    if (!p) return null;
+    const o = 16 * boneOf(v.part, v.y, skin), axes = new Float64Array(9);
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) axes[3 * c + r] = bones[o + 4 * c + r];
+    return { world: p, count: 1, bone: [0], axes };
+  }
 
   // The reveal queue: the target's removals and crushes, held while a
   // swing runs and handed back as the blade reaches each one's voxel. It
@@ -449,8 +599,9 @@ window.Cut = (() => {
   }
 
   // Adds `blade` (or nothing, if null) to the trail, then returns the held
-  // changes whose voxel the trail has come within `reach` of. `pointOf(change)`
-  // gives a change's voxel in world metres, or null (kept until `flush`).
+  // changes whose voxel the trail has met by `reach`. `pointOf(change)`
+  // gives a change's voxel in world metres (or as a placed body of one,
+  // `voxelAt`, for its bone's frame), or null (kept until `flush`).
   function release(q, blade, pointOf, reach) {
     if (blade) {
       if (!q.last) q.trail.push([blade.base, blade.tip]);
@@ -544,6 +695,6 @@ window.Cut = (() => {
 
   return {
     JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
-    request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
+    request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

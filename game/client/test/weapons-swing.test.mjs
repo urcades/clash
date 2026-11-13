@@ -226,9 +226,9 @@ test("the_head_is_what_is_previewed_for_a_blunt_weapon", () => {
     if (f >= 0) haftFired = k - 1 + f;
   }
   assert.ok(Math.abs(haftFired - haft.firstAt) < 1e-9, "and it triggers there");
-  // the haft's reach is its own: a voxel just inside the head's reach of
-  // the haft, but outside the haft's, is not met
-  const r0 = reach.zones[0].r, r1 = reach.zones[1].r, gap = (r0 + r1) / 2;
+  // the haft's reach is its own: a voxel just inside the head's grown cube
+  // from the haft, but outside the haft's, is not met
+  const g0 = reach.zones[0].g, g1 = reach.zones[1].g, gap = (g0 + g1) / 2;
   const lone = { count: 1, world: Float64Array.from([0.2, 0, gap]) };
   assert.equal(Cut.landing([{ base: [0, 0, 0], tip: [0.7, 0, 0] }], lone, reach).hits.length, 0);
   assert.equal(Cut.firstTouch(null, { base: [0, 0, 0], tip: [0.7, 0, 0] }, lone.world, reach), -1);

@@ -824,7 +824,7 @@
         let f = -1;
         const sweep = cut.prevBlade ? [cut.prevBlade, blade] : [blade];
         for (const v of Cut.nearby(sweep, placedBodies(), reach, Infinity)) {
-          const g = Cut.firstTouch(cut.prevBlade, blade, v.rigid.world, reach);
+          const g = Cut.firstTouch(cut.prevBlade, blade, v.rigid, reach);
           if (g >= 0 && (f < 0 || g < f)) f = g;
         }
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
@@ -840,12 +840,13 @@
     if (now >= Cut.finishAt(cut)) finishCut();
   }
 
-  // Where a held change's voxel is now (world), on the clone or on a piece
-  // as drawn this frame; null when not known (it waits for the flush).
+  // Where a held change's voxel is now (world, with its bone's axes:
+  // Cut.voxelAt), on the clone or on a piece as drawn this frame; null when
+  // not known (it waits for the flush).
   function heldPoint(c, metres) {
-    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.point(c, cloneBones, cloneSkin || skin, metres) : null;
+    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.voxelAt(c, cloneBones, cloneSkin || skin, metres) : null;
     const rec = pieces.pieces.get(c.body);
-    return rec && rec.out ? Cut.point(c, rec.out, skin, metres) : null;
+    return rec && rec.out ? Cut.voxelAt(c, rec.out, skin, metres) : null;
   }
 
   // Where a dropped sword the browser has never placed falls from (1 m above
@@ -947,7 +948,7 @@
     let t0 = Infinity, t1 = -Infinity;
     for (const v of placedBodies()) {
       if (!cut.targets.has(v.id)) continue;
-      const s = Cut.contactSpan(blade, v.rigid.world, v.rigid.count, reach);
+      const s = Cut.contactSpan(blade, v.rigid, v.rigid.count, reach);
       if (s) { t0 = Math.min(t0, s.t0); t1 = Math.max(t1, s.t1); }
     }
     if (t1 < 0) return;
