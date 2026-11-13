@@ -92,6 +92,25 @@ test("walls_stop_the_player", () => {
   assert.ok(Math.abs(t.p[2]) <= 12 && Math.abs(t.p[2]) > 11, `at ${t.p}`);
 });
 
+test("the_clone_blocks_the_player", () => {
+  const clone = { pos: [0, 0, 4], top: 1.8 };
+  const env = { hits: (p, h) => walled.hits(p) || Move.blocks(p, h, clone), autohop: true };
+  // yaw π faces +z, straight at it
+  const s = fresh([0, 0, 0]);
+  let closest = Infinity;
+  run(s, 3000, keys({ fwd: 1, yaw: Math.PI }), env, (t) => { closest = Math.min(closest, Math.hypot(t.p[0], t.p[2] - 4)); });
+  assert.ok(Math.abs(s.p[2] - 3.5) < 0.01 && Math.abs(s.p[0]) < 1e-9, `stopped at ${s.p}`);
+  assert.ok(closest >= 0.5 - 1e-6, `came within ${closest}`);
+  // at an angle (a little to its side), it slides past
+  const a = fresh([-0.3, 0, 0]);
+  run(a, 3000, keys({ fwd: 1, yaw: Math.PI - 0.15 }), env, (t) => { closest = Math.min(closest, Math.hypot(t.p[0], t.p[2] - 4)); });
+  assert.ok(a.p[2] > 5, `got past: ${a.p}`);
+  assert.ok(closest >= 0.5 - 1e-6, `came within ${closest}`);
+  // jumping well over its top is not blocked; no body, no block
+  assert.equal(Move.blocks([0, 1.9, 4], 1.8, clone), false);
+  assert.equal(Move.blocks([0, 0, 4], 1.8, null), false);
+});
+
 test("long_frame_does_not_tunnel", () => {
   const s = fresh();
   run(s, 3000, keys({ fwd: 1 }), walled);

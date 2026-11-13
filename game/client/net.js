@@ -2,7 +2,8 @@
 // `scale` (millimetres per voxel), `tuning` (`<key> <value>` lines), `arms`
 // (JSON: `{"weapons": {id: row}, "attacks": {"weapon/attack": row}}`),
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
-// <momentum> <absorbed>`), `caps` (one `<body> <part_works bits> <caps
+// <momentum> <absorbed> <p> <p piece ids>`, the ids of the pieces it freed;
+// the older 6 ints alone mean none), `caps` (one `<body> <part_works bits> <caps
 // bits>` line per body), `pieces` (one line per loose body: `<id> <kind> <origin>
 // <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
 // 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
@@ -50,9 +51,11 @@ window.Net = (() => {
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck") {
       const n = ints(rest);
-      if (!n || n.length !== 6) return null;
+      if (!n || n.length < 6) return null;
+      const p = n.length === 6 ? 0 : n[6];
+      if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
-      return { type: "struck", id, removed, crushed, stoppedPm, momentum, absorbed };
+      return { type: "struck", id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
     }
     if (kind === "caps") {
       const bodies = new Map();

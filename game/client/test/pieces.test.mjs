@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { load } from "./load.mjs";
 
 load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js", "pieces.js"]);
-const { Pieces, Rig, Mat } = window;
+const { Pieces, Rig, Mat, Cut } = window;
 
 // A decoded `pieces` entry (Net's raw integers).
 const entry = (id, over = {}) => ({
@@ -123,4 +123,236 @@ test("sweep_frees_dropped_pieces_at_once", () => {
   const sets = new Map([[1000, { madeAt: 0 }]]);
   assert.deepEqual(Pieces.unlisted(state, sets, 2), [], "a young set is left to the grace period");
   assert.deepEqual(Pieces.unlisted(state, sets, 5000), [1000]);
+});
+
+// --- falling, resting, waking ---
+
+const VOX = 0.025, G = 27.5; // G: Move's default sv_gravity, m/s²
+// The voxel centres (flat, metres) of an nx × ny × nz block centred on
+// `at`, axis-aligned: a piece's points under its frozen pose.
+function block(nx, ny, nz, at = [0, 0, 0]) {
+  const out = [];
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
+    out.push(at[0] + (i - (nx - 1) / 2) * VOX, at[1] + (j - (ny - 1) / 2) * VOX, at[2] + (k - (nz - 1) / 2) * VOX);
+  }
+  return Float32Array.from(out);
+}
+// Every voxel cube corner of `points`, where `piece`'s transform puts it.
+function corners(piece, points) {
+  const m = Pieces.transform(piece), out = [];
+  for (let i = 0; i < points.length; i += 3) {
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+      out.push(Mat.transformPoint(m, [points[i] + sx * VOX / 2, points[i + 1] + sy * VOX / 2, points[i + 2] + sz * VOX / 2]));
+    }
+  }
+  return out;
+}
+const lowest = (piece, points) => Math.min(...corners(piece, points).map((p) => p[1]));
+// A world that steps in fixed frames, so nothing depends on frame timing.
+function stepper(state) {
+  const env = { gravity: G, now: 0 };
+  return (seconds, each) => {
+    for (let t = 0; t < seconds - 1e-9; t += 1 / 60) {
+      env.now += 1000 / 60;
+      Pieces.step(state, 1 / 60, env);
+      if (each && each(t) === false) return;
+    }
+  };
+}
+// A state holding piece 1000 (a forearm-sized block), as loaded on
+// connect (`over` changes its entry), and its points.
+function loaded(over = {}, points = block(4, 16, 4)) {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map([[1000, entry(1000, { at: [0, 1300, 0, 0, 0, 0, 10000], ...over })]]), 0);
+  const piece = state.pieces.get(1000);
+  Pieces.setShape(piece, points, VOX / 2);
+  return { state, piece, points, run: stepper(state) };
+}
+// A state holding piece 1000 freed by a strike now (after the connect's
+// frame), held until released.
+function struck(over = {}, points = block(4, 16, 4)) {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  Pieces.sync(state, new Map([[1000, entry(1000, { at: [0, 1300, 0, 0, 0, 0, 10000], ...over })]]), 0);
+  const piece = state.pieces.get(1000);
+  Pieces.setShape(piece, points, VOX / 2);
+  return { state, piece, points, run: stepper(state) };
+}
+const energy = (piece) => {
+  const { v, w, c } = piece.sim;
+  return 0.5 * (v[0] ** 2 + v[1] ** 2 + v[2] ** 2) + 0.5 * piece.shape.inertia * (w[0] ** 2 + w[1] ** 2 + w[2] ** 2) + G * c[1];
+};
+
+test("a_dropped_piece_comes_to_rest_on_the_floor", () => {
+  const { piece, points, run } = loaded();
+  let at = null;
+  run(3, (t) => { if (piece.rested) { at = t; return false; } });
+  assert.ok(at !== null, "rested within 3 s");
+  const low = lowest(piece, points);
+  assert.ok(Math.abs(low) <= 0.005, `lowest point ${low}`);
+});
+
+test("a_flung_piece_stays_inside_the_walls", () => {
+  const { state, piece, points, run } = struck({ vel: [30000, 8000, -22000, 9000, -15000, 20000] });
+  Pieces.release(state, 1000);
+  let worst = 0;
+  run(6, () => {
+    for (const p of corners(piece, points)) worst = Math.max(worst, Math.abs(p[0]) - 11.6, Math.abs(p[2]) - 11.6, -p[1]);
+  });
+  assert.ok(worst <= 0.02, `out by ${worst} m`);
+  assert.ok(piece.rested, "it settles");
+});
+
+test("spin_and_speed_decay", () => {
+  const { state, piece, run } = struck({ vel: [3000, 2000, 1000, 10000, 5000, -7000] });
+  Pieces.release(state, 1000);
+  run(0.05);
+  const spin0 = Math.hypot(...piece.sim.w);
+  run(1);
+  const spin1 = Math.hypot(...piece.sim.w);
+  assert.ok(spin1 < spin0 / 2, `spin ${spin0} then ${spin1}`);
+  run(3);
+  assert.ok(piece.rested);
+  assert.equal(Math.hypot(...piece.sim.v), 0);
+  assert.equal(Math.hypot(...piece.sim.w), 0);
+});
+
+test("energy_never_grows", () => {
+  const { state, piece, run } = struck({ at: [0, 1000, 0, 0.2, 0.1, 0, 0.97 * 10000], vel: [4000, 1000, 2000, 6000, -3000, 8000] });
+  Pieces.release(state, 1000);
+  run(1 / 60);
+  const e0 = energy(piece);
+  let worst = -Infinity;
+  run(5, () => { worst = Math.max(worst, energy(piece) - e0); });
+  assert.ok(worst <= 0.01 * e0, `energy grew by ${worst} (of ${e0})`);
+});
+
+test("a_walk_nudges_a_resting_piece", () => {
+  // resting on the floor, as stored: the block's half height above it
+  const { state, piece, run } = loaded({ at: [1000, 200, 0, 0, 0, 0, 10000], rested: 1 });
+  run(0.5);
+  assert.deepEqual(piece.at.slice(0, 3), [1, 0.2, 0], "a stored rest stays put");
+  Pieces.nudge(state, [1, 0, -1], [0, 0, 4]); // too far
+  Pieces.nudge(state, [1, 0, -0.2], [0, 0, 0]); // standing still
+  assert.ok(piece.sim.asleep);
+  Pieces.nudge(state, [1, 0, -0.2], [0, 0, 4]);
+  assert.ok(!piece.sim.asleep, "woken");
+  assert.ok(Math.abs(piece.sim.v[2] - 2) < 1e-9, `pushed at ${piece.sim.v}`);
+  run(3);
+  assert.ok(piece.at[2] > 0.1, `moved to ${piece.at.slice(0, 3)}`);
+  assert.ok(piece.sim.asleep);
+  // above the knee: left alone
+  const high = loaded({ at: [0, 1300, 0, 0, 0, 0, 10000], rested: 1 });
+  high.run(0.1);
+  Pieces.nudge(high.state, [0, 0, 0], [0, 0, 4]);
+  assert.ok(high.piece.sim.asleep);
+});
+
+test("a_piece_is_released_when_its_cut_is_flushed", () => {
+  const { state, piece, run } = struck({ vel: [0, 0, -2000, 0, 0, 0] });
+  const q = Cut.pending();
+  Cut.hold(q, [{ part: 7, x: 0, y: 0, z: 0, tissue: 1, state: 0, body: 1000 }]);
+  Cut.free(q, [1000]);
+  run(0.3);
+  assert.deepEqual(piece.at, [0, 1.3, 0, 0, 0, 0, 1], "held where it was cut");
+  assert.equal(Cut.flush(q).length, 1);
+  for (const id of Cut.freed(q)) Pieces.release(state, id);
+  assert.deepEqual(Cut.freed(q), [], "taken once");
+  run(0.1);
+  assert.ok(piece.at[2] < -0.1 && piece.at[1] < 1.3, `moving: ${piece.at.slice(0, 3)}`);
+  // released before its record came (a late `pieces` line): it starts on arrival
+  const late = Pieces.create();
+  Pieces.sync(late, new Map(), 0);
+  Pieces.release(late, 1001);
+  Pieces.sync(late, new Map([[1001, entry(1001, { at: [0, 1300, 0, 0, 0, 0, 10000], vel: [0, 0, -2000, 0, 0, 0] })]]), 0);
+  Pieces.setShape(late.pieces.get(1001), block(2, 2, 2), VOX / 2);
+  stepper(late)(0.1);
+  assert.ok(late.pieces.get(1001).at[2] < -0.1);
+});
+
+test("a_piece_reports_rest_once_per_settling", () => {
+  const { state, piece, run } = loaded({ at: [2000, 1300, 0, 0, 0, 0, 10000] });
+  run(3);
+  assert.ok(piece.rested);
+  run(2);
+  const first = Pieces.reports(state);
+  assert.equal(first.length, 1, String(first));
+  const words = first[0].split(" ");
+  assert.equal(words[0], "rest");
+  assert.equal(words[1], "1000");
+  assert.equal(words.length, 9);
+  assert.ok(words.slice(2).every((w) => /^-?\d+$/.test(w)));
+  assert.deepEqual(Pieces.reports(state), [], "taken once");
+  Pieces.nudge(state, [piece.at[0], 0, piece.at[2] - 0.1], [0, 0, 3]);
+  run(4);
+  assert.equal(Pieces.reports(state).length, 1, "again after it settles once more");
+});
+
+test("the_reported_transform_reproduces_the_drawn_one", () => {
+  const { state, piece, run } = struck({ vel: [3000, 4000, 1000, 9000, -6000, 4000] });
+  Pieces.release(state, 1000);
+  for (const t of [0.2, 0.4, 3]) {
+    run(t);
+    const drawn = Pieces.transform(piece);
+    const ints = Pieces.restLine(piece).split(" ").slice(2).map(Number);
+    assert.ok(ints[6] >= 0, "w is not negative");
+    const back = Pieces.create();
+    Pieces.sync(back, new Map([[1000, entry(1000, { at: ints, rested: 1 })]]), 0);
+    const again = Pieces.transform(back.pieces.get(1000));
+    for (let i = 0; i < 16; i++) assert.ok(Math.abs(drawn[i] - again[i]) < 1e-3, `t ${t} element ${i}: ${drawn[i]} vs ${again[i]}`);
+  }
+});
+
+test("reset_drops_pieces_in_flight", () => {
+  const { state, piece, run } = struck({ vel: [0, 3000, 0, 0, 0, 0] });
+  Pieces.release(state, 1000);
+  Pieces.release(state, 1001); // a piece whose record has not come yet
+  run(0.1);
+  assert.ok(!piece.sim.asleep);
+  assert.deepEqual(Pieces.reset(state), [1000]);
+  assert.equal(Pieces.list(state).length, 0);
+  run(3);
+  assert.deepEqual(Pieces.reports(state), []);
+  // a record for the pending id that comes after the reset is not released
+  Pieces.sync(state, new Map([[1001, entry(1001, { at: [0, 1300, 0, 0, 0, 0, 10000] })]]), 3100); // the clock after 3.1 s
+  Pieces.setShape(state.pieces.get(1001), block(2, 2, 2), VOX / 2);
+  run(0.3);
+  assert.deepEqual(state.pieces.get(1001).at.slice(0, 3), [0, 1.3, 0]);
+  // the server's empty frame drops a piece in flight too
+  const other = struck({ vel: [0, 3000, 0, 0, 0, 0] });
+  Pieces.release(other.state, 1000);
+  other.run(0.1);
+  assert.deepEqual(Pieces.sync(other.state, new Map(), 0), [1000]);
+  other.run(3);
+  assert.deepEqual(Pieces.reports(other.state), []);
+});
+
+test("a_server_echo_does_not_move_a_live_piece", () => {
+  const { state, piece, run } = loaded();
+  run(0.2);
+  const at = piece.at.slice();
+  Pieces.sync(state, new Map([[1000, entry(1000, { at: [5000, 0, 0, 0, 0, 0, 10000], rested: 1 })]]), 0);
+  assert.deepEqual(state.pieces.get(1000).at, at);
+  assert.ok(!state.pieces.get(1000).sim.asleep, "still falling");
+});
+
+test("a_new_shape_keeps_the_drawn_place", () => {
+  const { piece, run } = loaded();
+  run(0.15);
+  const before = Pieces.transform(piece).slice();
+  Pieces.setShape(piece, block(4, 8, 4, [0, -0.1, 0]), VOX / 2); // the top half cut away
+  const after = Pieces.transform(piece);
+  for (let i = 0; i < 16; i++) assert.ok(Math.abs(before[i] - after[i]) < 1e-6);
+});
+
+test("a_small_piece_rests_at_any_frame_rate", () => {
+  // a hand-sized piece (the browser check found one buzzing at 120 fps)
+  for (const fps of [30, 60, 120, 144]) {
+    const { state, piece } = struck({ vel: [350, -260, 0, -30, 0, -4000] }, block(4, 4, 3));
+    Pieces.release(state, 1000);
+    const env = { gravity: G, now: 0 };
+    for (let f = 0; f < 3 * fps && !piece.rested; f++) { env.now += 1000 / fps; Pieces.step(state, 1 / fps, env); }
+    assert.ok(piece.rested, `${fps} fps: rested within 3 s`);
+    assert.equal(Pieces.reports(state).length, 1);
+  }
 });

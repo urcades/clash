@@ -2,13 +2,19 @@
 // player's sword and swings, and the frame loop. Starts on load and assigns
 // nothing.
 //
-// A cut: when the swinging blade first touches the clone, one `strike` line
-// goes to the server (the clone's pose and the blade's remaining path); the
-// clone's changes frames are held while the swing runs and revealed as the
-// blade reaches each voxel (Cut.pending), the rest when the active stage
-// ends or 400 ms after the strike, whichever is later; the `struck` reply
+// A cut: when the swinging blade first touches a body it can cut (the clone
+// or a piece), one `strike` line goes to the server: the blade's remaining
+// path and every such body whose bounding sphere that path comes within
+// reach of, nearest first, at most 8 (the clone by its pose, a piece by its
+// transform now, moving or not). The changes frames of the clone, of the
+// pieces struck and of pieces the strike frees are held while the swing runs
+// and revealed as the blade reaches each voxel (Cut.pending), the rest when
+// the active stage ends or 400 ms after the strike, whichever is later; the
+// pieces the strike freed (named by their changes or by the reply) start
+// moving then, so a limb leaves as the blade passes (or as soon as both its
+// record and its voxels have come, if they come later). The `struck` reply
 // stops the blade where the server says (with a brief hit-pause; never
-// behind where it already is) and makes the clone flinch. Each swing has a
+// behind where it already is) and makes the clone flinch if it was struck. Each swing has a
 // number; the server answers each strike in order (`struck`, or `error`
 // with a message starting `strike: `; other errors answer nothing), so
 // a reply goes to the swing that sent the oldest strike unanswered, and is
@@ -27,15 +33,20 @@
 // The reticle: the path the light attack the player would make now would
 // take (that variant, aimed with the camera pitch), or what is left of the
 // swing that runs (a held one: where it would go let go now), and what its
-// blade would meet (Cut.preview against the clone where it stands now); a
-// held swing's charge shows on it (Hud). In the world: the clone's voxels in the
-// blade's way glow (the first few hundred, surface voxels only), and the tip
+// blade would meet (Cut.preview against the clone and the pieces near it,
+// where they are now); a held swing's charge shows on it (Hud). In the
+// world: the voxels in the blade's way glow (the first few hundred in all,
+// surface voxels only), and the tip
 // path's shadow lies on the floor. Over it (Hud): the tip path, solid with a
 // ring at the first contact when the swing would connect, dimmed and dashed
 // when it would meet nothing; and the clone's conditions. The
 // clone's `caps` set its pose's limp, standing and down fields; while a cut
 // runs they wait with its held changes, so the body gives way when the cut
 // is revealed. The player's own `caps` say whether its right hand can grasp.
+//
+// Pieces (Pieces) fall, bounce and come to rest here; each rest is told to
+// the server (`rest`). Walking into a resting piece nudges it; the player
+// and the clone do not pass through each other (Move.blocks).
 //
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
@@ -76,7 +87,10 @@
   Input.attach(input, canvas, () => cam.sensitivity);
   input.yaw = Math.PI; // at z = −4, facing the clone along +z
 
-  const env = { hits: (p) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT };
+  // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
+  // null: none yet, or the player already overlaps it (then it lets go)
+  let blocker = null;
+  const env = { hits: (p, h) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT || Move.blocks(p, h, blocker) };
   const player = Move.make([0, 0, -4]);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step.
@@ -115,8 +129,8 @@
   // swing's start until its held changes are all applied: { swing, q (the
   // reveal queue), activeEnd (ms), prevBlade, prevU (last frame's blade and
   // u in the active stage), sentAt (ms, null until a strike is sent), uAt
-  // (u at contact), travel (the blade's direction then), pending (a reply
-  // is awaited) }; null when none.
+  // (u at contact), travel (the blade's direction then), targets (the
+  // bodies the strike named), pending (a reply is awaited) }; null when none.
   let cut = null;
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
   let hitPauseMs = 60; // strike.hit_pause_ms
@@ -130,16 +144,20 @@
   let swordDirty = true; // the sword's voxels wait for the weapon row and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
   let playerAngles = null, cloneAngles = null, cloneBones = null;
-  let cloneRigid = null; // the clone's voxels for rigid placement (Cut.rigid), remade when its set changes
-  // The clone's drawn instances (Voxels.exposed) and, per voxel of
-  // cloneRigid, its instance there (−1 when not drawn on the surface), so
-  // the preview's voxels can be highlighted; remade with them.
-  let cloneExposed = null, cloneInstance = null;
-  // This frame's reticle: the blade samples (or null) and what they meet
-  // (Cut.preview, or null); and the highlight last uploaded (instance
-  // indices), so an unchanged one is not sent again.
-  let aim = { samples: null, meets: null };
-  let shown = new Int32Array(0), shownCount = 0, highlightStale = true;
+  // The bodies a blade can cut (the clone and the pieces), by id: { id,
+  // rigid (its voxels for rigid placement, Cut.rigid), exposed (its drawn
+  // instances, Voxels.exposed), instance (per voxel of rigid, its instance
+  // there, −1 when not drawn on the surface, so the preview's voxels can be
+  // highlighted), shown and shownCount (the highlight last uploaded:
+  // instance indices, so an unchanged one is not sent again), placed (this
+  // frame), centre and radius (its bounding sphere where placed), top (its
+  // highest point) }; remade when its set changes.
+  const cuttable = new Map();
+  let cloneTop = null; // metres: the clone's top above its feet, when last placed
+  // This frame's reticle: the blade samples (or null) and where they first
+  // meet a body (world, or null).
+  const aim = { samples: null, contact: null };
+  let highlightStale = true;
 
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
@@ -179,6 +197,7 @@
 
   function dropSet(id) {
     sets.delete(id);
+    cuttable.delete(id);
     Render.dropBody(renderer, id);
   }
   // Frees the sets of loose bodies that are not (or no longer) pieces.
@@ -220,8 +239,12 @@
         set.madeAt = performance.now();
         sets.set(msg.body, set);
       }
-      if (msg.body === CLONE && cut) Cut.hold(cut.q, msg.changes); // revealed with the blade
-      else applyChanges(msg.body, msg.changes);
+      if (cut && holdsFor(msg.body)) {
+        // revealed with the blade; a piece this strike freed leaves then
+        for (const c of msg.changes) c.body = msg.body;
+        Cut.hold(cut.q, msg.changes);
+        if (msg.body !== CLONE && !cut.targets.has(msg.body)) Cut.free(cut.q, [msg.body]);
+      } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
       const now = performance.now();
@@ -238,8 +261,13 @@
     },
     struck(msg) {
       const c = cutFor(Cut.answered(replies));
-      if (!c) return;
+      if (!c) {
+        // its cut is over: what it freed goes now
+        for (const id of msg.pieces) Pieces.release(pieces, id);
+        return;
+      }
       c.pending = false;
+      Cut.free(c.q, msg.pieces);
       const now = performance.now();
       if (msg.stoppedPm >= 0 && swing === c.swing) {
         // stopped where the server says (per mille of the sent path's time,
@@ -251,7 +279,7 @@
           swing.pause = { from: now, until: now + hitPauseMs };
         }
       }
-      flinch = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now) || flinch;
+      if (c.targets.has(CLONE)) flinch = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now) || flinch;
     },
     tuning(msg) {
       for (const [key, value] of msg.values) {
@@ -286,11 +314,21 @@
       Cut.forget(replies);
       if (cut) cut.pending = false;
       clearCloneCaps();
+      Pieces.disconnected(pieces);
     },
   };
   // The cut a reply for swing number `id` applies to, or null when that
   // swing's cut is over (or there was none).
   const cutFor = (id) => (id !== null && cut && cut.pending && cut.swing.id === id ? cut : null);
+  // Whether the running cut holds body `id`'s changes for the blade: the
+  // clone's always; once its strike is sent, those of the pieces it named
+  // and of new pieces (it freed them).
+  function holdsFor(id) {
+    if (id === CLONE) return true;
+    if (id < Pieces.FIRST_LOOSE || cut.sentAt === null) return false;
+    const rec = pieces.pieces.get(id);
+    return cut.targets.has(id) || !(rec && rec.sim);
+  }
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
 
   // The clone's capabilities, now: its conditions and what its pose loses.
@@ -323,6 +361,18 @@
     s.down = s.dead = false;
     s.downFor = 0;
     cloneAware = true;
+  }
+
+  // Held changes (each marked with its `body`, the clone's when unmarked),
+  // applied to their bodies.
+  function applyHeld(changes) {
+    const by = new Map();
+    for (const c of changes) {
+      const id = c.body === undefined ? CLONE : c.body;
+      if (!by.has(id)) by.set(id, []);
+      by.get(id).push(c);
+    }
+    for (const [id, list] of by) applyChanges(id, list);
   }
 
   function applyChanges(body, changes) {
@@ -403,15 +453,24 @@
     return Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
   }
 
+  // The cut is over: what it holds is applied, the pieces it freed start
+  // moving, and the clone's capabilities that waited are shown.
+  function finishCut() {
+    applyHeld(Cut.flush(cut.q));
+    for (const id of Cut.freed(cut.q)) Pieces.release(pieces, id);
+    cut = null;
+    releaseCloneCaps();
+  }
+
   // A swing has begun: it gets its number and its cut (the last swing's
   // leftovers applied first).
   function beginCut(s) {
     s.id = ++swingSeq;
-    if (cut) {
-      applyChanges(CLONE, Cut.flush(cut.q));
-      releaseCloneCaps();
-    }
-    cut = { swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null, pending: false };
+    if (cut) finishCut();
+    cut = {
+      swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null,
+      targets: new Set(), pending: false,
+    };
   }
 
   // This frame of the player's swing (Attack.step): presses, early presses
@@ -425,11 +484,7 @@
     }, now, (kind) => makeSwing(kind, now));
     swing = out.swing;
     early = out.early;
-    if (out.dropped && cut && cut.swing === out.dropped) {
-      applyChanges(CLONE, Cut.flush(cut.q));
-      cut = null;
-      releaseCloneCaps();
-    }
+    if (out.dropped && cut && cut.swing === out.dropped) finishCut();
     if (out.begun) beginCut(out.begun);
   }
 
@@ -442,7 +497,7 @@
     if (now >= s.pause.until) s.pause = null;
   }
 
-  // The player's horizontal speed toward the clone, m/s (never negative).
+  // The player's horizontal speed toward `target` (world), m/s (never negative).
   function speedToward(target) {
     const dx = target[0] - player.p[0], dz = target[2] - player.p[2], d = Math.hypot(dx, dz);
     return d > 0 ? Math.max(0, (player.v[0] * dx + player.v[2] * dz) / d) : 0;
@@ -463,28 +518,74 @@
     let blade = null;
     if (ph && ph.stage === "active" && posed && weapon) {
       blade = Attack.blade(rig, posed.bones, weapon);
-      if (cut.sentAt === null && cloneRigid && cloneBones && sets.has(CLONE)) {
-        const f = Cut.firstTouch(cut.prevBlade, blade, cloneRigid.world, reach); // placed this frame
+      if (cut.sentAt === null) {
+        // the earliest touch of any body near this frame's sweep (placed this frame)
+        let f = -1;
+        const sweep = cut.prevBlade ? [cut.prevBlade, blade] : [blade];
+        for (const v of Cut.nearby(sweep, placedBodies(), reach, Infinity)) {
+          const g = Cut.firstTouch(cut.prevBlade, blade, v.rigid.world, reach);
+          if (g >= 0 && (f < 0 || g < f)) f = g;
+        }
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
       }
       cut.prevBlade = blade;
       cut.prevU = ph.u;
     } else cut.prevBlade = null;
-    if (cloneBones && skin && cut.q.held.length) {
-      const released = Cut.release(cut.q, blade, (c) => Cut.point(c, cloneBones, skin, metres), reach);
-      if (released.length) applyChanges(CLONE, released);
+    if (skin && cut.q.held.length) {
+      const released = Cut.release(cut.q, blade, (c) => heldPoint(c, metres), reach);
+      if (released.length) applyHeld(released);
     } else if (blade) Cut.release(cut.q, blade, () => null, reach); // keep the trail
     const until = Math.max(cut.activeEnd, cut.sentAt === null ? -Infinity : cut.sentAt + REVEAL_AFTER_MS);
-    if (now >= until) {
-      applyChanges(CLONE, Cut.flush(cut.q));
-      cut = null;
-      releaseCloneCaps();
+    if (now >= until) finishCut();
+  }
+
+  // Where a held change's voxel is now (world), on the clone or on a piece
+  // as drawn this frame; null when not known (it waits for the flush).
+  function heldPoint(c, metres) {
+    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.point(c, cloneBones, skin, metres) : null;
+    const rec = pieces.pieces.get(c.body);
+    return rec && rec.out ? Cut.point(c, rec.out, skin, metres) : null;
+  }
+
+  // The bodies a blade can meet this frame: the cuttable ones placed this
+  // frame (the clone, and pieces that have voxels and a record).
+  function placedBodies() {
+    const out = [];
+    for (const v of cuttable.values()) if (v.placed && v.rigid.count && sets.has(v.id)) out.push(v);
+    return out;
+  }
+
+  // Places a cuttable body with `bones` (Cut.place) and finds its bounding
+  // sphere and top.
+  function placeBody(v, bones) {
+    const w = Cut.place(v.rigid, bones), half = (voxelMm || 25) / 2000;
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < v.rigid.count; i++) {
+      const x = w[3 * i], y = w[3 * i + 1], z = w[3 * i + 2];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (z < z0) z0 = z; if (z > z1) z1 = z;
     }
+    v.centre = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
+    v.radius = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + half * Math.sqrt(3);
+    v.top = y1 + half;
+    v.placed = v.rigid.count > 0 && Number.isFinite(v.radius);
   }
 
   // Sends the strike for the contact at `u` of the active stage.
   function sendStrike(now, posed, weapon, u) {
     const samples = Attack.path(rig, playerPose, posed.angles, weapon, swing, u, PATH_SAMPLES);
+    const near = Cut.nearby(samples, placedBodies(), Cut.reach(weapon, voxelMm || 25));
+    const targets = [];
+    for (const v of near) {
+      if (v.id === CLONE) {
+        targets.push({ body: CLONE, pose: { pos: clonePose.pos, yaw: clonePose.yaw, pitch: 0, roll: 0, angles: cloneAngles } });
+      } else {
+        const rec = pieces.pieces.get(v.id);
+        if (rec && rec.kind === 1) targets.push({ body: v.id, at: rec.at });
+      }
+    }
+    if (!targets.length) return;
     const mid = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
     const a = mid(samples[0]), b = mid(samples[1]);
     cut.travel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -495,13 +596,13 @@
       // the samples run from the contact to the end of the active stage
       // (already shortened by the charge)
       const spanMs = Math.max(1, (1 - u) * swing.active);
-      line = Cut.request(PLAYER, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos),
-        Attack.charge(swing, now), spanMs, samples,
-        [{ body: CLONE, pose: { pos: clonePose.pos, yaw: clonePose.yaw, pitch: 0, roll: 0, angles: cloneAngles } }]);
+      line = Cut.request(PLAYER, WEAPON, swing.kind, swing.variant, speedToward(near[0].centre),
+        Attack.charge(swing, now), spanMs, samples, targets);
     } catch (e) {
       logOnce("strike", e);
       return;
     }
+    cut.targets = new Set(targets.map((t) => t.body));
     cut.pending = !!net && net.send(line);
     if (cut.pending) Cut.sent(replies, swing.id);
   }
@@ -526,9 +627,9 @@
     return Attack.path(rig, playerPose, posed.angles, weapon, aimSwing, 0, RETICLE_SAMPLES);
   }
 
-  // Each clone voxel's drawn instance (see cloneInstance), for the voxel
-  // set `set` in the order Cut.rigid takes it and its `exposed` instances;
-  // the caps (hidden joint fillers) count as not drawn.
+  // Each voxel's drawn instance (see `cuttable`), for the voxel set `set`
+  // in the order Cut.rigid takes it and its `exposed` instances; the caps
+  // (hidden joint fillers) count as not drawn.
   function instanceMap(set, exposed) {
     const index = new Map();
     let k = 0;
@@ -542,34 +643,56 @@
     return out;
   }
 
-  // What the reticle's swing would meet, this frame: its samples and
-  // Cut.preview against the clone where it stands (cloneRigid placed this
-  // frame); and the highlight of those voxels, uploaded when it changes.
+  // What the reticle's swing would meet, this frame: its samples, then
+  // Cut.preview against each body placed this frame that the path comes
+  // near (nearest first, Cut.PREVIEW_CAP voxels in all), where it first
+  // meets one, and the highlight of those voxels on each body, uploaded
+  // when it changes.
   function aimFrame(now, posed) {
     const weapon = arms.weapons[WEAPON];
     aim.samples = reticleSamples(now, posed);
-    aim.meets = null;
-    if (aim.samples && cloneRigid && cloneBones && sets.has(CLONE)) {
-      aim.meets = Cut.preview(aim.samples, cloneRigid, Cut.reach(weapon, voxelMm || 25));
-    }
-    const hits = aim.meets ? aim.meets.hits : [];
-    if (shown.length < hits.length) {
-      shown = new Int32Array(Math.max(hits.length, 2 * shown.length));
-      highlightStale = true;
-    }
-    let count = 0, changed = highlightStale;
-    if (cloneInstance) {
-      for (const v of hits) {
-        const i = v < cloneInstance.length ? cloneInstance[v] : -1;
-        if (i < 0) continue;
-        if (count >= shownCount || shown[count] !== i) changed = true;
-        shown[count++] = i;
+    aim.contact = null;
+    const met = new Map(); // body id → its hits
+    if (aim.samples && weapon) {
+      const reach = Cut.reach(weapon, voxelMm || 25);
+      let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
+      for (const v of Cut.nearby(aim.samples, placedBodies(), reach, Infinity)) {
+        if (budget <= 0) break;
+        const m = Cut.preview(aim.samples, v.rigid, reach, budget);
+        if (!m.hits.length) continue;
+        budget -= m.hits.length;
+        met.set(v.id, m.hits);
+        if (m.firstAt < firstAt) {
+          firstAt = m.firstAt;
+          const w = v.rigid.world, j = 3 * m.first;
+          aim.contact = [w[j], w[j + 1], w[j + 2]];
+        }
       }
     }
-    if (count !== shownCount) changed = true;
-    shownCount = count;
-    if (changed && cloneExposed) Render.setHighlight(renderer, cloneExposed, shown, count);
+    for (const v of cuttable.values()) {
+      const hits = met.get(v.id) || [];
+      if (!v.shown || v.shown.length < hits.length) v.shown = new Int32Array(Math.max(16, hits.length, v.shown ? 2 * v.shown.length : 0));
+      let count = 0, changed = highlightStale || v.stale;
+      if (v.instance) {
+        for (const k of hits) {
+          const i = k < v.instance.length ? v.instance[k] : -1;
+          if (i < 0) continue;
+          if (count >= v.shownCount || v.shown[count] !== i) changed = true;
+          v.shown[count++] = i;
+        }
+      }
+      if (count !== v.shownCount) changed = true;
+      v.shownCount = count;
+      v.stale = false;
+      if (changed && v.exposed) Render.setHighlight(renderer, v.id, v.exposed, v.shown, count);
+    }
     highlightStale = false;
+  }
+
+  // Whether any body's voxels glow this frame.
+  function anyShown() {
+    for (const v of cuttable.values()) if (v.shownCount > 0) return true;
+    return false;
   }
 
   // The tip path's shadow on the floor (world points, or null).
@@ -597,11 +720,10 @@
       overlay.style.height = `${height}px`;
     }
     hud.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const { samples, meets } = aim;
+    const { samples } = aim;
     const points = samples ? Hud.reticle(samples, viewProj, width, height) : [];
-    const reach = !!meets && meets.first >= 0;
-    const at = cloneRigid && reach ? cloneRigid.world : null, j = 3 * (reach ? meets.first : 0);
-    const contact = at ? Hud.project([at[j], at[j + 1], at[j + 2]], viewProj, width, height) : null;
+    const reach = !!aim.contact;
+    const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
     const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
     const charge = swing && swing.held ? Attack.charge(swing, now) : null;
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge });
@@ -636,6 +758,9 @@
   function frame(now) {
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
+    // the clone stands in the player's way, unless they already overlap
+    const other = sets.has(CLONE) && cloneTop !== null ? { pos: clonePose.pos, top: cloneTop } : null;
+    blocker = other && !Move.blocks(player.p, Move.C.HEIGHT, other) ? other : null;
     const { alpha } = Move.advance(player, frameMs, () => Input.sample(input), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     if (lastPos && player.ground) {
@@ -658,6 +783,7 @@
       cut = null;
       flinch = null;
       clearCloneCaps();
+      for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all
     }
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click
@@ -668,12 +794,13 @@
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
         try {
-          if (id === CLONE && skin) cloneRigid = Cut.rigid(set, skin, (voxelMm || 25) / 1000);
+          const rigid = (id === CLONE || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, skin, (voxelMm || 25) / 1000) : null;
           const exposed = Voxels.exposed(set, origins, skin);
-          if (id === CLONE) {
-            cloneExposed = exposed;
-            cloneInstance = skin ? instanceMap(set, exposed) : null;
-            highlightStale = true;
+          if (rigid) {
+            cuttable.set(id, {
+              id, rigid, exposed, instance: instanceMap(set, exposed), shown: null, shownCount: 0, stale: true,
+              placed: false, centre: [0, 0, 0], radius: 0, top: 0,
+            });
           }
           Render.setBody(renderer, id, exposed);
         } catch (e) {
@@ -683,6 +810,7 @@
       }
     }
 
+    for (const v of cuttable.values()) v.placed = false;
     const bodies = [];
     // The player's standing eye height; third person follows the head once
     // the rig is known.
@@ -736,14 +864,31 @@
           cloneHead = cloneHead || [0, 0, 0];
           for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
         }
-        if (cloneRigid) Cut.place(cloneRigid, cloneBones); // where the cut and the preview find it
+        const cv = cuttable.get(CLONE);
+        if (cv) {
+          placeBody(cv, cloneBones); // where the cut and the preview find it
+          if (cv.placed) cloneTop = cv.top - clonePose.pos[1];
+        }
         bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
       }
     }
     if (rig) {
+      // the pieces move on (a walk nudges those at rest), and say where they came to rest
+      const metres = (voxelMm || 25) / 1000;
+      Pieces.nudge(pieces, player.p, player.v);
+      Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now });
+      for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of Pieces.list(pieces)) {
         if (!sets.has(piece.id)) continue; // items have no voxels; a piece waits for its own
-        bodies.push({ id: piece.id, bones: Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length))), rest, hide: NO_HIDE });
+        const v = cuttable.get(piece.id);
+        if (v && piece.shapeOf !== v.rigid) {
+          // new voxels: its shape, from where they are under the frozen pose
+          piece.shapeOf = v.rigid;
+          Pieces.setShape(piece, Cut.place(v.rigid, Pieces.frozenBones(rig, piece)).slice(), metres / 2);
+        }
+        const bones = Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length)));
+        if (v) placeBody(v, bones);
+        bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
     }
     if (cut) cutFrame(now, posed);
@@ -751,10 +896,10 @@
 
     const size = viewSize(), aspect = size.width / size.height;
     const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100), viewM = view(eye);
-    const reach = !!aim.meets && aim.meets.first >= 0;
+    const reach = !!aim.contact;
     Render.draw(renderer, {
       view: viewM, proj, bodies,
-      highlight: shownCount ? { of: CLONE, glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
+      highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35,
     });
     drawHud(now, posed, Mat.multiply(proj, viewM), size);

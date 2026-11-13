@@ -4,33 +4,81 @@
 // m/s then rad/s; `frozen` is the source body's pose ints (see Net) from the
 // moment of the cut. A piece's voxels keep the part indices and cells they
 // had on the body, so it is drawn with the bones of its frozen pose, each
-// moved by the piece's own transform. Pieces do not move yet.
+// moved by the piece's own transform.
 //
 // Convention: a point's world position on a piece is R(quat) · p_frozen + pos,
 // where p_frozen is that point's WORLD position under the frozen pose. So `at`
 // is a rigid transform of the world applied after the frozen pose, and the
 // identity for a fresh piece.
+//
+// Motion: the browser moves each piece as one rigid body (`step`). Its shape
+// (`setShape`: the voxel centres under the frozen pose) gives the centre of
+// mass c0, a single moment of inertia and up to 14 extreme corners that touch
+// the floor and the walls. The body's centre c and rotation R are simulated;
+// the transform drawn and reported is quat = R, pos = c − R·c0, which starts
+// at the stored `at`. A piece in the first `pieces` frame after connecting
+// was already there: at rest if the server says it rested, else falling from
+// where it is. A piece that appears later was freed by a strike: it waits
+// where it was cut until `release` (the cut that made it is revealed), then
+// leaves with the server's starting velocity. A piece that falls asleep
+// queues one `rest` line for the server (`reports`), and again each time it
+// is woken and settles.
 window.Pieces = (() => {
-  const create = () => ({ pieces: new Map() });
+  // pieces: id → record; connected: the first frame after connecting has
+  // come; early: ids released before their record came; queue: `rest`
+  // lines not yet taken.
+  const create = () => ({ pieces: new Map(), connected: false, early: new Set(), queue: [] });
+
+  const RELEASE_AFTER_MS = 3000; // a struck piece no cut released by then goes anyway
 
   // Makes `state` match `decoded` (Net's `pieces` map, raw integers); `now`
-  // is the browser clock in ms (unused until pieces move). Returns the ids that were dropped.
+  // is the browser clock in ms. A piece already moving here keeps its own
+  // place (the server's copy is what this browser told it). Returns the ids
+  // that were dropped.
   function sync(state, decoded, now) {
     const gone = [];
     for (const id of state.pieces.keys()) if (!decoded.has(id)) gone.push(id);
     for (const id of gone) state.pieces.delete(id);
     for (const [id, d] of decoded) {
-      const q = d.at.slice(3, 7), len = Math.hypot(...q) || 1;
-      const rec = state.pieces.get(id) || { id };
-      Object.assign(rec, {
-        kind: d.kind, origin: d.origin, bornMs: d.bornMs, item: d.item, rested: !!d.rested, live: true,
-        at: [d.at[0] / 1000, d.at[1] / 1000, d.at[2] / 1000, q[0] / len, q[1] / len, q[2] / len, q[3] / len],
-        vel: [d.vel[0] / 1000, d.vel[1] / 1000, d.vel[2] / 1000, d.vel[3] / 1000, d.vel[4] / 1000, d.vel[5] / 1000],
-        frozen: d.frozen, bones: null,
-      });
+      let rec = state.pieces.get(id);
+      if (!rec) {
+        rec = { id, sim: null, shape: null, seenAt: now, loaded: !state.connected, go: !state.connected || state.early.has(id) };
+        state.early.delete(id);
+      }
+      if (rec.frozen !== d.frozen && String(rec.frozen) !== String(d.frozen)) rec.bones = null;
+      Object.assign(rec, { kind: d.kind, origin: d.origin, bornMs: d.bornMs, item: d.item, live: true, frozen: d.frozen });
+      if (!rec.sim) {
+        const q = d.at.slice(3, 7), len = Math.hypot(...q) || 1;
+        rec.rested = !!d.rested;
+        rec.at = [d.at[0] / 1000, d.at[1] / 1000, d.at[2] / 1000, q[0] / len, q[1] / len, q[2] / len, q[3] / len];
+        rec.vel = [d.vel[0] / 1000, d.vel[1] / 1000, d.vel[2] / 1000, d.vel[3] / 1000, d.vel[4] / 1000, d.vel[5] / 1000];
+      }
       state.pieces.set(id, rec);
     }
+    state.connected = true;
     return gone;
+  }
+
+  // The socket closed: the next frame is a connect's, whose new pieces were
+  // already there.
+  const disconnected = (state) => { state.connected = false; };
+
+  // Lets piece `id` move (its cut has been revealed); a piece whose record
+  // has not come yet moves as soon as it does.
+  function release(state, id) {
+    const rec = state.pieces.get(id);
+    if (rec) rec.go = true;
+    else state.early.add(id);
+  }
+
+  // Forgets every piece, any waiting release and any unsent report (a
+  // reset: the server removes them all). Returns the ids dropped.
+  function reset(state) {
+    const ids = Array.from(state.pieces.keys());
+    state.pieces.clear();
+    state.early.clear();
+    state.queue.length = 0;
+    return ids;
   }
 
   const FIRST_LOOSE = 1000; // ids below are the player, the clone and the like
@@ -89,17 +137,232 @@ window.Pieces = (() => {
   // is too short to hold the root is the zero pose. The frozen pose's own
   // matrices are made once and kept until the next sync.
   function bones(rig, piece, out) {
-    const n = rig.bones.length;
-    if (!piece.bones || piece.bones.length !== 16 * n) {
-      const f = piece.frozen && piece.frozen.length >= 5 ? piece.frozen : [0, 0, 0, 0, 0];
-      const { root, angles } = pose(rig, f);
-      piece.bones = window.Rig.matrices(rig, root, window.Rig.clamp(rig, angles));
-    }
+    const n = rig.bones.length, base = frozenBones(rig, piece);
     out = out || new Float32Array(16 * n);
-    const t = transform(piece), base = piece.bones;
+    const t = transform(piece);
     for (let i = 0; i < n; i++) out.set(window.Mat.multiply(t, base.subarray(16 * i, 16 * i + 16)), 16 * i);
     return out;
   }
 
-  return { create, sync, unlisted, FIRST_LOOSE, list, transform, pose, bones };
+
+  // ---- motion ----
+  const WALL = 11.6, RESTITUTION = 0.25, FRICTION = 0.6;
+  const BOUNCE_MIN = 0.3; // m/s: slower contacts do not bounce (a resting piece would buzz)
+  const SPIN_DAMP = 4; // per second, spin lost while touching
+  const SETTLE_SPEED = 0.3, SETTLE_SPIN = 3, SETTLE_DAMP = 12; // m/s, rad/s: below both, touching damps faster
+  const SLEEP_SPEED = 0.05, SLEEP_SPIN = 0.3, SLEEP_S = 0.4;
+  const SUBSTEP = 1 / 240, MAX_SUBSTEPS = 24;
+  const KNEE = 0.5, NUDGE_REACH = 0.35, NUDGE_SHARE = 0.5, NUDGE_MIN_SPEED = 0.1;
+  // the 14 directions whose farthest voxel corner is a contact point
+  const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) DIRS.push([x, y, z]);
+  // the planes a piece stays on the inside of: normal, offset (n · p ≥ offset)
+  const PLANES = [[[0, 1, 0], 0], [[-1, 0, 0], -WALL], [[1, 0, 0], -WALL], [[0, 0, -1], -WALL], [[0, 0, 1], -WALL]];
+
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  // `v` turned by the unit quaternion `q` (x y z w)
+  function rotate(q, v) {
+    const [x, y, z, w] = q;
+    const t = [2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])];
+    return [v[0] + w * t[0] + y * t[2] - z * t[1], v[1] + w * t[1] + z * t[0] - x * t[2], v[2] + w * t[2] + x * t[1] - y * t[0]];
+  }
+  const normalise = (q) => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; };
+
+  // Sets `piece`'s shape from its voxel centres under the frozen pose
+  // (`points`, flat world metres) and the half voxel size `half`. A piece
+  // already moving keeps the transform it is drawn with, and is woken if it
+  // lost or gained voxels. No points: no shape, and it does not move.
+  function setShape(piece, points, half) {
+    const n = Math.floor(points.length / 3);
+    if (!n) { piece.shape = null; return; }
+    const c0 = [0, 0, 0];
+    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) c0[k] += points[3 * i + k] / n;
+    let r2 = 0;
+    const best = DIRS.map(() => ({ d: -Infinity, p: null }));
+    for (let i = 0; i < n; i++) {
+      const r = [points[3 * i] - c0[0], points[3 * i + 1] - c0[1], points[3 * i + 2] - c0[2]];
+      const rr = dot(r, r);
+      r2 += rr / n;
+      DIRS.forEach((dir, j) => {
+        // the voxel's corner that way, and how far it lies along it
+        const p = [r[0] + Math.sign(dir[0]) * half, r[1] + Math.sign(dir[1]) * half, r[2] + Math.sign(dir[2]) * half];
+        const d = dot(p, dir);
+        if (d > best[j].d) best[j] = { d, p };
+      });
+    }
+    const pts = [];
+    for (const b of best) if (!pts.some((p) => p[0] === b.p[0] && p[1] === b.p[1] && p[2] === b.p[2])) pts.push(b.p);
+    const old = piece.shape && piece.sim ? { pos: piece.at.slice(0, 3), q: piece.sim.q, n: piece.shape.n } : null;
+    // a solid's moment about its centre, taken as the same about every axis
+    piece.shape = { n, c0, pts, inertia: Math.max(1e-5, (2 / 3) * r2 + (half * half * 2) / 3) };
+    if (old) {
+      const rc = rotate(old.q, c0);
+      piece.sim.c = [old.pos[0] + rc[0], old.pos[1] + rc[1], old.pos[2] + rc[2]];
+      if (old.n !== n) wake(piece); // what is left may lie differently
+      draw(piece);
+    }
+  }
+
+  // Starts `piece` moving from its `at`, at velocity `vel` (6: m/s, rad/s),
+  // or asleep.
+  function start(piece, vel, asleep) {
+    const q = normalise(piece.at.slice(3, 7)), rc = rotate(q, piece.shape.c0);
+    piece.sim = {
+      c: [piece.at[0] + rc[0], piece.at[1] + rc[1], piece.at[2] + rc[2]], q,
+      v: asleep ? [0, 0, 0] : vel.slice(0, 3), w: asleep ? [0, 0, 0] : vel.slice(3, 6), asleep, still: 0,
+    };
+    piece.sim.anchor = { c: piece.sim.c.slice(), q };
+  }
+
+  function wake(piece) {
+    piece.sim.asleep = false;
+    piece.sim.still = 0;
+    piece.sim.anchor = { c: piece.sim.c.slice(), q: piece.sim.q };
+    piece.rested = false;
+  }
+
+  // The drawn transform, from the simulated centre and rotation.
+  function draw(piece) {
+    const { c, q } = piece.sim, rc = rotate(q, piece.shape.c0);
+    piece.at = [c[0] - rc[0], c[1] - rc[1], c[2] - rc[2], q[0], q[1], q[2], q[3]];
+  }
+
+  // One push `j` (world, momentum per unit mass) at `r` from the centre.
+  function push(sim, inertia, r, j) {
+    const t = cross(r, j);
+    for (let k = 0; k < 3; k++) { sim.v[k] += j[k]; sim.w[k] += t[k] / inertia; }
+  }
+
+  // Contact at `r` (from the centre) on a plane of normal `n`: the contact
+  // velocity's inward part reflected (restitution, unless slow), and its
+  // sliding part held back by friction.
+  function contact(sim, inertia, r, n) {
+    const vc = (s) => { const wr = cross(s.w, r); return [s.v[0] + wr[0], s.v[1] + wr[1], s.v[2] + wr[2]]; };
+    let u = vc(sim);
+    const vn = dot(u, n);
+    if (vn >= 0) return;
+    const rn = cross(r, n), e = -vn > BOUNCE_MIN ? RESTITUTION : 0;
+    const jn = (-(1 + e) * vn) / (1 + dot(rn, rn) / inertia);
+    push(sim, inertia, r, [n[0] * jn, n[1] * jn, n[2] * jn]);
+    u = vc(sim);
+    const un = dot(u, n), vt = [u[0] - un * n[0], u[1] - un * n[1], u[2] - un * n[2]], slide = Math.hypot(...vt);
+    if (slide < 1e-9) return;
+    const t = [vt[0] / slide, vt[1] / slide, vt[2] / slide], rt = cross(r, t);
+    const jt = Math.min(slide / (1 + dot(rt, rt) / inertia), FRICTION * jn);
+    push(sim, inertia, r, [-t[0] * jt, -t[1] * jt, -t[2] * jt]);
+  }
+
+  // One substep of `h` seconds for a moving piece; whether it touched.
+  function substep(piece, h, g) {
+    const sim = piece.sim, { pts, inertia } = piece.shape;
+    sim.v[1] -= g * h;
+    for (let k = 0; k < 3; k++) sim.c[k] += sim.v[k] * h;
+    const w = sim.w, q = sim.q;
+    sim.q = normalise([
+      q[0] + 0.5 * h * (w[0] * q[3] + w[1] * q[2] - w[2] * q[1]),
+      q[1] + 0.5 * h * (w[1] * q[3] + w[2] * q[0] - w[0] * q[2]),
+      q[2] + 0.5 * h * (w[2] * q[3] + w[0] * q[1] - w[1] * q[0]),
+      q[3] - 0.5 * h * (w[0] * q[0] + w[1] * q[1] + w[2] * q[2]),
+    ]);
+    const rs = pts.map((p) => rotate(sim.q, p));
+    let touched = false;
+    for (const [n, offset] of PLANES) {
+      // how far each corner is through the plane; the deepest is pushed out
+      const depth = rs.map((r) => offset - dot(n, [sim.c[0] + r[0], sim.c[1] + r[1], sim.c[2] + r[2]]));
+      const deepest = Math.max(...depth);
+      if (deepest <= 0) continue;
+      touched = true;
+      for (let k = 0; k < 3; k++) sim.c[k] += n[k] * deepest;
+      for (let pass = 0; pass < 6; pass++) rs.forEach((r, i) => { if (depth[i] > 0) contact(sim, inertia, r, n); });
+    }
+    if (touched) {
+      // touching, spin dies away; nearly still, it settles quickly
+      const settling = Math.hypot(...sim.v) < SETTLE_SPEED && Math.hypot(...sim.w) < SETTLE_SPIN;
+      const k = Math.max(0, 1 - (settling ? SETTLE_DAMP : SPIN_DAMP) * h);
+      for (let i = 0; i < 3; i++) sim.w[i] *= k;
+      if (settling) for (let i = 0; i < 3; i++) sim.v[i] *= k;
+    }
+    return touched;
+  }
+
+  // Moves every piece on by `dt` seconds. `env`: { gravity (m/s²), now
+  // (ms) }. A piece without a shape (its voxels have not come) stays put.
+  function step(state, dt, env) {
+    const g = env.gravity;
+    for (const piece of state.pieces.values()) {
+      if (!piece.shape) continue;
+      if (!piece.sim) {
+        if (piece.loaded) start(piece, [0, 0, 0, 0, 0, 0], piece.rested);
+        else if (piece.go || env.now - piece.seenAt >= RELEASE_AFTER_MS) start(piece, piece.vel, false);
+        else continue;
+      }
+      const sim = piece.sim;
+      if (sim.asleep) continue;
+      const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dt / SUBSTEP))), h = dt / n;
+      for (let i = 0; i < n; i++) substep(piece, h, g);
+      // asleep once it has kept within SLEEP_SPEED and SLEEP_SPIN of where
+      // it was for SLEEP_S (on average: a contact's buzz does not count)
+      const a = sim.anchor;
+      const moved = Math.hypot(sim.c[0] - a.c[0], sim.c[1] - a.c[1], sim.c[2] - a.c[2]);
+      const turned = 2 * Math.acos(Math.min(1, Math.abs(dot(a.q, sim.q) + a.q[3] * sim.q[3])));
+      if (moved < SLEEP_SPEED * SLEEP_S && turned < SLEEP_SPIN * SLEEP_S) sim.still += dt;
+      else { sim.anchor = { c: sim.c.slice(), q: sim.q }; sim.still = 0; }
+      if (sim.still >= SLEEP_S - 1e-9) {
+        sim.asleep = true;
+        sim.v = [0, 0, 0];
+        sim.w = [0, 0, 0];
+      }
+      draw(piece);
+      if (sim.asleep) {
+        piece.rested = true;
+        state.queue.push(restLine(piece));
+      }
+    }
+  }
+
+  // The player walking: feet at `feet` (world), moving at `vel` (m/s). A
+  // piece asleep below the knee within reach of the feet is pushed along
+  // with half the player's ground speed, and woken.
+  function nudge(state, feet, vel) {
+    const speed = Math.hypot(vel[0], vel[2]);
+    if (speed < NUDGE_MIN_SPEED) return;
+    for (const piece of state.pieces.values()) {
+      const sim = piece.sim;
+      if (!sim || !sim.asleep || sim.c[1] > KNEE) continue;
+      if (Math.hypot(sim.c[0] - feet[0], sim.c[2] - feet[2]) > NUDGE_REACH) continue;
+      wake(piece);
+      sim.v = [vel[0] * NUDGE_SHARE, 0, vel[2] * NUDGE_SHARE];
+    }
+  }
+
+  // The `rest` line for `piece` where it is drawn: `rest <id> <x> <y> <z>
+  // <qx> <qy> <qz> <qw>`, mm and the unit quaternion × 10000 with w ≥ 0.
+  function restLine(piece) {
+    const [x, y, z] = piece.at, q = normalise(piece.at.slice(3, 7)), s = q[3] < 0 ? -1 : 1;
+    const int = (v) => Math.round(v) || 0;
+    return ["rest", piece.id, int(x * 1000), int(y * 1000), int(z * 1000), ...q.map((v) => int(s * v * 10000))].join(" ");
+  }
+
+  // The `rest` lines queued since the last call (each sent once).
+  function reports(state) {
+    const out = state.queue.slice();
+    state.queue.length = 0;
+    return out;
+  }
+
+  // The frozen pose's own bone matrices for `piece` (kept on it).
+  function frozenBones(rig, piece) {
+    if (!piece.bones || piece.bones.length !== 16 * rig.bones.length) {
+      const f = piece.frozen && piece.frozen.length >= 5 ? piece.frozen : [0, 0, 0, 0, 0];
+      const { root, angles } = pose(rig, f);
+      piece.bones = window.Rig.matrices(rig, root, window.Rig.clamp(rig, angles));
+    }
+    return piece.bones;
+  }
+
+  return {
+    create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
+    setShape, step, nudge, restLine, reports,
+  };
 })();

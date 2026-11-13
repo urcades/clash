@@ -10,10 +10,10 @@
 // then the two shins), `rest` each bone frame's rest-pose origin in the body
 // (Float32Array(3 × 18), metres, from Rig.rest) and `hide` a Set of part
 // indices not to draw. Bodies with no instances uploaded are skipped.
-// `frame.highlight` (optional) is `{ of, glow }`: the instances given to
-// `setHighlight` are drawn again over body `of`, with its bones, a little
-// larger (GROW), in a pale warm light added to what is there (`glow`, 0..1,
-// its strength). `frame.floor` (optional) is a Float32Array of points
+// `frame.highlight` (optional) is `{ glow }`: the instances given to
+// `setHighlight` for a body are drawn again over that body, with its bones,
+// a little larger (GROW), in a pale warm light added to what is there
+// (`glow`, 0..1, its strength). `frame.floor` (optional) is a Float32Array of points
 // (x, y, z, ...; metres) drawn as a faint line strip, behind what stands in
 // front of it, with `frame.floorAlpha` (0..1) its opacity.
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
@@ -302,7 +302,7 @@ void main() {
       arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
       cubeBuf, cubeCount: cubeData.length / 6,
       bodies: new Map(),
-      highlight: null, // the highlight's instances, laid out as a body's
+      highlights: new Map(), // body id → the highlight's instances, laid out as a body's
     };
   }
 
@@ -332,10 +332,17 @@ void main() {
   // Frees the instances of a body that is gone.
   function dropBody(r, id) {
     const body = r.bodies.get(id);
-    if (!body) return;
-    r.gl.deleteBuffer(body.buf);
-    r.gl.deleteVertexArray(body.vao);
-    r.bodies.delete(id);
+    if (body) {
+      r.gl.deleteBuffer(body.buf);
+      r.gl.deleteVertexArray(body.vao);
+      r.bodies.delete(id);
+    }
+    const hl = r.highlights.get(id);
+    if (hl) {
+      r.gl.deleteBuffer(hl.buf);
+      r.gl.deleteVertexArray(hl.vao);
+      r.highlights.delete(id);
+    }
   }
   function upload(r, body, exposed) {
     const gl = r.gl, n = exposed.count;
@@ -364,20 +371,20 @@ void main() {
     body.count = n;
   }
 
-  // The instances of `exposed` (a body's, as given to setBody) at the first
-  // `count` of `indices`, to be drawn as the highlight (count 0 draws
-  // none). Only that small buffer is uploaded.
+  // The instances of `exposed` (body `id`'s, as given to setBody) at the
+  // first `count` of `indices`, to be drawn as that body's highlight (count
+  // 0 draws none). Only that small buffer is uploaded.
   const FIELDS = [["parts", 1], ["positions", 3], ["colors", 3], ["normals", 3], ["ao", 1], ["bones", 1], ["bones2", 1], ["weights", 1]];
-  function setHighlight(r, exposed, indices, count) {
+  function setHighlight(r, id, exposed, indices, count) {
     if (r.failed) return;
-    if (!r.highlight) r.highlight = instances(r);
+    if (!r.highlights.has(id)) r.highlights.set(id, instances(r));
     const n = Math.max(0, Math.min(count, indices.length)), pick = { count: n };
     for (const [key, width] of FIELDS) {
       const from = exposed[key], to = new from.constructor(width * n);
       for (let k = 0; k < n; k++) for (let c = 0; c < width; c++) to[width * k + c] = from[width * indices[k] + c];
       pick[key] = to;
     }
-    upload(r, r.highlight, pick);
+    upload(r, r.highlights.get(id), pick);
   }
 
   // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
@@ -418,20 +425,21 @@ void main() {
       gl.bindVertexArray(inst.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, inst.count);
     };
-    const hl = r.glow && frame.highlight && r.highlight && r.highlight.count > 0 ? frame.highlight : null;
+    const hl = r.glow && frame.highlight ? frame.highlight : null;
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
       gl.useProgram(r.voxel.prog);
       drawWith(r.voxel, b, body, 1);
-      if (hl && hl.of === b.id) {
+      const lit = hl && r.highlights.get(b.id);
+      if (lit && lit.count > 0) {
         // light added over the body, one layer deep: each pixel takes only
         // the nearest highlight face (depth is written, the test strict)
         gl.useProgram(r.glow.prog);
         gl.uniform1f(r.glow.glow, Math.max(0, Math.min(1, hl.glow)));
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
-        drawWith(r.glow, b, r.highlight, GROW);
+        drawWith(r.glow, b, lit, GROW);
         gl.disable(gl.BLEND);
       }
     }

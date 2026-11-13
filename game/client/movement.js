@@ -318,5 +318,19 @@ window.Move = (() => {
     }
     return { ticks: n, alpha: s.acc / (C.TICK * 1000) };
   }
-  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning };
+
+  // Another body (the clone, to the player) as the world sees it: whether a
+  // hull of `height` standing at feet `p` overlaps `other` ({ pos: its feet,
+  // top: its height above them }, or null for none). Both are upright
+  // cylinders of BODY_RADIUS, so their centres stay 2 × BODY_RADIUS apart;
+  // the axis-at-a-time move slides around it. For `env.hits`; nothing above
+  // changes.
+  const BODY_RADIUS = 0.25;
+  function blocks(p, height, other) {
+    if (!other) return false;
+    const dx = p[0] - other.pos[0], dz = p[2] - other.pos[2], r = 2 * BODY_RADIUS;
+    if (dx * dx + dz * dz >= r * r) return false;
+    return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
+  }
+  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, BODY_RADIUS };
 })();

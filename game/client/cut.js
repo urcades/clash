@@ -86,15 +86,17 @@ window.Cut = (() => {
   // order, as Attack.path gives them): the voxels of the placed `body`
   // (`rigid` then `place`: its `count` and `world`) that come within
   // `reach`, as `hits` (indices into the body, in the order the blade meets
-  // them: by instant, then distance to the blade then) and `first` (hits[0],
-  // or −1 when it meets nothing). The blade moves linearly from sample to
+  // them: by instant, then distance to the blade then), `first` (hits[0],
+  // or −1 when it meets nothing) and `firstAt` (how far along the samples
+  // that first meeting is: 0 at the first sample, k at sample k, fractions
+  // between; Infinity when it meets nothing). The blade moves linearly from sample to
   // sample in the steps `firstTouch` takes, so preview meets something
   // exactly when the contact test, run from sample to sample, would fire.
   // At most `cap` hits: the sweep stops once that many are met.
   const PREVIEW_CAP = 300;
   function preview(samples, body, reach, cap = PREVIEW_CAP) {
     const n = body.count, world = body.world;
-    if (!samples.length || !n || !(cap > 0)) return { hits: new Uint32Array(0), first: -1 };
+    if (!samples.length || !n || !(cap > 0)) return { hits: new Uint32Array(0), first: -1, firstAt: Infinity };
     // scratch kept on the body: which voxels are met (stamped per call)
     // and how near, and the candidates of one stretch of the path
     if (!body.scratch || body.scratch.met.length < n) {
@@ -136,14 +138,52 @@ window.Cut = (() => {
       return count;
     };
     test(samples[0].base, samples[0].tip, gather(samples[0], samples[0]));
+    let firstAt = hits.length ? 0 : Infinity;
     for (let k = 1; k < samples.length && hits.length < cap; k++) {
       const from = samples[k - 1], to = samples[k], count = gather(from, to);
       if (!count) continue;
       const s = steps(from, to, reach);
-      for (let i = 1; i <= s && hits.length < cap; i++) test(mix(from.base, to.base, i / s), mix(from.tip, to.tip, i / s), count);
+      for (let i = 1; i <= s && hits.length < cap; i++) {
+        test(mix(from.base, to.base, i / s), mix(from.tip, to.tip, i / s), count);
+        if (firstAt === Infinity && hits.length) firstAt = k - 1 + i / s;
+      }
     }
     const out = Uint32Array.from(hits.length > cap ? hits.slice(0, cap) : hits);
-    return { hits: out, first: out.length ? out[0] : -1 };
+    return { hits: out, first: out.length ? out[0] : -1, firstAt };
+  }
+
+  // The distance (metres) from `point` to the blade as it moves along
+  // `samples` (linearly from one to the next, looked at every 5 cm or so of
+  // either end's travel); Infinity for no samples.
+  const PATH_STEP = 0.05;
+  function segmentDistance(a, b, p) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len2 = dx * dx + dy * dy + dz * dz;
+    const qx = p[0] - a[0], qy = p[1] - a[1], qz = p[2] - a[2];
+    let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return Math.hypot(qx - t * dx, qy - t * dy, qz - t * dz);
+  }
+  function pathDistance(samples, point) {
+    if (!samples.length) return Infinity;
+    let best = segmentDistance(samples[0].base, samples[0].tip, point);
+    for (let k = 1; k < samples.length; k++) {
+      const from = samples[k - 1], to = samples[k], s = steps(from, to, PATH_STEP);
+      for (let i = 1; i <= s; i++) best = Math.min(best, segmentDistance(mix(from.base, to.base, i / s), mix(from.tip, to.tip, i / s), point));
+    }
+    return best;
+  }
+
+  // The bodies (each { centre, radius, ... }: a bounding sphere, world
+  // metres) that the blade moving along `samples` comes within `reach` of,
+  // nearest first, at most `max` (a strike names at most 8).
+  function nearby(samples, bodies, reach, max = MAX_TARGETS) {
+    const near = [];
+    for (const b of bodies) {
+      const d = pathDistance(samples, b.centre) - b.radius;
+      if (d < reach) near.push({ b, d });
+    }
+    near.sort((p, q) => p.d - q.d);
+    return near.slice(0, max).map((x) => x.b);
   }
 
   // The strikes awaiting their reply, as the ids of the swings that sent
@@ -278,7 +318,10 @@ window.Cut = (() => {
   // keeps the blade's trail (every position given to `release`, with steps
   // between), so a change that arrives after the blade went by is handed
   // back at once.
-  const pending = () => ({ held: [], trail: [], last: null });
+  // It also keeps the ids of the pieces the cut freed (`free`), handed out
+  // once (`freed`) when the cut is revealed in full, so they leave as the
+  // blade passes.
+  const pending = () => ({ held: [], trail: [], last: null, freed: [] });
 
   function hold(q, changes) {
     for (const change of changes) q.held.push({ change, checked: 0 });
@@ -317,9 +360,21 @@ window.Cut = (() => {
     return out;
   }
 
-  // Forgets every held change and the trail.
+  // Adds piece ids to those the cut freed.
+  function free(q, ids) {
+    for (const id of ids) if (!q.freed.includes(id)) q.freed.push(id);
+  }
+  // The ids of the pieces the cut freed; the list is then empty.
+  function freed(q) {
+    const out = q.freed;
+    q.freed = [];
+    return out;
+  }
+
+  // Forgets every held change, the trail and the freed pieces.
   function drop(q) {
     q.held = [];
+    q.freed = [];
     q.trail = [];
     q.last = null;
   }
@@ -355,7 +410,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, reach, touches, firstTouch, preview, replies, sent, answered, refused, forget, stopAt,
-    request, rigid, place, point, pending, hold, release, flush, drop, flinch, lean,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, pathDistance, nearby, replies, sent, answered, refused, forget, stopAt,
+    request, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean,
   };
 })();

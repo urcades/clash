@@ -71,7 +71,7 @@ test("decodes_arms", () => {
 
 test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("struck\n7 120 14 430 172 160"), {
-    type: "struck", id: 7, removed: 120, crushed: 14, stoppedPm: 430, momentum: 172, absorbed: 160,
+    type: "struck", id: 7, removed: 120, crushed: 14, stoppedPm: 430, momentum: 172, absorbed: 160, pieces: [],
   });
   assert.equal(Net.decode("struck\n7 120 14 -1 172 160").stoppedPm, -1);
   for (const bad of ["struck\n7 120 14 430 172", "struck\n7 120 14 430 172 x", "struck\n", "struck\n1.5 2 3 4 5 6"]) {
@@ -82,6 +82,18 @@ test("decodes_struck_and_caps", () => {
   assert.deepEqual(two.bodies, new Map([[1, { parts: 65535, caps: 63 }], [2, { parts: 65503, caps: 62 }]]));
   // a malformed line is skipped
   assert.deepEqual(Net.decode("caps\n1 2\n3 4 5").bodies, new Map([[3, { parts: 4, caps: 5 }]]));
+});
+
+test("struck_with_pieces_decodes", () => {
+  const two = Net.decode("struck\n7 120 14 430 172 160 2 1000 1001");
+  assert.equal(two.type, "struck");
+  assert.equal(two.absorbed, 160);
+  assert.deepEqual(two.pieces, [1000, 1001]);
+  assert.deepEqual(Net.decode("struck\n7 120 14 430 172 160 0").pieces, []);
+  for (const bad of ["struck\n7 120 14 430 172 160 2 1000", "struck\n7 120 14 430 172 160 1 1000 1001",
+    "struck\n7 120 14 430 172 160 -1", "struck\n7 120 14 430 172 160 1 x"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
 });
 
 test("arms_without_the_weapon_are_not_usable", () => {

@@ -458,3 +458,34 @@ test("a_late_stop_never_takes_the_blade_back", () => {
   assert.equal(Cut.stopAt(0.4, 500, 0.85), 0.85);
   assert.equal(Cut.stopAt(0.4, 5000, 0.5), 1, "per mille is capped at 1000");
 });
+
+test("preview_says_how_far_along_it_first_meets", () => {
+  // samples at x −0.1, −0.05, 0, 0.05, 0.1; the block starts at x 0, met
+  // 20.8 mm before it: between the second and third samples
+  const r = Cut.preview(sweepX(-0.1, 0.1, 0.05, 5), block(), REACH);
+  assert.ok(r.firstAt > 1 && r.firstAt < 2, `at ${r.firstAt}`);
+  assert.equal(Cut.preview(sweepX(0.1, -0.1, 0.05, 5), block(), REACH).firstAt, 0, "met where it starts");
+  assert.equal(Cut.preview(sweepX(-0.1, 0.3, -0.05, 6), block(), REACH).firstAt, Infinity, "never met");
+});
+
+test("path_distance_sees_between_samples", () => {
+  // two samples 2 m apart: the point between them is 0.3 m from the blade's way
+  const d = Cut.pathDistance([vertical(-1, 0), vertical(1, 0)], [0, 0, 0.3]);
+  assert.ok(Math.abs(d - 0.3) < 0.03, `distance ${d}`);
+  assert.ok(Math.abs(Cut.pathDistance([vertical(0, 0)], [0, 2, 0]) - 1.5) < 1e-9, "one sample: from the tip");
+  assert.equal(Cut.pathDistance([], [0, 0, 0]), Infinity);
+});
+
+test("nearby_bodies_are_the_targets_nearest_first", () => {
+  const path = sweepX(-1, 1, 0, 5);
+  const bodies = [
+    { id: 2, centre: [0, 0, 0.5], radius: 0.45 }, // 5 cm off
+    { id: 1000, centre: [0.5, 0, 0.1], radius: 0.05 }, // 5 cm off as well, on the way
+    { id: 1001, centre: [0, 0, 0.02], radius: 0.05 }, // crossed
+    { id: 1002, centre: [0, 0, 1], radius: 0.1 }, // far
+  ];
+  assert.deepEqual(Cut.nearby(path, bodies, 0.06).map((b) => b.id), [1001, 2, 1000]);
+  assert.deepEqual(Cut.nearby(path, bodies, 0.06, 2).map((b) => b.id), [1001, 2]);
+  const many = Array.from({ length: 12 }, (_, i) => ({ id: 1000 + i, centre: [0, 0, i * 0.001], radius: 0.01 }));
+  assert.equal(Cut.nearby(path, many, 0.02).length, 8, "at most 8");
+});
