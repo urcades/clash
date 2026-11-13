@@ -91,7 +91,8 @@ test("running_needs_the_world_down_not_the_body_down", () => {
 
 test("a_pool_spreads_only_when_full", () => {
   const s = Paint.create();
-  for (let i = 0; i < 3; i++) Paint.land(s, floor(0, 0));
+  // a wet cell takes the next landing to solid: two landings fill it
+  for (let i = 0; i < 2; i++) Paint.land(s, floor(0, 0));
   const around = () => [[1, 0], [-1, 0], [0, 1], [0, -1]].reduce((a, [u, v]) => a + Paint.arenaLevel(s, 0, u, v), 0);
   assert.equal(Paint.arenaLevel(s, 0, 0, 0), 3);
   assert.equal(around(), 0);
@@ -100,13 +101,19 @@ test("a_pool_spreads_only_when_full", () => {
   assert.equal(around(), 1);
   // keeps spreading outward, never past level 3
   for (let i = 0; i < 60; i++) Paint.land(s, floor(0, 0));
+  const counts = { wet: 0, solid: 0 };
   let total = 0;
   for (let u = -6; u <= 6; u++) for (let v = -6; v <= 6; v++) {
     const l = Paint.arenaLevel(s, 0, u, v);
     assert.ok(l <= 3);
     total += l;
+    if (l >= 1) counts.wet++;
+    if (l === 3) counts.solid++;
   }
-  assert.equal(total, 64);
+  // (the edge of a pool is wetted wider than the landings alone would, so
+  // the total is more than the 63 landings that spread)
+  assert.ok(total >= 63, String(total));
+  assert.ok(counts.wet > counts.solid, JSON.stringify(counts));
 });
 
 test("a_full_wall_cell_drips_one_step", () => {
@@ -335,7 +342,7 @@ test("a_raised_spot_is_the_newest_in_the_queue", () => {
   for (let i = 0; i < 200; i++) all.push(...Paint.step(s, 0.1, new Map()).arena);
   assert.equal(all.length, 4096);
   const first = all.find((e) => e.u === 0 && e.v === 0);
-  assert.ok(first && first.s === 2, "the raised spot is still waiting, at its new level");
+  assert.ok(first && first.s === 3, "the raised spot is still waiting, at its new level (a wet cell goes to solid)");
   assert.ok(!all.some((e) => e.u === -499 && e.v === 1), "the second spot, now the oldest, went");
   assert.ok(all.some((e) => e.u === -498 && e.v === 1), "and only it");
 });
@@ -360,4 +367,69 @@ test("a_wall_drip_stops_running_once_it_has_fed_the_cell_below", () => {
   run(s, 2);
   assert.equal(Paint.arenaLevel(s, 4, 5, 79), 2);
   assert.equal(s.runners.size, 0, "nothing left running");
+});
+
+// Landings at one floor point: how many cells are wet (≥ 1) and solid (3).
+function pool(n, seed = 1) {
+  const s = Paint.create({ seed });
+  for (let i = 0; i < n; i++) Paint.land(s, floor(0, 0));
+  let wet = 0, solid = 0;
+  for (let u = -80; u <= 80; u++) for (let v = -80; v <= 80; v++) {
+    const l = Paint.arenaLevel(s, 0, u, v);
+    if (l >= 1) wet++;
+    if (l === 3) solid++;
+  }
+  return { wet, solid };
+}
+
+test("blood_that_keeps_landing_makes_a_wide_pool", () => {
+  // before this change (POOL_WALK 32, no soak, no film), measured: 150
+  // landings 55 wet / 45 solid, 400: 130 / 111, 1000: 224 / 197
+  const before = { 150: 55, 400: 130, 1000: 224 };
+  for (const n of [150, 400, 1000]) {
+    const p = pool(n);
+    assert.ok(p.wet >= 1.8 * before[n], `${n}: ${p.wet} wet vs ${before[n]} before`);
+    assert.ok(p.solid >= 0.75 * p.wet, `${n}: ${p.solid} solid of ${p.wet}`);
+  }
+});
+
+test("a_spray_zone_fills_to_solid_in_two_landings", () => {
+  const s = Paint.create();
+  Paint.land(s, floor(7, 7));
+  assert.equal(Paint.arenaLevel(s, 0, 7, 7), 1);
+  Paint.land(s, floor(7, 7));
+  assert.equal(Paint.arenaLevel(s, 0, 7, 7), 3);
+});
+
+test("a_pool_stays_inside_the_floor_and_the_send_cap", () => {
+  const s = Paint.create();
+  for (let i = 0; i < 20000; i++) Paint.land(s, floor(-CELLS_EDGE, 599));
+  assert.ok(s.outBody.size + s.outArena.size <= 4096);
+  for (let u = -600; u < 600; u += 7) assert.ok(Paint.arenaLevel(s, 0, u, 599) <= 3);
+});
+const CELLS_EDGE = 599;
+
+test("blood_that_keeps_landing_on_a_wall_runs_down_it", () => {
+  const s = Paint.create();
+  const wall = (v) => Paint.arenaLevel(s, 3, 0, v);
+  for (let i = 0; i < 3; i++) Paint.land(s, { kind: "wall", surface: 3, u: 0, v: 100 });
+  const before = [wall(100), wall(99), wall(98)];
+  assert.deepEqual(before, [3, 0, 0]);
+  for (let i = 0; i < 12; i++) Paint.land(s, { kind: "wall", surface: 3, u: 0, v: 100 });
+  // 12 more landings went down the wall: 4 cells solid below the first
+  for (let v = 96; v <= 100; v++) assert.equal(wall(v), 3, `v ${v}`);
+  assert.equal(wall(95), 0);
+  // at the bottom row it stops
+  for (let i = 0; i < 40; i++) Paint.land(s, { kind: "wall", surface: 3, u: 5, v: 0 });
+  assert.equal(Paint.arenaLevel(s, 3, 5, 0), 3);
+});
+
+test("a_landing_on_a_body_is_wet_longer", () => {
+  assert.equal(Paint.WET, 24); // twice the old run of about 12 voxels
+  const s = Paint.create(), c = column(30);
+  for (let i = 0; i < 3; i++) Paint.land(s, body(2, 0, 0, 29, 0));
+  run(s, 4, new Map([[2, { world: c.world, shape: c.shape, half: 0.0125 }]]));
+  let painted = 0;
+  for (let y = 0; y < 29; y++) if (Paint.bodyLevel(s, 2, Paint.key(0, 0, y, 0)) > 0) painted++;
+  assert.ok(painted >= 14, String(painted));
 });

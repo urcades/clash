@@ -6,7 +6,11 @@
 //
 // A wound's output (`rate`) starts at its class and size and falls with
 // its age: on a body to a slow drip that goes on, on a piece to nothing.
-// Spurts and sprays pulse at 1.2 Hz, in how many drops leave and how fast.
+// Spurts and sprays pulse at 1.2 Hz, in how many drops leave and how fast,
+// from full down to PULSE_LOW of it, so a severed neck comes in gushes.
+// A fresh spurt or spray (first seen by this browser, not at connect) also
+// bursts: for its first BURST_MS (250 ms) its rate is multiplied by BURST
+// (3), falling linearly to 1.
 // The class sets the speed and spread: a neck (spray) throws drops far, an
 // upper arm (spurt) a short stream, a hand (drip) lets them fall. As a
 // wound's pressure fades its drops slow toward a drip's speed, so an old
@@ -23,27 +27,33 @@
 window.Blood = (() => {
   const PEAK = [6, 40, 120]; // drops per second at full size, by class: drip, spurt, spray
   const FULL_SIZE = 12; // voxels: a wound this big or bigger bleeds at its full peak
-  const SPEED = [0.4, 2.2, 5.0]; // m/s at launch, by class (× the pulse)
-  const SPREAD = [10, 14, 22].map((d) => (d * Math.PI) / 180); // half-angle of the cone, by class
-  const PULSE_HZ = 1.2, PULSE_LOW = 0.35;
+  const SPEED = [0.4, 3.2, 6.5]; // m/s at launch, by class (× the pulse)
+  const SPREAD = [10, 14, 28].map((d) => (d * Math.PI) / 180); // half-angle of the cone, by class
+  const PULSE_HZ = 1.2, PULSE_LOW = 0.2;
+  const BURST = 3, BURST_MS = 250; // a fresh spurt or spray: its rate × BURST, falling linearly to 1 over BURST_MS
   const JITTER = 0.15; // each drop's speed is ±this share off
   const LIFE = 3; // seconds: a drop that has not landed by then is gone
   const OWN_BODY_S = 0.06; // a drop does not land on the body it came from this soon
   const GRAVITY = 9.81;
   const MAX_DT = 0.1;
-  const MAX_LANDINGS = 4000; // queued for the painter; past it the oldest go
+  // queued for the painter; past it the oldest go. Worst case between two
+  // paints: every live drop (max_drops 3000) lands in one 100 ms frame, plus
+  // the frames the painter may skip; 6000 holds two such frames.
+  const MAX_LANDINGS = 6000;
   const SHADES = 4;
   const FIRST_LOOSE = 1000; // body ids from here are pieces
   // the arena, as drops meet it (where it is drawn): the floor at y = 0,
   // walls at ±LIMIT up to WALL_HEIGHT; paint cells of CELL_MM (the floor and
   // a wall's along −600..599, a wall's up 0..199)
   const LIMIT = 12, WALL_HEIGHT = 4, CELL_MM = 20, CELLS = 600, WALL_CELLS = 200;
-  const MAX_PER_FRAME = 40; // drops one wound may leave in one frame
+  // drops one wound may leave in one frame: a fresh neck spray at its peak is
+  // 120 × rate 3 × burst 3 = 1080 drops/s, 108 in a 100 ms frame (MAX_DT)
+  const MAX_PER_FRAME = 128;
 
   // The knobs, in natural units, at the server's defaults (`blood.*`
   // tuning values are thousandths of these). `min_rate`: drops per second a
   // fresh wound leaves at its peak however small it is.
-  const knobs = () => ({ rate: 1, fade_ms: 6000, piece_dry_ms: 4000, drip: 1.5, max_drops: 800, min_rate: 4 });
+  const knobs = () => ({ rate: 3, fade_ms: 14000, piece_dry_ms: 4000, drip: 5, max_drops: 3000, min_rate: 10 });
 
   // A small seeded generator (mulberry32): a function returning [0, 1).
   function generator(seed) {
@@ -71,7 +81,7 @@ window.Blood = (() => {
     };
   }
 
-  // The pulse of a spurt or spray at `ageS` seconds: 0.35 to 1.
+  // The pulse of a spurt or spray at `ageS` seconds: 0.2 to 1.
   const pulse = (ageS) => PULSE_LOW + (1 - PULSE_LOW) * Math.max(0, Math.sin(2 * Math.PI * PULSE_HZ * ageS));
 
   // How hard a wound still bleeds, 1 when new to 0: on a body it fades
@@ -81,6 +91,11 @@ window.Blood = (() => {
     const fade = Math.exp(-Math.max(0, ageMs) / Math.max(1, k.fade_ms));
     return onPiece ? fade * Math.max(0, 1 - ageMs / Math.max(1, k.piece_dry_ms)) : fade;
   }
+
+  // The burst of a fresh spurt or spray at `ageMs`: BURST falling linearly
+  // to 1 over BURST_MS; 1 for a drip, an old wound (Infinity) and any wound
+  // past BURST_MS. `emit` multiplies the wound's rate by it.
+  const burst = (ageMs, cls) => (cls > 0 && Number.isFinite(ageMs) && ageMs < BURST_MS ? 1 + (BURST - 1) * (1 - Math.max(0, ageMs) / BURST_MS) : 1);
 
   // Drops per second from wound `w` at `ageMs` (Infinity: an old wound).
   function rate(w, ageMs, onPiece, k) {
@@ -179,7 +194,7 @@ window.Blood = (() => {
     for (const rec of state.wounds.values()) {
       const w = rec.w, onPiece = w.body >= FIRST_LOOSE;
       const age = rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs;
-      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + rate(w, age, onPiece, k) * dt);
+      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + rate(w, age, onPiece, k) * burst(age, Math.max(0, Math.min(2, w.cls | 0))) * dt);
       if (rec.acc < 1) continue;
       const at = placeWound(w);
       if (!at || cap === 0) { rec.acc = 0; continue; }
@@ -426,6 +441,6 @@ window.Blood = (() => {
   }
 
   return {
-    placeWound, knobs, create, rate, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
+    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
   };
 })();

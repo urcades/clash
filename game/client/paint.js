@@ -14,8 +14,13 @@
 //
 // On the floor a landing on a full cell (3) passes to its lowest 4-neighbour
 // (walking on through full cells, at most POOL_WALK steps), so a pool
-// spreads only once full. On a wall, a full cell feeds the cell below it up
-// to level 2, one step every WALL_S.
+// spreads only once full. A landing on a wet floor cell (level 1 or 2)
+// soaks in and takes it to solid in one go (so a spray's zone fills in two
+// landings, not three), and a pool's edge cell newly wetted by overflow
+// wets POOL_FILM bare neighbours too (a thin film), so a pool spreads wider.
+// On a wall, a full cell feeds the cell below it up to level 2, one step
+// every WALL_S, and a landing on a full wall cell runs down (at most
+// WALL_WALK cells) to the first cell with room.
 //
 // The player's blade (body 100, the browser's own) is painted here too, but
 // never sent: it is gone on reload.
@@ -33,8 +38,10 @@ window.Paint = (() => {
   const STEP = 85; // texel byte per level (255 / 3)
   const CELLS = 600, WALL_UP = 200, SIDE = 2 * CELLS;
   const RUN_S = 0.08, WALL_S = 0.2, RUN_CAP = 400, MAX_TICKS = 3;
-  const WET = 12; // a landing's wetness: about how many voxels its paint may run
-  const POOL_WALK = 32;
+  const WET = 24; // a landing's wetness: about how many voxels its paint may run
+  const POOL_WALK = 64; // steps a blood landing on a full floor cell may walk to find room
+  const POOL_FILM = 1; // a pool's edge cell newly wetted by overflow also wets this many bare neighbours (level 1)
+  const WALL_WALK = 24; // steps down a landing on a full wall cell may run to find room
   const MAX_BATCH = 256, SEND_S = 0.1, MAX_UNSENT = 4096;
   const LOOSE_S = 3;
   const BLADE = 100; // the player's weapon in the hand: painted, never sent
@@ -176,14 +183,23 @@ window.Paint = (() => {
     let i = texel(surface, l.u, l.v);
     if (i < 0) return;
     if (surface !== 0) {
-      const lv = texLevel(state.walls, i);
+      let lv = texLevel(state.walls, i);
+      for (let walk = 0; walk <= WALL_WALK && lv >= 3; walk++) {
+        if (i - SIDE < 0 || Math.floor(i / SIDE) % WALL_UP === 0) return; // the bottom row
+        i -= SIDE;
+        lv = texLevel(state.walls, i);
+      }
       if (lv < 3) setTexel(state, surface, i, lv + 1, true);
       return;
     }
     // the floor: a full cell passes it on to its lowest 4-neighbour
     for (let walk = 0; walk <= POOL_WALK; walk++) {
       const lv = texLevel(state.floor, i);
-      if (lv < 3) { setTexel(state, 0, i, lv + 1, true); return; }
+      if (lv < 3) {
+        setTexel(state, 0, i, lv === 0 ? 1 : 3, true);
+        if (lv === 0 && walk > 0) film(state, i);
+        return;
+      }
       const u = (i % SIDE), v = Math.floor(i / SIDE);
       let best = -1, bestLv = 4, ties = 0;
       for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -195,6 +211,18 @@ window.Paint = (() => {
       }
       if (best < 0) return;
       i = best;
+    }
+  }
+
+  // Wets up to POOL_FILM bare 4-neighbours of floor texel `i` to level 1.
+  function film(state, i) {
+    const u = i % SIDE, v = Math.floor(i / SIDE), first = Math.floor(state.random() * 4);
+    for (let n = 0, left = POOL_FILM; n < 4 && left > 0; n++) {
+      const [du, dv] = [[1, 0], [-1, 0], [0, 1], [0, -1]][(first + n) % 4];
+      const nu = u + du, nv = v + dv;
+      if (nu < 0 || nv < 0 || nu >= SIDE || nv >= SIDE) continue;
+      const j = nv * SIDE + nu;
+      if (texLevel(state.floor, j) === 0) { setTexel(state, 0, j, 1, true); left--; }
     }
   }
 
@@ -578,6 +606,6 @@ window.Paint = (() => {
 
   return {
     create, land, step, putBack, line, load, clear, clearBlade, swapBlade, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
-    takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
+    takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, POOL_WALK, POOL_FILM, WALL_WALK, WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
   };
 })();

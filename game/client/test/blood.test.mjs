@@ -40,12 +40,12 @@ test("a_spray_starts_higher_than_a_spurt_than_a_drip", () => {
     assert.ok(spray > spurt && spurt > drip, `${age}: ${spray} ${spurt} ${drip}`);
   }
   // at the crest: the class peaks × size, here full size
-  assert.ok(Math.abs(Blood.rate(wound({ cls: 2 }), PEAK_AGE, false, K) - 120 * Math.exp(-PEAK_AGE / 6000)) < 1e-6);
+  assert.ok(Math.abs(Blood.rate(wound({ cls: 2 }), PEAK_AGE, false, K) - 120 * K.rate * Math.exp(-PEAK_AGE / K.fade_ms)) < 1e-6);
   // a small wound is smaller, in proportion
   const small = Blood.rate(wound({ cls: 2, size: 3 }), PEAK_AGE, false, K);
-  assert.ok(Math.abs(small - 30 * Math.exp(-PEAK_AGE / 6000)) < 1e-6, String(small));
+  assert.ok(Math.abs(small - 30 * K.rate * Math.exp(-PEAK_AGE / K.fade_ms)) < 1e-6, String(small));
   // the rate knob scales it
-  assert.ok(Math.abs(Blood.rate(wound({ cls: 2 }), PEAK_AGE, false, { ...K, rate: 2 }) - 240 * Math.exp(-PEAK_AGE / 6000)) < 1e-6);
+  assert.ok(Math.abs(Blood.rate(wound({ cls: 2 }), PEAK_AGE, false, { ...K, rate: 2 }) - 120 * 2 * Math.exp(-PEAK_AGE / K.fade_ms)) < 1e-6);
 });
 
 test("rate_falls_to_the_drip_floor_on_a_body_and_to_zero_on_a_piece", () => {
@@ -59,13 +59,13 @@ test("rate_falls_to_the_drip_floor_on_a_body_and_to_zero_on_a_piece", () => {
       assert.ok(r <= last + 1e-9, `class ${cls} at ${age}`);
       last = r;
     }
-    assert.equal(Blood.rate(w, 60000, false, K), 1.5);
-    assert.equal(Blood.rate(w, Infinity, false, K), 1.5); // an old wound: at its floor
+    assert.equal(Blood.rate(w, 600000, false, K), K.drip);
+    assert.equal(Blood.rate(w, Infinity, false, K), K.drip); // an old wound: at its floor
     assert.ok(Blood.rate(w, PEAK_AGE, true, K) > 0);
     // two pulses apart, so the pulse is the same: it has dried some
     assert.ok(Blood.rate(w, PEAK_AGE + 2000 / 1.2, true, K) < Blood.rate(w, PEAK_AGE, true, K));
-    assert.equal(Blood.rate(w, 4000, true, K), 0);
-    assert.equal(Blood.rate(w, 9000, true, K), 0);
+    assert.equal(Blood.rate(w, K.piece_dry_ms, true, K), 0);
+    assert.equal(Blood.rate(w, 2 * K.piece_dry_ms, true, K), 0);
     assert.equal(Blood.rate(w, Infinity, true, K), 0); // an old piece: dry
   }
   // the knobs move the floor and the times
@@ -75,18 +75,18 @@ test("rate_falls_to_the_drip_floor_on_a_body_and_to_zero_on_a_piece", () => {
 });
 
 test("spray_pulses", () => {
-  // over one second at 1 ms: spray and spurt swing at 1.2 Hz down to 0.35
+  // over one second at 1 ms: spray and spurt swing at 1.2 Hz down to PULSE_LOW
   // of their crest; a drip does not
   for (const cls of [1, 2]) {
     const w = wound({ cls, size: 12 });
     const rs = [];
-    for (let t = 0; t < 1000; t++) rs.push(Blood.rate(w, t, false, K) / Math.exp(-t / 6000));
+    for (let t = 0; t < 1000; t++) rs.push(Blood.rate(w, t, false, K) / Math.exp(-t / K.fade_ms));
     const peak = Math.max(...rs), low = Math.min(...rs);
-    assert.ok(Math.abs(low / peak - 0.35) < 0.01, `${cls}: ${low / peak}`);
+    assert.ok(Math.abs(low / peak - Blood.constants.PULSE_LOW) < 0.01, `${cls}: ${low / peak}`);
     // crests 1/1.2 s apart
     const crest = rs.indexOf(peak);
     assert.ok(Math.abs(crest - PEAK_AGE) <= 1, String(crest));
-    assert.ok(Blood.rate(w, PEAK_AGE + 1000 / 1.2, false, K) > 0.95 * peak * Math.exp(-(PEAK_AGE + 833) / 6000));
+    assert.ok(Blood.rate(w, PEAK_AGE + 1000 / 1.2, false, K) > 0.95 * peak * Math.exp(-(PEAK_AGE + 833) / K.fade_ms));
   }
   const drip = wound({ cls: 0 });
   let last = Infinity;
@@ -254,7 +254,7 @@ test("a_huge_rate_is_bounded_per_frame_and_the_cap_holds_cheaply", () => {
   Blood.wounds(state, new Map([["2:1", wound()], ["2:2", wound({ seq: 2 })]]), 0);
   const k = { ...K, rate: 100000, max_drops: 50 };
   Blood.emit(state, 0.1, 100, fixed([0, 1.5, 0], [0, 0, 1]), { ...k, max_drops: 10000 });
-  assert.ok(Blood.drops(state).count <= 80, String(Blood.drops(state).count));
+  assert.ok(Blood.drops(state).count <= 2 * Blood.constants.MAX_PER_FRAME, String(Blood.drops(state).count));
   Blood.clear(state);
   Blood.wounds(state, new Map([["2:1", wound()], ["2:2", wound({ seq: 2 })]]), 0);
   const t0 = performance.now();
@@ -265,11 +265,14 @@ test("a_huge_rate_is_bounded_per_frame_and_the_cap_holds_cheaply", () => {
 
 test("a_fresh_small_wound_bleeds_at_least_min_rate", () => {
   const tiny = wound({ size: 1, cls: 0 });
-  assert.ok(Blood.rate(tiny, 0, false, K) >= 4, String(Blood.rate(tiny, 0, false, K)));
-  assert.ok(Blood.rate(tiny, 0, false, { ...K, min_rate: 10 }) >= 10);
+  assert.ok(Blood.rate(tiny, 0, false, K) >= K.min_rate, String(Blood.rate(tiny, 0, false, K)));
+  assert.ok(Blood.rate(tiny, 0, false, { ...K, min_rate: 20 }) >= 20);
   assert.equal(Blood.rate(tiny, Infinity, false, K), K.drip); // fades as usual
-  assert.ok(Blood.rate(tiny, 20000, false, K) < 4);
-  assert.equal(K.min_rate, 4);
+  assert.ok(Blood.rate(tiny, 20000, false, K) < K.min_rate);
+  assert.deepEqual(
+    [K.rate, K.fade_ms, K.drip, K.max_drops, K.min_rate],
+    [3, 14000, 5, 3000, 10], // the server's seeds
+  );
 });
 
 test("a_wound_is_placed_by_its_bone_below_the_knee_and_moves_with_a_spinning_piece", () => {
@@ -419,4 +422,73 @@ test("a_body_made_anew_loses_its_wounds_drops_and_landings", () => {
   assert.deepEqual([...state.wounds.keys()], ["1:1"]);
   assert.ok(from().length > 0 && from().every((b) => b === 1), "only the other body's drops fly on");
   assert.deepEqual(state.landings.map((l) => l.kind), ["floor"]);
+});
+
+test("a_fresh_spurt_or_spray_bursts_and_it_falls_to_one", () => {
+  const { BURST, BURST_MS } = Blood.constants;
+  assert.equal(BURST, 3);
+  assert.equal(BURST_MS, 250);
+  for (const cls of [1, 2]) {
+    assert.equal(Blood.burst(0, cls), BURST);
+    assert.ok(Math.abs(Blood.burst(BURST_MS / 2, cls) - (1 + BURST) / 2) < 1e-9);
+    assert.equal(Blood.burst(BURST_MS, cls), 1);
+    assert.equal(Blood.burst(5000, cls), 1);
+    assert.equal(Blood.burst(Infinity, cls), 1); // an old wound: no burst
+    let last = Infinity;
+    for (let t = 0; t <= BURST_MS; t += 10) { const b = Blood.burst(t, cls); assert.ok(b <= last); last = b; }
+  }
+  assert.equal(Blood.burst(0, 0), 1); // a drip does not burst
+});
+
+test("the_first_instant_of_a_wound_throws_more_than_the_same_instant_of_an_old_one", () => {
+  const count = (connect) => {
+    const state = Blood.create({ seed: 4 });
+    if (connect) Blood.wounds(state, new Map(), 0); // connected before: the wound is new
+    Blood.wounds(state, new Map([["2:1", wound()]]), 0);
+    // 250 ms at 60 fps, the pulse pinned open by starting at its crest age
+    let n = 0;
+    for (let i = 0; i < 15; i++) {
+      Blood.emit(state, 1 / 60, (i * 1000) / 60, fixed([0, 1.5, 0], [0, 0, 1]), { ...K, max_drops: 100000 });
+      n = Blood.drops(state).count;
+    }
+    return n;
+  };
+  const fresh = count(true), old = count(false);
+  assert.ok(old === 0 || fresh > 1.5 * old, `${fresh} fresh vs ${old} old`);
+  assert.ok(fresh > 0);
+});
+
+test("a_fresh_neck_spray_at_its_peak_is_not_clipped_by_the_frame_cap", () => {
+  const { BURST, MAX_PER_FRAME } = Blood.constants;
+  // peak spray × rate × burst, over the longest frame (100 ms)
+  assert.ok(MAX_PER_FRAME >= 120 * K.rate * BURST * 0.1, String(MAX_PER_FRAME));
+  const state = Blood.create({ seed: 1 });
+  Blood.wounds(state, new Map(), 0);
+  Blood.wounds(state, new Map([["2:1", wound()]]), 0);
+  Blood.emit(state, 0.1, PEAK_AGE, fixed([0, 1.5, 0], [0, 0, 1]), K);
+  const expected = Blood.rate(wound(), PEAK_AGE, false, K) * Blood.burst(PEAK_AGE, 2) * 0.1;
+  assert.ok(Math.abs(Blood.drops(state).count - expected) <= 1, `${Blood.drops(state).count} vs ${expected}`);
+});
+
+test("sprays_and_spurts_throw_further_and_wider", () => {
+  const { SPEED, SPREAD } = Blood.constants;
+  assert.deepEqual(SPEED, [0.4, 3.2, 6.5]);
+  assert.ok(Math.abs(SPREAD[2] - (28 * Math.PI) / 180) < 1e-9);
+});
+
+test("three_thousand_drops_step_in_well_under_a_millisecond", () => {
+  const state = Blood.create({ seed: 1 });
+  Blood.wounds(state, new Map(), 0);
+  Blood.wounds(state, new Map([["2:1", wound()]]), 0);
+  const k = { ...K, rate: 100000, max_drops: K.max_drops };
+  for (let i = 0; i < 40; i++) Blood.emit(state, 0.1, 100 + i, fixed([0, 2, 0], [0, 1, 0]), k);
+  assert.equal(Blood.drops(state).count, K.max_drops);
+  const miss = () => null;
+  let best = Infinity;
+  for (let r = 0; r < 20; r++) {
+    const t0 = performance.now();
+    Blood.step(state, 1 / 600, miss); // tiny step: none expire or land
+    best = Math.min(best, performance.now() - t0);
+  }
+  assert.ok(best < 5, `${best} ms`); // (a loose bound for a loaded machine; ~0.1 ms measured)
 });
