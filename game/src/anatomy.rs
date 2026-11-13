@@ -681,12 +681,13 @@ mod tests {
             Tissue::Lung => 'L',
             Tissue::Gut => 'g',
             Tissue::Armor => 'A',
+            Tissue::EyeLeft | Tissue::EyeRight => 'e',
         };
         let at: std::collections::BTreeMap<Cell, Tissue> =
             placed.iter().map(|(_, c, t)| (*c, *t)).collect();
         println!(
             "front cross-section at z = 0 \
-             (s skin, f fat, m muscle, B bone, N nerve, O brain, H heart, L lung, g gut):"
+             (s skin, f fat, m muscle, B bone, N nerve, O brain, H heart, L lung, g gut, e eye):"
         );
         for y in (y0..=y1).rev() {
             let row: String = (x0..=x1)

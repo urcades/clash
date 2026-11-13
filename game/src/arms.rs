@@ -22,7 +22,7 @@ const fn material(
 }
 
 /// The viewer demo's tissue materials, `absorb` in per mille.
-const MATERIALS: [(Tissue, Material); 10] = [
+const MATERIALS: [(Tissue, Material); 12] = [
     (Tissue::Skin, material(20, 40, 15, 50, 100)),
     (Tissue::Fat, material(25, 45, 20, 60, 350)),
     (Tissue::Muscle, material(35, 60, 30, 70, 250)),
@@ -33,6 +33,10 @@ const MATERIALS: [(Tissue, Material); 10] = [
     (Tissue::Lung, material(15, 30, 20, 60, 150)),
     (Tissue::Gut, material(15, 30, 20, 60, 150)),
     (Tissue::Armor, material(145, 160, 70, 120, 150)),
+    // an eye cuts and pierces like fat, but takes no more of a blow than
+    // the skin it sits in (Skin's absorb)
+    (Tissue::EyeLeft, material(25, 45, 20, 60, 100)),
+    (Tissue::EyeRight, material(25, 45, 20, 60, 100)),
 ];
 
 /// (base_momentum, windup_ms, active_ms, recover_ms).
@@ -305,7 +309,7 @@ mod tests {
         use Tissue::*;
         db.read(|r| {
             for t in [
-                Skin, Fat, Muscle, Bone, Nerve, Brain, Heart, Lung, Gut, Armor,
+                Skin, Fat, Muscle, Bone, Nerve, Brain, Heart, Lung, Gut, Armor, EyeLeft, EyeRight,
             ] {
                 assert!(r.materials.get(&t).unwrap().is_some(), "{t:?}");
             }
@@ -516,6 +520,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 29);
+        assert_eq!(FORMAT_VERSION, 30);
     }
 }

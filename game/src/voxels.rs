@@ -24,7 +24,7 @@ use crate::sculpt::{self, Point};
 
 pub const VOXEL_MM: i32 = 20;
 
-pub const TISSUES: [Tissue; 10] = [
+pub const TISSUES: [Tissue; 12] = [
     Tissue::Skin,
     Tissue::Fat,
     Tissue::Muscle,
@@ -35,6 +35,8 @@ pub const TISSUES: [Tissue; 10] = [
     Tissue::Lung,
     Tissue::Gut,
     Tissue::Armor,
+    Tissue::EyeLeft,
+    Tissue::EyeRight,
 ];
 
 /// The lowercase name used as a paperdoll element's `type` and `id`.
@@ -50,11 +52,55 @@ pub fn tissue_name(tissue: Tissue) -> &'static str {
         Tissue::Lung => "lung",
         Tissue::Gut => "gut",
         Tissue::Armor => "armor",
+        Tissue::EyeLeft => "eye-left",
+        Tissue::EyeRight => "eye-right",
     }
 }
 
 pub fn tissue_named(name: &str) -> Option<Tissue> {
     TISSUES.into_iter().find(|&t| tissue_name(t) == name)
+}
+
+/// The left eye's cells in the head's frame: 2 wide (x 1..2, the body's
+/// left) by 2 tall (y 5..6, 1670 and 1690 mm), each the front-most cell of
+/// its column, where the face's skin would be. The face is one cell
+/// shallower at (2, 5), so that cell is at z 4.
+const LEFT_EYE: [(i8, i8, i8); 4] = [(1, 5, 5), (1, 6, 5), (2, 5, 4), (2, 6, 5)];
+/// The right eye: the left one mirrored across x = 0.
+const RIGHT_EYE: [(i8, i8, i8); 4] = [(-1, 5, 5), (-1, 6, 5), (-2, 5, 4), (-2, 6, 5)];
+
+/// The head-part cells of eye `eye` (0 the left, 1 the right; see
+/// [`crate::schema::eye_of`]).
+pub fn eye_cells(eye: u8) -> &'static [(i8, i8, i8)] {
+    match eye {
+        0 => &LEFT_EYE,
+        1 => &RIGHT_EYE,
+        _ => panic!("there is no eye {eye}"),
+    }
+}
+
+/// Puts the eyes in the head's fill in place of the skin there, and opens
+/// the orbit behind each: the Bone straight behind an eye cell (along -z,
+/// up to whatever is not Bone, the brain) becomes Fat.
+fn set_eyes(head: &mut Fill) {
+    let at = |head: &Fill, c: (i16, i16, i16)| head.binary_search_by(|(k, _)| k.cmp(&c)).ok();
+    for (eye, tissue) in [(0, Tissue::EyeLeft), (1, Tissue::EyeRight)] {
+        for &(x, y, z) in eye_cells(eye) {
+            let c = (i16::from(x), i16::from(y), i16::from(z));
+            let i = at(head, c).expect("an eye cell is in the head");
+            assert_eq!(head[i].1, Tissue::Skin, "eye cell {c:?} is skin");
+            assert!(
+                at(head, (c.0, c.1, c.2 + 1)).is_none(),
+                "eye cell {c:?} faces out"
+            );
+            head[i].1 = tissue;
+            let mut z = c.2 - 1;
+            while let Some(j) = at(head, (c.0, c.1, z)).filter(|&j| head[j].1 == Tissue::Bone) {
+                head[j].1 = Tissue::Fat;
+                z -= 1;
+            }
+        }
+    }
 }
 
 /// One part's voxels in its own frame with their tissues, sorted by
@@ -294,6 +340,13 @@ fn mark_mirrored(grid: &Grid, set: &mut [bool], cells: &[Cell]) {
 }
 
 fn generate() -> [Fill; 16] {
+    let mut fills = sculpted();
+    set_eyes(&mut fills[crate::anatomy::HEAD as usize]);
+    fills
+}
+
+/// The body as sculpted, before the eyes are set in the face.
+fn sculpted() -> [Fill; 16] {
     use crate::anatomy::HEAD;
     let grid = Grid::new();
     let n = grid.len();
@@ -652,20 +705,24 @@ mod tests {
     }
 
     #[test]
-    fn surface_is_skin_everywhere() {
+    fn surface_is_skin_except_the_eyes() {
         let body = body();
         let mut skin = 0;
+        let mut eyes = 0;
         for (&c, &(p, t)) in &body {
             let surface = around(c).iter().any(|n| !body.contains_key(n));
+            let eye = crate::schema::eye_of(t).is_some();
             assert_eq!(
                 surface,
-                t == Tissue::Skin,
+                t == Tissue::Skin || eye,
                 "{} cell {c:?} is {t:?}, surface: {surface}",
                 PARTS[p as usize].id
             );
-            skin += usize::from(surface);
+            skin += usize::from(surface && !eye);
+            eyes += usize::from(eye);
         }
         assert!(skin > 0 && skin < body.len());
+        assert_eq!(eyes, 8);
     }
 
     #[test]
@@ -740,6 +797,15 @@ mod tests {
         ix(&other)
     }
 
+    /// The tissue on the other side: the left eye <-> the right eye.
+    fn mirror_tissue(t: Tissue) -> Tissue {
+        match t {
+            Tissue::EyeLeft => Tissue::EyeRight,
+            Tissue::EyeRight => Tissue::EyeLeft,
+            t => t,
+        }
+    }
+
     #[test]
     fn mirror_symmetry() {
         let body = body();
@@ -747,7 +813,7 @@ mod tests {
             let other = body.get(&[-x, y, z]);
             assert_eq!(
                 other,
-                Some(&(mirror_part(p), t)),
+                Some(&(mirror_part(p), mirror_tissue(t))),
                 "{} {t:?} at {:?} has no mirror image",
                 PARTS[p as usize].id,
                 [x, y, z]
@@ -943,11 +1009,30 @@ mod tests {
     }
 
     #[test]
-    fn fat_only_in_trunk_and_limbs_have_muscle() {
+    fn fat_only_in_trunk_and_orbits_and_limbs_have_muscle() {
         for p in &PARTS {
             let trunk = p.id == "torso" || p.id == "hips";
-            assert_eq!(has(p.id, Tissue::Fat), trunk, "{} fat", p.id);
+            assert_eq!(
+                has(p.id, Tissue::Fat),
+                trunk || p.id == "head",
+                "{} fat",
+                p.id
+            );
         }
+        // the head's fat is only the orbits, straight behind the eyes
+        let behind_eye = |&((x, y, _), _): &((i16, i16, i16), Tissue)| {
+            (0..2).any(|e| {
+                eye_cells(e)
+                    .iter()
+                    .any(|&(ex, ey, _)| (i16::from(ex), i16::from(ey)) == (x, y))
+            })
+        };
+        let head = &fills()[ix("head") as usize];
+        assert!(
+            head.iter()
+                .filter(|(_, t)| *t == Tissue::Fat)
+                .all(behind_eye)
+        );
         for id in [
             "upper-left-arm",
             "lower-left-arm",
@@ -971,6 +1056,218 @@ mod tests {
             (8000.0 * scale..=22000.0 * scale).contains(&total),
             "{total} voxels at {VOXEL_MM} mm"
         );
+    }
+
+    /// The head's fill keyed by cell.
+    fn head() -> BTreeMap<(i16, i16, i16), Tissue> {
+        fills()[ix("head") as usize].iter().copied().collect()
+    }
+
+    fn wide((x, y, z): (i8, i8, i8)) -> (i16, i16, i16) {
+        (i16::from(x), i16::from(y), i16::from(z))
+    }
+
+    /// The front-most cell of the head's column at (x, y).
+    fn front(head: &BTreeMap<(i16, i16, i16), Tissue>, x: i16, y: i16) -> (i16, i16, i16) {
+        head.keys()
+            .filter(|&&(cx, cy, _)| (cx, cy) == (x, y))
+            .max_by_key(|&&(_, _, z)| z)
+            .copied()
+            .unwrap_or_else(|| panic!("the head has a column at ({x}, {y})"))
+    }
+
+    /// The tissues met walking -z from `c`, not counting `c`, to the back of
+    /// the head.
+    fn behind(head: &BTreeMap<(i16, i16, i16), Tissue>, (x, y, z): (i16, i16, i16)) -> Vec<Tissue> {
+        (1..)
+            .map(|k| head.get(&(x, y, z - k)))
+            .take_while(Option::is_some)
+            .map(|t| *t.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn each_body_has_two_eyes_on_the_face() {
+        let body = body();
+        let head = head();
+        let o = cell_of(body_pivot(ix("head")));
+        let mut rows = Vec::new();
+        for (eye, tissue) in [(0u8, Tissue::EyeLeft), (1, Tissue::EyeRight)] {
+            assert_eq!(crate::schema::eye_of(tissue), Some(eye));
+            let mine: BTreeSet<(i16, i16, i16)> = head
+                .iter()
+                .filter(|(_, t)| **t == tissue)
+                .map(|(c, _)| *c)
+                .collect();
+            let want: BTreeSet<(i16, i16, i16)> = eye_cells(eye).iter().map(|&c| wide(c)).collect();
+            assert_eq!(mine, want, "{tissue:?} cells");
+            assert_eq!(mine.len(), 4);
+            for &(x, y, z) in &mine {
+                // the body's own left eye is on +x, the right on -x
+                assert_eq!(x > 0, eye == 0, "{tissue:?} at {:?}", (x, y, z));
+                // an open front face, and the front of its column
+                let c = [
+                    o[0] + i32::from(x),
+                    o[1] + i32::from(y),
+                    o[2] + i32::from(z),
+                ];
+                assert!(
+                    !body.contains_key(&[c[0], c[1], c[2] + 1]),
+                    "{tissue:?} at {c:?} faces out"
+                );
+                assert_eq!(front(&head, x, y), (x, y, z));
+                // skin above and below the eye
+                for dy in [1, -1] {
+                    let n = front(&head, x, y + dy);
+                    if head[&n] != tissue {
+                        assert_eq!(head[&n], Tissue::Skin, "next to {tissue:?} at {n:?}");
+                    }
+                }
+            }
+            let mut ys: Vec<i16> = mine.iter().map(|c| c.1).collect();
+            ys.sort();
+            ys.dedup();
+            rows.push(ys);
+        }
+        assert_eq!(rows[0], rows[1], "both eyes on the same rows");
+        // mirror images of each other
+        for &(x, y, z) in eye_cells(0) {
+            assert!(eye_cells(1).contains(&(-x, y, z)));
+        }
+        // skin between them, on every eye row
+        for &y in &rows[0] {
+            assert_eq!(
+                head[&front(&head, 0, y)],
+                Tissue::Skin,
+                "between the eyes at y {y}"
+            );
+        }
+        // every placed body (the player's and the clone's) is this fill
+        let eyes = placed()
+            .into_iter()
+            .filter(|(_, _, t)| crate::schema::eye_of(*t).is_some())
+            .count();
+        assert_eq!(eyes, 8);
+    }
+
+    #[test]
+    fn the_skull_is_open_behind_each_eye() {
+        let head = head();
+        let mut eye_columns = BTreeSet::new();
+        for eye in 0..2 {
+            for &c in eye_cells(eye) {
+                let c = wide(c);
+                eye_columns.insert((c.0, c.1));
+                let met = behind(&head, c);
+                let to_brain: Vec<Tissue> = met
+                    .iter()
+                    .copied()
+                    .take_while(|t| *t != Tissue::Brain)
+                    .collect();
+                assert!(
+                    met.len() > to_brain.len(),
+                    "eye cell {c:?} reaches the brain: {met:?}"
+                );
+                assert!(!to_brain.is_empty(), "eye cell {c:?} has an orbit");
+                assert!(
+                    to_brain.iter().all(|t| *t == Tissue::Fat),
+                    "behind eye cell {c:?}: {met:?}"
+                );
+            }
+        }
+        // one column outside the eye (above, below, beside away from the
+        // midline) the skull is still closed
+        let mut outside = BTreeSet::new();
+        for &(x, y) in &eye_columns {
+            for (dx, dy) in [(0, 1), (0, -1), (x.signum(), 0)] {
+                let n = (x + dx, y + dy);
+                if !eye_columns.contains(&n) {
+                    outside.insert(n);
+                }
+            }
+        }
+        assert_eq!(outside.len(), 12);
+        for (x, y) in outside {
+            let c = front(&head, x, y);
+            let met = behind(&head, c);
+            let first_hard = met
+                .iter()
+                .find(|t| matches!(t, Tissue::Bone | Tissue::Brain));
+            assert_eq!(
+                first_hard,
+                Some(&Tissue::Bone),
+                "beside the eye at {c:?}: {met:?}"
+            );
+        }
+    }
+
+    /// (part, tissue) -> voxel count.
+    fn tally(fills: &[Fill; 16]) -> BTreeMap<(usize, Tissue), usize> {
+        let mut out = BTreeMap::new();
+        for (p, f) in fills.iter().enumerate() {
+            for (_, t) in f {
+                *out.entry((p, *t)).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn eyes_are_the_only_change_to_the_head() {
+        let plain = sculpted();
+        let eyed = fills();
+        let head = ix("head") as usize;
+        // the head before and after, by tissue
+        let of = |fills: &[Fill; 16]| -> Vec<(Tissue, usize)> {
+            let t = tally(fills);
+            TISSUES
+                .iter()
+                .filter_map(|&k| t.get(&(head, k)).map(|&n| (k, n)))
+                .collect()
+        };
+        use Tissue::*;
+        assert_eq!(
+            of(&plain),
+            vec![
+                (Skin, 221),
+                (Muscle, 41),
+                (Bone, 130),
+                (Nerve, 5),
+                (Brain, 105)
+            ]
+        );
+        let n = 10; // the orbits: 5 bone voxels behind each eye
+        assert_eq!(
+            of(eyed),
+            vec![
+                (Skin, 221 - 8),
+                (Fat, n),
+                (Muscle, 41),
+                (Bone, 130 - n),
+                (Nerve, 5),
+                (Brain, 105),
+                (EyeLeft, 4),
+                (EyeRight, 4),
+            ]
+        );
+        // every other part exactly as before, and the head changed only in
+        // tissue, only Skin -> eye and Bone -> Fat
+        for (p, (a, b)) in plain.iter().zip(eyed).enumerate() {
+            if p != head {
+                assert_eq!(a, b, "{}", PARTS[p].id);
+                continue;
+            }
+            assert_eq!(a.len(), b.len());
+            for ((ca, ta), (cb, tb)) in a.iter().zip(b) {
+                assert_eq!(ca, cb);
+                assert!(
+                    ta == tb
+                        || (*ta == Skin && crate::schema::eye_of(*tb).is_some())
+                        || (*ta == Bone && *tb == Fat),
+                    "head cell {ca:?}: {ta:?} -> {tb:?}"
+                );
+            }
+        }
     }
 
     #[test]

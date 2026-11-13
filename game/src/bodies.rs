@@ -590,7 +590,7 @@ fn remove_body(
         .collect::<fold3::Result<_>>()?;
     let baseline: Vec<_> = r
         .baseline
-        .range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::Armor))
+        .range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::EyeRight))
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
     let signal: Vec<_> = r
@@ -1318,6 +1318,46 @@ mod tests {
             )?;
         }
         Ok(id)
+    }
+
+    #[test]
+    fn removing_a_body_removes_its_eye_baselines() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let eyes_of = |db: &Db<Arena>, body: BodyId| -> Vec<((BodyId, u8, Tissue), u32)> {
+            db.read(|r| {
+                r.baseline
+                    .iter()
+                    .map(|row| row.unwrap())
+                    .filter(|((b, _, t), _)| *b == body && schema::eye_of(*t).is_some())
+                    .collect()
+            })
+        };
+        let head = crate::anatomy::HEAD;
+        for body in [PLAYER, CLONE] {
+            assert_eq!(
+                eyes_of(&db, body),
+                vec![
+                    ((body, head, Tissue::EyeLeft), 4),
+                    ((body, head, Tissue::EyeRight), 4)
+                ]
+            );
+        }
+        // a piece with eye baselines under the first and the last part
+        let piece = db
+            .write(|tx| {
+                let id = stored_piece(tx)?;
+                tx.baseline.upsert((id, 0, Tissue::EyeLeft), 4)?;
+                tx.baseline.upsert((id, PartIx::MAX, Tissue::EyeRight), 4)?;
+                Ok(id)
+            })
+            .unwrap();
+        assert_eq!(eyes_of(&db, piece).len(), 2);
+        db.write(|tx| remove_piece(tx, piece)).unwrap();
+        assert_eq!(eyes_of(&db, piece), vec![]);
+        // a reset writes the eyes back fresh
+        reset(&db).unwrap();
+        assert_eq!(eyes_of(&db, CLONE).len(), 2);
     }
 
     #[test]

@@ -6000,6 +6000,8 @@ mod carve_tests {
             Tissue::Lung => "lung",
             Tissue::Gut => "gut",
             Tissue::Armor => "armor",
+            Tissue::EyeLeft => "eye-left",
+            Tissue::EyeRight => "eye-right",
         }
     }
 
@@ -7293,7 +7295,7 @@ mod apply_tests {
             assert_eq!(r.signal.range((PIECE, 0)..=(PIECE, PartIx::MAX)).count(), 0);
             assert_eq!(
                 r.baseline
-                    .range((PIECE, 0, Tissue::Skin)..=(PIECE, PartIx::MAX, Tissue::Armor))
+                    .range((PIECE, 0, Tissue::Skin)..=(PIECE, PartIx::MAX, Tissue::EyeRight))
                     .count(),
                 0
             );
@@ -9213,6 +9215,8 @@ mod apply_tests {
         Tissue::Lung,
         Tissue::Gut,
         Tissue::Armor,
+        Tissue::EyeLeft,
+        Tissue::EyeRight,
     ];
 
     /// One row of the weapons table: run at `roll`, `Ok` with what it
@@ -11221,6 +11225,211 @@ mod apply_tests {
         )
     }
 
+    /// The world centre of eye `eye`'s voxels (0 the left, 1 the right) on
+    /// the clone at rest.
+    fn eye_centre(db: &Db<Arena>, eye: u8) -> V3 {
+        centre_of(
+            db,
+            if eye == 0 {
+                Tissue::EyeLeft
+            } else {
+                Tissue::EyeRight
+            },
+        )
+    }
+
+    /// A point driven straight into the face (along +z in the world, as
+    /// the head thrusts are) at `site`: the tip from 40 mm short of the
+    /// first head voxel within 15 mm of the line to `HEAVY_STAB_MM` past
+    /// it.
+    fn face_thrust(db: &Db<Arena>, site: V3, weapon: &str, attack: &str, charge: i32) -> Request {
+        let fore = [0.0, 0.0, 1.0];
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let first = placed
+            .iter()
+            .filter(|p| p.key.part == HEAD)
+            .map(|p| [0, 1, 2].map(|i| f64::from(p.world_mm[i]) - site[i]))
+            .filter(|d| (d[0] * d[0] + d[1] * d[1]).sqrt() <= 15.0)
+            .map(|d| d[2])
+            .fold(f64::INFINITY, f64::min);
+        let entry = [site[0], site[1], site[2] + first - 10.0];
+        thrust_at(
+            db,
+            &clone_pose(),
+            entry,
+            fore,
+            weapon,
+            attack,
+            charge,
+            40.0,
+            HEAVY_STAB_MM,
+        )
+    }
+
+    /// What a strike at the eyes did: each eye's voxels removed and
+    /// crushed, the deepest tissue it reached along +z (removed or
+    /// crushed), brain removed and crushed, alive and conscious.
+    fn eye_damage(h: &Hit) -> String {
+        let eye = |t: Tissue| (h.removed(None, &[t]), h.crushed(None, Some(t)));
+        let (lr, lc) = eye(Tissue::EyeLeft);
+        let (rr, rc) = eye(Tissue::EyeRight);
+        let now = h.now();
+        let deepest = h
+            .before
+            .iter()
+            .filter(|(k, v)| now.get(*k).is_none_or(|n| n.state != v.state))
+            .max_by(|a, b| h.world[a.0][2].total_cmp(&h.world[b.0][2]))
+            .map_or("nothing".to_string(), |(_, v)| format!("{:?}", v.tissue));
+        format!(
+            "m {} stopped {} | eye-left removed {lr} crushed {lc}, eye-right removed {rr} crushed {rc} | deepest {deepest} | brain removed {} crushed {} | removed {} | alive {} conscious {}",
+            h.s.momentum,
+            h.s.stopped_pm,
+            h.removed(None, &[Tissue::Brain]),
+            h.crushed(None, Some(Tissue::Brain)),
+            h.s.removed,
+            h.has(caps::ALIVE),
+            h.has(caps::CONSCIOUS)
+        )
+    }
+
+    /// Prints what blows at the eyes do on the real clone standing still,
+    /// at each roll: dagger stabs and spear thrusts into the left eye (the
+    /// centre of its inner upper voxel), a light broadsword slash across both eyes (the blade's tip
+    /// 20 or 40 mm deeper than the eye cells' centres), a glove jab and mace
+    /// clicks on the left eye
+    /// (`cargo test eye_strike_table -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn eye_strike_table() {
+        const ACROSS: V3 = [1.0, 0.0, 0.0];
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        // the centre of the left eye's inner upper voxel: the centre of a
+        // 2 x 2 eye is a corner of its voxels, and a dagger's point driven
+        // along that corner (even 1 mm off it) meets nothing at all
+        let left = |db: &Db<Arena>| {
+            let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+            let (x, y, z) = crate::voxels::eye_cells(0)[1];
+            let p = placed
+                .iter()
+                .find(|p| {
+                    p.key.part == HEAD
+                        && (p.key.x, p.key.y, p.key.z) == (x.into(), y.into(), z.into())
+                })
+                .expect("the left eye's voxel");
+            p.world_mm.map(f64::from)
+        };
+        // between the eyes, at the height of that voxel
+        let both = |db: &Db<Arena>| {
+            let (l, r) = (eye_centre(db, 0), eye_centre(db, 1));
+            [(l[0] + r[0]) / 2.0, left(db)[1], (l[2] + r[2]) / 2.0]
+        };
+        let db = arena();
+        println!(
+            "left eye at {:?}, both eyes at {:?}, brain at {:?}",
+            left(&db),
+            both(&db),
+            centre_of(&db, Tissue::Brain)
+        );
+        type Row<'a> = (&'a str, &'a str, Box<dyn Fn(&Db<Arena>) -> Request + 'a>);
+        let mut rows: Vec<Row> = Vec::new();
+        for (weapon, attack, charge, label) in [
+            ("dagger", "light", 0, "dagger light stab (click), left eye"),
+            ("dagger", "heavy", 0, "dagger heavy stab (click), left eye"),
+            (
+                "dagger",
+                "heavy",
+                1000,
+                "dagger heavy stab (full), left eye",
+            ),
+            ("spear", "light", 0, "spear light thrust (click), left eye"),
+            ("spear", "heavy", 0, "spear heavy thrust (click), left eye"),
+            (
+                "spear",
+                "heavy",
+                1000,
+                "spear heavy thrust (full), left eye",
+            ),
+        ] {
+            rows.push((
+                label,
+                weapon,
+                Box::new(move |db| face_thrust(db, left(db), weapon, attack, charge)),
+            ));
+        }
+        for (along, label) in [
+            (
+                880.0,
+                "broadsword light slash (click) across both eyes, tip 20 mm in",
+            ),
+            (
+                860.0,
+                "broadsword light slash (click) across both eyes, tip 40 mm in",
+            ),
+        ] {
+            rows.push((
+                label,
+                "broadsword",
+                Box::new(move |db| {
+                    swing_at(
+                        db,
+                        &clone_pose(),
+                        HEAD,
+                        both(db),
+                        "broadsword",
+                        along,
+                        FORE,
+                        ACROSS,
+                        "light",
+                        0,
+                    )
+                }),
+            ));
+        }
+        for (weapon, along, attack, charge, label) in [
+            (
+                "gloves",
+                55.0,
+                "light",
+                0,
+                "glove jab (light click), left eye",
+            ),
+            (
+                "gloves",
+                55.0,
+                "light",
+                1000,
+                "glove jab (light full), left eye",
+            ),
+            ("mace", 610.0, "light", 0, "mace light click, left eye"),
+            ("mace", 610.0, "heavy", 0, "mace heavy click, left eye"),
+        ] {
+            rows.push((
+                label,
+                weapon,
+                Box::new(move |db| {
+                    swing_at(
+                        db,
+                        &clone_pose(),
+                        HEAD,
+                        left(db),
+                        weapon,
+                        along,
+                        ACROSS,
+                        FORE,
+                        attack,
+                        charge,
+                    )
+                }),
+            ));
+        }
+        for (label, weapon, req) in &rows {
+            for roll in ROLLS_5 {
+                let h = hit(weapon, roll, req.as_ref());
+                println!("EYE {label} @ {roll}: {}", eye_damage(&h));
+            }
+        }
+    }
+
     /// Prints every mace and morning-star blow to the head, light and
     /// heavy, click and full, from the front and both sides, at each roll,
     /// standing still and running in at 8 m/s
@@ -11345,7 +11554,24 @@ mod apply_tests {
         }
 
         use super::carve_tests::Fnv;
+        // the cells of the orbits: straight behind each eye cell, the Fat
+        // that was skull Bone before the eyes went in
+        let head = &crate::voxels::fills()[HEAD as usize];
+        let fat = |c: (i16, i16, i16)| head.iter().any(|&(k, t)| k == c && t == Tissue::Fat);
+        let mut orbit = BTreeSet::new();
+        for eye in 0..2 {
+            for &(x, y, z) in crate::voxels::eye_cells(eye) {
+                let (x, y) = (i16::from(x), i16::from(y));
+                let mut z = i16::from(z) - 1;
+                while fat((x, y, z)) {
+                    orbit.insert((x, y, z));
+                    z -= 1;
+                }
+            }
+        }
+        assert_eq!(orbit.len(), 10);
         let mut got = Vec::new();
+        let mut folded_got = Vec::new();
         for req in [
             |db: &Db<Arena>| forearm(db).1,
             |db: &Db<Arena>| {
@@ -11358,13 +11584,26 @@ mod apply_tests {
             let s = apply(&db, &req(&db), T0, 1000).unwrap();
             let k = kept(&db);
             let mut voxels = Fnv::new();
+            let mut folded = Fnv::new();
             for (key, v) in &k.voxels {
                 voxels
                     .key(key)
                     .int(v.tissue as u8)
                     .int(v.state as u8)
                     .int(v.mark);
+                let head = key.part == HEAD;
+                let was = match v.tissue {
+                    Tissue::EyeLeft | Tissue::EyeRight if head => Tissue::Skin,
+                    Tissue::Fat if head && orbit.contains(&(key.x, key.y, key.z)) => Tissue::Bone,
+                    t => t,
+                };
+                folded
+                    .key(key)
+                    .int(was as u8)
+                    .int(v.state as u8)
+                    .int(v.mark);
             }
+            folded_got.push(folded.finish());
             let mut rest = Fnv::new();
             rest.int(s.id as i64);
             for id in &s.pieces {
@@ -11412,7 +11651,21 @@ mod apply_tests {
         }
         assert_eq!(digest, SWORD_SCENES.to_vec());
         assert_eq!(got, SWORD_STRIKES.to_vec());
+        // Why two voxel fingerprints: the eyes (8 head Skin voxels now
+        // EyeLeft/EyeRight) and the orbits behind them (10 head Bone voxels
+        // now Fat) changed the stored tissue of both bodies, so field 7 of
+        // SWORD_STRIKES was re-recorded (ruling E1). Folding those voxels
+        // back to Skin and Bone must give the field 7 recorded before the
+        // eyes: the strike itself, which never reaches the head, is unchanged.
+        assert_eq!(folded_got, SWORD_VOXELS_BEFORE_EYES.to_vec());
     }
+
+    /// Field 7 of [`SWORD_STRIKES`] as recorded before the eyes (ruling E1).
+    const SWORD_VOXELS_BEFORE_EYES: [u64; 3] = [
+        13665675189093886775,
+        13970251836135951817,
+        2187017340214475541,
+    ];
 
     const SWORD_SCENES: &[(u64, usize, i32, i64, i32)] = &[
         (2031060105105419978, 51, 425, 6374, 262),
@@ -11625,7 +11878,10 @@ mod apply_tests {
             500,
             53,
             1,
-            13665675189093886775,
+            // re-recorded 2026-11-13, ruling E1 (the eyes and orbits change
+            // the stored head tissue; see SWORD_VOXELS_BEFORE_EYES). Was
+            // 13665675189093886775.
+            17387810524545251895,
             3545601773112090280,
         ),
         (
@@ -11642,8 +11898,10 @@ mod apply_tests {
             // old walk handed to the arm piece as its nearest group and that
             // now stays on the clone: the arm piece 293 -> 292 voxels (and
             // 368 -> 364 with the arm raised). Were 6022786772979869250 and
-            // 4785092422088427348.
-            13970251836135951817,
+            // 4785092422088427348. Re-recorded again 2026-11-13, ruling E1
+            // (the eyes and orbits; see SWORD_VOXELS_BEFORE_EYES): was
+            // 13970251836135951817.
+            2972219561195265225,
             13740806072490505998,
         ),
         (
@@ -11653,7 +11911,9 @@ mod apply_tests {
             500,
             220,
             2,
-            2187017340214475541,
+            // re-recorded 2026-11-13, ruling E1 (the eyes and orbits; see
+            // SWORD_VOXELS_BEFORE_EYES). Was 2187017340214475541.
+            1332919292171660321,
             8337613793765671211,
         ),
     ];

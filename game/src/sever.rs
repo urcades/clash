@@ -121,7 +121,7 @@ const NONE: u32 = u32::MAX;
 /// tuning knobs `sever.bridge_min` and `sever.crumb_max` are in thousandths,
 /// so callers divide them by 1000.
 ///
-/// Structural voxels are every tissue but Skin and Fat, Intact, and
+/// Structural voxels are every tissue but Skin, Fat and the eyes, Intact, and
 /// crushed Muscle (crushed flesh still holds a part on; crushed bone does
 /// not); see [`split_with`] for skin in a whole row. One
 /// conducts when at least `bridge_min` of its 26 neighbours are structural.
@@ -211,6 +211,9 @@ pub fn split_with(
                     // skin holds where nothing has been taken away
                     (VoxelState::Intact, Tissue::Skin | Tissue::Fat) => whole(&cells[i]),
                     (_, Tissue::Skin | Tissue::Fat) => false,
+                    // an eye is a soft inlay in the face: it holds nothing,
+                    // and stays with whatever it touches
+                    (_, Tissue::EyeLeft | Tissue::EyeRight) => false,
                     (VoxelState::Intact, _) => true,
                     // crushed muscle still holds a part on; crushed bone and
                     // anything else crushed does not
@@ -563,6 +566,86 @@ mod tests {
         let free: std::collections::BTreeSet<usize> = s.free[0].iter().copied().collect();
         assert!(beyond.iter().all(|i| free.contains(i)));
         assert!(s.kept.iter().all(|&i| !matches!(cells[i].key.part, 6 | 7)));
+    }
+
+    /// Whether `c` is a voxel of eye `eye`'s cells in the head.
+    fn in_eye(c: &Cell, eye: u8) -> bool {
+        c.key.part == crate::anatomy::HEAD
+            && voxels::eye_cells(eye)
+                .iter()
+                .any(|&(x, y, z)| (c.key.x, c.key.y, c.key.z) == (x.into(), y.into(), z.into()))
+    }
+
+    /// The eyes hold nothing, but an uncut body sheds no eye: both eyes
+    /// are kept, whether skin in whole rows holds or not.
+    #[test]
+    fn an_uncut_body_sheds_no_eye() {
+        let cells = clone_cells();
+        let rows = whole_rows(&cells);
+        let whole = |c: &Cell| rows.contains(&(c.key.part, c.key.y));
+        for s in [
+            split(&cells, Anchor::Part(TORSO), 3, 6),
+            split_with(&cells, Anchor::Part(TORSO), 3, 6, &whole),
+        ] {
+            assert!(s.free.is_empty() && s.crumbs.is_empty());
+            let eyes = s
+                .kept
+                .iter()
+                .filter(|&&i| in_eye(&cells[i], 0) || in_eye(&cells[i], 1))
+                .count();
+            assert_eq!(eyes, 8);
+        }
+    }
+
+    /// With the skin round the left eye cut away it stays on, held by the
+    /// orbit behind it; with its orbit gone too it touches nothing and,
+    /// four voxels being fewer than `crumb_max`, falls as crumbs.
+    #[test]
+    fn an_eye_stays_on_by_its_orbit_and_crumbles_without_it() {
+        let all = clone_cells();
+        let at = |c: &Cell| (c.key.part, c.key.x, c.key.y, c.key.z);
+        let eye: Vec<(PartIx, i16, i16, i16)> =
+            all.iter().filter(|c| in_eye(c, 0)).map(at).collect();
+        assert_eq!(eye.len(), 4);
+        let touching = |c: &Cell, tissue: Tissue| {
+            c.row.tissue == tissue
+                && eye.iter().any(|&(p, x, y, z)| {
+                    p == c.key.part
+                        && (c.key.x - x).abs() + (c.key.y - y).abs() + (c.key.z - z).abs() == 1
+                })
+        };
+        let skin = all.iter().filter(|c| touching(c, Tissue::Skin)).count();
+        let orbit = all.iter().filter(|c| touching(c, Tissue::Fat)).count();
+        assert_eq!((skin, orbit), (5, 4));
+
+        let without = |gone: &dyn Fn(&Cell) -> bool| -> (Vec<Cell>, Split) {
+            let cells: Vec<Cell> = all.iter().filter(|c| !gone(c)).cloned().collect();
+            let rows = whole_rows(&cells);
+            let whole = |c: &Cell| rows.contains(&(c.key.part, c.key.y));
+            let s = split_with(&cells, Anchor::Part(TORSO), 3, 6, &whole);
+            everyone_once(&s, cells.len());
+            (cells, s)
+        };
+        let (cells, s) = without(&|c| touching(c, Tissue::Skin));
+        assert!(
+            s.free.is_empty() && s.crumbs.is_empty(),
+            "{:?} {:?}",
+            s.free,
+            s.crumbs
+        );
+        assert_eq!(s.kept.iter().filter(|&&i| in_eye(&cells[i], 0)).count(), 4);
+
+        let (cells, s) = without(&|c| touching(c, Tissue::Skin) || touching(c, Tissue::Fat));
+        assert!(s.free.is_empty());
+        let crumbs: Vec<usize> = s
+            .crumbs
+            .iter()
+            .copied()
+            .filter(|&i| in_eye(&cells[i], 0))
+            .collect();
+        assert_eq!(crumbs.len(), 4, "the eye falls as crumbs");
+        assert_eq!(s.crumbs.len(), 4, "and nothing else does");
+        assert_eq!(s.kept.iter().filter(|&&i| in_eye(&cells[i], 1)).count(), 4);
     }
 
     /// Two 5x5x5 blocks, `gap` voxels apart along x, joined by `link`.

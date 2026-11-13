@@ -35,6 +35,20 @@ pub enum Tissue {
     Lung,
     Gut,
     Armor,
+    /// The body's own left eye (on the +x side of the face).
+    EyeLeft,
+    /// The body's own right eye (on the -x side of the face).
+    EyeRight,
+}
+
+/// Which eye a tissue is: 0 the left, 1 the right, `None` for any other
+/// tissue.
+pub fn eye_of(t: Tissue) -> Option<u8> {
+    match t {
+        Tissue::EyeLeft => Some(0),
+        Tissue::EyeRight => Some(1),
+        _ => None,
+    }
 }
 
 #[repr(u8)]
@@ -591,7 +605,7 @@ pub const SCHEMA_VERSION: u64 = 10;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 29;
+pub const FORMAT_VERSION: u64 = 30;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
