@@ -337,6 +337,10 @@ pub struct Arena {
     /// (body, part, segment: 0, or 1 for a leg's shin) -> its broken bone,
     /// only where it is broken (`breaks`).
     pub breaks: Table<(BodyId, PartIx, u8), Break>,
+    /// (body, eye: 0 left, 1 right) -> when that eye, swollen shut by a
+    /// blunt blow, opens again (server `now_ms`). An expired deadline is
+    /// simply open; a body without that eye has no row.
+    pub shut: Table<(BodyId, u8), u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -635,7 +639,7 @@ pub const SCHEMA_VERSION: u64 = 11;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 31;
+pub const FORMAT_VERSION: u64 = 32;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

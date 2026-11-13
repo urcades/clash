@@ -202,6 +202,29 @@ fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::caps(&lines))
 }
 
+/// The `eyes` frame: per body with a `shut` row, the milliseconds left on
+/// each eye's shut at `now_ms` (0 open, an expired deadline too).
+pub(crate) fn eyes_frame_at(r: &ArenaRead<'_>, now_ms: u64) -> fold3::Result<String> {
+    let mut by_body: BTreeMap<BodyId, (u64, u64)> = BTreeMap::new();
+    for row in r.shut.iter() {
+        let ((body, eye), until) = row?;
+        let left = until.saturating_sub(now_ms);
+        let entry = by_body.entry(body).or_default();
+        if eye == 0 {
+            entry.0 = left;
+        } else {
+            entry.1 = left;
+        }
+    }
+    let rows: Vec<(BodyId, u64, u64)> = by_body.into_iter().map(|(b, (l, r))| (b, l, r)).collect();
+    Ok(wire::eyes(&rows))
+}
+
+/// The `eyes` frame as committed in `r`, timed by the wall clock now.
+fn eyes_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    eyes_frame_at(r, now_ms())
+}
+
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let Ok(mut sock) = Socket::accept(stream, offer) else {
@@ -222,6 +245,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let holds_sub = (r.holds.subscribe(), r.items.subscribe());
         let items_sub = r.items.subscribe();
         let breaks_sub = r.breaks.subscribe();
+        let shut_sub = r.shut.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -233,7 +257,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Ok((
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub,
-                items_sub, breaks_sub,
+                items_sub, breaks_sub, shut_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -246,6 +270,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             rack_frame(r)?,
             stance_frame(r)?,
             caps_frame(r)?,
+            eyes_frame(r)?,
         ))
     });
     let (
@@ -259,6 +284,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             holds_sub,
             items_sub,
             breaks_sub,
+            shut_sub,
         ),
         knobs,
         arms_json,
@@ -271,6 +297,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         rack_now,
         stance_now,
         caps_now,
+        eyes_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -297,6 +324,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // it already knows
     out.text(&stance_now);
     out.text(&caps_now);
+    // how long each shut eye stays shut, counted down by the browser from
+    // receipt; sent again whenever `shut` changes
+    out.text(&eyes_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
     // (the reading loop below ended), when its outbox is gone, or when the
@@ -366,6 +396,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         breaks_now,
         breaks_frame,
         "breaks",
+    );
+    forward_frame(
+        shut_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        eyes_now,
+        eyes_frame,
+        "eyes",
     );
     forward_frame(
         wounds_sub,
@@ -453,11 +492,11 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's, a rest's, a paint's, a stance's or a swap's refusal is
-        // labelled, so the client can tell it apart as the answer to what
-        // it sent
+        // a strike's, a rest's, a paint's, a stance's, a swap's or an eye's
+        // refusal is labelled, so the client can tell it apart as the
+        // answer to what it sent
         let label = match line.split_whitespace().next() {
-            Some(word @ ("strike" | "rest" | "paint" | "stance" | "swap")) => Some(word),
+            Some(word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "eye")) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
@@ -484,6 +523,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // a testing aid: the sender's own eye (a browser plays the
+            // player), seeing -> shut -> gone -> seeing
+            Ok(ClientMsg::Eye(eye)) => bodies::cycle_eye(&db, bodies::PLAYER, eye, now_ms()),
             // only the player swaps: a browser plays the player
             Ok(ClientMsg::Swap(take)) => {
                 if swap_rate.allow(Instant::now()) {

@@ -10,11 +10,21 @@ use crate::anatomy::{PARTS, TORSO, body_pivot};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
     Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Contact, ItemId, Kind, Material, PartIx,
-    PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound,
+    PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound, eye_of,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
 use crate::{bodies, breaks, caps, paint, rig, tuning, wounds};
+
+/// The six face neighbours of a cell, as steps.
+const FACE_STEPS: [(i16, i16, i16); 6] = [
+    (1, 0, 0),
+    (-1, 0, 0),
+    (0, 1, 0),
+    (0, -1, 0),
+    (0, 0, 1),
+    (0, 0, -1),
+];
 
 /// Every voxel of `body` with its body grid cell at rest, in `VoxelKey`
 /// order. A stored voxel whose part is not in `PARTS` is skipped.
@@ -243,6 +253,10 @@ pub struct Outcome {
     /// The path interval holding the instant each (body, part) was first
     /// met, in the order first met.
     pub parts_met_in: Vec<((BodyId, PartIx), usize)>,
+    /// The eyes a blunt blow swells shut: (body, eye 0 left or 1 right,
+    /// level 1..=3), the highest level per (body, eye), in the order first
+    /// shut. See [`resolve_bodies`].
+    pub shut: Vec<(BodyId, u8, u8)>,
 }
 
 /// One body's voxels as placed for a strike, and the bones that carry them.
@@ -307,8 +321,9 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     at `T × split` and never by a soft zone, else it is `Bruised` to the
 ///     level its momentum reaches (`bruise`, never lowered) and costs
 ///     `skin_cost` of a crush; a soft zone never crushes Brain (it is
-///     handled as tissue below its threshold); other intact tissue is
-///     `Dented` at `T`. Each
+///     handled as tissue below its threshold), nor an eye (one it would
+///     crush at `T` swells fully shut instead, below); other intact
+///     tissue is `Dented` at `T`. Each
 ///     would keep `(1000 − absorb_pm) / 1000`; below `T` only 0.15 of
 ///     that, as below. A blunt blow resolves a depth layer at a time: the
 ///     voxels of one body met within one travel step all meet the momentum
@@ -317,7 +332,12 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     travel direction in the voxel's bone frame ([`dent_code`], never 0:
 ///     a blow with no direction stores code 1, so mark 0 on a crushed voxel
 ///     always means a blade's crush); a spike
-///     stops at bone;
+///     stops at bone; an eye swells shut (`shut`, the highest level per
+///     body and eye) at the bruise level the momentum gives skin, when a
+///     Skin voxel that is a face neighbour of an intact voxel of that eye
+///     is met (whether or not its mark rises), or an intact voxel of the
+///     eye is met and not crushed (level 3 under a soft zone that would
+///     have crushed it at `T`); level 0 shuts nothing;
 ///   - a stopped blade (unchanged): if momentum ≥ `impact_y × spread`, with
 ///     `spread = 1 + contact_area / 100` as a ratio (the voxel's zone's), an intact voxel becomes
 ///     `Crushed` and momentum drops by `impact_f × crush_cost / 1000`; an
@@ -430,6 +450,7 @@ pub fn resolve_bodies(
         per_body: Vec::new(),
         met_in: Vec::new(),
         parts_met_in: Vec::new(),
+        shut: Vec::new(),
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
@@ -498,6 +519,19 @@ pub fn resolve_bodies(
         }
     }
     let mut layers: Vec<Option<Layer>> = (0..groups.len()).map(|_| None).collect();
+    // per group, its intact eye voxels by (part, cell): which eye
+    let eyes: Vec<HashMap<(PartIx, i16, i16, i16), u8>> = groups
+        .iter()
+        .map(|(placed, _)| {
+            placed
+                .iter()
+                .filter(|p| p.row.state == VoxelState::Intact)
+                .filter_map(|p| {
+                    eye_of(p.row.tissue).map(|e| ((p.key.part, p.key.x, p.key.y, p.key.z), e))
+                })
+                .collect()
+        })
+        .collect();
     for Met {
         instant,
         group: g,
@@ -569,6 +603,24 @@ pub fn resolve_bodies(
                 i64::from(1000 - mat.absorb_pm)
             };
             let impact = i64::from(mat.impact_y) * spread_pm;
+            // the bruise level this momentum gives skin
+            let level = knobs.bruise.iter().filter(|&&b| m >= b).count() as u8;
+            // the eyes this voxel swells shut, at what level: head skin
+            // beside an intact eye voxel (whether or not its mark rises)
+            // here, and an intact eye voxel the blow does not crush in the
+            // branches below
+            let mut shuts: Vec<(u8, u8)> = Vec::new();
+            if p.row.tissue == Tissue::Skin && level > 0 {
+                let k = &p.key;
+                for (dx, dy, dz) in FACE_STEPS {
+                    if let Some(&e) = eyes[g].get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
+                        && !shuts.iter().any(|(had, _)| *had == e)
+                    {
+                        shuts.push((e, level));
+                    }
+                }
+            }
+            let eye = eye_of(p.row.tissue).filter(|_| !crushed);
             let mut push = |effect: Effect, contact: Contact, key: &VoxelKey| {
                 outcome.effects.push((key.clone(), effect));
                 outcome.contacts.push(contact);
@@ -670,16 +722,34 @@ pub fn resolve_bodies(
                         keep,
                     )
                 }
-            } else if z.soft && p.row.tissue == Tissue::Brain {
-                // a fist never crushes the brain: it takes the blow as
-                // tissue below its threshold does, and stays intact
+            } else if z.soft && (p.row.tissue == Tissue::Brain || eye.is_some()) {
+                // a fist never crushes the brain or an eye: it takes the
+                // blow as tissue below its threshold does, and stays
+                // intact; an eye a hard zone would crush swells fully shut
+                if let Some(e) = eye {
+                    shuts.push((e, if m >= impact { 3 } else { level }));
+                }
                 (0, 150 * keep / 1000)
             } else if m >= impact {
                 push(Effect::Dented(dent.max(1)), Contact::Blunt, &p.key);
                 (i64::from(mat.impact_f) * knobs.crush_cost, keep)
             } else {
+                if let Some(e) = eye {
+                    shuts.push((e, level));
+                }
                 (0, 150 * keep / 1000)
             };
+            for (e, level) in shuts.into_iter().filter(|&(_, level)| level > 0) {
+                let body = p.key.body;
+                match outcome
+                    .shut
+                    .iter_mut()
+                    .find(|(b, had, _)| *b == body && *had == e)
+                {
+                    Some(entry) => entry.2 = entry.2.max(level),
+                    None => outcome.shut.push((body, e, level)),
+                }
+            }
             let l = layers[g].as_mut().expect("opened above");
             l.cost += cost;
             l.keep += kept;
@@ -1609,6 +1679,12 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 .collect();
             breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
         }
+        let struck_bodies: Vec<BodyId> = placed_bodies
+            .iter()
+            .map(|(body, _, _, _)| *body)
+            .filter(|body| !crate::schema::is_loose(*body))
+            .collect();
+        swell(tx, &struck_bodies, &outcome.shut, &values, now_ms)?;
         let items = release(tx, req, &pieces, &kept_parts, now_ms)?;
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
@@ -1828,8 +1904,56 @@ impl Freed<'_> {
     }
 }
 
+/// The eyes after a strike, in its transaction: an eye a struck body no
+/// longer has ([`caps::EYE_LEFT`], [`caps::EYE_RIGHT`], read with this
+/// transaction's writes) loses its deadline; an eye the blow swelled shut
+/// (`shut`: body, eye, level) that the body still has opens at the later of
+/// its deadline and `now_ms + sight.shut_<level>_ms`.
+fn swell(
+    tx: &mut ArenaWrite<'_>,
+    bodies: &[BodyId],
+    shut: &[(BodyId, u8, u8)],
+    values: &[(String, i64)],
+    now_ms: u64,
+) -> fold3::Result<()> {
+    let knob = |level: u8| {
+        let key = format!("sight.shut_{level}_ms");
+        values
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| u64::try_from(*v).unwrap_or(0))
+            .expect("every sight.shut knob is in tuning::KNOBS")
+    };
+    for &body in bodies {
+        let (_, held) = caps::read_in(tx, body)?;
+        for eye in 0..2u8 {
+            let has = held & (1 << (caps::EYE_LEFT + eye)) != 0;
+            let row = tx.shut.get(&(body, eye))?;
+            if !has {
+                if row.is_some() {
+                    tx.shut.remove(&(body, eye))?;
+                }
+                continue;
+            }
+            let Some(level) = shut
+                .iter()
+                .filter(|(b, e, _)| *b == body && *e == eye)
+                .map(|(_, _, level)| *level)
+                .max()
+            else {
+                continue;
+            };
+            let until = now_ms.saturating_add(knob(level.min(3)));
+            if row.is_none_or(|was| was < until) {
+                tx.shut.upsert((body, eye), until)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `blood.max_wounds` in whole wounds.
-fn max_wounds(values: &[(String, i64)]) -> usize {
+pub(crate) fn max_wounds(values: &[(String, i64)]) -> usize {
     values
         .iter()
         .find(|(k, _)| k == "blood.max_wounds")
@@ -9040,6 +9164,7 @@ mod apply_tests {
         breaks: Vec<((BodyId, PartIx, u8), schema::Break)>,
         held: u8,
         wounds: Vec<schema::Wound>,
+        shut: BTreeMap<(BodyId, u8), u64>,
     }
 
     fn hit(weapon: &str, roll: i32, req: &dyn Fn(&Db<Arena>) -> Request) -> Hit {
@@ -9079,6 +9204,7 @@ mod apply_tests {
             held: db.read(|r| caps::read(r, CLONE)).unwrap().1,
             pieces,
             wounds,
+            shut: shut_rows(&db),
         }
     }
 
@@ -11280,10 +11406,13 @@ mod apply_tests {
             .filter(|(k, v)| now.get(*k).is_none_or(|n| n.state != v.state))
             .max_by(|a, b| h.world[a.0][2].total_cmp(&h.world[b.0][2]))
             .map_or("nothing".to_string(), |(_, v)| format!("{:?}", v.tissue));
+        let shut = |e: u8| h.shut.get(&(CLONE, e)).map_or(0, |t| t - T0);
         format!(
-            "m {} stopped {} | eye-left removed {lr} crushed {lc}, eye-right removed {rr} crushed {rc} | deepest {deepest} | brain removed {} crushed {} | removed {} | alive {} conscious {}",
+            "m {} stopped {} | eye-left removed {lr} crushed {lc} shut {} ms, eye-right removed {rr} crushed {rc} shut {} ms | deepest {deepest} | brain removed {} crushed {} | removed {} | alive {} conscious {}",
             h.s.momentum,
             h.s.stopped_pm,
+            shut(0),
+            shut(1),
             h.removed(None, &[Tissue::Brain]),
             h.crushed(None, Some(Tissue::Brain)),
             h.s.removed,
@@ -11422,6 +11551,30 @@ mod apply_tests {
                 }),
             ));
         }
+        // narrower blows, along +z: a glove jab under the left eye (the skin
+        // beside it, not the eye), straight into the left eye's outer
+        // voxel with a glove and a mace light click, and a fully charged
+        // heavy glove blow across the face
+        rows.push((
+            "glove jab (light click) under the left eye",
+            "gloves",
+            Box::new(|db| jab_under_the_left_eye(db, "light", 0)),
+        ));
+        rows.push((
+            "glove jab (light click) straight into the left eye's outer voxel",
+            "gloves",
+            Box::new(jab_in_the_left_eye),
+        ));
+        rows.push((
+            "mace light click straight into the left eye's outer voxel",
+            "mace",
+            Box::new(|db| face_thrust(db, left_eye_outer(db), "mace", "light", 0)),
+        ));
+        rows.push((
+            "glove heavy full across the face",
+            "gloves",
+            Box::new(|db| head_blow(db, "gloves", "heavy", 1000, HeadSide::Front)),
+        ));
         for (label, weapon, req) in &rows {
             for roll in ROLLS_5 {
                 let h = hit(weapon, roll, req.as_ref());
@@ -12769,5 +12922,319 @@ mod apply_tests {
             times[times.len() / 2],
             times[times.len() - 1]
         );
+    }
+
+    /// Every `shut` row: (body, eye) -> deadline.
+    fn shut_rows(db: &Db<Arena>) -> BTreeMap<(BodyId, u8), u64> {
+        db.read(|r| r.shut.iter().collect::<fold3::Result<_>>())
+            .unwrap()
+    }
+
+    /// The clone's head voxel at `cell` (head-local), at rest, in the
+    /// world.
+    fn head_voxel(db: &Db<Arena>, cell: (i8, i8, i8)) -> V3 {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let (x, y, z) = (i16::from(cell.0), i16::from(cell.1), i16::from(cell.2));
+        placed
+            .iter()
+            .find(|p| p.key.part == HEAD && (p.key.x, p.key.y, p.key.z) == (x, y, z))
+            .expect("that head voxel")
+            .world_mm
+            .map(f64::from)
+    }
+
+    /// The left eye's outer voxel (head-local x 2) in the world.
+    fn left_eye_outer(db: &Db<Arena>) -> V3 {
+        head_voxel(db, crate::voxels::eye_cells(0)[1])
+    }
+
+    /// A glove jab straight into the face (its length along +z, the
+    /// world's way into the clone's face) under the left eye's outer
+    /// voxel: two voxels below the eye's row, so the fist (42 mm thick)
+    /// meets the skin just below the eye and not the eye.
+    fn jab_under_the_left_eye(db: &Db<Arena>, attack: &str, charge: i32) -> Request {
+        let e = left_eye_outer(db);
+        face_thrust(db, [e[0], e[1] - 60.0, e[2]], "gloves", attack, charge)
+    }
+
+    /// A glove jab straight into the left eye's outer voxel.
+    fn jab_in_the_left_eye(db: &Db<Arena>) -> Request {
+        face_thrust(db, left_eye_outer(db), "gloves", "light", 0)
+    }
+
+    /// The level-`n` shut time (`sight.shut_<n>_ms`), ms.
+    fn shut_ms(db: &Db<Arena>, n: u8) -> u64 {
+        let key = format!("sight.shut_{n}_ms");
+        db.read(|r| tuning::value_in(r, &key)).unwrap() as u64
+    }
+
+    /// The left eye's voxels, by head-local cell: (state, mark).
+    fn left_eye(db: &Db<Arena>) -> BTreeMap<(i16, i16, i16), (VoxelState, u8)> {
+        voxels_of(db, CLONE)
+            .into_iter()
+            .filter(|(_, v)| v.tissue == Tissue::EyeLeft)
+            .map(|(k, v)| ((k.x, k.y, k.z), (v.state, v.mark)))
+            .collect()
+    }
+
+    fn whole_eye() -> BTreeMap<(i16, i16, i16), (VoxelState, u8)> {
+        crate::voxels::eye_cells(0)
+            .iter()
+            .map(|&(x, y, z)| ((x.into(), y.into(), z.into()), (VoxelState::Intact, 0)))
+            .collect()
+    }
+
+    #[test]
+    fn a_punch_beside_the_eye_shuts_it() {
+        let db = arena();
+        holding(&db, "gloves");
+        let before = voxels_of(&db, CLONE);
+        apply(&db, &jab_under_the_left_eye(&db, "light", 0), T0, 1000).unwrap();
+        // the skin below the eye is bruised to level 1; the eye itself is
+        // not touched
+        let below = VoxelKey {
+            body: CLONE,
+            part: HEAD,
+            x: 1,
+            y: 5,
+            z: 5,
+        };
+        assert_eq!(before[&below].tissue, Tissue::Skin);
+        assert_eq!(voxels_of(&db, CLONE)[&below].mark, 1);
+        assert_eq!(left_eye(&db), whole_eye());
+        assert_eq!(
+            shut_rows(&db),
+            BTreeMap::from([((CLONE, 0), T0 + shut_ms(&db, 1))]),
+            "the left eye shut for level 1, the right untouched"
+        );
+    }
+
+    #[test]
+    fn a_second_blow_restarts_the_time() {
+        let db = arena();
+        holding(&db, "gloves");
+        apply(&db, &jab_under_the_left_eye(&db, "light", 0), T0, 1000).unwrap();
+        let marks = voxels_of(&db, CLONE);
+        // the same blow a second later: no mark rises, the time restarts
+        apply(
+            &db,
+            &jab_under_the_left_eye(&db, "light", 0),
+            T0 + 1000,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(voxels_of(&db, CLONE), marks, "no mark changes");
+        let one = shut_ms(&db, 1);
+        assert_eq!(shut_rows(&db)[&(CLONE, 0)], T0 + 1000 + one);
+        // a level-3 shut (a fist on the eye) and then a weaker blow: the
+        // longer time stands
+        apply(&db, &jab_in_the_left_eye(&db), T0 + 2000, 1000).unwrap();
+        let three = T0 + 2000 + shut_ms(&db, 3);
+        assert_eq!(shut_rows(&db)[&(CLONE, 0)], three);
+        apply(
+            &db,
+            &jab_under_the_left_eye(&db, "light", 0),
+            T0 + 3000,
+            1000,
+        )
+        .unwrap();
+        assert!(T0 + 3000 + one < three);
+        assert_eq!(shut_rows(&db)[&(CLONE, 0)], three, "not shortened");
+    }
+
+    /// With the skin beside the left eye taken away, so only the eye
+    /// itself can be met, a light mace click on it (too weak to crush it)
+    /// shuts it at the level that momentum gives skin.
+    #[test]
+    fn a_weak_blow_on_the_eye_itself_shuts_it() {
+        let db = arena();
+        holding(&db, "mace");
+        let eye: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_iter()
+            .filter(|(_, v)| v.tissue == Tissue::EyeLeft)
+            .map(|(k, _)| k)
+            .collect();
+        let beside: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_iter()
+            .filter(|(k, v)| {
+                v.tissue == Tissue::Skin
+                    && eye.iter().any(|e| {
+                        e.part == k.part
+                            && (e.x - k.x).abs() + (e.y - k.y).abs() + (e.z - k.z).abs() == 1
+                    })
+            })
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(beside.len(), 3);
+        db.write(|tx| {
+            for k in &beside {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let s = apply(
+            &db,
+            &face_thrust(&db, left_eye_outer(&db), "mace", "light", 0),
+            T0,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(s.removed + s.crushed, 0, "{s:?}");
+        assert_eq!(left_eye(&db), whole_eye());
+        assert_eq!(
+            shut_rows(&db),
+            BTreeMap::from([((CLONE, 0), T0 + shut_ms(&db, 1))])
+        );
+    }
+
+    /// A cut beside the eyes (a light broadsword slash over the left
+    /// eye, through the skin above it) leaves both eyes and shuts neither.
+    #[test]
+    fn a_blade_does_not_shut_an_eye() {
+        let db = arena();
+        let above = head_voxel(&db, (1, 7, 5));
+        let req = swing_at(
+            &db,
+            &clone_pose(),
+            HEAD,
+            above,
+            "broadsword",
+            880.0,
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            "light",
+            0,
+        );
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        let held = clone_caps(&db).1;
+        assert!(held & (1 << caps::EYE_LEFT) != 0 && held & (1 << caps::EYE_RIGHT) != 0);
+        assert_eq!(shut_rows(&db), BTreeMap::new());
+    }
+
+    #[test]
+    fn a_crushed_eye_is_lost_not_shut() {
+        let db = arena();
+        holding(&db, "mace");
+        let req = head_blow(&db, "mace", "heavy", 1000, HeadSide::Front);
+        apply(&db, &req, T0, 1000).unwrap();
+        let held = clone_caps(&db).1;
+        assert_eq!(held & (1 << caps::EYE_LEFT | 1 << caps::EYE_RIGHT), 0);
+        assert_eq!(shut_rows(&db), BTreeMap::new());
+    }
+
+    /// Ruling E5: a fist never crushes an eye. Where a hard zone would
+    /// crush it, it stays intact and swells fully shut (level 3).
+    #[test]
+    fn a_glove_never_crushes_an_eye() {
+        for (attack, charge) in [("light", 0), ("light", 1000), ("heavy", 0), ("heavy", 1000)] {
+            for roll in [850, 1000, 1150] {
+                let blows: [(&str, Box<dyn Fn(&Db<Arena>) -> Request>); 2] = [
+                    (
+                        "in the left eye",
+                        Box::new(move |db| {
+                            face_thrust(db, left_eye_outer(db), "gloves", attack, charge)
+                        }),
+                    ),
+                    (
+                        "across the face",
+                        Box::new(move |db| {
+                            head_blow(db, "gloves", attack, charge, HeadSide::Front)
+                        }),
+                    ),
+                ];
+                for (what, req) in &blows {
+                    let db = arena();
+                    holding(&db, "gloves");
+                    apply(&db, &req(&db), T0, roll).unwrap();
+                    let at = format!("{attack} {charge} @ {roll}, {what}");
+                    let crushed: Vec<_> = voxels_of(&db, CLONE)
+                        .into_iter()
+                        .filter(|(_, v)| {
+                            eye_of(v.tissue).is_some() && v.state != VoxelState::Intact
+                        })
+                        .collect();
+                    assert_eq!(crushed, vec![], "{at}");
+                    assert_eq!(left_eye(&db), whole_eye(), "{at}");
+                    // straight in, the fist always meets the eye hard
+                    // enough to crush it, were it a hard zone
+                    if what.starts_with("in") {
+                        assert_eq!(
+                            shut_rows(&db).get(&(CLONE, 0)),
+                            Some(&(T0 + shut_ms(&db, 3))),
+                            "{at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review focus 1: an eye lost while it is shut loses its deadline in
+    /// the strike's own transaction, and the `eyes` frame then shows 0 for
+    /// it while the other eye stays shut.
+    #[test]
+    fn an_eye_lost_while_shut_loses_its_deadline() {
+        let db = arena();
+        holding(&db, "dagger");
+        let outer = VoxelKey {
+            body: CLONE,
+            part: HEAD,
+            x: 2,
+            y: 6,
+            z: 5,
+        };
+        db.write(|tx| {
+            tx.shut.upsert((CLONE, 0), T0 + 5000)?;
+            tx.shut.upsert((CLONE, 1), T0 + 5000)?;
+            // one of the left eye's two voxels gone: it still has it
+            tx.voxels.remove(&outer)
+        })
+        .unwrap();
+        assert!(clone_caps(&db).1 & (1 << caps::EYE_LEFT) != 0);
+        let inner = head_voxel(&db, crate::voxels::eye_cells(0)[0]);
+        let s = apply(
+            &db,
+            &face_thrust(&db, inner, "dagger", "heavy", 0),
+            T0,
+            1000,
+        )
+        .unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        assert!(clone_caps(&db).1 & (1 << caps::EYE_LEFT) == 0, "lost");
+        assert_eq!(shut_rows(&db), BTreeMap::from([((CLONE, 1), T0 + 5000)]));
+        let frame = db
+            .read(|r| crate::session::eyes_frame_at(r, T0 + 1000))
+            .unwrap();
+        assert_eq!(frame, "eyes\n2 0 4000\n");
+    }
+
+    /// Review focus 2, through real strikes: a heavy sword cut through
+    /// the neck takes the head and both eyes away. The body has neither
+    /// eye and no `shut` row is left (it had both eyes shut); the loose
+    /// head has no caps rows and no `shut` row.
+    #[test]
+    fn a_cut_off_head_takes_the_eyes_and_their_deadlines() {
+        let db = arena();
+        db.write(|tx| {
+            tx.shut.upsert((CLONE, 0), T0 + 5000)?;
+            tx.shut.upsert((CLONE, 1), T0 + 5000)
+        })
+        .unwrap();
+        let (_, path) = row_sweep(&db, &clone_pose(), NECK, between(NECK, HEAD));
+        let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        let head: Vec<BodyId> = loose_pieces(&db)
+            .into_iter()
+            .filter(|(_, v)| v.values().filter(|r| eye_of(r.tissue).is_some()).count() == 4)
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(head.len(), 1, "{s:?}");
+        let held = clone_caps(&db).1;
+        assert_eq!(held & (1 << caps::EYE_LEFT | 1 << caps::EYE_RIGHT), 0);
+        db.read(|r| {
+            assert_eq!(r.caps.range((head[0], 0)..=(head[0], u8::MAX)).count(), 0);
+        });
+        assert_eq!(shut_rows(&db), BTreeMap::new());
     }
 }

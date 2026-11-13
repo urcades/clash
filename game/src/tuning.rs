@@ -113,6 +113,22 @@ pub const KNOBS: &[Knob] = &[
     // away (mm)
     knob("clone.evade", 1000, 0, 1000),
     knob("clone.evade_range_mm", 1800000, 0, 20000000),
+    // an eye swollen shut by a blunt blow stays shut this long (in plain
+    // ms, added to the server clock) for a bruise level of 1, 2 or 3
+    knob("sight.shut_1_ms", 3000, 500, 30000),
+    knob("sight.shut_2_ms", 5500, 500, 30000),
+    knob("sight.shut_3_ms", 8000, 500, 30000),
+    // read by the browser only: the fade back in over the end of a shut
+    // (ms), the share of shading the murk keeps (per mille), the soft edge
+    // of the blind side (thousandths of a degree), a noise ring's speed
+    // (mm/s), how long an outline lasts (ms) and how bright it is (per
+    // mille)
+    knob("sight.clear_ms", 1000, 0, 5000),
+    knob("sight.murk_keep", 120, 0, 600),
+    knob("sight.blend_deg", 6000, 0, 30000),
+    knob("sight.ring_speed", 12000, 1000, 60000),
+    knob("sight.outline_ms", 1000, 100, 5000),
+    knob("sight.outline", 700, 0, 1000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -187,18 +203,27 @@ mod tests {
             ("cam.over_turn", 540000, 90000, 2000000),
             ("cam.over_pick_px", 12000, 2000, 40000),
             ("cam.over_waist", 500, 300, 1000),
+            ("sight.shut_1_ms", 3000, 500, 30000),
+            ("sight.shut_2_ms", 5500, 500, 30000),
+            ("sight.shut_3_ms", 8000, 500, 30000),
+            ("sight.clear_ms", 1000, 0, 5000),
+            ("sight.murk_keep", 120, 0, 600),
+            ("sight.blend_deg", 6000, 0, 30000),
+            ("sight.ring_speed", 12000, 1000, 60000),
+            ("sight.outline_ms", 1000, 100, 5000),
+            ("sight.outline", 700, 0, 1000),
         ];
         for (key, default, min, max) in want {
             let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 60);
+        assert_eq!(KNOBS.len(), 69);
     }
 
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 60);
+        assert_eq!(effective(&db).unwrap().len(), 69);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -217,7 +242,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 60);
+        assert_eq!(all.len(), 69);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);

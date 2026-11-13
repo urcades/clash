@@ -136,6 +136,8 @@ struct State {
     rack: String,
     stance: String,
     caps: String,
+    /// The `eyes` frame after `caps`.
+    eyes: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -175,6 +177,9 @@ fn initial(c: &mut Client) -> State {
     let stance = c.text();
     assert!(stance.starts_with("stance\n"), "{stance:?}");
     let caps = c.text();
+    assert!(caps.starts_with("caps\n"), "{caps:?}");
+    let eyes = c.text();
+    assert!(eyes.starts_with("eyes\n"), "{eyes:?}");
     State {
         scale,
         anatomy,
@@ -189,6 +194,7 @@ fn initial(c: &mut Client) -> State {
         rack,
         stance,
         caps,
+        eyes,
     }
 }
 
@@ -814,8 +820,21 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 60);
+    assert_eq!(s.tuning.len() - 1, 69);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
+    for seed in [
+        "sight.shut_1_ms 3000",
+        "sight.shut_2_ms 5500",
+        "sight.shut_3_ms 8000",
+        "sight.clear_ms 1000",
+        "sight.murk_keep 120",
+        "sight.blend_deg 6000",
+        "sight.ring_speed 12000",
+        "sight.outline_ms 1000",
+        "sight.outline 700",
+    ] {
+        assert!(s.tuning.contains(&seed.to_string()), "{seed}");
+    }
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
 }
@@ -1614,4 +1633,150 @@ fn page_and_script() {
     assert!(page.contains("<script src=\"/game.js?v="));
     assert!(get(addr, "/game.js").0.contains(" 200 "));
     assert!(get(addr, "/nowhere").0.contains(" 404 "));
+}
+
+/// The wall clock in ms, as the server reads it.
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// The next `eyes` frame, skipping anything else.
+fn next_eyes(c: &mut Client) -> String {
+    match frames_until(
+        c,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("eyes\n")),
+    )
+    .pop()
+    {
+        Some(Frame::Text(t)) => t,
+        f => panic!("no eyes frame: {f:?}"),
+    }
+}
+
+/// The next `caps` frame, skipping anything else.
+fn next_caps(c: &mut Client) -> String {
+    match frames_until(c, is_caps).pop() {
+        Some(Frame::Text(t)) => t,
+        f => panic!("no caps frame: {f:?}"),
+    }
+}
+
+/// `<body> <left_ms> <right_ms>` lines of an `eyes` frame.
+fn eyes_lines(frame: &str) -> Vec<[u64; 3]> {
+    frame
+        .lines()
+        .skip(1)
+        .map(|l| {
+            let v: Vec<u64> = l.split(' ').map(|w| w.parse().unwrap()).collect();
+            [v[0], v[1], v[2]]
+        })
+        .collect()
+}
+
+#[test]
+fn eyes_layout() {
+    assert_eq!(wire::eyes(&[]), "eyes\n");
+    assert_eq!(wire::eyes(&[(2, 7400, 0)]), "eyes\n2 7400 0\n");
+}
+
+/// The `eyes` frame follows `caps` on connect: bare with no eye shut, the
+/// time left on each shut eye otherwise, and 0 for a deadline already past.
+#[test]
+fn eyes_follow_caps_on_connect() {
+    let db = spawned();
+    let addr = start(db.clone());
+    assert_eq!(initial(&mut Client::connect(addr)).eyes, "eyes\n");
+    let now = wall_ms();
+    db.write(|tx| {
+        tx.shut.upsert((2, 0), 1)?;
+        tx.shut.upsert((2, 1), now + 60_000)
+    })
+    .unwrap();
+    let lines = eyes_lines(&initial(&mut Client::connect(addr)).eyes);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let [body, left, right] = lines[0];
+    assert_eq!((body, left), (2, 0), "a deadline in the past is sent as 0");
+    assert!((55_000..=60_000).contains(&right), "{right}");
+}
+
+/// `eye left`, three times, takes the player's left eye from seeing to
+/// shut (the longest time), to gone (its voxels removed: the left-eye bit
+/// falls, a wound opens), and back to seeing (its two voxels intact again,
+/// the wound gone).
+#[test]
+fn the_eye_message_cycles_the_players_own_eye() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let left_eye = |db: &Db<Arena>| -> Vec<(VoxelKey, schema::VoxelRow)> {
+        db.read(|r| {
+            r.voxels
+                .iter()
+                .map(|row| row.unwrap())
+                .filter(|(k, v)| k.body == 1 && v.tissue == schema::Tissue::EyeLeft)
+                .collect()
+        })
+    };
+    let fresh = left_eye(&db);
+    assert_eq!(fresh.len(), 2);
+
+    a.send("eye left");
+    let lines = eyes_lines(&next_eyes(&mut a));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let [body, left, right] = lines[0];
+    assert_eq!((body, right), (1, 0));
+    assert!((7_000..=8_000).contains(&left), "{left}");
+    assert_eq!(db.read(|r| duel::caps::read(r, 1)).unwrap().1, 255);
+
+    a.send("eye left");
+    assert_eq!(next_caps(&mut a), "caps\n1 65535 191\n2 65535 255\n");
+    assert_eq!(left_eye(&db), vec![]);
+    let wounds: Vec<schema::Wound> = db.read(|r| {
+        r.wounds
+            .iter()
+            .map(|row| row.unwrap())
+            .filter(|((b, _), _)| *b == 1)
+            .map(|(_, w)| w)
+            .collect()
+    });
+    assert_eq!(wounds.len(), 1, "{wounds:?}");
+    assert_eq!(wounds[0].size, 2);
+    assert_eq!(initial(&mut Client::connect(addr)).eyes, "eyes\n");
+
+    a.send("eye left");
+    assert_eq!(next_caps(&mut a), FULLY_CAPABLE);
+    assert_eq!(left_eye(&db), fresh);
+    assert_eq!(db.read(|r| r.wounds.iter().count()), 0);
+    assert_eq!(initial(&mut Client::connect(addr)).eyes, "eyes\n");
+
+    // (the wound's and the voxels' frames may still be on their way)
+    a.send("eye up");
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("error\n")),
+    );
+    assert!(
+        matches!(got.last(), Some(Frame::Text(t)) if t.starts_with("error\neye: ")),
+        "{got:?}"
+    );
+}
+
+/// Reset clears every deadline, and the frame says so.
+#[test]
+fn reset_clears_a_deadline() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("eye right");
+    let lines = eyes_lines(&next_eyes(&mut a));
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0][0], 1);
+    a.send("reset");
+    assert_eq!(next_eyes(&mut a), "eyes\n");
+    assert_eq!(db.read(|r| r.shut.iter().count()), 0);
 }

@@ -9,10 +9,10 @@ use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
 use crate::anatomy::{self, PARTS};
 use crate::schema::RACK_PLACES;
 use crate::schema::{
-    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, ItemId, ItemRow, Kind, PartIx,
-    PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState,
+    Arena, ArenaWrite, BodyId, BodyRow, Contact, ElementRow, FIRST_PIECE, ItemId, ItemRow, Kind,
+    PartIx, PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState, is_loose,
 };
-use crate::{paint, strike, voxels, wounds};
+use crate::{caps, paint, strike, voxels, wounds};
 
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
@@ -393,6 +393,134 @@ pub fn set_stance(db: &Db<Arena>, body: BodyId, stance: Stance) -> Result<(), St
     .map_err(|e| format!("could not store the stance: {e}"))
 }
 
+/// Why [`cycle_eye`] refused, carried out of its transaction.
+#[derive(Debug)]
+struct NoEye(String);
+
+impl std::fmt::Display for NoEye {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoEye {}
+
+/// A testing aid (the `eye left` / `eye right` message): `body`'s eye
+/// `eye` (0 the left, 1 the right) goes on to its next state, in one
+/// transaction.
+///
+/// - Seeing (the body has the eye, `caps::EYE_LEFT` / `EYE_RIGHT`, and it
+///   is not shut): shut until `now_ms + sight.shut_3_ms`.
+/// - Shut: gone. Its voxels are removed as a blade's are: their paint goes
+///   with them, and a wound of their size opens where they were (it bleeds
+///   as an edged wound of the head does); the deadline is cleared.
+/// - Gone (the body does not have it): seeing. Its spawn cells
+///   (`voxels::eye_cells`) are put back as intact voxels of its tissue with
+///   mark 0, any paint on them and any wound at one of them is cleared,
+///   and so is the deadline.
+///
+/// Refused, with nothing written, for a body that is loose or has no head
+/// voxels, or an eye other than 0 and 1.
+pub fn cycle_eye(db: &Db<Arena>, body: BodyId, eye: u8, now_ms: u64) -> Result<(), String> {
+    let refuse = |why: String| Err(fold3::Error::reject(NoEye(why)));
+    if eye > 1 {
+        return Err(format!("there is no eye {eye}"));
+    }
+    let tissue = [Tissue::EyeLeft, Tissue::EyeRight][eye as usize];
+    db.write(|tx| {
+        let r = tx.read();
+        if is_loose(body) || !r.bodies.contains(&body)? {
+            return refuse(format!("body {body} has no eyes to change"));
+        }
+        let head = anatomy::HEAD;
+        let lo = VoxelKey {
+            body,
+            part: head,
+            x: i16::MIN,
+            y: i16::MIN,
+            z: i16::MIN,
+        };
+        let hi = VoxelKey {
+            x: i16::MAX,
+            y: i16::MAX,
+            z: i16::MAX,
+            ..lo.clone()
+        };
+        let in_head: Vec<(VoxelKey, VoxelRow)> =
+            r.voxels.range(lo..=hi).collect::<fold3::Result<_>>()?;
+        if in_head.iter().all(|(_, row)| row.tissue == tissue) {
+            return refuse(format!("body {body} has no head"));
+        }
+        let (_, held) = caps::read_in(tx, body)?;
+        let has = held & (1 << (caps::EYE_LEFT + eye)) != 0;
+        let until = tx.shut.get(&(body, eye))?;
+        let values = crate::tuning::effective_in(&r)?;
+        let mut ledger = wounds::Ledger::new(strike::max_wounds(&values));
+        if has && until.is_none_or(|t| t <= now_ms) {
+            // seeing -> shut, for the longest time
+            let ms = values
+                .iter()
+                .find(|(k, _)| k == "sight.shut_3_ms")
+                .map_or(0, |(_, v)| u64::try_from(*v).unwrap_or(0));
+            return tx.shut.upsert((body, eye), now_ms.saturating_add(ms));
+        }
+        if until.is_some() {
+            tx.shut.remove(&(body, eye))?;
+        }
+        if has {
+            // shut -> gone
+            let gone: Vec<(VoxelKey, Tissue, Contact)> = in_head
+                .into_iter()
+                .filter(|(_, row)| row.tissue == tissue)
+                .map(|(k, _)| (k, tissue, Contact::Edged))
+                .collect();
+            for (k, _, _) in &gone {
+                tx.voxels.remove(k)?;
+            }
+            paint::follow(tx, body, gone.iter().map(|(k, _, _)| k), [])?;
+            // the wound faces out from the head's axis, so the bones and
+            // the blade's travel do not decide it
+            let bones = crate::rig::matrices(&crate::pose::Pose::rest([0; 3], 0));
+            for w in wounds::opened(&gone, &bones, &|_| [0.0; 3], now_ms) {
+                ledger.add(&tx.read(), body, w)?;
+            }
+        } else {
+            // gone -> seeing
+            let keys: Vec<VoxelKey> = voxels::eye_cells(eye)
+                .iter()
+                .map(|&(x, y, z)| VoxelKey {
+                    body,
+                    part: head,
+                    x: x.into(),
+                    y: y.into(),
+                    z: z.into(),
+                })
+                .collect();
+            for k in &keys {
+                tx.voxels.upsert(
+                    k.clone(),
+                    VoxelRow {
+                        tissue,
+                        state: VoxelState::Intact,
+                        mark: 0,
+                    },
+                )?;
+            }
+            paint::follow(tx, body, &keys, [])?;
+            for (seq, w) in ledger.wounds(&tx.read(), body)? {
+                if w.part == head && keys.iter().any(|k| [k.x, k.y, k.z] == w.cell) {
+                    ledger.remove(&tx.read(), body, seq)?;
+                }
+            }
+        }
+        ledger.write(tx)
+    })
+    .map_err(|e| match e.rejected::<NoEye>() {
+        Some(why) => why.to_string(),
+        None => format!("could not change the eye: {e}"),
+    })
+}
+
 /// A body that has no `pieces` row, so it cannot be put at rest.
 #[derive(Debug)]
 struct NotLoose(BodyId);
@@ -620,6 +748,11 @@ fn remove_body(
     }
     for k in &broken {
         tx.breaks.remove(k)?;
+    }
+    for eye in 0..2 {
+        if r.shut.get(&(body, eye))?.is_some() {
+            tx.shut.remove(&(body, eye))?;
+        }
     }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;

@@ -174,6 +174,18 @@ pub fn breaks(rows: &[((BodyId, u8, u8), Break)]) -> String {
     out
 }
 
+/// The `eyes` text frame: one `<body> <left_ms> <right_ms>` line per body
+/// with a `shut` row, the milliseconds left on each eye's shut when sent (0
+/// open). With none it is just `eyes\n`; it is always sent on connect,
+/// right after `caps`.
+pub fn eyes(rows: &[(BodyId, u64, u64)]) -> String {
+    let mut out = String::from("eyes\n");
+    for (body, left, right) in rows {
+        out.push_str(&format!("{body} {left} {right}\n"));
+    }
+    out
+}
+
 /// The `holds` text frame: one `<body> <hand> <item> <weapon>` line per
 /// held item (hand 0 left, 1 right; `weapon` the item's weapon id). With
 /// none it is just `holds\n`; it is always sent on connect, after `paint`.
@@ -450,6 +462,9 @@ pub enum ClientMsg {
     /// The player takes what is at a rack place or on the floor, not yet
     /// checked.
     Swap(Take),
+    /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
+    /// on to its next state, seeing -> shut -> gone -> seeing.
+    Eye(u8),
 }
 
 /// `swap rack <place>` or `swap floor <item body id>`: three words, the
@@ -539,6 +554,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
         ["swap", ..] => parse_swap(&words),
+        ["eye", "left"] => Ok(ClientMsg::Eye(0)),
+        ["eye", "right"] => Ok(ClientMsg::Eye(1)),
+        ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
@@ -821,6 +839,29 @@ mod tests {
         }
         let long = format!("swap rack {}", "9".repeat(100_000));
         assert!(parse(&long).unwrap_err().len() < 200);
+    }
+
+    /// `eye left` and `eye right`: exactly two words, naming the sender's
+    /// own eye (0 the left, 1 the right).
+    #[test]
+    fn parses_an_eye_line() {
+        assert_eq!(parse("eye left"), Ok(ClientMsg::Eye(0)));
+        assert_eq!(parse(" eye\tright "), Ok(ClientMsg::Eye(1)));
+        for bad in ["eye", "eye up", "eye 0", "eye left right", "eye Left"] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+    }
+
+    /// One line per body with a row, milliseconds left on each eye (0
+    /// open); bare `eyes\n` with none.
+    #[test]
+    fn eyes_frame() {
+        assert_eq!(eyes(&[]), "eyes\n");
+        assert_eq!(
+            eyes(&[(1, 0, 1200), (2, 7400, 0)]),
+            "eyes\n1 0 1200\n2 7400 0\n"
+        );
     }
 
     #[test]
