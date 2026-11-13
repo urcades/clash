@@ -80,7 +80,7 @@ test("every_input_gives_a_thrust_variant", () => {
   // the style comes from the row; the sword's variants are as they were
   assert.equal(Weapons.style(SPEAR), "spear");
   assert.equal(Weapons.style(SWORD), "blade");
-  assert.equal(Weapons.style(DAGGER), "blade");
+  assert.equal(Weapons.style(DAGGER), "dagger");
   assert.equal(Weapons.style(GLOVES), "fists");
   assert.equal(Attack.variant({ fwd: 0, side: 1, ground: true, boost: null }, "blade"), "sweep");
   assert.equal(Attack.variant({ fwd: 0, side: 1, ground: true, boost: null }), "sweep");

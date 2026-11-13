@@ -88,9 +88,10 @@ test("a_dagger_stab_and_a_punch_begun_inside_start_outside_too", () => {
     assert.equal(Cut.preview([sent[0]], body, reach).first, -1, `${swing.variant}: outside`);
     assert.ok(Cut.preview(sent, body, reach).firstAt > 0);
   }
-  // a sword stab, a dagger slash and a mace swing do not
+  // every dagger stab does (the dagger only stabs); a sword stab and a
+  // mace swing do not
   const mace = row(120, 700, 1, [zone(0, 520, "blunt", 12), zone(520, 700, "blunt", 45)]);
-  assert.equal(Attack.drivesIn(swingOf(DAGGER, "light", "slash"), DAGGER), false);
+  for (const v of ["stab", "lunge", "draw-stab", "hook-stab-left", "hook-stab-right", "plunge"]) assert.equal(Attack.drivesIn(swingOf(DAGGER, "light", v), DAGGER), true, v);
   assert.equal(Attack.drivesIn(swingOf(mace, "heavy", "stab"), mace), false);
   assert.equal(Attack.drivesIn(swingOf(row(120, 900, 1, [zone(0, 900, "edged", 2)]), "heavy", "stab"), row(120, 900, 1, [zone(0, 900, "edged", 2)])), false);
 });
@@ -108,7 +109,7 @@ test("only_the_shaft_in_reach_dims_the_reticle", () => {
   assert.equal(Cut.tooClose(samples, [slab(to - 0.15)], reach), false);
   // nothing in the way, or a weapon of one zone: never too close
   assert.equal(Cut.tooClose(samples, [slab(5)], reach), false);
-  assert.equal(Cut.tooClose(pathOf(DAGGER, swingOf(DAGGER, "light", "slash")), [slab(0.2, 0.5)], Cut.reach(DAGGER, VOXEL_MM)), false);
+  assert.equal(Cut.tooClose(pathOf(DAGGER, swingOf(DAGGER, "light", "stab")), [slab(0.2, 0.5)], Cut.reach(DAGGER, VOXEL_MM)), false);
   // drawn thin and dim, a "too close", no contact ring and no head disc
   const calls = [];
   const ctx = new Proxy({}, {

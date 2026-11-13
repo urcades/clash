@@ -37,6 +37,12 @@
 // fully charged, through Attack.path (swing-metrics strokeRun /
 // thrustFigures, the server's cosine serverCos), and the lead hand on the
 // shaft in the guard, windup and hold (Attack.twoHands).
+// The dagger (style "dagger": attack.js DAGGER_PATHS) stabs the same way;
+// `check` measures every variant, light and heavy, aimed at -0.6, 0 and
+// 0.35 (the knee, the chest, the face 0.65 m ahead), uncharged and fully
+// charged (swing-metrics daggerRun / stabFiguresOf).
+//   node game/client/tools/swing-keys.mjs dagger-refs
+//     prints DAGGER_REF for the committed DAGGER_PATHS, as spear-refs does.
 //   node game/client/tools/swing-keys.mjs spear-refs
 //     prints SPEAR_REF for the committed SPEAR_PATHS: the arm solved
 //     along each path from s = 0.5 both ways (the start the best of random
@@ -69,6 +75,7 @@ import path from "node:path";
 import {
   LIMITS, TARGET, segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText,
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
+  DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf,
   fistRun, fistFigures, fistMisses, fistText,
 } from "./swing-metrics.mjs";
 
@@ -330,33 +337,61 @@ function checkSpear() {
   return ok;
 }
 
-// The spear's reference arm along each path (see the header).
-function spearRefs() {
-  const lerp = (a, b, t) => a + (b - a) * t, L = SPEAR_ROW.length_mm / 1000;
-  for (const name of Object.keys(I.SPEAR_PATHS)) {
-    const P = I.SPEAR_PATHS[name], D = I.pathDir(P), W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
-    const missAt = (q, s) => {
-      const sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
-      return Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])) + Math.hypot(...p.map((v, k) => v - at[k]));
-    };
-    let best = null;
-    for (let k = 0; k < 80; k++) {
-      const q = I.spearArm(c, W(0.5), I.pathPalm(P, 0.5), D, L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 60);
-      if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
-    }
-    const rows = new Array(11);
-    let worst = 0;
-    for (const dir of [1, -1]) {
-      let q = best.slice();
-      for (let i = 0; i <= 50; i++) {
-        const s = 0.5 + (dir * i) / 100;
-        q = I.spearArm(c, W(s), I.pathPalm(P, s), D, L, q, new Array(6), 30);
-        worst = Math.max(worst, missAt(q, s));
-        if (i % 10 === 0) rows[Math.round(s * 10)] = q.map((v) => Math.round(v * 10) / 10);
+// A stroke style's reference arm along each of its paths (see the
+// header): the spear's (SPEAR_REF) or the dagger's (DAGGER_REF).
+const DAGGER_ROW = { grip_mm: 100, length_mm: 280, blade_mm: 280, hands: 1, zones: [{ from_mm: 0, to_mm: 280, contact: "edged", half_thickness_mm: 2, pointed: true }] };
+function strokeRefs(style) {
+  const lerp = (a, b, t) => a + (b - a) * t, stroke = I.STROKES[style], L = stroke.lever(style === "spear" ? SPEAR_ROW : DAGGER_ROW);
+  const out = [];
+  for (const [fam, paths] of Object.entries(stroke.families)) {
+    const rows = {};
+    for (const name of Object.keys(paths)) {
+      const P = paths[name], W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
+      const missAt = (q, s) => {
+        const D = I.pathDir(P, s), sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
+        return Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])) + Math.hypot(...p.map((v, k) => v - at[k]));
+      };
+      let best = null;
+      for (let k = 0; k < 80; k++) {
+        const q = I.strokeArm(c, W(0.5), I.pathPalm(P, 0.5), I.pathDir(P, 0.5), L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 60);
+        if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
       }
+      const r = new Array(11);
+      let worst = 0;
+      for (const dir of [1, -1]) {
+        let q = best.slice();
+        for (let i = 0; i <= 50; i++) {
+          const s = 0.5 + (dir * i) / 100;
+          q = I.strokeArm(c, W(s), I.pathPalm(P, s), I.pathDir(P, s), L, q, new Array(6), 30);
+          worst = Math.max(worst, missAt(q, s));
+          if (i % 10 === 0) r[Math.round(s * 10)] = q.map((v) => Math.round(v * 10) / 10);
+        }
+      }
+      rows[name] = { r, worst };
     }
-    console.log(`    ${name}: [ // the palm and point miss at most ${(1000 * worst).toFixed(0)} mm\n${rows.map((r) => `      [${r.join(", ")}],`).join("\n")}\n    ],`);
+    out.push({ fam, rows });
   }
+  const body = (rows, pad) => Object.entries(rows).map(([name, { r, worst }]) => `${pad}${JSON.stringify(name)}: [ // the palm and point miss at most ${(1000 * worst).toFixed(0)} mm\n${r.map((x) => `${pad}  [${x.join(", ")}],`).join("\n")}\n${pad}],`).join("\n");
+  if (style === "spear") console.log(body(out[0].rows, "    "));
+  else console.log(out.map(({ fam, rows }) => `    ${JSON.stringify(fam)}: {\n${body(rows, "      ")}\n    },`).join("\n"));
+}
+
+// The dagger's check (see the header).
+const DAGGER_DEFS = { light: { windup_ms: 120, active_ms: 110, recover_ms: 180 }, heavy: { windup_ms: 280, active_ms: 140, recover_ms: 320 } };
+function checkDagger() {
+  const env = { rig, Attack, row: DAGGER_ROW, defs: DAGGER_DEFS, base: STAND };
+  let ok = true;
+  for (const v of DAGGER_VARIANTS) for (const kind of ["light", "heavy"]) {
+    const misses = [], lines = [];
+    for (const pitch of [-0.6, 0, 0.35]) for (const charge of [0, 1]) {
+      const f = stabFiguresOf(v, daggerRun(env, kind, v, { pitch, charge })), m = stabMissesOf(f);
+      if (m.length) misses.push(`pitch ${pitch} charge ${charge}: ${m.join("; ")}`);
+      if (pitch === 0) lines.push(`charge ${charge}: ${stabTextOf(f)}`);
+    }
+    console.log(`  dagger:${v} ${kind}: ${lines.join(" | ")}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    ok = ok && !misses.length;
+  }
+  return ok;
 }
 
 // A search for one of the spear's paths (see the header).
@@ -408,8 +443,8 @@ function spearPathSearch(name, iters) {
   }
 }
 
-if (cmd === "spear-refs") {
-  spearRefs();
+if (cmd === "spear-refs" || cmd === "dagger-refs") {
+  strokeRefs(cmd === "spear-refs" ? "spear" : "dagger");
 } else if (cmd === "spear-path" && I.SPEAR_PATHS[variant]) {
   spearPathSearch(variant, Number(itersArg || 100));
 } else if (cmd === "search" && /^fists:/.test(variant || "")) {
@@ -419,6 +454,7 @@ if (cmd === "spear-refs") {
 } else if (cmd === "check") {
   let ok = checkFists();
   ok = checkSpear() && ok;
+  ok = checkDagger() && ok;
   for (const v of VARIANTS) {
     const { cost, figures, parts } = score(v, flatOf(v), true);
     console.log(`${v}: score ${cost.toFixed(3)} (${Object.entries(parts).map(([k, x]) => `${k} ${x.toFixed(2)}`).join(", ")})`);

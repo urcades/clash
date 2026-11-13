@@ -221,7 +221,8 @@ test("a_thrusting_point_keeps_to_the_axis_and_a_swung_one_does_not", () => {
   const swing = (row, kind, variant) => Attack.wield(Attack.start({ windup_ms: 100, active_ms: 100, recover_ms: 100 }, kind, variant, 0, { pitch: 0 }), row);
   assert.equal(Attack.drivesIn(swing(dagger, "heavy", "stab"), dagger), true);
   assert.equal(Attack.drivesIn(swing(dagger, "light", "lunge"), dagger), true);
-  assert.equal(Attack.drivesIn(swing(dagger, "light", "slash"), dagger), false);
+  // (the dagger only stabs: every one of its attacks drives in)
+  assert.equal(Attack.drivesIn(swing(dagger, "light", "hook-stab-left"), dagger), true);
   assert.equal(Attack.drivesIn(swing(spear, "light", "thrust"), spear), true);
 });
 

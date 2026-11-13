@@ -173,6 +173,52 @@ export function thrustMisses(variant, f, { charge = null, aimed = true, margin =
 }
 export const thrustText = (f) => `travels ${f.travel.toFixed(2)} m, off its line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the shaft (each step ≥ ${f.cos.toFixed(3)}${f.server !== undefined ? `, the server's ≥ ${f.server.toFixed(3)}` : ""}), passes ${f.near.toFixed(3)} m from the spot, point ${f.to.map((v) => v.toFixed(2)).join(", ")}`;
 
+// ---- the dagger (style "dagger") ----
+// A stab is measured through the real pose (Attack.path), its point (the
+// blade's tip) through the active stage (`daggerRun`, body frame), against
+// the aimed spot (Attack.daggerSpot for the swing's charge). The figures
+// (`stabFiguresOf`, limits DAGGER_LIMITS): as the server judges the 12
+// samples a strike sends from the last `tail` of the active stage
+// (serverCos; the hooks' last `hookTail`) at least `server`; the point
+// passing within `near` m of the spot; the straight stabs and the lunge
+// travelling at least `travel` m; a hook arriving from its side (the
+// point's first travel at least `lateral` sideways, toward the centre);
+// the plunge at least `down` downward.
+export const DAGGER_VARIANTS = ["stab", "lunge", "draw-stab", "hook-stab-left", "hook-stab-right", "plunge"];
+export const DAGGER_LIMITS = { server: 0.9, tail: 0.6, hookTail: 0.4, near: 0.05, travel: 0.45, lateral: 0.5, down: 0.5, jump: 12 };
+export const DAGGER_STRAIGHT = new Set(["stab", "lunge"]);
+export const DAGGER_TS = [0.25, 0.5, 0.75, 1]; // (fractions of base → tip where the server judges the point: the dagger's one zone)
+export function daggerRun(env, kind, variant, opts = {}) {
+  const { rig, Attack, row, defs } = env, pitch = opts.pitch || 0, charge = opts.charge || 0;
+  const s = Attack.wield(Attack.start(defs[kind], kind, variant, 0, { pitch }, { chargeMs: 1000, quicken: 0.25 }), row);
+  Attack.release(s, s.windup + charge * 1000);
+  const root = { pos: [0, 0, 0], yaw: Math.PI };
+  const path = Attack.path(rig, root, opts.base || env.base, row, s, 0, opts.n || 41);
+  const tail = variant.startsWith("hook") ? DAGGER_LIMITS.hookTail : DAGGER_LIMITS.tail;
+  const server = serverCos(Attack.path(rig, root, opts.base || env.base, row, s, 1 - tail, 12), DAGGER_TS);
+  return { swing: s, st: path.map((o) => ({ base: o.base, tip: o.tip })), spot: Attack.daggerSpot(row, kind, charge, variant, pitch), server };
+}
+export function stabFiguresOf(variant, run) {
+  const st = run.st, first = st[0].tip, last = st[st.length - 1].tip;
+  let near = Infinity, reach = 0;
+  for (let i = 1; i < st.length; i++) near = Math.min(near, segmentGap(run.spot, st[i - 1].tip, st[i].tip));
+  for (const o of st) reach = Math.max(reach, Math.hypot(o.tip[0], o.tip[2]));
+  const d0 = unit(sub(st[2].tip, first)), all = unit(sub(last, first));
+  // (sideways toward the centre plane: from the hook's own side)
+  const lateral = variant === "hook-stab-right" ? d0[0] : variant === "hook-stab-left" ? -d0[0] : Math.abs(d0[0]);
+  return { variant, server: run.server, near, travel: Math.hypot(...sub(last, first)), lateral, down: -all[1], reach, from: first, to: last };
+}
+export function stabMissesOf(f, { aimed = true } = {}) {
+  const L = DAGGER_LIMITS, out = [];
+  if (f.server < L.server) out.push(`the server finds the point only ${f.server.toFixed(3)} along the blade`);
+  if (aimed && f.near > L.near) out.push(`the point passes ${f.near.toFixed(3)} m from the spot`);
+  if (DAGGER_STRAIGHT.has(f.variant) && f.travel < L.travel) out.push(`the point travels ${f.travel.toFixed(2)} m`);
+  if (f.variant.startsWith("hook") && f.lateral < L.lateral) out.push(`the point comes in only ${(100 * f.lateral).toFixed(0)}% from its side`);
+  if (f.variant === "plunge" && f.down < L.down) out.push(`the point comes only ${(100 * f.down).toFixed(0)}% down`);
+  return out;
+}
+export const stabTextOf = (f) => `travels ${f.travel.toFixed(2)} m, the server's ≥ ${f.server.toFixed(3)}, passes ${f.near.toFixed(3)} m from the spot, reaches ${f.reach.toFixed(2)} m, from the side ${(100 * f.lateral).toFixed(0)}%, down ${(100 * f.down).toFixed(0)}%, point ${f.to.map((v) => v.toFixed(2)).join(", ")}`;
+
 // The least cosine the server finds between a thrust's point travel and its
 // shaft (game/src/strike.rs meetings_in) for the blade samples a strike
 // sends (`samples`: { base, tip }, metres, contact to the end of the active

@@ -89,7 +89,8 @@ test("the_sword_is_unchanged", () => {
 });
 
 test("each_one_handed_weapon_swings_every_variant_inside_joint_limits", () => {
-  for (const id of ONE_HANDED) for (const kind of KINDS) for (const variant of VARIANTS) {
+  // (the dagger stabs: its own variants, dagger.test.mjs)
+  for (const id of ONE_HANDED.filter((w) => w !== "dagger")) for (const kind of KINDS) for (const variant of VARIANTS) {
     const weapon = ARMS.weapons[id], swing = swingOf(id, kind, variant, 0.2);
     // the active stage: finite samples the weapon's length apart, moving
     const path = Attack.path(rig, root, base, weapon, swing, 0, 12);
@@ -163,18 +164,20 @@ test("a_blunt_heavy_follows_through_further", () => {
   }
 });
 
-test("a_dagger_swing_reaches_less_far_than_a_sword_swing", () => {
+test("a_dagger_stab_reaches_less_far_than_a_sword_swing", () => {
   const shoulder = (() => {
     const m = Rig.matrices(rig, root, Rig.zero(rig)), i = rig.parts.findIndex((p) => p.id === "upper-right-arm");
     return [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
   })();
-  for (const kind of KINDS) for (const variant of VARIANTS) {
-    const reach = (id) => Math.max(...Attack.path(rig, root, base, ARMS.weapons[id], swingOf(id, kind, variant), 0, 12).map((b) => dist(b.tip, shoulder)));
-    const d = reach("dagger"), s = reach("broadsword");
-    assert.ok(d < s - 0.3, `${kind} ${variant}: the dagger reaches ${d.toFixed(2)} m, the sword ${s.toFixed(2)} m`);
+  const reach = (id, kind, variant) => Math.max(...Attack.path(rig, root, base, ARMS.weapons[id], swingOf(id, kind, variant), 0, 12).map((b) => dist(b.tip, shoulder)));
+  // every dagger stab (its own variants) falls well short of the sword's
+  // own stab (the sword's longest reach ahead)
+  for (const kind of KINDS) for (const variant of ["stab", "lunge", "draw-stab", "hook-stab-left", "hook-stab-right", "plunge"]) {
+    const d = reach("dagger", kind, variant), s = reach("broadsword", kind, "stab");
+    assert.ok(d < s - 0.2, `${kind} ${variant}: the dagger reaches ${d.toFixed(2)} m, the sword's stab ${s.toFixed(2)} m`);
   }
   // the dagger's forward attack is the stab
-  assert.equal(Attack.variant({ fwd: 1, side: 0, ground: true, boost: null }), "stab");
+  assert.equal(Attack.variant({ fwd: 1, side: 0, ground: true, boost: null }, "dagger"), "stab");
 });
 
 test("the_head_is_what_is_previewed_for_a_blunt_weapon", () => {
