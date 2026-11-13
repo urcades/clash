@@ -1,7 +1,7 @@
 //! Spawning voxel bodies into the database, and exporting one as a
 //! `paper-doll/v3` document.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fold3::schema::Db;
 use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
@@ -199,13 +199,21 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         for row in r.bodies.range(FIRST_PIECE..) {
             loose.insert(row?.0);
         }
+        // The two bodies are written before the pieces are removed. In a
+        // fold3 transaction, writing a key that sorts before many keys
+        // already removed in it costs time that grows with their number
+        // (about 180 ms to put back the 4300 voxels of a cut-off lower
+        // body after removing the piece's, against 2 ms the other way
+        // round); piece ids sort after both bodies.
+        clear_body(tx, PLAYER)?;
+        clear_body(tx, CLONE)?;
+        fill_body(tx, PLAYER, "player")?;
+        fill_body(tx, CLONE, "clone")?;
         for id in loose {
             remove_piece(tx, id)?;
         }
         tx.paint_arena.clear()?;
         tx.stance.clear()?;
-        write_body(tx, PLAYER, "player")?;
-        write_body(tx, CLONE, "clone")?;
         seed_holds(tx)
     })
 }
@@ -218,8 +226,13 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
 /// against 1 ms for a body, release build), and the net change is the
 /// same.
 fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
-    let fills = voxels::fills();
-    let fresh: HashSet<VoxelKey> = fills
+    clear_body(tx, body)?;
+    fill_body(tx, body, name)
+}
+
+/// The voxel keys a freshly spawned `body` has.
+fn fresh_keys(body: BodyId) -> HashSet<VoxelKey> {
+    voxels::fills()
         .iter()
         .enumerate()
         .flat_map(|(ix, fill)| {
@@ -231,9 +244,39 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
                 z,
             })
         })
-        .collect();
-    remove_body(tx, body, &fresh)?;
+        .collect()
+}
 
+/// The first half of [`write_body`]: remove every row of `body` that the
+/// fresh body will not write over.
+fn clear_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    remove_body(tx, body, &fresh_keys(body))
+}
+
+/// The second half of [`write_body`]: write `body` fresh from the anatomy.
+fn fill_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
+    let fills = voxels::fills();
+    // the voxels it has now, as committed: a voxel already as it should be
+    // is not written again
+    let lo = VoxelKey {
+        body,
+        part: 0,
+        x: i16::MIN,
+        y: i16::MIN,
+        z: i16::MIN,
+    };
+    let hi = VoxelKey {
+        body,
+        part: PartIx::MAX,
+        x: i16::MAX,
+        y: i16::MAX,
+        z: i16::MAX,
+    };
+    let had: HashMap<VoxelKey, VoxelRow> = tx
+        .read()
+        .voxels
+        .range(lo..=hi)
+        .collect::<fold3::Result<_>>()?;
     let doll = anatomy::body_of(fills);
     let root = anatomy::part_ix(&doll.root).expect("the root is a part");
     tx.bodies.upsert(
@@ -268,13 +311,13 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
                 y,
                 z,
             };
-            tx.voxels.upsert(
-                key,
-                VoxelRow {
-                    tissue,
-                    state: VoxelState::Intact,
-                },
-            )?;
+            let row = VoxelRow {
+                tissue,
+                state: VoxelState::Intact,
+            };
+            if had.get(&key) != Some(&row) {
+                tx.voxels.upsert(key, row)?;
+            }
         }
         for (tissue, n) in baseline {
             tx.baseline.upsert((body, ix, tissue), n)?;

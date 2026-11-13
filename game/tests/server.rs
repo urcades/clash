@@ -446,9 +446,9 @@ fn holds_are_sent_on_connect_and_when_they_change() {
 }
 
 /// A `stance` line stores the clone's place, sent to the next viewer on
-/// connect. Refusals are labelled `stance: ` and write nothing; a sixth
-/// message within a second is refused with `stance: slow down`. Reset
-/// removes it.
+/// connect. Refusals are labelled `stance: ` and write nothing. Reset
+/// removes it. (The five-a-second limit is `rate::tests`'; this sends no
+/// more than five, so it does not depend on timing.)
 #[test]
 fn stance_is_stored_checked_and_reset() {
     let db = spawned();
@@ -469,9 +469,6 @@ fn stance_is_stored_checked_and_reset() {
         let t = a.text();
         assert!(t.starts_with("error\nstance: "), "{why}: {t}");
     }
-    // that was five in this second: the sixth is refused
-    a.send("stance 2 0 0 0 0 0 0 0");
-    assert_eq!(a.text(), "error\nstance: slow down");
     assert!(a.quiet());
     assert_eq!(initial(&mut Client::connect(addr)).stance, stored);
     a.send("stance 2 300 0");
@@ -510,7 +507,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 40);
+    assert_eq!(s.tuning.len() - 1, 41);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));

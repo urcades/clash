@@ -72,8 +72,11 @@ pub const KNOBS: &[Knob] = &[
     knob("blood.piece_dry_ms", 4000000, 100000, 60000000),
     knob("blood.drip", 1500, 0, 50000),
     knob("blood.max_drops", 800000, 0, 5000000),
+    // read by the browser only: the least peak rate of a fresh wound,
+    // drops per second
+    knob("blood.min_rate", 4000, 0, 100000),
     // the most painted cells the arena's floor and walls keep
-    knob("blood.max_cells", 60000000, 0, 400000000),
+    knob("blood.max_cells", 60000000, 0, 120000000),
     // read by the browser only: whether the clone turns and backs away
     // (0 off, 1000 on), and how near the player must come for it to back
     // away (mm)
@@ -145,7 +148,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 40);
+        assert_eq!(effective(&db).unwrap().len(), 41);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -153,7 +156,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 41);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -172,9 +175,17 @@ mod tests {
         assert_eq!(get("blood.piece_dry_ms"), 4000000);
         assert_eq!(get("blood.drip"), 1500);
         assert_eq!(get("blood.max_drops"), 800000);
+        assert_eq!(get("blood.min_rate"), 4000);
         assert_eq!(get("blood.max_cells"), 60000000);
         assert_eq!(get("clone.evade"), 1000);
         assert_eq!(get("clone.evade_range_mm"), 1800000);
+    }
+
+    #[test]
+    fn the_cell_limit_tops_out_at_120000_cells() {
+        let db = memory();
+        assert!(set(&db, "blood.max_cells", 120_000_000).is_ok());
+        assert!(set(&db, "blood.max_cells", 120_000_001).is_err());
     }
 
     #[test]

@@ -5,7 +5,6 @@
 //! strength sent for each spot, and sends everything on connect.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
 
 use fold3::schema::Db;
 
@@ -151,17 +150,23 @@ pub fn follow<'k>(
             tx.paint_body.remove(key)?;
         }
     }
-    for (key, to) in moved {
-        if let Some(&s) = painted.get(key) {
-            tx.paint_body.remove(key)?;
-            tx.paint_body.upsert(
-                VoxelKey {
-                    body: to,
-                    ..key.clone()
-                },
-                s,
-            )?;
-        }
+    // every remove before any insert: alternating them in one fold3
+    // transaction costs time that grows with the square of the rows
+    let moved: Vec<(&VoxelKey, BodyId, u8)> = moved
+        .into_iter()
+        .filter_map(|(key, to)| painted.get(key).map(|&s| (key, to, s)))
+        .collect();
+    for (key, _, _) in &moved {
+        tx.paint_body.remove(key)?;
+    }
+    for (key, to, s) in moved {
+        tx.paint_body.upsert(
+            VoxelKey {
+                body: to,
+                ..key.clone()
+            },
+            s,
+        )?;
     }
     Ok(())
 }
@@ -191,54 +196,6 @@ fn of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<VoxelKey, u8>>
         z: i16::MAX,
     };
     tx.read().paint_body.range(lo..=hi).collect()
-}
-
-/// A connection's allowance of one kind of message: at most `max` in each
-/// one-second window, the window starting at the first message after the
-/// last one ended. `Rate::new()` is the allowance for `paint`.
-#[derive(Debug)]
-pub struct Rate {
-    max: u32,
-    since: Option<Instant>,
-    used: u32,
-}
-
-impl Default for Rate {
-    fn default() -> Rate {
-        Rate::per_second(MAX_PER_SECOND)
-    }
-}
-
-impl Rate {
-    /// `MAX_PER_SECOND` `paint` messages a second.
-    pub fn new() -> Rate {
-        Rate::default()
-    }
-
-    /// `max` messages a second.
-    pub fn per_second(max: u32) -> Rate {
-        Rate {
-            max,
-            since: None,
-            used: 0,
-        }
-    }
-
-    /// May a message sent at `now` go through? Counts it if so.
-    pub fn allow(&mut self, now: Instant) -> bool {
-        match self.since {
-            Some(since) if now.saturating_duration_since(since) < Duration::from_secs(1) => {}
-            _ => {
-                self.since = Some(now);
-                self.used = 0;
-            }
-        }
-        if self.used >= self.max {
-            return false;
-        }
-        self.used += 1;
-        true
-    }
 }
 
 #[cfg(test)]
@@ -420,26 +377,6 @@ mod tests {
         tuning::set(&db, "blood.max_cells", 0).unwrap();
         assert_eq!(apply(&db, &row(0, 4, 1), 1).unwrap(), 0);
         assert!(arena_paint(&db).is_empty());
-    }
-
-    #[test]
-    fn too_many_messages_are_refused() {
-        let t0 = Instant::now();
-        let mut rate = Rate::new();
-        for i in 0..MAX_PER_SECOND {
-            assert!(
-                rate.allow(t0 + Duration::from_millis(u64::from(i) * 10)),
-                "{i}"
-            );
-        }
-        assert!(!rate.allow(t0 + Duration::from_millis(500)));
-        assert!(!rate.allow(t0 + Duration::from_millis(999)));
-        // a new second, a new allowance
-        let t1 = t0 + Duration::from_secs(1);
-        for i in 0..MAX_PER_SECOND {
-            assert!(rate.allow(t1 + Duration::from_millis(u64::from(i))), "{i}");
-        }
-        assert!(!rate.allow(t1 + Duration::from_millis(900)));
     }
 
     #[test]

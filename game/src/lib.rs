@@ -8,6 +8,7 @@ pub mod caps;
 pub mod page;
 pub mod paint;
 pub mod pose;
+pub mod rate;
 pub mod rig;
 pub mod schema;
 pub mod sculpt;

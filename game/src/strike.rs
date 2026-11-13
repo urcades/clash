@@ -969,6 +969,8 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             struck.push((*body, placed, bones, origin, cut, keeps_signal, cells));
         }
         let mut pieces = Vec::new();
+        // per struck body, how many voxels of each part it keeps
+        let mut kept_parts: HashMap<BodyId, [usize; 16]> = HashMap::new();
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
             let kept: Vec<usize> = if cut {
@@ -1040,6 +1042,13 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             } else {
                 (0..cells.len()).collect()
             };
+            let mut per_part = [0usize; 16];
+            for &i in &kept {
+                if let Some(n) = per_part.get_mut(cells[i].key.part as usize) {
+                    *n += 1;
+                }
+            }
+            kept_parts.insert(*body, per_part);
             if keeps_signal {
                 let kept: Vec<(VoxelKey, VoxelRow, [i32; 3])> = kept
                     .into_iter()
@@ -1048,7 +1057,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 write_signal(tx, *body, signal_of(&kept))?;
             }
         }
-        let items = release(tx, req, &pieces, now_ms)?;
+        let items = release(tx, req, &pieces, &kept_parts, now_ms)?;
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
         // took
@@ -1202,6 +1211,15 @@ impl Freed<'_> {
         };
         let blade = blade_velocity(&req.path, req.span_ms, interval);
 
+        // Every old key is removed before any new key is written: in fold3,
+        // alternating removes and inserts in one transaction costs time
+        // that grows with the square of the rows touched (about 26 µs a
+        // voxel at 4000 voxels, against 0.6 µs with all removes first).
+        for group in &split.free {
+            for &i in group {
+                tx.voxels.remove(&cells[i].key)?;
+            }
+        }
         let mut made = Vec::new();
         for group in &split.free {
             let id = bodies::new_body(tx)?;
@@ -1213,7 +1231,6 @@ impl Freed<'_> {
                     body: id,
                     ..c.key.clone()
                 };
-                tx.voxels.remove(&c.key)?;
                 tx.voxels.upsert(key.clone(), c.row.clone())?;
                 if let Some(n) = count.get_mut(c.key.part as usize) {
                     *n += 1;
@@ -1449,15 +1466,18 @@ fn start_velocity(blade: V3, left: i64, piece: &[V3], rest: &[V3], knobs: &Sever
 /// Hands that let go: for each hand of a struck body (not the player's:
 /// its sword hand cannot be lost yet) that holds a weapon, if the hand
 /// can no longer grasp (`caps::GRASP_*`, read with this transaction's
-/// writes) or its hand part went off with a piece made in this strike
-/// (`made`), the `holds` row is removed and the weapon becomes an item
-/// body: no voxels, the identity transform until the browser reports its
-/// rest, and the velocity of the piece holding most of the hand if the
-/// hand left, else none. Returns the new items' ids.
+/// writes) or its hand went off with a piece made in this strike (`made`;
+/// the piece holding most of the hand part holds more of it than the body
+/// keeps, by `kept`, so a chip off the hand is not the hand), the `holds`
+/// row is removed and the weapon becomes an item body: no voxels, the
+/// identity transform until the browser reports its rest, and that
+/// piece's velocity if the hand left, else none. Returns the new items'
+/// ids.
 fn release(
     tx: &mut ArenaWrite<'_>,
     req: &Request,
     made: &[(BodyId, Vec<VoxelKey>)],
+    kept: &HashMap<BodyId, [usize; 16]>,
     now_ms: u64,
 ) -> fold3::Result<Vec<BodyId>> {
     use crate::anatomy::{LEFT_HAND, RIGHT_HAND};
@@ -1486,6 +1506,12 @@ fn release(
                     carrier = Some((n, *id));
                 }
             }
+            let stays = kept
+                .get(&body)
+                .and_then(|k| k.get(part as usize))
+                .copied()
+                .unwrap_or(0);
+            let carrier = carrier.filter(|&(n, _)| n > stays);
             if held & (1 << grasp) != 0 && carrier.is_none() {
                 continue;
             }
@@ -5345,12 +5371,10 @@ mod apply_tests {
         let s = apply(&db, &heavy(front_part(path, 14)), T0, 1000).unwrap();
         // the cord is cut, so the sword hand lets go; no piece comes off
         assert!(s.removed > 0, "{s:?}");
-        assert!(
-            pieces_rows(&db)
-                .iter()
-                .all(|(_, p)| p.kind == schema::Kind::Item),
-            "{s:?}"
-        );
+        let items = items(&db);
+        assert_eq!(items.len(), 1, "{s:?}");
+        assert_eq!(pieces_rows(&db).len(), 1, "{s:?}");
+        assert_eq!(s.pieces, vec![items[0].0]);
         let after = voxels_of(&db, CLONE);
         let opened = before
             .iter()
@@ -5641,6 +5665,41 @@ mod apply_tests {
         assert!(s.pieces.is_empty(), "{s:?}");
     }
 
+    /// A cut low through the sword hand takes a sliver of it with the
+    /// fingers; the clone keeps most of the hand, which still grasps, so it
+    /// keeps the sword.
+    #[test]
+    fn a_chip_off_the_hand_keeps_the_sword() {
+        use crate::anatomy::RIGHT_HAND;
+        let db = arena();
+        let mut rows: Vec<i16> = voxels_of(&db, CLONE)
+            .keys()
+            .filter(|k| k.part == RIGHT_HAND)
+            .map(|k| k.y)
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let y_mm = body_pivot(RIGHT_HAND)[1] + 20 * i32::from(rows[1]);
+        let (_, path) = row_sweep(&db, &clone_pose(), RIGHT_HAND, y_mm);
+        let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        assert!(!s.pieces.is_empty(), "{s:?}");
+        let in_hand = |b: BodyId| {
+            voxels_of(&db, b)
+                .keys()
+                .filter(|k| k.part == RIGHT_HAND)
+                .count()
+        };
+        let chipped: usize = s.pieces.iter().map(|&p| in_hand(p)).sum();
+        assert!(chipped > 0, "the piece holds some of the hand");
+        assert!(in_hand(CLONE) > chipped, "{} vs {chipped}", in_hand(CLONE));
+        db.read(|r| {
+            let (_, held) = caps::read(r, CLONE).unwrap();
+            assert!(holds(held, caps::GRASP_RIGHT), "{held:b}");
+        });
+        assert!(items(&db).is_empty(), "{:?}", items(&db));
+        assert_eq!(holds_rows(&db), sword_holds());
+    }
+
     /// A strike that leaves the hand whole and able keeps the sword held.
     #[test]
     fn a_cut_elsewhere_keeps_the_sword() {
@@ -5696,6 +5755,215 @@ mod apply_tests {
         assert_eq!(s2.pieces.len(), 1, "{s2:?}");
         let ids: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, s2.pieces);
+    }
+
+    /// Everything a restart must keep, as stored.
+    #[derive(Debug, PartialEq)]
+    #[allow(clippy::type_complexity)]
+    struct Kept {
+        bodies: Vec<(BodyId, schema::BodyRow)>,
+        voxels: Vec<(VoxelKey, VoxelRow)>,
+        pieces: Vec<(BodyId, schema::PieceRow)>,
+        wounds: Vec<((BodyId, u32), schema::Wound)>,
+        paint_body: Vec<(VoxelKey, u8)>,
+        paint_arena: Vec<((u8, i16, i16), u8)>,
+        holds: Vec<((BodyId, u8), String)>,
+        stance: Vec<(BodyId, schema::Stance)>,
+        signal: Vec<((BodyId, PartIx), bool)>,
+        next_body: Option<u32>,
+    }
+
+    fn kept(db: &Db<Arena>) -> Kept {
+        db.read(|r| -> fold3::Result<Kept> {
+            Ok(Kept {
+                bodies: r.bodies.iter().collect::<fold3::Result<_>>()?,
+                voxels: r.voxels.iter().collect::<fold3::Result<_>>()?,
+                pieces: r.pieces.iter().collect::<fold3::Result<_>>()?,
+                wounds: r.wounds.iter().collect::<fold3::Result<_>>()?,
+                paint_body: r.paint_body.iter().collect::<fold3::Result<_>>()?,
+                paint_arena: r.paint_arena.iter().collect::<fold3::Result<_>>()?,
+                holds: r.holds.iter().collect::<fold3::Result<_>>()?,
+                stance: r.stance.iter().collect::<fold3::Result<_>>()?,
+                signal: r.signal.iter().collect::<fold3::Result<_>>()?,
+                next_body: r.next_body.get()?,
+            })
+        })
+        .unwrap()
+    }
+
+    /// Open the store at `dir` as the server's `main` does.
+    fn start_server_store(dir: &str) -> Db<Arena> {
+        let (db, moved) = schema::open_store(dir, 1234).unwrap();
+        assert!(moved.is_none(), "{moved:?}");
+        bodies::ensure_spawned(&db).unwrap();
+        arms::seed(&db).unwrap();
+        db
+    }
+
+    /// A severed hand, its piece and dropped sword, wounds, paint on the
+    /// clone, the piece and the floor, and the clone's stance: a restart
+    /// on the same store brings back every row exactly, and nothing is
+    /// written on the way up.
+    #[test]
+    fn a_restart_keeps_the_arena_exactly() {
+        let parent = std::env::temp_dir().join(format!("duel-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).unwrap();
+        let dir = parent.join("arena");
+        let dir = dir.to_str().unwrap();
+        let db = start_server_store(dir);
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        assert_eq!(s.pieces.len(), 2, "{s:?}");
+        let mut entries: Vec<crate::paint::Entry> = [CLONE, s.pieces[0]]
+            .iter()
+            .flat_map(|&b| voxels_of(&db, b).into_keys().take(40))
+            .map(|k| crate::paint::Entry::Body(k, 2))
+            .collect();
+        entries.extend((0..30).map(|u| crate::paint::Entry::Arena((0, u, -u), 3)));
+        crate::paint::apply(&db, &entries, T0).unwrap();
+        let stance = schema::Stance {
+            pos_mm: [200, 0, -3000],
+            yaw_mrad: 700,
+            pitch_mrad: 0,
+            roll_mrad: 0,
+            posture: bodies::KNEELING,
+        };
+        bodies::set_stance(&db, CLONE, stance).unwrap();
+        let before = kept(&db);
+        assert!(!before.wounds.is_empty() && before.paint_body.len() == 80);
+        assert_eq!(before.holds.len(), 1);
+        db.close().unwrap();
+
+        let db = start_server_store(dir);
+        assert_eq!(kept(&db), before);
+        db.close().unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// A cut through the low torso frees the hips and both legs, thousands
+    /// of voxels: every one of them is on the piece under the same part and
+    /// cell with the same row, and none is lost.
+    #[test]
+    fn a_large_piece_keeps_every_voxel() {
+        let db = arena();
+        tuning::set(&db, "strike.cut_cost", 1).unwrap();
+        let before = voxels_of(&db, CLONE);
+        let (_, path) = row_sweep(
+            &db,
+            &clone_pose(),
+            TORSO,
+            body_pivot(crate::anatomy::HIPS)[1] + 60,
+        );
+        let s = apply(&db, &charged(heavy(path), 1000), T0, 1000).unwrap();
+        let pieces: Vec<BodyId> = s
+            .pieces
+            .iter()
+            .copied()
+            .filter(|id| !voxels_of(&db, *id).is_empty())
+            .collect();
+        assert_eq!(pieces.len(), 1, "{s:?}");
+        let clone = voxels_of(&db, CLONE);
+        let piece = voxels_of(&db, pieces[0]);
+        assert!(piece.len() > 3000, "{}", piece.len());
+        assert_eq!(clone.len() + piece.len() + s.removed as usize, BODY_VOXELS);
+        for (k, v) in &piece {
+            let was = VoxelKey {
+                body: CLONE,
+                ..k.clone()
+            };
+            assert_eq!(before.get(&was), Some(v), "{k:?}");
+            assert!(!clone.contains_key(&was), "{k:?}");
+        }
+        for (k, v) in &clone {
+            assert_eq!(before[k].tissue, v.tissue, "{k:?}");
+        }
+    }
+
+    /// Paint every voxel `body` has, strength 2.
+    fn paint_all(db: &Db<Arena>, body: BodyId) -> usize {
+        let entries: Vec<crate::paint::Entry> = voxels_of(db, body)
+            .into_keys()
+            .map(|k| crate::paint::Entry::Body(k, 2))
+            .collect();
+        crate::paint::apply(db, &entries, T0).unwrap();
+        entries.len()
+    }
+
+    /// Every paint row sits on a voxel that exists.
+    fn paint_on_voxels_only(db: &Db<Arena>) {
+        let voxels: BTreeSet<VoxelKey> = state(db).voxels.into_iter().map(|(k, _)| k).collect();
+        for k in paint_rows(db).keys() {
+            assert!(voxels.contains(k), "paint on a missing voxel {k:?}");
+        }
+    }
+
+    /// With crumbs as large as a forearm, the freed forearm and hand are
+    /// crumbs: they are removed, and their paint with them.
+    #[test]
+    fn a_crumb_loses_its_paint() {
+        let db = arena();
+        tuning::set(&db, "sever.crumb_max", 1_000_000).unwrap();
+        let (_, req) = forearm(&db);
+        let painted = paint_all(&db, CLONE);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert!(s.pieces.is_empty(), "{s:?}");
+        let left = voxels_of(&db, CLONE);
+        assert!(
+            left.keys().all(|k| k.part != LEFT_HAND),
+            "the hand went as crumbs"
+        );
+        assert!(s.removed > 100, "{s:?}");
+        paint_on_voxels_only(&db);
+        assert_eq!(paint_rows(&db).len(), left.len());
+        assert_eq!(painted, left.len() + s.removed as usize);
+    }
+
+    /// A piece the limit evicts in a strike takes its paint with it.
+    #[test]
+    fn an_evicted_piece_loses_its_paint() {
+        let db = arena();
+        db.write(|tx| tx.holds.clear()).unwrap();
+        tuning::set(&db, "sever.max_pieces", 1000).unwrap();
+        sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
+        assert!(paint_all(&db, PIECE) > 0);
+        let s = sever(
+            &db,
+            LOWER_RIGHT_ARM,
+            between(LOWER_RIGHT_ARM, RIGHT_HAND),
+            0,
+            T0 + 2000,
+        );
+        assert_eq!(s.pieces, vec![PIECE + 1]);
+        assert!(voxels_of(&db, PIECE).is_empty(), "evicted");
+        assert!(paint_rows(&db).keys().all(|k| k.body != PIECE));
+        paint_on_voxels_only(&db);
+    }
+
+    /// A stored piece cut again: the paint of the voxels that go to the new
+    /// piece goes with them; what the piece keeps keeps its paint.
+    #[test]
+    fn paint_on_a_piece_cut_again_follows_its_voxels() {
+        let db = arena();
+        sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
+        paint_all(&db, PIECE);
+        let before: BTreeMap<VoxelKey, u8> = paint_rows(&db);
+        let s = cut_the_piece_again(&db, T0 + 2000);
+        assert_eq!(s.pieces, vec![PIECE + 1], "{s:?}");
+        let after = paint_rows(&db);
+        let moved = voxels_of(&db, PIECE + 1);
+        assert!(!moved.is_empty());
+        for k in moved.keys() {
+            let was = VoxelKey {
+                body: PIECE,
+                ..k.clone()
+            };
+            assert_eq!(after.get(k), before.get(&was), "{k:?}");
+            assert!(!after.contains_key(&was));
+        }
+        for k in voxels_of(&db, PIECE).keys() {
+            assert_eq!(after.get(k), Some(&2), "{k:?}");
+        }
+        paint_on_voxels_only(&db);
     }
 
     fn paint_rows(db: &Db<Arena>) -> BTreeMap<VoxelKey, u8> {
@@ -6010,6 +6278,9 @@ mod apply_tests {
             assert!(!s.pieces.is_empty(), "{what}: {s:?}");
             let moved: usize = s.pieces.iter().map(|&id| voxels_of(&db, id).len()).sum();
             println!("{what}: {moved} voxels move to pieces");
+            let t = std::time::Instant::now();
+            bodies::reset(&db).unwrap();
+            println!("reset after the {what}: {:?}", t.elapsed());
             apply_timed(&db, &req, what);
         }
     }

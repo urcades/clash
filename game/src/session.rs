@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
+use crate::rate::Rate;
 use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow, is_loose};
 use crate::wire::{self, ClientMsg};
 use crate::{anatomy, arms, bodies, caps, paint, strike, tuning};
@@ -346,8 +347,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     }
 
     let mut rolls = Rolls::new();
-    let mut paint_rate = paint::Rate::new();
-    let mut stance_rate = paint::Rate::per_second(bodies::STANCES_PER_SECOND);
+    let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
+    let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's or a stance's refusal is labelled, so the client can

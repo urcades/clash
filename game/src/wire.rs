@@ -190,6 +190,13 @@ pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)]) -> Vec<u8> {
     out.push(3);
     out.extend(((body.len() + arena.len()) as u32).to_le_bytes());
     for (key, s) in body {
+        for (axis, c) in [("x", key.x), ("y", key.y), ("z", key.z)] {
+            debug_assert!(
+                i8::try_from(c).is_ok(),
+                "painted part {} voxel {axis} coordinate {c} does not fit the wire's i8",
+                key.part
+            );
+        }
         out.push(0);
         out.extend(key.body.to_le_bytes());
         out.extend([
