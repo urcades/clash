@@ -87,16 +87,17 @@ const fn zone(
 /// points.
 fn weapons() -> [(&'static str, Weapon); 6] {
     use Contact::{Blunt, Edged, Piercing};
-    let weapon = |grip_mm, length_mm, hands, zones| Weapon {
+    let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
         length_mm,
         hands,
+        speed_pm,
         zones,
     };
     [
         (
             "broadsword",
-            weapon(120, 900, 1, vec![zone(0, 900, Edged, 2, 45)]),
+            weapon(120, 900, 1, 1000, vec![zone(0, 900, Edged, 2, 45)]),
         ),
         (
             "dagger",
@@ -104,6 +105,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 100,
                 280,
                 1,
+                1000,
                 vec![Zone {
                     pointed: true,
                     ..zone(0, 280, Edged, 2, 25)
@@ -116,6 +118,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 300,
                 2100,
                 2,
+                1000,
                 vec![
                     zone(0, 1800, Blunt, 15, 2000),
                     Zone {
@@ -131,6 +134,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 700,
                 1,
+                1000,
                 vec![
                     zone(0, 520, Blunt, 12, 1900),
                     zone(520, 700, Blunt, 45, 1700),
@@ -143,6 +147,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 850,
                 1,
+                1000,
                 vec![
                     zone(0, 660, Blunt, 12, 1900),
                     Zone {
@@ -158,6 +163,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 0,
                 110,
                 2,
+                1000,
                 vec![Zone {
                     soft: true,
                     ..zone(0, 110, Blunt, 42, 300)
@@ -222,9 +228,10 @@ fn obj(members: Vec<(&str, Json)>) -> Json {
 }
 
 /// `{"weapons": {id: {...}}, "attacks": {"weapon/attack": {...}}}`. Each
-/// weapon carries `grip_mm`, `length_mm`, `hands` and its `zones`, and,
-/// for readers of the single-contact rows, `blade_mm` (= `length_mm`) and
-/// its first zone's `contact`, `half_thickness_mm` and `contact_area`.
+/// weapon carries `grip_mm`, `length_mm`, `hands`, `speed_pm` and its
+/// `zones`, and, for readers of the single-contact rows, `blade_mm` (=
+/// `length_mm`) and its first zone's `contact`, `half_thickness_mm` and
+/// `contact_area`.
 pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     let mut weapons = Vec::new();
     for row in r.weapons.iter() {
@@ -245,6 +252,7 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             ("blade_mm", Json::Int(w.length_mm.into())),
             ("length_mm", Json::Int(w.length_mm.into())),
             ("hands", Json::Int(w.hands.into())),
+            ("speed_pm", Json::Int(w.speed_pm.into())),
             ("zones", Json::Arr(zones)),
         ]);
         weapons.push((id, obj(members)));
@@ -345,6 +353,9 @@ mod tests {
         assert_eq!(member(mace, "length_mm"), &Json::Int(700));
         assert_eq!(member(mace, "blade_mm"), &Json::Int(700));
         assert_eq!(member(mace, "hands"), &Json::Int(1));
+        let sword = member(member(&json, "weapons"), "broadsword");
+        assert_eq!(member(sword, "speed_pm"), &Json::Int(1000));
+        assert!(matches!(member(mace, "speed_pm"), Json::Int(_)));
         assert_eq!(member(mace, "contact"), &Json::Str("blunt".into()));
         assert_eq!(member(mace, "half_thickness_mm"), &Json::Int(12));
         assert_eq!(member(mace, "contact_area"), &Json::Int(1900));
@@ -443,6 +454,7 @@ mod tests {
                 grip_mm: 120,
                 length_mm: 900,
                 hands: 1,
+                speed_pm: 1000,
                 zones: vec![Zone {
                     from_mm: 0,
                     to_mm: 900,
@@ -495,6 +507,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 21);
+        assert_eq!(FORMAT_VERSION, 22);
     }
 }

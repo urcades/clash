@@ -171,12 +171,14 @@ pub struct Zone {
 
 /// A weapon's geometry, in millimetres: the grip, then `length_mm` of
 /// business end from its base, laid out as `zones` (in order, from the
-/// base). `hands` is 1 or 2.
+/// base). `hands` is 1 or 2. `speed_pm` is the share of the attacker's
+/// speed bonus (`strike.speed_gain`) its blows take, per mille.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Weapon {
     pub grip_mm: i32,
     pub length_mm: i32,
     pub hands: u8,
+    pub speed_pm: i32,
     pub zones: Vec<Zone>,
 }
 
@@ -547,7 +549,7 @@ pub const SCHEMA_VERSION: u64 = 8;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 21;
+pub const FORMAT_VERSION: u64 = 22;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

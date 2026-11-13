@@ -267,9 +267,10 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///   axis). Voxels are handled in order of that instant, then the
 ///   distance from their centre to the segment, then `VoxelKey`.
 /// - Starting momentum = `(base_momentum × roll_pm / 1000 + speed_mm_s ×
-///   speed_gain / 1_000_000) × (1000 + charge_gain × charge_pm / 1000) /
-///   1000`, saturating at `i32::MAX` whole units; a negative speed counts
-///   as 0. `roll_pm` is 850..=1150 and `charge_pm` 0..=1000 (how long the
+///   speed_gain / 1_000_000 × speed_pm / 1000) × (1000 + charge_gain ×
+///   charge_pm / 1000) / 1000`, saturating at `i32::MAX` whole units; a
+///   negative speed counts as 0. `speed_mm_s` is the attacker's own speed
+///   toward the target and `speed_pm` the weapon's share of it. `roll_pm` is 850..=1150 and `charge_pm` 0..=1000 (how long the
 ///   attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
 ///   - piercing, not yet stopped: as edged below, but the cost is
@@ -396,9 +397,12 @@ pub fn resolve_bodies(
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
     debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
-    // momentum is carried in thousandths
+    // momentum is carried in thousandths; the attacker's speed adds the
+    // weapon's share of `speed_gain` (`speed_pm`, 1000 for the sword)
     let swung = i64::from(attack.base_momentum) * i64::from(roll_pm)
-        + i64::from(speed_mm_s.max(0)) * knobs.speed_gain / 1000;
+        + i64::from(speed_mm_s.max(0)) * knobs.speed_gain / 1000
+            * i64::from(weapon.speed_pm.max(0))
+            / 1000;
     // charged in i128 and held to what whole units can say (`units`
     // saturates there anyway), so absurd knobs saturate rather than wrap,
     // here or in the arithmetic on it below
@@ -3016,6 +3020,7 @@ mod carve_tests {
             grip_mm: 0,
             length_mm: 900,
             hands: 1,
+            speed_pm: 1000,
             zones: vec![Zone {
                 from_mm: 0,
                 to_mm: 900,
@@ -3759,6 +3764,8 @@ mod carve_tests {
                 let speed = ((12_000.0 * (f64::from(w.grip_mm) + along) / 1020.0).max(6_000.0)
                     as i64)
                     * k.speed_gain
+                    / 1000
+                    * i64::from(w.speed_pm)
                     / 1000;
                 let at = |a: &Attack| i64::from(a.base_momentum) * 1150 + speed;
                 let alone = Weapon {
@@ -5090,6 +5097,40 @@ mod carve_tests {
             assert!(o.effects.is_empty());
             assert_eq!((o.met, o.stopped_pm, o.momentum), (0, -1, 500));
         }
+    }
+
+    /// Ruling Q25: a weapon takes `speed_pm` of the attacker's speed bonus;
+    /// at 1000 (the sword) the bonus is what it always was.
+    #[test]
+    fn a_weapon_takes_its_share_of_the_speed_bonus() {
+        let arms = Arms::new();
+        let start = |pm: i32, speed: i32| {
+            let w = Weapon {
+                speed_pm: pm,
+                ..arms.sword.clone()
+            };
+            let m = |t: Tissue| arms.materials[&t].clone();
+            resolve(
+                &[],
+                &flat(),
+                &[],
+                &w,
+                &arms.heavy,
+                &m,
+                speed,
+                1000,
+                0,
+                &arms.knobs,
+            )
+            .start_pm
+        };
+        let base = i64::from(arms.heavy.base_momentum) * 1000;
+        let bonus = 8000 * arms.knobs.speed_gain / 1000;
+        assert_eq!(arms.sword.speed_pm, 1000);
+        assert_eq!(start(1000, 8000), base + bonus);
+        assert_eq!(start(300, 8000), base + bonus * 300 / 1000);
+        assert_eq!(start(300, 0), base);
+        assert_eq!(start(0, 8000), base);
     }
 
     #[test]
@@ -7825,6 +7866,7 @@ mod apply_tests {
             grip_mm: 0,
             length_mm: 900,
             hands: 1,
+            speed_pm: 1000,
             zones: vec![schema::Zone {
                 from_mm: 0,
                 to_mm: 900,
@@ -8192,6 +8234,7 @@ mod apply_tests {
             grip_mm: 0,
             length_mm: 900,
             hands: 1,
+            speed_pm: 1000,
             zones: vec![schema::Zone {
                 from_mm: 0,
                 to_mm: 900,
@@ -10016,7 +10059,9 @@ mod apply_tests {
                 }
                 let spread = 1000 + 10 * i64::from(z.contact_area);
                 let along = f64::from(z.from_mm + z.to_mm) / 2.0;
-                let speed = swing_mm_s(w.grip_mm, along) as i64 * k.speed_gain / 1000;
+                let speed = swing_mm_s(w.grip_mm, along) as i64 * k.speed_gain / 1000
+                    * i64::from(w.speed_pm)
+                    / 1000;
                 let at = |a: &Attack, roll: i64, charge: i64| {
                     (i64::from(a.base_momentum) * roll + speed)
                         * (1_000_000 + k.charge_gain * charge)
@@ -10356,7 +10401,8 @@ mod apply_tests {
                     swing_mm_s(wr.grip_mm, f64::from(last.from_mm + last.to_mm) / 2.0) as i64
                 };
                 let start = |charge: i64| {
-                    let swung = i64::from(at.base_momentum) * 1000 + mm_s * k.speed_gain / 1000;
+                    let swung = i64::from(at.base_momentum) * 1000
+                        + mm_s * k.speed_gain / 1000 * i64::from(wr.speed_pm) / 1000;
                     swung * (1_000_000 + k.charge_gain * charge) / 1_000_000 / 1000
                 };
                 println!(
