@@ -431,7 +431,7 @@
     cut.uAt = u;
     let line;
     try {
-      line = Cut.request({ attacker: PLAYER, target: CLONE }, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos),
+      line = Cut.request({ attacker: PLAYER, target: CLONE }, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos), 0,
         { pos: clonePose.pos, yaw: clonePose.yaw, angles: cloneAngles }, samples);
     } catch (e) {
       logOnce("strike", e);

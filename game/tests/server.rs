@@ -244,7 +244,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 22);
+    assert_eq!(s.tuning.len() - 1, 25);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
@@ -373,6 +373,11 @@ fn session_threads_end_with_the_socket() {
 /// A heavy strike by the player through the clone's left forearm, the
 /// clone standing at rest facing −z (body axes are world axes).
 fn forearm_strike(db: &Db<Arena>) -> String {
+    charged_forearm_strike(db, 0)
+}
+
+/// The same, charged `charge_pm` per mille.
+fn charged_forearm_strike(db: &Db<Arena>, charge_pm: i32) -> String {
     let pose = Pose::rest([0, 0, -1500], 0);
     let placed = db.read(|r| pose::place(r, bodies::CLONE, &pose)).unwrap();
     let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
@@ -394,10 +399,11 @@ fn forearm_strike(db: &Db<Arena>) -> String {
     let hi = |i: usize| row.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max) as i64;
     let y = row[0][1] as i64;
     let n = 33;
-    let mut words: Vec<String> = "strike 1 2 broadsword heavy sweep-right 0 0 0 -1500 0 0"
-        .split(' ')
-        .map(str::to_string)
-        .collect();
+    let mut words: Vec<String> =
+        format!("strike 1 2 broadsword heavy sweep-right 0 {charge_pm} 0 0 -1500 0 0")
+            .split(' ')
+            .map(str::to_string)
+            .collect();
     words.extend(std::iter::repeat_n("0".to_string(), duel::rig::DOFS));
     words.push(n.to_string());
     for i in 0..n {
@@ -489,6 +495,29 @@ fn strike_round_trip() {
         "{other:?}"
     );
     assert!(b.quiet());
+}
+
+/// The `struck` reply's momentum is the charged one: the heavy's 500,
+/// rolled 850..=1150 per mille, times 2.5 at full charge.
+#[test]
+fn a_charged_strike_reports_its_momentum() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&charged_forearm_strike(&db, 1000));
+    let mut struck = None;
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            struck = t
+                .strip_prefix("struck\n")
+                .map(str::to_string)
+                .or(struck.take());
+        }
+        struck.is_some()
+    });
+    let momentum: i64 = struck.unwrap().split(' ').nth(4).unwrap().parse().unwrap();
+    assert!((1062..=1437).contains(&momentum), "{momentum}");
 }
 
 #[test]

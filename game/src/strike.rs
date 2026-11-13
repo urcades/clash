@@ -150,6 +150,12 @@ pub struct Knobs {
     /// How much dearer each shear gets per additional voxel the edge meets
     /// at the same instant, thousandths.
     pub bind: i64,
+    /// The hold after the windup that charges an attack fully, thousandths
+    /// of a millisecond.
+    pub charge_ms: i64,
+    /// The momentum gained at full charge, thousandths: momentum × (1000 +
+    /// charge_gain × charge) / 1000, the charge 0..=1.
+    pub charge_gain: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,9 +194,10 @@ pub struct Outcome {
 ///   `bones[bone]`; see [`meetings`]). Voxels are handled in order of that
 ///   instant, then the distance from their centre to the segment, then
 ///   `VoxelKey`.
-/// - Starting momentum = `base_momentum × roll_pm / 1000 + speed_mm_s ×
-///   speed_gain / 1_000_000`; a negative speed counts as 0. `roll_pm` is
-///   850..=1150.
+/// - Starting momentum = `(base_momentum × roll_pm / 1000 + speed_mm_s ×
+///   speed_gain / 1_000_000) × (1000 + charge_gain × charge_pm / 1000) /
+///   1000`; a negative speed counts as 0. `roll_pm` is 850..=1150 and
+///   `charge_pm` 0..=1000 (how long the attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
 ///   - edged or piercing, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
@@ -224,10 +231,11 @@ pub fn resolve(
     materials: &dyn Fn(Tissue) -> Material,
     speed_mm_s: i32,
     roll_pm: i32,
+    charge_pm: i32,
     knobs: &Knobs,
 ) -> Outcome {
     carve(
-        placed, bones, path, weapon, attack, materials, speed_mm_s, roll_pm, knobs,
+        placed, bones, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs,
     )
     .0
 }
@@ -243,13 +251,16 @@ fn carve(
     materials: &dyn Fn(Tissue) -> Material,
     speed_mm_s: i32,
     roll_pm: i32,
+    charge_pm: i32,
     knobs: &Knobs,
 ) -> (Outcome, i64) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
+    debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
     // momentum is carried in thousandths
-    let start = i64::from(attack.base_momentum) * i64::from(roll_pm)
+    let swung = i64::from(attack.base_momentum) * i64::from(roll_pm)
         + i64::from(speed_mm_s.max(0)) * knobs.speed_gain / 1000;
+    let start = swung * (1_000_000 + knobs.charge_gain * i64::from(charge_pm)) / 1_000_000;
     let mut outcome = Outcome {
         effects: Vec::new(),
         momentum: units(start),
@@ -536,6 +547,9 @@ pub struct Request {
     pub attack: String,
     pub variant: String,
     pub speed_mm_s: i32,
+    /// How long the attack was held past its windup, per mille of a full
+    /// charge, as the browser claims it (see [`apply`]).
+    pub charge_pm: i32,
     pub pose: Pose,
     pub path: Vec<Sample>,
 }
@@ -604,6 +618,13 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// or is more than `MAX_REACH_MM` from the origin; a tissue of the target
 /// has no material row; or the attacker's cadence forbids it (see [`ready_at`]).
 /// `roll_pm` is clamped into 850..=1150.
+///
+/// The claimed charge is clamped into 0..=1000, then to what the time
+/// allows: charging is holding the attack after its windup, so a strike
+/// claims no more than the time since its attacker could first have struck
+/// again ([`ready_at`]) over `charge_ms`; a first strike may claim all of
+/// it, and one after a strike from the future none. Over-claims are
+/// clamped, not refused.
 pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result<Struck, String> {
     check(req)?;
     let pose = req.pose.clamped();
@@ -621,7 +642,8 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
         };
-        let (ready, last_ms) = ready_at(&r, req.attacker, &attack, now_ms)?;
+        let previous = ready_at(&r, req.attacker, &attack, now_ms)?;
+        let (ready, last_ms) = previous.unwrap_or((0, 0));
         if now_ms < ready {
             return refuse(format!(
                 "body {} cannot strike again for {} ms",
@@ -632,6 +654,12 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let materials: HashMap<Tissue, Material> =
             r.materials.iter().collect::<fold3::Result<_>>()?;
         let knobs = knobs_in(&r)?;
+        let charge_pm = charge_allowed(
+            req.charge_pm,
+            previous.map(|(ready, _)| ready),
+            &knobs,
+            now_ms,
+        );
         let placed = pose::place(&r, req.target, &pose)?;
         let bones = rig::matrices(&pose);
         if let Some(p) = placed
@@ -649,6 +677,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             &|t| materials[&t].clone(),
             req.speed_mm_s,
             roll_pm,
+            charge_pm,
             &knobs,
         );
         // the target as committed before this strike, for its signal
@@ -698,6 +727,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             attack: req.attack.clone(),
             variant: req.variant.clone(),
             speed_mm_s: req.speed_mm_s,
+            charge_pm,
             momentum: outcome.momentum,
             removed,
             crushed,
@@ -753,7 +783,7 @@ fn check(req: &Request) -> Result<(), String> {
 
 /// `(ready, last)`: the earliest time, ms, at which `attacker` may land
 /// `attack`, and the `at_ms` of its most recent `strikes` row, from which
-/// both come; `(0, 0)` if it has none.
+/// both come; `None` if it has none.
 ///
 /// A strike is sent at the moment of contact, part-way through the active
 /// stage. From one contact the attacker must finish that active stage,
@@ -769,7 +799,7 @@ fn ready_at(
     attacker: BodyId,
     attack: &Attack,
     now_ms: u64,
-) -> fold3::Result<(u64, u64)> {
+) -> fold3::Result<Option<(u64, u64)>> {
     for row in r.strikes.iter_rev() {
         let (_, last) = row?;
         if last.attacker != attacker {
@@ -783,11 +813,25 @@ fn ready_at(
         let wait =
             u64::from(recover.unsigned_abs()) + u64::from(attack.windup_ms.max(0).unsigned_abs());
         if last.at_ms > now_ms {
-            return Ok((now_ms, last.at_ms));
+            return Ok(Some((now_ms, last.at_ms)));
         }
-        return Ok((last.at_ms.saturating_add(wait), last.at_ms));
+        return Ok(Some((last.at_ms.saturating_add(wait), last.at_ms)));
     }
-    Ok((0, 0))
+    Ok(None)
+}
+
+/// The charge, per mille, a strike at `now_ms` gets for its `claim`: the
+/// claim held to 0..=1000, then to the time since its attacker was `ready`
+/// ([`ready_at`]; `None` for a first strike, which may claim it all) over
+/// `charge_ms`. `now_ms` is not before `ready` (the cadence holds).
+fn charge_allowed(claim: i32, ready: Option<u64>, knobs: &Knobs, now_ms: u64) -> i32 {
+    let claim = claim.clamp(0, 1000);
+    let Some(ready) = ready else {
+        return claim;
+    };
+    let held_ms = i64::try_from(now_ms.saturating_sub(ready)).unwrap_or(i64::MAX);
+    let allowed = held_ms.saturating_mul(1_000_000) / knobs.charge_ms.max(1);
+    claim.min(i32::try_from(allowed).unwrap_or(1000))
 }
 
 /// The `strike.*` tuning values as committed in `r`.
@@ -806,6 +850,8 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         speed_gain: get("strike.speed_gain"),
         floor: get("strike.floor"),
         bind: get("strike.bind"),
+        charge_ms: get("strike.charge_ms"),
+        charge_gain: get("strike.charge_gain"),
     })
 }
 
@@ -1051,6 +1097,8 @@ mod carve_tests {
             speed_gain: get("strike.speed_gain"),
             floor: get("strike.floor"),
             bind: get("strike.bind"),
+            charge_ms: get("strike.charge_ms"),
+            charge_gain: get("strike.charge_gain"),
         }
     }
 
@@ -1119,6 +1167,7 @@ mod carve_tests {
                 &m,
                 speed,
                 roll,
+                0,
                 &self.knobs,
             )
         }
@@ -1615,6 +1664,7 @@ mod carve_tests {
                 &m,
                 0,
                 1000,
+                0,
                 &arms.knobs,
             )
             .0
@@ -1980,6 +2030,7 @@ mod carve_tests {
             &m,
             1000,
             1150,
+            0,
             &arms.knobs,
         );
         // 500 × 1.15 + 1 m/s × 10
@@ -1993,6 +2044,7 @@ mod carve_tests {
             &m,
             0,
             850,
+            0,
             &arms.knobs,
         );
         assert_eq!(o.momentum, 74);
@@ -2006,6 +2058,7 @@ mod carve_tests {
             &m,
             -8000,
             1000,
+            0,
             &arms.knobs,
         );
         assert_eq!(o.momentum, 88);
@@ -2021,9 +2074,37 @@ mod carve_tests {
             &m,
             i32::MAX,
             1150,
+            0,
             &arms.knobs,
         );
         assert_eq!(o.momentum, i32::MAX);
+        // charge multiplies all of it: × (1 + 1.5 × 0.6) at the default gain
+        let o = resolve(
+            &[],
+            &flat(),
+            &[],
+            &arms.sword,
+            &arms.heavy,
+            &m,
+            1000,
+            1150,
+            600,
+            &arms.knobs,
+        );
+        assert_eq!(o.momentum, 1111);
+        let o = resolve(
+            &[],
+            &flat(),
+            &[],
+            &arms.sword,
+            &arms.light,
+            &m,
+            0,
+            1000,
+            1000,
+            &arms.knobs,
+        );
+        assert_eq!(o.momentum, 220);
     }
 
     // -- calibration on the real body ------------------------------------
@@ -2948,7 +3029,7 @@ mod apply_tests {
     use fold3::schema::Change;
 
     use super::*;
-    use crate::anatomy::{LEFT_HAND, LOWER_LEFT_ARM, TORSO};
+    use crate::anatomy::{LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, TORSO, UPPER_LEFT_ARM};
     use crate::arms;
     use crate::bodies::{self, CLONE, PLAYER};
     use crate::caps::{self, CAPS, GRASP_LEFT};
@@ -3017,6 +3098,7 @@ mod apply_tests {
             attack: "heavy".into(),
             variant: "sweep-right".into(),
             speed_mm_s: 0,
+            charge_pm: 0,
             pose: clone_pose(),
             path,
         }
@@ -3384,6 +3466,183 @@ mod apply_tests {
         let high = apply(&b, &miss(), T0, i32::MAX).unwrap();
         // 500 × 0.85 and 500 × 1.15
         assert_eq!((low.momentum, high.momentum), (425, 575));
+    }
+
+    // -- charged strikes ---------------------------------------------------
+
+    fn light(path: Vec<Sample>) -> Request {
+        Request {
+            attack: "light".into(),
+            ..heavy(path)
+        }
+    }
+
+    fn charged(mut req: Request, charge_pm: i32) -> Request {
+        req.charge_pm = charge_pm;
+        req
+    }
+
+    /// What one strike on a fresh arena does to `part`: how many of its
+    /// voxels it removed, how many of those were bone, and the reply.
+    fn cut_into(req: &Request, part: PartIx) -> (usize, usize, Struck) {
+        let db = arena();
+        let before: Vec<(VoxelKey, VoxelRow)> = state(&db)
+            .voxels
+            .into_iter()
+            .filter(|(k, _)| k.body == CLONE && k.part == part)
+            .collect();
+        let s = apply(&db, req, T0, 1000).unwrap();
+        let after: BTreeSet<VoxelKey> = state(&db).voxels.into_iter().map(|(k, _)| k).collect();
+        let gone: Vec<&VoxelRow> = before
+            .iter()
+            .filter(|(k, _)| !after.contains(k))
+            .map(|(_, v)| v)
+            .collect();
+        let bone = gone.iter().filter(|v| v.tissue == Tissue::Bone).count();
+        (gone.len(), bone, s)
+    }
+
+    fn upper_arm_mid() -> i32 {
+        (body_pivot(UPPER_LEFT_ARM)[1] + body_pivot(LOWER_LEFT_ARM)[1]) / 2
+    }
+
+    /// Mid-thigh, body height: halfway from the hip to the knee.
+    const THIGH_MM: i32 = 700;
+
+    /// `path` with the blade slanted: its base `mm` higher, its tip `mm`
+    /// lower, so it cuts a diagonal through the rows.
+    fn slanted(mut path: Vec<Sample>, mm: f32) -> Vec<Sample> {
+        for s in &mut path {
+            s.base[1] += mm;
+            s.tip[1] -= mm;
+        }
+        path
+    }
+
+    #[test]
+    fn a_charged_light_slash_cuts_deeper_into_the_upper_arm() {
+        let db = arena();
+        let (_, path) = row_sweep(&db, &clone_pose(), UPPER_LEFT_ARM, upper_arm_mid());
+        let (click, click_bone, a) = cut_into(&light(path.clone()), UPPER_LEFT_ARM);
+        let (full, full_bone, b) = cut_into(&charged(light(path), 1000), UPPER_LEFT_ARM);
+        println!(
+            "light, upper arm: click removed {click} ({click_bone} bone), momentum {}; \
+             full charge removed {full} ({full_bone} bone), momentum {}",
+            a.momentum, b.momentum
+        );
+        assert!(full > click, "{full} vs {click}");
+        assert_eq!(b.momentum, a.momentum * 5 / 2);
+        // a click glances off the bone; a full charge cuts into it
+        assert_eq!(click_bone, 0);
+        assert!(full_bone > 0);
+    }
+
+    #[test]
+    fn a_charged_heavy_cuts_deeper_into_the_thigh() {
+        let db = arena();
+        // level, a heavy click already takes the whole row (41 voxels, 3
+        // of them bone) and a charge can take no more; slanted, the cut
+        // meets more of the thigh at once
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let path = slanted(path, 60.0);
+        let (click, click_bone, a) = cut_into(&heavy(path.clone()), LEFT_LEG);
+        let (full, full_bone, b) = cut_into(&charged(heavy(path), 1000), LEFT_LEG);
+        println!(
+            "heavy, thigh: click removed {click} ({click_bone} bone), momentum {}; \
+             full charge removed {full} ({full_bone} bone), momentum {}",
+            a.momentum, b.momentum
+        );
+        assert!(full > click, "{full} vs {click}");
+        assert!(full_bone > click_bone, "{full_bone} vs {click_bone}");
+        assert_eq!(b.momentum, a.momentum * 5 / 2);
+    }
+
+    #[test]
+    fn charge_scales_the_reply_and_is_recorded() {
+        let db = arena();
+        let s = apply(&db, &charged(miss(), 400), T0, 1000).unwrap();
+        // 500 × (1 + 1.5 × 0.4)
+        assert_eq!(s.momentum, 800);
+        let row = &strikes(&db)[0];
+        assert_eq!((row.charge_pm, row.momentum), (400, 800));
+    }
+
+    #[test]
+    fn charge_outside_0_to_1000_is_clamped() {
+        for (claim, want) in [(-5, 0), (i32::MIN, 0), (1001, 1000), (i32::MAX, 1000)] {
+            let db = arena();
+            let s = apply(&db, &charged(miss(), claim), T0, 1000).unwrap();
+            assert_eq!(s.momentum, 500 * (1000 + 3 * want / 2) / 1000, "{claim}");
+            assert_eq!(strikes(&db)[0].charge_pm, want, "{claim}");
+        }
+    }
+
+    /// Charge takes holding time after the windup: a strike claims no more
+    /// than the time since its attacker could first have struck allows.
+    /// Two heavies 900 ms apart (480 recover + 420 windup) leave none.
+    #[test]
+    fn charge_is_capped_by_the_time_since_the_last_strike() {
+        let db = arena();
+        apply(&db, &charged(miss(), 1000), T0, 1000).unwrap();
+        // a first strike may claim full charge
+        assert_eq!(strikes(&db)[0].charge_pm, 1000);
+        let quick = apply(&db, &charged(miss(), 1000), T0 + 900, 1000).unwrap();
+        assert_eq!(quick.momentum, 500);
+        assert_eq!(strikes(&db)[1].charge_pm, 0);
+        // 450 ms more than the cadence: half of the 900 ms charge
+        let half = apply(&db, &charged(miss(), 1000), T0 + 1800 + 450, 1000).unwrap();
+        assert_eq!(strikes(&db)[2].charge_pm, 500);
+        assert_eq!(half.momentum, 875);
+        // an honest claim under the cap stands
+        apply(&db, &charged(miss(), 300), T0 + 2250 + 900 + 5000, 1000).unwrap();
+        assert_eq!(strikes(&db)[3].charge_pm, 300);
+        // the charge time is the knob's
+        tuning::set(&db, "strike.charge_ms", 300_000).unwrap();
+        apply(&db, &charged(miss(), 1000), T0 + 8150 + 900 + 150, 1000).unwrap();
+        assert_eq!(strikes(&db)[4].charge_pm, 500);
+        // a previous strike from the future leaves no time to charge
+        let db = arena();
+        apply(&db, &miss(), T0 + 3_600_000, 1000).unwrap();
+        apply(&db, &charged(miss(), 1000), T0, 1000).unwrap();
+        assert_eq!(strikes(&db)[1].charge_pm, 0);
+    }
+
+    /// The cost of charging: strikes per second fall. Rapid clicks
+    /// (windup, active, recover) against full charges (windup, the charge
+    /// held, the quickened active stage, recover), each strike's momentum
+    /// as `apply` gives it for the seeded attacks at roll 1000, no speed.
+    #[test]
+    fn full_charges_strike_less_often() {
+        let knob = |key: &str| tuning::KNOBS.iter().find(|k| k.key == key).unwrap().default;
+        let charge_ms = knob("strike.charge_ms") as f64 / 1000.0;
+        let quicken = knob("strike.charge_quicken") as f64 / 1000.0;
+        for kind in ["light", "heavy"] {
+            let a = arena()
+                .read(|r| r.attacks.get(&("broadsword".to_string(), kind.to_string())))
+                .unwrap()
+                .unwrap();
+            let rate = |charge_pm: i32, cycle_ms: f64| {
+                let req = Request {
+                    attack: kind.into(),
+                    ..charged(miss(), charge_pm)
+                };
+                let m = f64::from(apply(&arena(), &req, T0, 1000).unwrap().momentum);
+                (1000.0 / cycle_ms, m, m * 1000.0 / cycle_ms)
+            };
+            let (w, act, rec) = (
+                f64::from(a.windup_ms),
+                f64::from(a.active_ms),
+                f64::from(a.recover_ms),
+            );
+            let click = rate(0, w + act + rec);
+            let full = rate(1000, w + charge_ms + act * (1.0 - quicken) + rec);
+            println!(
+                "{kind}: clicks {:.3} strikes/s x {} = {:.1} momentum/s; \
+                 full charges {:.3} strikes/s x {} = {:.1} momentum/s",
+                click.0, click.1, click.2, full.0, full.1, full.2
+            );
+            assert!(full.0 < click.0, "{kind}: {full:?} vs {click:?}");
+        }
     }
 
     /// Release-mode timing of one `apply` severing the clone's forearm:

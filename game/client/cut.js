@@ -175,18 +175,19 @@ window.Cut = (() => {
   const wrapYaw = (a) => a - TWO_PI * Math.ceil((a - Math.PI) / TWO_PI);
 
   // The `strike` line: `strike <attacker> <target> <weapon> <attack>
-  // <variant> <speed mm/s> <pose> <n> <samples>`. `ids` = { attacker,
-  // target }; `speed` in m/s (toward the target; never sent negative);
-  // `targetPose` = { pos (metres), yaw (radians), angles (an angle set,
+  // <variant> <speed mm/s> <charge> <pose> <n> <samples>`. `ids` = {
+  // attacker, target }; `speed` in m/s (toward the target; never sent
+  // negative); `charge` 0..1 (how long the attack was held, Attack.charge),
+  // sent in thousandths, rounded and held to 0..1000; `targetPose` = { pos (metres), yaw (radians), angles (an angle set,
   // degrees, with `lift` in metres) }: sent as position mm ×3, yaw mrad
   // wrapped to (−π, π], lift mm, then every angle in JOINT_ORDER in
   // centidegrees (a joint the angle set lacks is sent as 0; keys the server
   // does not know are not sent). `samples` are blades (world metres), sent
   // as base and tip in mm; more than 64 are thinned to 64 evenly spread
   // ones, keeping the first and last. Throws on a non-finite number.
-  function request(ids, weaponId, kind, variant, speed, targetPose, samples) {
+  function request(ids, weaponId, kind, variant, speed, charge, targetPose, samples) {
     const words = ["strike", int(ids.attacker, "attacker"), int(ids.target, "target"), weaponId, kind, variant,
-      Math.max(0, int(speed * 1000, "speed"))];
+      Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge")))];
     const { pos, yaw, angles } = targetPose;
     for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
     words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"));

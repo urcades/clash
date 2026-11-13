@@ -97,9 +97,9 @@ pub fn caps(bodies: &[(BodyId, u16, u8)]) -> String {
     out
 }
 
-/// The words of a `strike` line up to and including the sample count:
-/// `strike`, attacker, target, weapon, attack, variant, speed, the pose.
-const STRIKE_HEAD: usize = 7 + 5 + DOFS;
+/// The words of a `strike` line before the sample count: `strike`,
+/// attacker, target, weapon, attack, variant, speed, charge, the pose.
+const STRIKE_HEAD: usize = 8 + 5 + DOFS;
 /// The most words a `strike` line can have.
 const MAX_STRIKE_WORDS: usize = STRIKE_HEAD + 1 + 6 * MAX_SAMPLES;
 /// The longest a `strike` line can be: the three names, and every other
@@ -107,8 +107,10 @@ const MAX_STRIKE_WORDS: usize = STRIKE_HEAD + 1 + 6 * MAX_SAMPLES;
 const MAX_STRIKE_BYTES: usize = 3 * (MAX_NAME + 1) + (MAX_STRIKE_WORDS - 3) * 12;
 
 /// `strike <attacker> <target> <weapon> <attack> <variant> <speed_mm_s>
-/// <5 + DOFS pose ints> <n> <6n sample ints>`. Bounded before anything is
-/// allocated from the line: its length, its word count, then `n`.
+/// <charge_pm> <5 + DOFS pose ints> <n> <6n sample ints>`. Bounded before
+/// anything is allocated from the line: its length, its word count, then
+/// `n`. The charge is any `i32` here; `strike::apply` clamps it. A line
+/// without it (the format before charge) does not add up and is refused.
 fn parse_strike(line: &str) -> Result<Request, String> {
     if line.len() > MAX_STRIKE_BYTES {
         return Err(format!(
@@ -134,7 +136,7 @@ fn parse_strike(line: &str) -> Result<Request, String> {
             Err(format!("{:?} is not a valid name", clip(word)))
         }
     };
-    let pose_ints = words[7..STRIKE_HEAD]
+    let pose_ints = words[8..STRIKE_HEAD]
         .iter()
         .map(|w| num::<i64>(w, "pose value"))
         .collect::<Result<Vec<_>, _>>()?;
@@ -168,6 +170,7 @@ fn parse_strike(line: &str) -> Result<Request, String> {
         attack: name(words[4])?,
         variant: name(words[5])?,
         speed_mm_s: num(words[6], "speed")?,
+        charge_pm: num(words[7], "charge")?,
         pose: parse_pose(&pose_ints)?,
         path,
     })
@@ -239,7 +242,7 @@ mod tests {
         words.join(" ")
     }
 
-    const HEAD: &str = "strike 1 2 broadsword heavy sweep-left 2500";
+    const HEAD: &str = "strike 1 2 broadsword heavy sweep-left 2500 750";
 
     fn pose_ints() -> Vec<i64> {
         let mut v = vec![0i64; 5 + DOFS];
@@ -268,6 +271,7 @@ mod tests {
             attack: "heavy".into(),
             variant: "sweep-left".into(),
             speed_mm_s: 2500,
+            charge_pm: 750,
             pose,
             path: vec![
                 Sample {
@@ -290,6 +294,34 @@ mod tests {
         };
         assert_eq!(req.path.len(), MAX_SAMPLES);
         assert_eq!(parse("reset"), Ok(ClientMsg::Reset));
+    }
+
+    /// The charge is read as sent; `strike::apply` clamps it into 0..=1000.
+    #[test]
+    fn a_strike_carries_its_charge() {
+        for charge in [0, 1000, -3, 5000] {
+            let head = format!("strike 1 2 broadsword heavy slash 2500 {charge}");
+            let ClientMsg::Strike(req) = parse(&line(&head, &pose_ints(), "2", &two())).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(req.charge_pm, charge);
+        }
+    }
+
+    /// A line in the format before charge (no charge after the speed) is
+    /// refused as malformed, as every other strike line that is not in
+    /// the format is: its words no longer add up.
+    #[test]
+    fn a_strike_without_its_charge_is_refused() {
+        let old = "strike 1 2 broadsword heavy slash 2500";
+        for n in [2, 3, MAX_SAMPLES] {
+            let samples = vec![[7; 6]; n];
+            let err = parse(&line(old, &pose_ints(), &n.to_string(), &samples)).unwrap_err();
+            assert!(err.len() < 200, "{err}");
+        }
+        let beyond = "strike 1 2 broadsword heavy slash 2500 3000000000";
+        assert!(parse(&line(beyond, &pose_ints(), "2", &two())).is_err());
     }
 
     #[test]
@@ -325,7 +357,7 @@ mod tests {
             (
                 "bad body",
                 line(
-                    "strike x 2 broadsword heavy sweep-left 0",
+                    "strike x 2 broadsword heavy sweep-left 0 0",
                     &pose,
                     "2",
                     &two(),
@@ -334,7 +366,16 @@ mod tests {
             (
                 "bad speed",
                 line(
-                    "strike 1 2 broadsword heavy sweep-left fast",
+                    "strike 1 2 broadsword heavy sweep-left fast 0",
+                    &pose,
+                    "2",
+                    &two(),
+                ),
+            ),
+            (
+                "bad charge",
+                line(
+                    "strike 1 2 broadsword heavy sweep-left 0 full",
                     &pose,
                     "2",
                     &two(),
@@ -343,7 +384,7 @@ mod tests {
             (
                 "bad name",
                 line(
-                    "strike 1 2 broad/sword heavy sweep-left 0",
+                    "strike 1 2 broad/sword heavy sweep-left 0 0",
                     &pose,
                     "2",
                     &two(),
@@ -352,7 +393,7 @@ mod tests {
             (
                 "long name",
                 line(
-                    &format!("strike 1 2 {} heavy a 0", "w".repeat(33)),
+                    &format!("strike 1 2 {} heavy a 0 0", "w".repeat(33)),
                     &pose,
                     "2",
                     &two(),

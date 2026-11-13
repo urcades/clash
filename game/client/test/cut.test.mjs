@@ -62,11 +62,11 @@ const twoSamples = [
 ];
 
 test("request_has_the_server_format", () => {
-  const line = Cut.request({ attacker: 1, target: 2 }, "broadsword", "heavy", "sweep-left", 2.5, knownPose(), twoSamples);
+  const line = Cut.request({ attacker: 1, target: 2 }, "broadsword", "heavy", "sweep-left", 2.5, 0.75, knownPose(), twoSamples);
   const w = line.split(" ");
-  assert.equal(w.length, 1 + 6 + 40 + 1 + 12);
-  assert.deepEqual(w.slice(0, 7), ["strike", "1", "2", "broadsword", "heavy", "sweep-left", "2500"]);
-  const pose = w.slice(7, 47).map(Number);
+  assert.equal(w.length, 1 + 7 + 40 + 1 + 12);
+  assert.deepEqual(w.slice(0, 8), ["strike", "1", "2", "broadsword", "heavy", "sweep-left", "2500", "750"]);
+  const pose = w.slice(8, 48).map(Number);
   assert.deepEqual(pose.slice(0, 5), [1500, 0, -2000, Math.round((4 - 2 * Math.PI) * 1000), -40]);
   const angles = pose.slice(5);
   assert.equal(angles.length, 35);
@@ -77,28 +77,39 @@ test("request_has_the_server_format", () => {
   assert.deepEqual(angles.slice(26, 28), [0, 0]);
   assert.equal(angles[34], 4500); // right-knee, the last
   assert.ok(!line.includes("7700"), "an unknown joint is not sent");
-  assert.equal(w[47], "2");
-  const s = w.slice(48).map(Number);
+  assert.equal(w[48], "2");
+  const s = w.slice(49).map(Number);
   assert.deepEqual(s, [100, 1200, -300, 800, 1250, -310, -10, 1200, 500, -900, 1300, 700]);
   assert.ok(w.every((x) => x !== "" && x !== "-0" && !x.includes(".")), line);
+});
+
+test("request_sends_the_charge_in_thousandths", () => {
+  const charge = (c) => Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "slash", 0, c, knownPose(), twoSamples).split(" ")[7];
+  assert.equal(charge(0), "0");
+  assert.equal(charge(1), "1000");
+  assert.equal(charge(0.4567), "457", "rounded");
+  assert.equal(charge(0.0004), "0");
+  assert.equal(charge(-0.2), "0", "held to 0..1");
+  assert.equal(charge(3), "1000", "held to 0..1");
+  assert.throws(() => charge(NaN), /charge/);
 });
 
 test("request_wraps_yaw_and_never_sends_a_negative_speed", () => {
   const pose = knownPose();
   pose.yaw = -Math.PI; // the same heading as +π: sent as +π
-  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", -3, pose, twoSamples).split(" ");
+  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", -3, 0, pose, twoSamples).split(" ");
   assert.equal(w[6], "0");
-  assert.equal(Number(w[10]), Math.round(Math.PI * 1000));
+  assert.equal(Number(w[11]), Math.round(Math.PI * 1000));
   pose.yaw = 0.25 + 4 * Math.PI;
-  assert.equal(Number(Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", 0, pose, twoSamples).split(" ")[10]), 250);
+  assert.equal(Number(Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", 0, 0, pose, twoSamples).split(" ")[11]), 250);
 });
 
 test("request_caps_samples_at_64", () => {
   const many = Array.from({ length: 100 }, (_, i) => ({ base: [i / 1000, 1, 0], tip: [i / 1000, 2, 0] }));
-  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", 0, knownPose(), many).split(" ");
-  assert.equal(w[47], "64");
-  assert.equal(w.length, 48 + 6 * 64);
-  const s = w.slice(48).map(Number);
+  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", 0, 0, knownPose(), many).split(" ");
+  assert.equal(w[48], "64");
+  assert.equal(w.length, 49 + 6 * 64);
+  const s = w.slice(49).map(Number);
   assert.equal(s[0], 0, "keeps the first sample");
   assert.equal(s[6 * 63], 99, "keeps the last sample");
   for (let i = 1; i < 64; i++) assert.ok(s[6 * i] > s[6 * (i - 1)], "in order, none repeated");

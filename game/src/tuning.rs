@@ -44,6 +44,12 @@ pub const KNOBS: &[Knob] = &[
     knob("strike.floor", 8000, 0, 100000),
     knob("strike.bind", 200, 0, 1000),
     knob("strike.hit_pause_ms", 60000, 0, 500000),
+    // a held attack: the hold after the windup that charges it fully, the
+    // momentum gain at full charge (×(1 + gain × charge)) and how much
+    // shorter its active stage is then
+    knob("strike.charge_ms", 900000, 1000, 10000000),
+    knob("strike.charge_gain", 1500, 0, 10000),
+    knob("strike.charge_quicken", 250, 0, 900),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -100,7 +106,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 22);
+        assert_eq!(effective(&db).unwrap().len(), 25);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -108,12 +114,15 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 22);
+        assert_eq!(all.len(), 25);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
         assert_eq!(get("strike.bind"), 200);
         assert_eq!(get("strike.hit_pause_ms"), 60000);
+        assert_eq!(get("strike.charge_ms"), 900_000);
+        assert_eq!(get("strike.charge_gain"), 1500);
+        assert_eq!(get("strike.charge_quicken"), 250);
     }
 
     #[test]

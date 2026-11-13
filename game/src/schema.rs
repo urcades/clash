@@ -107,6 +107,8 @@ pub struct Strike {
     pub attack: String,
     pub variant: String,
     pub speed_mm_s: i32,
+    /// How charged the attack was, per mille, as allowed (clamped).
+    pub charge_pm: i32,
     pub momentum: i32,
     pub removed: u32,
     pub crushed: u32,
@@ -293,7 +295,7 @@ pub const SCHEMA_VERSION: u64 = 2;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 9;
+pub const FORMAT_VERSION: u64 = 10;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

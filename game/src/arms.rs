@@ -227,6 +227,7 @@ mod tests {
                     attack: "light".into(),
                     variant: "a".into(),
                     speed_mm_s: 1,
+                    charge_pm: 0,
                     momentum: 1,
                     removed: 0,
                     crushed: 0,
@@ -242,6 +243,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 9);
+        assert_eq!(FORMAT_VERSION, 10);
     }
 }
