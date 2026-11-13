@@ -371,12 +371,15 @@ test("matches_the_server_rig", () => {
   assert.equal(fx.joint_order.length, Object.keys(srv.joints).length);
   for (const [key, count] of fx.joint_order) assert.equal(srv.joints[key].dofs.length, count, key);
   const worst = [0, 0]; // translation (mm), rotation
+  let tilted = 0;
   for (const { pose, matrices } of fx.cases) {
-    assert.equal(pose.length, 40);
-    const root = { pos: pose.slice(0, 3).map((v) => v / 1000), yaw: pose[3] / 1000 };
+    assert.equal(pose.length, 42);
+    // pos mm, yaw mrad, lift mm, pitch and roll mrad, then the angles
+    const root = { pos: pose.slice(0, 3).map((v) => v / 1000), yaw: pose[3] / 1000, pitch: pose[5] / 1000, roll: pose[6] / 1000 };
+    if (pose[5] && pose[6]) tilted++;
     const a = Rig.zero(srv);
     a.lift = pose[4] / 1000;
-    let n = 5;
+    let n = 7;
     for (const [key, count] of fx.joint_order) for (let k = 0; k < count; k++) a[key][k] = pose[n++] / 100;
     const m = Rig.matrices(srv, root, a);
     assert.equal(matrices.length, srv.bones.length);
@@ -388,5 +391,25 @@ test("matches_the_server_rig", () => {
       assert.ok(err <= (translation ? 0.02 : 1e-4), `pose ${pose.slice(0, 5)}: bone ${srv.bones[b].id} [${e}] ${got} vs ${w}`);
     }));
   }
+  assert.ok(tilted >= 2, "the fixture holds tilted poses");
   console.log(`rig contract: largest difference ${worst[0]} mm (translation), ${worst[1]} (rotation)`);
+});
+
+test("root_tilts_by_pitch_then_roll", () => {
+  // the root is T(pos + lift) · Ry(yaw + π) · Rx(pitch) · Rz(roll)
+  const r = { pos: [1, 0.2, -3], yaw: 0.8, pitch: 0.5, roll: -0.3 };
+  const a = Rig.zero(rig);
+  a.lift = 0.05;
+  const m = Rig.matrices(rig, r, a);
+  const want = Mat.multiply(
+    Mat.multiply(Mat.multiply(Mat.translate(1, 0.25, -3), Mat.rotateY(0.8 + Math.PI)), Mat.rotateX(0.5)),
+    Mat.rotateZ(-0.3));
+  const hips = rig.bones.findIndex((b) => b.parent === null);
+  const p = rig.parts[hips].pivot;
+  const at = Mat.multiply(want, Mat.translate(p[0], p[1], p[2]));
+  for (let e = 0; e < 16; e++) assert.ok(Math.abs(m[16 * hips + e] - at[e]) < 1e-5, `element ${e}: ${m[16 * hips + e]} vs ${at[e]}`);
+  // with no pitch or roll given, the root is upright, as before
+  const upright = Rig.matrices(rig, { pos: r.pos, yaw: r.yaw }, a);
+  const zero = Rig.matrices(rig, { ...r, pitch: 0, roll: 0 }, a);
+  assert.deepEqual(Array.from(upright), Array.from(zero));
 });

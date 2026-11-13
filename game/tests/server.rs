@@ -464,6 +464,20 @@ fn forearm_strike(db: &Db<Arena>) -> String {
 
 /// The same, charged `charge_pm` per mille.
 fn charged_forearm_strike(db: &Db<Arena>, charge_pm: i32) -> String {
+    forearm_line(db, charge_pm, &clone_target())
+}
+
+/// The clone as the one target: `1 2 A` and its pose, standing at rest at
+/// (0, 0, −1500) facing −z, untilted.
+fn clone_target() -> String {
+    let pose = Pose::rest([0, 0, -1500], 0);
+    let ints: Vec<String> = pose.ints().iter().map(|v| v.to_string()).collect();
+    format!("1 2 A {}", ints.join(" "))
+}
+
+/// The forearm sweep, charged `charge_pm`, naming `targets` (the count and
+/// each target's words).
+fn forearm_line(db: &Db<Arena>, charge_pm: i32, targets: &str) -> String {
     let pose = Pose::rest([0, 0, -1500], 0);
     let placed = db.read(|r| pose::place(r, bodies::CLONE, &pose)).unwrap();
     let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
@@ -485,12 +499,10 @@ fn charged_forearm_strike(db: &Db<Arena>, charge_pm: i32) -> String {
     let hi = |i: usize| row.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max) as i64;
     let y = row[0][1] as i64;
     let n = 33;
-    let mut words: Vec<String> =
-        format!("strike 1 2 broadsword heavy sweep 0 {charge_pm} 0 0 -1500 0 0")
-            .split(' ')
-            .map(str::to_string)
-            .collect();
-    words.extend(std::iter::repeat_n("0".to_string(), duel::rig::DOFS));
+    let mut words: Vec<String> = format!("strike 1 broadsword heavy sweep 0 {charge_pm} 400")
+        .split(' ')
+        .map(str::to_string)
+        .collect();
     words.push(n.to_string());
     for i in 0..n {
         let z = hi(2) + 40 + (lo(2) - hi(2) - 80) * i / (n - 1);
@@ -498,6 +510,7 @@ fn charged_forearm_strike(db: &Db<Arena>, charge_pm: i32) -> String {
             words.push(v.to_string());
         }
     }
+    words.push(targets.to_string());
     words.join(" ")
 }
 
@@ -619,7 +632,7 @@ fn bad_strike_gets_an_error_frame() {
         "strike".to_string(),
         good.replace("broadsword", "spoon"),
         good.replacen(" 33 ", " 34 ", 1),
-        good.replace("strike 1 2", "strike 2 2"),
+        good.replacen("strike 1 ", "strike 2 ", 1),
     ] {
         a.send(&bad);
         let t = a.text();
@@ -628,6 +641,77 @@ fn bad_strike_gets_an_error_frame() {
     assert!(b.quiet());
     assert!(a.quiet());
     db.read(|r| assert_eq!(r.strikes.len().unwrap(), 0));
+}
+
+/// Strikes that name their bodies wrongly are refused, labelled, and
+/// write nothing: no bodies or nine, a body named twice, a transform for a
+/// body that is not a piece, a pose for one that is, a zero quaternion.
+#[test]
+fn refusals() {
+    let db = spawned();
+    // body 1000 is a piece (a copy of one clone voxel, kept pose untilted)
+    db.write(|tx| {
+        let key = VoxelKey {
+            body: 1000,
+            part: LOWER_LEFT_ARM,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
+        let row = schema::VoxelRow {
+            tissue: schema::Tissue::Bone,
+            state: schema::VoxelState::Intact,
+        };
+        tx.voxels.upsert(key, row)?;
+        tx.bodies.upsert(
+            1000,
+            schema::BodyRow {
+                name: "piece".into(),
+                root: LOWER_LEFT_ARM,
+            },
+        )?;
+        tx.pieces.upsert(
+            1000,
+            schema::PieceRow {
+                kind: schema::Kind::Piece,
+                origin: 2,
+                born_ms: 0,
+                item: String::new(),
+                frozen: Pose::rest([0, 0, -1500], 0).ints(),
+                vel: [0; 6],
+                at: [0, 0, 0, 0, 0, 0, 10000],
+                rested: true,
+            },
+        )
+    })
+    .unwrap();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let clone = clone_target();
+    let one = &clone[2..]; // "2 A <pose>"
+    let pose = &clone[6..]; // the pose ints
+    let still = "0 0 0 0 0 0 10000";
+    let voxels = || db.read(|r| r.voxels.len().unwrap());
+    let before = voxels();
+    for (name, targets) in [
+        ("k = 0", "0".to_string()),
+        ("k = 9", format!("9 {}", vec![one; 9].join(" "))),
+        ("named twice", format!("2 {one} {one}")),
+        ("rigid, not a piece", format!("1 2 R {still}")),
+        ("posed piece", format!("1 1000 A {pose}")),
+        ("zero quaternion", "1 1000 R 0 0 0 0 0 0 0".to_string()),
+    ] {
+        a.send(&forearm_line(&db, 0, &targets));
+        let t = a.text();
+        assert!(t.starts_with("error\nstrike: "), "{name}: {t}");
+    }
+    assert!(a.quiet());
+    db.read(|r| assert_eq!(r.strikes.len().unwrap(), 0));
+    assert_eq!(voxels(), before);
+    // and the piece by its transform is fine
+    a.send(&forearm_line(&db, 0, &format!("1 1000 R {still}")));
+    assert!(a.text().starts_with("struck\n"));
 }
 
 #[test]

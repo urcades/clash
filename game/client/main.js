@@ -492,9 +492,12 @@
     cut.uAt = u;
     let line;
     try {
-      line = Cut.request({ attacker: PLAYER, target: CLONE }, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos),
-        Attack.charge(swing, now),
-        { pos: clonePose.pos, yaw: clonePose.yaw, angles: cloneAngles }, samples);
+      // the samples run from the contact to the end of the active stage
+      // (already shortened by the charge)
+      const spanMs = Math.max(1, (1 - u) * swing.active);
+      line = Cut.request(PLAYER, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos),
+        Attack.charge(swing, now), spanMs, samples,
+        [{ body: CLONE, pose: { pos: clonePose.pos, yaw: clonePose.yaw, pitch: 0, roll: 0, angles: cloneAngles } }]);
     } catch (e) {
       logOnce("strike", e);
       return;

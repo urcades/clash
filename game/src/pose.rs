@@ -1,12 +1,14 @@
 //! A body's pose as integers (fold3 and the wire carry no floats), and
 //! where every voxel of a posed body is.
 //!
-//! On the wire a pose is `5 + DOFS` integers: position x, y, z (mm, the
-//! body-frame origin on the floor), yaw (mrad), lift (mm, a vertical root
-//! offset), then every dof's angle (centidegrees) in `rig::JOINT_ORDER`.
+//! On the wire a pose is `POSE_INTS` (`7 + DOFS`) integers: position x, y,
+//! z (mm, the body-frame origin on the floor), yaw (mrad), lift (mm, a
+//! vertical root offset), the root's pitch and roll (mrad), then every
+//! dof's angle (centidegrees) in `rig::JOINT_ORDER`. The root is
+//! `T(pos + (0, lift, 0)) · Ry(yaw + π) · Rx(pitch) · Rz(roll)`.
 
 use crate::anatomy::PARTS;
-use crate::rig::{self, DOFS};
+use crate::rig::{self, BONES, DOFS};
 use crate::schema::{ArenaRead, BodyId, PartIx, VoxelKey, VoxelRow};
 use crate::voxels::VOXEL_MM;
 
@@ -14,12 +16,21 @@ use crate::voxels::VOXEL_MM;
 pub const MAX_POS_MM: u64 = 100_000;
 /// The largest root lift a pose may carry, either way, in mm.
 pub const MAX_LIFT_MM: i32 = 2_000;
+/// The integers of a pose on the wire.
+pub const POSE_INTS: usize = 7 + DOFS;
+/// The integers of a pose before root tilt was added (no pitch, no roll);
+/// a piece's frozen pose of this length is read as untilted.
+pub const UNTILTED_POSE_INTS: usize = 5 + DOFS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pose {
     pub pos_mm: [i32; 3],
     pub yaw_mrad: i32,
     pub lift_mm: i32,
+    /// The root's turn about its own x axis after the yaw, mrad.
+    pub pitch_mrad: i32,
+    /// The root's turn about its own z axis after the pitch, mrad.
+    pub roll_mrad: i32,
     pub angles_cdeg: [i32; DOFS],
 }
 
@@ -30,26 +41,59 @@ impl Pose {
             pos_mm,
             yaw_mrad,
             lift_mm: 0,
+            pitch_mrad: 0,
+            roll_mrad: 0,
             angles_cdeg: [0; DOFS],
         }
     }
 
-    /// Every angle held to its joint's limits, and the yaw reduced to the
-    /// same heading within −π..=π (in mrad, rounded to a whole mrad).
+    /// Every angle held to its joint's limits, and the yaw, pitch and roll
+    /// each reduced to the same turn within −π..=π (in mrad, rounded to a
+    /// whole mrad).
     pub fn clamped(mut self) -> Pose {
         for (a, (lo, hi)) in self.angles_cdeg.iter_mut().zip(rig::limits()) {
             *a = (*a).clamp((lo * 100.0) as i32, (hi * 100.0) as i32);
         }
-        let turn = 2000.0 * std::f64::consts::PI;
-        let yaw = f64::from(self.yaw_mrad);
-        self.yaw_mrad = (yaw - turn * (yaw / turn).round()).round() as i32;
+        let wrap = |mrad: i32| {
+            let turn = 2000.0 * std::f64::consts::PI;
+            let a = f64::from(mrad);
+            (a - turn * (a / turn).round()).round() as i32
+        };
+        self.yaw_mrad = wrap(self.yaw_mrad);
+        self.pitch_mrad = wrap(self.pitch_mrad);
+        self.roll_mrad = wrap(self.roll_mrad);
         self
+    }
+
+    /// The pose's `POSE_INTS` integers, in wire order.
+    pub fn ints(&self) -> Vec<i32> {
+        let mut v = self.pos_mm.to_vec();
+        v.extend([self.yaw_mrad, self.lift_mm, self.pitch_mrad, self.roll_mrad]);
+        v.extend(self.angles_cdeg);
+        v
+    }
+
+    /// A pose kept as integers (a piece's frozen pose): `POSE_INTS` of them,
+    /// or `UNTILTED_POSE_INTS` for one from before root tilt (pitch and
+    /// roll 0). `None` for any other length or a pose [`check`] refuses.
+    pub fn from_ints(ints: &[i32]) -> Option<Pose> {
+        let wide: Vec<i64> = match ints.len() {
+            POSE_INTS => ints.iter().map(|&v| i64::from(v)).collect(),
+            UNTILTED_POSE_INTS => {
+                let mut v: Vec<i64> = ints.iter().map(|&v| i64::from(v)).collect();
+                v.splice(5..5, [0, 0]);
+                v
+            }
+            _ => return None,
+        };
+        parse_pose(&wide).ok()
     }
 }
 
 /// Refuse a pose whose position is more than `MAX_POS_MM` from the origin
-/// on any axis, or whose lift is beyond `MAX_LIFT_MM` either way. Angles
-/// and yaw are never refused: [`Pose::clamped`] brings them into range.
+/// on any axis, or whose lift is beyond `MAX_LIFT_MM` either way. Angles,
+/// yaw, pitch and roll are never refused: [`Pose::clamped`] brings them
+/// into range.
 pub fn check(pose: &Pose) -> Result<(), String> {
     for p in pose.pos_mm {
         if u64::from(p.unsigned_abs()) > MAX_POS_MM {
@@ -65,12 +109,11 @@ pub fn check(pose: &Pose) -> Result<(), String> {
     Ok(())
 }
 
-/// A pose from its `5 + DOFS` integers.
+/// A pose from its `POSE_INTS` integers.
 pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
-    if ints.len() != 5 + DOFS {
+    if ints.len() != POSE_INTS {
         return Err(format!(
-            "a pose is {} integers, not {}",
-            5 + DOFS,
+            "a pose is {POSE_INTS} integers, not {}",
             ints.len()
         ));
     }
@@ -83,12 +126,14 @@ pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
     }
     let mut angles_cdeg = [0; DOFS];
     for (k, a) in angles_cdeg.iter_mut().enumerate() {
-        *a = int(5 + k)?;
+        *a = int(7 + k)?;
     }
     let pose = Pose {
         pos_mm,
         yaw_mrad: int(3)?,
         lift_mm: int(4)?,
+        pitch_mrad: int(5)?,
+        roll_mrad: int(6)?,
         angles_cdeg,
     };
     check(&pose)?;
@@ -110,7 +155,51 @@ pub struct Placed {
 /// `VoxelKey` order. A stored voxel whose part is not in `PARTS` has no
 /// bone and is skipped.
 pub fn place(r: &ArenaRead<'_>, body: BodyId, pose: &Pose) -> fold3::Result<Vec<Placed>> {
-    let bones = rig::matrices(pose);
+    place_with(r, body, &rig::matrices(pose))
+}
+
+/// A piece's bone matrices: those of its `frozen` pose (angles used as
+/// given), each moved by its rigid transform `at` ([`rig::rigid`]), so a
+/// point's world position is `R(quat) · p + pos` with `p` its world
+/// position under the frozen pose. `None` for a zero quaternion.
+pub fn piece_bones(frozen: &Pose, at: [i32; 7]) -> Option<[[f32; 16]; BONES]> {
+    let t = rig::rigid(at)?;
+    Some(rig::matrices(frozen).map(|m| rig::multiply(&t, &m)))
+}
+
+/// Every voxel of the piece `body`, posed by its `frozen` pose and moved by
+/// its rigid transform `at` (see [`piece_bones`]), in `VoxelKey` order.
+/// A zero quaternion is refused (a rejection, nothing placed).
+pub fn place_piece(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    frozen: &Pose,
+    at: [i32; 7],
+) -> fold3::Result<Vec<Placed>> {
+    match piece_bones(frozen, at) {
+        Some(bones) => place_with(r, body, &bones),
+        None => Err(fold3::Error::reject(ZeroQuaternion)),
+    }
+}
+
+/// A rigid transform whose quaternion is zero: it names no rotation.
+#[derive(Debug)]
+pub struct ZeroQuaternion;
+
+impl std::fmt::Display for ZeroQuaternion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a piece's quaternion is zero")
+    }
+}
+
+impl std::error::Error for ZeroQuaternion {}
+
+/// Every voxel of `body` carried by `bones`, in `VoxelKey` order.
+fn place_with(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    bones: &[[f32; 16]; BONES],
+) -> fold3::Result<Vec<Placed>> {
     let lo = VoxelKey {
         body,
         part: 0,
@@ -289,32 +378,47 @@ mod tests {
 
     #[test]
     fn parse_pose_rejects_bad_input() {
-        let mut ints = vec![0i64; 5 + DOFS];
+        let mut ints = vec![0i64; POSE_INTS];
         ints[0] = 1200;
         ints[3] = -700;
         ints[4] = -40;
-        ints[5 + 12] = 4500;
+        ints[5] = 300;
+        ints[6] = -1600;
+        ints[7 + 12] = 4500;
         let p = parse_pose(&ints).unwrap();
         assert_eq!(p.pos_mm, [1200, 0, 0]);
         assert_eq!((p.yaw_mrad, p.lift_mm), (-700, -40));
+        assert_eq!((p.pitch_mrad, p.roll_mrad), (300, -1600));
         assert_eq!(p.angles_cdeg[12], 4500);
+        assert_eq!(
+            p.ints().iter().map(|&v| i64::from(v)).collect::<Vec<_>>(),
+            ints
+        );
 
-        assert!(parse_pose(&ints[..39]).is_err());
+        assert_eq!(POSE_INTS, 42);
+        assert!(parse_pose(&ints[..41]).is_err());
+        assert!(parse_pose(&ints[..40]).is_err(), "the untilted layout");
         assert!(parse_pose(&[ints.clone(), vec![0]].concat()).is_err());
         let mut far = ints.clone();
         far[2] = -200_000;
         assert!(parse_pose(&far).is_err());
         let mut huge = ints.clone();
-        huge[5] = i64::from(i32::MAX) + 1;
+        huge[7] = i64::from(i32::MAX) + 1;
         assert!(parse_pose(&huge).is_err());
-        huge[5] = 0;
+        huge[7] = 0;
         huge[1] = i64::MIN;
         assert!(parse_pose(&huge).is_err());
+        huge[1] = 0;
+        huge[5] = i64::from(i32::MAX) + 1;
+        assert!(parse_pose(&huge).is_err(), "pitch beyond i32");
+        huge[5] = 0;
+        huge[6] = i64::from(i32::MIN) - 1;
+        assert!(parse_pose(&huge).is_err(), "roll beyond i32");
     }
 
     #[test]
     fn lift_is_bounded() {
-        let mut ints = vec![0i64; 5 + DOFS];
+        let mut ints = vec![0i64; POSE_INTS];
         for lift in [-2000, 2000] {
             ints[4] = lift;
             assert_eq!(parse_pose(&ints).unwrap().lift_mm, lift as i32);
@@ -349,6 +453,108 @@ mod tests {
         }
         assert_eq!(Pose::rest([0, 0, 0], 400).clamped().yaw_mrad, 400);
         assert_eq!(Pose::rest([0, 0, 0], 7000).clamped().yaw_mrad, 717);
+    }
+
+    #[test]
+    fn pitch_and_roll_are_reduced_modulo_a_turn() {
+        for a in [i32::MAX, i32::MIN, 7000, -7000, 3141, 0] {
+            let mut raw = Pose::rest([0, 0, 0], 0);
+            (raw.pitch_mrad, raw.roll_mrad) = (a, a / -2);
+            let c = raw.clamped();
+            assert!(
+                c.pitch_mrad.abs() <= 3142 && c.roll_mrad.abs() <= 3142,
+                "{a}"
+            );
+            for (ma, mb) in matrices(&raw).iter().zip(&matrices(&c)) {
+                for (i, (x, y)) in ma.iter().zip(mb).enumerate() {
+                    let tol = if (12..15).contains(&i) { 1.5 } else { 1e-3 };
+                    assert!((x - y).abs() < tol, "{a}: element {i}: {x} vs {y}");
+                }
+            }
+        }
+    }
+
+    /// A frozen pose of 42 ints reads as the pose; one of 40 (before root
+    /// tilt) as untilted; any other length, or a pose `check` refuses, as
+    /// none.
+    #[test]
+    fn frozen_poses_read_back() {
+        let mut p = Pose::rest([100, 0, -300], 900);
+        (p.lift_mm, p.pitch_mrad, p.roll_mrad) = (-20, 400, -700);
+        p.angles_cdeg[3] = 1500;
+        assert_eq!(Pose::from_ints(&p.ints()), Some(p));
+        let mut old = p.ints();
+        old.drain(5..7);
+        assert_eq!(old.len(), UNTILTED_POSE_INTS);
+        let untilted = Pose {
+            pitch_mrad: 0,
+            roll_mrad: 0,
+            ..p
+        };
+        assert_eq!(Pose::from_ints(&old), Some(untilted));
+        assert_eq!(Pose::from_ints(&old[..39]), None);
+        assert_eq!(Pose::from_ints(&[]), None);
+        let mut far = p.ints();
+        far[0] = 200_000;
+        assert_eq!(Pose::from_ints(&far), None);
+    }
+
+    /// A piece at the identity transform is where its frozen pose put it;
+    /// moved, every voxel is `R · p + pos`; a zero quaternion is refused.
+    #[test]
+    fn a_piece_is_placed_by_its_frozen_pose_and_transform() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        let mut frozen = Pose::rest([300, 0, -800], 600);
+        (frozen.pitch_mrad, frozen.roll_mrad) = (250, -100);
+        frozen.angles_cdeg[first_dof("lower-left-arm").unwrap()] = 4000;
+        let posed = db.read(|r| place(r, PLAYER, &frozen)).unwrap();
+        let still = db
+            .read(|r| place_piece(r, PLAYER, &frozen, [0, 0, 0, 0, 0, 0, 10000]))
+            .unwrap();
+        assert_eq!(still.len(), posed.len());
+        for (a, b) in posed.iter().zip(&still) {
+            assert_eq!(a.key, b.key);
+            assert_eq!(a.bone, b.bone);
+            for k in 0..3 {
+                assert!((a.world_mm[k] - b.world_mm[k]).abs() < 0.01, "{:?}", a.key);
+            }
+        }
+        // half a turn about y (quaternion (0, 1, 0, 0)), then moved
+        let at = [1000, 50, -2000, 0, 7071, 0, 7071];
+        let moved = db.read(|r| place_piece(r, PLAYER, &frozen, at)).unwrap();
+        let (s, c) = (
+            std::f32::consts::FRAC_PI_2.sin(),
+            std::f32::consts::FRAC_PI_2.cos(),
+        );
+        for (a, b) in posed.iter().zip(&moved) {
+            let p = a.world_mm;
+            let want = [
+                c * p[0] + s * p[2] + 1000.0,
+                p[1] + 50.0,
+                -s * p[0] + c * p[2] - 2000.0,
+            ];
+            for k in 0..3 {
+                assert!(
+                    (b.world_mm[k] - want[k]).abs() < 0.05,
+                    "{:?}: {:?} vs {want:?}",
+                    a.key,
+                    b.world_mm
+                );
+            }
+        }
+        // the quaternion need not be unit length: it is normalised
+        let long = db
+            .read(|r| place_piece(r, PLAYER, &frozen, [1000, 50, -2000, 0, 3, 0, 3]))
+            .unwrap();
+        for (a, b) in moved.iter().zip(&long) {
+            for k in 0..3 {
+                assert!((a.world_mm[k] - b.world_mm[k]).abs() < 0.05);
+            }
+        }
+        let zero = db.read(|r| place_piece(r, PLAYER, &frozen, [0, 0, 0, 0, 0, 0, 0]));
+        assert!(zero.is_err_and(|e| e.rejected::<ZeroQuaternion>().is_some()));
+        assert!(rig::rigid([0; 7]).is_none());
     }
 
     /// A stored voxel whose part is not in `PARTS` is skipped, not a panic.
@@ -409,6 +615,12 @@ mod tests {
         ] {
             bends.angles_cdeg[first_dof(key).unwrap()] = 9000;
         }
+        // tipped forward and rolled, then lying on its side
+        let mut tipped = Pose::rest([200, 0, -300], 900);
+        (tipped.pitch_mrad, tipped.roll_mrad) = (600, -350);
+        let mut lying = mixed;
+        (lying.pos_mm, lying.yaw_mrad, lying.lift_mm) = ([-800, 0, 1200], 2100, 150);
+        (lying.pitch_mrad, lying.roll_mrad) = (-1571, 1400);
         vec![
             Pose::rest([0, 0, 0], 0),
             Pose::rest([1000, 0, -2000], 700),
@@ -416,15 +628,93 @@ mod tests {
             at(&|lo, _| lo),
             mixed,
             bends,
+            tipped,
+            lying,
         ]
     }
 
+    /// The root turned by yaw, then pitch about its own x, then roll about
+    /// its own z, worked out here from rotation matrices.
+    fn root_by_hand(p: &Pose) -> [[f64; 3]; 3] {
+        let mul = |a: [[f64; 3]; 3], b: [[f64; 3]; 3]| {
+            std::array::from_fn(|r| {
+                std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum())
+            })
+        };
+        let (y, x, z) = (
+            p.yaw_mrad as f64 / 1000.0 + std::f64::consts::PI,
+            p.pitch_mrad as f64 / 1000.0,
+            p.roll_mrad as f64 / 1000.0,
+        );
+        let ry = [
+            [y.cos(), 0.0, y.sin()],
+            [0.0, 1.0, 0.0],
+            [-y.sin(), 0.0, y.cos()],
+        ];
+        let rx = [
+            [1.0, 0.0, 0.0],
+            [0.0, x.cos(), -x.sin()],
+            [0.0, x.sin(), x.cos()],
+        ];
+        let rz = [
+            [z.cos(), -z.sin(), 0.0],
+            [z.sin(), z.cos(), 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        mul(mul(ry, rx), rz)
+    }
+
+    /// The fixture holds tilted poses, and the server's root for each is
+    /// `T(pos + lift) · Ry(yaw + π) · Rx(pitch) · Rz(roll)`: the hips (the
+    /// rig root, which has no joint) are that root moved to their pivot.
+    #[test]
+    fn tilt_matches_the_fixture() {
+        let poses = fixture_poses();
+        let tilted: Vec<&Pose> = poses
+            .iter()
+            .filter(|p| p.pitch_mrad != 0 && p.roll_mrad != 0)
+            .collect();
+        assert!(tilted.len() >= 2);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/poses.json");
+        let have = std::fs::read_to_string(&path).unwrap();
+        for p in &tilted {
+            let ints: Vec<String> = p.ints().iter().map(|v| v.to_string()).collect();
+            assert!(
+                have.contains(&format!("\"pose\":[{}]", ints.join(","))),
+                "the fixture pins {:?}",
+                &ints[..7]
+            );
+        }
+        for p in &poses {
+            let r = root_by_hand(p);
+            let hips = matrices(p)[crate::anatomy::HIPS as usize];
+            let pivot = PARTS[crate::anatomy::HIPS as usize].pivot.map(f64::from);
+            let t = [
+                p.pos_mm[0] as f64,
+                (p.pos_mm[1] + p.lift_mm) as f64,
+                p.pos_mm[2] as f64,
+            ];
+            for row in 0..3 {
+                for col in 0..3 {
+                    let got = f64::from(hips[4 * col + row]);
+                    assert!(
+                        (got - r[row][col]).abs() < 1e-5,
+                        "{row},{col}: {got} vs {}",
+                        r[row][col]
+                    );
+                }
+                let want = t[row] + (0..3).map(|k| r[row][k] * pivot[k]).sum::<f64>();
+                assert!(
+                    (f64::from(hips[12 + row]) - want).abs() < 0.01,
+                    "origin {row}"
+                );
+            }
+        }
+    }
+
     fn pose_ints(p: &Pose) -> Vec<i64> {
-        let mut v: Vec<i64> = p.pos_mm.iter().map(|&x| x.into()).collect();
-        v.push(p.yaw_mrad.into());
-        v.push(p.lift_mm.into());
-        v.extend(p.angles_cdeg.iter().map(|&x| i64::from(x)));
-        v
+        p.ints().into_iter().map(i64::from).collect()
     }
 
     /// Translation to 3 decimals (mm); rotation elements to 6, so the

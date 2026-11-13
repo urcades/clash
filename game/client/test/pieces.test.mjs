@@ -54,6 +54,40 @@ test("a_fresh_piece_is_drawn_where_it_was_on_the_body", () => {
   for (let i = 0; i < want.length; i++) assert.ok(Math.abs(bones[i] - want[i]) < 1e-5, `element ${i}`);
 });
 
+test("a_frozen_pose_of_42_ints_carries_root_tilt", () => {
+  const poses = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url)));
+  const rig = Rig.build(poses.anatomy, poses.voxel_mm);
+  // pos mm, yaw mrad, lift mm, pitch mrad, roll mrad, then the angles
+  const frozen = [1500, 0, 2500, 700, 30, 400, -250, ...Array(35).fill(0)];
+  frozen[7 + 9] = 2000; // upper-left-arm first dof: 20 degrees
+  const { root, angles } = Pieces.pose(rig, frozen);
+  assert.deepEqual(root, { pos: [1.5, 0, 2.5], yaw: 0.7, pitch: 0.4, roll: -0.25 });
+  assert.equal(angles["upper-left-arm"][0], 20);
+  const bones = Pieces.bones(rig, { at: [0, 0, 0, 0, 0, 0, 1], frozen });
+  const a = Rig.zero(rig);
+  a.lift = 0.03;
+  a["upper-left-arm"][0] = 20;
+  const want = Rig.matrices(rig, { pos: [1.5, 0, 2.5], yaw: 0.7, pitch: 0.4, roll: -0.25 }, Rig.clamp(rig, a));
+  for (let i = 0; i < want.length; i++) assert.ok(Math.abs(bones[i] - want[i]) < 1e-5, `element ${i}`);
+  // the fixture's tilted poses, as a fresh piece, are the server's matrices
+  for (const { pose, matrices } of poses.cases) {
+    const got = Pieces.bones(rig, { at: [0, 0, 0, 0, 0, 0, 1], frozen: pose });
+    matrices.forEach((m, b) => m.forEach((w, e) => {
+      const t = e >= 12 && e < 15;
+      assert.ok(Math.abs((t ? got[16 * b + e] * 1000 : got[16 * b + e]) - w) <= (t ? 0.02 : 1e-4), `${pose.slice(0, 7)}: bone ${b} [${e}]`);
+    }));
+  }
+});
+
+test("a_frozen_pose_of_40_ints_is_untilted", () => {
+  const poses = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url)));
+  const rig = Rig.build(poses.anatomy, poses.voxel_mm);
+  const frozen = [1500, 0, 2500, 700, 30, 400, ...Array(34).fill(0)];
+  const { root, angles } = Pieces.pose(rig, frozen);
+  assert.deepEqual(root, { pos: [1.5, 0, 2.5], yaw: 0.7, pitch: 0, roll: 0 });
+  assert.equal(angles.torso[0], 4, "the sixth int is the first angle");
+});
+
 test("the_transform_moves_every_bone", () => {
   const poses = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url)));
   const rig = Rig.build(poses.anatomy, poses.voxel_mm);

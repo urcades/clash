@@ -222,7 +222,7 @@ mod tests {
             for i in 0..300u64 {
                 tx.strikes.push(Strike {
                     attacker: 1,
-                    target: 2,
+                    targets: vec![2],
                     weapon: "broadsword".into(),
                     attack: "light".into(),
                     variant: "a".into(),
@@ -243,6 +243,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 11);
+        assert_eq!(FORMAT_VERSION, 12);
     }
 }

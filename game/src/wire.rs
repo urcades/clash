@@ -1,10 +1,12 @@
 //! The bytes and lines that cross the WebSocket. See the stage-1 plan for
 //! the table of frames.
 
-use crate::pose::parse_pose;
-use crate::rig::DOFS;
+use crate::pose::{POSE_INTS, parse_pose};
 use crate::schema::{BodyId, PieceRow, VoxelKey, VoxelRow};
-use crate::strike::{MAX_NAME, MAX_SAMPLES, Request, Sample, Struck, clip, valid_name};
+use crate::strike::{
+    MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
+    check_rigid, clip, valid_name,
+};
 
 /// Marks a removed voxel in a changes frame.
 pub const REMOVED: u8 = 255;
@@ -122,19 +124,25 @@ pub fn pieces(rows: &[(BodyId, PieceRow)]) -> String {
 }
 
 /// The words of a `strike` line before the sample count: `strike`,
-/// attacker, target, weapon, attack, variant, speed, charge, the pose.
-const STRIKE_HEAD: usize = 8 + 5 + DOFS;
+/// attacker, weapon, attack, variant, speed, charge, span.
+const STRIKE_HEAD: usize = 8;
+/// The most words one target can take: body, tag, a pose.
+const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
 /// The most words a `strike` line can have.
-const MAX_STRIKE_WORDS: usize = STRIKE_HEAD + 1 + 6 * MAX_SAMPLES;
+const MAX_STRIKE_WORDS: usize =
+    STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS;
 /// The longest a `strike` line can be: the three names, and every other
 /// word an `i32` (at most 11 characters) with a separator.
 const MAX_STRIKE_BYTES: usize = 3 * (MAX_NAME + 1) + (MAX_STRIKE_WORDS - 3) * 12;
 
-/// `strike <attacker> <target> <weapon> <attack> <variant> <speed_mm_s>
-/// <charge_pm> <5 + DOFS pose ints> <n> <6n sample ints>`. Bounded before
-/// anything is allocated from the line: its length, its word count, then
-/// `n`. The charge is any `i32` here; `strike::apply` clamps it. A line
-/// without it (the format before charge) does not add up and is refused.
+/// `strike <attacker> <weapon> <attack> <variant> <speed_mm_s> <charge_pm>
+/// <span_ms> <n> <6n sample ints> <k>` then k targets, each `<body> A
+/// <POSE_INTS pose ints>` (an articulated body) or `<body> R <7 transform
+/// ints>` (a piece: position mm, quaternion × 10000, not zero). Bounded
+/// before anything is allocated from the line: its length, its word count,
+/// then `n`, then `k` (1..=`MAX_TARGETS`). The charge is any `i32` here;
+/// `strike::apply` clamps it. The span is clamped into 1..=`MAX_SPAN_MS`.
+/// A line in an older format does not add up and is refused.
 fn parse_strike(line: &str) -> Result<Request, String> {
     if line.len() > MAX_STRIKE_BYTES {
         return Err(format!(
@@ -160,24 +168,19 @@ fn parse_strike(line: &str) -> Result<Request, String> {
             Err(format!("{:?} is not a valid name", clip(word)))
         }
     };
-    let pose_ints = words[8..STRIKE_HEAD]
-        .iter()
-        .map(|w| num::<i64>(w, "pose value"))
-        .collect::<Result<Vec<_>, _>>()?;
     let n: usize = num(words[STRIKE_HEAD], "sample count")?;
     if !(2..=MAX_SAMPLES).contains(&n) {
         return Err(format!("a path has 2..={MAX_SAMPLES} samples, not {n}"));
     }
-    let ints = &words[STRIKE_HEAD + 1..];
-    if ints.len() != 6 * n {
+    let after = STRIKE_HEAD + 1 + 6 * n;
+    if words.len() <= after {
         return Err(format!(
-            "{n} samples are {} integers, not {}",
-            6 * n,
-            ints.len()
+            "{n} samples are {} integers, then the target count",
+            6 * n
         ));
     }
     let mut path = Vec::with_capacity(n);
-    for s in ints.as_chunks::<6>().0 {
+    for s in words[STRIKE_HEAD + 1..after].as_chunks::<6>().0 {
         let mut v = [0f32; 6];
         for (out, w) in v.iter_mut().zip(s) {
             *out = num::<i32>(w, "sample coordinate")? as f32;
@@ -187,16 +190,56 @@ fn parse_strike(line: &str) -> Result<Request, String> {
             tip: [v[3], v[4], v[5]],
         });
     }
+    let k: usize = num(words[after], "target count")?;
+    if !(1..=MAX_TARGETS).contains(&k) {
+        return Err(format!("a strike names 1..={MAX_TARGETS} bodies, not {k}"));
+    }
+    let mut rest = &words[after + 1..];
+    let mut targets = Vec::with_capacity(k);
+    for _ in 0..k {
+        let [body, tag, tail @ ..] = rest else {
+            return Err(format!("{k} targets do not fit the line"));
+        };
+        let body: BodyId = num(body, "target")?;
+        let count = match *tag {
+            "A" => POSE_INTS,
+            "R" => 7,
+            _ => return Err(format!("target tag {:?} is not A or R", clip(tag))),
+        };
+        if tail.len() < count {
+            return Err(format!("target {body} needs {count} integers"));
+        }
+        let ints = tail[..count]
+            .iter()
+            .map(|w| num::<i64>(w, "target value"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let at = if *tag == "A" {
+            Placement::Posed(parse_pose(&ints)?)
+        } else {
+            let mut at = [0i32; 7];
+            for (out, v) in at.iter_mut().zip(&ints) {
+                *out = i32::try_from(*v)
+                    .map_err(|_| format!("transform value {v} is out of range"))?;
+            }
+            check_rigid(&at)?;
+            Placement::Rigid(at)
+        };
+        targets.push(Target { body, at });
+        rest = &tail[count..];
+    }
+    if !rest.is_empty() {
+        return Err(format!("{} words after the last target", rest.len()));
+    }
     Ok(Request {
         attacker: num(words[1], "attacker")?,
-        target: num(words[2], "target")?,
-        weapon: name(words[3])?,
-        attack: name(words[4])?,
-        variant: name(words[5])?,
-        speed_mm_s: num(words[6], "speed")?,
-        charge_pm: num(words[7], "charge")?,
-        pose: parse_pose(&pose_ints)?,
+        weapon: name(words[2])?,
+        attack: name(words[3])?,
+        variant: name(words[4])?,
+        speed_mm_s: num(words[5], "speed")?,
+        charge_pm: num(words[6], "charge")?,
+        span_ms: num::<i32>(words[7], "span")?.clamp(1, MAX_SPAN_MS),
         path,
+        targets,
     })
 }
 
@@ -228,8 +271,6 @@ mod tests {
     use super::*;
 
     use crate::pose::Pose;
-    use crate::rig::DOFS;
-    use crate::strike::{MAX_SAMPLES, Sample};
 
     #[test]
     fn scale_frame_is_kind_newline_millimetres() {
@@ -255,48 +296,63 @@ mod tests {
         assert_eq!(arms("{\"weapons\":{}}"), "arms\n{\"weapons\":{}}");
     }
 
-    /// `strike` with a pose of 40 integers and `n` samples.
-    fn line(head: &str, pose: &[i64], n: &str, samples: &[[i64; 6]]) -> String {
-        let mut words = vec![head.to_string()];
-        words.extend(pose.iter().map(i64::to_string));
-        words.push(n.to_string());
+    /// A `strike` line: `head` (through the span), `n`, the samples, then
+    /// `targets` as already written words.
+    fn line(head: &str, n: &str, samples: &[[i64; 6]], targets: &str) -> String {
+        let mut words = vec![head.to_string(), n.to_string()];
         for s in samples {
             words.extend(s.iter().map(i64::to_string));
         }
+        words.push(targets.to_string());
         words.join(" ")
     }
 
-    const HEAD: &str = "strike 1 2 broadsword heavy backhand 2500 750";
+    const HEAD: &str = "strike 1 broadsword heavy backhand 2500 750 400";
 
     fn pose_ints() -> Vec<i64> {
-        let mut v = vec![0i64; 5 + DOFS];
-        (v[0], v[1], v[2], v[3], v[4]) = (100, 0, -1500, 700, -40);
-        v[5 + 12] = 4500;
+        let mut v = vec![0i64; POSE_INTS];
+        (v[0], v[1], v[2], v[3], v[4], v[5], v[6]) = (100, 0, -1500, 700, -40, 300, -200);
+        v[7 + 12] = 4500;
         v
+    }
+
+    fn words(ints: &[i64]) -> String {
+        ints.iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// One posed target, body 2.
+    fn clone_target() -> String {
+        format!("1 2 A {}", words(&pose_ints()))
     }
 
     fn two() -> Vec<[i64; 6]> {
         vec![[1, 2, 3, 4, 5, 6], [-10, 1200, -300, 800, 1250, -310]]
     }
 
+    fn the_pose() -> Pose {
+        let mut pose = Pose::rest([100, 0, -1500], 700);
+        (pose.lift_mm, pose.pitch_mrad, pose.roll_mrad) = (-40, 300, -200);
+        pose.angles_cdeg[12] = 4500;
+        pose
+    }
+
     #[test]
     fn parses_a_strike_line() {
-        let msg = parse(&line(HEAD, &pose_ints(), "2", &two())).unwrap();
+        let msg = parse(&line(HEAD, "2", &two(), &clone_target())).unwrap();
         let ClientMsg::Strike(req) = msg else {
             panic!("{msg:?}")
         };
-        let mut pose = Pose::rest([100, 0, -1500], 700);
-        pose.lift_mm = -40;
-        pose.angles_cdeg[12] = 4500;
         let want = Request {
             attacker: 1,
-            target: 2,
             weapon: "broadsword".into(),
             attack: "heavy".into(),
             variant: "backhand".into(),
             speed_mm_s: 2500,
             charge_pm: 750,
-            pose,
+            span_ms: 400,
             path: vec![
                 Sample {
                     base: [1.0, 2.0, 3.0],
@@ -307,25 +363,88 @@ mod tests {
                     tip: [800.0, 1250.0, -310.0],
                 },
             ],
+            targets: vec![Target {
+                body: 2,
+                at: Placement::Posed(the_pose()),
+            }],
         };
         assert_eq!(*req, want);
         // extra whitespace is fine, and so is the most samples
-        let spaced = line(HEAD, &pose_ints(), "2", &two()).replace(' ', "  \t");
+        let spaced = line(HEAD, "2", &two(), &clone_target()).replace(' ', "  \t");
         assert!(matches!(parse(&spaced), Ok(ClientMsg::Strike(_))));
         let most = vec![[0; 6]; MAX_SAMPLES];
-        let ClientMsg::Strike(req) = parse(&line(HEAD, &pose_ints(), "64", &most)).unwrap() else {
+        let ClientMsg::Strike(req) = parse(&line(HEAD, "64", &most, &clone_target())).unwrap()
+        else {
             panic!()
         };
         assert_eq!(req.path.len(), MAX_SAMPLES);
         assert_eq!(parse("reset"), Ok(ClientMsg::Reset));
     }
 
+    /// k targets after the path: articulated ones by pose (`A`), pieces by
+    /// their transform (`R`), in the order sent.
+    #[test]
+    fn a_strike_names_several_bodies() {
+        let targets = format!(
+            "3 2 A {} 1000 R 500 600 -700 0 0 0 10000 1001 R -5 0 5 7071 0 0 7071",
+            words(&pose_ints())
+        );
+        let ClientMsg::Strike(req) = parse(&line(HEAD, "2", &two(), &targets)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            req.targets,
+            vec![
+                Target {
+                    body: 2,
+                    at: Placement::Posed(the_pose())
+                },
+                Target {
+                    body: 1000,
+                    at: Placement::Rigid([500, 600, -700, 0, 0, 0, 10000])
+                },
+                Target {
+                    body: 1001,
+                    at: Placement::Rigid([-5, 0, 5, 7071, 0, 0, 7071])
+                },
+            ]
+        );
+        // the most: eight posed bodies and the most samples
+        let eight: Vec<String> = (2..10)
+            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .collect();
+        let most = line(
+            HEAD,
+            "64",
+            &vec![[-99999; 6]; MAX_SAMPLES],
+            &format!("8 {}", eight.join(" ")),
+        );
+        assert!(most.len() <= MAX_STRIKE_BYTES);
+        let ClientMsg::Strike(req) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(req.targets.len(), MAX_TARGETS);
+    }
+
+    /// The span is the time the samples cover, held to 1..=2000 ms.
+    #[test]
+    fn the_span_is_clamped() {
+        for (sent, want) in [(400, 400), (0, 1), (-5, 1), (2000, 2000), (99999, 2000)] {
+            let head = format!("strike 1 broadsword heavy slash 0 0 {sent}");
+            let ClientMsg::Strike(req) = parse(&line(&head, "2", &two(), &clone_target())).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(req.span_ms, want, "{sent}");
+        }
+    }
+
     /// The charge is read as sent; `strike::apply` clamps it into 0..=1000.
     #[test]
     fn a_strike_carries_its_charge() {
         for charge in [0, 1000, -3, 5000] {
-            let head = format!("strike 1 2 broadsword heavy slash 2500 {charge}");
-            let ClientMsg::Strike(req) = parse(&line(&head, &pose_ints(), "2", &two())).unwrap()
+            let head = format!("strike 1 broadsword heavy slash 2500 {charge} 400");
+            let ClientMsg::Strike(req) = parse(&line(&head, "2", &two(), &clone_target())).unwrap()
             else {
                 panic!()
             };
@@ -333,94 +452,131 @@ mod tests {
         }
     }
 
-    /// A line in the format before charge (no charge after the speed) is
-    /// refused as malformed, as every other strike line that is not in
-    /// the format is: its words no longer add up.
+    /// A line in the format before this one (a target after the attacker,
+    /// one 40-integer pose before the path, no span, no target list) is
+    /// refused as malformed, as every other strike line that is not in the
+    /// format is: its words no longer add up.
     #[test]
-    fn a_strike_without_its_charge_is_refused() {
-        let old = "strike 1 2 broadsword heavy slash 2500";
+    fn a_strike_in_the_old_format_is_refused() {
+        let old = |n: usize| {
+            let mut w = vec!["strike 1 2 broadsword heavy slash 2500 0".to_string()];
+            w.extend(std::iter::repeat_n("0".to_string(), 40));
+            w.push(n.to_string());
+            w.extend(std::iter::repeat_n("7".to_string(), 6 * n));
+            w.join(" ")
+        };
         for n in [2, 3, MAX_SAMPLES] {
-            let samples = vec![[7; 6]; n];
-            let err = parse(&line(old, &pose_ints(), &n.to_string(), &samples)).unwrap_err();
+            let err = parse(&old(n)).unwrap_err();
             assert!(err.len() < 200, "{err}");
         }
-        let beyond = "strike 1 2 broadsword heavy slash 2500 3000000000";
-        assert!(parse(&line(beyond, &pose_ints(), "2", &two())).is_err());
+        let beyond = "strike 1 broadsword heavy slash 2500 3000000000 400";
+        assert!(parse(&line(beyond, "2", &two(), &clone_target())).is_err());
     }
 
     #[test]
     fn rejects_malformed_strike_lines() {
-        let pose = pose_ints();
+        let pose = words(&pose_ints());
+        let ok = |targets: &str| line(HEAD, "2", &two(), targets);
+        let short_pose = words(&pose_ints()[..41]);
         let mut bad = vec![
-            ("too few ints", line(HEAD, &pose[..39], "2", &two())),
-            ("no samples at all", line(HEAD, &pose, "", &[])),
+            ("too few pose ints", ok(&format!("1 2 A {short_pose}"))),
+            ("no samples at all", line(HEAD, "", &[], "")),
+            ("non-integer", ok(&clone_target()).replace("1200", "12.5")),
+            ("NaN", ok(&clone_target()).replace("1200", "NaN")),
+            ("n not matching", line(HEAD, "3", &two(), &clone_target())),
+            ("n short", line(HEAD, "1", &two(), &clone_target())),
+            ("n = 0", line(HEAD, "0", &[], &clone_target())),
+            ("n = 1", line(HEAD, "1", &two()[..1], &clone_target())),
             (
-                "non-integer",
-                line(HEAD, &pose, "2", &two()).replace("1200", "12.5"),
+                "n = 65",
+                line(HEAD, "65", &vec![[0; 6]; 65], &clone_target()),
             ),
-            ("NaN", line(HEAD, &pose, "2", &two()).replace("1200", "NaN")),
-            ("n not matching", line(HEAD, &pose, "3", &two())),
-            ("n short", line(HEAD, &pose, "1", &two())),
-            ("n = 0", line(HEAD, &pose, "0", &[])),
-            ("n = 1", line(HEAD, &pose, "1", &two()[..1])),
-            ("n = 65", line(HEAD, &pose, "65", &vec![[0; 6]; 65])),
-            ("n huge", line(HEAD, &pose, "4000000000", &two())),
-            ("n negative", line(HEAD, &pose, "-2", &two())),
+            ("n huge", line(HEAD, "4000000000", &two(), &clone_target())),
+            ("n negative", line(HEAD, "-2", &two(), &clone_target())),
             (
                 "sample beyond i32",
-                line(HEAD, &pose, "2", &two()).replace("1200", "3000000000"),
+                ok(&clone_target()).replace("1200", "3000000000"),
             ),
             (
                 "pose beyond i32",
-                line(HEAD, &pose, "2", &two()).replace("4500", "3000000000"),
+                ok(&clone_target()).replace("4500", "3000000000"),
             ),
+            ("lift beyond", ok(&clone_target()).replace("-40", "-2001")),
+            ("no targets", ok("")),
+            ("k = 0", ok("0")),
             (
-                "lift beyond",
-                line(HEAD, &pose, "2", &two()).replace("-40", "-2001"),
+                "k = 9",
+                ok(&format!("9 {}", vec![format!("2 A {pose}"); 9].join(" "))),
             ),
+            ("k huge", ok("99999999999999999999")),
+            ("k negative", ok("-1 2 A")),
+            ("k more than given", ok(&format!("2 2 A {pose}"))),
+            (
+                "k fewer than given",
+                ok(&format!("1 2 A {pose} 3 A {pose}")),
+            ),
+            ("bad tag", ok(&format!("1 2 B {pose}"))),
+            ("no tag", ok(&format!("1 2 {pose}"))),
+            ("bad target", ok(&format!("1 x A {pose}"))),
+            ("short transform", ok("1 1000 R 1 2 3 0 0 0")),
+            ("zero quaternion", ok("1 1000 R 1 2 3 0 0 0 0")),
+            (
+                "transform beyond i32",
+                ok("1 1000 R 3000000000 0 0 0 0 0 1"),
+            ),
+            ("piece too far", ok("1 1000 R 200000 0 0 0 0 0 1")),
             (
                 "bad body",
                 line(
-                    "strike x 2 broadsword heavy backhand 0 0",
-                    &pose,
+                    "strike x broadsword heavy backhand 0 0 400",
                     "2",
                     &two(),
+                    &clone_target(),
                 ),
             ),
             (
                 "bad speed",
                 line(
-                    "strike 1 2 broadsword heavy backhand fast 0",
-                    &pose,
+                    "strike 1 broadsword heavy backhand fast 0 400",
                     "2",
                     &two(),
+                    &clone_target(),
                 ),
             ),
             (
                 "bad charge",
                 line(
-                    "strike 1 2 broadsword heavy backhand 0 full",
-                    &pose,
+                    "strike 1 broadsword heavy backhand 0 full 400",
                     "2",
                     &two(),
+                    &clone_target(),
+                ),
+            ),
+            (
+                "bad span",
+                line(
+                    "strike 1 broadsword heavy backhand 0 0 soon",
+                    "2",
+                    &two(),
+                    &clone_target(),
                 ),
             ),
             (
                 "bad name",
                 line(
-                    "strike 1 2 broad/sword heavy backhand 0 0",
-                    &pose,
+                    "strike 1 broad/sword heavy backhand 0 0 400",
                     "2",
                     &two(),
+                    &clone_target(),
                 ),
             ),
             (
                 "long name",
                 line(
-                    &format!("strike 1 2 {} heavy a 0 0", "w".repeat(33)),
-                    &pose,
+                    &format!("strike 1 {} heavy a 0 0 400", "w".repeat(33)),
                     "2",
                     &two(),
+                    &clone_target(),
                 ),
             ),
             ("garbage", "strike banana".into()),
@@ -428,10 +584,7 @@ mod tests {
             ("reset with args", "reset now".into()),
             ("far too long", format!("{HEAD} {}", "1 ".repeat(100_000))),
         ];
-        bad.push((
-            "trailing word",
-            format!("{} 9", line(HEAD, &pose, "2", &two())),
-        ));
+        bad.push(("trailing word", format!("{} 9", ok(&clone_target()))));
         for (name, text) in bad {
             let err = parse(&text).expect_err(&format!("{name}: {text:.80}"));
             assert!(err.len() < 200, "{name}: a long error: {err:.300}");

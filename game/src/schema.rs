@@ -131,11 +131,13 @@ pub struct Attack {
 }
 
 /// One resolved strike. `stopped_pm` is -1 when the blade was not stopped,
-/// else the fraction of the path at which it stopped, per mille.
+/// else the fraction of the path at which it stopped, per mille. `targets`
+/// are the bodies it named, in the order sent; `removed` and `crushed` are
+/// totals over all of them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Strike {
     pub attacker: BodyId,
-    pub target: BodyId,
+    pub targets: Vec<BodyId>,
     pub weapon: String,
     pub attack: String,
     pub variant: String,
@@ -332,7 +334,7 @@ pub const SCHEMA_VERSION: u64 = 2;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 11;
+pub const FORMAT_VERSION: u64 = 12;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
@@ -721,8 +723,12 @@ mod tests {
         let (live, _) = open_store(&store, 1234).unwrap();
         crate::bodies::ensure_spawned(&live).unwrap();
         std::fs::remove_file(marker_path(&store)).unwrap();
-        for marker in [None, Some("9"), Some("11")] {
-            if let Some(text) = marker {
+        for marker in [
+            None,
+            Some("9".to_string()),
+            Some(FORMAT_VERSION.to_string()),
+        ] {
+            if let Some(text) = &marker {
                 std::fs::write(marker_path(&store), text).unwrap();
             }
             let err = open_store(&store, 99).err().expect("refused");
@@ -780,7 +786,7 @@ mod tests {
         db.close().unwrap();
         assert_eq!(inode(), first, "the same marker: left alone");
         // the same format, written differently: rewritten as the code writes it
-        std::fs::write(marker_path(&store), " 11 ").unwrap();
+        std::fs::write(marker_path(&store), format!(" {FORMAT_VERSION} ")).unwrap();
         let (db, moved) = open_store(&store, 1234).unwrap();
         db.close().unwrap();
         assert!(moved.is_none());

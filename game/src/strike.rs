@@ -166,18 +166,28 @@ pub enum Effect {
 
 /// What a blade did, in the order it met the voxels. `momentum` is the
 /// starting momentum and `left` what remained at the end (truncated to
-/// whole units, never negative); `stopped_pm` is −1 when the edge was never
-/// stopped, else where along the path it stopped, per mille of path time;
-/// `met` counts the voxels the blade met before its momentum fell below the
-/// floor.
+/// whole units, never negative), `left_pm` the same in thousandths;
+/// `stopped_pm` is −1 when the edge was never stopped, else where along the
+/// path it stopped, per mille of path time; `met` counts the voxels the
+/// blade met before its momentum fell below the floor.
+///
+/// `per_body` has one entry per body the blade met (a voxel handled while
+/// momentum ≥ floor), in the order it first met them: the body, the
+/// momentum left (thousandths, never negative) just after the last of its
+/// voxels was handled, and whether the edge stopped on one of its voxels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub effects: Vec<(VoxelKey, Effect)>,
     pub momentum: i32,
     pub left: i32,
+    pub left_pm: i64,
     pub stopped_pm: i32,
     pub met: u32,
+    pub per_body: Vec<(BodyId, i64, bool)>,
 }
+
+/// One body's voxels as placed for a strike, and the bones that carry them.
+pub type Group<'a> = (&'a [Placed], &'a Bones);
 
 /// Carve `placed` along `path`. Pure and deterministic: momentum is kept
 /// in integer thousandths; only distances are floats.
@@ -235,13 +245,21 @@ pub fn resolve(
     charge_pm: i32,
     knobs: &Knobs,
 ) -> Outcome {
-    carve(
-        placed, bones, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs,
+    resolve_bodies(
+        &[(placed, bones)],
+        path,
+        weapon,
+        attack,
+        materials,
+        speed_mm_s,
+        roll_pm,
+        charge_pm,
+        knobs,
     )
-    .0
 }
 
 /// [`resolve`], also returning the momentum left at the end, thousandths.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn carve(
     placed: &[Placed],
@@ -255,6 +273,38 @@ fn carve(
     charge_pm: i32,
     knobs: &Knobs,
 ) -> (Outcome, i64) {
+    let o = resolve_bodies(
+        &[(placed, bones)],
+        path,
+        weapon,
+        attack,
+        materials,
+        speed_mm_s,
+        roll_pm,
+        charge_pm,
+        knobs,
+    );
+    let left = o.left_pm;
+    (o, left)
+}
+
+/// [`resolve`] over several bodies at once, each placed with its own bones:
+/// their voxels are carved as one set, in the order the blade meets them
+/// (instant, distance, then `VoxelKey`, which starts with the body), so the
+/// momentum one body leaves is what the next one meets. With one body it
+/// is [`resolve`].
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_bodies(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    attack: &Attack,
+    materials: &dyn Fn(Tissue) -> Material,
+    speed_mm_s: i32,
+    roll_pm: i32,
+    charge_pm: i32,
+    knobs: &Knobs,
+) -> Outcome {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
     debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
@@ -271,67 +321,84 @@ fn carve(
         effects: Vec::new(),
         momentum: units(start),
         left: units(start.max(0)),
+        left_pm: start.max(0),
         stopped_pm: -1,
         met: 0,
+        per_body: Vec::new(),
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
-        return (outcome, start.max(0));
+        return outcome;
     }
 
-    let (met, times_pm, steps) = meetings(placed, bones, path, weapon);
+    let (met, times_pm, steps) = meetings_in(groups, path, weapon);
+    // each group's entry in `outcome.per_body`, once it is met
+    let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels first met within
     // the same whole voxel of blade travel (single instants are half a
     // voxel or less apart and split rows unevenly)
     let mut width = vec![0i64; steps.last().map_or(0, |s| s + 1)];
-    for &(instant, _) in &met {
+    for &(instant, _, _) in &met {
         width[steps[instant]] += 1;
     }
     let spread_pm = 1000 + 10 * i64::from(weapon.contact_area);
     let edged = weapon.contact != Contact::Blunt;
     let mut m = start;
     let mut stopped = false;
-    for (instant, i) in met {
+    for (instant, g, i) in met {
         if m < knobs.floor {
             break;
         }
         outcome.met += 1;
-        let p = &placed[i];
+        let p = &groups[g].0[i];
+        let at = *slot[g].get_or_insert_with(|| {
+            outcome.per_body.push((p.key.body, 0, false));
+            outcome.per_body.len() - 1
+        });
         let mat = materials(p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
-        if edged && !stopped {
-            if m >= i64::from(mat.shear_y) * 1000 {
-                let engaged = width[steps[instant]] - 1;
-                let mut cost =
-                    i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged) / 1000;
+        let cut = 'voxel: {
+            if edged && !stopped {
+                if m >= i64::from(mat.shear_y) * 1000 {
+                    let engaged = width[steps[instant]] - 1;
+                    let mut cost =
+                        i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged)
+                            / 1000;
+                    if crushed {
+                        cost /= 2;
+                    }
+                    m -= cost;
+                    outcome.effects.push((p.key.clone(), Effect::Removed));
+                    break 'voxel true;
+                }
+                stopped = true;
+                outcome.stopped_pm = times_pm[instant];
+                outcome.per_body[at].2 = true;
+            }
+            false
+        };
+        if !cut {
+            let keep = i64::from(1000 - mat.absorb_pm);
+            if m >= i64::from(mat.impact_y) * spread_pm {
+                if !crushed {
+                    outcome.effects.push((p.key.clone(), Effect::Crushed));
+                }
+                let mut cost = i64::from(mat.impact_f) * knobs.crush_cost;
                 if crushed {
                     cost /= 2;
                 }
                 m -= cost;
-                outcome.effects.push((p.key.clone(), Effect::Removed));
-                continue;
+                m = m * keep / 1000;
+            } else {
+                m = m * 150 * keep / 1_000_000;
             }
-            stopped = true;
-            outcome.stopped_pm = times_pm[instant];
         }
-        let keep = i64::from(1000 - mat.absorb_pm);
-        if m >= i64::from(mat.impact_y) * spread_pm {
-            if !crushed {
-                outcome.effects.push((p.key.clone(), Effect::Crushed));
-            }
-            let mut cost = i64::from(mat.impact_f) * knobs.crush_cost;
-            if crushed {
-                cost /= 2;
-            }
-            m -= cost;
-            m = m * keep / 1000;
-        } else {
-            m = m * 150 * keep / 1_000_000;
-        }
+        outcome.per_body[at].1 = m.max(0);
     }
     let left = m.max(0);
     outcome.left = units(left);
-    (outcome, left)
+    outcome.left_pm = left;
+    outcome
 }
 
 /// Thousandths to whole units, saturating.
@@ -355,12 +422,29 @@ fn units(thousandths: i64) -> i32 {
 /// a dense grid of the bone's voxels, walked one voxel of blade length at
 /// a time, so the work follows the blade's length inside each bone, not
 /// the body's size.
+#[cfg(test)]
 fn meetings(
     placed: &[Placed],
     bones: &Bones,
     path: &[Sample],
     weapon: &Weapon,
 ) -> (Vec<(usize, usize)>, Vec<i32>, Vec<usize>) {
+    let (met, times_pm, steps) = meetings_in(&[(placed, bones)], path, weapon);
+    let met = met
+        .into_iter()
+        .map(|(instant, _, i)| (instant, i))
+        .collect();
+    (met, times_pm, steps)
+}
+
+/// [`meetings`] over several groups, each a body's voxels with its own
+/// bones: (instant, group, index into the group's voxels), in the order
+/// the blade meets them over all the groups (instant, distance, key).
+fn meetings_in(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+) -> (Vec<(usize, usize, usize)>, Vec<i32>, Vec<usize>) {
     let v = |a: [f32; 3]| a.map(f64::from);
     let intervals = (path.len() - 1) as i64;
     // the blade at every instant, and when that instant is
@@ -383,69 +467,74 @@ fn meetings(
         travelled += travel;
     }
 
-    let grids = BoneGrid::all(placed);
     let size = f64::from(VOXEL_MM);
     let grow = size / 2.0 + f64::from(weapon.half_thickness_mm.max(0));
-    // the first instant each voxel is met, and its centre's squared
-    // distance to the blade then
-    let mut first: Vec<Option<(usize, f64)>> = vec![None; placed.len()];
-    for (instant, &(a, b)) in blades.iter().enumerate() {
-        for (bone, grid) in grids.iter().enumerate() {
-            let Some(grid) = grid else { continue };
-            let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
-            // every cube of this bone lies in this box, grown
-            let lo = grid.lo.map(|c| f64::from(c) * size - grow);
-            let hi =
-                [0, 1, 2].map(|i| f64::from(grid.lo[i] + grid.dim[i] as i32 - 1) * size + grow);
-            let Some((t0, t1)) = clip_segment(la, lb, lo, hi) else {
-                continue;
-            };
-            let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
-            let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
-            let pieces = ((len / size).ceil() as usize).max(1);
-            for k in 0..pieces {
-                let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
-                let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
-                // the cells whose grown cube meets this piece's box
-                let range = |i: usize| {
-                    let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
-                    let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
-                    from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+    // per group, the first instant each voxel is met, and its centre's
+    // squared distance to the blade then
+    let mut met: Vec<(usize, f64, usize, usize)> = Vec::new();
+    for (g, &(placed, bones)) in groups.iter().enumerate() {
+        let grids = BoneGrid::all(placed);
+        let mut first: Vec<Option<(usize, f64)>> = vec![None; placed.len()];
+        for (instant, &(a, b)) in blades.iter().enumerate() {
+            for (bone, grid) in grids.iter().enumerate() {
+                let Some(grid) = grid else { continue };
+                let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
+                // every cube of this bone lies in this box, grown
+                let lo = grid.lo.map(|c| f64::from(c) * size - grow);
+                let hi =
+                    [0, 1, 2].map(|i| f64::from(grid.lo[i] + grid.dim[i] as i32 - 1) * size + grow);
+                let Some((t0, t1)) = clip_segment(la, lb, lo, hi) else {
+                    continue;
                 };
-                for x in range(0) {
-                    for y in range(1) {
-                        for z in range(2) {
-                            let Some(i) = grid.at([x, y, z]) else {
-                                continue;
-                            };
-                            if first[i].is_some() {
-                                continue;
-                            }
-                            let c = [x, y, z].map(|c| f64::from(c) * size);
-                            let lo = c.map(|c| c - grow);
-                            let hi = c.map(|c| c + grow);
-                            if clip_segment(la, lb, lo, hi).is_some() {
-                                first[i] = Some((instant, distance2(c, la, lb)));
+                let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
+                let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
+                let pieces = ((len / size).ceil() as usize).max(1);
+                for k in 0..pieces {
+                    let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
+                    let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
+                    // the cells whose grown cube meets this piece's box
+                    let range = |i: usize| {
+                        let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
+                        let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
+                        from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+                    };
+                    for x in range(0) {
+                        for y in range(1) {
+                            for z in range(2) {
+                                let Some(i) = grid.at([x, y, z]) else {
+                                    continue;
+                                };
+                                if first[i].is_some() {
+                                    continue;
+                                }
+                                let c = [x, y, z].map(|c| f64::from(c) * size);
+                                let lo = c.map(|c| c - grow);
+                                let hi = c.map(|c| c + grow);
+                                if clip_segment(la, lb, lo, hi).is_some() {
+                                    first[i] = Some((instant, distance2(c, la, lb)));
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        met.extend(
+            first
+                .iter()
+                .enumerate()
+                .filter_map(|(i, f)| f.map(|(instant, d2)| (instant, d2, g, i))),
+        );
     }
-    let mut met: Vec<(usize, f64, usize)> = first
-        .iter()
-        .enumerate()
-        .filter_map(|(i, f)| f.map(|(instant, d2)| (instant, d2, i)))
-        .collect();
+    let key = |g: usize, i: usize| &groups[g].0[i].key;
     met.sort_by(|x, y| {
         x.0.cmp(&y.0)
             .then(x.1.total_cmp(&y.1))
-            .then_with(|| placed[x.2].key.cmp(&placed[y.2].key))
+            .then_with(|| key(x.2, x.3).cmp(key(y.2, y.3)))
     });
     let met = met
         .into_iter()
-        .map(|(instant, _, i)| (instant, i))
+        .map(|(instant, _, g, i)| (instant, g, i))
         .collect();
     (met, times_pm, steps)
 }
@@ -543,12 +632,12 @@ fn clip_segment(a: V3, b: V3, lo: V3, hi: V3) -> Option<(f64, f64)> {
     Some((t0, t1))
 }
 
-/// One strike as a browser sends it: who hits whom with what, the target's
-/// pose at the moment of contact and the blade's remaining path.
+/// One strike as a browser sends it: who hits with what, the blade's
+/// remaining path, and every body the blade may cross with where each was
+/// at the moment of contact.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub attacker: BodyId,
-    pub target: BodyId,
     pub weapon: String,
     pub attack: String,
     pub variant: String,
@@ -556,9 +645,33 @@ pub struct Request {
     /// How long the attack was held past its windup, per mille of a full
     /// charge, as the browser claims it (see [`apply`]).
     pub charge_pm: i32,
-    pub pose: Pose,
+    /// The time the path's samples cover, ms (1..=`MAX_SPAN_MS`).
+    pub span_ms: i32,
     pub path: Vec<Sample>,
+    /// 1..=`MAX_TARGETS` bodies, each named once.
+    pub targets: Vec<Target>,
 }
+
+/// A body a strike may cross, and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub body: BodyId,
+    pub at: Placement,
+}
+
+/// Where a target is: an articulated body by its pose, or a piece by its
+/// rigid transform (position mm, quaternion × 10000; see
+/// [`pose::place_piece`]), its frozen pose being the one the server keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Placement {
+    Posed(Pose),
+    Rigid([i32; 7]),
+}
+
+/// The most bodies one strike may name.
+pub const MAX_TARGETS: usize = 8;
+/// The longest time a strike's path may cover, ms.
+pub const MAX_SPAN_MS: i32 = 2000;
 
 /// What [`apply`] did. `id` is the raw id of the `strikes` row; `momentum`
 /// the starting momentum and `absorbed` how much of it the body took.
@@ -612,17 +725,24 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
     Err(fold3::Error::reject(Refused(why)))
 }
 
-/// Resolve one strike and commit it in one transaction: place the target's
-/// voxels from the (clamped) pose, carve them along the path, remove and
-/// crush what the blade did, recompute the target's signal and record a
-/// `strikes` row. The capability views follow in the same commit.
+/// Resolve one strike and commit it in one transaction: place every
+/// target's voxels (an articulated body from its clamped pose, a piece
+/// from its kept frozen pose moved by the sent transform), carve them
+/// together along the path in the order the blade meets them, remove and
+/// crush what the blade did, recompute the signal of every struck body
+/// that keeps signal rows and record a `strikes` row. The capability views
+/// follow in the same commit.
 ///
-/// Refused, with nothing written, when: attacker or target is not a body,
-/// or they are the same; a name is not [`valid_name`]; the weapon or attack
-/// row is missing; the pose fails [`pose::check`]; the path has fewer than
-/// 2 or more than `MAX_SAMPLES` samples, or a blade end that is not finite
-/// or is more than `MAX_REACH_MM` from the origin; a tissue of the target
-/// has no material row; or the attacker's cadence forbids it (see [`ready_at`]).
+/// Refused, with nothing written, when: the attacker or a target is not a
+/// body, the attacker is a target, or a body is named twice; there are no
+/// targets or more than `MAX_TARGETS`; a `Rigid` target is not a piece, a
+/// `Posed` one is, or a piece's kept pose cannot be read; a quaternion is
+/// zero or a piece's position is beyond `pose::MAX_POS_MM`; a name is not
+/// [`valid_name`]; the weapon or attack row is missing; a pose fails
+/// [`pose::check`]; the path has fewer than 2 or more than `MAX_SAMPLES`
+/// samples, or a blade end that is not finite or is more than
+/// `MAX_REACH_MM` from the origin; a tissue of a target has no material
+/// row; or the attacker's cadence forbids it (see [`ready_at`]).
 /// `roll_pm` is clamped into 850..=1150.
 ///
 /// The claimed charge is clamped into 0..=1000, then to what the time
@@ -633,13 +753,53 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// clamped, not refused.
 pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result<Struck, String> {
     check(req)?;
-    let pose = req.pose.clamped();
     let roll_pm = roll_pm.clamp(850, 1150);
     db.write(|tx| {
         let r = tx.read();
-        for body in [req.attacker, req.target] {
-            if !r.bodies.contains(&body)? {
-                return refuse(format!("there is no body {body}"));
+        if !r.bodies.contains(&req.attacker)? {
+            return refuse(format!("there is no body {}", req.attacker));
+        }
+        // each target's voxels and bones
+        let mut placed_bodies: Vec<(BodyId, Vec<Placed>, Bones)> = Vec::new();
+        for t in &req.targets {
+            let piece = r.pieces.get(&t.body)?;
+            match (&t.at, piece) {
+                (Placement::Posed(pose), None) => {
+                    if !r.bodies.contains(&t.body)? {
+                        return refuse(format!("there is no body {}", t.body));
+                    }
+                    let pose = pose.clamped();
+                    placed_bodies.push((
+                        t.body,
+                        pose::place(&r, t.body, &pose)?,
+                        rig::matrices(&pose),
+                    ));
+                }
+                (Placement::Posed(_), Some(_)) => {
+                    return refuse(format!("body {} is a piece: send its transform", t.body));
+                }
+                (Placement::Rigid(_), None) => {
+                    let what = if r.bodies.contains(&t.body)? {
+                        "is not a piece"
+                    } else {
+                        "does not exist"
+                    };
+                    return refuse(format!("body {} {what}", t.body));
+                }
+                (Placement::Rigid(at), Some(row)) => {
+                    let Some(frozen) = Pose::from_ints(&row.frozen) else {
+                        return refuse(format!("piece {} has no usable pose", t.body));
+                    };
+                    let frozen = frozen.clamped();
+                    let Some(bones) = pose::piece_bones(&frozen, *at) else {
+                        return refuse(format!("piece {}: the quaternion is zero", t.body));
+                    };
+                    placed_bodies.push((
+                        t.body,
+                        pose::place_piece(&r, t.body, &frozen, *at)?,
+                        bones,
+                    ));
+                }
             }
         }
         let Some(weapon) = r.weapons.get(&req.weapon)? else {
@@ -661,17 +821,19 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             r.materials.iter().collect::<fold3::Result<_>>()?;
         let knobs = knobs_in(&r)?;
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
-        let placed = pose::place(&r, req.target, &pose)?;
-        let bones = rig::matrices(&pose);
-        if let Some(p) = placed
+        if let Some(p) = placed_bodies
             .iter()
+            .flat_map(|(_, placed, _)| placed)
             .find(|p| !materials.contains_key(&p.row.tissue))
         {
             return refuse(format!("there is no material for {:?}", p.row.tissue));
         }
-        let outcome = resolve(
-            &placed,
-            &bones,
+        let groups: Vec<Group<'_>> = placed_bodies
+            .iter()
+            .map(|(_, placed, bones)| (placed.as_slice(), bones))
+            .collect();
+        let outcome = resolve_bodies(
+            &groups,
             &req.path,
             &weapon,
             &attack,
@@ -681,15 +843,24 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             charge_pm,
             &knobs,
         );
-        // the target as committed before this strike, for its signal
-        let cells = if outcome.effects.is_empty() {
-            None
-        } else {
-            Some(body_cells(&r, req.target)?)
-        };
-
         let effects: HashMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
+        // each struck body as committed before this strike, for its signal
+        // (only a body that keeps signal rows has its signal recomputed)
+        let mut struck_cells = Vec::new();
+        for (body, _, _) in &placed_bodies {
+            if outcome.effects.iter().any(|(k, _)| k.body == *body)
+                && r.signal.get(&(*body, 0))?.is_some()
+            {
+                struck_cells.push((*body, body_cells(&r, *body)?));
+            }
+        }
+        let rows: HashMap<&VoxelKey, &VoxelRow> = placed_bodies
+            .iter()
+            .flat_map(|(_, placed, _)| placed)
+            .map(|p| (&p.key, &p.row))
+            .collect();
+
         let (mut removed, mut crushed) = (0u32, 0u32);
         for (key, effect) in &outcome.effects {
             match effect {
@@ -698,19 +869,16 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     removed += 1;
                 }
                 Effect::Crushed => {
-                    let at = placed
-                        .binary_search_by(|p| p.key.cmp(key))
-                        .expect("an effect is on a placed voxel");
                     let row = VoxelRow {
                         state: VoxelState::Crushed,
-                        ..placed[at].row.clone()
+                        ..rows[key].clone()
                     };
                     tx.voxels.upsert(key.clone(), row)?;
                     crushed += 1;
                 }
             }
         }
-        if let Some(mut cells) = cells {
+        for (body, mut cells) in struck_cells {
             cells.retain_mut(|(k, v, _)| match effects.get(k) {
                 Some(Effect::Removed) => false,
                 Some(Effect::Crushed) => {
@@ -719,11 +887,11 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 }
                 None => true,
             });
-            write_signal(tx, req.target, signal_of(&cells))?;
+            write_signal(tx, body, signal_of(&cells))?;
         }
         let id = tx.strikes.push(Strike {
             attacker: req.attacker,
-            target: req.target,
+            targets: req.targets.iter().map(|t| t.body).collect(),
             weapon: req.weapon.clone(),
             attack: req.attack.clone(),
             variant: req.variant.clone(),
@@ -753,15 +921,29 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
 
 /// The checks on a request that need no database.
 fn check(req: &Request) -> Result<(), String> {
-    if req.attacker == req.target {
-        return Err(format!("body {} cannot strike itself", req.attacker));
+    if !(1..=MAX_TARGETS).contains(&req.targets.len()) {
+        return Err(format!(
+            "a strike names 1..={MAX_TARGETS} bodies, not {}",
+            req.targets.len()
+        ));
+    }
+    for (i, t) in req.targets.iter().enumerate() {
+        if t.body == req.attacker {
+            return Err(format!("body {} cannot strike itself", req.attacker));
+        }
+        if req.targets[..i].iter().any(|u| u.body == t.body) {
+            return Err(format!("body {} is named twice", t.body));
+        }
+        match &t.at {
+            Placement::Posed(pose) => pose::check(pose)?,
+            Placement::Rigid(at) => check_rigid(at)?,
+        }
     }
     for name in [&req.weapon, &req.attack, &req.variant] {
         if !valid_name(name) {
             return Err(format!("{:?} is not a valid name", clip(name)));
         }
     }
-    pose::check(&req.pose)?;
     if !(2..=MAX_SAMPLES).contains(&req.path.len()) {
         return Err(format!(
             "a path has 2..={MAX_SAMPLES} samples, not {}",
@@ -778,6 +960,23 @@ fn check(req: &Request) -> Result<(), String> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// A piece's transform: its position within `pose::MAX_POS_MM` of the
+/// origin on every axis and a quaternion that is not zero.
+pub fn check_rigid(at: &[i32; 7]) -> Result<(), String> {
+    for p in &at[..3] {
+        if u64::from(p.unsigned_abs()) > pose::MAX_POS_MM {
+            return Err(format!(
+                "piece position {p} mm is beyond {}",
+                pose::MAX_POS_MM
+            ));
+        }
+    }
+    if rig::rigid(*at).is_none() {
+        return Err("a piece's quaternion is zero".into());
     }
     Ok(())
 }
@@ -1694,6 +1893,133 @@ mod carve_tests {
         assert_eq!(o.met, 0);
         assert_eq!(o.stopped_pm, -1);
         assert_eq!(o.momentum, 500);
+    }
+
+    /// `limb(false)` as another body, carried by bones moved `dx` mm along x.
+    fn limb_of(body: BodyId) -> Vec<Placed> {
+        let mut out = limb(false);
+        for p in &mut out {
+            p.key.body = body;
+        }
+        out
+    }
+
+    fn moved(dx: f32) -> Bones {
+        let mut b = flat();
+        for m in &mut b {
+            m[12] += dx;
+        }
+        b
+    }
+
+    /// Two limbs in line along the blade's sweep: the momentum the first
+    /// leaves is what meets the second. With the first in the way the
+    /// second loses fewer voxels than alone, and less is left after the
+    /// second than after the first.
+    #[test]
+    fn momentum_carries_into_the_second_body() {
+        let arms = Arms::new();
+        let (a, b) = (limb_of(CLONE), limb_of(1000));
+        let (here, there) = (flat(), moved(200.0));
+        // slanted, the blade meets several rows of each limb at once
+        let mut path = sweep(MID_MM, -200.0, 400.0);
+        for s in &mut path {
+            s.base[1] += 200.0;
+            s.tip[1] -= 200.0;
+        }
+        let m = |t: Tissue| arms.materials[&t].clone();
+        let run = |groups: &[Group<'_>]| {
+            resolve_bodies(
+                groups,
+                &path,
+                &arms.sword,
+                &arms.heavy,
+                &m,
+                0,
+                1000,
+                0,
+                &arms.knobs,
+            )
+        };
+        let removed_from =
+            |o: &Outcome, body: BodyId| removed(o).iter().filter(|k| k.body == body).count();
+        let both = run(&[(&a, &here), (&b, &there)]);
+        let alone = run(&[(&b, &there)]);
+        let (first, second) = (removed_from(&both, CLONE), removed_from(&both, 1000));
+        println!(
+            "two limbs in line: the first loses {first}, the second {second} (alone {})",
+            removed_from(&alone, 1000)
+        );
+        assert!(first > 0);
+        assert!(second < removed_from(&alone, 1000), "{second}");
+        assert_eq!(both.per_body.len(), 2);
+        assert_eq!((both.per_body[0].0, both.per_body[1].0), (CLONE, 1000));
+        assert!(
+            both.per_body[1].1 < both.per_body[0].1,
+            "{:?}",
+            both.per_body
+        );
+        assert_eq!(both.left_pm, both.per_body[1].1);
+        assert_eq!(i64::from(both.left), both.left_pm / 1000);
+        // the order the bodies are given in does not matter, only the path
+        let swapped = run(&[(&b, &there), (&a, &here)]);
+        assert_eq!(swapped.effects, both.effects);
+        assert_eq!(swapped.per_body, both.per_body);
+        // one body through `resolve_bodies` is `resolve`
+        let one = resolve(
+            &a,
+            &here,
+            &path,
+            &arms.sword,
+            &arms.heavy,
+            &m,
+            0,
+            1000,
+            0,
+            &arms.knobs,
+        );
+        assert_eq!(one, run(&[(&a, &here)]));
+        assert_eq!(one.per_body.len(), 1);
+    }
+
+    /// `per_body` names only the bodies met, and says where the edge
+    /// stopped: a light cut stops at the first limb's bone.
+    #[test]
+    fn per_body_says_where_the_edge_stopped() {
+        let arms = Arms::new();
+        let (a, b) = (limb_of(CLONE), limb_of(1000));
+        let (here, there) = (flat(), moved(200.0));
+        let m = |t: Tissue| arms.materials[&t].clone();
+        let o = resolve_bodies(
+            &[(&a, &here), (&b, &there)],
+            &sweep(MID_MM, -200.0, 400.0),
+            &arms.sword,
+            &arms.light,
+            &m,
+            0,
+            1000,
+            0,
+            &arms.knobs,
+        );
+        assert!(o.stopped_pm >= 0, "{o:?}");
+        assert_eq!(o.per_body[0].0, CLONE);
+        assert!(o.per_body[0].2, "stopped in the first limb");
+        assert!(o.per_body.iter().skip(1).all(|e| !e.2));
+        // a body the blade never reaches is not listed
+        let far = moved(5000.0);
+        let o = resolve_bodies(
+            &[(&a, &here), (&b, &far)],
+            &sweep(MID_MM, -200.0, 400.0),
+            &arms.sword,
+            &arms.heavy,
+            &m,
+            0,
+            1000,
+            0,
+            &arms.knobs,
+        );
+        assert_eq!(o.per_body.len(), 1);
+        assert_eq!(o.per_body[0].0, CLONE);
     }
 
     #[test]
@@ -3115,14 +3441,29 @@ mod apply_tests {
     fn heavy(path: Vec<Sample>) -> Request {
         Request {
             attacker: PLAYER,
-            target: CLONE,
             weapon: "broadsword".into(),
             attack: "heavy".into(),
             variant: "sweep".into(),
             speed_mm_s: 0,
             charge_pm: 0,
-            pose: clone_pose(),
+            span_ms: 400,
             path,
+            targets: vec![posed(CLONE, clone_pose())],
+        }
+    }
+
+    fn posed(body: BodyId, pose: Pose) -> Target {
+        Target {
+            body,
+            at: Placement::Posed(pose),
+        }
+    }
+
+    /// The first target's pose (it must be posed).
+    fn pose_of(r: &mut Request) -> &mut Pose {
+        match &mut r.targets[0].at {
+            Placement::Posed(p) => p,
+            Placement::Rigid(_) => panic!("not posed"),
         }
     }
 
@@ -3195,7 +3536,10 @@ mod apply_tests {
         let rows = strikes(&db);
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
-        assert_eq!((row.attacker, row.target), (PLAYER, CLONE));
+        assert_eq!(
+            (row.attacker, row.targets.as_slice()),
+            (PLAYER, &[CLONE][..])
+        );
         assert_eq!(
             (row.weapon.as_str(), row.attack.as_str()),
             ("broadsword", "heavy")
@@ -3281,8 +3625,45 @@ mod apply_tests {
         };
         let cases: Vec<(&str, Request, u64)> = vec![
             ("unknown attacker", with(&|r| r.attacker = 99), later),
-            ("unknown target", with(&|r| r.target = 99), later),
-            ("attacker is target", with(&|r| r.target = PLAYER), later),
+            ("unknown target", with(&|r| r.targets[0].body = 99), later),
+            (
+                "attacker is target",
+                with(&|r| r.targets[0].body = PLAYER),
+                later,
+            ),
+            ("no targets", with(&|r| r.targets.clear()), later),
+            (
+                "nine targets",
+                with(&|r| {
+                    r.targets = (2..11).map(|b| posed(b, clone_pose())).collect();
+                }),
+                later,
+            ),
+            (
+                "a body named twice",
+                with(&|r| r.targets.push(posed(CLONE, clone_pose()))),
+                later,
+            ),
+            (
+                "rigid but not a piece",
+                with(&|r| r.targets[0].at = Placement::Rigid([0, 0, 0, 0, 0, 0, 10000])),
+                later,
+            ),
+            (
+                "rigid and unknown",
+                with(&|r| {
+                    r.targets[0] = Target {
+                        body: 5000,
+                        at: Placement::Rigid([0, 0, 0, 0, 0, 0, 10000]),
+                    }
+                }),
+                later,
+            ),
+            (
+                "zero quaternion",
+                with(&|r| r.targets[0].at = Placement::Rigid([0; 7])),
+                later,
+            ),
             (
                 "unknown weapon",
                 with(&|r| r.weapon = "spoon".into()),
@@ -3309,11 +3690,11 @@ mod apply_tests {
                 with(&|r| r.path[0] = at(200_000_000.0)),
                 later,
             ),
-            ("lift 2001", with(&|r| r.pose.lift_mm = 2001), later),
-            ("lift -2001", with(&|r| r.pose.lift_mm = -2001), later),
+            ("lift 2001", with(&|r| pose_of(r).lift_mm = 2001), later),
+            ("lift -2001", with(&|r| pose_of(r).lift_mm = -2001), later),
             (
                 "pose far away",
-                with(&|r| r.pose.pos_mm[0] = 200_000),
+                with(&|r| pose_of(r).pos_mm[0] = 200_000),
                 later,
             ),
             ("too soon", miss(), T0 + 300),
@@ -3335,6 +3716,188 @@ mod apply_tests {
         apply(&db, &miss(), later, 1000).unwrap();
     }
 
+    const PIECE: BodyId = 1000;
+
+    /// Make the clone's lower left arm a piece of its own, `PIECE`: its
+    /// voxels moved to that body, its pose the clone's (`frozen` ints) and
+    /// its transform `at`.
+    fn forearm_piece(db: &Db<Arena>, frozen: Vec<i32>, at: [i32; 7]) {
+        make_piece(db, frozen, at, false)
+    }
+
+    /// The same, the clone keeping its own forearm when `copy`.
+    fn make_piece(db: &Db<Arena>, frozen: Vec<i32>, at: [i32; 7], copy: bool) {
+        db.write(|tx| {
+            let r = tx.read();
+            let arm: Vec<(VoxelKey, VoxelRow)> = r
+                .voxels
+                .iter()
+                .collect::<fold3::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|(k, _)| k.body == CLONE && k.part == LOWER_LEFT_ARM)
+                .collect();
+            for (k, v) in arm {
+                if !copy {
+                    tx.voxels.remove(&k)?;
+                }
+                tx.voxels.upsert(VoxelKey { body: PIECE, ..k }, v)?;
+            }
+            tx.bodies.upsert(
+                PIECE,
+                schema::BodyRow {
+                    name: "piece".into(),
+                    root: LOWER_LEFT_ARM,
+                },
+            )?;
+            tx.pieces.upsert(
+                PIECE,
+                schema::PieceRow {
+                    kind: schema::Kind::Piece,
+                    origin: CLONE,
+                    born_ms: T0,
+                    item: String::new(),
+                    frozen: frozen.clone(),
+                    vel: [0; 6],
+                    at,
+                    rested: true,
+                },
+            )
+        })
+        .unwrap();
+    }
+
+    fn piece_voxels(db: &Db<Arena>) -> usize {
+        state(db)
+            .voxels
+            .iter()
+            .filter(|(k, _)| k.body == PIECE)
+            .count()
+    }
+
+    const STILL: [i32; 7] = [0, 0, 0, 0, 0, 0, 10000];
+
+    /// A piece is placed by the frozen pose the server keeps, moved by the
+    /// transform the strike sends: at the identity the forearm row's sweep
+    /// cuts it where it was on the clone; moved away, the same sweep misses
+    /// it; the sweep moved with it cuts the same voxels.
+    #[test]
+    fn a_piece_is_struck_where_its_transform_puts_it() {
+        let (row_y, path) = row_sweep(&arena(), &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        let rigid = |at: [i32; 7], path: Vec<Sample>| Request {
+            targets: vec![Target {
+                body: PIECE,
+                at: Placement::Rigid(at),
+            }],
+            ..heavy(path)
+        };
+        let gone = |db: &Db<Arena>| -> BTreeSet<VoxelKey> {
+            let have: BTreeSet<VoxelKey> = state(db).voxels.into_iter().map(|(k, _)| k).collect();
+            let all = arena();
+            forearm_piece(&all, clone_pose().ints(), STILL);
+            state(&all)
+                .voxels
+                .into_iter()
+                .map(|(k, _)| k)
+                .filter(|k| !have.contains(k))
+                .collect()
+        };
+
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let before = piece_voxels(&db);
+        let s = apply(&db, &rigid(STILL, path.clone()), T0, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        let cut = gone(&db);
+        assert!(
+            cut.iter().all(|k| k.body == PIECE && k.y == row_y),
+            "{cut:?}"
+        );
+        assert_eq!(piece_voxels(&db), before - s.removed as usize);
+        assert_eq!(strikes(&db)[0].targets, vec![PIECE]);
+
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let away = [3000, 0, 0, 0, 0, 0, 10000];
+        let s = apply(&db, &rigid(away, path.clone()), T0, 1000).unwrap();
+        assert_eq!((s.removed, s.crushed), (0, 0));
+
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let shifted: Vec<Sample> = path
+            .iter()
+            .map(|s| Sample {
+                base: [s.base[0] + 3000.0, s.base[1], s.base[2]],
+                tip: [s.tip[0] + 3000.0, s.tip[1], s.tip[2]],
+            })
+            .collect();
+        let s = apply(&db, &rigid(away, shifted), T0, 1000).unwrap();
+        assert_eq!(gone(&db), cut, "{s:?}");
+    }
+
+    /// A piece's kind of target must match: a piece named by a pose, or a
+    /// piece whose kept pose cannot be read, is refused; nothing written.
+    #[test]
+    fn a_piece_must_be_named_by_its_transform() {
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let before = state(&db);
+        let mut req = miss();
+        req.targets = vec![posed(PIECE, clone_pose())];
+        let err = apply(&db, &req, T0, 1000).unwrap_err();
+        assert!(err.contains("is a piece"), "{err}");
+        assert_eq!(state(&db), before);
+
+        let db = arena();
+        forearm_piece(&db, vec![1, 2, 3], STILL);
+        let before = state(&db);
+        req.targets = vec![Target {
+            body: PIECE,
+            at: Placement::Rigid(STILL),
+        }];
+        let err = apply(&db, &req, T0, 1000).unwrap_err();
+        assert!(err.contains("no usable pose"), "{err}");
+        assert_eq!(state(&db), before);
+    }
+
+    /// One strike through the clone and a piece beside it: both are cut in
+    /// one transaction, the totals are the sum, and the strike records both
+    /// bodies in the order sent.
+    #[test]
+    fn one_strike_cuts_a_body_and_a_piece() {
+        let probe = arena();
+        let (_, path) = row_sweep(&probe, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        // a copy of the forearm as a piece, 300 mm further out (the clone
+        // faces −z, so its left is −x), and the sweep lengthened to cross
+        // both
+        let db = arena();
+        make_piece(&db, clone_pose().ints(), [-300, 0, 0, 0, 0, 0, 10000], true);
+        let wide: Vec<Sample> = path
+            .iter()
+            .map(|s| Sample {
+                base: [s.base[0] + 50.0, s.base[1], s.base[2]],
+                tip: [s.tip[0] - 400.0, s.tip[1], s.tip[2]],
+            })
+            .collect();
+        let req = Request {
+            targets: vec![
+                posed(CLONE, clone_pose()),
+                Target {
+                    body: PIECE,
+                    at: Placement::Rigid([-300, 0, 0, 0, 0, 0, 10000]),
+                },
+            ],
+            ..heavy(wide)
+        };
+        let sub = db.read(|r| r.voxels.subscribe());
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let commit = sub.try_recv().unwrap().expect("one voxel commit");
+        assert!(sub.try_recv().unwrap().is_none());
+        let bodies: BTreeSet<BodyId> = commit.changes.iter().map(|(k, _)| k.body).collect();
+        assert_eq!(bodies, BTreeSet::from([CLONE, PIECE]));
+        assert_eq!(commit.changes.len(), (s.removed + s.crushed) as usize);
+        assert_eq!(strikes(&db)[0].targets, vec![CLONE, PIECE]);
+    }
+
     /// A strike arrives at contact, part-way through the active stage, so
     /// the next may come `recover` of the last attack plus `windup` of this
     /// one later: heavy after heavy 480 + 420 = 900 ms, light after heavy
@@ -3352,7 +3915,8 @@ mod apply_tests {
         apply(&db, &light, T0 + 900 + 660, 1000).unwrap();
         // the clone keeps its own cadence
         let mut back = miss();
-        (back.attacker, back.target) = (CLONE, PLAYER);
+        back.attacker = CLONE;
+        back.targets[0].body = PLAYER;
         apply(&db, &back, T0 + 900 + 661, 1000).unwrap();
         assert_eq!(strikes(&db).len(), 4);
     }
@@ -3404,7 +3968,7 @@ mod apply_tests {
             },
         ];
         let req = |pose: Pose| Request {
-            pose,
+            targets: vec![posed(CLONE, pose)],
             ..heavy(path.clone())
         };
         let sa = apply(&a, &req(wild), T0, 1000).unwrap();

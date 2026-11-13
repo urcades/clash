@@ -63,14 +63,20 @@ window.Pieces = (() => {
   }
 
   // The body angle set (degrees, lift in metres) and root of a frozen pose:
-  // pos mm x3, yaw mrad, lift mm, then the joints' centidegrees in
-  // Cut.JOINT_ORDER. Any ints after those are not a joint's (a later pose
-  // adds root tilt) and are ignored here.
+  // pos mm x3, yaw mrad, lift mm, pitch mrad, roll mrad, then the joints'
+  // centidegrees in Cut.JOINT_ORDER (42 ints). A pose shorter than that is
+  // one from before root tilt: no pitch or roll, the angles from the sixth
+  // int (40 ints).
+  const TILTED = 7 + 35;
   function pose(rig, frozen) {
     const a = window.Rig.zero(rig);
-    const root = { pos: [frozen[0] / 1000, frozen[1] / 1000, frozen[2] / 1000], yaw: frozen[3] / 1000 };
+    const tilted = frozen.length >= TILTED;
+    const root = {
+      pos: [frozen[0] / 1000, frozen[1] / 1000, frozen[2] / 1000], yaw: frozen[3] / 1000,
+      pitch: tilted ? frozen[5] / 1000 : 0, roll: tilted ? frozen[6] / 1000 : 0,
+    };
     a.lift = frozen[4] / 1000;
-    let at = 5;
+    let at = tilted ? 7 : 5;
     for (const [key, count] of window.Cut.JOINT_ORDER) {
       const v = a[key];
       for (let d = 0; d < count; d++, at++) if (v && d < v.length) v[d] = (frozen[at] || 0) / 100;

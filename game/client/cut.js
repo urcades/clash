@@ -171,36 +171,61 @@ window.Cut = (() => {
     const r = Math.round(x);
     return r === 0 ? 0 : r; // never "-0"
   };
-  // Radians to the same heading in (−π, π].
+  // Radians to the same turn in (−π, π].
   const wrapYaw = (a) => a - TWO_PI * Math.ceil((a - Math.PI) / TWO_PI);
 
-  // The `strike` line: `strike <attacker> <target> <weapon> <attack>
-  // <variant> <speed mm/s> <charge> <pose> <n> <samples>`. `ids` = {
-  // attacker, target }; `speed` in m/s (toward the target; never sent
-  // negative); `charge` 0..1 (how long the attack was held, Attack.charge),
-  // sent in thousandths, rounded and held to 0..1000; `targetPose` = { pos (metres), yaw (radians), angles (an angle set,
-  // degrees, with `lift` in metres) }: sent as position mm ×3, yaw mrad
-  // wrapped to (−π, π], lift mm, then every angle in JOINT_ORDER in
-  // centidegrees (a joint the angle set lacks is sent as 0; keys the server
-  // does not know are not sent). `samples` are blades (world metres), sent
-  // as base and tip in mm; more than 64 are thinned to 64 evenly spread
-  // ones, keeping the first and last. Throws on a non-finite number.
-  function request(ids, weaponId, kind, variant, speed, charge, targetPose, samples) {
-    const words = ["strike", int(ids.attacker, "attacker"), int(ids.target, "target"), weaponId, kind, variant,
-      Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge")))];
-    const { pos, yaw, angles } = targetPose;
-    for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
-    words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"));
-    for (const [key, count] of JOINT_ORDER) {
-      const v = angles[key];
-      for (let d = 0; d < count; d++) words.push(v && d < v.length ? int(v[d] * 100, `${key} angle`) : 0);
-    }
+  const MAX_TARGETS = 8, MAX_SPAN_MS = 2000;
+  // The `strike` line: `strike <attacker> <weapon> <attack> <variant>
+  // <speed mm/s> <charge> <span ms> <n> <samples> <k> <targets>`.
+  // `speed` in m/s (toward the target; never sent negative); `charge` 0..1
+  // (how long the attack was held, Attack.charge), sent in thousandths,
+  // rounded and held to 0..1000; `spanMs` the time the samples cover
+  // (contact to the end of the active stage), sent in whole ms held to
+  // 1..2000. `samples` are blades (world metres), sent as base and tip in
+  // mm; more than 64 are thinned to 64 evenly spread ones, keeping the first
+  // and last. `targets` (1..8) are the bodies the blade may cross, each
+  // either { body, pose } for an articulated body, sent `<body> A` and the
+  // 42 pose ints, or { body, at } for a piece, sent `<body> R` and its
+  // transform. A pose is { pos (metres), yaw, pitch?, roll? (radians, each
+  // wrapped to (−π, π]), angles (an angle set, degrees, with `lift` in
+  // metres) }: sent as position mm ×3, yaw mrad, lift mm, pitch mrad, roll
+  // mrad, then every angle in JOINT_ORDER in centidegrees (a joint the angle
+  // set lacks is sent as 0; keys the server does not know are not sent). A
+  // transform `at` is metres x y z then a quaternion x y z w (Pieces' `at`):
+  // sent as mm and the quaternion normalised, × 10000. Throws on a
+  // non-finite number, no targets or more than 8, or a zero quaternion.
+  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets) {
+    const words = ["strike", int(attacker, "attacker"), weaponId, kind, variant,
+      Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge"))),
+      Math.min(MAX_SPAN_MS, Math.max(1, int(spanMs, "span")))];
     let path = samples;
     if (path.length > MAX_SAMPLES) {
       path = Array.from({ length: MAX_SAMPLES }, (_, i) => samples[Math.round((i * (samples.length - 1)) / (MAX_SAMPLES - 1))]);
     }
     words.push(path.length);
     for (const s of path) for (const end of [s.base, s.tip]) for (let k = 0; k < 3; k++) words.push(int(end[k] * 1000, "blade"));
+    if (!(targets.length >= 1 && targets.length <= MAX_TARGETS)) throw new Error(`strike: ${targets.length} targets, not 1..${MAX_TARGETS}`);
+    words.push(targets.length);
+    for (const t of targets) {
+      words.push(int(t.body, "target"));
+      if (t.pose) {
+        const { pos, yaw, pitch, roll, angles } = t.pose;
+        words.push("A");
+        for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
+        words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"),
+          int(wrapYaw(pitch || 0) * 1000, "pitch"), int(wrapYaw(roll || 0) * 1000, "roll"));
+        for (const [key, count] of JOINT_ORDER) {
+          const v = angles[key];
+          for (let d = 0; d < count; d++) words.push(v && d < v.length ? int(v[d] * 100, `${key} angle`) : 0);
+        }
+      } else {
+        const at = t.at, q = at.slice(3, 7), len = Math.hypot(...q);
+        if (!(len > 0)) throw new Error(`strike: body ${t.body}: the quaternion is zero`);
+        words.push("R");
+        for (let k = 0; k < 3; k++) words.push(int(at[k] * 1000, "position"));
+        for (let k = 0; k < 4; k++) words.push(int((q[k] / len) * 10000, "quaternion"));
+      }
+    }
     return words.join(" ");
   }
 

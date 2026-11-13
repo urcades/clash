@@ -126,8 +126,8 @@ test("release_at_charge_c_quickens_the_active_stage_and_sends_c", () => {
       // let go, the blade sets off from the held pose
       assert.ok(dist(tipAt(s, at), before) < 0.03, `${what}: ${(dist(tipAt(s, at), before) * 1000).toFixed(1)} mm at release`);
       // and the strike says how charged it was, in thousandths
-      const line = Cut.request({ attacker: 1, target: 2 }, "broadsword", kind, variant, 0, Attack.charge(s, at + 50), pose, pathOf(s));
-      assert.equal(line.split(" ")[7], String(Math.round(charge * 1000)), what);
+      const line = Cut.request(1, "broadsword", kind, variant, 0, Attack.charge(s, at + 50), s.active, pathOf(s), [{ body: 2, pose }]);
+      assert.equal(line.split(" ")[6], String(Math.round(charge * 1000)), what);
     }
   }
 });

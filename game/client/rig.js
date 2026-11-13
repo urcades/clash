@@ -2,6 +2,9 @@
 // has +x the body's left and +z its front. Yaw follows movement.js: yaw 0
 // faces world -z, the body's front maps to [-sin yaw, 0, -cos yaw] and a
 // positive yaw turns left (the root is a rotation about +y of yaw + pi).
+// The root may also tilt: it is T(pos + lift) * Ry(yaw + pi) * Rx(pitch) *
+// Rz(roll), the pitch and roll (radians, 0 when absent) turning the body
+// about its own x, then its own z (game/src/rig.rs does the same).
 // Positive pitch looks up. `pos` is the body-frame origin, on the floor.
 //
 // Bones: one per anatomy part (same index), then one shin per leg (a virtual
@@ -144,8 +147,9 @@ window.Rig = (() => {
   }
 
   // World matrices of every bone (Float32Array(16 × bones), column-major, in
-  // bone order) for `root` = { pos, yaw } and the angle set `a` (used as
-  // given: clamp it first). Allocates nothing when `out` is passed.
+  // bone order) for `root` = { pos, yaw, pitch?, roll? } and the angle set
+  // `a` (used as given: clamp it first). Allocates nothing when `out` is
+  // passed.
   function matrices(rig, root, a, out) {
     out = out || new Float32Array(16 * rig.bones.length);
     for (const i of rig.order) {
@@ -155,6 +159,8 @@ window.Rig = (() => {
         const c = Math.cos(root.yaw + Math.PI), s = Math.sin(root.yaw + Math.PI);
         out[o] = c; out[o + 2] = -s; out[o + 5] = 1; out[o + 8] = s; out[o + 10] = c; out[o + 15] = 1;
         out[o + 12] = root.pos[0]; out[o + 13] = root.pos[1] + (a.lift || 0); out[o + 14] = root.pos[2];
+        postRotate(out, o, 0, root.pitch || 0);
+        postRotate(out, o, 2, root.roll || 0);
       } else {
         out.copyWithin(o, 16 * b.parent, 16 * b.parent + 16);
       }

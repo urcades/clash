@@ -3,8 +3,9 @@
 //!
 //! Units: millimetres for lengths; angles arrive from `Pose` in
 //! centidegrees, yaw in milliradians. Body frame: y up, +x the body's left,
-//! +z its front. Yaw follows movement.js: yaw 0 faces world −z and the root
-//! is a rotation about +y of `yaw + π`.
+//! +z its front. Yaw follows movement.js: yaw 0 faces world −z. The root is
+//! `T(pos + (0, lift, 0)) · Ry(yaw + π) · Rx(pitch) · Rz(roll)`: the yaw
+//! turns the body, then it tips about its own x axis, then its own z.
 //!
 //! A bone's world matrix is `parent × T(pivot) × joint rotations` (the
 //! rotations in dof order, the first outermost), so it maps part-local
@@ -275,6 +276,8 @@ pub fn matrices(pose: &Pose) -> [[f32; 16]; BONES] {
                 m[12] = pose.pos_mm[0] as f32;
                 m[13] = (pose.pos_mm[1] as f64 + pose.lift_mm as f64) as f32;
                 m[14] = pose.pos_mm[2] as f32;
+                post_rotate(&mut m, Axis::X, pose.pitch_mrad as f64 / 1000.0);
+                post_rotate(&mut m, Axis::Z, pose.roll_mrad as f64 / 1000.0);
                 m
             }
         };
@@ -306,6 +309,48 @@ pub fn matrices(pose: &Pose) -> [[f32; 16]; BONES] {
         visit(b, pose, &joint, &mut out, &mut done);
     }
     out
+}
+
+/// A rigid transform as a matrix (column-major, mm): position mm x, y, z,
+/// then a quaternion x, y, z, w × 10000, normalised here, so a point `p`
+/// goes to `R(quat) · p + pos`. `None` for a zero quaternion, which names
+/// no rotation.
+pub fn rigid(at: [i32; 7]) -> Option<[f32; 16]> {
+    let q = [at[3], at[4], at[5], at[6]].map(f64::from);
+    let len = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !(len > 0.0 && len.is_finite()) {
+        return None;
+    }
+    let [x, y, z, w] = q.map(|v| v / len);
+    let m = [
+        1.0 - 2.0 * (y * y + z * z),
+        2.0 * (x * y + z * w),
+        2.0 * (x * z - y * w),
+        0.0,
+        2.0 * (x * y - z * w),
+        1.0 - 2.0 * (x * x + z * z),
+        2.0 * (y * z + x * w),
+        0.0,
+        2.0 * (x * z + y * w),
+        2.0 * (y * z - x * w),
+        1.0 - 2.0 * (x * x + y * y),
+        0.0,
+        f64::from(at[0]),
+        f64::from(at[1]),
+        f64::from(at[2]),
+        1.0,
+    ];
+    Some(m.map(|v| v as f32))
+}
+
+/// `a × b` for column-major 4×4 matrices, computed in f64.
+pub fn multiply(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    std::array::from_fn(|i| {
+        let (c, r) = (i / 4, i % 4);
+        (0..4)
+            .map(|k| f64::from(a[4 * k + r]) * f64::from(b[4 * c + k]))
+            .sum::<f64>() as f32
+    })
 }
 
 /// The bone that moves a voxel of `part` at part-local cell row `local_y`:
