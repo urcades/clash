@@ -169,12 +169,47 @@ pub struct Knobs {
     pub thrust_cos: i64,
     /// What a pierced voxel costs, thousandths of a cut's unbound cost.
     pub pierce_cost: i64,
+    /// Under a blunt blow, skin and fat crush only at this many
+    /// thousandths of their crush threshold (`blunt.split`).
+    pub split: i64,
+    /// Crushed tissue bursts at this many thousandths of its crush
+    /// threshold (`blunt.burst`).
+    pub burst: i64,
+    /// What bruising skin or fat costs, thousandths of crushing it.
+    pub skin_cost: i64,
+    /// The momentum (thousandths) reaching skin or fat that bruises it to
+    /// level 1, 2 and 3.
+    pub bruise: [i64; 3],
 }
 
+/// What the weapon did to one voxel. `Crushed` is a stopped blade's crush
+/// (the stored `mark` becomes 0); `Dented(code)` a blunt crush, the code
+/// the way the blow travelled ([`dent_step`]); `Bruised(level)` raises a
+/// skin or fat voxel's bruise level (its `mark`) to 1..=3, its state
+/// unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Removed,
     Crushed,
+    Bruised(u8),
+    Dented(u8),
+}
+
+impl Effect {
+    /// The row a voxel has after this effect, `None` when it is removed.
+    pub fn after(self, row: &VoxelRow) -> Option<VoxelRow> {
+        let (state, mark) = match self {
+            Effect::Removed => return None,
+            Effect::Crushed => (VoxelState::Crushed, 0),
+            Effect::Dented(code) => (VoxelState::Crushed, code),
+            Effect::Bruised(level) => (row.state, level),
+        };
+        Some(VoxelRow {
+            state,
+            mark,
+            ..row.clone()
+        })
+    }
 }
 
 /// What a blade did, in the order it met the voxels. `momentum` is the
@@ -250,7 +285,21 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     strike starts, so all of them count. Then the cost is halved for a
 ///     crushed voxel; otherwise the blade stops here and this voxel takes
 ///     the blunt rule;
-///   - blunt, or a stopped blade: if momentum ≥ `impact_y × spread`, with
+///   - blunt (a blunt zone, or a piercing zone not thrusting), per voxel,
+///     with `T = impact_y × spread` (spread as below): a spiked zone
+///     first drives a spike into intact skin (up to `spikes` holes, 2
+///     cells apart; the skin voxel and up to two more along the blow,
+///     each while momentum ≥ its `shear_y`, at the piercing cost, recorded
+///     `Piercing`); crushed tissue bursts (`Removed`) at `T × burst` unless
+///     the zone is soft, costing `impact_f × crush_cost`, else takes the
+///     old half-cost crush; intact skin or fat is crushed (`Dented`) only
+///     at `T × split` and never by a soft zone, else it is `Bruised` to the
+///     level its momentum reaches (`bruise`, never lowered) and costs
+///     `skin_cost` of a crush; other intact tissue is `Dented` at `T`. Each
+///     then keeps `(1000 − absorb_pm) / 1000`; below `T` momentum keeps
+///     only 0.15 of that, as below. A dent carries the blow's travel
+///     direction in the voxel's bone frame ([`dent_code`]);
+///   - a stopped blade (unchanged): if momentum ≥ `impact_y × spread`, with
 ///     `spread = 1 + contact_area / 100` as a ratio (the voxel's zone's), an intact voxel becomes
 ///     `Crushed` and momentum drops by `impact_f × crush_cost / 1000`; an
 ///     already crushed voxel stays so and costs half that; either way
@@ -379,16 +428,40 @@ pub fn resolve_bodies(
     }
     let mut m = start;
     let mut stopped = false;
+    // spikes: each group's voxels by key (only for a spiked weapon), the
+    // voxels spikes removed ahead of the met order, and per zone the
+    // skin cells where a spike went in
+    let spiked = weapon.zones.iter().any(|z| z.spikes > 0);
+    let by_key: Vec<HashMap<&VoxelKey, usize>> = if spiked {
+        groups
+            .iter()
+            .map(|(placed, _)| {
+                placed
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (&p.key, i))
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut gone: HashSet<(usize, usize)> = HashSet::new();
+    let mut holes: Vec<Vec<(usize, VoxelKey)>> = vec![Vec::new(); weapon.zones.len()];
     for Met {
         instant,
         group: g,
         index: i,
         zone,
         contact,
+        dent,
     } in met
     {
         if m < knobs.floor {
             break;
+        }
+        if gone.contains(&(g, i)) {
+            continue;
         }
         outcome.met += 1;
         let p = &groups[g].0[i];
@@ -406,8 +479,98 @@ pub fn resolve_bodies(
         let mat = materials(p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
         let spread_pm = 1000 + 10 * i64::from(weapon.zones[zone].contact_area);
+        if contact == Contact::Blunt {
+            let z = &weapon.zones[zone];
+            let skin_like = matches!(p.row.tissue, Tissue::Skin | Tissue::Fat);
+            let keep = i64::from(1000 - mat.absorb_pm);
+            let impact = i64::from(mat.impact_y) * spread_pm;
+            let mut push = |effect: Effect, contact: Contact, key: &VoxelKey| {
+                outcome.effects.push((key.clone(), effect));
+                outcome.contacts.push(contact);
+            };
+            // a spike goes into intact skin far enough from the last holes,
+            // and on along the travel up to two voxels more
+            let far = |k: &VoxelKey| {
+                holes[zone].iter().all(|(hg, h)| {
+                    *hg != g
+                        || h.body != k.body
+                        || h.part != k.part
+                        || (h.x - k.x)
+                            .abs()
+                            .max((h.y - k.y).abs())
+                            .max((h.z - k.z).abs())
+                            >= 2
+                })
+            };
+            if usize::from(z.spikes) > holes[zone].len()
+                && p.row.tissue == Tissue::Skin
+                && !crushed
+                && m >= i64::from(mat.shear_y) * 1000
+                && far(&p.key)
+            {
+                holes[zone].push((g, p.key.clone()));
+                let pierce = |mat: &Material| {
+                    i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
+                };
+                m -= pierce(&mat);
+                push(Effect::Removed, Contact::Piercing, &p.key);
+                if let Some(step) = dent_step(dent) {
+                    for k in 1..=2 {
+                        let key = VoxelKey {
+                            x: p.key.x + (k * step[0]) as i16,
+                            y: p.key.y + (k * step[1]) as i16,
+                            z: p.key.z + (k * step[2]) as i16,
+                            ..p.key.clone()
+                        };
+                        let Some(&j) = by_key[g].get(&key) else { break };
+                        let q = &groups[g].0[j];
+                        let qm = materials(q.row.tissue);
+                        if gone.contains(&(g, j)) || m < i64::from(qm.shear_y) * 1000 {
+                            break;
+                        }
+                        gone.insert((g, j));
+                        m -= pierce(&qm);
+                        push(Effect::Removed, Contact::Piercing, &q.key);
+                    }
+                }
+            } else if crushed {
+                // crushed flesh bursts under a hard enough blow
+                if !z.soft && m >= impact * knobs.burst / 1000 {
+                    push(Effect::Removed, Contact::Blunt, &p.key);
+                    m -= i64::from(mat.impact_f) * knobs.crush_cost;
+                    m = m * keep / 1000;
+                } else if m >= impact {
+                    m -= i64::from(mat.impact_f) * knobs.crush_cost / 2;
+                    m = m * keep / 1000;
+                } else {
+                    m = m * 150 * keep / 1_000_000;
+                }
+            } else if skin_like {
+                // skin and fat split only under a very hard blow, and never
+                // under a soft zone; otherwise they bruise and pass it on
+                if !z.soft && m >= impact * knobs.split / 1000 {
+                    push(Effect::Dented(dent), Contact::Blunt, &p.key);
+                    m -= i64::from(mat.impact_f) * knobs.crush_cost;
+                } else {
+                    let level = knobs.bruise.iter().filter(|&&b| m >= b).count() as u8;
+                    if level > p.row.mark {
+                        push(Effect::Bruised(level), Contact::Blunt, &p.key);
+                    }
+                    m -= i64::from(mat.impact_f) * knobs.crush_cost * knobs.skin_cost / 1000;
+                }
+                m = m * keep / 1000;
+            } else if m >= impact {
+                push(Effect::Dented(dent), Contact::Blunt, &p.key);
+                m -= i64::from(mat.impact_f) * knobs.crush_cost;
+                m = m * keep / 1000;
+            } else {
+                m = m * 150 * keep / 1_000_000;
+            }
+            outcome.per_body[at].1 = m.max(0);
+            continue;
+        }
         let cut = 'voxel: {
-            if contact != Contact::Blunt && !stopped {
+            if !stopped {
                 if m >= i64::from(mat.shear_y) * 1000 {
                     let mut cost = if contact == Contact::Piercing {
                         i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
@@ -507,7 +670,8 @@ const THRUST_COS_DEFAULT: i64 = 820;
 
 /// One voxel the weapon meets: at which instant, in which group, its index
 /// in the group's voxels, the zone (index into `Weapon::zones`) that met
-/// it and the contact it meets it with.
+/// it, the contact it meets it with, and for a blunt contact the way the
+/// weapon travelled there as a dent code ([`dent_code`], 0 for none).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Met {
     instant: usize,
@@ -515,6 +679,45 @@ struct Met {
     index: usize,
     zone: usize,
     contact: Contact,
+    dent: u8,
+}
+
+/// The neighbour step (dx, dy, dz), each −1..=1 and not all 0, of a dent
+/// code 1..=26: with `v = (dx+1) + 3(dy+1) + 9(dz+1)` (0..=26, 13 the
+/// centre), the code is `v + 1` below the centre and `v` above it. `None`
+/// for 0 (no direction) or a code out of range.
+pub fn dent_step(code: u8) -> Option<[i32; 3]> {
+    let v = match code {
+        1..=13 => i32::from(code) - 1,
+        14..=26 => i32::from(code),
+        _ => return None,
+    };
+    Some([v % 3 - 1, v / 3 % 3 - 1, v / 9 - 1])
+}
+
+/// The dent code ([`dent_step`]) of the neighbour direction nearest `d` (a
+/// direction in a voxel's bone frame, any length); 0 when `d` has no
+/// length.
+pub fn dent_code(d: [f64; 3]) -> u8 {
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !(len > 0.0 && len.is_finite()) {
+        return 0;
+    }
+    let mut best = (f64::NEG_INFINITY, 0u8);
+    for code in 1..=26u8 {
+        let s = dent_step(code).expect("1..=26 are codes").map(f64::from);
+        let n = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        let cos = (s[0] * d[0] + s[1] * d[1] + s[2] * d[2]) / (n * len);
+        if cos > best.0 {
+            best = (cos, code);
+        }
+    }
+    best.1
+}
+
+/// A world direction in the frame of the bone whose rigid matrix is `m`.
+fn rotate_into(m: &[f32; 16], d: V3) -> V3 {
+    [0, 1, 2].map(|c| (0..3).map(|r| f64::from(m[4 * c + r]) * d[r]).sum())
 }
 
 /// [`meetings`] over several groups, each a body's voxels with its own
@@ -577,66 +780,105 @@ fn meetings_in(
         .fold(size / 2.0, f64::max);
     let length = f64::from(weapon.length_mm);
     let thrust = thrust_cos as f64 / 1000.0;
-    // |cos| between the weapon's axis at `instant` and the travel of its
-    // point at `t` (0 base, 1 tip)
-    let travel_cos = |instant: usize, t: f64| -> f64 {
+    // a point that travels less than a quarter voxel around an instant has
+    // no direction worth trusting (near the pivot of a swing)
+    let still = size / 4.0;
+    let norm = |d: V3| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    // the world travel of the weapon's point at `t` (0 base, 1 tip) around
+    // `instant`: from the latest instant before it at least `still` away,
+    // else (at the start) to the earliest after it that is; shorter than
+    // `still` only when the point never got that far
+    let travel = |instant: usize, t: f64| -> V3 {
         let point = |k: usize| {
             let (a, b) = blades[k];
             [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
         };
-        let (from, to) = if instant > 0 {
-            (instant - 1, instant)
-        } else if blades.len() > 1 {
-            (0, 1)
-        } else {
-            return 0.0;
-        };
-        let (p, q) = (point(from), point(to));
-        let d = [0, 1, 2].map(|i| q[i] - p[i]);
+        let here = point(instant);
+        let mut d = [0.0; 3];
+        for from in (0..instant).rev() {
+            let p = point(from);
+            d = [0, 1, 2].map(|i| here[i] - p[i]);
+            if norm(d) >= still {
+                return d;
+            }
+        }
+        for to in instant + 1..blades.len() {
+            let q = point(to);
+            let ahead = [0, 1, 2].map(|i| q[i] - here[i]);
+            if norm(ahead) >= still {
+                return ahead;
+            }
+        }
+        d
+    };
+    // |cos| between the weapon's axis at `instant` and the travel `d`
+    let travel_cos = |instant: usize, d: V3| -> f64 {
         let (a, b) = blades[instant];
         let axis = [0, 1, 2].map(|i| b[i] - a[i]);
-        let dd = d.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let aa = axis.iter().map(|c| c * c).sum::<f64>().sqrt();
-        if dd == 0.0 || aa == 0.0 {
+        let (dd, aa) = (norm(d), norm(axis));
+        if dd < still || aa == 0.0 {
             return 0.0;
         }
         ((0..3).map(|i| d[i] * axis[i]).sum::<f64>() / (dd * aa)).abs()
     };
-    // which zone meets the cube centred at `c`, if any, and with what:
-    // (zone, contact)
-    let meet = |instant: usize, la: V3, lb: V3, c: V3| -> Option<(usize, Contact)> {
-        let lo = c.map(|c| c - grow);
-        let hi = c.map(|c| c + grow);
-        let (t0, t1) = clip_segment(la, lb, lo, hi)?;
-        let mut t = (t0 + t1) / 2.0;
-        let along = |t: f64| (t * length).round() as i32;
-        let zi = weapon.zone_index_at(along(t))?;
-        let zone = &weapon.zones[zi];
-        let g = zone_grow(zone);
-        if g < grow {
-            // a thinner zone: its own cube, and where along it that is
-            let (t0, t1) = clip_segment(la, lb, c.map(|c| c - g), c.map(|c| c + g))?;
-            t = (t0 + t1) / 2.0;
-            if weapon.zone_index_at(along(t)) != Some(zi) {
+    // which zone meets the cube centred at `c` (bone frame `m`), if any,
+    // with what, and for a blunt contact the dent direction: (zone,
+    // contact, dent)
+    let meet =
+        |instant: usize, m: &[f32; 16], la: V3, lb: V3, c: V3| -> Option<(usize, Contact, u8)> {
+            let lo = c.map(|c| c - grow);
+            let hi = c.map(|c| c + grow);
+            let (t0, t1) = clip_segment(la, lb, lo, hi)?;
+            let mut t = (t0 + t1) / 2.0;
+            let along = |t: f64| (t * length).round() as i32;
+            let mut zi = weapon.zone_index_at(along(t))?;
+            let mut g = zone_grow(&weapon.zones[zi]);
+            if g < grow {
+                // a thinner zone: its own cube, and where along it that is
+                let clip = |g: f64| clip_segment(la, lb, c.map(|c| c - g), c.map(|c| c + g));
+                let (t0, t1) = clip(g)?;
+                t = (t0 + t1) / 2.0;
+                // that lies in another zone: the voxel is that zone's, if its
+                // own cube is met too
+                if let Some(other) = weapon.zone_index_at(along(t))
+                    && other != zi
+                {
+                    zi = other;
+                    g = zone_grow(&weapon.zones[zi]);
+                    let (t0, t1) = clip(g)?;
+                    t = (t0 + t1) / 2.0;
+                }
+            }
+            let zone = &weapon.zones[zi];
+            let d = travel(instant, t);
+            let thrusting = travel_cos(instant, d) >= thrust;
+            // a point pierces on a thrust; a piercing zone that is not
+            // thrusting strikes blunt; anything else meets as it is
+            let contact = match (zone.contact, thrusting) {
+                (Contact::Piercing, true) => Contact::Piercing,
+                (Contact::Piercing, false) => Contact::Blunt,
+                (_, true) if zone.pointed => Contact::Piercing,
+                (kind, _) => kind,
+            };
+            if contact == Contact::Piercing && distance2(c, la, lb).sqrt() > g {
                 return None;
             }
-        }
-        let contact = if zone.pointed && travel_cos(instant, t) >= thrust {
-            Contact::Piercing
-        } else {
-            zone.contact
+            let moved = norm(d) >= still;
+            let dent = if contact == Contact::Blunt && moved {
+                dent_code(rotate_into(m, d))
+            } else {
+                0
+            };
+            Some((zi, contact, dent))
         };
-        if contact == Contact::Piercing && distance2(c, la, lb).sqrt() > g {
-            return None;
-        }
-        Some((zi, contact))
-    };
     // per group, the first instant each voxel is met, its centre's
     // squared distance to the blade then, and the zone and contact
-    let mut met: Vec<(usize, f64, usize, usize, usize, Contact)> = Vec::new();
+    let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8)> = Vec::new();
     for (g, &(placed, bones)) in groups.iter().enumerate() {
         let grids = BoneGrid::all(placed);
-        let mut first: Vec<Option<(usize, f64, usize, Contact)>> = vec![None; placed.len()];
+        // (instant, squared distance, zone, contact, dent)
+        type First = (usize, f64, usize, Contact, u8);
+        let mut first: Vec<Option<First>> = vec![None; placed.len()];
         for (instant, &(a, b)) in blades.iter().enumerate() {
             for (bone, grid) in grids.iter().enumerate() {
                 let Some(grid) = grid else { continue };
@@ -670,8 +912,11 @@ fn meetings_in(
                                     continue;
                                 }
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
-                                if let Some((zone, contact)) = meet(instant, la, lb, c) {
-                                    first[i] = Some((instant, distance2(c, la, lb), zone, contact));
+                                if let Some((zone, contact, dent)) =
+                                    meet(instant, &bones[bone], la, lb, c)
+                                {
+                                    first[i] =
+                                        Some((instant, distance2(c, la, lb), zone, contact, dent));
                                 }
                             }
                         }
@@ -680,7 +925,7 @@ fn meetings_in(
             }
         }
         met.extend(first.iter().enumerate().filter_map(|(i, f)| {
-            f.map(|(instant, d2, zone, contact)| (instant, d2, g, i, zone, contact))
+            f.map(|(instant, d2, zone, contact, dent)| (instant, d2, g, i, zone, contact, dent))
         }));
     }
     let key = |g: usize, i: usize| &groups[g].0[i].key;
@@ -691,12 +936,13 @@ fn meetings_in(
     });
     let met = met
         .into_iter()
-        .map(|(instant, _, group, index, zone, contact)| Met {
+        .map(|(instant, _, group, index, zone, contact, dent)| Met {
             instant,
             group,
             index,
             zone,
             contact,
+            dent,
         })
         .collect();
     (met, instants)
@@ -1038,18 +1284,16 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
 
         let (mut removed, mut crushed) = (0u32, 0u32);
         for (key, effect) in &outcome.effects {
-            match effect {
-                Effect::Removed => {
+            match effect.after(rows[key]) {
+                None => {
                     tx.voxels.remove(key)?;
                     removed += 1;
                 }
-                Effect::Crushed => {
-                    let row = VoxelRow {
-                        state: VoxelState::Crushed,
-                        ..rows[key].clone()
-                    };
+                Some(row) => {
+                    if matches!(effect, Effect::Crushed | Effect::Dented(_)) {
+                        crushed += 1;
+                    }
                     tx.voxels.upsert(key.clone(), row)?;
-                    crushed += 1;
                 }
             }
         }
@@ -1074,12 +1318,14 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 continue;
             }
             let mut cells: Vec<sever::Cell> = Vec::new();
-            for (key, mut row, at) in body_cells(&r, *body)? {
-                match effects.get(&key) {
-                    Some(Effect::Removed) => continue,
-                    Some(Effect::Crushed) => row.state = VoxelState::Crushed,
-                    None => {}
-                }
+            for (key, row, at) in body_cells(&r, *body)? {
+                let row = match effects.get(&key) {
+                    Some(e) => match e.after(&row) {
+                        Some(row) => row,
+                        None => continue,
+                    },
+                    None => row,
+                };
                 cells.push(sever::Cell { key, row, at });
             }
             struck.push((*body, placed, bones, origin, cut, keeps_signal, cells));
@@ -1858,6 +2104,14 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         charge_gain: get("strike.charge_gain"),
         thrust_cos: get("strike.thrust_cos"),
         pierce_cost: get("strike.pierce_cost"),
+        split: get("blunt.split"),
+        burst: get("blunt.burst"),
+        skin_cost: get("blunt.skin_cost"),
+        bruise: [
+            get("blunt.bruise_1"),
+            get("blunt.bruise_2"),
+            get("blunt.bruise_3"),
+        ],
     })
 }
 
@@ -2119,6 +2373,14 @@ mod carve_tests {
             charge_gain: get("strike.charge_gain"),
             thrust_cos: get("strike.thrust_cos"),
             pierce_cost: get("strike.pierce_cost"),
+            split: get("blunt.split"),
+            burst: get("blunt.burst"),
+            skin_cost: get("blunt.skin_cost"),
+            bruise: [
+                get("blunt.bruise_1"),
+                get("blunt.bruise_2"),
+                get("blunt.bruise_3"),
+            ],
         }
     }
 
@@ -2396,33 +2658,597 @@ mod carve_tests {
     }
 
     /// Rule: each voxel is met by the zone at its place along the weapon.
-    /// The spear swept across a row lying along it: the shaft (0..1800 mm)
-    /// meets its voxels blunt, the head (1800..2100) pierces. A row one
-    /// voxel off the axis is within the shaft's thickness but off the
-    /// head's line, so only the shaft meets it.
+    /// The spear thrust down into a block: the head (1800..2100 mm)
+    /// pierces the column on its line and nothing beside it; the shaft
+    /// that follows it in, thicker, meets the voxels around the hole,
+    /// blunt.
     #[test]
     fn the_spear_shaft_is_blunt_and_the_head_pierces() {
         let spear = weapon_named("spear");
-        let on = block(0..=105, 0..=0, 0..=0, Tissue::Muscle);
-        let met = met_with(&on, &across(10.0, 2100.0, 200.0), &spear);
-        assert_eq!(met.len(), on.len(), "the whole row");
+        let placed = block(-2..=2, 0..=9, -2..=2, Tissue::Muscle);
+        let met = met_with(&placed, &thrust_down(0.0, 2100.0, 700.0, -400.0), &spear);
+        let (mut line, mut around) = (0, 0);
         for m in &met {
-            let x = i32::from(on[m.index].key.x) * 20;
-            match x {
-                0..=1780 => assert_eq!((m.zone, m.contact), (0, Contact::Blunt), "x {x}"),
-                1820.. => assert_eq!((m.zone, m.contact), (1, Contact::Piercing), "x {x}"),
-                _ => {}
+            let k = &placed[m.index].key;
+            if k.x == 0 && k.z == 0 {
+                assert_eq!((m.zone, m.contact), (1, Contact::Piercing), "{k:?}");
+                line += 1;
+            } else {
+                assert!(k.x.abs() <= 1 && k.z.abs() <= 1, "{k:?}");
+                assert_eq!((m.zone, m.contact), (0, Contact::Blunt), "{k:?}");
+                around += 1;
             }
         }
-        let off = block(0..=105, 1..=1, 0..=0, Tissue::Muscle);
-        let met = met_with(&off, &across(10.0, 2100.0, 200.0), &spear);
-        let xs: Vec<i32> = met
-            .iter()
-            .map(|m| i32::from(off[m.index].key.x) * 20)
+        assert_eq!(line, 10, "the whole column");
+        assert_eq!(around, 8 * 10, "the ring around it");
+    }
+
+    /// Ruling: a piercing zone that is not thrusting strikes blunt, with
+    /// its own thickness and area: the spear swept across a row lying
+    /// along it meets the head's voxels `Blunt`, like the shaft's, and a
+    /// sideways blow with it removes nothing.
+    #[test]
+    fn a_spear_head_swung_across_does_not_pierce() {
+        let spear = weapon_named("spear");
+        let row = block(0..=105, 0..=0, 0..=0, Tissue::Muscle);
+        let path = across(10.0, 2100.0, 200.0);
+        let met = met_with(&row, &path, &spear);
+        assert_eq!(met.len(), row.len(), "the whole row");
+        for m in &met {
+            let x = i32::from(row[m.index].key.x) * 20;
+            let zone = if x < 1800 { 0 } else { 1 };
+            if !(1790..=1810).contains(&x) {
+                assert_eq!((m.zone, m.contact), (zone, Contact::Blunt), "x {x}");
+            }
+        }
+        let arms = Arms {
+            sword: spear,
+            ..Arms::new()
+        };
+        let head_only = block(92..=105, 0..=0, 0..=0, Tissue::Muscle);
+        let o = arms.cut(&head_only, &path, &arms.heavy, 0);
+        assert!(!o.effects.is_empty());
+        assert!(
+            o.effects.iter().all(|(_, e)| *e != Effect::Removed),
+            "{o:?}"
+        );
+        assert!(o.contacts.iter().all(|c| *c == Contact::Blunt));
+    }
+
+    /// Rule: a voxel by a zone boundary that the thick zone's cube puts in
+    /// the thin zone, but whose own cube under the thin zone lies in the
+    /// thick one, is the thick zone's. The spear held still, rising 0.02
+    /// rad along +x: the voxel one row up at the shaft/head boundary is
+    /// met by the shaft (it used to go unmet).
+    #[test]
+    fn a_voxel_at_a_zone_boundary_goes_to_the_zone_it_lies_in() {
+        let spear = weapon_named("spear");
+        let (sin, cos) = 0.02f32.sin_cos();
+        let s = Sample {
+            base: [0.0, 10.0, 0.0],
+            tip: [2100.0 * cos, 10.0 + 2100.0 * sin, 0.0],
+        };
+        let one = [voxel(90, 1, 0, Tissue::Muscle, [1800.0, 30.0, 0.0])];
+        let met = met_with(&one, &[s, s], &spear);
+        assert_eq!(met.len(), 1, "{met:?}");
+        assert_eq!((met[0].zone, met[0].contact), (0, Contact::Blunt));
+    }
+
+    /// Rule: a point that never travels a quarter voxel (5 mm) has no
+    /// direction to thrust in: the dagger drifting 4 mm down its own axis
+    /// cuts what it touches, it does not pierce it. A slow
+    /// creep down the axis, 3 mm a sample, is still a thrust: the travel
+    /// is measured back far enough to reach 5 mm.
+    #[test]
+    fn a_point_that_barely_moves_does_not_thrust() {
+        let dagger = weapon_named("dagger");
+        let contacts = |placed: &[Placed], path: &[Sample]| -> BTreeSet<Contact> {
+            met_with(placed, path, &dagger)
+                .iter()
+                .map(|m| m.contact)
+                .collect()
+        };
+        // the dagger held still but for 4 mm of drift down its own axis
+        // (a point near a swing's pivot, or noise): along the axis, but no
+        // thrust
+        let one = [voxel(0, 0, 0, Tissue::Muscle, [0.0, 10.0, 0.0])];
+        let turn: Vec<Sample> = (0..6)
+            .map(|i| {
+                let y = 12.0 - 0.8 * i as f32;
+                Sample {
+                    base: [0.0, y + 280.0, 0.0],
+                    tip: [0.0, y, 0.0],
+                }
+            })
             .collect();
-        assert!(xs.iter().all(|&x| x < 1800), "{xs:?}");
-        assert!(xs.contains(&0) && xs.contains(&1760), "{xs:?}");
-        assert!(met.iter().all(|m| m.contact == Contact::Blunt));
+        assert_eq!(contacts(&one, &turn), BTreeSet::from([Contact::Edged]));
+        let line = block(0..=0, 0..=3, 0..=0, Tissue::Muscle);
+        let creep: Vec<Sample> = (0..30)
+            .map(|i| {
+                let y = 60.0 - 3.0 * i as f32;
+                Sample {
+                    base: [0.0, y + 280.0, 0.0],
+                    tip: [0.0, y, 0.0],
+                }
+            })
+            .collect();
+        assert_eq!(contacts(&line, &creep), BTreeSet::from([Contact::Piercing]));
+    }
+
+    // -- blunt blows ---------------------------------------------------------
+
+    /// A thin club: one blunt zone 900 mm long, 2 mm half thick, with the
+    /// seeded mace head's contact area (so it meets one voxel of a line at
+    /// a time but spreads like the mace).
+    fn club() -> Weapon {
+        let head = weapon_named("mace").zones[1].clone();
+        Weapon {
+            grip_mm: 0,
+            length_mm: 900,
+            hands: 1,
+            zones: vec![Zone {
+                from_mm: 0,
+                to_mm: 900,
+                half_thickness_mm: 2,
+                ..head
+            }],
+        }
+    }
+
+    /// A line of voxels along +x from cell 0, one per tissue.
+    fn layers(tissues: &[Tissue]) -> Vec<Placed> {
+        tissues
+            .iter()
+            .enumerate()
+            .map(|(x, &t)| {
+                let x = x as i16;
+                voxel(x, 0, 0, t, [f32::from(x) * 20.0, 10.0, 0.0])
+            })
+            .collect()
+    }
+
+    /// `weapon` swept in +x through `placed` (a line from `layers`),
+    /// starting with `start` thousandths of momentum (less at most 9),
+    /// under `knobs`.
+    fn blow(placed: &[Placed], weapon: &Weapon, start: i64, knobs: &Knobs) -> Outcome {
+        let arms = Arms::new();
+        let m = |t: Tissue| arms.materials[&t].clone();
+        // start = base × 1000 + speed × speed_gain / 1000, with the gain
+        // at 10000: speed adds 10 thousandths a unit (rounded down: never
+        // more than asked)
+        let a = Attack {
+            base_momentum: (start / 1000) as i32,
+            ..arms.heavy.clone()
+        };
+        let speed = (start % 1000) / 10;
+        let k = Knobs {
+            speed_gain: 10_000,
+            ..*knobs
+        };
+        let end = placed.len() as f32 * 20.0 + 100.0;
+        carve(
+            placed,
+            &flat(),
+            &sweep(10.0, -100.0, end),
+            weapon,
+            &a,
+            &m,
+            speed as i32,
+            1000,
+            0,
+            &k,
+        )
+        .0
+    }
+
+    /// The crush threshold of `t` under the club, thousandths.
+    fn threshold(t: Tissue) -> i64 {
+        let spread = 1000 + 10 * i64::from(club().zones[0].contact_area);
+        i64::from(materials(&seeded())[&t].impact_y) * spread
+    }
+
+    fn effect_on(o: &Outcome, placed: &[Placed], x: usize) -> Option<Effect> {
+        o.effects
+            .iter()
+            .find(|(k, _)| *k == placed[x].key)
+            .map(|(_, e)| *e)
+    }
+
+    /// The level `m` thousandths reaching skin bruises it to.
+    fn level(m: i64) -> u8 {
+        default_knobs().bruise.iter().filter(|&&b| m >= b).count() as u8
+    }
+
+    /// Rule: a moderate blunt blow bruises the skin it lands on and
+    /// crushes nothing: below the muscle's crush threshold, skin and the
+    /// flesh under it stay whole.
+    #[test]
+    fn a_light_blunt_blow_only_bruises() {
+        let k = default_knobs();
+        let placed = layers(&[Tissue::Skin, Tissue::Muscle, Tissue::Muscle]);
+        let start = threshold(Tissue::Muscle) * 8 / 10;
+        assert!(start >= k.bruise[0]);
+        let o = blow(&placed, &club(), start, &k);
+        assert_eq!(
+            effect_on(&o, &placed, 0),
+            Some(Effect::Bruised(level(start)))
+        );
+        assert!(
+            o.effects
+                .iter()
+                .all(|(_, e)| matches!(e, Effect::Bruised(_))),
+            "{:?}",
+            o.effects
+        );
+        assert_eq!(o.stopped_pm, -1);
+        assert!(o.contacts.iter().all(|c| *c == Contact::Blunt));
+    }
+
+    /// Rule: a harder blow, still short of splitting the skin (4× its
+    /// threshold), passes through the bruised skin and crushes the muscle
+    /// under it.
+    #[test]
+    fn a_harder_one_crushes_muscle_under_whole_skin() {
+        let k = default_knobs();
+        let placed = layers(&[Tissue::Skin, Tissue::Muscle, Tissue::Muscle]);
+        let split = threshold(Tissue::Skin) * k.split / 1000;
+        let o = blow(&placed, &club(), split - 1000, &k);
+        assert!(matches!(
+            effect_on(&o, &placed, 0),
+            Some(Effect::Bruised(_))
+        ));
+        assert!(matches!(effect_on(&o, &placed, 1), Some(Effect::Dented(_))));
+    }
+
+    /// Rule: skin over bone (a shin): a blow below the skin's split
+    /// threshold breaks (crushes) the bone, and the skin stays whole.
+    #[test]
+    fn bone_breaks_under_whole_skin() {
+        let k = default_knobs();
+        let placed = layers(&[Tissue::Skin, Tissue::Bone, Tissue::Bone]);
+        let split = threshold(Tissue::Skin) * k.split / 1000;
+        assert!(split > threshold(Tissue::Bone) * 1000 / 900 + 1000);
+        let o = blow(&placed, &club(), split - 1000, &k);
+        assert!(matches!(
+            effect_on(&o, &placed, 0),
+            Some(Effect::Bruised(_))
+        ));
+        assert!(matches!(effect_on(&o, &placed, 1), Some(Effect::Dented(_))));
+    }
+
+    /// Rule: at the split threshold the skin (and fat) crushes like other
+    /// tissue, and everything under it with it.
+    #[test]
+    fn a_very_hard_one_splits_the_skin() {
+        let k = default_knobs();
+        let placed = layers(&[Tissue::Skin, Tissue::Fat, Tissue::Muscle]);
+        let split = threshold(Tissue::Skin) * k.split / 1000;
+        let o = blow(&placed, &club(), split * 3, &k);
+        for x in 0..3 {
+            assert!(
+                matches!(effect_on(&o, &placed, x), Some(Effect::Dented(_))),
+                "{x}: {:?}",
+                o.effects
+            );
+        }
+        // just under it, the same skin only bruises
+        let o = blow(&placed, &club(), split - 1, &k);
+        assert!(matches!(
+            effect_on(&o, &placed, 0),
+            Some(Effect::Bruised(_))
+        ));
+    }
+
+    /// Rule: a bruise only ever deepens: a lighter blow on a bruise leaves
+    /// it as it is (no effect), a harder one raises it, to 3 at most.
+    #[test]
+    fn bruises_deepen_and_never_lighten() {
+        // skin that splits only well past level 3 (with the defaults the
+        // club would split it before bruising it to 3)
+        let k = Knobs {
+            split: 8000,
+            ..default_knobs()
+        };
+        assert!(threshold(Tissue::Skin) * k.split / 1000 > k.bruise[2]);
+        let mut placed = layers(&[Tissue::Skin]);
+        let hit = |placed: &mut Vec<Placed>, start: i64| -> Option<Effect> {
+            let o = blow(placed, &club(), start, &k);
+            let e = effect_on(&o, placed, 0);
+            if let Some(e) = e {
+                placed[0].row = e.after(&placed[0].row).unwrap();
+            }
+            e
+        };
+        assert_eq!(hit(&mut placed, k.bruise[1]), Some(Effect::Bruised(2)));
+        assert_eq!(hit(&mut placed, k.bruise[0]), None, "lighter: stays 2");
+        assert_eq!(placed[0].row.mark, 2);
+        assert_eq!(hit(&mut placed, k.bruise[1]), None, "the same: stays 2");
+        assert_eq!(hit(&mut placed, k.bruise[2]), Some(Effect::Bruised(3)));
+        let split = threshold(Tissue::Skin) * k.split / 1000;
+        assert_eq!(hit(&mut placed, split - 1), None, "3 is the cap");
+        assert_eq!(placed[0].row.state, VoxelState::Intact);
+    }
+
+    /// Rule: crushed flesh hit again hard enough (3× its threshold)
+    /// bursts: it is removed, with a blunt contact. Under that it takes
+    /// the blow at half cost, as before, and stays.
+    #[test]
+    fn a_blow_on_crushed_flesh_bursts_it() {
+        let k = default_knobs();
+        let mut placed = layers(&[Tissue::Muscle, Tissue::Muscle]);
+        for p in &mut placed {
+            p.row.state = VoxelState::Crushed;
+        }
+        let burst = threshold(Tissue::Muscle) * k.burst / 1000;
+        let o = blow(&placed, &club(), burst, &k);
+        assert_eq!(effect_on(&o, &placed, 0), Some(Effect::Removed));
+        assert_eq!(o.contacts[0], Contact::Blunt);
+        let o = blow(&placed, &club(), burst - 1, &k);
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+        // a soft zone never bursts
+        let mut soft = club();
+        soft.zones[0].soft = true;
+        let o = blow(&placed, &soft, burst * 100, &k);
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+    }
+
+    /// Rule: whatever the momentum and the knobs, a soft zone (the gloves)
+    /// never crushes, splits or bursts skin or fat; it only bruises them.
+    /// Checked at i32::MAX base momentum with the most speed, roll and
+    /// charge, every blunt and strike knob at its minimum and then its
+    /// maximum, on the limb and on a line of skin, fat and crushed fat.
+    #[test]
+    fn a_soft_zone_never_crushes_skin_or_fat_at_any_momentum() {
+        let gloves = weapon_named("gloves");
+        assert!(gloves.zones[0].soft);
+        let arms = Arms::new();
+        let m = |t: Tissue| arms.materials[&t].clone();
+        let bound = |key: &str, max: bool| {
+            let k = tuning::KNOBS.iter().find(|k| k.key == key).unwrap();
+            if max { k.max } else { k.min }
+        };
+        let mut line = layers(&[Tissue::Skin, Tissue::Fat, Tissue::Fat, Tissue::Skin]);
+        line[2].row.state = VoxelState::Crushed;
+        let limb = limb(false);
+        for max in [false, true] {
+            let knobs = Knobs {
+                cut_cost: bound("strike.cut_cost", max),
+                crush_cost: bound("strike.crush_cost", max),
+                speed_gain: bound("strike.speed_gain", max),
+                floor: bound("strike.floor", max),
+                bind: bound("strike.bind", max),
+                charge_ms: bound("strike.charge_ms", max),
+                charge_gain: bound("strike.charge_gain", max),
+                thrust_cos: bound("strike.thrust_cos", max),
+                pierce_cost: bound("strike.pierce_cost", max),
+                split: bound("blunt.split", max),
+                burst: bound("blunt.burst", max),
+                skin_cost: bound("blunt.skin_cost", max),
+                bruise: [
+                    bound("blunt.bruise_1", max),
+                    bound("blunt.bruise_2", max),
+                    bound("blunt.bruise_3", max),
+                ],
+            };
+            let a = Attack {
+                base_momentum: i32::MAX,
+                ..arms.heavy.clone()
+            };
+            for (placed, path) in [
+                (&line[..], sweep(10.0, -100.0, 200.0)),
+                (&limb[..], through_the_middle()),
+            ] {
+                // the gloves' 110 mm zone, laid across the path's blade
+                let path: Vec<Sample> = path
+                    .iter()
+                    .map(|s| Sample {
+                        base: [s.base[0], s.base[1], -55.0],
+                        tip: [s.tip[0], s.tip[1], 55.0],
+                    })
+                    .collect();
+                let o = carve(
+                    placed,
+                    &flat(),
+                    &path,
+                    &gloves,
+                    &a,
+                    &m,
+                    i32::MAX,
+                    1150,
+                    1000,
+                    &knobs,
+                )
+                .0;
+                assert!(o.met > 0, "max {max}");
+                for (key, e) in &o.effects {
+                    let p = placed.iter().find(|p| &p.key == key).unwrap();
+                    if matches!(p.row.tissue, Tissue::Skin | Tissue::Fat) {
+                        assert!(matches!(e, Effect::Bruised(_)), "max {max}: {key:?} {e:?}");
+                    }
+                    assert_ne!(*e, Effect::Removed, "max {max}: {key:?}");
+                }
+            }
+        }
+    }
+
+    /// Rule: a spiked head also drives up to `spikes` points into the skin
+    /// it meets, at least 2 cells apart, each taking the skin voxel and up
+    /// to two more along the blow: small holes, recorded as piercing, so
+    /// their wounds bleed a class higher.
+    #[test]
+    fn spikes_leave_small_holes_that_bleed() {
+        let star = weapon_named("morning-star");
+        let head = star.zones[1].clone();
+        assert!(head.spikes > 0);
+        // a block: a skin face at x = 0 over muscle, 13 cells high and deep
+        let mut placed = block(0..=0, -6..=6, -6..=6, Tissue::Skin);
+        placed.extend(block(1..=6, -6..=6, -6..=6, Tissue::Muscle));
+        // the head (660..850 mm of the weapon) swept in +x across the face
+        let path: Vec<Sample> = (0..41)
+            .map(|i| {
+                let x = -150.0 + 300.0 * i as f32 / 40.0;
+                Sample {
+                    base: [x, 10.0, -755.0],
+                    tip: [x, 10.0, 95.0],
+                }
+            })
+            .collect();
+        let arms = Arms {
+            sword: star.clone(),
+            ..Arms::new()
+        };
+        let o = arms.cut(&placed, &path, &arms.heavy, 0);
+        let holes: Vec<&VoxelKey> = o
+            .effects
+            .iter()
+            .zip(&o.contacts)
+            .filter(|((_, e), c)| *e == Effect::Removed && **c == Contact::Piercing)
+            .map(|((k, _), _)| k)
+            .collect();
+        let skin: Vec<&&VoxelKey> = holes.iter().filter(|k| k.x == 0).collect();
+        assert!(
+            !skin.is_empty() && skin.len() <= usize::from(head.spikes),
+            "{holes:?}"
+        );
+        assert!(holes.len() <= 3 * skin.len(), "{holes:?}");
+        for (i, a) in skin.iter().enumerate() {
+            for b in &skin[i + 1..] {
+                let d = (a.y - b.y).abs().max((a.z - b.z).abs());
+                assert!(d >= 2, "{a:?} {b:?}");
+            }
+        }
+        // each hole goes on along the blow (+x) into the muscle
+        assert!(holes.iter().any(|k| k.x == 1), "{holes:?}");
+        // nothing else is removed: the blow itself only bruises and crushes
+        assert!(
+            o.effects
+                .iter()
+                .zip(&o.contacts)
+                .all(|((_, e), c)| *e != Effect::Removed || *c == Contact::Piercing)
+        );
+        // the opened muscle bleeds, one class up for being pierced
+        let opened: Vec<(VoxelKey, Tissue, Contact)> = holes
+            .iter()
+            .map(|k| {
+                let t = placed.iter().find(|p| &p.key == *k).unwrap().row.tissue;
+                ((*k).clone(), t, Contact::Piercing)
+            })
+            .collect();
+        let w = crate::wounds::opened(&opened, &flat(), &|_| [1.0, 0.0, 0.0], 0);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].class, crate::wounds::DRIP + 1);
+    }
+
+    /// Rule: an edge that stops still crushes what it rests on exactly as
+    /// before: plain `Crushed` (mark 0), no bruise, no dent, no burst.
+    #[test]
+    fn a_stopped_blade_crushes_exactly_as_before() {
+        let arms = Arms::new();
+        let mut placed = limb(false);
+        // bruise the skin first: a stopped blade's crush clears the mark
+        for p in &mut placed {
+            if p.row.tissue == Tissue::Skin {
+                p.row.mark = 2;
+            }
+        }
+        let o = arms.cut(&placed, &through_the_middle(), &arms.light, 0);
+        assert_ne!(o.stopped_pm, -1);
+        assert!(o.effects.iter().any(|(_, e)| *e == Effect::Crushed));
+        assert!(
+            o.effects
+                .iter()
+                .all(|(_, e)| matches!(e, Effect::Removed | Effect::Crushed)),
+            "{:?}",
+            o.effects
+        );
+        assert!(o.contacts.iter().all(|c| *c == Contact::Edged));
+        let row = VoxelRow {
+            tissue: Tissue::Skin,
+            state: VoxelState::Intact,
+            mark: 3,
+        };
+        assert_eq!(
+            Effect::Crushed.after(&row),
+            Some(VoxelRow {
+                state: VoxelState::Crushed,
+                mark: 0,
+                ..row.clone()
+            })
+        );
+        assert_eq!(Effect::Removed.after(&row), None);
+    }
+
+    /// Rule: a blunt crush records the way the blow travelled, in the
+    /// voxel's own bone frame, as the nearest of the 26 neighbour
+    /// directions. The club swept in +x dents +x; on a bone turned a
+    /// quarter about y the same blow dents along that bone's own axis.
+    #[test]
+    fn crushed_voxels_carry_a_dent_direction() {
+        // the codes: 1..=26, each its own step, the centre never used
+        let mut seen = BTreeSet::new();
+        for code in 1..=26u8 {
+            let st = dent_step(code).unwrap();
+            assert_ne!(st, [0, 0, 0]);
+            let v = (st[0] + 1) + 3 * (st[1] + 1) + 9 * (st[2] + 1);
+            assert_eq!(i32::from(code), if v < 13 { v + 1 } else { v });
+            assert_eq!(dent_code(st.map(f64::from)), code);
+            assert!(seen.insert(st));
+        }
+        assert_eq!(dent_step(0), None);
+        assert_eq!(dent_step(27), None);
+        assert_eq!(dent_code([0.0; 3]), 0);
+        assert_eq!(dent_code([10.0, 0.4, -0.3]), dent_code([1.0, 0.0, 0.0]));
+
+        let placed = layers(&[Tissue::Muscle]);
+        let o = blow(
+            &placed,
+            &club(),
+            threshold(Tissue::Muscle) * 2,
+            &default_knobs(),
+        );
+        let Some(Effect::Dented(code)) = effect_on(&o, &placed, 0) else {
+            panic!("{:?}", o.effects)
+        };
+        assert_eq!(dent_step(code), Some([1, 0, 0]));
+        assert_eq!(
+            Effect::Dented(code).after(&placed[0].row).unwrap().mark,
+            code
+        );
+
+        // the bone turned a quarter about y: local x is world −z, local z
+        // world +x; a blow travelling world +x travels local +z
+        let mut bones = flat();
+        for m in bones.iter_mut() {
+            // columns: local x → world (0, 0, −1), local z → world (1, 0, 0)
+            m[0] = 0.0;
+            m[2] = -1.0;
+            m[8] = 1.0;
+            m[10] = 0.0;
+        }
+        let one = [voxel(0, 0, 0, Tissue::Muscle, [0.0, 10.0, 0.0])];
+        let arms = Arms::new();
+        let mm = |t: Tissue| arms.materials[&t].clone();
+        let a = Attack {
+            base_momentum: (threshold(Tissue::Muscle) * 2 / 1000) as i32,
+            ..arms.heavy.clone()
+        };
+        let o = carve(
+            &one,
+            &bones,
+            &sweep(10.0, -100.0, 100.0),
+            &club(),
+            &a,
+            &mm,
+            0,
+            1000,
+            0,
+            &default_knobs(),
+        )
+        .0;
+        let Some((_, Effect::Dented(code))) = o.effects.first() else {
+            panic!("{:?}", o.effects)
+        };
+        assert_eq!(dent_step(*code), Some([0, 0, 1]));
     }
 
     /// Rule: only the weapon from the end of its grip to its tip meets
@@ -2462,10 +3288,46 @@ mod carve_tests {
 
     /// FNV-1a over `text`: a fingerprint of a `Debug` dump that a test can
     /// keep as a literal.
-    pub(super) fn fnv(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        })
+    /// FNV-1a over values fed in one by one, each as 8 little-endian
+    /// bytes: a fingerprint built from chosen fields, so a field added to a
+    /// type later does not change it.
+    pub(super) struct Fnv(u64);
+
+    impl Fnv {
+        pub(super) fn new() -> Fnv {
+            Fnv(0xcbf2_9ce4_8422_2325)
+        }
+
+        pub(super) fn int(&mut self, v: impl Into<i64>) -> &mut Fnv {
+            for b in v.into().to_le_bytes() {
+                self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+            self
+        }
+
+        pub(super) fn key(&mut self, k: &VoxelKey) -> &mut Fnv {
+            self.int(k.body).int(k.part).int(k.x).int(k.y).int(k.z)
+        }
+
+        pub(super) fn finish(&self) -> u64 {
+            self.0
+        }
+    }
+
+    /// The fingerprint of a list of effects: each key, then its kind (0
+    /// removed, 1 crushed, 2 + 256 × level bruised, 3 + 256 × code dented).
+    pub(super) fn effects_fingerprint(effects: &[(VoxelKey, Effect)]) -> u64 {
+        let mut f = Fnv::new();
+        for (k, e) in effects {
+            let kind: i64 = match e {
+                Effect::Removed => 0,
+                Effect::Crushed => 1,
+                Effect::Bruised(v) => 2 + 256 * i64::from(*v),
+                Effect::Dented(v) => 3 + 256 * i64::from(*v),
+            };
+            f.key(k).int(kind);
+        }
+        f.finish()
     }
 
     /// Every calibration scene (each case at each offset and roll) carved
@@ -2515,7 +3377,7 @@ mod carve_tests {
                 let (o, _) =
                     arms.carve_posed(&placed, &bones, &swing.path, attack, case.speed, roll);
                 out.push((
-                    fnv(&format!("{:?}", o.effects)),
+                    effects_fingerprint(&o.effects),
                     o.effects.len(),
                     o.momentum,
                     o.left_pm,
@@ -2985,6 +3847,8 @@ mod carve_tests {
         assert_eq!(o.stopped_pm, -1);
     }
 
+    /// Rule: crushed tissue costs a blunt blow half, so a second blow on
+    /// a crushed column (not hard enough to burst it) reaches deeper.
     #[test]
     fn blunt_blows_on_crushed_tissue_reach_deeper() {
         let arms = Arms::new();
@@ -2998,7 +3862,7 @@ mod carve_tests {
                     z: 0,
                 },
                 row: VoxelRow {
-                    tissue: Tissue::Skin,
+                    tissue: Tissue::Gut,
                     state: VoxelState::Intact,
                     mark: 0,
                 },
@@ -3021,7 +3885,13 @@ mod carve_tests {
                 0,
                 1000,
                 0,
-                &arms.knobs,
+                // too dear to burst: this is the half-cost rule, with
+                // crushing dear enough for the half to show
+                &Knobs {
+                    burst: 100_000,
+                    crush_cost: 300,
+                    ..arms.knobs
+                },
             )
             .0
         };
@@ -3029,7 +3899,7 @@ mod carve_tests {
         assert!(first.met > 0 && (first.met as usize) < column.len());
         assert_eq!(first.stopped_pm, -1, "a blunt weapon is never stopped");
         for (k, e) in &first.effects {
-            assert_eq!(*e, Effect::Crushed);
+            assert!(matches!(e, Effect::Dented(_)), "{e:?}");
             column.iter_mut().find(|p| &p.key == k).unwrap().row.state = VoxelState::Crushed;
         }
         let second = blow(&column);
@@ -6203,6 +7073,140 @@ mod apply_tests {
         assert!(items(&db).is_empty());
     }
 
+    /// A blunt blow through `apply` stores what it did in the rows: skin it
+    /// bruised keeps its state with the bruise level (1..=3) as its mark,
+    /// and every voxel it crushed has a dent direction (1..=26). The reply
+    /// counts the crushed ones.
+    #[test]
+    fn a_blunt_blow_stores_bruises_and_dents() {
+        let db = arena();
+        db.write(|tx| {
+            tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
+            tx.items.update(&3, |i| {
+                i.at = schema::Place::Held {
+                    body: PLAYER,
+                    hand: bodies::RIGHT,
+                }
+            })?;
+            tx.holds.upsert((PLAYER, bodies::RIGHT), 3)
+        })
+        .unwrap();
+        let before = voxels_of(&db, CLONE);
+        let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        let req = Request {
+            weapon: "mace".into(),
+            ..heavy(path)
+        };
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.stopped_pm, -1);
+        let after = voxels_of(&db, CLONE);
+        let (mut bruised, mut crushed) = (0, 0);
+        for (k, v) in &after {
+            let was = &before[k];
+            if v == was {
+                continue;
+            }
+            if v.state == VoxelState::Crushed {
+                assert!((1..=26).contains(&v.mark), "{k:?} {v:?}");
+                crushed += 1;
+            } else {
+                assert!(matches!(v.tissue, Tissue::Skin | Tissue::Fat), "{k:?}");
+                assert!(v.mark > was.mark && v.mark <= 3, "{k:?} {v:?}");
+                bruised += 1;
+            }
+        }
+        println!("bruised {bruised}, crushed {crushed}, {s:?}");
+        assert!(bruised > 0);
+        assert_eq!(s.crushed as usize, crushed);
+    }
+
+    /// Rule: burst voxels are removed like cut ones, with everything that
+    /// follows: the forearm row crushed right across (every tissue), then
+    /// a blunt blow along it bursts all of it, and the hand and the rest
+    /// of the forearm come off as a piece, with a wound. The blow is a
+    /// thin test club the player holds; bursting costs nothing here and
+    /// no tissue absorbs, so the blow reaches across the row.
+    #[test]
+    fn burst_voxels_are_removed_and_can_free_a_part() {
+        let db = arena();
+        let club = Weapon {
+            grip_mm: 0,
+            length_mm: 900,
+            hands: 1,
+            zones: vec![schema::Zone {
+                from_mm: 0,
+                to_mm: 900,
+                contact: Contact::Blunt,
+                half_thickness_mm: 2,
+                contact_area: 0,
+                pointed: false,
+                soft: false,
+                spikes: 0,
+            }],
+        };
+        let (row_y, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        let row: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_keys()
+            .filter(|k| k.part == LOWER_LEFT_ARM && k.y == row_y)
+            .collect();
+        db.write(|tx| {
+            tx.weapons.upsert("club".into(), club)?;
+            tx.attacks.upsert(
+                ("club".into(), "heavy".into()),
+                Attack {
+                    base_momentum: 500,
+                    windup_ms: 400,
+                    active_ms: 200,
+                    recover_ms: 400,
+                },
+            )?;
+            tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
+            tx.items.upsert(
+                8,
+                schema::ItemRow {
+                    weapon: "club".into(),
+                    home: -1,
+                    at: schema::Place::Held {
+                        body: PLAYER,
+                        hand: bodies::RIGHT,
+                    },
+                },
+            )?;
+            tx.holds.upsert((PLAYER, bodies::RIGHT), 8)?;
+            let tissues: Vec<Tissue> = tx
+                .read()
+                .materials
+                .iter()
+                .map(|m| m.map(|(t, _)| t))
+                .collect::<fold3::Result<_>>()?;
+            for t in tissues {
+                tx.materials.update(&t, |m| m.absorb_pm = 0)?;
+            }
+            for k in &row {
+                tx.voxels.update(k, |v| v.state = VoxelState::Crushed)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        tuning::set(&db, "blunt.burst", 0).unwrap();
+        tuning::set(&db, "strike.crush_cost", 0).unwrap();
+        let req = Request {
+            weapon: "club".into(),
+            ..heavy(path)
+        };
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.removed as usize, row.len(), "{s:?}");
+        assert_eq!(s.pieces, vec![PIECE], "{s:?}");
+        let piece = voxels_of(&db, PIECE);
+        assert!(piece.keys().any(|k| k.part == LEFT_HAND));
+        let left = voxels_of(&db, CLONE);
+        assert!(row.iter().all(|k| !left.contains_key(k)));
+        assert!(
+            !wounds_of(&db, CLONE).is_empty() || !wounds_of(&db, PIECE).is_empty(),
+            "the burst bleeds"
+        );
+    }
+
     /// What a sword strike does, recorded before weapons became zones
     /// (commit f045c84): the calibration scenes carved over the whole body,
     /// and three strikes through `apply` (a heavy through the forearm, a
@@ -6215,7 +7219,7 @@ mod apply_tests {
             println!("{digest:?}");
         }
 
-        let fnv = super::carve_tests::fnv;
+        use super::carve_tests::Fnv;
         let mut got = Vec::new();
         for req in [
             |db: &Db<Arena>| forearm(db).1,
@@ -6228,240 +7232,296 @@ mod apply_tests {
             let db = arena();
             let s = apply(&db, &req(&db), T0, 1000).unwrap();
             let k = kept(&db);
+            let mut voxels = Fnv::new();
+            for (key, v) in &k.voxels {
+                voxels
+                    .key(key)
+                    .int(v.tissue as u8)
+                    .int(v.state as u8)
+                    .int(v.mark);
+            }
+            let mut rest = Fnv::new();
+            rest.int(s.id as i64);
+            for id in &s.pieces {
+                rest.int(*id);
+            }
+            for (id, p) in &k.pieces {
+                rest.int(*id)
+                    .int(p.kind as u8)
+                    .int(p.origin)
+                    .int(p.born_ms as i64);
+                for b in p.item.bytes() {
+                    rest.int(b);
+                }
+                for v in p.frozen.iter().chain(&p.vel).chain(&p.at) {
+                    rest.int(*v);
+                }
+                rest.int(p.rested);
+            }
+            for ((body, seq), w) in &k.wounds {
+                rest.int(*body).int(*seq).int(w.part);
+                for v in w.cell.iter().chain(&w.out) {
+                    rest.int(*v);
+                }
+                rest.int(w.size)
+                    .int(w.class)
+                    .int(w.severed)
+                    .int(w.at_ms as i64);
+            }
+            for ((body, part), on) in &k.signal {
+                rest.int(*body).int(*part).int(*on);
+            }
             got.push((
-                format!("{s:?}"),
-                fnv(&format!("{:?}", k.voxels)),
-                fnv(&format!("{:?} {:?} {:?}", k.pieces, k.wounds, k.signal)),
+                s.removed,
+                s.crushed,
+                s.stopped_pm,
+                s.momentum,
+                s.absorbed,
+                s.pieces.len(),
+                voxels.finish(),
+                rest.finish(),
             ));
         }
         if std::env::var("PRINT_SWORD").is_ok() {
             println!("{got:?}");
         }
-        let want: Vec<(String, u64, u64)> = SWORD_STRIKES
-            .iter()
-            .map(|(s, a, b)| (s.to_string(), *a, *b))
-            .collect();
         assert_eq!(digest, SWORD_SCENES.to_vec());
-        assert_eq!(got, want);
+        assert_eq!(got, SWORD_STRIKES.to_vec());
     }
 
     const SWORD_SCENES: &[(u64, usize, i32, i64, i32)] = &[
-        (16166822527863749433, 51, 425, 6374, 262),
-        (16169942142357607927, 61, 500, 3674, 300),
-        (3638634449694457115, 68, 575, 2343, 300),
-        (15719666795480133066, 52, 425, 3523, 287),
-        (14743488208245436577, 61, 500, 3674, 312),
-        (1616007650420204393, 68, 575, 2343, 312),
-        (7324551420325064820, 40, 425, 2277, 225),
-        (5533750545809422012, 47, 500, 3897, 237),
-        (14249235589919323803, 56, 575, 3492, 250),
-        (18341042052378406109, 50, 425, 1858, 250),
-        (7854717191094412033, 54, 500, 1025, 250),
-        (15750503144418380398, 59, 575, 1142, 250),
-        (8183215459278591882, 51, 425, 3748, 250),
-        (3184274103204549038, 61, 500, 2060, 275),
-        (14440930518092673234, 66, 575, 3539, 287),
-        (5127056909976116645, 47, 425, 3330, 175),
-        (15003130333679136655, 61, 500, 3890, 262),
-        (4760512975098289658, 69, 575, 3492, 287),
-        (1053736637065459424, 52, 425, 3667, 237),
-        (3520735406365713841, 60, 500, 2214, 237),
-        (3109489573572526168, 66, 575, 2242, 237),
-        (13637542273247944282, 50, 425, 3768, 212),
-        (5607073283783843469, 59, 500, 1271, 237),
-        (14911852651847520342, 66, 575, 1203, 237),
-        (18225450858743668892, 32, 425, 990, 125),
-        (2839605733718027350, 42, 500, 5424, 125),
-        (18138307173712894549, 50, 575, 2522, 125),
-        (6942259928102650808, 36, 425, 1154, 125),
-        (5645628138210849364, 46, 500, 3213, 125),
-        (4106192840464380841, 52, 575, 3721, 150),
-        (15725256217271033740, 55, 425, 3451, 325),
-        (500058263178882237, 62, 500, 2378, 337),
-        (3032967792031991007, 65, 575, 4807, 337),
-        (2733147506915773217, 49, 425, 2423, 312),
-        (2388871390072944444, 57, 500, 3586, 337),
-        (3323975338822745240, 64, 575, 1102, 362),
-        (11778419688718906788, 68, 425, 2973, 450),
-        (12729011892458197024, 75, 500, 2816, 475),
-        (2276295643691707888, 90, 575, 3444, 537),
-        (4452518947204784271, 65, 425, 2575, 437),
-        (4931479743759201940, 75, 500, 2816, 462),
-        (14627561512317815508, 90, 575, 3444, 512),
-        (13872229152955148228, 49, 425, 2043, 350),
-        (846717063860882244, 57, 500, 3802, 350),
-        (18054628642681493018, 61, 575, 2358, 375),
-        (10267190379876035413, 40, 425, 2137, 312),
-        (14624859050281314310, 43, 500, 5150, 312),
-        (10956008554897478138, 48, 575, 3030, 312),
-        (3061505230001064721, 42, 425, 6388, 350),
-        (15005781162941390884, 48, 500, 1264, 350),
-        (11640986995082750709, 51, 575, 3868, 350),
-        (4805620762808629612, 45, 425, 3640, 337),
-        (14093983318006905525, 50, 500, 4396, 337),
-        (11853676962928012631, 57, 575, 2155, 362),
-        (3792158313232144513, 54, 425, 3087, 325),
-        (15858628661376611047, 64, 500, 2453, 350),
-        (3159443343496435090, 71, 575, 1318, 375),
-        (15378807925397127084, 57, 425, 1610, 350),
-        (16446124912488333966, 64, 500, 3006, 350),
-        (16481348599579491592, 70, 575, 2544, 350),
-        (16111197878509485194, 49, 425, 1558, 300),
-        (17096149828369219126, 54, 500, 2979, 300),
-        (3322841153930450304, 59, 575, 3147, 300),
-        (9202503618355788008, 50, 425, 1452, 300),
-        (10590832727963549115, 55, 500, 2520, 300),
-        (12564692042002291797, 60, 575, 2330, 300),
-        (6946483549091927240, 40, 425, 4765, 587),
-        (5061579281198647682, 46, 500, 4617, 625),
-        (17021557925663204744, 50, 575, 4520, 625),
-        (5866330234621873845, 37, 425, 4113, 562),
-        (10586356714701579313, 41, 500, 3815, 562),
-        (8705999703909487118, 44, 575, 2278, 562),
-        (2003725100259700393, 49, 425, 3868, 412),
-        (14105251395627746373, 55, 500, 2835, 412),
-        (1325598430922837094, 63, 575, 2884, 437),
-        (2003725100259700393, 49, 425, 3868, 412),
-        (14105251395627746373, 55, 500, 2835, 412),
-        (1325598430922837094, 63, 575, 2884, 437),
-        (4399251614345810174, 40, 425, 1507, 387),
-        (18168955912445971013, 43, 500, 3942, 387),
-        (11323925872187527653, 44, 575, 2898, 387),
-        (1544476243434842267, 43, 425, 2116, 387),
-        (994130068966027759, 47, 500, 4228, 387),
-        (16928261053381138886, 53, 575, 2927, 387),
-        (12530718368530273718, 48, 425, 2506, 412),
-        (12905628927992991580, 53, 500, 6316, 437),
-        (13924311436509136083, 59, 575, 4040, 437),
-        (1720365596835368967, 49, 425, 4401, 437),
-        (4891265802867179202, 55, 500, 3185, 437),
-        (12276996137008490363, 60, 575, 4778, 475),
-        (12621878832431797336, 48, 425, 3222, 350),
-        (4604812189456079463, 52, 500, 4266, 375),
-        (5195024898275932205, 60, 575, 1372, 375),
-        (2394941830722179422, 49, 425, 1318, 350),
-        (18105585864199230347, 53, 500, 3816, 375),
-        (8258188496914862837, 58, 575, 4575, 375),
-        (518893058686515141, 49, 425, 2790, 350),
-        (13263064608817729049, 54, 500, 3856, 350),
-        (1140758795779346971, 60, 575, 2655, 350),
-        (3247289720571797061, 48, 425, 2614, 350),
-        (17456052483143782146, 52, 500, 3924, 350),
-        (1700981273638844899, 58, 575, 2857, 350),
-        (15487767859057657344, 44, 425, 2169, 862),
-        (9477560761272440656, 47, 500, 4424, 862),
-        (3215069513792387540, 51, 575, 3033, 862),
-        (1969689806764192056, 39, 425, 2709, 825),
-        (10926676384444985563, 42, 500, 5625, 825),
-        (11639788054438803111, 47, 575, 3391, 825),
-        (8659717557284332949, 46, 425, 136760, -1),
-        (8659717557284332949, 46, 500, 211760, -1),
-        (8659717557284332949, 46, 575, 286760, -1),
-        (8659717557284332949, 46, 425, 136760, -1),
-        (8659717557284332949, 46, 500, 211760, -1),
-        (8659717557284332949, 46, 575, 286760, -1),
-        (2089012065997787900, 46, 425, 90920, -1),
-        (2089012065997787900, 46, 500, 165920, -1),
-        (2089012065997787900, 46, 575, 240920, -1),
-        (4600927133143926872, 46, 425, 90920, -1),
-        (4600927133143926872, 46, 500, 165920, -1),
-        (4600927133143926872, 46, 575, 240920, -1),
-        (2089012065997787900, 46, 505, 170920, -1),
-        (2089012065997787900, 46, 580, 245920, -1),
-        (2089012065997787900, 46, 655, 320920, -1),
-        (4600927133143926872, 46, 505, 170920, -1),
-        (4600927133143926872, 46, 580, 245920, -1),
-        (4600927133143926872, 46, 655, 320920, -1),
-        (10557002828241539892, 38, 425, 6243, 300),
-        (11589810866999705831, 44, 500, 2644, 300),
-        (13472276810936723406, 47, 575, 4315, 375),
-        (10557002828241539892, 38, 425, 6243, 300),
-        (11589810866999705831, 44, 500, 2644, 300),
-        (13472276810936723406, 47, 575, 4315, 375),
-        (466107445899785866, 33, 425, 1946, 250),
-        (2440243940540663755, 36, 500, 3093, 250),
-        (8080203225251332019, 40, 575, 2096, 250),
-        (8344921184063890902, 36, 425, 6766, 300),
-        (14570385173058530399, 38, 500, 4708, 300),
-        (9287244279455296451, 42, 575, 5900, -1),
-        (17295283078899080258, 37, 425, 3836, 250),
-        (12756089125645622383, 43, 500, 2958, 250),
-        (15256059011051672753, 46, 575, 6194, 300),
-        (4166285606801038416, 37, 425, 2667, 250),
-        (802712086685949423, 42, 500, 2722, 250),
-        (4783557864907042583, 47, 575, 2898, 300),
-        (10165897285128377839, 40, 425, 4359, 300),
-        (9775402059177275190, 46, 500, 3573, 375),
-        (945875015930621348, 55, 575, 2007, 375),
-        (10165897285128377839, 40, 425, 4359, 300),
-        (9775402059177275190, 46, 500, 3573, 375),
-        (945875015930621348, 55, 575, 2007, 375),
-        (7503898123698728761, 29, 425, 1119, 250),
-        (15008676688059746050, 34, 500, 1021, 250),
-        (7964714394184630067, 37, 575, 2169, 250),
-        (13268477949034385606, 29, 425, 0, -1),
-        (3360810218947107504, 30, 500, 3424, 250),
-        (7603586000967901579, 32, 575, 2790, 250),
-        (17363275517594747788, 38, 425, 2055, 250),
-        (14567910035300147001, 43, 500, 2425, 250),
-        (5417914804057314082, 46, 575, 6466, 300),
-        (14950274475282137746, 37, 425, 3478, 250),
-        (15161869605763559692, 42, 500, 3492, 250),
-        (14059542066443337149, 46, 575, 5467, 300),
-        (17396159580812684042, 6, 74, 5836, 75),
-        (10154618090813689393, 10, 88, 3806, 75),
-        (10154618090813689393, 10, 101, 4721, 75),
-        (9831722244799991608, 6, 74, 5836, 100),
-        (16586003393680028894, 10, 88, 3005, 100),
-        (16586003393680028894, 10, 101, 3727, 100),
-        (7210525621460420971, 4, 74, 7250, 75),
-        (7210525621460420971, 4, 88, 1181, 75),
-        (3056390819055436883, 8, 101, 4360, 75),
-        (16420764614630702058, 7, 74, 4234, 75),
-        (8537530799861532916, 8, 88, 3778, 75),
-        (8537530799861532916, 8, 101, 4500, 75),
-        (11699571509058992197, 6, 74, 6585, 125),
-        (11294740462005508446, 14, 88, 2799, 125),
-        (17404246979263624010, 15, 101, 2509, 125),
-        (11699571509058992197, 6, 74, 6585, 125),
-        (11294740462005508446, 14, 88, 2799, 125),
-        (17404246979263624010, 15, 101, 2509, 125),
-        (404518472867267914, 30, 168, 2410, 362),
-        (16929234683829399898, 31, 181, 3476, 362),
-        (14767418128917473405, 30, 168, 2410, 350),
-        (4841099116873428677, 35, 181, 1370, 350),
-        (15012043577607929177, 24, 168, 3658, 350),
-        (1032909024390806902, 26, 181, 2875, 350),
-        (15012043577607929177, 24, 168, 3658, 350),
-        (1032909024390806902, 26, 181, 2875, 350),
-        (1046865115477228412, 9, 74, 2285, 175),
-        (11731849460051528017, 11, 88, 1992, 175),
-        (4725640408984942120, 13, 101, 1700, 175),
-        (1046865115477228412, 9, 74, 2285, 175),
-        (11731849460051528017, 11, 88, 1992, 175),
-        (4725640408984942120, 13, 101, 1700, 175),
-        (1570997187976363945, 9, 74, 2285, 175),
-        (13913372271952925666, 11, 88, 1992, 175),
-        (10168366872587388573, 13, 101, 1700, 175),
-        (1570997187976363945, 9, 74, 2285, 175),
-        (13913372271952925666, 11, 88, 1992, 175),
-        (10168366872587388573, 13, 101, 1700, 175),
+        (2031060105105419978, 51, 425, 6374, 262),
+        (7385006594927816822, 61, 500, 3674, 300),
+        (17116101515420308306, 68, 575, 2343, 300),
+        (6174764140225893818, 52, 425, 3523, 287),
+        (15637999611148989110, 61, 500, 3674, 312),
+        (11983130807771079570, 68, 575, 2343, 312),
+        (11435951029307658929, 40, 425, 2277, 225),
+        (6443411820266394932, 47, 500, 3897, 237),
+        (6208515963133850812, 56, 575, 3492, 250),
+        (863065413041570666, 50, 425, 1858, 250),
+        (8542017490925227658, 54, 500, 1025, 250),
+        (5730068255734022528, 59, 575, 1142, 250),
+        (6708640134897422087, 51, 425, 3748, 250),
+        (8622171515548738911, 61, 500, 2060, 275),
+        (10462316251938475087, 66, 575, 3539, 287),
+        (14956607682637620553, 47, 425, 3330, 175),
+        (255447472723116748, 61, 500, 3890, 262),
+        (1645832950849472371, 69, 575, 3492, 287),
+        (5161510339319721099, 52, 425, 3667, 237),
+        (3226377247214401978, 60, 500, 2214, 237),
+        (7454065921386768471, 66, 575, 2242, 237),
+        (2343029139973853345, 50, 425, 3768, 212),
+        (7185981245155465721, 59, 500, 1271, 237),
+        (12933725493072618779, 66, 575, 1203, 237),
+        (9241335175660944228, 32, 425, 990, 125),
+        (10372529502475554722, 42, 500, 5424, 125),
+        (15961682209856072998, 50, 575, 2522, 125),
+        (18283512566358727958, 36, 425, 1154, 125),
+        (9711536870698578137, 46, 500, 3213, 125),
+        (12678483596968469153, 52, 575, 3721, 150),
+        (571088071754029822, 55, 425, 3451, 325),
+        (16517515182573794923, 62, 500, 2378, 337),
+        (6403517171154487998, 65, 575, 4807, 337),
+        (17471742550996151171, 49, 425, 2423, 312),
+        (5851810879719183694, 57, 500, 3586, 337),
+        (12896794299407405250, 64, 575, 1102, 362),
+        (2286402923598921092, 68, 425, 2973, 450),
+        (14672416676875821980, 75, 500, 2816, 475),
+        (18193004772350027096, 90, 575, 3444, 537),
+        (12359297969853278597, 65, 425, 2575, 437),
+        (3126806630415620124, 75, 500, 2816, 462),
+        (16250624959550981592, 90, 575, 3444, 512),
+        (14097996318529513004, 49, 425, 2043, 350),
+        (9025361844113847912, 57, 500, 3802, 350),
+        (6691695581931367666, 61, 575, 2358, 375),
+        (7037565874860160683, 40, 425, 2137, 312),
+        (737892164729399734, 43, 500, 5150, 312),
+        (13149590716777285527, 48, 575, 3030, 312),
+        (4025275519616533299, 42, 425, 6388, 350),
+        (44067919392445834, 48, 500, 1264, 350),
+        (14639277126060426428, 51, 575, 3868, 350),
+        (8809879508317434008, 45, 425, 3640, 337),
+        (14501270013241469997, 50, 500, 4396, 337),
+        (6697941308502362791, 57, 575, 2155, 362),
+        (14391756672825442683, 54, 425, 3087, 325),
+        (16908646374328569939, 64, 500, 2453, 350),
+        (11009016620129036732, 71, 575, 1318, 375),
+        (7577359043718773978, 57, 425, 1610, 350),
+        (11285657566590694340, 64, 500, 3006, 350),
+        (1592791428198275473, 70, 575, 2544, 350),
+        (11922905684904927134, 49, 425, 1558, 300),
+        (155680657317506793, 54, 500, 2979, 300),
+        (9614533011876513733, 59, 575, 3147, 300),
+        (5018957275478543504, 50, 425, 1452, 300),
+        (11580340276850672311, 55, 500, 2520, 300),
+        (12067986789162088372, 60, 575, 2330, 300),
+        (4934635937071446982, 40, 425, 4765, 587),
+        (1121818650667409039, 46, 500, 4617, 625),
+        (11213337439018727535, 50, 575, 4520, 625),
+        (3298685878355116565, 37, 425, 4113, 562),
+        (13738867932186245013, 41, 500, 3815, 562),
+        (1021531009991374101, 44, 575, 2278, 562),
+        (8256857387478759245, 49, 425, 3868, 412),
+        (4387616087300679781, 55, 500, 2835, 412),
+        (5399770929207314474, 63, 575, 2884, 437),
+        (8256857387478759245, 49, 425, 3868, 412),
+        (4387616087300679781, 55, 500, 2835, 412),
+        (5399770929207314474, 63, 575, 2884, 437),
+        (17937253416615322469, 40, 425, 1507, 387),
+        (1515857725228139295, 43, 500, 3942, 387),
+        (17293370581959779822, 44, 575, 2898, 387),
+        (16007696231646899368, 43, 425, 2116, 387),
+        (405031565862817388, 47, 500, 4228, 387),
+        (17005391360151090347, 53, 575, 2927, 387),
+        (17804426211509210938, 48, 425, 2506, 412),
+        (18334191687041567060, 53, 500, 6316, 437),
+        (6910690482638423050, 59, 575, 4040, 437),
+        (16454716771137531069, 49, 425, 4401, 437),
+        (12832646712638318906, 55, 500, 3185, 437),
+        (17998670469077670775, 60, 575, 4778, 475),
+        (9794910821463459035, 48, 425, 3222, 350),
+        (9208659808582131673, 52, 500, 4266, 375),
+        (17019535089064253790, 60, 575, 1372, 375),
+        (18364847557831002580, 49, 425, 1318, 350),
+        (7152441747378444771, 53, 500, 3816, 375),
+        (16313240832077187201, 58, 575, 4575, 375),
+        (16579646408886510842, 49, 425, 2790, 350),
+        (8293397534336506241, 54, 500, 3856, 350),
+        (12389750870597579875, 60, 575, 2655, 350),
+        (8808787662961314773, 48, 425, 2614, 350),
+        (12175984616763687596, 52, 500, 3924, 350),
+        (2897691040881410817, 58, 575, 2857, 350),
+        (16530575353712162195, 44, 425, 2169, 862),
+        (2721723347214570070, 47, 500, 4424, 862),
+        (16882460103525623171, 51, 575, 3033, 862),
+        (15543777305659293598, 39, 425, 2709, 825),
+        (729268458472558881, 42, 500, 5625, 825),
+        (12586113021666787005, 47, 575, 3391, 825),
+        (6760013737365315259, 46, 425, 136760, -1),
+        (6760013737365315259, 46, 500, 211760, -1),
+        (6760013737365315259, 46, 575, 286760, -1),
+        (6760013737365315259, 46, 425, 136760, -1),
+        (6760013737365315259, 46, 500, 211760, -1),
+        (6760013737365315259, 46, 575, 286760, -1),
+        (4181632339981990438, 46, 425, 90920, -1),
+        (4181632339981990438, 46, 500, 165920, -1),
+        (4181632339981990438, 46, 575, 240920, -1),
+        (10559881202604808822, 46, 425, 90920, -1),
+        (10559881202604808822, 46, 500, 165920, -1),
+        (10559881202604808822, 46, 575, 240920, -1),
+        (4181632339981990438, 46, 505, 170920, -1),
+        (4181632339981990438, 46, 580, 245920, -1),
+        (4181632339981990438, 46, 655, 320920, -1),
+        (10559881202604808822, 46, 505, 170920, -1),
+        (10559881202604808822, 46, 580, 245920, -1),
+        (10559881202604808822, 46, 655, 320920, -1),
+        (9689387512503807111, 38, 425, 6243, 300),
+        (8972395167083101383, 44, 500, 2644, 300),
+        (13101848932323016845, 47, 575, 4315, 375),
+        (9689387512503807111, 38, 425, 6243, 300),
+        (8972395167083101383, 44, 500, 2644, 300),
+        (13101848932323016845, 47, 575, 4315, 375),
+        (15023376070360364769, 33, 425, 1946, 250),
+        (15787330692610895883, 36, 500, 3093, 250),
+        (121520968184332683, 40, 575, 2096, 250),
+        (7951741186289687658, 36, 425, 6766, 300),
+        (538746721912904425, 38, 500, 4708, 300),
+        (3798282381799516397, 42, 575, 5900, -1),
+        (8060490194376573115, 37, 425, 3836, 250),
+        (4971057354442373774, 43, 500, 2958, 250),
+        (17416874284013035757, 46, 575, 6194, 300),
+        (108756804834113249, 37, 425, 2667, 250),
+        (2927001957519737051, 42, 500, 2722, 250),
+        (15751293521484715482, 47, 575, 2898, 300),
+        (10006602094370671687, 40, 425, 4359, 300),
+        (7274744580661983430, 46, 500, 3573, 375),
+        (14867849953184588533, 55, 575, 2007, 375),
+        (10006602094370671687, 40, 425, 4359, 300),
+        (7274744580661983430, 46, 500, 3573, 375),
+        (14867849953184588533, 55, 575, 2007, 375),
+        (12112318511188363086, 29, 425, 1119, 250),
+        (7718195868767910400, 34, 500, 1021, 250),
+        (2180553099063315400, 37, 575, 2169, 250),
+        (9652461668463760523, 29, 425, 0, -1),
+        (5039534577079104418, 30, 500, 3424, 250),
+        (1458386236304739489, 32, 575, 2790, 250),
+        (1286706388609697200, 38, 425, 2055, 250),
+        (6820541977782944585, 43, 500, 2425, 250),
+        (14663479053449785642, 46, 575, 6466, 300),
+        (8972645532938735457, 37, 425, 3478, 250),
+        (9339178993675638720, 42, 500, 3492, 250),
+        (12299715594814379016, 46, 575, 5467, 300),
+        (7174483356901111764, 6, 74, 5836, 75),
+        (510093921513448495, 10, 88, 3806, 75),
+        (510093921513448495, 10, 101, 4721, 75),
+        (11345261379455307732, 6, 74, 5836, 100),
+        (2638162660692749876, 10, 88, 3005, 100),
+        (2638162660692749876, 10, 101, 3727, 100),
+        (16896367458532935526, 4, 74, 7250, 75),
+        (16896367458532935526, 4, 88, 1181, 75),
+        (1951521303356769526, 8, 101, 4360, 75),
+        (11978582867596402279, 7, 74, 4234, 75),
+        (17151540439270096668, 8, 88, 3778, 75),
+        (17151540439270096668, 8, 101, 4500, 75),
+        (17231468401136824877, 6, 74, 6585, 125),
+        (17734685177509697221, 14, 88, 2799, 125),
+        (4289574548617027617, 15, 101, 2509, 125),
+        (17231468401136824877, 6, 74, 6585, 125),
+        (17734685177509697221, 14, 88, 2799, 125),
+        (4289574548617027617, 15, 101, 2509, 125),
+        (13417221493451200088, 30, 168, 2410, 362),
+        (6899237017219330100, 31, 181, 3476, 362),
+        (3978313872589001511, 30, 168, 2410, 350),
+        (7236719536013890937, 35, 181, 1370, 350),
+        (5358548626318171394, 24, 168, 3658, 350),
+        (18390546166199937793, 26, 181, 2875, 350),
+        (5358548626318171394, 24, 168, 3658, 350),
+        (18390546166199937793, 26, 181, 2875, 350),
+        (3022566816115720117, 9, 74, 2285, 175),
+        (13635724400370685236, 11, 88, 1992, 175),
+        (8522458035219108149, 13, 101, 1700, 175),
+        (3022566816115720117, 9, 74, 2285, 175),
+        (13635724400370685236, 11, 88, 1992, 175),
+        (8522458035219108149, 13, 101, 1700, 175),
+        (9984820848823775314, 9, 74, 2285, 175),
+        (1772336174187872339, 11, 88, 1992, 175),
+        (4476508837575595858, 13, 101, 1700, 175),
+        (9984820848823775314, 9, 74, 2285, 175),
+        (1772336174187872339, 11, 88, 1992, 175),
+        (4476508837575595858, 13, 101, 1700, 175),
     ];
-    const SWORD_STRIKES: &[(&str, u64, u64)] = &[
+    #[allow(clippy::type_complexity)]
+    const SWORD_STRIKES: &[(u32, u32, i32, i32, i32, usize, u64, u64)] = &[
         (
-            "Struck { id: 67108864, removed: 12, crushed: 0, stopped_pm: -1, momentum: 500, absorbed: 53, pieces: [1000] }",
-            13783662166502654528,
-            4416257351753499431,
+            12,
+            0,
+            -1,
+            500,
+            53,
+            1,
+            13665675189093886775,
+            3545601773112090280,
         ),
         (
-            "Struck { id: 67108864, removed: 27, crushed: 0, stopped_pm: -1, momentum: 220, absorbed: 144, pieces: [1000] }",
-            12877603661296705736,
-            4191267912349392340,
+            27,
+            0,
+            -1,
+            220,
+            144,
+            1,
+            6022786772979869250,
+            4785092422088427348,
         ),
         (
-            "Struck { id: 67108864, removed: 34, crushed: 0, stopped_pm: -1, momentum: 500, absorbed: 220, pieces: [1000, 1001] }",
-            796321474578023588,
-            8294756058301045448,
+            34,
+            0,
+            -1,
+            500,
+            220,
+            2,
+            2187017340214475541,
+            8337613793765671211,
         ),
     ];
 

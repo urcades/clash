@@ -53,8 +53,18 @@ pub const KNOBS: &[Knob] = &[
     // a pointed zone pierces when the weapon travels within this cosine
     // of its own axis (a thrust); a pierced voxel costs this share of a
     // cut's unbound cost
-    knob("strike.thrust_cos", 820, 0, 1000),
-    knob("strike.pierce_cost", 500, 0, 1000),
+    knob("strike.thrust_cos", 820, 500, 1000),
+    knob("strike.pierce_cost", 500, 50, 1000),
+    // blunt blows: skin and fat split (crush) only at split thousandths of
+    // their crush threshold, and bruise otherwise, paying skin_cost of a
+    // crush; crushed tissue bursts at burst thousandths of its threshold;
+    // the momentum reaching skin or fat that bruises it to level 1, 2, 3
+    knob("blunt.split", 4000, 0, 100000),
+    knob("blunt.burst", 3000, 0, 100000),
+    knob("blunt.skin_cost", 300, 0, 10000),
+    knob("blunt.bruise_1", 20000, 0, 100000000),
+    knob("blunt.bruise_2", 60000, 0, 100000000),
+    knob("blunt.bruise_3", 150000, 0, 100000000),
     // severing: the most loose pieces the arena keeps
     knob("sever.max_pieces", 64000, 0, 1000000),
     // a structural voxel holds only with this many structural neighbours of
@@ -153,15 +163,26 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 43);
+        assert_eq!(effective(&db).unwrap().len(), 49);
         assert_eq!(gravity(&db), 27500);
+    }
+
+    /// A point always needs a real thrust to pierce, and piercing always
+    /// costs something.
+    #[test]
+    fn piercing_knobs_have_floors() {
+        let db = memory();
+        assert!(set(&db, "strike.thrust_cos", 499).is_err());
+        assert!(set(&db, "strike.pierce_cost", 49).is_err());
+        set(&db, "strike.thrust_cos", 500).unwrap();
+        set(&db, "strike.pierce_cost", 50).unwrap();
     }
 
     #[test]
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 43);
+        assert_eq!(all.len(), 49);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -172,6 +193,12 @@ mod tests {
         assert_eq!(get("strike.charge_quicken"), 250);
         assert_eq!(get("strike.thrust_cos"), 820);
         assert_eq!(get("strike.pierce_cost"), 500);
+        assert_eq!(get("blunt.split"), 4000);
+        assert_eq!(get("blunt.burst"), 3000);
+        assert_eq!(get("blunt.skin_cost"), 300);
+        assert_eq!(get("blunt.bruise_1"), 20000);
+        assert_eq!(get("blunt.bruise_2"), 60000);
+        assert_eq!(get("blunt.bruise_3"), 150000);
         assert_eq!(get("sever.max_pieces"), 64000);
         assert_eq!(get("sever.fling"), 5000);
         assert_eq!(get("sever.push_mm_s"), 600000);
