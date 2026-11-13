@@ -97,16 +97,16 @@ test("request_sends_the_charge_in_thousandths", () => {
 test("request_wraps_yaw_and_never_sends_a_negative_speed", () => {
   const pose = knownPose();
   pose.yaw = -Math.PI; // the same heading as +π: sent as +π
-  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", -3, 0, pose, twoSamples).split(" ");
+  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "stab", -3, 0, pose, twoSamples).split(" ");
   assert.equal(w[6], "0");
   assert.equal(Number(w[11]), Math.round(Math.PI * 1000));
   pose.yaw = 0.25 + 4 * Math.PI;
-  assert.equal(Number(Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", 0, 0, pose, twoSamples).split(" ")[11]), 250);
+  assert.equal(Number(Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "stab", 0, 0, pose, twoSamples).split(" ")[11]), 250);
 });
 
 test("request_caps_samples_at_64", () => {
   const many = Array.from({ length: 100 }, (_, i) => ({ base: [i / 1000, 1, 0], tip: [i / 1000, 2, 0] }));
-  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "thrust", 0, 0, knownPose(), many).split(" ");
+  const w = Cut.request({ attacker: 1, target: 2 }, "broadsword", "light", "stab", 0, 0, knownPose(), many).split(" ");
   assert.equal(w[48], "64");
   assert.equal(w.length, 49 + 6 * 64);
   const s = w.slice(49).map(Number);

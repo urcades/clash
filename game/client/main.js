@@ -103,8 +103,8 @@
   let arms = {
     weapons: { broadsword: { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2, contact_area: 45 } },
     attacks: {
-      "broadsword/light": { base_momentum: 90, windup_ms: 180, active_ms: 160, recover_ms: 260 },
-      "broadsword/heavy": { base_momentum: 150, windup_ms: 420, active_ms: 200, recover_ms: 480 },
+      "broadsword/light": { base_momentum: 88, windup_ms: 180, active_ms: 160, recover_ms: 260 },
+      "broadsword/heavy": { base_momentum: 500, windup_ms: 420, active_ms: 200, recover_ms: 480 },
     },
   };
   let swing = null; // the player's swing (Attack.start, plus its number `id`), null when none runs

@@ -98,7 +98,7 @@ test("holding_past_the_windup_holds_the_drawn_back_pose_as_the_charge_rises", ()
   }
 });
 
-test("the_reticle_path_of_a_held_swing_is_where_a_release_would_go", () => {
+test("the_path_of_a_swing_held_in_its_windup_is_the_clicks", () => {
   for (const [kind, variant] of EACH) {
     const s = press(kind, variant);
     // still in the windup: the click's path
