@@ -20,6 +20,16 @@
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
 // (Uint8Array, 0..3); one instanced draw, not skinned.
+// Paint: `tintBody(r, id, changes)` sets the colour of some of a body's
+// instances in place ({ i, rgb } each; one bufferSubData over the span
+// touched), until its next setBody. `paintArena(r, texels, floor, walls)`
+// updates the arena's paint textures (R8, one texel per 20 mm cell: the
+// floor 1200 × 1200, (v + 600) × 1200 + u + 600; the four walls stacked,
+// 1200 × 800, wall s in rows (s − 1) × 200 + up; a texel's byte is its
+// level × 85) from Paint.takeTexels: everything when `full`, else the
+// changed texels, a box or row spans at a time. The arena mixes toward
+// blood red by level (Paint.LEVELS), so the floor's grid lines still show
+// through level 1 and are covered at 3.
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
 // pass a single matrix as `bones` and a single origin as `rest`; only the
 // matrices given are set, and the others are never read.
@@ -29,6 +39,7 @@ window.Render = (() => {
   const BONES = 18;
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
+  const PAINT_SIDE = 1200, PAINT_UP = 200; // paint texels: the floor's side, a wall's height
 
   const VOXEL_VS = `#version 300 es
 layout(location = 0) in vec3 aCorner;
@@ -167,12 +178,27 @@ void main() {
   gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
 
-  // A 1 m grid on the floor, antialiased with the screen-space derivative.
+  // A 1 m grid on the floor, antialiased with the screen-space derivative,
+  // and the paint over it (texelFetch: square cells).
   const ARENA_FS = `#version 300 es
 precision highp float;
 in vec3 vPos;
 in vec3 vNormal;
+uniform sampler2D uFloorPaint;
+uniform sampler2D uWallPaint;
 out vec4 outColor;
+float paintAt() {
+  ivec2 at;
+  if (vNormal.y > 0.5) {
+    at = ivec2(clamp(floor(vPos.xz * 50.0), -600.0, 599.0) + 600.0);
+    return texelFetch(uFloorPaint, at, 0).r;
+  }
+  float wall = vNormal.x < -0.5 ? 0.0 : vNormal.x > 0.5 ? 1.0 : vNormal.z < -0.5 ? 2.0 : 3.0;
+  float along = abs(vNormal.x) > 0.5 ? vPos.z : vPos.x;
+  float up = clamp(floor(vPos.y * 50.0), 0.0, 199.0);
+  at = ivec2(clamp(floor(along * 50.0), -600.0, 599.0) + 600.0, wall * 200.0 + up);
+  return texelFetch(uWallPaint, at, 0).r;
+}
 void main() {
   vec3 light = normalize(vec3(0.3, 0.8, 0.52));
   float shade = 0.8 + 0.2 * dot(vNormal, light);
@@ -186,6 +212,9 @@ void main() {
   } else {
     color = vec3(0.45, 0.47, 0.55);
   }
+  int level = int(floor(paintAt() * 3.0 + 0.5));
+  float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
+  color = mix(color, vec3(0.42, 0.03, 0.04), mixes[clamp(level, 0, 3)]);
   outColor = vec4(color * shade, 1.0);
 }`;
 
@@ -324,6 +353,20 @@ void main() {
     }
     gl.bindVertexArray(null);
 
+    // the arena's paint, cleared until told otherwise
+    const paintTex = (w, h) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(w * h));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const floorPaint = paintTex(PAINT_SIDE, PAINT_SIDE), wallPaint = paintTex(PAINT_SIDE, 4 * PAINT_UP);
+
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
     gl.clearColor(0.55, 0.68, 0.82, 1);
@@ -344,7 +387,10 @@ void main() {
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { prog: drop, viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
-      arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
+      arena: {
+        prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6,
+        floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
+      },
       cubeBuf, cubeCount: cubeData.length / 6,
       bodies: new Map(),
       highlights: new Map(), // body id → the highlight's instances, laid out as a body's
@@ -414,6 +460,71 @@ void main() {
     gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 13 * n);
     gl.bindVertexArray(null);
     body.count = n;
+    body.data = data;
+  }
+
+  // Sets the colours of some of body `id`'s instances (see the header).
+  function tintBody(r, id, changes) {
+    const body = r.bodies.get(id);
+    if (r.failed || !body || !body.data || !changes.length) return;
+    const n = body.count, data = body.data;
+    let lo = Infinity, hi = -1;
+    for (const { i, rgb } of changes) {
+      if (!(i >= 0 && i < n)) continue;
+      data.set(rgb, 4 * n + 3 * i);
+      if (i < lo) lo = i;
+      if (i > hi) hi = i;
+    }
+    if (hi < 0) return;
+    const gl = r.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 4 * n + 3 * lo, data, 4 * n + 3 * lo, 3 * (hi - lo + 1));
+  }
+
+  // The texel rows to upload for `cells` (indices into a `width`-wide
+  // texture): one box when it is not much more than the cells, else a
+  // span per row. Each is { x, y, w, h }.
+  function paintSpans(cells, width) {
+    if (!cells.length) return [];
+    let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+    for (const i of cells) {
+      const x = i % width, y = (i - x) / width;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 4 * cells.length + 4096) return [{ x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }];
+    const rows = new Map();
+    for (const i of cells) {
+      const x = i % width, y = (i - x) / width, s = rows.get(y);
+      if (!s) rows.set(y, [x, x]);
+      else { if (x < s[0]) s[0] = x; if (x > s[1]) s[1] = x; }
+    }
+    return Array.from(rows, ([y, [a, b]]) => ({ x: a, y, w: b - a + 1, h: 1 }));
+  }
+
+  // The arena's paint (see the header).
+  function paintArena(r, texels, floor, walls) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena;
+    const send = (tex, data, height, cells) => {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (texels.full) {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_SIDE, height, gl.RED, gl.UNSIGNED_BYTE, data);
+        return;
+      }
+      if (!cells.length) return;
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, PAINT_SIDE);
+      for (const s of paintSpans(cells, PAINT_SIDE)) {
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, s.x);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, s.y);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, s.x, s.y, s.w, s.h, gl.RED, gl.UNSIGNED_BYTE, data);
+      }
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    };
+    send(a.floorPaint, floor, PAINT_SIDE, texels.floor);
+    send(a.wallPaint, walls, 4 * PAINT_UP, texels.walls);
   }
 
   // The instances of `exposed` (body `id`'s, as given to setBody) at the
@@ -453,6 +564,13 @@ void main() {
 
     gl.useProgram(r.arena.prog);
     gl.uniformMatrix4fv(r.arena.viewProj, false, viewProj);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, r.arena.floorPaint);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, r.arena.wallPaint);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(r.arena.floorUnit, 0);
+    gl.uniform1i(r.arena.wallUnit, 1);
     gl.bindVertexArray(r.arena.vao);
     gl.drawArrays(gl.TRIANGLES, 0, r.arena.count);
 
@@ -527,5 +645,5 @@ void main() {
     if (Number.isFinite(metres) && metres > 0) r.voxelSize = metres;
   }
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF };
 })();

@@ -489,3 +489,22 @@ test("nearby_bodies_are_the_targets_nearest_first", () => {
   const many = Array.from({ length: 12 }, (_, i) => ({ id: 1000 + i, centre: [0, 0, i * 0.001], radius: 0.01 }));
   assert.equal(Cut.nearby(path, many, 0.02).length, 8, "at most 8");
 });
+
+test("nearby_culls_bodies_off_the_paths_box", () => {
+  const path = sweepX(-1, 1, 0, 5);
+  const bodies = [
+    { id: 2, centre: [0, 0, 0.3], radius: 0.25 },
+    { id: 1000, centre: [5, 0, 0], radius: 0.5 },
+    { id: 1001, centre: [0, 3, 0], radius: 1 },
+    { id: 1002, centre: [0, 0, 2.5], radius: 2.47 }, // big: its sphere reaches the path
+  ];
+  assert.deepEqual(Cut.nearby(path, bodies, 0.06).map((b) => b.id), [1002, 2]);
+});
+
+test("contact_span_says_which_stretch_of_the_blade_met_voxels", () => {
+  // a blade from x = 0 to x = 1 at y = z = 0; voxels at x 0.3..0.5 on it and one far off
+  const world = new Float32Array([0.3, 0, 0, 0.4, 0.01, 0, 0.5, 0, -0.01, 0.8, 0.5, 0]);
+  const span = Cut.contactSpan({ base: [0, 0, 0], tip: [1, 0, 0] }, world, 4, 0.02);
+  assert.ok(Math.abs(span.t0 - 0.3) < 1e-6 && Math.abs(span.t1 - 0.5) < 1e-6, JSON.stringify(span));
+  assert.equal(Cut.contactSpan({ base: [0, 1, 0], tip: [1, 1, 0] }, world, 4, 0.02), null);
+});

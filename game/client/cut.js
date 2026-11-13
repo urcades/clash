@@ -173,12 +173,44 @@ window.Cut = (() => {
     return best;
   }
 
+  // The stretch of `blade` that is within `reach` of any of the first
+  // `count` points of `world` (flat, metres): { t0, t1 } as fractions of
+  // the way from base to tip, or null when it meets none.
+  function contactSpan(blade, world, count, reach) {
+    const a = blade.base, b = blade.tip, dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const len2 = dx * dx + dy * dy + dz * dz, r2 = reach * reach;
+    const x0 = Math.min(a[0], b[0]) - reach, x1 = Math.max(a[0], b[0]) + reach;
+    const y0 = Math.min(a[1], b[1]) - reach, y1 = Math.max(a[1], b[1]) + reach;
+    const z0 = Math.min(a[2], b[2]) - reach, z1 = Math.max(a[2], b[2]) + reach;
+    let t0 = Infinity, t1 = -Infinity;
+    for (let i = 0; i < count; i++) {
+      const px = world[3 * i], py = world[3 * i + 1], pz = world[3 * i + 2];
+      if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) continue;
+      const qx = px - a[0], qy = py - a[1], qz = pz - a[2];
+      let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz;
+      if (ex * ex + ey * ey + ez * ez >= r2) continue;
+      if (t < t0) t0 = t;
+      if (t > t1) t1 = t;
+    }
+    return t1 < 0 ? null : { t0, t1 };
+  }
+
   // The bodies (each { centre, radius, ... }: a bounding sphere, world
   // metres) that the blade moving along `samples` comes within `reach` of,
   // nearest first, at most `max` (a strike names at most 8).
+  // Bodies whose sphere lies off the path's box (grown by reach) are
+  // passed over without measuring.
   function nearby(samples, bodies, reach, max = MAX_TARGETS) {
-    const near = [];
+    const near = [], lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const s of samples) for (const p of [s.base, s.tip]) for (let k = 0; k < 3; k++) {
+      if (p[k] < lo[k]) lo[k] = p[k];
+      if (p[k] > hi[k]) hi[k] = p[k];
+    }
     for (const b of bodies) {
+      const c = b.centre, g = b.radius + reach;
+      if (c[0] < lo[0] - g || c[0] > hi[0] + g || c[1] < lo[1] - g || c[1] > hi[1] + g || c[2] < lo[2] - g || c[2] > hi[2] + g) continue;
       const d = pathDistance(samples, b.centre) - b.radius;
       if (d < reach) near.push({ b, d });
     }
@@ -410,7 +442,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, pathDistance, nearby, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean,
   };
 })();

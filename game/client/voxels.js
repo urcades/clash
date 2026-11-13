@@ -12,6 +12,9 @@ window.Voxels = (() => {
   const REACH = 2; // smooth normals and AO look at the 5×5×5 cells around a voxel
   const CAP_REACH = 3; // caps further than this (Chebyshev) from the surface are skipped
   const AO_FLOOR = 0.3; // ao = 255 × (floor + (1 − floor) × open fraction)
+  // Skin near a cut: mixed toward SORE by SORE_MIX[d − 1] at Chebyshev
+  // distance d (1..3) from a cut face (a non-skin voxel with an open face).
+  const SORE = [115, 26, 26], SORE_MIX = [0.6, 0.4, 0.2];
 
   // part u8 and three i8 coordinates packed into one number.
   const i8 = (c) => Number.isInteger(c) && c >= -128 && c <= 127;
@@ -120,8 +123,10 @@ window.Voxels = (() => {
       // inside and wears skin. A voxel whose neighbour is gone is open, not a
       // cap, and shows its own tissue: that is a cut face.
       const rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
+      const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
       for (let c = 0; c < 3; c++) {
-        colors[3 * i + c] = v.state === CRUSHED ? rgb[c] >> 1 : rgb[c];
+        const k = Math.round(rgb[c] + (SORE[c] - rgb[c]) * sore);
+        colors[3 * i + c] = v.state === CRUSHED ? k >> 1 : k;
         normals[3 * i + c] = Math.round(s.normal[c] * 127);
       }
       ao[i] = s.ao;
@@ -194,18 +199,24 @@ window.Voxels = (() => {
     };
 
     const isExposed = new Uint8Array(sx * sy * sz);
-    const boundary = [];
+    const boundary = [], open = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const c = cell[i];
+      for (const d of faces) if (grid[c + d] === 0) open[i] = 1;
+    }
+    const sore = origins ? soreness(group, open, cell, grid.length, sx, sy) : null;
     for (let i = 0; i < n; i++) {
       const c = cell[i], part = group[i].part;
-      let open = false, cut = false;
+      let cut = false;
       for (const d of faces) {
         const g = grid[c + d];
-        if (g === 0) open = true;
-        else if (group[g - 1].part !== part) cut = true;
+        if (g !== 0 && group[g - 1].part !== part) cut = true;
       }
-      if (open) {
+      if (open[i]) {
         isExposed[c] = 1;
-        shown.push(shade(i, -1, false));
+        const s = shade(i, -1, false);
+        if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
+        shown.push(s);
       } else if (cut) boundary.push(i);
     }
     // Joint caps: hidden in the rest pose, but on a cut a limb rotating about
@@ -214,6 +225,31 @@ window.Voxels = (() => {
     for (const i of boundary) {
       if (near.some((d) => isExposed[cell[i] + d])) caps.push(shade(i, group[i].part, true));
     }
+  }
+
+  // Per grid cell, its Chebyshev distance (1..3, 0 for none or further) to
+  // the nearest cut face: a non-skin voxel with an open face (in body space
+  // an intact body's surface is all skin, so only removals make one). Null
+  // when there is no cut. A breadth-first walk over the 26 neighbours.
+  function soreness(group, open, cell, size, sx, sy) {
+    const seeds = [];
+    for (let i = 0; i < group.length; i++) if (open[i] && group[i].tissue !== SKIN && !group[i].rgb) seeds.push(cell[i]);
+    if (!seeds.length) return null;
+    const dist = new Uint8Array(size), steps = [];
+    for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (x || y || z) steps.push(x + sx * (y + sy * z));
+    const SEED = 255;
+    for (const c of seeds) dist[c] = SEED;
+    let front = seeds;
+    for (let d = 1; d <= SORE_MIX.length && front.length; d++) {
+      const next = [];
+      for (const c of front) for (const s of steps) {
+        const e = c + s;
+        if (dist[e] === 0) { dist[e] = d; next.push(e); }
+      }
+      front = next;
+    }
+    for (const c of seeds) dist[c] = 0;
+    return dist;
   }
 
   // Bones and blend weights for the voxels of `group` (see `exposed`).

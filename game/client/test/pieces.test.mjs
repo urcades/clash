@@ -356,3 +356,36 @@ test("a_small_piece_rests_at_any_frame_rate", () => {
     assert.equal(Pieces.reports(state).length, 1);
   }
 });
+
+test("a_late_rest_for_a_piece_that_changed_is_dropped", () => {
+  const { state, piece, run } = loaded({ at: [2000, 1300, 0, 0, 0, 0, 10000] });
+  run(3);
+  assert.ok(piece.rested);
+  // its voxels changed (it was cut where it lay) before the rest was sent
+  Pieces.setShape(piece, block(4, 8, 4), VOX / 2);
+  assert.deepEqual(Pieces.reports(state), []);
+  run(3);
+  assert.equal(Pieces.reports(state).length, 1, "it rests again, and says so");
+  // a piece removed before its rest went: nothing
+  run(0); Pieces.nudge(state, [piece.at[0], 0, piece.at[2] - 0.1], [0, 0, 3]);
+  run(4);
+  Pieces.sync(state, new Map(), 0);
+  assert.deepEqual(Pieces.reports(state), []);
+});
+
+test("early_releases_do_not_pile_up", () => {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  for (let id = 5000; id < 5010; id++) Pieces.release(state, id); // never come
+  for (let i = 0; i < 6; i++) Pieces.sync(state, new Map(), i);
+  assert.equal(state.early.size, 0);
+  // one that comes in time still goes at once
+  Pieces.release(state, 1003);
+  Pieces.sync(state, new Map(), 10);
+  Pieces.sync(state, new Map([[1003, entry(1003)]]), 11);
+  assert.equal(state.pieces.get(1003).go, true);
+  assert.equal(state.early.size, 0);
+  Pieces.release(state, 1004);
+  Pieces.reset(state);
+  assert.equal(state.early.size, 0);
+});

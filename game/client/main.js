@@ -55,11 +55,21 @@
 // a placed body (its rigid voxels, as the cut finds them); the landings wait
 // in Blood for the painter.
 //
+// Paint (Paint): each landing paints its spot (a body voxel, a floor or
+// wall cell); paint runs down the bodies as they are placed this frame,
+// pools on the floor, and new spots are sent to the server in small
+// batches (`paint`); the server's `paint` frame on connect brings back what
+// was stored. A painted voxel's instance colour is tinted in place
+// (Render.tintBody), never by rebuilding the body; the floor and walls take
+// it as textures (Render.paintArena). The blade's stretch that was inside
+// a body during a cut is painted on the sword (browser only). A voxel that
+// moves to a new piece keeps its paint; one removed loses it.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint } = window;
   const PLAYER = 1, CLONE = 2, SWORD = 100; // SWORD: the player's sword, a client-made voxel body
   const WEAPON = "broadsword";
   const NO_HIDE = new Set();
@@ -161,6 +171,12 @@
   // frame), centre and radius (its bounding sphere where placed), top (its
   // highest point) }; remade when its set changes.
   const cuttable = new Map();
+  // The player's body as drops meet it and paint runs on it: an entry like
+  // cuttable's (never a cut's or the reticle's), or null.
+  let playerBody = null;
+  // Each drawn body's instances by voxel, to tint them: id → { exposed,
+  // index (Map voxel key → instance) }; remade with the body.
+  const drawn = new Map();
   let cloneTop = null; // metres: the clone's top above its feet, when last placed
   // This frame's reticle: the blade samples (or null) and where they first
   // meet a body (world, or null).
@@ -174,6 +190,7 @@
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
   const bloodKnobs = Blood.knobs(); // `blood.*` tuning values, in natural units
+  const paint = Paint.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the stains
   // Rest-pose part origins in body space (`Voxels.origins`), known once both
   // `scale` and `anatomy` have come; null if the pivots are off the grid, in
   // which case each part is drawn on its own. Bodies wait for it.
@@ -208,6 +225,9 @@
   function dropSet(id) {
     sets.delete(id);
     cuttable.delete(id);
+    drawn.delete(id);
+    if (id === PLAYER) playerBody = null;
+    Paint.dropBody(paint, id);
     Render.dropBody(renderer, id);
   }
   // Frees the sets of loose bodies that are not (or no longer) pieces.
@@ -263,6 +283,9 @@
     },
     wounds(msg) {
       Blood.wounds(blood, msg.wounds, performance.now());
+    },
+    paint(msg) {
+      Paint.load(paint, msg.entries);
     },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
@@ -336,11 +359,12 @@
   // swing's cut is over (or there was none).
   const cutFor = (id) => (id !== null && cut && cut.pending && cut.swing.id === id ? cut : null);
   // Whether the running cut holds body `id`'s changes for the blade: the
-  // clone's always; once its strike is sent, those of the pieces it named
-  // and of new pieces (it freed them).
+  // clone's always; those of the pieces it named and of new pieces (it
+  // freed them; held whenever a cut runs, as the clone's are, so a limb is
+  // never shown twice).
   function holdsFor(id) {
     if (id === CLONE) return true;
-    if (id < Pieces.FIRST_LOOSE || cut.sentAt === null) return false;
+    if (id < Pieces.FIRST_LOOSE) return false;
     const rec = pieces.pieces.get(id);
     return cut.targets.has(id) || !(rec && rec.sim);
   }
@@ -394,8 +418,13 @@
     const set = sets.get(body);
     if (!set) return;
     for (const c of changes) {
-      if (c.removed) Voxels.remove(set, c.part, c.x, c.y, c.z);
-      else Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state);
+      if (c.removed) {
+        Voxels.remove(set, c.part, c.x, c.y, c.z);
+        Paint.removed(paint, body, c.part, c.x, c.y, c.z);
+      } else {
+        Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state);
+        Paint.added(paint, body, c.part, c.x, c.y, c.z, Pieces.FIRST_LOOSE);
+      }
     }
   }
 
@@ -443,7 +472,7 @@
     const set = Voxels.create();
     for (const v of Attack.sword(weapon, voxelMm)) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
     try {
-      Render.setBody(renderer, SWORD, Voxels.exposed(set, null, null));
+      showBody(SWORD, set, Voxels.exposed(set, null, null));
     } catch (e) {
       logOnce("sword", e);
     }
@@ -543,6 +572,7 @@
         }
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
       }
+      if (cut.sentAt !== null) paintBlade(blade, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
     } else cut.prevBlade = null;
@@ -562,12 +592,22 @@
     return rec && rec.out ? Cut.point(c, rec.out, skin, metres) : null;
   }
 
-  // The bodies a blade can meet this frame: the cuttable ones placed this
-  // frame (the clone, and pieces that have voxels and a record).
-  function placedBodies() {
+  // The bodies placed this frame (the clone, pieces that have voxels and a
+  // record, and the player): what drops land on and paint runs over.
+  function placedAll() {
     const out = [];
     for (const v of cuttable.values()) if (v.placed && v.rigid.count && sets.has(v.id)) out.push(v);
+    if (playerBody && playerBody.placed && playerBody.rigid.count && sets.has(PLAYER)) out.push(playerBody);
     return out;
+  }
+  // The bodies a blade can meet this frame: the clone and the pieces (kind
+  // 1) placed this frame; other loose bodies cannot be struck.
+  function placedBodies() {
+    return placedAll().filter((v) => {
+      if (v.id === CLONE) return true;
+      const rec = v.id >= Pieces.FIRST_LOOSE && pieces.pieces.get(v.id);
+      return !!rec && rec.kind === 1;
+    });
   }
 
   // Where wound `w` is this frame ({ p, d, v }, see Blood.emit), or null
@@ -580,26 +620,71 @@
       const rec = pieces.pieces.get(w.body);
       if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
     }
-    if (!bones || !skin) return null;
-    const at = Blood.woundPoint(w, bones, Cut.boneOf(w.part, w.cell[1], skin), metres);
-    if (!at) return null;
-    // a moving piece's velocity at the wound: linear + angular × r
-    at.v = [0, 0, 0];
-    if (sim && !sim.asleep) {
-      const r = [at.p[0] - sim.c[0], at.p[1] - sim.c[1], at.p[2] - sim.c[2]], o = sim.w;
-      at.v = [sim.v[0] + o[1] * r[2] - o[2] * r[1], sim.v[1] + o[2] * r[0] - o[0] * r[2], sim.v[2] + o[0] * r[1] - o[1] * r[0]];
-    }
-    return at;
+    return bones && skin ? Blood.placeWound(w, bones, skin, metres, sim) : null;
   }
 
   // This frame's blood: the drops in the air move on and land (on the
   // floor, the walls and the bodies placed this frame), then the wounds
-  // bleed new ones.
+  // bleed new ones; the landings are painted, paint runs, and the next
+  // batch of new paint goes to the server.
   function bloodFrame(dt, now, posed) {
     const metres = (voxelMm || 25) / 1000;
-    const bodies = placedBodies().map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels }));
+    const placed = placedAll();
+    const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels }));
     Blood.step(blood, dt, Blood.hitter(bodies, metres));
     Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
+    for (const l of Blood.takeLandings(blood)) Paint.land(paint, l);
+    const running = new Map();
+    for (const v of placed) if (v.shape) running.set(v.id, { world: v.rigid.world, shape: v.shape, half: metres / 2 });
+    const line = Paint.line(Paint.step(paint, dt, running));
+    if (line && net) net.send(line);
+  }
+
+  // A body's drawn instances, uploaded, with its paint put back on them.
+  function showBody(id, set, exposed) {
+    const index = new Map();
+    const p = exposed.positions;
+    for (let i = 0; i < exposed.count - exposed.caps; i++) index.set(Paint.key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]), i);
+    drawn.set(id, { exposed, index });
+    Render.setBody(renderer, id, exposed);
+    tintBody(id, Paint.bodyPaint(paint, id).keys());
+  }
+
+  // Tints the instances of body `id` for the voxel keys `keys` from its
+  // paint now (in place: no rebuild).
+  function tintBody(id, keys) {
+    const d = drawn.get(id);
+    if (!d) return;
+    const changes = [], c = d.exposed.colors;
+    for (const k of keys) {
+      const i = d.index.get(k);
+      if (i === undefined) continue; // hidden: kept in the paint, shown if a cut opens it
+      changes.push({ i, rgb: Paint.tint([c[3 * i], c[3 * i + 1], c[3 * i + 2]], Paint.bodyLevel(paint, id, k)) });
+    }
+    Render.tintBody(renderer, id, changes);
+  }
+
+  // This frame's paint on screen: the tints that changed and the arena's
+  // changed cells.
+  function paintFrame() {
+    for (const [id, keys] of Paint.takeTints(paint)) tintBody(id, keys);
+    Render.paintArena(renderer, Paint.takeTexels(paint), paint.floor, paint.walls);
+  }
+
+  // The stretch of the blade inside the bodies the strike named, painted on
+  // the sword's blade voxels (x −1 and 0, y along the blade, part 0).
+  function paintBlade(blade, weapon, reach) {
+    const n = Math.max(3, Math.round(weapon.blade_mm / (voxelMm || 25)));
+    let t0 = Infinity, t1 = -Infinity;
+    for (const v of placedBodies()) {
+      if (!cut.targets.has(v.id)) continue;
+      const s = Cut.contactSpan(blade, v.rigid.world, v.rigid.count, reach);
+      if (s) { t0 = Math.min(t0, s.t0); t1 = Math.max(t1, s.t1); }
+    }
+    if (t1 < 0) return;
+    const keys = [];
+    for (let y = Math.max(0, Math.floor(t0 * n)); y <= Math.min(n - 1, Math.floor(t1 * n)); y++) keys.push(Paint.key(0, -1, y, 0), Paint.key(0, 0, y, 0));
+    Paint.paintBlade(paint, keys);
   }
 
   // Places a cuttable body with `bones` (Cut.place) and finds its bounding
@@ -832,6 +917,7 @@
       clearCloneCaps();
       for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all
       Blood.clear(blood); // and every wound
+      Paint.clear(paint); // and every stain
     }
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click
@@ -842,15 +928,18 @@
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
         try {
-          const rigid = (id === CLONE || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, skin, (voxelMm || 25) / 1000) : null;
+          const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, skin, (voxelMm || 25) / 1000) : null;
           const exposed = Voxels.exposed(set, origins, skin);
           if (rigid) {
-            cuttable.set(id, {
-              id, rigid, exposed, instance: instanceMap(set, exposed), voxels: Array.from(set.voxels.values()), shown: null, shownCount: 0, stale: true,
-              placed: false, centre: [0, 0, 0], radius: 0, top: 0,
-            });
+            const instance = instanceMap(set, exposed), voxels = Array.from(set.voxels.values());
+            const entry = {
+              id, rigid, exposed, instance, voxels, shown: null, shownCount: 0, stale: true,
+              placed: false, centre: [0, 0, 0], radius: 0, top: 0, shape: Paint.shape(voxels, instance, origins),
+            };
+            if (id === PLAYER) playerBody = entry;
+            else cuttable.set(id, entry);
           }
-          Render.setBody(renderer, id, exposed);
+          showBody(id, set, exposed);
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -859,6 +948,7 @@
     }
 
     for (const v of cuttable.values()) v.placed = false;
+    if (playerBody) playerBody.placed = false;
     const bodies = [];
     // The player's standing eye height; third person follows the head once
     // the rig is known.
@@ -877,6 +967,7 @@
       if (!input.third) eye[1] += Motion.eyeBob(playerPose);
       else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {
+        if (playerBody) placeBody(playerBody, bones); // where drops meet it
         bodies.push({ id: PLAYER, bones, rest, hide: input.third ? NO_HIDE : firstPersonHide });
         // the sword in the right hand, in both views
         const weapon = arms.weapons[WEAPON];
@@ -942,6 +1033,7 @@
     }
     if (cut) cutFrame(now, posed);
     aimFrame(now, posed);
+    paintFrame();
 
     const size = viewSize(), aspect = size.width / size.height;
     const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100), viewM = view(eye);

@@ -25,9 +25,11 @@
 // is woken and settles.
 window.Pieces = (() => {
   // pieces: id → record; connected: the first frame after connecting has
-  // come; early: ids released before their record came; queue: `rest`
-  // lines not yet taken.
-  const create = () => ({ pieces: new Map(), connected: false, early: new Set(), queue: [] });
+  // come; early: ids released before their record came (id → the frames
+  // they may still wait); queue: `rest` reports not yet taken ({ id, n (the
+  // piece's voxel count then), line }).
+  const create = () => ({ pieces: new Map(), connected: false, early: new Map(), queue: [] });
+  const EARLY_FRAMES = 5; // an early release waits this many `pieces` frames for its record
 
   const RELEASE_AFTER_MS = 3000; // a struck piece no cut released by then goes anyway
 
@@ -39,6 +41,11 @@ window.Pieces = (() => {
     const gone = [];
     for (const id of state.pieces.keys()) if (!decoded.has(id)) gone.push(id);
     for (const id of gone) state.pieces.delete(id);
+    for (const [id, left] of state.early) {
+      if (decoded.has(id)) continue;
+      if (left <= 1) state.early.delete(id);
+      else state.early.set(id, left - 1);
+    }
     for (const [id, d] of decoded) {
       let rec = state.pieces.get(id);
       if (!rec) {
@@ -68,7 +75,7 @@ window.Pieces = (() => {
   function release(state, id) {
     const rec = state.pieces.get(id);
     if (rec) rec.go = true;
-    else state.early.add(id);
+    else state.early.set(id, EARLY_FRAMES);
   }
 
   // Forgets every piece, any waiting release and any unsent report (a
@@ -316,7 +323,7 @@ window.Pieces = (() => {
       draw(piece);
       if (sim.asleep) {
         piece.rested = true;
-        state.queue.push(restLine(piece));
+        state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) });
       }
     }
   }
@@ -344,9 +351,14 @@ window.Pieces = (() => {
     return ["rest", piece.id, int(x * 1000), int(y * 1000), int(z * 1000), ...q.map((v) => int(s * v * 10000))].join(" ");
   }
 
-  // The `rest` lines queued since the last call (each sent once).
+  // The `rest` lines queued since the last call (each sent once), but for
+  // pieces gone since or whose voxels changed since (they will rest again).
   function reports(state) {
-    const out = state.queue.slice();
+    const out = [];
+    for (const r of state.queue) {
+      const piece = state.pieces.get(r.id);
+      if (piece && piece.shape && piece.shape.n === r.n && piece.rested) out.push(r.line);
+    }
     state.queue.length = 0;
     return out;
   }
