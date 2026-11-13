@@ -186,6 +186,7 @@ test("decodes_wounds", () => {
   assert.equal(p.cls, 0);
   assert.deepEqual(p.cell, [1, -2, 0]);
   // a bare frame is valid and empty; a short or bad line is skipped
+  assert.equal(Net.decode("wounds\n2 1 1 0 3 -1 0 707 -707 9 2 0 1731400000123 7 8\n").wounds.get("2:1").size, 9, "extra numbers are ignored");
   assert.equal(Net.decode("wounds\n").wounds.size, 0);
   assert.equal(Net.decode("wounds").wounds.size, 0);
   assert.equal(Net.decode("wounds\n2 1 1 0 3\n2 2 1 0 0 0 0 0 1000 3 1 0 x\n").wounds.size, 0);

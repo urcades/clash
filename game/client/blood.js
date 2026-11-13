@@ -34,13 +34,16 @@ window.Blood = (() => {
   const MAX_LANDINGS = 4000; // queued for the painter; past it the oldest go
   const SHADES = 4;
   const FIRST_LOOSE = 1000; // body ids from here are pieces
-  // the arena, as drops meet it: the floor at y = 0, walls at ±LIMIT up to
-  // WALL_HEIGHT; paint cells of CELL_MM
-  const LIMIT = 11.6, WALL_HEIGHT = 4, CELL_MM = 20;
+  // the arena, as drops meet it (where it is drawn): the floor at y = 0,
+  // walls at ±LIMIT up to WALL_HEIGHT; paint cells of CELL_MM (the floor and
+  // a wall's along −600..599, a wall's up 0..199)
+  const LIMIT = 12, WALL_HEIGHT = 4, CELL_MM = 20, CELLS = 600, WALL_CELLS = 200;
+  const MAX_PER_FRAME = 40; // drops one wound may leave in one frame
 
   // The knobs, in natural units, at the server's defaults (`blood.*`
-  // tuning values are thousandths of these).
-  const knobs = () => ({ rate: 1, fade_ms: 6000, piece_dry_ms: 4000, drip: 1.5, max_drops: 800 });
+  // tuning values are thousandths of these). `min_rate`: drops per second a
+  // fresh wound leaves at its peak however small it is.
+  const knobs = () => ({ rate: 1, fade_ms: 6000, piece_dry_ms: 4000, drip: 1.5, max_drops: 800, min_rate: 4 });
 
   // A small seeded generator (mulberry32): a function returning [0, 1).
   function generator(seed) {
@@ -61,7 +64,7 @@ window.Blood = (() => {
       random: generator(opts.seed ?? 1),
       wounds: new Map(), // key → { w (the decoded wound), seenMs (−Infinity: old), acc (drops owed) }
       connected: false,
-      count: 0, capacity: 0,
+      count: 0, capacity: 0, next: 0, // next: the slot replaced next at the cap
       pos: new Float32Array(0), vel: new Float32Array(0), age: new Float32Array(0),
       from: new Int32Array(0), shade: new Uint8Array(0),
       landings: [],
@@ -82,14 +85,15 @@ window.Blood = (() => {
   // Drops per second from wound `w` at `ageMs` (Infinity: an old wound).
   function rate(w, ageMs, onPiece, k) {
     const cls = Math.max(0, Math.min(2, w.cls | 0));
-    const peak = PEAK[cls] * Math.min(1, w.size / FULL_SIZE) * k.rate;
+    const peak = Math.max(k.min_rate ?? 0, PEAK[cls] * Math.min(1, w.size / FULL_SIZE) * k.rate);
     const p = pressure(ageMs, onPiece, k);
     const r = p === 0 ? 0 : peak * p * (cls > 0 ? pulse(ageMs / 1000) : 1);
     return onPiece ? r : Math.max(k.drip, r);
   }
 
   // Takes the server's wounds (Net's map: key → wound), seen at `nowMs`
-  // (the browser's clock). An empty frame (a reset) clears the drops.
+  // (the browser's clock). Wounds gone from the map bleed no more; drops
+  // already in the air, and landings not yet painted, are kept.
   function wounds(state, map, nowMs) {
     const first = !state.connected;
     state.connected = true;
@@ -102,7 +106,6 @@ window.Blood = (() => {
         had.w = w;
       }
     }
-    if (map.size === 0) clear(state);
   }
 
   // The next `wounds` frame is a connect's: its wounds are old.
@@ -110,9 +113,12 @@ window.Blood = (() => {
     state.connected = false;
   }
 
-  // No drops in the air and none waiting to be painted.
+  // No wounds, no drops in the air and none waiting to be painted (a
+  // reset, at once).
   function clear(state) {
+    state.wounds.clear();
     state.count = 0;
+    state.next = 0;
     state.landings.length = 0;
   }
 
@@ -123,15 +129,16 @@ window.Blood = (() => {
     return rec ? (rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs) : null;
   }
 
-  // Room for one more drop: its index. Past the cap the oldest goes.
+  // Room for one more drop: its index. Past the cap a live drop is
+  // replaced, the slots taken in turn (a ring: roughly the oldest, as drops
+  // that land leave gaps filled from the end).
   function slot(state, cap) {
     if (state.count < cap) {
       if (state.count === state.capacity) grow(state, Math.min(cap, Math.max(64, 2 * state.capacity)));
       return state.count++;
     }
-    let oldest = 0;
-    for (let i = 1; i < state.count; i++) if (state.age[i] > state.age[oldest]) oldest = i;
-    return oldest;
+    if (state.next >= state.count) state.next = 0;
+    return state.next++;
   }
   function grow(state, n) {
     const copy = (a, k) => { const b = new a.constructor(k * n); b.set(a.subarray(0, k * state.count)); return b; };
@@ -163,7 +170,7 @@ window.Blood = (() => {
     for (const rec of state.wounds.values()) {
       const w = rec.w, onPiece = w.body >= FIRST_LOOSE;
       const age = rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs;
-      rec.acc += rate(w, age, onPiece, k) * dt;
+      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + rate(w, age, onPiece, k) * dt);
       if (rec.acc < 1) continue;
       const at = placeWound(w);
       if (!at || cap === 0) { rec.acc = 0; continue; }
@@ -192,7 +199,7 @@ window.Blood = (() => {
           state.pos[j + n] = at.p[n] + v * back;
         }
         state.vel[j + 1] -= GRAVITY * back;
-        state.pos[j + 1] -= 0.5 * GRAVITY * back * back;
+        state.pos[j + 1] = Math.max(0, state.pos[j + 1] - 0.5 * GRAVITY * back * back); // never under the floor
         state.age[i] = back;
         state.from[i] = w.body;
         state.shade[i] = Math.floor(rnd() * SHADES);
@@ -250,21 +257,31 @@ window.Blood = (() => {
     };
   }
 
-  const cell = (metres) => Math.floor((metres * 1000) / CELL_MM);
+  const cell = (metres, lo = -CELLS, hi = CELLS - 1) => Math.max(lo, Math.min(hi, Math.floor((metres * 1000) / CELL_MM)));
 
   // What the segment p0 → p1 meets first of the floor (inside the arena)
   // and the walls (up to their height): { kind: "floor" | "wall", surface
   // (0 floor, 1 +x, 2 −x, 3 +z, 4 −z), u, v (20 mm cells: the floor's x
   // and z; a wall's along (z on an x wall, x on a z wall) and up), point,
   // t (0..1 along the segment) }, or null.
+  // A segment that starts under the floor or past a wall lands there at
+  // once (t 0), at its start held inside.
   function arenaHit(p0, p1) {
     let best = null;
     const consider = (t, surface, point) => {
       if (best && best.t <= t) return;
       const [x, y, z] = point;
       if (surface === 0) best = { kind: "floor", surface, u: cell(x), v: cell(z), point, t };
-      else best = { kind: "wall", surface, u: surface <= 2 ? cell(z) : cell(x), v: cell(y), point, t };
+      else best = { kind: "wall", surface, u: surface <= 2 ? cell(z) : cell(x), v: cell(y, 0, WALL_CELLS - 1), point, t };
     };
+    const ax = Math.abs(p0[0]), az = Math.abs(p0[2]);
+    if (p0[1] < 0 || ax > LIMIT || az > LIMIT) {
+      const q = [Math.max(-LIMIT, Math.min(LIMIT, p0[0])), Math.max(0, Math.min(WALL_HEIGHT, p0[1])), Math.max(-LIMIT, Math.min(LIMIT, p0[2]))];
+      if (ax > LIMIT && ax - LIMIT >= az - LIMIT) consider(0, p0[0] > 0 ? 1 : 2, q);
+      else if (az > LIMIT) consider(0, p0[2] > 0 ? 3 : 4, q);
+      else consider(0, 0, q);
+      return best;
+    }
     const lerp = (t) => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t];
     if (p0[1] >= 0 && p1[1] < 0) {
       const t = p0[1] / (p0[1] - p1[1]), q = lerp(t);
@@ -376,7 +393,30 @@ window.Blood = (() => {
     return { p, d };
   }
 
+  // The bone a voxel at part-local cell y of `part` moves with (as
+  // Cut.boneOf): a split's bone below its plane, else the part's.
+  function boneOf(part, y, skin) {
+    if (skin) for (const sp of skin.splits) if (part === sp.part && y < sp.below) return sp.bone;
+    return part;
+  }
+
+  // Where wound `w` is this frame, for Blood.emit: { p, d (as woundPoint),
+  // v (the body's velocity there: 0, or for a moving piece's `sim`
+  // { asleep, c (centre), v, w (rad/s) } its v + ω × (p − c)) }, from its
+  // body's bone matrices as drawn and the skin's splits; null if its bone
+  // has no matrix.
+  function placeWound(w, bones, skin, voxelMetres, sim) {
+    const at = woundPoint(w, bones, boneOf(w.part, w.cell[1], skin), voxelMetres);
+    if (!at) return null;
+    at.v = [0, 0, 0];
+    if (sim && !sim.asleep) {
+      const r = [at.p[0] - sim.c[0], at.p[1] - sim.c[1], at.p[2] - sim.c[2]], o = sim.w;
+      at.v = [sim.v[0] + o[1] * r[2] - o[2] * r[1], sim.v[1] + o[2] * r[0] - o[0] * r[2], sim.v[2] + o[0] * r[1] - o[1] * r[0]];
+    }
+    return at;
+  }
+
   return {
-    knobs, create, rate, wounds, disconnected, clear, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
+    placeWound, knobs, create, rate, wounds, disconnected, clear, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
   };
 })();

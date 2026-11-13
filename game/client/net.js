@@ -92,7 +92,7 @@ window.Net = (() => {
       const wounds = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
-        if (!n || n.length !== 13) continue;
+        if (!n || n.length < 13) continue; // later fields, if any, are not known here
         const [body, seq, part, cx, cy, cz, ox, oy, oz, size, cls, severed, atMs] = n;
         wounds.set(`${body}:${seq}`, {
           body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs,

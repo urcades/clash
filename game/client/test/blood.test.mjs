@@ -62,7 +62,8 @@ test("rate_falls_to_the_drip_floor_on_a_body_and_to_zero_on_a_piece", () => {
     assert.equal(Blood.rate(w, 60000, false, K), 1.5);
     assert.equal(Blood.rate(w, Infinity, false, K), 1.5); // an old wound: at its floor
     assert.ok(Blood.rate(w, PEAK_AGE, true, K) > 0);
-    assert.ok(Blood.rate(w, 3000, true, K) < Blood.rate(w, 1000, true, K) || cls > 0);
+    // two pulses apart, so the pulse is the same: it has dried some
+    assert.ok(Blood.rate(w, PEAK_AGE + 2000 / 1.2, true, K) < Blood.rate(w, PEAK_AGE, true, K));
     assert.equal(Blood.rate(w, 4000, true, K), 0);
     assert.equal(Blood.rate(w, 9000, true, K), 0);
     assert.equal(Blood.rate(w, Infinity, true, K), 0); // an old piece: dry
@@ -130,7 +131,7 @@ test("a_spray_reaches_further_than_a_drip", () => {
     return landings.reduce((s, l) => s + Math.hypot(l.point[0] - at[0], l.point[2] - at[2]), 0) / landings.length;
   };
   const spray = mean(2), spurt = mean(1), drip = mean(0);
-  console.log(`mean landing distance: spray ${spray.toFixed(2)} m, spurt ${spurt.toFixed(2)} m, drip ${drip.toFixed(2)} m`);
+  if (process.env.BLOOD_PRINT) console.log(`mean landing distance: spray ${spray.toFixed(2)} m, spurt ${spurt.toFixed(2)} m, drip ${drip.toFixed(2)} m`);
   assert.ok(spray > 1.0, String(spray));
   assert.ok(drip < 0.3, String(drip));
   assert.ok(spray > spurt && spurt > drip);
@@ -194,14 +195,102 @@ test("wounds_seen_at_connect_are_old_new_ones_fresh_and_a_bigger_merge_renews", 
   assert.equal(Blood.ageOf(state, "2:2", 6100), null); // gone
 });
 
-test("an_empty_wounds_frame_clears_the_drops", () => {
+test("an_empty_wounds_frame_stops_the_bleeding_but_keeps_drops_in_flight", () => {
   const state = Blood.create({ seed: 1 });
   Blood.wounds(state, new Map(), 0);
   Blood.wounds(state, new Map([["2:1", wound()]]), 0);
   run(state, 0.2, fixed([0, 1.5, 0], [0, 0, 1]), () => null);
-  assert.ok(Blood.drops(state).count > 0);
+  const flying = Blood.drops(state).count;
+  assert.ok(flying > 0);
+  Blood.step(state, 1 / 60, (p0) => (p0[1] < 1.6 ? { kind: "floor", surface: 0, u: 0, v: 0, t: 0 } : null));
+  const landed = state.landings.length;
+  assert.ok(landed > 0);
   Blood.wounds(state, new Map(), 300);
+  assert.equal(state.wounds.size, 0);
+  assert.equal(state.landings.length, landed, "landings wait for the painter");
+  Blood.emit(state, 1 / 60, 320, fixed([0, 1.5, 0], [0, 0, 1]), K);
+  assert.equal(Blood.drops(state).count, flying - landed, "no new drops, the old still fly");
+  // a local reset forgets everything at once
+  Blood.wounds(state, new Map([["2:2", wound({ seq: 2 })]]), 400);
+  Blood.clear(state);
   assert.equal(Blood.drops(state).count, 0);
+  assert.equal(state.landings.length, 0);
+  assert.equal(state.wounds.size, 0);
+});
+
+test("a_drop_starting_below_the_floor_or_past_a_wall_lands_there", () => {
+  const under = Blood.arenaHit([1, -0.05, 2], [1, -0.1, 2]);
+  assert.equal(under.kind, "floor");
+  assert.deepEqual([under.u, under.v, under.t], [50, 100, 0]);
+  const past = Blood.arenaHit([12.3, 1, 0.5], [12.4, 1, 0.5]);
+  assert.equal(past.kind, "wall");
+  assert.equal(past.surface, 1);
+  assert.deepEqual([past.u, past.v], [25, 50]);
+  // a wound below the floor launches its drops from the floor
+  const state = Blood.create({ seed: 3 });
+  Blood.wounds(state, new Map(), 0);
+  Blood.wounds(state, new Map([["2:1", wound({ cls: 0 })]]), 0);
+  Blood.emit(state, 1 / 60, 0, fixed([0, -0.02, 0], [0, -1, 0]), { ...K, rate: 40 });
+  const d = Blood.drops(state);
+  assert.ok(d.count > 0);
+  for (let i = 0; i < d.count; i++) assert.ok(d.positions[3 * i + 1] >= 0);
+  assert.ok(Blood.step(state, 1 / 60, Blood.arenaHit).length > 0);
+});
+
+test("walls_are_where_they_are_drawn", () => {
+  const h = Blood.arenaHit([11.9, 2, -3], [12.1, 2, -3]);
+  assert.equal(h.kind, "wall");
+  assert.equal(h.point[0], 12);
+  assert.equal(Blood.arenaHit([11.6, 2, -3], [11.9, 2, -3]), null);
+  const corner = Blood.arenaHit([-11.99, 3.999, 11.99], [-12.01, 4.001, 12.01]);
+  assert.ok(corner && corner.u >= -600 && corner.u < 600 && corner.v >= 0 && corner.v < 200);
+  const f = Blood.arenaHit([11.999, 0.01, -11.999], [11.999, -0.01, -11.999]);
+  assert.deepEqual([f.u, f.v], [599, -600]);
+});
+
+test("a_huge_rate_is_bounded_per_frame_and_the_cap_holds_cheaply", () => {
+  const state = Blood.create({ seed: 1 });
+  Blood.wounds(state, new Map(), 0);
+  Blood.wounds(state, new Map([["2:1", wound()], ["2:2", wound({ seq: 2 })]]), 0);
+  const k = { ...K, rate: 100000, max_drops: 50 };
+  Blood.emit(state, 0.1, 100, fixed([0, 1.5, 0], [0, 0, 1]), { ...k, max_drops: 10000 });
+  assert.ok(Blood.drops(state).count <= 80, String(Blood.drops(state).count));
+  Blood.clear(state);
+  Blood.wounds(state, new Map([["2:1", wound()], ["2:2", wound({ seq: 2 })]]), 0);
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i++) Blood.emit(state, 0.1, 200 + i, fixed([0, 1.5, 0], [0, 0, 1]), k);
+  assert.equal(Blood.drops(state).count, 50);
+  assert.ok(performance.now() - t0 < 200);
+});
+
+test("a_fresh_small_wound_bleeds_at_least_min_rate", () => {
+  const tiny = wound({ size: 1, cls: 0 });
+  assert.ok(Blood.rate(tiny, 0, false, K) >= 4, String(Blood.rate(tiny, 0, false, K)));
+  assert.ok(Blood.rate(tiny, 0, false, { ...K, min_rate: 10 }) >= 10);
+  assert.equal(Blood.rate(tiny, Infinity, false, K), K.drip); // fades as usual
+  assert.ok(Blood.rate(tiny, 20000, false, K) < 4);
+  assert.equal(K.min_rate, 4);
+});
+
+test("a_wound_is_placed_by_its_bone_below_the_knee_and_moves_with_a_spinning_piece", () => {
+  // bone 13 is the left leg; below cell y −10 its voxels go with bone 16
+  const skin = { splits: [{ part: 13, bone: 16, below: -10 }] };
+  const bones = new Float32Array(16 * 18);
+  for (let b = 0; b < 18; b++) { bones[16 * b] = bones[16 * b + 5] = bones[16 * b + 10] = bones[16 * b + 15] = 1; }
+  bones.set([1, 2, 3], 16 * 16 + 12); // the shin is moved
+  const w = wound({ part: 13, cell: [0, -12, 0], out: [0, 0, 1000] });
+  const shin = Blood.placeWound(w, bones, skin, 0.025, null);
+  assert.ok(Math.abs(shin.p[0] - 1) < 1e-6 && Math.abs(shin.p[1] - (2 - 0.3)) < 1e-6 && Math.abs(shin.p[2] - (3 + 0.0125)) < 1e-6, String(shin.p));
+  assert.deepEqual(shin.v, [0, 0, 0]);
+  const thigh = Blood.placeWound(wound({ part: 13, cell: [0, -5, 0] }), bones, skin, 0.025, null);
+  assert.ok(Math.abs(thigh.p[0]) < 1e-6);
+  // a piece spinning about +y at 2 rad/s round c, moving at 1 m/s along x
+  const sim = { asleep: false, c: [1, 1.7, 3], v: [1, 0, 0], w: [0, 2, 0] };
+  const at = Blood.placeWound(w, bones, skin, 0.025, sim);
+  // r = (0, 0, 0.0125): ω × r = (2 · 0.0125, 0, 0)
+  assert.ok(Math.abs(at.v[0] - (1 + 0.025)) < 1e-6 && Math.abs(at.v[1]) < 1e-9 && Math.abs(at.v[2]) < 1e-9, String(at.v));
+  assert.deepEqual(Blood.placeWound(w, bones, skin, 0.025, { ...sim, asleep: true }).v, [0, 0, 0]);
+  assert.equal(Blood.placeWound(w, new Float32Array(16), skin, 0.025, null), null);
 });
 
 test("a_wound_not_drawn_does_not_bleed_and_does_not_save_up", () => {
@@ -235,19 +324,19 @@ test("the_arena_says_which_surface_and_cell", () => {
   assert.deepEqual({ kind: f.kind, surface: f.surface, u: f.u, v: f.v }, { kind: "floor", surface: 0, u: 61, v: -125 });
   assert.equal(f.point[1], 0);
   const cases = [
-    [[11.5, 1, 0.5], [11.7, 1, 0.5], 1, 25, 50],
-    [[-11.5, 1.01, 0.5], [-11.7, 1.01, 0.5], 2, 25, 50],
-    [[0.5, 2, 11.5], [0.5, 2, 11.7], 3, 25, 100],
-    [[-0.5, 2, -11.5], [-0.5, 2, -11.7], 4, -25, 100],
+    [[11.9, 1, 0.5], [12.1, 1, 0.5], 1, 25, 50],
+    [[-11.9, 1.01, 0.5], [-12.1, 1.01, 0.5], 2, 25, 50],
+    [[0.5, 2, 11.9], [0.5, 2, 12.1], 3, 25, 100],
+    [[-0.5, 2, -11.9], [-0.5, 2, -12.1], 4, -25, 100],
   ];
   for (const [a, b, surface, u, v] of cases) {
     const w = Blood.arenaHit(a, b);
     assert.deepEqual({ kind: w.kind, surface: w.surface, u: w.u, v: w.v }, { kind: "wall", surface, u, v }, `surface ${surface}`);
   }
-  assert.equal(Blood.arenaHit([11.5, 4.5, 0], [11.7, 4.4, 0]), null); // over the wall
+  assert.equal(Blood.arenaHit([11.9, 4.5, 0], [12.1, 4.4, 0]), null); // over the wall
   assert.equal(Blood.arenaHit([0, 1, 0], [0.1, 0.9, 0]), null); // in the air
   // the earlier of two: through the wall before the floor
-  const both = Blood.arenaHit([11.5, 0.01, 0], [11.9, -0.03, 0]);
+  const both = Blood.arenaHit([11.9, 0.01, 0], [12.3, -0.03, 0]);
   assert.equal(both.kind, "wall");
 });
 
@@ -313,7 +402,7 @@ test("eight_hundred_drops_cost_little", () => {
   }
   const per = (performance.now() - t0) / frames;
   Blood.takeLandings(state);
-  console.log(`blood: ${per.toFixed(3)} ms per frame (step + emit + hits; ${Math.round(live / frames)} live drops on average, ${landed} landings, 2 bodies of ${bodies[0].count} and ${bodies[1].count} voxels)`);
+  if (process.env.BLOOD_PRINT) console.log(`blood: ${per.toFixed(3)} ms per frame (step + emit + hits; ${Math.round(live / frames)} live drops on average, ${landed} landings, 2 bodies of ${bodies[0].count} and ${bodies[1].count} voxels)`);
   assert.ok(live / frames >= 700, String(live / frames));
   assert.ok(per < 5, `${per} ms`);
 });
