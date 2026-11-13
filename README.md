@@ -28,15 +28,16 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 - Click the page to capture the mouse. Moving the mouse then turns the view.
 - `W` `A` `S` `D`: move. Double-tap a direction to dash.
 - `Space`: jump.
-- Left mouse (or `F`): light attack. Right mouse (or `G`): heavy attack. A click swings at once; holding the button holds the weapon drawn back and charges for up to 0.9 s, and releasing strikes harder and faster. The ring on the reticle shows the charge. With the gloves, light is the left fist and heavy the right.
+- Left mouse (or `F`): light attack. Right mouse (or `G`): heavy attack. A click swings at once; holding the button holds the weapon drawn back and charges for up to 0.9 s, and releasing strikes harder and faster. The ring on the reticle shows the charge. A held spear or dagger is drawn further back the longer it charges, and the thrust or stab then drives further (to the same end point). With the gloves, light is the left fist and heavy the right.
 - The swing depends on how you are moving at the press and on the weapon's style. Looking up or down aims it.
-  - Blade weapons (broadsword, dagger, mace, morning star): standing or backing off is a diagonal slash, strafing right or left a level sweep or backhand, moving forward a straight stab, in the air a chop, just after a dash a lunge.
-  - Spear: thrusts only. Standing or moving forward a thrust, strafing a short jab to that side, backing off a draw-back thrust, in the air a downward plunge, just after a dash a lunge.
+  - Blade weapons (broadsword, mace, morning star): standing or backing off is a diagonal slash, strafing right or left a level sweep or backhand, moving forward a straight stab, in the air a chop, just after a dash a lunge.
+  - Dagger: stabs only, the point driven along the blade. Standing or moving forward a stab, strafing a hook-stab from that side (the point comes round, then drives in), backing off a short draw-stab, in the air a steep downward plunge, just after a dash a lunging stab.
+  - Spear: thrusts only, the rear hand a third of the way up the shaft and the butt behind it. Standing or moving forward a thrust, strafing a short jab to that side, backing off a draw-back thrust, in the air a downward plunge, just after a dash a lunge. A click is a short jab (about 0.45 m of point travel); a full charge draws the spear well back and drives it about 0.86 m.
   - Gloves (fists): standing a jab (light) or cross (heavy), moving forward a straight, strafing either way that attack's fist's hook (light left, heavy right) sweeping inward, in the air a downward hammer fist, just after a dash a lunging straight.
 - The reticle glows on the voxels the weapon will meet and is dashed when the clone is out of reach. For a blunt weapon it marks where the head will land. When only a spear's shaft or a haft could touch (you stand too close for the head), the path is thin and dim with a small "too close" and no ring.
 - `E` (hold for 0.5 s): at the rack, face a weapon within 1.6 m and hold E to swap: what you hold goes back to its own place on the rack and the weapon you faced comes to your hand. Standing within 1.2 m of a weapon lying on the floor (the clone's dropped sword), hold E to pick it up. A hint at the bottom names the weapon and a ring fills while you hold. It does nothing during a swing or charge, with the panel open, until your last swing has recovered, or when the hands cannot take it.
 - `R`: restore both bodies.
-- `V`: toggle first and third person.
+- `V`: toggle first and third person. In first person, looking down leans the eye forward and down (up to 0.25 m and 0.05 m at 60°; 0.05 m forward with the gloves on, so the eye stays behind them), and your own head, neck, torso and hips are not drawn: you see your arms, weapon, legs and feet and the ground ahead.
 - `` ` `` (backquote): open or close the tuning panel. Opening it releases the mouse and ignores movement keys until it is closed.
 
 - Hold J: the clone sweeps each joint through its range, for judging the joints.
@@ -56,11 +57,11 @@ Six weapons, each a row in the database (`game/src/arms.rs`): a grip, a business
 | Weapon | Hands | How it hits | Reach (business end, grip) | What it leaves |
 |---|---|---|---|---|
 | Broadsword | right | cuts (edged) | 900 mm, grip 120 | slices; takes parts off; where a cut stops it crushes what it rests on |
-| Dagger | right | cuts; its point pierces on a stab | 280 mm, grip 100 | shallow slices, narrow stabs; a charged stab to the neck sprays |
-| Spear | both | the point pierces on a thrust; the shaft and a point swung across are blunt | 2100 mm (shaft 1800, point 300), grip 300 | deep narrow tunnels, organ hits, bleeding high for their size; the shaft bruises |
+| Dagger | right | stabs only; its point pierces where it travels along the blade, and soft tissue costs it less (`pierce_pm` 590; bone always its full shear) | 280 mm, grip 100 | narrow stabs: a light stab goes the blade's reach through soft tissue and stops at bone; a heavy stab passes the ribs; a charged stab to the neck sprays |
+| Spear | both | the point pierces on a thrust; the shaft and a point swung across are blunt | 1600 mm ahead of the rear hand (shaft 1300, head 300), 800 mm of butt behind it | deep narrow tunnels, organ hits, bleeding high for their size; the shaft bruises |
 | Mace | right | crushes (blunt); head 180 mm at the end | 700 mm, grip 120 | bruises, crushed flesh, breaks; a charged blow takes a hand off at the wrist |
 | Morning star | right | crushes; its head also drives 3 spikes | 850 mm, grip 120 | what the mace leaves, plus small punctures that bleed |
-| Gloves | both, no item | crushes with a soft zone (110 mm, wrist to knuckles) | fist: 110 mm | bruises; charged, crushes rib bone and breaks forearms; never opens skin |
+| Gloves | both, no item | crushes with a soft zone (110 mm, wrist to knuckles); drawn as round boxing gloves over the hands | fist: 110 mm | bruises; charged, crushes rib bone and breaks forearms; never opens skin |
 
 ## Blunt damage
 
@@ -69,7 +70,7 @@ Six weapons, each a row in the database (`game/src/arms.rs`): a grip, a business
 - Flesh under a blow is crushed: drawn darker and pushed in a little along the blow (a dent), and the skin over crushed flesh is drawn dented and darker. Crushed flesh bursts (is removed, as crumbs and drops) under a heavy enough blow, or a second one.
 - A limb's bone is cracked when some row of it keeps at most half its bone (the limb still works; the skin over it is bruised dark) and broken when it is crushed right across. A broken limb stops working and hangs from the break, bent 25 degrees there, folding away from the striker; a broken leg gives way and the clone goes down. Ribs and skull do not hang.
 - A part comes off a blunt blow only when the muscle across it has been burst. Crushed muscle still holds a limb on; crushed bone, skin and fat do not. A mace blow across the wrist takes the hand off at full charge.
-- What kills: more than 5 % of the brain lost (crushed or removed), or more than 10 % of the heart destroyed (removed; a blow that only crushes the heart does not kill). A body that is not alive lets go of what it holds.
+- What kills: more than 5 % of the brain destroyed (removed, or crushed by a blade or point that stopped in it), or less than 27 % of the brain left intact (blunt crushing counts here only); or more than 10 % of the heart destroyed (removed; a blow that only crushes the heart does not kill). Under half the brain intact the body is unconscious. A body that is not alive lets go of what it holds.
 - The gloves' zone is soft: it only ever bruises skin and fat, however hard the blow.
 
 ## What you can do
@@ -84,7 +85,7 @@ Six weapons, each a row in the database (`game/src/arms.rs`): a grip, a business
 8. Walk into the clone: you do not pass through.
 9. Walk to the rack (the wall behind where you start), hold E facing the mace, and walk away holding it with the sword hung on the wall.
 10. Hit the clone's bare upper arm with the mace: a click leaves a bruise; heavier a dark bruise and crushed muscle under it; a charged blow breaks the bone, the arm hangs bent at the break and the sword drops. A second heavy click breaks an upper arm about half the time, by the fourth about nine times in ten.
-11. Charged mace across the wrist: the hand comes off and is flung. Charged mace to the shin: the clone goes down. Charged mace to the head: it dies (at higher rolls pieces of skull come off).
+11. Charged mace across the wrist: the hand comes off and is flung. Charged mace to the shin: the clone goes down. Charged mace to the head: it dies (at higher rolls pieces of skull come off). A mace click to the head does not kill (the owner: "Only when charged"); a half charge can leave it alive but unconscious.
 12. Spear: thrusts only. A click pokes into muscle and stops at bone; a charged thrust to the chest goes through to the heart or lungs and spurts; a charged thrust to the head kills.
 13. Gloves: fists up; jabs bruise; a charged cross to the ribs crushes the rib bone under whole skin from anywhere the fist reaches (out to about 0.8 m); skin never opens; a punch to the head never crushes the brain.
 14. Cut the clone's sword hand off, then walk to the sword where it fell and hold E to pick it up.
@@ -106,16 +107,17 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
   - Server-side limits: `blood.max_wounds`, wounds kept per body, 16; `blood.max_cells`, painted floor and wall cells kept, 60000 (at most 120000).
 - `clone.*`, read by the browser: `clone.evade` turns the clone's turning and backing away on (1000) or off (0), and with it off the clone stands still; `clone.evade_range_mm` is how near you must come for it to back away, 1800 mm.
 
-The knobs added in stage 2B-2 (nine; real units again). The first two groups are what a player is most likely to move.
+The knobs added in stage 2B-2 (eleven; real units again). The first two groups are what a player is most likely to move.
 
 - `blunt.*`: how a blunt blow treats the body.
   - `blunt.burst`: crushed flesh bursts (is removed) at this many times its crush threshold, and fresh flesh does in one very heavy blow. Default 2.75, range 0 to 100. It trades a charged mace taking a hand off at the wrist against the same blow taking a shin off, and a skull cap coming away from a charged blow to the side of the head.
   - `blunt.split`: skin and fat split (are crushed) only at this many times their crush threshold, and bruise below it. Default 30, range 0 to 100.
   - `blunt.bruise_1`, `blunt.bruise_2`, `blunt.bruise_3`: the momentum reaching skin or fat that bruises it to level 1, 2, 3. Defaults 80, 560 and 600 units (a broadsword heavy click starts at 500 units), range 0 to 100000. `blunt.skin_cost`: what a bruise costs the blow, as a share of crushing the voxel, 0.3 (range 0 to 10).
 - `break.partly`: a limb bone is cracked where a row keeps at most this share of its bone: 0.5 (range 0.1 to 0.9).
-- `strike.thrust_cos`: a pointed zone pierces when its point travels within this cosine of its own axis (a thrust), and cuts or crushes otherwise: 0.82 (range 0.5 to 1.0). `strike.pierce_cost`: what a pierced voxel costs, as a share of cutting it: 0.5 (range 0.05 to 1.0).
+- `cam.down_forward` and `cam.down_drop`: in first person, how far the eye leans forward and down when looking 60° or more down (eased in from level): 0.25 m and 0.05 m.
+- `strike.thrust_cos`: a pointed zone pierces when its point travels within this cosine of its own axis (a thrust), and cuts or crushes otherwise: 0.82 (range 0.5 to 1.0). The browser reads it too and judges each sample of a path the same way (a dagger's hook-stab meets as an edge in its arc and pierces once it drives in). `strike.pierce_cost`: what a pierced voxel costs, as a share of cutting it: 0.5 (range 0.05 to 1.0).
 
-How much running in adds to each weapon is not a knob. Each weapon's share of the speed bonus (`strike.speed_gain`) is `speed_pm` in its row (`game/src/arms.rs`): broadsword 1000 (all of it), dagger 500, spear, mace and morning star 250, gloves 150, per mille.
+How much running in adds to each weapon is not a knob. Each weapon's share of the speed bonus (`strike.speed_gain`) is `speed_pm` in its row (`game/src/arms.rs`): broadsword 1000 (all of it), dagger 200, spear, mace and morning star 250, gloves 150, per mille.
 
 ## Messages
 
@@ -182,9 +184,9 @@ cargo test -p duel --release --lib -- --ignored repeated_scan --nocapture
 
 `weapons_scan` prints every row of the weapons table at rolls 850, 1000 and 1150, standing still and running in at 8 m/s (`SCAN_MM_S=<mm/s>` picks one speed); the same rows are asserted standing still by `weapons_on_the_real_body`. `weapons_rates` prints strikes per second and starting momentum for every attack. `repeated_scan` prints the break level after repeated heavy clicks. The other ignored checks are `calibration_scan` and `mace_click_scan` (older scans), `strike_sized_commit_time`, `cost` and `print_body`.
 
-The Rust tests cover the paperdoll kernel port, body generation, the database and server, the fold3 library, and every strike rule: the weapon rows, zone and contact, blunt blows, breaks, what holds a part on, the swap and the rack. At this commit the `duel` library has 338 tests and `game/tests/server.rs` 44. The Node tests (398) cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code, pieces, blood, paint, the clone and its postures, and the weapons, spear, fists, bruises, breaks and rack.
+The Rust tests cover the paperdoll kernel port, body generation, the database and server, the fold3 library, and every strike rule: the weapon rows, zone and contact, blunt blows, breaks, what holds a part on, the swap and the rack. At this commit the `duel` library has 343 tests (and 10 ignored scans) and `game/tests/server.rs` 44. The Node tests (422) cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code, pieces, blood, paint, the clone and its postures, the camera, and the weapons, spear, dagger, fists, gloves, bruises, breaks and rack.
 
-`node game/client/tools/swing-keys.mjs check` measures every keyed swing (the sword's five and the spear's six, standing and aimed level; the fists' variants for both arms, light and heavy, aimed level and 0.4 rad up and down, uncharged and charged) against the figures in `game/client/tools/swing-metrics.mjs` and exits 1 if one fails. `node game/client/tools/swing-keys.mjs search <variant> [iterations] [seed.json]` finds new keys after a change to the body or the joint limits; the variants are `slash`, `sweep`, `backhand`, `stab`, `lunge` and `spear:thrust`, `spear:lunge`, `spear:jab-left`, `spear:jab-right`, `spear:draw-thrust`, `spear:plunge`. The fists also have `search fists:<straight|hook|hammer> [iterations]`. The dagger, mace and morning star use the sword's keys.
+`node game/client/tools/swing-keys.mjs check` measures every swing against the figures in `game/client/tools/swing-metrics.mjs` and exits 1 if one fails: the sword's five keyed swings (standing, aimed level); the fists' variants for both arms, light and heavy, aimed level and 0.4 rad up and down, uncharged and charged; the spear's thrusts and the dagger's stabs, light and heavy, aimed low, level and high, uncharged and charged, as the server judges them (and the spear's lead hand). `node game/client/tools/swing-keys.mjs search <slash|sweep|backhand|stab|lunge> [iterations] [seed.json]` finds new sword keys after a change to the body or the joint limits; the fists have `search fists:<straight|hook|hammer> [iterations]`. The spear's thrusts and the dagger's stabs are not keyed: each is a straight (or, for a hook, curved) path of the palm with the weapon held one way, the arm solved along it; `spear-path <low|level|high> [iterations]` searches a spear path, and `spear-refs` and `dagger-refs` print the reference arms the solve starts from. The mace and morning star use the sword's keys.
 
 ## Layout
 
