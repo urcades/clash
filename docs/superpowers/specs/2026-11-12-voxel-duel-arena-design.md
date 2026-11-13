@@ -470,3 +470,87 @@ Stage 2B-1 is severing, loose pieces, blood and the postures of a body missing p
 
 - **2B-2:** the other five weapons; a weapon rack on the wall to choose from (owner); bruising and reddening skin from blows, blackening under blunt ones (owner). **2B-3:** visible eyes and blindness when they are damaged (owner). **2B-4:** an overhead fixed camera with screen-relative WASD, aiming by hovering the cursor over the body with the same glow (owner).
 - **Stages 3–4:** the clone attacks; the player is impaired and can be wounded; blood loss weakening a body, bandages, healing and fire; picking up dropped items; clothing and armor that turn cuts at the cost of blunt trauma (owner); weapons and armor with materials that dent, pierce and break, and items that can be damaged; punching-bag conditions.
+
+## 17. Amendments made while building stage 2B-2 (2026-11-13)
+
+Stage 2B-2 is five more weapons, the rack and blunt damage (`2026-11-13-stage-2b2-weapons-design.md`). These replace that design and its plan where they differ. **(owner)** marks what the owner asked for; the rest are builder calls and rulings (Q1 to Q31 in the build ledger).
+
+### What was built
+
+- **Blunt damage:** a blunt zone never shears. A blow resolves one depth layer at a time per body: the voxels met within one travel step share the momentum entering the layer, which pays their mean cost and keeps their mean share once. Intact skin and fat are bruised (level 1 to 3, in the voxel's `mark` byte) and split only at `blunt.split` times their crush threshold; other intact tissue is crushed with a dent code (the blow's direction as one of 26 neighbour steps in the voxel's bone frame, in the same byte). Crushed tissue bursts (is removed) at `blunt.burst` times its threshold. Breaks are rows in `breaks` per limb segment (each arm part and hand one; each leg a thigh and a shin). Fully broken stops the part (`part_works`), so the capability rules already in place make the hand drop what it holds and the leg give way.
+- **The weapons:** six rows of zones (`arms.rs`). Mace: haft 0 to 520 mm (half thickness 12 mm, area 1900) and head 520 to 700 mm (45 mm, area 1700). Morning star: haft 0 to 660 mm and head 660 to 850 mm (50 mm, area 1850, 3 spikes). Spear: shaft 0 to 1800 mm blunt (15 mm, area 2000) and a pointed piercing head 1800 to 2100 mm (6 mm, area 1900). Dagger: one pointed edged zone, 280 mm. Gloves: one soft blunt zone, 110 mm (42 mm, area 300). The sword is one plain edged zone, unchanged. Seed momenta (light/heavy): dagger 105/220, spear 80/90, mace 140/785, morning star 160/780, gloves 100/230; sword 88/500 as before. `speed_pm` (the weapon's share of the attacker's running-in bonus, per mille): sword 1000, dagger 500, spear 250, mace 250, morning star 250, gloves 150.
+- **The rack (owner):** on the wall behind the spawn (z = -12 m): six places 0.6 m apart at 1.2 m, 8 cm off the wall; the bar and the weapons are drawn from the same voxel sets as the hand. A hint, hold E for 0.5 s, `swap rack <place>` or `swap floor <id>`. The swap is one transaction on the server (`rack.rs`).
+- **What lives where:** fold3 holds the weapons' zones and rows, `items` (every weapon and its place), `holds`, `breaks`, and the mark byte. The browser holds the models, the swings (the blade swings are the sword's keys re-timed; the spear's and the fists' are new keys found by `swing-keys.mjs`), the bruise colours (level 1 `[120,80,140]` mixed 0.5, level 2 `[95,40,85]` 0.7, level 3 `[45,25,55]` 0.85), the dents (a crushed voxel pushed 5/16 voxel along its dent; skin over crushed flesh 3/16 inward and darkened 0.85), the break hinges (eight at most, a pendulum from the break row), the rack and the hint.
+
+### Where the build differs from the design or the plan
+
+- **Zone and contact come from geometry:** the zone met at its place along the weapon gives the kind. A pointed zone pierces only when the weapon thrusts there (point travel within `strike.thrust_cos` of its axis, and the voxel within the zone's half thickness plus half a voxel of the axis). A piercing zone swung across is blunt with its own area (Q4), so a spear head swept sideways bruises.
+- **Absorb rules under blunt blows:** crushed tissue absorbs half as much (keeps `1000 - absorb_pm/2`) so repeated blows reach deeper (Q20); skin or fat bruised to level n keeps `1000 - absorb_pm x (4-n)/4` (Q21). **A heavy enough blow bursts fresh flesh** in the same blow at `blunt.burst` times its threshold (Q7); the plan's burst needed a prior crush and could never happen in one blow. A soft zone never bursts, splits or spikes.
+- **Spikes** drive a skin voxel and up to two more along the blow at the piercing cost, never on a soft zone, and stop at bone (Q14).
+- **Puncture class:** a wound whose removed blood-carrying voxels were mostly pierced bleeds one class higher.
+- **What holds a limb on (changes 2B-1's rule, Q15a, Q24, Q31):** structural voxels are intact non-skin, non-fat tissue and crushed muscle. Intact skin and fat count only in a row where nothing has been taken away (the row still has every voxel it had at spawn); they hold within a part, and across parts only at a joint (a rig parent and child, the child's voxel in its two rows nearest the joint). Skin and fat never make a group: a group counts only if it has a non-skin voxel that conducts through non-skin neighbours alone. So a limb crushed inside whole skin hangs, and the arm resting against the flank does not hold the flank. The attachment walk now runs when a strike crushed or removed anything on a body (Q11).
+- **One difference to sword severing (Q18):** torso skin voxels no longer leave with a severed upper arm. Two pinned sword freeings of the upper arm free 292 and 364 voxels, where they freed 293 and 368. The carve itself (what a sword removes and crushes) is unchanged and pinned by `a_sword_strike_is_unchanged`. Of 1584 reviewer strikes, 1500 free exactly what the old code freed, 84 keep a few skin voxels more, none frees more.
+- **Breaks (Q10, Q28):** from the proximal-most bone row that still has bone, flood intact bone through all 26 neighbours; fully broken when bone remains beyond the farthest row reached (y = that row), or all bone of the nearest row is crushed. A stump (nothing beyond the cut) is never broken. Cracked (level 1) = some row keeps at most `break.partly` of its spawn bone intact, so half of a 2-voxel row counts; the outermost row of a stump is not counted. Arm bones are 1 to 2 voxels a row, so a crack is often all or nothing.
+- **`speed_pm` is new (Q25):** the plan had no per-weapon speed share. Starting momentum is `base x roll + max(speed, 0) x strike.speed_gain/1000 x speed_pm/1000`, then the charge; at 1000 the sword's arithmetic is exactly the old one. It is a seed value in the weapon row, not a knob, and `arms` carries it. The shares are the largest round values that keep every row holding at 8 m/s.
+- **Death (Q13, Q26, Q27):** the brain counts what is intact (crushed or removed is lost): dead when more than 5 % (of 105 voxels) is lost. The heart counts what is present, intact or crushed: dead when more than 10 % (of 44) is removed. A punch or a mace blow through the ribs crushes the heart and does not kill; a blade or point through it does. Conscious also needs half the brain. A body that is not alive cannot grasp or stand, so it lets go of its weapon.
+- **Items and the swap:** every weapon is an item with a home place (the clone's sword has none); `holds` names item ids. A swap gives up everything held, each item to its own home place, and a homeless weapon is put on the floor, 0.35 m ahead of the feet (0.8 m behind when a wall is within 0.6 m), and is not offered back at once. The server also refuses a swap until the last strike has recovered, over 4 a second, and for a hand that cannot grasp. A one-handed weapon is in hand 1; the spear and the gloves are on both hands; worn gloves are never dropped and go home only when both hands are gone. The rack never shows a weapon the hands hold, whatever order the frames arrive in.
+- **The spear in the hand (Q9):** the left arm cannot stay on the shaft through a 0.7 m thrust, so the lead hand slides and lets go near full extension and returns in recovery; thrust travel is 0.48 to 0.52 m. The aimed spot is derived from the row (grip + length - 0.2 m, where the point is at mid-thrust). A charged thrust keeps cosine at least 0.91 so it still pierces. The spear has no sweeps (owner).
+- **Fists:** one set of keys on the right arm, thrown mirrored by the left; light is the left fist, heavy the right. The strike line carries the fist's wrist and knuckle point.
+- **Reticle and contact are zone-aware (Q6):** reach is per zone at its place along the weapon; the preview lights the haft too, and marks where a blunt head will land.
+- **The kink at a break:** a fixed 25 degrees at the break, folding away from the striker (the way the blow travelled), so a break shows on a clone whose limp arm hangs straight (Q30). A piece cut from a hanging limb leaves where it was drawn (a snapshot of the hinges is taken per strike).
+- **Paint on a weapon** only when the strike's reply removed something (Q29): a bruise is not blood.
+- **Not built as designed:** a chest with broken ribs caved over the break (only the dents and bruise show); rib and skull breaks have no rows.
+
+### Calibration as measured (standing still, rolls 850 / 1000 / 1150)
+
+Calibrated standing still (Q25), not at a run: a first calibration at 6 to 8.6 m/s let a bonus of +60 to +86 units swamp the light weapons. All 19 rows below hold at all three rolls (asserted by `weapons_on_the_real_body`; the first 17 were the plan's, the last two guard against one-hit kills). They also hold running in at 8 m/s, which `weapons_scan` reports and does not assert.
+
+| weapon, attack | target | outcome |
+|---|---|---|
+| mace light click | upper arm | bruise 1; no bone crushed |
+| mace heavy click | upper arm | bruise 3; 8 to 23 muscle crushed; no break; nothing freed |
+| morning star heavy click | upper arm | bruise 3; 11 to 29 muscle crushed; 3 spike holes, 8 removed; 1 wound |
+| mace heavy full | upper arm | fully broken, cannot grasp, not freed |
+| mace heavy full | wrist | hand freed, flung 4.4 to 6.0 m/s |
+| mace heavy full | shin | fully broken, cannot stand, not freed |
+| mace heavy full | head | dead, brain intact 9 to 14 of 105, no skull skin removed (front) |
+| spear light click | chest | tunnel 3 deep, stops before bone, no organ |
+| spear heavy full | chest | 12 removed, heart or lung hit (5), spurt, within 3 x 3 |
+| spear heavy full | head | dead (7 brain voxels removed) |
+| spear light click, heavy full (shaft, 600 mm from the hands) | chest | bruise at most 1, nothing crushed |
+| dagger light click | upper arm | skin 8, muscle 3 to 7, no bone |
+| dagger heavy full stab | neck | spray wound, 6 removed, not severed |
+| gloves light click | jaw | bruise 1, nothing crushed |
+| gloves heavy full | ribs | 11 to 17 rib bone crushed, skin and fat whole |
+| gloves heavy full | forearm | fully broken, nothing freed, skin whole |
+| gloves heavy full | sternum | alive, heart crushed 38 to 44 of 44, nothing removed |
+| mace heavy click | upper arm against the flank | alive (heart crushed 16 of 44) |
+
+Mace heavy clicks at the upper arm (2000 simulated sequences of 6, rolls uniform over 850 to 1150): broken by click 1 / 2 / 3 / 4 / 5 / 6 = 0 / 51 / 75 / 89 / 95 / 97 %, never freed. Forearm: 43 / 82 / 95 / 99 / 99.5 / 99.9 %. At roll 1000 both break at the second click.
+
+Strikes a second, click and full charge (900 ms hold included), and starting momentum at roll 1000 standing still, click / full:
+- broadsword light 1.67 / 0.67, 88 / 220; heavy 0.91 / 0.50, 500 / 1250. Dagger light 2.44 / 0.76, 105 / 262; heavy 1.35 / 0.61, 220 / 550.
+- Spear light 1.43 / 0.62, 80 / 200; heavy 0.83 / 0.48, 90 / 225. Mace light 1.28 / 0.60, 140 / 350; heavy 0.75 / 0.45, 785 / 1962.
+- Morning star light 1.15 / 0.56, 160 / 400; heavy 0.68 / 0.42, 780 / 1950. Gloves light 2.63 / 0.78, 100 / 250; heavy 1.61 / 0.66, 230 / 575.
+
+### Stored data
+
+- `FORMAT_VERSION` is 23 (it was 16) and `SCHEMA_VERSION` is 8 (it was 4). New tables: `items`, `breaks`. Changed: `weapons` (grip, length, hands, `speed_pm`, a list of zones), `holds` (the value is an item id), the voxel row (the `mark` byte). New view: `organ_ok`; `part_works` gained a break gate; alive, conscious, grasp and stand now follow `organ_ok`. 50 knobs (9 new: `strike.thrust_cos`, `strike.pierce_cost`, `blunt.*` 6, `break.partly`). New frames `rack`, `breaks`, `swap` message; voxel records are 7 bytes.
+
+### Known and left
+
+- **Morning star frees a forearm with one click** on the upper arm's elbow-end row at high rolls (about 18 % of rolls there, from about 1091). Its spikes take the joint rows' skin and nerve and the bone behind is crushed. Pinned in the tests as the one exception to "a click frees no limb". At roll 1150 repeated morning-star clicks free the forearm; at 850 and 1000 they never break an arm.
+- **The thigh never cracks under mace clicks** (6 clicks, every roll). **A charged cross breaks a thigh or an upper arm outright** on the first blow: the ribs row would fail at low rolls if the gloves were weakened. **A charged mace to the side of the head** knocks off a skull cap (131 to 140 voxels at rolls 1000 and 1150; at 850 two skull skin voxels and a small piece; the clone is dead in every case); from the front it removes no skull skin.
+- **Thin margins** (momentum window around the seed): the mace wrist at roll 850 holds from 1000 per mille of the seed momentum and fails at 975; the mace shin at roll 1150 holds up to 1025. They share one window set by `blunt.burst` (2700 moves 2.5 % between them). Mace click at 850: 7.5 %; morning star click at 850: 2.5 %.
+- A gloves blow on skin another weapon already crushed can let crumbs or a hand go through the attachment walk. A slanted stump can read cracked (level 1); the client may draw it. Bruise levels 2 and 3 are only 40 units apart. An i64 overflow in `settle` at absurd momentum is unfixed.
+- **The server hit-tests a dangling limb where it would be unbroken**; the browser tests the hanging one, so a blade through a dangling forearm can strike and miss.
+- **Dagger reach** is 0.65 to 0.82 m from the body: it hits a standing clone, but a clone backing away at 1.6 m/s is out of reach for heavy dagger swings (`clone.evade` 0 stops the retreat). **A hammer fist thrown early in a jump** passes over the clone (the aim rides with the body, as the chop's does); thrown on the way down it hits. **The outward hooks** (light hook-left, heavy hook-right) read as a backfist. The hold E facing uses the camera's yaw, which leads the body a little in third person.
+- **Weapon stains are lost on reload**, and are kept per weapon type, not per item. **The clone never changes weapon** and holds no spear or gloves. A spear used with a dead left arm differs only visually.
+- **Sizes:** `strike.rs` 11,666 lines (most of it tests and scan harnesses), `attack.js` 1,653, `main.js` 1,542, `motion.js` 1,372 (it was untouched).
+- **For the owner to judge by eye:** the spear's thrust tempo (slow first half while the lead hand holds, then a burst), its steep guard (about 50 degrees up), the lead hand letting go early in a right jab (kept for a quarter to a third of the stage), the plunge falling 15 degrees; the dent depth (crack lines up to 3/16 voxel between pushed and unpushed cubes) and the level-1 bruise colour; the curled fingers reading as a slab; the fists' guard held steady in the chest's frame; the straight arriving about 45 % downward; the forearm breaking on the first mace click 4 times in 10; the blunt heavy slash following through past its last key (sigma 1.49 against 1.4); shoulder scatter at a 90 degree raise (it predates this piece).
+
+### What is next
+
+- **Remaining pieces of stage 2B:** 2B-3 eyes and blindness when they are damaged (owner); 2B-4 an overhead fixed camera with screen-relative WASD, aiming by hovering the cursor over the body with the same glow (owner).
+- **Later stages:** the clone fights back, parrying and deflecting (the spear's thrust is built to be knocked off line), bleeding with consequences, armor that dents (the dent direction is the hook) and weapons that take damage.
+- **The owner's later request:** projectile weapons, a bow and arrows and thrown knives.

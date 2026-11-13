@@ -1,6 +1,6 @@
 # Voxel duel arena
 
-A small tester arena for a fighting game with no health bar. One player moves around an empty room next to a clone of themselves, so movement and the feel of a fight can be judged without other systems in the way. Stage 1 built the arena, voxel bodies stored in fold3 with tissue types, and live tuning. Stage 2A added the broadsword: aimed swings that carve the clone's voxels on the server, charged attacks, a reticle drawn on the body, and a list of what the clone can no longer do. Stage 2B-1 adds what a cut leaves behind: a part cut through comes off, falls as a loose piece and can be cut again where it lies; the clone drops the sword it holds when its hand goes or its grip fails; wounds bleed as short-lived red voxels and paint the body, the floor and the walls; and a clone missing a leg kneels, sits or drags itself, while one that loses its head crumples. The clone still does not attack. The other weapons, bruising, eyes, an overhead camera, the clone fighting back and bandages come in later stages.
+A small tester arena for a fighting game with no health bar. One player moves around an empty room next to a clone of themselves, so movement and the feel of a fight can be judged without other systems in the way. Stage 1 built the arena, voxel bodies stored in fold3 with tissue types, and live tuning. Stage 2A added the broadsword: aimed swings that carve the clone's voxels on the server, charged attacks, a reticle drawn on the body, and a list of what the clone can no longer do. Stage 2B-1 adds what a cut leaves behind: a part cut through comes off, falls as a loose piece and can be cut again where it lies; the clone drops the sword it holds when its hand goes or its grip fails; wounds bleed as short-lived red voxels and paint the body, the floor and the walls; and a clone missing a leg kneels, sits or drags itself, while one that loses its head crumples. Stage 2B-2 adds five more weapons (mace, morning star, spear, dagger and punching gloves), a rack on the wall to swap them at (hold E), and blunt damage: blows that bruise skin, crush flesh and dent it, break bones so that a limb hangs and kinks at the break, and knock parts off. The clone still does not attack and keeps its broadsword. Eyes, an overhead camera, the clone fighting back and bandages come in later stages.
 
 ## Running
 
@@ -28,9 +28,13 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 - Click the page to capture the mouse. Moving the mouse then turns the view.
 - `W` `A` `S` `D`: move. Double-tap a direction to dash.
 - `Space`: jump.
-- Left mouse (or `F`): light attack. Right mouse (or `G`): heavy attack. A click swings at once; holding the button holds the sword drawn back and charges for up to 0.9 s, and releasing strikes harder and faster. The ring on the reticle shows the charge.
-- The swing depends on how you are moving at the press: standing or backing off is a diagonal slash, strafing right or left a level sweep or backhand, moving forward a straight stab, in the air a chop, just after a dash a lunge. Looking up or down aims it.
-- The reticle glows on the voxels the blade will meet and is dashed when the clone is out of reach.
+- Left mouse (or `F`): light attack. Right mouse (or `G`): heavy attack. A click swings at once; holding the button holds the weapon drawn back and charges for up to 0.9 s, and releasing strikes harder and faster. The ring on the reticle shows the charge. With the gloves, light is the left fist and heavy the right.
+- The swing depends on how you are moving at the press and on the weapon's style. Looking up or down aims it.
+  - Blade weapons (broadsword, dagger, mace, morning star): standing or backing off is a diagonal slash, strafing right or left a level sweep or backhand, moving forward a straight stab, in the air a chop, just after a dash a lunge.
+  - Spear: thrusts only. Standing or moving forward a thrust, strafing a short jab to that side, backing off a draw-back thrust, in the air a downward plunge, just after a dash a lunge.
+  - Gloves (fists): standing a jab (light) or cross (heavy), moving forward a straight, strafing a hook, in the air a downward hammer fist, just after a dash a lunging straight.
+- The reticle glows on the voxels the weapon will meet and is dashed when the clone is out of reach. For a blunt weapon it marks where the head will land.
+- `E` (hold for 0.5 s): at the rack, face a weapon within 1.6 m and hold E to swap: what you hold goes back to its own place on the rack and the weapon you faced comes to your hand. Standing within 1.2 m of a weapon lying on the floor (the clone's dropped sword), hold E to pick it up. A hint at the bottom names the weapon and a ring fills while you hold. It does nothing during a swing or charge, with the panel open, or until your last swing has recovered.
 - `R`: restore both bodies.
 - `V`: toggle first and third person.
 - `` ` `` (backquote): open or close the tuning panel. Opening it releases the mouse and ignores movement keys until it is closed.
@@ -42,7 +46,31 @@ What happens to the clone:
 - A part cut through comes off the body as the blade passes and falls. Whatever its hand held falls with it. A piece lying on the floor can be cut again where it lies.
 - Walking into a resting piece nudges it. Pieces never block you.
 - Walking into the clone is blocked: the two of you stand apart like upright cylinders. The clone turns to face you and edges away when you are close (slower the more it has lost).
-- `R` also removes every piece, wound and stain, puts the swords back in both hands and stands the clone up at its starting place.
+- A blunt blow bruises, crushes, breaks or knocks parts off instead of cutting (see Blunt damage below). A limb whose bone is broken right across hangs and cannot be used.
+- `R` also removes every piece, wound, stain and bruise, mends every break, puts every weapon back at its starting place (the swords in both hands, the rest on the rack) and stands the clone up at its starting place.
+
+## Weapons
+
+Six weapons, each a row in the database (`game/src/arms.rs`): a grip, a business end made of zones (each cut, crush or pierce), and light and heavy attacks. Which contact a voxel gets is decided on the server from where along the weapon it was met and which way the weapon was travelling, never from the swing's name. A strike must name a weapon the player holds.
+
+| Weapon | Hands | How it hits | Reach (business end, grip) | What it leaves |
+|---|---|---|---|---|
+| Broadsword | right | cuts (edged) | 900 mm, grip 120 | slices; takes parts off; where a cut stops it crushes what it rests on |
+| Dagger | right | cuts; its point pierces on a stab | 280 mm, grip 100 | shallow slices, narrow stabs; a charged stab to the neck sprays |
+| Spear | both | the point pierces on a thrust; the shaft and a point swung across are blunt | 2100 mm (shaft 1800, point 300), grip 300 | deep narrow tunnels, organ hits, bleeding high for their size; the shaft bruises |
+| Mace | right | crushes (blunt); head 180 mm at the end | 700 mm, grip 120 | bruises, crushed flesh, breaks; a charged blow takes a hand off at the wrist |
+| Morning star | right | crushes; its head also drives 3 spikes | 850 mm, grip 120 | what the mace leaves, plus small punctures that bleed |
+| Gloves | both, no item | crushes with a soft zone (110 mm, wrist to knuckles) | fist: 110 mm | bruises; charged, crushes rib bone and breaks forearms; never opens skin |
+
+## Blunt damage
+
+- A blunt weapon never shears. It spends its momentum crushing, a layer of voxels at a time along the way the blow travels.
+- Skin and fat are tough: a blow bruises them (a level from 1 to 3, stored with the voxel) until it is heavy enough to split them. Bruise level 1 is a cool pale mauve, level 2 dark purple, level 3 near black purple, darkest at the centre of the blow. A bruise is not blood and not the reddening round a cut, and it stays until reset. Repeated blows deepen it.
+- Flesh under a blow is crushed: drawn darker and pushed in a little along the blow (a dent), and the skin over crushed flesh is drawn dented and darker. Crushed flesh bursts (is removed, as crumbs and drops) under a heavy enough blow, or a second one.
+- A limb's bone is cracked when some row of it keeps at most half its bone (the limb still works; the skin over it is bruised dark) and broken when it is crushed right across. A broken limb stops working and hangs from the break, bent 25 degrees there, folding away from the striker; a broken leg gives way and the clone goes down. Ribs and skull do not hang.
+- A part comes off a blunt blow only when the muscle across it has been burst. Crushed muscle still holds a limb on; crushed bone, skin and fat do not. A mace blow across the wrist takes the hand off at full charge.
+- What kills: more than 5 % of the brain lost (crushed or removed), or more than 10 % of the heart destroyed (removed; a blow that only crushes the heart does not kill). A body that is not alive lets go of what it holds.
+- The gloves' zone is soft: it only ever bruises skin and fat, however hard the blow.
 
 ## What you can do
 
@@ -54,8 +82,14 @@ What happens to the clone:
 6. Cut a loose piece in two.
 7. Reload the page: pieces, the dropped sword, stains, wounds, and the clone's place and posture are as they were. Blood on your own blade is not kept.
 8. Walk into the clone: you do not pass through.
+9. Walk to the rack (the wall behind where you start), hold E facing the mace, and walk away holding it with the sword hung on the wall.
+10. Hit the clone's bare upper arm with the mace: a click leaves a bruise; heavier a dark bruise and crushed muscle under it; a charged blow breaks the bone, the arm hangs bent at the break and the sword drops. A second heavy click breaks an upper arm about half the time, by the fourth about nine times in ten.
+11. Charged mace across the wrist: the hand comes off and is flung. Charged mace to the shin: the clone goes down. Charged mace to the head: it dies with the skull unopened.
+12. Spear: thrusts only. A click pokes into muscle and stops at bone; a charged thrust to the chest goes through to the heart or lungs and spurts; a charged thrust to the head kills.
+13. Gloves: fists up; jabs bruise; a charged cross to the ribs crushes the rib bone under whole skin; skin never opens.
+14. Cut the clone's sword hand off, then walk to the sword where it fell and hold E to pick it up.
 
-Section 16 of the design says what has and has not yet been seen in a real swing.
+Sections 16 and 17 of the design say what has and has not yet been seen in a real swing, and what is known and left.
 
 ## Tuning
 
@@ -72,6 +106,17 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
   - Server-side limits: `blood.max_wounds`, wounds kept per body, 16; `blood.max_cells`, painted floor and wall cells kept, 60000 (at most 120000).
 - `clone.*`, read by the browser: `clone.evade` turns the clone's turning and backing away on (1000) or off (0), and with it off the clone stands still; `clone.evade_range_mm` is how near you must come for it to back away, 1800 mm.
 
+The knobs added in stage 2B-2 (nine; real units again). The first two groups are what a player is most likely to move.
+
+- `blunt.*`: how a blunt blow treats the body.
+  - `blunt.burst`: crushed flesh bursts (is removed) at this many times its crush threshold, and fresh flesh does in one very heavy blow. Default 2.75, range 0 to 100. It trades a charged mace taking a hand off at the wrist against the same blow taking a shin off, and a skull cap coming away from a charged blow to the side of the head.
+  - `blunt.split`: skin and fat split (are crushed) only at this many times their crush threshold, and bruise below it. Default 30, range 0 to 100.
+  - `blunt.bruise_1`, `blunt.bruise_2`, `blunt.bruise_3`: the momentum reaching skin or fat that bruises it to level 1, 2, 3. Defaults 80, 560 and 600 units (a broadsword heavy click starts at 500 units), range 0 to 100000. `blunt.skin_cost`: what a bruise costs the blow, as a share of crushing the voxel, 0.3 (range 0 to 10).
+- `break.partly`: a limb bone is cracked where a row keeps at most this share of its bone: 0.5 (range 0.1 to 0.9).
+- `strike.thrust_cos`: a pointed zone pierces when its point travels within this cosine of its own axis (a thrust), and cuts or crushes otherwise: 0.82 (range 0.5 to 1.0). `strike.pierce_cost`: what a pierced voxel costs, as a share of cutting it: 0.5 (range 0.05 to 1.0).
+
+How much running in adds to each weapon is not a knob. Each weapon's share of the speed bonus (`strike.speed_gain`) is `speed_pm` in its row (`game/src/arms.rs`): broadsword 1000 (all of it), dagger 500, spear, mace and morning star 250, gloves 150, per mille.
+
 ## Messages
 
 Every message is one WebSocket frame. Text frames are `<name>` on the first line and the body after it, and the names are what the browser dispatches on (`game/client/net.js`). Lengths are millimetres, angles milliradians, unless the layout says otherwise (`game/src/wire.rs` has them all).
@@ -81,33 +126,36 @@ Every message is one WebSocket frame. Text frames are `<name>` on the first line
 | server to browser | `scale` | millimetres per voxel (20) |
 | server to browser | `anatomy` | the 16 parts and their joints, as JSON |
 | server to browser | `tuning` | every knob, `<key> <value>` per line; sent on connect and whenever one changes |
-| server to browser | `arms` | the weapons and their attacks, as JSON |
-| server to browser | snapshot (binary, kind 1) | every voxel of one body; one per stored body, pieces included |
+| server to browser | `arms` | the weapons and their attacks, as JSON: per weapon `grip_mm`, `length_mm` (also `blade_mm`), `hands`, `speed_pm` and its `zones` (from and to in mm along the weapon, contact, half thickness, contact area, `pointed`, `soft`, `spikes`); per attack the base momentum and the three stage times |
+| server to browser | snapshot (binary, kind 1) | every voxel of one body; one per stored body, pieces included; 7 bytes a voxel: part, x, y, z, tissue, state and the mark (a bruise level 1 to 3 on intact skin or fat, a dent direction 1 to 26 on crushed tissue, else 0) |
 | server to browser | `pieces` | one line per loose body: id, kind (piece or item), origin, birth time, item, whether it rests, where it is, its starting velocity and the pose it was cut in; always sent on connect (bare when there are none) and again when it changes |
 | server to browser | `wounds` | one line per open wound: body, number, part, cell, outward direction, size, class (drip, spurt, spray), whether it is a cut face, time; on connect and when it changes |
 | server to browser | paint (binary, kind 3) | every painted body voxel and floor or wall cell with its strength; on connect only |
-| server to browser | `holds` | which weapon each hand holds; on connect and when it changes |
+| server to browser | `breaks` | one line per broken limb segment: body, part, segment (0, or 1 for a shin), level (1 cracked, 2 broken), the part-local row of the break; sent bare when none; on connect and when it changes |
+| server to browser | `holds` | one line per hand that holds something: body, hand (0 left, 1 right), item id, weapon. A two-handed weapon and the gloves have a line for each hand with the same item id; on connect and when it changes (also when an item moves) |
+| server to browser | `rack` | six lines, one per rack place: place, item id and weapon, or `- -` when empty; on connect and when it changes |
 | server to browser | `stance` | where the clone stands and its posture; on connect only |
 | server to browser | `caps` | which parts work and what each body can still do; on connect and when it changes |
-| server to browser | changes (binary, kind 2) | voxels of one body added, changed or removed |
+| server to browser | changes (binary, kind 2) | voxels of one body added, changed (a bruise or dent is a change of the mark) or removed; the same 7-byte records |
 | server to browser | `struck` | the reply to the sender of a strike: id, voxels removed and crushed, where it stopped, momentum, absorbed, then the ids of the pieces and items it made |
-| server to browser | `error` | a refusal; one from a `strike`, `rest`, `paint` or `stance` is prefixed with that word |
-| browser to server | `strike` | a swing: weapon, attack, variant, speed, charge, the blade's path, and the pose of every body it passes (a piece by its transform) |
+| server to browser | `error` | a refusal; one from a `strike`, `rest`, `paint`, `stance` or `swap` is prefixed with that word |
+| browser to server | `strike` | a swing: weapon (it must be one the attacker holds), attack, variant, speed, charge, the weapon's path, and the pose of every body it passes (a piece by its transform) |
+| browser to server | `swap` | `swap rack <place>` or `swap floor <item body id>`: take that weapon and give up whatever is held. No reply of its own: `holds`, `rack` and `pieces` change. Refused (`error` starting `swap:`) when empty, out of range, still recovering from a strike, or over 4 a second |
 | browser to server | `rest` | where a loose piece or item has come to rest |
 | browser to server | `paint` | up to 256 painted spots; at most 20 messages a second |
 | browser to server | `stance` | where the clone stands and how, once it has settled; at most 5 a second; the clone only |
-| browser to server | `reset` | restore both bodies and clear everything below |
+| browser to server | `reset` | restore both bodies, every weapon and clear everything below |
 | browser to server | `set <key> <value>`, `reset-tuning` | change one knob, or restore every default |
 
-The connect order is `scale`, `anatomy`, `tuning`, `arms`, one snapshot per body, `pieces`, `wounds`, `paint`, `holds`, `stance`, `caps`. The `pieces` frame ends the snapshots. A strike's `struck` reply goes to the browser that sent it; the other message kinds that change go to every connected browser, except `paint` and `stance`, which are sent on connect only.
+The connect order is `scale`, `anatomy`, `tuning`, `arms`, one snapshot per body, `pieces`, `wounds`, `breaks`, `paint`, `holds`, `rack`, `stance`, `caps`. The `pieces` frame ends the snapshots. A strike's `struck` reply goes to the browser that sent it; the other message kinds that change go to every connected browser, except `paint` and `stance`, which are sent on connect only.
 
 ## State
 
 All stored state is a fold3 database in `data/arena` (`$BOG_DATA_DIR/arena` when `BOG_DATA_DIR` is set). The data directory is created at start. On start the server spawns the two bodies only if none are stored, and tuning overrides persist across restarts.
 
-What is stored: the voxels of the two bodies and of every loose piece; the loose pieces and dropped items with where they rest; open wounds; paint on body voxels and on 20 mm cells of the floor and walls; which weapon each hand holds; the clone's place and posture; the last 256 strikes; and tuning overrides. Positions, velocities in flight, blood drops, the discoloured skin and the blade's own paint are not stored: they live in the browser. A restart keeps the arena exactly.
+What is stored: the voxels of the two bodies and of every loose piece, each with its mark byte (a bruise level or a dent direction); the broken limb segments (`breaks`, derived from the voxels after every strike); the loose pieces and dropped items with where they rest; every individual weapon and where it is (in a hand, on a rack place with its home place, or lying on the floor), with which weapon each hand holds; open wounds; paint on body voxels and on 20 mm cells of the floor and walls; the clone's place and posture; the last 256 strikes; and tuning overrides. Positions, velocities in flight, blood drops, the discoloured skin, the hanging of a broken limb, and the stains on a blade or a rack weapon are not stored: they live in the browser, so stains on weapons are gone after a reload. A restart keeps the arena exactly.
 
-Reset (`R`) restores both bodies whole, removes every piece and item, wound and stain, gives each body its sword back, and stands the clone at its starting place. It keeps the strike log and tuning.
+Reset (`R`) restores both bodies whole (so bruises, dents and breaks are gone), removes every piece, floor item, wound and stain, returns every weapon to its starting place (a sword in each body's right hand, the other five on rack places 1 to 5), and stands the clone at its starting place. It keeps the strike log and tuning.
 
 Run `rm -rf data/arena data/arena.format` to clear everything. Next to the store sits a marker file, `data/arena.format`, holding the format that wrote it (`FORMAT_VERSION` in `game/src/schema.rs`); the server checks it before opening the store and writes it once the store has opened. If the marker names a different format, or the store has no marker, the server opens nothing and deletes nothing: it renames the store aside to `data/arena.v<format or unknown>-<unix seconds>`, prints one line saying the saved arena was from an older version and where it was moved, and starts a fresh arena. A store another server is using (its lock held) is refused, not moved: the server says so, changes nothing and exits with status 1. The server binds its port before it touches the store, so a second server on the same port stops before reading anything. So a change to the body shape or the schema (with its `FORMAT_VERSION` bump) needs no manual step, and old arenas can be removed at leisure. The store also carries the format in a cell of its own, as a second check: if that differs from the code's while the marker matches, the server prints the error and exits with status 1, moving nothing.
 
@@ -118,13 +166,25 @@ cargo test --workspace
 node --test game/client/test/
 ```
 
-Five slow checks are marked ignored. The one worth running is the severing timing, in a release build:
+Nine slow or printing checks are marked ignored. The severing timing is worth running, in a release build:
 
 ```
 cargo test -p duel --release --lib -- --ignored apply_time --nocapture
 ```
 
-The Rust tests cover the paperdoll kernel port, body generation, the database and server, and the fold3 library. The Node tests cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code, and pieces, blood, paint, the clone and its postures. `node game/client/tools/swing-keys.mjs check` checks the keyed swing poses; its `search <variant>` mode finds new ones after a change to the body or the joint limits.
+The calibration scans print what each weapon does to the real body and are the way to retune a weapon (read section 17 of the design first):
+
+```
+cargo test -p duel --release --lib -- --ignored weapons_scan --nocapture
+cargo test -p duel --release --lib -- --ignored weapons_rates --nocapture
+cargo test -p duel --release --lib -- --ignored repeated_scan --nocapture
+```
+
+`weapons_scan` prints every row of the weapons table at rolls 850, 1000 and 1150, standing still and running in at 8 m/s (`SCAN_MM_S=<mm/s>` picks one speed); the same rows are asserted standing still by `weapons_on_the_real_body`. `weapons_rates` prints strikes per second and starting momentum for every attack. `repeated_scan` prints the break level after repeated heavy clicks. The other ignored checks are `calibration_scan` and `mace_click_scan` (older scans), `strike_sized_commit_time`, `cost` and `print_body`.
+
+The Rust tests cover the paperdoll kernel port, body generation, the database and server, the fold3 library, and every strike rule: the weapon rows, zone and contact, blunt blows, breaks, what holds a part on, the swap and the rack. At this commit the `duel` library has 336 tests and `game/tests/server.rs` 44. The Node tests (384) cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code, pieces, blood, paint, the clone and its postures, and the weapons, spear, fists, bruises, breaks and rack.
+
+`node game/client/tools/swing-keys.mjs check` measures every keyed swing (the sword's five and the spear's six, standing and aimed level; the fists' variants for both arms, light and heavy, aimed level and 0.4 rad up and down, uncharged and charged) against the figures in `game/client/tools/swing-metrics.mjs` and exits 1 if one fails. `node game/client/tools/swing-keys.mjs search <variant> [iterations] [seed.json]` finds new keys after a change to the body or the joint limits; the variants are `slash`, `sweep`, `backhand`, `stab`, `lunge` and `spear:thrust`, `spear:lunge`, `spear:jab-left`, `spear:jab-right`, `spear:draw-thrust`, `spear:plunge`. The fists have `check` only. The dagger, mace and morning star use the sword's keys.
 
 ## Layout
 
@@ -144,3 +204,5 @@ The Rust tests cover the paperdoll kernel port, body generation, the database an
 - Stage 2A plan: `docs/superpowers/plans/2026-11-12-stage-2a-first-cut.md` (what changed while building it is in section 15 of the design)
 - Stage 2B-1 design: `docs/superpowers/specs/2026-11-12-stage-2b1-severing-design.md`
 - Stage 2B-1 plan: `docs/superpowers/plans/2026-11-12-stage-2b1-severing.md` (what changed while building it is in section 16 of the design)
+- Stage 2B-2 design: `docs/superpowers/specs/2026-11-13-stage-2b2-weapons-design.md`
+- Stage 2B-2 plan: `docs/superpowers/plans/2026-11-13-stage-2b2-weapons.md` (what changed while building it, the calibration as measured, and what is known and left, is in section 17 of the design)
