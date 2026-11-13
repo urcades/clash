@@ -3,7 +3,84 @@
 //! Pure: it reads a list of cells and returns index groups. It knows nothing
 //! of the database or of strikes.
 
+use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
+
+use crate::anatomy::PARTS;
 use crate::schema::{PartIx, Tissue, VoxelKey, VoxelRow, VoxelState};
+use crate::voxels;
+
+/// How many voxels each (part, part-local y) row has at spawn.
+fn spawn_rows() -> &'static BTreeMap<(PartIx, i16), usize> {
+    static ROWS: OnceLock<BTreeMap<(PartIx, i16), usize>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let mut rows = BTreeMap::new();
+        for (part, fill) in voxels::fills().iter().enumerate() {
+            for &((_, y, _), _) in fill {
+                *rows.entry((part as PartIx, y)).or_insert(0) += 1;
+            }
+        }
+        rows
+    })
+}
+
+/// The rows (part, part-local y) of `cells`, one body's voxels, that still
+/// have every voxel the body had there at spawn: nothing cut, burst,
+/// punctured or moved away (crushed voxels are still there).
+pub fn whole_rows(cells: &[Cell]) -> HashSet<(PartIx, i16)> {
+    let mut have: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
+    for c in cells {
+        *have.entry((c.key.part, c.key.y)).or_insert(0) += 1;
+    }
+    let spawn = spawn_rows();
+    have.into_iter()
+        .filter(|(row, n)| spawn.get(row) == Some(n))
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// Each part's two rows nearest its proximal end: the end of its spawn
+/// rows nearer its pivot (the joint with its rig parent), and the next
+/// row in.
+fn joint_rows(part: PartIx) -> [i16; 2] {
+    static ROWS: OnceLock<Vec<[i16; 2]>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        voxels::fills()
+            .iter()
+            .map(|fill| {
+                let lo = fill.iter().map(|&((_, y, _), _)| y).min().unwrap_or(0);
+                let hi = fill.iter().map(|&((_, y, _), _)| y).max().unwrap_or(0);
+                if hi.abs() <= lo.abs() {
+                    [hi, hi - 1]
+                } else {
+                    [lo, lo + 1]
+                }
+            })
+            .collect()
+    })[part as usize]
+}
+
+fn skin_like(c: &Cell) -> bool {
+    matches!(c.row.tissue, Tissue::Skin | Tissue::Fat)
+}
+
+/// Whether two face- or corner-adjacent cells may hold each other: always
+/// within a part, or when neither is skin or fat; across parts with skin
+/// or fat on either side, only at a joint (rig parent and child, the
+/// child's cell in its two rows nearest the joint).
+fn may_hold(a: &Cell, b: &Cell) -> bool {
+    if a.key.part == b.key.part || !(skin_like(a) || skin_like(b)) {
+        return true;
+    }
+    let child = if PARTS.get(b.key.part as usize).and_then(|p| p.rig_parent) == Some(a.key.part) {
+        b
+    } else if PARTS.get(a.key.part as usize).and_then(|p| p.rig_parent) == Some(b.key.part) {
+        a
+    } else {
+        return false;
+    };
+    joint_rows(child.key.part).contains(&child.key.y)
+}
 
 /// One voxel as the walk sees it: its identity, its contents, and its cell
 /// in the body grid at rest (shared by every part of a body).
@@ -46,7 +123,7 @@ const NONE: u32 = u32::MAX;
 ///
 /// Structural voxels are every tissue but Skin and Fat, Intact, and
 /// crushed Muscle (crushed flesh still holds a part on; crushed bone does
-/// not). One
+/// not); see [`split_with`] for skin in a whole row. One
 /// conducts when at least `bridge_min` of its 26 neighbours are structural.
 /// Groups are face-connected sets of conducting voxels. For `Anchor::Part`
 /// the kept group is the one holding the most voxels of that part; every
@@ -56,6 +133,24 @@ const NONE: u32 = u32::MAX;
 /// all, the best of those is kept. A free group of fewer than `crumb_max`
 /// voxels is crumbs.
 pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) -> Split {
+    split_with(cells, anchor, bridge_min, crumb_max, &|_| false)
+}
+
+/// [`split`], where Intact Skin and Fat in a whole row hold too:
+/// `whole(cell)` says whether the cell's row still has every voxel the
+/// body had there at spawn ([`whole_rows`]). Such skin holds to any
+/// structural neighbour in its own part, and to one in another part only
+/// at a joint (rig parent and child, the child's voxel in its two rows
+/// nearest the joint), so skin lying against another part (an arm against
+/// the flank at rest) holds nothing across. In a row that has lost any
+/// voxel skin and fat hold nothing, and crushed skin and fat never do.
+pub fn split_with(
+    cells: &[Cell],
+    anchor: Anchor,
+    bridge_min: u32,
+    crumb_max: u32,
+    whole: &dyn Fn(&Cell) -> bool,
+) -> Split {
     let n = cells.len();
     let mut out = Split::default();
     if n == 0 {
@@ -109,6 +204,8 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
             let r = &cells[i].row;
             owns(i)
                 && match (r.state, r.tissue) {
+                    // skin holds where nothing has been taken away
+                    (VoxelState::Intact, Tissue::Skin | Tissue::Fat) => whole(&cells[i]),
                     (_, Tissue::Skin | Tissue::Fat) => false,
                     (VoxelState::Intact, _) => true,
                     // crushed muscle still holds a part on; crushed bone and
@@ -118,15 +215,19 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
                 }
         })
         .collect();
-    let is_structural = |s: isize| {
+    // a structural neighbour at grid slot `s` that cell `i` may hold to (a
+    // skin cell counts only those; others count every structural one)
+    let holds_to = |i: usize, s: isize| {
         let g = grid[s as usize];
-        g != NONE && structural[g as usize]
+        g != NONE
+            && structural[g as usize]
+            && (!skin_like(&cells[i]) || may_hold(&cells[i], &cells[g as usize]))
     };
     let conducts: Vec<bool> = (0..n)
         .map(|i| {
             structural[i] && {
                 let s = slot[i] as isize;
-                around.iter().filter(|&&d| is_structural(s + d)).count() as u32 >= bridge_min
+                around.iter().filter(|&&d| holds_to(i, s + d)).count() as u32 >= bridge_min
             }
         })
         .collect();
@@ -149,7 +250,11 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
             let s = slot[v as usize] as isize;
             for d in faces {
                 let g = grid[(s + d) as usize];
-                if g != NONE && conducts[g as usize] && label[g as usize] == NONE {
+                if g != NONE
+                    && conducts[g as usize]
+                    && label[g as usize] == NONE
+                    && may_hold(&cells[v as usize], &cells[g as usize])
+                {
                     label[g as usize] = id;
                     queue.push(g);
                 }
@@ -490,6 +595,62 @@ mod tests {
         let s = split(&cells, Anchor::Part(TORSO), 3, 20);
         assert_eq!(s.free.len(), 1, "{s:?}");
         assert!(s.free[0].iter().all(|&i| cells[i].at[0] >= 8));
+    }
+
+    /// Ruling Q15a: intact skin in a whole row holds. A 3 × 3 bridge of
+    /// skin between a torso block and a block of upper arm: it holds the
+    /// arm when its rows are whole and the bridge is the arm's own skin at
+    /// the joint (its rows nearest the shoulder); it holds nothing in a row
+    /// that has lost a voxel, nor as the arm's skin away from the joint
+    /// (lying against the torso), nor crushed. All skin of one part holds
+    /// within it.
+    #[test]
+    fn skin_holds_where_nothing_has_been_taken_away() {
+        const ARM: PartIx = 4; // upper-left-arm, a child of the torso
+        let blocks = |bridge_part: PartIx, key_y: i16, state: VoxelState, far: PartIx| {
+            let mut v = muscle([0, 0, 0], [4, 4, 4], TORSO);
+            v.extend(muscle([10, 0, 0], [14, 4, 4], far));
+            v.extend(
+                block([5, 1, 1], [9, 3, 3], Tissue::Skin, state, bridge_part)
+                    .into_iter()
+                    .map(|mut c| {
+                        c.key.y = key_y;
+                        c
+                    }),
+            );
+            v
+        };
+        let free = |cells: &[Cell], whole: bool| {
+            split_with(cells, Anchor::Part(TORSO), 3, 20, &|_| whole)
+                .free
+                .len()
+        };
+        let joint = super::joint_rows(ARM)[0];
+        // at the joint, whole: held
+        assert_eq!(free(&blocks(ARM, joint, VoxelState::Intact, ARM), true), 0);
+        // the same row not whole: skin holds nothing
+        assert_eq!(free(&blocks(ARM, joint, VoxelState::Intact, ARM), false), 1);
+        // the arm's skin away from the joint, against the torso: nothing
+        assert_eq!(
+            free(&blocks(ARM, joint - 6, VoxelState::Intact, ARM), true),
+            1
+        );
+        // crushed skin: nothing
+        assert_eq!(free(&blocks(ARM, joint, VoxelState::Crushed, ARM), true), 1);
+        // within one part whole skin holds wherever it is
+        assert_eq!(free(&blocks(TORSO, -9, VoxelState::Intact, TORSO), true), 0);
+        // the old rule (`split`) never lets skin hold
+        assert_eq!(
+            split(
+                &blocks(TORSO, -9, VoxelState::Intact, TORSO),
+                Anchor::Part(TORSO),
+                3,
+                20
+            )
+            .free
+            .len(),
+            1
+        );
     }
 
     #[test]

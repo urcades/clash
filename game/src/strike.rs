@@ -1691,7 +1691,15 @@ impl Freed<'_> {
         now_ms: u64,
     ) -> fold3::Result<(sever::Split, u32, Vec<(BodyId, Vec<VoxelKey>)>)> {
         let cells = self.cells;
-        let split = sever::split(cells, self.origin.anchor, knobs.bridge_min, knobs.crumb_max);
+        // skin holds in a row nothing has been taken from
+        let whole = sever::whole_rows(cells);
+        let split = sever::split_with(
+            cells,
+            self.origin.anchor,
+            knobs.bridge_min,
+            knobs.crumb_max,
+            &|c| whole.contains(&(c.key.part, c.key.y)),
+        );
         let mut gone = 0u32;
         for &i in split.crumbs.iter().chain(&split.torn) {
             tx.voxels.remove(&cells[i].key)?;
@@ -8114,26 +8122,202 @@ mod apply_tests {
         assert_eq!(clone_caps(&db).1 & (1 << caps::STAND_LEFT), 0);
     }
 
-    /// Ruling: the attachment walk runs on any crush. Forearm row −7 has no
-    /// muscle (skin, nerve and bone): crushed right across, nothing there
-    /// holds, and the hand comes off in that same blow; a later strike
-    /// elsewhere frees nothing more.
-    #[test]
-    fn crushing_the_wrist_row_without_muscle_frees_the_hand_at_once() {
-        let db = arena();
-        crushing_club(&db);
-        let row: Vec<(VoxelKey, VoxelRow)> = voxels_of(&db, CLONE)
+    /// The crushing club's blow, lightened to `base` units of momentum.
+    fn light_club(db: &Db<Arena>, base: i32) {
+        db.write(|tx| {
+            tx.attacks
+                .update(&("club".to_string(), "heavy".to_string()), |a| {
+                    a.base_momentum = base
+                })
+                .map(|_| ())
+        })
+        .unwrap();
+    }
+
+    /// The forearm's row −7 has no muscle (skin, nerve and bone).
+    fn wrist_row(db: &Db<Arena>) -> Vec<(VoxelKey, VoxelRow)> {
+        let row: Vec<(VoxelKey, VoxelRow)> = voxels_of(db, CLONE)
             .into_iter()
             .filter(|(k, _)| k.part == LOWER_LEFT_ARM && k.y == -7)
             .collect();
         assert!(row.iter().all(|(_, v)| v.tissue != Tissue::Muscle));
+        row
+    }
+
+    /// Ruling Q15a: skin holds where nothing has been taken away. The
+    /// no-muscle wrist row crushed across (bone and nerve) under skin left
+    /// whole: the walk runs, and the skin holds the hand on.
+    #[test]
+    fn crushing_the_wrist_row_under_whole_skin_keeps_the_hand() {
+        let db = arena();
+        crushing_club(&db);
+        // enough to crush bone and nerve, far short of splitting skin
+        light_club(&db, 100);
+        let row = wrist_row(&db);
+        let y_mm = body_pivot(LOWER_LEFT_ARM)[1] + 20 * -7;
+        let s = club_blow(&db, LOWER_LEFT_ARM, y_mm, T0);
+        assert_eq!(s.removed, 0, "{s:?}");
+        let after = voxels_of(&db, CLONE);
+        for (k, v) in &row {
+            let now = &after[k];
+            if v.tissue == Tissue::Skin {
+                assert_eq!(now.state, VoxelState::Intact, "{k:?}");
+            } else {
+                assert_eq!(now.state, VoxelState::Crushed, "{k:?} {:?}", v.tissue);
+            }
+        }
+        assert!(s.pieces.is_empty(), "the hand stays on: {s:?}");
+        assert!(after.keys().any(|k| k.part == LEFT_HAND));
+    }
+
+    /// Ruling Q15a: a row that has lost a voxel (a burst or spike hole) is
+    /// not whole, so its skin holds nothing: the same blow on the wrist row
+    /// with one skin voxel already gone lets the hand go at once; a later
+    /// blow elsewhere frees nothing more.
+    #[test]
+    fn a_hole_in_the_wrist_row_lets_the_hand_go() {
+        let db = arena();
+        crushing_club(&db);
+        light_club(&db, 100);
+        let row = wrist_row(&db);
+        let hole = row
+            .iter()
+            .find(|(_, v)| v.tissue == Tissue::Skin)
+            .unwrap()
+            .0
+            .clone();
+        db.write(|tx| tx.voxels.remove(&hole).map(|_| ())).unwrap();
         let y_mm = body_pivot(LOWER_LEFT_ARM)[1] + 20 * -7;
         let s = club_blow(&db, LOWER_LEFT_ARM, y_mm, T0);
         assert_eq!(s.removed, 0, "{s:?}");
         assert_eq!(s.pieces, vec![PIECE], "{s:?}");
         assert!(voxels_of(&db, PIECE).keys().any(|k| k.part == LEFT_HAND));
-        // a later blow on the chest frees nothing more
         let s = club_blow(&db, TORSO, 1310, T0 + 5000);
+        assert!(s.pieces.is_empty(), "{s:?}");
+    }
+
+    /// Ruling Q15a on clean cuts: a fully charged heavy across each part
+    /// frees what it freed before, but for torso skin the old walk handed
+    /// the arm piece (now 292 at rest, 364 raised, were 293 and 368): the
+    /// upper arm at rest and raised, the forearm, the thigh, the neck (the
+    /// head), the hand at the wrist, the fingers, and a low torso cut that
+    /// keeps the upper body.
+    #[test]
+    fn clean_sword_cuts_free_what_they_did() {
+        use crate::anatomy::{HIPS, LEFT_FINGERS};
+        let mut raised = clone_pose();
+        raised.angles_cdeg[rig::first_dof("upper-left-arm").unwrap() + 1] = 9000;
+        let cases: Vec<(&str, Pose, PartIx, Option<i32>, usize)> = vec![
+            (
+                "upper arm at rest",
+                clone_pose(),
+                UPPER_LEFT_ARM,
+                Some(upper_arm_mid()),
+                292,
+            ),
+            ("upper arm raised", raised, UPPER_LEFT_ARM, None, 364),
+            (
+                "forearm",
+                clone_pose(),
+                LOWER_LEFT_ARM,
+                Some(forearm_mid()),
+                117,
+            ),
+            ("thigh", clone_pose(), LEFT_LEG, Some(700), 978),
+            ("neck", clone_pose(), NECK, Some(between(NECK, HEAD)), 548),
+            (
+                "wrist",
+                clone_pose(),
+                LOWER_LEFT_ARM,
+                Some(between(LOWER_LEFT_ARM, LEFT_HAND)),
+                117,
+            ),
+            (
+                "fingers",
+                clone_pose(),
+                LEFT_FINGERS,
+                Some(body_pivot(LEFT_FINGERS)[1] - 40),
+                8,
+            ),
+            (
+                "low torso",
+                clone_pose(),
+                TORSO,
+                Some(body_pivot(HIPS)[1] + 60),
+                4301,
+            ),
+        ];
+        for (label, pose, part, y, want) in cases {
+            let db = arena();
+            let placed = db.read(|r| pose::place(r, CLONE, &pose)).unwrap();
+            let mine: Vec<&Placed> = placed.iter().filter(|p| p.key.part == part).collect();
+            let mut ys: Vec<i16> = mine.iter().map(|p| p.key.y).collect();
+            ys.sort_unstable();
+            let row = match y {
+                Some(y) => mine
+                    .iter()
+                    .map(|p| p.key.y)
+                    .min_by_key(|&r| (body_pivot(part)[1] + 20 * i32::from(r) - y).abs())
+                    .unwrap(),
+                None => ys[ys.len() / 2],
+            };
+            let r: Vec<&&Placed> = mine.iter().filter(|p| p.key.y == row).collect();
+            let lo = |i: usize| {
+                r.iter()
+                    .map(|p| p.world_mm[i])
+                    .fold(f32::INFINITY, f32::min)
+            };
+            let hi = |i: usize| {
+                r.iter()
+                    .map(|p| p.world_mm[i])
+                    .fold(f32::NEG_INFINITY, f32::max)
+            };
+            let c = [0, 1, 2].map(|i| (lo(i) + hi(i)) / 2.0);
+            let up = y.is_none();
+            let path: Vec<Sample> = (0..33)
+                .map(|i| {
+                    let z = hi(2) + 40.0 + (lo(2) - 80.0 - hi(2)) * i as f32 / 32.0;
+                    if up {
+                        Sample {
+                            base: [c[0], hi(1) + 10.0, z],
+                            tip: [c[0], lo(1) - 10.0, z],
+                        }
+                    } else {
+                        Sample {
+                            base: [hi(0) + 10.0, c[1], z],
+                            tip: [lo(0) - 10.0, c[1], z],
+                        }
+                    }
+                })
+                .collect();
+            let req = Request {
+                targets: vec![posed(CLONE, pose)],
+                ..charged(heavy(path), 1000)
+            };
+            let s = apply(&db, &req, T0, 1000).unwrap();
+            let biggest = s.pieces.iter().map(|&id| voxels_of(&db, id).len()).max();
+            assert_eq!(biggest, Some(want), "{label}: {s:?}");
+        }
+    }
+
+    /// Ruling Q15a: a limb crushed through at its proximal rows, by the
+    /// shoulder, under whole skin, stays on. (Those rows hold muscle, which
+    /// holds crushed too; the joint's skin alone is pinned by
+    /// `sever::tests::skin_holds_where_nothing_has_been_taken_away`.)
+    #[test]
+    fn a_limb_crushed_at_the_shoulder_stays_on() {
+        let db = arena();
+        crushing_club(&db);
+        light_club(&db, 100);
+        let top = voxels_of(&db, CLONE)
+            .keys()
+            .filter(|k| k.part == UPPER_LEFT_ARM)
+            .map(|k| k.y)
+            .max()
+            .unwrap();
+        let y_mm = body_pivot(UPPER_LEFT_ARM)[1] + 20 * i32::from(top - 1);
+        let s = club_blow(&db, UPPER_LEFT_ARM, y_mm, T0);
+        assert!(s.crushed > 0, "{s:?}");
         assert!(s.pieces.is_empty(), "{s:?}");
     }
 
@@ -9335,10 +9519,7 @@ mod apply_tests {
     /// the calibration (seed rows of the five weapons and the knobs of this
     /// piece), each waiting on a ruling (see the Task 5 report): the
     /// asserting test leaves them out and the scan still prints them.
-    const BLOCKED: &[(&str, &str)] = &[(
-        "gloves heavy full, forearm",
-        "the forearm's rows hold one or two muscle voxels: a blow that breaks its bone across lets the hand go (waits on a ruling on what holds a limb on)",
-    )];
+    const BLOCKED: &[(&str, &str)] = &[];
 
     fn blocked(label: &str) -> Option<&'static str> {
         BLOCKED
@@ -9736,8 +9917,16 @@ mod apply_tests {
             220,
             144,
             1,
-            6022786772979869250,
-            4785092422088427348,
+            // re-recorded 2026-11-13, ruling Q15a (skin holds where nothing
+            // has been taken away, across parts only at a joint): the carve
+            // is unchanged (the scalars here and SWORD_SCENES are as
+            // recorded on f045c84); what is freed differs by torso skin the
+            // old walk handed to the arm piece as its nearest group and that
+            // now stays on the clone: the arm piece 293 -> 292 voxels (and
+            // 368 -> 364 with the arm raised). Were 6022786772979869250 and
+            // 4785092422088427348.
+            13970251836135951817,
+            13740806072490505998,
         ),
         (
             34,
