@@ -8,9 +8,10 @@
 // a dent, the cube's offset from its cell in sixteenths of a voxel in its
 // bone's frame, zero when absent; lighting normals are not changed by it).
 // `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, rest, hide }] }`,
-// `bones` up to 18 column-major mat4s (Float32Array(16 × 18): the 16 parts,
-// then the two shins), `rest` each bone frame's rest-pose origin in the body
-// (Float32Array(3 × 18), metres, from Rig.rest) and `hide` a Set of part
+// `bones` up to 26 column-major mat4s (Float32Array(16 × 18): the 16 parts,
+// then the two shins; a broken body adds up to 8 break bones after them,
+// Rig.hinge), `rest` each bone frame's rest-pose origin in the body
+// (Float32Array(3 × bones), metres, from Rig.rest) and `hide` a Set of part
 // indices not to draw. Bodies with no instances uploaded are skipped.
 // `frame.highlight` (optional) is `{ glow }`: the instances given to
 // `setHighlight` for a body are drawn again over that body, with its bones,
@@ -38,7 +39,7 @@
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
-  const BONES = 18;
+  const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
   const PAINT_SIDE = 1200, PAINT_UP = 200; // paint texels: the floor's side, a wall's height

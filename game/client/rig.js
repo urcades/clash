@@ -217,5 +217,288 @@ window.Rig = (() => {
     return { parent, radius, splits };
   }
 
-  return { build, zero, clamp, matrices, pose, rest, skin };
+  // ---- Breaks: a fully broken limb segment hangs from where it broke ----
+  //
+  // Browser-only bones, appended after the rig's (indices rig.bones.length
+  // .. + BREAK_BONES − 1, so bones 0..17 keep theirs): one per fully broken
+  // segment (the server's `breaks`, level 2), at most BREAK_BONES (later
+  // ones are not hinged; the limb is only limp). A break bone's frame is its
+  // owner's (the part, or a leg's shin for segment 1) turned about the hinge
+  // (the centre of row `y`, part-local) like the knee; the voxels of the
+  // segment at rows y and beyond (away from the body: limbs run down −y)
+  // follow it, and so does everything hanging from the owner (re-parented
+  // under it: the hand and fingers below a broken forearm, the shin and
+  // foot below a broken thigh). The turn is a damped pendulum (two angles:
+  // a direction on the sphere) about the hinge, pulled by gravity and by the
+  // hinge's own acceleration (the body's motion), settling with the far
+  // part's long axis (−y of the owner) straight down in the world (or as
+  // far down as the floor lets it: a limb broken near the floor lies on
+  // it), eased in over BREAK_EASE when the break appears. None of this is in the pose sent
+  // to the server, which hit-tests the limb unbroken (accepted).
+  const BREAK_BONES = 8;
+  const BREAK_EASE = 0.2; // s
+  const HANG_G = 9.81, HANG_LEN = 0.3, HANG_DAMP = 0.5; // m/s², m (pendulum length), damping ratio
+  const HANG_W0 = Math.sqrt(HANG_G / HANG_LEN);
+  const HANG_KICK = 3; // rad/s: how fast the far part starts to fall when the bone gives
+  const HANG_STEP = 0.01, HANG_DT = 0.1, HANG_ACCEL = 40; // s (substep), s (longest frame), m/s² (hinge acceleration felt)
+
+  // The fully broken segments of `body` in the server's `breaks` list ({
+  // body, part, segment, level, y } each), as the hinges are made from.
+  function breaksOf(list, body) {
+    return (list || []).filter((b) => b.body === body && b.level === 2);
+  }
+
+  // A body's breaks as drawn: `list` (its fully broken segments) and
+  // `hinges` (from `hinges`, made when its voxels are next placed); `stale`
+  // when the list changed since.
+  const breakage = () => ({ list: [], hinges: [], stale: false });
+  function setBreaks(b, list, body) {
+    b.list = breaksOf(list, body);
+    b.stale = true;
+  }
+  // Nothing broken (a reset), at once.
+  function clearBreaks(b) {
+    b.list = [];
+    b.hinges = [];
+    b.stale = true;
+  }
+
+  // The bone a segment's rows belong to unbroken: the part for segment 0,
+  // a leg's shin for segment 1; −1 when the part has no such segment.
+  function ownerOf(rig, part, segment) {
+    if (!(part >= 0 && part < rig.parts.length)) return -1;
+    if (segment === 0) return part;
+    if (segment === 1) return rig.bones.findIndex((b) => b.knee && b.part === part);
+    return -1;
+  }
+
+  // The hinges of `breaks` (fully broken segments, as breaksOf gives) for a
+  // body whose voxels are `voxels` (iterable of { part, x, y, z }: the
+  // hinge is the centre of the voxels in row y), with `voxelMm`. `prev`
+  // (the last hinges, or null) keeps the swing of a break that is still
+  // there. In rig order (an owner before what hangs from it); bone indices
+  // from rig.bones.length up in the order of `breaks`.
+  function hinges(rig, breaks, voxels, voxelMm, prev) {
+    const n = rig.bones.length, m = voxelMm / 1000, out = [];
+    const kept = new Map((prev || []).map((h) => [h.key, h]));
+    const want = [];
+    for (const b of breaks) {
+      if (want.length >= BREAK_BONES) break;
+      const owner = ownerOf(rig, b.part, b.segment);
+      if (owner < 0 || !Number.isInteger(b.y) || want.some((w) => w.part === b.part && w.segment === b.segment)) continue;
+      want.push({ part: b.part, segment: b.segment, y: b.y, owner, sx: 0, sz: 0, count: 0 });
+    }
+    if (!want.length) return out;
+    const list = Array.from(voxels), origin = rest(rig);
+    for (const v of list) {
+      for (const w of want) if (v.part === w.part && v.y === w.y) { w.sx += v.x; w.sz += v.z; w.count++; }
+    }
+    const at = new Map(rig.order.map((b, i) => [b, i]));
+    want.forEach((w, k) => {
+      const key = `${w.part}:${w.segment}:${w.y}`, old = kept.get(key);
+      const kids = [];
+      for (let b = 0; b < n; b++) {
+        for (let p = rig.bones[b].parent; p !== null; p = rig.bones[p].parent) if (p === w.owner) { kids.push(b); break; }
+      }
+      const h = [w.count ? (w.sx / w.count) * m : 0, w.y * m, w.count ? (w.sz / w.count) * m : 0];
+      // how far what hangs reaches from the hinge (rest pose, to a voxel's
+      // far corner): the floor stops it there
+      const parts = new Set(kids.filter((b) => b < rig.parts.length));
+      const hx = origin[3 * w.owner] + h[0], hy = origin[3 * w.owner + 1] + h[1], hz = origin[3 * w.owner + 2] + h[2];
+      let reach = 0;
+      for (const v of list) {
+        if (!(parts.has(v.part) || (v.part === w.part && v.y <= w.y))) continue;
+        const o = 3 * v.part;
+        reach = Math.max(reach, Math.hypot(origin[o] + v.x * m - hx, origin[o + 1] + v.y * m - hy, origin[o + 2] + v.z * m - hz));
+      }
+      reach += (m * Math.sqrt(3)) / 2;
+      out.push({
+        key, part: w.part, segment: w.segment, y: w.y, owner: w.owner, bone: n + k, h, reach, kids: Int16Array.from(kids),
+        swing: old ? old.swing : {
+          fresh: true, age: 0, d: new Float64Array(3), w: new Float64Array(3), p: new Float64Array(3), v: new Float64Array(3),
+          a: new Float64Array(3), R: new Float64Array(9),
+        },
+      });
+    });
+    out.sort((a, b) => at.get(a.owner) - at.get(b.owner));
+    return out;
+  }
+
+  // `skin` (Rig.skin's) with the break bones of `hs` (from `hinges`): each
+  // break bone takes its segment's rows at and beyond its row, a hard split
+  // (no blending across the break), and the bones hanging from its owner
+  // blend with it at their joints instead. Splits are given as disjoint
+  // runs of rows: a split applies to its part's voxels with y < below and y
+  // > above (when given). `skin` itself when nothing is broken.
+  function breakSkin(rig, skin, hs) {
+    if (!hs.length) return skin;
+    const n = rig.bones.length;
+    const parent = new Int16Array(n + BREAK_BONES), radius = new Float32Array(n + BREAK_BONES);
+    parent.set(skin.parent);
+    radius.set(skin.radius);
+    for (let k = 0; k < BREAK_BONES; k++) parent[n + k] = -1;
+    const broken = new Set(hs.map((h) => h.part));
+    const splits = skin.splits.filter((sp) => !broken.has(sp.part));
+    for (const h of hs) {
+      parent[h.bone] = h.owner;
+      radius[h.bone] = 0;
+      for (let b = 0; b < n; b++) if (skin.parent[b] === h.owner) parent[b] = h.bone;
+    }
+    for (const part of broken) {
+      const own = skin.splits.filter((sp) => sp.part === part), on = hs.filter((h) => h.part === part);
+      const boneAt = (r) => {
+        let b = part;
+        for (const sp of own) if (r < sp.below && (sp.above === undefined || r > sp.above)) { b = sp.bone; break; }
+        for (const h of on) if (r <= h.y && b === h.owner) b = h.bone;
+        return b;
+      };
+      let lo = -128, cur = boneAt(-128);
+      for (let r = -127; r <= 128; r++) {
+        const b = r <= 127 ? boneAt(r) : -2;
+        if (b === cur) continue;
+        if (cur !== part) {
+          const sp = { part, bone: cur, below: r - 0.5 };
+          if (lo > -128) sp.above = lo - 0.5;
+          splits.push(sp);
+        }
+        lo = r;
+        cur = b;
+      }
+    }
+    return { parent, radius, splits };
+  }
+
+  // Rest-pose origins (Rig.rest's `rest`) with the break bones': each its
+  // owner's (Float32Array, 3 per bone, into `out` when given).
+  function breakRest(rig, rest, hs, out) {
+    out = out || new Float32Array(3 * (rig.bones.length + BREAK_BONES));
+    out.set(rest);
+    for (const h of hs) for (let k = 0; k < 3; k++) out[3 * h.bone + k] = rest[3 * h.owner + k];
+    return out;
+  }
+
+  // Turns column-major 4×4 m[o..o+16) by the 3×3 R (row-major) about the
+  // world point H, in place: m = T(H) R T(−H) m.
+  function turnAbout(m, o, R, H) {
+    for (let c = 0; c < 4; c++) {
+      const j = o + 4 * c, t = c === 3;
+      const x = m[j] - (t ? H[0] : 0), y = m[j + 1] - (t ? H[1] : 0), z = m[j + 2] - (t ? H[2] : 0);
+      m[j] = R[0] * x + R[1] * y + R[2] * z + (t ? H[0] : 0);
+      m[j + 1] = R[3] * x + R[4] * y + R[5] * z + (t ? H[1] : 0);
+      m[j + 2] = R[6] * x + R[7] * y + R[8] * z + (t ? H[2] : 0);
+    }
+  }
+  // The shortest turn taking unit a to unit b, into R (row-major 3×3).
+  function turnBetween(a, b, R) {
+    const vx = a[1] * b[2] - a[2] * b[1], vy = a[2] * b[0] - a[0] * b[2], vz = a[0] * b[1] - a[1] * b[0];
+    const c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if (c < -0.999999) {
+      // half a turn, about an axis across a
+      let ux = 0, uy = -a[2], uz = a[1];
+      if (Math.hypot(uy, uz) < 1e-3) { ux = a[2]; uy = 0; uz = -a[0]; }
+      const l = Math.hypot(ux, uy, uz);
+      ux /= l; uy /= l; uz /= l;
+      R[0] = 2 * ux * ux - 1; R[1] = 2 * ux * uy; R[2] = 2 * ux * uz;
+      R[3] = 2 * uy * ux; R[4] = 2 * uy * uy - 1; R[5] = 2 * uy * uz;
+      R[6] = 2 * uz * ux; R[7] = 2 * uz * uy; R[8] = 2 * uz * uz - 1;
+      return;
+    }
+    const f = 1 / (1 + c);
+    R[0] = 1 - (vy * vy + vz * vz) * f; R[1] = -vz + vx * vy * f; R[2] = vy + vx * vz * f;
+    R[3] = vz + vx * vy * f; R[4] = 1 - (vx * vx + vz * vz) * f; R[5] = -vx + vy * vz * f;
+    R[6] = -vy + vx * vz * f; R[7] = vx + vy * vz * f; R[8] = 1 - (vx * vx + vy * vy) * f;
+  }
+
+  // Keeps the far part's direction d (unit, in place) from taking its far
+  // end (`reach` from the hinge at height y) below the floor (y = 0): it
+  // then lies on the floor, turned no further down, and stops there (w, its
+  // swing, is stopped); `side` is the way to lie when d points straight down.
+  function onFloor(d, w, y, reach, side) {
+    const lowest = reach > 0 ? Math.max(-1, Math.min(1, -y / reach)) : -1;
+    if (d[1] >= lowest) return;
+    let x = d[0], z = d[2], l = Math.hypot(x, z);
+    if (l < 1e-6) { x = side[0]; z = side[2]; l = Math.hypot(x, z); }
+    if (l < 1e-6) { x = 1; z = 0; l = 1; }
+    const k = Math.sqrt(1 - lowest * lowest) / l;
+    d[0] = x * k; d[1] = lowest; d[2] = z * k;
+    w.fill(0);
+  }
+
+  const hangA = new Float64Array(3), hangB = new Float64Array(3), hangH = new Float64Array(3);
+  // Hangs the hinges `hs` on `bones` (Rig.matrices' world matrices, room for
+  // the break bones after the rig's), `dt` seconds on: each break bone's
+  // matrix is written, and every bone hanging from its owner turned with
+  // it, in place. Allocates nothing.
+  function hinge(rig, hs, bones, dt) {
+    dt = dt > 0 ? Math.min(dt, HANG_DT) : 0;
+    for (const h of hs) {
+      const o = 16 * h.owner, s = h.swing, d = s.d, w = s.w;
+      // the hinge in the world, and the far part's axis as the owner holds it
+      const H = hangH, a0 = hangA;
+      for (let r = 0; r < 3; r++) {
+        H[r] = bones[o + r] * h.h[0] + bones[o + 4 + r] * h.h[1] + bones[o + 8 + r] * h.h[2] + bones[o + 12 + r];
+        a0[r] = -bones[o + 4 + r];
+      }
+      const al = Math.hypot(a0[0], a0[1], a0[2]) || 1;
+      a0[0] /= al; a0[1] /= al; a0[2] /= al;
+      if (s.fresh) {
+        s.fresh = false;
+        s.age = 0;
+        d.set(a0);
+        w.fill(0);
+        s.p.set(H);
+        s.v.fill(0);
+        s.a.fill(0);
+        // the bone gives: the far part starts falling at once (the way down
+        // across its axis; any way when it points straight up)
+        let tx = -d[0] * -d[1], ty = -1 - d[1] * -d[1], tz = -d[2] * -d[1];
+        const tl = Math.hypot(tx, ty, tz);
+        if (tl < 1e-3) { tx = 1; ty = tz = 0; } else { tx /= tl; ty /= tl; tz /= tl; }
+        if (d[1] > -0.999) { w[0] = HANG_KICK * tx; w[1] = HANG_KICK * ty; w[2] = HANG_KICK * tz; }
+      } else if (dt > 0) {
+        // the hinge's acceleration (felt as a pull the other way), held to a limit
+        let ax = 0, ay = 0, az = 0;
+        for (let r = 0; r < 3; r++) {
+          const v = (H[r] - s.p[r]) / dt;
+          s.a[r] = (v - s.v[r]) / dt;
+          s.v[r] = v;
+          s.p[r] = H[r];
+        }
+        const amag = Math.hypot(s.a[0], s.a[1], s.a[2]);
+        const k = amag > HANG_ACCEL ? HANG_ACCEL / amag : 1;
+        ax = s.a[0] * k; ay = s.a[1] * k; az = s.a[2] * k;
+        const steps = Math.ceil(dt / HANG_STEP), step = dt / steps;
+        for (let i = 0; i < steps; i++) {
+          const gx = -ax, gy = -HANG_G - ay, gz = -az;
+          const gd = gx * d[0] + gy * d[1] + gz * d[2];
+          for (let r = 0; r < 3; r++) {
+            const g = (r === 0 ? gx : r === 1 ? gy : gz) - gd * d[r];
+            w[r] += (g / HANG_LEN - 2 * HANG_DAMP * HANG_W0 * w[r]) * step;
+          }
+          const wd = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+          for (let r = 0; r < 3; r++) { w[r] -= wd * d[r]; d[r] += w[r] * step; }
+          const l = Math.hypot(d[0], d[1], d[2]) || 1;
+          d[0] /= l; d[1] /= l; d[2] /= l;
+          onFloor(d, w, H[1], h.reach, a0);
+        }
+        s.age += dt;
+      }
+      // eased in from the axis as it was when it broke
+      const u = Math.min(1, s.age / BREAK_EASE), e = u * u * (3 - 2 * u), b = hangB;
+      for (let r = 0; r < 3; r++) b[r] = a0[r] * (1 - e) + d[r] * e;
+      const bl = Math.hypot(b[0], b[1], b[2]);
+      if (bl > 1e-9) { b[0] /= bl; b[1] /= bl; b[2] /= bl; } else b.set(d);
+      turnBetween(a0, b, s.R);
+      const q = 16 * h.bone;
+      bones.copyWithin(q, o, o + 16);
+      turnAbout(bones, q, s.R, H);
+      for (let i = 0; i < h.kids.length; i++) turnAbout(bones, 16 * h.kids[i], s.R, H);
+    }
+    return bones;
+  }
+
+  return {
+    build, zero, clamp, matrices, pose, rest, skin,
+    BREAK_BONES, breaksOf, breakage, setBreaks, clearBreaks, hinges, breakSkin, breakRest, hinge,
+  };
 })();

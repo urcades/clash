@@ -234,9 +234,15 @@
   const cloneSwordBones = new Float32Array(16);
   let cloneSwordAt = null, cloneWeapon = null;
   // The rack's places (the server's `rack`: place → { item, weapon } or
-  // null) and the broken bones (`breaks`), kept for what comes later; null
-  // until told.
-  let rack = null, breaks = null;
+  // null), kept for what comes later; null until told.
+  let rack = null;
+  // The broken bones (the server's `breaks`: { body, part, segment, level,
+  // y } each) as shown (a strike's wait for its cut's reveal, as the caps
+  // do: `breaksHeld`); the clone's fully broken segments hang
+  // (`cloneBreak`, Rig.breakage: its hinges are made with its voxels, and
+  // with them `cloneSkin`, its skin with the break bones, and `cloneRest`).
+  let breaks = [], breaksHeld = null, cloneSkin = null, cloneRest = null;
+  const cloneBreak = Rig.breakage();
   // The weapon whose model each weapon body (the hands' and the items')
   // has uploaded: body id → weapon id.
   const itemShown = new Map();
@@ -294,6 +300,8 @@
     playerAngles = Rig.zero(rig);
     cloneAngles = Rig.zero(rig);
     cloneBones = null;
+    cloneBreak.hinges = []; // (made again with the clone's voxels, below)
+    cloneSkin = cloneRest = null;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
     firstPersonHide = new Set([head, index("neck")].filter((i) => i >= 0));
@@ -392,7 +400,8 @@
       rack = msg.places;
     },
     breaks(msg) {
-      breaks = msg.breaks;
+      if (cut) breaksHeld = msg.breaks; // shown with the cut
+      else showBreaks(msg.breaks);
     },
     stance(msg) {
       Clone.restore(cloneState, msg.stances.get(CLONE) || null);
@@ -515,10 +524,19 @@
     if (down && !s.down) cloneDownAt = performance.now();
     s.down = down;
   }
+  // The broken bones, now: the clone's hinges are remade with its voxels.
+  function showBreaks(list) {
+    breaks = list;
+    Rig.setBreaks(cloneBreak, list, CLONE);
+    const set = sets.get(CLONE);
+    if (set) set.dirty = true;
+  }
   // The capabilities that waited for the cut, now that it is revealed.
   function releaseCloneCaps() {
     if (cloneCapsHeld) showCloneCaps(cloneCapsHeld);
     cloneCapsHeld = null;
+    if (breaksHeld) showBreaks(breaksHeld);
+    breaksHeld = null;
     holds = Clone.holdsReveal(holdsWait).shown;
     showWounds();
   }
@@ -770,7 +788,7 @@
   // Where a held change's voxel is now (world), on the clone or on a piece
   // as drawn this frame; null when not known (it waits for the flush).
   function heldPoint(c, metres) {
-    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.point(c, cloneBones, skin, metres) : null;
+    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.point(c, cloneBones, cloneSkin || skin, metres) : null;
     const rec = pieces.pieces.get(c.body);
     return rec && rec.out ? Cut.point(c, rec.out, skin, metres) : null;
   }
@@ -801,13 +819,14 @@
   // when its body is not drawn. `posed` is the player's, as in cutFrame.
   function placeWound(w, posed, metres) {
     let bones = null, sim = null;
-    if (w.body === CLONE) bones = sets.has(CLONE) ? cloneBones : null;
+    let bodySkin = skin;
+    if (w.body === CLONE) { bones = sets.has(CLONE) ? cloneBones : null; bodySkin = cloneSkin || skin; }
     else if (w.body === PLAYER) bones = sets.has(PLAYER) && posed ? posed.bones : null;
     else if (w.body >= Pieces.FIRST_LOOSE) {
       const rec = pieces.pieces.get(w.body);
       if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
     }
-    return bones && skin ? Blood.placeWound(w, bones, skin, metres, sim) : null;
+    return bones && skin ? Blood.placeWound(w, bones, bodySkin, metres, sim) : null;
   }
 
   // This frame's blood: the drops in the air move on and land (on the
@@ -1052,7 +1071,7 @@
     const points = samples ? Hud.reticle(samples, viewProj, width, height) : [];
     const reach = !!aim.contact;
     const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
-    const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
+    const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE)) : [];
     const charge = swing && swing.held ? Attack.charge(swing, now) : null;
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
@@ -1119,6 +1138,11 @@
     Motion.settle(clonePose, 0); // at once
     Blood.clear(blood); // and every wound
     Paint.clear(paint); // and every stain
+    breaks = []; // and every break (its frame follows)
+    breaksHeld = null;
+    Rig.clearBreaks(cloneBreak);
+    const cs = sets.get(CLONE);
+    if (cs) cs.dirty = true; // drawn whole again this frame
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -1157,8 +1181,17 @@
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
         try {
-          const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, skin, (voxelMm || 25) / 1000) : null;
-          const exposed = Voxels.exposed(set, origins, skin);
+          // the clone's skin carries its breaks (pieces and the player have none)
+          const hs = id === CLONE && skin ? Rig.hinges(rig, cloneBreak.list, set.voxels.values(), voxelMm || 25, cloneBreak.hinges) : null;
+          const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
+          const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
+          const exposed = Voxels.exposed(set, origins, bodySkin);
+          if (hs) {
+            cloneBreak.hinges = hs;
+            cloneBreak.stale = false;
+            cloneSkin = bodySkin;
+            cloneRest = Rig.breakRest(rig, rest, hs, cloneRest || undefined);
+          }
           if (rigid) {
             const instance = instanceMap(set, exposed), voxels = Array.from(set.voxels.values());
             const entry = {
@@ -1272,7 +1305,10 @@
         cloneState.roll = cp.to === 0 ? 0 : cp.roll || 0;
         const told = Clone.report(cloneState, now);
         if (told && net && net.send(told)) Clone.sent(cloneState, told, now);
-        cloneBones = Rig.matrices(rig, cloneRoot, Rig.clamp(rig, cloneAngles), cloneBones || undefined);
+        cloneBones = Rig.matrices(rig, cloneRoot, Rig.clamp(rig, cloneAngles), cloneBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
+        // a fully broken limb hangs from its break (drawn, struck at, bled
+        // from and painted so; the pose sent is the one unbroken)
+        Rig.hinge(rig, cloneBreak.hinges, cloneBones, dt);
         if (head >= 0) {
           cloneHead = cloneHead || [0, 0, 0];
           for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
@@ -1282,7 +1318,7 @@
           placeBody(cv, cloneBones); // where the cut and the preview find it
           if (cv.placed) cloneTop = cv.top - clonePose.pos[1];
         }
-        bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
+        bodies.push({ id: CLONE, bones: cloneBones, rest: cloneRest || rest, hide: new Set() });
         // its weapon in its right hand, drawn while the server says it holds
         // it (where the one it held last would be: where a dropped one starts)
         const held = Weapons.held(holds, CLONE);

@@ -71,13 +71,25 @@ window.Hud = (() => {
   // How a part is called on screen.
   const said = (id) => id.replace(/^upper-(left|right)-arm$/, "$1 upper arm").replace(/^lower-(left|right)-arm$/, "$1 forearm").replace(/-/g, " ");
 
+  // How a broken segment is called: a leg's thigh (segment 0) and shin (1)
+  // by those names, any other part as `said`.
+  const segmentSaid = (id, segment) => {
+    const leg = /^(left|right)-leg$/.exec(id);
+    return leg ? `${leg[1]} ${segment === 1 ? "shin" : "thigh"}` : said(id);
+  };
+
   // The lines for a body with part bits `parts` and capability bits `caps`,
   // saying what it lost once: `["dead"]` alone when dead; else
   // `unconscious`, what it cannot do, then where: per limb its highest part
   // that does not work (`<part> disabled`, what hangs from it implied), and
-  // `<part> damaged` for the head, neck, torso and hips. At most MAX_LINES,
-  // the last `…` when there were more; `[]` when everything works.
-  function conditions(parts, caps, names) {
+  // `<part> damaged` for the head, neck, torso and hips. `breaks` (optional:
+  // the body's broken segments, { part, segment, level } each, the server's
+  // `breaks`) adds `<segment> cracked` (level 1) and `<segment> broken`
+  // (level 2; a leg's as `<side> thigh` or `<side> shin`) after their limb's
+  // line, top down; a broken part says `broken` in place of `disabled`.
+  // At most MAX_LINES, the last `…` when there were more; `[]` when
+  // everything works.
+  function conditions(parts, caps, names, breaks) {
     const has = (bit) => (caps & (1 << bit)) !== 0;
     if (!has(ALIVE)) return ["dead"];
     const out = [];
@@ -90,9 +102,17 @@ window.Hud = (() => {
       const i = names.indexOf(id);
       return i >= 0 && (parts & (1 << i)) === 0;
     };
+    const cracks = (id) => {
+      const i = names.indexOf(id);
+      return (breaks || []).filter((b) => b.part === i && (b.level === 1 || b.level === 2)).sort((a, b) => a.segment - b.segment);
+    };
     for (const limb of LIMBS) {
       const top = limb.find(broken);
-      if (top) out.push(`${said(top)} disabled`);
+      for (const id of limb) {
+        const list = cracks(id);
+        if (id === top && !list.some((b) => b.level === 2)) out.push(`${said(top)} disabled`);
+        for (const b of list) out.push(`${segmentSaid(id, b.segment)} ${b.level === 2 ? "broken" : "cracked"}`);
+      }
     }
     for (const id of TRUNK) if (broken(id)) out.push(`${id} damaged`);
     return out.length > MAX_LINES ? out.slice(0, MAX_LINES - 1).concat("…") : out;

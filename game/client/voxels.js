@@ -124,8 +124,9 @@ window.Voxels = (() => {
   // (weight of the second, × 255). Without `skin` the bone is the part and
   // the weight 0. `skin` (from Rig.skin) is { parent, radius, splits }: per
   // bone its parent bone (-1 for the root) and the blend radius in voxels of
-  // the joint between them; each split { part, bone, below } gives `bone`
-  // that part's voxels whose cell y is below `below`. With origins, a voxel
+  // the joint between them; each split { part, bone, below, above? } gives
+  // `bone` that part's voxels whose cell y is below `below` (and above
+  // `above`, when given: a break's run of rows, Rig.breakSkin). With origins, a voxel
   // of bone P within the radius of a joint to bone Q (parent or child) blends
   // toward Q: k is the voxel's breadth-first distance in voxels to the
   // nearest voxel of Q, walking through P's voxels; s = k − 0.5 is its
@@ -328,7 +329,7 @@ window.Voxels = (() => {
     for (let i = 0; i < n; i++) {
       const v = group[i];
       bone[i] = v.part;
-      if (skin) for (const sp of skin.splits) if (v.part === sp.part && v.y < sp.below) bone[i] = sp.bone;
+      if (skin) for (const sp of skin.splits) if (v.part === sp.part && v.y < sp.below && (sp.above === undefined || v.y > sp.above)) bone[i] = sp.bone;
     }
     const bone2 = bone.slice();
     if (!skin || !space) return { bone, bone2, w };

@@ -405,7 +405,7 @@ window.Blood = (() => {
   // The bone a voxel at part-local cell y of `part` moves with (as
   // Cut.boneOf): a split's bone below its plane, else the part's.
   function boneOf(part, y, skin) {
-    if (skin) for (const sp of skin.splits) if (part === sp.part && y < sp.below) return sp.bone;
+    if (skin) for (const sp of skin.splits) if (part === sp.part && y < sp.below && (sp.above === undefined || y > sp.above)) return sp.bone;
     return part;
   }
 

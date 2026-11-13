@@ -392,7 +392,7 @@ window.Cut = (() => {
 
   // The bone a voxel at part-local cell y of `part` moves with.
   function boneOf(part, y, skin) {
-    if (skin) for (const sp of skin.splits) if (part === sp.part && y < sp.below) return sp.bone;
+    if (skin) for (const sp of skin.splits) if (part === sp.part && y < sp.below && (sp.above === undefined || y > sp.above)) return sp.bone;
     return part;
   }
 
