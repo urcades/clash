@@ -42,9 +42,12 @@
 // take (that variant, aimed with the camera pitch), or what is left of the
 // swing that runs (a held one: where it would go let go now), and what its
 // blade would meet (Cut.preview against the clone and the pieces near it,
-// where they are now); a held swing's charge shows on it (Hud). In the
-// world: the voxels in the blade's way glow (the first few hundred in all,
-// surface voxels only), and the tip
+// where they are now); a held swing's charge shows on it (Hud). All of it
+// follows the held weapon: its length, its stage times and, for a weapon
+// whose head (last zone) is blunt, the head alone: the voxels its head
+// would meet where it first lands (Cut.headPreview), and a disc the head's
+// size at the end of the path. In the world: the voxels in the blade's way
+// glow (the first few hundred in all, surface voxels only), and the tip
 // path's shadow lies on the floor. Over it (Hud): the tip path, solid with a
 // ring at the first contact when the swing would connect, dimmed and dashed
 // when it would meet nothing; and the clone's conditions. The
@@ -249,7 +252,9 @@
   let cloneTop = null; // metres: the clone's top above its feet, when last placed
   // This frame's reticle: the blade samples (or null) and where they first
   // meet a body (world, or null).
-  const aim = { samples: null, contact: null };
+  // For a blunt weapon, `head` is its head (Cut.head): the preview is
+  // where the head lands, and the path ends in a disc of its size.
+  const aim = { samples: null, contact: null, head: null };
   let highlightStale = true;
 
   // The rig and its skinning description wait for both `scale` and
@@ -641,7 +646,7 @@
   function makeSwing(kind, now) {
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
     if (!held || !rightGrasp) return null;
-    const s = Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
+    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch }, charging), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
     return s;
@@ -911,7 +916,7 @@
     const held = Weapons.swingFor(arms, holds, PLAYER, "light");
     if (!rightGrasp || !held) return null;
     if (!aimSwing || aimSwing.def !== held.def) {
-      aimSwing = Attack.start(held.def, "light", "slash", now, { pitch: 0 });
+      aimSwing = Attack.wield(Attack.start(held.def, "light", "slash", now, { pitch: 0 }), held.row);
       aimSwing.def = held.def;
     }
     aimSwing.variant = currentVariant();
@@ -944,13 +949,15 @@
     const ret = reticleSamples(now, posed), weapon = ret && ret.weapon;
     aim.samples = ret && ret.samples;
     aim.contact = null;
+    const head = weapon && Cut.head(weapon, voxelMm || 25);
+    aim.head = head && head.contact === "blunt" ? head : null;
     const met = new Map(); // body id → its hits
     if (aim.samples && weapon) {
       const reach = Cut.reach(weapon, voxelMm || 25);
       let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
       for (const v of Cut.nearby(aim.samples, placedBodies(), reach, Infinity)) {
         if (budget <= 0) break;
-        const m = Cut.preview(aim.samples, v.rigid, reach, budget);
+        const m = aim.head ? Cut.headPreview(aim.samples, v.rigid, aim.head, budget) : Cut.preview(aim.samples, v.rigid, reach, budget);
         if (!m.hits.length) continue;
         budget -= m.hits.length;
         met.set(v.id, m.hits);
@@ -1018,7 +1025,10 @@
     const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
     const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
     const charge = swing && swing.held ? Attack.charge(swing, now) : null;
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge });
+    // a blunt weapon's head, its size where the path ends
+    const end = samples && samples.length ? samples[samples.length - 1].tip : null;
+    const head = aim.head && end ? Hud.discRadius(end, aim.head.radius, viewProj, width, height) : null;
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head });
   }
 
   // Whether the clone can lean on hand n (0 left, 1 right): its arm and

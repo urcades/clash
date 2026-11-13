@@ -158,6 +158,41 @@ window.Cut = (() => {
     return { hits: out, first: out.length ? out[0] : -1, firstAt };
   }
 
+  // A weapon's head, for the preview of a blunt blow: its last zone (from
+  // `from_mm` to `to_mm` along the weapon, from the base) as fractions of
+  // base→tip, and its `radius` (metres): the zone's half thickness and half
+  // a voxel. Null for a row without zones or with no length.
+  function head(weapon, voxelMm) {
+    const zones = weapon && Array.isArray(weapon.zones) ? weapon.zones : [];
+    const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : 0;
+    if (!zones.length || !(len > 0)) return null;
+    const z = zones[zones.length - 1];
+    return {
+      from: Math.max(0, Math.min(1, z.from_mm / len)), to: Math.max(0, Math.min(1, z.to_mm / len)),
+      radius: (Math.max(0, Number(z.half_thickness_mm) || 0) + voxelMm / 2) / 1000, contact: z.contact,
+    };
+  }
+
+  // What a blunt head (`head`, from `head`) would meet swinging along
+  // `samples` (as `preview` takes them): where the head segment first
+  // comes within its radius of the placed `body` (the blow lands there:
+  // `firstAt`, as `preview` counts it), the voxels within that radius of
+  // the head segment at that instant, nearest first, at most `cap`, as
+  // `hits` (`first` hits[0]); none (first −1, firstAt Infinity) when the
+  // head passes the body by.
+  function headPreview(samples, body, h, cap = PREVIEW_CAP) {
+    const none = { hits: new Uint32Array(0), first: -1, firstAt: Infinity };
+    if (!h || !samples.length) return none;
+    const seg = (s) => ({ base: mix(s.base, s.tip, h.from), tip: mix(s.base, s.tip, h.to) });
+    const heads = samples.map(seg);
+    const at = preview(heads, body, h.radius, 1).firstAt;
+    if (at === Infinity) return none;
+    const k = Math.min(heads.length - 1, Math.floor(at)), f = at - k, next = heads[Math.min(heads.length - 1, k + 1)];
+    const landed = { base: mix(heads[k].base, next.base, f), tip: mix(heads[k].tip, next.tip, f) };
+    const m = preview([landed], body, h.radius, cap);
+    return { hits: m.hits, first: m.first, firstAt: m.hits.length ? at : Infinity };
+  }
+
   // The distance (metres) from `point` to the blade as it moves along
   // `samples` (linearly from one to the next, looked at every 5 cm or so of
   // either end's travel); Infinity for no samples.
@@ -460,7 +495,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, head, headPreview, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

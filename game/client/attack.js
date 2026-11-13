@@ -246,10 +246,31 @@ window.Attack = (() => {
   // of a heavy windup, when it is drawn back (`via`); of its recovery, how
   // long it follows through
   const DRAW_AT = 0.55, FOLLOW_FOR = 0.35;
+  // A swing's span: SPANS's, with its follow-through scaled by the swing's
+  // `followScale` (`wield`: longer for a blunt weapon) when it has one; the
+  // SPANS objects themselves never change.
   const spanOf = (swing) => {
     const kind = swing.kind in SPANS ? swing.kind : "light";
-    return SPANS[kind][swing.variant] || null;
+    const span = SPANS[kind][swing.variant] || null, k = swing.followScale;
+    return span && span.follow && Number.isFinite(k) && k !== 1 ? { ...span, follow: span.follow * k } : span;
   };
+
+  // A heavy blunt blow carries further: the follow-through of a swing with
+  // a weapon whose last zone (its head) is blunt is this much longer.
+  const BLUNT_FOLLOW = 1.3;
+  // The swing `swing` made to be swung with the weapon row `weapon` (the
+  // `arms` row, with its zones; a row without zones: its own contact): its
+  // follow-through scaled for a blunt head. In place; returns it. Every
+  // one-handed weapon swings the sword's keyed swings and variants, with
+  // its own stage times (its attack row, given to `start`) and its own
+  // grip and length (`blade`); the carried pose is the same guard.
+  function wield(swing, weapon) {
+    if (!swing) return swing;
+    const zones = weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : weapon ? [weapon] : [];
+    const head = zones[zones.length - 1];
+    swing.followScale = head && head.contact === "blunt" ? BLUNT_FOLLOW : 1;
+    return swing;
+  }
 
   // The swing for a click, from the movement input and state then: `fwd`,
   // `side` (-1..1, + right), `ground`, and `boost`: true or 0 during a boost
@@ -410,6 +431,17 @@ window.Attack = (() => {
     return out;
   }
 
+  // `along`, carried on past the last key (u > 1) along its slope there:
+  // the arm's keys end at ARM_SPAN, where the sword's heavy follow-through
+  // ends; a blunt weapon's longer one (`wield`) goes a little further.
+  function alongPast(k, u, out) {
+    along(k, u, out);
+    if (!(u > 1)) return out;
+    const n = k.length - 1;
+    for (let d = 0; d < out.length; d++) out[d] += (u - 1) * n * slope(k, n, d);
+    return out;
+  }
+
   // What this module keeps per rig: bone indices, the chain from the root to
   // the right shoulder, the arm's rest vectors and lengths, its joints, and
   // the last swivel plans made (see planOf).
@@ -523,7 +555,7 @@ window.Attack = (() => {
   // the shoulder's whole rotation is turned, its three dofs found again.
   const STAB_Q = [0, 0, 0];
   function keyedArm(c, swing, span, sig, q) {
-    along(ARM_KEYS[swing.variant], (sig + ARM_SPAN) / (2 * ARM_SPAN), q);
+    alongPast(ARM_KEYS[swing.variant], (sig + ARM_SPAN) / (2 * ARM_SPAN), q);
     const J = c.joint.shoulder, turn = aimTurn(c, swing, span, sig);
     if (STABS.has(swing.variant)) {
       const w = waistAt(span, sig, [0, 0]), Rw = Ik.rotation(c.joint.torso, [w[0], w[1], 0]);
@@ -739,7 +771,7 @@ window.Attack = (() => {
   }
   // Grid plan i (the aim i × PLAN_STEP) for the swing's kind and variant.
   function gridPlan(c, swing, span, i) {
-    const kind = swing.kind in SPANS ? swing.kind : "light", key = `${kind}|${swing.variant}|${i}`;
+    const kind = swing.kind in SPANS ? swing.kind : "light", key = `${kind}|${swing.variant}|${i}|${span.follow || 0}`;
     let plan = c.plans.get(key);
     if (plan) c.plans.delete(key); // (to the back: the least lately used go first)
     else plan = makePlan(c, { kind, variant: swing.variant, aim: { pitch: i * PLAN_STEP } }, span);
@@ -1074,5 +1106,5 @@ window.Attack = (() => {
   // `_internals`: for tools/swing-keys.mjs, which searches ARM_KEYS (not
   // for the game)
   const _internals = { cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS };
-  return { variant, start, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
+  return { variant, start, wield, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
 })();

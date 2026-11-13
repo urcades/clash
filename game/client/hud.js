@@ -1,7 +1,8 @@
-// What is drawn over the world: the reticle (where the sword would go,
-// whether it would meet the target, and where first, and how charged a
-// held attack is) and a body's conditions. `project`, `reticle`,
-// `chargeLook` and `conditions` are pure; `draw` paints them on a 2D canvas
+// What is drawn over the world: the reticle (where the weapon would go,
+// whether it would meet the target, and where first, how charged a held
+// attack is, and for a blunt weapon its head at the end of the path) and a
+// body's conditions. `project`, `reticle`, `discRadius`, `chargeLook` and
+// `conditions` are pure; `draw` paints them on a 2D canvas
 // context, in CSS pixels, clearing it first.
 //
 // Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
@@ -12,6 +13,7 @@ window.Hud = (() => {
   const NEAR_W = 0.05; // clip w below this (metres in front of the eye) is behind or at the camera
   const RING_UNDER = 24; // px: a path shorter than this is drawn as a ring (a stab, a lunge)
   const RING_RADIUS = 7, DOT_RADIUS = 2, CONTACT_RADIUS = 6;
+  const HEAD_MIN = 3; // px: the smallest head disc drawn
   const PATH = "rgba(255, 244, 214, 0.9)", OUTLINE = "rgba(0, 0, 0, 0.75)";
   const CONTACT = "rgba(255, 196, 120, 1)";
   const OUT_OF_REACH = { alpha: 0.45, dash: [5, 6] }; // the path when it meets nothing
@@ -44,6 +46,15 @@ window.Hud = (() => {
       if (q) out.push(q);
     }
     return out;
+  }
+
+  // The radius in pixels of a disc of `radius` metres at the world point
+  // `p`, seen by `viewProj` in a `width` × `height` view (from the
+  // projections of `p` and of a point `radius` above it); 0 when `p` is
+  // behind the camera.
+  function discRadius(p, radius, viewProj, width, height) {
+    const a = project(p, viewProj, width, height), b = project([p[0], p[1] + radius, p[2]], viewProj, width, height);
+    return a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
   }
 
   // The limbs, each from its highest part down (anatomy ids), and the
@@ -132,8 +143,12 @@ window.Hud = (() => {
   // (`contact`, pixels, or null), else dimmed and dashed; then a centre dot,
   // and the condition `lines` at the top left (nothing when empty). With a
   // held attack's `charge` (0..1, else null or missing), the path looks as
-  // `chargeLook` says and the charge meter rings the centre dot.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null }) {
+  // `chargeLook` says and the charge meter rings the centre dot. With
+  // `head` (pixels: the radius of a blunt weapon's head, or null or
+  // missing), a line path ends in a filled disc of that radius (at least
+  // HEAD_MIN px), dimmed with the path when out of reach; a ring path (a
+  // thrust) stays a ring.
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null }) {
     const look = chargeLook(charge);
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
@@ -142,7 +157,8 @@ window.Hud = (() => {
       ctx.globalAlpha = reach ? 1 : OUT_OF_REACH.alpha;
       ctx.setLineDash(reach ? [] : OUT_OF_REACH.dash);
       ctx.beginPath();
-      if (points.length > 1 && length(points) >= RING_UNDER) {
+      const line = points.length > 1 && length(points) >= RING_UNDER;
+      if (line) {
         ctx.moveTo(points[0].x, points[0].y);
         for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
       } else {
@@ -152,6 +168,16 @@ window.Hud = (() => {
       if (look) stroke(ctx, look.width, look.color);
       else stroke(ctx, PATH_WIDTH);
       ctx.setLineDash([]);
+      if (line && head > 0) {
+        const end = points[points.length - 1];
+        ctx.beginPath();
+        ctx.arc(end.x, end.y, Math.max(HEAD_MIN, head), 0, 2 * Math.PI);
+        ctx.fillStyle = look ? look.color : PATH;
+        ctx.fill();
+        ctx.strokeStyle = OUTLINE;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
       ctx.globalAlpha = 1;
     }
     if (reach && contact) {
@@ -184,5 +210,5 @@ window.Hud = (() => {
     }
   }
 
-  return { project, reticle, chargeLook, conditions, draw };
+  return { project, reticle, discRadius, chargeLook, conditions, draw };
 })();
