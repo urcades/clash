@@ -35,8 +35,8 @@
 //   feet where they stand, the waist leaning in: CROUCH_*; at a run only a
 //   shallow dip), so the blade reaches down to the shins.
 // - A stab drives the point straight out along the aim line, the grip from
-//   beside the right hip; the line turns with the aim (up to STAB_AIM). A
-//   lunge is a stab made leaning in.
+//   beside the right hip, turning as a slash does to keep the aimed spot
+//   (up to STAB_AIM either way). A lunge is a stab made leaning in.
 // - A chop brings the blade down through a vertical arc; the aim (up to
 //   CHOP_AIM) tilts it, none at its start and all at its end.
 // The slashes' and stabs' paths are keyed as the arm that carries them
@@ -432,17 +432,26 @@ window.Attack = (() => {
   }
 
   // The aim's turn (degrees, + up, about the shoulder's left-right axis)
-  // for a swing at σ. A slash's path passes the aimed spot looking level
-  // from the shoulder standing; it turns by as much as the spot it is aimed
-  // at, as seen from the shoulder where the swing's crouch puts it, is
-  // above that one.
+  // for a swing at σ. A slash's or stab's path passes the aimed spot
+  // looking level from the shoulder standing; it turns by as much as the
+  // spot it is aimed at, as seen from the shoulder where the swing's crouch
+  // puts it, is above that one (a stab's up to STAB_AIM either way).
   function aimTurn(c, swing, span, sig) {
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
-    if (STABS.has(v)) return clamp(pitch, -STAB_AIM, STAB_AIM);
     if (v === "chop") return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
-    const at = crouchedAt(c, swing), rest = c.restAt;
-    const turn = Math.atan2(aimedHeight(swing) - at[1], AIM_DIST - at[2]) - Math.atan2(SLASH_LEVEL - rest[1], AIM_DIST - rest[2]);
-    return clamp(turn / DEG, -SLASH_TILT[0] - crouchOf(swing).lean, SLASH_TILT[1]);
+    if (STABS.has(v)) {
+      // a stab's line runs as far below the shoulder as the aim line looking
+      // level (the shoulder where the stab's waist has it at mid-strike): it
+      // passes the spot, however far out, turned so that the spot is that
+      // far below it
+      const w = keysAt(span, 0, [0, 0]), at = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 }).at;
+      const dy = aimedHeight(swing) - at[1], dz = AIM_DIST - at[2], below = SLASH_LEVEL - at[1];
+      return clamp((Math.atan2(dy, dz) - Math.asin(clamp(below / Math.hypot(dy, dz), -1, 1))) / DEG, -STAB_AIM, STAB_AIM);
+    }
+    const at = crouchedAt(c, swing), rest = c.restAt, dy = aimedHeight(swing) - at[1], dz = AIM_DIST - at[2];
+    const level = SLASH_LEVEL - rest[1], spot = Math.atan2(dy, dz);
+    const turn = (spot - Math.atan2(level, AIM_DIST - rest[2])) / DEG;
+    return clamp(turn, -SLASH_TILT[0] - crouchOf(swing).lean, SLASH_TILT[1]);
   }
 
   // The chop's sword at σ (level frame, pitched, origin the shoulder) into
@@ -462,10 +471,21 @@ window.Attack = (() => {
   // about the chest's left-right axis at the shoulder, which is the flex's
   // axis: the waist leaning in turns it down, the flex takes that back and
   // turns it on to the aim), held to its limits.
+  // A stab's turn is about the body's left-right axis instead (the chest's
+  // is turned with its twist, and would swing the point off the aim line):
+  // the shoulder's whole rotation is turned, its three dofs found again.
+  const STAB_Q = [0, 0, 0];
   function keyedArm(c, swing, span, sig, q) {
     along(ARM_KEYS[swing.variant], (sig + ARM_SPAN) / (2 * ARM_SPAN), q);
-    const flex = c.joint.shoulder.dofs[0];
-    q[0] = clamp(q[0] + aimTurn(c, swing, span, sig) + crouchOf(swing).lean, flex.lo, flex.hi);
+    const J = c.joint.shoulder, turn = aimTurn(c, swing, span, sig);
+    if (STABS.has(swing.variant)) {
+      const w = waistAt(span, sig, [0, 0]), Rw = Ik.rotation(c.joint.torso, [w[0], w[1], 0]);
+      const R = Ik.mul(Ik.tmul(Rw, Ik.mul(Ik.axisTurn(0, -turn * DEG), Rw)), Ik.rotation(J, [q[0], q[1], q[2]]));
+      Ik.dofs(J, R, STAB_Q);
+      for (let k = 0; k < 3; k++) q[k] = clamp(STAB_Q[k], J.dofs[k].lo, J.dofs[k].hi);
+      return q;
+    }
+    q[0] = clamp(q[0] + turn + crouchOf(swing).lean, J.dofs[0].lo, J.dofs[0].hi);
     return q;
   }
 

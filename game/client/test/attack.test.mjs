@@ -520,6 +520,25 @@ test("stab_follows_the_pitch", () => {
   }
 });
 
+test("stab_point_passes_the_aimed_spot", () => {
+  // a stab aims where a slash does: its point passes within 0.08 m of the
+  // aimed spot looking down, level and up (looking further down the
+  // shoulder's flex runs out, so it is only reported there)
+  const report = [];
+  for (const kind of KINDS) for (const variant of ["stab", "lunge"]) {
+    const figures = [];
+    for (const pitch of [-0.6, -0.4, 0, 0.4]) {
+      const swing = swingOf(kind, variant, pitch), spot = spotOf(pitch);
+      let near = Infinity;
+      for (let i = 0; i <= 80; i++) near = Math.min(near, dist(swordAt(swing, swing.t0 + swing.windup + swing.active * Math.min(i / 80, 0.999)).tip, spot));
+      figures.push(near.toFixed(3));
+      if (pitch !== -0.6) assert.ok(near <= 0.08, `${kind} ${variant} pitch ${pitch}: the point passes ${near.toFixed(3)} m from the spot`);
+    }
+    report.push(`${kind} ${variant} ${figures.join("/")}`);
+  }
+  console.log(`# stab point's nearest pass of the aimed spot (m) at pitch -0.6/-0.4/0/0.4: ${report.join(", ")}`);
+});
+
 test("chop_comes_down", () => {
   for (const kind of KINDS) {
     const rel = relative(sweepOf(kind, "chop"), kind, "chop");
