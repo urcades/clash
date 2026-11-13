@@ -54,7 +54,7 @@ pub const KNOBS: &[Knob] = &[
     knob("sever.max_pieces", 64000, 0, 1000000),
     // a structural voxel holds only with this many structural neighbours of
     // its 26; a loose group smaller than crumb_max voxels is only crumbs
-    knob("sever.bridge_min", 3000, 0, 26000),
+    knob("sever.bridge_min", 3000, 0, 7000),
     knob("sever.crumb_max", 6000, 0, 1000000),
 ];
 

@@ -40,12 +40,19 @@ const NONE: u32 = u32::MAX;
 
 /// Find what is still attached.
 ///
+/// `bridge_min` and `crumb_max` are whole units (neighbours, voxels). The
+/// tuning knobs `sever.bridge_min` and `sever.crumb_max` are in thousandths,
+/// so callers divide them by 1000.
+///
 /// Structural voxels are every tissue but Skin and Fat, Intact. One
 /// conducts when at least `bridge_min` of its 26 neighbours are structural.
-/// Groups are face-connected sets of conducting voxels. The anchor picks the
-/// kept group; every other voxel joins the group it reaches first by face
-/// steps (breadth-first from all groups at once) and the unreached are
-/// crumbs, as is any free group of fewer than `crumb_max` voxels.
+/// Groups are face-connected sets of conducting voxels. For `Anchor::Part`
+/// the kept group is the one holding the most voxels of that part; every
+/// other voxel joins the group it reaches first by face steps (breadth-first
+/// from all groups at once). Voxels that reach no group form face-connected
+/// groups of their own (a skin-only finger piece); if nothing conducts at
+/// all, the best of those is kept. A free group of fewer than `crumb_max`
+/// voxels is crumbs.
 pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) -> Split {
     let n = cells.len();
     let mut out = Split::default();
@@ -142,34 +149,38 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
         }
         sizes.push(size);
     }
-    if sizes.is_empty() {
-        out.crumbs = (0..n).collect();
-        return out;
-    }
+    let conducting_groups = sizes.len();
 
-    // The kept group: largest (the first of equals) among those holding the
-    // anchor part, else largest overall.
-    let largest = |only: &dyn Fn(u32) -> bool| {
-        (0..sizes.len() as u32)
-            .filter(|&g| only(g))
+    // The kept group among the conducting ones: for a part, the group with
+    // the most voxels of that part (ties: the larger group, then the smaller
+    // index); otherwise, or when no group holds the part, the largest.
+    let pick = |score: &dyn Fn(u32) -> usize, sizes: &[usize], count: usize| {
+        (0..count as u32)
+            .filter(|&g| score(g) > 0)
             .fold(None::<u32>, |best, g| match best {
-                Some(b) if sizes[b as usize] >= sizes[g as usize] => Some(b),
+                Some(b) if (score(b), sizes[b as usize]) >= (score(g), sizes[g as usize]) => {
+                    Some(b)
+                }
                 _ => Some(g),
             })
     };
-    let kept_id = match anchor {
-        Anchor::Largest => largest(&|_| true),
-        Anchor::Part(p) => {
-            let mut holds = vec![false; sizes.len()];
+    let anchored = |label: &[u32], count: usize| -> Vec<usize> {
+        let mut held = vec![0usize; count];
+        if let Anchor::Part(p) = anchor {
             for i in 0..n {
                 if label[i] != NONE && cells[i].key.part == p {
-                    holds[label[i] as usize] = true;
+                    held[label[i] as usize] += 1;
                 }
             }
-            largest(&|g| holds[g as usize]).or_else(|| largest(&|_| true))
         }
+        held
+    };
+    let mut kept_id = None;
+    if conducting_groups > 0 {
+        let held = anchored(&label, conducting_groups);
+        kept_id = pick(&|g| held[g as usize], &sizes, conducting_groups)
+            .or_else(|| pick(&|_| 1, &sizes, conducting_groups));
     }
-    .expect("there is at least one group");
 
     // Everything else joins the group it reaches first, level by level from
     // all groups at once; ties go to the earlier voxel in the queue.
@@ -192,7 +203,40 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
         std::mem::swap(&mut frontier, &mut next);
     }
 
-    // Collect (members are ascending because we scan by index).
+    // Voxels that reached no group (skin and fat with nothing structural
+    // under them, like fingers) form face-connected groups of their own.
+    for i in 0..n {
+        if label[i] != NONE || !owns(i) {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        label[i] = id;
+        queue.clear();
+        queue.push(i as u32);
+        let mut size = 0;
+        while let Some(v) = queue.pop() {
+            size += 1;
+            let s = slot[v as usize] as isize;
+            for d in faces {
+                let g = grid[(s + d) as usize];
+                if g != NONE && label[g as usize] == NONE {
+                    label[g as usize] = id;
+                    queue.push(g);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    if kept_id.is_none() {
+        // nothing conducts: the body, or piece, is the best of those groups
+        let held = anchored(&label, sizes.len());
+        kept_id = pick(&|g| held[g as usize], &sizes, sizes.len())
+            .or_else(|| pick(&|_| 1, &sizes, sizes.len()));
+    }
+    let kept_id = kept_id.expect("a nonempty input has a group");
+
+    // Collect (members are ascending because we scan by index). A free
+    // group of fewer than `crumb_max` voxels is crumbs.
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); sizes.len()];
     for i in 0..n {
         if label[i] == NONE {
@@ -344,10 +388,9 @@ mod tests {
         assert_eq!(s.free.len(), 1, "one free group");
         assert!(s.crumbs.is_empty());
         let free: std::collections::BTreeSet<usize> = s.free[0].iter().copied().collect();
-        for i in &beyond {
-            assert!(free.contains(i), "voxel {i} beyond the cut stays free");
-        }
-        assert!(s.kept.iter().all(|&i| !matches!(cells[i].key.part, 6 | 7)));
+        let beyond: std::collections::BTreeSet<usize> = beyond.into_iter().collect();
+        assert_eq!(free, beyond, "free is exactly what lies beyond the cut");
+        assert_eq!(s.kept.len() + free.len(), cells.len());
     }
 
     #[test]
@@ -443,6 +486,140 @@ mod tests {
         let s = split(&cells, Anchor::Part(TORSO), 3, 20);
         assert_eq!(s.kept.len(), 126);
         assert_eq!(s.crumbs, vec![126]);
+    }
+
+    fn without(cells: &[Cell], gone: impl Fn(&Cell) -> bool) -> Vec<Cell> {
+        cells.iter().filter(|c| !gone(c)).cloned().collect()
+    }
+
+    fn part_ix(cells: &[Cell], part: PartIx) -> Vec<usize> {
+        (0..cells.len())
+            .filter(|&i| cells[i].key.part == part)
+            .collect()
+    }
+
+    fn face_touch(a: [i32; 3], b: [i32; 3]) -> bool {
+        (0..3).map(|k| (a[k] - b[k]).abs()).sum::<i32>() == 1
+    }
+
+    #[test]
+    fn severed_fingers_fall_as_a_piece() {
+        let all = clone_cells();
+        let fingers: Vec<[i32; 3]> = part_ix(&all, 7).iter().map(|&i| all[i].at).collect();
+        assert_eq!(fingers.len(), 19);
+        let cells = without(&all, |c| {
+            c.key.part == 6 && fingers.iter().any(|&f| face_touch(f, c.at))
+        });
+        let s = split(&cells, Anchor::Part(TORSO), 3, 6);
+        everyone_once(&s, cells.len());
+        assert!(s.crumbs.is_empty());
+        assert_eq!(s.free.len(), 1);
+        assert_eq!(s.free[0], part_ix(&cells, 7));
+        println!(
+            "fingers: free {:?} voxels, kept {}",
+            s.free[0].len(),
+            s.kept.len()
+        );
+    }
+
+    #[test]
+    fn a_skin_only_piece_is_kept_whole() {
+        let all = clone_cells();
+        let cells = without(&all, |c| c.key.part != 7);
+        let s = split(&cells, Anchor::Largest, 3, 6);
+        assert_eq!(s.kept, (0..19).collect::<Vec<_>>());
+        assert!(s.free.is_empty() && s.crumbs.is_empty());
+        let s = split(&cells, Anchor::Part(7), 3, 6);
+        assert_eq!(s.kept.len(), 19);
+    }
+
+    #[test]
+    fn a_skin_flap_cut_loose_is_free_or_crumbs_by_size() {
+        let mut cells = muscle([0, 0, 0], [4, 4, 4], TORSO);
+        cells.push(solid([5, 2, 2], Tissue::Skin, TORSO)); // still on the block
+        cells.extend(block(
+            [20, 0, 0],
+            [22, 2, 0],
+            Tissue::Skin,
+            VoxelState::Intact,
+            5,
+        )); // 9 loose
+        let s = split(&cells, Anchor::Part(TORSO), 3, 6);
+        everyone_once(&s, cells.len());
+        assert_eq!(s.kept.len(), 126);
+        assert_eq!(s.free, vec![(126..135).collect::<Vec<_>>()]);
+        assert!(s.crumbs.is_empty());
+        let s = split(&cells, Anchor::Part(TORSO), 3, 10);
+        assert_eq!(s.kept.len(), 126);
+        assert!(s.free.is_empty());
+        assert_eq!(s.crumbs, (126..135).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_cut_low_through_the_torso_keeps_the_upper_body() {
+        let all = clone_cells();
+        let mut ys: Vec<i32> = part_ix(&all, TORSO).iter().map(|&i| all[i].at[1]).collect();
+        ys.sort_unstable();
+        ys.dedup();
+        let cut_y = ys[1]; // leaves the lowest torso row on the hips
+        let cells = without(&all, |c| c.key.part == TORSO && c.at[1] == cut_y);
+        let s = split(&cells, Anchor::Part(TORSO), 3, 6);
+        everyone_once(&s, cells.len());
+        let kept_has = |p: PartIx| s.kept.iter().any(|&i| cells[i].key.part == p);
+        assert!(
+            [0, 4, 5, 8, 9].iter().all(|&p| kept_has(p)),
+            "head and arms stay"
+        );
+        assert!(!kept_has(3) && !kept_has(12) && !kept_has(14));
+        assert_eq!(s.free.len(), 1);
+        let free_has = |p: PartIx| s.free[0].iter().any(|&i| cells[i].key.part == p);
+        assert!(free_has(3) && free_has(12) && free_has(14));
+        println!(
+            "low torso cut: kept {}, free {}",
+            s.kept.len(),
+            s.free[0].len()
+        );
+        assert!(
+            s.free[0].len() > s.kept.len(),
+            "the lower group is the larger one"
+        );
+    }
+
+    #[test]
+    fn neighbours_are_counted_among_all_26_not_the_six_faces() {
+        // a ribbon two wide and one thick: each of its voxels has 3 face
+        // neighbours but 5 among the 26
+        let ribbon = muscle([5, 2, 2], [9, 3, 2], 4);
+        let cells = two_blocks(ribbon);
+        let s = split(&cells, Anchor::Part(TORSO), 4, 20);
+        assert!(s.free.is_empty() && s.crumbs.is_empty(), "holds at 4");
+        let s = split(&cells, Anchor::Part(TORSO), 6, 20);
+        assert_eq!(s.free.len(), 1, "gives at 6");
+    }
+
+    #[test]
+    fn a_partial_cut_through_the_thigh_frees_nothing() {
+        let all = clone_cells();
+        let mut ys: Vec<i32> = part_ix(&all, 12).iter().map(|&i| all[i].at[1]).collect();
+        ys.sort_unstable();
+        let cut_y = ys[ys.len() / 2];
+        let mut xs: Vec<i32> = all
+            .iter()
+            .filter(|c| c.key.part == 12 && c.at[1] == cut_y)
+            .map(|c| c.at[0])
+            .collect();
+        xs.sort_unstable();
+        let mid = xs[xs.len() / 2];
+        let cells = without(&all, |c| {
+            c.key.part == 12 && c.at[1] == cut_y && c.at[0] <= mid
+        });
+        let s = split(&cells, Anchor::Part(TORSO), 3, 6);
+        assert!(s.free.is_empty() && s.crumbs.is_empty());
+        assert_eq!(s.kept.len(), cells.len());
+        println!(
+            "thigh half cut: removed {}, all kept",
+            all.len() - cells.len()
+        );
     }
 
     #[test]
