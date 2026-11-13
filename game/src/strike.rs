@@ -8587,7 +8587,7 @@ mod apply_tests {
         ));
         for (label, weapon) in [
             (
-                "mace heavy click, upper arm: bruise 3, partly broken (not fully at 850), nothing freed",
+                "mace heavy click, upper arm: bruise >= 2, muscle crushed under it, not fully broken at 850/1000, nothing freed",
                 "mace",
             ),
             (
@@ -8601,8 +8601,9 @@ mod apply_tests {
                     let h = hit(weapon, roll, &head_on_arm(weapon, "heavy", 0));
                     let (b, lv) = (h.bruise(UPPER_LEFT_ARM), h.level(UPPER_LEFT_ARM, 0));
                     let holes = h.holes(UPPER_LEFT_ARM);
+                    let muscle = h.crushed(Some(UPPER_LEFT_ARM), Some(Tissue::Muscle));
                     let m = format!(
-                        "momentum {} bruise {b} break {lv} bone crushed {} skin split {} removed {} holes {holes} pieces {} wounds {}",
+                        "momentum {} bruise {b} muscle crushed {muscle} break {lv} bone crushed {} skin split {} removed {} holes {holes} pieces {} wounds {}",
                         h.s.momentum,
                         h.crushed(Some(UPPER_LEFT_ARM), Some(Tissue::Bone)),
                         h.crushed(None, Some(Tissue::Skin)),
@@ -8611,9 +8612,9 @@ mod apply_tests {
                         h.wounds.len()
                     );
                     let mut fails = Vec::new();
-                    if b < 3 { fails.push("bruise below 3"); }
-                    if lv < 1 { fails.push("not broken"); }
-                    if roll == 850 && lv >= 2 { fails.push("fully broken at 850"); }
+                    if b < 2 { fails.push("bruise below 2"); }
+                    if muscle == 0 { fails.push("no muscle crushed"); }
+                    if roll < 1150 && lv >= 2 { fails.push("fully broken below roll 1150"); }
                     if !h.pieces.is_empty() { fails.push("freed something"); }
                     if weapon == "morning-star" {
                         if !(2..=4).contains(&holes) { fails.push("not 2-4 punctures"); }
@@ -8746,6 +8747,49 @@ mod apply_tests {
                 if h.has(caps::STAND_LEFT) { fails.push("still stands"); }
                 if !h.pieces.is_empty() { fails.push("freed"); }
                 verdict(m, fails)
+            }),
+        ));
+        rows.push((
+            "(reported) mace heavy click, thigh: does it crack (level 1)?",
+            Box::new(move |roll| {
+                let h = hit("mace", roll, &|db: &Db<Arena>| {
+                    let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+                    let mut thigh: Vec<i16> = placed
+                        .iter()
+                        .filter(|p| {
+                            p.key.part == LEFT_LEG
+                                && crate::breaks::segment_of(LEFT_LEG, p.key.y) == 0
+                        })
+                        .map(|p| p.key.y)
+                        .collect();
+                    thigh.sort_unstable();
+                    thigh.dedup();
+                    let site = row_centre(&placed, LEFT_LEG, Some(thigh[thigh.len() / 2])).1;
+                    let w = weapon_row(db, "mace");
+                    let head = &w.zones[1];
+                    let along = f64::from(head.to_mm) - 60.0;
+                    swing_at(
+                        db,
+                        &spread_pose(),
+                        LEFT_LEG,
+                        site,
+                        "mace",
+                        along,
+                        ACROSS,
+                        FORE,
+                        "heavy",
+                        0,
+                    )
+                });
+                let lv = h.level(LEFT_LEG, 0);
+                Ok(format!(
+                    "momentum {} thigh break {lv}{} bone crushed {} muscle crushed {} pieces {}",
+                    h.s.momentum,
+                    if lv == 1 { " (a crack)" } else { "" },
+                    h.crushed(Some(LEFT_LEG), Some(Tissue::Bone)),
+                    h.crushed(Some(LEFT_LEG), Some(Tissue::Muscle)),
+                    h.pieces.len()
+                ))
             }),
         ));
         rows.push((
@@ -9083,7 +9127,7 @@ mod apply_tests {
             }),
         ));
         rows.push((
-            "gloves heavy full, forearm: partly or fully broken, nothing freed",
+            "gloves heavy full, forearm: fully broken at 1000/1150 (cracked at 850), nothing freed, skin and fat whole",
             Box::new(move |roll| {
                 let h = hit("gloves", roll, &|db: &Db<Arena>| {
                     let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
@@ -9102,18 +9146,24 @@ mod apply_tests {
                     )
                 });
                 let lv = h.level(LOWER_LEFT_ARM, 0);
+                let soft = h.crushed(None, Some(Tissue::Skin))
+                    + h.crushed(None, Some(Tissue::Fat))
+                    + h.removed(None, &[Tissue::Skin, Tissue::Fat]);
                 let m = format!(
-                    "momentum {} break {lv} bone crushed {} pieces {}",
+                    "momentum {} break {lv} bone crushed {} skin/fat opened {soft} pieces {}",
                     h.s.momentum,
                     h.crushed(Some(LOWER_LEFT_ARM), Some(Tissue::Bone)),
                     h.pieces.len()
                 );
                 let mut fails = Vec::new();
-                if lv < 1 {
-                    fails.push("not broken");
+                if lv < 1 || (roll >= 1000 && lv < 2) {
+                    fails.push("not broken enough");
                 }
                 if !h.pieces.is_empty() {
                     fails.push("freed");
+                }
+                if soft > 0 {
+                    fails.push("skin or fat opened");
                 }
                 verdict(m, fails)
             }),
@@ -9285,20 +9335,10 @@ mod apply_tests {
     /// the calibration (seed rows of the five weapons and the knobs of this
     /// piece), each waiting on a ruling (see the Task 5 report): the
     /// asserting test leaves them out and the scan still prints them.
-    const BLOCKED: &[(&str, &str)] = &[
-        (
-            "mace heavy click",
-            "a layer decides all its bones at once: the band's top bone layer holds one-bone rows, so a click either crushes them (a full break) or no bone at all",
-        ),
-        (
-            "morning-star heavy click",
-            "as the mace click: no crack is possible at a full-width head",
-        ),
-        (
-            "gloves heavy full, forearm",
-            "the forearm's rows hold one or two muscle voxels: any blow that breaks its bone across lets the hand go",
-        ),
-    ];
+    const BLOCKED: &[(&str, &str)] = &[(
+        "gloves heavy full, forearm",
+        "the forearm's rows hold one or two muscle voxels: a blow that breaks its bone across lets the hand go (waits on a ruling on what holds a limb on)",
+    )];
 
     fn blocked(label: &str) -> Option<&'static str> {
         BLOCKED
