@@ -6,6 +6,14 @@
 // `attach` negates the browser's deltas (moving right turns right, moving up
 // looks up).
 //
+// Three views, cycled by V: first person, third person, and overhead
+// (`i.view`: "first", "third" or "over"; `i.third` mirrors `view === "third"`).
+// Overhead has no pointer lock: the mouse is a visible cursor, tracked in CSS
+// pixels relative to the canvas (`i.cursor`, `known` false until it has moved
+// over the canvas or after it left the window), look deltas are ignored, and
+// the buttons attack without the lock. Entering overhead drops the lock; that
+// loss, and V itself, never let go of a held attack button.
+//
 // `attach(i, canvas, getSensitivity)` wires the DOM: a click on the canvas
 // asks for pointer lock (a refusal is ignored and the game stays usable
 // unlocked), and each locked mousemove turns by `getSensitivity()`
@@ -32,7 +40,7 @@ window.Input = (() => {
   const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack)
 
   const create = () => ({
-    yaw: 0, pitch: 0, third: false, panel: false, locked: false,
+    yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
     attack: null, reset: false,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
@@ -40,10 +48,32 @@ window.Input = (() => {
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
 
+  const VIEWS = ["first", "third", "over"];
+
+  // Change the view, keeping `third` in step. Held buttons are untouched.
+  function setView(i, view) {
+    i.view = view;
+    i.third = view === "third";
+  }
+
+  const over = (i) => i.view === "over";
+
+  // The mouse is at (x, y) CSS pixels from the canvas's top-left corner.
+  function cursorAt(i, x, y) {
+    i.cursor.x = x;
+    i.cursor.y = y;
+    i.cursor.known = true;
+  }
+
+  // The pointer left the window: the cursor position is no longer known.
+  function cursorLost(i) {
+    i.cursor.known = false;
+  }
+
   // `modified`: Ctrl, Meta or Alt is held.
   function keyDown(i, code, t, repeat, modified) {
     if (repeat) return;
-    if (code === "KeyV") i.third = !i.third;
+    if (code === "KeyV") setView(i, VIEWS[(VIEWS.indexOf(i.view) + 1) % VIEWS.length]);
     else if (ATTACK_KEYS[code]) {
       if (!i.panel && !modified) { i.attack = ATTACK_KEYS[code]; i.down.add(code); }
     }
@@ -67,7 +97,7 @@ window.Input = (() => {
 
   // A mouse button pressed on the canvas.
   function mouseDown(i, button) {
-    if (i.locked && !i.panel && ATTACK_BUTTONS[button]) {
+    if ((i.locked || over(i)) && !i.panel && ATTACK_BUTTONS[button]) {
       i.attack = ATTACK_BUTTONS[button];
       i.down.add(`mouse${button}`);
     }
@@ -106,6 +136,7 @@ window.Input = (() => {
   }
 
   function mouse(i, dx, dy, sensitivity) {
+    if (over(i)) return;
     i.yaw += (dx * sensitivity) / 1000;
     i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch + (dy * sensitivity) / 1000));
   }
@@ -123,18 +154,19 @@ window.Input = (() => {
   }
 
   // Input for one movement tick; the boost request is consumed.
-  function sample(i) {
+  // `moveYaw`, when a finite number, is the yaw to move by instead of `i.yaw`.
+  function sample(i, moveYaw) {
     const axis = (pos, neg) => (i.held.has(pos) ? 1 : 0) - (i.held.has(neg) ? 1 : 0);
     const boost = i.boost;
     i.boost = null;
-    return { yaw: i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost };
+    return { yaw: Number.isFinite(moveYaw) ? moveYaw : i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost };
   }
 
   function attach(i, canvas, getSensitivity = () => SENSITIVITY) {
     const now = () => performance.now();
     const isLocked = () => document.pointerLockElement === canvas;
     canvas.addEventListener("click", () => {
-      if (i.panel || isLocked()) return;
+      if (i.panel || over(i) || isLocked()) return;
       // Newer browsers return a promise that rejects when the lock is
       // refused (e.g. inside an embedding document); older ones may throw.
       try {
@@ -145,13 +177,14 @@ window.Input = (() => {
       }
     });
     canvas.addEventListener("mousedown", (e) => {
-      if (isLocked()) mouseDown(i, e.button);
+      i.locked = isLocked();
+      mouseDown(i, e.button);
     });
     document.addEventListener("mouseup", (e) => mouseUp(i, e.button));
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("pointerlockchange", () => {
       i.locked = isLocked();
-      if (!i.locked) releaseAll(i);
+      if (!i.locked && !over(i)) releaseAll(i);
     });
     window.addEventListener("blur", () => releaseAll(i));
     document.addEventListener("visibilitychange", () => {
@@ -161,14 +194,20 @@ window.Input = (() => {
       // While the panel is open, keys belong to its fields.
       if (i.panel && e.code !== "Backquote") return;
       keyDown(i, e.code, now(), e.repeat, e.ctrlKey || e.metaKey || e.altKey);
-      if (i.panel && isLocked()) document.exitPointerLock();
+      if ((i.panel || over(i)) && isLocked()) document.exitPointerLock();
       if (MOVE_KEYS.has(e.code) || e.code === "Space") e.preventDefault();
     });
     window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
+    canvas.addEventListener("mousemove", (e) => {
+      const r = canvas.getBoundingClientRect();
+      cursorAt(i, e.clientX - r.left, e.clientY - r.top);
+    });
+    canvas.addEventListener("mouseleave", () => cursorLost(i));
+    document.documentElement.addEventListener("mouseleave", () => cursorLost(i));
     document.addEventListener("mousemove", (e) => {
       if (i.locked) mouse(i, -e.movementX, -e.movementY, getSensitivity());
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, attackHeld, takeAttack, takeReset, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeCancel, mouse, releaseAll, sample, attach };
 })();

@@ -251,3 +251,108 @@ test("losing_focus_or_the_lock_and_opening_the_panel_cancel_a_hold", () => {
     assert.equal(Input.takeCancel(i), false, what);
   }
 });
+
+test("V cycles three views and third is true only in third person", () => {
+  const i = Input.create();
+  assert.equal(i.view, "first");
+  assert.equal(i.third, false);
+  const seen = [];
+  for (let n = 0; n < 4; n++) {
+    Input.keyDown(i, "KeyV", n, false);
+    seen.push([i.view, i.third, Input.over(i)]);
+  }
+  assert.deepEqual(seen, [["third", true, false], ["over", false, true], ["first", false, false], ["third", true, false]]);
+  Input.keyDown(i, "KeyV", 9, true); // a repeat does nothing
+  assert.equal(i.view, "third");
+});
+
+test("in overhead a button attacks without the lock, and not with the panel open", () => {
+  const i = Input.create();
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), null); // first person, unlocked
+  Input.keyDown(i, "KeyV", 0, false);
+  Input.keyDown(i, "KeyV", 1, false);
+  assert.equal(i.view, "over");
+  Input.mouseDown(i, 2);
+  assert.equal(Input.takeAttack(i), "heavy");
+  assert.equal(Input.attackHeld(i, "heavy"), true);
+  Input.mouseUp(i, 2);
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), "light");
+  Input.mouseUp(i, 0);
+  Input.keyDown(i, "Backquote", 2, false);
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), null);
+  assert.equal(Input.attackHeld(i, "light"), false);
+});
+
+test("look deltas do not turn the view in overhead", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyV", 0, false);
+  Input.keyDown(i, "KeyV", 1, false);
+  Input.mouse(i, 100, 50, 2);
+  assert.equal(i.yaw, 0);
+  assert.equal(i.pitch, 0);
+  Input.keyDown(i, "KeyV", 2, false); // back to first
+  Input.mouse(i, 100, 0, 1);
+  assert.ok(Math.abs(i.yaw - 0.1) < 1e-9);
+});
+
+test("sample takes a movement yaw", () => {
+  const i = Input.create();
+  Input.mouse(i, 100, 0, 1);
+  assert.ok(Math.abs(Input.sample(i).yaw - 0.1) < 1e-9);
+  assert.equal(Input.sample(i, 0).yaw, 0);
+  assert.equal(Input.sample(i, 1.5).yaw, 1.5);
+  assert.ok(Math.abs(Input.sample(i, NaN).yaw - 0.1) < 1e-9);
+  assert.ok(Math.abs(Input.sample(i, undefined).yaw - 0.1) < 1e-9);
+});
+
+test("the cursor is unknown until it moves over the canvas", () => {
+  const i = Input.create();
+  assert.equal(i.cursor.known, false);
+  Input.cursorAt(i, 120.5, 40);
+  assert.deepEqual({ ...i.cursor }, { x: 120.5, y: 40, known: true });
+  Input.cursorLost(i);
+  assert.equal(i.cursor.known, false);
+  Input.cursorAt(i, 3, 4);
+  assert.deepEqual({ ...i.cursor }, { x: 3, y: 4, known: true });
+});
+
+test("V while an attack button is held keeps it held", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 0);
+  Input.takeAttack(i);
+  Input.keyDown(i, "KeyV", 0, false); // third
+  Input.keyDown(i, "KeyV", 1, false); // over
+  assert.equal(i.view, "over");
+  assert.equal(Input.attackHeld(i, "light"), true);
+  assert.equal(Input.takeCancel(i), false);
+  // leaving overhead keeps it too; the button's release still ends the charge
+  Input.keyDown(i, "KeyV", 2, false);
+  assert.equal(i.view, "first");
+  assert.equal(Input.attackHeld(i, "light"), true);
+  assert.equal(Input.takeCancel(i), false);
+  Input.mouseUp(i, 0);
+  assert.equal(Input.attackHeld(i, "light"), false);
+  // a real blur still releases everything
+  Input.mouseDown(i, 2);
+  Input.releaseAll(i);
+  assert.equal(Input.attackHeld(i, "heavy"), false);
+  assert.equal(Input.takeCancel(i), true);
+});
+
+test("F and G attack in every view", () => {
+  const i = Input.create();
+  for (const view of ["first", "third", "over"]) {
+    assert.equal(i.view, view);
+    Input.keyDown(i, "KeyF", 0, false);
+    assert.equal(Input.takeAttack(i), "light");
+    Input.keyUp(i, "KeyF", 1);
+    Input.keyDown(i, "KeyG", 2, false);
+    assert.equal(Input.takeAttack(i), "heavy");
+    Input.keyUp(i, "KeyG", 3);
+    Input.keyDown(i, "KeyV", 4, false);
+  }
+});
