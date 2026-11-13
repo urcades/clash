@@ -228,6 +228,14 @@ pub struct ItemRow {
     pub at: Place,
 }
 
+/// A broken bone in one limb segment: `level` 1 partly, 2 fully broken
+/// (a whole segment has no row), at part-local row `y`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Break {
+    pub level: u8,
+    pub y: i16,
+}
+
 /// One way to swing a weapon; times in milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Attack {
@@ -300,6 +308,9 @@ pub struct Arena {
     pub stance: Table<BodyId, Stance>,
     /// Every individual weapon and where it is.
     pub items: Table<ItemId, ItemRow>,
+    /// (body, part, segment: 0, or 1 for a leg's shin) -> its broken bone,
+    /// only where it is broken (`breaks`).
+    pub breaks: Table<(BodyId, PartIx, u8), Break>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -356,6 +367,7 @@ const BRAIN_KEEP_PM: i64 = 500;
 /// The gates `part_works` combines per part: tags on its input rows.
 const GATE_BONE: u8 = 0;
 const GATE_SIGNAL: u8 = 1;
+const GATE_BREAK: u8 = 2;
 
 fn is_organ(t: Tissue) -> bool {
     matches!(t, Tissue::Brain | Tissue::Heart)
@@ -396,11 +408,22 @@ fn declare_caps(b: &mut ArenaBuilder) {
     // there and true and nothing gathered is false.
     let signal_gate = b.signal.map(|s| (GATE_SIGNAL, *s)).grouped();
     let bone_gate = b.bone_ok.map(|ok| (GATE_BONE, *ok)).grouped();
-    b.part_works
-        .define(&signal_gate.concat(&bone_gate).aggregate(|_, gates| {
-            gates.iter().any(|((g, on), _)| *g == GATE_SIGNAL && *on)
-                && gates.iter().all(|((_, on), _)| *on)
-        }));
+    // a fully broken segment stops its part (loose bodies have none of
+    // these gates, so no rows)
+    let break_gate = b
+        .breaks
+        .filter(|k, _| !is_loose(k.0))
+        .key_by_with(|k, _| (k.0, k.1))
+        .map(|br| (GATE_BREAK, br.level < 2));
+    b.part_works.define(
+        &signal_gate
+            .concat(&bone_gate)
+            .concat(&break_gate)
+            .aggregate(|_, gates| {
+                gates.iter().any(|((g, on), _)| *g == GATE_SIGNAL && *on)
+                    && gates.iter().all(|((_, on), _)| *on)
+            }),
+    );
 
     // organs: intact Brain/Heart per body, with a 0 from each spawn
     // count so the key stays when every voxel is gone.
@@ -460,13 +483,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 4;
+pub const SCHEMA_VERSION: u64 = 5;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 17;
+pub const FORMAT_VERSION: u64 = 18;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

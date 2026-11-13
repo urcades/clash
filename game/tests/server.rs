@@ -129,7 +129,8 @@ struct State {
     /// The `pieces` frame that ends the snapshots.
     pieces: String,
     wounds: String,
-    /// The binary `paint` frame after `wounds`.
+    breaks: String,
+    /// The binary `paint` frame after `breaks`.
     paint: Vec<u8>,
     holds: String,
     rack: String,
@@ -163,6 +164,8 @@ fn initial(c: &mut Client) -> State {
     };
     let wounds = c.text();
     assert!(wounds.starts_with("wounds\n"), "{wounds:?}");
+    let breaks = c.text();
+    assert!(breaks.starts_with("breaks\n"), "{breaks:?}");
     let paint = c.binary();
     assert_eq!(paint[0], 3);
     let holds = c.text();
@@ -180,6 +183,7 @@ fn initial(c: &mut Client) -> State {
         snapshots,
         pieces,
         wounds,
+        breaks,
         paint,
         holds,
         rack,
@@ -454,6 +458,42 @@ fn holds_layout() {
 }
 
 #[test]
+fn breaks_layout() {
+    assert_eq!(wire::breaks(&[]), "breaks\n");
+    let b = |level, y| schema::Break { level, y };
+    assert_eq!(
+        wire::breaks(&[((2, 5, 0), b(2, -7)), ((2, 12, 1), b(1, -30))]),
+        "breaks\n2 5 0 2 -7\n2 12 1 1 -30\n"
+    );
+}
+
+/// Broken bones are sent on connect (bare when none), again when they
+/// change, and reset clears them.
+#[test]
+fn breaks_are_sent_on_connect_and_when_they_change() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    assert_eq!(initial(&mut a).breaks, "breaks\n");
+    db.write(|tx| {
+        tx.breaks
+            .upsert((2, 5, 0), schema::Break { level: 2, y: -7 })
+    })
+    .unwrap();
+    assert_eq!(a.text(), "breaks\n2 5 0 2 -7\n");
+    assert_eq!(
+        initial(&mut Client::connect(addr)).breaks,
+        "breaks\n2 5 0 2 -7\n"
+    );
+    bodies::reset(&db).unwrap();
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("breaks\n")),
+    );
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == "breaks\n"));
+}
+
+#[test]
 fn rack_layout() {
     assert_eq!(
         wire::rack(&Default::default()),
@@ -583,7 +623,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 49);
+    assert_eq!(s.tuning.len() - 1, 50);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));

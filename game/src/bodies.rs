@@ -138,7 +138,7 @@ impl std::fmt::Display for NoIdsLeft {
 impl std::error::Error for NoIdsLeft {}
 
 /// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
-/// `elements`, `baseline`, `signal`, `wounds` and `paint_body`. An item
+/// `elements`, `baseline`, `signal`, `breaks`, `wounds` and `paint_body`. An item
 /// lying there (`Place::Floor(id)`) goes back to its home rack place when
 /// it has one and nothing else is there; otherwise its `items` row goes.
 pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
@@ -471,6 +471,11 @@ fn remove_body(
         .range((body, 0)..=(body, PartIx::MAX))
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
+    let broken: Vec<_> = r
+        .breaks
+        .range((body, 0, 0)..=(body, PartIx::MAX, u8::MAX))
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
     for k in voxels.iter().filter(|k| !keep.contains(k)) {
         tx.voxels.remove(k)?;
     }
@@ -485,6 +490,9 @@ fn remove_body(
     }
     for k in &signal {
         tx.signal.remove(k)?;
+    }
+    for k in &broken {
+        tx.breaks.remove(k)?;
     }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;

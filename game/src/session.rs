@@ -68,6 +68,12 @@ fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::wounds(&rows))
 }
 
+/// The `breaks` frame for every broken limb segment, as committed in `r`.
+fn breaks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let rows = r.breaks.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::breaks(&rows))
+}
+
 /// The `holds` frame for every held item, as committed in `r`. A hold
 /// whose item has no row names the weapon `-`.
 fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
@@ -180,6 +186,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let wounds_sub = r.wounds.subscribe();
         let holds_sub = r.holds.subscribe();
         let items_sub = r.items.subscribe();
+        let breaks_sub = r.breaks.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -191,13 +198,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Ok((
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub,
-                items_sub,
+                items_sub, breaks_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
             by_body,
             pieces_frame(r)?,
             wounds_frame(r)?,
+            breaks_frame(r)?,
             paint_frame(r)?,
             holds_frame(r)?,
             rack_frame(r)?,
@@ -206,12 +214,23 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         ))
     });
     let (
-        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub, items_sub),
+        (
+            voxel_sub,
+            tuning_sub,
+            caps_sub,
+            parts_sub,
+            pieces_sub,
+            wounds_sub,
+            holds_sub,
+            items_sub,
+            breaks_sub,
+        ),
         knobs,
         arms_json,
         by_body,
         pieces_now,
         wounds_now,
+        breaks_now,
         paint_now,
         holds_now,
         rack_now,
@@ -233,6 +252,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // always sent, even bare: it ends the snapshots
     out.text(&pieces_now);
     out.text(&wounds_now);
+    out.text(&breaks_now);
     // paint is sent once, here, and not forwarded during play: the
     // browser that painted it already shows it
     out.send(&Frame::Binary(paint_now));
@@ -302,6 +322,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         rack_now,
         rack_frame,
         "the rack",
+    );
+    forward_frame(
+        breaks_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        breaks_now,
+        breaks_frame,
+        "breaks",
     );
     forward_frame(
         wounds_sub,

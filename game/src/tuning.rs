@@ -65,6 +65,9 @@ pub const KNOBS: &[Knob] = &[
     knob("blunt.bruise_1", 20000, 0, 100000000),
     knob("blunt.bruise_2", 60000, 0, 100000000),
     knob("blunt.bruise_3", 150000, 0, 100000000),
+    // a limb bone is partly broken where a row keeps less than this share
+    // of its spawn bone intact
+    knob("break.partly", 500, 100, 900),
     // severing: the most loose pieces the arena keeps
     knob("sever.max_pieces", 64000, 0, 1000000),
     // a structural voxel holds only with this many structural neighbours of
@@ -163,7 +166,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 49);
+        assert_eq!(effective(&db).unwrap().len(), 50);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -182,7 +185,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 49);
+        assert_eq!(all.len(), 50);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -199,6 +202,7 @@ mod tests {
         assert_eq!(get("blunt.bruise_1"), 20000);
         assert_eq!(get("blunt.bruise_2"), 60000);
         assert_eq!(get("blunt.bruise_3"), 150000);
+        assert_eq!(get("break.partly"), 500);
         assert_eq!(get("sever.max_pieces"), 64000);
         assert_eq!(get("sever.fling"), 5000);
         assert_eq!(get("sever.push_mm_s"), 600000);

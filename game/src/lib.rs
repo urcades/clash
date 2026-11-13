@@ -4,6 +4,7 @@
 pub mod anatomy;
 pub mod arms;
 pub mod bodies;
+pub mod breaks;
 pub mod caps;
 pub mod page;
 pub mod paint;

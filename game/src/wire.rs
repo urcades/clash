@@ -3,7 +3,9 @@
 
 use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
-use crate::schema::{BodyId, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound};
+use crate::schema::{
+    BodyId, Break, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
+};
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
     check_rigid, clip, valid_name,
@@ -155,6 +157,18 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
             " {} {} {} {}\n",
             w.size, w.class, w.severed as u8, w.at_ms
         ));
+    }
+    out
+}
+
+/// The `breaks` text frame: one `<body> <part> <segment> <level> <y>`
+/// line per broken limb segment (level 1 partly, 2 fully; `y` the
+/// part-local row of the break). With none it is just `breaks\n`; it is
+/// always sent on connect, right after `wounds`.
+pub fn breaks(rows: &[((BodyId, u8, u8), Break)]) -> String {
+    let mut out = String::from("breaks\n");
+    for ((body, part, segment), b) in rows {
+        out.push_str(&format!("{body} {part} {segment} {} {}\n", b.level, b.y));
     }
     out
 }

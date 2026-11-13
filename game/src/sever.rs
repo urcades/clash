@@ -44,7 +44,9 @@ const NONE: u32 = u32::MAX;
 /// tuning knobs `sever.bridge_min` and `sever.crumb_max` are in thousandths,
 /// so callers divide them by 1000.
 ///
-/// Structural voxels are every tissue but Skin and Fat, Intact. One
+/// Structural voxels are every tissue but Skin and Fat, Intact, and
+/// crushed Muscle (crushed flesh still holds a part on; crushed bone does
+/// not). One
 /// conducts when at least `bridge_min` of its 26 neighbours are structural.
 /// Groups are face-connected sets of conducting voxels. For `Anchor::Part`
 /// the kept group is the one holding the most voxels of that part; every
@@ -106,8 +108,14 @@ pub fn split(cells: &[Cell], anchor: Anchor, bridge_min: u32, crumb_max: u32) ->
         .map(|i| {
             let r = &cells[i].row;
             owns(i)
-                && r.state == VoxelState::Intact
-                && !matches!(r.tissue, Tissue::Skin | Tissue::Fat)
+                && match (r.state, r.tissue) {
+                    (_, Tissue::Skin | Tissue::Fat) => false,
+                    (VoxelState::Intact, _) => true,
+                    // crushed muscle still holds a part on; crushed bone and
+                    // anything else crushed does not
+                    (VoxelState::Crushed, Tissue::Muscle) => true,
+                    (VoxelState::Crushed, _) => false,
+                }
         })
         .collect();
     let is_structural = |s: isize| {
@@ -451,6 +459,37 @@ mod tests {
         let cells = two_blocks(bridge);
         let s = split(&cells, Anchor::Part(TORSO), 3, 20);
         assert!(s.free.is_empty());
+    }
+
+    /// Crushed muscle still holds a part on: the same 3 × 3 bridge,
+    /// crushed, keeps both blocks together (crushed bone of that shape
+    /// does not, above).
+    #[test]
+    fn crushed_muscle_holds() {
+        let bridge = block([5, 1, 1], [9, 3, 3], Tissue::Muscle, VoxelState::Crushed, 4);
+        let cells = two_blocks(bridge);
+        let s = split(&cells, Anchor::Part(TORSO), 3, 20);
+        assert!(s.free.is_empty() && s.crumbs.is_empty(), "{s:?}");
+        // crushed fat or skin of that shape does not
+        for t in [Tissue::Fat, Tissue::Skin] {
+            let bridge = block([5, 1, 1], [9, 3, 3], t, VoxelState::Crushed, 4);
+            let s = split(&two_blocks(bridge), Anchor::Part(TORSO), 3, 20);
+            assert_eq!(s.free.len(), 1, "{t:?}");
+        }
+    }
+
+    /// What frees a part under blunt blows is burst muscle: the crushed
+    /// bridge with one layer burst (removed) right across lets go.
+    #[test]
+    fn burst_muscle_frees() {
+        let bridge: Vec<Cell> = block([5, 1, 1], [9, 3, 3], Tissue::Muscle, VoxelState::Crushed, 4)
+            .into_iter()
+            .filter(|c| c.at[0] != 7)
+            .collect();
+        let cells = two_blocks(bridge);
+        let s = split(&cells, Anchor::Part(TORSO), 3, 20);
+        assert_eq!(s.free.len(), 1, "{s:?}");
+        assert!(s.free[0].iter().all(|&i| cells[i].at[0] >= 8));
     }
 
     #[test]
