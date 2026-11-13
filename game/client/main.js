@@ -120,7 +120,6 @@
   const UP = [0, 1, 0];
   const PATH_SAMPLES = 12; // blade samples sent with a strike, contact to the end of the active stage
   const RETICLE_SAMPLES = 16; // blade samples of the reticle's path, every frame
-  const PUNCH_LEFT = 0.03; // m: the least stroke and carry left after a punch touches for the reticle to show it landing
   const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
@@ -817,7 +816,7 @@
   function cutFrame(now, posed) {
     const weapon = cut.swing.row;
     const metres = (voxelMm || 25) / 1000;
-    const reach = Cut.reach(weapon, voxelMm || 25);
+    const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(cut.swing, weapon)); // (a thrust: the server's axis rule)
     const ours = swing && swing === cut.swing;
     const ph = ours ? Attack.phase(swing, now) : null;
     if (ours) cut.activeEnd = Attack.activeEnd(swing);
@@ -841,14 +840,14 @@
       // the active stage ended between two frames: the last stretch, to
       // where it ends (u 1), is tested too, as the reticle's path has it
       // (not for the sword, whose strikes stay as they were)
-      if (typeof reach !== "number" && ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon && cut.prevU < 1) {
+      if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon) {
         const end = Attack.path(rig, playerPose, posed.angles, weapon, swing, 1, 1)[0];
-        let f = -1;
-        for (const v of Cut.nearby([cut.prevBlade, end], placedBodies(), reach, Infinity)) {
-          const g = Cut.firstTouch(cut.prevBlade, end, v.rigid, reach);
-          if (g >= 0 && (f < 0 || g < f)) f = g;
+        const near = Cut.nearby([cut.prevBlade, end], placedBodies(), reach, Infinity).map((v) => v.rigid);
+        const u = Cut.lastStretch(cut.prevBlade, cut.prevU, end, near, reach);
+        if (u >= 0) {
+          sendStrike(now, posed, weapon, u, false);
+          blade = end; // (on the reveal's trail: its changes come in step)
         }
-        if (f >= 0) sendStrike(now, posed, weapon, cut.prevU + (1 - cut.prevU) * f, false);
       }
       cut.prevBlade = null;
     }
@@ -999,7 +998,7 @@
   // already inside a body on that first frame starts outside the skin
   // (Cut.fromSkin). Either adds samples, each the same share of time.
   function sendStrike(now, posed, weapon, u, first) {
-    const reach = Cut.reach(weapon, voxelMm || 25);
+    const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(swing, weapon));
     const stroke = Attack.path(rig, playerPose, posed.angles, weapon, swing, u, PATH_SAMPLES);
     let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, playerPose, posed.angles, weapon, swing) : null);
     const after = samples.length - stroke.length;
@@ -1044,14 +1043,15 @@
   // The blade samples the reticle shows and the weapon row they are of:
   // what is left of the running swing (a held one's as if let go now; none
   // once it recovers or is stopped), else the light attack a click would
-  // make now with the held weapon; null when there is nothing to show.
+  // make now with the held weapon, and that swing; null when there is
+  // nothing to show.
   function reticleSamples(now, posed) {
     if (!posed) return null;
     if (swing) {
       const ph = Attack.phase(swing, now);
       if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "hold" && ph.stage !== "active")) return null;
       const samples = Attack.path(rig, playerPose, posed.angles, swing.row, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
-      return { samples, weapon: swing.row };
+      return { samples, weapon: swing.row, swing };
     }
     // (the light attack's, or the heavy one's when only it can be made:
     // the fists' right cross with the left hand lost)
@@ -1067,7 +1067,7 @@
     if (held.row && Weapons.style(held.row) === "fists") Attack.wield(aimSwing, held.row); // (the kind's own fist and variant name)
     aimSwing.aim.pitch = input.pitch;
     aimSwing.aim.height = player.p[1];
-    return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row };
+    return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row, swing: aimSwing };
   }
 
   // Each voxel's drawn instance (see `cuttable`), for the voxel set `set`
@@ -1100,7 +1100,7 @@
     aim.head = head && head.contact === "blunt" ? head : null;
     const met = new Map(); // body id → its hits
     if (aim.samples && weapon) {
-      const reach = Cut.reach(weapon, voxelMm || 25);
+      const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(ret.swing, weapon));
       let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
       const near = Cut.nearby(aim.samples, placedBodies(), reach, Infinity);
       aim.close = Cut.tooClose(aim.samples, near.map((v) => v.rigid), reach);
@@ -1115,12 +1115,6 @@
           const w = v.rigid.world, j = 3 * m.first;
           aim.contact = [w[j], w[j + 1], w[j + 2]];
         }
-      }
-      // a punch lands only with enough of its stroke and carry left after
-      // it touches (it carries Attack.CARRY past the stroke's end)
-      if (aim.contact && Weapons.style(weapon) === "fists" && Cut.travelAfter(aim.samples, firstAt) + Attack.CARRY < PUNCH_LEFT) {
-        aim.contact = null;
-        met.clear();
       }
     }
     for (const v of cuttable.values()) {

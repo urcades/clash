@@ -36,8 +36,10 @@ const SWORD = row(120, 900, 1, [zone(0, 900, "edged", 2)]);
 
 // The server's rule, in mm. `a`, `b`: the weapon's base and tip (world);
 // `c`: the voxel's centre (world); `m`: its bone's rotation as columns
-// [x axis, y axis, z axis] (world). The zone index that meets it, or −1.
-function serverMeets(weapon, a, b, c, m) {
+// [x axis, y axis, z axis] (world); `thrusting`: whether the point's travel
+// there is within strike.thrust_cos of the axis. The zone index that meets
+// it, or −1.
+function serverMeets(weapon, a, b, c, m, thrusting = false) {
   const local = (p) => [0, 1, 2].map((k) => m[k][0] * (p[0] - c[0]) + m[k][1] * (p[1] - c[1]) + m[k][2] * (p[2] - c[2]));
   const la = local(a), lb = local(b);
   const clipSeg = (g) => {
@@ -78,8 +80,12 @@ function serverMeets(weapon, a, b, c, m) {
       if (!clipSeg(g)) return -1;
     }
   }
-  if (weapon.zones[zi].contact === "piercing") {
-    // the point thrusts: the centre within the grown half thickness of the axis
+  // the contact: a piercing zone pierces when thrusting (else is blunt), a
+  // pointed one too (else keeps its own); piercing needs the centre within
+  // the grown half thickness of the axis
+  const z = weapon.zones[zi];
+  const pierces = z.contact === "piercing" ? thrusting : thrusting && z.pointed;
+  if (pierces) {
     const d = lb.map((v, k) => v - la[k]), len2 = d[0] ** 2 + d[1] ** 2 + d[2] ** 2;
     const t = Math.max(0, Math.min(1, len2 > 0 ? -(la[0] * d[0] + la[1] * d[1] + la[2] * d[2]) / len2 : 0));
     if (Math.hypot(la[0] + t * d[0], la[1] + t * d[1], la[2] + t * d[2]) > g) return -1;
@@ -115,7 +121,7 @@ const toWorld = (m, l) => [0, 1, 2].map((r) => m[0][r] * l[0] + m[1][r] * l[1] +
 
 // The client's answer for one voxel (centre `c` mm, axes `m`) and a weapon
 // a→b (mm): through a placed body of one voxel, as main.js gives it.
-function clientMeets(reach, a, b, c, m) {
+function clientMeets(reach, a, b, c, m) { // (reach made with the thrust or not)
   const body = { world: Float64Array.from(c.map((v) => v / 1000)), count: 1, bone: [0], axes: Float64Array.from([...m[0], ...m[1], ...m[2]]) };
   const blade = { base: a.map((v) => v / 1000), tip: b.map((v) => v / 1000) };
   const touched = Cut.touches(blade, body, reach);
@@ -141,8 +147,8 @@ function across(weapon, c, m, alongMm, offset, dir) {
 
 test("zoned_weapons_meet_a_voxel_where_the_server_does_at_faces_edges_and_corners", () => {
   let disagreements = 0;
-  for (const [id, weapon] of Object.entries(ROWS)) {
-    const reach = Cut.reach(weapon, VOXEL_MM);
+  for (const [id, weapon] of Object.entries(ROWS)) for (const thrusting of [false, true]) {
+    const reach = Cut.reach(weapon, VOXEL_MM, thrusting);
     assert.equal(reach.box, true, `${id}: the server's box`);
     for (const [zi, z] of weapon.zones.entries()) {
       const g = VOXEL_MM / 2 + z.half_thickness_mm, mid = (z.from_mm + z.to_mm) / 2;
@@ -158,9 +164,10 @@ test("zoned_weapons_meet_a_voxel_where_the_server_does_at_faces_edges_and_corner
         const m = trial === 0 ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : rotation(), c = [random() * 4000 - 2000, random() * 2000, random() * 4000 - 2000];
         for (const [what, offset, dir] of placements) {
           const { a, b } = across(weapon, c, m, mid, offset, dir);
-          const want = serverMeets(weapon, a, b, c, m), got = clientMeets(reach, a, b, c, m);
-          assert.equal(got, want, `${id} zone ${zi} ${what} (rotation ${trial}): client ${got}, server ${want}`);
-          if (what.endsWith("in") && z.contact !== "piercing") assert.equal(want, zi, `${id} zone ${zi} ${what}: met`);
+          const want = serverMeets(weapon, a, b, c, m, thrusting), got = clientMeets(reach, a, b, c, m);
+          assert.equal(got, want, `${id} zone ${zi} ${what} (rotation ${trial}, thrusting ${thrusting}): client ${got}, server ${want}`);
+          const point = thrusting && (z.contact === "piercing" || z.pointed);
+          if (what.endsWith("in") && !point) assert.equal(want, zi, `${id} zone ${zi} ${what}: met`);
           if (what.endsWith("out") || what.endsWith("far")) {
             assert.equal(want, -1, `${id} zone ${zi} ${what}: missed`);
             if (oldSphereMeets(weapon, a, b, c)) disagreements++;
@@ -171,13 +178,13 @@ test("zoned_weapons_meet_a_voxel_where_the_server_does_at_faces_edges_and_corner
   }
   // the placements are where the old sphere promised a hit the server
   // does not give
-  assert.ok(disagreements >= 5 * 6 * 4, `${disagreements} placements where the sphere and the box disagree`);
+ assert.ok(disagreements >= 2 * 5 * 6 * 4, `${disagreements} placements where the sphere and the box disagree`);
 });
 
 test("zoned_weapons_meet_random_voxels_where_the_server_does", () => {
   // anywhere near the voxel, at any angle, across zone boundaries too
-  for (const [id, weapon] of Object.entries(ROWS)) {
-    const reach = Cut.reach(weapon, VOXEL_MM), most = Math.max(...weapon.zones.map((z) => z.half_thickness_mm)) + VOXEL_MM / 2;
+  for (const [id, weapon] of Object.entries(ROWS)) for (const thrusting of [false, true]) {
+    const reach = Cut.reach(weapon, VOXEL_MM, thrusting), most = Math.max(...weapon.zones.map((z) => z.half_thickness_mm)) + VOXEL_MM / 2;
     let met = 0, sphereOnly = 0;
     for (let trial = 0; trial < 3000; trial++) {
       const m = rotation(), c = [random() * 1000, random() * 1000, random() * 1000];
@@ -185,13 +192,37 @@ test("zoned_weapons_meet_random_voxels_where_the_server_does", () => {
       const offset = [(random() - 0.5) * 4 * most, (random() - 0.5) * 4 * most, (random() - 0.5) * 4 * most];
       const dir = unit(cross(offset, [random() - 0.5, random() - 0.5, random() - 0.5]));
       const { a, b } = across(weapon, c, m, alongMm, offset, random() < 0.8 ? dir : unit([random() - 0.5, random() - 0.5, random() - 0.5]));
-      const want = serverMeets(weapon, a, b, c, m), got = clientMeets(reach, a, b, c, m);
-      assert.equal(got, want, `${id} trial ${trial}: client ${got}, server ${want}`);
+      const want = serverMeets(weapon, a, b, c, m, thrusting), got = clientMeets(reach, a, b, c, m);
+      assert.equal(got, want, `${id} trial ${trial} (thrusting ${thrusting}): client ${got}, server ${want}`);
       if (want >= 0) met++;
       else if (oldSphereMeets(weapon, a, b, c)) sphereOnly++;
     }
-    assert.ok(met > 150 && sphereOnly > 100, `${id}: both cases tried (${met} met, ${sphereOnly} the sphere's only)`);
+    assert.ok(met > 150 && sphereOnly > 100, `${id} thrusting ${thrusting}: both cases tried (${met} met, ${sphereOnly} the sphere's only)`);
   }
+});
+
+test("a_thrusting_point_keeps_to_the_axis_and_a_swung_one_does_not", () => {
+  // a dagger stab past a voxel's cube corner, its centre 15 mm off the
+  // axis (the grown half size is 12 mm): the cube is met, the axis rule
+  // refuses it; swung across (a slash) the edge meets it
+  const dagger = ROWS.dagger, m = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], c = [0, 1000, 0];
+  const g = VOXEL_MM / 2 + 2, off = [0.85 * g, 0.85 * g, 0], dir = unit([1, -1, 0.3]);
+  const { a, b } = across(dagger, c, m, 200, off, unit(cross(off, cross(dir, off))));
+  assert.equal(serverMeets(dagger, a, b, c, m, true), -1);
+  assert.equal(serverMeets(dagger, a, b, c, m, false), 0);
+  assert.equal(clientMeets(Cut.reach(dagger, VOXEL_MM, true), a, b, c, m), -1, "a stab: the axis rule");
+  assert.equal(clientMeets(Cut.reach(dagger, VOXEL_MM, false), a, b, c, m), 0, "a slash: the edge");
+  // the spear's head swung across (never in play: it only thrusts) is
+  // blunt, with no axis rule
+  const spear = ROWS.spear, s = across(spear, c, m, 1950, [0.85 * (VOXEL_MM / 2 + 6), 0.85 * (VOXEL_MM / 2 + 6), 0], unit(cross(off, cross(dir, off))));
+  assert.equal(clientMeets(Cut.reach(spear, VOXEL_MM, false), s.a, s.b, c, m), serverMeets(spear, s.a, s.b, c, m, false));
+  assert.equal(clientMeets(Cut.reach(spear, VOXEL_MM, true), s.a, s.b, c, m), serverMeets(spear, s.a, s.b, c, m, true));
+  // a thrust is a spear swing, a dagger stab or lunge, a punch
+  const swing = (row, kind, variant) => Attack.wield(Attack.start({ windup_ms: 100, active_ms: 100, recover_ms: 100 }, kind, variant, 0, { pitch: 0 }), row);
+  assert.equal(Attack.drivesIn(swing(dagger, "heavy", "stab"), dagger), true);
+  assert.equal(Attack.drivesIn(swing(dagger, "light", "lunge"), dagger), true);
+  assert.equal(Attack.drivesIn(swing(dagger, "light", "slash"), dagger), false);
+  assert.equal(Attack.drivesIn(swing(spear, "light", "thrust"), spear), true);
 });
 
 test("the_sword_keeps_its_sphere", () => {

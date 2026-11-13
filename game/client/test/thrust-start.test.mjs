@@ -39,7 +39,7 @@ function slab(front, deep = 0.3, x = [-0.3, 0.3], y = [0.6, 1.9]) {
 }
 
 test("a_spear_thrust_begun_inside_starts_outside_the_skin", () => {
-  const reach = Cut.reach(SPEAR, VOXEL_MM), head = reach.zones.length - 1;
+  const reach = Cut.reach(SPEAR, VOXEL_MM, true), head = reach.zones.length - 1;
   for (const kind of ["light", "heavy"]) for (const pitch of [-0.2, 0, 0.2]) {
     const what = `${kind} pitch ${pitch}`;
     // a body whose surface is 1.9 m ahead: the point (2.06 m out when the
@@ -76,7 +76,7 @@ test("a_spear_thrust_begun_inside_starts_outside_the_skin", () => {
 
 test("a_dagger_stab_and_a_punch_begun_inside_start_outside_too", () => {
   for (const [weapon, kind, variant] of [[DAGGER, "heavy", "stab"], [GLOVES, "heavy", "jab"], [GLOVES, "light", "jab"]]) {
-    const swing = swingOf(weapon, kind, variant), stroke = pathOf(weapon, swing), reach = Cut.reach(weapon, VOXEL_MM);
+    const swing = swingOf(weapon, kind, variant), stroke = pathOf(weapon, swing), reach = Cut.reach(weapon, VOXEL_MM, Attack.drivesIn(swing, weapon));
     assert.equal(Attack.drivesIn(swing, weapon), true, `${swing.variant}: drives in`);
     // the body's surface 3 cm behind where the tip begins
     const tip = stroke[0].tip, body = slab(-tip[2] - 0.03, 0.3, [tip[0] - 0.3, tip[0] + 0.3], [tip[1] - 0.3, tip[1] + 0.3]);
@@ -93,7 +93,7 @@ test("a_dagger_stab_and_a_punch_begun_inside_start_outside_too", () => {
 });
 
 test("only_the_shaft_in_reach_dims_the_reticle", () => {
-  const reach = Cut.reach(SPEAR, VOXEL_MM), samples = pathOf(SPEAR, swingOf(SPEAR, "light", "thrust"), 0, 16);
+  const reach = Cut.reach(SPEAR, VOXEL_MM, true), samples = pathOf(SPEAR, swingOf(SPEAR, "light", "thrust"), 0, 16);
   // 1.6 m: the body lies between 1.45 and 1.75 m, the point runs 2.06 →
   // 2.56 m, past it: only the shaft crosses it
   const close = slab(1.45, 0.3);
@@ -151,4 +151,25 @@ test("travel_after_counts_the_tip_from_a_fraction", () => {
   assert.equal(Cut.travelAfter(s, 3), 0);
   assert.equal(Cut.travelAfter(s, Infinity), 0);
   assert.ok(Math.abs(Cut.stopAt(-0.1, 500, 0, 1.3) - 0.6) < 1e-12, "stopAt over a path with samples added");
+});
+
+test("the_last_stretch_of_the_active_stage_is_tested", () => {
+  // the active stage ended between frames: a body met only between the
+  // last active blade (u 0.9) and the blade at u 1 gives its u; nothing,
+  // or the sword's reach, gives −1
+  const reach = Cut.reach(GLOVES, VOXEL_MM, true), swing = swingOf(GLOVES, "heavy", "jab");
+  const prev = pathOf(GLOVES, swing, 0.9, 1)[0], end = pathOf(GLOVES, swing, 1, 1)[0];
+  // (the slab's front 10 mm inside the fist's grown reach at u 1)
+  const tip = end.tip, g = reach.zones[0].g, body = slab(-tip[2] + g - 0.01, 0.2, [tip[0] - 0.3, tip[0] + 0.3], [tip[1] - 0.3, tip[1] + 0.3]);
+  assert.equal(Cut.preview([prev], body, reach).first, -1, "not met at the last active frame");
+  const u = Cut.lastStretch(prev, 0.9, end, [body], reach);
+  assert.ok(u > 0.9 && u <= 1, `met at u ${u}`);
+  assert.equal(Cut.lastStretch(prev, 0.9, end, [slab(5)], reach), -1, "a body it does not reach");
+  assert.equal(Cut.lastStretch(prev, 0.9, end, [body], Cut.reach(row(120, 900, 1, [zone(0, 900, "edged", 2)]), VOXEL_MM)), -1, "never for the sword");
+  assert.equal(Cut.lastStretch(null, 0.9, end, [body], reach), -1);
+  // its changes are revealed in step: the end blade on the trail reaches
+  // a change at the touch
+  const q = Cut.pending(), w = body.world, i = Cut.preview([end], body, reach).first;
+  Cut.hold(q, [{ id: 1 }]);
+  assert.equal(Cut.release(q, end, () => [w[3 * i], w[3 * i + 1], w[3 * i + 2]], reach).length, 1);
 });

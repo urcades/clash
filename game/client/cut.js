@@ -67,14 +67,19 @@ window.Cut = (() => {
   // against the cube grown by the thickest zone, the zone at the middle of
   // that clip (along = t × length_mm, `zoneAt`) decides; a thinner zone
   // must meet its own cube, and if the middle of that clip lies in another
-  // zone, that zone's own cube; a piercing zone (the spear's point, which
-  // only thrusts) must also have the voxel's centre within its grown half
-  // thickness of the segment. { box: true, lengthMm, zones: [{ fromMm, toMm,
-  // from, to (fractions of base→tip), g (the grown cube's half size,
-  // metres), r (its corner, g × √3: the bounding sphere every test culls
-  // with first), piercing }], grow (the thickest g), max (grow × √3), min
-  // (the least r), step (how far the weapon may move between tests: half a
-  // voxel, the server's instants) }.
+  // zone, that zone's own cube. When the weapon thrusts (`thrusting`: the
+  // swing drives its point straight in, Attack.drivesIn; the server judges
+  // each voxel by its point's travel against the axis, which for these
+  // swings is well inside `strike.thrust_cos`), a piercing or pointed zone
+  // pierces, and then the voxel's centre must also lie within the zone's
+  // grown half thickness of the segment (the server's axis rule); swung
+  // across, a piercing zone is blunt and a pointed one edged, with no axis
+  // rule. { box: true, thrust, lengthMm, zones: [{ fromMm, toMm, from, to
+  // (fractions of base→tip), g (the grown cube's half size, metres), r (its
+  // corner, g × √3: the bounding sphere every test culls with first),
+  // point (piercing or pointed) }], grow (the thickest g), max (grow × √3),
+  // min (the least r), step (how far the weapon may move between tests:
+  // half a voxel, the server's instants) }.
   const reachOf = (half, voxelMm) => ((voxelMm / 2 + Math.max(0, Number(half) || 0)) * Math.sqrt(3)) / 1000;
   const zonesOf = (weapon) => (weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : null);
   // Whether the row keeps the sword's sphere: one edged zone, not pointed
@@ -83,14 +88,14 @@ window.Cut = (() => {
     const zones = zonesOf(weapon);
     return !zones || (zones.length === 1 && zones[0].contact === "edged" && !zones[0].pointed && !zones[0].soft);
   }
-  function reach(weapon, voxelMm) {
+  function reach(weapon, voxelMm, thrusting = false) {
     const zones = zonesOf(weapon);
     if (sphereRow(weapon)) return reachOf(weapon ? (zones ? zones[0] : weapon).half_thickness_mm : 0, voxelMm);
     const len = Number(weapon.length_mm ?? weapon.blade_mm) || zones[zones.length - 1].to_mm || 1;
     const g = (z) => (voxelMm / 2 + Math.max(0, Number(z.half_thickness_mm) || 0)) / 1000;
     const out = {
-      box: true, lengthMm: len,
-      zones: zones.map((z) => ({ fromMm: z.from_mm, toMm: z.to_mm, from: z.from_mm / len, to: z.to_mm / len, g: g(z), r: reachOf(z.half_thickness_mm, voxelMm), piercing: z.contact === "piercing" })),
+      box: true, thrust: !!thrusting, lengthMm: len,
+      zones: zones.map((z) => ({ fromMm: z.from_mm, toMm: z.to_mm, from: z.from_mm / len, to: z.to_mm / len, g: g(z), r: reachOf(z.half_thickness_mm, voxelMm), point: z.contact === "piercing" || !!z.pointed })),
     };
     out.zones[0].from = 0;
     out.zones[out.zones.length - 1].to = 1;
@@ -189,7 +194,7 @@ window.Cut = (() => {
         if (!clip(LA, LB, g)) return -1;
       }
     }
-    if (prof.zones[zi].piercing && originDist2(LA, LB) > g * g) return -1;
+    if (prof.thrust && prof.zones[zi].point && originDist2(LA, LB) > g * g) return -1;
     return zi;
   }
   // Whether the segment a→b meets any of `points` (see worldOf) by box
@@ -423,6 +428,21 @@ window.Cut = (() => {
     let out = (1 - f) * dist(samples[k].tip, samples[k + 1].tip);
     for (let i = k + 1; i + 1 < samples.length; i++) out += dist(samples[i].tip, samples[i + 1].tip);
     return out;
+  }
+
+  // Where in the active stage (u) the weapon first touches any of the
+  // placed `bodies` on its last stretch, from last frame's blade `prev` (at
+  // `prevU`) to `end`, the blade where the active stage ends (u 1), when the
+  // stage ended between two frames: −1 when it touches none, or for the
+  // sword's reach (a number: its strikes stay as they were).
+  function lastStretch(prev, prevU, end, bodies, reach) {
+    if (typeof reach === "number" || !prev || !end || !(prevU < 1)) return -1;
+    let f = -1;
+    for (const b of bodies) {
+      const g = firstTouch(prev, end, b, reach);
+      if (g >= 0 && (f < 0 || g < f)) f = g;
+    }
+    return f < 0 ? -1 : prevU + (1 - prevU) * f;
   }
 
   // The distance (metres) from `point` to the blade as it moves along
@@ -756,7 +776,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, reach, tooClose, fromSkin, travelAfter, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();
