@@ -463,16 +463,26 @@ pub fn resolve_bodies(
     // which then pays the layer's mean cost and keeps its mean share
     // (`settle`); (group, step) of the layer being gathered, its body's
     // `per_body` entry, and its sums
-    let mut layer: Option<(usize, usize)> = None;
-    let mut layer_at = 0;
-    let (mut layer_cost, mut layer_keep, mut layer_n) = (0i64, 0i64, 0i64);
-    fn settle(m: &mut i64, cost: &mut i64, keep: &mut i64, n: &mut i64) {
-        if *n > 0 {
-            *m -= *cost / *n;
-            *m = *m * *keep / (*n * 1000);
-        }
-        (*cost, *keep, *n) = (0, 0, 0);
+    // Per body (group), the layer being gathered; bodies are settled
+    // apart, so voxels of two bodies interleaved in one step do not split
+    // each other's layers.
+    struct Layer {
+        step: usize,
+        /// The momentum entering the layer, which decides its voxels.
+        m_in: i64,
+        /// Its body's `per_body` entry.
+        at: usize,
+        cost: i64,
+        keep: i64,
+        n: i64,
     }
+    fn settle(m: &mut i64, l: &Layer) {
+        if l.n > 0 {
+            *m -= l.cost / l.n;
+            *m = *m * l.keep / (l.n * 1000);
+        }
+    }
+    let mut layers: Vec<Option<Layer>> = (0..groups.len()).map(|_| None).collect();
     for Met {
         instant,
         group: g,
@@ -482,13 +492,21 @@ pub fn resolve_bodies(
         dent,
     } in met
     {
-        let here = (g, instants[instant].step);
-        if layer.is_some() && (contact != Contact::Blunt || layer != Some(here)) {
-            settle(&mut m, &mut layer_cost, &mut layer_keep, &mut layer_n);
-            outcome.per_body[layer_at].1 = m.max(0);
-            layer = None;
+        let step = instants[instant].step;
+        // a non-blunt voxel closes every layer; a blunt one, its body's
+        // layer of another step
+        for (h, open) in layers.iter_mut().enumerate() {
+            let close = open
+                .as_ref()
+                .is_some_and(|l| contact != Contact::Blunt || (h == g && l.step != step));
+            if close && let Some(l) = open.take() {
+                settle(&mut m, &l);
+                outcome.per_body[l.at].1 = m.max(0);
+            }
         }
-        if m < knobs.floor {
+        // the floor stops the blow between layers (a voxel of an open
+        // layer is decided by what entered it)
+        if layers[g].is_none() && m < knobs.floor {
             break;
         }
         // a voxel a spike already took is not met again (it was counted
@@ -516,6 +534,16 @@ pub fn resolve_bodies(
         let crushed = p.row.state == VoxelState::Crushed;
         let spread_pm = 1000 + 10 * i64::from(weapon.zones[zone].contact_area);
         if contact == Contact::Blunt {
+            let m = layers[g]
+                .get_or_insert(Layer {
+                    step,
+                    m_in: m,
+                    at,
+                    cost: 0,
+                    keep: 0,
+                    n: 0,
+                })
+                .m_in;
             let z = &weapon.zones[zone];
             let skin_like = matches!(p.row.tissue, Tissue::Skin | Tissue::Fat);
             let keep = i64::from(1000 - mat.absorb_pm);
@@ -622,11 +650,10 @@ pub fn resolve_bodies(
             } else {
                 (0, 150 * keep / 1000)
             };
-            layer = Some(here);
-            layer_at = at;
-            layer_cost += cost;
-            layer_keep += kept;
-            layer_n += 1;
+            let l = layers[g].as_mut().expect("opened above");
+            l.cost += cost;
+            l.keep += kept;
+            l.n += 1;
             continue;
         }
         let cut = 'voxel: {
@@ -672,9 +699,9 @@ pub fn resolve_bodies(
         }
         outcome.per_body[at].1 = m.max(0);
     }
-    if layer.is_some() {
-        settle(&mut m, &mut layer_cost, &mut layer_keep, &mut layer_n);
-        outcome.per_body[layer_at].1 = m.max(0);
+    for l in layers.into_iter().flatten() {
+        settle(&mut m, &l);
+        outcome.per_body[l.at].1 = m.max(0);
     }
     let left = m.max(0);
     outcome.left = units(left);
@@ -3679,6 +3706,61 @@ mod carve_tests {
                 );
             }
         }
+    }
+
+    /// A blunt layer is settled per body: two bodies side by side in the
+    /// path, their voxels met interleaved within one travel step (the
+    /// second body set 5 mm higher, so the distances alternate), each pay
+    /// their layer once: what is left is the one-voxel outcome applied
+    /// twice, not once per run of one body's voxels.
+    #[test]
+    fn blunt_layers_are_settled_per_body() {
+        let k = blunt_knobs();
+        let mut wide = club();
+        wide.zones[0].half_thickness_mm = 40;
+        let a = block(0..=0, -1..=1, -1..=1, Tissue::Muscle);
+        let b: Vec<Placed> = a
+            .iter()
+            .map(|p| Placed {
+                key: VoxelKey {
+                    body: crate::bodies::PLAYER,
+                    ..p.key.clone()
+                },
+                ..p.clone()
+            })
+            .collect();
+        let mut higher = flat();
+        for m in higher.iter_mut() {
+            m[13] += 5.0;
+        }
+        let arms = Arms::new();
+        let mats = |t: Tissue| arms.materials[&t].clone();
+        let start = threshold(Tissue::Muscle) * 2;
+        let at = Attack {
+            base_momentum: (start / 1000) as i32,
+            ..arms.heavy.clone()
+        };
+        let o = resolve_bodies(
+            &[(&a, &flat()), (&b, &higher)],
+            &sweep(10.0, -100.0, 100.0),
+            &wide,
+            &at,
+            &mats,
+            0,
+            1000,
+            0,
+            &k,
+        );
+        assert_eq!(o.effects.len(), 18, "{:?}", o.effects);
+        // the voxels did interleave
+        let bodies: Vec<BodyId> = o.effects.iter().map(|(key, _)| key.body).collect();
+        let runs = bodies.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(runs > 1, "{bodies:?}");
+        let mat = &arms.materials[&Tissue::Muscle];
+        let once = |m: i64| {
+            (m - i64::from(mat.impact_f) * k.crush_cost) * i64::from(1000 - mat.absorb_pm) / 1000
+        };
+        assert_eq!(o.left_pm, once(once(o.start_pm)));
     }
 
     /// Rule: only the weapon from the end of its grip to its tip meets
