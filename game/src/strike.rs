@@ -9447,6 +9447,218 @@ mod apply_tests {
         }
     }
 
+    /// Where a mace blow lands for the repeated-blow measures: the raised
+    /// upper arm's two-bone row nearest its middle, the forearm's middle
+    /// row (both struck from above, the head along z), and the thigh's
+    /// middle row (struck from the front, the head across).
+    #[derive(Clone, Copy, Debug)]
+    enum Spot {
+        UpperArm,
+        Forearm,
+        Thigh,
+    }
+
+    fn spot_request(
+        db: &Db<Arena>,
+        spot: Spot,
+        weapon: &str,
+        attack: &str,
+        charge: i32,
+    ) -> Request {
+        const DOWN: V3 = [0.0, -1.0, 0.0];
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        const ACROSS: V3 = [1.0, 0.0, 0.0];
+        let pose = spread_pose();
+        let placed = db.read(|r| pose::place(r, CLONE, &pose)).unwrap();
+        let w = weapon_row(db, weapon);
+        let head = w.zones.last().unwrap();
+        let mid = f64::from(head.from_mm + head.to_mm) / 2.0;
+        match spot {
+            Spot::UpperArm => {
+                let spawn = crate::breaks::spawn_rows(UPPER_LEFT_ARM, 0);
+                let (m, _) = row_centre(&placed, UPPER_LEFT_ARM, None);
+                let row = spawn
+                    .iter()
+                    .filter(|&(_, &n)| n == 2)
+                    .map(|(&y, _)| y)
+                    .min_by_key(|y| (y - m).abs())
+                    .unwrap();
+                let site = row_centre(&placed, UPPER_LEFT_ARM, Some(row)).1;
+                swing_at(
+                    db,
+                    &pose,
+                    UPPER_LEFT_ARM,
+                    site,
+                    weapon,
+                    mid,
+                    FORE,
+                    DOWN,
+                    attack,
+                    charge,
+                )
+            }
+            Spot::Forearm => {
+                let site = row_centre(&placed, LOWER_LEFT_ARM, None).1;
+                swing_at(
+                    db,
+                    &pose,
+                    LOWER_LEFT_ARM,
+                    site,
+                    weapon,
+                    mid,
+                    FORE,
+                    DOWN,
+                    attack,
+                    charge,
+                )
+            }
+            Spot::Thigh => {
+                let mut rows: Vec<i16> = placed
+                    .iter()
+                    .filter(|p| {
+                        p.key.part == LEFT_LEG && crate::breaks::segment_of(LEFT_LEG, p.key.y) == 0
+                    })
+                    .map(|p| p.key.y)
+                    .collect();
+                rows.sort_unstable();
+                rows.dedup();
+                let site = row_centre(&placed, LEFT_LEG, Some(rows[rows.len() / 2])).1;
+                let along = f64::from(head.to_mm) - 60.0;
+                swing_at(
+                    db, &pose, LEFT_LEG, site, weapon, along, ACROSS, FORE, attack, charge,
+                )
+            }
+        }
+    }
+
+    /// `n` like blows on one fresh clone, one every 5 s, at `roll`: after
+    /// each, the break level of the struck part (segment 0) and whether
+    /// anything has been freed so far.
+    fn repeated(
+        weapon: &str,
+        attack: &str,
+        charge: i32,
+        spot: Spot,
+        roll: i32,
+        n: usize,
+    ) -> Vec<(u8, bool)> {
+        let db = arena();
+        holding(&db, weapon);
+        let part = match spot {
+            Spot::UpperArm => UPPER_LEFT_ARM,
+            Spot::Forearm => LOWER_LEFT_ARM,
+            Spot::Thigh => LEFT_LEG,
+        };
+        let req = spot_request(&db, spot, weapon, attack, charge);
+        let mut freed = false;
+        (0..n)
+            .map(|k| {
+                apply(&db, &req, T0 + 5000 * k as u64, roll).unwrap();
+                freed |= pieces_rows(&db)
+                    .iter()
+                    .any(|(_, p)| p.kind == schema::Kind::Piece);
+                let level = db
+                    .read(|r| r.breaks.get(&(CLONE, part, 0)))
+                    .unwrap()
+                    .map_or(0, |b| b.level);
+                (level, freed)
+            })
+            .collect()
+    }
+
+    /// The owner's "another blow there finishes it": at roll 1000, the
+    /// mace's heavy click on the same row of the upper arm, and of the
+    /// forearm, does not break the bone at the first blow, has broken it
+    /// fully by the fourth, and frees nothing through the sixth.
+    #[test]
+    #[ignore = "waits on a ruling: under the present rules a click breaks the bone at the first blow or never (see the Task 5 report)"]
+    fn repeated_clicks_break_the_arm() {
+        for spot in [Spot::UpperArm, Spot::Forearm] {
+            let got = repeated("mace", "heavy", 0, spot, 1000, 6);
+            assert_eq!(got[0].0, 0, "{spot:?}: {got:?}");
+            assert!(got[..4].iter().any(|(l, _)| *l == 2), "{spot:?}: {got:?}");
+            assert!(got.iter().all(|(_, f)| !f), "{spot:?}: {got:?}");
+        }
+    }
+
+    /// Prints the break level after each of 8 heavy clicks of the mace and
+    /// the morning star, and of 6 fully charged gloves crosses, on the
+    /// upper arm, the forearm and the thigh (and the gloves on the ribs),
+    /// at each roll (`cargo test repeated_scan -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn repeated_scan() {
+        for (weapon, attack, charge, n) in [
+            ("mace", "heavy", 0, 8),
+            ("morning-star", "heavy", 0, 8),
+            ("gloves", "heavy", 1000, 6),
+        ] {
+            for spot in [Spot::UpperArm, Spot::Forearm, Spot::Thigh] {
+                for roll in ROLLS_5 {
+                    let got = repeated(weapon, attack, charge, spot, roll, n);
+                    let line: Vec<String> = got
+                        .iter()
+                        .map(|(l, f)| format!("{l}{}", if *f { "F" } else { "" }))
+                        .collect();
+                    println!(
+                        "REPEATED {weapon} {attack}{} {spot:?} @{roll}: {}",
+                        if charge > 0 { " full" } else { "" },
+                        line.join(" ")
+                    );
+                }
+            }
+        }
+        // the gloves' charged cross on the same rib row: crushed rib voxels
+        for roll in ROLLS_5 {
+            let db = arena();
+            holding(&db, "gloves");
+            let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+            let side: Vec<&Placed> = placed
+                .iter()
+                .filter(|p| p.key.part == TORSO && (p.world_mm[1] - CHEST_ROW_MM).abs() < 15.0)
+                .collect();
+            let x = side
+                .iter()
+                .map(|p| p.world_mm[0])
+                .fold(f32::INFINITY, f32::min);
+            let row: Vec<&&Placed> = side
+                .iter()
+                .filter(|p| (p.world_mm[0] - x).abs() < 15.0)
+                .collect();
+            let z = row.iter().map(|p| f64::from(p.world_mm[2])).sum::<f64>() / row.len() as f64;
+            let site = [f64::from(x), f64::from(CHEST_ROW_MM), z];
+            let req = swing_at(
+                &db,
+                &spread_pose(),
+                TORSO,
+                site,
+                "gloves",
+                55.0,
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                "heavy",
+                1000,
+            );
+            let mut line = Vec::new();
+            for k in 0..6u64 {
+                apply(&db, &req, T0 + 5000 * k, roll).unwrap();
+                let bone = voxels_of(&db, CLONE)
+                    .iter()
+                    .filter(|(k, v)| {
+                        k.part == TORSO
+                            && v.tissue == Tissue::Bone
+                            && v.state == VoxelState::Crushed
+                    })
+                    .count();
+                line.push(bone.to_string());
+            }
+            println!(
+                "REPEATED gloves heavy full ribs (rib bone crushed) @{roll}: {}",
+                line.join(" ")
+            );
+        }
+    }
+
     /// Body height of a chest row with ribs (`carve_tests::CHEST_RIB_MM`).
     const CHEST_ROW_MM: f32 = 1310.0;
 
