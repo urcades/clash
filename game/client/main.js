@@ -177,7 +177,9 @@
   // The pitch the swing `s` (wielded, with its row) is aimed with: the
   // camera's in first and third person; in overhead the one that aims it at
   // the hovered part's middle, or at chest height (Overhead.swingPitch).
-  const aimPitch = (s) => Overhead.swingPitch({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1] }, s, s && s.row, rig);
+  // (the view as the swing's aim reads it: Overhead.swingPitch)
+  const aimState = () => ({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1] });
+  const aimPitch = (s) => Overhead.swingPitch(aimState(), s, s && s.row, rig);
   // The clone's place (Clone: it faces the player and edges away; its
   // stance is kept by the server), and whether this connection's `stance`
   // frame has come (until then a sword never placed waits for it).
@@ -801,14 +803,7 @@
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
     // (the fists punch with the kind's fist, which must grasp)
     if (!held || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
-    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: 0, height: player.p[1] }, charging), held.row);
-    s.weapon = held.weapon;
-    s.row = held.row;
-    // (its aim follows the view it began in only: Review Focus 3)
-    s.aimedOver = Input.over(input);
-    const pitch = aimPitch(s);
-    if (Number.isFinite(pitch)) s.aim.pitch = pitch;
-    return s;
+    return Overhead.beginSwing(held, kind, currentVariant(), now, charging, aimState(), rig);
   }
 
   // The cut is over: what it holds is applied, the pieces it freed start
@@ -839,13 +834,12 @@
   // hover, while the view is the one it began in; after a change of view it
   // keeps the aim it had (a swing let go keeps its aim anyway).
   function stepSwing(now) {
-    const over = Input.over(input), keep = Overhead.keepsAim(swing, over);
     // (in overhead the held swing's own pitch, while its button is down, as
     // Attack.follow sets the camera's)
-    if (over && !keep && swing && swing.held && Input.attackHeld(input, swing.kind)) swing.aim.pitch = aimPitch(swing);
+    const aimed = Overhead.heldAim(swing, aimState(), !!swing && Input.attackHeld(input, swing.kind), rig);
     const out = Attack.step({ swing, early }, {
-      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: player.p[1],
-      cancel: Input.takeCancel(input), pitch: over || keep ? undefined : input.pitch,
+      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: aimed.height,
+      cancel: Input.takeCancel(input), pitch: aimed.pitch,
     }, now, (kind) => makeSwing(kind, now));
     swing = out.swing;
     early = out.early;

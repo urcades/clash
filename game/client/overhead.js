@@ -237,6 +237,37 @@ window.Overhead = (() => {
     return window.Attack.aimPitch(swing, row, h, rig);
   }
 
+  // The swing a click begins (main.js's makeSwing): the attack row's
+  // `held` ({ def, row, weapon }, Weapons.swingFor) of `kind` and
+  // `variant` begun at `now` (with `hold`: the button down, Attack.start),
+  // started level with the feet's height (`state.feet`), wielded, marked
+  // with the view it began in (`aimedOver`), then aimed by `swingPitch`
+  // in the view `state` (when that is a number).
+  function beginSwing(held, kind, variant, now, hold, state, rig) {
+    const s = window.Attack.wield(window.Attack.start(held.def, kind, variant, now, { pitch: 0, height: state.feet }, hold), held.row);
+    s.weapon = held.weapon;
+    s.row = held.row;
+    // (its aim follows the view it began in only: Review Focus 3)
+    s.aimedOver = !!state.over;
+    const pitch = swingPitch(state, s, s.row, rig);
+    if (Number.isFinite(pitch)) s.aim.pitch = pitch;
+    return s;
+  }
+
+  // This frame's aim for the swing `swing` (or null) in the view `state`
+  // (main.js's stepSwing), its button for it down or not (`down`): in
+  // overhead a held swing whose button is down is aimed again by
+  // `swingPitch` (as Attack.follow aims it by the camera elsewhere), unless
+  // it keeps its aim (`keepsAim`). Returns what Attack.step takes of it:
+  // { height (the feet's), pitch (the camera's in first and third person;
+  // undefined, leaving the swing's aim alone, in overhead or when it keeps
+  // its aim) }.
+  function heldAim(swing, state, down, rig) {
+    const keep = keepsAim(swing, state.over);
+    if (state.over && !keep && swing && swing.held && down) swing.aim.pitch = swingPitch(state, swing, swing.row, rig);
+    return { height: state.feet, pitch: state.over || keep ? undefined : state.pitch };
+  }
+
   // Whether the held swing `swing` keeps the aim it has rather than follow
   // the present view's (`over`: overhead or not): it began in the other
   // one (its `aimedOver`, set when it was made), so a change of view while
@@ -251,5 +282,5 @@ window.Overhead = (() => {
     return (eye[k] - wall.at) * (focus[k] - wall.at) < 0;
   }
 
-  return { DEFAULTS, LEAN_SHARE, HOLD_PX, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, CHEST };
+  return { DEFAULTS, LEAN_SHARE, HOLD_PX, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, beginSwing, heldAim, CHEST };
 })();

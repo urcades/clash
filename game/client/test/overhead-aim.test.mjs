@@ -1,5 +1,5 @@
 // The overhead view's swing aimed at a hovered part, end to end: the aim
-// built as main.js builds it (Overhead.swingPitch, Attack.aimPitch), the
+// built by the helpers main.js calls (Overhead.beginSwing, heldAim), the
 // swing's path (Attack.path) and the strike line (Cut.request); a change
 // of view while a swing is held; and what picking costs against the real
 // clone and pieces.
@@ -31,17 +31,11 @@ const standing = { speed: 0, stride: 0, air: 0, boost: 0, t: 3 };
 const base = Motion.angles(rig, standing);
 const FEET = [0.7, 0, -3];
 
-// A swing made as main.js's makeSwing makes it, in the view `state`
-// (Overhead.swingPitch's): started level, wielded, then aimed.
-function makeSwing(state, weapon, kind, variant, t0) {
-  const s = Attack.wield(Attack.start(DEF, kind, variant, t0, { pitch: 0, height: FEET[1] }, HOLD), ROWS[weapon]);
-  s.weapon = weapon;
-  s.row = ROWS[weapon];
-  s.aimedOver = !!state.over;
-  const pitch = Overhead.swingPitch(state, s, s.row, rig);
-  if (Number.isFinite(pitch)) s.aim.pitch = pitch;
-  return s;
-}
+// A swing begun as main.js's makeSwing begins it (Overhead.beginSwing),
+// in the view `state` (Overhead.swingPitch's; its feet FEET's height
+// unless it says).
+const makeSwing = (state, weapon, kind, variant, t0) =>
+  Overhead.beginSwing({ def: DEF, row: ROWS[weapon], weapon }, kind, variant, t0, HOLD, { feet: FEET[1], ...state }, rig);
 // The strike line that swing sends, held `heldMs` past its windup and
 // meeting a body at `u` of its active stage, the body turned to `yaw`
 // (playerPose.yaw: in first person input.yaw, in overhead the body's own).
@@ -53,15 +47,27 @@ function strikeOf(state, yaw, weapon, kind, variant) {
   return Cut.request(1, weapon, kind, s.variant, 0.5, Attack.charge(s, t0 + 2000), (1 - u) * s.active, samples, [{ body: 2, at: [0.7, 0, -4.5, 0, 0, 0, 1] }]);
 }
 
+// The height each style's swing aimed with `pitch` aims at, forward (not
+// through Attack.aimPitch): the slash's measured pass (exact at the
+// pitches its table is made at, every 0.05 rad from −1.2), the point's
+// and the fist's spots, and the other blade swings' aim line.
+const P = 0.15; // the first-person camera's pitch: one of the slash table's pitches
+const forwardHeight = (s, pitch) => {
+  if (s.style === "blade" && Attack._internals.MEASURED.has(s.variant)) return Attack._internals.slashCrossing(rig, s.row, s, pitch);
+  if (s.style === "spear" || s.style === "dagger") return Attack._internals.strokeSpot(s.style, s.row, "light", 0, s.variant, pitch)[1];
+  if (s.style === "fists") return Attack.fistSpot(rig, { ...s, aim: { ...s.aim, pitch } })[1];
+  return 1.3 + 1.5 * Math.tan(s.variant === "chop" ? Math.max(-20 * DEG, Math.min(20 * DEG, pitch)) : pitch);
+};
+
 test("the same swing from first person and from overhead sends the same strike line", () => {
-  const cases = [["broadsword", "light", "slash"], ["broadsword", "heavy", "chop"], ["broadsword", "light", "stab"], ["mace", "heavy", "sweep"], ["spear", "light", "thrust"], ["dagger", "light", "stab"], ["gloves", "light", "jab"]];
+  const cases = [["broadsword", "light", "slash"], ["broadsword", "heavy", "chop"], ["broadsword", "light", "stab"], ["mace", "light", "slash"], ["mace", "heavy", "sweep"], ["spear", "light", "thrust"], ["dagger", "light", "stab"], ["gloves", "light", "jab"]];
   for (const [weapon, kind, variant] of cases) {
-    const probe = makeSwing({ over: false, pitch: 0 }, weapon, kind, variant, 0);
-    const p = Attack.aimPitch(probe, ROWS[weapon], 1.5, rig);
-    // first person: input.yaw 0.4 (the body's yaw there), input.pitch p
-    const first = strikeOf({ over: false, pitch: p }, 0.4, weapon, kind, variant);
-    // overhead: playerPose.yaw 0.4, the hovered part's middle 1.5 m above the feet
-    const over = strikeOf({ over: true, pitch: -0.9, hover: { body: 2, part: 3, centre: [0.5, FEET[1] + 1.5, -4.2] }, feet: FEET[1] }, 0.4, weapon, kind, variant);
+    // the overhead hover's height: where that style's swing aimed with P goes
+    const h = forwardHeight(makeSwing({ over: false, pitch: 0 }, weapon, kind, variant, 0), P);
+    // first person: input.yaw 0.4 (the body's yaw there), input.pitch P
+    const first = strikeOf({ over: false, pitch: P }, 0.4, weapon, kind, variant);
+    // overhead: playerPose.yaw 0.4, the hovered part's middle h above the feet
+    const over = strikeOf({ over: true, pitch: -0.9, hover: { body: 2, part: 3, centre: [0.5, FEET[1] + h, -4.2] }, feet: FEET[1] }, 0.4, weapon, kind, variant);
     assert.equal(over, first, `${weapon} ${kind} ${variant}`);
     // (and the aim mattered: level is another line)
     assert.notEqual(strikeOf({ over: false, pitch: 0 }, 0.4, weapon, kind, variant), first, `${weapon} ${variant}: the aim is in the line`);
@@ -70,12 +76,11 @@ test("the same swing from first person and from overhead sends the same strike l
 
 // Review focus 3: V while a swing is held: it finishes with the aim it had,
 // and letting the button go still strikes. Each frame as main.js's
-// stepSwing runs it.
+// stepSwing runs it (Overhead.heldAim, then Attack.step).
 function frame(view, swing, down, t, state) {
-  const over = view === "over", keep = Overhead.keepsAim(swing, over);
-  if (over && !keep && swing && swing.held && down) swing.aim.pitch = Overhead.swingPitch(state, swing, swing.row, rig);
+  const aimed = Overhead.heldAim(swing, { feet: 0, ...state, over: view === "over" }, down, rig);
   return Attack.step({ swing, early: null }, {
-    pressed: null, down: () => down, cancel: false, height: 0, pitch: over || keep ? undefined : state.pitch,
+    pressed: null, down: () => down, cancel: false, height: aimed.height, pitch: aimed.pitch,
   }, t, () => null).swing;
 }
 
@@ -111,6 +116,24 @@ test("a change of view while a swing is held keeps its aim, and letting go strik
   g = frame("over", g, false, 350, { over: true, pitch: 0, hover: hover(0.5), feet: 0 });
   assert.equal(g.aim.pitch, kept, "released: the aim no longer follows");
   assert.equal(Overhead.keepsAim(null, true), false);
+});
+
+test("the swing's start and each held frame carry the feet's height and the view's pitch", () => {
+  const hover = { body: 2, part: 3, centre: [0.5, 0.4 + 1.3, -4.2] };
+  const over = { over: true, pitch: 0.7, hover, feet: 0.4 }, first = { over: false, pitch: 0.7, hover, feet: 0.4 };
+  const a = makeSwing(over, "broadsword", "light", "stab", 0), b = makeSwing(first, "broadsword", "light", "stab", 0);
+  assert.equal(a.aim.height, 0.4, "begun on a step: its height");
+  assert.equal(a.aimedOver, true);
+  assert.equal(b.aimedOver, false);
+  assert.ok(Math.abs(a.aim.pitch) < 0.01, `overhead: the hover's middle 1.3 m above the feet, level: ${a.aim.pitch}`);
+  assert.equal(b.aim.pitch, 0.7, "first person: the camera's");
+  assert.deepEqual(Overhead.heldAim(b, first, true, rig), { height: 0.4, pitch: 0.7 }, "first person: step follows the camera");
+  a.aim.pitch = 0.5;
+  assert.deepEqual(Overhead.heldAim(a, over, false, rig), { height: 0.4, pitch: undefined }, "overhead, button up: the aim left alone");
+  assert.equal(a.aim.pitch, 0.5);
+  Overhead.heldAim(a, over, true, rig);
+  assert.ok(Math.abs(a.aim.pitch) < 0.01, "overhead, button down: aimed at the hover again");
+  assert.deepEqual(Overhead.heldAim(null, over, false, rig), { height: 0.4, pitch: undefined }, "no swing");
 });
 
 // Review focus 4 (cost): the parts are made afresh every overhead frame

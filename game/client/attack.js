@@ -2170,9 +2170,19 @@ window.Attack = (() => {
   // `wield` with the weapon row `row`) aims at `height` metres above the
   // attacker's feet, by the style's own rule; a height beyond what the
   // style reaches gives the pitch of the nearest limit. The rules inverted:
-  //   blade (sword, mace, morning star), but the chop: `aimedHeight`,
-  //     SLASH_LEVEL + AIM_AHEAD·tan(pitch) in SLASH_LOW..SLASH_HIGH, in
-  //     closed form;
+  //   the blade's slash (sword, mace, morning star): the height at which
+  //     the weapon, where `path` puts it standing (the attacker's `rig` at
+  //     rest), crosses the vertical line through the aimed spot AIM_DIST
+  //     ahead (`slashCrossing`), tabled every MEASURE_STEP of pitch for the
+  //     rig, row, kind and variant and read between (`measuredTable`); the
+  //     rule's own height lands up to 0.12 m higher than that at low aims.
+  //     Without a rig (or before motion.js), the rule below;
+  //   the other blade swings, but the chop: `aimedHeight`, SLASH_LEVEL +
+  //     AIM_AHEAD·tan(pitch) in SLASH_LOW..SLASH_HIGH, in closed form (the
+  //     sweep and the backhand pass 0.1–0.26 m beside that line, so it is no
+  //     clean measure for them); a stab's or a lunge's held to the pitches
+  //     whose turn aimTurn does not clamp (±STAB_AIM; the sword's stab
+  //     reaches no lower than about 0.66 m);
   //   the chop: the same aim line, its turn held to ±CHOP_AIM (aimTurn), in
   //     closed form;
   //   spear and dagger: the point's height where the aim is judged (the
@@ -2189,6 +2199,10 @@ window.Attack = (() => {
   function aimPitch(swing, row, height, rig) {
     if (!Number.isFinite(height) || !swing) return 0;
     const st = swing.style || style(row);
+    if (st === "blade" && MEASURED.has(swing.variant) && rig && window.Motion) {
+      const t = measuredTable(rig, row, swing);
+      return pitchFor((p) => tableAt(t, p), height, -AIM_PITCH, AIM_PITCH);
+    }
     if (st === "spear" || st === "dagger") {
       const variant = swing.variant || STROKES[st].fallback;
       return pitchFor((p) => strokeSpot(st, row, "light", 0, variant, p)[1], height, -AIM_PITCH, AIM_PITCH);
@@ -2204,7 +2218,91 @@ window.Attack = (() => {
     }
     const ahead = st === "fists" ? FIST_SPOT : AIM_AHEAD;
     const p = Math.atan((clamp(height, SLASH_LOW, SLASH_HIGH) - SLASH_LEVEL) / ahead);
-    return st === "blade" && swing.variant === "chop" ? clamp(p, -CHOP_AIM * DEG, CHOP_AIM * DEG) : p;
+    if (st === "blade" && swing.variant === "chop") return clamp(p, -CHOP_AIM * DEG, CHOP_AIM * DEG);
+    if (st === "blade" && isStab(swing) && rig) {
+      const [lo, hi] = stabPitches(rig, swing);
+      return clamp(p, lo, hi);
+    }
+    return p;
+  }
+  // The blade variants whose real path is inverted (see aimPitch); the
+  // samples of the active stage a crossing is found from; the table's step
+  // of pitch (radians).
+  const MEASURED = new Set(["slash"]), MEASURE_N = 32, MEASURE_STEP = 0.05;
+  const MEASURE_ROOT = { pos: [0, 0, 0], yaw: 0 }, MEASURE_STANCE = { speed: 0, stride: 0, air: 0, boost: 0, t: 0 };
+  const measured = new WeakMap(); // rig → { base (its standing angles), rows: WeakMap row → Map "kind|variant" → table }
+  function measuredOf(rig) {
+    let m = measured.get(rig);
+    if (!m) measured.set(rig, (m = { base: window.Motion.angles(rig, MEASURE_STANCE), rows: new WeakMap() }));
+    return m;
+  }
+  // The height (metres above the feet) at which the weapon of the swing
+  // `swing` (row `row`) aimed with `pitch` crosses the vertical line
+  // AIM_DIST straight ahead, by the body standing at rest (`path`, the
+  // body at the origin facing −z): between the two samples where the
+  // weapon's line goes from one side of it to the other, the blade's point
+  // nearest it, read linearly; with no such pair, at the sample passing
+  // nearest. NaN when the path has no samples.
+  function slashCrossing(rig, row, swing, pitch) {
+    const m = measuredOf(rig), probe = { ...swing, aim: { ...swing.aim, pitch } };
+    const smp = path(rig, MEASURE_ROOT, m.base, row, probe, 0, MEASURE_N);
+    let prevSide = NaN, prevH = NaN, best = NaN, bestMiss = Infinity, crossed = NaN, crossMiss = Infinity;
+    for (const q of smp) {
+      // (body frame: x to the left, z ahead)
+      const ax = -q.base[0], az = -q.base[2], bx = -q.tip[0], bz = -q.tip[2];
+      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz, l = Math.sqrt(l2);
+      const t = l2 > 0 ? clamp(((0 - ax) * dx + (AIM_DIST - az) * dz) / l2, 0, 1) : 0;
+      const h = q.base[1] + t * (q.tip[1] - q.base[1]), miss = Math.hypot(ax + t * dx, az + t * dz - AIM_DIST);
+      const side = l > 0 ? (dx * (AIM_DIST - az) - dz * (0 - ax)) / l : 0;
+      if (miss < bestMiss) { bestMiss = miss; best = h; }
+      if (Number.isFinite(prevSide) && (prevSide <= 0) !== (side <= 0) && prevSide !== side) {
+        const k = prevSide / (prevSide - side), at = prevH + k * (h - prevH);
+        if (miss < crossMiss) { crossMiss = miss; crossed = at; }
+      }
+      prevSide = side; prevH = h;
+    }
+    return Number.isFinite(crossed) ? crossed : best;
+  }
+  // `slashCrossing` every MEASURE_STEP over ±AIM_PITCH for the swing's
+  // rig, row, kind and variant, made once (kept non-decreasing, as the
+  // pitch raises the cut): a Float64Array of heights.
+  function measuredTable(rig, row, swing) {
+    const rows = measuredOf(rig).rows;
+    let byKind = rows.get(row);
+    if (!byKind) rows.set(row, (byKind = new Map()));
+    const key = `${swing.kind}|${swing.variant}`;
+    let t = byKind.get(key);
+    if (!t) {
+      const n = Math.round((2 * AIM_PITCH) / MEASURE_STEP) + 1;
+      t = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        const h = slashCrossing(rig, row, swing, -AIM_PITCH + i * MEASURE_STEP);
+        t[i] = i > 0 ? Math.max(t[i - 1], Number.isFinite(h) ? h : t[i - 1]) : Number.isFinite(h) ? h : 0;
+      }
+      byKind.set(key, t);
+    }
+    return t;
+  }
+  // The table's height at `pitch`, read linearly between its steps.
+  function tableAt(t, pitch) {
+    const x = clamp((pitch + AIM_PITCH) / MEASURE_STEP, 0, t.length - 1), i = Math.min(t.length - 2, Math.floor(x));
+    return t[i] + (t[i + 1] - t[i]) * (x - i);
+  }
+  // The pitches a stab (a blade's stab or lunge) is turned by without its
+  // turn being clamped (aimTurn, ±STAB_AIM): [lo, hi], radians, kept per
+  // rig and variant.
+  const stabLimits = new WeakMap();
+  function stabPitches(rig, swing) {
+    let m = stabLimits.get(rig);
+    if (!m) stabLimits.set(rig, (m = new Map()));
+    const key = `${swing.kind}|${swing.variant}`;
+    if (!m.has(key)) {
+      const c = cache(rig), span = spanOf(swing), probe = { ...swing, aim: { ...swing.aim } };
+      if (!span) return [-AIM_PITCH, AIM_PITCH];
+      const turn = (p) => { probe.aim.pitch = p; return aimTurn(c, probe, span, 0); };
+      m.set(key, [pitchFor(turn, -STAB_AIM, -AIM_PITCH, AIM_PITCH), pitchFor(turn, STAB_AIM, -AIM_PITCH, AIM_PITCH)]);
+    }
+    return m.get(key);
   }
   // The pitch in lo..hi at which the rising `f` (of the pitch) reaches
   // `want`: beyond f's range, the end of its flat (the limit's pitch).
@@ -2221,6 +2319,7 @@ window.Attack = (() => {
   const _internals = {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, PALM, PALM_L, GRIP,
     SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
+    slashCrossing, MEASURED,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
   return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
