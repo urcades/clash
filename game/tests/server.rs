@@ -480,7 +480,12 @@ fn breaks_are_sent_on_connect_and_when_they_change() {
             .upsert((2, 5, 0), schema::Break { level: 2, y: -7 })
     })
     .unwrap();
-    assert_eq!(a.text(), "breaks\n2 5 0 2 -7\n");
+    // (a full break also changes the caps, whose frame may come first)
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("breaks\n")),
+    );
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == "breaks\n2 5 0 2 -7\n"));
     assert_eq!(
         initial(&mut Client::connect(addr)).breaks,
         "breaks\n2 5 0 2 -7\n"

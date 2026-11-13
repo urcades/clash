@@ -120,7 +120,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                     zone(0, 1800, Blunt, 15, 2000),
                     Zone {
                         pointed: true,
-                        ..zone(1800, 2100, Piercing, 6, 300)
+                        ..zone(1800, 2100, Piercing, 6, 1900)
                     },
                 ],
             ),
@@ -131,7 +131,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 120,
                 700,
                 1,
-                vec![zone(0, 520, Blunt, 12, 300), zone(520, 700, Blunt, 4, 360)],
+                vec![zone(0, 520, Blunt, 12, 1900), zone(520, 700, Blunt, 45, 1900)],
             ),
         ),
         (
@@ -141,10 +141,10 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 850,
                 1,
                 vec![
-                    zone(0, 660, Blunt, 12, 300),
+                    zone(0, 660, Blunt, 12, 1900),
                     Zone {
                         spikes: 4,
-                        ..zone(660, 850, Blunt, 4, 360)
+                        ..zone(660, 850, Blunt, 50, 1900)
                     },
                 ],
             ),
@@ -157,7 +157,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 2,
                 vec![Zone {
                     soft: true,
-                    ..zone(0, 110, Blunt, 4, 400)
+                    ..zone(0, 110, Blunt, 42, 300)
                 }],
             ),
         ),
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(member(mace, "hands"), &Json::Int(1));
         assert_eq!(member(mace, "contact"), &Json::Str("blunt".into()));
         assert_eq!(member(mace, "half_thickness_mm"), &Json::Int(12));
-        assert_eq!(member(mace, "contact_area"), &Json::Int(300));
+        assert_eq!(member(mace, "contact_area"), &Json::Int(1900));
         let Json::Arr(zones) = member(mace, "zones") else {
             panic!("zones")
         };
@@ -354,8 +354,8 @@ mod tests {
             ("from_mm", Json::Int(520)),
             ("to_mm", Json::Int(700)),
             ("contact", Json::Str("blunt".into())),
-            ("half_thickness_mm", Json::Int(4)),
-            ("contact_area", Json::Int(360)),
+            ("half_thickness_mm", Json::Int(45)),
+            ("contact_area", Json::Int(1900)),
             ("pointed", Json::Bool(false)),
             ("soft", Json::Bool(false)),
             ("spikes", Json::Int(0)),
@@ -414,7 +414,7 @@ mod tests {
             assert_eq!(star.zone_at(700).unwrap().spikes, 4);
             assert_eq!(star.zone_at(659).unwrap().spikes, 0);
             let mace = get("mace");
-            assert_eq!(mace.zone_at(520).unwrap().half_thickness_mm, 4);
+            assert_eq!(mace.zone_at(520).unwrap().half_thickness_mm, 45);
             assert_eq!(mace.zone_at(519).unwrap().half_thickness_mm, 12);
             assert_eq!(mace.zone_at(701), None);
             assert_eq!(mace.zone_at(-1), None);
@@ -492,6 +492,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 19);
+        assert_eq!(FORMAT_VERSION, 20);
     }
 }
