@@ -329,11 +329,15 @@ pub struct Arena {
     /// are gone.
     #[view]
     pub organs: MapView<(BodyId, Tissue), i64>,
-    /// Does this body keep enough of its spawn Brain intact
-    /// (`BRAIN_ALIVE_PM`) and enough of its spawn Heart still there, intact
-    /// or crushed (`HEART_ALIVE_PM`), to live: one row per (body, organ).
+    /// Does this body keep enough of its spawn Brain (`BRAIN_ALIVE_PM`)
+    /// and of its spawn Heart (`HEART_ALIVE_PM`) still there, intact or
+    /// crushed, to live: one row per (body, organ).
     #[view]
     pub organ_ok: MapView<(BodyId, Tissue), bool>,
+    /// Does this body keep at least `BRAIN_SOUND_PM` of its spawn brain
+    /// intact (not crushed) to live.
+    #[view]
+    pub brain_sound: MapView<BodyId, bool>,
     /// Does this body keep at least `BRAIN_KEEP_PM` of its spawn brain.
     #[view]
     pub brain_half: MapView<BodyId, bool>,
@@ -372,15 +376,25 @@ const BONE_KEEP_PM: i64 = 500;
 const BRAIN_KEEP_PM: i64 = 500;
 
 /// A body is alive while it keeps at least this much of its spawn brain
-/// intact, per mille (crushed and removed voxels are lost alike).
+/// still there, intact or crushed, per mille: a blade or a point that
+/// takes more than a twentieth of it away kills.
 const BRAIN_ALIVE_PM: i64 = 950;
+
+/// A body is alive while it keeps at least this much of its spawn brain
+/// intact, per mille: a blunt blow kills by crushing (with what it
+/// removes) more than this leaves. Chosen between a mace or morning-star
+/// heavy click, which leaves at least 43 of 105 intact, and a fully
+/// charged mace blow, which leaves at most 14 (owner: only a charged blow
+/// to the head kills).
+const BRAIN_SOUND_PM: i64 = 270;
 
 /// A body is alive while it keeps at least this much of its spawn heart,
 /// per mille: intact or crushed (a blow that crushes the heart through the
 /// ribs does not kill; a blade or point that takes it away does).
 const HEART_ALIVE_PM: i64 = 900;
 
-/// What share of an organ a body must keep intact to live, per mille.
+/// What share of an organ a body must keep, intact or crushed, to live,
+/// per mille.
 fn alive_pm(t: Tissue) -> i64 {
     match t {
         Tissue::Brain => BRAIN_ALIVE_PM,
@@ -470,26 +484,30 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .filter(|k, _| is_organ(k.2))
         .key_by_with(|k, _| (k.0, k.2))
         .map_with(|k, n| -alive_pm(k.1) * i64::from(*n));
-    // the brain counts what is still intact (crushed is lost); the heart
-    // what is still there, intact or crushed: only taking it away kills
-    let brain_kept = b
-        .intact
-        .filter(|k, _| k.2 == Tissue::Brain && !is_loose(k.0))
-        .key_by_with(|k, _| (k.0, k.2))
-        .map(|n| 1000 * n);
-    let heart_kept = b
+    // what is still there of each, intact or crushed: taking it away
+    // kills (crushed brain is counted by brain_sound, below)
+    let organ_kept = b
         .voxels
-        .filter(|k, v| v.tissue == Tissue::Heart && !is_loose(k.body))
+        .filter(|k, v| is_organ(v.tissue) && !is_loose(k.body))
         .key_by_with(|k, v| (k.body, v.tissue))
         .count()
         .map(|n| 1000 * n);
-    b.organ_ok.define(
-        &organ_owed
-            .concat(&brain_kept)
-            .concat(&heart_kept)
-            .sum()
-            .map(|m| *m >= 0),
-    );
+    b.organ_ok
+        .define(&organ_owed.concat(&organ_kept).sum().map(|m| *m >= 0));
+
+    // brain_sound: as bone_ok, over the body's intact Brain.
+    let sound_owed = b
+        .baseline
+        .filter(|k, _| k.2 == Tissue::Brain)
+        .key_by_with(|k, _| k.0)
+        .map(|n| -BRAIN_SOUND_PM * i64::from(*n));
+    let sound_left = b
+        .intact
+        .filter(|k, _| k.2 == Tissue::Brain && !is_loose(k.0))
+        .key_by_with(|k, _| k.0)
+        .map(|n| 1000 * n);
+    b.brain_sound
+        .define(&sound_owed.concat(&sound_left).sum().map(|m| *m >= 0));
 
     // brain_half: as bone_ok, over the body's Brain in every part.
     let brain_owed = b
@@ -511,10 +529,10 @@ fn declare_caps(b: &mut ArenaBuilder) {
     let from_parts = b.part_works.entries().filter_map(|&((body, part), works)| {
         caps::cap_of_part(part).map(|cap| ((body, cap), works))
     });
-    // alive and conscious each need both organs kept (conscious also half
-    // the brain, below); so do grasp and stand: a body that is not alive
-    // holds nothing and stands on nothing
-    let from_organs = b.organ_ok.entries().flat_map(|&((body, _), ok)| {
+    // alive and conscious each need both organs kept and the brain sound
+    // (conscious also half the brain, below); so do grasp and stand: a
+    // body that is not alive holds nothing and stands on nothing
+    let alive_caps = |body: BodyId, ok: bool| {
         [
             caps::ALIVE,
             caps::CONSCIOUS,
@@ -524,7 +542,15 @@ fn declare_caps(b: &mut ArenaBuilder) {
             caps::STAND_RIGHT,
         ]
         .map(|cap| ((body, cap), ok))
-    });
+    };
+    let from_organs = b
+        .organ_ok
+        .entries()
+        .flat_map(move |&((body, _), ok)| alive_caps(body, ok));
+    let from_sound = b
+        .brain_sound
+        .entries()
+        .flat_map(move |&(body, ok)| alive_caps(body, ok));
     let from_brain = b
         .brain_half
         .entries()
@@ -532,6 +558,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
     b.caps.define(
         &from_parts
             .concat(&from_organs)
+            .concat(&from_sound)
             .concat(&from_brain)
             .key_by(|(k, _)| *k)
             .map(|(_, on)| *on)
@@ -543,7 +570,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 8;
+pub const SCHEMA_VERSION: u64 = 9;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too

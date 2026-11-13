@@ -9808,6 +9808,76 @@ mod apply_tests {
                 )
             }),
         ));
+        // the owner: only a charged blow to the head kills (front and both
+        // sides)
+        for (label, weapon, attack, charge, must_live) in [
+            (
+                "mace light click, head (front, left, right): alive",
+                "mace",
+                "light",
+                0,
+                Some(true),
+            ),
+            (
+                "mace heavy click, head (front, left, right): alive",
+                "mace",
+                "heavy",
+                0,
+                Some(true),
+            ),
+            (
+                "morning-star light click, head (front, left, right): alive",
+                "morning-star",
+                "light",
+                0,
+                Some(true),
+            ),
+            (
+                "morning-star heavy click, head (front, left, right): alive",
+                "morning-star",
+                "heavy",
+                0,
+                Some(true),
+            ),
+            (
+                "mace heavy full, head (front, left, right): dead",
+                "mace",
+                "heavy",
+                1000,
+                Some(false),
+            ),
+            (
+                "(reported) morning-star heavy full, head (front, left, right): dead?",
+                "morning-star",
+                "heavy",
+                1000,
+                None,
+            ),
+        ] {
+            rows.push((
+                label,
+                Box::new(move |roll| {
+                    let mut parts = Vec::new();
+                    let mut fails = Vec::new();
+                    for side in [HeadSide::Front, HeadSide::Left, HeadSide::Right] {
+                        let h = hit(weapon, roll, &|db: &Db<Arena>| {
+                            head_blow(db, weapon, attack, charge, side)
+                        });
+                        let (c, r, b, alive, conscious) = head_damage(&h);
+                        parts.push(format!(
+                            "{side:?}: brain crushed {c} removed {r} skull bone crushed {b} alive {alive} conscious {conscious}"
+                        ));
+                        match must_live {
+                            Some(true) if !alive => fails.push("killed"),
+                            Some(false) if alive => fails.push("alive"),
+                            _ => {}
+                        }
+                    }
+                    fails.dedup();
+                    verdict(parts.join("; "), fails)
+                }),
+            ));
+        }
         let _ = ALL_TISSUES;
         rows
     }
@@ -10598,6 +10668,97 @@ mod apply_tests {
                 items(&db).iter().any(|(id, _)| s.pieces.contains(id)),
                 "{weapon}: the sword is not on the floor: {s:?}"
             );
+        }
+    }
+
+    /// Where a blunt head blow comes from: the front (the head swept
+    /// toward the clone's face, lying across it, as the near-frontal play
+    /// swings land), or either side (the head along z, swept in through
+    /// the head from the clone's left or right).
+    #[derive(Clone, Copy, Debug)]
+    enum HeadSide {
+        Front,
+        Left,
+        Right,
+    }
+
+    /// A blunt weapon's head (its last zone's middle) driven through the
+    /// clone's head at the brain's centre, from `side`.
+    fn head_blow(
+        db: &Db<Arena>,
+        weapon: &str,
+        attack: &str,
+        charge: i32,
+        side: HeadSide,
+    ) -> Request {
+        let site = centre_of(db, Tissue::Brain);
+        let w = weapon_row(db, weapon);
+        let z = w.zones.last().unwrap();
+        let along = f64::from(z.from_mm + z.to_mm) / 2.0;
+        let (axis, travel) = match side {
+            HeadSide::Front => ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            HeadSide::Left => ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+            HeadSide::Right => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        };
+        swing_at(
+            db,
+            &clone_pose(),
+            HEAD,
+            site,
+            weapon,
+            along,
+            axis,
+            travel,
+            attack,
+            charge,
+        )
+    }
+
+    /// What a head blow did: brain voxels crushed, brain voxels removed,
+    /// skull bone crushed, alive, conscious.
+    fn head_damage(h: &Hit) -> (usize, usize, usize, bool, bool) {
+        (
+            h.crushed(None, Some(Tissue::Brain)),
+            h.removed(None, &[Tissue::Brain]),
+            h.crushed(Some(HEAD), Some(Tissue::Bone)),
+            h.has(caps::ALIVE),
+            h.has(caps::CONSCIOUS),
+        )
+    }
+
+    /// Prints every mace and morning-star blow to the head, light and
+    /// heavy, click and full, from the front and both sides, at each roll,
+    /// standing still and running in at 8 m/s
+    /// (`cargo test head_blows_scan -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn head_blows_scan() {
+        for mm_s in [0, 8000] {
+            for weapon in ["mace", "morning-star"] {
+                for (attack, charge) in [("light", 0), ("heavy", 0), ("heavy", 1000)] {
+                    for side in [HeadSide::Front, HeadSide::Left, HeadSide::Right] {
+                        let line: Vec<String> = ROLLS_5
+                            .iter()
+                            .map(|&roll| {
+                                let h = running_at(mm_s, || {
+                                    hit(weapon, roll, &|db: &Db<Arena>| {
+                                        head_blow(db, weapon, attack, charge, side)
+                                    })
+                                });
+                                let (c, r, b, alive, conscious) = head_damage(&h);
+                                format!(
+                                    "{roll}: m {} brain crushed {c} removed {r} skull bone crushed {b} alive {alive} conscious {conscious}",
+                                    h.s.momentum
+                                )
+                            })
+                            .collect();
+                        println!(
+                            "HEAD {mm_s} {weapon} {attack} charge {charge} {side:?} | {}",
+                            line.join(" | ")
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -32,17 +32,19 @@ pub(crate) fn cap_of_part(part: PartIx) -> Option<u8> {
     }
 }
 
-/// How many conditions must hold for the capability: enough of the brain
-/// kept intact and enough of the heart still there, intact or crushed, for
-/// alive (the `organ_ok` view: 95% and 90%); those and half the brain for conscious; those two and the parts
-/// above for grasp and stand (a body that is not alive cannot grasp or
-/// stand, so it lets go of what it holds).
+/// How many conditions must hold for the capability: for alive, enough
+/// of the brain and of the heart still there, intact or crushed (the
+/// `organ_ok` view: 95% and 90%), and enough of the brain intact (the
+/// `brain_sound` view: 27%); those and half the brain intact for
+/// conscious; those three and the parts above for grasp and stand (a body
+/// that is not alive cannot grasp or stand, so it lets go of what it
+/// holds).
 pub(crate) fn conditions_of(cap: u8) -> i64 {
     match cap {
-        GRASP_LEFT | GRASP_RIGHT => 3 + 2,
-        STAND_LEFT | STAND_RIGHT => 2 + 2,
-        ALIVE => 2,
-        CONSCIOUS => 3,
+        GRASP_LEFT | GRASP_RIGHT => 3 + 3,
+        STAND_LEFT | STAND_RIGHT => 2 + 3,
+        ALIVE => 3,
+        CONSCIOUS => 4,
         _ => i64::MAX,
     }
 }
@@ -296,9 +298,10 @@ mod tests {
         assert!(!has(caps, CONSCIOUS));
     }
 
-    /// The limits: 4% of the brain lost lives, 6% dies; 9% of the heart
-    /// lost lives, 11% dies; a crushed brain voxel is lost as a removed one
-    /// is, a crushed heart voxel is not.
+    /// The limits: 4% of the brain taken away lives, 6% dies; 9% of the
+    /// heart taken away lives, 11% dies; a crushed voxel of either is still
+    /// there (the owner: a crushed brain kills only when little is left
+    /// intact, `a_crushed_brain_kills_only_when_little_is_left`).
     #[test]
     fn brain_and_heart_damage_kills() {
         let at = |tissue: Tissue, per_mille: usize, crush: bool| {
@@ -329,17 +332,18 @@ mod tests {
         let over = |count: usize, pm: usize| (count * pm).div_ceil(1000) * 1000 / count + 1;
         assert_eq!(at(Tissue::Brain, under(brain, 50), false), (true, true));
         assert_eq!(at(Tissue::Brain, over(brain, 50), false), (false, false));
-        assert_eq!(at(Tissue::Brain, over(brain, 50), true), (false, false));
+        assert_eq!(at(Tissue::Brain, over(brain, 50), true), (true, true));
         assert_eq!(at(Tissue::Heart, under(heart, 100), false), (true, true));
         assert_eq!(at(Tissue::Heart, over(heart, 100), false), (false, false));
         // ruling Q26: a crushed heart voxel is still there
         assert_eq!(at(Tissue::Heart, over(heart, 100), true), (true, true));
     }
 
-    /// Ruling Q26, at exact counts: the body dies when its intact brain
-    /// falls below 95% of spawn (removed or crushed alike), or when the
-    /// heart voxels still there (intact or crushed) fall below 90% of
-    /// spawn. A heart crushed through and through, none taken away, lives.
+    /// Ruling Q26, at exact counts: the body dies when the brain voxels
+    /// still there (intact or crushed) fall below 95% of spawn, or the
+    /// heart voxels still there below 90%. A heart crushed through and
+    /// through, none taken away, lives. (The brain's crushed share has its
+    /// own limit, `a_crushed_brain_kills_only_when_little_is_left`.)
     #[test]
     fn only_a_heart_taken_away_kills() {
         let n = |t: Tissue| {
@@ -374,14 +378,13 @@ mod tests {
         let b = most(brain, 950);
         let h = most(heart, 900);
         assert!(b >= 1 && h >= 1, "brain {brain} heart {heart}");
-        for crush in [false, true] {
-            assert_eq!(
-                lose(Tissue::Brain, b, crush),
-                (true, true, true),
-                "brain {b}"
-            );
-            assert_eq!(lose(Tissue::Brain, b + 1, crush), (false, false, false));
-        }
+        assert_eq!(
+            lose(Tissue::Brain, b, false),
+            (true, true, true),
+            "brain {b}"
+        );
+        assert_eq!(lose(Tissue::Brain, b + 1, false), (false, false, false));
+        assert_eq!(lose(Tissue::Brain, b + 1, true), (true, true, true));
         assert_eq!(
             lose(Tissue::Heart, h, false),
             (true, true, true),
@@ -389,6 +392,59 @@ mod tests {
         );
         assert_eq!(lose(Tissue::Heart, h + 1, false), (false, false, false));
         assert_eq!(lose(Tissue::Heart, heart, true), (true, true, true));
+    }
+
+    /// The owner: only a charged blow to the head kills. A crushed brain
+    /// kills only once less than 27% of it is left intact (crushed and
+    /// removed voxels both count against that), at exact counts; below
+    /// half intact the body is alive but not conscious, and still grasps.
+    #[test]
+    fn a_crushed_brain_kills_only_when_little_is_left() {
+        let db0 = spawned();
+        let all = db0.read(|r| voxels_of(r, PLAYER, None, Tissue::Brain));
+        let n = all.len();
+        // the most voxels that may be lost and still keep pm of n intact
+        let most = |pm: usize| n - (pm * n).div_ceil(1000);
+        let state = |crushed: usize, removed: usize| {
+            let db = spawned();
+            db.write(|tx| {
+                for (key, _) in &all[..crushed] {
+                    tx.voxels.update(key, |v| v.state = VoxelState::Crushed)?;
+                }
+                for (key, _) in &all[crushed..crushed + removed] {
+                    tx.voxels.remove(key)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let (_, caps) = bits_of(&db, PLAYER);
+            (
+                has(caps, ALIVE),
+                has(caps, CONSCIOUS),
+                has(caps, GRASP_RIGHT),
+            )
+        };
+        let sound = most(270);
+        let half = most(500);
+        assert!(half < sound, "brain {n}");
+        assert_eq!(state(half, 0), (true, true, true), "{half} crushed");
+        assert_eq!(
+            state(half + 1, 0),
+            (true, false, true),
+            "{} crushed",
+            half + 1
+        );
+        assert_eq!(state(sound, 0), (true, false, true), "{sound} crushed");
+        assert_eq!(
+            state(sound + 1, 0),
+            (false, false, false),
+            "{} crushed",
+            sound + 1
+        );
+        // removed voxels count against it too, alongside their own limit
+        let r = most(950);
+        assert_eq!(state(sound - r, r), (true, false, true));
+        assert_eq!(state(sound + 1 - r, r), (false, false, false));
     }
 
     #[test]
