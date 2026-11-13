@@ -32,9 +32,9 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 - The swing depends on how you are moving at the press and on the weapon's style. Looking up or down aims it.
   - Blade weapons (broadsword, dagger, mace, morning star): standing or backing off is a diagonal slash, strafing right or left a level sweep or backhand, moving forward a straight stab, in the air a chop, just after a dash a lunge.
   - Spear: thrusts only. Standing or moving forward a thrust, strafing a short jab to that side, backing off a draw-back thrust, in the air a downward plunge, just after a dash a lunge.
-  - Gloves (fists): standing a jab (light) or cross (heavy), moving forward a straight, strafing a hook, in the air a downward hammer fist, just after a dash a lunging straight.
-- The reticle glows on the voxels the weapon will meet and is dashed when the clone is out of reach. For a blunt weapon it marks where the head will land.
-- `E` (hold for 0.5 s): at the rack, face a weapon within 1.6 m and hold E to swap: what you hold goes back to its own place on the rack and the weapon you faced comes to your hand. Standing within 1.2 m of a weapon lying on the floor (the clone's dropped sword), hold E to pick it up. A hint at the bottom names the weapon and a ring fills while you hold. It does nothing during a swing or charge, with the panel open, or until your last swing has recovered.
+  - Gloves (fists): standing a jab (light) or cross (heavy), moving forward a straight, strafing either way that attack's fist's hook (light left, heavy right) sweeping inward, in the air a downward hammer fist, just after a dash a lunging straight.
+- The reticle glows on the voxels the weapon will meet and is dashed when the clone is out of reach. For a blunt weapon it marks where the head will land. When only a spear's shaft or a haft could touch (you stand too close for the head), the path is thin and dim with a small "too close" and no ring.
+- `E` (hold for 0.5 s): at the rack, face a weapon within 1.6 m and hold E to swap: what you hold goes back to its own place on the rack and the weapon you faced comes to your hand. Standing within 1.2 m of a weapon lying on the floor (the clone's dropped sword), hold E to pick it up. A hint at the bottom names the weapon and a ring fills while you hold. It does nothing during a swing or charge, with the panel open, until your last swing has recovered, or when the hands cannot take it.
 - `R`: restore both bodies.
 - `V`: toggle first and third person.
 - `` ` `` (backquote): open or close the tuning panel. Opening it releases the mouse and ignores movement keys until it is closed.
@@ -84,9 +84,9 @@ Six weapons, each a row in the database (`game/src/arms.rs`): a grip, a business
 8. Walk into the clone: you do not pass through.
 9. Walk to the rack (the wall behind where you start), hold E facing the mace, and walk away holding it with the sword hung on the wall.
 10. Hit the clone's bare upper arm with the mace: a click leaves a bruise; heavier a dark bruise and crushed muscle under it; a charged blow breaks the bone, the arm hangs bent at the break and the sword drops. A second heavy click breaks an upper arm about half the time, by the fourth about nine times in ten.
-11. Charged mace across the wrist: the hand comes off and is flung. Charged mace to the shin: the clone goes down. Charged mace to the head: it dies with the skull unopened.
+11. Charged mace across the wrist: the hand comes off and is flung. Charged mace to the shin: the clone goes down. Charged mace to the head: it dies (at higher rolls pieces of skull come off).
 12. Spear: thrusts only. A click pokes into muscle and stops at bone; a charged thrust to the chest goes through to the heart or lungs and spurts; a charged thrust to the head kills.
-13. Gloves: fists up; jabs bruise; a charged cross to the ribs crushes the rib bone under whole skin; skin never opens.
+13. Gloves: fists up; jabs bruise; a charged cross to the ribs crushes the rib bone under whole skin from anywhere the fist reaches (out to about 0.8 m); skin never opens; a punch to the head never crushes the brain.
 14. Cut the clone's sword hand off, then walk to the sword where it fell and hold E to pick it up.
 
 Sections 16 and 17 of the design say what has and has not yet been seen in a real swing, and what is known and left.
@@ -140,7 +140,7 @@ Every message is one WebSocket frame. Text frames are `<name>` on the first line
 | server to browser | `struck` | the reply to the sender of a strike: id, voxels removed and crushed, where it stopped, momentum, absorbed, then the ids of the pieces and items it made |
 | server to browser | `error` | a refusal; one from a `strike`, `rest`, `paint`, `stance` or `swap` is prefixed with that word |
 | browser to server | `strike` | a swing: weapon (it must be one the attacker holds), attack, variant, speed, charge, the weapon's path, and the pose of every body it passes (a piece by its transform) |
-| browser to server | `swap` | `swap rack <place>` or `swap floor <item body id>`: take that weapon and give up whatever is held. No reply of its own: `holds`, `rack` and `pieces` change. Refused (`error` starting `swap:`) when empty, out of range, still recovering from a strike, or over 4 a second |
+| browser to server | `swap` | `swap rack <place>` or `swap floor <item body id>`: take that weapon and give up whatever is held. No reply of its own: `holds`, `rack` and `pieces` change. Refused (`error` starting `swap:`) when empty, out of range, still recovering from a strike, over 4 a second, or when the hands cannot take it |
 | browser to server | `rest` | where a loose piece or item has come to rest |
 | browser to server | `paint` | up to 256 painted spots; at most 20 messages a second |
 | browser to server | `stance` | where the clone stands and how, once it has settled; at most 5 a second; the clone only |
@@ -182,9 +182,9 @@ cargo test -p duel --release --lib -- --ignored repeated_scan --nocapture
 
 `weapons_scan` prints every row of the weapons table at rolls 850, 1000 and 1150, standing still and running in at 8 m/s (`SCAN_MM_S=<mm/s>` picks one speed); the same rows are asserted standing still by `weapons_on_the_real_body`. `weapons_rates` prints strikes per second and starting momentum for every attack. `repeated_scan` prints the break level after repeated heavy clicks. The other ignored checks are `calibration_scan` and `mace_click_scan` (older scans), `strike_sized_commit_time`, `cost` and `print_body`.
 
-The Rust tests cover the paperdoll kernel port, body generation, the database and server, the fold3 library, and every strike rule: the weapon rows, zone and contact, blunt blows, breaks, what holds a part on, the swap and the rack. At this commit the `duel` library has 336 tests and `game/tests/server.rs` 44. The Node tests (384) cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code, pieces, blood, paint, the clone and its postures, and the weapons, spear, fists, bruises, breaks and rack.
+The Rust tests cover the paperdoll kernel port, body generation, the database and server, the fold3 library, and every strike rule: the weapon rows, zone and contact, blunt blows, breaks, what holds a part on, the swap and the rack. At this commit the `duel` library has 338 tests and `game/tests/server.rs` 44. The Node tests (396) cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code, pieces, blood, paint, the clone and its postures, and the weapons, spear, fists, bruises, breaks and rack.
 
-`node game/client/tools/swing-keys.mjs check` measures every keyed swing (the sword's five and the spear's six, standing and aimed level; the fists' variants for both arms, light and heavy, aimed level and 0.4 rad up and down, uncharged and charged) against the figures in `game/client/tools/swing-metrics.mjs` and exits 1 if one fails. `node game/client/tools/swing-keys.mjs search <variant> [iterations] [seed.json]` finds new keys after a change to the body or the joint limits; the variants are `slash`, `sweep`, `backhand`, `stab`, `lunge` and `spear:thrust`, `spear:lunge`, `spear:jab-left`, `spear:jab-right`, `spear:draw-thrust`, `spear:plunge`. The fists have `check` only. The dagger, mace and morning star use the sword's keys.
+`node game/client/tools/swing-keys.mjs check` measures every keyed swing (the sword's five and the spear's six, standing and aimed level; the fists' variants for both arms, light and heavy, aimed level and 0.4 rad up and down, uncharged and charged) against the figures in `game/client/tools/swing-metrics.mjs` and exits 1 if one fails. `node game/client/tools/swing-keys.mjs search <variant> [iterations] [seed.json]` finds new keys after a change to the body or the joint limits; the variants are `slash`, `sweep`, `backhand`, `stab`, `lunge` and `spear:thrust`, `spear:lunge`, `spear:jab-left`, `spear:jab-right`, `spear:draw-thrust`, `spear:plunge`. The fists also have `search fists:<straight|hook|hammer> [iterations]`. The dagger, mace and morning star use the sword's keys.
 
 ## Layout
 
