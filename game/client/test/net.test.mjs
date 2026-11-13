@@ -173,3 +173,37 @@ test("decodes_a_bare_pieces_frame_and_skips_bad_lines", () => {
   const m = Net.decode("pieces\n1000 1 2 5000 - 0 1 2\n1002 1 2 5000 - 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0");
   assert.deepEqual([...m.pieces.keys()], [1002]);
 });
+
+test("decodes_wounds", () => {
+  const m = Net.decode("wounds\n2 1 1 0 3 -1 0 707 -707 9 2 0 1731400000123\n1000 4 10 1 -2 0 1000 0 0 30 0 1 1731400000500\n");
+  assert.equal(m.type, "wounds");
+  assert.equal(m.wounds.size, 2);
+  assert.deepEqual(m.wounds.get("2:1"), {
+    body: 2, seq: 1, part: 1, cell: [0, 3, -1], out: [0, 707, -707], size: 9, cls: 2, severed: false, atMs: 1731400000123,
+  });
+  const p = m.wounds.get("1000:4");
+  assert.equal(p.severed, true);
+  assert.equal(p.cls, 0);
+  assert.deepEqual(p.cell, [1, -2, 0]);
+  // a bare frame is valid and empty; a short or bad line is skipped
+  assert.equal(Net.decode("wounds\n").wounds.size, 0);
+  assert.equal(Net.decode("wounds").wounds.size, 0);
+  assert.equal(Net.decode("wounds\n2 1 1 0 3\n2 2 1 0 0 0 0 0 1000 3 1 0 x\n").wounds.size, 0);
+});
+
+test("decodes_paint_and_ignores_unknown_binary_kinds", () => {
+  // kind 3, count 2; a body entry (tag 0: body 2 u32, part 5, x -1, y 7, z 2, s 3); an arena entry
+  // (tag 1: surface 0, u -300 i16, v 12 i16, s 1)
+  const bytes = [3, 2, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0xff, 7, 2, 3, 1, 0, 0xd4, 0xfe, 12, 0, 1];
+  const m = Net.decode(buf(bytes));
+  assert.equal(m.type, "paint");
+  assert.deepEqual(m.entries, [
+    { kind: "body", body: 2, part: 5, x: -1, y: 7, z: 2, s: 3 },
+    { kind: "arena", surface: 0, u: -300, v: 12, s: 1 },
+  ]);
+  assert.deepEqual(Net.decode(buf([3, 0, 0, 0, 0])).entries, []);
+  assert.equal(Net.decode(buf(bytes.slice(0, 12))), null); // truncated
+  assert.equal(Net.decode(buf([3, 1, 0, 0, 0, 9, 0, 0])), null); // an unknown tag
+  assert.equal(Net.decode(buf([7, 1, 2, 3, 4, 5, 6, 7, 8, 9])), null); // an unknown kind: nothing
+  assert.equal(Net.decode(buf([3])), null);
+});

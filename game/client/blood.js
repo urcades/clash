@@ -1,0 +1,382 @@
+// Blood in the air: the server's wounds bleed drops here. A drop is a small
+// short-lived red cube (half a body voxel), launched from its wound along
+// the wound's outward direction, falling, and landing on the floor, a wall
+// or a body; each landing is queued for the painter (`takeLandings`).
+// Drops exist only in the browser.
+//
+// A wound's output (`rate`) starts at its class and size and falls with
+// its age: on a body to a slow drip that goes on, on a piece to nothing.
+// Spurts and sprays pulse at 1.2 Hz, in how many drops leave and how fast.
+// The class sets the speed and spread: a neck (spray) throws drops far, an
+// upper arm (spurt) a short stream, a hand (drip) lets them fall. As a
+// wound's pressure fades its drops slow toward a drip's speed, so an old
+// spray drips rather than flinging single drops a few metres.
+//
+// A wound's age is the browser's: from when this browser first saw it.
+// Wounds in the first `wounds` frame after connecting are old (already at
+// their floor); a wound whose `at_ms` changes with a larger size was
+// merged with a new cut and starts again. The server's clock is not
+// compared with the browser's.
+//
+// Random choices come from a seeded generator kept in the state, so a run
+// is reproducible (`create({ seed })`).
+window.Blood = (() => {
+  const PEAK = [6, 40, 120]; // drops per second at full size, by class: drip, spurt, spray
+  const FULL_SIZE = 12; // voxels: a wound this big or bigger bleeds at its full peak
+  const SPEED = [0.4, 2.2, 5.0]; // m/s at launch, by class (× the pulse)
+  const SPREAD = [10, 14, 22].map((d) => (d * Math.PI) / 180); // half-angle of the cone, by class
+  const PULSE_HZ = 1.2, PULSE_LOW = 0.35;
+  const JITTER = 0.15; // each drop's speed is ±this share off
+  const LIFE = 3; // seconds: a drop that has not landed by then is gone
+  const OWN_BODY_S = 0.06; // a drop does not land on the body it came from this soon
+  const GRAVITY = 9.81;
+  const MAX_DT = 0.1;
+  const MAX_LANDINGS = 4000; // queued for the painter; past it the oldest go
+  const SHADES = 4;
+  const FIRST_LOOSE = 1000; // body ids from here are pieces
+  // the arena, as drops meet it: the floor at y = 0, walls at ±LIMIT up to
+  // WALL_HEIGHT; paint cells of CELL_MM
+  const LIMIT = 11.6, WALL_HEIGHT = 4, CELL_MM = 20;
+
+  // The knobs, in natural units, at the server's defaults (`blood.*`
+  // tuning values are thousandths of these).
+  const knobs = () => ({ rate: 1, fade_ms: 6000, piece_dry_ms: 4000, drip: 1.5, max_drops: 800 });
+
+  // A small seeded generator (mulberry32): a function returning [0, 1).
+  function generator(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Drops are kept packed in arrays (the first `count` live): position,
+  // velocity (m/s), age (s), the body they came from and a shade.
+  function create(opts = {}) {
+    return {
+      random: generator(opts.seed ?? 1),
+      wounds: new Map(), // key → { w (the decoded wound), seenMs (−Infinity: old), acc (drops owed) }
+      connected: false,
+      count: 0, capacity: 0,
+      pos: new Float32Array(0), vel: new Float32Array(0), age: new Float32Array(0),
+      from: new Int32Array(0), shade: new Uint8Array(0),
+      landings: [],
+    };
+  }
+
+  // The pulse of a spurt or spray at `ageS` seconds: 0.35 to 1.
+  const pulse = (ageS) => PULSE_LOW + (1 - PULSE_LOW) * Math.max(0, Math.sin(2 * Math.PI * PULSE_HZ * ageS));
+
+  // How hard a wound still bleeds, 1 when new to 0: on a body it fades
+  // with `fade_ms`; on a piece it also runs dry over `piece_dry_ms`.
+  function pressure(ageMs, onPiece, k) {
+    if (!Number.isFinite(ageMs)) return 0;
+    const fade = Math.exp(-Math.max(0, ageMs) / Math.max(1, k.fade_ms));
+    return onPiece ? fade * Math.max(0, 1 - ageMs / Math.max(1, k.piece_dry_ms)) : fade;
+  }
+
+  // Drops per second from wound `w` at `ageMs` (Infinity: an old wound).
+  function rate(w, ageMs, onPiece, k) {
+    const cls = Math.max(0, Math.min(2, w.cls | 0));
+    const peak = PEAK[cls] * Math.min(1, w.size / FULL_SIZE) * k.rate;
+    const p = pressure(ageMs, onPiece, k);
+    const r = p === 0 ? 0 : peak * p * (cls > 0 ? pulse(ageMs / 1000) : 1);
+    return onPiece ? r : Math.max(k.drip, r);
+  }
+
+  // Takes the server's wounds (Net's map: key → wound), seen at `nowMs`
+  // (the browser's clock). An empty frame (a reset) clears the drops.
+  function wounds(state, map, nowMs) {
+    const first = !state.connected;
+    state.connected = true;
+    for (const key of state.wounds.keys()) if (!map.has(key)) state.wounds.delete(key);
+    for (const [key, w] of map) {
+      const had = state.wounds.get(key);
+      if (!had) state.wounds.set(key, { w, seenMs: first ? -Infinity : nowMs, acc: 0 });
+      else {
+        if (w.atMs !== had.w.atMs && w.size > had.w.size) had.seenMs = nowMs; // merged with a new cut
+        had.w = w;
+      }
+    }
+    if (map.size === 0) clear(state);
+  }
+
+  // The next `wounds` frame is a connect's: its wounds are old.
+  function disconnected(state) {
+    state.connected = false;
+  }
+
+  // No drops in the air and none waiting to be painted.
+  function clear(state) {
+    state.count = 0;
+    state.landings.length = 0;
+  }
+
+  // How old (ms) wound `key` is at `nowMs`: Infinity if it was there at
+  // connect, null if there is no such wound.
+  function ageOf(state, key, nowMs) {
+    const rec = state.wounds.get(key);
+    return rec ? (rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs) : null;
+  }
+
+  // Room for one more drop: its index. Past the cap the oldest goes.
+  function slot(state, cap) {
+    if (state.count < cap) {
+      if (state.count === state.capacity) grow(state, Math.min(cap, Math.max(64, 2 * state.capacity)));
+      return state.count++;
+    }
+    let oldest = 0;
+    for (let i = 1; i < state.count; i++) if (state.age[i] > state.age[oldest]) oldest = i;
+    return oldest;
+  }
+  function grow(state, n) {
+    const copy = (a, k) => { const b = new a.constructor(k * n); b.set(a.subarray(0, k * state.count)); return b; };
+    state.pos = copy(state.pos, 3);
+    state.vel = copy(state.vel, 3);
+    state.age = copy(state.age, 1);
+    state.from = copy(state.from, 1);
+    state.shade = copy(state.shade, 1);
+    state.capacity = n;
+  }
+  function remove(state, i) {
+    const j = --state.count;
+    if (i === j) return;
+    for (let k = 0; k < 3; k++) { state.pos[3 * i + k] = state.pos[3 * j + k]; state.vel[3 * i + k] = state.vel[3 * j + k]; }
+    state.age[i] = state.age[j];
+    state.from[i] = state.from[j];
+    state.shade[i] = state.shade[j];
+  }
+
+  // Emits this frame's drops (`dt` seconds ending at `nowMs`). For each
+  // wound, `placeWound(w)` gives where it is now: { p (world, its surface),
+  // d (world unit direction out), v (the body's velocity there) }, or null
+  // when its body is not drawn (it then bleeds nothing, and owes nothing).
+  // `k`: the knobs. Each drop leaves at a random moment within the frame.
+  function emit(state, dt, nowMs, placeWound, k) {
+    dt = Math.min(MAX_DT, Math.max(0, dt));
+    const cap = Math.max(0, Math.floor(k.max_drops));
+    const rnd = state.random;
+    for (const rec of state.wounds.values()) {
+      const w = rec.w, onPiece = w.body >= FIRST_LOOSE;
+      const age = rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs;
+      rec.acc += rate(w, age, onPiece, k) * dt;
+      if (rec.acc < 1) continue;
+      const at = placeWound(w);
+      if (!at || cap === 0) { rec.acc = 0; continue; }
+      const cls = Math.max(0, Math.min(2, w.cls | 0));
+      // a frame around d: two unit vectors across it
+      const d = at.d, a = Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      let e1 = [d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]];
+      const l1 = Math.hypot(e1[0], e1[1], e1[2]) || 1;
+      e1 = [e1[0] / l1, e1[1] / l1, e1[2] / l1];
+      const e2 = [d[1] * e1[2] - d[2] * e1[1], d[2] * e1[0] - d[0] * e1[2], d[0] * e1[1] - d[1] * e1[0]];
+      const cosMax = Math.cos(SPREAD[cls]);
+      while (rec.acc >= 1) {
+        rec.acc -= 1;
+        const back = rnd() * dt; // seconds before now that it left
+        const ageThen = age - back * 1000;
+        const p = pressure(ageThen, onPiece, k);
+        const push = cls > 0 && Number.isFinite(ageThen) ? SPEED[cls] * pulse(ageThen / 1000) : SPEED[cls];
+        const speed = (SPEED[0] + (push - SPEED[0]) * p) * (1 + JITTER * (2 * rnd() - 1));
+        // a direction in the cone, uniform over its cap
+        const c = 1 - rnd() * (1 - cosMax), s = Math.sqrt(Math.max(0, 1 - c * c)), phi = 2 * Math.PI * rnd();
+        const cp = Math.cos(phi) * s, sp = Math.sin(phi) * s;
+        const i = slot(state, cap), j = 3 * i;
+        for (let n = 0; n < 3; n++) {
+          const v = (d[n] * c + e1[n] * cp + e2[n] * sp) * speed + at.v[n];
+          state.vel[j + n] = v;
+          state.pos[j + n] = at.p[n] + v * back;
+        }
+        state.vel[j + 1] -= GRAVITY * back;
+        state.pos[j + 1] -= 0.5 * GRAVITY * back * back;
+        state.age[i] = back;
+        state.from[i] = w.body;
+        state.shade[i] = Math.floor(rnd() * SHADES);
+      }
+    }
+  }
+
+  // Moves the drops on by `dt` seconds. `hit(p0, p1, skip)` says what the
+  // segment p0 → p1 meets first ({ kind, …, t } or null), ignoring body
+  // `skip` (a drop's own body while it is young; −1 for none). Landed and
+  // expired drops go; the landings, each with its `point` (world), are
+  // queued for the painter and returned. `gravity` m/s² (default 9.81).
+  function step(state, dt, hit, gravity = GRAVITY) {
+    dt = Math.min(MAX_DT, Math.max(0, dt));
+    const out = [];
+    const { pos, vel, age } = state;
+    const p0 = [0, 0, 0], p1 = [0, 0, 0];
+    for (let i = state.count - 1; i >= 0; i--) {
+      age[i] += dt;
+      if (age[i] > LIFE) { remove(state, i); continue; }
+      const j = 3 * i;
+      vel[j + 1] -= gravity * dt;
+      for (let n = 0; n < 3; n++) { p0[n] = pos[j + n]; p1[n] = p0[n] + vel[j + n] * dt; }
+      const h = hit(p0, p1, age[i] < OWN_BODY_S ? state.from[i] : -1);
+      if (h) {
+        if (!h.point) h.point = [p0[0] + (p1[0] - p0[0]) * h.t, p0[1] + (p1[1] - p0[1]) * h.t, p0[2] + (p1[2] - p0[2]) * h.t];
+        out.push(h);
+        remove(state, i);
+        continue;
+      }
+      pos[j] = p1[0]; pos[j + 1] = p1[1]; pos[j + 2] = p1[2];
+    }
+    if (out.length) {
+      for (const l of out) state.landings.push(l);
+      const over = state.landings.length - MAX_LANDINGS;
+      if (over > 0) state.landings.splice(0, over);
+    }
+    return out;
+  }
+
+  // The landings not yet taken, oldest first; each is handed out once.
+  function takeLandings(state) {
+    const out = state.landings;
+    state.landings = [];
+    return out;
+  }
+
+  // The live drops, for drawing: positions (world, 3 per drop), shades
+  // (0..3), ages (s), velocities, and the count. Views into the state.
+  function drops(state) {
+    const n = state.count;
+    return {
+      count: n, positions: state.pos.subarray(0, 3 * n), shades: state.shade.subarray(0, n),
+      ages: state.age.subarray(0, n), velocities: state.vel.subarray(0, 3 * n),
+    };
+  }
+
+  const cell = (metres) => Math.floor((metres * 1000) / CELL_MM);
+
+  // What the segment p0 → p1 meets first of the floor (inside the arena)
+  // and the walls (up to their height): { kind: "floor" | "wall", surface
+  // (0 floor, 1 +x, 2 −x, 3 +z, 4 −z), u, v (20 mm cells: the floor's x
+  // and z; a wall's along (z on an x wall, x on a z wall) and up), point,
+  // t (0..1 along the segment) }, or null.
+  function arenaHit(p0, p1) {
+    let best = null;
+    const consider = (t, surface, point) => {
+      if (best && best.t <= t) return;
+      const [x, y, z] = point;
+      if (surface === 0) best = { kind: "floor", surface, u: cell(x), v: cell(z), point, t };
+      else best = { kind: "wall", surface, u: surface <= 2 ? cell(z) : cell(x), v: cell(y), point, t };
+    };
+    const lerp = (t) => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t];
+    if (p0[1] >= 0 && p1[1] < 0) {
+      const t = p0[1] / (p0[1] - p1[1]), q = lerp(t);
+      q[1] = 0;
+      if (Math.abs(q[0]) <= LIMIT && Math.abs(q[2]) <= LIMIT) consider(t, 0, q);
+    }
+    // walls: axis, side, surface
+    for (const [axis, side, surface] of [[0, 1, 1], [0, -1, 2], [2, 1, 3], [2, -1, 4]]) {
+      const a = side * p0[axis], b = side * p1[axis];
+      if (!(a < LIMIT && b >= LIMIT)) continue;
+      const t = (LIMIT - a) / (b - a), q = lerp(t);
+      q[axis] = side * LIMIT;
+      const other = axis === 0 ? 2 : 0;
+      if (q[1] >= 0 && q[1] <= WALL_HEIGHT && Math.abs(q[other]) <= LIMIT) consider(t, surface, q);
+    }
+    return best;
+  }
+
+  // Bodies as drops meet them, for one frame: `bodies` are { id, centre,
+  // radius (their bounding sphere), world (voxel centres placed this
+  // frame, flat), count, voxels (the voxel { part, x, y, z } at each
+  // index) }; `voxelMetres` the voxel size. A drop meets a voxel when its
+  // path comes within 0.75 voxel of the centre. Each body's voxels are put
+  // in a coarse grid the first time a drop comes inside its sphere.
+  // Returns hit(p0, p1, skip): the earliest of the arena and the bodies
+  // (but `skip`): a body landing is { kind: "body", body, part, x, y, z
+  // (the voxel's key), point, t }.
+  function hitter(bodies, voxelMetres) {
+    const reach = 0.75 * voxelMetres, size = 4 * voxelMetres;
+    const grids = new Map();
+    function gridOf(b) {
+      let g = grids.get(b.id);
+      if (g) return g;
+      const o = [b.centre[0] - b.radius, b.centre[1] - b.radius, b.centre[2] - b.radius];
+      const n = Math.max(1, Math.ceil((2 * b.radius) / size) + 1);
+      const cells = n * n * n, start = new Int32Array(cells + 1), at = new Int32Array(b.count);
+      const w = b.world;
+      for (let i = 0; i < b.count; i++) {
+        const cx = Math.floor((w[3 * i] - o[0]) / size), cy = Math.floor((w[3 * i + 1] - o[1]) / size), cz = Math.floor((w[3 * i + 2] - o[2]) / size);
+        at[i] = cx >= 0 && cy >= 0 && cz >= 0 && cx < n && cy < n && cz < n ? (cx * n + cy) * n + cz : -1;
+        if (at[i] >= 0) start[at[i] + 1]++;
+      }
+      for (let c = 0; c < cells; c++) start[c + 1] += start[c];
+      const fill = start.slice(0, cells), items = new Int32Array(start[cells]);
+      for (let i = 0; i < b.count; i++) if (at[i] >= 0) items[fill[at[i]]++] = i;
+      g = { o, n, start, items };
+      grids.set(b.id, g);
+      return g;
+    }
+    // the earliest voxel of b the segment comes within reach of, or null
+    function bodyHit(b, p0, p1) {
+      const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2], len2 = dx * dx + dy * dy + dz * dz;
+      // the sphere first
+      const qx = b.centre[0] - p0[0], qy = b.centre[1] - p0[1], qz = b.centre[2] - p0[2];
+      let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, r = b.radius + reach;
+      if (ex * ex + ey * ey + ez * ez > r * r) return null;
+      const g = gridOf(b), w = b.world;
+      const lo = (k) => Math.max(0, Math.floor((Math.min(p0[k], p1[k]) - reach - g.o[k]) / size));
+      const hi = (k) => Math.min(g.n - 1, Math.floor((Math.max(p0[k], p1[k]) + reach - g.o[k]) / size));
+      const x0 = lo(0), x1 = hi(0), y0 = lo(1), y1 = hi(1), z0 = lo(2), z1 = hi(2);
+      let best = -1, bestT = Infinity;
+      const r2 = reach * reach;
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) for (let cz = z0; cz <= z1; cz++) {
+        const c = (cx * g.n + cy) * g.n + cz;
+        for (let k = g.start[c]; k < g.start[c + 1]; k++) {
+          const i = g.items[k], px = w[3 * i] - p0[0], py = w[3 * i + 1] - p0[1], pz = w[3 * i + 2] - p0[2];
+          let s = len2 > 0 ? (px * dx + py * dy + pz * dz) / len2 : 0;
+          s = s < 0 ? 0 : s > 1 ? 1 : s;
+          const fx = px - s * dx, fy = py - s * dy, fz = pz - s * dz;
+          const f2 = fx * fx + fy * fy + fz * fz;
+          if (f2 >= r2) continue;
+          // where the path enters the voxel's reach
+          const enter = Math.max(0, s - (len2 > 0 ? Math.sqrt((r2 - f2) / len2) : 0));
+          if (enter < bestT) { bestT = enter; best = i; }
+        }
+      }
+      if (best < 0) return null;
+      const v = b.voxels[best];
+      const point = [p0[0] + dx * bestT, p0[1] + dy * bestT, p0[2] + dz * bestT];
+      return { kind: "body", body: b.id, part: v.part, x: v.x, y: v.y, z: v.z, point, t: bestT };
+    }
+    return (p0, p1, skip) => {
+      let best = arenaHit(p0, p1);
+      for (const b of bodies) {
+        if (b.id === skip || !b.count) continue;
+        const h = bodyHit(b, p0, p1);
+        if (h && (!best || h.t < best.t)) best = h;
+      }
+      return best;
+    };
+  }
+
+  // Where wound `w` is now, from its body's bone matrices `bones` (as
+  // drawn, column-major) and the index `bone` of the bone its cell moves
+  // with: { p (world: the cell's centre, half a voxel out along its
+  // direction), d (world unit direction) }, or null if that bone has no
+  // matrix.
+  function woundPoint(w, bones, bone, voxelMetres) {
+    if (!(bone >= 0 && 16 * bone + 16 <= bones.length)) return null;
+    const o = 16 * bone;
+    const turn = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
+    const d = turn(w.out), l = Math.hypot(d[0], d[1], d[2]);
+    if (!(l > 0)) return null;
+    for (let k = 0; k < 3; k++) d[k] /= l;
+    const c = turn(w.cell.map((x) => x * voxelMetres));
+    const p = [0, 1, 2].map((k) => c[k] + bones[o + 12 + k] + d[k] * voxelMetres * 0.5);
+    return { p, d };
+  }
+
+  return {
+    knobs, create, rate, wounds, disconnected, clear, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
+  };
+})();

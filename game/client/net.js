@@ -8,9 +8,15 @@
 // <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
 // 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
 // 1/10000; `vel` mm/s then mrad/s; `frozen` the source's pose ints, any
-// count), `error`. Binary frames are little-endian: kind u8 (1 snapshot, 2
-// changes), body u32, count u32, then `count` voxels of 6 bytes: part u8,
-// x i8, y i8, z i8, tissue u8, state u8 (255 removed).
+// count), `wounds` (one line per open wound: `<body> <seq> <part> <3 cell>
+// <3 out> <size> <class> <severed 0|1> <at_ms>`; cell part-local, out a
+// unit vector × 1000 in the frame of the bone the cell moves with, class 0
+// drip, 1 spurt, 2 spray, at_ms the server's clock; decoded as a map
+// "body:seq" → wound), `error`. Binary frames are little-endian: kind u8
+// (1 snapshot, 2 changes), body u32, count u32, then `count` voxels of 6
+// bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed); or
+// kind 3, `paint` (see decodePaint). A binary kind this client does not
+// know decodes to null and is ignored.
 window.Net = (() => {
   const HEADER = 9, VOXEL = 6, REMOVED = 255;
 
@@ -82,13 +88,52 @@ window.Net = (() => {
       }
       return { type: "pieces", pieces };
     }
+    if (kind === "wounds") {
+      const wounds = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (!n || n.length !== 13) continue;
+        const [body, seq, part, cx, cy, cz, ox, oy, oz, size, cls, severed, atMs] = n;
+        wounds.set(`${body}:${seq}`, {
+          body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs,
+        });
+      }
+      return { type: "wounds", wounds };
+    }
     return null;
   }
 
+  // A `paint` frame (binary kind 3): count u32, then per entry a tag u8:
+  // 0 a body voxel (body u32, part u8, x i8, y i8, z i8, strength u8), 1 an
+  // arena cell (surface u8, u i16, v i16, strength u8). Null if it is cut
+  // short or has an unknown tag.
+  function decodePaint(view) {
+    if (view.byteLength < 5) return null;
+    const count = view.getUint32(1, true), entries = [];
+    let at = 5;
+    for (let i = 0; i < count; i++) {
+      if (at >= view.byteLength) return null;
+      const tag = view.getUint8(at);
+      if (tag === 0 && at + 10 <= view.byteLength) {
+        entries.push({
+          kind: "body", body: view.getUint32(at + 1, true), part: view.getUint8(at + 5),
+          x: view.getInt8(at + 6), y: view.getInt8(at + 7), z: view.getInt8(at + 8), s: view.getUint8(at + 9),
+        });
+        at += 10;
+      } else if (tag === 1 && at + 7 <= view.byteLength) {
+        entries.push({ kind: "arena", surface: view.getUint8(at + 1), u: view.getInt16(at + 2, true), v: view.getInt16(at + 4, true), s: view.getUint8(at + 6) });
+        at += 7;
+      } else return null;
+    }
+    return { type: "paint", entries };
+  }
+
   function decodeBinary(data) {
-    if (data.byteLength < HEADER) return null;
+    if (data.byteLength < 1) return null;
     const view = new DataView(data);
     const kind = view.getUint8(0);
+    if (kind === 3) return decodePaint(view);
+    if (data.byteLength < HEADER) return null;
     if (kind !== 1 && kind !== 2) return null;
     const body = view.getUint32(1, true), count = view.getUint32(5, true);
     if (data.byteLength < HEADER + VOXEL * count) return null;

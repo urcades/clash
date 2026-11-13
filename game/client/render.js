@@ -16,6 +16,10 @@
 // (`glow`, 0..1, its strength). `frame.floor` (optional) is a Float32Array of points
 // (x, y, z, ...; metres) drawn as a faint line strip, behind what stands in
 // front of it, with `frame.floorAlpha` (0..1) its opacity.
+// `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
+// small unlit cubes (DROP voxels wide, axis-aligned) at world positions
+// (Float32Array × 3, metres), each one of four dark reds by its shade
+// (Uint8Array, 0..3); one instanced draw, not skinned.
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
 // pass a single matrix as `bones` and a single origin as `rest`; only the
 // matrices given are set, and the others are never read.
@@ -24,6 +28,7 @@ window.Render = (() => {
   const ARENA_HALF = 12, WALL_HEIGHT = 4;
   const BONES = 18;
   const GROW = 1.06; // a highlight cube's size, in voxels
+  const DROP = 0.5; // a blood drop's size, in voxels
 
   const VOXEL_VS = `#version 300 es
 layout(location = 0) in vec3 aCorner;
@@ -124,6 +129,30 @@ uniform vec4 uColor;
 out vec4 outColor;
 void main() {
   outColor = uColor;
+}`;
+
+  // Blood drops: a cube per instance at its world position, one flat dark
+  // red by its shade, the faces told apart by a fixed tint (not lit).
+  const DROP_VS = `#version 300 es
+layout(location = 0) in vec3 aCorner;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aPos;
+layout(location = 3) in float aShade;
+uniform mat4 uViewProj;
+uniform float uSize;
+out vec3 vColor;
+void main() {
+  const vec3 reds[4] = vec3[4](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015));
+  float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
+  vColor = reds[int(clamp(aShade, 0.0, 3.0))] * face;
+  gl_Position = uViewProj * vec4(aPos + aCorner * uSize, 1.0);
+}`;
+  const DROP_FS = `#version 300 es
+precision mediump float;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+  outColor = vec4(vColor, 1.0);
 }`;
 
   const ARENA_VS = `#version 300 es
@@ -261,6 +290,7 @@ void main() {
     // the highlight and the floor line are extras: without them, none is drawn
     const glow = program(gl, VOXEL_VS, GLOW_FS, "highlight", warnOptional);
     const line = program(gl, LINE_VS, LINE_FS, "floor line", warnOptional);
+    const drop = program(gl, DROP_VS, DROP_FS, "blood drop", warnOptional);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -278,6 +308,20 @@ void main() {
     gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.bindVertexArray(null);
+
+    // the drops: the cube, then per instance a position (floats) and a shade (byte)
+    const dropVao = gl.createVertexArray(), dropBuf = gl.createBuffer();
+    gl.bindVertexArray(dropVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    for (const loc of [2, 3]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribDivisor(loc, 1);
+    }
     gl.bindVertexArray(null);
 
     gl.enable(gl.DEPTH_TEST);
@@ -299,6 +343,7 @@ void main() {
       voxel: skinned(voxel),
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
+      drop: drop && { prog: drop, viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
       cubeBuf, cubeCount: cubeData.length / 6,
       bodies: new Map(),
@@ -442,6 +487,23 @@ void main() {
         drawWith(r.glow, b, lit, GROW);
         gl.disable(gl.BLEND);
       }
+    }
+    const drops = frame.drops;
+    if (r.drop && drops && drops.count > 0) {
+      // positions (12 bytes each), then the shades (1 byte each), uploaded every frame
+      const n = drops.count, d = r.drop;
+      if (d.bytes.length < 13 * n) d.bytes = new Uint8Array(13 * Math.max(n, Math.ceil((2 * d.bytes.length) / 13)));
+      d.bytes.set(new Uint8Array(drops.positions.buffer, drops.positions.byteOffset, 12 * n), 0);
+      d.bytes.set(drops.shades.subarray(0, n), 12 * n);
+      gl.useProgram(d.prog);
+      gl.uniformMatrix4fv(d.viewProj, false, viewProj);
+      gl.uniform1f(d.size, r.voxelSize * DROP);
+      gl.bindVertexArray(d.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, d.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, d.bytes.subarray(0, 13 * n), gl.DYNAMIC_DRAW);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 12, 0);
+      gl.vertexAttribPointer(3, 1, gl.UNSIGNED_BYTE, false, 1, 12 * n);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, n);
     }
     if (r.line && frame.floor && frame.floor.length >= 6) {
       gl.useProgram(r.line.prog);

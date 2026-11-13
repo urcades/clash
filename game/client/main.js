@@ -48,11 +48,18 @@
 // the server (`rest`). Walking into a resting piece nudges it; the player
 // and the clone do not pass through each other (Move.blocks).
 //
+// Wounds (the server's `wounds`) bleed drops (Blood) from where they are on
+// the bodies drawn this frame: the clone and the player by their bones, a
+// piece by its drawn bones (so a tumbling piece sprays as it spins, and its
+// drops take the piece's velocity there). Drops land on the floor, a wall or
+// a placed body (its rigid voxels, as the cut finds them); the landings wait
+// in Blood for the painter.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood } = window;
   const PLAYER = 1, CLONE = 2, SWORD = 100; // SWORD: the player's sword, a client-made voxel body
   const WEAPON = "broadsword";
   const NO_HIDE = new Set();
@@ -148,7 +155,8 @@
   // rigid (its voxels for rigid placement, Cut.rigid), exposed (its drawn
   // instances, Voxels.exposed), instance (per voxel of rigid, its instance
   // there, −1 when not drawn on the surface, so the preview's voxels can be
-  // highlighted), shown and shownCount (the highlight last uploaded:
+  // highlighted), voxels (the voxels of rigid, in its order: what a drop
+  // lands on), shown and shownCount (the highlight last uploaded:
   // instance indices, so an unchanged one is not sent again), placed (this
   // frame), centre and radius (its bounding sphere where placed), top (its
   // highest point) }; remade when its set changes.
@@ -164,6 +172,8 @@
   let rig = null, skin = null, rest = null, head = -1, firstPersonHide = new Set();
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
+  const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
+  const bloodKnobs = Blood.knobs(); // `blood.*` tuning values, in natural units
   // Rest-pose part origins in body space (`Voxels.origins`), known once both
   // `scale` and `anatomy` have come; null if the pivots are off the grid, in
   // which case each part is drawn on its own. Bodies wait for it.
@@ -251,6 +261,9 @@
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
       sweepSets(now);
     },
+    wounds(msg) {
+      Blood.wounds(blood, msg.wounds, performance.now());
+    },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
       if (mine) setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
@@ -288,6 +301,7 @@
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
         else if (key === "strike.charge_ms") charging.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
+        else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
       }
       Panel.update(panel, msg.values);
     },
@@ -315,6 +329,7 @@
       if (cut) cut.pending = false;
       clearCloneCaps();
       Pieces.disconnected(pieces);
+      Blood.disconnected(blood);
     },
   };
   // The cut a reply for swing number `id` applies to, or null when that
@@ -555,6 +570,38 @@
     return out;
   }
 
+  // Where wound `w` is this frame ({ p, d, v }, see Blood.emit), or null
+  // when its body is not drawn. `posed` is the player's, as in cutFrame.
+  function placeWound(w, posed, metres) {
+    let bones = null, sim = null;
+    if (w.body === CLONE) bones = sets.has(CLONE) ? cloneBones : null;
+    else if (w.body === PLAYER) bones = sets.has(PLAYER) && posed ? posed.bones : null;
+    else if (w.body >= Pieces.FIRST_LOOSE) {
+      const rec = pieces.pieces.get(w.body);
+      if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
+    }
+    if (!bones || !skin) return null;
+    const at = Blood.woundPoint(w, bones, Cut.boneOf(w.part, w.cell[1], skin), metres);
+    if (!at) return null;
+    // a moving piece's velocity at the wound: linear + angular × r
+    at.v = [0, 0, 0];
+    if (sim && !sim.asleep) {
+      const r = [at.p[0] - sim.c[0], at.p[1] - sim.c[1], at.p[2] - sim.c[2]], o = sim.w;
+      at.v = [sim.v[0] + o[1] * r[2] - o[2] * r[1], sim.v[1] + o[2] * r[0] - o[0] * r[2], sim.v[2] + o[0] * r[1] - o[1] * r[0]];
+    }
+    return at;
+  }
+
+  // This frame's blood: the drops in the air move on and land (on the
+  // floor, the walls and the bodies placed this frame), then the wounds
+  // bleed new ones.
+  function bloodFrame(dt, now, posed) {
+    const metres = (voxelMm || 25) / 1000;
+    const bodies = placedBodies().map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels }));
+    Blood.step(blood, dt, Blood.hitter(bodies, metres));
+    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
+  }
+
   // Places a cuttable body with `bones` (Cut.place) and finds its bounding
   // sphere and top.
   function placeBody(v, bones) {
@@ -784,6 +831,7 @@
       flinch = null;
       clearCloneCaps();
       for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all
+      Blood.clear(blood); // and every wound
     }
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click
@@ -798,7 +846,7 @@
           const exposed = Voxels.exposed(set, origins, skin);
           if (rigid) {
             cuttable.set(id, {
-              id, rigid, exposed, instance: instanceMap(set, exposed), shown: null, shownCount: 0, stale: true,
+              id, rigid, exposed, instance: instanceMap(set, exposed), voxels: Array.from(set.voxels.values()), shown: null, shownCount: 0, stale: true,
               placed: false, centre: [0, 0, 0], radius: 0, top: 0,
             });
           }
@@ -890,6 +938,7 @@
         if (v) placeBody(v, bones);
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
+      bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
     }
     if (cut) cutFrame(now, posed);
     aimFrame(now, posed);
@@ -898,7 +947,7 @@
     const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100), viewM = view(eye);
     const reach = !!aim.contact;
     Render.draw(renderer, {
-      view: viewM, proj, bodies,
+      view: viewM, proj, bodies, drops: Blood.drops(blood),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35,
     });

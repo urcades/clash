@@ -411,6 +411,6 @@ window.Cut = (() => {
 
   return {
     JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, reach, touches, firstTouch, preview, pathDistance, nearby, replies, sent, answered, refused, forget, stopAt,
-    request, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean,
+    request, boneOf, rigid, place, point, pending, hold, release, flush, free, freed, drop, flinch, lean,
   };
 })();
