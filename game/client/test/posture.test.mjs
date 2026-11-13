@@ -259,7 +259,7 @@ test("a_reload_starts_in_the_stored_posture_without_a_stumble", () => {
   assert.equal(s.posture.u, 1);
   const next = Motion.angles(rig, s, Rig.zero(rig));
   for (const key in rig.joints) assert.deepEqual(Array.from(next[key]), Array.from(first[key]), key);
-  assert.equal(next.lift, first.lift);
+  assert.ok(Math.abs(next.lift - first.lift) < 1e-6, `lift ${next.lift} vs ${first.lift}`);
   // and what it tells the server is what it was told
   assert.equal(Clone.report(cs, 1e6), null);
   // a kneeling one, likewise
@@ -276,19 +276,21 @@ test("the_stance_sent_carries_the_lying_tilt", () => {
   Clone.restore(cs, null);
   const s = state(0, 0, WHOLE, { dead: true, fall: "left", pos: cs.pos, yaw: cs.yaw });
   let last = Motion.angles(rig, s, Rig.zero(rig));
-  let now = 0, sentLine = null;
+  let now = 0, sentLine = null, firstLine = null;
   cs.posture = 4;
   for (let f = 0; f < 120; f++) {
     now += 1000 / 60;
     Motion.posture(rig, s, 4, 1 / 60, last);
     last = Motion.angles(rig, s, Rig.zero(rig));
     const r = Motion.root(s, last);
-    // as main does: the settled tilt is kept
-    if (s.posture.u >= 1) { cs.pitch = r.pitch; cs.roll = r.roll; }
+    // as main does: the tilt it is settling into is kept
+    cs.pitch = s.posture.pitch; cs.roll = s.posture.roll;
     cs.still += 1 / 60;
     const l = Clone.report(cs, now);
-    if (l) { Clone.sent(cs, l, now); sentLine = l; }
+    if (l) { Clone.sent(cs, l, now); sentLine = l; firstLine = firstLine || l; }
   }
+  // the first, sent on the change itself, already says how it will lie
+  assert.ok(Math.abs(Number(firstLine.split(" ")[7])) > 1000, `first stance: ${firstLine}`);
   const w = sentLine.split(" ").map(Number);
   assert.equal(w[8], 4);
   const r = Motion.root(s, last);
@@ -314,4 +316,73 @@ test("standing_is_unchanged", () => {
     assert.equal(b.lift, a.lift);
     assert.ok(!b.pitch && !b.roll);
   }
+});
+
+test("posing_a_posture_is_cheap", () => {
+  // printed, not asserted: the cost per frame of Motion.angles for a body
+  // sitting on two hands (the dearest posture), moving and still
+  const rigid = body(thighCut("left"));
+  const s = state(2, 0, rigid);
+  const a = Rig.zero(rig);
+  const frame = (moving) => {
+    if (moving) { s.stride += 0.3 / 60; s.speed = 0.3; } else s.speed = 0;
+    Motion.posture(rig, s, 2, 1 / 60, a);
+    Motion.angles(rig, s, a);
+  };
+  for (let i = 0; i < 120; i++) frame(true); // warm
+  let t = performance.now();
+  for (let i = 0; i < 600; i++) frame(true);
+  const moving = (performance.now() - t) / 600;
+  for (let i = 0; i < 120; i++) frame(false); // the steps' lift fades
+  t = performance.now();
+  for (let i = 0; i < 600; i++) frame(false);
+  const still = (performance.now() - t) / 600;
+  // the standing pose alone, for comparison (what every frame pays anyway)
+  const st = { ...s, posture: null };
+  t = performance.now();
+  for (let i = 0; i < 600; i++) Motion.angles(rig, st, a);
+  const standing = (performance.now() - t) / 600;
+  console.log(`posture timing: sitting, moving ${moving.toFixed(3)} ms/frame, still ${still.toFixed(3)} ms/frame; standing pose alone ${standing.toFixed(3)} ms`);
+  assert.ok(moving < 5, `${moving} ms`);
+});
+
+test("a_blow_does_not_sink_a_body_in_any_posture", () => {
+  const cases = [
+    [1, 0, body(shinCut("left"))], [1, 1, body(shinCut("right"))], [2, 0, body(thighCut("left"))],
+    [3, 0, body((v) => shinCut("left")(v) || shinCut("right")(v))], [4, 0, WHOLE],
+  ];
+  const holding = Net.decode("holds\n2 1 broadsword").holds;
+  for (const [which, lame, rigid] of cases) {
+    for (const fall of ["forward", "back", "left", "right"]) {
+      for (const travel of [[0, 0, -1], [0, 0, 1], [1, 0, 0], [-1, 0, 0]]) {
+        const s = state(which, lame, rigid, { fall, dead: which === 4, yaw: 0 });
+        const f = Cut.flinch(1e9, travel, s.yaw, 5000); // the largest flinch, at its height
+        const a = Motion.angles(rig, s, Rig.zero(rig));
+        Clone.finish(rig, s, a, which === 4 ? new Map() : holding, f, 5000);
+        const p = placed(s, a, rigid);
+        assert.ok(p.lo >= -0.015, `posture ${which} (${fall}), blow along ${travel}: ${(p.lo * 1000).toFixed(0)} mm under the floor`);
+      }
+    }
+  }
+});
+
+test("a_lying_body_that_loses_a_part_settles_over_a_moment", () => {
+  // crumpled forward on its head; the head is cut off and it comes down
+  const s = state(4, 0, WHOLE, { fall: "forward", dead: true });
+  let a = Rig.zero(rig);
+  for (let i = 0; i < 5; i++) { Motion.posture(rig, s, 4, 1 / 60, a); a = Motion.angles(rig, s, Rig.zero(rig)); }
+  const before = a.lift;
+  const headless = body((v) => v.part === ids.indexOf("head"));
+  s.hull = Motion.hull(rig, headless, HALF);
+  const lifts = [];
+  for (let i = 0; i < 30; i++) {
+    Motion.posture(rig, s, 4, 1 / 60, a);
+    a = Motion.angles(rig, s, Rig.zero(rig));
+    lifts.push(a.lift);
+    assert.ok(placed(s, a, headless).lo >= -0.015, `frame ${i}: under the floor`);
+  }
+  const end = lifts[lifts.length - 1], drop = before - end;
+  assert.ok(drop > 0.01, `it came down ${(drop * 1000).toFixed(0)} mm`);
+  assert.ok(before - lifts[0] < 0.5 * drop, `not in one frame (${((before - lifts[0]) * 1000).toFixed(0)} of ${(drop * 1000).toFixed(0)} mm)`);
+  assert.ok(Math.abs(lifts[17] - end) < 0.002, "settled within 0.3 s");
 });

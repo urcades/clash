@@ -52,9 +52,23 @@ window.Clone = (() => {
   // carrying the sword while `holds` says it holds one (Attack.apply with no
   // swing: the carried pose), in place; returns `angles`. Not while it is
   // dragging itself or crumpled (`posture` 3, 4, or going to one), when the
-  // arm is left to its posture (and the sword is not drawn: `carries`).
+  // arm is left to its posture; the sword stays in that hand, drawn, for
+  // as long as `holds` says so.
   const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
   const arm = (rig, angles, holds, t, posture) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t) : angles);
+
+  // The clone's angle set after Motion.angles, finished in place for the
+  // pose state `s`: its sword arm (`arm`), the flinch of the last blow
+  // (Cut.lean; not while it lies or is going to: a body on the floor does
+  // not flinch upright), held to the limits, and its root raised so that
+  // nothing is under the floor (Motion.floor). Returns `angles`.
+  function finish(rig, s, angles, holds, flinch, t) {
+    const to = s.posture ? s.posture.to : STANDING;
+    arm(rig, angles, holds, t, to);
+    if (to < DRAGGING) window.Cut.lean(flinch, t, angles);
+    window.Rig.clamp(rig, angles);
+    return window.Motion.floor(rig, s, angles);
+  }
 
   // What the clone holds as shown (`shown`, Net's holds map) and a `holds`
   // frame waiting for a running cut's reveal (`waiting`): a sword a strike
@@ -126,9 +140,9 @@ window.Clone = (() => {
     }
     const moved = Math.hypot(mx, mz);
     s.speed = dt > 0 ? moved / dt : 0;
-    // held by a wall or a corner, it is no faster than it moved: it eases
-    // away once free, not off at full speed
-    if (v0 > 0 && dt > 0) s.v = Math.min(v0, s.speed);
+    // held fast (in a corner) it banks no speed: it eases away once free,
+    // not off at full speed (sliding along a wall it keeps its pace)
+    if (v0 > 0 && dt > 0 && moved < 1e-4 * v0 * dt) s.v = 0;
     s.stride += moved;
     if (moved > 1e-9) {
       const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
@@ -264,7 +278,7 @@ window.Clone = (() => {
   });
 
   return {
-    weapon, carries, arm, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
+    weapon, carries, arm, finish, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
     HOME, SPEEDS, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };
 })();

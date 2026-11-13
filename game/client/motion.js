@@ -694,13 +694,17 @@ window.Motion = (() => {
   const STRIDES = [0, 0.18, 0.12, 0.25]; // metres a support moves per step, by posture
   const SWING_UP = { knee: 0.04, foot: 0.06, hand: 0.06 }; // metres a stepping support lifts
   const SHIN_RISE = 15; // degrees: a shin on the floor behind its knee rises this much toward the foot
+  const SETTLE_LIFT_S = 0.07; // seconds: a lying body's height follows a lost part (about 0.2 s to settle)
   const GO_RATE = 3; // per second: the steps' lift fades in and out as the body starts and stops
   const FALLS = { forward: 0, back: 1, left: 2, right: 3 };
   const HULL_DIRS = [];
-  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) if (x || y || z) HULL_DIRS.push([x, y, z]);
+  // every direction of whole steps up to 2 each way (98), so a flat cut
+  // face turned any way still has a point near its lowest corner
+  const gcd = (p, q) => (q ? gcd(q, p % q) : Math.abs(p));
+  for (let x = -2; x <= 2; x++) for (let y = -2; y <= 2; y++) for (let z = -2; z <= 2; z++) if ((x || y || z) && gcd(gcd(x, y), z) === 1) HULL_DIRS.push([x, y, z]);
 
   // A few points per bone that stand for its voxels' extent (the extreme
-  // voxel along each of 26 directions, by its lower corner), from a body
+  // voxel along each of 98 directions, by its lower corner), from a body
   // as Cut.rigid gives it ({ count, bone, local }); `half` is half a voxel
   // (metres). { bone: Uint16Array, local: Float32Array (3 per point) }.
   function hull(rig, body, half) {
@@ -719,9 +723,10 @@ window.Motion = (() => {
     best.forEach((row, b) => {
       const seen = new Set();
       row.forEach((r, k) => {
-        if (r.i < 0 || seen.has(r.i * 32 + k)) return;
-        seen.add(r.i * 32 + k);
-        const u = HULL_DIRS[k];
+        // (one point per voxel corner: a voxel extreme several ways may give the same corner)
+        const u = HULL_DIRS[k], corner = r.i * 27 + (Math.sign(u[0]) + 1) * 9 + (Math.sign(u[1]) + 1) * 3 + (Math.sign(u[2]) + 1);
+        if (r.i < 0 || seen.has(corner)) return;
+        seen.add(corner);
         bone.push(b);
         for (let c = 0; c < 3; c++) local.push(body.local[3 * r.i + c] + Math.sign(u[c]) * (half || 0));
       });
@@ -755,6 +760,7 @@ window.Motion = (() => {
     }
     dt = Math.max(0, Number(dt) || 0);
     p.u = Math.min(1, p.u + dt / STUMBLE_S);
+    p.dt = dt;
     p.go = toward(p.go, (Number(s.speed) || 0) > 0.02 ? 1 : 0, GO_RATE * dt);
     return p;
   }
@@ -822,12 +828,16 @@ window.Motion = (() => {
       side[s] = {
         leg: bi(n.leg), shin: bi(n.shin), foot: bi(n.foot), arm: bi(n.arm), forearm: bi(n.forearm), hand: bi(n.hand), fingers: bi(n.fingers),
         c1: la ? la.pivot.slice() : null, c2: hd ? hd.pivot.slice() : null, armParent: ua ? ua.parent : -1,
+        fpiv: (rig.parts[pi(n.fingers)] || { pivot: [0, 0, 0] }).pivot.slice(),
       };
     }
     const legBones = (s) => [side[s].leg, side[s].shin, side[s].foot];
     const armBones = (s) => [side[s].arm, side[s].forearm, side[s].hand, side[s].fingers];
+    const arms = new Set([...armBones("left"), ...armBones("right")]), trunk = new Set();
+    for (let b = 0; b < rig.bones.length; b++) if (!arms.has(b)) trunk.add(b);
     return (L.post = {
-      side, legBones, armBones, hips: pi("hips"), gm: new Float32Array(16 * rig.bones.length),
+      side, legBones, armBones, legSet: { left: new Set(legBones("left")), right: new Set(legBones("right")) }, trunk,
+      hips: pi("hips"), gm: new Float32Array(16 * rig.bones.length),
       target: window.Rig.zero(rig), from: window.Rig.zero(rig), joints: jointHull(rig),
       ROOT: { pos: [0, 0, 0], yaw: -Math.PI, pitch: 0, roll: 0 },
     });
@@ -902,8 +912,21 @@ window.Motion = (() => {
   // The pose of posture `which` (1..4) for state s, into `a` (with lift,
   // pitch and roll): unclamped by design, inside the limits as made.
   const STEP = { o: 0, up: 0 };
-  function posturePose(rig, L, s, which, fall, a) {
+  // posturePose, kept on the posture record per slot and given again while
+  // nothing it depends on has changed (a body at rest costs nothing)
+  function posturePose(rig, L, s, which, fall, a, slot) {
+    const rec = s.posture, tr = s.travel || AHEAD, hands = s.hands || [true, true];
+    const key = [which, fall | 0, s.lame | 0, !!hands[0], !!hands[1], Number(s.stride) || 0, rec ? rec.go : 0, tr[0], tr[1]];
+    const memo = rec && (rec.memo || (rec.memo = {}));
+    const m = memo && memo[slot];
+    if (m && m.hull === s.hull && m.key.every((v, i) => v === key[i])) return copyPose(rig, m.pose, a);
+    buildPose(rig, L, s, which, fall, a);
+    if (memo) memo[slot] = { key, hull: s.hull, pose: copyPose(rig, a, m && m.pose) };
+    return a;
+  }
+  function buildPose(rig, L, s, which, fall, a) {
     const P = postureCache(rig, L), h = s.hull || P.joints, rec = s.posture;
+    const handMemo = rec ? rec.hands || (rec.hands = {}) : {};
     reset(rig, a);
     a.lift = 0;
     const m = (s.lame | 0) === 1 ? 1 : 0, M = SIDES[m], G = SIDES[1 - m], sm = m === 0 ? 1 : -1;
@@ -956,7 +979,7 @@ window.Motion = (() => {
       aimThigh(L, P.gm, P, M, [kdx, -Math.sqrt(Math.max(0.01, l1 * l1 - kdx * kdx - kdz * kdz)), kdz], a);
       put(a, N[M].knee, 0, Math.min(138, at2(a, N[M].leg, FLEX) - pitch * RAD + 90 + SHIN_RISE)); put(a, N[M].foot, ANKLE_PITCH, DOWN_FOOT);
       groundBones(rig, P, a, pitch, roll);
-      a.lift = -lowest(h, P.gm, new Set(P.legBones(M))) + SWING_UP.knee * kn.up;
+      a.lift = -lowest(h, P.gm, P.legSet[M]) + SWING_UP.knee * kn.up;
       groundBones(rig, P, a, pitch, roll);
       // the planted foot: flat, its ankle a thigh's length ahead of the hip
       const g = L.geo[G], T = [hipG[0] - g.out * 0.04 + ft.dx, g.ankle[1] + SWING_UP.foot * ft.up, hipG[2] + 0.4 + ft.dz];
@@ -974,12 +997,12 @@ window.Motion = (() => {
       // the shin kept at one slope behind (rising SHIN_RISE), however the thigh swings
       put(a, N[G].knee, 0, Math.min(138, at2(a, N[G].leg, FLEX) - pitch * RAD + 90 + SHIN_RISE)); put(a, N[G].foot, ANKLE_PITCH, DOWN_FOOT);
       groundBones(rig, P, a, pitch, roll);
-      a.lift = -lowest(h, P.gm, new Set(P.legBones(G))) + SWING_UP.knee * kn.up;
+      a.lift = -lowest(h, P.gm, P.legSet[G]) + SWING_UP.knee * kn.up;
       let i = 1;
       SIDES.forEach((side, k) => {
         if (!hands[k]) { hangArm(side, 30); put(a, N[side].forearm, 0, 110); return; } // folded, clear of the floor
         const st = at(i++, n);
-        handTo(rig, L, P, h, side, pitch, roll, [0.05, 0.03], st, a, [side === "left" ? 0.5 : -0.5, 0, -1], [0, -1, 0]);
+        handTo(rig, L, P, h, side, pitch, roll, [0.05, 0.03], st, a, [side === "left" ? 0.5 : -0.5, 0, -1], [0, -1, 0], handMemo);
       });
     } else {
       // dragging: lying forward, the hands reaching ahead
@@ -988,14 +1011,12 @@ window.Motion = (() => {
       put(a, "torso", BEND, -10);
       const n = (hands[0] ? 1 : 0) + (hands[1] ? 1 : 0);
       groundBones(rig, P, a, pitch, roll);
-      const arms = new Set([...P.armBones("left"), ...P.armBones("right")]);
-      const rest = new Set(); for (let b = 0; b < rig.bones.length; b++) if (!arms.has(b)) rest.add(b);
-      a.lift = -lowest(h, P.gm, rest);
+      a.lift = -lowest(h, P.gm, P.trunk);
       let i = 0;
       SIDES.forEach((side, k) => {
         if (!hands[k]) { hangArm(side, 0); return; }
         const st = at(i++, Math.max(1, n));
-        handTo(rig, L, P, h, side, pitch, roll, [0.1, 0.36], st, a, [side === "left" ? 1 : -1, 1, 0], [0, -1, 1]);
+        handTo(rig, L, P, h, side, pitch, roll, [0.1, 0.36], st, a, [side === "left" ? 1 : -1, 1, 0], [0, -1, 1], handMemo);
       });
     }
     a.pitch = pitch; a.roll = roll;
@@ -1014,36 +1035,81 @@ window.Motion = (() => {
   // (metres) from the shoulder's ground place, plus the step `st`; lowered
   // until the hand's lowest point is on the floor (or `up` above it), the
   // hand pointing along handDir (ground) as far as the wrist allows.
-  function handTo(rig, L, P, h, side, pitch, roll, off, st, a, poleG, handDir) {
+  function handTo(rig, L, P, h, side, pitch, roll, off, st, a, poleG, handDir, memo) {
     const ps = P.side[side];
     if (!ps.c1 || ps.armParent < 0) return;
     const n = N[side], out = side === "left" ? 1 : -1;
-    const handBones = new Set([ps.hand, ps.fingers]);
     put(a, n.fingers, 0, 30);
     // the wrist placed so the hand's lowest point is at `up` over the
-    // support's place: its height found by halving (the hand turns as the
-    // elbow straightens, so its lowest point does not follow the wrist one
-    // for one), then the wrist moved across by what that point missed by
-    const up = SWING_UP.hand * st.up, at = [0, 0, 0];
-    const S = pos3(groundBones(rig, P, a, pitch, roll), ps.arm);
-    const want = [S[0] + out * off[0] + st.dx, S[2] + off[1] + st.dz], T = [want[0], 0, want[1]];
+    // support's place: its height by the secant method from last frame's
+    // (halving if that fails: the hand turns as the elbow straightens, so
+    // its lowest point does not follow the wrist one for one), then the
+    // wrist moved across by what that point missed by. The arm's parent
+    // does not move with the arm, so its frame is taken once and the hand
+    // is followed by its own two bones, not the whole rig.
+    const up = SWING_UP.hand * st.up;
+    const gm = groundBones(rig, P, a, pitch, roll);
+    const Rp = rot3(gm, ps.armParent), S = pos3(gm, ps.arm);
+    const wx = S[0] + out * off[0] + st.dx, wz = S[2] + off[1] + st.dz;
+    const byBone = hullByBone(h, rig), hp = byBone[ps.hand] || NONE, fp = byBone[ps.fingers] || NONE;
+    const Rk = Ik.rotation(L.joint[n.fingers], a[n.fingers]), fpiv = ps.fpiv;
+    const m = memo[side] || (memo[side] = { y: 0.12, cx: 0, cz: 0, ok: false });
+    const T = [wx + m.cx, m.y, wz + m.cz], at = HAND_AT;
     const place = (y) => {
-      const gm = groundBones(rig, P, a, pitch, roll);
       T[1] = y;
       const Rf = limb(L, gm, ps.armParent, n.arm, n.forearm, ps.c1, ps.c2, S, T, poleG, [0, 0, -1], a);
-      // the hand along handDir, as far as the wrist allows
       Ik.aim(L.joint[n.hand], [0, -1, 0], Ik.tapply(Rf, handDir), a[n.hand]);
-      return lowest(h, groundBones(rig, P, a, pitch, roll), handBones, at) - up;
+      // the wrist, the hand's and the fingers' frames, and their lowest point
+      const R1 = Ik.mul(Rp, Ik.rotation(L.joint[n.arm], a[n.arm])), e = Ik.apply(R1, ps.c1), w = Ik.apply(Rf, ps.c2);
+      const W = [S[0] + e[0] + w[0], S[1] + e[1] + w[1], S[2] + e[2] + w[2]];
+      const Rh = Ik.mul(Rf, Ik.rotation(L.joint[n.hand], a[n.hand])), f = Ik.apply(Rh, fpiv), Rfi = Ik.mul(Rh, Rk);
+      let lo = Infinity;
+      lo = lowestOf(h, hp, Rh, W[0], W[1], W[2], lo, at);
+      lo = lowestOf(h, fp, Rfi, W[0] + f[0], W[1] + f[1], W[2] + f[2], lo, at);
+      return lo - up;
     };
-    for (let pass = 0; pass < 3; pass++) {
+    const solve = () => {
+      // secant from where it was, then halving if that does not settle
+      let y0 = T[1], f0 = place(y0);
+      if (Math.abs(f0) < HAND_TOL) return;
+      let y1 = y0 - f0, f1 = place(y1);
+      for (let i = 0; i < 6 && Math.abs(f1) >= HAND_TOL; i++) {
+        const d = f1 - f0;
+        if (!(Math.abs(d) > 1e-9)) break;
+        const y2 = y1 - (f1 * (y1 - y0)) / d;
+        y0 = y1; f0 = f1; y1 = Math.max(-0.1, Math.min(0.4, y2)); f1 = place(y1);
+      }
+      if (Math.abs(f1) < HAND_TOL) return;
       let lo = -0.1, hi = 0.4;
-      for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (place(mid) > 0) hi = mid; else lo = mid; }
+      for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (place(mid) > 0) hi = mid; else lo = mid; }
       place(hi);
-      T[0] += want[0] - at[0]; T[2] += want[1] - at[2];
+    };
+    for (let pass = 0; pass < 4; pass++) {
+      solve();
+      const ex = wx - at[0], ez = wz - at[2];
+      if (Math.hypot(ex, ez) < 0.001) break;
+      T[0] += ex; T[2] += ez;
+      if (pass === 3) solve();
     }
-    let lo = -0.1, hi = 0.4;
-    for (let i = 0; i < 12; i++) { const mid = (lo + hi) / 2; if (place(mid) > 0) hi = mid; else lo = mid; }
-    place(hi);
+    m.y = T[1]; m.cx = T[0] - wx; m.cz = T[2] - wz;
+  }
+  const HAND_TOL = 0.0005, HAND_AT = [0, 0, 0], NONE = [];
+  // The hull's point indices by bone (made once per hull).
+  function hullByBone(h, rig) {
+    if (h.byBone) return h.byBone;
+    const out = rig.bones.map(() => []);
+    for (let i = 0; i < h.bone.length; i++) if (out[h.bone[i]]) out[h.bone[i]].push(i);
+    return (h.byBone = out);
+  }
+  // The lowest of hull points `idx` in a frame R (3×3) at (x, y, z), below
+  // `lo`; the point into `at`.
+  function lowestOf(h, idx, R, x, y, z, lo, at) {
+    for (let j = 0; j < idx.length; j++) {
+      const i = idx[j], px = h.local[3 * i], py = h.local[3 * i + 1], pz = h.local[3 * i + 2];
+      const wy = y + R[1] * px + R[4] * py + R[7] * pz;
+      if (wy < lo) { lo = wy; at[0] = x + R[0] * px + R[3] * py + R[6] * pz; at[1] = wy; at[2] = z + R[2] * px + R[5] * py + R[8] * pz; }
+    }
+    return lo;
   }
 
   // The posture layer on `a` (the standing pose for s, as made): the pose
@@ -1052,11 +1118,12 @@ window.Motion = (() => {
   function postured(rig, L, s, a) {
     const P = postureCache(rig, L), p = s.posture, h = s.hull || P.joints;
     const e = smoothstep(0, 1, p.u);
-    const tgt = p.to === 0 ? null : posturePose(rig, L, s, p.to, p.fall, P.target);
+    const tgt = p.to === 0 ? null : posturePose(rig, L, s, p.to, p.fall, P.target, "to");
     let from = p.snap;
-    if (!from) from = p.from === 0 ? copyPose(rig, a, P.from) : posturePose(rig, L, s, p.from, p.fall, P.from);
+    if (!from) from = p.from === 0 ? copyPose(rig, a, P.from) : posturePose(rig, L, s, p.from, p.fall, P.from, "from");
     const T = tgt || a;
     const tp = (tgt && tgt.pitch) || 0, troll = (tgt && tgt.roll) || 0;
+    p.pitch = tp; p.roll = troll; // the tilt it is settling into (what the stance keeps)
     for (const key in rig.joints) {
       const v = a[key], f = from[key], t = T[key];
       for (let k = 0; k < v.length; k++) v[k] = lerp(f[k], t[k], e);
@@ -1076,10 +1143,26 @@ window.Motion = (() => {
         a.head[k] = lerp(from.head[k], want, e);
       }
     }
-    // never under the floor
-    groundBones(rig, P, a, a.pitch, a.roll);
+    // lying still, a body that loses a part settles to its new height over
+    // a moment, not at once
+    if (p.to === 4 && p.u >= 1 && p.shownLift !== undefined) a.lift = p.shownLift + (a.lift - p.shownLift) * Math.min(1, (p.dt || 0) / SETTLE_LIFT_S);
+    floorIt(rig, P, h, a);
+    p.shownLift = p.to === 4 && p.u >= 1 ? a.lift : undefined;
+    return a;
+  }
+  // The root raised just enough that nothing of the body is under the floor.
+  function floorIt(rig, P, h, a) {
+    groundBones(rig, P, a, a.pitch || 0, a.roll || 0);
     a.lift = Math.max(a.lift, a.lift - lowest(h, P.gm, null));
     return a;
+  }
+  // The same for an angle set changed after Motion.angles (a carried
+  // sword, a flinch) of a body in a posture; standing, it is left alone.
+  function floor(rig, s, a) {
+    const p = s.posture;
+    if (!p || (p.to === 0 && p.u >= 1)) return a;
+    const L = cache(rig), P = postureCache(rig, L);
+    return floorIt(rig, P, s.hull || P.joints, a);
   }
 
   // Joint angles for state `s`, clamped, into `out` (or a new angle set).
@@ -1284,6 +1367,6 @@ window.Motion = (() => {
 
   return {
     angles, feet: walker, step, demo, eyeBob, cycle, gait: gaitOnly, crouch,
-    posture, settle, root, hull, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
+    posture, settle, root, hull, floor, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
   };
 })();

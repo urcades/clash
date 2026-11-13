@@ -452,6 +452,26 @@ test("a_dragging_or_crumpled_clone_never_carries_the_sword", () => {
   assert.equal(Clone.carries(HOLDING, Clone.KNEELING), true);
 });
 
+test("it_slides_along_a_wall_at_a_steady_pace_at_any_frame_rate", () => {
+  // at the +x wall, the player 1.2 m off at 30°, 45° and 60° from the
+  // wall's normal: it slides along the wall at its speed's share that way
+  const most = { 30: 0.7, 45: 1.0, 60: 1.2 };
+  for (const deg of [30, 45, 60]) {
+    const th = (deg * Math.PI) / 180, got = [];
+    for (const hz of [60, 144]) {
+      const c = known();
+      c.pos[0] = 11.4; c.pos[2] = 0;
+      for (let i = 0; i < hz * 1.5; i++) {
+        Clone.step(c, 1 / hz, [c.pos[0] - 1.2 * Math.cos(th), 0, c.pos[2] - 1.2 * Math.sin(th)], 0, KNOBS);
+      }
+      got.push(c.speed);
+    }
+    assert.ok(Math.abs(got[0] - got[1]) <= 0.1 * Math.max(...got), `${deg}°: ${got.map((v) => v.toFixed(2)).join(" vs ")} m/s at 60 and 144 Hz`);
+    assert.ok(Math.min(...got) >= most[deg], `${deg}°: ${got.map((v) => v.toFixed(2)).join(", ")} m/s`);
+    console.log(`wall slide ${deg}°: ${got.map((v) => v.toFixed(2)).join(" m/s (60 Hz), ")} m/s (144 Hz)`);
+  }
+});
+
 test("cornered_it_does_not_bank_speed", () => {
   // held in a corner with the player close, then the player moves round:
   // it eases away instead of leaving at full speed

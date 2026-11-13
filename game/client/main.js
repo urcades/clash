@@ -1109,8 +1109,6 @@
         clonePose.stride = cloneState.stride;
         clonePose.travel[0] = moved.travel[0];
         clonePose.travel[1] = moved.travel[1];
-        const told = Clone.report(cloneState, now);
-        if (told && net && net.send(told)) Clone.sent(cloneState, told, now);
         if (!input.panel && input.held.has("KeyJ")) {
           demoT += dt;
           // the demo's angles stand in for the clone's own (a strike sends them)
@@ -1134,15 +1132,19 @@
           // its posture, blending (the stumble) from the pose last drawn
           Motion.posture(rig, clonePose, posture, dt, cloneAngles);
           Motion.angles(rig, clonePose, cloneAngles);
-          Clone.arm(rig, cloneAngles, holds, now, clonePose.posture.to); // the sword carried as the player carries it
-          Cut.lean(flinch, now, cloneAngles);
+          // the sword carried as the player carries it, the last blow's
+          // flinch, the root kept off the floor
+          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now);
         }
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);
-        if (clonePose.posture.u >= 1) {
-          cloneState.pitch = cloneRoot.pitch; // the settled tilt is what the stance keeps
-          cloneState.roll = cloneRoot.roll;
-        }
+        // the stance keeps the tilt of the posture it is settling into (so
+        // a reload during the fall comes back lying the way it fell)
+        const cp = clonePose.posture;
+        cloneState.pitch = cp.to === 0 ? 0 : cp.pitch || 0;
+        cloneState.roll = cp.to === 0 ? 0 : cp.roll || 0;
+        const told = Clone.report(cloneState, now);
+        if (told && net && net.send(told)) Clone.sent(cloneState, told, now);
         cloneBones = Rig.matrices(rig, cloneRoot, Rig.clamp(rig, cloneAngles), cloneBones || undefined);
         if (head >= 0) {
           cloneHead = cloneHead || [0, 0, 0];
@@ -1157,7 +1159,7 @@
         // its sword in its right hand, drawn while the server says it holds it
         const weapon = arms.weapons[WEAPON];
         cloneSwordAt = weapon ? Attack.swordMatrix(rig, cloneBones, weapon, (voxelMm || 25) / 1000, cloneSwordBones) : null;
-        if (cloneSwordAt && Clone.carries(holds, clonePose.posture.to)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
+        if (cloneSwordAt && Clone.weapon(holds)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
       } else cloneSwordAt = null;
     }
     if (rig) {
