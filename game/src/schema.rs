@@ -243,6 +243,10 @@ fn is_organ(t: Tissue) -> bool {
 /// with the intact count (absent at zero, which is then simply nothing
 /// added), and capabilities count their conditions that hold rather
 /// than trusting that each condition has a row.
+///
+/// Loose bodies (ids from `FIRST_PIECE`) have no capabilities: their
+/// intact counts are left out, so with no spawn counts and no signal they
+/// have no rows here at all.
 fn declare_caps(b: &mut ArenaBuilder) {
     // bone_ok: Σ(1000·intact − BONE_KEEP_PM·baseline) ≥ 0, per part
     // with bone at spawn.
@@ -253,7 +257,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| -BONE_KEEP_PM * i64::from(*n));
     let bone_left = b
         .intact
-        .filter(|k, _| k.2 == Tissue::Bone)
+        .filter(|k, _| k.2 == Tissue::Bone && k.0 < FIRST_PIECE)
         .key_by_with(|k, _| (k.0, k.1))
         .map(|n| 1000 * n);
     b.bone_ok
@@ -279,7 +283,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|_| 0i64);
     let organ_left = b
         .intact
-        .filter(|k, _| is_organ(k.2))
+        .filter(|k, _| is_organ(k.2) && k.0 < FIRST_PIECE)
         .key_by_with(|k, _| (k.0, k.2))
         .map(|n| *n);
     b.organs.define(&organ_spawned.concat(&organ_left).sum());
@@ -292,7 +296,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| -BRAIN_KEEP_PM * i64::from(*n));
     let brain_left = b
         .intact
-        .filter(|k, _| k.2 == Tissue::Brain)
+        .filter(|k, _| k.2 == Tissue::Brain && k.0 < FIRST_PIECE)
         .key_by_with(|k, _| k.0)
         .map(|n| 1000 * n);
     b.brain_half
@@ -328,7 +332,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 2;
+pub const SCHEMA_VERSION: u64 = 3;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too

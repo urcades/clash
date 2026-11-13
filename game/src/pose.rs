@@ -195,7 +195,7 @@ impl std::fmt::Display for ZeroQuaternion {
 impl std::error::Error for ZeroQuaternion {}
 
 /// Every voxel of `body` carried by `bones`, in `VoxelKey` order.
-fn place_with(
+pub fn place_with(
     r: &ArenaRead<'_>,
     body: BodyId,
     bones: &[[f32; 16]; BONES],

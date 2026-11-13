@@ -34,12 +34,27 @@ pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
 
 /// Allocate a body id for a piece or item: `FIRST_PIECE` the first time,
 /// then one more each call. An id is never handed out twice, even after
-/// its body is removed.
+/// its body is removed. Refused (a rejection) when the ids have run out.
 pub fn new_body(tx: &mut ArenaWrite<'_>) -> fold3::Result<BodyId> {
-    let id = tx.read().next_body.get()?.unwrap_or(FIRST_PIECE);
-    tx.next_body.set(id + 1)?;
+    let id = tx.next_body.get()?.unwrap_or(FIRST_PIECE);
+    let Some(next) = id.checked_add(1) else {
+        return Err(fold3::Error::reject(NoIdsLeft));
+    };
+    tx.next_body.set(next)?;
     Ok(id)
 }
+
+/// Every body id has been handed out.
+#[derive(Debug)]
+pub struct NoIdsLeft;
+
+impl std::fmt::Display for NoIdsLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no body ids are left")
+    }
+}
+
+impl std::error::Error for NoIdsLeft {}
 
 /// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
 /// `elements`, `baseline` and `signal`.
@@ -543,6 +558,97 @@ mod tests {
         assert_eq!(voxel_count(&db, PLAYER), total_fill());
         assert_eq!(voxel_count(&db, CLONE), total_fill());
         assert_eq!(voxel_count(&db, FIRST_PIECE), 0);
+    }
+
+    /// A piece with a `bodies` row, three voxels and a `pieces` row.
+    fn stored_piece(tx: &mut ArenaWrite<'_>) -> fold3::Result<BodyId> {
+        let id = new_body(tx)?;
+        tx.pieces.upsert(
+            id,
+            PieceRow {
+                kind: Kind::Piece,
+                origin: CLONE,
+                born_ms: 0,
+                item: String::new(),
+                frozen: vec![],
+                vel: [0; 6],
+                at: [0, 0, 0, 0, 0, 0, 10000],
+                rested: true,
+            },
+        )?;
+        tx.bodies.upsert(
+            id,
+            BodyRow {
+                name: "piece".into(),
+                root: 0,
+            },
+        )?;
+        for x in 0..3 {
+            tx.voxels.upsert(
+                VoxelKey {
+                    body: id,
+                    part: 0,
+                    x,
+                    y: 0,
+                    z: 0,
+                },
+                VoxelRow {
+                    tissue: Tissue::Bone,
+                    state: VoxelState::Intact,
+                },
+            )?;
+        }
+        Ok(id)
+    }
+
+    #[test]
+    fn remove_piece_removes_only_that_piece() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let (a, b) = db
+            .write(|tx| Ok((stored_piece(tx)?, stored_piece(tx)?)))
+            .unwrap();
+        assert_eq!((a, b), (FIRST_PIECE, FIRST_PIECE + 1));
+        db.write(|tx| remove_piece(tx, a)).unwrap();
+        db.read(|r| {
+            assert_eq!(r.pieces.get(&a).unwrap(), None);
+            assert_eq!(r.bodies.get(&a).unwrap(), None);
+            assert!(r.pieces.get(&b).unwrap().is_some());
+            assert!(r.bodies.get(&b).unwrap().is_some());
+        });
+        assert_eq!(voxel_count(&db, a), 0);
+        assert_eq!(voxel_count(&db, b), 3);
+        assert_eq!(voxel_count(&db, CLONE), total_fill());
+        // the id is not handed out again
+        assert_eq!(db.write(new_body).unwrap(), FIRST_PIECE + 2);
+    }
+
+    #[derive(Debug)]
+    struct NotNow;
+    impl std::fmt::Display for NotNow {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("not now")
+        }
+    }
+    impl std::error::Error for NotNow {}
+
+    #[test]
+    fn an_id_taken_in_a_refused_transaction_is_not_consumed() {
+        let db = memory();
+        let refused = db.write(|tx| -> fold3::Result<()> {
+            assert_eq!(new_body(tx)?, FIRST_PIECE);
+            Err(fold3::Error::reject(NotNow))
+        });
+        assert!(refused.is_err());
+        assert_eq!(db.write(new_body).unwrap(), FIRST_PIECE);
+    }
+
+    #[test]
+    fn ids_run_out_rather_than_wrap() {
+        let db = memory();
+        db.write(|tx| tx.next_body.set(u32::MAX)).unwrap();
+        assert!(db.write(new_body).is_err());
+        db.read(|r| assert_eq!(r.next_body.get().unwrap(), Some(u32::MAX)));
     }
 
     fn temp_dir(name: &str) -> PathBuf {

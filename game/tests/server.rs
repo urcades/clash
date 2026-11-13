@@ -273,7 +273,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 28);
+    assert_eq!(s.tuning.len() - 1, 31);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
@@ -296,6 +296,14 @@ fn a_stored_piece_is_sent_on_connect() {
                     vel: [0; 6],
                     at: [0, 0, 0, 0, 0, 0, 10000],
                     rested: false,
+                },
+            )?;
+            // a piece has a `bodies` row too; the caps frame leaves it out
+            tx.bodies.upsert(
+                id,
+                schema::BodyRow {
+                    name: "piece".into(),
+                    root: 0,
                 },
             )?;
             for x in 0..3 {
@@ -532,6 +540,12 @@ fn is_changes_for(f: &Frame, body: u32) -> bool {
     matches!(f, Frame::Binary(b) if b[0] == 2 && u32_at(b, 1) == body)
 }
 
+/// A `pieces` frame listing body `id`.
+fn is_pieces_with(f: &Frame, id: u32) -> bool {
+    matches!(f, Frame::Text(t) if t.starts_with("pieces\n")
+        && t.lines().skip(1).any(|l| l.split(' ').next() == Some(&id.to_string())))
+}
+
 fn is_caps(f: &Frame) -> bool {
     matches!(f, Frame::Text(t) if t.starts_with("caps\n"))
 }
@@ -565,8 +579,10 @@ fn strike_round_trip() {
         .split(' ')
         .map(|w| w.parse().unwrap())
         .collect();
-    assert_eq!(fields.len(), 6);
+    // and the pieces it cut loose: one, the forearm
+    assert_eq!(fields.len(), 8, "{fields:?}");
     assert!(fields[1] > 0, "removed: {fields:?}");
+    assert_eq!(&fields[6..], [1, 1000]);
     // the clone can no longer grasp with its left hand
     let caps = caps.unwrap();
     assert!(caps.contains("\n1 65535 63\n"), "{caps}");
@@ -581,11 +597,13 @@ fn strike_round_trip() {
         .unwrap();
     assert_eq!(clone_caps & 1, 0, "{caps}");
 
-    let (mut changes, mut caps) = (false, false);
+    let (mut changes, mut piece, mut pieces, mut caps) = (false, false, false, false);
     let other = frames_until(&mut b, |f| {
         changes |= is_changes_for(f, 2);
+        piece |= is_changes_for(f, 1000);
+        pieces |= is_pieces_with(f, 1000);
         caps |= is_caps(f);
-        changes && caps
+        changes && piece && pieces && caps
     });
     assert!(
         !other
@@ -594,6 +612,64 @@ fn strike_round_trip() {
         "{other:?}"
     );
     assert!(b.quiet());
+}
+
+/// A strike that cuts the forearm off: the striker gets the clone's
+/// changes, the new piece's voxels, a `pieces` frame listing it, a caps
+/// frame without the left grasp, and `struck … 1 1000`. The frames come
+/// from different threads, so their order is not fixed.
+#[test]
+fn a_severing_strike_sends_the_piece() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&forearm_strike(&db));
+    let (mut struck, mut clone, mut piece, mut pieces, mut caps) = (None, false, false, None, None);
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            if let Some(rest) = t.strip_prefix("struck\n") {
+                struck = Some(rest.to_string());
+            }
+            if is_pieces_with(f, 1000) {
+                pieces = Some(t.clone());
+            }
+            if t.starts_with("caps\n") {
+                caps = Some(t.clone());
+            }
+        }
+        clone |= is_changes_for(f, 2);
+        piece |= is_changes_for(f, 1000);
+        struck.is_some() && clone && piece && pieces.is_some() && caps.is_some()
+    });
+    assert!(struck.unwrap().ends_with(" 1 1000"));
+    let line = pieces.unwrap();
+    let words: Vec<&str> = line.lines().nth(1).unwrap().split(' ').collect();
+    // id, kind Piece, origin the clone, born, no item, not resting
+    assert_eq!(
+        (words[0], words[1], words[2], words[4], words[5]),
+        ("1000", "1", "2", "-", "0")
+    );
+    // the transform is the identity; the frozen pose is the 42 pose ints
+    assert_eq!(&words[6..13], ["0", "0", "0", "0", "0", "0", "10000"]);
+    assert_eq!(words[19], "42");
+    let caps = caps.unwrap();
+    assert!(!caps.contains("\n1000 "), "{caps}");
+    let clone_caps: u8 = caps
+        .lines()
+        .nth(2)
+        .unwrap()
+        .split(' ')
+        .nth(2)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(clone_caps & 1, 0, "{caps}");
+    // the piece is stored: a new connection gets its voxels and its row
+    let s = initial(&mut Client::connect(addr));
+    assert!(s.snapshots.iter().any(|&(b, n)| b == 1000 && n > 0));
+    assert!(s.pieces.lines().nth(1).unwrap().starts_with("1000 1 2 "));
+    assert!(!s.caps.contains("\n1000 "));
 }
 
 /// The `struck` reply's momentum is the charged one: the heavy's 500,
@@ -805,6 +881,50 @@ fn caps_go_out_only_when_they_change() {
     // most of the forearm bone: the clone's left grasp goes
     remove(&bone[1..bone.len() * 6 / 10]);
     assert_eq!(caps_frames_until_quiet(&mut c), 1);
+}
+
+/// A body that becomes loose leaves the caps frame even when no
+/// capability view moves: the forwarder also wakes on `pieces`.
+#[test]
+fn a_body_turned_loose_leaves_the_caps_frame() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut c = Client::connect(addr);
+    initial(&mut c);
+    db.write(|tx| {
+        tx.bodies.upsert(
+            3,
+            schema::BodyRow {
+                name: "third".into(),
+                root: 0,
+            },
+        )?;
+        tx.signal.upsert((3, LOWER_LEFT_ARM), true)
+    })
+    .unwrap();
+    let f = c.text();
+    assert_eq!(f, format!("{FULLY_CAPABLE}3 {} 0\n", 1 << LOWER_LEFT_ARM));
+    db.write(|tx| {
+        tx.pieces.upsert(
+            3,
+            schema::PieceRow {
+                kind: schema::Kind::Piece,
+                origin: 2,
+                born_ms: 0,
+                item: String::new(),
+                frozen: vec![],
+                vel: [0; 6],
+                at: [0, 0, 0, 0, 0, 0, 10000],
+                rested: true,
+            },
+        )
+    })
+    .unwrap();
+    let frames = frames_until(&mut c, is_caps);
+    assert!(
+        matches!(frames.last(), Some(Frame::Text(t)) if t == FULLY_CAPABLE),
+        "{frames:?}"
+    );
 }
 
 #[test]

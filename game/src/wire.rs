@@ -80,12 +80,23 @@ pub fn arms(json: &str) -> String {
 }
 
 /// The `struck` text frame, the reply to a strike's sender:
-/// `<id> <removed> <crushed> <stopped_pm> <momentum> <absorbed>`.
+/// `<id> <removed> <crushed> <stopped_pm> <momentum> <absorbed> <p>` and
+/// then the `p` ids of the pieces it cut loose.
 pub fn struck(s: &Struck) -> String {
-    format!(
-        "struck\n{} {} {} {} {} {}",
-        s.id, s.removed, s.crushed, s.stopped_pm, s.momentum, s.absorbed
-    )
+    let mut out = format!(
+        "struck\n{} {} {} {} {} {} {}",
+        s.id,
+        s.removed,
+        s.crushed,
+        s.stopped_pm,
+        s.momentum,
+        s.absorbed,
+        s.pieces.len()
+    );
+    for id in &s.pieces {
+        out.push_str(&format!(" {id}"));
+    }
+    out
 }
 
 /// The `caps` text frame: one `<body> <part_works bits> <caps bits>\n`
@@ -287,8 +298,14 @@ mod tests {
             stopped_pm: -1,
             momentum: 150,
             absorbed: 140,
+            pieces: vec![],
         };
-        assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140");
+        assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 0");
+        let s = Struck {
+            pieces: vec![1000, 1003],
+            ..s
+        };
+        assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003");
         assert_eq!(
             caps(&[(1, 65535, 63), (2, 65503, 62)]),
             "caps\n1 65535 63\n2 65503 62\n"
