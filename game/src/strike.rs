@@ -9557,7 +9557,7 @@ mod apply_tests {
             ));
         }
         rows.push((
-            "dagger light click slash, upper arm: skin and some muscle, not bone",
+            "dagger light click slash, upper arm: skin at every roll, muscle at 1000/1150, never bone",
             Box::new(move |roll| {
                 // the upper arm's row with the most muscle (a slash into flesh)
                 let h = hit("dagger", roll, &|db: &Db<Arena>| {
@@ -9602,8 +9602,8 @@ mod apply_tests {
                 if skin == 0 {
                     fails.push("no skin removed");
                 }
-                if muscle == 0 {
-                    fails.push("no muscle removed");
+                if roll >= 1000 && muscle == 0 {
+                    fails.push("no muscle removed at roll 1000 or more");
                 }
                 if bone > 0 {
                     fails.push("reached bone");
@@ -9612,34 +9612,43 @@ mod apply_tests {
             }),
         ));
         rows.push((
-            "dagger heavy full stab, neck: a spray wound, not severed",
+            "dagger heavy full stab, upper chest: a spurt with lung or heart removed, or >= 8 muscle on a narrow line; nothing freed; alive at 850",
             Box::new(move |roll| {
-                let h = hit("dagger", roll, &|db: &Db<Arena>| {
-                    thrust_at(
-                        db,
-                        &clone_pose(),
-                        [0.0, 1510.0, -1580.0],
-                        FORE,
-                        "dagger",
-                        "heavy",
-                        1000,
-                        40.0,
-                        160.0,
-                    )
-                });
+                let h = hit("dagger", roll, &upper_chest_stab);
+                let entry = UPPER_CHEST;
+                let keys = h.removed_keys();
+                let narrow = |k: &VoxelKey| {
+                    let w = h.world[k];
+                    (w[0] - entry[0] as f32).abs() <= 30.0 && (w[1] - entry[1] as f32).abs() <= 30.0
+                };
+                let organs = h.removed(None, &[Tissue::Lung, Tissue::Heart]);
+                let muscle = keys
+                    .iter()
+                    .filter(|k| h.before[*k].tissue == Tissue::Muscle && narrow(k))
+                    .count();
+                let (heart_spawn, _, heart_removed) = heart_damage(&h);
+                let mut by: BTreeMap<String, usize> = BTreeMap::new();
+                for k in &keys {
+                    *by.entry(format!("{:?}", h.before[k].tissue).to_lowercase()).or_default() += 1;
+                }
                 let m = format!(
-                    "momentum {} removed {} wound class {:?} pieces {}",
+                    "momentum {} removed {} {by:?} lung/heart {organs} (heart {heart_removed}/{heart_spawn}) muscle on the line {muscle} wound class {:?} pieces {} alive {}",
                     h.s.momentum,
-                    h.s.removed,
+                    keys.len(),
                     h.class(),
-                    h.pieces.len()
+                    h.pieces.len(),
+                    h.has(caps::ALIVE)
                 );
+                let spurt = h.class().is_some_and(|c| c >= crate::wounds::SPURT);
                 let mut fails = Vec::new();
-                if h.class() != Some(crate::wounds::SPRAY) {
-                    fails.push("no spray");
+                if !((spurt && organs > 0) || muscle >= 8) {
+                    fails.push("neither a spurt into lung or heart nor 8 muscle on the line");
                 }
                 if !h.pieces.is_empty() {
-                    fails.push("severed");
+                    fails.push("freed something");
+                }
+                if roll <= 850 && !h.has(caps::ALIVE) {
+                    fails.push("dead at roll 850");
                 }
                 verdict(m, fails)
             }),
@@ -10260,6 +10269,39 @@ mod apply_tests {
         )
     }
 
+    /// Where a real charged dagger stab lands (final review I1, ruling Q34):
+    /// the client's stab aim is capped, so its tip tops out at about 1.45 m
+    /// and the chest is met first; this is the upper chest's front, right
+    /// of the midline over the lung, at the height such a stab reaches.
+    const UPPER_CHEST: V3 = [-60.0, 1420.0, 0.0];
+
+    /// A fully charged dagger stab along the blade straight into the
+    /// torso's upper front at [`UPPER_CHEST`]: the tip from 40 mm short of
+    /// the skin to 160 mm past it (a real stab travels 0.1 to 0.22 m).
+    fn upper_chest_stab(db: &Db<Arena>) -> Request {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let front = placed
+            .iter()
+            .filter(|p| {
+                p.key.part == TORSO
+                    && (f64::from(p.world_mm[0]) - UPPER_CHEST[0]).abs() <= 10.0
+                    && (f64::from(p.world_mm[1]) - UPPER_CHEST[1]).abs() <= 10.0
+            })
+            .map(|p| f64::from(p.world_mm[2]))
+            .fold(f64::INFINITY, f64::min);
+        thrust_at(
+            db,
+            &clone_pose(),
+            [UPPER_CHEST[0], UPPER_CHEST[1], front - 10.0],
+            [0.0, 0.0, 1.0],
+            "dagger",
+            "heavy",
+            1000,
+            40.0,
+            160.0,
+        )
+    }
+
     /// A mace heavy click from the side on the left upper arm hanging at
     /// rest against the flank, the head along z, travelling in toward the
     /// body through the arm (its two-bone row nearest its middle).
@@ -10302,6 +10344,66 @@ mod apply_tests {
             h.crushed(None, Some(Tissue::Heart)),
             h.removed(None, &[Tissue::Heart]),
         )
+    }
+
+    /// Two light dagger slashes, as the browser built them in the final
+    /// review (player standing 0.65 and 0.75 m away, the clone in its
+    /// carried pose; they land on the lower upper arm by the elbow).
+    const DAGGER_SLASHES: [&str; 2] = [
+        "strike 1 dagger light slash 0 0 68 12 -238 1255 -1566 -331 1479 -1427 -184 1224 -1561 -253 1439 -1396 -136 1193 -1564 -179 1397 -1377 -94 1163 -1572 -111 1354 -1368 -57 1133 -1585 -48 1309 -1368 -27 1105 -1602 8 1265 -1375 1 1077 -1622 60 1220 -1388 25 1050 -1644 108 1175 -1408 44 1025 -1668 150 1131 -1432 57 1000 -1692 184 1087 -1458 63 977 -1714 210 1044 -1485 67 954 -1737 231 1002 -1515 1 2 A 0 0 -1500 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1107 138 -1139 3900 -3893 -1985 7500 0 0 0 0 0 0 0 0 0 0 0 0",
+        "strike 1 dagger light slash 0 0 63 12 -201 1136 -1698 -266 1325 -1501 -158 1109 -1703 -198 1283 -1488 -121 1082 -1714 -136 1241 -1484 -88 1057 -1729 -79 1200 -1489 -61 1032 -1747 -29 1158 -1499 -38 1009 -1767 18 1117 -1515 -17 986 -1790 61 1077 -1536 1 965 -1814 99 1037 -1562 14 945 -1839 131 999 -1591 21 927 -1863 157 962 -1621 23 909 -1886 174 925 -1651 22 892 -1908 188 890 -1683 1 2 A 0 0 -1500 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1107 138 -1139 3900 -3893 -1985 7500 0 0 0 0 0 0 0 0 0 0 0 0",
+    ];
+
+    /// Ruling Q34 (final review I7): the dagger is the weakest blade. Two
+    /// light dagger slashes on the same place free nothing, at rolls 850,
+    /// 1000 and 1150: the review's two client-built slashes by the elbow
+    /// (which severed the forearm at a light base of 105), and two
+    /// slashes down onto the raised forearm's middle row.
+    #[test]
+    fn two_dagger_slashes_on_one_place_free_nothing() {
+        let forearm = |db: &Db<Arena>| {
+            let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+            let site = row_centre(&placed, LOWER_LEFT_ARM, None).1;
+            swing_at(
+                db,
+                &spread_pose(),
+                LOWER_LEFT_ARM,
+                site,
+                "dagger",
+                140.0,
+                [0.0, 0.0, 1.0],
+                [0.0, -1.0, 0.0],
+                "light",
+                0,
+            )
+        };
+        let parsed = |line: &'static str| {
+            move |_: &Db<Arena>| match crate::wire::parse(line).unwrap() {
+                crate::wire::ClientMsg::Strike(r) => *r,
+                _ => panic!("not a strike"),
+            }
+        };
+        let (a, b) = (parsed(DAGGER_SLASHES[0]), parsed(DAGGER_SLASHES[1]));
+        let cases: [(&str, ReqFn); 3] = [
+            ("forearm", &forearm),
+            ("elbow at 0.65 m", &a),
+            ("elbow at 0.75 m", &b),
+        ];
+        for (label, req) in cases {
+            for roll in ROLLS_5 {
+                let db = arena();
+                holding(&db, "dagger");
+                let r = req(&db);
+                let one = apply(&db, &r, T0, roll).unwrap();
+                let two = apply(&db, &r, T0 + 5000, roll).unwrap();
+                assert!(one.removed > 0, "{label} @ {roll}: {one:?}");
+                assert_eq!(
+                    loose_pieces(&db),
+                    vec![],
+                    "{label} @ {roll}: {one:?} {two:?}"
+                );
+            }
+        }
     }
 
     /// Ruling Q33 (final review I4): a fist never crushes the brain. A

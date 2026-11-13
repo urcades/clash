@@ -50,7 +50,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 const ATTACKS: [(&str, &str, Attack); 12] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
-    ("dagger", "light", attack(105, 120, 110, 180)),
+    ("dagger", "light", attack(80, 120, 110, 180)),
     ("dagger", "heavy", attack(220, 280, 140, 320)),
     ("spear", "light", attack(80, 220, 180, 300)),
     ("spear", "heavy", attack(90, 460, 220, 520)),
@@ -507,6 +507,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 23);
+        assert_eq!(FORMAT_VERSION, 24);
     }
 }
