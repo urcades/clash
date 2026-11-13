@@ -62,12 +62,13 @@ pub fn tissue_named(name: &str) -> Option<Tissue> {
 }
 
 /// The left eye's cells in the head's frame: 2 wide (x 1..2, the body's
-/// left) by 2 tall (y 5..6, 1670 and 1690 mm), each the front-most cell of
-/// its column, where the face's skin would be. The face is one cell
-/// shallower at (2, 5), so that cell is at z 4.
-const LEFT_EYE: [(i8, i8, i8); 4] = [(1, 5, 5), (1, 6, 5), (2, 5, 4), (2, 6, 5)];
+/// left) by 1 tall (y 6, 1690 mm), each the front-most cell of its column
+/// (z 5), where the face's skin would be. One row, not two: a 2 x 2 pair
+/// read as sunglasses, and of the two rows this one's orbit leaves the
+/// front of the skull the more bone to hang on.
+const LEFT_EYE: [(i8, i8, i8); 2] = [(1, 6, 5), (2, 6, 5)];
 /// The right eye: the left one mirrored across x = 0.
-const RIGHT_EYE: [(i8, i8, i8); 4] = [(-1, 5, 5), (-1, 6, 5), (-2, 5, 4), (-2, 6, 5)];
+const RIGHT_EYE: [(i8, i8, i8); 2] = [(-1, 6, 5), (-2, 6, 5)];
 
 /// The head-part cells of eye `eye` (0 the left, 1 the right; see
 /// [`crate::schema::eye_of`]).
@@ -722,7 +723,7 @@ mod tests {
             eyes += usize::from(eye);
         }
         assert!(skin > 0 && skin < body.len());
-        assert_eq!(eyes, 8);
+        assert_eq!(eyes, 4);
     }
 
     #[test]
@@ -1101,7 +1102,7 @@ mod tests {
                 .collect();
             let want: BTreeSet<(i16, i16, i16)> = eye_cells(eye).iter().map(|&c| wide(c)).collect();
             assert_eq!(mine, want, "{tissue:?} cells");
-            assert_eq!(mine.len(), 4);
+            assert_eq!(mine.len(), 2);
             for &(x, y, z) in &mine {
                 // the body's own left eye is on +x, the right on -x
                 assert_eq!(x > 0, eye == 0, "{tissue:?} at {:?}", (x, y, z));
@@ -1147,7 +1148,7 @@ mod tests {
             .into_iter()
             .filter(|(_, _, t)| crate::schema::eye_of(*t).is_some())
             .count();
-        assert_eq!(eyes, 8);
+        assert_eq!(eyes, 4);
     }
 
     #[test]
@@ -1186,7 +1187,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(outside.len(), 12);
+        assert_eq!(outside.len(), 10);
         for (x, y) in outside {
             let c = front(&head, x, y);
             let met = behind(&head, c);
@@ -1236,18 +1237,18 @@ mod tests {
                 (Brain, 105)
             ]
         );
-        let n = 10; // the orbits: 5 bone voxels behind each eye
+        let n = 6; // the orbits: 3 bone voxels behind each eye
         assert_eq!(
             of(eyed),
             vec![
-                (Skin, 221 - 8),
+                (Skin, 221 - 4),
                 (Fat, n),
                 (Muscle, 41),
                 (Bone, 130 - n),
                 (Nerve, 5),
                 (Brain, 105),
-                (EyeLeft, 4),
-                (EyeRight, 4),
+                (EyeLeft, 2),
+                (EyeRight, 2),
             ]
         );
         // every other part exactly as before, and the head changed only in
@@ -1278,5 +1279,13 @@ mod tests {
             assert_eq!(tissue_named(tissue_name(t)), Some(t));
         }
         assert_eq!(tissue_named("plasma"), None);
+    }
+
+    #[test]
+    fn the_last_tissue_is_last() {
+        // `Tissue::LAST` bounds the ranges over every tissue of a body
+        assert_eq!(TISSUES.iter().max(), Some(&Tissue::LAST));
+        assert_eq!(TISSUES.last(), Some(&Tissue::LAST));
+        assert_eq!(Tissue::LAST as usize, TISSUES.len() - 1);
     }
 }

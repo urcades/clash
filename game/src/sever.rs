@@ -593,20 +593,20 @@ mod tests {
                 .iter()
                 .filter(|&&i| in_eye(&cells[i], 0) || in_eye(&cells[i], 1))
                 .count();
-            assert_eq!(eyes, 8);
+            assert_eq!(eyes, 4);
         }
     }
 
     /// With the skin round the left eye cut away it stays on, held by the
     /// orbit behind it; with its orbit gone too it touches nothing and,
-    /// four voxels being fewer than `crumb_max`, falls as crumbs.
+    /// two voxels being fewer than `crumb_max`, falls as crumbs.
     #[test]
     fn an_eye_stays_on_by_its_orbit_and_crumbles_without_it() {
         let all = clone_cells();
         let at = |c: &Cell| (c.key.part, c.key.x, c.key.y, c.key.z);
         let eye: Vec<(PartIx, i16, i16, i16)> =
             all.iter().filter(|c| in_eye(c, 0)).map(at).collect();
-        assert_eq!(eye.len(), 4);
+        assert_eq!(eye.len(), 2);
         let touching = |c: &Cell, tissue: Tissue| {
             c.row.tissue == tissue
                 && eye.iter().any(|&(p, x, y, z)| {
@@ -616,7 +616,7 @@ mod tests {
         };
         let skin = all.iter().filter(|c| touching(c, Tissue::Skin)).count();
         let orbit = all.iter().filter(|c| touching(c, Tissue::Fat)).count();
-        assert_eq!((skin, orbit), (5, 4));
+        assert_eq!((skin, orbit), (3, 2));
 
         let without = |gone: &dyn Fn(&Cell) -> bool| -> (Vec<Cell>, Split) {
             let cells: Vec<Cell> = all.iter().filter(|c| !gone(c)).cloned().collect();
@@ -633,7 +633,7 @@ mod tests {
             s.free,
             s.crumbs
         );
-        assert_eq!(s.kept.iter().filter(|&&i| in_eye(&cells[i], 0)).count(), 4);
+        assert_eq!(s.kept.iter().filter(|&&i| in_eye(&cells[i], 0)).count(), 2);
 
         let (cells, s) = without(&|c| touching(c, Tissue::Skin) || touching(c, Tissue::Fat));
         assert!(s.free.is_empty());
@@ -643,9 +643,9 @@ mod tests {
             .copied()
             .filter(|&i| in_eye(&cells[i], 0))
             .collect();
-        assert_eq!(crumbs.len(), 4, "the eye falls as crumbs");
-        assert_eq!(s.crumbs.len(), 4, "and nothing else does");
-        assert_eq!(s.kept.iter().filter(|&&i| in_eye(&cells[i], 1)).count(), 4);
+        assert_eq!(crumbs.len(), 2, "the eye falls as crumbs");
+        assert_eq!(s.crumbs.len(), 2, "and nothing else does");
+        assert_eq!(s.kept.iter().filter(|&&i| in_eye(&cells[i], 1)).count(), 2);
     }
 
     /// Two 5x5x5 blocks, `gap` voxels apart along x, joined by `link`.

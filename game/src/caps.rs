@@ -189,25 +189,26 @@ mod tests {
             let other = if cap == EYE_LEFT { EYE_RIGHT } else { EYE_LEFT };
             let db = spawned();
             let eye = db.read(|r| voxels_of(r, PLAYER, Some(0), tissue));
-            assert_eq!(eye.len(), 4);
-            remove(&db, &eye[..2]);
-            assert!(has(bits_of(&db, PLAYER).1, cap), "2 of 4 gone still has it");
-            remove(&db, &eye[2..3]);
+            assert_eq!(eye.len(), 2);
+            remove(&db, &eye[..1]);
+            assert!(has(bits_of(&db, PLAYER).1, cap), "1 of 2 gone still has it");
+            remove(&db, &eye[1..]);
             let (_, caps) = bits_of(&db, PLAYER);
-            assert!(!has(caps, cap), "3 of 4 gone loses it");
+            assert!(!has(caps, cap), "2 of 2 gone loses it: a false row");
             assert!(has(caps, other), "the other eye is unaffected");
             assert!(has(caps, ALIVE) && has(caps, CONSCIOUS));
 
             let db = spawned();
             let eye = db.read(|r| voxels_of(r, PLAYER, Some(0), tissue));
-            remove(&db, &eye[..2]);
-            crush(&db, &eye[2..3]);
+            crush(&db, &eye[..1]);
+            assert!(
+                has(bits_of(&db, PLAYER).1, cap),
+                "1 of 2 crushed still has it"
+            );
+            remove(&db, &eye[1..]);
             let (_, caps) = bits_of(&db, PLAYER);
-            assert!(!has(caps, cap), "2 gone and 1 crushed loses it");
+            assert!(!has(caps, cap), "1 gone and 1 crushed loses it");
             assert!(has(caps, other));
-
-            remove(&db, &eye[2..]);
-            assert!(!has(bits_of(&db, PLAYER).1, cap), "all gone: a false row");
         }
     }
 
@@ -224,7 +225,13 @@ mod tests {
         db.write(|tx| {
             for (k, v) in &moved {
                 tx.voxels.remove(k)?;
-                tx.voxels.upsert(VoxelKey { body: piece, ..k.clone() }, v.clone())?;
+                tx.voxels.upsert(
+                    VoxelKey {
+                        body: piece,
+                        ..k.clone()
+                    },
+                    v.clone(),
+                )?;
             }
             Ok(())
         })

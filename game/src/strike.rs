@@ -7295,7 +7295,7 @@ mod apply_tests {
             assert_eq!(r.signal.range((PIECE, 0)..=(PIECE, PartIx::MAX)).count(), 0);
             assert_eq!(
                 r.baseline
-                    .range((PIECE, 0, Tissue::Skin)..=(PIECE, PartIx::MAX, Tissue::EyeRight))
+                    .range((PIECE, 0, Tissue::Skin)..=(PIECE, PartIx::MAX, Tissue::LAST))
                     .count(),
                 0
             );
@@ -11294,7 +11294,7 @@ mod apply_tests {
 
     /// Prints what blows at the eyes do on the real clone standing still,
     /// at each roll: dagger stabs and spear thrusts into the left eye (the
-    /// centre of its inner upper voxel), a light broadsword slash across both eyes (the blade's tip
+    /// centre of its inner voxel), a light broadsword slash across both eyes (the blade's tip
     /// 20 or 40 mm deeper than the eye cells' centres), a glove jab and mace
     /// clicks on the left eye
     /// (`cargo test eye_strike_table -- --ignored --nocapture`).
@@ -11303,12 +11303,12 @@ mod apply_tests {
     fn eye_strike_table() {
         const ACROSS: V3 = [1.0, 0.0, 0.0];
         const FORE: V3 = [0.0, 0.0, 1.0];
-        // the centre of the left eye's inner upper voxel: the centre of a
-        // 2 x 2 eye is a corner of its voxels, and a dagger's point driven
-        // along that corner (even 1 mm off it) meets nothing at all
+        // the centre of the left eye's inner voxel: the centre of a 2 x 1
+        // eye is an edge between its voxels, and a dagger's point driven
+        // along an edge (even 1 mm off it) meets nothing at all
         let left = |db: &Db<Arena>| {
             let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
-            let (x, y, z) = crate::voxels::eye_cells(0)[1];
+            let (x, y, z) = crate::voxels::eye_cells(0)[0];
             let p = placed
                 .iter()
                 .find(|p| {
@@ -11569,7 +11569,9 @@ mod apply_tests {
                 }
             }
         }
-        assert_eq!(orbit.len(), 10);
+        // 3 per eye since ruling E6 (each eye one row of two; 5 per eye
+        // when they were 2 x 2)
+        assert_eq!(orbit.len(), 6);
         let mut got = Vec::new();
         let mut folded_got = Vec::new();
         for req in [
@@ -11651,8 +11653,8 @@ mod apply_tests {
         }
         assert_eq!(digest, SWORD_SCENES.to_vec());
         assert_eq!(got, SWORD_STRIKES.to_vec());
-        // Why two voxel fingerprints: the eyes (8 head Skin voxels now
-        // EyeLeft/EyeRight) and the orbits behind them (10 head Bone voxels
+        // Why two voxel fingerprints: the eyes (4 head Skin voxels now
+        // EyeLeft/EyeRight) and the orbits behind them (6 head Bone voxels
         // now Fat) changed the stored tissue of both bodies, so field 7 of
         // SWORD_STRIKES was re-recorded (ruling E1). Folding those voxels
         // back to Skin and Bone must give the field 7 recorded before the
@@ -11880,8 +11882,9 @@ mod apply_tests {
             1,
             // re-recorded 2026-11-13, ruling E1 (the eyes and orbits change
             // the stored head tissue; see SWORD_VOXELS_BEFORE_EYES). Was
-            // 13665675189093886775.
-            17387810524545251895,
+            // 13665675189093886775. Re-recorded again 2026-11-13, ruling E6
+            // (each eye one row of two): was 17387810524545251895.
+            14698147803593961783,
             3545601773112090280,
         ),
         (
@@ -11900,8 +11903,9 @@ mod apply_tests {
             // 368 -> 364 with the arm raised). Were 6022786772979869250 and
             // 4785092422088427348. Re-recorded again 2026-11-13, ruling E1
             // (the eyes and orbits; see SWORD_VOXELS_BEFORE_EYES): was
-            // 13970251836135951817.
-            2972219561195265225,
+            // 13970251836135951817. Re-recorded again 2026-11-13, ruling E6
+            // (each eye one row of two): was 2972219561195265225.
+            6560440026065294281,
             13740806072490505998,
         ),
         (
@@ -11913,7 +11917,9 @@ mod apply_tests {
             2,
             // re-recorded 2026-11-13, ruling E1 (the eyes and orbits; see
             // SWORD_VOXELS_BEFORE_EYES). Was 2187017340214475541.
-            1332919292171660321,
+            // Re-recorded again 2026-11-13, ruling E6 (each eye one row of
+            // two): was 1332919292171660321.
+            812785158838086857,
             8337613793765671211,
         ),
     ];

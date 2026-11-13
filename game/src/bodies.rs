@@ -590,7 +590,7 @@ fn remove_body(
         .collect::<fold3::Result<_>>()?;
     let baseline: Vec<_> = r
         .baseline
-        .range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::EyeRight))
+        .range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::LAST))
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
     let signal: Vec<_> = r
@@ -1338,8 +1338,8 @@ mod tests {
             assert_eq!(
                 eyes_of(&db, body),
                 vec![
-                    ((body, head, Tissue::EyeLeft), 4),
-                    ((body, head, Tissue::EyeRight), 4)
+                    ((body, head, Tissue::EyeLeft), 2),
+                    ((body, head, Tissue::EyeRight), 2)
                 ]
             );
         }
