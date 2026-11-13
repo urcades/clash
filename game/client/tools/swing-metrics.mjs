@@ -1,0 +1,100 @@
+// The swings' acceptance figures (task 13), shared by the tests
+// (test/attack.test.mjs) and the key search (tools/swing-keys.mjs). Node
+// only; the page never loads it.
+//
+// A swing's active stage is given as samples, in order, each in the body
+// frame (x the body's left, y up, z its front, metres, from the root on
+// the floor): { grip, base, tip, y (blade, unit), edge (unit), shoulder
+// (the right shoulder), v (the tip's velocity, any scale) }. Measured
+// standing, aimed level: the target is the aimed spot, 1.0 m ahead on the
+// aim line, which looking level runs 1.3 m above the floor along the
+// body's centre line.
+
+export const TARGET = [0, 1.3, 1.0];
+
+// The figures' limits: a slash's grip travels at least `travel` across (to
+// within `centre` of the centre line), its blade turns at least `turn`°,
+// where the blade is within `cutting` m of the target the point moves at
+// most `along` of its speed along the blade and the edge is at least
+// `edge` of the way it moves, the blade passes within `near` m of the
+// target within `mid` of the middle of the stage; the diagonal's point
+// starts `above` m above the target and right of it and ends `below` m
+// under it and left of it. A stab's point stays within `off` m of the aim
+// line, at least `share` of its motion along the blade, the grip starting
+// at most `side` m out from the shoulder.
+export const LIMITS = {
+  travel: 0.45, centre: -0.06, turn: 110, cutting: 0.25, along: 0.35, edge: 0.8, near: 0.06, mid: 0.25, above: 0.35, below: 0.3,
+  off: 0.05, share: 0.9, side: 0.25,
+};
+
+const sub = (a, b) => a.map((v, i) => v - b[i]);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+const angle = (a, b) => (Math.acos(Math.max(-1, Math.min(1, dot(unit(a), unit(b))))) * 180) / Math.PI;
+// How far point `p` is from the segment a..b.
+export function segmentGap(p, a, b) {
+  const ab = sub(b, a), s = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
+  return Math.hypot(...sub(p, a.map((v, k) => v + ab[k] * s)));
+}
+
+// A slash's figures: travel (the grip's, + to the left), centre (the
+// grip's x where it is nearest the centre line: the end, a backhand's
+// start), turn (°), along and edge (worst, near the target), cutting (how
+// many samples are near it), near (m) and nearAt (0..1 of the stage), and
+// the point's first and last place.
+export function slashFigures(variant, st) {
+  const first = st[0], last = st[st.length - 1];
+  const f = {
+    travel: last.grip[0] - first.grip[0], centre: variant === "backhand" ? first.grip[0] : last.grip[0],
+    turn: angle(first.y, last.y), along: 0, edge: 1, cutting: 0, near: Infinity, nearAt: 0, start: first.tip, end: last.tip,
+  };
+  st.forEach((o, i) => {
+    const gap = segmentGap(TARGET, o.base, o.tip);
+    if (gap < f.near) { f.near = gap; f.nearAt = i / (st.length - 1); }
+    if (gap > LIMITS.cutting) return;
+    f.cutting++;
+    const v = unit(o.v);
+    f.along = Math.max(f.along, Math.abs(dot(v, o.y)));
+    f.edge = Math.min(f.edge, Math.abs(dot(v, o.edge)));
+  });
+  return f;
+}
+// Where a slash's figures miss their limits (each `margin` stricter: 0
+// for the tests), as messages; none when it passes.
+export function slashMisses(variant, f, margin = 0) {
+  const L = LIMITS, out = [], way = variant === "backhand" ? -1 : 1;
+  if (f.travel * way < L.travel + margin) out.push(`the grip travels ${f.travel.toFixed(2)} m`);
+  if (f.centre < L.centre + margin) out.push(`the grip gets only to ${f.centre.toFixed(2)} m left of the centre line`);
+  if (f.turn < L.turn + 100 * margin) out.push(`the blade turns ${f.turn.toFixed(0)}°`);
+  if (!f.cutting || f.along > L.along - margin) out.push(`the point moves ${f.along.toFixed(2)} along the blade`);
+  if (f.edge < L.edge + margin) out.push(`the edge is ${f.edge.toFixed(2)} of the way it moves`);
+  if (f.near > L.near - margin) out.push(`the blade passes ${f.near.toFixed(3)} m from the target`);
+  if (Math.abs(f.nearAt - 0.5) > L.mid - margin) out.push(`it passes the target at ${f.nearAt.toFixed(2)} of the stage`);
+  if (variant === "slash") {
+    if (f.start[1] - TARGET[1] < L.above + margin || f.start[0] > TARGET[0] - margin) out.push(`it starts at ${f.start.map((v) => v.toFixed(2))}`);
+    if (TARGET[1] - f.end[1] < L.below + margin || f.end[0] < TARGET[0] + margin) out.push(`it ends at ${f.end.map((v) => v.toFixed(2))}`);
+  }
+  return out;
+}
+export const slashText = (variant, f) => `travel ${f.travel.toFixed(2)} m to ${f.centre.toFixed(2)}, turn ${f.turn.toFixed(0)}°, along ${f.along.toFixed(2)}, edge ${f.edge.toFixed(2)} (${f.cutting} samples), nearest ${f.near.toFixed(3)} m at ${f.nearAt.toFixed(2)}`
+  + (variant === "slash" ? `, point ${f.start[1].toFixed(2)}/${f.start[0].toFixed(2)} → ${f.end[1].toFixed(2)}/${f.end[0].toFixed(2)} m (height/left)` : "");
+
+// A stab's figures: off (m, the point's furthest from the aim line), share
+// (of its motion along the blade), side (the grip's start out from the
+// shoulder), and how far ahead the point runs (from, to).
+export function stabFigures(st) {
+  let off = 0, moved = 0, along = 0;
+  st.forEach((o, i) => {
+    off = Math.max(off, Math.hypot(o.tip[0] - TARGET[0], o.tip[1] - TARGET[1]));
+    if (i) { const step = sub(o.tip, st[i - 1].tip); moved += Math.hypot(...step); along += Math.abs(dot(step, o.y)); }
+  });
+  return { off, share: along / moved, side: Math.abs(st[0].grip[0] - st[0].shoulder[0]), from: st[0].tip[2], to: st[st.length - 1].tip[2] };
+}
+export function stabMisses(f, margin = 0) {
+  const L = LIMITS, out = [];
+  if (f.off > L.off - margin) out.push(`the point leaves the aim line by ${f.off.toFixed(3)} m`);
+  if (f.share < L.share + margin) out.push(`${(100 * f.share).toFixed(1)}% of the point's motion is along the blade`);
+  if (f.side > L.side - margin) out.push(`the grip starts ${f.side.toFixed(2)} m out from the shoulder`);
+  return out;
+}
+export const stabText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the blade, grip ${f.side.toFixed(2)} m out from the shoulder, point ${f.from.toFixed(2)} → ${f.to.toFixed(2)} m ahead`;

@@ -128,8 +128,12 @@ window.Attack = (() => {
   // moves edge first only in the plane of the forearm and blade, and cuts
   // rather than pokes only where the wrist, elbow and waist turn it more
   // than the shoulder carries it; these keys are a path that does (found
-  // by search against the acceptance figures in the tests, every joint
-  // 3° inside its limits).
+  // by tools/swing-keys.mjs against the acceptance figures the tests
+  // check, every joint 3° inside its limits).
+  // How to retune: `node game/client/tools/swing-keys.mjs check` prints
+  // each keyed swing's acceptance figures; `... search <variant>` searches
+  // from the keys here and prints new rows for ARM_KEYS and WAIST_KEYS to
+  // paste in (see the tool's header); then run the client tests.
   const ARM_SPAN = 1.4;
   const ARM_KEYS = {
     slash: [
@@ -1022,5 +1026,8 @@ window.Attack = (() => {
     return out;
   }
 
-  return { variant, start, release, charge, follow, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix };
+  // `_internals`: for tools/swing-keys.mjs, which searches ARM_KEYS (not
+  // for the game)
+  const _internals = { cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS };
+  return { variant, start, release, charge, follow, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
 })();

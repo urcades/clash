@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
+import { segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText } from "../tools/swing-metrics.mjs";
 
 load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js"]);
 const { Rig, Motion, Attack, Voxels } = window;
@@ -205,12 +206,8 @@ test("poses_stay_inside_the_limits_without_clamping", () => {
   }
 });
 
-// --- the swings' shapes (task 13's acceptance figures) ---
-// Measured in the body frame (x the body's left, y up, z its front, from
-// the root on the floor), standing still, aimed level. The target is the
-// aimed spot: 1.0 m ahead on the aim line, which looking level runs 1.3 m
-// above the floor along the body's centre line.
-const TARGET = [0, 1.3, 1.0];
+// --- the swings' shapes (task 13's acceptance figures, measured as
+// tools/swing-metrics.mjs says: body frame, standing, aimed level) ---
 const bodyOf = (p) => { const v = sub(p, root.pos); return [dot(v, LEFT), v[1], dot(v, FWD)]; };
 const bodyDir = (v) => [dot(v, LEFT), v[1], dot(v, FWD)];
 const SHOULDER_BONE = rig.parts.findIndex((p) => p.id === "upper-right-arm");
@@ -239,11 +236,6 @@ function activeStage(kind, variant, n) {
   }
   return out;
 }
-const unitOf = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
-const segmentGap = (p, a, b) => {
-  const ab = sub(b, a), s = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
-  return dist(p, a.map((v, k) => v + ab[k] * s));
-};
 
 test("slashes_cut_across_the_aimed_spot", () => {
   // each slash, light and heavy, over its active stage: (1) the grip
@@ -257,33 +249,9 @@ test("slashes_cut_across_the_aimed_spot", () => {
   // the target, near the middle of the stage
   const report = [];
   for (const kind of KINDS) for (const variant of SLASHES) {
-    const st = activeStage(kind, variant, 160), first = st[0], last = st[st.length - 1];
-    const travel = last.grip[0] - first.grip[0], way = variant === "backhand" ? -1 : 1;
-    const turn = angleOf(first.y, last.y);
-    let along = 0, edge = 1, near = Infinity, nearAt = 0, cutting = 0;
-    st.forEach((o, i) => {
-      const gap = segmentGap(TARGET, o.base, o.tip);
-      if (gap < near) { near = gap; nearAt = i / (st.length - 1); }
-      if (gap > 0.25) return;
-      cutting++;
-      const v = unitOf(o.v);
-      along = Math.max(along, Math.abs(dot(v, o.y)));
-      edge = Math.min(edge, Math.abs(dot(v, o.edge)));
-    });
-    const centre = variant === "backhand" ? first.grip[0] : last.grip[0];
-    report.push(`${kind} ${variant}: travel ${travel.toFixed(2)} m to ${centre.toFixed(2)}, turn ${turn.toFixed(0)}°, along ${along.toFixed(2)}, edge ${edge.toFixed(2)} (${cutting} samples), nearest ${near.toFixed(3)} m at ${nearAt.toFixed(2)}`
-      + (variant === "slash" ? `, point ${first.tip[1].toFixed(2)}/${first.tip[0].toFixed(2)} → ${last.tip[1].toFixed(2)}/${last.tip[0].toFixed(2)} m (height/left)` : ""));
-    assert.ok(travel * way >= 0.45, `${kind} ${variant}: the grip travels ${travel.toFixed(2)} m`);
-    assert.ok(centre >= -0.06, `${kind} ${variant}: the grip gets only to ${centre.toFixed(2)} m left of the centre line`);
-    assert.ok(turn >= 110, `${kind} ${variant}: the blade turns ${turn.toFixed(0)}°`);
-    assert.ok(cutting > 0 && along <= 0.35, `${kind} ${variant}: the point moves ${along.toFixed(2)} along the blade`);
-    assert.ok(edge >= 0.8, `${kind} ${variant}: the edge is ${edge.toFixed(2)} of the way it moves`);
-    assert.ok(near <= 0.06, `${kind} ${variant}: the blade passes ${near.toFixed(3)} m from the target`);
-    assert.ok(Math.abs(nearAt - 0.5) <= 0.25, `${kind} ${variant}: it passes the target at ${nearAt.toFixed(2)} of the stage`);
-    if (variant === "slash") {
-      assert.ok(first.tip[1] - TARGET[1] >= 0.35 && first.tip[0] < TARGET[0], `${kind} slash starts at ${first.tip.map((v) => v.toFixed(2))}`);
-      assert.ok(TARGET[1] - last.tip[1] >= 0.3 && last.tip[0] > TARGET[0], `${kind} slash ends at ${last.tip.map((v) => v.toFixed(2))}`);
-    }
+    const f = slashFigures(variant, activeStage(kind, variant, 160));
+    report.push(`${kind} ${variant}: ${slashText(variant, f)}`);
+    assert.deepEqual(slashMisses(variant, f), [], `${kind} ${variant}`);
   }
   console.log(`# slashes over the active stage: ${report.join("; ")}`);
 });
@@ -295,17 +263,9 @@ test("stabs_drive_straight_along_the_aim_line", () => {
   // the side of the shoulder
   const report = [];
   for (const kind of KINDS) for (const variant of ["stab", "lunge"]) {
-    const st = activeStage(kind, variant, 80);
-    let off = 0, moved = 0, along = 0;
-    st.forEach((o, i) => {
-      off = Math.max(off, Math.hypot(o.tip[0] - TARGET[0], o.tip[1] - TARGET[1]));
-      if (i) { const step = sub(o.tip, st[i - 1].tip); moved += Math.hypot(...step); along += Math.abs(dot(step, o.y)); }
-    });
-    const side = Math.abs(st[0].grip[0] - st[0].shoulder[0]), share = along / moved;
-    report.push(`${kind} ${variant}: off the line ${off.toFixed(3)} m, ${(100 * share).toFixed(1)}% along the blade, grip ${side.toFixed(2)} m out from the shoulder, point ${st[0].tip[2].toFixed(2)} → ${st[st.length - 1].tip[2].toFixed(2)} m ahead`);
-    assert.ok(off <= 0.05, `${kind} ${variant}: the point leaves the aim line by ${off.toFixed(3)} m`);
-    assert.ok(share >= 0.9, `${kind} ${variant}: ${(100 * share).toFixed(1)}% of the point's motion is along the blade`);
-    assert.ok(side <= 0.25, `${kind} ${variant}: the grip starts ${side.toFixed(2)} m out from the shoulder`);
+    const f = stabFigures(activeStage(kind, variant, 80));
+    report.push(`${kind} ${variant}: ${stabText(f)}`);
+    assert.deepEqual(stabMisses(f), [], `${kind} ${variant}`);
   }
   console.log(`# stabs over the active stage: ${report.join("; ")}`);
 });
