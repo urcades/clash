@@ -1,6 +1,6 @@
 # Voxel duel arena
 
-A small tester arena for a fighting game with no health bar. One player moves around an empty room next to an idle clone of themselves, so movement and the feel of the arena can be judged without other systems in the way. Stage 1 covers the arena, voxel bodies stored in fold3 with tissue types, and live movement tuning; strikes and damage come in later stages.
+A small tester arena for a fighting game with no health bar. One player moves around an empty room next to an idle clone of themselves, so movement and the feel of a fight can be judged without other systems in the way. Stage 1 built the arena, voxel bodies stored in fold3 with tissue types, and live tuning. Stage 2A adds the broadsword: aimed swings that carve the clone's voxels on the server, charged attacks, a reticle drawn on the body, and a list of what the clone can no longer do. Severing, other weapons, the clone fighting back and bleeding come in later stages.
 
 ## Running
 
@@ -28,6 +28,10 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 - Click the page to capture the mouse. Moving the mouse then turns the view.
 - `W` `A` `S` `D`: move. Double-tap a direction to dash.
 - `Space`: jump.
+- Left mouse (or `F`): light attack. Right mouse (or `G`): heavy attack. A click swings at once; holding the button holds the sword drawn back and charges for up to 0.9 s, and releasing strikes harder and faster. The ring on the reticle shows the charge.
+- The swing depends on how you are moving at the press: standing or backing off is a diagonal slash, strafing right or left a level sweep or backhand, moving forward a straight stab, in the air a chop, just after a dash a lunge. Looking up or down aims it.
+- The reticle glows on the voxels the blade will meet and is dashed when the clone is out of reach.
+- `R`: restore both bodies.
 - `V`: toggle first and third person.
 - `` ` `` (backquote): open or close the tuning panel. Opening it releases the mouse and ignores movement keys until it is closed.
 
@@ -50,14 +54,14 @@ cargo test --workspace
 node --test game/client/test/
 ```
 
-The Rust tests cover the paperdoll kernel port, body generation, the database and server, and the fold3 library. The Node tests cover the client's movement, input, rig, voxels, panel and network code.
+The Rust tests cover the paperdoll kernel port, body generation, the database and server, and the fold3 library. The Node tests cover the client's movement, input, rig, gait, swings, cuts, reticle, voxels, panel and network code. `node game/client/tools/swing-keys.mjs check` checks the keyed swing poses; its `search <variant>` mode finds new ones after a change to the body or the joint limits.
 
 ## Layout
 
 - `crates/paperdoll/`: Rust port of the paper-doll/v3 kernel, and its tests.
 - `crates/kit/`: HTTP, WebSocket and serve loop, lifted from blocks.
 - `game/`: the server binary (`src/`: schema, bodies, tuning, sessions) and the browser code (`client/`, embedded at build time). `tests/` holds server tests.
-- `docs/`: the design and the stage 1 plan.
+- `docs/`: the design and the stage plans.
 - `.reference/`: git-ignored clones of fold3, paperdoll and two other repositories.
 - `data/`: git-ignored fold3 store (`data/arena`).
 - `target/`: git-ignored build output.
@@ -67,3 +71,4 @@ The Rust tests cover the paperdoll kernel port, body generation, the database an
 
 - Design: `docs/superpowers/specs/2026-11-12-voxel-duel-arena-design.md`
 - Stage 1 plan: `docs/superpowers/plans/2026-11-12-stage-1-arena-and-body.md`
+- Stage 2A plan: `docs/superpowers/plans/2026-11-12-stage-2a-first-cut.md` (what changed while building it is in section 15 of the design)

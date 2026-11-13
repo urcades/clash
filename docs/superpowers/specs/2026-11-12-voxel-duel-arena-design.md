@@ -378,3 +378,43 @@ These replace the earlier text where they conflict. Lines marked **(owner)** cam
 - Voxel change messages carry no strike id, so the browser cannot yet reveal a cut in step with the swing.
 - The browser rebuilds a body's whole surface on any change (about 5–10 ms); revealing a cut progressively will need this to be incremental.
 - A hip bent past about 90° shows a crease at the groin, and an arm raised nearly overhead breaks up at the shoulder, because each voxel blends between only two bones.
+
+## 15. Amendments made while building stage 2A, "the first cut" (2026-11-12)
+
+Stage 2 was split. 2A is the broadsword against the idle clone: aimed swings, the reticle, carving on the server, capabilities, reset. 2B is everything else that was in stage 2 (below). These replace earlier text where they conflict. Lines marked **(owner)** came from the owner playing the build; the rest are builder calls.
+
+### How a strike works now
+
+- **What the browser sends:** one `strike` text frame with the swing's kind, variant, speed and charge, the blade's path (base and tip in world millimetres, up to 64 samples), and both bodies' poses as integers: root position, yaw, lift, and 35 joint angles in centidegrees. The server ports the browser's joint maths (`game/src/rig.rs`) and both are pinned to one fixture (`game/tests/fixtures/poses.json`), including joint limits and the knee split.
+- **Rigid server, blended browser:** the server tests rigid parts; the browser draws blended joints. They differ by a few centimetres inside joint bands, and that is the accepted hit tolerance.
+- **Contact:** the blade is a segment grown by half its thickness (2 mm). It touches a voxel when that capsule intersects the voxel's cube, tested in the bone's own frame. Centre-distance tests made the width of a cut depend on how the blade lined up with the grid.
+- **Stepping:** the path is walked in instants no more than half a voxel of travel apart (at most 64 per interval), so a fast blade cannot skip voxels. Voxels are met in order of instant, then distance, then key.
+- **Momentum:** integer thousandths. A voxel shears if the momentum left is at least its tissue's threshold; otherwise the blade stops and crushes what it rests on. The random roll applies to impact, not to the shear threshold (rolling the threshold made bone uncuttable or butter).
+- **Width binding:** cutting several voxels abreast in the same 20 mm of travel costs more per voxel: cost = shear × cut cost × (1000 + bind × (width − 1)) / 1000. This is what separates a neck from a chest: counting voxels alone could not.
+- **Numbers at hand-over:** cut cost 60, bind 200, heavy base momentum 500, light 88, crush 20, floor 8000, speed gain 10000; 25 live knobs. A heavy takes a thigh at every roll; a light click does not reach bone in the upper arm.
+- **One transaction:** a strike reads the bodies, carves, floods the nerve signal and records itself in one fold3 write. Capabilities (grasp left/right, stand left/right, conscious, alive) are fold3 views read inside that transaction.
+- **Reveal in step with the blade:** the server's reply names the strike; the browser queues the removed voxels and reveals them as the drawn blade reaches them.
+- **Reset:** `R` restores both bodies.
+
+### Swings
+
+- **Plain shapes (owner):** the first swings read as "a hooked punch ... a mostly-piercing attack that comes in from the right side". They are now: a diagonal slash from high right to low left (standing or backing off), a level sweep and backhand (strafing right and left), a straight stab along the aim line (moving forward), a chop (in the air) and a lunge (after a dash). Light and heavy share a shape; heavy draws back and follows through further.
+- **How they are authored:** slashes and stabs are six keyed sets of arm angles each, found by a search tool (`game/client/tools/swing-keys.mjs`; run it again if the body or the joint limits change). The chop and the carried pose still solve the arm from a sword path. Both shoulders may now come 30° across the chest.
+- **Aim:** the camera's pitch sets where a swing passes: the spot 1.3 m + 1.5 m × tan(pitch) up, ahead of the player. Low slashes crouch. Looking down past about 35° the stab cannot reach the spot (about 0.4 m off at 0.6 rad); the reticle shows where it will really go.
+- **Charged attacks (owner):** holding an attack button holds the drawn-back pose and charges for `strike.charge_ms` (900 ms); releasing strikes with momentum × (1 + `strike.charge_gain` × charge), 2.5× at full, and an active stage up to `strike.charge_quicken` (a quarter) shorter. A click is unchanged. It applies to light and heavy and every variant. The cost is rate: about 1.67 light clicks a second against 0.69 full charges, 0.91 heavy against 0.51. The server caps the charge a strike may claim by the time since the previous strike. Armor and weapon contact, where clicks should glance and charges penetrate, use this same momentum when they arrive.
+- **Reticle (owner):** drawn on the body: the voxels the blade will meet glow, a floor shadow shows the path, the line is dashed when out of reach, and a ring shows the charge. A list in the corner names what the clone can no longer do.
+
+### Motion
+
+- **Borrowed approach (owner):** walking uses planted foot targets with leg IK, as in the owner's body-definition lab, on this project's own body. Legs limp or give way with the stand capabilities.
+- **Stopped on purpose (owner):** the owner judged motion good enough and asked that no more time go into it. Known and left: the hips can jump 8–12 cm in one frame if a run starts or stops in the middle of a low sweep; a foot about to land skids up to 26 cm on a sudden stop; a dash stop slides a planted foot about 12–16 cm.
+
+### Stored data
+
+- `FORMAT_VERSION` is 10. A marker file beside the store (`data/arena.format`) is checked before the store is opened, because a changed row layout fails inside fold3's open before any in-store check can run. On a mismatch the old store is moved aside, never deleted, and a fresh arena starts.
+- Removing and re-adding the same keys in one fold3 transaction is very slow (1.37 s against 4 ms for overwriting); reset overwrites.
+
+### Moved to stage 2B and later
+
+- **2B:** severing with pieces that fall and tumble (owner: physically informed, with blood); the other five weapons; a weapon rack on the wall to choose from (owner); bruising and reddening skin, blackening under blunt blows (owner); visible eyes, and blindness when they are damaged (owner); an overhead fixed camera with screen-relative WASD, aiming by hovering the cursor over the enemy's body with the same glow (owner); bodies that cannot walk through each other.
+- **Stages 3–4:** the clone attacks; the player is impaired; bleeding and bandages; clothing and armor that turn cuts at the cost of blunt trauma (owner); weapons and armor with their own material that dent, pierce and break (owner); punching-bag conditions.
