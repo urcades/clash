@@ -77,6 +77,7 @@ window.Paint = (() => {
       dirtyFloor: [], dirtyWalls: [], full: true, // full: the textures need a whole upload
       runners: new Set(), // wall texels at level 3
       outBody: new Map(), outArena: new Map(), // waiting to be sent: key → entry
+      weapons: new Map(), // weapon id → Map(voxel key → level): a weapon's paint while it is not in the hand
     };
   }
 
@@ -407,10 +408,38 @@ window.Paint = (() => {
     state.full = true;
   }
 
-  // Forgets all paint, the blade's too (a reset).
+  // Forgets all paint, the blade's and every weapon's too (a reset).
   function clear(state) {
     forgetStored(state);
     clearBlade(state);
+    state.weapons.clear();
+  }
+
+  // Another weapon in the hand: the paint on body 100 is kept as weapon
+  // `from`'s (its id; none kept when null), and weapon `to`'s kept paint
+  // (if any) is put on body 100 instead. A weapon keeps its stains while
+  // the page lives, per weapon type (browser only; lost on reload).
+  function swapBlade(state, from, to) {
+    if (from) {
+      const blade = state.bodies.get(BLADE), kept = new Map();
+      if (blade) for (const [k, packed] of blade) kept.set(k, levelOf(packed));
+      if (kept.size) state.weapons.set(from, kept);
+      else state.weapons.delete(from);
+    }
+    clearBlade(state);
+    const back = to && state.weapons.get(to);
+    if (back) for (const [k, level] of back) setBody(state, BLADE, k, level, 0, false);
+  }
+
+  // Puts weapon `weapon`'s kept paint on body `body` (a weapon drawn on the
+  // rack or the floor), replacing what it had; never sent.
+  function wearWeapon(state, body, weapon) {
+    const old = state.bodies.get(body);
+    if (old) for (const k of old.keys()) mark(state.tints, body, k);
+    state.bodies.delete(body);
+    state.active.delete(body);
+    const kept = weapon && state.weapons.get(weapon);
+    if (kept) for (const [k, level] of kept) setBody(state, body, k, level, 0, false);
   }
 
   // Forgets the paint on the player's weapon (body 100): a reset, or
@@ -506,7 +535,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, putBack, line, load, clear, clearBlade, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, wearWeapon, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
   };
 })();

@@ -1,7 +1,9 @@
 // What is drawn over the world: the reticle (where the weapon would go,
 // whether it would meet the target, and where first, how charged a held
-// attack is, and for a blunt weapon its head at the end of the path) and a
-// body's conditions. `project`, `reticle`, `discRadius`, `chargeLook` and
+// attack is, and for a blunt weapon its head at the end of the path), a
+// body's conditions, and the swap hint at the bottom centre (`swap`: {
+// text (the hint, or null), progress (0..1, E held toward it: a ring that
+// fills), error (a refused swap's words, or null) }). `project`, `reticle`, `discRadius`, `chargeLook` and
 // `conditions` are pure; `draw` paints them on a 2D canvas
 // context, in CSS pixels, clearing it first.
 //
@@ -24,6 +26,7 @@ window.Hud = (() => {
   const PATH_WIDTH = 1.5, CHARGE_WIDTH = 2.5, METER_RADIUS = 9, HALO_RADIUS = 13;
   const PALE = [255, 244, 214], CHARGED = [255, 176, 64];
   const FONT_PX = 12, LINE_PX = 16, PAD = 6, MARGIN = 10;
+  const HINT_PX = 15, HINT_BOTTOM = 56, HINT_RING = 8, ERROR = "#ffb4a0";
 
   // The world point `p` (metres) projected by `viewProj` (Mat, column-major)
   // to pixels of a `width` × `height` view, x right and y down: { x, y }, or
@@ -172,7 +175,7 @@ window.Hud = (() => {
   // pixels, and r its radius there; or null or missing), a line path ends
   // in a filled disc there of that radius (HEAD_MIN..HEAD_MAX px), dimmed
   // with the path when out of reach; a ring path (a thrust) stays a ring.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null }) {
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null }) {
     const look = chargeLook(charge);
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
@@ -222,6 +225,7 @@ window.Hud = (() => {
     ctx.arc(width / 2, height / 2, DOT_RADIUS - 0.75, 0, 2 * Math.PI);
     ctx.fillStyle = PATH;
     ctx.fill();
+    if (swap) hintAt(ctx, width, height, swap);
     if (lines && lines.length) {
       ctx.font = `${FONT_PX}px ui-monospace, Menlo, Consolas, monospace`;
       ctx.textBaseline = "top";
@@ -231,6 +235,41 @@ window.Hud = (() => {
       ctx.fillStyle = TEXT;
       lines.forEach((l, i) => ctx.fillText(l, MARGIN + PAD, MARGIN + PAD + i * LINE_PX));
     }
+  }
+
+  // The swap hint at the bottom centre: a ring filling as E is held, then
+  // the words; a refused swap's words above it.
+  function hintAt(ctx, width, height, { text, progress = 0, error = null }) {
+    ctx.font = `${HINT_PX}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.textBaseline = "middle";
+    const y = height - HINT_BOTTOM;
+    if (error) {
+      const w = ctx.measureText(error).width;
+      ctx.fillStyle = BACKING;
+      ctx.fillRect(width / 2 - w / 2 - PAD, y - 34 - HINT_PX / 2 - PAD, w + 2 * PAD, HINT_PX + 2 * PAD);
+      ctx.fillStyle = ERROR;
+      ctx.fillText(error, width / 2 - w / 2, y - 34);
+    }
+    if (!text) return;
+    const w = ctx.measureText(text).width, ring = 2 * HINT_RING + PAD, left = width / 2 - (w + ring) / 2;
+    ctx.fillStyle = BACKING;
+    ctx.fillRect(left - PAD, y - HINT_PX / 2 - PAD, w + ring + 2 * PAD, HINT_PX + 2 * PAD);
+    const cx = left + HINT_RING, p = Math.max(0, Math.min(1, progress));
+    ctx.beginPath();
+    ctx.arc(cx, y, HINT_RING - 1, 0, 2 * Math.PI);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (p > 0) {
+      ctx.beginPath();
+      ctx.arc(cx, y, HINT_RING - 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * p);
+      ctx.strokeStyle = CONTACT;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    ctx.fillStyle = TEXT;
+    ctx.fillText(text, left + ring, y);
+    ctx.textBaseline = "top";
   }
 
   return { project, reticle, discRadius, chargeLook, conditions, draw };

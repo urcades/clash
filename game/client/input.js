@@ -29,7 +29,7 @@ window.Input = (() => {
   const PITCH_LIMIT = 1.55;
   const SENSITIVITY = 2.2; // milliradians per pixel
   const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
-  const HELD_KEYS = new Set(["Space", "KeyJ"]); // tracked while down (J: the joint demo)
+  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack)
 
   const create = () => ({
     yaw: 0, pitch: 0, third: false, panel: false, locked: false,

@@ -106,7 +106,7 @@
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
   const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101;
@@ -222,6 +222,17 @@
   // (its voxel centres in its model frame, flat, metres: an item's shape,
   // Pieces.setShape) }. The gloves' has no voxels.
   const models = new Map();
+  // The rack's own models (built with the weapons'): the bar with its pegs
+  // and the gloves' small pair, voxel sets; and the matrices it is drawn
+  // with (the bar's, then one per place).
+  let rackModels = null;
+  const rackBarAt = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
+  // The swap (Rack): what the player would take now (or null), holding E,
+  // and a refused swap's words shown a moment ({ text, until } or null).
+  let swapTarget = null, swapError = null;
+  const holdE = Rack.holdState();
+  const SWAP_ERROR_MS = 2000;
+  let bladeWeapon = null; // the weapon type whose paint body 100 carries now (Paint.swapBlade)
   // Who holds what (the server's `holds`: "body:hand" → { item, weapon };
   // null until it says). The clone's weapon is drawn, and its arm carries
   // it, while its right hand holds one; `cloneSwordAt` is that weapon's
@@ -234,8 +245,8 @@
   const cloneSwordBones = new Float32Array(16);
   let cloneSwordAt = null, cloneWeapon = null;
   // The rack's places (the server's `rack`: place → { item, weapon } or
-  // null), kept for what comes later; null until told.
-  let rack = null;
+  // null): as a fresh arena has them until told.
+  let rack = Rack.SPAWN();
   // The broken bones (the server's `breaks`: { body, part, segment, level,
   // y } each) as shown (a strike's wait for its cut's reveal, as the caps
   // do: `breaksHeld`); the clone's fully broken segments hang
@@ -390,6 +401,7 @@
     },
     paint(msg) {
       Paint.load(paint, msg.entries);
+      rewear(); // (the stored paint was replaced; weapons put on their kept stains again)
     },
     holds(msg) {
       // a sword let go by a strike leaves the hand with the cut's reveal,
@@ -470,6 +482,11 @@
       // the oldest awaiting strike's reply: no hit; that swing finishes and
       // its held changes are applied as usual. Any other error answers no
       // strike.
+      // a refused swap: said a moment over the HUD (too many: silently)
+      if (/^swap:/.test(msg.message)) {
+        if (!/^swap: slow down/.test(msg.message)) swapError = { text: msg.message, until: performance.now() + SWAP_ERROR_MS };
+        return;
+      }
       const c = cutFor(Cut.refused(replies, msg.message));
       if (c) c.pending = false;
       // a rest for a piece already gone (evicted, or a reset crossed it) is
@@ -629,6 +646,13 @@
     models.clear();
     itemShown.clear();
     const metres = voxelMm / 1000;
+    const setOf = (cells) => {
+      const set = Voxels.create();
+      for (const v of cells) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+      return set;
+    };
+    rackModels = { bar: setOf(Rack.bar(voxelMm)), gloves: setOf(Rack.gloves(voxelMm)) };
+    Rack.barMatrix(voxelMm, rackBarAt);
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       try {
         const cells = Weapons.model(weapon, voxelMm), set = Voxels.create(), points = [];
@@ -644,12 +668,15 @@
   }
 
   // Shows weapon `weaponId`'s model as body `id` (uploaded when it was not
-  // already); whether it can be drawn (it has a model with voxels).
-  function showWeapon(id, weaponId) {
+  // already); whether it can be drawn (it has a model with voxels). With
+  // `wear`, it wears that weapon type's kept stains (Paint.wearWeapon: on
+  // the rack, or put down by the player).
+  function showWeapon(id, weaponId, wear) {
     const model = weaponId ? models.get(weaponId) : null;
     if (!model || !model.cells.length) return false;
     if (itemShown.get(id) === weaponId) return true;
     try {
+      if (wear) Paint.wearWeapon(paint, id, weaponId);
       showBody(id, model.set, Voxels.exposed(model.set, null, null));
       itemShown.set(id, weaponId);
       return true;
@@ -692,7 +719,8 @@
   // `row` its row) for its whole run.
   function makeSwing(kind, now) {
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
-    if (!held || !rightGrasp) return null;
+    // (worn gloves: the fists' swings are still to come; a press does nothing)
+    if (!held || !rightGrasp || Weapons.style(held.row) === "fists") return null;
     const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch }, charging), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
@@ -962,7 +990,7 @@
       return { samples, weapon: swing.row };
     }
     const held = Weapons.swingFor(arms, holds, PLAYER, "light");
-    if (!rightGrasp || !held) return null;
+    if (!rightGrasp || !held || Weapons.style(held.row) === "fists") return null;
     if (!aimSwing || aimSwing.def !== held.def) {
       aimSwing = Attack.wield(Attack.start(held.def, "light", "slash", now, { pitch: 0 }), held.row);
       aimSwing.def = held.def;
@@ -1082,7 +1110,11 @@
       const at = Hud.project(headAt, viewProj, width, height), r = Hud.discRadius(headAt, aim.head.radius, viewProj, width, height);
       head = at && r > 0 ? { x: at.x, y: at.y, r } : null;
     }
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head });
+    const hint = Rack.hint(swapTarget, Weapons.held(holds, PLAYER));
+    const error = swapError && now < swapError.until ? swapError.text : null;
+    if (swapError && !error) swapError = null;
+    const swap = hint || error ? { text: hint, progress: Rack.progress(holdE), error } : null;
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head, swap });
   }
 
   // Whether the clone can lean on hand n (0 left, 1 right): its arm and
@@ -1122,6 +1154,57 @@
     return Mat.lookAt(from, eye, UP);
   }
 
+  // Every weapon body but the one in the hand uploads again, putting on its
+  // kept stains (they changed, or the stored paint was replaced).
+  function rewear() {
+    for (const id of Array.from(itemShown.keys())) if (id !== SWORD && id !== CLONE_SWORD) itemShown.delete(id);
+  }
+  // Shows the rack-only model `set` (named `key`) as body `id`.
+  function showRackModel(id, key, set) {
+    if (itemShown.get(id) === key) return true;
+    try {
+      showBody(id, set, Voxels.exposed(set, null, null));
+      itemShown.set(id, key);
+      return true;
+    } catch (e) {
+      logOnce(`rack ${key}`, e);
+      return false;
+    }
+  }
+  // The rack on the wall (Rack): its bar, and what the `rack` frame says
+  // hangs at each place, each with its weapon type's kept stains.
+  function drawRack(bodies) {
+    if (!rackModels || voxelMm === null) return;
+    if (showRackModel(Rack.BAR, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR, bones: rackBarAt, rest: swordRest, hide: NO_HIDE });
+    for (const s of Rack.shown(rack)) {
+      const row = arms.weapons[s.weapon] || null, style = row ? Weapons.style(row) : "fists";
+      const model = models.get(s.weapon);
+      const drawn = style === "fists" || !model || !model.cells.length
+        ? showRackModel(s.body, "rack:gloves", rackModels.gloves)
+        : showWeapon(s.body, s.weapon, true);
+      if (!drawn) continue;
+      const fists = style === "fists" || !model || !model.cells.length;
+      bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
+    }
+  }
+  // The weapons lying on the floor (items): { id, weapon, pos (world) }.
+  function floorItems() {
+    const out = [];
+    for (const piece of Pieces.list(pieces)) {
+      if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
+      out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at });
+    }
+    return out;
+  }
+  // This frame of the swap: what the player faces (none while a swing or a
+  // charge runs, the panel is open or the socket is closed), and holding E
+  // toward it; a full hold asks the server.
+  function swapFrame(dt) {
+    const can = Rack.allowed(input.panel, !!swing, !!net && net.connected());
+    swapTarget = can ? Rack.nearest(player.p, input.yaw, rack, floorItems()) : null;
+    if (Rack.hold(holdE, input.held.has("KeyE"), dt, !!swapTarget)) net.send(Rack.line(swapTarget));
+  }
+
   // R, sent: the server's whole-body changes follow; nothing held is
   // wanted, and everything here goes back to the start.
   function resetHere() {
@@ -1138,6 +1221,10 @@
     Motion.settle(clonePose, 0); // at once
     Blood.clear(blood); // and every wound
     Paint.clear(paint); // and every stain
+    rack = Rack.SPAWN(); // and every weapon in its starting place (frames follow)
+    Rack.clearHold(holdE);
+    swapTarget = swapError = null;
+    rewear();
     breaks = []; // and every break (its frame follows)
     breaksHeld = null;
     Rig.clearBreaks(cloneBreak);
@@ -1242,8 +1329,12 @@
         const held = Weapons.held(holds, PLAYER), weapon = held && arms.weapons[held.weapon];
         const heldKey = held ? `${held.id}:${held.weapon}` : null;
         if (heldKey !== bladeHeld) {
-          if (bladeHeld !== undefined) Paint.clearBlade(paint);
+          // the old weapon keeps its stains (on the rack, and when taken again)
+          const to = held ? held.weapon : null;
+          Paint.swapBlade(paint, bladeWeapon, to);
+          bladeWeapon = to;
           bladeHeld = heldKey;
+          rewear();
         }
         if (weapon && showWeapon(SWORD, held.weapon)) {
           Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones);
@@ -1332,7 +1423,9 @@
       // the pieces move on (a walk nudges those at rest), and say where they came to rest
       const metres = (voxelMm || 25) / 1000;
       // a weapon just dropped is where the clone's was until it is released
-      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt());
+      // (one the player put down falls at its feet, a little ahead)
+      const ahead = 0.35, feetAt = [player.p[0] - Math.sin(input.yaw) * ahead, player.p[1], player.p[2] - Math.cos(input.yaw) * ahead];
+      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), feetAt);
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);
@@ -1345,7 +1438,7 @@
         if (piece.kind === Pieces.ITEM) {
           // drawn as its own weapon, by its own transform (no voxels of its
           // own; never cut, struck or landed on)
-          if (piece.placed === false || !showWeapon(piece.id, piece.item)) continue;
+          if (piece.placed === false || !showWeapon(piece.id, piece.item, piece.origin === PLAYER)) continue;
           bodies.push({ id: piece.id, bones: Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16))), rest: swordRest, hide: NO_HIDE });
           continue;
         }
@@ -1361,6 +1454,8 @@
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
+      drawRack(bodies);
+      swapFrame(frameMs / 1000);
     }
     if (cut) cutFrame(now, posed);
     aimFrame(now, posed);

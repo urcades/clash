@@ -1,0 +1,265 @@
+// The rack on the wall and hold-E to swap (Rack), with what it leans on:
+// KeyE in Input, a weapon put down at the player's feet (Pieces), and a
+// weapon's stains kept per weapon type (Paint).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js", "rack.js", "input.js", "net.js", "pieces.js", "paint.js"]);
+const { Rack, Input, Net, Pieces, Paint, Weapons } = window;
+
+const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n";
+const decode = (text) => Net.decode(text);
+// The player standing `back` metres out from place `p`, facing it (or
+// turned `turn` radians away).
+const PLACES = Rack.places();
+function standAt(p, back, turn = 0) {
+  const at = PLACES[p].pos;
+  return { pos: [at[0], 0, at[2] + back], yaw: 0 + turn }; // yaw 0 faces −z: the wall
+}
+
+test("the_rack_hangs_on_the_wall_behind_the_spawn", () => {
+  assert.equal(PLACES.length, 6);
+  for (const [i, p] of PLACES.entries()) {
+    assert.equal(p.place, i);
+    assert.equal(p.pos[1], 1.2);
+    assert.ok(p.pos[2] < -11.8 && p.pos[2] > -12, "on the −z wall, behind the player's spawn at z = −4 facing +z");
+    if (i) assert.ok(Math.abs(p.pos[0] - PLACES[i - 1].pos[0] - 0.6) < 1e-9, "0.6 m apart");
+  }
+  assert.ok(Math.abs(PLACES[0].pos[0] + PLACES[5].pos[0]) < 1e-9, "centred");
+  // out of the walk's way: the player's hull keeps 0.4 m from the wall (main.js LIMIT 11.6)
+  assert.ok(PLACES[0].pos[2] < -11.6);
+});
+
+test("nearest_needs_range_and_facing", () => {
+  const rack = decode(SPAWN_RACK).places;
+  const near = standAt(1, 0.6);
+  const t0 = Rack.nearest(near.pos, near.yaw, rack, []);
+  assert.deepEqual({ ...t0, d: undefined }, { kind: "rack", place: 1, item: 3, weapon: "mace", d: undefined });
+  assert.ok(Math.abs(t0.d - 0.6) < 1e-9);
+  // too far
+  const far = standAt(1, 1.7);
+  assert.equal(Rack.nearest(far.pos, far.yaw, rack, []), null);
+  // in range but turned away (60°), and facing within 50°
+  assert.equal(Rack.nearest(near.pos, near.yaw + (60 * Math.PI) / 180, rack, []), null);
+  const turned = Rack.nearest(near.pos, near.yaw + (40 * Math.PI) / 180, rack, []);
+  assert.ok(turned && turned.kind === "rack");
+  // an empty place is never a target: in front of place 0 the nearest filled one
+  const zero = standAt(0, 0.5);
+  const t = Rack.nearest(zero.pos, zero.yaw, rack, []);
+  assert.ok(!t || t.place !== 0);
+  // between two places, the nearer
+  const between = { pos: [PLACES[2].pos[0] + 0.2, 0, PLACES[2].pos[2] + 0.5], yaw: 0 };
+  assert.equal(Rack.nearest(between.pos, between.yaw, rack, []).place, 2);
+  // with the back to the rack (the spawn's facing) nothing
+  assert.equal(Rack.nearest(near.pos, Math.PI, rack, []), null);
+  // nothing told: nothing to take
+  assert.equal(Rack.nearest(near.pos, near.yaw, null, []), null);
+});
+
+test("a_floor_item_can_be_the_target", () => {
+  const items = [{ id: 1000, weapon: "broadsword", pos: [1, 0.05, 2] }];
+  // within 1.2 m, whichever way the player faces
+  const f = Rack.nearest([1.5, 0, 2.8], 2.1, null, items);
+  assert.deepEqual({ ...f, d: undefined }, { kind: "floor", id: 1000, weapon: "broadsword", d: undefined });
+  assert.ok(Math.abs(f.d - Math.hypot(0.5, 0.8)) < 1e-9);
+  assert.equal(Rack.nearest([1, 0, 3.3], 0, null, items), null);
+  // the nearer wins: a sword dropped by the rack, nearer than the faced place
+  const rack = decode(SPAWN_RACK).places, at = standAt(1, 0.8);
+  const close = [{ id: 1001, weapon: "broadsword", pos: [at.pos[0] + 0.3, 0, at.pos[2]] }];
+  assert.equal(Rack.nearest(at.pos, at.yaw, rack, close).kind, "floor");
+  const farther = [{ id: 1001, weapon: "broadsword", pos: [at.pos[0] + 1.1, 0, at.pos[2]] }];
+  assert.equal(Rack.nearest(at.pos, at.yaw, rack, farther).kind, "rack");
+  assert.equal(Rack.line({ kind: "floor", id: 1001 }), "swap floor 1001");
+  assert.equal(Rack.line({ kind: "rack", place: 3 }), "swap rack 3");
+});
+
+test("hold_fires_once_after_half_a_second_and_resets_on_release", () => {
+  const h = Rack.holdState();
+  let fired = 0, t = 0;
+  for (; t < 0.49; t += 1 / 60) if (Rack.hold(h, true, 1 / 60)) fired++;
+  assert.equal(fired, 0, "not before half a second");
+  assert.ok(Rack.progress(h) > 0.9);
+  for (let i = 0; i < 6; i++) if (Rack.hold(h, true, 1 / 60)) fired++;
+  assert.equal(fired, 1, "fires at half a second");
+  // held on: never again until E is let go
+  for (let i = 0; i < 120; i++) if (Rack.hold(h, true, 1 / 60)) fired++;
+  assert.equal(fired, 1);
+  // let go part way: starts over
+  Rack.hold(h, false, 1 / 60);
+  assert.equal(Rack.progress(h), 0);
+  for (let i = 0; i < 20; i++) Rack.hold(h, true, 1 / 60);
+  Rack.hold(h, false, 1 / 60);
+  for (let i = 0; i < 20; i++) if (Rack.hold(h, true, 1 / 60)) fired++;
+  assert.equal(fired, 1, "two short holds are not one long one");
+  for (let i = 0; i < 20; i++) if (Rack.hold(h, true, 1 / 60)) fired++;
+  assert.equal(fired, 2);
+  // a long stalled frame counts only so much
+  const s = Rack.holdState();
+  assert.equal(Rack.hold(s, true, 5), false);
+});
+
+test("no_swap_during_a_swing_or_with_the_panel_open", () => {
+  assert.equal(Rack.allowed(false, false, true), true);
+  assert.equal(Rack.allowed(true, false, true), false, "the panel open");
+  assert.equal(Rack.allowed(false, true, true), false, "a swing or a charge running");
+  assert.equal(Rack.allowed(false, false, false), false, "the socket closed");
+  // not allowed: the hold does not run (and starts over)
+  const h = Rack.holdState();
+  for (let i = 0; i < 20; i++) Rack.hold(h, true, 1 / 60, true);
+  assert.ok(Rack.progress(h) > 0.5);
+  let fired = false;
+  for (let i = 0; i < 60; i++) fired = Rack.hold(h, true, 1 / 60, false) || fired;
+  assert.equal(fired, false);
+  assert.equal(Rack.progress(h), 0);
+  // allowed again while still held: a fresh half second
+  let n = 0;
+  for (let i = 0; i < 29; i++) if (Rack.hold(h, true, 1 / 60, true)) n++;
+  assert.equal(n, 0);
+  for (let i = 0; i < 3; i++) if (Rack.hold(h, true, 1 / 60, true)) n++;
+  assert.equal(n, 1);
+});
+
+test("the_hint_names_the_weapon", () => {
+  const names = { broadsword: "broadsword", mace: "mace", "morning-star": "morning star", spear: "spear", dagger: "dagger", gloves: "gloves" };
+  for (const [weapon, said] of Object.entries(names)) {
+    assert.equal(Rack.hint({ kind: "rack", place: 1, weapon }, null), `hold E: take the ${said}`);
+  }
+  assert.equal(Rack.hint({ kind: "floor", id: 1000, weapon: "broadsword" }, { id: 7, weapon: "gloves", hands: 2 }), "hold E: take the broadsword");
+  assert.equal(Rack.hint(null, null), null);
+});
+
+test("the_rack_draws_what_the_frame_says", () => {
+  const spawn = decode(SPAWN_RACK).places;
+  assert.deepEqual(Rack.shown(spawn), [
+    { place: 1, body: 112, weapon: "mace" }, { place: 2, body: 113, weapon: "morning-star" }, { place: 3, body: 114, weapon: "spear" },
+    { place: 4, body: 115, weapon: "dagger" }, { place: 5, body: 116, weapon: "gloves" },
+  ]);
+  assert.deepEqual([...Rack.SPAWN()], [...spawn], "the spawn rack as the server sends it");
+  assert.deepEqual(Rack.shown(decode("rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n").places), []);
+  // models: a blade hangs point down under the bar, the spear stands, the gloves hang as a pair
+  const sword = { grip_mm: 120, length_mm: 900 }, spear = { grip_mm: 600, length_mm: 2400 };
+  const blade = Rack.matrix(0, sword, "blade", 20);
+  assert.equal(blade[5], -1, "point down");
+  assert.ok(blade[13] < 1.2 && blade[13] > 1.1);
+  assert.ok(Math.abs(blade[12] - PLACES[0].pos[0]) < 1e-6 && Math.abs(blade[14] - PLACES[0].pos[2]) < 1e-6);
+  const upright = Rack.matrix(3, spear, "spear", 20);
+  assert.equal(upright[5], 1, "the spear upright");
+  assert.ok(Math.abs(upright[13] - 0.62) < 1e-6, "on its butt: the grip above the floor");
+  assert.ok(Rack.gloves(20).length > 0 && Rack.gloves(20).every((c) => c.y < 0 && c.rgb));
+  const bar = Rack.bar(20);
+  assert.ok(bar.length > 0 && bar.every((c) => c.rgb));
+  const xs = bar.map((c) => c.x * 0.02);
+  assert.ok(Math.min(...xs) <= PLACES[0].pos[0] && Math.max(...xs) >= PLACES[5].pos[0], "the bar spans every place");
+});
+
+test("a_swap_gives_up_to_its_own_place_in_the_picture", () => {
+  // task 6's frames after sword → mace, then mace → spear
+  let holds = decode("holds\n1 1 1 broadsword\n2 1 2 broadsword\n").holds, rack = decode(SPAWN_RACK).places;
+  holds = decode("holds\n1 1 3 mace\n2 1 2 broadsword\n").holds;
+  rack = decode("rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n").places;
+  assert.deepEqual(Weapons.held(holds, 1), { id: 3, weapon: "mace", hands: 1 });
+  const shown = Rack.shown(rack);
+  assert.deepEqual(shown.find((s) => s.place === 0), { place: 0, body: 111, weapon: "broadsword" }, "the sword on its own place 0");
+  assert.equal(shown.find((s) => s.place === 1), undefined, "the mace's place empty");
+  assert.deepEqual(Weapons.held(holds, 2), { id: 2, weapon: "broadsword", hands: 1 }, "the clone keeps its sword");
+  // facing the mace's place, now empty: nothing to take there
+  const at = standAt(1, 0.4);
+  const t = Rack.nearest(at.pos, at.yaw, rack, []);
+  assert.ok(!t || t.place !== 1);
+  // the spear in both hands; the mace home again
+  holds = decode("holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n").holds;
+  rack = decode("rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n").places;
+  assert.deepEqual(Weapons.held(holds, 1), { id: 5, weapon: "spear", hands: 2 });
+  assert.deepEqual(Rack.shown(rack).map((s) => s.weapon), ["broadsword", "mace", "morning-star", "dagger", "gloves"]);
+  // the gloves worn: both hands, nothing in the hand drawn
+  holds = decode("holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n").holds;
+  assert.deepEqual(Weapons.held(holds, 1), { id: 7, weapon: "gloves", hands: 2 });
+  const GLOVES = { contact: "blunt", grip_mm: 0, length_mm: 110, half_thickness_mm: 40, contact_area: 80, zones: [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 40, contact_area: 80, soft: true }] };
+  assert.equal(Weapons.style(GLOVES), "fists");
+  assert.deepEqual(Weapons.model(GLOVES, 20), []);
+});
+
+test("a_homeless_weapon_lands_at_the_players_feet", () => {
+  const state = Pieces.create();
+  Pieces.sync(state, decode("pieces\n").pieces, 0); // connected
+  // a swap gave up the clone's old sword: a new item body from the player (origin 1)
+  Pieces.sync(state, decode("pieces\n1001 2 1 5000 broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n").pieces, 100);
+  const swordAt = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 1, 5, 1]); // the clone's sword, far away
+  const feet = [0.3, 0, -10.5];
+  Pieces.placeItems(state, swordAt, [0, 0, 4], feet);
+  const rec = state.pieces.get(1001);
+  assert.ok(rec.placed && rec.go, "placed, and falls at once (no cut to wait for)");
+  assert.deepEqual(rec.at.slice(0, 3), [0.3, 0.5, -10.5], "half a metre over the feet");
+  // and it falls there
+  Pieces.setShape(rec, Float32Array.from([0, 0, 0, 0, 0.5, 0, 0, 0.9, 0]), 0.01);
+  for (let i = 0; i < 300; i++) Pieces.step(state, 1 / 60, { gravity: 20, now: 200 + i * 16 });
+  assert.ok(Math.hypot(rec.at[0] - 0.3, rec.at[2] + 10.5) < 1, `near the feet: ${rec.at.slice(0, 3)}`);
+  assert.ok(rec.sim && rec.sim.c[1] < 0.3, "on the floor");
+  // the clone's dropped sword (origin 2) still starts in the clone's hand
+  Pieces.sync(state, decode("pieces\n1001 2 1 5000 broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n1002 2 2 6000 broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n").pieces, 300);
+  Pieces.placeItems(state, swordAt, [0, 0, 4], feet);
+  assert.deepEqual(state.pieces.get(1002).at.slice(0, 3), [5, 1, 5]);
+});
+
+test("key_e_is_a_held_key_and_releaseAll_clears_it", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyE", 0, false, false);
+  assert.ok(i.held.has("KeyE"));
+  assert.deepEqual(Input.sample(i), { yaw: 0, fwd: 0, side: 0, jump: false, boost: null }, "it moves nothing");
+  assert.equal(Input.takeAttack(i), null);
+  assert.equal(Input.takeReset(i), false);
+  assert.equal(i.third, false);
+  Input.keyUp(i, "KeyE", 10);
+  assert.ok(!i.held.has("KeyE"));
+  Input.keyDown(i, "KeyE", 20, false, false);
+  Input.releaseAll(i);
+  assert.ok(!i.held.has("KeyE"));
+  // a repeat while held changes nothing
+  Input.keyDown(i, "KeyE", 30, false, false);
+  Input.keyDown(i, "KeyE", 40, true, false);
+  assert.ok(i.held.has("KeyE"));
+});
+
+test("paint_stays_with_the_weapon_type", () => {
+  const p = Paint.create({ seed: 3 });
+  const keys = [Paint.key(0, -1, 10, 0), Paint.key(0, 0, 11, 0)];
+  Paint.paintBlade(p, keys);
+  assert.equal(Paint.bodyLevel(p, Paint.BLADE, keys[0]), 3);
+  // the sword goes back on the rack, the mace in the hand: the hand is clean
+  Paint.swapBlade(p, "broadsword", "mace");
+  assert.equal(Paint.bodyPaint(p, Paint.BLADE).size, 0);
+  // the sword on the rack wears its stains
+  Paint.wearWeapon(p, 111, "broadsword");
+  assert.equal(Paint.bodyLevel(p, 111, keys[1]), 3);
+  Paint.wearWeapon(p, 112, "mace");
+  assert.equal(Paint.bodyPaint(p, 112).size, 0);
+  // bloody the mace, then take the sword again: its stains come back to the hand
+  Paint.paintBlade(p, [Paint.key(0, 0, 30, 0)], 2);
+  Paint.swapBlade(p, "mace", "broadsword");
+  assert.deepEqual([...Paint.bodyPaint(p, Paint.BLADE).keys()].sort(), [...keys].sort());
+  Paint.wearWeapon(p, 112, "mace");
+  assert.equal(Paint.bodyLevel(p, 112, Paint.key(0, 0, 30, 0)), 2, "the mace keeps its own");
+  // never sent
+  assert.equal(Paint.line(Paint.step(p, 0.1, new Map(), true)), null);
+  // a reset forgets them all
+  Paint.clear(p);
+  Paint.swapBlade(p, "broadsword", "mace");
+  Paint.swapBlade(p, "mace", "broadsword");
+  assert.equal(Paint.bodyPaint(p, Paint.BLADE).size, 0);
+});
+
+test("reset_clears_rack_and_hold", () => {
+  // R: the rack back to the spawn at once (the server's frame follows only if it changed)
+  const fresh = Rack.SPAWN();
+  fresh.set(0, { item: 1, weapon: "broadsword" });
+  fresh.set(1, null);
+  assert.notDeepEqual([...fresh], [...Rack.SPAWN()], "each call a fresh map");
+  assert.deepEqual([...Rack.SPAWN()], [...decode(SPAWN_RACK).places]);
+  // the hold forgotten, even a fired one
+  const h = Rack.holdState();
+  for (let i = 0; i < 40; i++) Rack.hold(h, true, 1 / 60);
+  assert.ok(h.fired);
+  Rack.clearHold(h);
+  assert.deepEqual(h, Rack.holdState());
+});

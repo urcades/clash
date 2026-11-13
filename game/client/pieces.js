@@ -390,12 +390,19 @@ window.Pieces = (() => {
   // is released; one loaded that never reported a rest falls from
   // DROP_HEIGHT above `dropAt` (the clone's stored place), once that is
   // known (not null). A new one with no sword to follow drops the same way.
-  const DROP_HEIGHT = 1;
+  // One the player put down (origin PLAYER: a swap gave up a weapon with no
+  // home place) falls at once from FEET_HEIGHT above `feetAt` (world, where
+  // the player stands; given, else as above).
+  const DROP_HEIGHT = 1, FEET_HEIGHT = 0.5, PLAYER = 1;
   const DROP_TURN = [0, 0, Math.sin((35 * Math.PI) / 180), Math.cos((35 * Math.PI) / 180)]; // 70° off upright
-  function placeItems(state, swordAt, dropAt) {
+  function placeItems(state, swordAt, dropAt, feetAt) {
     for (const piece of state.pieces.values()) {
       if (piece.kind !== ITEM || piece.sim) continue;
-      if (!piece.loaded && swordAt) {
+      if (piece.origin === PLAYER && !piece.placed && feetAt) {
+        piece.at = [feetAt[0], feetAt[1] + FEET_HEIGHT, feetAt[2], ...DROP_TURN];
+        piece.placed = piece.placedHere = true;
+        piece.go = true; // nothing to wait for: no cut put it down
+      } else if (!piece.loaded && swordAt) {
         setAt(piece, swordAt);
         piece.placed = piece.placedHere = true;
       } else if (!piece.placed && dropAt) {
