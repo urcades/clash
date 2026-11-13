@@ -1688,7 +1688,7 @@
     if (Input.over(input)) {
       const viewProj = Mat.multiply(proj, viewM);
       overInvViewProj = Mat.invert(viewProj);
-      hover = rig ? Overhead.pick(input.cursor, Overhead.parts(placedBodies()), viewProj, size.width, size.height, cam.over_pick_px) : null;
+      hover = rig ? Overhead.pick(input.cursor, Overhead.parts(placedBodies()), viewProj, size.width, size.height, cam.over_pick_px, hover) : null;
     }
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,

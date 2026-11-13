@@ -24,18 +24,24 @@ window.Overhead = (() => {
   const FEET_SLACK = 0.2; // a cursor nearer the feet than this has no direction (m)
   const DROP = 0.38; // a component under this share of the larger is no key (snapAxes)
   const TIE = 0.15; // magnitudes this close keep the last pick (snapAxes)
+  // The lean's share of the cursor's offset from the feet: the camera leans
+  // this much of the way toward the cursor (within over_lean), so the scene
+  // slides only this share of the cursor's motion and re-aiming at a part
+  // converges (a full 1 m lean wants the cursor about 6.7 m away).
+  const LEAN_SHARE = 0.15;
   const knob = (knobs, key) => (knobs && Number.isFinite(knobs[key]) ? knobs[key] : DEFAULTS[key]);
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); // to [−π, π]
   const finite = (p) => !!p && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]);
 
   // The eased look-at point: the feet at FOCUS_Y, leaning toward
-  // `cursorFloor` (or not, null) by at most over_lean horizontally, eased
-  // from `prev` (null, or not finite: the target at once).
+  // `cursorFloor` (or not, null) by LEAN_SHARE of its horizontal offset
+  // from the feet, at most over_lean, eased from `prev` (null, or not
+  // finite: the target at once).
   function focus(prev, feet, cursorFloor, knobs, dt) {
     let lx = 0, lz = 0;
     if (finite(cursorFloor)) {
-      lx = cursorFloor[0] - feet[0];
-      lz = cursorFloor[2] - feet[2];
+      lx = LEAN_SHARE * (cursorFloor[0] - feet[0]);
+      lz = LEAN_SHARE * (cursorFloor[2] - feet[2]);
       const d = Math.hypot(lx, lz), max = knob(knobs, "over_lean");
       if (d > max) { lx *= max / d; lz *= max / d; }
     }
@@ -143,6 +149,7 @@ window.Overhead = (() => {
   const LOOSE = 1000; // bodies from this id up are loose pieces: each one target
   const CHEST = 1.3; // metres above the feet: what a swing aims at with nothing hovered
   const TIE_PX = 0.5; // projected centres this close to the cursor are a tie
+  const HOLD_PX = 4; // the part hovered last stays unless another's centre is drawn this much nearer
   // The directions whose extreme voxels bound a part on screen (x, y, z
   // and up-and-north, screen up from the camera south of it looking down),
   // each both ways: 8 points at most.
@@ -191,10 +198,15 @@ window.Overhead = (() => {
   // is drawn nearest the cursor, a tie (within TIE_PX) to the one nearer
   // the camera. Null when none, or no cursor is known. Points are projected
   // as the HUD projects them (Hud.project, CSS px).
-  function pick(cursor, parts, viewProj, width, height, slackPx) {
+  // `held` (optional: the last pick, { body, part }, or null): while it is
+  // still one of those whose box holds the cursor it stays picked, unless
+  // another's centre is drawn nearer the cursor by more than HOLD_PX (small
+  // parts drawn on top of each other do not flicker). A held part with no
+  // voxels left is not among `parts`, so it is dropped.
+  function pick(cursor, parts, viewProj, width, height, slackPx, held) {
     if (!cursor || !cursor.known || !viewProj || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y)) return null;
     const project = window.Hud.project, slack = Math.max(0, Number(slackPx) || 0), m = viewProj;
-    let best = null, bestD = Infinity, bestW = Infinity;
+    let best = null, bestD = Infinity, bestW = Infinity, kept = null, keptD = Infinity;
     for (const t of parts || []) {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const p of t.points) {
@@ -207,9 +219,10 @@ window.Overhead = (() => {
       const c = project(t.centre, viewProj, width, height);
       if (!c) continue;
       const d = Math.hypot(c.x - cursor.x, c.y - cursor.y), cw = m[3] * t.centre[0] + m[7] * t.centre[1] + m[11] * t.centre[2] + m[15];
+      if (held && t.body === held.body && t.part === held.part) { kept = t; keptD = d; }
       if (d < bestD - TIE_PX || (d <= bestD + TIE_PX && cw < bestW)) { best = t; bestD = d; bestW = cw; }
     }
-    return best;
+    return kept && !(bestD < keptD - HOLD_PX) ? kept : best;
   }
 
   // The pitch a swing is aimed with. In first and third person the
@@ -238,5 +251,5 @@ window.Overhead = (() => {
     return (eye[k] - wall.at) * (focus[k] - wall.at) < 0;
   }
 
-  return { DEFAULTS, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, CHEST };
+  return { DEFAULTS, LEAN_SHARE, HOLD_PX, focus, eye, ray, unleanedFloor, floorPoint, cursorYaw, turn, axes, snapAxes, hides, parts, pick, swingPitch, keepsAim, CHEST };
 })();

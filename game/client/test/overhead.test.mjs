@@ -83,11 +83,15 @@ test("the turn is limited and takes the short way", () => {
 });
 
 test("the focus leans toward the cursor by at most over_lean and eases", () => {
-  // first: the target at once, 1 m above the floor, leaning at most 1 m
+  // first: the target at once, 1 m above the floor, leaning LEAN_SHARE of
+  // the cursor's offset, at most 1 m
+  near(Overhead.LEAN_SHARE, 0.15, 1e-12, "the share");
   const f0 = Overhead.focus(null, [0, 0, 0], [0, 0, -5], K, 0.016);
-  assert.deepEqual(f0.map((v) => +v.toFixed(9)), [0, 1, -1]);
+  assert.deepEqual(f0.map((v) => +v.toFixed(9)), [0, 1, -0.75], "15 % of 5 m");
+  const far = Overhead.focus(null, [0, 0, 0], [0, 0, -10], K, 0.016);
+  assert.deepEqual(far.map((v) => +v.toFixed(9)), [0, 1, -1], "15 % of 10 m is past the 1 m limit");
   const short = Overhead.focus(null, [1, 0.4, 1], [1.3, 0, 1.4], K, 0.016);
-  assert.deepEqual(short.map((v) => +v.toFixed(9)), [1.3, 1, 1.4], "nearer than the lean: right under it");
+  assert.deepEqual(short.map((v) => +v.toFixed(9)), [1.045, 1, 1.06], "a near cursor: 15 % of the way to it");
   assert.deepEqual(Overhead.focus(null, [2, 0, 3], null, K, 0.016), [2, 1, 3], "no cursor: no lean");
   // then eased: 1 − e^(−8 dt) of the way
   const f1 = Overhead.focus([0, 1, 0], [4, 0, 0], null, K, 0.1);
@@ -202,25 +206,26 @@ test("a still cursor settles the lean: no chase, the lean the unleaned offset wi
     const { feet, trace } = settle([1 + east, 0, -4 + south], 0.3);
     const a = trace[trace.length - 2].focus, b = trace[trace.length - 1].focus;
     assert.ok(Math.hypot(b[0] - a[0], b[2] - a[2]) < 0.001, `${east},${south}: converged`);
-    const off = Math.hypot(east, south), lean = Math.min(off, K.over_lean);
+    const off = Math.hypot(east, south), lean = Math.min(Overhead.LEAN_SHARE * off, K.over_lean);
     near(b[0] - feet[0], (east / off) * lean, 1e-3, `${east},${south}: lean x`);
     near(b[2] - feet[2], (south / off) * lean, 1e-3, `${east},${south}: lean z`);
   }
 });
 
 test("once settled a still cursor's floor point is fixed, so the body's yaw is constant", () => {
-  // 0.15 m east through the camera with no lean: the camera leans 0.15 m
-  // east, so the drawn cursor sits 0.30 m east of the feet (outside the
-  // 0.2 m slack): the body turns to face east (yaw −π/2) and stays there
-  const { feet, trace } = settle([1.15, 0, -4], 0.3);
+  // 0.5 m east through the camera with no lean: the camera leans 15 % of
+  // that, 0.075 m east, so the drawn cursor sits 0.575 m east of the feet
+  // (outside the 0.2 m slack): the body turns to face east (yaw −π/2) and
+  // stays there
+  const { feet, trace } = settle([1.5, 0, -4], 0.3);
   const end = trace[trace.length - 1];
-  near(end.floor[0] - feet[0], 0.3, 2e-3, "the drawn floor point");
+  near(end.floor[0] - feet[0], 0.5 + Overhead.LEAN_SHARE * 0.5, 2e-3, "the drawn floor point");
   near(end.yaw, -Math.PI / 2, 1e-3, "faces it");
   for (const f of trace.slice(60)) near(f.yaw, end.yaw, 1e-9, "constant once settled");
 });
 
 test("a cursor drawn on the character's feet keeps the yaw", () => {
-  // 0.08 m through the camera with no lean: drawn 0.16 m off the feet once
+  // 0.08 m through the camera with no lean: drawn 0.092 m off the feet once
   // leaned, within the slack every frame
   for (const at of [[1.08, 0, -4], [1, 0, -3.92], [0.95, 0, -4.05]]) {
     const { feet, trace } = settle(at, 1.1);
@@ -228,6 +233,30 @@ test("a cursor drawn on the character's feet keeps the yaw", () => {
       assert.ok(!f.floor || Math.hypot(f.floor[0] - feet[0], f.floor[2] - feet[2]) < 0.2, "drawn within the slack");
       assert.equal(f.yaw, 1.1);
     }
+  }
+});
+
+// A player tracking a part: the cursor is put on a fixed world point (a
+// part's middle, within about 3 m of the feet) and kept on it, re-projected
+// each frame through the drawn camera; the camera leans only its share of
+// the way, so the cursor comes to rest on screen within a few frames
+// instead of sliding on. (A point far enough off for the lean to reach its
+// 1 m limit settles at the follow ease's own pace, about 25 frames.)
+test("tracking a fixed point, the cursor's screen position converges within 2 px in under 20 frames", () => {
+  const feet = [1, 0, -4], dt = 1 / 60, w = 1920, h = 1080;
+  for (const target of [[1, 1.67, -6.5], [3.5, 1.1, -5], [-1.5, 0.6, -2.5], [1.6, 1.67, -1.5]]) {
+    let focus = Overhead.focus(null, feet, null, K, dt); // settled, no lean
+    const shown = [];
+    for (let i = 0; i < 200; i++) {
+      const cursor = pixel(camera(focus, w, h), target, w, h); // where the drawn camera shows the point
+      shown.push(cursor);
+      focus = Overhead.focus(focus, feet, Overhead.unleanedFloor(cursor, feet, K, w, h), K, dt);
+    }
+    const end = shown[shown.length - 1], off = (c) => Math.hypot(c.x - end.x, c.y - end.y);
+    let settled = shown.length;
+    while (settled > 0 && off(shown[settled - 1]) <= 2) settled--;
+    assert.ok(settled < 20, `${target}: within 2 px of where it rests from frame ${settled} (it moved ${off(shown[0]).toFixed(1)} px)`);
+    assert.ok(off(shown[shown.length - 2]) < 1e-3, `${target}: at rest`);
   }
 });
 
@@ -322,6 +351,58 @@ test("a part with no voxels left cannot be picked", () => {
   const lost = clone(); lost.rigid.world.fill(Infinity, 0, 3 * 10 * 10 * 8);
   assert.ok(!Overhead.parts([lost]).some((p) => p.part === HEAD));
   assert.deepEqual(Overhead.parts([{ id: 2, rigid: { count: 0, world: new Float32Array(0) }, voxels: [] }]), []);
+});
+
+// Small parts drawn on top of each other (a forearm, its hand): the part
+// hovered last holds until another's centre is clearly nearer the cursor.
+const HAND = 10;
+const arm = (withHand = true) => bodyOf(2, [
+  { part: FOREARM, at: [0.4, 1.1, -6], size: [0.2, 0.05, 0.05] },
+  ...(withHand ? [{ part: HAND, at: [0.49, 1.1, -6], size: [0.06, 0.05, 0.05] }] : []),
+]);
+
+test("a cursor moving 1 px back and forth across a tie between small parts does not change the pick", () => {
+  const parts = Overhead.parts([arm()]);
+  const f = Hud.project(parts.find((p) => p.part === FOREARM).centre, VP, W_, H_), h = Hud.project(parts.find((p) => p.part === HAND).centre, VP, W_, H_);
+  const gap = Math.hypot(h.x - f.x, h.y - f.y);
+  assert.ok(gap > Overhead.HOLD_PX && gap < 12, `the centres are ${gap.toFixed(1)} px apart`);
+  const mid = { x: (f.x + h.x) / 2, y: (f.y + h.y) / 2 };
+  const at = (dx) => ({ x: mid.x + dx, y: mid.y, known: true });
+  // without a held part the pick flips as the cursor crosses the middle
+  assert.notEqual(Overhead.pick(at(-1), parts, VP, W_, H_, SLACK).part, Overhead.pick(at(1), parts, VP, W_, H_, SLACK).part, "a tie");
+  for (const start of [-1, 1]) {
+    let held = Overhead.pick(at(start), parts, VP, W_, H_, SLACK);
+    const first = held.part;
+    for (let k = 1; k <= 10; k++) {
+      held = Overhead.pick(at(k % 2 ? -start : start), parts, VP, W_, H_, SLACK, held);
+      assert.equal(held.part, first, `from ${start}, step ${k}`);
+    }
+  }
+});
+
+test("moving clearly onto the other small part picks it", () => {
+  const parts = Overhead.parts([arm()]);
+  const f = Hud.project(parts.find((p) => p.part === FOREARM).centre, VP, W_, H_), h = Hud.project(parts.find((p) => p.part === HAND).centre, VP, W_, H_);
+  let held = Overhead.pick({ ...f, known: true }, parts, VP, W_, H_, SLACK);
+  assert.equal(held.part, FOREARM);
+  held = Overhead.pick({ ...h, known: true }, parts, VP, W_, H_, SLACK, held);
+  assert.equal(held.part, HAND, "on the hand's centre");
+  held = Overhead.pick({ ...f, known: true }, parts, VP, W_, H_, SLACK, held);
+  assert.equal(held.part, FOREARM, "and back");
+  // a held part no longer under the cursor (outside its grown box) is let go
+  const away = Overhead.pick({ x: f.x, y: f.y - 200, known: true }, parts, VP, W_, H_, SLACK, held);
+  assert.equal(away, null);
+});
+
+test("a held part that has no voxels left is dropped", () => {
+  const before = Overhead.parts([arm()]);
+  const h = Hud.project(before.find((p) => p.part === HAND).centre, VP, W_, H_), cursor = { ...h, known: true };
+  const held = Overhead.pick(cursor, before, VP, W_, H_, SLACK);
+  assert.equal(held.part, HAND);
+  const after = Overhead.parts([arm(false)]);
+  const got = Overhead.pick(cursor, after, VP, W_, H_, SLACK, held);
+  assert.ok(got && got.part === FOREARM, "the hand is gone: the forearm under it");
+  assert.equal(Overhead.pick(cursor, [], VP, W_, H_, SLACK, held), null, "nothing left at all");
 });
 
 test("a loose piece is one target", () => {
