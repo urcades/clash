@@ -169,27 +169,34 @@ void main() {
     document.body.appendChild(box);
   }
 
-  function compile(gl, type, source, name) {
+  // A feature the arena can be drawn without: its failure is logged, with
+  // the info log, and drawing goes on without it.
+  function warnOptional(message, detail) {
+    console.warn(`${message} Drawing goes on without it.`, detail || "");
+  }
+
+  // `report(message, detail)` is told of a failure: showError by default.
+  function compile(gl, type, source, name, report) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      showError(`The ${name} shader failed to compile.`, gl.getShaderInfoLog(shader));
+      report(`The ${name} shader failed to compile.`, gl.getShaderInfoLog(shader));
       return null;
     }
     return shader;
   }
 
-  function program(gl, vs, fs, name) {
-    const v = compile(gl, gl.VERTEX_SHADER, vs, `${name} vertex`);
-    const f = compile(gl, gl.FRAGMENT_SHADER, fs, `${name} fragment`);
+  function program(gl, vs, fs, name, report = showError) {
+    const v = compile(gl, gl.VERTEX_SHADER, vs, `${name} vertex`, report);
+    const f = compile(gl, gl.FRAGMENT_SHADER, fs, `${name} fragment`, report);
     if (!v || !f) return null;
     const p = gl.createProgram();
     gl.attachShader(p, v);
     gl.attachShader(p, f);
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-      showError(`The ${name} program failed to link.`, gl.getProgramInfoLog(p));
+      report(`The ${name} program failed to link.`, gl.getProgramInfoLog(p));
       return null;
     }
     return p;
@@ -250,9 +257,10 @@ void main() {
     }
     const voxel = program(gl, VOXEL_VS, VOXEL_FS, "voxel");
     const walls = program(gl, ARENA_VS, ARENA_FS, "arena");
-    const glow = program(gl, VOXEL_VS, GLOW_FS, "highlight");
-    const line = program(gl, LINE_VS, LINE_FS, "line");
-    if (!voxel || !walls || !glow || !line) return { failed: true };
+    if (!voxel || !walls) return { failed: true };
+    // the highlight and the floor line are extras: without them, none is drawn
+    const glow = program(gl, VOXEL_VS, GLOW_FS, "highlight", warnOptional);
+    const line = program(gl, LINE_VS, LINE_FS, "floor line", warnOptional);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -289,8 +297,8 @@ void main() {
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
       voxel: skinned(voxel),
-      glow: { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") },
-      line: { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf },
+      glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
+      line: line && { prog: line, viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       arena: { prog: walls, viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6 },
       cubeBuf, cubeCount: cubeData.length / 6,
       bodies: new Map(),
@@ -402,7 +410,7 @@ void main() {
       gl.bindVertexArray(inst.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, inst.count);
     };
-    const hl = frame.highlight && r.highlight && r.highlight.count > 0 ? frame.highlight : null;
+    const hl = r.glow && frame.highlight && r.highlight && r.highlight.count > 0 ? frame.highlight : null;
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
@@ -419,7 +427,7 @@ void main() {
         gl.disable(gl.BLEND);
       }
     }
-    if (frame.floor && frame.floor.length >= 6) {
+    if (r.line && frame.floor && frame.floor.length >= 6) {
       gl.useProgram(r.line.prog);
       gl.uniformMatrix4fv(r.line.viewProj, false, viewProj);
       gl.uniform4f(r.line.color, 0, 0, 0, Math.max(0, Math.min(1, frame.floorAlpha ?? 0.5)));

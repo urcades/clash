@@ -9,7 +9,8 @@
 // ends or 400 ms after the strike, whichever is later; the `struck` reply
 // stops the blade where the server says (with a brief hit-pause; never
 // behind where it already is) and makes the clone flinch. Each swing has a
-// number; the server answers each strike in order (`struck` or `error`), so
+// number; the server answers each strike in order (`struck`, or `error`
+// with a message starting `strike: `; other errors answer nothing), so
 // a reply goes to the swing that sent the oldest strike unanswered, and is
 // dropped if that swing's cut is over. A closed socket, or a new snapshot of
 // the clone, forgets the clone's capabilities until its next `caps`.
@@ -232,10 +233,11 @@
       swordDirty = true;
     },
     error(msg) {
-      // while strikes await their replies, an error is the oldest one's
-      // refusal (e.g. too soon after the last): no hit; that swing finishes
-      // and its held changes are applied as usual
-      const c = cutFor(Cut.answered(replies));
+      // a strike's refusal (`strike: …`, e.g. too soon after the last) is
+      // the oldest awaiting strike's reply: no hit; that swing finishes and
+      // its held changes are applied as usual. Any other error answers no
+      // strike.
+      const c = cutFor(Cut.refused(replies, msg.message));
       if (c) c.pending = false;
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);

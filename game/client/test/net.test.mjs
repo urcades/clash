@@ -108,7 +108,7 @@ test("a_closed_socket_is_reported_then_reopened", () => {
     assert.equal(timers.length, 1);
     timers[0].fn();
     assert.equal(sockets.length, 2, "and the socket reopens");
-    Net.connect("ws://x/ws", {}).send; // no close handler: nothing breaks
+    Net.connect("ws://x/ws", {}); // no close handler: nothing breaks
     sockets[2].onclose();
   } finally {
     globalThis.WebSocket = saved.WebSocket;

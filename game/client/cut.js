@@ -148,11 +148,15 @@ window.Cut = (() => {
 
   // The strikes awaiting their reply, as the ids of the swings that sent
   // them: the server answers every strike, in order, with one `struck` or
-  // `error`, so the oldest id is the swing a reply is for.
+  // one `error` whose message starts `strike: `, so the oldest id is the
+  // swing a reply is for.
   const replies = () => ({ ids: [] });
   const sent = (q, swingId) => { q.ids.push(swingId); };
   // The swing the reply that has just come is for, or null if no strike awaits one.
   const answered = (q) => (q.ids.length ? q.ids.shift() : null);
+  // For an `error` message: the swing it refuses, as `answered`, if it is a
+  // strike's refusal; any other error answers no strike and leaves `q` alone.
+  const refused = (q, message) => (message.startsWith("strike: ") ? answered(q) : null);
   // Nothing sent will be answered (the socket closed).
   const forget = (q) => { q.ids.length = 0; };
 
@@ -325,7 +329,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, reach, touches, firstTouch, preview, replies, sent, answered, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, reach, touches, firstTouch, preview, replies, sent, answered, refused, forget, stopAt,
     request, rigid, place, point, pending, hold, release, flush, drop, flinch, lean,
   };
 })();

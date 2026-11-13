@@ -323,7 +323,15 @@ test("preview_matches_touches", () => {
   assert.ok(met > 30 && met < 270, `both cases tried (${met} met)`);
 });
 
-// The clone as the server sends it (its snapshot frame), placed at rest.
+// fixtures/clone.bin is one body snapshot frame in the server's wire format
+// (kind u8 = 1, body u32 LE = 2, count u32 LE, then 6 bytes per voxel),
+// captured from a running server: the clone as a fresh arena spawns it. To
+// regenerate it, from an empty directory (so the store is fresh) run
+// `PORT=18093 cargo run -p duel --manifest-path <repo>/Cargo.toml`, open a
+// WebSocket to ws://127.0.0.1:18093/ws with binaryType "arraybuffer", and
+// write out verbatim the payload of the first binary message whose bytes
+// begin 1, 2 (the snapshot of body 2; it follows the scale, anatomy, tuning
+// and arms text frames and body 1's snapshot).
 function fixtureClone() {
   const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
   const msg = window.Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
@@ -340,12 +348,18 @@ test("preview_benchmark", (t) => {
   const weapon = { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2 };
   const reach = Cut.reach(weapon, fixture.voxel_mm);
   const def = { windup_ms: 180, active_ms: 160, recover_ms: 260 };
+  // the mean time of a preview in each of several batches: the fastest
+  // batch is the cost, a slow one is a busy machine, unless it is very slow
   const time = (path) => {
     for (let i = 0; i < 50; i++) Cut.preview(path, body, reach); // warm up
-    const runs = 400, t0 = performance.now();
+    const batches = 8, runs = 50, means = [];
     let r;
-    for (let i = 0; i < runs; i++) r = Cut.preview(path, body, reach);
-    return { ms: (performance.now() - t0) / runs, hits: r.hits.length };
+    for (let b = 0; b < batches; b++) {
+      const t0 = performance.now();
+      for (let i = 0; i < runs; i++) r = Cut.preview(path, body, reach);
+      means.push((performance.now() - t0) / runs);
+    }
+    return { ms: Math.min(...means), worst: Math.max(...means), hits: r.hits.length };
   };
   const out = {};
   for (const [name, z] of [["in reach", 2.9], ["out of reach", 1.5]]) {
@@ -353,11 +367,14 @@ test("preview_benchmark", (t) => {
     const angles = window.Motion.angles(rig, { pos: root.pos, yaw: root.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0 });
     const swing = Attack.start(def, "light", "sweep-right", 0, { pitch: 0 });
     out[name] = time(Attack.path(rig, root, angles, weapon, swing, 0, 16));
-    t.diagnostic(`${name}: ${out[name].ms.toFixed(3)} ms per preview, ${out[name].hits} voxels met`);
+    t.diagnostic(`${name}: ${out[name].ms.toFixed(3)} ms per preview (slowest batch ${out[name].worst.toFixed(3)}), ${out[name].hits} voxels met`);
   }
   assert.ok(out["in reach"].hits > 0, "the near swing meets the clone");
   assert.equal(out["out of reach"].hits, 0, "the far one does not");
-  for (const name in out) assert.ok(out[name].ms < 0.5, `${name}: ${out[name].ms} ms`);
+  for (const name in out) {
+    assert.ok(out[name].ms < 0.5, `${name}: fastest batch ${out[name].ms} ms per preview`);
+    assert.ok(out[name].worst < 5, `${name}: slowest batch ${out[name].worst} ms per preview`);
+  }
 });
 
 test("replies_go_to_the_swing_that_sent_the_strike", () => {
@@ -371,6 +388,21 @@ test("replies_go_to_the_swing_that_sent_the_strike", () => {
   Cut.sent(q, 5);
   Cut.forget(q); // the socket closed: nothing will answer
   assert.equal(Cut.answered(q), null);
+});
+
+test("only_a_strike_error_answers_a_strike", () => {
+  const q = Cut.replies();
+  Cut.sent(q, 3);
+  Cut.sent(q, 4);
+  // an error from another request (a bad tuning value, say) answers no strike
+  assert.equal(Cut.refused(q, "\"banana\" is not an integer"), null);
+  assert.equal(Cut.refused(q, "unknown request \"strikes\""), null);
+  assert.deepEqual(q.ids, [3, 4], "the queue is untouched");
+  // a strike's refusal answers the oldest
+  assert.equal(Cut.refused(q, "strike: body 1 cannot strike again for 880 ms"), 3);
+  assert.deepEqual(q.ids, [4]);
+  assert.equal(Cut.answered(q), 4);
+  assert.equal(Cut.refused(q, "strike: too soon"), null, "nothing awaits a reply");
 });
 
 test("a_late_stop_never_takes_the_blade_back", () => {
