@@ -98,14 +98,14 @@ pub const KNOBS: &[Knob] = &[
     // read by the browser's blood code only: how much a wound bleeds, how
     // long its flow takes to fall to a drip on a body and to run dry on a
     // piece (ms), the drip it falls to, and the most drops in the air
-    knob("blood.rate", 1000, 0, 10000),
-    knob("blood.fade_ms", 6000000, 100000, 60000000),
+    knob("blood.rate", 3000, 0, 10000),
+    knob("blood.fade_ms", 14000000, 100000, 60000000),
     knob("blood.piece_dry_ms", 4000000, 100000, 60000000),
-    knob("blood.drip", 1500, 0, 50000),
-    knob("blood.max_drops", 800000, 0, 5000000),
+    knob("blood.drip", 5000, 0, 50000),
+    knob("blood.max_drops", 3000000, 0, 5000000),
     // read by the browser only: the least peak rate of a fresh wound,
     // drops per second
-    knob("blood.min_rate", 4000, 0, 100000),
+    knob("blood.min_rate", 10000, 0, 100000),
     // the most painted cells the arena's floor and walls keep
     knob("blood.max_cells", 60000000, 0, 120000000),
     // read by the browser only: whether the clone turns and backs away
@@ -265,12 +265,12 @@ mod tests {
         assert_eq!(get("sever.push_mm_s"), 600000);
         assert_eq!(get("sever.max_speed_mm_s"), 9000000);
         assert_eq!(get("blood.max_wounds"), 16000);
-        assert_eq!(get("blood.rate"), 1000);
-        assert_eq!(get("blood.fade_ms"), 6000000);
+        assert_eq!(get("blood.rate"), 3000);
+        assert_eq!(get("blood.fade_ms"), 14000000);
         assert_eq!(get("blood.piece_dry_ms"), 4000000);
-        assert_eq!(get("blood.drip"), 1500);
-        assert_eq!(get("blood.max_drops"), 800000);
-        assert_eq!(get("blood.min_rate"), 4000);
+        assert_eq!(get("blood.drip"), 5000);
+        assert_eq!(get("blood.max_drops"), 3000000);
+        assert_eq!(get("blood.min_rate"), 10000);
         assert_eq!(get("blood.max_cells"), 60000000);
         assert_eq!(get("clone.evade"), 1000);
         assert_eq!(get("clone.evade_range_mm"), 1800000);
