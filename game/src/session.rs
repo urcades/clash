@@ -65,6 +65,12 @@ fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::wounds(&rows))
 }
 
+/// The `holds` frame for every held weapon, as committed in `r`.
+fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let rows = r.holds.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::holds(&rows))
+}
+
 /// The binary `paint` frame for every painted spot, as committed in `r`.
 fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
     let body = r.paint_body.iter().collect::<fold3::Result<Vec<_>>>()?;
@@ -143,6 +149,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let parts_sub = r.part_works.subscribe();
         let pieces_sub = r.pieces.subscribe();
         let wounds_sub = r.wounds.subscribe();
+        let holds_sub = r.holds.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -153,7 +160,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         }
         Ok((
             (
-                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub,
+                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -161,17 +168,19 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             pieces_frame(r)?,
             wounds_frame(r)?,
             paint_frame(r)?,
+            holds_frame(r)?,
             caps_frame(r)?,
         ))
     });
     let (
-        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub),
+        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub),
         knobs,
         arms_json,
         by_body,
         pieces_now,
         wounds_now,
         paint_now,
+        holds_now,
         caps_now,
     ) = match setup {
         Ok(s) => s,
@@ -192,6 +201,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // paint is sent once, here, and not forwarded during play: the
     // browser that painted it already shows it
     out.send(&Frame::Binary(paint_now));
+    out.text(&holds_now);
     out.text(&caps_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
@@ -224,7 +234,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
         });
     }
-    // The pieces and wounds frames are re-read whole when their table
+    // The pieces, wounds and holds frames are re-read whole when their table
     // commits and sent only if they differ from the last one sent here.
     forward_frame(
         pieces_sub,
@@ -234,6 +244,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         pieces_now,
         pieces_frame,
         "pieces",
+    );
+    forward_frame(
+        holds_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        holds_now,
+        holds_frame,
+        "holds",
     );
     forward_frame(
         wounds_sub,

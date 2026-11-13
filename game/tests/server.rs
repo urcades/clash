@@ -131,6 +131,7 @@ struct State {
     wounds: String,
     /// The binary `paint` frame after `wounds`.
     paint: Vec<u8>,
+    holds: String,
     caps: String,
 }
 
@@ -162,6 +163,8 @@ fn initial(c: &mut Client) -> State {
     assert!(wounds.starts_with("wounds\n"), "{wounds:?}");
     let paint = c.binary();
     assert_eq!(paint[0], 3);
+    let holds = c.text();
+    assert!(holds.starts_with("holds\n"), "{holds:?}");
     let caps = c.text();
     State {
         scale,
@@ -172,6 +175,7 @@ fn initial(c: &mut Client) -> State {
         pieces,
         wounds,
         paint,
+        holds,
         caps,
     }
 }
@@ -397,6 +401,44 @@ fn too_many_paint_messages_are_refused() {
     }
     assert_eq!(refused, 5);
     assert_eq!(paint_rows(&db), (0, 20));
+}
+
+const SWORDS: &str = "holds\n1 1 broadsword\n2 1 broadsword\n";
+
+#[test]
+fn holds_layout() {
+    assert_eq!(wire::holds(&[]), "holds\n");
+    assert_eq!(
+        wire::holds(&[((1, 1), "broadsword".into()), ((2, 0), "dagger".into())]),
+        "holds\n1 1 broadsword\n2 0 dagger\n"
+    );
+}
+
+/// Who holds what is sent on connect, again to every viewer when it
+/// changes, and reset gives the swords back.
+#[test]
+fn holds_are_sent_on_connect_and_when_they_change() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    assert_eq!(initial(&mut a).holds, SWORDS);
+    initial(&mut b);
+    db.write(|tx| tx.holds.remove(&(2, 1))).unwrap();
+    for c in [&mut a, &mut b] {
+        assert_eq!(c.text(), "holds\n1 1 broadsword\n");
+    }
+    assert_eq!(
+        initial(&mut Client::connect(addr)).holds,
+        "holds\n1 1 broadsword\n"
+    );
+    db.write(|tx| tx.holds.remove(&(1, 1))).unwrap();
+    assert_eq!(a.text(), "holds\n");
+    bodies::reset(&db).unwrap();
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("holds\n")),
+    );
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == SWORDS));
 }
 
 #[test]

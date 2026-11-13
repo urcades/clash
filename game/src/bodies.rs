@@ -16,19 +16,52 @@ use crate::{paint, strike, voxels, wounds};
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
 
+/// The hands of `holds` keys.
+pub const LEFT: u8 = 0;
+pub const RIGHT: u8 = 1;
+
+/// What the two bodies hold at spawn: a broadsword in each right hand.
+pub const SPAWN_HOLDS: [((BodyId, u8), &str); 2] = [
+    ((PLAYER, RIGHT), "broadsword"),
+    ((CLONE, RIGHT), "broadsword"),
+];
+
+/// Make `holds` exactly `SPAWN_HOLDS`: rows not in it removed, its rows
+/// written (over what is there, never removed and written again).
+fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    let r = tx.read();
+    let stale: Vec<(BodyId, u8)> = r
+        .holds
+        .iter()
+        .map(|row| row.map(|(k, _)| k))
+        .filter(|k| !matches!(k, Ok(k) if SPAWN_HOLDS.iter().any(|(s, _)| s == k)))
+        .collect::<fold3::Result<_>>()?;
+    for k in &stale {
+        tx.holds.remove(k)?;
+    }
+    for (k, weapon) in SPAWN_HOLDS {
+        if r.holds.get(&k)?.as_deref() != Some(weapon) {
+            tx.holds.upsert(k, weapon.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Write a fresh body in one transaction, replacing any rows it had.
 pub fn spawn(db: &Db<Arena>, body: BodyId, name: &str) -> fold3::Result<()> {
     db.write(|tx| write_body(tx, body, name))
 }
 
-/// Spawn `PLAYER` and `CLONE` (in one transaction) only if `bodies` is empty.
+/// Spawn `PLAYER` and `CLONE` (in one transaction), with `SPAWN_HOLDS`, only
+/// if `bodies` is empty.
 pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         if !tx.read().bodies.is_empty()? {
             return Ok(());
         }
         write_body(tx, PLAYER, "player")?;
-        write_body(tx, CLONE, "clone")
+        write_body(tx, CLONE, "clone")?;
+        seed_holds(tx)
     })
 }
 
@@ -108,8 +141,9 @@ impl std::fmt::Display for NotLoose {
 impl std::error::Error for NotLoose {}
 
 /// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
-/// intact, signal everywhere. Every piece and item is removed, and all
-/// paint on bodies and on the arena. Strikes are kept.
+/// intact, signal everywhere, each holding what it held at spawn
+/// (`SPAWN_HOLDS`). Every piece and item is removed, and all paint on
+/// bodies and on the arena. Strikes are kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let r = tx.read();
@@ -125,7 +159,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         }
         tx.paint_arena.clear()?;
         write_body(tx, PLAYER, "player")?;
-        write_body(tx, CLONE, "clone")
+        write_body(tx, CLONE, "clone")?;
+        seed_holds(tx)
     })
 }
 
@@ -440,6 +475,34 @@ mod tests {
             voxels: r.voxels.len().unwrap(),
             baseline: r.baseline.len().unwrap(),
         })
+    }
+
+    fn holds_of(db: &Db<Arena>) -> Vec<((BodyId, u8), String)> {
+        db.read(|r| r.holds.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    #[test]
+    fn both_bodies_hold_a_sword_after_spawn_and_reset() {
+        let want = vec![
+            ((PLAYER, RIGHT), "broadsword".to_string()),
+            ((CLONE, RIGHT), "broadsword".to_string()),
+        ];
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        assert_eq!(holds_of(&db), want);
+        // a stray row goes, a lost one comes back
+        db.write(|tx| {
+            tx.holds.remove(&(CLONE, RIGHT))?;
+            tx.holds.upsert((PLAYER, LEFT), "dagger".into())
+        })
+        .unwrap();
+        reset(&db).unwrap();
+        assert_eq!(holds_of(&db), want);
+        // a reset that changes nothing writes nothing to `holds`
+        let sub = db.read(|r| r.holds.subscribe());
+        reset(&db).unwrap();
+        assert!(sub.try_recv().unwrap().is_none());
     }
 
     #[test]

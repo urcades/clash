@@ -243,6 +243,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 14);
+        assert_eq!(FORMAT_VERSION, 15);
     }
 }

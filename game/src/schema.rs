@@ -212,6 +212,8 @@ pub struct Arena {
     /// 0 the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside`
     /// gives the ranges). Strength 1..=3.
     pub paint_arena: Table<(u8, i16, i16), u8>,
+    /// (body, hand: 0 left, 1 right) -> the weapon id that hand holds.
+    pub holds: Table<(BodyId, u8), String>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -378,7 +380,7 @@ pub const SCHEMA_VERSION: u64 = 4;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 14;
+pub const FORMAT_VERSION: u64 = 15;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -14,7 +14,7 @@ use crate::schema::{
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
-use crate::{bodies, paint, rig, tuning, wounds};
+use crate::{bodies, caps, paint, rig, tuning, wounds};
 
 /// Every voxel of `body` with its body grid cell at rest, in `VoxelKey`
 /// order. A stored voxel whose part is not in `PARTS` is skipped.
@@ -819,6 +819,9 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let mut placed_bodies: Vec<(BodyId, Vec<Placed>, Bones, Origin)> = Vec::new();
         for t in &req.targets {
             let piece = r.pieces.get(&t.body)?;
+            if piece.as_ref().is_some_and(|p| p.kind == Kind::Item) {
+                return refuse(format!("body {} is an item and cannot be struck", t.body));
+            }
             match (&t.at, piece) {
                 (Placement::Posed(pose), None) => {
                     if !r.bodies.contains(&t.body)? {
@@ -1045,6 +1048,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 write_signal(tx, *body, signal_of(&kept))?;
             }
         }
+        let items = release(tx, req, &pieces, now_ms)?;
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
         // took
@@ -1053,8 +1057,10 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             .iter()
             .map(|t| t.body)
             .chain(pieces.iter().map(|(id, _)| *id))
+            .chain(items.iter().copied())
             .collect();
-        let evicted = limit_pieces(tx, sever_knobs.max_pieces, &spared, pieces.len())?;
+        let made = pieces.len() + items.len();
+        let evicted = limit_pieces(tx, sever_knobs.max_pieces, &spared, made)?;
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
             ledger.forget(*id);
@@ -1082,7 +1088,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             stopped_pm: outcome.stopped_pm,
             momentum: outcome.momentum,
             absorbed: outcome.momentum.saturating_sub(outcome.left).max(0),
-            pieces: pieces.into_iter().map(|(id, _)| id).collect(),
+            pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
@@ -1440,13 +1446,82 @@ fn start_velocity(blade: V3, left: i64, piece: &[V3], rest: &[V3], knobs: &Sever
     ]
 }
 
+/// Hands that let go: for each hand of a struck body (not the player's:
+/// its sword hand cannot be lost yet) that holds a weapon, if the hand
+/// can no longer grasp (`caps::GRASP_*`, read with this transaction's
+/// writes) or its hand part went off with a piece made in this strike
+/// (`made`), the `holds` row is removed and the weapon becomes an item
+/// body: no voxels, the identity transform until the browser reports its
+/// rest, and the velocity of the piece holding most of the hand if the
+/// hand left, else none. Returns the new items' ids.
+fn release(
+    tx: &mut ArenaWrite<'_>,
+    req: &Request,
+    made: &[(BodyId, Vec<VoxelKey>)],
+    now_ms: u64,
+) -> fold3::Result<Vec<BodyId>> {
+    use crate::anatomy::{LEFT_HAND, RIGHT_HAND};
+    let mut items = Vec::new();
+    for t in &req.targets {
+        let body = t.body;
+        if body == bodies::PLAYER {
+            continue;
+        }
+        let (_, held) = caps::read_in(tx, body)?;
+        for (hand, part, grasp) in [
+            (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT),
+            (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT),
+        ] {
+            let Some(weapon) = tx.holds.get(&(body, hand))? else {
+                continue;
+            };
+            // the piece from this body holding most of the hand
+            let mut carrier: Option<(usize, BodyId)> = None;
+            for (id, keys) in made {
+                let n = keys.iter().filter(|k| k.part == part).count();
+                if n == 0 || carrier.is_some_and(|(most, _)| most >= n) {
+                    continue;
+                }
+                if tx.pieces.get(id)?.is_some_and(|p| p.origin == body) {
+                    carrier = Some((n, *id));
+                }
+            }
+            if held & (1 << grasp) != 0 && carrier.is_none() {
+                continue;
+            }
+            let vel = match carrier {
+                Some((_, id)) => tx.pieces.get(&id)?.map_or([0; 6], |p| p.vel),
+                None => [0; 6],
+            };
+            tx.holds.remove(&(body, hand))?;
+            let id = bodies::new_body(tx)?;
+            tx.pieces.upsert(
+                id,
+                PieceRow {
+                    kind: Kind::Item,
+                    origin: body,
+                    born_ms: now_ms,
+                    item: weapon,
+                    frozen: Vec::new(),
+                    vel,
+                    at: STILL,
+                    rested: false,
+                },
+            )?;
+            items.push(id);
+        }
+    }
+    Ok(items)
+}
+
 /// Hold the arena to `max` loose pieces: remove the oldest resting pieces
 /// first, then the oldest of the rest (by `born_ms`, then id), but never
-/// one in `spared` (this strike's targets and the pieces it made). When
+/// one in `spared` (this strike's targets and the pieces and items it
+/// made). When
 /// only spared pieces are left the arena keeps more than `max` for now.
-/// `made` is how many pieces this transaction has just written (they are
-/// not committed, so the read below does not see them). Items do not
-/// count. Returns the ids removed.
+/// `made` is how many pieces and items this transaction has just written
+/// (they are not committed, so the read below does not see them). Items
+/// count as pieces. Returns the ids removed.
 fn limit_pieces(
     tx: &mut ArenaWrite<'_>,
     max: usize,
@@ -1459,7 +1534,7 @@ fn limit_pieces(
     let mut candidates: Vec<(bool, u64, BodyId)> = Vec::new();
     for row in r.pieces.iter() {
         let (id, p) = row?;
-        if p.kind != Kind::Piece {
+        if p.kind == Kind::Body {
             continue;
         }
         total += 1;
@@ -5086,7 +5161,10 @@ mod apply_tests {
     fn a_cut_head_means_not_alive() {
         let db = arena();
         let s = sever(&db, NECK, between(NECK, HEAD), 1000, T0);
-        assert_eq!(s.pieces.len(), 1, "{s:?}");
+        // the head, then the sword the body can no longer hold
+        assert_eq!(s.pieces.len(), 2, "{s:?}");
+        assert_eq!(items(&db).len(), 1);
+        assert_eq!(items(&db)[0].0, s.pieces[1]);
         let head = voxels_of(&db, s.pieces[0]);
         assert!(head.keys().any(|k| k.part == HEAD));
         assert!(head.values().any(|v| v.tissue == Tissue::Brain));
@@ -5188,6 +5266,9 @@ mod apply_tests {
     fn the_piece_limit_holds() {
         let three = |rest_second: bool| {
             let db = arena();
+            // nothing held, so the right hand drops no item (items have
+            // their own limit test)
+            db.write(|tx| tx.holds.clear()).unwrap();
             tuning::set(&db, "sever.max_pieces", 2000).unwrap();
             let a = sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
             let b = sever(
@@ -5262,7 +5343,14 @@ mod apply_tests {
         let (_, path) = row_sweep(&db, &clone_pose(), NECK, between(NECK, HEAD));
         let before = voxels_of(&db, CLONE);
         let s = apply(&db, &heavy(front_part(path, 14)), T0, 1000).unwrap();
-        assert!(s.pieces.is_empty() && s.removed > 0, "{s:?}");
+        // the cord is cut, so the sword hand lets go; no piece comes off
+        assert!(s.removed > 0, "{s:?}");
+        assert!(
+            pieces_rows(&db)
+                .iter()
+                .all(|(_, p)| p.kind == schema::Kind::Item),
+            "{s:?}"
+        );
         let after = voxels_of(&db, CLONE);
         let opened = before
             .iter()
@@ -5445,6 +5533,171 @@ mod apply_tests {
         assert!(left.contains(&wound(HEAD)), "{left:?}");
     }
 
+    fn holds_rows(db: &Db<Arena>) -> Vec<((BodyId, u8), String)> {
+        db.read(|r| r.holds.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    fn sword_holds() -> Vec<((BodyId, u8), String)> {
+        vec![
+            ((PLAYER, bodies::RIGHT), "broadsword".to_string()),
+            ((CLONE, bodies::RIGHT), "broadsword".to_string()),
+        ]
+    }
+
+    fn items(db: &Db<Arena>) -> Vec<(BodyId, schema::PieceRow)> {
+        pieces_rows(db)
+            .into_iter()
+            .filter(|(_, p)| p.kind == schema::Kind::Item)
+            .collect()
+    }
+
+    fn right_forearm(db: &Db<Arena>) -> Request {
+        use crate::anatomy::{LOWER_RIGHT_ARM, RIGHT_HAND};
+        let mid = (body_pivot(LOWER_RIGHT_ARM)[1] + body_pivot(RIGHT_HAND)[1]) / 2;
+        heavy(row_sweep(db, &clone_pose(), LOWER_RIGHT_ARM, mid).1)
+    }
+
+    /// Cutting off the sword hand drops the sword: the clone holds nothing,
+    /// and an item body takes the hand piece's velocity, listed after the
+    /// piece in the reply.
+    #[test]
+    fn losing_the_hand_drops_the_sword() {
+        let db = arena();
+        assert_eq!(holds_rows(&db), sword_holds());
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        assert_eq!(s.pieces.len(), 2, "{s:?}");
+        assert_eq!(holds_rows(&db), sword_holds()[..1].to_vec());
+        let rows = pieces_rows(&db);
+        let (hand, hand_row) = rows
+            .iter()
+            .find(|(_, p)| p.kind == schema::Kind::Piece)
+            .unwrap();
+        let items = items(&db);
+        assert_eq!(items.len(), 1);
+        let (item, row) = &items[0];
+        assert_eq!(s.pieces, vec![*hand, *item]);
+        assert!(
+            voxels_of(&db, *hand)
+                .keys()
+                .any(|k| k.part == crate::anatomy::RIGHT_HAND)
+        );
+        assert_eq!(
+            row,
+            &schema::PieceRow {
+                kind: schema::Kind::Item,
+                origin: CLONE,
+                born_ms: T0,
+                item: "broadsword".into(),
+                frozen: vec![],
+                vel: hand_row.vel,
+                at: STILL,
+                rested: false,
+            }
+        );
+        assert_ne!(row.vel, [0; 6]);
+        // an item has no voxels and no `bodies` row
+        assert!(voxels_of(&db, *item).is_empty());
+        db.read(|r| assert!(r.bodies.get(item).unwrap().is_none()));
+    }
+
+    /// A hand that can no longer grasp lets go without being cut off: here
+    /// the upper right arm's nerve voxels are taken out directly, and the
+    /// next strike on the clone (a chest cut that frees nothing) recomputes
+    /// its signal, so the arm no longer works and the sword drops, with no
+    /// piece and no velocity.
+    #[test]
+    fn a_hand_that_cannot_grasp_drops_it() {
+        let db = arena();
+        let nerve: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_iter()
+            .filter(|(k, v)| k.part == crate::anatomy::UPPER_RIGHT_ARM && v.tissue == Tissue::Nerve)
+            .map(|(k, _)| k)
+            .collect();
+        assert!(!nerve.is_empty());
+        db.write(|tx| {
+            for k in &nerve {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
+        let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        let rows = pieces_rows(&db);
+        assert!(
+            rows.iter().all(|(_, p)| p.kind == schema::Kind::Item),
+            "{rows:?}"
+        );
+        let items = items(&db);
+        assert_eq!(items.len(), 1);
+        assert_eq!(s.pieces, vec![items[0].0]);
+        assert_eq!(items[0].1.vel, [0; 6]);
+        assert_eq!(items[0].1.item, "broadsword");
+        assert_eq!(holds_rows(&db), sword_holds()[..1].to_vec());
+        // nothing more to drop: the next strike makes no item
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1250);
+        let s = apply(&db, &heavy(path), T0 + 5000, 1000).unwrap();
+        assert!(s.pieces.is_empty(), "{s:?}");
+    }
+
+    /// A strike that leaves the hand whole and able keeps the sword held.
+    #[test]
+    fn a_cut_elsewhere_keeps_the_sword() {
+        let db = arena();
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.pieces, vec![PIECE]);
+        assert_eq!(holds_rows(&db), sword_holds());
+        assert!(items(&db).is_empty());
+    }
+
+    #[test]
+    fn reset_gives_it_back() {
+        let db = arena();
+        apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        assert_eq!(items(&db).len(), 1);
+        bodies::reset(&db).unwrap();
+        assert_eq!(holds_rows(&db), sword_holds());
+        assert!(pieces_rows(&db).is_empty());
+    }
+
+    /// An item is never a strike target, by transform or by pose.
+    #[test]
+    fn an_item_cannot_be_struck() {
+        let db = arena();
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        let item = *s.pieces.last().unwrap();
+        let before = state(&db);
+        let mut req = miss();
+        req.targets = vec![Target {
+            body: item,
+            at: Placement::Rigid(STILL),
+        }];
+        let err = apply(&db, &req, T0 + 5000, 1000).unwrap_err();
+        assert!(err.contains("item"), "{err}");
+        req.targets = vec![posed(item, clone_pose())];
+        let err = apply(&db, &req, T0 + 5000, 1000).unwrap_err();
+        assert!(err.contains("item"), "{err}");
+        assert_eq!(state(&db), before);
+    }
+
+    /// Items count toward the piece limit; the ones a strike makes are
+    /// spared like its pieces.
+    #[test]
+    fn the_piece_limit_counts_items() {
+        let db = arena();
+        tuning::set(&db, "sever.max_pieces", 1000).unwrap();
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        assert_eq!(s.pieces.len(), 2, "{s:?}");
+        assert_eq!(pieces_rows(&db).len(), 2);
+        let (_, req) = forearm(&db);
+        let s2 = apply(&db, &req, T0 + 5000, 1000).unwrap();
+        assert_eq!(s2.pieces.len(), 1, "{s2:?}");
+        let ids: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, s2.pieces);
+    }
+
     fn paint_rows(db: &Db<Arena>) -> BTreeMap<VoxelKey, u8> {
         db.read(|r| r.paint_body.iter().collect::<fold3::Result<_>>())
             .unwrap()
@@ -5565,6 +5818,8 @@ mod apply_tests {
     #[test]
     fn the_limit_does_not_evict_a_target() {
         let db = arena();
+        // nothing held, so the right hand drops no item
+        db.write(|tx| tx.holds.clear()).unwrap();
         sever(&db, LOWER_LEFT_ARM, forearm_mid(), 0, T0);
         bodies::set_rest(&db, PIECE, [0, 0, 0, 0, 0, 0, 10000]).unwrap();
         tuning::set(&db, "sever.max_pieces", 1000).unwrap();

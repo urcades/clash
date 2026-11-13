@@ -155,6 +155,17 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
     out
 }
 
+/// The `holds` text frame: one `<body> <hand> <weapon>` line per held
+/// weapon (hand 0 left, 1 right). With none it is just `holds\n`; it is
+/// always sent on connect, after `paint`.
+pub fn holds(rows: &[((BodyId, u8), String)]) -> String {
+    let mut out = String::from("holds\n");
+    for ((body, hand), weapon) in rows {
+        out.push_str(&format!("{body} {hand} {weapon}\n"));
+    }
+    out
+}
+
 /// Frame 3, the `paint` frame, sent on connect after `wounds`: kind 3,
 /// `count u32`, then each spot, body paint first: `0 u32 body, u8 part, i8
 /// x, i8 y, i8 z, u8 s` or `1 u8 surface, i16 u, i16 v, u8 s`, little
