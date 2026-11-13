@@ -335,7 +335,8 @@ pub struct Arena {
     pub organs: MapView<(BodyId, Tissue), i64>,
     /// Does this body keep enough of its spawn Brain (`BRAIN_ALIVE_PM`)
     /// and of its spawn Heart (`HEART_ALIVE_PM`) still there, intact or
-    /// crushed, to live: one row per (body, organ).
+    /// crushed (but brain a blade crushed is gone), to live: one row per
+    /// (body, organ).
     #[view]
     pub organ_ok: MapView<(BodyId, Tissue), bool>,
     /// Does this body keep at least `BRAIN_SOUND_PM` of its spawn brain
@@ -380,8 +381,9 @@ const BONE_KEEP_PM: i64 = 500;
 const BRAIN_KEEP_PM: i64 = 500;
 
 /// A body is alive while it keeps at least this much of its spawn brain
-/// still there, intact or crushed, per mille: a blade or a point that
-/// takes more than a twentieth of it away kills.
+/// still there, per mille: removed voxels and voxels a stopped blade or
+/// point crushed are gone (a blade or point that destroys more than a
+/// twentieth kills); voxels a blunt blow crushed are still there.
 const BRAIN_ALIVE_PM: i64 = 950;
 
 /// A body is alive while it keeps at least this much of its spawn brain
@@ -396,6 +398,13 @@ const BRAIN_SOUND_PM: i64 = 270;
 /// per mille: intact or crushed (a blow that crushes the heart through the
 /// ribs does not kill; a blade or point that takes it away does).
 const HEART_ALIVE_PM: i64 = 900;
+
+/// A brain voxel a stopped blade or point crushed: crushed with mark 0
+/// (a blunt crush always stores a dent code 1..=26). It counts as
+/// destroyed, like a removed one.
+fn blade_crushed_brain(v: &VoxelRow) -> bool {
+    v.tissue == Tissue::Brain && v.state == VoxelState::Crushed && v.mark == 0
+}
 
 /// What share of an organ a body must keep, intact or crushed, to live,
 /// per mille.
@@ -489,10 +498,12 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .key_by_with(|k, _| (k.0, k.2))
         .map_with(|k, n| -alive_pm(k.1) * i64::from(*n));
     // what is still there of each, intact or crushed: taking it away
-    // kills (crushed brain is counted by brain_sound, below)
+    // kills; brain crushed by a stopped blade or point (mark 0) counts as
+    // taken away, brain crushed by a blunt blow (a dent code) as still
+    // there (it counts toward brain_sound, below)
     let organ_kept = b
         .voxels
-        .filter(|k, v| is_organ(v.tissue) && !is_loose(k.body))
+        .filter(|k, v| is_organ(v.tissue) && !is_loose(k.body) && !blade_crushed_brain(v))
         .key_by_with(|k, v| (k.body, v.tissue))
         .count()
         .map(|n| 1000 * n);
@@ -574,13 +585,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 9;
+pub const SCHEMA_VERSION: u64 = 10;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 26;
+pub const FORMAT_VERSION: u64 = 27;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

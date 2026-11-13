@@ -299,9 +299,10 @@ mod tests {
     }
 
     /// The limits: 4% of the brain taken away lives, 6% dies; 9% of the
-    /// heart taken away lives, 11% dies; a crushed voxel of either is still
-    /// there (the owner: a crushed brain kills only when little is left
-    /// intact, `a_crushed_brain_kills_only_when_little_is_left`).
+    /// heart taken away lives, 11% dies; a voxel of either a blunt blow
+    /// crushed is still there (the owner: a crushed brain kills only when
+    /// little is left intact, `a_crushed_brain_kills_only_when_little_is_left`;
+    /// brain a blade crushed is gone, `a_blade_crushed_brain_is_gone`).
     #[test]
     fn brain_and_heart_damage_kills() {
         let at = |tissue: Tissue, per_mille: usize, crush: bool| {
@@ -310,7 +311,11 @@ mod tests {
             if crush {
                 db.write(|tx| {
                     for (k, _) in &gone {
-                        tx.voxels.update(k, |v| v.state = VoxelState::Crushed)?;
+                        tx.voxels.update(k, |v| {
+                            // a blunt crush (a dent code)
+                            v.state = VoxelState::Crushed;
+                            v.mark = 7;
+                        })?;
                     }
                     Ok(())
                 })
@@ -360,7 +365,11 @@ mod tests {
             if crush {
                 db.write(|tx| {
                     for (key, _) in gone {
-                        tx.voxels.update(key, |v| v.state = VoxelState::Crushed)?;
+                        tx.voxels.update(key, |v| {
+                            // a blunt crush (a dent code)
+                            v.state = VoxelState::Crushed;
+                            v.mark = 7;
+                        })?;
                     }
                     Ok(())
                 })
@@ -394,6 +403,46 @@ mod tests {
         assert_eq!(lose(Tissue::Heart, heart, true), (true, true, true));
     }
 
+    /// Ruling Q42, at exact counts: a brain voxel crushed by a stopped
+    /// blade or point (mark 0) is gone, like a removed one, for the 95%
+    /// rule; one crushed by a blunt blow (a dent code) is not. Blade-
+    /// crushed and removed voxels add up.
+    #[test]
+    fn a_blade_crushed_brain_is_gone() {
+        let db0 = spawned();
+        let all = db0.read(|r| voxels_of(r, PLAYER, None, Tissue::Brain));
+        let n = all.len();
+        let most = n - (950 * n).div_ceil(1000);
+        let state = |crushed: usize, mark: u8, removed: usize| {
+            let db = spawned();
+            db.write(|tx| {
+                for (key, _) in &all[..crushed] {
+                    tx.voxels.update(key, |v| {
+                        v.state = VoxelState::Crushed;
+                        v.mark = mark;
+                    })?;
+                }
+                for (key, _) in &all[crushed..crushed + removed] {
+                    tx.voxels.remove(key)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let (_, caps) = bits_of(&db, PLAYER);
+            (has(caps, ALIVE), has(caps, CONSCIOUS))
+        };
+        assert!(most >= 2, "brain {n}");
+        // blade crush (mark 0)
+        assert_eq!(state(most, 0, 0), (true, true), "{most} blade-crushed");
+        assert_eq!(state(most + 1, 0, 0), (false, false));
+        assert_eq!(state(most - 1, 0, 1), (true, true));
+        assert_eq!(state(most, 0, 1), (false, false));
+        // blunt crush (dent codes 1 and 26) is still there
+        for mark in [1, 26] {
+            assert_eq!(state(most + 1, mark, 0), (true, true), "mark {mark}");
+        }
+    }
+
     /// The owner: only a charged blow to the head kills. A crushed brain
     /// kills only once less than 27% of it is left intact (crushed and
     /// removed voxels both count against that), at exact counts; below
@@ -409,7 +458,11 @@ mod tests {
             let db = spawned();
             db.write(|tx| {
                 for (key, _) in &all[..crushed] {
-                    tx.voxels.update(key, |v| v.state = VoxelState::Crushed)?;
+                    tx.voxels.update(key, |v| {
+                        // a blunt crush (a dent code)
+                        v.state = VoxelState::Crushed;
+                        v.mark = 7;
+                    })?;
                 }
                 for (key, _) in &all[crushed..crushed + removed] {
                     tx.voxels.remove(key)?;

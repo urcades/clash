@@ -106,7 +106,7 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 100,
                 280,
                 1,
-                500,
+                200,
                 vec![Zone {
                     pointed: true,
                     pierce_pm: 590,
@@ -516,6 +516,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 26);
+        assert_eq!(FORMAT_VERSION, 27);
     }
 }

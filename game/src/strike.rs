@@ -273,9 +273,10 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///   toward the target and `speed_pm` the weapon's share of it. `roll_pm` is 850..=1150 and `charge_pm` 0..=1000 (how long the
 ///   attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
-///   - piercing, not yet stopped: as edged below, but the voxel shears at
-///     `shear_y × pierce_pm / 1000` (the zone's `pierce_pm`: a keen point
-///     passes what a blunter one cannot) and the cost is
+///   - piercing, not yet stopped: as edged below, but a voxel of soft
+///     tissue shears at `shear_y × pierce_pm / 1000` (the zone's
+///     `pierce_pm`: a keen point; bone and armor always ask their full
+///     `shear_y`) and the cost is
 ///     `shear_f × cut_cost / 1000 × pierce_cost / 1000 × pierce_pm / 1000`,
 ///     never bound by
 ///     width (pierced voxels do not count toward an edge's width either);
@@ -313,7 +314,9 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     voxels of one body met within one travel step all meet the momentum
 ///     entering the layer, which then pays the mean of their costs once
 ///     and keeps the mean of their shares once. A dent carries the blow's
-///     travel direction in the voxel's bone frame ([`dent_code`]); a spike
+///     travel direction in the voxel's bone frame ([`dent_code`], never 0:
+///     a blow with no direction stores code 1, so mark 0 on a crushed voxel
+///     always means a blade's crush); a spike
 ///     stops at bone;
 ///   - a stopped blade (unchanged): if momentum ≥ `impact_y × spread`, with
 ///     `spread = 1 + contact_area / 100` as a ratio (the voxel's zone's), an intact voxel becomes
@@ -655,7 +658,7 @@ pub fn resolve_bodies(
                 // skin and fat split only under a very hard blow, and never
                 // under a soft zone; otherwise they bruise and pass it on
                 if !z.soft && m >= impact * knobs.split / 1000 {
-                    push(Effect::Dented(dent), Contact::Blunt, &p.key);
+                    push(Effect::Dented(dent.max(1)), Contact::Blunt, &p.key);
                     (i64::from(mat.impact_f) * knobs.crush_cost, keep)
                 } else {
                     let level = knobs.bruise.iter().filter(|&&b| m >= b).count() as u8;
@@ -672,7 +675,7 @@ pub fn resolve_bodies(
                 // tissue below its threshold does, and stays intact
                 (0, 150 * keep / 1000)
             } else if m >= impact {
-                push(Effect::Dented(dent), Contact::Blunt, &p.key);
+                push(Effect::Dented(dent.max(1)), Contact::Blunt, &p.key);
                 (i64::from(mat.impact_f) * knobs.crush_cost, keep)
             } else {
                 (0, 150 * keep / 1000)
@@ -685,9 +688,11 @@ pub fn resolve_bodies(
         }
         let cut = 'voxel: {
             if !stopped {
-                // a keen point (a zone's pierce_pm under 1000) shears at
-                // that share of the voxel's threshold
-                let shear_at = if contact == Contact::Piercing {
+                // a keen point (a zone's pierce_pm under 1000) shears soft
+                // tissue at that share of its threshold; bone and armor
+                // always ask their full threshold (ruling Q43)
+                let hard = matches!(p.row.tissue, Tissue::Bone | Tissue::Armor);
+                let shear_at = if contact == Contact::Piercing && !hard {
                     i64::from(mat.shear_y) * i64::from(weapon.zones[zone].pierce_pm)
                 } else {
                     i64::from(mat.shear_y) * 1000
@@ -8630,6 +8635,18 @@ mod apply_tests {
         slant: f32,
         to: f32,
     ) -> Vec<Sample> {
+        depth_sweep_from(db, part, y_mm, slant, to, false)
+    }
+
+    /// [`depth_sweep`], from behind the row (along +z) when `back`.
+    fn depth_sweep_from(
+        db: &Db<Arena>,
+        part: PartIx,
+        y_mm: Option<i32>,
+        slant: f32,
+        to: f32,
+        back: bool,
+    ) -> Vec<Sample> {
         let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
         let mine: Vec<&Placed> = placed.iter().filter(|p| p.key.part == part).collect();
         let mut ys: Vec<i16> = mine.iter().map(|p| p.key.y).collect();
@@ -8654,7 +8671,11 @@ mod apply_tests {
                 .fold(f32::NEG_INFINITY, f32::max)
         };
         let cy = (lo(1) + hi(1)) / 2.0;
-        let (z0, z1) = (hi(2) + 40.0, lo(2) - 40.0);
+        let (z0, z1) = if back {
+            (lo(2) - 40.0, hi(2) + 40.0)
+        } else {
+            (hi(2) + 40.0, lo(2) - 40.0)
+        };
         (0..33)
             .map(|i| {
                 let z = z0 + (z1 - z0) * to * i as f32 / 32.0;
@@ -8756,6 +8777,48 @@ mod apply_tests {
             .collect();
         assert_eq!(full, vec![], "{s:?}");
         assert!(clone_caps(&db).0 & (1 << LOWER_LEFT_ARM) != 0, "{s:?}");
+    }
+
+    /// Ruling Q42: brain a stopped sword crushes is destroyed, as removed
+    /// brain is, so these head cuts kill as they did before the split
+    /// brain rule (each was dead at bdda905 and alive under 7a78b92): a
+    /// fully charged light cut across the head at roll 1150 (the edge
+    /// stops in the skull and crushes 5 brain voxels); a charged light cut
+    /// 35% deep, then a second from the back 40% deep, at roll 1000.
+    #[test]
+    fn a_sword_that_stops_in_the_brain_still_kills() {
+        // (attack, charge, roll, [(slant, depth, from the back)])
+        type Cuts<'a> = &'a [(f32, f32, bool)];
+        let cases: [(&str, i32, i32, Cuts); 2] = [
+            ("light", 1000, 1150, &[(0.0, 1.0, false)]),
+            ("light", 1000, 1000, &[(0.0, 0.35, false), (0.0, 0.4, true)]),
+        ];
+        for (attack, charge, roll, cuts) in cases {
+            let db = arena();
+            for (k, &(slant, depth, back)) in cuts.iter().enumerate() {
+                let path = depth_sweep_from(&db, HEAD, None, slant, depth, back);
+                let req = Request {
+                    attack: attack.into(),
+                    ..charged(heavy(path), charge)
+                };
+                apply(&db, &req, T0 + 5000 * k as u64, roll).unwrap();
+            }
+            let brain = voxels_of(&db, CLONE)
+                .into_values()
+                .filter(|v| v.tissue == Tissue::Brain)
+                .fold((0, 0), |(c, n), v| {
+                    (
+                        c + usize::from(v.state == VoxelState::Crushed && v.mark == 0),
+                        n + 1,
+                    )
+                });
+            assert!(
+                !holds(clone_caps(&db).1, caps::ALIVE),
+                "{attack} c{charge} r{roll} {cuts:?}: blade-crushed {} of {} left",
+                brain.0,
+                brain.1
+            );
+        }
     }
 
     // -- the new weapons on the real body -------------------------------------
@@ -9724,7 +9787,7 @@ mod apply_tests {
             (zs.len(), by)
         };
         rows.push((
-            "dagger light stab (click), upper chest between ribs: >= 5 deep at 1000, no organ at 850",
+            "dagger light stab (click), upper chest between ribs, full reach: reaches lung, not dead",
             Box::new(move |roll| {
                 let h = hit("dagger", roll, &|db: &Db<Arena>| {
                     dagger_stab(
@@ -9733,52 +9796,155 @@ mod apply_tests {
                         INTERCOSTAL_STAB.1,
                         "light",
                         0,
-                        LIGHT_STAB_MM,
+                        HEAVY_STAB_MM,
                     )
                 });
                 let (deep, by) = stab_measure(&h);
-                let organs = h.removed(None, &[Tissue::Lung, Tissue::Heart, Tissue::Gut]);
+                let lung = h.removed(None, &[Tissue::Lung]);
                 let m = format!(
-                    "momentum {} deep {deep} removed {by:?} wound class {:?} stopped {}",
+                    "momentum {} deep {deep} removed {by:?} wound class {:?} alive {}",
                     h.s.momentum,
                     h.class(),
-                    h.s.stopped_pm
+                    h.has(caps::ALIVE)
                 );
                 let mut fails = Vec::new();
-                if roll >= 1000 && deep < 5 {
-                    fails.push("under 5 deep");
+                if lung == 0 {
+                    fails.push("no lung");
                 }
-                if roll <= 850 && organs > 0 {
-                    fails.push("an organ at 850");
+                if h.class().is_none_or(|c| c < crate::wounds::SPURT) {
+                    fails.push("no spurt");
+                }
+                if !h.has(caps::ALIVE) {
+                    fails.push("killed");
                 }
                 verdict(m, fails)
             }),
         ));
-        rows.push((
-            "dagger light stab (click), upper chest over a rib: through the rib into the lung at 1000/1150, stops at the rib at 850",
-            Box::new(move |roll| {
-                let h = hit("dagger", roll, &|db: &Db<Arena>| {
-                    dagger_stab(db, RIB_STAB.0, RIB_STAB.1, "light", 0, HEAVY_STAB_MM)
-                });
-                let (deep, by) = stab_measure(&h);
-                let lung = h.removed(None, &[Tissue::Lung, Tissue::Heart]);
-                let bone = h.removed(None, &[Tissue::Bone]);
-                let m = format!(
-                    "momentum {} deep {deep} removed {by:?} wound class {:?} stopped {}",
-                    h.s.momentum,
-                    h.class(),
-                    h.s.stopped_pm
-                );
-                let mut fails = Vec::new();
-                if roll >= 1000 && lung == 0 {
-                    fails.push("no lung at roll 1000 or more");
-                }
-                if roll <= 850 && (lung > 0 || bone > 0) {
-                    fails.push("passed the rib at 850");
-                }
-                verdict(m, fails)
-            }),
-        ));
+        // a light stab never passes bone (ruling Q43): over a rib, at the
+        // heart through the sternum or ribs, into the side of the head
+        for (label, site) in [
+            (
+                "dagger light stab (click), upper chest over a rib: stops at the rib, no organ",
+                0,
+            ),
+            (
+                "dagger light stab (click), at the heart: stopped by bone, no organ",
+                1,
+            ),
+            (
+                "dagger light stab (click), side of the head: no brain removed",
+                2,
+            ),
+        ] {
+            rows.push((
+                label,
+                Box::new(move |roll| {
+                    let h = hit("dagger", roll, &|db: &Db<Arena>| match site {
+                        0 => dagger_stab(db, RIB_STAB.0, RIB_STAB.1, "light", 0, HEAVY_STAB_MM),
+                        1 => {
+                            let c = centre_of(db, Tissue::Heart);
+                            dagger_stab(db, c[0], c[1], "light", 0, HEAVY_STAB_MM)
+                        }
+                        _ => point_stab(
+                            db,
+                            &clone_pose(),
+                            HEAD,
+                            centre_of(db, Tissue::Brain),
+                            [-1.0, 0.0, 0.0],
+                            "light",
+                            HEAVY_STAB_MM,
+                        ),
+                    });
+                    let (deep, by) = stab_measure(&h);
+                    let organs = h.removed(
+                        None,
+                        &[Tissue::Lung, Tissue::Heart, Tissue::Brain, Tissue::Gut],
+                    );
+                    let bone = h.removed(None, &[Tissue::Bone]);
+                    let m = format!(
+                        "momentum {} deep {deep} removed {by:?} stopped {} alive {}",
+                        h.s.momentum,
+                        h.s.stopped_pm,
+                        h.has(caps::ALIVE)
+                    );
+                    let mut fails = Vec::new();
+                    if bone > 0 {
+                        fails.push("passed bone");
+                    }
+                    if organs > 0 {
+                        fails.push("reached an organ");
+                    }
+                    verdict(m, fails)
+                }),
+            ));
+        }
+        // three light stabs side by side, 20 mm apart, on one clone
+        for (label, at_neck) in [
+            (
+                "dagger light stab (click) x3 through the neck: the head stays on",
+                true,
+            ),
+            (
+                "dagger light stab (click) x3 through the wrist: the hand stays on",
+                false,
+            ),
+        ] {
+            rows.push((
+                label,
+                Box::new(move |roll| {
+                    let db = arena();
+                    holding(&db, "dagger");
+                    let mut removed = 0;
+                    for (k, off) in [-20.0, 0.0, 20.0].into_iter().enumerate() {
+                        let req = if at_neck {
+                            let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+                            let mut site = row_centre(&placed, NECK, None).1;
+                            site[0] += off;
+                            point_stab(
+                                &db,
+                                &clone_pose(),
+                                NECK,
+                                site,
+                                [0.0, 0.0, 1.0],
+                                "light",
+                                HEAVY_STAB_MM,
+                            )
+                        } else {
+                            let placed =
+                                db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+                            let lowest = placed
+                                .iter()
+                                .filter(|p| p.key.part == LOWER_LEFT_ARM)
+                                .map(|p| p.key.y)
+                                .min()
+                                .unwrap();
+                            let mut site = row_centre(&placed, LOWER_LEFT_ARM, Some(lowest)).1;
+                            site[2] += off;
+                            point_stab(
+                                &db,
+                                &spread_pose(),
+                                LOWER_LEFT_ARM,
+                                site,
+                                [0.0, -1.0, 0.0],
+                                "light",
+                                HEAVY_STAB_MM,
+                            )
+                        };
+                        removed += apply(&db, &req, T0 + 5000 * k as u64, roll)
+                            .unwrap()
+                            .removed;
+                    }
+                    let freed = loose_pieces(&db).len();
+                    let caps = clone_caps(&db);
+                    let m = format!(
+                        "removed {removed} pieces {freed} alive {} parts {:x}",
+                        holds(caps.1, caps::ALIVE),
+                        caps.0
+                    );
+                    verdict(m, if freed > 0 { vec!["freed"] } else { vec![] })
+                }),
+            ));
+        }
         for (label, charge) in [
             (
                 "dagger heavy stab (click), upper chest over a rib: reaches lung",
@@ -9847,7 +10013,7 @@ mod apply_tests {
             "dagger light stab (click), belly: a wound at spurt or above",
             Box::new(move |roll| {
                 let h = hit("dagger", roll, &|db: &Db<Arena>| {
-                    dagger_stab(db, BELLY_STAB.0, BELLY_STAB.1, "light", 0, LIGHT_STAB_MM)
+                    dagger_stab(db, BELLY_STAB.0, BELLY_STAB.1, "light", 0, HEAVY_STAB_MM)
                 });
                 let (deep, by) = stab_measure(&h);
                 let m = format!(
@@ -10585,6 +10751,34 @@ mod apply_tests {
         )
     }
 
+    /// A light dagger stab along `axis` (the blade's own) through `site`,
+    /// the clone posed by `pose`: the tip from 40 mm short of `part`'s first
+    /// voxel on that line to `after` mm past it.
+    fn point_stab(
+        db: &Db<Arena>,
+        pose: &Pose,
+        part: PartIx,
+        site: V3,
+        axis: V3,
+        attack: &str,
+        after: f64,
+    ) -> Request {
+        let placed = db.read(|r| pose::place(r, CLONE, pose)).unwrap();
+        let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let first = placed
+            .iter()
+            .filter(|p| p.key.part == part)
+            .map(|p| [0, 1, 2].map(|i| f64::from(p.world_mm[i]) - site[i]))
+            .filter(|d| {
+                let along = dot(*d, axis);
+                (dot(*d, *d) - along * along).max(0.0).sqrt() <= 15.0
+            })
+            .map(|d| dot(d, axis))
+            .fold(f64::INFINITY, f64::min);
+        let entry = [0, 1, 2].map(|i| site[i] + axis[i] * (first - 10.0));
+        thrust_at(db, pose, entry, axis, "dagger", attack, 0, 40.0, after)
+    }
+
     /// A dagger stab along the blade straight into the clone's front at
     /// world (x, y): the tip from 40 mm short of the skin to `after` mm
     /// past it (at most 240: the blade's 280 mm in all).
@@ -10619,11 +10813,10 @@ mod apply_tests {
         )
     }
 
-    /// A real stab's reach past the skin: a light click about 80 mm (the
-    /// review measured charged stabs travelling 0.10 to 0.22 m), a heavy
-    /// one the blade's length. (A point pays almost nothing per soft voxel,
-    /// so a stab's depth in flesh is set by its reach and by bone.)
-    const LIGHT_STAB_MM: f64 = 80.0;
+    /// A stab's reach past the skin: the blade's length (40 mm short of
+    /// the skin to 240 mm past it, 280 mm in all). A point pays almost
+    /// nothing per soft voxel, so in flesh it goes as deep as it reaches;
+    /// bone stops a light stab (ruling Q43).
     const HEAVY_STAB_MM: f64 = 240.0;
 
     /// The upper chest between ribs: skin, fat and three cells of muscle,
@@ -10866,6 +11059,27 @@ mod apply_tests {
                 assert!(!h.has(caps::ALIVE), "{weapon} @ {roll}: heart {heart:?}");
             }
         }
+    }
+
+    /// Ruling Q43: a light dagger stab never passes bone, running in at
+    /// 8 m/s too: the table's light-stab rows hold with the attacker's
+    /// speed bonus (the dagger takes `speed_pm` 200 of it).
+    #[test]
+    fn light_dagger_stabs_hold_running_in() {
+        let mut failures = Vec::new();
+        running_at(8000, || {
+            for (label, row) in weapon_rows() {
+                if !label.starts_with("dagger light stab") {
+                    continue;
+                }
+                for roll in ROLLS_5 {
+                    if let Err(e) = row(roll) {
+                        failures.push(format!("{label} @ {roll}: {e}"));
+                    }
+                }
+            }
+        });
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     }
 
     /// Ruling Q27 (review I3): a body that is not alive cannot grasp or
