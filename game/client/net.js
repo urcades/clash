@@ -14,7 +14,9 @@
 // drip, 1 spurt, 2 spray, at_ms the server's clock; decoded as a map
 // "body:seq" → wound), `holds` (one `<body> <hand> <weapon>` line per
 // weapon held, hand 0 left, 1 right; decoded as a map "body:hand" →
-// weapon id), `error`. Binary frames are little-endian: kind u8
+// weapon id), `stance` (one `<body> <x y z mm> <yaw pitch roll mrad>
+// <posture>` line per body whose place is stored; a map body → { pos,
+// yaw, pitch, roll, posture }), `error`. Binary frames are little-endian: kind u8
 // (1 snapshot, 2 changes), body u32, count u32, then `count` voxels of 6
 // bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed); or
 // kind 3, `paint` (see decodePaint). A binary kind this client does not
@@ -101,6 +103,17 @@ window.Net = (() => {
         if (n && /^[\w-]+$/.test(words[2])) holds.set(`${n[0]}:${n[1]}`, words[2]);
       }
       return { type: "holds", holds };
+    }
+    if (kind === "stance") {
+      // one `<body> <x y z mm> <yaw pitch roll mrad> <posture>` line per
+      // body with a stored place; bare when none
+      const stances = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (!n || n.length !== 8) continue;
+        stances.set(n[0], { pos: n.slice(1, 4), yaw: n[4], pitch: n[5], roll: n[6], posture: n[7] });
+      }
+      return { type: "stance", stances };
     }
     if (kind === "wounds") {
       const wounds = new Map();

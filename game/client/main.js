@@ -48,6 +48,14 @@
 // the server (`rest`). Walking into a resting piece nudges it; the player
 // and the clone do not pass through each other (Move.blocks).
 //
+// The clone has a place (Clone): it turns to face the player and edges away
+// when they come close, its root feeding motion as the player's does; its
+// posture comes from its capabilities and what is left of its legs; its
+// place and posture go to the server (`stance`) when it settles or its
+// posture changes, and the server's `stance` frame on connect puts it back.
+// Everything aimed at the clone (strikes, contact, the reticle, blocking,
+// wounds, its sword, its look) takes it where it is now.
+//
 // The clone carries a sword in its right hand (Clone.arm, Attack's carried
 // pose) while the server's `holds` says so. When a strike makes the server
 // drop it, the item (a `pieces` line of kind 2, no voxels) is drawn as a
@@ -123,8 +131,16 @@
     pos: null, yaw: input.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
     look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet(),
   };
+  // The clone's place (Clone: it faces the player and edges away; its
+  // stance is kept by the server), and whether this connection's `stance`
+  // frame has come (until then a sword never placed waits for it).
+  const cloneState = Clone.create();
+  const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
+  let stanceSeen = false;
+  let cloneLegs = null, cloneLegsOf = null; // what is left of its legs (Clone.legs), for the entry it was counted from
+  const BLOCK_MIN_TOP = 1.0; // metres: the clone blocks the player at least this high (a lying clone is not a step)
   const clonePose = {
-    pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, feet: Motion.feet(),
+    pos: cloneState.pos, yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, feet: Motion.feet(),
     look: { yaw: 0, pitch: 0 }, travel: [0, 1],
     limp: 0, limpFor: new Float32Array(16), stand: [true, true], down: false, downFor: 0, dead: false,
   };
@@ -312,6 +328,11 @@
     holds(msg) {
       holds = msg.holds;
     },
+    stance(msg) {
+      Clone.restore(cloneState, msg.stances.get(CLONE) || null);
+      clonePose.yaw = cloneState.yaw;
+      stanceSeen = true;
+    },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
       if (mine) setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
@@ -350,6 +371,8 @@
         else if (key === "strike.charge_ms") charging.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
+        else if (key === "clone.evade") cloneKnobs.evade = value > 0;
+        else if (key === "clone.evade_range_mm") cloneKnobs.range = Math.max(0, value / 1e6);
       }
       Panel.update(panel, msg.values);
     },
@@ -378,6 +401,10 @@
       clearCloneCaps();
       Pieces.disconnected(pieces);
       Blood.disconnected(blood);
+      // the next connection's `stance` says where the clone is; nothing is
+      // told until then
+      stanceSeen = false;
+      cloneState.known = false;
     },
   };
   // The cut a reply for swing number `id` applies to, or null when that
@@ -627,7 +654,7 @@
 
   // Where a dropped sword the browser has never placed falls from (1 m above
   // it): the clone's place.
-  const itemDropAt = () => clonePose.pos;
+  const itemDropAt = () => (stanceSeen ? cloneState.pos : null);
 
   // The bodies placed this frame (the clone, pieces that have voxels and a
   // record, and the player): what drops land on and paint runs over.
@@ -748,7 +775,7 @@
     const targets = [];
     for (const v of near) {
       if (v.id === CLONE) {
-        targets.push({ body: CLONE, pose: { pos: clonePose.pos, yaw: clonePose.yaw, pitch: 0, roll: 0, angles: cloneAngles } });
+        targets.push(Clone.target(cloneState, cloneAngles)); // where it is now
       } else {
         const rec = pieces.pieces.get(v.id);
         if (rec && rec.kind === 1) targets.push({ body: v.id, at: rec.at });
@@ -928,7 +955,7 @@
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
     // the clone stands in the player's way, unless they already overlap
-    const other = sets.has(CLONE) && cloneTop !== null ? { pos: clonePose.pos, top: cloneTop } : null;
+    const other = sets.has(CLONE) && cloneTop !== null ? { pos: cloneState.pos, top: Math.max(BLOCK_MIN_TOP, cloneTop) } : null;
     blocker = other && !Move.blocks(player.p, Move.C.HEIGHT, other) ? other : null;
     const { alpha } = Move.advance(player, frameMs, () => Input.sample(input), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
@@ -954,6 +981,8 @@
       clearCloneCaps();
       for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
       holds = SPAWN_HOLDS(); // and gives both swords back
+      Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
+      clonePose.yaw = cloneState.yaw;
       Blood.clear(blood); // and every wound
       Paint.clear(paint); // and every stain
     }
@@ -1015,6 +1044,22 @@
         }
       }
       if (sets.has(CLONE)) {
+        // its place: facing the player, edging away when they come close, at
+        // its posture's pace; its root then feeds motion as the player's does
+        const cv0 = cuttable.get(CLONE);
+        if (cv0 && skin && cv0 !== cloneLegsOf) {
+          cloneLegsOf = cv0;
+          cloneLegs = Clone.legs(cv0.voxels, skin, anatomyParts && anatomyParts.map((p) => p.id));
+        }
+        const posture = cloneCaps ? Clone.posture(cloneCaps, cloneLegs) : cloneState.posture;
+        const moved = Clone.step(cloneState, dt, player.p, posture, cloneKnobs);
+        clonePose.yaw = moved.yaw;
+        clonePose.speed = moved.speed;
+        clonePose.stride = cloneState.stride;
+        clonePose.travel[0] = moved.travel[0];
+        clonePose.travel[1] = moved.travel[1];
+        const told = Clone.report(cloneState, now);
+        if (told && net && net.send(told)) Clone.sent(cloneState, told, now);
         if (!input.panel && input.held.has("KeyJ")) {
           demoT += dt;
           // the demo's angles stand in for the clone's own (a strike sends them)

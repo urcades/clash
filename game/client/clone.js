@@ -1,10 +1,46 @@
-// The clone: the sword it carries. While the server's `holds` says its
-// right hand holds a weapon, its right arm takes the carried pose (Attack's,
-// the player's idle guard) and the sword is drawn in that hand; once the
-// server releases it (the hand lost, or its grip), the arm is left to
-// motion and the sword falls as an item (Pieces.placeItems).
+// The clone: the sword it carries, where it is, and its posture.
+//
+// The sword: while the server's `holds` says its right hand holds a weapon,
+// its right arm takes the carried pose (Attack's, the player's idle guard)
+// and the sword is drawn in that hand; once the server releases it (the
+// hand lost, or its grip), the arm is left to motion and the sword falls as
+// an item (Pieces.placeItems).
+//
+// Its place (`create`, `step`): it turns to face the player, at up to
+// 180°/s standing, 60°/s kneeling, sitting or dragging, not at all
+// crumpled; when the player comes within `range` it moves straight away
+// from them at its posture's speed (SPEEDS), easing in and out, and stops
+// once they are `range` + HYSTERESIS away, so it does not start and stop at
+// the boundary. It stays `limit` from the arena's centre lines (0.6 m from
+// the walls), sliding along a wall. It never meets pieces, and moving away
+// it never pushes the player. Knob `evade` off: it neither moves nor turns.
+// Yaw is Move's: yaw 0 faces −z, forward is [−sin yaw, 0, −cos yaw].
+//
+// Its posture (`posture`): 0 standing, 1 kneeling, 2 sitting, 3 dragging, 4
+// crumpled, from its capabilities and what is left of its legs (`legs`).
+//
+// What is kept (`report`, `sent`, `restore`): the browser tells the server
+// `stance 2 <x y z mm> <yaw pitch roll mrad> <posture>` once the clone has
+// been still for STILL_S or its posture changed, never when the line would
+// say what was last sent, and at most one every MIN_GAP_MS (the server
+// takes at most 5 a second); the server's `stance` frame on connect puts it
+// back (or home, when it has none).
 window.Clone = (() => {
   const CLONE = 2, RIGHT = 1;
+  const HOME = [0, 0, 4]; // facing the player's spawn at z = −4: yaw 0
+  const SPEEDS = [1.6, 0.45, 0.3, 0.2, 0]; // m/s by posture
+  const TURNS = [Math.PI, Math.PI / 3, Math.PI / 3, Math.PI / 3, 0]; // rad/s by posture
+  const ACCEL = 6; // m/s², speeding up and slowing down
+  const HYSTERESIS = 0.3; // metres past the range at which it stops backing off
+  const LIMIT = 12 - 0.6; // the walls are at ±12 m
+  const STILL_S = 0.5, MIN_GAP_MS = 250;
+  const STANDING = 0, KNEELING = 1, SITTING = 2, DRAGGING = 3, CRUMPLED = 4;
+  // capability bits of a `caps` line (game/src/caps.rs)
+  const STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
+  // a leg cut through keeps its knee (it kneels on the stump) while at least
+  // this share of its leg part's voxels are the shin's (below the knee; a
+  // whole leg's is about a third); less, it has no knee left (it sits)
+  const KNEE_STUMP_SHARE = 0.05;
 
   // The weapon id hand `hand` of body `body` holds in `holds` (Net's map
   // "body:hand" → weapon id), or null; holds not yet told (null) hold
@@ -16,5 +52,170 @@ window.Clone = (() => {
   // swing: the carried pose), in place; returns `angles`.
   const arm = (rig, angles, holds, t) => (weapon(holds) ? window.Attack.apply(rig, angles, null, t) : angles);
 
-  return { weapon, arm };
+  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); // to [−π, π]
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+  // A clone at home, standing; it tells the server nothing until its stored
+  // place is known (`restore`).
+  function create() {
+    const s = {
+      pos: HOME.slice(), yaw: 0, posture: STANDING, v: 0, speed: 0, travel: [0, 1], stride: 0, backing: false,
+      still: 0, known: false, sent: null, sentPosture: STANDING, sentAt: -Infinity,
+    };
+    return s;
+  }
+
+  // Moves the clone on by `dt` seconds: `player` is the player's position
+  // (world, or null), `posture` the clone's now (0..4), `knobs` { evade
+  // (boolean), range (m) }, `env` (optional) { limit (m from the centre
+  // lines) }. Returns { pos, yaw, speed (m/s, as moved), travel ([x, z]: the
+  // unit direction moved, in the body frame, +x left, +z front) }.
+  function step(s, dt, player, posture, knobs, env) {
+    const limit = env && Number.isFinite(env.limit) ? env.limit : LIMIT;
+    s.posture = posture;
+    const on = !!knobs.evade && !!player;
+    let dx = 0, dz = 0, dist = Infinity;
+    if (player) {
+      dx = s.pos[0] - player[0];
+      dz = s.pos[2] - player[2];
+      dist = Math.hypot(dx, dz);
+    }
+    const yaw0 = s.yaw;
+    // facing the player: forward [−sin yaw, −cos yaw] along −(dx, dz)
+    if (on && dist > 1e-6) {
+      const want = Math.atan2(dx, dz), most = TURNS[posture] * dt;
+      s.yaw = wrap(s.yaw + clamp(wrap(want - s.yaw), -most, most));
+    }
+    if (!on) s.backing = false;
+    else if (dist < knobs.range) s.backing = true;
+    else if (dist > knobs.range + HYSTERESIS) s.backing = false;
+    const target = s.backing ? SPEEDS[posture] : 0;
+    s.v = Math.max(0, s.v + clamp(target - s.v, -ACCEL * dt, ACCEL * dt));
+    let mx = 0, mz = 0;
+    if (s.v > 0 && dist > 1e-6 && Number.isFinite(dist)) {
+      // straight away from the player, held off the walls (sliding along them)
+      const nx = clamp(s.pos[0] + (dx / dist) * s.v * dt, -limit, limit);
+      const nz = clamp(s.pos[2] + (dz / dist) * s.v * dt, -limit, limit);
+      mx = nx - s.pos[0];
+      mz = nz - s.pos[2];
+      s.pos[0] = nx;
+      s.pos[2] = nz;
+    }
+    const moved = Math.hypot(mx, mz);
+    s.speed = dt > 0 ? moved / dt : 0;
+    s.stride += moved;
+    if (moved > 1e-9) {
+      const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
+      s.travel = [(-cy * mx + sy * mz) / moved, (-sy * mx - cy * mz) / moved];
+    }
+    if (moved > 1e-5 || Math.abs(wrap(s.yaw - yaw0)) > 1e-5) s.still = 0;
+    else s.still += dt;
+    return { pos: s.pos, yaw: s.yaw, speed: s.speed, travel: s.travel };
+  }
+
+  // The `stance` line for where the clone is now (pitch and roll 0).
+  function line(s) {
+    const int = (v) => Math.round(v) || 0;
+    return ["stance", CLONE, int(s.pos[0] * 1000), int(s.pos[1] * 1000), int(s.pos[2] * 1000), int(wrap(s.yaw) * 1000), 0, 0, s.posture].join(" ");
+  }
+
+  // The `stance` line to send now (`now` ms), or null: once the place is
+  // known, when it differs from the last sent and either the clone has been
+  // still for STILL_S or its posture changed, and MIN_GAP_MS after the last.
+  function report(s, now) {
+    if (!s.known) return null;
+    const l = line(s);
+    if (l === s.sent) return null;
+    if (s.posture === s.sentPosture && s.still < STILL_S - 1e-9) return null;
+    if (now - s.sentAt < MIN_GAP_MS) return null;
+    return l;
+  }
+
+  // `l` (from report) went at `now` (ms).
+  function sent(s, l, now) {
+    s.sent = l;
+    s.sentPosture = Number(l.split(" ")[8]);
+    s.sentAt = now;
+  }
+
+  // Back to the stored stance `entry` ({ pos (mm), yaw (mrad), posture },
+  // as Net decodes it), or home standing when null; that is what the server
+  // already has, so nothing is sent until it changes.
+  function restore(s, entry) {
+    if (entry) {
+      for (let k = 0; k < 3; k++) s.pos[k] = entry.pos[k] / 1000;
+      s.yaw = wrap(entry.yaw / 1000);
+      s.posture = entry.posture >= STANDING && entry.posture <= CRUMPLED ? entry.posture : STANDING;
+    } else {
+      for (let k = 0; k < 3; k++) s.pos[k] = HOME[k];
+      s.yaw = 0;
+      s.posture = STANDING;
+    }
+    s.v = s.speed = 0;
+    s.backing = false;
+    s.still = 0;
+    s.known = true;
+    s.sent = line(s);
+    s.sentPosture = s.posture;
+  }
+
+  // The R key: home, standing, facing the player's spawn (the server forgets
+  // its stance).
+  const reset = (s) => restore(s, null);
+
+  // What is left of each leg in a voxel set's voxels (`voxels`: { part, y },
+  // cell y part-local) with the skin's knee splits (Rig.skin): { left,
+  // right }, each { thigh, shin, foot } voxel counts. The leg part's voxels
+  // below its knee plane are the shin's.
+  function legs(voxels, skin, anatomyIds) {
+    const ids = anatomyIds || DEFAULT_IDS;
+    const out = {}, by = new Map();
+    for (const side of ["left", "right"]) {
+      const leg = ids.indexOf(`${side}-leg`), foot = ids.indexOf(`${side}-foot`);
+      const split = skin.splits.find((sp) => sp.part === leg);
+      out[side] = { thigh: 0, shin: 0, foot: 0 };
+      by.set(leg, { count: out[side], below: split ? split.below : -Infinity, leg: true });
+      by.set(foot, { count: out[side], leg: false });
+    }
+    for (const v of voxels) {
+      const b = by.get(v.part);
+      if (!b) continue;
+      if (!b.leg) b.count.foot++;
+      else if (v.y < b.below) b.count.shin++;
+      else b.count.thigh++;
+    }
+    return out;
+  }
+  const DEFAULT_IDS = [
+    "head", "neck", "torso", "hips", "upper-left-arm", "lower-left-arm", "left-hand", "left-fingers",
+    "upper-right-arm", "lower-right-arm", "right-hand", "right-fingers", "left-leg", "left-foot", "right-leg", "right-foot",
+  ];
+
+  // The posture from the `caps` entry ({ caps } bits; null: all able) and
+  // `legs` (from `legs`; null: whole): crumpled when not alive or not
+  // conscious; else by the legs that can stand on a foot: both, standing;
+  // neither, dragging; one, kneeling if the other was lost below the knee
+  // (it keeps a knee) or merely cannot stand, sitting if it was lost above.
+  function posture(caps, legsLeft) {
+    const has = (bit) => !caps || ((caps.caps >> bit) & 1) === 1;
+    if (!has(ALIVE) || !has(CONSCIOUS)) return CRUMPLED;
+    const side = (name, bit) => {
+      const l = legsLeft && legsLeft[name];
+      const lost = !!l && l.foot === 0;
+      const knee = !l || l.shin >= KNEE_STUMP_SHARE * (l.shin + l.thigh) && l.shin > 0;
+      return { usable: has(bit) && !lost, above: lost && !knee };
+    };
+    const left = side("left", STAND_LEFT), right = side("right", STAND_RIGHT);
+    if (left.usable && right.usable) return STANDING;
+    if (!left.usable && !right.usable) return DRAGGING;
+    return (left.usable ? right : left).above ? SITTING : KNEELING;
+  }
+
+  // The clone as a strike's target: its pose where it is now.
+  const target = (s, angles) => ({ body: CLONE, pose: { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, angles } });
+
+  return {
+    weapon, arm, create, step, line, report, sent, restore, reset, legs, posture, target,
+    HOME, SPEEDS, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
+  };
 })();

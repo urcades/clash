@@ -176,3 +176,236 @@ test("an_unreported_item_loads_above_the_clone", () => {
   Pieces.placeItems(other, null, [2, 0, -3]);
   assert.deepEqual(other.pieces.get(1001).at.slice(0, 3), [0.5, 0.1, 0.5]);
 });
+
+// ---- its place ----
+const KNOBS = { evade: true, range: 1.8 };
+const forward = (yaw) => [-Math.sin(yaw), -Math.cos(yaw)];
+// A clone whose place is known (home), as after a bare `stance` frame.
+function known() {
+  const s = Clone.create();
+  Clone.restore(s, null);
+  return s;
+}
+// Steps `s` for `seconds` at 60 fps; returns the speeds it moved at.
+function run(s, seconds, player, posture = 0, knobs = KNOBS) {
+  const out = [];
+  for (let i = 0; i < Math.round(seconds * 60); i++) out.push(Clone.step(s, 1 / 60, player, posture, knobs).speed);
+  return out;
+}
+const facing = (s, player) => {
+  const f = forward(s.yaw), dx = player[0] - s.pos[0], dz = player[2] - s.pos[2], d = Math.hypot(dx, dz);
+  return (f[0] * dx + f[1] * dz) / d; // cosine of the angle off the player
+};
+
+test("it_turns_to_face_the_player", () => {
+  const s = known();
+  const player = [5, 0, 4]; // to its side, out of range
+  // standing: up to 180°/s, so a quarter turn takes half a second
+  Clone.step(s, 0.25, player, 0, KNOBS);
+  assert.ok(Math.abs(s.yaw - -Math.PI / 4) < 1e-9, `turning at 180°/s: ${s.yaw}`);
+  run(s, 0.5, player);
+  assert.ok(facing(s, player) > 0.9999, "facing the player");
+  // kneeling: 60°/s
+  const k = known();
+  Clone.step(k, 0.5, player, 1, KNOBS);
+  assert.ok(Math.abs(k.yaw - -Math.PI / 6) < 1e-9, `turning at 60°/s: ${k.yaw}`);
+  // crumpled: not at all
+  const c = known();
+  run(c, 2, player, 4);
+  assert.equal(c.yaw, 0);
+  // the player behind it: it comes round the short way
+  const b = known();
+  run(b, 1.2, [0.3, 0, 10]);
+  assert.ok(facing(b, [0.3, 0, 10]) > 0.9999);
+});
+
+test("it_backs_away_inside_the_range_and_not_outside", () => {
+  // out of range: it stays where it is
+  const s = known();
+  run(s, 2, [0, 0, 4 - 2.5]);
+  assert.deepEqual(s.pos, [0, 0, 4]);
+  // inside: straight away from the player, at its posture's pace
+  for (const [posture, speed] of [[0, 1.6], [1, 0.45], [2, 0.3], [3, 0.2]]) {
+    const c = known(), player = [0, 0, 3];
+    const speeds = run(c, 0.5, player, posture);
+    assert.ok(c.pos[2] > 4 && Math.abs(c.pos[0]) < 1e-9, `posture ${posture}: away along +z (${c.pos})`);
+    assert.ok(Math.abs(Math.max(...speeds) - speed) < 1e-9, `posture ${posture}: at most ${speed} m/s (${Math.max(...speeds)})`);
+  }
+  // crumpled: not at all
+  const c = known();
+  run(c, 1, [0, 0, 3], 4);
+  assert.deepEqual(c.pos, [0, 0, 4]);
+  // it stops past the range and walks with the gait's travel: backwards, facing the player
+  const w = known(), player = [0, 0, 3];
+  run(w, 0.1, player);
+  assert.ok(w.travel[1] < -0.99, `moving backwards (${w.travel})`);
+  run(w, 5, player);
+  const d = Math.hypot(w.pos[0] - player[0], w.pos[2] - player[2]);
+  assert.ok(d > 1.8 + 0.3 && d < 1.8 + 0.3 + 0.4, `stopped just past the range (${d})`);
+  assert.equal(w.speed, 0);
+});
+
+test("it_does_not_walk_through_a_wall", () => {
+  const s = known();
+  s.pos[0] = 11; s.pos[2] = 0;
+  // the player on its inside, a little off the wall's normal: it backs to the wall and slides along it
+  const player = [10, 0, 0.5];
+  let lastZ = s.pos[2];
+  for (let i = 0; i < 600; i++) {
+    Clone.step(s, 1 / 60, player, 0, KNOBS);
+    assert.ok(Math.abs(s.pos[0]) <= 11.4 + 1e-9 && Math.abs(s.pos[2]) <= 11.4 + 1e-9, `inside (${s.pos})`);
+    assert.ok(s.pos[2] <= lastZ + 1e-12, "sliding one way only");
+    lastZ = s.pos[2];
+  }
+  assert.ok(Math.abs(s.pos[0] - 11.4) < 1e-9, "at the wall, 0.6 m off it");
+  assert.ok(s.pos[2] < -1, `slid along it (${s.pos[2]})`);
+  // cornered: it stops
+  const c = known();
+  c.pos[0] = 11.4; c.pos[2] = 11.4;
+  run(c, 1, [10.8, 0, 10.8]);
+  assert.deepEqual([c.pos[0], c.pos[2]], [11.4, 11.4]);
+  assert.equal(c.speed, 0);
+});
+
+test("evade_off_stands_still", () => {
+  const s = known();
+  run(s, 2, [0.2, 0, 3.5], 0, { evade: false, range: 1.8 });
+  assert.deepEqual(s.pos, [0, 0, 4]);
+  assert.equal(s.yaw, 0);
+  assert.equal(s.speed, 0);
+});
+
+test("no_jitter_at_the_range_boundary", () => {
+  // the player creeps up and stops just inside the range, then sways to
+  // and fro by 15 cm (more than it takes the clone to slow to a stop, less
+  // than the 0.3 m it backs off past the range)
+  const s = known();
+  const player = [0, 0, 1.5];
+  let starts = 0, moving = false;
+  for (let i = 0; i < 60 * 20; i++) {
+    const t = i / 60;
+    if (t < 3) player[2] = 1.5 + 0.3 * t; // to z 2.4: 1.6 m from the clone
+    else player[2] = 2.4 + 0.15 * Math.sin((t - 3) * 2);
+    const v = Clone.step(s, 1 / 60, player, 0, KNOBS).speed;
+    if (v > 0 && !moving) starts++;
+    moving = v > 0;
+  }
+  assert.equal(starts, 1, "it backed off once");
+  assert.equal(moving, false, "and stays put");
+});
+
+test("posture_from_caps_and_legs", () => {
+  const ALL = (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | 1 | 2;
+  const caps = (without = []) => ({ parts: 0xffff, caps: without.reduce((c, b) => c & ~(1 << b), ALL) });
+  const whole = fixtureClone();
+  const ids = fixture.anatomy.map((p) => p.id);
+  const LL = ids.indexOf("left-leg"), LF = ids.indexOf("left-foot"), RL = ids.indexOf("right-leg"), RF = ids.indexOf("right-foot");
+  const knee = skin.splits.find((sp) => sp.part === LL).below;
+  // the voxels left once a leg is cut at part-local cell y `at` (all below it gone, its foot too)
+  const cut = (set, leg, foot, at) => Array.from(set.voxels.values()).filter((v) => v.part !== foot && !(v.part === leg && v.y < at));
+  const legs = (voxels) => Clone.legs(voxels, skin, ids);
+  const intact = legs(whole.voxels.values());
+  const belowL = legs(cut(whole, LL, LF, knee - 8)); // 8 cells below the knee
+  const aboveL = legs(cut(whole, LL, LF, knee + 6)); // 6 cells above it
+  const bothBelow = Clone.legs(cut({ voxels: new Map(cut(whole, LL, LF, knee - 8).map((v, i) => [i, v])) }, RL, RF, knee - 8), skin, ids);
+  assert.ok(intact.left.shin > 0 && intact.left.thigh > 0 && intact.left.foot > 0);
+  const cases = [
+    ["whole", caps(), intact, 0],
+    ["unconscious", caps([4]), intact, 4],
+    ["dead", caps([5]), intact, 4],
+    ["the left leg cannot stand (nerve), whole", caps([2]), intact, 1],
+    ["the left leg lost below the knee", caps([2]), belowL, 1],
+    ["the left leg lost above the knee", caps([2]), aboveL, 2],
+    ["lost above the knee, the right cannot stand", caps([2, 3]), aboveL, 3],
+    ["both legs lost below the knee", caps([2, 3]), bothBelow, 3],
+  ];
+  for (const [what, c, l, want] of cases) assert.equal(Clone.posture(c, l), want, what);
+  // the voxels decide when the caps still say it stands
+  assert.equal(Clone.posture(caps(), aboveL), 2);
+  assert.equal(Clone.posture(null, null), 0);
+});
+
+// The stance lines a clone sends over `frames` 60 fps frames from `t0`
+// (ms), its posture `postureAt(frame)` and the player at `playerAt(frame)`.
+function told(s, frames, playerAt, postureAt = () => 0, t0 = 0) {
+  const out = [];
+  for (let i = 0; i < frames; i++) {
+    const now = t0 + (i * 1000) / 60;
+    Clone.step(s, 1 / 60, playerAt(i), postureAt(i), KNOBS);
+    const l = Clone.report(s, now);
+    if (l) { Clone.sent(s, l, now); out.push({ i, now, l }); }
+  }
+  return out;
+}
+
+test("stance_is_sent_when_still_and_on_posture_change_only", () => {
+  // standing still out of range, facing the player already: nothing changed, nothing sent
+  const s = known();
+  assert.deepEqual(told(s, 120, () => [0, 0, 0]), []);
+  // the player steps in for a moment: it backs off, then once still for 0.5 s it says where
+  const lines = told(s, 300, (i) => (i < 30 ? [0, 0, 3] : [0, 0, -5]));
+  assert.equal(lines.length, 1, lines.map((x) => x.l).join(" | "));
+  assert.match(lines[0].l, /^stance 2 0 0 \d+ 0 0 0 0$/);
+  const stopped = lines[0];
+  // it was still for 0.5 s before it said so
+  assert.ok(Number(stopped.l.split(" ")[4]) > 4000);
+  // the posture changes: at once, though it does not move
+  const more = told(s, 60, () => [0, 0, -5], (i) => (i < 10 ? 0 : 1), 10000);
+  assert.equal(more.length, 1);
+  assert.equal(more[0].i, 10);
+  assert.match(more[0].l, / 1$/);
+  // the server sent nothing new and nothing changed: silence
+  assert.deepEqual(told(s, 120, () => [0, 0, -5], () => 1, 20000), []);
+  // not before the stored stance is known
+  const fresh = Clone.create();
+  assert.deepEqual(told(fresh, 120, () => [0, 0, 3]), []);
+});
+
+test("stance_is_rate_limited_to_five_a_second", () => {
+  // the posture flickers every frame (the worst case): at most 5 lines in any second
+  const s = known();
+  const lines = told(s, 60 * 4, () => [0, 0, -5], (i) => i % 2);
+  for (const a of lines) {
+    const within = lines.filter((b) => b.now >= a.now && b.now < a.now + 1000).length;
+    assert.ok(within <= 5, `${within} within a second of ${a.now}`);
+  }
+  assert.ok(lines.length >= 12, `still told (${lines.length})`);
+});
+
+test("the_clone_starts_from_the_stored_stance", () => {
+  const msg = Net.decode("stance\n2 -3000 0 6500 1571 0 0 1");
+  assert.equal(msg.type, "stance");
+  const s = Clone.create();
+  Clone.restore(s, msg.stances.get(2));
+  assert.deepEqual(s.pos, [-3, 0, 6.5]);
+  assert.ok(Math.abs(s.yaw - 1.571) < 1e-12);
+  assert.equal(s.posture, 1);
+  // it says nothing back: the server has it
+  assert.equal(Clone.report(s, 0), null);
+  assert.deepEqual(told(s, 60, () => [5, 0, -5], () => 1), []);
+  // a bare frame: home, standing, facing the player's spawn
+  const bare = Net.decode("stance\n");
+  assert.equal(bare.stances.size, 0);
+  Clone.restore(s, bare.stances.get(2) || null);
+  assert.deepEqual(s.pos, [0, 0, 4]);
+  assert.equal(s.yaw, 0);
+  assert.equal(s.posture, 0);
+  // reset likewise
+  run(s, 1, [0, 0, 3]);
+  Clone.reset(s);
+  assert.deepEqual(s.pos, [0, 0, 4]);
+  assert.equal(s.yaw, 0);
+});
+
+test("the_strike_targets_the_live_clone_position", () => {
+  const s = known();
+  run(s, 1, [0.5, 0, 3]); // it has moved and turned
+  assert.ok(s.pos[2] > 4.5 && s.yaw !== 0);
+  const angles = Rig.zero(rig);
+  const blade = { base: [0, 1, 0], tip: [0, 1, 1] };
+  const line = Cut.request(1, "broadsword", "light", "slash", 0, 0, 100, [blade, blade], [Clone.target(s, angles)]);
+  const words = line.split(" ");
+  const at = words.indexOf("A");
+  assert.equal(words[at - 1], "2");
+  assert.deepEqual(words.slice(at + 1, at + 5).map(Number), [Math.round(s.pos[0] * 1000), 0, Math.round(s.pos[2] * 1000), Math.round(s.yaw * 1000)]);
+});
