@@ -49,10 +49,16 @@ window.Cut = (() => {
   // The contact distance (metres) for the weapon row `weapon` and voxels of
   // `voxelMm`: the server cuts a voxel when the blade, grown by its half
   // thickness, meets the voxel's cube, so a centre as far as the grown
-  // cube's corner, (voxel / 2 + half thickness) × √3, may be cut. The one
-  // reach for the contact test, the reveal queue and the preview.
+  // cube's corner, (voxel / 2 + half thickness) × √3, may be cut. The half
+  // thickness is the thickest zone's (a row without zones: its own). The
+  // one reach for the contact test, the reveal queue and the preview, all
+  // along the whole weapon, base to tip.
   function reach(weapon, voxelMm) {
-    const half = weapon ? Math.max(0, Number(weapon.half_thickness_mm) || 0) : 0;
+    let half = 0;
+    if (weapon) {
+      const zones = Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : [weapon];
+      for (const z of zones) half = Math.max(half, Number(z.half_thickness_mm) || 0);
+    }
     return ((voxelMm / 2 + half) * Math.sqrt(3)) / 1000;
   }
 

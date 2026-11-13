@@ -1,0 +1,195 @@
+// Weapons: each weapon's voxel model built from its row (the `arms`
+// message's), what a body holds (the server's `holds`), and the figures
+// along a weapon's length.
+//
+// A weapon row has `grip_mm` (from the palm to the end of the grip, the
+// base), `length_mm` (base to tip; older rows only `blade_mm`), `hands` and
+// `zones`: stretches from the base, `from_mm`..`to_mm`, each with its own
+// contact (edged, blunt, piercing), half thickness and flags (pointed, soft,
+// spikes). A row without zones is one zone of its top-level figures.
+//
+// Every model is laid out as the sword's (Attack.sword): part 0, the weapon
+// running up +y from y = 0 at the base to row n − 1 at the tip (n = length /
+// voxel, at least 3), the grip below y = 0 down to −grip / voxel, its centre
+// line half a voxel in from x = 0 (between columns −1 and 0) at z = 0. So
+// Attack.swordMatrix and Attack.blade place any of them in the hand from
+// `grip_mm` and `length_mm`. Its shape follows its zones:
+// - one edged zone: the sword (Attack.sword, unchanged); pointed, the
+//   dagger: the same short blade ending in a point, a small guard;
+// - a piercing zone last: the spear, a thin dark shaft over the rest and a
+//   pale leaf-shaped head over the piercing zone;
+// - a blunt zone last after another: a wooden haft and a steel head over
+//   that zone, as wide either side of the centre line as the zone's half
+//   thickness: flanged (the mace), or a ball with one-voxel spikes when the
+//   zone has spikes (the morning star);
+// - a soft zone (the gloves): no model, they are the hands themselves;
+// - anything else: a plain steel bar the weapon's length.
+window.Weapons = (() => {
+  const RIGHT = 1;
+  // colours by shape (`colours`); the sword's are Attack.sword's own
+  const STEEL = [188, 194, 204], GUARD = [120, 96, 60], HILT = [70, 52, 40];
+  const DARK_WOOD = [74, 50, 32], WOOD = [112, 78, 48], PALE = [214, 218, 224], IRON = [96, 100, 108];
+  const COLOURS = {
+    sword: { blade: STEEL, guard: GUARD, grip: HILT },
+    dagger: { blade: STEEL, guard: GUARD, grip: HILT },
+    spear: { shaft: DARK_WOOD, head: PALE, socket: IRON },
+    mace: { haft: WOOD, head: STEEL, butt: IRON },
+    star: { haft: WOOD, head: STEEL, spikes: PALE, butt: IRON },
+    bar: { bar: STEEL },
+    none: {},
+  };
+
+  const lengthOf = (weapon) => Number(weapon.length_mm ?? weapon.blade_mm) || 0;
+
+  // The weapon's zones, base to tip; one made of its top-level figures when
+  // the row has none.
+  function zones(weapon) {
+    if (Array.isArray(weapon.zones) && weapon.zones.length) return weapon.zones;
+    return [{
+      from_mm: 0, to_mm: lengthOf(weapon), contact: weapon.contact, half_thickness_mm: Number(weapon.half_thickness_mm) || 0,
+      contact_area: weapon.contact_area, pointed: false, soft: false, spikes: 0,
+    }];
+  }
+
+  // The zone at `mm` from the base: the one with from_mm <= mm < to_mm, the
+  // last one at its own to_mm (the tip), null off the weapon (as the
+  // server's Weapon::zone_at).
+  function zoneAt(weapon, mm) {
+    const list = zones(weapon);
+    for (const z of list) if (z.from_mm <= mm && mm < z.to_mm) return z;
+    const last = list[list.length - 1];
+    return last && mm === last.to_mm ? last : null;
+  }
+
+  // The contact distance (metres) for the weapon at voxels of `voxelMm`,
+  // from its thickest zone (Cut.reach).
+  const reach = (weapon, voxelMm) => window.Cut.reach(weapon, voxelMm);
+
+  // Which model the row makes (see the header).
+  function shape(weapon) {
+    const list = zones(weapon), last = list[list.length - 1];
+    if (list.some((z) => z.soft)) return "none";
+    if (list.length === 1 && last.contact === "edged") return last.pointed ? "dagger" : "sword";
+    if (last.contact === "piercing") return "spear";
+    if (last.contact === "blunt" && list.length > 1) return last.spikes > 0 ? "star" : "mace";
+    return "bar";
+  }
+
+  // The colours the weapon's model uses, by name.
+  const colours = (weapon) => COLOURS[shape(weapon)];
+
+  // The weapon's voxels: [{ part: 0, x, y, z, rgb }] (see the header).
+  function model(weapon, voxelMm) {
+    const kind = shape(weapon), c = COLOURS[kind];
+    if (kind === "none") return [];
+    if (kind === "sword") return window.Attack.sword(weapon.blade_mm === undefined ? { ...weapon, blade_mm: lengthOf(weapon) } : weapon, voxelMm);
+    const out = [], cells = new Map();
+    const put = (x, y, z, rgb) => {
+      const k = `${x},${y},${z}`;
+      if (cells.has(k)) out[cells.get(k)].rgb = rgb;
+      else { cells.set(k, out.length); out.push({ part: 0, x, y, z, rgb }); }
+    };
+    const n = Math.max(3, Math.round(lengthOf(weapon) / voxelMm)), g = Math.max(2, Math.round(weapon.grip_mm / voxelMm));
+    const list = zones(weapon), last = list[list.length - 1];
+    const row = (mm) => Math.max(0, Math.min(n, Math.round(mm / voxelMm))); // the first row at or past `mm`
+    const bar = (y0, y1, rgb) => { for (let y = y0; y <= y1; y++) for (const x of [-1, 0]) put(x, y, 0, rgb); };
+    if (kind === "dagger") {
+      for (let y = 0; y < n; y++) {
+        if (y < n - 2) put(-1, y, 0, c.blade);
+        put(0, y, 0, c.blade);
+      }
+      for (let x = -2; x <= 1; x++) put(x, -1, 0, c.guard);
+      bar(-g, -2, c.grip);
+      for (const x of [-1, 0]) put(x, -g - 1, 0, c.guard);
+      return out;
+    }
+    if (kind === "bar") {
+      bar(-g, n - 1, c.bar);
+      return out;
+    }
+    const head = Math.min(n - 1, row(last.from_mm)); // the head's first row
+    if (kind === "spear") {
+      bar(-g, head - 1, c.shaft);
+      // a socket, then a leaf: narrow, widest a third of the way up, a point
+      for (const x of [-1, 0]) for (const z of [-1, 0, 1]) put(x, head, z, c.socket);
+      const rows = n - head - 1;
+      for (let i = 0; i < rows; i++) {
+        const y = head + 1 + i, t = (i + 0.5) / rows;
+        const half = t > 0.85 ? 0 : t < 0.12 || t > 0.6 ? 1 : 2; // columns either side of the centre line
+        if (half === 0) put(0, y, 0, c.head);
+        else for (let x = -half; x < half; x++) put(x, y, 0, c.head);
+      }
+      return out;
+    }
+    // the mace and the morning star: a haft to the head, a butt below the grip
+    const r = Math.max(2, Math.round(Number(last.half_thickness_mm) / voxelMm));
+    for (const x of [-1, 0]) for (const z of [-1, 0, 1]) put(x, -g - 1, z, c.butt);
+    if (kind === "mace") {
+      bar(-g, head - 1, c.haft);
+      for (let y = head; y < n; y++) {
+        const end = y === head || y === n - 1, f = end ? r - 1 : r; // the flanges taper at both ends
+        for (const x of [-1, 0]) for (const z of [-1, 0, 1]) put(x, y, z, c.head);
+        for (let k = 1; k <= f; k++) {
+          put(-1 - k, y, 0, c.head);
+          put(k, y, 0, c.head);
+          for (const x of [-1, 0]) { put(x, y, -1 - k, c.head); put(x, y, 1 + k, c.head); }
+        }
+      }
+      return out;
+    }
+    // the morning star: a ball of radius r with its top spike at the tip
+    const cy = n - 2 - r;
+    bar(-g, cy, c.haft);
+    const R2 = (r + 0.25) * (r + 0.25);
+    for (let y = cy - r; y <= cy + r; y++) for (let x = -r - 1; x <= r; x++) for (let z = -r; z <= r; z++) {
+      const dx = x + 0.5, dy = y - cy;
+      if (dx * dx + dy * dy + z * z <= R2) put(x, y, z, c.head);
+    }
+    const spikes = Math.max(1, last.spikes | 0);
+    for (let i = 0; i < spikes; i++) {
+      const a = (2 * Math.PI * i) / spikes;
+      const sx = Math.round((r + 1) * Math.cos(a) * 1e6) / 1e6, sz = Math.round((r + 1) * Math.sin(a));
+      put(sx >= 0 ? Math.floor(sx) : Math.ceil(sx) - 1, cy, sz, c.spikes);
+    }
+    put(-1, cy + r + 1, 0, c.spikes);
+    put(0, cy + r + 1, 0, c.spikes);
+    return out;
+  }
+
+  // What body `body` holds in `holds` (Net's map "body:hand" → { item,
+  // weapon }; null: not told, nothing): { id (the item), weapon (its
+  // weapon id), hands (2 when both hands hold the same item, else 1) }, or
+  // null when it holds nothing. A one-handed weapon is in the right hand;
+  // a hand holding an item whose weapon is not known holds nothing.
+  function held(holds, body) {
+    if (!holds) return null;
+    const of = (hand) => {
+      const h = holds.get(`${body}:${hand}`);
+      return h && h.weapon ? h : null;
+    };
+    const right = of(RIGHT), left = of(1 - RIGHT), h = right || left;
+    if (!h) return null;
+    return { id: h.item, weapon: h.weapon, hands: right && left && right.item === left.item ? 2 : 1 };
+  }
+
+  // What body `body` would swing with a `kind` attack ("light", "heavy")
+  // now: { weapon (id), row (its weapon row), def (its attack row), item,
+  // hands }, or null when it holds nothing or `arms` lacks either row.
+  function swingFor(arms, holds, body, kind) {
+    const h = held(holds, body);
+    if (!h || !arms) return null;
+    const row = arms.weapons && arms.weapons[h.weapon], def = arms.attacks && arms.attacks[`${h.weapon}/${kind}`];
+    return row && def ? { weapon: h.weapon, row, def, item: h.id, hands: h.hands } : null;
+  }
+
+  // The model's voxels (`cells`, from `model`) in the stretch of the weapon
+  // from `t0` to `t1` (fractions of base→tip): those of the rows from the
+  // base up whose row that stretch covers.
+  function stretch(cells, weapon, voxelMm, t0, t1) {
+    const n = Math.max(3, Math.round(lengthOf(weapon) / voxelMm));
+    const y0 = Math.max(0, Math.floor(t0 * n)), y1 = Math.min(n - 1, Math.floor(t1 * n));
+    return cells.filter((c) => c.y >= y0 && c.y <= y1);
+  }
+
+  return { model, colours, shape, held, swingFor, reach, zoneAt, zones, stretch, lengthOf };
+})();

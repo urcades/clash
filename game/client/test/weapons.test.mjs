@@ -1,0 +1,259 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { load } from "./load.mjs";
+
+load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js", "voxels.js", "weapons.js", "net.js", "pieces.js"]);
+const { Rig, Attack, Cut, Voxels, Weapons, Net, Pieces } = window;
+
+const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
+const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);
+const VOXEL = 20;
+
+// The `arms` frame as the server sends it (game/src/arms.rs seed rows; the
+// weapons' extra top-level fields are the first zone's).
+const zone = (from_mm, to_mm, contact, half_thickness_mm, contact_area, flags = {}) => ({
+  from_mm, to_mm, contact, half_thickness_mm, contact_area, pointed: false, soft: false, spikes: 0, ...flags,
+});
+const row = (grip_mm, length_mm, hands, zones) => ({
+  grip_mm, contact: zones[0].contact, half_thickness_mm: zones[0].half_thickness_mm, contact_area: zones[0].contact_area,
+  blade_mm: length_mm, length_mm, hands, zones,
+});
+const WEAPONS = {
+  broadsword: row(120, 900, 1, [zone(0, 900, "edged", 2, 45)]),
+  dagger: row(100, 280, 1, [zone(0, 280, "edged", 2, 25, { pointed: true })]),
+  gloves: row(0, 110, 2, [zone(0, 110, "blunt", 45, 40, { soft: true })]),
+  mace: row(120, 700, 1, [zone(0, 520, "blunt", 12, 10), zone(520, 700, "blunt", 55, 60)]),
+  "morning-star": row(120, 850, 1, [zone(0, 660, "blunt", 12, 10), zone(660, 850, "blunt", 60, 55, { spikes: 4 })]),
+  spear: row(300, 2100, 2, [zone(0, 1800, "blunt", 15, 20), zone(1800, 2100, "piercing", 6, 4, { pointed: true })]),
+};
+const attack = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
+const ATTACKS = {};
+for (const id of Object.keys(WEAPONS)) {
+  ATTACKS[`${id}/light`] = attack(id === "broadsword" ? 88 : 140, 180, 160, 260);
+  ATTACKS[`${id}/heavy`] = attack(id === "broadsword" ? 500 : 620, 420, 200, 480);
+}
+const ARMS_TEXT = `arms\n${JSON.stringify({ weapons: WEAPONS, attacks: ATTACKS })}`;
+const ARMS = Net.decode(ARMS_TEXT);
+
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+test("decodes_seven_byte_voxel_records", () => {
+  // kind 1, body 2, count 2: part 3 x -2 y 5 z 1 tissue 3 state 0 mark 0; part 4 x 1 y 2 z 3 tissue 2 state 1 mark 7
+  const snap = Net.decode(new Uint8Array([1, 2, 0, 0, 0, 2, 0, 0, 0, 3, 0xfe, 5, 1, 3, 0, 0, 4, 1, 2, 3, 2, 1, 7]).buffer);
+  assert.deepEqual(snap.voxels, [
+    { part: 3, x: -2, y: 5, z: 1, tissue: 3, state: 0, mark: 0 },
+    { part: 4, x: 1, y: 2, z: 3, tissue: 2, state: 1, mark: 7 },
+  ]);
+  // a removal is tissue 0, state 255, mark 0
+  const ch = Net.decode(new Uint8Array([2, 2, 0, 0, 0, 1, 0, 0, 0, 3, 0xfe, 5, 1, 0, 255, 0]).buffer);
+  assert.deepEqual(ch.changes, [{ part: 3, x: -2, y: 5, z: 1, tissue: 0, state: 255, mark: 0, removed: true }]);
+  // a frame one byte short of its count is not decoded
+  assert.equal(Net.decode(new Uint8Array([1, 2, 0, 0, 0, 1, 0, 0, 0, 3, 0xfe, 5, 1, 3, 0]).buffer), null);
+  // the mark stays on the voxel
+  const set = Voxels.create();
+  for (const v of snap.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
+  assert.deepEqual([...set.voxels.values()].map((v) => v.mark), [0, 7]);
+  Voxels.put(set, 0, 0, 0, 0, 0, 0);
+  assert.equal([...set.voxels.values()][2].mark, 0, "0 when not given");
+});
+
+test("decodes_arms_with_zones", () => {
+  assert.equal(ARMS.type, "arms");
+  assert.deepEqual(Object.keys(ARMS.weapons), ["broadsword", "dagger", "gloves", "mace", "morning-star", "spear"]);
+  assert.deepEqual(ARMS.weapons.mace.zones[1], zone(520, 700, "blunt", 55, 60));
+  assert.equal(ARMS.weapons.spear.length_mm, 2100);
+  assert.equal(ARMS.attacks["mace/heavy"].base_momentum, 620);
+});
+
+test("decodes_holds_rack_and_breaks", () => {
+  const h = Net.decode("holds\n1 1 1 broadsword\n2 1 2 broadsword\n2 0 9 -\n");
+  assert.deepEqual([...h.holds], [["1:1", { item: 1, weapon: "broadsword" }], ["2:1", { item: 2, weapon: "broadsword" }], ["2:0", { item: 9, weapon: null }]]);
+  assert.equal(Net.decode("holds\n").holds.size, 0);
+  assert.equal(Net.decode("holds\n1 1 broadsword\n1 x 1 mace\n1 1 1 m@ce\n").holds.size, 0, "old and malformed lines are skipped");
+
+  const r = Net.decode("rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n");
+  assert.equal(r.type, "rack");
+  assert.deepEqual([...r.places], [
+    [0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
+    [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
+  ]);
+  assert.equal(Net.decode("rack\n0 x mace\n1 3\n2 - mace\n").places.size, 0, "malformed lines are skipped");
+
+  const b = Net.decode("breaks\n2 5 0 1 -12\n2 7 1 2 3\n");
+  assert.deepEqual(b, { type: "breaks", breaks: [{ body: 2, part: 5, segment: 0, level: 1, y: -12 }, { body: 2, part: 7, segment: 1, level: 2, y: 3 }] });
+  assert.deepEqual(Net.decode("breaks\n").breaks, [], "a bare frame is valid");
+  assert.deepEqual(Net.decode("breaks").breaks, []);
+  assert.deepEqual(Net.decode("breaks\n2 5 0 1\n2 5 0 1 x\n").breaks, []);
+});
+
+test("each_weapon_has_a_model_as_long_as_its_row", () => {
+  for (const [id, w] of Object.entries(ARMS.weapons)) {
+    const cells = Weapons.model(w, VOXEL);
+    if (id === "gloves") {
+      assert.deepEqual(cells, [], "the gloves are the hands: no model");
+      continue;
+    }
+    const n = Math.round(w.length_mm / VOXEL), g = Math.round(w.grip_mm / VOXEL);
+    const ys = cells.map((c) => c.y);
+    assert.equal(Math.max(...ys), n - 1, `${id}: its tip is the last row`);
+    assert.ok(Math.min(...ys) >= -g - 1 && Math.min(...ys) <= -g, `${id}: its grip runs down to the palm`);
+    assert.ok(cells.every((c) => c.part === 0 && Array.isArray(c.rgb)), `${id}: part 0, coloured`);
+    const colours = new Set(Object.values(Weapons.colours(w)).map((c) => c.join()));
+    assert.ok(cells.every((c) => colours.has(c.rgb.join())), `${id}: in its own colours`);
+    // every row from the grip's end to the tip is filled: one piece
+    for (let y = -g; y < n; y++) assert.ok(ys.includes(y), `${id}: row ${y}`);
+    // laid out as the sword: centred between columns -1 and 0, at z = 0
+    const xs = cells.map((c) => c.x + 0.5), zs = cells.map((c) => c.z);
+    assert.ok(Math.abs(Math.max(...xs) + Math.min(...xs)) <= 1, `${id}: centred in x`);
+    assert.equal(Math.max(...zs) + Math.min(...zs), 0, `${id}: centred in z`);
+    // no voxel twice
+    assert.equal(new Set(cells.map((c) => `${c.x},${c.y},${c.z}`)).size, cells.length, `${id}: no voxel twice`);
+    // drawn as its own body: every voxel on bone 0, in its own colours
+    const set = Voxels.create();
+    for (const c of cells) Voxels.put(set, c.part, c.x, c.y, c.z, 0, 0, c.rgb);
+    const e = Voxels.exposed(set, null, null);
+    assert.ok(e.count > 0 && e.caps === 0 && e.bones.every((b) => b === 0), id);
+  }
+  // the sword is Attack.sword's, unchanged
+  assert.deepEqual(Weapons.model(ARMS.weapons.broadsword, VOXEL), Attack.sword(ARMS.weapons.broadsword, VOXEL));
+  // a row with no zones (the fallback, older servers) still makes the sword
+  const plain = { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2, contact_area: 45 };
+  assert.deepEqual(Weapons.model(plain, VOXEL), Attack.sword(plain, VOXEL));
+  // the heads: the mace's flanges reach its head zone's half thickness
+  // either side of the centre line, over its head zone only
+  const mace = Weapons.model(ARMS.weapons.mace, VOXEL), r = Math.round(55 / VOXEL);
+  const wide = mace.filter((c) => Math.abs(c.x + 0.5) > 1);
+  assert.ok(wide.length > 0 && wide.every((c) => c.y >= 520 / VOXEL), "the flanges are on the head");
+  assert.equal(Math.max(...mace.map((c) => Math.abs(c.x + 0.5))), r + 0.5);
+  assert.equal(Math.max(...mace.map((c) => Math.abs(c.z))), r + 1);
+  const haft = mace.filter((c) => c.y >= 0 && c.y < 520 / VOXEL);
+  assert.ok(haft.every((c) => c.z === 0 && (c.x === -1 || c.x === 0)), "a thin haft");
+  assert.ok(haft.every((c) => c.rgb.join() === Weapons.colours(ARMS.weapons.mace).haft.join()), "of wood");
+  // the morning star's ball has spikes: lone voxels standing off it
+  const star = Weapons.model(ARMS.weapons["morning-star"], VOXEL), spike = Weapons.colours(ARMS.weapons["morning-star"]).spikes.join();
+  assert.ok(star.filter((c) => c.rgb.join() === spike).length >= 5, "a few spikes");
+  // the spear: a dark shaft over its blunt zone, a pale head over the point
+  const spear = Weapons.model(ARMS.weapons.spear, VOXEL), sc = Weapons.colours(ARMS.weapons.spear);
+  assert.ok(spear.filter((c) => c.y >= 0 && c.y < 1800 / VOXEL).every((c) => c.rgb.join() === sc.shaft.join()));
+  const leaf = spear.filter((c) => c.rgb.join() === sc.head.join());
+  assert.ok(leaf.length > 0 && leaf.every((c) => c.y > 1800 / VOXEL));
+  const widths = new Map();
+  for (const c of leaf) widths.set(c.y, (widths.get(c.y) || 0) + 1);
+  const top = Math.max(...widths.keys()), bottom = Math.min(...widths.keys()), widest = Math.max(...widths.values());
+  assert.ok(widths.get(top) === 1 && widths.get(bottom) < widest, "leaf-shaped: wider in the middle, a point");
+  // the dagger: a short blade ending in a point, a guard smaller than the sword's
+  const dagger = Weapons.model(ARMS.weapons.dagger, VOXEL);
+  const guardOf = (cells) => cells.filter((c) => c.y === -1).length;
+  assert.ok(guardOf(dagger) < guardOf(Attack.sword(ARMS.weapons.broadsword, VOXEL)));
+  assert.equal(dagger.filter((c) => c.y === 280 / VOXEL - 1).length, 1, "a point");
+});
+
+test("models_lie_along_the_weapon_in_the_hand", () => {
+  // Attack.swordMatrix and Attack.blade put any model's base and tip where
+  // the weapon's are, from its grip_mm and length_mm
+  const v = VOXEL / 1000, root = { pos: [0.5, 0, 1], yaw: 0.4 };
+  const bones = Rig.matrices(rig, root, Rig.zero(rig));
+  for (const [id, w] of Object.entries(ARMS.weapons)) {
+    const b = Attack.blade(rig, bones, w);
+    assert.ok(Math.abs(dist(b.base, b.tip) - w.length_mm / 1000) < 1e-5, `${id}: the blade runs the length`);
+    const m = Attack.swordMatrix(rig, bones, w, v);
+    const at = (p) => [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+    const n = w.length_mm / VOXEL; // (the model's last row is the nearest whole one)
+    assert.ok(dist(at([-0.5 * v, -0.5 * v, 0]), b.base) < 1e-5, `${id}: base`);
+    assert.ok(dist(at([-0.5 * v, (n - 0.5) * v, 0]), b.tip) < 1e-5, `${id}: tip`);
+  }
+});
+
+test("zones_and_reach", () => {
+  const mace = ARMS.weapons.mace;
+  assert.equal(Weapons.zoneAt(mace, 0).half_thickness_mm, 12);
+  assert.equal(Weapons.zoneAt(mace, 519).half_thickness_mm, 12);
+  assert.equal(Weapons.zoneAt(mace, 520).half_thickness_mm, 55, "the zone that starts there wins");
+  assert.equal(Weapons.zoneAt(mace, 700).half_thickness_mm, 55, "the tip");
+  assert.equal(Weapons.zoneAt(mace, 701), null);
+  assert.equal(Weapons.zoneAt(mace, -1), null);
+  // the reach is the thickest zone's; the sword's is what it was
+  const r = (half) => ((VOXEL / 2 + half) * Math.sqrt(3)) / 1000;
+  assert.ok(Math.abs(Cut.reach(mace, VOXEL) - r(55)) < 1e-12);
+  assert.ok(Math.abs(Weapons.reach(ARMS.weapons.spear, VOXEL) - r(15)) < 1e-12);
+  assert.ok(Math.abs(Cut.reach(ARMS.weapons.broadsword, VOXEL) - r(2)) < 1e-12);
+  assert.ok(Math.abs(Cut.reach({ half_thickness_mm: 10 }, VOXEL) - r(10)) < 1e-12, "a row without zones");
+});
+
+test("held_reads_holds", () => {
+  const holds = (text) => Net.decode(`holds\n${text}`).holds;
+  // one-handed: in the right hand
+  assert.deepEqual(Weapons.held(holds("1 1 1 broadsword\n2 1 2 broadsword"), 1), { id: 1, weapon: "broadsword", hands: 1 });
+  assert.deepEqual(Weapons.held(holds("1 1 1 broadsword\n2 1 2 broadsword"), 2), { id: 2, weapon: "broadsword", hands: 1 });
+  assert.deepEqual(Weapons.held(holds("1 1 3 mace"), 1), { id: 3, weapon: "mace", hands: 1 });
+  // two-handed, and worn (the gloves): the same item in both hands
+  assert.deepEqual(Weapons.held(holds("1 0 5 spear\n1 1 5 spear"), 1), { id: 5, weapon: "spear", hands: 2 });
+  assert.deepEqual(Weapons.held(holds("1 0 7 gloves\n1 1 7 gloves"), 1), { id: 7, weapon: "gloves", hands: 2 });
+  // nothing: no rows, not told, another body's rows, an unknown weapon
+  assert.equal(Weapons.held(holds(""), 1), null);
+  assert.equal(Weapons.held(null, 1), null);
+  assert.equal(Weapons.held(holds("2 1 2 broadsword"), 1), null);
+  assert.equal(Weapons.held(holds("1 1 9 -"), 1), null);
+});
+
+test("the_strike_names_the_held_weapon", () => {
+  const holds = Net.decode("holds\n1 1 3 mace\n2 1 2 broadsword").holds;
+  const s = Weapons.swingFor(ARMS, holds, 1, "heavy");
+  assert.equal(s.weapon, "mace");
+  assert.equal(s.row, ARMS.weapons.mace);
+  assert.equal(s.def, ARMS.attacks["mace/heavy"], "its own attack row");
+  // a swing made from it (the sword's variants) sends a strike naming it
+  const swing = Attack.start(s.def, "heavy", "slash", 0, { pitch: 0 });
+  assert.equal(swing.windup, ARMS.attacks["mace/heavy"].windup_ms);
+  const bones = Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, Rig.zero(rig));
+  const blade = Attack.blade(rig, bones, s.row);
+  const line = Cut.request(1, s.weapon, swing.kind, swing.variant, 0, 0, 100, [blade, blade], [{ body: 2, at: [0, 0, 0, 0, 0, 0, 10000] }]);
+  assert.match(line, /^strike 1 mace heavy slash /);
+  // the clone's swing would name its own
+  assert.equal(Weapons.swingFor(ARMS, holds, 2, "light").weapon, "broadsword");
+});
+
+test("no_weapon_no_swing", () => {
+  const empty = Net.decode("holds\n").holds;
+  assert.equal(Weapons.swingFor(ARMS, empty, 1, "light"), null);
+  assert.equal(Weapons.swingFor(ARMS, null, 1, "light"), null, "not told yet");
+  assert.equal(Weapons.swingFor({ weapons: {}, attacks: {} }, Net.decode("holds\n1 1 1 broadsword").holds, 1, "light"), null, "no rows for it");
+  // a press with nothing to swing starts nothing and keeps nothing
+  const out = Attack.step({ swing: null, early: null }, {
+    pressed: "light", down: () => true, cancel: false, pitch: 0,
+  }, 1000, (kind) => {
+    const s = Weapons.swingFor(ARMS, empty, 1, kind);
+    return s ? Attack.start(s.def, kind, "slash", 1000, { pitch: 0 }) : null;
+  });
+  assert.equal(out.swing, null);
+  assert.equal(out.begun, null);
+});
+
+test("an_item_is_drawn_as_its_own_weapon", () => {
+  // a floor item's `pieces` line names its weapon; its shape is that
+  // weapon's model
+  const msg = Net.decode("pieces\n1003 2 1 5000 mace 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n1004 2 2 5000 broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0");
+  const state = Pieces.create();
+  Pieces.sync(state, msg.pieces, 0);
+  for (const piece of Pieces.list(state)) {
+    assert.equal(piece.kind, Pieces.ITEM);
+    const cells = Weapons.model(ARMS.weapons[piece.item], VOXEL);
+    const top = Math.max(...cells.map((c) => c.y));
+    assert.equal(top, Math.round(ARMS.weapons[piece.item].length_mm / VOXEL) - 1, piece.item);
+  }
+  assert.deepEqual(Pieces.list(state).map((p) => p.item).sort(), ["broadsword", "mace"]);
+});
+
+test("the_stretch_inside_flesh_is_found_along_the_weapon", () => {
+  // the sword: its blade voxels (x -1 and 0) in the rows covered
+  const sword = ARMS.weapons.broadsword, cells = Weapons.model(sword, VOXEL);
+  const s = Weapons.stretch(cells, sword, VOXEL, 0.5, 0.6);
+  const ys = [...new Set(s.map((c) => c.y))].sort((a, b) => a - b);
+  assert.deepEqual(ys, [22, 23, 24, 25, 26, 27]);
+  assert.ok(s.every((c) => c.z === 0 && (c.x === -1 || c.x === 0)));
+  // a mace's head, flanges and all, by its axis coordinate, not by x
+  const mace = ARMS.weapons.mace, head = Weapons.stretch(Weapons.model(mace, VOXEL), mace, VOXEL, 0.9, 1);
+  assert.ok(head.some((c) => Math.abs(c.x + 0.5) > 1) && head.every((c) => c.y >= 31));
+  assert.deepEqual(Weapons.stretch(cells, sword, VOXEL, 0.2, 0.1), []);
+});

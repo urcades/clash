@@ -26,10 +26,11 @@ window.Voxels = (() => {
   }
   const create = () => ({ voxels: new Map(), dirty: false });
 
-  // `rgb` (optional, [r, g, b]) colours the voxel instead of its tissue:
-  // for client-made models such as the sword.
-  function put(set, part, x, y, z, tissue, state, rgb) {
-    const v = { part, x, y, z, tissue, state };
+  // `rgb` (optional, [r, g, b], or null) colours the voxel instead of its
+  // tissue: for client-made models such as the weapons. `mark` is the
+  // record's mark byte (0 when not given), kept on the voxel.
+  function put(set, part, x, y, z, tissue, state, rgb, mark = 0) {
+    const v = { part, x, y, z, tissue, state, mark };
     if (rgb) v.rgb = rgb;
     set.voxels.set(key(part, x, y, z), v);
     set.dirty = true;

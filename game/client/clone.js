@@ -2,9 +2,9 @@
 //
 // The sword: while the server's `holds` says its right hand holds a weapon,
 // its right arm takes the carried pose (Attack's, the player's idle guard)
-// and the sword is drawn in that hand; once the server releases it (the
-// hand lost, or its grip), the arm is left to motion and the sword falls as
-// an item (Pieces.placeItems).
+// and that weapon is drawn in that hand; once the server releases it (the
+// hand lost, or its grip), the arm is left to motion and the weapon falls
+// as an item (Pieces.placeItems).
 //
 // Its place (`create`, `step`): it turns to face the player, at up to
 // 180°/s standing, 60°/s kneeling, sitting or dragging, not at all
@@ -44,9 +44,12 @@ window.Clone = (() => {
   const KNEE_STUMP_SHARE = 0.05;
 
   // The weapon id hand `hand` of body `body` holds in `holds` (Net's map
-  // "body:hand" → weapon id), or null; holds not yet told (null) hold
-  // nothing.
-  const weapon = (holds, body = CLONE, hand = RIGHT) => (holds && holds.get(`${body}:${hand}`)) || null;
+  // "body:hand" → { item, weapon }), or null; holds not yet told (null), or
+  // an item whose weapon is not known, hold nothing.
+  const weapon = (holds, body = CLONE, hand = RIGHT) => {
+    const h = holds && holds.get(`${body}:${hand}`);
+    return (h && h.weapon) || null;
+  };
 
   // The clone's angle set `angles` (from Motion.angles) with its right arm
   // carrying the sword while `holds` says it holds one (Attack.apply with no

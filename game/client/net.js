@@ -12,17 +12,27 @@
 // <3 out> <size> <class> <severed 0|1> <at_ms>`; cell part-local, out a
 // unit vector × 1000 in the frame of the bone the cell moves with, class 0
 // drip, 1 spurt, 2 spray, at_ms the server's clock; decoded as a map
-// "body:seq" → wound), `holds` (one `<body> <hand> <weapon>` line per
-// weapon held, hand 0 left, 1 right; decoded as a map "body:hand" →
-// weapon id), `stance` (one `<body> <x y z mm> <yaw pitch roll mrad>
-// <posture>` line per body whose place is stored; a map body → { pos,
-// yaw, pitch, roll, posture }), `error`. Binary frames are little-endian: kind u8
-// (1 snapshot, 2 changes), body u32, count u32, then `count` voxels of 6
-// bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed); or
-// kind 3, `paint` (see decodePaint). A binary kind this client does not
-// know decodes to null and is ignored.
+// "body:seq" → wound), `holds` (one `<body> <hand> <item> <weapon>` line
+// per hand holding an item, hand 0 left, 1 right; weapon `-` when the
+// server has no row for the item; decoded as a map "body:hand" → { item,
+// weapon (id, or null) }), `rack` (one `<place> <item> <weapon>` line per
+// rack place, `<place> - -` when empty; a map place → { item, weapon } or
+// null), `breaks` (one `<body> <part> <segment> <level> <y>` line per
+// broken bone segment, level 1 partly, 2 fully broken, y a part-local row;
+// a list of { body, part, segment, level, y }), `stance` (one `<body> <x y
+// z mm> <yaw pitch roll mrad> <posture>` line per body whose place is
+// stored; a map body → { pos, yaw, pitch, roll, posture }), `error`. In
+// `arms`, each weapon row has `grip_mm`, `length_mm`, `hands` and `zones`
+// (from_mm, to_mm along it from the end of the grip, contact,
+// half_thickness_mm, contact_area, pointed, soft, spikes), and still the
+// first zone's figures at its top level. Binary frames are little-endian:
+// kind u8 (1 snapshot, 2 changes), body u32, count u32, then `count`
+// voxels of 7 bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255
+// removed), mark u8; or kind 3, `paint` (see decodePaint). A binary kind
+// this client does not know decodes to null and is ignored.
 window.Net = (() => {
-  const HEADER = 9, VOXEL = 6, REMOVED = 255;
+  const HEADER = 9, VOXEL = 7, REMOVED = 255;
+  const WEAPON_ID = /^[\w-]+$/; // a weapon id, or `-`
 
   // The whitespace-separated integers of `text`, or null if any word is not one.
   function ints(text) {
@@ -93,16 +103,45 @@ window.Net = (() => {
       return { type: "pieces", pieces };
     }
     if (kind === "holds") {
-      // one `<body> <hand> <weapon>` line per held weapon (hand 0 left, 1
-      // right), decoded as a map "body:hand" → weapon id; bare when none
+      // one `<body> <hand> <item> <weapon>` line per held item (hand 0
+      // left, 1 right), decoded as a map "body:hand" → { item, weapon };
+      // bare when none
       const holds = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
-        if (words.length !== 3) continue;
-        const n = ints(`${words[0]} ${words[1]}`);
-        if (n && /^[\w-]+$/.test(words[2])) holds.set(`${n[0]}:${n[1]}`, words[2]);
+        if (words.length !== 4) continue;
+        const n = ints(words.slice(0, 3).join(" "));
+        if (n && WEAPON_ID.test(words[3])) holds.set(`${n[0]}:${n[1]}`, { item: n[2], weapon: words[3] === "-" ? null : words[3] });
       }
       return { type: "holds", holds };
+    }
+    if (kind === "rack") {
+      // one `<place> <item> <weapon>` line per place, `<place> - -` when
+      // empty: a map place → { item, weapon } or null
+      const places = new Map();
+      for (const line of rest.split("\n")) {
+        const words = line.trim().split(/\s+/);
+        if (words.length !== 3) continue;
+        const place = ints(words[0]);
+        if (!place) continue;
+        if (words[1] === "-" && words[2] === "-") places.set(place[0], null);
+        else {
+          const item = ints(words[1]);
+          if (item && WEAPON_ID.test(words[2]) && words[2] !== "-") places.set(place[0], { item: item[0], weapon: words[2] });
+        }
+      }
+      return { type: "rack", places };
+    }
+    if (kind === "breaks") {
+      // one `<body> <part> <segment> <level> <y>` line per broken segment
+      const breaks = [];
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (!n || n.length !== 5) continue;
+        const [body, part, segment, level, y] = n;
+        breaks.push({ body, part, segment, level, y });
+      }
+      return { type: "breaks", breaks };
     }
     if (kind === "stance") {
       // one `<body> <x y z mm> <yaw pitch roll mrad> <posture>` line per
@@ -169,7 +208,7 @@ window.Net = (() => {
       const at = HEADER + VOXEL * i, state = view.getUint8(at + 5);
       const v = {
         part: view.getUint8(at), x: view.getInt8(at + 1), y: view.getInt8(at + 2), z: view.getInt8(at + 3),
-        tissue: view.getUint8(at + 4), state,
+        tissue: view.getUint8(at + 4), state, mark: view.getUint8(at + 6),
       };
       if (kind === 2) v.removed = state === REMOVED;
       voxels.push(v);
@@ -183,10 +222,11 @@ window.Net = (() => {
   }
 
   // Whether an `arms` message can stand in for the current arms: it has
-  // its `weapons` and `attacks` objects, and a row for the weapon `weaponId`.
+  // its `weapons` and `attacks` objects, and a row for the weapon
+  // `weaponId` when one is given (the weapon held now; none: any will do).
   function usableArms(msg, weaponId) {
     const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-    return isObj(msg) && isObj(msg.weapons) && isObj(msg.attacks) && isObj(msg.weapons[weaponId]);
+    return isObj(msg) && isObj(msg.weapons) && isObj(msg.attacks) && (weaponId == null || isObj(msg.weapons[weaponId]));
   }
 
   // Opens `url`, hands each decoded message to `handlers[type]`, calls

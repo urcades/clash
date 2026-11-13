@@ -37,7 +37,7 @@ window.Paint = (() => {
   const POOL_WALK = 32;
   const MAX_BATCH = 256, SEND_S = 0.1, MAX_UNSENT = 4096;
   const LOOSE_S = 3;
-  const BLADE = 100; // the browser's own sword: painted, never sent
+  const BLADE = 100; // the player's weapon in the hand: painted, never sent
   // the 26 neighbours
   const AROUND = [];
   for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (x || y || z) AROUND.push([x, y, z]);
@@ -410,6 +410,12 @@ window.Paint = (() => {
   // Forgets all paint, the blade's too (a reset).
   function clear(state) {
     forgetStored(state);
+    clearBlade(state);
+  }
+
+  // Forgets the paint on the player's weapon (body 100): a reset, or
+  // another weapon in the hand.
+  function clearBlade(state) {
     const blade = state.bodies.get(BLADE);
     if (blade) for (const k of blade.keys()) mark(state.tints, BLADE, k);
     state.bodies.delete(BLADE);
@@ -468,7 +474,7 @@ window.Paint = (() => {
     state.tints.delete(body);
   }
 
-  // Paints the blade's voxels `keys` (body 100) at `level`; never sent.
+  // Paints the weapon's voxels `keys` (body 100) at `level`; never sent.
   function paintBlade(state, keys, level = 3) {
     for (const k of keys) if (bodyLevel(state, BLADE, k) < level) setBody(state, BLADE, k, level, 0, false);
   }
@@ -500,7 +506,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, putBack, line, load, clear, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    create, land, step, putBack, line, load, clear, clearBlade, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
   };
 })();

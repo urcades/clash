@@ -21,7 +21,7 @@ function fixtureClone() {
 }
 const HAND = rig.parts.findIndex((p) => p.id === "right-hand");
 const FINGERS = rig.parts.findIndex((p) => p.id === "right-fingers");
-const HOLDING = Net.decode("holds\n1 1 broadsword\n2 1 broadsword").holds;
+const HOLDING = Net.decode("holds\n1 1 1 broadsword\n2 1 2 broadsword").holds;
 
 // The clone posed standing at `root` (its motion, then its arm as `holds` says).
 function poseClone(root, holds) {
@@ -34,10 +34,10 @@ function poseClone(root, holds) {
 const swordPoints = () => Float32Array.from(Attack.sword(SWORD, fixture.voxel_mm).flatMap((v) => [v.x * VOXEL, v.y * VOXEL, v.z * VOXEL]));
 
 test("holds_decode", () => {
-  assert.deepEqual([...HOLDING], [["1:1", "broadsword"], ["2:1", "broadsword"]]);
+  assert.deepEqual([...HOLDING], [["1:1", { item: 1, weapon: "broadsword" }], ["2:1", { item: 2, weapon: "broadsword" }]]);
   assert.equal(Net.decode("holds\n").holds.size, 0);
   assert.equal(Net.decode("holds").holds.size, 0);
-  assert.equal(Net.decode("holds\n2 x broadsword\n2 1\n").holds.size, 0); // malformed lines are skipped
+  assert.equal(Net.decode("holds\n2 x 2 broadsword\n2 1 2\n").holds.size, 0); // malformed lines are skipped
 });
 
 test("the_clone_carries_a_sword", () => {
@@ -71,8 +71,8 @@ test("the_clone_carries_a_sword", () => {
 test("the_clone_sword_is_hidden_when_holds_is_empty", () => {
   assert.equal(Clone.weapon(HOLDING), "broadsword");
   assert.equal(Clone.weapon(Net.decode("holds\n").holds), null);
-  assert.equal(Clone.weapon(Net.decode("holds\n1 1 broadsword").holds), null); // only the player's
-  assert.equal(Clone.weapon(Net.decode("holds\n2 0 broadsword").holds), null); // the left hand is not the sword hand
+  assert.equal(Clone.weapon(Net.decode("holds\n1 1 1 broadsword").holds), null); // only the player's
+  assert.equal(Clone.weapon(Net.decode("holds\n2 0 2 broadsword").holds), null); // the left hand is not the sword hand
   assert.equal(Clone.weapon(null), null); // not told yet
   // without it the arm is left to motion
   const s = { pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
@@ -417,7 +417,7 @@ test("the_sword_leaves_the_hand_with_the_cut", () => {
   const root = { pos: [1, 0, 3], yaw: 0.4 };
   const gate = Clone.holdsGate(HOLDING);
   const atStrike = Attack.swordMatrix(rig, poseClone(root, gate.shown), SWORD, VOXEL);
-  Clone.holdsArrive(gate, Net.decode("holds\n1 1 broadsword").holds, true); // a cut runs
+  Clone.holdsArrive(gate, Net.decode("holds\n1 1 1 broadsword").holds, true); // a cut runs
   assert.equal(Clone.weapon(gate.shown), "broadsword", "still carried until the reveal");
   const state = Pieces.create();
   Pieces.sync(state, new Map(), 0);

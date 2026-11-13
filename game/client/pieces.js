@@ -9,9 +9,10 @@
 // Convention: a point's world position on a piece is R(quat) · p_frozen + pos,
 // where p_frozen is that point's WORLD position under the frozen pose. So `at`
 // is a rigid transform of the world applied after the frozen pose, and the
-// identity for a fresh piece. An item (kind 2: no voxels, drawn as the
-// sword) has its own: world = R(quat) · p + pos with p in the sword's model
-// frame; it starts where the clone's sword was (placeItems).
+// identity for a fresh piece. An item (kind 2: no voxels, drawn as its own
+// weapon, `item` naming it) has its own: world = R(quat) · p + pos with p in
+// that weapon's model frame; it starts where the clone's weapon was
+// (placeItems).
 //
 // Motion: the browser moves each piece as one rigid body (`step`). Its shape
 // (`setShape`: the voxel centres under the frozen pose) gives the centre of
@@ -382,8 +383,8 @@ window.Pieces = (() => {
     piece.at = [m[12], m[13], m[14], ...normalise(q)];
   }
 
-  // Items (kind 2) not yet moving. An item's transform maps the sword's
-  // own model frame (metres; Attack.sword's cells as Attack.swordMatrix
+  // Items (kind 2) not yet moving. An item's transform maps its weapon's
+  // own model frame (metres; Weapons.model's cells as Attack.swordMatrix
   // draws them) into the world. A new one (a strike just dropped it) stays
   // where `swordAt` puts it, the clone's sword's world matrix now, until it
   // is released; one loaded that never reported a rest falls from

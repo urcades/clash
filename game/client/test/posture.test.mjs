@@ -74,7 +74,7 @@ test("each_posture_puts_its_supports_on_the_floor", () => {
   const trunk = ["hips", "torso", "left-leg", "right-leg", "left-shin", "right-shin"];
   cases.push({ name: "dragging", which: 3, m: 0, rigid: rigidDrag, supports: [trunk, hand("left"), hand("right")] });
   // holding the sword: that hand is not leaned on, its arm carries it
-  const holding = Net.decode("holds\n2 1 broadsword").holds;
+  const holding = Net.decode("holds\n2 1 2 broadsword").holds;
   SIDES.forEach((side, m) => cases.push({ name: `sitting with the sword, the ${side} thigh cut`, which: 2, m, rigid: body(thighCut(side)), supports: [leg(SIDES[1 - m]), hand("left")], hands: [true, false], holds: holding }));
   cases.push({ name: "kneeling with the sword", which: 1, m: 1, rigid: body(shinCut("right")), supports: [leg("right"), leg("left")], hands: [true, false], holds: holding });
   for (const c of cases) {
@@ -351,7 +351,7 @@ test("a_blow_does_not_sink_a_body_in_any_posture", () => {
     [1, 0, body(shinCut("left"))], [1, 1, body(shinCut("right"))], [2, 0, body(thighCut("left"))],
     [3, 0, body((v) => shinCut("left")(v) || shinCut("right")(v))], [4, 0, WHOLE],
   ];
-  const holding = Net.decode("holds\n2 1 broadsword").holds;
+  const holding = Net.decode("holds\n2 1 2 broadsword").holds;
   for (const [which, lame, rigid] of cases) {
     for (const fall of ["forward", "back", "left", "right"]) {
       for (const travel of [[0, 0, -1], [0, 0, 1], [1, 0, 0], [-1, 0, 0]]) {

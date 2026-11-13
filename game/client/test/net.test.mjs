@@ -7,20 +7,20 @@ const { Net } = window;
 const buf = (bytes) => new Uint8Array(bytes).buffer;
 
 test("decodes_snapshot", () => {
-  // kind 1, body 1 (u32 le), count 1 (u32 le), then part 3, x -2, y 5, z 1, tissue 3, state 0.
-  const m = Net.decode(buf([1, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0xfe, 5, 1, 3, 0]));
+  // kind 1, body 1 (u32 le), count 1 (u32 le), then part 3, x -2, y 5, z 1, tissue 3, state 0, mark 0.
+  const m = Net.decode(buf([1, 1, 0, 0, 0, 1, 0, 0, 0, 3, 0xfe, 5, 1, 3, 0, 0]));
   assert.equal(m.type, "snapshot");
   assert.equal(m.body, 1);
-  assert.deepEqual(m.voxels, [{ part: 3, x: -2, y: 5, z: 1, tissue: 3, state: 0 }]);
+  assert.deepEqual(m.voxels, [{ part: 3, x: -2, y: 5, z: 1, tissue: 3, state: 0, mark: 0 }]);
 });
 
 test("decodes_changes", () => {
-  const m = Net.decode(buf([2, 2, 0, 0, 0, 2, 0, 0, 0, 3, 0xfe, 5, 1, 0, 255, 4, 1, 2, 3, 2, 1]));
+  const m = Net.decode(buf([2, 2, 0, 0, 0, 2, 0, 0, 0, 3, 0xfe, 5, 1, 0, 255, 0, 4, 1, 2, 3, 2, 1, 0]));
   assert.equal(m.type, "changes");
   assert.equal(m.body, 2);
   assert.equal(m.changes.length, 2);
-  assert.deepEqual(m.changes[0], { part: 3, x: -2, y: 5, z: 1, tissue: 0, state: 255, removed: true });
-  assert.deepEqual(m.changes[1], { part: 4, x: 1, y: 2, z: 3, tissue: 2, state: 1, removed: false });
+  assert.deepEqual(m.changes[0], { part: 3, x: -2, y: 5, z: 1, tissue: 0, state: 255, mark: 0, removed: true });
+  assert.deepEqual(m.changes[1], { part: 4, x: 1, y: 2, z: 3, tissue: 2, state: 1, mark: 0, removed: false });
 });
 
 test("decodes_tuning", () => {

@@ -1,6 +1,13 @@
 // The game: messages from the server, tuning values, the camera, the
-// player's sword and swings, and the frame loop. Starts on load and assigns
+// player's weapon and swings, and the frame loop. Starts on load and assigns
 // nothing.
+//
+// The weapon in a hand is the server's word (`holds`, Weapons.held): the
+// player's and the clone's are drawn from their weapon's model (one voxel
+// set per weapon type, Weapons.model, also used for weapons lying on the
+// floor), and the player swings what it holds, with that weapon's attack
+// rows (the sword's swings for every weapon, for now); holding nothing, it
+// draws nothing and swings nothing.
 //
 // A cut: when the swinging blade first touches a body it can cut (the clone
 // or a piece), one `strike` line goes to the server: the blade's remaining
@@ -62,11 +69,11 @@
 // Everything aimed at the clone (strikes, contact, the reticle, blocking,
 // wounds, its sword, its look) takes it where it is now.
 //
-// The clone carries a sword in its right hand (Clone.arm, Attack's carried
-// pose) while the server's `holds` says so. When a strike makes the server
-// drop it, the item (a `pieces` line of kind 2, no voxels) is drawn as a
-// sword where the clone's sword is until the cut releases it, then falls
-// like a piece and reports its rest. Items are never cut, struck, aimed at
+// The clone carries its weapon in its right hand (Clone.arm, Attack's
+// carried pose) while the server's `holds` says so. When a strike makes the
+// server drop it, the item (a `pieces` line of kind 2, no voxels, naming its
+// weapon) is drawn as that weapon where the clone's was until the cut
+// releases it, then falls like a piece and reports its rest. Items are never cut, struck, aimed at
 // or landed on by drops.
 //
 // Wounds (the server's `wounds`) bleed drops (Blood) from where they are on
@@ -82,18 +89,19 @@
 // batches (`paint`); the server's `paint` frame on connect brings back what
 // was stored. A painted voxel's instance colour is tinted in place
 // (Render.tintBody), never by rebuilding the body; the floor and walls take
-// it as textures (Render.paintArena). The blade's stretch that was inside
-// a body during a cut is painted on the sword (browser only). A voxel that
+// it as textures (Render.paintArena). The weapon's stretch that was inside
+// a body during a cut is painted on the player's weapon (browser only;
+// forgotten when another weapon is in the hand). A voxel that
 // moves to a new piece keeps its paint; one removed loses it.
 //
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone } = window;
-  // SWORD and CLONE_SWORD: the player's and the clone's swords, client-made voxel bodies
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons } = window;
+  // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
+  // hands, client-made voxel bodies
   const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101;
-  const WEAPON = "broadsword";
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
@@ -169,7 +177,7 @@
   // of the server's seed rows (game/src/arms.rs) until a server that sends
   // `arms` answers; the message replaces it.
   let arms = {
-    weapons: { broadsword: { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2, contact_area: 45 } },
+    weapons: { broadsword: { contact: "edged", grip_mm: 120, blade_mm: 900, length_mm: 900, hands: 1, half_thickness_mm: 2, contact_area: 45 } },
     attacks: {
       "broadsword/light": { base_momentum: 88, windup_ms: 180, active_ms: 160, recover_ms: 260 },
       "broadsword/heavy": { base_momentum: 500, windup_ms: 420, active_ms: 200, recover_ms: 480 },
@@ -195,22 +203,32 @@
   // server's `caps` say otherwise.
   let rightGrasp = true;
   const setRightGrasp = (can) => { rightGrasp = !!can; };
-  let swordDirty = true; // the sword's voxels wait for the weapon row and the voxel size
+  let modelsDirty = true; // the weapons' voxels wait for their rows and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
-  // The sword's voxel set (null until built) and its voxel centres in its
-  // model frame (flat, metres: an item's shape, Pieces.setShape).
-  let swordSet = null, swordPoints = null;
-  // Who holds what (the server's `holds`: "body:hand" → weapon id; null
-  // until it says). The clone's sword is drawn, and its arm carries it,
-  // while its right hand holds one; `cloneSwordAt` is that sword's world
-  // matrix this frame (null when the clone is not drawn), where a sword the
-  // server has just dropped starts from.
+  // Each weapon's model by weapon id (built from `arms` once the voxel
+  // size is known): { cells (Weapons.model), set (its voxel set), points
+  // (its voxel centres in its model frame, flat, metres: an item's shape,
+  // Pieces.setShape) }. The gloves' has no voxels.
+  const models = new Map();
+  // Who holds what (the server's `holds`: "body:hand" → { item, weapon };
+  // null until it says). The clone's weapon is drawn, and its arm carries
+  // it, while its right hand holds one; `cloneSwordAt` is that weapon's
+  // world matrix this frame (null when the clone is not drawn, or has
+  // never held one), where a weapon the server has just dropped starts
+  // from; `cloneWeapon` the weapon id it held last.
   let holds = null;
   const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
-  const SPAWN_HOLDS = () => new Map([[`${PLAYER}:1`, WEAPON], [`${CLONE}:1`, WEAPON]]);
+  const SPAWN_HOLDS = () => new Map([[`${PLAYER}:1`, { item: 1, weapon: "broadsword" }], [`${CLONE}:1`, { item: 2, weapon: "broadsword" }]]);
   const cloneSwordBones = new Float32Array(16);
-  let cloneSwordAt = null;
-  const itemShown = new Set(); // items whose sword body is uploaded
+  let cloneSwordAt = null, cloneWeapon = null;
+  // The rack's places (the server's `rack`: place → { item, weapon } or
+  // null) and the broken bones (`breaks`), kept for what comes later; null
+  // until told.
+  let rack = null, breaks = null;
+  // The weapon whose model each weapon body (the hands' and the items')
+  // has uploaded: body id → weapon id.
+  const itemShown = new Map();
+  let bladeHeld = undefined; // the player's held item and weapon whose paint body 100 carries ("item:weapon")
   let playerAngles = null, cloneAngles = null, cloneBones = null;
   // The bodies a blade can cut (the clone and the pieces), by id: { id,
   // rigid (its voxels for rigid placement, Cut.rigid), exposed (its drawn
@@ -295,7 +313,7 @@
     scale(msg) {
       Render.setVoxelSize(renderer, msg.mm / 1000);
       voxelMm = msg.mm;
-      swordDirty = true;
+      modelsDirty = true;
       placeParts();
     },
     anatomy(msg) {
@@ -317,7 +335,7 @@
         reopened = false;
       }
       const set = Voxels.create();
-      for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+      for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
       set.dirty = true; // an empty snapshot still replaces what was drawn
       set.madeAt = performance.now();
       sets.set(msg.body, set);
@@ -354,6 +372,12 @@
       // a sword let go by a strike leaves the hand with the cut's reveal,
       // as the clone's capabilities do: until then it is carried
       holds = Clone.holdsArrive(holdsWait, msg.holds, !!cut).shown;
+    },
+    rack(msg) {
+      rack = msg.places;
+    },
+    breaks(msg) {
+      breaks = msg.breaks;
     },
     stance(msg) {
       Clone.restore(cloneState, msg.stances.get(CLONE) || null);
@@ -407,11 +431,12 @@
       Panel.update(panel, msg.values);
     },
     arms(msg) {
-      // one without the current weapon would leave nothing to swing: the
+      // one without the weapon held now would leave nothing to swing: the
       // last good rows stay
-      if (!Net.usableArms(msg, WEAPON)) return logOnce("arms", new Error(`an arms message without ${WEAPON} was ignored`));
+      const held = Weapons.held(holds, PLAYER), id = held && held.weapon;
+      if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
       arms = { weapons: msg.weapons, attacks: msg.attacks };
-      swordDirty = true;
+      modelsDirty = true;
     },
     error(msg) {
       // a strike's refusal (`strike: …`, e.g. too soon after the last) is
@@ -517,7 +542,7 @@
         Voxels.remove(set, c.part, c.x, c.y, c.z);
         Paint.removed(paint, body, c.part, c.x, c.y, c.z);
       } else {
-        Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state);
+        Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state, null, c.mark);
         Paint.added(paint, body, c.part, c.x, c.y, c.z, Pieces.FIRST_LOOSE);
       }
     }
@@ -558,26 +583,43 @@
     return s;
   }
 
-  // The sword's voxel body, from the weapon row: drawn on its own (no
-  // anatomy origins, no skinning), every voxel on bone 0; the player's, the
-  // clone's and every dropped one (items, uploaded when drawn) alike.
-  function buildSword() {
-    const weapon = arms.weapons[WEAPON];
-    if (!weapon || voxelMm === null) return;
-    swordDirty = false;
-    const set = Voxels.create(), metres = voxelMm / 1000, points = [];
-    for (const v of Attack.sword(weapon, voxelMm)) {
-      Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
-      points.push(v.x * metres, v.y * metres, v.z * metres);
-    }
-    swordSet = set;
-    swordPoints = Float32Array.from(points);
+  // Each weapon's voxel body, from its row: drawn on its own (no anatomy
+  // origins, no skinning), every voxel on bone 0; the same model in the
+  // player's hand, the clone's and on the floor (uploaded when drawn,
+  // showWeapon).
+  function buildModels() {
+    if (voxelMm === null) return;
+    modelsDirty = false;
+    models.clear();
     itemShown.clear();
+    const metres = voxelMm / 1000;
+    for (const [id, weapon] of Object.entries(arms.weapons)) {
+      try {
+        const cells = Weapons.model(weapon, voxelMm), set = Voxels.create(), points = [];
+        for (const v of cells) {
+          Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+          points.push(v.x * metres, v.y * metres, v.z * metres);
+        }
+        models.set(id, { cells, set, points: Float32Array.from(points) });
+      } catch (e) {
+        logOnce(`weapon ${id}`, e);
+      }
+    }
+  }
+
+  // Shows weapon `weaponId`'s model as body `id` (uploaded when it was not
+  // already); whether it can be drawn (it has a model with voxels).
+  function showWeapon(id, weaponId) {
+    const model = weaponId ? models.get(weaponId) : null;
+    if (!model || !model.cells.length) return false;
+    if (itemShown.get(id) === weaponId) return true;
     try {
-      showBody(SWORD, set, Voxels.exposed(set, null, null));
-      showBody(CLONE_SWORD, set, Voxels.exposed(set, null, null));
+      showBody(id, model.set, Voxels.exposed(model.set, null, null));
+      itemShown.set(id, weaponId);
+      return true;
     } catch (e) {
-      logOnce("sword", e);
+      logOnce(`weapon ${weaponId}`, e);
+      return false;
     }
   }
 
@@ -592,12 +634,17 @@
   }
 
   // A press's swing, held until its button is let go (or null: none when
-  // the right hand cannot grasp); which one comes from the movement keys and
-  // state, aimed with the camera's pitch.
+  // the player holds nothing or the right hand cannot grasp), with the held
+  // weapon's attack row; which one comes from the movement keys and state,
+  // aimed with the camera's pitch. It keeps its weapon (`weapon` the id,
+  // `row` its row) for its whole run.
   function makeSwing(kind, now) {
-    const def = arms.attacks[`${WEAPON}/${kind}`];
-    if (!def || !rightGrasp) return null;
-    return Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
+    const held = Weapons.swingFor(arms, holds, PLAYER, kind);
+    if (!held || !rightGrasp) return null;
+    const s = Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
+    s.weapon = held.weapon;
+    s.row = held.row;
+    return s;
   }
 
   // The cut is over: what it holds is applied, the pieces it freed start
@@ -656,7 +703,7 @@
   // known (the angles with the swing applied: in the active stage that is
   // the swing's own arm and waist, which Attack.path replaces anyway).
   function cutFrame(now, posed) {
-    const weapon = arms.weapons[WEAPON];
+    const weapon = cut.swing.row;
     const metres = (voxelMm || 25) / 1000;
     const reach = Cut.reach(weapon, voxelMm || 25);
     const ours = swing && swing === cut.swing;
@@ -675,7 +722,7 @@
         }
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
       }
-      if (cut.sentAt !== null) paintBlade(blade, weapon, reach);
+      if (cut.sentAt !== null) paintBlade(blade, cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
     } else cut.prevBlade = null;
@@ -780,10 +827,12 @@
     Render.paintArena(renderer, Paint.takeTexels(paint), paint.floor, paint.walls);
   }
 
-  // The stretch of the blade inside the bodies the strike named, painted on
-  // the sword's blade voxels (x −1 and 0, y along the blade, part 0).
-  function paintBlade(blade, weapon, reach) {
-    const n = Math.max(3, Math.round(weapon.blade_mm / (voxelMm || 25)));
+  // The stretch of the weapon inside the bodies the strike named, painted
+  // on the voxels of its model (weapon id `weaponId`, row `weapon`) in that
+  // stretch along it (the sword's: its blade voxels, x −1 and 0).
+  function paintBlade(blade, weaponId, weapon, reach) {
+    const model = models.get(weaponId);
+    if (!model) return;
     let t0 = Infinity, t1 = -Infinity;
     for (const v of placedBodies()) {
       if (!cut.targets.has(v.id)) continue;
@@ -791,8 +840,7 @@
       if (s) { t0 = Math.min(t0, s.t0); t1 = Math.max(t1, s.t1); }
     }
     if (t1 < 0) return;
-    const keys = [];
-    for (let y = Math.max(0, Math.floor(t0 * n)); y <= Math.min(n - 1, Math.floor(t1 * n)); y++) keys.push(Paint.key(0, -1, y, 0), Paint.key(0, 0, y, 0));
+    const keys = Weapons.stretch(model.cells, weapon, voxelMm || 25, t0, t1).map((c) => Paint.key(c.part, c.x, c.y, c.z));
     Paint.paintBlade(paint, keys);
   }
 
@@ -837,7 +885,7 @@
       // the samples run from the contact to the end of the active stage
       // (already shortened by the charge)
       const spanMs = Math.max(1, (1 - u) * swing.active);
-      line = Cut.request(PLAYER, WEAPON, swing.kind, swing.variant, speedToward(near[0].centre),
+      line = Cut.request(PLAYER, swing.weapon, swing.kind, swing.variant, speedToward(near[0].centre),
         Attack.charge(swing, now), spanMs, samples, targets);
     } catch (e) {
       logOnce("strike", e);
@@ -848,24 +896,27 @@
     if (cut.pending) Cut.sent(replies, swing.id);
   }
 
-  // The blade samples the reticle shows: what is left of the running swing
-  // (a held one's as if let go now; none once it recovers or is stopped),
-  // else the light attack a click would make now; null when there is
-  // nothing to show.
+  // The blade samples the reticle shows and the weapon row they are of:
+  // what is left of the running swing (a held one's as if let go now; none
+  // once it recovers or is stopped), else the light attack a click would
+  // make now with the held weapon; null when there is nothing to show.
   function reticleSamples(now, posed) {
-    const weapon = arms.weapons[WEAPON];
-    if (!posed || !weapon) return null;
+    if (!posed) return null;
     if (swing) {
       const ph = Attack.phase(swing, now);
       if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "hold" && ph.stage !== "active")) return null;
-      return Attack.path(rig, playerPose, posed.angles, weapon, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
+      const samples = Attack.path(rig, playerPose, posed.angles, swing.row, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
+      return { samples, weapon: swing.row };
     }
-    const def = arms.attacks[`${WEAPON}/light`];
-    if (!rightGrasp || !def) return null;
-    aimSwing = aimSwing || Attack.start(def, "light", "slash", now, { pitch: 0 });
+    const held = Weapons.swingFor(arms, holds, PLAYER, "light");
+    if (!rightGrasp || !held) return null;
+    if (!aimSwing || aimSwing.def !== held.def) {
+      aimSwing = Attack.start(held.def, "light", "slash", now, { pitch: 0 });
+      aimSwing.def = held.def;
+    }
     aimSwing.variant = currentVariant();
     aimSwing.aim.pitch = input.pitch;
-    return Attack.path(rig, playerPose, posed.angles, weapon, aimSwing, 0, RETICLE_SAMPLES);
+    return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row };
   }
 
   // Each voxel's drawn instance (see `cuttable`), for the voxel set `set`
@@ -890,8 +941,8 @@
   // meets one, and the highlight of those voxels on each body, uploaded
   // when it changes.
   function aimFrame(now, posed) {
-    const weapon = arms.weapons[WEAPON];
-    aim.samples = reticleSamples(now, posed);
+    const ret = reticleSamples(now, posed), weapon = ret && ret.weapon;
+    aim.samples = ret && ret.samples;
     aim.contact = null;
     const met = new Map(); // body id → its hits
     if (aim.samples && weapon) {
@@ -1017,7 +1068,7 @@
     flinch = null;
     clearCloneCaps();
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
-    holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back
+    holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back (the rack's frame follows)
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
@@ -1054,7 +1105,7 @@
     }
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click
-    if (swordDirty) buildSword();
+    if (modelsDirty) buildModels();
 
     sweepSets(now);
     if (origins !== undefined) {
@@ -1102,9 +1153,15 @@
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         bodies.push({ id: PLAYER, bones, rest, hide: input.third ? NO_HIDE : firstPersonHide });
-        // the sword in the right hand, in both views
-        const weapon = arms.weapons[WEAPON];
-        if (weapon) {
+        // the held weapon in the right hand, in both views; another weapon
+        // in the hand takes the old one's stains with it
+        const held = Weapons.held(holds, PLAYER), weapon = held && arms.weapons[held.weapon];
+        const heldKey = held ? `${held.id}:${held.weapon}` : null;
+        if (heldKey !== bladeHeld) {
+          if (bladeHeld !== undefined) Paint.clearBlade(paint);
+          bladeHeld = heldKey;
+        }
+        if (weapon && showWeapon(SWORD, held.weapon)) {
           Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones);
           bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
         }
@@ -1175,31 +1232,33 @@
           if (cv.placed) cloneTop = cv.top - clonePose.pos[1];
         }
         bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
-        // its sword in its right hand, drawn while the server says it holds it
-        const weapon = arms.weapons[WEAPON];
+        // its weapon in its right hand, drawn while the server says it holds
+        // it (where the one it held last would be: where a dropped one starts)
+        const held = Weapons.held(holds, CLONE);
+        if (held) cloneWeapon = held.weapon;
+        const weapon = cloneWeapon && arms.weapons[cloneWeapon];
         cloneSwordAt = weapon ? Attack.swordMatrix(rig, cloneBones, weapon, (voxelMm || 25) / 1000, cloneSwordBones) : null;
-        if (cloneSwordAt && Clone.weapon(holds)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
+        if (cloneSwordAt && held && showWeapon(CLONE_SWORD, held.weapon)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
       } else cloneSwordAt = null;
     }
     if (rig) {
       // the pieces move on (a walk nudges those at rest), and say where they came to rest
       const metres = (voxelMm || 25) / 1000;
-      // a sword just dropped is where the clone's sword was until it is released
+      // a weapon just dropped is where the clone's was until it is released
       Pieces.placeItems(pieces, cloneSwordAt, itemDropAt());
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
-      for (const piece of listed) if (piece.kind === Pieces.ITEM && !piece.shape && swordPoints) Pieces.setShape(piece, swordPoints, metres / 2);
+      for (const piece of listed) {
+        const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);
+        if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
+      }
       Pieces.nudge(pieces, player.p, player.v);
       Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now });
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {
-          // drawn as the sword, by its own transform (no voxels of its own;
-          // never cut, struck or landed on)
-          if (!swordSet || piece.placed === false) continue;
-          if (!itemShown.has(piece.id)) {
-            showBody(piece.id, swordSet, Voxels.exposed(swordSet, null, null));
-            itemShown.add(piece.id);
-          }
+          // drawn as its own weapon, by its own transform (no voxels of its
+          // own; never cut, struck or landed on)
+          if (piece.placed === false || !showWeapon(piece.id, piece.item)) continue;
           bodies.push({ id: piece.id, bones: Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16))), rest: swordRest, hide: NO_HIDE });
           continue;
         }

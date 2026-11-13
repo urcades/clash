@@ -1002,14 +1002,15 @@ window.Attack = (() => {
     return { p: o.p, y: o.y, z: o.z, origin: o.origin, normal: o.normal };
   }
 
-  // The blade in world metres for bone matrices `bones` (Rig.matrices) and
-  // the weapon row: `base` where the blade leaves the grip, `tip` its point.
+  // The weapon in world metres for bone matrices `bones` (Rig.matrices) and
+  // the weapon row: `base` where it leaves the grip, `tip` its far end,
+  // `length_mm` further on (a row without it: `blade_mm`).
   function blade(rig, bones, weapon) {
     const o = 16 * cache(rig).hand;
     const axis = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
     const d = axis(GRIP), palm = axis(PALM);
     const at = (mm) => [0, 1, 2].map((r) => bones[o + 12 + r] + palm[r] + (d[r] * mm) / 1000);
-    return { base: at(weapon.grip_mm), tip: at(weapon.grip_mm + weapon.blade_mm) };
+    return { base: at(weapon.grip_mm), tip: at(weapon.grip_mm + (weapon.length_mm ?? weapon.blade_mm)) };
   }
 
   // The blade at `n` evenly spaced points of the active stage, from `fromU`
@@ -1052,9 +1053,10 @@ window.Attack = (() => {
   }
 
   // The world matrix (Float32Array(16), column-major) that places `sword`'s
-  // model, at `voxelMetres` per cell, in the right hand for bone matrices
-  // `bones`: the blade's centre line runs from `blade`'s base to its tip,
-  // its width along EDGE.
+  // model (or any weapon's, laid out as it: Weapons.model), at
+  // `voxelMetres` per cell, in the right hand for bone matrices `bones`:
+  // the blade's centre line runs from `blade`'s base to its tip, its width
+  // along EDGE.
   function swordMatrix(rig, bones, weapon, voxelMetres, out) {
     out = out || new Float32Array(16);
     const o = 16 * cache(rig).hand;
