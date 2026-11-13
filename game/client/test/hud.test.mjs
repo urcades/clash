@@ -267,3 +267,29 @@ test("the path, its contact ring and its head fade where the eyes do not see", (
   const alphas = half.calls.filter((c) => c[0] === "=globalAlpha").map((c) => c[1]);
   assert.ok(alphas.every((a) => a === 0 || a === 1), `alphas ${alphas}`);
 });
+
+test("a path half in the murk draws its seen parts as a seen path does", () => {
+  // the head disc, seen, is drawn call for call as on a path seen whole
+  const head = { x: 300, y: 200, r: 9 };
+  const discOf = (calls) => {
+    const i = calls.findIndex((c) => c[0] === "arc" && c[1] === head.x && c[2] === head.y);
+    return i < 0 ? null : calls.slice(i - 1, i + 6);
+  };
+  const whole = recorder(), part = recorder();
+  Hud.draw(whole, { width: W, height: H, points: path, lines: [], reach: true, contact: null, head });
+  Hud.draw(part, { width: W, height: H, points: [{ ...path[0], see: 0 }, { ...path[1], see: 1 }, { ...path[2], see: 1 }], lines: [], reach: true, contact: null, head: { ...head, see: 1 } });
+  assert.ok(discOf(whole.calls), "a disc on the seen path");
+  assert.deepEqual(discOf(part.calls), discOf(whole.calls));
+  // its seen segment is stroked as the whole path is: outline, then line, same widths and colours
+  const strokes = (calls) => calls.filter((c) => c[0] === "=strokeStyle" || c[0] === "=lineWidth").slice(0, 4);
+  assert.deepEqual(strokes(part.calls), strokes(whole.calls));
+  const segs = part.calls.filter((c) => c[0] === "lineTo").map((c) => c[1]);
+  assert.deepEqual(segs, [300], "only the segment seen at both ends");
+  // too close, half seen: the words at the seen end, as on a path seen whole
+  const words = (calls) => calls.filter((c) => c[0] === "fillText" && /close/i.test(c[1]));
+  const closeWhole = recorder(), closePart = recorder();
+  Hud.draw(closeWhole, { width: W, height: H, points: path, lines: [], reach: true, contact: null, close: true });
+  Hud.draw(closePart, { width: W, height: H, points: [{ ...path[0], see: 0 }, { ...path[1], see: 1 }, { ...path[2], see: 1 }], lines: [], reach: true, contact: null, close: true });
+  assert.equal(words(closeWhole.calls).length, 1);
+  assert.deepEqual(words(closePart.calls), words(closeWhole.calls));
+});

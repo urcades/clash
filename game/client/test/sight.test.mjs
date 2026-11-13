@@ -198,10 +198,44 @@ test("the shaders and Sight.murkAt are one arithmetic, from one source", () => {
     assert.ok(src.includes(Sight.GLSL), `${key} includes the murk`);
     assert.ok(/murk(ed|Amount|Seen)\(/.test(src.replace(Sight.GLSL, "")), `${key} uses it`);
   }
-  // and the JS evaluation agrees with Sight.amount on a grid
-  const blind = { plane: [0.6, 0, 0.8, -0.5], head: [0.3, 1.6, 0.4], left: 0.7, right: 0.2, blend: Math.sin(6 * Math.PI / 180), keep: 0.12 };
-  for (let x = -3; x <= 3; x += 0.75) for (let z = -3; z <= 3; z += 0.75) {
-    const p = [x, 1, z], dx = x - blind.head[0], dz = z - blind.head[2], h = Math.max(Math.hypot(dx, dz), 1e-4);
-    assert.ok(near(Sight.murkAt(blind, p), Sight.amount(side(blind.plane, p) / h, 0.7, 0.2, 6), 1e-12));
-  }
+  // and the JS evaluation gives what the formula, worked by hand, gives
+  // (left 0.7, right 0.2, a 6° soft edge; the plane 0.6 x + 0.8 z = 0.5
+  // through the head): fully left, fully right, on the edge (the mean), and
+  // inside the soft edge at a bearing sine of 0.05
+  const sin6 = Math.sin(6 * Math.PI / 180);
+  const blind = { plane: [0.6, 0, 0.8, -0.5], head: [0.3, 1.6, 0.4], left: 0.7, right: 0.2, blend: sin6, keep: 0.12 };
+  assert.ok(near(Sight.murkAt(blind, [3, 1, 4]), 0.7, 1e-12), "left: bearing sine 1");
+  assert.ok(near(Sight.murkAt(blind, [-3, 1, -4]), 0.2, 1e-12), "right: bearing sine −1");
+  assert.ok(near(Sight.murkAt(blind, [1.9, 1, -0.8]), 0.45, 1e-12), "on the plane, ahead");
+  assert.ok(near(Sight.murkAt(blind, [0.3, 0, 0.4]), 0.45, 1e-12), "under the head");
+  const m = 0.05 / Math.sqrt(1 - 0.05 * 0.05); // 1 m along the plane, m off it: a sine of 0.05
+  const t = (0.05 + sin6) / (2 * sin6), w = t * t * (3 - 2 * t); // 0.7392, 0.8314
+  assert.ok(near(w, 0.8314, 1e-4));
+  assert.ok(near(Sight.murkAt(blind, [0.3 + 0.8 + 0.6 * m, 1, 0.4 - 0.6 + 0.8 * m]), 0.2 + 0.5 * w, 1e-9), "inside the soft edge");
+});
+
+test("a held body's eyes row waits, then applies as it came", () => {
+  const st = Sight.create(), PLAYER = 1, CLONE = 2, hold = new Set([CLONE]);
+  Sight.onEyes(st, new Map([[CLONE, [4000, 0]]]), 1000); // the clone's left shut until 5000
+  assert.equal(Sight.status(st, CLONE, ALL, 0, 1500), "shut");
+  // during a cut: the player's row applies now, the clone's waits (its old one stays)
+  const held = Sight.onEyes(st, new Map([[PLAYER, [0, 3000]], [CLONE, [0, 6000]]]), 2000, hold);
+  assert.equal(Sight.status(st, PLAYER, ALL, 1, 2000), "shut", "the player's at once");
+  assert.equal(Sight.status(st, CLONE, ALL, 0, 2500), "shut", "the clone's old row kept");
+  assert.equal(Sight.status(st, CLONE, ALL, 1, 2500), "fine");
+  // shown with the blow: as it came, its time counted from its arrival
+  Sight.release(st, held);
+  assert.equal(Sight.status(st, CLONE, ALL, 0, 2500), "fine");
+  assert.equal(Sight.status(st, CLONE, ALL, 1, 2500), "shut");
+  assert.equal(Sight.status(st, CLONE, ALL, 1, 8001), "fine", "until 2000 + 6000");
+  assert.equal(Sight.status(st, PLAYER, ALL, 1, 2500), "shut", "the player's untouched");
+  // a held frame without the clone's row: on release it has none (shut → lost: the server cleared it)
+  const gone = Sight.onEyes(st, new Map(), 3000, hold);
+  assert.equal(Sight.status(st, CLONE, ALL, 1, 3000), "shut", "kept until shown");
+  assert.equal(Sight.status(st, PLAYER, ALL, 1, 3000), "fine", "the player's frame applied");
+  Sight.release(st, gone);
+  assert.equal(Sight.status(st, CLONE, ALL, 1, 3000), "fine");
+  // nothing held: release does nothing; no hold: nothing returned held
+  Sight.release(st, null);
+  assert.equal(Sight.onEyes(st, new Map([[CLONE, [100, 0]]]), 4000).size, 0);
 });

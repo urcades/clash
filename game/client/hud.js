@@ -114,7 +114,11 @@ window.Hud = (() => {
     const out = [];
     if (!has(CONSCIOUS)) out.push("unconscious");
     if (eyes && eyes.left === "lost" && eyes.right === "lost") out.push("blind");
-    else if (eyes) for (const side of ["left", "right"]) if (eyes[side] === "lost" || eyes[side] === "shut") out.push(`${side} eye ${eyes[side]}`);
+    else if (eyes) {
+      for (const side of ["left", "right"]) {
+        if (eyes[side] === "lost" || eyes[side] === "shut") out.push(`${side} eye ${eyes[side]}`);
+      }
+    }
     if (!has(GRASP_LEFT)) out.push("cannot grasp (left)");
     if (!has(GRASP_RIGHT)) out.push("cannot grasp (right)");
     if (!has(STAND_LEFT)) out.push("cannot stand (left)");
@@ -247,13 +251,7 @@ window.Hud = (() => {
       ctx.setLineDash([]);
       if (line && head && head.r > 0 && seeOf(head) > 0) {
         if (seeOf(head) < 1) ctx.globalAlpha = (reach ? 1 : OUT_OF_REACH.alpha) * seeOf(head);
-        ctx.beginPath();
-        ctx.arc(head.x, head.y, Math.min(HEAD_MAX, Math.max(HEAD_MIN, head.r)), 0, 2 * Math.PI);
-        ctx.fillStyle = look ? look.color : PATH;
-        ctx.fill();
-        ctx.strokeStyle = OUTLINE;
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        headDisc(ctx, head, look);
       }
       ctx.globalAlpha = 1;
     }
@@ -307,6 +305,18 @@ window.Hud = (() => {
 
   const seeOf = (p) => (p && Number.isFinite(p.see) ? Math.max(0, Math.min(1, p.see)) : 1);
 
+  // The blunt head's disc at `head` (its radius held to HEAD_MIN..HEAD_MAX),
+  // in the path's colour (`look`'s, while charging) with a thin outline.
+  function headDisc(ctx, head, look) {
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, Math.min(HEAD_MAX, Math.max(HEAD_MIN, head.r)), 0, 2 * Math.PI);
+    ctx.fillStyle = look ? look.color : PATH;
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
   // The path (and its head, or its "too close") where the eyes see only
   // some of it: as `draw` would, a segment at a time at the lesser `see` of
   // its ends; a ring, the head disc and the words at their own point's.
@@ -340,13 +350,7 @@ window.Hud = (() => {
       ctx.fillText(TOO_CLOSE.text, end.x + TOO_CLOSE.ring + 4, end.y);
     } else if (!close && line && head && head.r > 0 && seeOf(head) > 0) {
       ctx.globalAlpha = base * seeOf(head);
-      ctx.beginPath();
-      ctx.arc(head.x, head.y, Math.min(HEAD_MAX, Math.max(HEAD_MIN, head.r)), 0, 2 * Math.PI);
-      ctx.fillStyle = look ? look.color : PATH;
-      ctx.fill();
-      ctx.strokeStyle = OUTLINE;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      headDisc(ctx, head, look);
     }
     ctx.globalAlpha = 1;
   }

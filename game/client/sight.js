@@ -34,10 +34,31 @@ window.Sight = (() => {
 
   // The `eyes` frame (a Map body → [leftMs, rightMs] left on each shut, as
   // Net decodes it) at `nowMs`: it lists every body with a row, so it
-  // replaces what was known.
-  function onEyes(state, lines, nowMs) {
+  // replaces what was known. The rows of the bodies in `hold` (a Set;
+  // optional) are not applied yet: those bodies keep what they had, and
+  // their new rows (null: none) are returned, body → row, for `release`
+  // (the clone's wait for its blow to be shown, as its caps do). Their
+  // deadlines are counted from now all the same.
+  function onEyes(state, lines, nowMs, hold = null) {
+    const row = (ms) => ({ until: ms.map((left) => (left > 0 ? nowMs + left : 0)) });
+    const held = new Map(), kept = new Map();
+    if (hold) for (const body of hold) {
+      held.set(body, lines.has(body) ? row(lines.get(body)) : null);
+      if (state.shut.has(body)) kept.set(body, state.shut.get(body));
+    }
     state.shut.clear();
-    for (const [body, ms] of lines) state.shut.set(body, { until: ms.map((left) => (left > 0 ? nowMs + left : 0)) });
+    for (const [body, ms] of lines) if (!held.has(body)) state.shut.set(body, row(ms));
+    for (const [body, r] of kept) state.shut.set(body, r);
+    return held;
+  }
+
+  // Applies the rows `onEyes` held back (`held`; null: none).
+  function release(state, held) {
+    if (!held) return;
+    for (const [body, r] of held) {
+      if (r) state.shut.set(body, r);
+      else state.shut.delete(body);
+    }
   }
 
   // A reset: no eye is shut (the server's frame confirms it).
@@ -149,13 +170,14 @@ vec3 murked(vec3 c, highp vec3 p) {
     return evalSide(lib, { x: blindLeft, y: blindRight }, blendSine(blendDeg), side);
   }
 
-  // What the renderer is given for body's view (`frame.blind`): { plane,
-  // head, left, right, blend (sine), keep }, or null while both eyes see
-  // (then nothing is murked).
-  function frame(state, body, caps, nowMs, knobs, viewPlane, head) {
+  // What the renderer is given for body's view (`frame.blind`) with `side`
+  // its blind side's plane (`plane` or `viewPlane`) and `head` where the
+  // edge pivots: { plane, head, left, right, blend (sine), keep }, or null
+  // while both eyes see (then nothing is murked).
+  function frame(state, body, caps, nowMs, knobs, side, head) {
     const left = blind(state, body, caps, 0, nowMs, knobs), right = blind(state, body, caps, 1, nowMs, knobs);
     if (!(left > 0 || right > 0)) return null;
-    return { plane: viewPlane, head, left, right, blend: blendSine(knobs.blend_deg), keep: knobs.murk_keep };
+    return { plane: side, head, left, right, blend: blendSine(knobs.blend_deg), keep: knobs.murk_keep };
   }
 
   // The murk at world point p for `frame`'s blind (null: 0).
@@ -172,5 +194,5 @@ vec3 murked(vec3 c, highp vec3 p) {
     return rgb.map((c, i) => c * (1 - a) + MURK[i] * k * a);
   }
 
-  return { DEFAULTS, MURK, STEPS, GLSL, create, onEyes, clear, blind, status, plane, viewPlane, amount, frame, murkAt, murkColor };
+  return { DEFAULTS, MURK, STEPS, GLSL, create, onEyes, release, clear, blind, status, plane, viewPlane, amount, frame, murkAt, murkColor };
 })();

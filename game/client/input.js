@@ -31,9 +31,9 @@
 // `]`, another testing aid, ask for the player's own left or right eye to
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
 // "left" or "right". None of these counts with Ctrl, Meta or Alt held (the
-// browser's find, reload and the like) or with the panel open. Losing focus or the pointer lock, or opening the panel,
-// lets go of everything and asks for the held attack to be cancelled
-// (`takeCancel`).
+// browser's find, reload and the like) or with the panel open. Losing
+// focus or the pointer lock, or opening the panel, lets go of everything
+// and asks for the held attack to be cancelled (`takeCancel`).
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;

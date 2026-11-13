@@ -227,6 +227,10 @@
   // waiting for the cut (or null), when it went down (ms) and whether it is
   // awake to look at the player.
   let cloneCaps = null, cloneCapsHeld = null, cloneDownAt = 0, cloneAware = true;
+  // the clone's row of the latest `eyes` frame while a cut runs (Sight.onEyes'
+  // held rows, shown with its caps), else null
+  let eyesHeld = null;
+  const CLONE_ONLY = new Set([CLONE]);
   // Sight: the player's own caps bits as the server last sent them (null:
   // not yet, or reset: seeing), the shut eyes of both bodies (the `eyes`
   // frame) and the `sight.*` knobs in their natural units (Sight: seconds,
@@ -238,6 +242,9 @@
   // clock), each body's foot landings as last seen, and the shader's slots.
   const noises = Noise.create(), heardLands = new Map(), noiseSlots = new Float32Array(4 * Noise.MAX);
   let swingHeard = false; // a swing began this frame: its noise once the hand is posed
+  // the head bone's pivot (offset `at` in `bones`), for Sight.frame: one array, refilled each frame
+  const blindHead = [0, 0, 0];
+  const headAt = (bones, at) => { blindHead[0] = bones[at + 12]; blindHead[1] = bones[at + 13]; blindHead[2] = bones[at + 14]; return blindHead; };
   let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
@@ -539,7 +546,9 @@
       }
     },
     eyes(msg) {
-      Sight.onEyes(sightState, msg.eyes, performance.now());
+      // (the clone's row is shown with the cut, as its caps are)
+      const held = Sight.onEyes(sightState, msg.eyes, performance.now(), cut ? CLONE_ONLY : null);
+      eyesHeld = cut ? held : null;
     },
     struck(msg) {
       const sid = Cut.answered(replies), c = cutFor(sid);
@@ -671,6 +680,8 @@
   function releaseCloneCaps() {
     if (cloneCapsHeld) showCloneCaps(cloneCapsHeld);
     cloneCapsHeld = null;
+    Sight.release(sightState, eyesHeld);
+    eyesHeld = null;
     if (breaksHeld) showBreaks(breaksHeld);
     breaksHeld = null;
     holds = Clone.holdsReveal(holdsWait).shown;
@@ -685,6 +696,7 @@
   function clearCloneCaps() {
     const s = clonePose;
     cloneCaps = cloneCapsHeld = null;
+    eyesHeld = null; // (the next connection's frame, or R, says)
     holds = Clone.holdsReveal(holdsWait).shown; // the server's word stands (R replaces it after)
     showWounds();
     s.limp = 0;
@@ -1869,7 +1881,7 @@
     const firstPerson = !Input.over(input) && !input.third;
     const headBone = !firstPerson && posed && head >= 0 ? 16 * head : -1;
     const blind = headBone >= 0
-      ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), Array.from(posed.bones.subarray(headBone + 12, headBone + 15)))
+      ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), headAt(posed.bones, headBone))
       : Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.viewPlane(eye, input.yaw), eye.slice());
     // what is heard in the murk (none kept while both eyes see)
     let heard = null;
