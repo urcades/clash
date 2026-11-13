@@ -3,8 +3,10 @@
 //
 // `setBody(r, id, exposed)` uploads a body's instances (`Voxels.exposed`:
 // parts Uint8Array, positions Int8Array × 3, colors Uint8Array × 3, normals
-// Int8Array × 3 (smooth, ×127, part rest frame), ao Uint8Array, and the skin:
-// bones, bones2 and weights Uint8Array).
+// Int8Array × 3 (smooth, ×127, part rest frame), ao Uint8Array, the skin:
+// bones, bones2 and weights Uint8Array, and optionally pushes Int8Array × 3:
+// a dent, the cube's offset from its cell in sixteenths of a voxel in its
+// bone's frame, zero when absent; lighting normals are not changed by it).
 // `draw(r, frame)`: frame is `{ view, proj, bodies: [{ id, bones, rest, hide }] }`,
 // `bones` up to 18 column-major mat4s (Float32Array(16 × 18): the 16 parts,
 // then the two shins), `rest` each bone frame's rest-pose origin in the body
@@ -52,6 +54,7 @@ layout(location = 6) in float aAo;
 layout(location = 7) in uint aBone;
 layout(location = 8) in uint aBone2;
 layout(location = 9) in float aWeight;
+layout(location = 10) in vec3 aPush;
 uniform mat4 uViewProj;
 uniform mat4 uBones[${BONES}];
 uniform vec3 uRest[${BONES}];
@@ -80,7 +83,7 @@ void main() {
   // the fragment shader normalises).
   uint i1 = min(aBone, ${BONES - 1}u), i2 = min(aBone2, ${BONES - 1}u);
   float w = aWeight;
-  vec3 local = (aCell + aCorner * uGrow) * uVoxel;
+  vec3 local = (aCell + aPush * 0.0625 + aCorner * uGrow) * uVoxel;
   vec4 p = uBones[i1] * vec4(local, 1.0) * (1.0 - w) + uBones[i2] * vec4(local + uRest[i1] - uRest[i2], 1.0) * w;
   mat3 turn = mat3(uBones[i1]) * (1.0 - w) + mat3(uBones[i2]) * w;
   vNormal = turn * aNormal;
@@ -399,7 +402,7 @@ void main() {
 
   // Instance buffer layout for n voxels: parts (n bytes), positions (3n),
   // colours (3n), smooth normals (3n), ao (n), bones (n), bones2 (n),
-  // weights (n).
+  // weights (n), pushes (3n; zero when the instances have none).
   function instances(r) {
     const gl = r.gl, body = { vao: gl.createVertexArray(), buf: gl.createBuffer(), count: 0 };
     gl.bindVertexArray(body.vao);
@@ -408,7 +411,7 @@ void main() {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9]) {
+    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribDivisor(loc, 1);
     }
@@ -438,7 +441,7 @@ void main() {
   function upload(r, body, exposed) {
     const gl = r.gl, n = exposed.count;
     const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
-    const data = new Uint8Array(14 * n);
+    const data = new Uint8Array(17 * n);
     data.set(exposed.parts, 0);
     data.set(bytes(exposed.positions), n);
     data.set(exposed.colors, 4 * n);
@@ -447,6 +450,7 @@ void main() {
     data.set(exposed.bones, 11 * n);
     data.set(exposed.bones2, 12 * n);
     data.set(exposed.weights, 13 * n);
+    if (exposed.pushes) data.set(bytes(exposed.pushes), 14 * n);
     gl.bindVertexArray(body.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
@@ -458,6 +462,7 @@ void main() {
     gl.vertexAttribIPointer(7, 1, gl.UNSIGNED_BYTE, 1, 11 * n);
     gl.vertexAttribIPointer(8, 1, gl.UNSIGNED_BYTE, 1, 12 * n);
     gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 13 * n);
+    gl.vertexAttribPointer(10, 3, gl.BYTE, false, 3, 14 * n);
     gl.bindVertexArray(null);
     body.count = n;
     body.data = data;
@@ -533,13 +538,15 @@ void main() {
   // The instances of `exposed` (body `id`'s, as given to setBody) at the
   // first `count` of `indices`, to be drawn as that body's highlight (count
   // 0 draws none). Only that small buffer is uploaded.
-  const FIELDS = [["parts", 1], ["positions", 3], ["colors", 3], ["normals", 3], ["ao", 1], ["bones", 1], ["bones2", 1], ["weights", 1]];
+  const FIELDS = [["parts", 1], ["positions", 3], ["colors", 3], ["normals", 3], ["ao", 1], ["bones", 1], ["bones2", 1], ["weights", 1], ["pushes", 3]];
   function setHighlight(r, id, exposed, indices, count) {
     if (r.failed) return;
     if (!r.highlights.has(id)) r.highlights.set(id, instances(r));
     const n = Math.max(0, Math.min(count, indices.length)), pick = { count: n };
     for (const [key, width] of FIELDS) {
-      const from = exposed[key], to = new from.constructor(width * n);
+      const from = exposed[key];
+      if (!from) continue; // (pushes: none, drawn undented)
+      const to = new from.constructor(width * n);
       for (let k = 0; k < n; k++) for (let c = 0; c < width; c++) to[width * k + c] = from[width * indices[k] + c];
       pick[key] = to;
     }
