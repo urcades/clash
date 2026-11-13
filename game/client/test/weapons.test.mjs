@@ -157,6 +157,7 @@ test("models_lie_along_the_weapon_in_the_hand", () => {
   for (const [id, w] of Object.entries(ARMS.weapons)) {
     const b = Attack.blade(rig, bones, w);
     assert.ok(Math.abs(dist(b.base, b.tip) - w.length_mm / 1000) < 1e-5, `${id}: the blade runs the length`);
+    if (Weapons.style(w) === "fists") continue; // (no model: the gloves' segment is the fist's, fists.test.mjs)
     const m = Attack.swordMatrix(rig, bones, w, v);
     const at = (p) => [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
     const n = w.length_mm / VOXEL; // (the model's last row is the nearest whole one)

@@ -233,6 +233,20 @@
   const holdE = Rack.holdState();
   const SWAP_ERROR_MS = 2000;
   let bladeWeapon = null; // the weapon type whose paint body 100 carries now (Paint.swapBlade)
+  // Gloves worn: the wearer's hand and finger skin drawn a dark brown
+  // (browser only; the base colour, so bruises and paint show on top), by
+  // body id → whether its last rebuild wore them.
+  const GLOVE_WEAR = { rgb: [62, 42, 30], mix: 0.8 };
+  const gloved = new Map();
+  const wears = (id) => {
+    const held = Weapons.held(holds, id), row = held && arms.weapons[held.weapon];
+    return !!row && Weapons.style(row) === "fists";
+  };
+  function wearOf(id) {
+    if (!wears(id) || !anatomyParts) return null;
+    const parts = new Set(["left-hand", "left-fingers", "right-hand", "right-fingers"].map((p) => anatomyParts.findIndex((a) => a.id === p)).filter((i) => i >= 0));
+    return { ...GLOVE_WEAR, parts };
+  }
   // Who holds what (the server's `holds`: "body:hand" → { item, weapon };
   // null until it says). The clone's weapon is drawn, and its arm carries
   // it, while its right hand holds one; `cloneSwordAt` is that weapon's
@@ -441,6 +455,9 @@
         return;
       }
       c.pending = false;
+      c.removed = msg.removed;
+      if (msg.removed > 0) stain(c);
+      else if (c.stains) c.stains.clear();
       Cut.free(c.q, msg.pieces);
       const now = performance.now();
       c.replyAt = now; // the cut can finish soon after (Cut.finishAt)
@@ -488,7 +505,7 @@
         return;
       }
       const c = cutFor(Cut.refused(replies, msg.message));
-      if (c) c.pending = false;
+      if (c) { c.pending = false; c.removed = 0; if (c.stains) c.stains.clear(); }
       // a rest for a piece already gone (evicted, or a reset crossed it) is
       // a harmless race
       if (/^rest:/.test(msg.message)) return;
@@ -719,8 +736,8 @@
   // `row` its row) for its whole run.
   function makeSwing(kind, now) {
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
-    // (worn gloves: the fists' swings are still to come; a press does nothing)
-    if (!held || !rightGrasp || Weapons.style(held.row) === "fists") return null;
+    // (the fists punch with the kind's fist, which must grasp)
+    if (!held || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
     const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch }, charging), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
@@ -791,7 +808,7 @@
     if (ours) cut.activeEnd = Attack.activeEnd(swing);
     let blade = null;
     if (ph && ph.stage === "active" && posed && weapon) {
-      blade = Attack.blade(rig, posed.bones, weapon);
+      blade = Attack.blade(rig, posed.bones, weapon, cut.swing.hand);
       if (cut.sentAt === null) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
         let f = -1;
@@ -802,7 +819,7 @@
         }
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u);
       }
-      if (cut.sentAt !== null) paintBlade(blade, cut.swing.weapon, weapon, reach);
+      if (cut.sentAt !== null) paintBlade(cut, blade, cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
     } else cut.prevBlade = null;
@@ -910,8 +927,11 @@
 
   // The stretch of the weapon inside the bodies the strike named, painted
   // on the voxels of its model (weapon id `weaponId`, row `weapon`) in that
-  // stretch along it (the sword's: its blade voxels, x −1 and 0).
-  function paintBlade(blade, weaponId, weapon, reach) {
+  // stretch along it (the sword's: its blade voxels, x −1 and 0): kept on
+  // the cut (`c.stains`) until the strike's reply, and painted only if it
+  // removed something (a blow that only bruises leaves the weapon clean;
+  // a refused strike paints nothing).
+  function paintBlade(c, blade, weaponId, weapon, reach) {
     const model = models.get(weaponId);
     if (!model) return;
     let t0 = Infinity, t1 = -Infinity;
@@ -921,8 +941,16 @@
       if (s) { t0 = Math.min(t0, s.t0); t1 = Math.max(t1, s.t1); }
     }
     if (t1 < 0) return;
-    const keys = Weapons.stretch(model.cells, weapon, voxelMm || 25, t0, t1).map((c) => Paint.key(c.part, c.x, c.y, c.z));
-    Paint.paintBlade(paint, keys);
+    const keys = Weapons.stretch(model.cells, weapon, voxelMm || 25, t0, t1).map((v) => Paint.key(v.part, v.x, v.y, v.z));
+    if (!c.stains) c.stains = new Set();
+    for (const k of keys) c.stains.add(k);
+    if (c.removed > 0) stain(c);
+  }
+  // The stains a cut kept, painted on the weapon in the hand (its reply
+  // said something was removed).
+  function stain(c) {
+    if (c.stains && c.stains.size) Paint.paintBlade(paint, Array.from(c.stains));
+    if (c.stains) c.stains.clear();
   }
 
   // Places a cuttable body with `bones` (Cut.place) and finds its bounding
@@ -990,7 +1018,7 @@
       return { samples, weapon: swing.row };
     }
     const held = Weapons.swingFor(arms, holds, PLAYER, "light");
-    if (!rightGrasp || !held || Weapons.style(held.row) === "fists") return null;
+    if (!held || !Attack.canSwing(held.row, "light", { left: leftGrasp, right: rightGrasp })) return null;
     if (!aimSwing || aimSwing.def !== held.def) {
       aimSwing = Attack.wield(Attack.start(held.def, "light", "slash", now, { pitch: 0 }), held.row);
       aimSwing.def = held.def;
@@ -1264,6 +1292,11 @@
     if (modelsDirty) buildModels();
 
     sweepSets(now);
+    // gloves put on or taken off: the wearer's hands drawn again
+    for (const id of [PLAYER, CLONE]) {
+      const set = sets.get(id);
+      if (set && !set.dirty && gloved.has(id) && gloved.get(id) !== wears(id)) set.dirty = true;
+    }
     if (origins !== undefined) {
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
@@ -1272,7 +1305,8 @@
           const hs = id === CLONE && skin ? Rig.hinges(rig, cloneBreak.list, set.voxels.values(), voxelMm || 25, cloneBreak.hinges) : null;
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
-          const exposed = Voxels.exposed(set, origins, bodySkin);
+          const exposed = Voxels.exposed(set, origins, bodySkin, wearOf(id));
+          gloved.set(id, wears(id));
           if (hs) {
             // (the hinges before: a piece just cut from a hanging limb leaves from where it hung)
             if (hs !== cloneBreak.hinges) cloneBreak.was = cloneBreak.hinges;

@@ -273,9 +273,11 @@ test("the_dagger_is_in_view_and_the_swords_guard_is_unchanged", () => {
   assert.equal(Attack.carryOf(SWORD), "blade");
   assert.equal(Attack.carryOf(SPEAR), "spear");
   // the gloves (style fists, 110 mm) are not a short weapon: no carried
-  // weapon pose, the right arm left as motion has it
+  // weapon pose but the fists' own guard (Task 12: both arms; fists.test.mjs)
   assert.equal(Attack.carryOf(GLOVES), "fists");
-  assert.deepEqual(Attack.apply(rig, copy(base), null, 0, GLOVES), copy(base));
+  const fists = Attack.apply(rig, copy(base), null, 0, GLOVES);
+  assert.deepEqual(Array.from(fists["upper-right-arm"]), Attack._internals.FIST_GUARD.slice(0, 3));
+  assert.deepEqual(Array.from(fists["upper-left-arm"]), Attack._internals.FIST_GUARD.slice(0, 3));
   // a swing's windup and recovery ease from and to its weapon's guard
   const s = Attack.wield(Attack.start(DEFS.light, "light", "slash", 0), DAGGER);
   assert.deepEqual(Attack.apply(rig, copy(base), s, s.windup + s.active + s.recover + 1), guard(DAGGER));

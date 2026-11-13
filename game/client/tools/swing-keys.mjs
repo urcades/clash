@@ -38,6 +38,14 @@
 // search's first step size (default 2): larger explores further from the
 // seed. SWING_PITCHED=1 also scores a spear thrust aimed ±0.4 rad through
 // Attack.path (slower).
+//
+// The fists (style "fists": the gloves): `check` also measures every fist
+// variant, light (the left fist) and heavy (the right), aimed at pitch
+// -0.4, 0 and 0.4, uncharged and fully charged, through Attack.apply
+// (swing-metrics fistRun / fistFigures). Their keys (attack.js FIST_KEYS,
+// the right arm's; the left arm throws them mirrored) were found by an IK
+// design along each path and refined against the same figures; `check` is
+// what holds them.
 import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -45,6 +53,7 @@ import path from "node:path";
 import {
   LIMITS, TARGET, segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText,
   spearLines, SPEAR_LIMITS, SPEAR_VARIANTS, thrustFigures, thrustMisses, thrustText, serverCos,
+  fistRun, fistFigures, fistMisses, fistText,
 } from "./swing-metrics.mjs";
 
 const client = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -267,8 +276,33 @@ const show = (v, figures) => {
 };
 
 const [cmd, variant, itersArg, seedFile] = process.argv.slice(2);
-if (cmd === "check") {
+// The fists' check (see the header).
+const GLOVES_ROW = { contact: "blunt", grip_mm: 0, length_mm: 110, blade_mm: 110, hands: 2, half_thickness_mm: 42, contact_area: 300, zones: [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 42, contact_area: 300, soft: true }] };
+const FIST_DEFS = { light: { windup_ms: 100, active_ms: 120, recover_ms: 160 }, heavy: { windup_ms: 220, active_ms: 140, recover_ms: 260 } };
+function checkFists() {
+  const env = { rig, Rig, Attack, gloves: GLOVES_ROW, defs: FIST_DEFS };
+  const limits = ["torso", "upper-left-arm", "lower-left-arm", "left-hand", "upper-right-arm", "lower-right-arm", "right-hand"].flatMap((k) => rig.joints[k].dofs);
+  const guardOf = (kind) => fistRun(env, kind === "light" ? "light" : "heavy", kind === "light" ? "jab" : "cross").samples[0].guard;
   let ok = true;
+  for (const v of I.FIST_VARIANTS) {
+    if (v === "cross") continue; // (the heavy jab)
+    for (const kind of ["light", "heavy"]) {
+      let worst = null, misses = [];
+      for (const pitch of [-0.4, 0, 0.4]) for (const charge of [0, 1]) {
+        const run = fistRun(env, kind, v, { pitch, charge }), f = fistFigures(run.swing.variant, run, Attack.fistSpot(rig, run.swing), limits, guardOf(kind));
+        const m = fistMisses(f);
+        if (m.length) misses.push(`pitch ${pitch} charge ${charge}: ${m.join("; ")}`);
+        if (pitch === 0 && charge === 0) worst = f;
+      }
+      console.log(`  fists:${kind === "light" ? "left" : "right"} ${kind} ${worst.variant}: ${fistText(worst)}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+      ok = ok && !misses.length;
+    }
+  }
+  return ok;
+}
+
+if (cmd === "check") {
+  let ok = checkFists();
   for (const v of VARIANTS) {
     const { cost, figures, parts } = score(v, flatOf(v), true);
     console.log(`${v}: score ${cost.toFixed(3)} (${Object.entries(parts).map(([k, x]) => `${k} ${x.toFixed(2)}`).join(", ")})`);

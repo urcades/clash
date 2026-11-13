@@ -196,3 +196,100 @@ export function serverCos(samples, ts = [1800 / 2100, 0.9, 0.95, 1.0]) {
   }
   return min;
 }
+
+// ---- the fists (style "fists": the gloves) ----
+// A punch is measured through the real pose (Attack.apply on the standing
+// rig, Rig.matrices), every FIST_STEP ms from its start to the end of its
+// recovery, by `fistRun`: per sample { t, stage, knuckles (the striking
+// fist's knuckles: the wrist plus the zone's length along the hand),
+// wrist, elbow, guard (the other fist's knuckles in the chest's frame),
+// q (every joint angle of both arms and the waist, degrees, in order) },
+// body frame. The figures (`fistFigures`, limits FIST_LIMITS): the
+// knuckles pass within `near` m of the aimed spot (FIST_SPOT ahead on the
+// aim line); a straight punch (jab, cross, straight, lunging-straight)
+// moves at least `along` of its knuckles' motion through the active stage
+// along the forearm and travels at least `travel` m; a hook's knuckles
+// turn their direction of travel at least `turn`° through the active stage
+// and arrive at the spot at least `lateral` sideways; a hammer arrives at
+// least `down` downward; the other fist stays within `guard` m of its
+// guard (in the chest's frame: it guards the chin, which turns with the
+// chest); no joint turns more than `jump`° in FIST_STEP ms; no joint at a
+// limit.
+export const FIST_LIMITS = { near: 0.05, along: 0.9, travel: 0.35, turn: 70, lateral: 0.6, down: 0.6, guard: 0.08, jump: 12 };
+export const FIST_STEP = 5;
+export const FIST_STRAIGHTS = new Set(["jab", "cross", "straight", "lunging-straight"]);
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const unit3 = (v) => { const l = Math.hypot(...v) || 1; return v.map((x) => x / l); };
+// `env` = { rig, Rig, Attack, gloves (the row), defs ({ light, heavy }
+// attack rows) }; `opts` = { pitch, charge (0..1: held so long past the
+// windup) }.
+export function fistRun(env, kind, variant, opts = {}) {
+  const { rig, Rig, Attack, gloves, defs } = env, pitch = opts.pitch || 0;
+  const s = Attack.wield(Attack.start(defs[kind], kind, variant, 0, { pitch }, { chargeMs: 1000, quicken: 0.25 }), gloves);
+  Attack.release(s, s.windup + (opts.charge || 0) * 1000);
+  const ix = (id) => rig.parts.findIndex((p) => p.id === id);
+  const left = s.hand === "left", hand = ix(left ? "left-hand" : "right-hand"), fore = ix(left ? "lower-left-arm" : "lower-right-arm");
+  const other = ix(left ? "right-hand" : "left-hand"), torso = ix("torso");
+  const len = gloves.length_mm / 1000, keys = ["torso", "upper-left-arm", "lower-left-arm", "left-hand", "upper-right-arm", "lower-right-arm", "right-hand"];
+  const end = s.windup + s.holdMs + s.active + s.recover, bones = new Float32Array(16 * rig.bones.length), out = [];
+  const root = { pos: [0, 0, 0], yaw: Math.PI };
+  for (let t = 0; t <= end; t += FIST_STEP) {
+    const a = Rig.zero(rig);
+    Attack.apply(rig, a, s, t);
+    const q = keys.flatMap((k) => Array.from(a[k]));
+    Rig.matrices(rig, root, Rig.clamp(rig, a), bones);
+    const o = (i) => [bones[16 * i + 12], bones[16 * i + 13], bones[16 * i + 14]];
+    const fist = (i) => o(i).map((v, r) => v - bones[16 * i + 4 + r] * len);
+    const g = fist(other), T = 16 * torso, d = g.map((v, r) => v - bones[T + 12 + r]);
+    out.push({
+      t, stage: Attack.phase(s, t).stage, knuckles: fist(hand), wrist: o(hand), elbow: o(fore),
+      guard: [0, 1, 2].map((c) => bones[T + 4 * c] * d[0] + bones[T + 4 * c + 1] * d[1] + bones[T + 4 * c + 2] * d[2]), q,
+    });
+  }
+  return { swing: s, samples: out };
+}
+// The figures of a run (from fistRun) aimed at `spot` (body frame), with
+// `limits` (the rig's: [{ lo, hi }] per q entry, as fistRun orders them).
+export function fistFigures(variant, run, spot, limits, guardAt) {
+  const all = run.samples, act = all.filter((x) => x.stage === "active");
+  let near = Infinity, nearAt = 0, travel = 0, along = 0, jump = 0, guard = 0, atLimit = 0;
+  for (let i = 1; i < act.length; i++) {
+    const a = act[i - 1].knuckles, b = act[i].knuckles, ab = sub(b, a), l2 = dot3(ab, ab);
+    const t = l2 > 0 ? Math.max(0, Math.min(1, dot3(sub(spot, a), ab) / l2)) : 0;
+    const dd = Math.hypot(...sub(spot, a.map((v, k) => v + ab[k] * t)));
+    if (dd < near) { near = dd; nearAt = i; }
+    const step = Math.sqrt(l2), f = unit3(sub(act[i].wrist, act[i].elbow));
+    travel += step;
+    along += Math.abs(dot3(ab, f));
+  }
+  const dir = (i) => unit3(sub(act[Math.min(act.length - 1, i + 1)].knuckles, act[Math.max(0, i - 1)].knuckles));
+  const d0 = dir(1), d1 = dir(act.length - 2), dn = dir(Math.max(1, nearAt));
+  const turn = (Math.acos(Math.max(-1, Math.min(1, dot3(d0, d1)))) * 180) / Math.PI;
+  for (let i = 1; i < all.length; i++) for (let k = 0; k < all[i].q.length; k++) jump = Math.max(jump, Math.abs(all[i].q[k] - all[i - 1].q[k]));
+  for (const x of all) {
+    guard = Math.max(guard, Math.hypot(...sub(x.guard, guardAt)));
+    x.q.forEach((v, k) => { if (limits[k] && (v <= limits[k].lo + 1e-9 || v >= limits[k].hi - 1e-9)) atLimit++; });
+  }
+  return {
+    variant, near, travel, along: travel > 0 ? along / travel : 0, turn, lateral: Math.abs(dn[0]), down: -dn[1], jump, guard, atLimit,
+    from: act[0].knuckles, to: act[act.length - 1].knuckles,
+  };
+}
+export function fistMisses(f, L = FIST_LIMITS, margin = 0) {
+  const out = [];
+  if (f.near > L.near - margin) out.push(`passes ${f.near.toFixed(3)} m from the spot`);
+  if (FIST_STRAIGHTS.has(f.variant)) {
+    if (f.along < L.along + margin) out.push(`${(100 * f.along).toFixed(1)}% along the forearm`);
+    if (f.travel < L.travel + margin) out.push(`travels ${f.travel.toFixed(2)} m`);
+  } else if (f.variant === "hammer") {
+    if (f.down < L.down + margin) out.push(`arrives ${(100 * f.down).toFixed(0)}% downward`);
+  } else {
+    if (f.turn < L.turn + margin) out.push(`turns ${f.turn.toFixed(0)}°`);
+    if (f.lateral < L.lateral + margin) out.push(`arrives ${(100 * f.lateral).toFixed(0)}% sideways`);
+  }
+  if (f.guard > L.guard - margin) out.push(`the other fist ${f.guard.toFixed(3)} m off its guard`);
+  if (f.jump > L.jump - margin) out.push(`a joint turns ${f.jump.toFixed(1)}° in ${FIST_STEP} ms`);
+  if (f.atLimit) out.push(`${f.atLimit} joint samples at a limit`);
+  return out;
+}
+export const fistText = (f) => `passes ${f.near.toFixed(3)} m from the spot, travels ${f.travel.toFixed(2)} m, ${(100 * f.along).toFixed(1)}% along the forearm, turns ${f.turn.toFixed(0)}°, arrives ${(100 * f.lateral).toFixed(0)}% sideways / ${(100 * f.down).toFixed(0)}% down, other fist ≤ ${f.guard.toFixed(3)} m, largest joint step ${f.jump.toFixed(1)}°/${FIST_STEP} ms`;

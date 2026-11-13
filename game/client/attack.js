@@ -344,13 +344,100 @@ window.Attack = (() => {
   // the point the weapon's grip and length beyond it.
   const SPEAR_HAND_MID = -0.2;
   const spearSpot = (weapon) => ((Number(weapon && weapon.grip_mm) || 0) + (Number(weapon && (weapon.length_mm ?? weapon.blade_mm)) || 0)) / 1000 + SPEAR_HAND_MID;
+  // The fists (style "fists": the gloves, both hands, no weapon held): a
+  // light attack is the LEFT fist's, a heavy one the RIGHT's. `jab` (light)
+  // and `cross` (heavy) standing, `straight` moving forward,
+  // `lunging-straight` after a dash, `hook-left` / `hook-right` strafing
+  // (named for the way the fist travels), `hammer` in the air (a downward
+  // hammer fist). Keyed as the stabs are, in the RIGHT arm's joints (six
+  // keys from -ARM_SPAN to ARM_SPAN, aimed by the stab's turn at the
+  // fists' spot, FIST_SPOT ahead): four paths, `straight`, `hook-in` (the
+  // fist travelling across the body: the right's hook-left), `hook-out`
+  // (travelling outward), `hammer`. The left arm throws the same paths
+  // mirrored: the rig's mirror sign ("S", rig.js) makes the same joint
+  // values on the left arm the mirror image of the right's, about the
+  // body's centre plane, which holds the aimed spot; so a left punch is the
+  // right arm's solution for the mirrored punch (its waist twist negated)
+  // written into the left arm's joints, and nothing of the arm's solving
+  // is duplicated. The other arm keeps the guard (FIST_GUARD, both arms the
+  // same values: mirrored), fists curled (FIST_CURL), the waist turned a
+  // little (FIST_GUARD_TWIST: the left shoulder forward). Found with an IK
+  // design along each path and checked by tools/swing-keys.mjs against the
+  // fists' figures in swing-metrics.mjs.
+  const FIST_KEYS = {
+    "straight": [
+      [18.6, 55.4, -48.1, 103.6, 39.2, -2.9],
+      [33.6, 43.9, -52, 90.7, 42.2, -13.4],
+      [55.3, 27.2, -44.7, 62.5, 34.6, -13.8],
+      [64.3, 20.2, -47.2, 43.8, 36.4, 11.4],
+      [74.2, 11.1, -28.6, 21.2, 18.3, 14.7],
+      [87.3, 11.6, -45.8, 3.3, 2.2, 12.7],
+    ],
+    "hook-in": [
+      [17.3, 3.9, 9.7, 100.9, 0.8, 2.8],
+      [49.8, -2.8, 2.1, 68.3, -24.1, 6.8],
+      [65.7, -2.6, 5.8, 46.2, -22.7, 8.5],
+      [75.8, -6.9, 10.1, 29.4, -15.1, 8.7],
+      [78.4, -14.4, 7.1, 23, -11.7, 8.6],
+      [75, -27, -16.9, 20.1, -10.1, 8.1],
+    ],
+    "hook-out": [
+      [66.3, -18, -37.2, 60.4, -26.9, 7.6],
+      [73.4, -9.8, -24.5, 48.9, -24.2, 8.7],
+      [77.7, -5.6, -31.7, 32.8, -17, 8.4],
+      [75.2, -5.6, -28.2, 30.4, -15.6, 8.5],
+      [66, -5.6, -23.5, 42, -20.8, 8.4],
+      [43, -0.6, -9.2, 80.6, -29.2, 6.2],
+    ],
+    "hammer": [
+      [89.1, -17.2, -25.4, 53.4, -17.4, 5.9],
+      [97.1, -17.3, -32.1, 15.7, -8.2, 7.3],
+      [94.7, -14.2, -37.1, 7.6, -3.9, 7.9],
+      [86.5, -11, -30.8, 10, -5.2, 7.7],
+      [70.7, -7.3, -22.5, 24.2, -11, 6.7],
+      [51.5, -7.3, -21.9, 34.1, -15.1, 5.2],
+    ],
+  };
+  // each path's waist [twist, lean] keys, for the RIGHT fist (negated
+  // twist for the left)
+  const FIST_WAIST = {
+    "straight": [[-5, 4], [15, 8], [30, 12]],
+    "hook-in": [[-20, 4], [10, 6], [30, 6]],
+    "hook-out": [[33, 18], [10, 12], [-15, 6]],
+    "hammer": [[5, -5], [10, 8], [15, 18]],
+  };
+  const FIST_GUARD = [30.5, -17.3, -33.7, 119.3, -19.7, 1.5];
+  const FIST_GUARD_TWIST = -8, FIST_CURL = 90, LUNGE_LEAN = 3;
+  const FIST_VARIANTS = ["jab", "cross", "straight", "lunging-straight", "hook-left", "hook-right", "hammer"];
+  // The aimed spot, metres ahead of the body's centre: where the knuckles
+  // are at the middle of a straight punch (about the arm's reach, the
+  // shoulder brought forward by the waist).
+  const FIST_SPOT = 0.7;
+  // The hand that throws a `kind` punch, and the path (of FIST_KEYS) a
+  // variant thrown with it takes.
+  const fistHand = (kind) => (kind === "heavy" ? "right" : "left");
+  function fistPath(kind, variant) {
+    if (variant === "hammer") return "hammer";
+    if (variant === "hook-left" || variant === "hook-right") return (fistHand(kind) === "right") === (variant === "hook-left") ? "hook-in" : "hook-out";
+    return "straight";
+  }
+  const FIST_SPANS = { light: {}, heavy: {} };
+  for (const kind of ["light", "heavy"]) {
+    for (const v of FIST_VARIANTS) {
+      const w = FIST_WAIST[fistPath(kind, v)].map(([t, l]) => [t, l + (v === "lunging-straight" ? LUNGE_LEAN : 0)]);
+      FIST_SPANS[kind][v] = { ...KEYED(w)[kind] };
+    }
+  }
+
   // Each style's keyed paths, spans and which of its variants are stabs.
   const STYLES = {
     blade: { keys: ARM_KEYS, spans: SPANS, stabs: STABS },
     spear: { keys: SPEAR_KEYS, spans: SPEAR_SPANS, stabs: { has: (v) => Object.prototype.hasOwnProperty.call(SPEAR_KEYS, v) } },
+    fists: { keys: null, spans: FIST_SPANS, stabs: { has: (v) => FIST_VARIANTS.includes(v) } },
   };
-  const styleOf = (swing) => (swing && swing.style === "spear" ? STYLES.spear : STYLES.blade);
+  const styleOf = (swing) => (swing && swing.style === "spear" ? STYLES.spear : swing && swing.style === "fists" ? STYLES.fists : STYLES.blade);
   const keysOf = (swing) => {
+    if (swing.style === "fists") return FIST_VARIANTS.includes(swing.variant) ? FIST_KEYS[fistPath(swing.kind, swing.variant)] : null;
     const k = styleOf(swing).keys;
     return Object.prototype.hasOwnProperty.call(k, swing.variant) ? k[swing.variant] : null;
   };
@@ -390,9 +477,18 @@ window.Attack = (() => {
     if (!swing) return swing;
     const zones = zonesOf(weapon), head = zones[zones.length - 1];
     swing.followScale = head && head.contact === "blunt" ? BLUNT_FOLLOW : 1;
-    swing.style = style(weapon) === "spear" ? "spear" : "blade";
+    const st = style(weapon);
+    swing.style = st === "spear" || st === "fists" ? st : "blade";
     swing.carry = carryOf(weapon);
     if (swing.style === "spear") swing.aimDist = spearSpot(weapon);
+    if (swing.style === "fists") {
+      // the kind's fist: a heavy jab is a cross, a light cross a jab
+      swing.hand = fistHand(swing.kind);
+      if (swing.variant === "jab" && swing.kind === "heavy") swing.variant = "cross";
+      else if (swing.variant === "cross" && swing.kind !== "heavy") swing.variant = "jab";
+      swing.aimDist = FIST_SPOT;
+      swing.followScale = 1;
+    }
     return swing;
   }
   const zonesOf = (weapon) => (weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : weapon ? [weapon] : []);
@@ -426,7 +522,18 @@ window.Attack = (() => {
   // the diagonal slash. With `style` "spear" (from `style`): in the air the
   // plunge, after a dash the lunge, strafing a jab to that side, backing off
   // the draw-thrust, else (standing, moving forward) the thrust.
+  // With `style` "fists": in the air the hammer, after a dash the lunging
+  // straight, strafing a hook that travels that way, moving forward the
+  // straight, else the jab (a heavy one is the cross: `wield`).
   function variant(move, style) {
+    if (style === "fists") {
+      if (!move.ground) return "hammer";
+      const b = move.boost;
+      if (b === true || (typeof b === "number" && b >= 0 && b <= LUNGE_WINDOW)) return "lunging-straight";
+      if (Math.abs(move.side) >= 0.5 && Math.abs(move.side) >= Math.abs(move.fwd)) return move.side > 0 ? "hook-right" : "hook-left";
+      if (move.fwd > 0.5) return "straight";
+      return "jab";
+    }
     if (style === "spear") {
       if (!move.ground) return "plunge";
       const b = move.boost;
@@ -609,7 +716,7 @@ window.Attack = (() => {
     for (let p = rig.parts[torso]; p; p = p.parent === null ? null : rig.parts[p.parent]) for (let k = 0; k < 3; k++) base[k] += p.pivot[k];
     const upper = pivot(elbow), fore = pivot(hand);
     const c = (rig.attack = {
-      hand, shoulder, base, shoulderAt: pivot(shoulder).slice(), upper, fore,
+      hand, leftHand: index("left-hand"), shoulder, base, shoulderAt: pivot(shoulder).slice(), upper, fore,
       l1: Math.hypot(...upper), l2: Math.hypot(...fore),
       joint: { torso: rig.joints.torso, shoulder: rig.joints[ARM[0]], elbow: rig.joints[ARM[1]], wrist: rig.joints[ARM[2]] },
       trials: [{ s: new Float64Array(3), e: new Float64Array(1), w: new Float64Array(2), cost: 0 }],
@@ -661,7 +768,8 @@ window.Attack = (() => {
   // A swing's crouch: { lean (degrees), drop (metres) } at its full weight
   // (none but for a slash aimed low).
   const NO_CROUCH = { lean: 0, drop: 0 };
-  const aimedHeight = (swing) => clamp(SLASH_LEVEL + AIM_AHEAD * Math.tan(pitchOf(swing)), SLASH_LOW, SLASH_HIGH);
+  // (the fists' spot is on the same aim line, nearer: FIST_SPOT ahead)
+  const aimedHeight = (swing) => clamp(SLASH_LEVEL + (swing.style === "fists" ? FIST_SPOT : AIM_AHEAD) * Math.tan(pitchOf(swing)), SLASH_LOW, SLASH_HIGH);
   function crouchOf(swing) {
     if (!SLASHES.has(swing.variant)) return NO_CROUCH;
     const height = aimedHeight(swing);
@@ -677,13 +785,14 @@ window.Attack = (() => {
   function aimTurn(c, swing, span, sig) {
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
     if (v === "chop" && !isStab(swing)) return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
+    if (swing.style === "fists") return clamp(fistAim(c, swing, span).turn, -STAB_AIM, STAB_AIM);
     if (isStab(swing)) {
       // a stab's line runs as far below the shoulder as the aim line looking
       // level (the shoulder where the stab's waist has it at mid-strike): it
       // passes the spot, however far out, turned so that the spot is that
       // far below it (a spear's spot further out: `spearSpot`; its height
       // by the same rule)
-      const dist = swing.style === "spear" && swing.aimDist > 0 ? swing.aimDist : AIM_DIST, height = aimedHeight(swing);
+      const dist = (swing.style === "spear" || swing.style === "fists") && swing.aimDist > 0 ? swing.aimDist : AIM_DIST, height = aimedHeight(swing);
       const w = keysAt(span, 0, [0, 0]), at = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 }).at;
       const dy = height - at[1], dz = dist - at[2], below = SLASH_LEVEL - at[1];
       return clamp((Math.atan2(dy, dz) - Math.asin(clamp(below / Math.hypot(dy, dz), -1, 1))) / DEG, -STAB_AIM, STAB_AIM);
@@ -692,6 +801,24 @@ window.Attack = (() => {
     const level = SLASH_LEVEL - rest[1], spot = Math.atan2(dy, dz);
     const turn = (spot - Math.atan2(level, AIM_DIST - rest[2])) / DEG;
     return clamp(turn, -SLASH_TILT[0] - crouchOf(swing).lean, SLASH_TILT[1]);
+  }
+
+  // A punch's aim: its keys pass the spot FIST_SPOT ahead at SLASH_LEVEL,
+  // from the shoulder where the punch's waist has it at mid-strike; the
+  // spot aimed at is where the aim line (SLASH_LEVEL on the body's centre
+  // line, at the camera's pitch) meets the knuckles' reach from that
+  // shoulder (as far from it as the level spot: within the arm's reach),
+  // and the punch is turned about the body's left-right axis at the
+  // shoulder by the angle between them. { turn (degrees), spot (body
+  // frame, the root on the floor, metres) }.
+  function fistAim(c, swing, span) {
+    const w = keysAt(span, 0, [0, 0]), at = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 }).at;
+    const y0 = SLASH_LEVEL - at[1], z0 = FIST_SPOT - at[2], r2 = y0 * y0 + z0 * z0, k = Math.tan(clamp(pitchOf(swing), -1.2, 1.2));
+    // (SLASH_LEVEL + z k − at.y)² + (z − at.z)² = r², the far root
+    const A = 1 + k * k, B = 2 * (k * (SLASH_LEVEL - at[1]) - at[2]), C = (SLASH_LEVEL - at[1]) ** 2 + at[2] * at[2] - r2;
+    const z = (-B + Math.sqrt(Math.max(0, B * B - 4 * A * C))) / (2 * A), y = SLASH_LEVEL + z * k;
+    const turn = (Math.atan2(y - at[1], z - at[2]) - Math.atan2(y0, z0)) / DEG;
+    return { turn, spot: [0, y, z] };
   }
 
   // The chop's sword at σ (level frame, pitched, origin the shoulder) into
@@ -1158,9 +1285,8 @@ window.Attack = (() => {
   const WAIST = [0, 0, 0], LIFE = [0, 0];
   function apply(rig, angles, swing, t, weapon) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
-    // the fists carry no weapon: no carried pose of one (their guard is
-    // the fists' own, to come)
-    if (!swing && weapon && carryOf(weapon) === "fists") return angles;
+    // the fists: no weapon, both arms (`fists`)
+    if ((swing && swing.style === "fists") || (!swing && weapon && carryOf(weapon) === "fists")) return fists(rig, angles, swing, t);
     const c = cache(rig);
     if (swing && known(swing)) {
       // the waist first: the sword's frame sits on the shoulder it moves
@@ -1196,6 +1322,50 @@ window.Attack = (() => {
     return angles;
   }
 
+  // The fists' pose at `t` on top of `angles` (see apply): the guard, or
+  // the swing's punching arm (`swing.hand`) along its keys, eased from the
+  // guard through the windup and back to it through the recovery (in the
+  // joints: both ends are in the limits, and so is every pose between), the
+  // other arm in the guard; the waist turned by the punch's keys by the
+  // same weight as a sword swing's, else by FIST_GUARD_TWIST on top of
+  // motion's. A left punch is the right arm's mirrored (see FIST_KEYS).
+  const FQ = new Array(6), FQ0 = new Array(6);
+  function fists(rig, angles, swing, t) {
+    const c = cache(rig), tw = angles.torso, d = c.joint.torso.dofs;
+    const left = !!(swing && swing.hand === "left");
+    const base = clamp(tw[0] + FIST_GUARD_TWIST, d[0].lo, d[0].hi);
+    let q = FIST_GUARD, weight = 0;
+    if (swing && known(swing)) {
+      const span = spanOf(swing), ph = staged(phase(swing, t)), a0 = span.a[0], a1 = span.a[1];
+      const w = waistOf(span, ph.stage, ph.u, swing, WAIST);
+      weight = w[2];
+      tw[0] = clamp(base * (1 - weight) + (left ? -w[0] : w[0]) * weight, d[0].lo, d[0].hi);
+      tw[1] = clamp(tw[1] * (1 - weight) + w[1] * weight, d[1].lo, d[1].hi);
+      const at = (sig, out) => keyedArm(c, swing, span, sig, out);
+      if (ph.stage === "active") q = at(lerp(a0, a1, ph.u), FQ);
+      else if (ph.stage === "windup") q = mixQ(FIST_GUARD, at(a0, FQ0), smoothstep(ph.u), FQ);
+      else if (ph.stage === "recover") {
+        const s = stopped(swing);
+        q = mixQ(at(lerp(a0, a1, s === null ? 1 : s), FQ0), FIST_GUARD, smoothstep(ph.u), FQ);
+      }
+    } else tw[0] = base;
+    const punch = left ? LEFT : ARM, guard = left ? ARM : LEFT;
+    putArm(angles, punch, q);
+    putArm(angles, guard, FIST_GUARD);
+    if (angles[FINGERS]) angles[FINGERS][0] = FIST_CURL;
+    if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = FIST_CURL;
+    return angles;
+  }
+  function mixQ(a, b, w, out) {
+    for (let k = 0; k < 6; k++) out[k] = lerp(a[k], b[k], w);
+    return out;
+  }
+  function putArm(angles, arm, q) {
+    if (!angles[arm[0]] || !angles[arm[1]] || !angles[arm[2]]) return;
+    angles[arm[0]][0] = q[0]; angles[arm[0]][1] = q[1]; angles[arm[0]][2] = q[2];
+    angles[arm[1]][0] = q[3]; angles[arm[2]][0] = q[4]; angles[arm[2]][1] = q[5];
+  }
+
   // The sword as posed for the angle set `a` (after `apply`) and the swing
   // at `t`, in the body frame: { p, y, z, origin, normal } (see posedIn).
   function posed(rig, a, swing, t) {
@@ -1205,8 +1375,16 @@ window.Attack = (() => {
 
   // The weapon in world metres for bone matrices `bones` (Rig.matrices) and
   // the weapon row: `base` where it leaves the grip, `tip` its far end,
-  // `length_mm` further on (a row without it: `blade_mm`).
-  function blade(rig, bones, weapon) {
+  // `length_mm` further on (a row without it: `blade_mm`). The fists' (the
+  // gloves: style "fists"): the striking `hand`'s ("left" or "right"; the
+  // right when not given) from its wrist, `length_mm` along the hand toward
+  // the knuckles.
+  function blade(rig, bones, weapon, hand) {
+    if (style(weapon) === "fists") {
+      const c = cache(rig), h = 16 * (hand === "left" ? c.leftHand : c.hand), len = (Number(weapon.length_mm ?? weapon.blade_mm) || 0) / 1000;
+      const base = [bones[h + 12], bones[h + 13], bones[h + 14]];
+      return { base, tip: [0, 1, 2].map((r) => base[r] - bones[h + 4 + r] * len) };
+    }
     const o = 16 * cache(rig).hand;
     const axis = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
     const d = axis(GRIP), palm = axis(PALM);
@@ -1229,7 +1407,7 @@ window.Attack = (() => {
       const u = n === 1 ? fromU : fromU + ((1 - fromU) * i) / (n - 1);
       for (const key in rig.joints) a[key] = Float64Array.from(baseAngles[key]);
       apply(rig, a, at, activeStart(at) + u * at.active);
-      out.push(blade(rig, window.Rig.matrices(rig, root, window.Rig.clamp(rig, a), bones), weapon));
+      out.push(blade(rig, window.Rig.matrices(rig, root, window.Rig.clamp(rig, a), bones), weapon, at.hand));
     }
     return out;
   }
@@ -1456,6 +1634,20 @@ window.Attack = (() => {
 
   // `_internals`: for tools/swing-keys.mjs, which searches ARM_KEYS (not
   // for the game)
-  const _internals = { cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, SPEAR_KEYS, SPEAR_WAIST, SPEAR_DRAW, SPEAR_STAGES, PALM, PALM_L, GRIP };
-  return { variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
+  // Whether a `kind` attack can be made with the weapon row `weapon` by a
+  // body whose hands grasp as `grasp` says ({ left, right }): the fists
+  // punch with the kind's fist (a light attack the left, a heavy the
+  // right), which must grasp; every other weapon is swung by the right
+  // hand.
+  function canSwing(weapon, kind, grasp) {
+    if (style(weapon) === "fists") return !!(fistHand(kind) === "left" ? grasp.left : grasp.right);
+    return !!grasp.right;
+  }
+  // The spot a punch (a fists swing, `wield`) is aimed at (see fistAim).
+  const fistSpot = (rig, swing) => fistAim(cache(rig), swing, spanOf(swing)).spot;
+  const _internals = {
+    cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, SPEAR_KEYS, SPEAR_WAIST, SPEAR_DRAW, SPEAR_STAGES, PALM, PALM_L, GRIP,
+    FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
+  };
+  return { FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
 })();

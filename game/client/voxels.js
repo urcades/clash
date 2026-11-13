@@ -134,7 +134,9 @@ window.Voxels = (() => {
   // distance from the cut, and w = clamp(0.5 − s / 2R, 0, 0.5), so both
   // sides meet at 0.5 on the cut and stop blending at R. The strongest
   // joint wins. Caps blend the same way. Clears `dirty`.
-  function exposed(set, origins, skin) {
+  // `wear` (optional): { parts (a Set of part indices), rgb, mix }: the skin
+  // of those parts mixed toward `rgb` by `mix` first (gloves on the hands).
+  function exposed(set, origins, skin, wear) {
     const all = Array.from(set.voxels.values());
     let groups = [all];
     if (!origins) {
@@ -160,7 +162,8 @@ window.Voxels = (() => {
       // A cap has a neighbouring part across the joint, so it never shows its
       // inside and wears skin. A voxel whose neighbour is gone is open, not a
       // cap, and shows its own tissue: that is a cut face.
-      const rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
+      let rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
+      if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
       const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
       const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
       for (let c = 0; c < 3; c++) {
