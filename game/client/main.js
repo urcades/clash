@@ -292,6 +292,12 @@
       if (msg.body === CLONE) {
         if (cut) Cut.drop(cut.q); // the snapshot carries them
         clearCloneCaps(); // a fresh body: its caps follow
+        if (sets.has(CLONE)) {
+          // made anew (a respawn or a reconnect): its stains, wounds and
+          // drops go, as for R; a connect's `wounds` and `paint` follow
+          Paint.dropBody(paint, CLONE);
+          Blood.dropBody(blood, CLONE);
+        }
       }
       const set = Voxels.create();
       for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
@@ -700,8 +706,11 @@
     for (const l of Blood.takeLandings(blood)) Paint.land(paint, l);
     const running = new Map();
     for (const v of placed) if (v.shape) running.set(v.id, { world: v.rigid.world, shape: v.shape, half: metres / 2 });
-    const line = Paint.line(Paint.step(paint, dt, running));
-    if (line && net) net.send(line);
+    // nothing is taken from the queue while the socket is closed; a batch
+    // that still fails to go waits again
+    const batch = Paint.step(paint, dt, running, !!net && net.connected());
+    const line = Paint.line(batch);
+    if (line && !net.send(line)) Paint.putBack(paint, batch);
   }
 
   // A body's drawn instances, uploaded, with its paint put back on them.

@@ -21,9 +21,12 @@
 // never sent: it is gone on reload.
 //
 // New and raised spots wait to be sent: `step` hands out at most one batch
-// of MAX_BATCH entries every SEND_S. A voxel removed from a body takes its
-// paint with it; one moved to a new piece (removed from one body, added to
-// a piece within LOOSE_S) keeps it, as the server re-keys it.
+// of MAX_BATCH entries every SEND_S, none while it cannot be sent (they wait,
+// at most MAX_UNSENT, the oldest dropped first; a batch that could not go
+// is put back, `putBack`). A voxel removed from a body takes its paint with
+// it; one moved to a new piece (removed from one body, added to a piece
+// within LOOSE_S) keeps it, as the server re-keys it, and so does a spot of
+// it still waiting to be sent.
 window.Paint = (() => {
   const LEVELS = [0, 0.45, 0.75, 1.0]; // how far toward blood red, by level
   const BLOOD = [107, 8, 10]; // (0.42, 0.03, 0.04) × 255
@@ -32,7 +35,7 @@ window.Paint = (() => {
   const RUN_S = 0.08, WALL_S = 0.2, RUN_CAP = 400, MAX_TICKS = 3;
   const WET = 12; // a landing's wetness: about how many voxels its paint may run
   const POOL_WALK = 32;
-  const MAX_BATCH = 256, SEND_S = 0.1;
+  const MAX_BATCH = 256, SEND_S = 0.1, MAX_UNSENT = 4096;
   const LOOSE_S = 3;
   const BLADE = 100; // the browser's own sword: painted, never sent
   // the 26 neighbours
@@ -67,8 +70,9 @@ window.Paint = (() => {
       bodies: new Map(), // body → Map(voxel key → level + 4 × wetness)
       active: new Map(), // body → Set(voxel key): level ≥ 2 and wet
       tints: new Map(), // body → Set(voxel key) changed since takeTints
+      // both kept in the order they came (so the old ones go first):
       loose: new Map(), // voxel key → { level, at, from }: paint of a voxel just removed
-      added: new Map(), // voxel key → { body, at }: a voxel just added to a piece
+      added: new Map(), // voxel key → { body, at }: a voxel just added to a piece that paint elsewhere may still follow
       floor: new Uint8Array(SIDE * SIDE), walls: new Uint8Array(SIDE * 4 * WALL_UP),
       dirtyFloor: [], dirtyWalls: [], full: true, // full: the textures need a whole upload
       runners: new Set(), // wall texels at level 3
@@ -105,8 +109,28 @@ window.Paint = (() => {
     else unmark(state.active, body, k);
     if (send && body !== BLADE) {
       const v = unkey(k);
-      state.outBody.set(`${body}:${k}`, { body, part: v.part, x: v.x, y: v.y, z: v.z, s: level });
+      enqueue(state, state.outBody, `${body}:${k}`, { body, part: v.part, x: v.x, y: v.y, z: v.z, s: level });
     }
+  }
+
+  // Queues `entry` under `id` in `map` (outBody or outArena), the oldest
+  // waiting entries dropped beyond MAX_UNSENT.
+  function enqueue(state, map, id, entry) {
+    map.set(id, entry);
+    while (state.outBody.size + state.outArena.size > MAX_UNSENT) {
+      const from = state.outBody.size && (map === state.outBody || !state.outArena.size) ? state.outBody : state.outArena;
+      from.delete(from.keys().next().value);
+    }
+  }
+
+  // A waiting spot of voxel `k` on body `from` now belongs to body `to` (its
+  // voxel moved to a new piece), as the server will have it.
+  function rekeyOut(state, from, to, k) {
+    const id = `${from}:${k}`, e = state.outBody.get(id);
+    if (!e) return;
+    state.outBody.delete(id);
+    const had = state.outBody.get(`${to}:${k}`);
+    enqueue(state, state.outBody, `${to}:${k}`, { ...e, body: to, s: Math.max(e.s, had ? had.s : 0) });
   }
 
   // Floor (surface 0) or wall texel index, or −1 outside.
@@ -132,7 +156,7 @@ window.Paint = (() => {
     }
     if (send) {
       const c = cellOf(s, i);
-      state.outArena.set(`${s}:${i}`, { surface: s, u: c.u, v: c.v, s: level });
+      enqueue(state, state.outArena, `${s}:${i}`, { surface: s, u: c.u, v: c.v, s: level });
     }
   }
   const texLevel = (tex, i) => Math.round(tex[i] / STEP);
@@ -196,15 +220,31 @@ window.Paint = (() => {
   const cellKey = (x, y, z, part) => (((part + 1) * 1024 + x + 512) * 1024 + y + 512) * 1024 + z + 512;
 
   // The surface voxel below voxel i (world down by `world`): among its 26
-  // neighbours the lowest, at least `half` lower; −1 if none.
-  function below(sh, world, i, half) {
+  // neighbours at least `half` lower, those within LEVEL_TIE voxel of the
+  // lowest; of them the one horizontally nearest (straight below first), a
+  // tie broken by `random`; −1 if none.
+  const LEVEL_TIE = 0.1, NEAR_TIE = 0.05; // voxels
+  const found = new Int32Array(26);
+  function below(sh, world, i, half, random) {
     const y = world[3 * i + 1], part = sh.perPart ? sh.parts[i] : -1;
-    let best = -1, bestY = y - half;
+    let n = 0, low = Infinity;
     for (const [dx, dy, dz] of AROUND) {
       const j = sh.cells.get(cellKey(sh.at[3 * i] + dx, sh.at[3 * i + 1] + dy, sh.at[3 * i + 2] + dz, part));
       if (j === undefined) continue;
       const wy = world[3 * j + 1];
-      if (wy <= bestY) { best = j; bestY = wy; }
+      if (wy > y - half) continue;
+      found[n++] = j;
+      if (wy < low) low = wy;
+    }
+    if (!n) return -1;
+    const voxel = 2 * half, x = world[3 * i], z = world[3 * i + 2];
+    let best = -1, bestH = Infinity, ties = 0;
+    for (let c = 0; c < n; c++) {
+      const j = found[c];
+      if (world[3 * j + 1] > low + LEVEL_TIE * voxel) continue;
+      const h = Math.hypot(world[3 * j] - x, world[3 * j + 2] - z);
+      if (h < bestH - NEAR_TIE * voxel) { best = j; bestH = h; ties = 1; }
+      else if (h <= bestH + NEAR_TIE * voxel && random() * ++ties < 1) best = j;
     }
     return best;
   }
@@ -228,7 +268,7 @@ window.Paint = (() => {
       if (L < 2 || wet <= 0) { unmark(state.active, body, k); continue; }
       const sh = view.shape, i = sh.index.get(k);
       if (i === undefined || sh.instance[i] < 0) { unmark(state.active, body, k); continue; }
-      const j = below(sh, view.world, i, view.half);
+      const j = below(sh, view.world, i, view.half, state.random);
       const kj = j >= 0 ? sh.keys[j] : -1, pj = j >= 0 ? m.get(kj) : undefined, lb = levelOf(pj);
       const target = Math.min(L, reachOf(wet - 1));
       if (j < 0 || lb >= target) { setBody(state, body, k, L, 0, false); continue; } // dry
@@ -252,9 +292,10 @@ window.Paint = (() => {
   // Moves paint on by `dt` seconds: running on the bodies, wall drips, and
   // the next batch to send. `bodies` is a Map of body id → { world (its
   // voxels placed this frame, flat), shape (from `shape`), half (half a
-  // voxel, metres) }. Returns { body: [...], arena: [...] }, the batch to
-  // send now (both empty when none is due).
-  function step(state, dt, bodies) {
+  // voxel, metres) }; `canSend` false (the socket is closed) takes nothing
+  // from the queue. Returns { body: [...], arena: [...] }, the batch to send
+  // now (both empty when none is due).
+  function step(state, dt, bodies, canSend = true) {
     dt = Math.max(0, Math.min(1, dt));
     state.clock += dt;
     state.sinceSend += dt;
@@ -263,10 +304,10 @@ window.Paint = (() => {
     if (state.runAcc >= RUN_S) state.runAcc = 0;
     state.wallAcc += dt;
     if (state.wallAcc >= WALL_S) { state.wallAcc = 0; wallStep(state); }
-    for (const [k, l] of state.loose) if (state.clock - l.at > LOOSE_S) state.loose.delete(k);
-    for (const [k, a] of state.added) if (state.clock - a.at > LOOSE_S) state.added.delete(k);
+    expire(state.loose, state.clock);
+    expire(state.added, state.clock);
     const out = { body: [], arena: [] };
-    if (state.sinceSend < SEND_S || (!state.outBody.size && !state.outArena.size)) return out;
+    if (!canSend || state.sinceSend < SEND_S || (!state.outBody.size && !state.outArena.size)) return out;
     state.sinceSend = 0;
     for (const [k, e] of state.outBody) {
       if (out.body.length >= MAX_BATCH) break;
@@ -281,6 +322,28 @@ window.Paint = (() => {
     return out;
   }
 
+  // Drops the entries of `map` older than LOOSE_S at `clock`: they are in
+  // the order they came, so it stops at the first young one.
+  function expire(map, clock) {
+    for (const [k, e] of map) {
+      if (clock - e.at <= LOOSE_S) return;
+      map.delete(k);
+    }
+  }
+
+  // A batch from `step` that could not be sent waits again (a newer spot of
+  // the same voxel or cell wins).
+  function putBack(state, batch) {
+    for (const e of batch.body) {
+      const id = `${e.body}:${key(e.part, e.x, e.y, e.z)}`;
+      if (!state.outBody.has(id)) enqueue(state, state.outBody, id, e);
+    }
+    for (const e of batch.arena) {
+      const id = `${e.surface}:${texel(e.surface, e.u, e.v)}`;
+      if (!state.outArena.has(id)) enqueue(state, state.outArena, id, e);
+    }
+  }
+
   // The `paint` line for a batch from `step`, or null for an empty one.
   function line(batch) {
     const m = batch.body.length + batch.arena.length;
@@ -291,8 +354,9 @@ window.Paint = (() => {
     return words.join(" ");
   }
 
-  // Forgets every spot but the blade's (as for a fresh connection).
-  function forgetStored(state) {
+  // Forgets every spot but the blade's (as for a fresh connection); the
+  // spots waiting to be sent too, unless `keepQueue`.
+  function forgetStored(state, keepQueue) {
     for (const body of state.bodies.keys()) {
       if (body === BLADE) continue;
       for (const k of state.bodies.get(body).keys()) mark(state.tints, body, k);
@@ -306,14 +370,17 @@ window.Paint = (() => {
     state.runners.clear();
     state.loose.clear();
     state.added.clear();
+    if (keepQueue) return;
     state.outBody.clear();
     state.outArena.clear();
   }
 
   // The server's stored paint (Net's `paint` entries), replacing what was
   // known (the blade's is kept). Loaded paint is dry and is not sent back.
+  // Spots still waiting to be sent (painted while the socket was closed)
+  // stay queued and are put back on top.
   function load(state, entries) {
-    forgetStored(state);
+    forgetStored(state, true);
     for (const e of entries) {
       const s = Math.max(0, Math.min(3, e.s | 0));
       if (!s) continue;
@@ -325,6 +392,14 @@ window.Paint = (() => {
         const i = texel(e.surface, e.u, e.v);
         if (i >= 0) setTexel(state, e.surface, i, s, false);
       }
+    }
+    for (const e of state.outBody.values()) {
+      const k = key(e.part, e.x, e.y, e.z);
+      if (bodyLevel(state, e.body, k) < e.s) setBody(state, e.body, k, e.s, 0, false);
+    }
+    for (const e of state.outArena.values()) {
+      const i = texel(e.surface, e.u, e.v);
+      if (i >= 0 && texLevel(e.surface === 0 ? state.floor : state.walls, i) < e.s) setTexel(state, e.surface, i, e.s, false);
     }
     state.dirtyFloor.length = state.dirtyWalls.length = 0;
     state.full = true;
@@ -352,8 +427,12 @@ window.Paint = (() => {
     const a = state.added.get(k);
     if (a && a.body !== body && !bodyLevel(state, a.body, k)) {
       setBody(state, a.body, k, levelOf(packed), 0, false);
+      rekeyOut(state, body, a.body, k);
       state.added.delete(k);
-    } else state.loose.set(k, { level: levelOf(packed), at: state.clock, from: body });
+    } else {
+      state.loose.delete(k); // to the end: the newest
+      state.loose.set(k, { level: levelOf(packed), at: state.clock, from: body });
+    }
   }
 
   // A voxel came to `body`: on a piece (FIRST_LOOSE and up), a voxel just
@@ -365,8 +444,16 @@ window.Paint = (() => {
     const l = state.loose.get(k);
     if (l && l.from !== body) {
       if (!bodyLevel(state, body, k)) setBody(state, body, k, l.level, 0, false);
+      rekeyOut(state, l.from, body, k);
       state.loose.delete(k);
-    } else state.added.set(k, { body, at: state.clock });
+      return;
+    }
+    // kept only while paint could still follow: some other body has some there
+    let painted = false;
+    for (const [b, m] of state.bodies) if (b !== body && b !== BLADE && m.has(k)) { painted = true; break; }
+    if (!painted) return;
+    state.added.delete(k);
+    state.added.set(k, { body, at: state.clock });
   }
 
   // A whole body is gone (its set dropped): its paint goes.
@@ -408,7 +495,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, line, load, clear, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    create, land, step, putBack, line, load, clear, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
   };
 })();

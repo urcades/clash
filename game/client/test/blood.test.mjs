@@ -406,3 +406,17 @@ test("eight_hundred_drops_cost_little", () => {
   assert.ok(live / frames >= 700, String(live / frames));
   assert.ok(per < 5, `${per} ms`);
 });
+
+test("a_body_made_anew_loses_its_wounds_drops_and_landings", () => {
+  const state = Blood.create({ seed: 1 });
+  Blood.wounds(state, new Map(), 0);
+  Blood.wounds(state, new Map([["2:1", wound()], ["1:1", wound({ body: 1 })]]), 0);
+  run(state, 0.2, fixed([0, 1.5, 0], [0, 0, 1]), () => null);
+  state.landings.push({ kind: "body", body: 2, part: 1, x: 0, y: 0, z: 0 }, { kind: "floor", surface: 0, u: 0, v: 0 });
+  const from = () => Array.from(state.from.subarray(0, Blood.drops(state).count));
+  assert.ok(from().includes(1) && from().includes(2));
+  Blood.dropBody(state, 2);
+  assert.deepEqual([...state.wounds.keys()], ["1:1"]);
+  assert.ok(from().length > 0 && from().every((b) => b === 1), "only the other body's drops fly on");
+  assert.deepEqual(state.landings.map((l) => l.kind), ["floor"]);
+});

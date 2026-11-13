@@ -122,6 +122,15 @@ window.Blood = (() => {
     state.landings.length = 0;
   }
 
+  // Body `body`'s wounds, the drops in the air that came from it and its
+  // landings not yet painted, gone (it was made anew).
+  function dropBody(state, body) {
+    for (const [key, rec] of state.wounds) if (rec.w.body === body) state.wounds.delete(key);
+    for (let i = state.count - 1; i >= 0; i--) if (state.from[i] === body) remove(state, i);
+    if (state.next >= state.count) state.next = 0;
+    state.landings = state.landings.filter((l) => l.body !== body);
+  }
+
   // How old (ms) wound `key` is at `nowMs`: Infinity if it was there at
   // connect, null if there is no such wound.
   function ageOf(state, key, nowMs) {
@@ -417,6 +426,6 @@ window.Blood = (() => {
   }
 
   return {
-    placeWound, knobs, create, rate, wounds, disconnected, clear, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
+    placeWound, knobs, create, rate, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
   };
 })();

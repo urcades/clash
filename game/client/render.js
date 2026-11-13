@@ -483,7 +483,9 @@ void main() {
 
   // The texel rows to upload for `cells` (indices into a `width`-wide
   // texture): one box when it is not much more than the cells, else a
-  // span per row. Each is { x, y, w, h }.
+  // span per row, or the band of rows they span as one box when that would
+  // be more than MAX_ROW_SPANS calls. Each is { x, y, w, h }.
+  const MAX_ROW_SPANS = 32;
   function paintSpans(cells, width) {
     if (!cells.length) return [];
     let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
@@ -499,6 +501,7 @@ void main() {
       if (!s) rows.set(y, [x, x]);
       else { if (x < s[0]) s[0] = x; if (x > s[1]) s[1] = x; }
     }
+    if (rows.size > MAX_ROW_SPANS) return [{ x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }]; // one call, not one a row
     return Array.from(rows, ([y, [a, b]]) => ({ x: a, y, w: b - a + 1, h: 1 }));
   }
 

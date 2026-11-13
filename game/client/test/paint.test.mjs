@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["voxels.js", "paint.js"]);
-const { Paint, Voxels } = window;
+load(["voxels.js", "paint.js", "render.js"]);
+const { Paint, Voxels, Render } = window;
 
 const floor = (u, v) => ({ kind: "floor", surface: 0, u, v });
 const body = (b, part, x, y, z) => ({ kind: "body", body: b, part, x, y, z });
@@ -136,7 +136,7 @@ test("batches_are_at_most_256_and_ten_a_second", () => {
 
 test("load_then_clear", () => {
   const s = Paint.create();
-  Paint.land(s, floor(9, 9)); // forgotten by a load
+  Paint.land(s, floor(9, 9)); // not sent yet (the socket was closed): kept through a load
   Paint.paintBlade(s, [Paint.key(0, 0, 5, 0)]);
   Paint.load(s, [
     { kind: "body", body: 1000, part: 7, x: 1, y: -2, z: 3, s: 2 },
@@ -146,9 +146,10 @@ test("load_then_clear", () => {
   assert.equal(Paint.bodyLevel(s, 1000, Paint.key(7, 1, -2, 3)), 2);
   assert.equal(Paint.arenaLevel(s, 0, -600, 599), 3);
   assert.equal(Paint.arenaLevel(s, 4, 10, 0), 1);
-  assert.equal(Paint.arenaLevel(s, 0, 9, 9), 0);
+  assert.equal(Paint.arenaLevel(s, 0, 9, 9), 1);
   assert.equal(Paint.bodyLevel(s, Paint.BLADE, Paint.key(0, 0, 5, 0)), 3, "a reload of paint keeps the blade's");
-  assert.equal(run(s, 1).length, 0, "loaded paint is not sent back");
+  const sent = run(s, 1).flatMap((b) => [...b.body, ...b.arena]);
+  assert.deepEqual(sent, [{ surface: 0, u: 9, v: 9, s: 1 }], "loaded paint is not sent back; what waited is");
   assert.ok(Paint.takeTexels(s).full);
   Paint.takeTints(s);
   Paint.clear(s);
@@ -211,4 +212,113 @@ test("skin_near_a_cut_is_discoloured_and_far_skin_is_not", () => {
   assert.deepEqual(colourAt(cut, 1, 3, 0, 2), d1);
   // the cut face itself shows its tissue, not tinted
   assert.deepEqual(colourAt(cut, 1, 1, 2, 2), Voxels.COLORS[2]);
+});
+
+// A slab of voxels 20 wide (x), 100 high (y) and 3 thick (z), part 0,
+// standing on the floor turned `tilt` radians about the world z axis (its
+// cell x then rises with y). Only its surface is drawn.
+function slab(tilt) {
+  const voxels = [], vox = 0.025;
+  for (let z = 0; z < 3; z++) for (let y = 0; y < 100; y++) for (let x = 0; x < 20; x++) voxels.push({ part: 0, x, y, z });
+  const instance = Int32Array.from(voxels.map((v, i) => (v.z === 1 && v.x > 0 && v.x < 19 && v.y > 0 && v.y < 99 ? -1 : i)));
+  const world = new Float32Array(3 * voxels.length), c = Math.cos(tilt), s = Math.sin(tilt);
+  voxels.forEach((v, i) => {
+    world[3 * i] = (v.x * c - v.y * s) * vox;
+    world[3 * i + 1] = 0.5 + (v.x * s + v.y * c) * vox;
+    world[3 * i + 2] = v.z * vox;
+  });
+  return { voxels, shape: Paint.shape(voxels, instance, [[0, 0, 0]]), world, half: vox / 2 };
+}
+// The painted voxels of body 2 on the slab's z = 2 face, as [x, y].
+const face = (s) => Array.from(Paint.bodyPaint(s, 2).keys()).map(Paint.unkey).filter((v) => v.z === 2).map((v) => [v.x, v.y]);
+
+test("a_streak_on_an_upright_face_runs_straight_down", () => {
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const s = Paint.create({ seed }), sl = slab(0);
+    const bodies = new Map([[2, { world: sl.world, shape: sl.shape, half: sl.half }]]);
+    // blood keeps landing on one voxel for a while
+    for (let t = 0; t < 40; t++) {
+      Paint.land(s, body(2, 0, 5, 90, 2));
+      run(s, 0.1, bodies);
+    }
+    run(s, 3, bodies);
+    const painted = face(s);
+    const low = Math.min(...painted.map((p) => p[1]));
+    assert.ok(low <= 82, `seed ${seed}: it ran (${low})`);
+    for (const [x, y] of painted) assert.ok(Math.abs(x - 5) <= 1, `seed ${seed}: (${x}, ${y}) strays from column 5`);
+  }
+});
+
+test("a_streak_on_a_tilted_face_drifts_to_the_low_side", () => {
+  const s = Paint.create({ seed: 3 }), sl = slab((30 * Math.PI) / 180);
+  const bodies = new Map([[2, { world: sl.world, shape: sl.shape, half: sl.half }]]);
+  for (let t = 0; t < 40; t++) {
+    Paint.land(s, body(2, 0, 12, 90, 2));
+    run(s, 0.1, bodies);
+  }
+  run(s, 3, bodies);
+  const painted = face(s);
+  const lowest = painted.reduce((a, b) => (b[1] < a[1] ? b : a));
+  assert.ok(lowest[0] <= 12 - 4, `it drifts toward low x: ${JSON.stringify(painted)}`);
+});
+
+test("nothing_is_taken_while_it_cannot_be_sent", () => {
+  const s = Paint.create();
+  Paint.land(s, floor(1, 1));
+  Paint.land(s, body(2, 3, 0, 0, 0));
+  for (let i = 0; i < 60; i++) {
+    const b = Paint.step(s, 1 / 60, new Map(), false);
+    assert.equal(b.body.length + b.arena.length, 0);
+  }
+  // sent once it can be
+  const b = Paint.step(s, 1 / 60, new Map(), true);
+  assert.equal(b.body.length + b.arena.length, 2);
+  // a batch that did not go waits again, behind nothing newer of its own
+  Paint.putBack(s, b);
+  Paint.land(s, body(2, 3, 0, 0, 0)); // raised to 2 meanwhile
+  const again = run(s, 0.5).flatMap((x) => [...x.body, ...x.arena]);
+  assert.equal(again.length, 2);
+  assert.equal(again.find((e) => e.body === 2).s, 2);
+  // the queue is bounded, the oldest dropped
+  const big = Paint.create();
+  for (let u = 0; u < 5000; u++) Paint.land(big, floor(u % 1000 - 500, Math.floor(u / 1000)));
+  const all = [];
+  for (let i = 0; i < 200; i++) { const x = Paint.step(big, 0.1, new Map()); all.push(...x.arena); }
+  assert.equal(all.length, 4096);
+  assert.ok(!all.some((e) => e.v === 0 && e.u < -500 + 904), "the oldest went");
+});
+
+test("a_waiting_spot_follows_its_voxel_to_a_piece", () => {
+  // landed (waiting to be sent), then the voxel moves to piece 1000: the
+  // server must hear of it on the piece
+  for (const order of ["removed first", "added first"]) {
+    const s = Paint.create();
+    Paint.land(s, body(2, 9, 1, 2, 3));
+    if (order === "removed first") { Paint.removed(s, 2, 9, 1, 2, 3); Paint.added(s, 1000, 9, 1, 2, 3); }
+    else { Paint.added(s, 1000, 9, 1, 2, 3); Paint.removed(s, 2, 9, 1, 2, 3); }
+    const sent = run(s, 0.5).flatMap((x) => x.body);
+    assert.deepEqual(sent, [{ body: 1000, part: 9, x: 1, y: 2, z: 3, s: 1 }], order);
+  }
+  // a piece's unpainted voxels are not kept waiting for paint that cannot come
+  const s = Paint.create();
+  for (let x = 0; x < 50; x++) Paint.added(s, 1000, 4, x, 0, 0);
+  assert.equal(s.added.size, 0);
+  Paint.land(s, body(2, 4, 7, 0, 0));
+  Paint.added(s, 1001, 4, 7, 0, 0);
+  assert.equal(s.added.size, 1);
+});
+
+test("many_scattered_rows_upload_as_one_band", () => {
+  const W = 1200, cells = [];
+  for (let y = 0; y < 40; y++) cells.push(y * 7 * W + ((y * 13) % 1000)); // 40 rows far apart, far from a box
+  const few = Render.paintSpans(cells.slice(0, 10), W);
+  assert.equal(few.length, 10); // a span a row
+  assert.ok(few.every((s) => s.h === 1));
+  const many = Render.paintSpans(cells, W);
+  assert.equal(many.length, 1); // over 32 rows: one band
+  const [b] = many;
+  for (const i of cells) {
+    const x = i % W, y = (i - x) / W;
+    assert.ok(x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h, `cell ${x},${y} inside the band`);
+  }
 });

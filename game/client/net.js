@@ -192,7 +192,7 @@ window.Net = (() => {
   // Opens `url`, hands each decoded message to `handlers[type]`, calls
   // `handlers.close()` (if given) when the socket closes, and reconnects a
   // second later. `send` drops text while disconnected, and returns whether
-  // it went.
+  // it went; `connected()` says whether it would.
   function connect(url, handlers) {
     let socket = null;
     const open = () => {
@@ -215,6 +215,7 @@ window.Net = (() => {
         socket.send(text);
         return true;
       },
+      connected: () => !!socket && socket.readyState === 1,
     };
   }
 
