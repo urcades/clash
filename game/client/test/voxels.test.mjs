@@ -397,3 +397,52 @@ test("a_joint_face_with_no_neighbour_shows_tissue", () => {
   assert.ok(joint >= 0 && isCap(r, joint));
   assert.deepEqual(colourOf(r, joint), SKIN);
 });
+
+// A skin plane 11 × 11 over muscle 5 deep (so no cut face is within the sore
+// reach of its middle); `eye` ([tissue, state]) replaces the skin voxel at
+// (5, 0, 5), or leaves a hole when null.
+const eyePlane = (eye) => {
+  const set = Voxels.create();
+  for (let x = 0; x < 11; x++) for (let z = 0; z < 11; z++) {
+    for (let y = -5; y < 0; y++) Voxels.put(set, 0, x, y, z, 2, 0);
+    if (x === 5 && z === 5) { if (eye) Voxels.put(set, 0, x, 0, z, eye[0], eye[1]); } else Voxels.put(set, 0, x, 0, z, 0, 0);
+  }
+  return Voxels.exposed(set, [[0, 0, 0]], null);
+};
+const rgbAt = (r, x, y, z) => {
+  for (let i = 0; i < r.count; i++) {
+    if (r.positions[3 * i] === x && r.positions[3 * i + 1] === y && r.positions[3 * i + 2] === z) return [...r.colors.slice(3 * i, 3 * i + 3)];
+  }
+  return null;
+};
+
+test("an intact eye on the surface does not redden the skin round it", () => {
+  for (const t of [Voxels.EYE_LEFT, Voxels.EYE_RIGHT]) {
+    const r = eyePlane([t, 0]);
+    for (const x of [4, 6]) assert.deepEqual(rgbAt(r, x, 0, 5), Voxels.COLORS[0]);
+  }
+});
+
+test("a removed eye does", () => {
+  const r = eyePlane(null);
+  const near = rgbAt(r, 4, 0, 5);
+  assert.ok(near[1] < Voxels.COLORS[0][1], `skin beside the hole ${near} is sore`);
+});
+
+test("a crushed eye is a wound like any other", () => {
+  const r = eyePlane([Voxels.EYE_LEFT, 1]);
+  assert.ok(rgbAt(r, 4, 0, 5)[1] < Voxels.COLORS[0][1]);
+});
+
+test("eyes have their own colour", () => {
+  assert.ok(Voxels.isEye(10) && Voxels.isEye(11) && !Voxels.isEye(0) && !Voxels.isEye(9));
+  const r = eyePlane([Voxels.EYE_LEFT, 0]);
+  const c = rgbAt(r, 5, 0, 5);
+  assert.deepEqual(c, Voxels.COLORS[Voxels.EYE_LEFT]);
+  assert.notDeepEqual(c, Voxels.COLORS[0]);
+  assert.ok(Math.max(...c) < 40 && c[0] > c[2]);
+  // every exposed face is that colour: a lone eye voxel shows nothing else
+  const set = Voxels.create();
+  Voxels.put(set, 0, 0, 0, 0, Voxels.EYE_RIGHT, 0);
+  assert.deepEqual(rgbAt(Voxels.exposed(set), 0, 0, 0), Voxels.COLORS[Voxels.EYE_RIGHT]);
+});

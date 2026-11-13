@@ -2,12 +2,16 @@
 // coordinates, and the filter that keeps only those a camera could see, with
 // a smooth normal and an ambient-occlusion value for each.
 window.Voxels = (() => {
-  // Tissue index (0 Skin ... 9 Armor) to [r, g, b].
+  // Tissue index (0 Skin ... 11 EyeRight) to [r, g, b]. An eye is near-black
+  // with a warm tint, on every face.
   const COLORS = [
     [222, 184, 150], [240, 220, 130], [170, 50, 50], [240, 238, 225], [250, 230, 60],
     [200, 170, 215], [120, 10, 20], [220, 130, 140], [150, 100, 70], [140, 145, 155],
+    [23, 18, 15], [23, 18, 15],
   ];
   const SKIN = 0, CRUSHED = 1;
+  const EYE_LEFT = 10, EYE_RIGHT = 11;
+  const isEye = (tissue) => tissue === EYE_LEFT || tissue === EYE_RIGHT;
   const NEIGHBOURS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   const REACH = 2; // smooth normals and AO look at the 5×5×5 cells around a voxel
   const CAP_REACH = 3; // caps further than this (Chebyshev) from the surface are skipped
@@ -301,12 +305,13 @@ window.Voxels = (() => {
   }
 
   // Per grid cell, its Chebyshev distance (1..3, 0 for none or further) to
-  // the nearest cut face: a non-skin voxel with an open face (in body space
+  // the nearest cut face: a non-skin voxel with an open face, but not an
+  // intact eye, which sits on the surface by design (in body space
   // an intact body's surface is all skin, so only removals make one). Null
   // when there is no cut. A breadth-first walk over the 26 neighbours.
   function soreness(group, open, cell, size, sx, sy) {
     const seeds = [];
-    for (let i = 0; i < group.length; i++) if (open[i] && group[i].tissue !== SKIN && !group[i].rgb) seeds.push(cell[i]);
+    for (let i = 0; i < group.length; i++) if (open[i] && group[i].tissue !== SKIN && !group[i].rgb && !(isEye(group[i].tissue) && group[i].state !== CRUSHED)) seeds.push(cell[i]);
     if (!seeds.length) return null;
     const dist = new Uint8Array(size), steps = [];
     for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (x || y || z) steps.push(x + sx * (y + sy * z));
@@ -390,5 +395,5 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { create, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE };
+  return { create, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();
