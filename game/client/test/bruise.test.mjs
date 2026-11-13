@@ -140,6 +140,12 @@ test("three_looks_are_distinct", () => {
   for (const [what, [red, , blue]] of [["blood", Paint.tint(Voxels.COLORS[SKIN], 3)], ["blood colour", Paint.BLOOD], ["sore", Voxels.SORE]]) {
     assert.ok(blue <= red * 0.3, `${what}: blue ${blue} red ${red}`);
   }
+  // a level-1 bruise on skin is at least 40 from every sore tint on skin
+  const l1 = mix(Voxels.COLORS[SKIN], Voxels.BRUISE[0], Voxels.BRUISE_MIX[0]);
+  for (const f of [0.6, 0.4, 0.2, 1]) {
+    const sore = mix(Voxels.COLORS[SKIN], Voxels.SORE, f), d = Math.hypot(l1[0] - sore[0], l1[1] - sore[1], l1[2] - sore[2]);
+    assert.ok(d >= 40, `level 1 ${l1} is ${d.toFixed(1)} from the sore tint ${sore}`);
+  }
   // and the sore red as drawn: skin beside a cut face, mixed most at distance 1
   const cut = Voxels.create();
   for (let x = 0; x < 3; x++) {

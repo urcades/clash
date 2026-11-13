@@ -17,8 +17,9 @@ window.Voxels = (() => {
   const SORE = [115, 26, 26], SORE_MIX = [0.6, 0.4, 0.2];
   // A bruise (the `mark` of an intact Skin or Fat voxel, 1..3): its colour
   // mixed toward BRUISE[level − 1] by BRUISE_MIX[level − 1]. Blue-purple, so
-  // it is never read as blood paint or the sore red near a cut.
-  const BRUISE = [[150, 60, 70], [95, 40, 85], [45, 25, 55]], BRUISE_MIX = [0.5, 0.7, 0.85];
+  // it is never read as blood paint or the sore red near a cut (level 1, a
+  // cool reddening, stays at least 40 away from every sore tint).
+  const BRUISE = [[120, 80, 140], [95, 40, 85], [45, 25, 55]], BRUISE_MIX = [0.5, 0.7, 0.85];
   const FAT = 1;
   // Dents, in sixteenths of a voxel along the instance's `pushes`: a crushed
   // voxel along its dent direction (its `mark`, see dentStep), intact skin

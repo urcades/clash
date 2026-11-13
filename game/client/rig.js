@@ -239,6 +239,9 @@ window.Rig = (() => {
   const BREAK_EASE = 0.2; // s
   const HANG_G = 9.81, HANG_LEN = 0.3, HANG_DAMP = 0.5; // m/s², m (pendulum length), damping ratio
   const HANG_W0 = Math.sqrt(HANG_G / HANG_LEN);
+  // A broken limb always shows its break: the far part bent this far
+  // (radians) about the owner's x axis, on top of how it hangs.
+  const KINK = (25 * Math.PI) / 180;
   const HANG_KICK = 3; // rad/s: how fast the far part starts to fall when the bone gives
   const HANG_STEP = 0.01, HANG_DT = 0.1, HANG_ACCEL = 40; // s (substep), s (longest frame), m/s² (hinge acceleration felt)
 
@@ -286,16 +289,23 @@ window.Rig = (() => {
       if (want.length >= BREAK_BONES) break;
       const owner = ownerOf(rig, b.part, b.segment);
       if (owner < 0 || !Number.isInteger(b.y) || want.some((w) => w.part === b.part && w.segment === b.segment)) continue;
-      want.push({ part: b.part, segment: b.segment, y: b.y, owner, sx: 0, sz: 0, count: 0 });
+      want.push({ part: b.part, segment: b.segment, y: b.y, owner, sx: 0, sz: 0, count: 0, dz: 0 });
     }
     if (!want.length) return out;
     const list = Array.from(voxels), origin = rest(rig);
     for (const v of list) {
-      for (const w of want) if (v.part === w.part && v.y === w.y) { w.sx += v.x; w.sz += v.z; w.count++; }
+      for (const w of want) {
+        if (v.part !== w.part || v.y !== w.y) continue;
+        w.sx += v.x; w.sz += v.z; w.count++;
+        // the blow's way through the break row: its crushed voxels' dents
+        const dent = v.state === 1 && v.mark >= 1 && v.mark <= 26 ? (v.mark <= 13 ? v.mark - 1 : v.mark) : -1;
+        if (dent >= 0) w.dz += Math.floor(dent / 9) - 1;
+      }
     }
     const at = new Map(rig.order.map((b, i) => [b, i]));
     want.forEach((w, k) => {
-      const key = `${w.part}:${w.segment}:${w.y}`, old = kept.get(key);
+      // (a later blow that moves the row keeps the swing: no second fall)
+      const key = `${w.part}:${w.segment}`, old = kept.get(key);
       const kids = [];
       for (let b = 0; b < n; b++) {
         for (let p = rig.bones[b].parent; p !== null; p = rig.bones[p].parent) if (p === w.owner) { kids.push(b); break; }
@@ -312,11 +322,14 @@ window.Rig = (() => {
         reach = Math.max(reach, Math.hypot(origin[o] + v.x * m - hx, origin[o + 1] + v.y * m - hy, origin[o + 2] + v.z * m - hz));
       }
       reach += (m * Math.sqrt(3)) / 2;
+      // the kink bends the far part toward where the blow came from (against
+      // its dents, along the owner's z), forward when that is not known
+      const kink = (w.dz > 0 ? 1 : -1) * KINK;
       out.push({
-        key, part: w.part, segment: w.segment, y: w.y, owner: w.owner, bone: n + k, h, reach, kids: Int16Array.from(kids),
+        key, part: w.part, segment: w.segment, y: w.y, owner: w.owner, bone: n + k, h, reach, kink, kids: Int16Array.from(kids),
         swing: old ? old.swing : {
           fresh: true, age: 0, d: new Float64Array(3), w: new Float64Array(3), p: new Float64Array(3), v: new Float64Array(3),
-          a: new Float64Array(3), R: new Float64Array(9),
+          a: new Float64Array(3), R: new Float64Array(9), H: new Float64Array(3), axis: new Float64Array([1, 0, 0]),
         },
       });
     });
@@ -388,10 +401,39 @@ window.Rig = (() => {
       m[j + 2] = R[6] * x + R[7] * y + R[8] * z + (t ? H[2] : 0);
     }
   }
+  // The turn by `angle` about unit axis u, into R (row-major 3×3).
+  function turnAbout3(u, angle, R) {
+    const c = Math.cos(angle), s = Math.sin(angle), t = 1 - c, [x, y, z] = u;
+    R[0] = t * x * x + c; R[1] = t * x * y - s * z; R[2] = t * x * z + s * y;
+    R[3] = t * x * y + s * z; R[4] = t * y * y + c; R[5] = t * y * z - s * x;
+    R[6] = t * x * z - s * y; R[7] = t * y * z + s * x; R[8] = t * z * z + c;
+  }
   // The shortest turn taking unit a to unit b, into R (row-major 3×3).
-  function turnBetween(a, b, R) {
+  // `axis` (optional, kept between calls) keeps it continuous: within about
+  // 3° of half a turn, where the shortest turn's axis swings wildly, it
+  // turns about the last axis instead.
+  const tbU = new Float64Array(3);
+  function turnBetween(a, b, R, axis) {
     const vx = a[1] * b[2] - a[2] * b[1], vy = a[2] * b[0] - a[0] * b[2], vz = a[0] * b[1] - a[1] * b[0];
     const c = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const sv = Math.hypot(vx, vy, vz);
+    if (axis) {
+      if (c < 0 && sv < 0.05) {
+        // the last axis, made square to a: turn a toward b about it
+        const ad = axis[0] * a[0] + axis[1] * a[1] + axis[2] * a[2];
+        let ux = axis[0] - ad * a[0], uy = axis[1] - ad * a[1], uz = axis[2] - ad * a[2];
+        const ul = Math.hypot(ux, uy, uz);
+        if (ul > 1e-3) {
+          ux /= ul; uy /= ul; uz /= ul;
+          const cx = uy * a[2] - uz * a[1], cy = uz * a[0] - ux * a[2], cz = ux * a[1] - uy * a[0]; // u × a
+          tbU[0] = ux; tbU[1] = uy; tbU[2] = uz;
+          turnAbout3(tbU, Math.atan2(b[0] * cx + b[1] * cy + b[2] * cz, c), R);
+          return;
+        }
+      } else if (sv > 1e-3) {
+        axis[0] = vx / sv; axis[1] = vy / sv; axis[2] = vz / sv;
+      }
+    }
     if (c < -0.999999) {
       // half a turn, about an axis across a
       let ux = 0, uy = -a[2], uz = a[1];
@@ -425,11 +467,20 @@ window.Rig = (() => {
   }
 
   const hangA = new Float64Array(3), hangB = new Float64Array(3), hangH = new Float64Array(3);
+  // kinkM = R · (the turn by `angle` about x); farA = kinkM · a.
+  function kinkAt(R, x, angle, a) {
+    turnAbout3(x, angle, kinkR);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) kinkM[3 * i + j] = R[3 * i] * kinkR[j] + R[3 * i + 1] * kinkR[3 + j] + R[3 * i + 2] * kinkR[6 + j];
+    for (let i = 0; i < 3; i++) farA[i] = kinkM[3 * i] * a[0] + kinkM[3 * i + 1] * a[1] + kinkM[3 * i + 2] * a[2];
+  }
+
   // Hangs the hinges `hs` on `bones` (Rig.matrices' world matrices, room for
   // the break bones after the rig's), `dt` seconds on: each break bone's
   // matrix is written, and every bone hanging from its owner turned with
   // it, in place. Allocates nothing.
+  const kinkR = new Float64Array(9), kinkM = new Float64Array(9), kinkX = new Float64Array(3), farA = new Float64Array(3);
   function hinge(rig, hs, bones, dt) {
+    const stalled = dt > HANG_DT; // a long pause: the hinge's motion over it is not felt
     dt = dt > 0 ? Math.min(dt, HANG_DT) : 0;
     for (const h of hs) {
       const o = 16 * h.owner, s = h.swing, d = s.d, w = s.w;
@@ -456,6 +507,10 @@ window.Rig = (() => {
         if (tl < 1e-3) { tx = 1; ty = tz = 0; } else { tx /= tl; ty /= tl; tz /= tl; }
         if (d[1] > -0.999) { w[0] = HANG_KICK * tx; w[1] = HANG_KICK * ty; w[2] = HANG_KICK * tz; }
       } else if (dt > 0) {
+        if (stalled) {
+          s.p.set(H);
+          s.v.fill(0);
+        }
         // the hinge's acceleration (felt as a pull the other way), held to a limit
         let ax = 0, ay = 0, az = 0;
         for (let r = 0; r < 3; r++) {
@@ -488,7 +543,20 @@ window.Rig = (() => {
       for (let r = 0; r < 3; r++) b[r] = a0[r] * (1 - e) + d[r] * e;
       const bl = Math.hypot(b[0], b[1], b[2]);
       if (bl > 1e-9) { b[0] /= bl; b[1] /= bl; b[2] /= bl; } else b.set(d);
-      turnBetween(a0, b, s.R);
+      turnBetween(a0, b, s.R, s.axis);
+      // the kink, about the owner's own x axis (eased in with the rest),
+      // taken back toward none as far as the floor needs
+      const ox = Math.hypot(bones[o], bones[o + 1], bones[o + 2]) || 1;
+      kinkX[0] = bones[o] / ox; kinkX[1] = bones[o + 1] / ox; kinkX[2] = bones[o + 2] / ox;
+      const lowest = h.reach > 0 ? -H[1] / h.reach : -1;
+      let kink = h.kink * e;
+      for (let tries = 0; tries < 6; tries++) {
+        kinkAt(s.R, kinkX, kink, a0);
+        if (farA[1] >= lowest - 1e-9 || kink === 0) break;
+        kink = tries === 4 ? 0 : kink / 2;
+      }
+      s.R.set(kinkM);
+      s.H.set(H);
       const q = 16 * h.bone;
       bones.copyWithin(q, o, o + 16);
       turnAbout(bones, q, s.R, H);
@@ -497,8 +565,57 @@ window.Rig = (() => {
     return bones;
   }
 
+  // A piece cut from a hanging limb leaves from where the limb was drawn:
+  // `at` (a piece's transform, Pieces': metres x y z then a unit quaternion
+  // x y z w, applied after its frozen, unbroken pose) turned, in place, by
+  // the hinges of `hs` (as last hung) that carry more than half of its
+  // `voxels` ({ part, y }), outermost first. Returns `at`.
+  function carry(rig, hs, voxels, at) {
+    const list = Array.from(voxels);
+    if (!list.length) return at;
+    for (const h of hs) {
+      if (h.swing.fresh) continue;
+      const parts = new Set(Array.from(h.kids).filter((b) => b < rig.parts.length));
+      let n = 0;
+      for (const v of list) if (parts.has(v.part) || (v.part === h.part && v.y <= h.y)) n++;
+      if (2 * n <= list.length) continue;
+      const R = h.swing.R, H = h.swing.H;
+      const x = at[0] - H[0], y = at[1] - H[1], z = at[2] - H[2];
+      at[0] = R[0] * x + R[1] * y + R[2] * z + H[0];
+      at[1] = R[3] * x + R[4] * y + R[5] * z + H[1];
+      at[2] = R[6] * x + R[7] * y + R[8] * z + H[2];
+      const q = quatOf(R), [bx, by, bz, bw] = at.slice(3, 7);
+      at[3] = q[3] * bx + q[0] * bw + q[1] * bz - q[2] * by;
+      at[4] = q[3] * by + q[1] * bw + q[2] * bx - q[0] * bz;
+      at[5] = q[3] * bz + q[2] * bw + q[0] * by - q[1] * bx;
+      at[6] = q[3] * bw - q[0] * bx - q[1] * by - q[2] * bz;
+      const l = Math.hypot(at[3], at[4], at[5], at[6]) || 1;
+      for (let k = 3; k < 7; k++) at[k] /= l;
+    }
+    return at;
+  }
+  // The unit quaternion [x, y, z, w] of the row-major 3×3 turn R.
+  function quatOf(R) {
+    const t = R[0] + R[4] + R[8];
+    let q;
+    if (t > 0) {
+      const s = 2 * Math.sqrt(1 + t);
+      q = [(R[7] - R[5]) / s, (R[2] - R[6]) / s, (R[3] - R[1]) / s, s / 4];
+    } else if (R[0] > R[4] && R[0] > R[8]) {
+      const s = 2 * Math.sqrt(1 + R[0] - R[4] - R[8]);
+      q = [s / 4, (R[1] + R[3]) / s, (R[2] + R[6]) / s, (R[7] - R[5]) / s];
+    } else if (R[4] > R[8]) {
+      const s = 2 * Math.sqrt(1 + R[4] - R[0] - R[8]);
+      q = [(R[1] + R[3]) / s, s / 4, (R[5] + R[7]) / s, (R[2] - R[6]) / s];
+    } else {
+      const s = 2 * Math.sqrt(1 + R[8] - R[0] - R[4]);
+      q = [(R[2] + R[6]) / s, (R[5] + R[7]) / s, s / 4, (R[3] - R[1]) / s];
+    }
+    return q;
+  }
+
   return {
-    build, zero, clamp, matrices, pose, rest, skin,
+    build, zero, clamp, matrices, pose, rest, skin, carry,
     BREAK_BONES, breaksOf, breakage, setBreaks, clearBreaks, hinges, breakSkin, breakRest, hinge,
   };
 })();

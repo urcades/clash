@@ -1274,6 +1274,8 @@
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           const exposed = Voxels.exposed(set, origins, bodySkin);
           if (hs) {
+            // (the hinges before: a piece just cut from a hanging limb leaves from where it hung)
+            if (hs !== cloneBreak.hinges) cloneBreak.was = cloneBreak.hinges;
             cloneBreak.hinges = hs;
             cloneBreak.stale = false;
             cloneSkin = bodySkin;
@@ -1445,6 +1447,15 @@
         if (!sets.has(piece.id)) continue; // a piece waits for its own voxels
         const v = cuttable.get(piece.id);
         if (v && piece.shapeOf !== v.rigid) {
+          // cut from the clone's hanging limb: it starts where that hung,
+          // not where the unbroken pose the server froze would put it
+          if (!piece.loaded && !piece.sim && !piece.carried && piece.origin === CLONE) {
+            piece.carried = true;
+            const now = cloneBreak.hinges, was = (cloneBreak.was || []).filter((h) => !now.some((c) => c.key === h.key));
+            const before = piece.at.join();
+            Rig.carry(rig, was.concat(now), v.voxels, piece.at);
+            if (piece.at.join() !== before) piece.placedHere = true; // (the server's copy is the unbroken one)
+          }
           // new voxels: its shape, from where they are under the frozen pose
           piece.shapeOf = v.rigid;
           Pieces.setShape(piece, Cut.place(v.rigid, Pieces.frozenBones(rig, piece)).slice(), metres / 2);

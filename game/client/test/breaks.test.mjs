@@ -49,6 +49,16 @@ const worldOf = (bones, b, p) => [0, 1, 2].map((r) => bones[16 * b + r] * p[0] +
 const near = (a, b, eps, what) => a.forEach((x, i) => assert.ok(Math.abs(x - b[i]) < eps, `${what}: ${a} vs ${b}`));
 // The angle (degrees) between bone b's −y axis and straight down.
 const fromDown = (bones, b) => (Math.acos(Math.max(-1, Math.min(1, bones[16 * b + 5]))) * 180) / Math.PI;
+// How far hinge h's pendulum (the way it hangs, before its kink) is from
+// straight down, degrees.
+const swingFromDown = (h) => (Math.acos(Math.max(-1, Math.min(1, -h.swing.d[1]))) * 180) / Math.PI;
+// Hanging, settled: the pendulum down, the far part bent by its 25° kink.
+function hangs(bones, b, h, what) {
+  assert.ok(swingFromDown(h) < 20, `${what}: it hangs ${swingFromDown(h).toFixed(1)}° from down`);
+  const o = 16 * b, d = h.swing.d;
+  const off = (Math.acos(Math.max(-1, Math.min(1, -(bones[o + 4] * d[0] + bones[o + 5] * d[1] + bones[o + 6] * d[2])))) * 180) / Math.PI;
+  assert.ok(Math.abs(off - 25) < 3, `${what}: the far part ${off.toFixed(1)}° off the way it hangs (its 25° kink)`);
+}
 
 // Runs the hinges for `seconds` at 60 Hz with the body held in pose `a`
 // (recomputed each frame, as main.js does); the last matrices.
@@ -109,7 +119,7 @@ test("the_far_side_hangs_down_whatever_the_pose", () => {
     for (const part of [UPPER, FOREARM]) {
       const hs = hingesOf([brk(part, 0, part === UPPER ? -7 : -6)]);
       const bones = swing(hs, a, 1, root);
-      assert.ok(fromDown(bones, NB) < 20, `${what}, part ${part}: ${fromDown(bones, NB).toFixed(1)}° from down after 1 s`);
+      hangs(bones, NB, hs[0], `${what}, part ${part}, after 1 s`);
       assert.ok(bones.every(Number.isFinite));
     }
   }
@@ -129,7 +139,7 @@ test("the_far_side_hangs_down_whatever_the_pose", () => {
     bones = Rig.matrices(rig, { pos: [i * i * 0.004, 0, 0], yaw: 0.3 }, a, bones || new Float32Array(16 * ALL));
     Rig.hinge(rig, settled, bones, 1 / 60);
   }
-  assert.ok(fromDown(bones, NB) > 3, `a shove swings it: ${fromDown(bones, NB).toFixed(1)}°`);
+  assert.ok(swingFromDown(settled[0]) > 3, `a shove swings it: ${swingFromDown(settled[0]).toFixed(1)}°`);
   // any frame time, even none or a long stall, stays finite
   for (const dt of [0, 1e-6, 0.5, 10, NaN]) {
     const b = posed(a);
@@ -152,7 +162,8 @@ test("a_limb_broken_near_the_floor_lies_on_it", () => {
     const bones = swing(hs, a, 1.5, root);
     const H = worldOf(bones, NB, hs[0].h), down = -bones[16 * NB + 5]; // the far axis's y
     assert.ok(H[1] + hs[0].reach * down > -1e-6, `${what}: the far end at ${(H[1] + hs[0].reach * down).toFixed(3)} m`);
-    if (H[1] < hs[0].reach) assert.ok(Math.abs(H[1] + hs[0].reach * down) < 0.02, `${what}: it rests on the floor`);
+    // (it lies on the floor: the way it hangs is held there; its kink is taken back as far as the floor needs)
+    if (H[1] < hs[0].reach) assert.ok(Math.abs(H[1] + hs[0].reach * hs[0].swing.d[1]) < 0.02, `${what}: it rests on the floor`);
     // and what hangs from it is not under the floor (to a couple of voxels:
     // the reach is taken along the far axis)
     const unbroken = Rig.matrices(rig, root, a);
@@ -183,7 +194,7 @@ test("the_hand_follows_a_broken_forearm", () => {
   const bb = swing(both, a, 2); // (one swinging from the other settles a little later)
   const handBreak = both[1].bone;
   near(localIn(bb, both[0].bone, worldOf(bb, handBreak, both[1].h)), localIn(unbroken, FOREARM, worldOf(unbroken, HAND, both[1].h)), 1e-5, "hand hinge on the far side");
-  assert.ok(fromDown(bb, handBreak) < 20);
+  hangs(bb, handBreak, both[1], "the hand's break");
 });
 
 test("a_thigh_break_takes_the_shin_and_foot_with_it", () => {
@@ -206,7 +217,7 @@ test("a_thigh_break_takes_the_shin_and_foot_with_it", () => {
   const a = anglesWith({ "left-leg": [90, 0, 0] });
   const unbroken = posed(a);
   const bones = swing(thigh, a, 1);
-  assert.ok(fromDown(bones, NB) < 20);
+  hangs(bones, NB, thigh[0], "the thigh's break");
   for (const b of [SHIN, FOOT]) {
     const p = [0, -0.02, 0.01];
     near(localIn(bones, NB, worldOf(bones, b, p)), localIn(unbroken, LEG, worldOf(unbroken, b, p)), 1e-5, `bone ${b}`);
@@ -225,7 +236,7 @@ test("a_thigh_break_takes_the_shin_and_foot_with_it", () => {
   assert.equal(ss.parent[SHIN], LEG);
   const sb = swing(shin, a, 1);
   for (const b of [LEG, SHIN]) near(sb.subarray(16 * b, 16 * b + 16), unbroken.subarray(16 * b, 16 * b + 16), 1e-6, `bone ${b}`);
-  assert.ok(fromDown(sb, NB) < 20);
+  hangs(sb, NB, shin[0], "the shin's break");
   // both: the shin's hinge hangs from the thigh's
   const two = hingesOf([brk(LEG, 1, -30), brk(LEG, 0, -8)]);
   assert.deepEqual(two.map((h) => h.owner), [LEG, SHIN]);
@@ -378,4 +389,109 @@ test("eight_breaks_swinging_timing", () => {
   const per = (performance.now() - t0) / N;
   console.log(`8 breaks swinging: ${(per * 1000).toFixed(1)} µs a frame (Rig.matrices + Rig.hinge)`);
   assert.ok(bones.every(Number.isFinite));
+});
+
+test("a_break_shows_a_kink_even_hanging_at_rest", () => {
+  const a = anglesWith({}); // standing, the arm hanging straight
+  const unbroken = posed(a);
+  const hs = hingesOf([brk(FOREARM, 0, -6)]);
+  const bones = swing(hs, a, 1);
+  // the far part's axis against the near part's
+  const o = 16 * FOREARM, q = 16 * NB;
+  const between = (Math.acos(bones[o + 4] * bones[q + 4] + bones[o + 5] * bones[q + 5] + bones[o + 6] * bones[q + 6]) * 180) / Math.PI;
+  assert.ok(between >= 20 && between <= 30, `bent ${between.toFixed(1)}° at the break`);
+  // the far end (the fingers) has moved
+  const moved = Math.hypot(...[12, 13, 14].map((k) => bones[16 * FINGERS + k] - unbroken[16 * FINGERS + k]));
+  assert.ok(moved >= 0.06, `the fingers moved ${(moved * 1000).toFixed(0)} mm`);
+  // with no dents it bends forward (+z of the forearm); dents running +z
+  // (a blow from behind) bend it back, toward the blow
+  const fwd = localIn(bones, FOREARM, worldOf(bones, HAND, [0, 0, 0]));
+  assert.ok(fwd[2] > 0.03, `forward: ${fwd}`);
+  const set = cloneSet();
+  for (const v of Array.from(set.voxels.values())) {
+    if (v.part === FOREARM && v.y === -6) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, 1, null, Voxels.dentCode(0, 0, 1));
+  }
+  const back = Rig.hinges(rig, [brk(FOREARM, 0, -6)], set.voxels.values(), MM, null);
+  const bb = swing(back, a, 1);
+  const bk = localIn(bb, FOREARM, worldOf(bb, HAND, [0, 0, 0]));
+  assert.ok(bk[2] < -0.03, `back: ${bk}`);
+});
+
+test("a_piece_leaves_a_hanging_limb_from_where_it_hangs", () => {
+  // forearm broken with the arm raised forward; then the far part is cut off
+  const cases = [
+    [brk(FOREARM, 0, -6), anglesWith({ "upper-left-arm": [90, 0, 0] }), ROOT, [HAND, FINGERS], (v) => v.part === FOREARM && v.y <= -6],
+    [brk(UPPER, 0, -6), anglesWith({ "upper-left-arm": [170, 0, 0] }), ROOT, [FOREARM, HAND, FINGERS], (v) => false],
+    [brk(LEG, 0, -8), anglesWith({ "left-leg": [100, 0, 0] }), { pos: [0, 0.2, 0], yaw: 1, pitch: -Math.PI / 2 }, [FOOT], (v) => v.part === LEG && v.y <= -8],
+  ];
+  for (const [b, a, root, parts, also] of cases) {
+    const hs = hingesOf([b]);
+    const drawn = swing(hs, a, 1, root);
+    const frozen = Rig.matrices(rig, root, a, new Float32Array(16 * ALL)); // the server's unbroken pose
+    const piece = Array.from(SET.voxels.values()).filter((v) => parts.includes(v.part) || also(v));
+    const bs = Rig.breakSkin(rig, skin, hs);
+    const at = Rig.carry(rig, hs, piece, [0, 0, 0, 0, 0, 0, 1]);
+    // the piece's point: R(at) · (its voxel under the frozen pose) + pos
+    const [x, y, z, qx, qy, qz, qw] = at;
+    const turn = (p) => {
+      const tx = 2 * (qy * p[2] - qz * p[1]), ty = 2 * (qz * p[0] - qx * p[2]), tz = 2 * (qx * p[1] - qy * p[0]);
+      return [p[0] + qw * tx + (qy * tz - qz * ty) + x, p[1] + qw * ty + (qz * tx - qx * tz) + y, p[2] + qw * tz + (qx * ty - qy * tx) + z];
+    };
+    let worst = 0;
+    for (const v of piece.slice(0, 200)) {
+      const was = Cut.point(v, drawn, bs, M), now = turn(Cut.point(v, frozen, skin, M));
+      worst = Math.max(worst, Math.hypot(was[0] - now[0], was[1] - now[1], was[2] - now[2]));
+    }
+    assert.ok(worst < 0.02, `part ${b.part}: the piece starts ${(worst * 1000).toFixed(0)} mm from where it was drawn`);
+  }
+  // a piece not hanging from a break is not moved
+  const hs = hingesOf([brk(FOREARM, 0, -6)]);
+  swing(hs, anglesWith({ "upper-left-arm": [90, 0, 0] }), 1);
+  const head = Array.from(SET.voxels.values()).filter((v) => v.part === ix("head"));
+  assert.deepEqual(Rig.carry(rig, hs, head, [1, 2, 3, 0, 0, 0, 1]), [1, 2, 3, 0, 0, 0, 1]);
+});
+
+test("a_long_pause_does_not_kick_the_limb", () => {
+  const a = anglesWith({});
+  const hs = hingesOf([brk(FOREARM, 0, -6)]);
+  swing(hs, a, 2);
+  const before = Array.from(hs[0].swing.d);
+  // a 3 s stall, and the body a metre on when it comes back
+  const bones = Rig.matrices(rig, { pos: [1, 0, 0], yaw: 0.3 }, a, new Float32Array(16 * ALL));
+  Rig.hinge(rig, hs, bones, 3);
+  for (let i = 0; i < 10; i++) Rig.hinge(rig, hs, Rig.matrices(rig, { pos: [1, 0, 0], yaw: 0.3 }, a, bones), 1 / 60);
+  const d = hs[0].swing.d, turned = (Math.acos(Math.min(1, before[0] * d[0] + before[1] * d[1] + before[2] * d[2])) * 180) / Math.PI;
+  assert.ok(turned < 5, `swung ${turned.toFixed(1)}° by the pause`);
+});
+
+test("a_moved_break_row_keeps_its_swing", () => {
+  const a = anglesWith({ "upper-left-arm": [90, 0, 0] });
+  const hs = hingesOf([brk(FOREARM, 0, -6)]);
+  swing(hs, a, 1);
+  const later = hingesOf([brk(FOREARM, 0, -8)], hs);
+  assert.equal(later[0].swing, hs[0].swing, "the same swing: no second fall");
+  assert.equal(later[0].swing.fresh, false);
+  assert.equal(later[0].y, -8);
+  const bones = swing(later, a, 1 / 60);
+  assert.ok(swingFromDown(later[0]) < 20, "still hanging");
+  assert.ok(bones.every(Number.isFinite));
+});
+
+test("raising_a_broken_arm_never_flips_it", () => {
+  // the arm swept from down to straight up and back: the far part's axis
+  // moves a little each frame, never a jump
+  const hs = hingesOf([brk(UPPER, 0, -6)]);
+  let bones = null, last = null, worst = 0;
+  const step = (flex) => {
+    bones = Rig.matrices(rig, ROOT, anglesWith({ "upper-left-arm": [flex, 0, 0] }), bones || new Float32Array(16 * ALL));
+    Rig.hinge(rig, hs, bones, 1 / 60);
+    const f = [16 * NB + 4, 16 * NB + 5, 16 * NB + 6].map((k) => bones[k]);
+    if (last) worst = Math.max(worst, (Math.acos(Math.min(1, f[0] * last[0] + f[1] * last[1] + f[2] * last[2])) * 180) / Math.PI);
+    last = f;
+  };
+  for (let i = 0; i < 60; i++) step(0);
+  for (let f = 0; f <= 170; f += 1) step(f);
+  for (let i = 0; i < 120; i++) step(170);
+  for (let f = 170; f >= 0; f -= 1) step(f);
+  assert.ok(worst < 15, `the largest jump in a frame: ${worst.toFixed(1)}°`);
 });
