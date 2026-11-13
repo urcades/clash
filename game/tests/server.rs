@@ -498,7 +498,7 @@ fn strike_round_trip() {
 }
 
 /// The `struck` reply's momentum is the charged one: the heavy's 500,
-/// rolled 850..=1150 per mille, times 2 at full charge.
+/// rolled 850..=1150 per mille, times 2.5 at full charge.
 #[test]
 fn a_charged_strike_reports_its_momentum() {
     let db = spawned();
@@ -517,7 +517,7 @@ fn a_charged_strike_reports_its_momentum() {
         struck.is_some()
     });
     let momentum: i64 = struck.unwrap().split(' ').nth(4).unwrap().parse().unwrap();
-    assert!((850..=1150).contains(&momentum), "{momentum}");
+    assert!((1062..=1437).contains(&momentum), "{momentum}");
 }
 
 #[test]

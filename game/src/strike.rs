@@ -196,8 +196,9 @@ pub struct Outcome {
 ///   `VoxelKey`.
 /// - Starting momentum = `(base_momentum × roll_pm / 1000 + speed_mm_s ×
 ///   speed_gain / 1_000_000) × (1000 + charge_gain × charge_pm / 1000) /
-///   1000`; a negative speed counts as 0. `roll_pm` is 850..=1150 and
-///   `charge_pm` 0..=1000 (how long the attack was held, see [`apply`]).
+///   1000`, saturating at `i32::MAX` whole units; a negative speed counts
+///   as 0. `roll_pm` is 850..=1150 and `charge_pm` 0..=1000 (how long the
+///   attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
 ///   - edged or piercing, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
@@ -260,7 +261,12 @@ fn carve(
     // momentum is carried in thousandths
     let swung = i64::from(attack.base_momentum) * i64::from(roll_pm)
         + i64::from(speed_mm_s.max(0)) * knobs.speed_gain / 1000;
-    let start = swung * (1_000_000 + knobs.charge_gain * i64::from(charge_pm)) / 1_000_000;
+    // charged in i128 and held to what whole units can say (`units`
+    // saturates there anyway), so absurd knobs saturate rather than wrap,
+    // here or in the arithmetic on it below
+    let gain = 1_000_000 + i128::from(knobs.charge_gain) * i128::from(charge_pm);
+    let most = i128::from(i32::MAX) * 1000 + 999;
+    let start = (i128::from(swung) * gain / 1_000_000).clamp(-most, most) as i64;
     let mut outcome = Outcome {
         effects: Vec::new(),
         momentum: units(start),
@@ -2073,7 +2079,28 @@ mod carve_tests {
             &arms.knobs,
         );
         assert_eq!(o.momentum, i32::MAX);
-        // charge multiplies all of it: × (1 + 1.0 × 0.6) at the default gain
+        // and so does it fully charged at the most gain the knobs allow,
+        // and at the most any i64 knob could hold
+        for gain in [10_000, i64::MAX] {
+            let o = resolve(
+                &[],
+                &flat(),
+                &[],
+                &arms.sword,
+                &huge,
+                &m,
+                i32::MAX,
+                1150,
+                1000,
+                &Knobs {
+                    charge_gain: gain,
+                    speed_gain: 50_000,
+                    ..arms.knobs
+                },
+            );
+            assert_eq!(o.momentum, i32::MAX, "gain {gain}");
+        }
+        // charge multiplies all of it: × (1 + 1.5 × 0.6) at the default gain
         let o = resolve(
             &[],
             &flat(),
@@ -2086,7 +2113,7 @@ mod carve_tests {
             600,
             &arms.knobs,
         );
-        assert_eq!(o.momentum, 936);
+        assert_eq!(o.momentum, 1111);
         let o = resolve(
             &[],
             &flat(),
@@ -2099,7 +2126,7 @@ mod carve_tests {
             1000,
             &arms.knobs,
         );
-        assert_eq!(o.momentum, 176);
+        assert_eq!(o.momentum, 220);
     }
 
     // -- calibration on the real body ------------------------------------
@@ -3526,12 +3553,10 @@ mod apply_tests {
             a.momentum, b.momentum
         );
         assert!(full > click, "{full} vs {click}");
-        assert_eq!(b.momentum, a.momentum * 2);
-        // a click glances off the bone; at the default gain (×2 at full
-        // charge) a full charge cuts further but does not reach it either
-        // (at ×2.5 it took 1 bone voxel)
+        assert_eq!(b.momentum, a.momentum * 5 / 2);
+        // a click glances off the bone; a full charge cuts into it
         assert_eq!(click_bone, 0);
-        assert!(full_bone >= click_bone);
+        assert!(full_bone > 0, "{full_bone}");
     }
 
     #[test]
@@ -3551,17 +3576,17 @@ mod apply_tests {
         );
         assert!(full > click, "{full} vs {click}");
         assert!(full_bone > click_bone, "{full_bone} vs {click_bone}");
-        assert_eq!(b.momentum, a.momentum * 2);
+        assert_eq!(b.momentum, a.momentum * 5 / 2);
     }
 
     #[test]
     fn charge_scales_the_reply_and_is_recorded() {
         let db = arena();
         let s = apply(&db, &charged(miss(), 400), T0, 1000).unwrap();
-        // 500 × (1 + 1.0 × 0.4)
-        assert_eq!(s.momentum, 700);
+        // 500 × (1 + 1.5 × 0.4)
+        assert_eq!(s.momentum, 800);
         let row = &strikes(&db)[0];
-        assert_eq!((row.charge_pm, row.momentum), (400, 700));
+        assert_eq!((row.charge_pm, row.momentum), (400, 800));
     }
 
     #[test]
@@ -3569,7 +3594,7 @@ mod apply_tests {
         for (claim, want) in [(-5, 0), (i32::MIN, 0), (1001, 1000), (i32::MAX, 1000)] {
             let db = arena();
             let s = apply(&db, &charged(miss(), claim), T0, 1000).unwrap();
-            assert_eq!(s.momentum, 500 * (1000 + want) / 1000, "{claim}");
+            assert_eq!(s.momentum, 500 * (1000 + 3 * want / 2) / 1000, "{claim}");
             assert_eq!(strikes(&db)[0].charge_pm, want, "{claim}");
         }
     }
@@ -3589,7 +3614,7 @@ mod apply_tests {
         // 450 ms more than the cadence: half of the 900 ms charge
         let half = apply(&db, &charged(miss(), 1000), T0 + 1800 + 450, 1000).unwrap();
         assert_eq!(strikes(&db)[2].charge_pm, 500);
-        assert_eq!(half.momentum, 750);
+        assert_eq!(half.momentum, 875);
         // an honest claim under the cap stands
         apply(&db, &charged(miss(), 300), T0 + 2250 + 900 + 5000, 1000).unwrap();
         assert_eq!(strikes(&db)[3].charge_pm, 300);
@@ -3626,25 +3651,32 @@ mod apply_tests {
 
     /// The cost of charging: strikes per second fall. Rapid clicks
     /// (windup, active, recover) against full charges (windup, the charge
-    /// held, the quickened active stage, recover), each strike's momentum
-    /// as `apply` gives it for the seeded attacks at roll 1000, no speed.
+    /// held, the quickened active stage, recover), each strike as `apply`
+    /// gives it for the seeded attacks at roll 1000, no speed, on a fresh
+    /// clone: the light through the upper arm and the heavy slanted
+    /// through the thigh, as the two tests above cut them.
     #[test]
     fn full_charges_strike_less_often() {
         let knob = |key: &str| tuning::KNOBS.iter().find(|k| k.key == key).unwrap().default;
         let charge_ms = knob("strike.charge_ms") as f64 / 1000.0;
         let quicken = knob("strike.charge_quicken") as f64 / 1000.0;
-        for kind in ["light", "heavy"] {
-            let a = arena()
+        let db = arena();
+        let arm = row_sweep(&db, &clone_pose(), UPPER_LEFT_ARM, upper_arm_mid()).1;
+        let thigh = slanted(row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM).1, 60.0);
+        for (kind, path, part) in [("light", arm, UPPER_LEFT_ARM), ("heavy", thigh, LEFT_LEG)] {
+            let a = db
                 .read(|r| r.attacks.get(&("broadsword".to_string(), kind.to_string())))
                 .unwrap()
                 .unwrap();
             let rate = |charge_pm: i32, cycle_ms: f64| {
                 let req = Request {
                     attack: kind.into(),
-                    ..charged(miss(), charge_pm)
+                    ..charged(heavy(path.clone()), charge_pm)
                 };
-                let m = f64::from(apply(&arena(), &req, T0, 1000).unwrap().momentum);
-                (1000.0 / cycle_ms, m, m * 1000.0 / cycle_ms)
+                let (removed, _, s) = cut_into(&req, part);
+                let per_s = 1000.0 / cycle_ms;
+                let m = f64::from(s.momentum);
+                (per_s, m, m * per_s, removed, removed as f64 * per_s)
             };
             let (w, act, rec) = (
                 f64::from(a.windup_ms),
@@ -3653,11 +3685,12 @@ mod apply_tests {
             );
             let click = rate(0, w + act + rec);
             let full = rate(1000, w + charge_ms + act * (1.0 - quicken) + rec);
-            println!(
-                "{kind}: clicks {:.3} strikes/s x {} = {:.1} momentum/s; \
-                 full charges {:.3} strikes/s x {} = {:.1} momentum/s",
-                click.0, click.1, click.2, full.0, full.1, full.2
-            );
+            for (what, r) in [("clicks", click), ("full charges", full)] {
+                println!(
+                    "{kind} {what}: {:.3} strikes/s; {} momentum = {:.1}/s; {} voxels = {:.1}/s",
+                    r.0, r.1, r.2, r.3, r.4
+                );
+            }
             assert!(full.0 < click.0, "{kind}: {full:?} vs {click:?}");
         }
     }
