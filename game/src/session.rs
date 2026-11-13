@@ -170,36 +170,35 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // The caps frame carries `part_works` and `caps`. It waits on
         // `caps` and, at each wake-up, also takes what `part_works` has
         // queued, so a change to `part_works` alone goes out within POLL.
-        // A commit seen on both is sent once: the frame is read after
-        // every commit through the latest epoch seen, and any epoch at or
-        // below the last one sent is skipped.
+        // A frame goes out only when it differs from the last one sent on
+        // this connection, so a commit seen on both subscriptions, or one
+        // that moves the views but not what the frame shows, sends nothing
+        // new.
         let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
         std::thread::spawn(move || {
-            let mut sent = 0u64;
+            let mut last = caps_now;
             while !closed.load(Ordering::Relaxed) {
-                let mut latest = match caps_sub.recv_timeout(POLL) {
-                    Ok(c) => c.map(|c| c.epoch),
+                let mut woke = match caps_sub.recv_timeout(POLL) {
+                    Ok(c) => c.is_some(),
                     Err(_) => break,
                 };
                 loop {
-                    let next = match (caps_sub.try_recv(), parts_sub.try_recv()) {
-                        (Ok(a), Ok(b)) => a.map(|c| c.epoch).max(b.map(|c| c.epoch)),
+                    match (caps_sub.try_recv(), parts_sub.try_recv()) {
+                        (Ok(None), Ok(None)) => break,
+                        (Ok(_), Ok(_)) => woke = true,
                         _ => return,
-                    };
-                    match next {
-                        Some(e) => latest = latest.max(Some(e)),
-                        None => break,
                     }
                 }
-                let Some(epoch) = latest.filter(|&e| e > sent) else {
+                if !woke {
                     continue;
-                };
+                }
                 match db.read(caps_frame) {
+                    Ok(frame) if frame == last => {}
                     Ok(frame) => {
                         if !out.text(&frame) {
                             return;
                         }
-                        sent = epoch;
+                        last = frame;
                     }
                     Err(e) => {
                         error(&out, &format!("could not read capabilities: {e}"));
@@ -213,6 +212,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut rolls = Rolls::new();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
+        let is_strike = line.split_whitespace().next() == Some("strike");
         let result = match wire::parse(&line) {
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
@@ -224,8 +224,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
             Err(e) => Err(e),
         };
-        if let Err(e) = result {
-            error(&out, &e);
+        match result {
+            // a strike's refusal is labelled, so the client can tell it
+            // apart as the answer to its pending strike
+            Err(e) if is_strike => error(&out, &format!("strike: {e}")),
+            Err(e) => error(&out, &e),
+            Ok(()) => {}
         }
     }
     closed.store(true, Ordering::Relaxed);

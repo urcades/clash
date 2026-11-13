@@ -621,7 +621,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
         };
-        let ready = ready_at(&r, req.attacker, &attack)?;
+        let (ready, last_ms) = ready_at(&r, req.attacker, &attack, now_ms)?;
         if now_ms < ready {
             return refuse(format!(
                 "body {} cannot strike again for {} ms",
@@ -702,7 +702,8 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             removed,
             crushed,
             stopped_pm: outcome.stopped_pm,
-            at_ms: now_ms,
+            // never before the previous strike, whatever the clock says
+            at_ms: now_ms.max(last_ms),
         })?;
         Ok(Struck {
             id: id.raw(),
@@ -750,15 +751,25 @@ fn check(req: &Request) -> Result<(), String> {
     Ok(())
 }
 
-/// The earliest time, ms, at which `attacker` may land `attack`, from its
-/// most recent `strikes` row (0 if it has none).
+/// `(ready, last)`: the earliest time, ms, at which `attacker` may land
+/// `attack`, and the `at_ms` of its most recent `strikes` row, from which
+/// both come; `(0, 0)` if it has none.
 ///
 /// A strike is sent at the moment of contact, part-way through the active
 /// stage. From one contact the attacker must finish that active stage,
 /// recover, wind up the next attack and reach contact within its active
 /// stage; the parts of the two active stages are not known, so the bound is
 /// the previous attack's `recover_ms` plus this attack's `windup_ms`.
-fn ready_at(r: &ArenaRead<'_>, attacker: BodyId, attack: &Attack) -> fold3::Result<u64> {
+///
+/// A previous strike later than `now_ms` (the clock stepped back, or the
+/// row comes from a machine whose clock ran ahead) counts as that bound
+/// ago: the attacker is ready at `now_ms`.
+fn ready_at(
+    r: &ArenaRead<'_>,
+    attacker: BodyId,
+    attack: &Attack,
+    now_ms: u64,
+) -> fold3::Result<(u64, u64)> {
     for row in r.strikes.iter_rev() {
         let (_, last) = row?;
         if last.attacker != attacker {
@@ -771,9 +782,12 @@ fn ready_at(r: &ArenaRead<'_>, attacker: BodyId, attack: &Attack) -> fold3::Resu
             .map_or(0, |a| a.recover_ms.max(0));
         let wait =
             u64::from(recover.unsigned_abs()) + u64::from(attack.windup_ms.max(0).unsigned_abs());
-        return Ok(last.at_ms.saturating_add(wait));
+        if last.at_ms > now_ms {
+            return Ok((now_ms, last.at_ms));
+        }
+        return Ok((last.at_ms.saturating_add(wait), last.at_ms));
     }
-    Ok(0)
+    Ok((0, 0))
 }
 
 /// The `strike.*` tuning values as committed in `r`.
@@ -3137,7 +3151,6 @@ mod apply_tests {
                 later,
             ),
             ("too soon", miss(), T0 + 300),
-            ("before the last strike", miss(), T0 - 1),
         ];
         let long = with(&|r| r.variant = "é".repeat(10_000));
         let cases: Vec<_> = cases
@@ -3176,6 +3189,26 @@ mod apply_tests {
         (back.attacker, back.target) = (CLONE, PLAYER);
         apply(&db, &back, T0 + 900 + 661, 1000).unwrap();
         assert_eq!(strikes(&db).len(), 4);
+    }
+
+    /// A previous strike later than now (the clock stepped back, or the
+    /// rows come from a machine whose clock ran ahead) does not block: it
+    /// counts as long enough ago, and this strike is recorded at the
+    /// previous one's time, from which the cadence then holds.
+    #[test]
+    fn a_strike_from_the_future_does_not_block() {
+        let db = arena();
+        let hour = 3_600_000;
+        apply(&db, &miss(), T0 + hour, 1000).unwrap();
+        apply(&db, &miss(), T0, 1000).unwrap();
+        let rows = strikes(&db);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].at_ms, T0 + hour);
+        // heavy after heavy: 900 ms from the recorded time
+        assert!(apply(&db, &miss(), T0 + hour + 899, 1000).is_err());
+        apply(&db, &miss(), T0 + hour + 900, 1000).unwrap();
+        assert!(apply(&db, &miss(), T0 + hour + 900 + 899, 1000).is_err());
+        assert_eq!(strikes(&db).len(), 3);
     }
 
     #[test]

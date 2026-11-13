@@ -106,13 +106,13 @@ impl Client {
         }
     }
 
-    /// Whether nothing arrives for a while.
+    /// Whether nothing arrives for a while (what does arrive stays unread).
     fn quiet(&mut self) -> bool {
         self.0
             .set_read_timeout(Some(Duration::from_millis(300)))
             .unwrap();
         let mut b = [0u8];
-        let quiet = matches!(self.0.read(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut);
+        let quiet = matches!(self.0.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut);
         self.0
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -321,7 +321,9 @@ fn bad_set_is_refused() {
         "fly",
     ] {
         a.send(bad);
-        assert!(a.text().starts_with("error\n"), "{bad}");
+        let t = a.text();
+        assert!(t.starts_with("error\n"), "{bad}");
+        assert!(!t.starts_with("error\nstrike: "), "{bad}: {t}");
     }
     assert!(b.quiet());
     let s = initial(&mut Client::connect(addr));
@@ -505,11 +507,105 @@ fn bad_strike_gets_an_error_frame() {
         good.replace("strike 1 2", "strike 2 2"),
     ] {
         a.send(&bad);
-        assert!(a.text().starts_with("error\n"), "{bad:.60}");
+        let t = a.text();
+        assert!(t.starts_with("error\nstrike: "), "{bad:.60}: {t}");
     }
     assert!(b.quiet());
     assert!(a.quiet());
     db.read(|r| assert_eq!(r.strikes.len().unwrap(), 0));
+}
+
+#[test]
+fn a_refused_strike_is_labelled() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let line = forearm_strike(&db);
+    a.send(&line);
+    frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("struck\n")),
+    );
+    // the second comes too soon after the first
+    a.send(&line);
+    let refusal = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("error\n")),
+    );
+    let Some(Frame::Text(t)) = refusal.last() else {
+        unreachable!()
+    };
+    assert!(
+        t.starts_with("error\nstrike: body 1 cannot strike again for "),
+        "{t}"
+    );
+    db.read(|r| assert_eq!(r.strikes.len().unwrap(), 1));
+}
+
+/// How many caps frames arrive before the connection goes quiet.
+fn caps_frames_until_quiet(c: &mut Client) -> usize {
+    let mut n = 0;
+    while !c.quiet() {
+        n += usize::from(is_caps(&c.frame()));
+    }
+    n
+}
+
+#[test]
+fn caps_go_out_only_when_they_change() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut c = Client::connect(addr);
+    initial(&mut c);
+    let of = |part: u8, tissue: schema::Tissue| -> Vec<VoxelKey> {
+        db.read(|r| {
+            r.voxels
+                .iter()
+                .map(|v| v.unwrap())
+                .filter(|(k, v)| k.body == bodies::CLONE && k.part == part && v.tissue == tissue)
+                .map(|(k, _)| k)
+                .collect()
+        })
+    };
+    let remove = |keys: &[VoxelKey]| {
+        db.write(|tx| {
+            for k in keys {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    // a respawn of whole bodies
+    bodies::reset(&db).unwrap();
+    assert_eq!(caps_frames_until_quiet(&mut c), 0, "reset");
+    // a voxel of a body the arena does not list: the views move, the
+    // frame (which lists the arena's bodies) does not
+    db.write(|tx| {
+        let key = VoxelKey {
+            body: 3,
+            part: LOWER_LEFT_ARM,
+            x: 0,
+            y: 0,
+            z: 0,
+        };
+        let row = schema::VoxelRow {
+            tissue: schema::Tissue::Bone,
+            state: schema::VoxelState::Intact,
+        };
+        tx.voxels.upsert(key, row)
+    })
+    .unwrap();
+    assert_eq!(caps_frames_until_quiet(&mut c), 0, "body 3");
+    // one bone voxel of many: the counts move, the capabilities do not
+    let bone = of(LOWER_LEFT_ARM, schema::Tissue::Bone);
+    remove(&bone[..1]);
+    assert!(is_changes_for(&c.frame(), bodies::CLONE));
+    assert_eq!(caps_frames_until_quiet(&mut c), 0);
+    // most of the forearm bone: the clone's left grasp goes
+    remove(&bone[1..bone.len() * 6 / 10]);
+    assert_eq!(caps_frames_until_quiet(&mut c), 1);
 }
 
 #[test]
