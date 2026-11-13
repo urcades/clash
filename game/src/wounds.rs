@@ -26,7 +26,7 @@ pub const SPRAY: u8 = 2;
 const MERGE_CELLS: i32 = 3;
 
 /// Looking for the faces of a cut, the farthest a voxel may be from the
-/// other side, in face steps through empty cells.
+/// other side, in face steps through the cells the strike emptied.
 const FACING_STEPS: u32 = 8;
 
 /// How a wound on `part` at part-local row `cell_y` bleeds: the neck
@@ -59,18 +59,24 @@ fn into_bone(m: &[f32; 16], d: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|c| (0..3).map(|r| f64::from(m[4 * c + r]) * d[r]).sum())
 }
 
+/// An opened wound whose centroid is at least this far from its part's
+/// bone axis (voxels) faces away from the axis; nearer, the radial
+/// direction is noise and it faces the side the blade came in from.
+const RADIAL_MIN_CELLS: f64 = 2.0;
+
 /// The wounds a strike opened in one body: for each part where it removed
 /// blood-carrying tissue (`removed`, the blade's removals with their
 /// tissues), one wound at the centroid of those voxels, as many voxels in
-/// size. It faces away from the part's bone axis (the line through the
-/// part's pivot along its local y) toward the centroid; a centroid within
-/// half a voxel of the axis faces against `blade`, the blade's world
-/// travel at first contact, carried into the part's bone frame by
-/// `bones`.
+/// size. It faces the side the blade entered that part from: against
+/// `blade_of(part)`, the blade's world travel where it first met the part,
+/// carried into the part's bone frame by `bones`. A centroid at least
+/// `RADIAL_MIN_CELLS` from the part's bone axis (the line through its
+/// pivot along its local y) faces away from the axis instead, as does one
+/// whose blade did not move.
 pub fn opened(
     removed: &[(VoxelKey, Tissue)],
     bones: &strike::Bones,
-    blade: [f64; 3],
+    blade_of: &dyn Fn(PartIx) -> [f64; 3],
     now_ms: u64,
 ) -> Vec<Wound> {
     let mut by_part: BTreeMap<PartIx, Vec<[f64; 3]>> = BTreeMap::new();
@@ -86,12 +92,15 @@ pub fn opened(
             let n = cells.len() as f64;
             let c = [0, 1, 2].map(|i| cells.iter().map(|p| p[i]).sum::<f64>() / n);
             let cell = c.map(|v| v.round() as i16);
-            let radial = [c[0], 0.0, c[2]];
-            let out = if (c[0] * c[0] + c[2] * c[2]).sqrt() >= 0.5 {
-                unit_ints(radial)
-            } else {
+            let radial = unit_ints([c[0], 0.0, c[2]]);
+            let entry = || {
                 let m = &bones[rig::bone_of(part, cell[1])];
-                unit_ints(into_bone(m, blade.map(|v| -v)))
+                unit_ints(into_bone(m, blade_of(part).map(|v| -v)))
+            };
+            let out = if (c[0] * c[0] + c[2] * c[2]).sqrt() >= RADIAL_MIN_CELLS {
+                radial
+            } else {
+                entry().or(radial)
             };
             Wound {
                 part,
@@ -116,13 +125,17 @@ const FACES: [[i32; 3]; 6] = [
 ];
 
 /// The voxels of `to` that face `from` across a cut: those reached from
-/// `from` in the fewest face steps through cells no voxel of `occupied`
-/// holds (1 when they touch), or one step more, within `FACING_STEPS`.
+/// `from` in the fewest face steps through `emptied` cells (what the
+/// strike removed: the kerf and the crumbs), 1 when they touch, or one
+/// step more, within `FACING_STEPS`. So the walk covers the cut and not
+/// the air around the group, and a voxel merely near the group across
+/// open air (a hand hanging by the thigh) is not a face.
 fn facing(
     cells: &[sever::Cell],
     from: &[usize],
     to: &HashSet<usize>,
     occupied: &HashMap<[i32; 3], usize>,
+    emptied: &HashSet<[i32; 3]>,
 ) -> Vec<usize> {
     let mut seen: HashSet<[i32; 3]> = from.iter().map(|&i| cells[i].at).collect();
     let mut layer: Vec<[i32; 3]> = seen.iter().copied().collect();
@@ -145,7 +158,8 @@ fn facing(
                         first.get_or_insert(step);
                     }
                     Some(_) => {}
-                    None => next.push(n),
+                    None if emptied.contains(&n) => next.push(n),
+                    None => {}
                 }
             }
         }
@@ -194,43 +208,63 @@ fn face_wound(
     }
 }
 
-/// The two faces of the cut between what a body kept (`kept`) and a
-/// group freed from it (`group`), both indices into `cells` (the body's
-/// voxels after the blade; `alive` says which are still there, crumbs
-/// being gone): the body's at the centroid of its voxels facing the group,
-/// the piece's at the centroid of its voxels facing the body, each as big
-/// as its face, facing the other's centroid. `None` when no face is found
-/// within `FACING_STEPS`.
-pub fn severed(
-    cells: &[sever::Cell],
-    alive: &[bool],
-    kept: &[usize],
-    group: &[usize],
-    now_ms: u64,
-) -> Option<(Wound, Wound)> {
-    let occupied: HashMap<[i32; 3], usize> = (0..cells.len())
-        .filter(|&i| alive[i])
-        .map(|i| (cells[i].at, i))
-        .collect();
-    let body_face = facing(cells, group, &kept.iter().copied().collect(), &occupied);
-    if body_face.is_empty() {
-        return None;
+/// The faces of the cuts a strike made in one body: `cells` are the
+/// body's voxels after the blade, `alive` says which are still there
+/// (crumbs being gone), and `emptied` holds the rest body cells the strike
+/// removed (the blade's and the crumbs), the only cells a walk crosses.
+pub struct Faces<'a> {
+    cells: &'a [sever::Cell],
+    occupied: HashMap<[i32; 3], usize>,
+    emptied: HashSet<[i32; 3]>,
+}
+
+impl<'a> Faces<'a> {
+    pub fn new(cells: &'a [sever::Cell], alive: &[bool], emptied: HashSet<[i32; 3]>) -> Faces<'a> {
+        let occupied = (0..cells.len())
+            .filter(|&i| alive[i])
+            .map(|i| (cells[i].at, i))
+            .collect();
+        Faces {
+            cells,
+            occupied,
+            emptied,
+        }
     }
-    let piece_face = facing(
-        cells,
-        &body_face,
-        &group.iter().copied().collect(),
-        &occupied,
-    );
-    if piece_face.is_empty() {
-        return None;
+
+    /// The two faces of the cut between two groups of voxels (indices into
+    /// `cells`; what the body kept, or groups freed from it): `a`'s at the
+    /// centroid of its voxels facing `b`, `b`'s at the centroid of its
+    /// voxels facing `a`, each as big as its face, facing the other's
+    /// centroid. `None` when no face is found within `FACING_STEPS`.
+    pub fn between(&self, a: &[usize], b: &[usize], now_ms: u64) -> Option<(Wound, Wound)> {
+        let cells = self.cells;
+        let a_face = facing(
+            cells,
+            b,
+            &a.iter().copied().collect(),
+            &self.occupied,
+            &self.emptied,
+        );
+        if a_face.is_empty() {
+            return None;
+        }
+        let b_face = facing(
+            cells,
+            &a_face,
+            &b.iter().copied().collect(),
+            &self.occupied,
+            &self.emptied,
+        );
+        if b_face.is_empty() {
+            return None;
+        }
+        let (ca, cb) = (centroid(cells, &a_face), centroid(cells, &b_face));
+        let ab = [0, 1, 2].map(|k| cb[k] - ca[k]);
+        Some((
+            face_wound(cells, &a_face, ca, ab, now_ms),
+            face_wound(cells, &b_face, cb, ab.map(|v| -v), now_ms),
+        ))
     }
-    let (a, b) = (centroid(cells, &body_face), centroid(cells, &piece_face));
-    let ab = [0, 1, 2].map(|k| b[k] - a[k]);
-    Some((
-        face_wound(cells, &body_face, a, ab, now_ms),
-        face_wound(cells, &piece_face, b, ab.map(|v| -v), now_ms),
-    ))
 }
 
 /// The index of the voxel among `cells` (those `alive`) nearest a wound:
@@ -372,6 +406,12 @@ impl Ledger {
         Ok(())
     }
 
+    /// Remove wound `seq` of `body`.
+    pub fn remove(&mut self, r: &ArenaRead<'_>, body: BodyId, seq: u32) -> fold3::Result<()> {
+        self.book(r, body)?.now.remove(&seq);
+        Ok(())
+    }
+
     /// Drop what was gathered for `body`: it is being removed.
     pub fn forget(&mut self, body: BodyId) {
         self.books.remove(&body);
@@ -419,6 +459,66 @@ mod tests {
             severed: false,
             at_ms,
         }
+    }
+
+    const IDENTITY: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+
+    fn removed_at(part: PartIx, cells: &[(i16, i16, i16)]) -> Vec<(VoxelKey, Tissue)> {
+        cells
+            .iter()
+            .map(|&(x, y, z)| {
+                let key = VoxelKey {
+                    body: 2,
+                    part,
+                    x,
+                    y,
+                    z,
+                };
+                (key, Tissue::Muscle)
+            })
+            .collect()
+    }
+
+    /// A slash through a whole cross-section leaves the centroid near the
+    /// axis (here half a voxel off it, toward +x): the wound faces the side
+    /// the blade came in from, not the noisy radial direction.
+    #[test]
+    fn an_opened_wound_near_the_axis_faces_the_blades_entry() {
+        let bones = [IDENTITY; rig::BONES];
+        let mut row = Vec::new();
+        for x in -1..=2 {
+            for z in -1..=1 {
+                row.push((x, -5, z));
+            }
+        }
+        let removed = removed_at(LOWER_LEFT_ARM, &row);
+        // travelling +x: it came in from −x
+        let w = opened(&removed, &bones, &|_| [3000.0, 0.0, 0.0], 9);
+        assert_eq!(w.len(), 1);
+        assert_eq!(w[0].out, [-1000, 0, 0]);
+        // travelling −z: it came in from +z
+        let w = opened(&removed, &bones, &|_| [0.0, 0.0, -50.0], 9);
+        assert_eq!(w[0].out, [0, 0, 1000]);
+        // a blade that did not move leaves the radial direction
+        let w = opened(&removed, &bones, &|_| [0.0; 3], 9);
+        assert_eq!(w[0].out, [1000, 0, 0]);
+    }
+
+    /// A centroid two voxels or more off the axis faces away from it,
+    /// whatever the blade did.
+    #[test]
+    fn an_opened_wound_off_the_axis_faces_outward() {
+        let bones = [IDENTITY; rig::BONES];
+        let removed = removed_at(
+            LOWER_LEFT_ARM,
+            &[(2, -5, 0), (2, -5, 1), (3, -5, 0), (3, -5, 1)],
+        );
+        let w = opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9);
+        assert_eq!(w.len(), 1);
+        // (2.5, 0.5) from the axis
+        assert_eq!(w[0].out, [981, 0, 196]);
     }
 
     #[test]

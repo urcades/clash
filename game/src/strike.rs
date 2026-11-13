@@ -2,7 +2,7 @@
 //! part from the brain, and what a blade's momentum carves out of the
 //! voxels it meets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fold3::schema::Db;
 
@@ -185,7 +185,8 @@ pub enum Effect {
 /// voxels was handled, and whether the edge stopped on one of its voxels.
 /// `met_in` runs alongside it: the path interval (samples `k` and `k + 1`)
 /// holding the instant each of those bodies was first met. `start_pm` is
-/// the starting momentum in thousandths, never negative.
+/// the starting momentum in thousandths, never negative. `parts_met_in`
+/// does the same for each part of each body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub effects: Vec<(VoxelKey, Effect)>,
@@ -197,6 +198,9 @@ pub struct Outcome {
     pub met: u32,
     pub per_body: Vec<(BodyId, i64, bool)>,
     pub met_in: Vec<usize>,
+    /// The path interval holding the instant each (body, part) was first
+    /// met, in the order first met.
+    pub parts_met_in: Vec<((BodyId, PartIx), usize)>,
 }
 
 /// One body's voxels as placed for a strike, and the bones that carry them.
@@ -340,6 +344,7 @@ pub fn resolve_bodies(
         met: 0,
         per_body: Vec::new(),
         met_in: Vec::new(),
+        parts_met_in: Vec::new(),
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
@@ -373,6 +378,12 @@ pub fn resolve_bodies(
             outcome.met_in.push(instants[instant].interval);
             outcome.per_body.len() - 1
         });
+        let part = (p.key.body, p.key.part);
+        if !outcome.parts_met_in.iter().any(|(k, _)| *k == part) {
+            outcome
+                .parts_met_in
+                .push((part, instants[instant].interval));
+        }
         let mat = materials(p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
         let cut = 'voxel: {
@@ -988,8 +999,18 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                         .chain(crumbs.map(|&i| &cells[i].key)),
                     moved,
                 )?;
-                let blade = first_met_in(&outcome, *body)
-                    .map_or([0.0; 3], |k| blade_velocity(&req.path, req.span_ms, k));
+                // the blade's travel where it first met each part (else
+                // where it first met the body)
+                let body_first = first_met_in(&outcome, *body);
+                let blade_of = |part: PartIx| {
+                    outcome
+                        .parts_met_in
+                        .iter()
+                        .find(|(k, _)| *k == (*body, part))
+                        .map(|(_, interval)| *interval)
+                        .or(body_first)
+                        .map_or([0.0; 3], |k| blade_velocity(&req.path, req.span_ms, k))
+                };
                 let cut = Cut {
                     body: *body,
                     bones,
@@ -997,7 +1018,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     split: &split,
                     made: &made,
                 };
-                cut.record_wounds(&mut ledger, &tx.read(), &opened, blade, now_ms)?;
+                cut.record_wounds(&mut ledger, &tx.read(), &opened, &blade_of, now_ms)?;
                 // a stored piece that was cut lies where the strike saw it
                 // and may topple: the browser reports its rest again
                 if origin.anchor == Anchor::Largest
@@ -1253,17 +1274,20 @@ struct Cut<'a> {
 
 impl Cut<'_> {
     /// The body's wounds after the cut: each it had goes to whichever body
-    /// now holds the voxel of its part nearest it; each cut face gets a
-    /// wound on both sides; each part where the blade opened
-    /// blood-carrying tissue (`opened`) gets a wound, on the body that
-    /// holds the voxel nearest it. `blade` is the blade's world velocity
-    /// at first contact.
+    /// now holds the voxel of its part nearest it, and is removed when no
+    /// voxel of its part is left; each cut face gets a wound on both sides
+    /// (between what the body kept and each freed group, and between freed
+    /// groups that face each other); each part where the blade opened
+    /// blood-carrying tissue (`opened`, every voxel the blade removed from
+    /// this body) gets a wound, on the body that holds the voxel nearest
+    /// it. `blade_of(part)` is the blade's world velocity where it first
+    /// met that part.
     fn record_wounds(
         &self,
         ledger: &mut wounds::Ledger,
         r: &ArenaRead<'_>,
         opened: &[(VoxelKey, Tissue)],
-        blade: V3,
+        blade_of: &dyn Fn(PartIx) -> V3,
         now_ms: u64,
     ) -> fold3::Result<()> {
         let (cells, split) = (self.cells, self.split);
@@ -1277,27 +1301,51 @@ impl Cut<'_> {
             }
         }
         let alive: Vec<bool> = owner.iter().map(Option::is_some).collect();
-        let owner_of = |w: &Wound| {
-            wounds::nearest(cells, &alive, w)
-                .and_then(|i| owner[i])
-                .unwrap_or(self.body)
-        };
+        // `None` when no voxel of the wound's part is left
+        let owner_of = |w: &Wound| wounds::nearest(cells, &alive, w).and_then(|i| owner[i]);
         for (seq, w) in ledger.wounds(r, self.body)? {
-            let to = owner_of(&w);
-            if to != self.body {
-                ledger.carry(r, self.body, seq, to)?;
+            match owner_of(&w) {
+                None => ledger.remove(r, self.body, seq)?,
+                Some(to) if to != self.body => ledger.carry(r, self.body, seq, to)?,
+                Some(_) => {}
             }
         }
-        for (group, (id, _)) in split.free.iter().zip(self.made) {
-            if let Some((stump, face)) = wounds::severed(cells, &alive, &split.kept, group, now_ms)
-            {
-                ledger.add(r, self.body, stump)?;
-                ledger.add(r, *id, face)?;
+        let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+        let emptied: HashSet<[i32; 3]> = opened
+            .iter()
+            .filter_map(|(k, _)| {
+                let o = origins.get(k.part as usize)?;
+                Some([
+                    o[0] + i32::from(k.x),
+                    o[1] + i32::from(k.y),
+                    o[2] + i32::from(k.z),
+                ])
+            })
+            .chain(split.crumbs.iter().chain(&split.torn).map(|&i| cells[i].at))
+            .collect();
+        let faces = wounds::Faces::new(cells, &alive, emptied);
+        // each freed group against what the body kept, then against
+        // every later freed group
+        let sides: Vec<(BodyId, &[usize])> = std::iter::once((self.body, &split.kept[..]))
+            .chain(
+                self.made
+                    .iter()
+                    .zip(&split.free)
+                    .map(|((id, _), g)| (*id, &g[..])),
+            )
+            .collect();
+        for (j, (id, group)) in sides.iter().enumerate().skip(1) {
+            for (other, side) in sides[..j].iter() {
+                if let Some((on_other, on_group)) = faces.between(side, group, now_ms) {
+                    ledger.add(r, *other, on_other)?;
+                    ledger.add(r, *id, on_group)?;
+                }
             }
         }
-        for w in wounds::opened(opened, self.bones, blade, now_ms) {
-            let to = owner_of(&w);
-            ledger.add(r, to, w)?;
+        for w in wounds::opened(opened, self.bones, blade_of, now_ms) {
+            if let Some(to) = owner_of(&w) {
+                ledger.add(r, to, w)?;
+            }
         }
         Ok(())
     }
@@ -5318,6 +5366,85 @@ mod apply_tests {
         db.read(|r| assert_eq!(r.wounds.len().unwrap(), 0));
     }
 
+    /// One strike through the forearm and again near the wrist frees two
+    /// pieces: the middle of the forearm, and the hand. The cut between the
+    /// two pieces has its faces too, not only the cut against the body.
+    #[test]
+    fn a_cut_between_two_freed_pieces_has_faces() {
+        let db = arena();
+        tuning::set(&db, "strike.cut_cost", 1).unwrap();
+        let every = |p: Vec<Sample>| -> Vec<Sample> { p.into_iter().step_by(2).collect() };
+        let (high_row, high) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid() + 40);
+        let wrist = body_pivot(LEFT_HAND)[1] + 30;
+        let (low_row, low) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, wrist);
+        let mut path = every(high);
+        path.extend(every(low).into_iter().rev());
+        assert!(path.len() <= MAX_SAMPLES);
+        assert!(high_row - low_row > 3, "rows {high_row} {low_row}");
+        let s = apply(&db, &charged(heavy(path), 1000), T0, 1000).unwrap();
+        assert_eq!(s.pieces.len(), 2, "{s:?}");
+        let (hand, middle) = {
+            let a = voxels_of(&db, s.pieces[0]);
+            if a.keys().any(|k| k.part == LEFT_HAND) {
+                (s.pieces[0], s.pieces[1])
+            } else {
+                (s.pieces[1], s.pieces[0])
+            }
+        };
+        assert!(
+            voxels_of(&db, middle)
+                .keys()
+                .all(|k| k.part == LOWER_LEFT_ARM)
+        );
+        let faces = |body| {
+            wounds_of(&db, body)
+                .into_iter()
+                .filter(|w| w.severed)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(faces(CLONE).len(), 1, "{:?}", faces(CLONE));
+        assert_eq!(faces(middle).len(), 2, "{:?}", faces(middle));
+        let on_hand = faces(hand);
+        assert_eq!(on_hand.len(), 1, "{on_hand:?}");
+        // the hand's face looks up the arm, toward the middle piece
+        assert!(on_hand[0].out[1] > 700, "{on_hand:?}");
+    }
+
+    /// A wound on a part the body no longer has any voxel of is removed by
+    /// the next strike that cuts the body; one on a part it has stays.
+    #[test]
+    fn a_wound_on_a_part_that_is_gone_is_removed() {
+        let db = arena();
+        let wound = |part| schema::Wound {
+            part,
+            cell: [0, -1, 0],
+            out: [0, 0, 1000],
+            size: 3,
+            class: crate::wounds::DRIP,
+            severed: false,
+            at_ms: 5,
+        };
+        let fingers: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_keys()
+            .filter(|k| k.part == LEFT_FINGERS)
+            .collect();
+        db.write(|tx| {
+            tx.wounds.upsert((CLONE, 0), wound(LEFT_FINGERS))?;
+            tx.wounds.upsert((CLONE, 1), wound(HEAD))?;
+            for k in &fingers {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
+        let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        assert!(s.removed > 0 && s.pieces.is_empty(), "{s:?}");
+        let left = wounds_of(&db, CLONE);
+        assert!(left.iter().all(|w| w.part != LEFT_FINGERS), "{left:?}");
+        assert!(left.contains(&wound(HEAD)), "{left:?}");
+    }
+
     fn paint_rows(db: &Db<Arena>) -> BTreeMap<VoxelKey, u8> {
         db.read(|r| r.paint_body.iter().collect::<fold3::Result<_>>())
             .unwrap()
@@ -5591,10 +5718,11 @@ mod apply_tests {
             s.stopped_pm >= 0 || s.momentum - s.absorbed < 8,
             "the edge stops: {s:?}"
         );
-        // the push, and at most what under the floor flings (8 × 5 mm/s)
-        if let Some(v) = vel {
-            assert!((lin_speed(&v) - 600.0).abs() <= 40.0, "{v:?}");
-        }
+        // a piece is freed all the same; it gets the push, and at most what
+        // under the floor flings (8 × 5 mm/s)
+        assert_eq!(s.pieces.len(), 1, "{s:?}");
+        let v = vel.expect("the piece has a row");
+        assert!((lin_speed(&v) - 600.0).abs() <= 40.0, "{v:?}");
     }
 
     /// Release-mode timing of one `apply` severing the clone's forearm:
@@ -5608,6 +5736,27 @@ mod apply_tests {
         let db = arena();
         let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
         apply_timed(&db, &heavy(path), "chest");
+        // severings, each made certain with a cheap cut and a full charge
+        for (what, part, y_mm) in [
+            ("forearm severing", LOWER_LEFT_ARM, forearm_mid()),
+            ("thigh severing", LEFT_LEG, THIGH_MM),
+            ("neck severing", NECK, between(NECK, HEAD)),
+            (
+                "low torso severing",
+                TORSO,
+                body_pivot(crate::anatomy::HIPS)[1] + 60,
+            ),
+        ] {
+            let db = arena();
+            tuning::set(&db, "strike.cut_cost", 1).unwrap();
+            let (_, path) = row_sweep(&db, &clone_pose(), part, y_mm);
+            let req = charged(heavy(path), 1000);
+            let s = apply(&db, &req, T0, 1000).unwrap();
+            assert!(!s.pieces.is_empty(), "{what}: {s:?}");
+            let moved: usize = s.pieces.iter().map(|&id| voxels_of(&db, id).len()).sum();
+            println!("{what}: {moved} voxels move to pieces");
+            apply_timed(&db, &req, what);
+        }
     }
 
     fn apply_timed(db: &Db<Arena>, req: &Request, what: &str) {
@@ -5615,7 +5764,7 @@ mod apply_tests {
         for i in 0..30 {
             bodies::reset(db).unwrap();
             let t = std::time::Instant::now();
-            let s = apply(db, req, T0 + 2000 * i, 1000).unwrap();
+            let s = apply(db, req, T0 + 100_000 + 5000 * i, 1000).unwrap();
             times.push(t.elapsed());
             assert!(s.removed > 0);
         }
