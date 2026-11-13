@@ -440,7 +440,8 @@ test("eyes have their own colour", () => {
   const c = rgbAt(r, 5, 0, 5);
   assert.deepEqual(c, Voxels.COLORS[Voxels.EYE_LEFT]);
   assert.notDeepEqual(c, Voxels.COLORS[0]);
-  assert.ok(Math.max(...c) < 40 && c[0] > c[2]);
+  // a darker shade of the skin, not black: each channel 55–75 % of the skin's
+  for (let k = 0; k < 3; k++) assert.ok(c[k] > 0.55 * Voxels.COLORS[0][k] && c[k] < 0.75 * Voxels.COLORS[0][k], String(c));
   // every exposed face is that colour: a lone eye voxel shows nothing else
   const set = Voxels.create();
   Voxels.put(set, 0, 0, 0, 0, Voxels.EYE_RIGHT, 0);
