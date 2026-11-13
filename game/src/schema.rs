@@ -185,10 +185,18 @@ impl Weapon {
     /// to_mm`, or the last zone at its own `to_mm` (the tip). `None` off
     /// the weapon.
     pub fn zone_at(&self, mm: i32) -> Option<&Zone> {
+        self.zone_index_at(mm).map(|i| &self.zones[i])
+    }
+
+    /// [`Weapon::zone_at`], as an index into `zones`.
+    pub fn zone_index_at(&self, mm: i32) -> Option<usize> {
         self.zones
             .iter()
-            .find(|z| z.from_mm <= mm && mm < z.to_mm)
-            .or_else(|| self.zones.last().filter(|z| mm == z.to_mm))
+            .position(|z| z.from_mm <= mm && mm < z.to_mm)
+            .or_else(|| {
+                let last = self.zones.len().checked_sub(1)?;
+                (mm == self.zones[last].to_mm).then_some(last)
+            })
     }
 }
 

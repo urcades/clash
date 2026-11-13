@@ -50,6 +50,11 @@ pub const KNOBS: &[Knob] = &[
     knob("strike.charge_ms", 900000, 1000, 10000000),
     knob("strike.charge_gain", 1500, 0, 10000),
     knob("strike.charge_quicken", 250, 0, 900),
+    // a pointed zone pierces when the weapon travels within this cosine
+    // of its own axis (a thrust); a pierced voxel costs this share of a
+    // cut's unbound cost
+    knob("strike.thrust_cos", 820, 0, 1000),
+    knob("strike.pierce_cost", 500, 0, 1000),
     // severing: the most loose pieces the arena keeps
     knob("sever.max_pieces", 64000, 0, 1000000),
     // a structural voxel holds only with this many structural neighbours of
@@ -148,7 +153,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 41);
+        assert_eq!(effective(&db).unwrap().len(), 43);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -156,7 +161,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 41);
+        assert_eq!(all.len(), 43);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -165,6 +170,8 @@ mod tests {
         assert_eq!(get("strike.charge_ms"), 900_000);
         assert_eq!(get("strike.charge_gain"), 1500);
         assert_eq!(get("strike.charge_quicken"), 250);
+        assert_eq!(get("strike.thrust_cos"), 820);
+        assert_eq!(get("strike.pierce_cost"), 500);
         assert_eq!(get("sever.max_pieces"), 64000);
         assert_eq!(get("sever.fling"), 5000);
         assert_eq!(get("sever.push_mm_s"), 600000);

@@ -164,6 +164,11 @@ pub struct Knobs {
     /// The momentum gained at full charge, thousandths: momentum × (1000 +
     /// charge_gain × charge) / 1000, the charge 0..=1.
     pub charge_gain: i64,
+    /// A pointed zone pierces when the cosine between the weapon's axis
+    /// and its travel there is at least this, thousandths.
+    pub thrust_cos: i64,
+    /// What a pierced voxel costs, thousandths of a cut's unbound cost.
+    pub pierce_cost: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +195,8 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub effects: Vec<(VoxelKey, Effect)>,
+    /// The contact each effect was made with, alongside `effects`.
+    pub contacts: Vec<Contact>,
     pub momentum: i32,
     pub start_pm: i64,
     pub left: i32,
@@ -215,19 +222,25 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///   at most `MAX_SUBSTEPS`, so the blade never jumps a voxel; the first
 ///   instant is the first sample and the last is the last sample. A path of
 ///   fewer than two samples meets nothing.
-/// - A voxel is met at the first instant the segment, inflated by
-///   `half_thickness_mm`, passes through its cube, which is axis-aligned
-///   in the frame of its bone (`placed[i].bone`, whose world matrix is
-///   `bones[bone]`; see [`meetings`]). Voxels are handled in order of that
-///   instant, then the distance from their centre to the segment, then
-///   `VoxelKey`.
+/// - The blade is the weapon from the end of its grip (base) to its tip.
+///   A voxel is met at the first instant the segment, inflated by the
+///   `half_thickness_mm` of the zone at that place along the weapon,
+///   passes through its cube, which is axis-aligned in the frame of its
+///   bone (`placed[i].bone`, whose world matrix is `bones[bone]`; see
+///   [`meetings`] and [`meetings_in`], which also decide the contact:
+///   the zone's own, or `Piercing` for a pointed zone driven along its
+///   axis). Voxels are handled in order of that instant, then the
+///   distance from their centre to the segment, then `VoxelKey`.
 /// - Starting momentum = `(base_momentum × roll_pm / 1000 + speed_mm_s ×
 ///   speed_gain / 1_000_000) × (1000 + charge_gain × charge_pm / 1000) /
 ///   1000`, saturating at `i32::MAX` whole units; a negative speed counts
 ///   as 0. `roll_pm` is 850..=1150 and `charge_pm` 0..=1000 (how long the
 ///   attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
-///   - edged or piercing, blade not yet stopped: if momentum ≥ `shear_y`
+///   - piercing, not yet stopped: as edged below, but the cost is
+///     `shear_f × cut_cost / 1000 × pierce_cost / 1000`, never bound by
+///     width (pierced voxels do not count toward an edge's width either);
+///   - edged, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
 ///     meets) the voxel is `Removed` and momentum drops by `shear_f ×
 ///     cut_cost / 1000 × (1000 + bind × (w − 1)) / 1000`, where `w` is the
@@ -238,7 +251,7 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     crushed voxel; otherwise the blade stops here and this voxel takes
 ///     the blunt rule;
 ///   - blunt, or a stopped blade: if momentum ≥ `impact_y × spread`, with
-///     `spread = 1 + contact_area / 100` as a ratio, an intact voxel becomes
+///     `spread = 1 + contact_area / 100` as a ratio (the voxel's zone's), an intact voxel becomes
 ///     `Crushed` and momentum drops by `impact_f × crush_cost / 1000`; an
 ///     already crushed voxel stays so and costs half that; either way
 ///     momentum is then multiplied by `(1000 − absorb_pm) / 1000`.
@@ -336,6 +349,7 @@ pub fn resolve_bodies(
     let start = (i128::from(swung) * gain / 1_000_000).clamp(-most, most) as i64;
     let mut outcome = Outcome {
         effects: Vec::new(),
+        contacts: Vec::new(),
         momentum: units(start),
         start_pm: start.max(0),
         left: units(start.max(0)),
@@ -350,29 +364,29 @@ pub fn resolve_bodies(
     if path.len() < 2 {
         return outcome;
     }
-    // one contact for the whole weapon, its first zone's (the broadsword
-    // has only the one)
-    let Some(zone) = weapon.zones.first() else {
-        return outcome;
-    };
 
-    let (met, instants) = meetings_in(groups, path, weapon);
+    let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
     // met within the same whole voxel of blade travel (single instants are
     // half a voxel or less apart and split rows unevenly); another body's
-    // voxels do not bind this one's
+    // voxels do not bind this one's, and a point binds nothing
     let steps_n = instants.last().map_or(0, |s| s.step + 1);
     let mut width = vec![vec![0i64; steps_n]; groups.len()];
-    for &(instant, g, _) in &met {
-        width[g][instants[instant].step] += 1;
+    for v in met.iter().filter(|v| v.contact != Contact::Piercing) {
+        width[v.group][instants[v.instant].step] += 1;
     }
-    let spread_pm = 1000 + 10 * i64::from(zone.contact_area);
-    let edged = zone.contact != Contact::Blunt;
     let mut m = start;
     let mut stopped = false;
-    for (instant, g, i) in met {
+    for Met {
+        instant,
+        group: g,
+        index: i,
+        zone,
+        contact,
+    } in met
+    {
         if m < knobs.floor {
             break;
         }
@@ -391,18 +405,23 @@ pub fn resolve_bodies(
         }
         let mat = materials(p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
+        let spread_pm = 1000 + 10 * i64::from(weapon.zones[zone].contact_area);
         let cut = 'voxel: {
-            if edged && !stopped {
+            if contact != Contact::Blunt && !stopped {
                 if m >= i64::from(mat.shear_y) * 1000 {
-                    let engaged = width[g][instants[instant].step] - 1;
-                    let mut cost =
+                    let mut cost = if contact == Contact::Piercing {
+                        i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
+                    } else {
+                        let engaged = width[g][instants[instant].step] - 1;
                         i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged)
-                            / 1000;
+                            / 1000
+                    };
                     if crushed {
                         cost /= 2;
                     }
                     m -= cost;
                     outcome.effects.push((p.key.clone(), Effect::Removed));
+                    outcome.contacts.push(contact);
                     break 'voxel true;
                 }
                 stopped = true;
@@ -416,6 +435,7 @@ pub fn resolve_bodies(
             if m >= i64::from(mat.impact_y) * spread_pm {
                 if !crushed {
                     outcome.effects.push((p.key.clone(), Effect::Crushed));
+                    outcome.contacts.push(contact);
                 }
                 let mut cost = i64::from(mat.impact_f) * knobs.crush_cost;
                 if crushed {
@@ -463,11 +483,8 @@ fn meetings(
     path: &[Sample],
     weapon: &Weapon,
 ) -> (Vec<(usize, usize)>, Vec<i32>, Vec<usize>) {
-    let (met, instants) = meetings_in(&[(placed, bones)], path, weapon);
-    let met = met
-        .into_iter()
-        .map(|(instant, _, i)| (instant, i))
-        .collect();
+    let (met, instants) = meetings_in(&[(placed, bones)], path, weapon, THRUST_COS_DEFAULT);
+    let met = met.into_iter().map(|m| (m.instant, m.index)).collect();
     let times_pm = instants.iter().map(|i| i.time_pm).collect();
     let steps = instants.iter().map(|i| i.step).collect();
     (met, times_pm, steps)
@@ -484,15 +501,43 @@ struct Instant {
     interval: usize,
 }
 
+/// `strike.thrust_cos`'s default, for tests that meet without knobs.
+#[cfg(test)]
+const THRUST_COS_DEFAULT: i64 = 820;
+
+/// One voxel the weapon meets: at which instant, in which group, its index
+/// in the group's voxels, the zone (index into `Weapon::zones`) that met
+/// it and the contact it meets it with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Met {
+    instant: usize,
+    group: usize,
+    index: usize,
+    zone: usize,
+    contact: Contact,
+}
+
 /// [`meetings`] over several groups, each a body's voxels with its own
-/// bones: (instant, group, index into the group's voxels), in the order
-/// the blade meets them over all the groups (instant, distance, key), and
-/// every instant.
+/// bones, in the order the weapon meets them over all the groups
+/// (instant, distance, key), and every instant.
+///
+/// The segment base→tip is the weapon from the end of its grip to its
+/// tip. A voxel's position along it is `along_mm = t × length_mm`, `t` the
+/// middle of where the segment crosses the voxel's grown cube; the zone
+/// holding `along_mm` meets it, with that zone's half thickness (a voxel
+/// where no zone is, is not met then). A `pointed` zone meets with
+/// `Piercing` when the weapon thrusts there: `|cos| ≥ thrust_cos / 1000`,
+/// the cosine between the weapon's axis and the travel of its point at
+/// `along_mm` since the instant before (the first instant: until the
+/// next; no travel is no thrust); otherwise with its own contact. A voxel
+/// met with `Piercing` must also have its centre within the zone's half
+/// thickness + `VOXEL_MM / 2` of the axis.
 fn meetings_in(
     groups: &[Group<'_>],
     path: &[Sample],
     weapon: &Weapon,
-) -> (Vec<(usize, usize, usize)>, Vec<Instant>) {
+    thrust_cos: i64,
+) -> (Vec<Met>, Vec<Instant>) {
     let v = |a: [f32; 3]| a.map(f64::from);
     let intervals = (path.len() - 1) as i64;
     // the blade at every instant, and when that instant is
@@ -523,14 +568,75 @@ fn meetings_in(
     }
 
     let size = f64::from(VOXEL_MM);
-    let half_thickness = weapon.zones.first().map_or(0, |z| z.half_thickness_mm);
-    let grow = size / 2.0 + f64::from(half_thickness.max(0));
-    // per group, the first instant each voxel is met, and its centre's
-    // squared distance to the blade then
-    let mut met: Vec<(usize, f64, usize, usize)> = Vec::new();
+    let zone_grow = |z: &crate::schema::Zone| size / 2.0 + f64::from(z.half_thickness_mm.max(0));
+    // candidates are searched with the thickest zone's growth
+    let grow = weapon
+        .zones
+        .iter()
+        .map(zone_grow)
+        .fold(size / 2.0, f64::max);
+    let length = f64::from(weapon.length_mm);
+    let thrust = thrust_cos as f64 / 1000.0;
+    // |cos| between the weapon's axis at `instant` and the travel of its
+    // point at `t` (0 base, 1 tip)
+    let travel_cos = |instant: usize, t: f64| -> f64 {
+        let point = |k: usize| {
+            let (a, b) = blades[k];
+            [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+        };
+        let (from, to) = if instant > 0 {
+            (instant - 1, instant)
+        } else if blades.len() > 1 {
+            (0, 1)
+        } else {
+            return 0.0;
+        };
+        let (p, q) = (point(from), point(to));
+        let d = [0, 1, 2].map(|i| q[i] - p[i]);
+        let (a, b) = blades[instant];
+        let axis = [0, 1, 2].map(|i| b[i] - a[i]);
+        let dd = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let aa = axis.iter().map(|c| c * c).sum::<f64>().sqrt();
+        if dd == 0.0 || aa == 0.0 {
+            return 0.0;
+        }
+        ((0..3).map(|i| d[i] * axis[i]).sum::<f64>() / (dd * aa)).abs()
+    };
+    // which zone meets the cube centred at `c`, if any, and with what:
+    // (zone, contact)
+    let meet = |instant: usize, la: V3, lb: V3, c: V3| -> Option<(usize, Contact)> {
+        let lo = c.map(|c| c - grow);
+        let hi = c.map(|c| c + grow);
+        let (t0, t1) = clip_segment(la, lb, lo, hi)?;
+        let mut t = (t0 + t1) / 2.0;
+        let along = |t: f64| (t * length).round() as i32;
+        let zi = weapon.zone_index_at(along(t))?;
+        let zone = &weapon.zones[zi];
+        let g = zone_grow(zone);
+        if g < grow {
+            // a thinner zone: its own cube, and where along it that is
+            let (t0, t1) = clip_segment(la, lb, c.map(|c| c - g), c.map(|c| c + g))?;
+            t = (t0 + t1) / 2.0;
+            if weapon.zone_index_at(along(t)) != Some(zi) {
+                return None;
+            }
+        }
+        let contact = if zone.pointed && travel_cos(instant, t) >= thrust {
+            Contact::Piercing
+        } else {
+            zone.contact
+        };
+        if contact == Contact::Piercing && distance2(c, la, lb).sqrt() > g {
+            return None;
+        }
+        Some((zi, contact))
+    };
+    // per group, the first instant each voxel is met, its centre's
+    // squared distance to the blade then, and the zone and contact
+    let mut met: Vec<(usize, f64, usize, usize, usize, Contact)> = Vec::new();
     for (g, &(placed, bones)) in groups.iter().enumerate() {
         let grids = BoneGrid::all(placed);
-        let mut first: Vec<Option<(usize, f64)>> = vec![None; placed.len()];
+        let mut first: Vec<Option<(usize, f64, usize, Contact)>> = vec![None; placed.len()];
         for (instant, &(a, b)) in blades.iter().enumerate() {
             for (bone, grid) in grids.iter().enumerate() {
                 let Some(grid) = grid else { continue };
@@ -564,10 +670,8 @@ fn meetings_in(
                                     continue;
                                 }
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
-                                let lo = c.map(|c| c - grow);
-                                let hi = c.map(|c| c + grow);
-                                if clip_segment(la, lb, lo, hi).is_some() {
-                                    first[i] = Some((instant, distance2(c, la, lb)));
+                                if let Some((zone, contact)) = meet(instant, la, lb, c) {
+                                    first[i] = Some((instant, distance2(c, la, lb), zone, contact));
                                 }
                             }
                         }
@@ -575,12 +679,9 @@ fn meetings_in(
                 }
             }
         }
-        met.extend(
-            first
-                .iter()
-                .enumerate()
-                .filter_map(|(i, f)| f.map(|(instant, d2)| (instant, d2, g, i))),
-        );
+        met.extend(first.iter().enumerate().filter_map(|(i, f)| {
+            f.map(|(instant, d2, zone, contact)| (instant, d2, g, i, zone, contact))
+        }));
     }
     let key = |g: usize, i: usize| &groups[g].0[i].key;
     met.sort_by(|x, y| {
@@ -590,7 +691,13 @@ fn meetings_in(
     });
     let met = met
         .into_iter()
-        .map(|(instant, _, g, i)| (instant, g, i))
+        .map(|(instant, _, group, index, zone, contact)| Met {
+            instant,
+            group,
+            index,
+            zone,
+            contact,
+        })
         .collect();
     (met, instants)
 }
@@ -991,11 +1098,12 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 };
                 let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms)?;
                 removed += gone;
-                let opened: Vec<(VoxelKey, Tissue)> = outcome
+                let opened: Vec<(VoxelKey, Tissue, Contact)> = outcome
                     .effects
                     .iter()
-                    .filter(|(k, e)| k.body == *body && *e == Effect::Removed)
-                    .map(|(k, _)| (k.clone(), rows[k].tissue))
+                    .zip(&outcome.contacts)
+                    .filter(|((k, e), _)| k.body == *body && *e == Effect::Removed)
+                    .map(|((k, _), c)| (k.clone(), rows[k].tissue, *c))
                     .collect();
                 // paint goes with its voxel: gone with what the blade and
                 // the walk removed, along with what moved to a piece
@@ -1009,7 +1117,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     *body,
                     opened
                         .iter()
-                        .map(|(k, _)| k)
+                        .map(|(k, _, _)| k)
                         .chain(crumbs.map(|&i| &cells[i].key)),
                     moved,
                 )?;
@@ -1318,7 +1426,7 @@ impl Cut<'_> {
         &self,
         ledger: &mut wounds::Ledger,
         r: &ArenaRead<'_>,
-        opened: &[(VoxelKey, Tissue)],
+        opened: &[(VoxelKey, Tissue, Contact)],
         blade_of: &dyn Fn(PartIx) -> V3,
         now_ms: u64,
     ) -> fold3::Result<()> {
@@ -1345,7 +1453,7 @@ impl Cut<'_> {
         let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
         let emptied: HashSet<[i32; 3]> = opened
             .iter()
-            .filter_map(|(k, _)| {
+            .filter_map(|(k, _, _)| {
                 let o = origins.get(k.part as usize)?;
                 Some([
                     o[0] + i32::from(k.x),
@@ -1748,6 +1856,8 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         bind: get("strike.bind"),
         charge_ms: get("strike.charge_ms"),
         charge_gain: get("strike.charge_gain"),
+        thrust_cos: get("strike.thrust_cos"),
+        pierce_cost: get("strike.pierce_cost"),
     })
 }
 
@@ -1966,7 +2076,7 @@ mod carve_tests {
     use crate::anatomy::{HIPS, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, NECK, TORSO, UPPER_LEFT_ARM};
     use crate::bodies::{self, CLONE};
     use crate::pose::{self, Pose};
-    use crate::schema::{self, Arena};
+    use crate::schema::{self, Arena, Zone};
     use crate::{arms, rig, tuning};
     use fold3::schema::Db;
 
@@ -2007,6 +2117,8 @@ mod carve_tests {
             bind: get("strike.bind"),
             charge_ms: get("strike.charge_ms"),
             charge_gain: get("strike.charge_gain"),
+            thrust_cos: get("strike.thrust_cos"),
+            pierce_cost: get("strike.pierce_cost"),
         }
     }
 
@@ -2079,6 +2191,339 @@ mod carve_tests {
                 &self.knobs,
             )
         }
+    }
+
+    // -- zones and contacts ----------------------------------------------
+
+    fn weapon_named(id: &str) -> Weapon {
+        seeded()
+            .read(|r| r.weapons.get(&id.to_string()))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Every cell of the box `xs × ys × zs` as `tissue`, placed by `flat()`.
+    fn block(
+        xs: std::ops::RangeInclusive<i16>,
+        ys: std::ops::RangeInclusive<i16>,
+        zs: std::ops::RangeInclusive<i16>,
+        tissue: Tissue,
+    ) -> Vec<Placed> {
+        let mut out = Vec::new();
+        for x in xs {
+            for y in ys.clone() {
+                for z in zs.clone() {
+                    let world = [
+                        f32::from(x) * 20.0,
+                        f32::from(y) * 20.0 + 10.0,
+                        f32::from(z) * 20.0,
+                    ];
+                    out.push(voxel(x, y, z, tissue, world));
+                }
+            }
+        }
+        out
+    }
+
+    /// What `weapon` meets of `placed` (flat bones) along `path`, at the
+    /// default `strike.thrust_cos`.
+    fn met_with(placed: &[Placed], path: &[Sample], weapon: &Weapon) -> Vec<Met> {
+        meetings_in(&[(placed, &flat())], path, weapon, THRUST_COS_DEFAULT).0
+    }
+
+    /// A weapon of `length` mm driven straight down (−y) along the line
+    /// x = `x`, z = 0, its tip going from world y `from` to `to`.
+    fn thrust_down(x: f32, length: f32, from: f32, to: f32) -> Vec<Sample> {
+        let n = 41;
+        (0..n)
+            .map(|i| {
+                let y = from + (to - from) * i as f32 / (n - 1) as f32;
+                Sample {
+                    base: [x, y + length, 0.0],
+                    tip: [x, y, 0.0],
+                }
+            })
+            .collect()
+    }
+
+    /// A weapon lying along +x from base x 0 to `length`, at height `y`,
+    /// swept across along z from −`reach` to `reach`.
+    fn across(y: f32, length: f32, reach: f32) -> Vec<Sample> {
+        let n = 41;
+        (0..n)
+            .map(|i| {
+                let z = -reach + 2.0 * reach * i as f32 / (n - 1) as f32;
+                Sample {
+                    base: [0.0, y, z],
+                    tip: [length, y, z],
+                }
+            })
+            .collect()
+    }
+
+    /// Rule: a pointed zone driven along its own axis pierces, and only
+    /// the voxels on its line are met: the dagger thrust into a muscle
+    /// block removes a one-voxel column, every voxel `Piercing`. Leaning
+    /// the thrust stays piercing while the travel is within
+    /// `strike.thrust_cos` of the axis (about 35°).
+    #[test]
+    fn a_thrust_with_a_pointed_zone_pierces() {
+        let dagger = weapon_named("dagger");
+        assert!(dagger.zones[0].pointed);
+        let arms = Arms {
+            sword: dagger.clone(),
+            ..Arms::new()
+        };
+        let placed = block(-4..=4, 0..=29, -4..=4, Tissue::Muscle);
+        let path = thrust_down(0.0, 280.0, 700.0, 100.0);
+        let met = met_with(&placed, &path, &dagger);
+        assert!(!met.is_empty());
+        assert!(
+            met.iter().all(|m| m.contact == Contact::Piercing),
+            "{met:?}"
+        );
+        assert!(
+            met.iter().all(|m| {
+                let k = &placed[m.index].key;
+                k.x == 0 && k.z == 0
+            }),
+            "only the line"
+        );
+        let o = arms.cut(&placed, &path, &arms.heavy, 0);
+        assert!(!o.effects.is_empty());
+        assert_eq!(o.contacts.len(), o.effects.len());
+        assert!(o.contacts.iter().all(|c| *c == Contact::Piercing));
+        // the travel 30° off the axis still pierces; 40° off cuts
+        let leaned = |deg: f32| -> Vec<Sample> {
+            let (s, c) = deg.to_radians().sin_cos();
+            (0..41)
+                .map(|i| {
+                    let d = 600.0 * i as f32 / 40.0;
+                    let tip = [0.0, 700.0 - d, 0.0];
+                    // the axis leans in x; the travel is straight down
+                    Sample {
+                        base: [tip[0] + 280.0 * s, tip[1] + 280.0 * c, 0.0],
+                        tip,
+                    }
+                })
+                .collect()
+        };
+        let contacts = |path: &[Sample]| -> BTreeSet<Contact> {
+            met_with(&placed, path, &dagger)
+                .iter()
+                .map(|m| m.contact)
+                .collect()
+        };
+        assert_eq!(contacts(&leaned(30.0)), BTreeSet::from([Contact::Piercing]));
+        assert_eq!(contacts(&leaned(40.0)), BTreeSet::from([Contact::Edged]));
+    }
+
+    /// Rule: the same pointed zone swept across its own axis cuts like an
+    /// edge: every voxel the dagger meets is `Edged`, and the cut spans
+    /// the block's width.
+    #[test]
+    fn the_same_zone_swung_across_cuts() {
+        let dagger = weapon_named("dagger");
+        let arms = Arms {
+            sword: dagger.clone(),
+            ..Arms::new()
+        };
+        // a block under the blade's length, swept through its top row
+        let placed = block(2..=10, 0..=0, -4..=4, Tissue::Muscle);
+        let path = across(10.0, 280.0, 200.0);
+        let met = met_with(&placed, &path, &dagger);
+        assert_eq!(met.len(), placed.len());
+        assert!(met.iter().all(|m| m.contact == Contact::Edged));
+        let o = arms.cut(&placed, &path, &arms.heavy, 0);
+        assert!(o.contacts.iter().all(|c| *c == Contact::Edged));
+        let xs: BTreeSet<i16> = o.effects.iter().map(|(k, _)| k.x).collect();
+        assert!(xs.len() >= 5, "{xs:?}");
+    }
+
+    /// Rule: a point meets one voxel at a time and pays half a cut's cost
+    /// with no binding, so on the same momentum it goes at least twice as
+    /// deep as the same dagger cutting across, through a cross-section no
+    /// wider than 3 × 3 voxels.
+    #[test]
+    fn piercing_goes_deeper_than_cutting_for_the_same_momentum() {
+        let dagger = weapon_named("dagger");
+        let arms = Arms {
+            sword: dagger.clone(),
+            ..Arms::new()
+        };
+        let placed = block(-4..=4, 0..=29, -4..=4, Tissue::Muscle);
+        let a = Attack {
+            base_momentum: 120,
+            ..arms.heavy.clone()
+        };
+        let rows = |o: &Outcome| -> usize {
+            let ys: BTreeSet<i16> = o
+                .effects
+                .iter()
+                .filter(|(_, e)| *e == Effect::Removed)
+                .map(|(k, _)| k.y)
+                .collect();
+            ys.len()
+        };
+        // a thrust down the middle, and a cut down through the top, the
+        // blade lying along x across the block, its middle on x = 0
+        let thrust = arms.cut(&placed, &thrust_down(0.0, 280.0, 700.0, 0.0), &a, 0);
+        let cut_path: Vec<Sample> = (0..41)
+            .map(|i| {
+                let y = 700.0 - 700.0 * i as f32 / 40.0;
+                Sample {
+                    base: [140.0, y, 0.0],
+                    tip: [-140.0, y, 0.0],
+                }
+            })
+            .collect();
+        let cut = arms.cut(&placed, &cut_path, &a, 0);
+        assert!(cut.contacts.iter().all(|c| *c == Contact::Edged));
+        assert!(thrust.contacts.iter().all(|c| *c == Contact::Piercing));
+        let (deep, shallow) = (rows(&thrust), rows(&cut));
+        println!("pierced {deep} rows, cut {shallow}");
+        assert!(shallow >= 1 && deep >= 2 * shallow, "{deep} vs {shallow}");
+        let section: BTreeSet<(i16, i16)> = thrust
+            .effects
+            .iter()
+            .filter(|(_, e)| *e == Effect::Removed)
+            .map(|(k, _)| (k.x, k.z))
+            .collect();
+        assert!(
+            section.iter().all(|&(x, z)| x.abs() <= 1 && z.abs() <= 1),
+            "{section:?}"
+        );
+    }
+
+    /// Rule: each voxel is met by the zone at its place along the weapon.
+    /// The spear swept across a row lying along it: the shaft (0..1800 mm)
+    /// meets its voxels blunt, the head (1800..2100) pierces. A row one
+    /// voxel off the axis is within the shaft's thickness but off the
+    /// head's line, so only the shaft meets it.
+    #[test]
+    fn the_spear_shaft_is_blunt_and_the_head_pierces() {
+        let spear = weapon_named("spear");
+        let on = block(0..=105, 0..=0, 0..=0, Tissue::Muscle);
+        let met = met_with(&on, &across(10.0, 2100.0, 200.0), &spear);
+        assert_eq!(met.len(), on.len(), "the whole row");
+        for m in &met {
+            let x = i32::from(on[m.index].key.x) * 20;
+            match x {
+                0..=1780 => assert_eq!((m.zone, m.contact), (0, Contact::Blunt), "x {x}"),
+                1820.. => assert_eq!((m.zone, m.contact), (1, Contact::Piercing), "x {x}"),
+                _ => {}
+            }
+        }
+        let off = block(0..=105, 1..=1, 0..=0, Tissue::Muscle);
+        let met = met_with(&off, &across(10.0, 2100.0, 200.0), &spear);
+        let xs: Vec<i32> = met
+            .iter()
+            .map(|m| i32::from(off[m.index].key.x) * 20)
+            .collect();
+        assert!(xs.iter().all(|&x| x < 1800), "{xs:?}");
+        assert!(xs.contains(&0) && xs.contains(&1760), "{xs:?}");
+        assert!(met.iter().all(|m| m.contact == Contact::Blunt));
+    }
+
+    /// Rule: only the weapon from the end of its grip to its tip meets
+    /// anything, and only where a zone is. A row lying along the dagger
+    /// and past both its ends is met from the base (x 0) to the tip (x
+    /// 280) and no farther; a weapon with a gap between its zones meets
+    /// nothing in the gap.
+    #[test]
+    fn a_voxel_past_the_tip_or_before_the_base_is_not_met() {
+        let dagger = weapon_named("dagger");
+        let row = block(-10..=24, 0..=0, 0..=0, Tissue::Muscle);
+        let xs = |weapon: &Weapon| -> Vec<i32> {
+            let mut xs: Vec<i32> = met_with(&row, &across(10.0, 280.0, 200.0), weapon)
+                .iter()
+                .map(|m| i32::from(row[m.index].key.x) * 20)
+                .collect();
+            xs.sort_unstable();
+            xs
+        };
+        assert_eq!(xs(&dagger), (0..=14).map(|i| i * 20).collect::<Vec<_>>());
+        let mut gapped = dagger.clone();
+        gapped.zones = vec![
+            Zone {
+                to_mm: 100,
+                ..dagger.zones[0].clone()
+            },
+            Zone {
+                from_mm: 200,
+                ..dagger.zones[0].clone()
+            },
+        ];
+        let got = xs(&gapped);
+        assert!(got.contains(&80) && got.contains(&200), "{got:?}");
+        assert!(got.iter().all(|&x| x <= 100 || x >= 190), "{got:?}");
+        assert!(!got.contains(&140), "{got:?}");
+    }
+
+    /// FNV-1a over `text`: a fingerprint of a `Debug` dump that a test can
+    /// keep as a literal.
+    pub(super) fn fnv(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// Every calibration scene (each case at each offset and roll) carved
+    /// over the whole placed body with the seeded broadsword: per scene,
+    /// a fingerprint of its effects (keys and kinds, in order), how many
+    /// there are, the starting momentum, the momentum left (thousandths)
+    /// and where the edge stopped.
+    pub(super) fn sword_calibration_digest() -> Vec<(u64, usize, i32, i64, i32)> {
+        let db = seeded();
+        bodies::ensure_spawned(&db).unwrap();
+        let arms = Arms::new();
+        let mut out = Vec::new();
+        for (case, offset) in cases().into_iter().flat_map(|c| OFFSETS.map(|o| (c, o))) {
+            let pose = calibration_pose(&case);
+            let placed = db.read(|r| pose::place(r, CLONE, &pose)).unwrap();
+            let swing = swing(
+                &pose,
+                &placed,
+                &arms.sword,
+                case.part,
+                case.site,
+                case.approach,
+                case.tilt,
+                case.beyond_mm,
+                offset,
+            );
+            let bones = rig::matrices(&pose);
+            let attack = if case.attack == "heavy" {
+                &arms.heavy
+            } else {
+                &arms.light
+            };
+            // the sword's one zone covers the whole segment: every voxel the
+            // cube test meets is met, and edged
+            let (met, _) = meetings_in(
+                &[(&placed, &bones)],
+                &swing.path,
+                &arms.sword,
+                THRUST_COS_DEFAULT,
+            );
+            assert!(!met.is_empty());
+            assert!(
+                met.iter()
+                    .all(|m| m.zone == 0 && m.contact == Contact::Edged)
+            );
+            for &roll in case.rolls {
+                let (o, _) =
+                    arms.carve_posed(&placed, &bones, &swing.path, attack, case.speed, roll);
+                out.push((
+                    fnv(&format!("{:?}", o.effects)),
+                    o.effects.len(),
+                    o.momentum,
+                    o.left_pm,
+                    o.stopped_pm,
+                ));
+            }
+        }
+        out
     }
 
     /// Bones for hand-built voxels: every bone maps a part-local cell
@@ -5757,6 +6202,268 @@ mod apply_tests {
         assert_eq!(holds_rows(&db), sword_holds());
         assert!(items(&db).is_empty());
     }
+
+    /// What a sword strike does, recorded before weapons became zones
+    /// (commit f045c84): the calibration scenes carved over the whole body,
+    /// and three strikes through `apply` (a heavy through the forearm, a
+    /// fully charged light into the upper arm, a heavy through the neck),
+    /// each the reply and a fingerprint of every stored row it leaves.
+    #[test]
+    fn a_sword_strike_is_unchanged() {
+        let digest = super::carve_tests::sword_calibration_digest();
+        if std::env::var("PRINT_SWORD").is_ok() {
+            println!("{digest:?}");
+        }
+
+        let fnv = super::carve_tests::fnv;
+        let mut got = Vec::new();
+        for req in [
+            |db: &Db<Arena>| forearm(db).1,
+            |db: &Db<Arena>| {
+                let (_, path) = row_sweep(db, &clone_pose(), UPPER_LEFT_ARM, upper_arm_mid());
+                charged(light(path), 1000)
+            },
+            |db: &Db<Arena>| heavy(row_sweep(db, &clone_pose(), NECK, between(NECK, HEAD)).1),
+        ] {
+            let db = arena();
+            let s = apply(&db, &req(&db), T0, 1000).unwrap();
+            let k = kept(&db);
+            got.push((
+                format!("{s:?}"),
+                fnv(&format!("{:?}", k.voxels)),
+                fnv(&format!("{:?} {:?} {:?}", k.pieces, k.wounds, k.signal)),
+            ));
+        }
+        if std::env::var("PRINT_SWORD").is_ok() {
+            println!("{got:?}");
+        }
+        let want: Vec<(String, u64, u64)> = SWORD_STRIKES
+            .iter()
+            .map(|(s, a, b)| (s.to_string(), *a, *b))
+            .collect();
+        assert_eq!(digest, SWORD_SCENES.to_vec());
+        assert_eq!(got, want);
+    }
+
+    const SWORD_SCENES: &[(u64, usize, i32, i64, i32)] = &[
+        (16166822527863749433, 51, 425, 6374, 262),
+        (16169942142357607927, 61, 500, 3674, 300),
+        (3638634449694457115, 68, 575, 2343, 300),
+        (15719666795480133066, 52, 425, 3523, 287),
+        (14743488208245436577, 61, 500, 3674, 312),
+        (1616007650420204393, 68, 575, 2343, 312),
+        (7324551420325064820, 40, 425, 2277, 225),
+        (5533750545809422012, 47, 500, 3897, 237),
+        (14249235589919323803, 56, 575, 3492, 250),
+        (18341042052378406109, 50, 425, 1858, 250),
+        (7854717191094412033, 54, 500, 1025, 250),
+        (15750503144418380398, 59, 575, 1142, 250),
+        (8183215459278591882, 51, 425, 3748, 250),
+        (3184274103204549038, 61, 500, 2060, 275),
+        (14440930518092673234, 66, 575, 3539, 287),
+        (5127056909976116645, 47, 425, 3330, 175),
+        (15003130333679136655, 61, 500, 3890, 262),
+        (4760512975098289658, 69, 575, 3492, 287),
+        (1053736637065459424, 52, 425, 3667, 237),
+        (3520735406365713841, 60, 500, 2214, 237),
+        (3109489573572526168, 66, 575, 2242, 237),
+        (13637542273247944282, 50, 425, 3768, 212),
+        (5607073283783843469, 59, 500, 1271, 237),
+        (14911852651847520342, 66, 575, 1203, 237),
+        (18225450858743668892, 32, 425, 990, 125),
+        (2839605733718027350, 42, 500, 5424, 125),
+        (18138307173712894549, 50, 575, 2522, 125),
+        (6942259928102650808, 36, 425, 1154, 125),
+        (5645628138210849364, 46, 500, 3213, 125),
+        (4106192840464380841, 52, 575, 3721, 150),
+        (15725256217271033740, 55, 425, 3451, 325),
+        (500058263178882237, 62, 500, 2378, 337),
+        (3032967792031991007, 65, 575, 4807, 337),
+        (2733147506915773217, 49, 425, 2423, 312),
+        (2388871390072944444, 57, 500, 3586, 337),
+        (3323975338822745240, 64, 575, 1102, 362),
+        (11778419688718906788, 68, 425, 2973, 450),
+        (12729011892458197024, 75, 500, 2816, 475),
+        (2276295643691707888, 90, 575, 3444, 537),
+        (4452518947204784271, 65, 425, 2575, 437),
+        (4931479743759201940, 75, 500, 2816, 462),
+        (14627561512317815508, 90, 575, 3444, 512),
+        (13872229152955148228, 49, 425, 2043, 350),
+        (846717063860882244, 57, 500, 3802, 350),
+        (18054628642681493018, 61, 575, 2358, 375),
+        (10267190379876035413, 40, 425, 2137, 312),
+        (14624859050281314310, 43, 500, 5150, 312),
+        (10956008554897478138, 48, 575, 3030, 312),
+        (3061505230001064721, 42, 425, 6388, 350),
+        (15005781162941390884, 48, 500, 1264, 350),
+        (11640986995082750709, 51, 575, 3868, 350),
+        (4805620762808629612, 45, 425, 3640, 337),
+        (14093983318006905525, 50, 500, 4396, 337),
+        (11853676962928012631, 57, 575, 2155, 362),
+        (3792158313232144513, 54, 425, 3087, 325),
+        (15858628661376611047, 64, 500, 2453, 350),
+        (3159443343496435090, 71, 575, 1318, 375),
+        (15378807925397127084, 57, 425, 1610, 350),
+        (16446124912488333966, 64, 500, 3006, 350),
+        (16481348599579491592, 70, 575, 2544, 350),
+        (16111197878509485194, 49, 425, 1558, 300),
+        (17096149828369219126, 54, 500, 2979, 300),
+        (3322841153930450304, 59, 575, 3147, 300),
+        (9202503618355788008, 50, 425, 1452, 300),
+        (10590832727963549115, 55, 500, 2520, 300),
+        (12564692042002291797, 60, 575, 2330, 300),
+        (6946483549091927240, 40, 425, 4765, 587),
+        (5061579281198647682, 46, 500, 4617, 625),
+        (17021557925663204744, 50, 575, 4520, 625),
+        (5866330234621873845, 37, 425, 4113, 562),
+        (10586356714701579313, 41, 500, 3815, 562),
+        (8705999703909487118, 44, 575, 2278, 562),
+        (2003725100259700393, 49, 425, 3868, 412),
+        (14105251395627746373, 55, 500, 2835, 412),
+        (1325598430922837094, 63, 575, 2884, 437),
+        (2003725100259700393, 49, 425, 3868, 412),
+        (14105251395627746373, 55, 500, 2835, 412),
+        (1325598430922837094, 63, 575, 2884, 437),
+        (4399251614345810174, 40, 425, 1507, 387),
+        (18168955912445971013, 43, 500, 3942, 387),
+        (11323925872187527653, 44, 575, 2898, 387),
+        (1544476243434842267, 43, 425, 2116, 387),
+        (994130068966027759, 47, 500, 4228, 387),
+        (16928261053381138886, 53, 575, 2927, 387),
+        (12530718368530273718, 48, 425, 2506, 412),
+        (12905628927992991580, 53, 500, 6316, 437),
+        (13924311436509136083, 59, 575, 4040, 437),
+        (1720365596835368967, 49, 425, 4401, 437),
+        (4891265802867179202, 55, 500, 3185, 437),
+        (12276996137008490363, 60, 575, 4778, 475),
+        (12621878832431797336, 48, 425, 3222, 350),
+        (4604812189456079463, 52, 500, 4266, 375),
+        (5195024898275932205, 60, 575, 1372, 375),
+        (2394941830722179422, 49, 425, 1318, 350),
+        (18105585864199230347, 53, 500, 3816, 375),
+        (8258188496914862837, 58, 575, 4575, 375),
+        (518893058686515141, 49, 425, 2790, 350),
+        (13263064608817729049, 54, 500, 3856, 350),
+        (1140758795779346971, 60, 575, 2655, 350),
+        (3247289720571797061, 48, 425, 2614, 350),
+        (17456052483143782146, 52, 500, 3924, 350),
+        (1700981273638844899, 58, 575, 2857, 350),
+        (15487767859057657344, 44, 425, 2169, 862),
+        (9477560761272440656, 47, 500, 4424, 862),
+        (3215069513792387540, 51, 575, 3033, 862),
+        (1969689806764192056, 39, 425, 2709, 825),
+        (10926676384444985563, 42, 500, 5625, 825),
+        (11639788054438803111, 47, 575, 3391, 825),
+        (8659717557284332949, 46, 425, 136760, -1),
+        (8659717557284332949, 46, 500, 211760, -1),
+        (8659717557284332949, 46, 575, 286760, -1),
+        (8659717557284332949, 46, 425, 136760, -1),
+        (8659717557284332949, 46, 500, 211760, -1),
+        (8659717557284332949, 46, 575, 286760, -1),
+        (2089012065997787900, 46, 425, 90920, -1),
+        (2089012065997787900, 46, 500, 165920, -1),
+        (2089012065997787900, 46, 575, 240920, -1),
+        (4600927133143926872, 46, 425, 90920, -1),
+        (4600927133143926872, 46, 500, 165920, -1),
+        (4600927133143926872, 46, 575, 240920, -1),
+        (2089012065997787900, 46, 505, 170920, -1),
+        (2089012065997787900, 46, 580, 245920, -1),
+        (2089012065997787900, 46, 655, 320920, -1),
+        (4600927133143926872, 46, 505, 170920, -1),
+        (4600927133143926872, 46, 580, 245920, -1),
+        (4600927133143926872, 46, 655, 320920, -1),
+        (10557002828241539892, 38, 425, 6243, 300),
+        (11589810866999705831, 44, 500, 2644, 300),
+        (13472276810936723406, 47, 575, 4315, 375),
+        (10557002828241539892, 38, 425, 6243, 300),
+        (11589810866999705831, 44, 500, 2644, 300),
+        (13472276810936723406, 47, 575, 4315, 375),
+        (466107445899785866, 33, 425, 1946, 250),
+        (2440243940540663755, 36, 500, 3093, 250),
+        (8080203225251332019, 40, 575, 2096, 250),
+        (8344921184063890902, 36, 425, 6766, 300),
+        (14570385173058530399, 38, 500, 4708, 300),
+        (9287244279455296451, 42, 575, 5900, -1),
+        (17295283078899080258, 37, 425, 3836, 250),
+        (12756089125645622383, 43, 500, 2958, 250),
+        (15256059011051672753, 46, 575, 6194, 300),
+        (4166285606801038416, 37, 425, 2667, 250),
+        (802712086685949423, 42, 500, 2722, 250),
+        (4783557864907042583, 47, 575, 2898, 300),
+        (10165897285128377839, 40, 425, 4359, 300),
+        (9775402059177275190, 46, 500, 3573, 375),
+        (945875015930621348, 55, 575, 2007, 375),
+        (10165897285128377839, 40, 425, 4359, 300),
+        (9775402059177275190, 46, 500, 3573, 375),
+        (945875015930621348, 55, 575, 2007, 375),
+        (7503898123698728761, 29, 425, 1119, 250),
+        (15008676688059746050, 34, 500, 1021, 250),
+        (7964714394184630067, 37, 575, 2169, 250),
+        (13268477949034385606, 29, 425, 0, -1),
+        (3360810218947107504, 30, 500, 3424, 250),
+        (7603586000967901579, 32, 575, 2790, 250),
+        (17363275517594747788, 38, 425, 2055, 250),
+        (14567910035300147001, 43, 500, 2425, 250),
+        (5417914804057314082, 46, 575, 6466, 300),
+        (14950274475282137746, 37, 425, 3478, 250),
+        (15161869605763559692, 42, 500, 3492, 250),
+        (14059542066443337149, 46, 575, 5467, 300),
+        (17396159580812684042, 6, 74, 5836, 75),
+        (10154618090813689393, 10, 88, 3806, 75),
+        (10154618090813689393, 10, 101, 4721, 75),
+        (9831722244799991608, 6, 74, 5836, 100),
+        (16586003393680028894, 10, 88, 3005, 100),
+        (16586003393680028894, 10, 101, 3727, 100),
+        (7210525621460420971, 4, 74, 7250, 75),
+        (7210525621460420971, 4, 88, 1181, 75),
+        (3056390819055436883, 8, 101, 4360, 75),
+        (16420764614630702058, 7, 74, 4234, 75),
+        (8537530799861532916, 8, 88, 3778, 75),
+        (8537530799861532916, 8, 101, 4500, 75),
+        (11699571509058992197, 6, 74, 6585, 125),
+        (11294740462005508446, 14, 88, 2799, 125),
+        (17404246979263624010, 15, 101, 2509, 125),
+        (11699571509058992197, 6, 74, 6585, 125),
+        (11294740462005508446, 14, 88, 2799, 125),
+        (17404246979263624010, 15, 101, 2509, 125),
+        (404518472867267914, 30, 168, 2410, 362),
+        (16929234683829399898, 31, 181, 3476, 362),
+        (14767418128917473405, 30, 168, 2410, 350),
+        (4841099116873428677, 35, 181, 1370, 350),
+        (15012043577607929177, 24, 168, 3658, 350),
+        (1032909024390806902, 26, 181, 2875, 350),
+        (15012043577607929177, 24, 168, 3658, 350),
+        (1032909024390806902, 26, 181, 2875, 350),
+        (1046865115477228412, 9, 74, 2285, 175),
+        (11731849460051528017, 11, 88, 1992, 175),
+        (4725640408984942120, 13, 101, 1700, 175),
+        (1046865115477228412, 9, 74, 2285, 175),
+        (11731849460051528017, 11, 88, 1992, 175),
+        (4725640408984942120, 13, 101, 1700, 175),
+        (1570997187976363945, 9, 74, 2285, 175),
+        (13913372271952925666, 11, 88, 1992, 175),
+        (10168366872587388573, 13, 101, 1700, 175),
+        (1570997187976363945, 9, 74, 2285, 175),
+        (13913372271952925666, 11, 88, 1992, 175),
+        (10168366872587388573, 13, 101, 1700, 175),
+    ];
+    const SWORD_STRIKES: &[(&str, u64, u64)] = &[
+        (
+            "Struck { id: 67108864, removed: 12, crushed: 0, stopped_pm: -1, momentum: 500, absorbed: 53, pieces: [1000] }",
+            13783662166502654528,
+            4416257351753499431,
+        ),
+        (
+            "Struck { id: 67108864, removed: 27, crushed: 0, stopped_pm: -1, momentum: 220, absorbed: 144, pieces: [1000] }",
+            12877603661296705736,
+            4191267912349392340,
+        ),
+        (
+            "Struck { id: 67108864, removed: 34, crushed: 0, stopped_pm: -1, momentum: 500, absorbed: 220, pieces: [1000, 1001] }",
+            796321474578023588,
+            8294756058301045448,
+        ),
+    ];
 
     /// The dropped sword is the clone's item 2, now on the floor as the
     /// new item body; the `PieceRow` names the weapon.

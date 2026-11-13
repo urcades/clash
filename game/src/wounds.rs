@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::anatomy::{
     HIPS, LEFT_LEG, NECK, RIGHT_LEG, TORSO, UPPER_LEFT_ARM, UPPER_RIGHT_ARM, body_pivot,
 };
-use crate::schema::{ArenaRead, ArenaWrite, BodyId, PartIx, Tissue, VoxelKey, Wound};
+use crate::schema::{ArenaRead, ArenaWrite, BodyId, Contact, PartIx, Tissue, VoxelKey, Wound};
 use crate::sever;
 use crate::voxels::cell_of;
 use crate::{rig, strike};
@@ -72,23 +72,28 @@ const RADIAL_MIN_CELLS: f64 = 2.0;
 /// carried into the part's bone frame by `bones`. A centroid at least
 /// `RADIAL_MIN_CELLS` from the part's bone axis (the line through its
 /// pivot along its local y) faces away from the axis instead, as does one
-/// whose blade did not move.
+/// whose blade did not move. A wound whose voxels were mostly pierced
+/// (`removed` carries each voxel's contact) bleeds one class higher, up to
+/// `SPRAY`.
 pub fn opened(
-    removed: &[(VoxelKey, Tissue)],
+    removed: &[(VoxelKey, Tissue, Contact)],
     bones: &strike::Bones,
     blade_of: &dyn Fn(PartIx) -> [f64; 3],
     now_ms: u64,
 ) -> Vec<Wound> {
-    let mut by_part: BTreeMap<PartIx, Vec<[f64; 3]>> = BTreeMap::new();
-    for (k, t) in removed {
+    // per part: the blood-carrying cells, and how many were pierced
+    let mut by_part: BTreeMap<PartIx, (Vec<[f64; 3]>, usize)> = BTreeMap::new();
+    for (k, t, contact) in removed {
         if bleeds(*t) {
             let c = [k.x, k.y, k.z].map(f64::from);
-            by_part.entry(k.part).or_default().push(c);
+            let (cells, pierced) = by_part.entry(k.part).or_default();
+            cells.push(c);
+            *pierced += usize::from(*contact == Contact::Piercing);
         }
     }
     by_part
         .into_iter()
-        .map(|(part, cells)| {
+        .map(|(part, (cells, pierced))| {
             let n = cells.len() as f64;
             let c = [0, 1, 2].map(|i| cells.iter().map(|p| p[i]).sum::<f64>() / n);
             let cell = c.map(|v| v.round() as i16);
@@ -107,7 +112,11 @@ pub fn opened(
                 cell,
                 out: out.unwrap_or([0, 1000, 0]),
                 size: cells.len() as u32,
-                class: class_of(part, cell[1]),
+                class: if 2 * pierced > cells.len() {
+                    (class_of(part, cell[1]) + 1).min(SPRAY)
+                } else {
+                    class_of(part, cell[1])
+                },
                 severed: false,
                 at_ms: now_ms,
             }
@@ -465,7 +474,7 @@ mod tests {
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ];
 
-    fn removed_at(part: PartIx, cells: &[(i16, i16, i16)]) -> Vec<(VoxelKey, Tissue)> {
+    fn removed_at(part: PartIx, cells: &[(i16, i16, i16)]) -> Vec<(VoxelKey, Tissue, Contact)> {
         cells
             .iter()
             .map(|&(x, y, z)| {
@@ -476,7 +485,7 @@ mod tests {
                     y,
                     z,
                 };
-                (key, Tissue::Muscle)
+                (key, Tissue::Muscle, Contact::Edged)
             })
             .collect()
     }
@@ -519,6 +528,43 @@ mod tests {
         assert_eq!(w.len(), 1);
         // (2.5, 0.5) from the axis
         assert_eq!(w[0].out, [981, 0, 196]);
+    }
+
+    /// A wound whose removed blood-carrying voxels were mostly pierced
+    /// bleeds one class higher than its place gives, up to a spray; half
+    /// or fewer, or pierced skin only, leave the class as it is.
+    #[test]
+    fn a_puncture_bleeds_one_class_higher() {
+        let bones = [IDENTITY; rig::BONES];
+        let with = |part, contacts: &[Contact]| {
+            let mut removed = removed_at(part, &[(0, -5, 0), (0, -5, 1), (0, -5, 2), (0, -5, 3)]);
+            for (r, c) in removed.iter_mut().zip(contacts) {
+                r.2 = *c;
+            }
+            opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9)[0].class
+        };
+        use Contact::{Edged, Piercing};
+        let pierced = [Piercing; 4];
+        assert_eq!(with(LOWER_LEFT_ARM, &[Edged; 4]), DRIP);
+        assert_eq!(with(LOWER_LEFT_ARM, &pierced), SPURT);
+        assert_eq!(
+            with(LOWER_LEFT_ARM, &[Piercing, Piercing, Piercing, Edged]),
+            SPURT
+        );
+        assert_eq!(
+            with(LOWER_LEFT_ARM, &[Piercing, Piercing, Edged, Edged]),
+            DRIP
+        );
+        assert_eq!(with(UPPER_LEFT_ARM, &pierced), SPRAY);
+        assert_eq!(with(NECK, &pierced), SPRAY);
+        // only blood-carrying voxels count: pierced skin over cut muscle
+        let mut removed = removed_at(LOWER_LEFT_ARM, &[(0, -5, 0), (0, -5, 1), (0, -5, 2)]);
+        removed[0].1 = Tissue::Skin;
+        removed[0].2 = Piercing;
+        removed[1].1 = Tissue::Skin;
+        removed[1].2 = Piercing;
+        let w = opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9);
+        assert_eq!((w[0].size, w[0].class), (1, DRIP));
     }
 
     #[test]
