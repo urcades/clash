@@ -274,7 +274,8 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///   attack was held, see [`apply`]).
 /// - For each met voxel while momentum ≥ `floor / 1000`:
 ///   - piercing, not yet stopped: as edged below, but the cost is
-///     `shear_f × cut_cost / 1000 × pierce_cost / 1000`, never bound by
+///     `shear_f × cut_cost / 1000 × pierce_cost / 1000 × pierce_pm / 1000`
+///     (the zone's `pierce_pm`), never bound by
 ///     width (pierced voxels do not count toward an edge's width either);
 ///   - edged, blade not yet stopped: if momentum ≥ `shear_y`
 ///     (no spread: the blade's geometry already decides how many voxels it
@@ -601,6 +602,8 @@ pub fn resolve_bodies(
                 holes[zone].push((g, p.key.clone()));
                 let pierce = |mat: &Material| {
                     i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
+                        * i64::from(z.pierce_pm)
+                        / 1000
                 };
                 let mut cost = pierce(&mat);
                 push(Effect::Removed, Contact::Piercing, &p.key);
@@ -682,6 +685,8 @@ pub fn resolve_bodies(
                 if m >= i64::from(mat.shear_y) * 1000 {
                     let mut cost = if contact == Contact::Piercing {
                         i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
+                            * i64::from(weapon.zones[zone].pierce_pm)
+                            / 1000
                     } else {
                         let engaged = width[g][instants[instant].step] - 1;
                         i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged)
@@ -2841,6 +2846,41 @@ mod carve_tests {
     /// with no binding, so on the same momentum it goes at least twice as
     /// deep as the same dagger cutting across, through a cross-section no
     /// wider than 3 × 3 voxels.
+    /// The owner: the dagger's point goes deeper. Its zone pays half the
+    /// piercing cost (`pierce_pm` 500), so a thrust of the same, small
+    /// momentum down a muscle column removes more of it than the same point
+    /// paying the full cost (`pierce_pm` 1000). (At a stab's real momentum
+    /// the cost is small beside it, and bone or the reach stops the point
+    /// first.)
+    #[test]
+    fn a_dagger_point_goes_deeper_for_the_same_momentum() {
+        let dagger = weapon_named("dagger");
+        assert_eq!(dagger.zones[0].pierce_pm, 500);
+        let mut plain = dagger.clone();
+        plain.zones[0].pierce_pm = 1000;
+        let placed = block(-4..=4, 0..=29, -4..=4, Tissue::Muscle);
+        let a = Attack {
+            base_momentum: 50,
+            ..Arms::new().heavy
+        };
+        let depth = |w: &Weapon| {
+            let arms = Arms {
+                sword: w.clone(),
+                ..Arms::new()
+            };
+            let o = arms.cut(&placed, &thrust_down(0.0, 280.0, 700.0, 0.0), &a, 0);
+            assert!(o.contacts.iter().all(|c| *c == Contact::Piercing));
+            o.effects
+                .iter()
+                .filter(|(_, e)| *e == Effect::Removed)
+                .count()
+        };
+        let (deep, shallow) = (depth(&dagger), depth(&plain));
+        assert!((1..30).contains(&shallow), "{shallow}");
+        println!("dagger point {deep}, plain point {shallow}");
+        assert!(deep >= 2 * shallow - 1 || deep == 30, "{deep} vs {shallow}");
+    }
+
     #[test]
     fn piercing_goes_deeper_than_cutting_for_the_same_momentum() {
         let dagger = weapon_named("dagger");
@@ -2893,7 +2933,7 @@ mod carve_tests {
     }
 
     /// Rule: each voxel is met by the zone at its place along the weapon.
-    /// The spear thrust down into a block: the head (1800..2100 mm)
+    /// The spear thrust down into a block: the head (1300..1600 mm)
     /// pierces the column on its line and nothing beside it; the shaft
     /// that follows it in, thicker, meets the voxels around the hole,
     /// blunt.
@@ -2901,7 +2941,7 @@ mod carve_tests {
     fn the_spear_shaft_is_blunt_and_the_head_pierces() {
         let spear = weapon_named("spear");
         let placed = block(-2..=2, 0..=9, -2..=2, Tissue::Muscle);
-        let met = met_with(&placed, &thrust_down(0.0, 2100.0, 700.0, -400.0), &spear);
+        let met = met_with(&placed, &thrust_down(0.0, 1600.0, 700.0, -400.0), &spear);
         let (mut line, mut around) = (0, 0);
         for m in &met {
             let k = &placed[m.index].key;
@@ -2925,14 +2965,14 @@ mod carve_tests {
     #[test]
     fn a_spear_head_swung_across_does_not_pierce() {
         let spear = weapon_named("spear");
-        let row = block(0..=105, 0..=0, 0..=0, Tissue::Muscle);
-        let path = across(10.0, 2100.0, 200.0);
+        let row = block(0..=79, 0..=0, 0..=0, Tissue::Muscle);
+        let path = across(10.0, 1600.0, 200.0);
         let met = met_with(&row, &path, &spear);
         assert_eq!(met.len(), row.len(), "the whole row");
         for m in &met {
             let x = i32::from(row[m.index].key.x) * 20;
-            let zone = if x < 1800 { 0 } else { 1 };
-            if !(1790..=1810).contains(&x) {
+            let zone = if x < 1300 { 0 } else { 1 };
+            if !(1290..=1310).contains(&x) {
                 assert_eq!((m.zone, m.contact), (zone, Contact::Blunt), "x {x}");
             }
         }
@@ -2943,7 +2983,7 @@ mod carve_tests {
             sword: spear,
             ..Arms::new()
         };
-        let head_only = block(92..=105, 0..=0, 0..=0, Tissue::Skin);
+        let head_only = block(67..=79, 0..=0, 0..=0, Tissue::Skin);
         let o = arms.cut(&head_only, &path, &arms.heavy, 0);
         assert!(!o.contacts.is_empty(), "{o:?}");
         assert!(o.contacts.iter().all(|c| *c == Contact::Blunt), "{o:?}");
@@ -2964,8 +3004,10 @@ mod carve_tests {
     fn a_voxel_at_a_zone_boundary_goes_to_the_zone_it_lies_in() {
         let spear = weapon_named("spear");
         let (sin, cos) = 0.02f32.sin_cos();
+        // the rear hand 500 mm up the same line, so the shaft/head
+        // boundary (1300 mm from it) falls at x 1800
         let s = Sample {
-            base: [0.0, 10.0, 0.0],
+            base: [500.0 * cos, 10.0 + 500.0 * sin, 0.0],
             tip: [2100.0 * cos, 10.0 + 2100.0 * sin, 0.0],
         };
         let one = [voxel(90, 1, 0, Tissue::Muscle, [1800.0, 30.0, 0.0])];
@@ -7903,6 +7945,7 @@ mod apply_tests {
                 pointed: false,
                 soft: false,
                 spikes: 0,
+                pierce_pm: 1000,
             }],
         };
         let (row_y, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
@@ -8271,6 +8314,7 @@ mod apply_tests {
                 pointed: false,
                 soft: false,
                 spikes: 0,
+                pierce_pm: 1000,
             }],
         };
         db.write(|tx| {
@@ -9653,6 +9697,139 @@ mod apply_tests {
                 verdict(m, fails)
             }),
         ));
+        // the dagger's stabs (the owner: stabbier, a point that goes
+        // deeper); the depth is the distinct 20 mm cells along the thrust
+        let stab_measure = |h: &Hit| {
+            let keys = h.removed_keys();
+            let zs: BTreeSet<i32> = keys
+                .iter()
+                .map(|k| (h.world[k][2] / 20.0).round() as i32)
+                .collect();
+            let mut by: BTreeMap<String, usize> = BTreeMap::new();
+            for k in &keys {
+                *by.entry(format!("{:?}", h.before[k].tissue).to_lowercase())
+                    .or_default() += 1;
+            }
+            (zs.len(), by)
+        };
+        rows.push((
+            "dagger light stab (click), upper chest between ribs: >= 5 deep at 1000, no organ at 850",
+            Box::new(move |roll| {
+                let h = hit("dagger", roll, &|db: &Db<Arena>| {
+                    dagger_stab(
+                        db,
+                        INTERCOSTAL_STAB.0,
+                        INTERCOSTAL_STAB.1,
+                        "light",
+                        0,
+                        LIGHT_STAB_MM,
+                    )
+                });
+                let (deep, by) = stab_measure(&h);
+                let organs = h.removed(None, &[Tissue::Lung, Tissue::Heart, Tissue::Gut]);
+                let m = format!(
+                    "momentum {} deep {deep} removed {by:?} wound class {:?} stopped {}",
+                    h.s.momentum,
+                    h.class(),
+                    h.s.stopped_pm
+                );
+                let mut fails = Vec::new();
+                if roll >= 1000 && deep < 5 {
+                    fails.push("under 5 deep");
+                }
+                if roll <= 850 && organs > 0 {
+                    fails.push("an organ at 850");
+                }
+                verdict(m, fails)
+            }),
+        ));
+        for (label, charge) in [
+            (
+                "dagger heavy stab (click), upper chest over a rib: reaches lung",
+                0,
+            ),
+            (
+                "dagger heavy full stab, upper chest over a rib: reaches lung",
+                1000,
+            ),
+        ] {
+            rows.push((
+                label,
+                Box::new(move |roll| {
+                    let h = hit("dagger", roll, &|db: &Db<Arena>| {
+                        dagger_stab(db, RIB_STAB.0, RIB_STAB.1, "heavy", charge, HEAVY_STAB_MM)
+                    });
+                    let (deep, by) = stab_measure(&h);
+                    let lung = h.removed(None, &[Tissue::Lung]);
+                    let m = format!(
+                        "momentum {} deep {deep} removed {by:?} wound class {:?} pieces {} alive {}",
+                        h.s.momentum,
+                        h.class(),
+                        h.pieces.len(),
+                        h.has(caps::ALIVE)
+                    );
+                    let mut fails = Vec::new();
+                    if lung == 0 {
+                        fails.push("no lung");
+                    }
+                    if !h.pieces.is_empty() {
+                        fails.push("freed something");
+                    }
+                    verdict(m, fails)
+                }),
+            ));
+        }
+        rows.push((
+            "dagger heavy full stab, at the heart: heart reached, a spray wound (kills past a tenth of the heart: reported)",
+            Box::new(move |roll| {
+                let h = hit("dagger", roll, &|db: &Db<Arena>| {
+                    let c = centre_of(db, Tissue::Heart);
+                    dagger_stab(db, c[0], c[1], "heavy", 1000, HEAVY_STAB_MM)
+                });
+                let (deep, by) = stab_measure(&h);
+                let (spawn, _, heart) = heart_damage(&h);
+                let m = format!(
+                    "momentum {} deep {deep} removed {by:?} heart removed {heart}/{spawn} wound class {:?} alive {}",
+                    h.s.momentum,
+                    h.class(),
+                    h.has(caps::ALIVE)
+                );
+                let mut fails = Vec::new();
+                if heart == 0 {
+                    fails.push("no heart");
+                }
+                if h.class() != Some(crate::wounds::SPRAY) {
+                    fails.push("no spray");
+                }
+                if (10 * heart > spawn) == h.has(caps::ALIVE) {
+                    fails.push("alive or dead against the heart rule");
+                }
+                verdict(m, fails)
+            }),
+        ));
+        rows.push((
+            "dagger light stab (click), belly: a wound at spurt or above",
+            Box::new(move |roll| {
+                let h = hit("dagger", roll, &|db: &Db<Arena>| {
+                    dagger_stab(db, BELLY_STAB.0, BELLY_STAB.1, "light", 0, LIGHT_STAB_MM)
+                });
+                let (deep, by) = stab_measure(&h);
+                let m = format!(
+                    "momentum {} deep {deep} removed {by:?} wound class {:?} pieces {}",
+                    h.s.momentum,
+                    h.class(),
+                    h.pieces.len()
+                );
+                let mut fails = Vec::new();
+                if h.class().is_none_or(|c| c < crate::wounds::SPURT) {
+                    fails.push("no spurt");
+                }
+                if !h.pieces.is_empty() {
+                    fails.push("freed something");
+                }
+                verdict(m, fails)
+            }),
+        ));
         rows.push((
             "gloves light click, jaw: bruise >= 1, nothing crushed",
             Box::new(move |roll| {
@@ -10372,6 +10549,58 @@ mod apply_tests {
         )
     }
 
+    /// A dagger stab along the blade straight into the clone's front at
+    /// world (x, y): the tip from 40 mm short of the skin to `after` mm
+    /// past it (at most 240: the blade's 280 mm in all).
+    fn dagger_stab(
+        db: &Db<Arena>,
+        x: f64,
+        y: f64,
+        attack: &str,
+        charge: i32,
+        after: f64,
+    ) -> Request {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let front = placed
+            .iter()
+            .filter(|p| {
+                p.key.part == TORSO
+                    && (f64::from(p.world_mm[0]) - x).abs() <= 10.0
+                    && (f64::from(p.world_mm[1]) - y).abs() <= 10.0
+            })
+            .map(|p| f64::from(p.world_mm[2]))
+            .fold(f64::INFINITY, f64::min);
+        thrust_at(
+            db,
+            &clone_pose(),
+            [x, y, front - 10.0],
+            [0.0, 0.0, 1.0],
+            "dagger",
+            attack,
+            charge,
+            40.0,
+            after,
+        )
+    }
+
+    /// A real stab's reach past the skin: a light click about 80 mm (the
+    /// review measured charged stabs travelling 0.10 to 0.22 m), a heavy
+    /// one the blade's length. (A point pays almost nothing per soft voxel,
+    /// so a stab's depth in flesh is set by its reach and by bone.)
+    const LIGHT_STAB_MM: f64 = 80.0;
+    const HEAVY_STAB_MM: f64 = 240.0;
+
+    /// The upper chest between ribs: skin, fat and three cells of muscle,
+    /// then lung (the light stab's row).
+    const INTERCOSTAL_STAB: (f64, f64) = (-40.0, 1330.0);
+
+    /// The upper chest over a rib (skin, fat, muscle, then the rib, then
+    /// lung): where the dagger's stab rows strike.
+    const RIB_STAB: (f64, f64) = (-60.0, 1380.0);
+
+    /// The belly (skin, fat, then gut).
+    const BELLY_STAB: (f64, f64) = (0.0, 1100.0);
+
     /// A mace heavy click from the side on the left upper arm hanging at
     /// rest against the flank, the head along z, travelling in toward the
     /// body through the arm (its two-bone row nearest its middle).
@@ -10454,8 +10683,24 @@ mod apply_tests {
             }
         };
         let (a, b) = (parsed(DAGGER_SLASHES[0]), parsed(DAGGER_SLASHES[1]));
-        let cases: [(&str, ReqFn); 3] = [
+        let stab = |db: &Db<Arena>| {
+            let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+            let site = row_centre(&placed, LOWER_LEFT_ARM, None).1;
+            thrust_at(
+                db,
+                &spread_pose(),
+                [site[0], site[1] + 60.0, site[2]],
+                [0.0, -1.0, 0.0],
+                "dagger",
+                "light",
+                0,
+                40.0,
+                240.0,
+            )
+        };
+        let cases: [(&str, ReqFn); 4] = [
             ("forearm", &forearm),
+            ("forearm, stabbed", &stab),
             ("elbow at 0.65 m", &a),
             ("elbow at 0.75 m", &b),
         ];

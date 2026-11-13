@@ -79,6 +79,7 @@ const fn zone(
         pointed: false,
         soft: false,
         spikes: 0,
+        pierce_pm: 1000,
     }
 }
 
@@ -108,22 +109,26 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 500,
                 vec![Zone {
                     pointed: true,
+                    pierce_pm: 500,
                     ..zone(0, 280, Edged, 2, 25)
                 }],
             ),
         ),
         (
             "spear",
+            // held a third of the way up: the base is the rear hand, with
+            // 800 mm of butt behind it (drawn, no contact) and 1600 mm of
+            // shaft and head in front, 2400 mm in all
             weapon(
-                300,
-                2100,
+                800,
+                1600,
                 2,
                 250,
                 vec![
-                    zone(0, 1800, Blunt, 15, 2000),
+                    zone(0, 1300, Blunt, 15, 2000),
                     Zone {
                         pointed: true,
-                        ..zone(1800, 2100, Piercing, 6, 1900)
+                        ..zone(1300, 1600, Piercing, 6, 1900)
                     },
                 ],
             ),
@@ -215,6 +220,7 @@ fn zone_json(z: &Zone) -> Json {
         ("pointed", Json::Bool(z.pointed)),
         ("soft", Json::Bool(z.soft)),
         ("spikes", Json::Int(z.spikes.into())),
+        ("pierce_pm", Json::Int(z.pierce_pm.into())),
     ])
 }
 
@@ -418,11 +424,13 @@ mod tests {
             }
             let get = |id: &str| rows.iter().find(|(k, _)| k == id).unwrap().1.clone();
             let spear = get("spear");
-            assert_eq!(spear.length_mm, 2100);
+            assert_eq!((spear.grip_mm, spear.length_mm), (800, 1600));
             assert_eq!(spear.zone_at(100).unwrap().contact, Contact::Blunt);
-            let head = spear.zone_at(2100).unwrap();
+            assert_eq!(spear.zone_at(1299).unwrap().contact, Contact::Blunt);
+            let head = spear.zone_at(1600).unwrap();
             assert_eq!((head.contact, head.pointed), (Contact::Piercing, true));
             assert!(get("dagger").zones[0].pointed);
+            assert_eq!(get("dagger").zones[0].pierce_pm, 500);
             assert_eq!(get("dagger").zones[0].contact, Contact::Edged);
             let star = get("morning-star");
             assert_eq!(star.zone_at(700).unwrap().spikes, 3);
@@ -464,6 +472,7 @@ mod tests {
                     pointed: false,
                     soft: false,
                     spikes: 0,
+                    pierce_pm: 1000,
                 }],
             }
         );
@@ -507,6 +516,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 24);
+        assert_eq!(FORMAT_VERSION, 25);
     }
 }

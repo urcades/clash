@@ -167,6 +167,10 @@ pub struct Zone {
     pub pointed: bool,
     pub soft: bool,
     pub spikes: u8,
+    /// Per mille of the piercing cost (`strike.pierce_cost`) this zone's
+    /// point and spikes pay: under 1000 a point goes deeper for the same
+    /// momentum.
+    pub pierce_pm: i32,
 }
 
 /// A weapon's geometry, in millimetres: the grip, then `length_mm` of
@@ -576,7 +580,7 @@ pub const SCHEMA_VERSION: u64 = 9;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 24;
+pub const FORMAT_VERSION: u64 = 25;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
