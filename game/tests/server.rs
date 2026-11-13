@@ -128,6 +128,7 @@ struct State {
     snapshots: Vec<(u32, u32)>,
     /// The `pieces` frame that ends the snapshots.
     pieces: String,
+    wounds: String,
     caps: String,
 }
 
@@ -155,6 +156,8 @@ fn initial(c: &mut Client) -> State {
             }
         }
     };
+    let wounds = c.text();
+    assert!(wounds.starts_with("wounds\n"), "{wounds:?}");
     let caps = c.text();
     State {
         scale,
@@ -163,6 +166,7 @@ fn initial(c: &mut Client) -> State {
         arms,
         snapshots,
         pieces,
+        wounds,
         caps,
     }
 }
@@ -243,6 +247,68 @@ fn pieces_layout() {
     );
 }
 
+fn a_wound(size: u32) -> schema::Wound {
+    schema::Wound {
+        part: 5,
+        cell: [1, -7, 2],
+        out: [0, -1000, 0],
+        size,
+        class: 0,
+        severed: true,
+        at_ms: 1234,
+    }
+}
+
+#[test]
+fn wounds_layout() {
+    assert_eq!(wire::wounds(&[]), "wounds\n");
+    let open = schema::Wound {
+        part: 1,
+        cell: [0, 3, -2],
+        out: [0, 0, -1000],
+        class: 2,
+        severed: false,
+        ..a_wound(17)
+    };
+    assert_eq!(
+        wire::wounds(&[((2, 0), a_wound(12)), ((1000, 7), open)]),
+        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234\n"
+    );
+}
+
+#[test]
+fn connect_sends_the_stored_wounds() {
+    let db = spawned();
+    let s = initial(&mut Client::connect(start(db.clone())));
+    assert_eq!(s.wounds, "wounds\n");
+    db.write(|tx| tx.wounds.upsert((2, 3), a_wound(9))).unwrap();
+    let s = initial(&mut Client::connect(start(db)));
+    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234\n");
+}
+
+/// A change to `wounds` sends the whole frame again, once per change, to
+/// every viewer; a commit that leaves the frame as it was sends nothing.
+#[test]
+fn wounds_are_forwarded_when_they_change() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    initial(&mut a);
+    initial(&mut b);
+    db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
+    for c in [&mut a, &mut b] {
+        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234\n");
+    }
+    db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
+    assert!(a.quiet());
+    bodies::reset(&db).unwrap();
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("wounds\n")),
+    );
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == "wounds\n"));
+}
+
 #[test]
 fn parse_client_messages() {
     assert!(matches!(
@@ -273,7 +339,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 31);
+    assert_eq!(s.tuning.len() - 1, 32);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
@@ -598,12 +664,14 @@ fn strike_round_trip() {
     assert_eq!(clone_caps & 1, 0, "{caps}");
 
     let (mut changes, mut piece, mut pieces, mut caps) = (false, false, false, false);
+    let mut wounds = false;
     let other = frames_until(&mut b, |f| {
         changes |= is_changes_for(f, 2);
         piece |= is_changes_for(f, 1000);
         pieces |= is_pieces_with(f, 1000);
         caps |= is_caps(f);
-        changes && piece && pieces && caps
+        wounds |= matches!(f, Frame::Text(t) if t.starts_with("wounds\n2 "));
+        changes && piece && pieces && caps && wounds
     });
     assert!(
         !other
@@ -626,8 +694,12 @@ fn a_severing_strike_sends_the_piece() {
     initial(&mut a);
     a.send(&forearm_strike(&db));
     let (mut struck, mut clone, mut piece, mut pieces, mut caps) = (None, false, false, None, None);
+    let mut wounds = None;
     frames_until(&mut a, |f| {
         if let Frame::Text(t) = f {
+            if t.starts_with("wounds\n") {
+                wounds = Some(t.clone());
+            }
             if let Some(rest) = t.strip_prefix("struck\n") {
                 struck = Some(rest.to_string());
             }
@@ -640,8 +712,16 @@ fn a_severing_strike_sends_the_piece() {
         }
         clone |= is_changes_for(f, 2);
         piece |= is_changes_for(f, 1000);
-        struck.is_some() && clone && piece && pieces.is_some() && caps.is_some()
+        struck.is_some() && clone && piece && pieces.is_some() && caps.is_some() && wounds.is_some()
     });
+    // the wounds: a cut face on the clone and one on the piece
+    let wounds = wounds.unwrap();
+    let owners: Vec<&str> = wounds
+        .lines()
+        .skip(1)
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(owners, ["2", "1000"], "{wounds}");
     assert!(struck.unwrap().ends_with(" 1 1000"));
     let line = pieces.unwrap();
     let words: Vec<&str> = line.lines().nth(1).unwrap().split(' ').collect();

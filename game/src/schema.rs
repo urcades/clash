@@ -86,6 +86,23 @@ pub struct PieceRow {
     pub rested: bool,
 }
 
+/// An open wound, in the frame of its part, so it moves with whichever
+/// body holds that part's voxels: `cell` a part-local voxel cell, `out` the
+/// way it faces, a unit vector × 1000 in the part's bone frame. `size` is
+/// how many voxels it opened; `class` how it bleeds (`wounds::DRIP`,
+/// `SPURT`, `SPRAY`); `severed` when it is the face of a cut that freed a
+/// piece; `at_ms` when it was made or last grew.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Wound {
+    pub part: PartIx,
+    pub cell: [i16; 3],
+    pub out: [i16; 3],
+    pub size: u32,
+    pub class: u8,
+    pub severed: bool,
+    pub at_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct ElementRow {
     pub kind: String,
@@ -178,6 +195,8 @@ pub struct Arena {
     pub pieces: Table<BodyId, PieceRow>,
     /// The next id `bodies::new_body` returns; absent means `FIRST_PIECE`.
     pub next_body: Cell<u32>,
+    /// (body, sequence number within the body) -> an open wound.
+    pub wounds: Table<(BodyId, u32), Wound>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -338,7 +357,7 @@ pub const SCHEMA_VERSION: u64 = 3;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 12;
+pub const FORMAT_VERSION: u64 = 13;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

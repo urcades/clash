@@ -11,7 +11,7 @@ use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, PieceRow, Tissue,
     VoxelKey, VoxelRow, VoxelState,
 };
-use crate::{strike, voxels};
+use crate::{strike, voxels, wounds};
 
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
@@ -57,7 +57,7 @@ impl std::fmt::Display for NoIdsLeft {
 impl std::error::Error for NoIdsLeft {}
 
 /// Remove every row `id` has in `bodies`, `pieces`, `voxels`, `ports`,
-/// `elements`, `baseline` and `signal`.
+/// `elements`, `baseline`, `signal` and `wounds`.
 pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     remove_body(tx, id, &HashSet::new())?;
     if tx.read().pieces.get(&id)?.is_some() {
@@ -201,8 +201,8 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
     strike::write_signal(tx, body, [true; 16])
 }
 
-/// Remove `body`'s rows from every table, as committed when the
-/// transaction began, except the voxels in `keep`.
+/// Remove `body`'s rows from every table (its wounds too), as committed
+/// when the transaction began, except the voxels in `keep`.
 fn remove_body(
     tx: &mut ArenaWrite<'_>,
     body: BodyId,
@@ -264,7 +264,7 @@ fn remove_body(
         tx.signal.remove(k)?;
     }
     tx.bodies.remove(&body)?;
-    Ok(())
+    wounds::remove_all(tx, body)
 }
 
 /// A side's position in `Side::ALL`, as stored in `ports`.

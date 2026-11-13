@@ -16,6 +16,7 @@ pub mod voxels;
 pub mod page;
 pub mod session;
 pub mod wire;
+pub mod wounds;
 
 use std::sync::Arc;
 

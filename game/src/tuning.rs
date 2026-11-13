@@ -62,6 +62,8 @@ pub const KNOBS: &[Knob] = &[
     knob("sever.fling", 1000, 0, 10000),
     knob("sever.push_mm_s", 600000, 0, 10000000),
     knob("sever.max_speed_mm_s", 9000000, 0, 100000000),
+    // the most open wounds one body keeps
+    knob("blood.max_wounds", 16000, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -118,7 +120,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 31);
+        assert_eq!(effective(&db).unwrap().len(), 32);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -126,7 +128,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 31);
+        assert_eq!(all.len(), 32);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -139,6 +141,7 @@ mod tests {
         assert_eq!(get("sever.fling"), 1000);
         assert_eq!(get("sever.push_mm_s"), 600000);
         assert_eq!(get("sever.max_speed_mm_s"), 9000000);
+        assert_eq!(get("blood.max_wounds"), 16000);
     }
 
     #[test]

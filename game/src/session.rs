@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fold3::schema::{Change, Db};
+use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
 use crate::schema::{Arena, ArenaRead, BodyId, VoxelKey, VoxelRow};
@@ -59,6 +59,52 @@ fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::pieces(&rows))
 }
 
+/// The `wounds` frame for every wound, as committed in `r`.
+fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::wounds(&rows))
+}
+
+/// Send a whole text frame again, re-read by `read`, each time `sub`
+/// commits, but only when it differs from the last one sent on this
+/// connection (`last`, at first the one sent on connect). Stops when
+/// `closed` is set, the outbox or the database is gone, or a read fails
+/// (after an error frame naming `what`).
+fn forward_frame<T: Send + 'static>(
+    sub: Subscription<T>,
+    db: Arc<Db<Arena>>,
+    out: Outbox,
+    closed: Arc<AtomicBool>,
+    mut last: String,
+    read: fn(&ArenaRead<'_>) -> fold3::Result<String>,
+    what: &'static str,
+) {
+    std::thread::spawn(move || {
+        while !closed.load(Ordering::Relaxed) {
+            match sub.recv_timeout(POLL) {
+                Ok(Some(_)) => {
+                    while let Ok(Some(_)) = sub.try_recv() {}
+                    match db.read(read) {
+                        Ok(frame) if frame == last => {}
+                        Ok(frame) => {
+                            if !out.text(&frame) {
+                                return;
+                            }
+                            last = frame;
+                        }
+                        Err(e) => {
+                            error(&out, &format!("could not read {what}: {e}"));
+                            return;
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    });
+}
+
 /// The `caps` frame for every body that is not a piece or item, as
 /// committed in `r`.
 fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
@@ -89,6 +135,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let caps_sub = r.caps.subscribe();
         let parts_sub = r.part_works.subscribe();
         let pieces_sub = r.pieces.subscribe();
+        let wounds_sub = r.wounds.subscribe();
         // the caps frame leaves out loose bodies, so it changes with them
         let loose_sub = r.pieces.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
@@ -101,21 +148,23 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         }
         Ok((
             (
-                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, loose_sub,
+                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, loose_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
             by_body,
             pieces_frame(r)?,
+            wounds_frame(r)?,
             caps_frame(r)?,
         ))
     });
     let (
-        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, loose_sub),
+        (voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, loose_sub),
         knobs,
         arms_json,
         by_body,
         pieces_now,
+        wounds_now,
         caps_now,
     ) = match setup {
         Ok(s) => s,
@@ -132,6 +181,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     drop(by_body);
     // always sent, even bare: it ends the snapshots
     out.text(&pieces_now);
+    out.text(&wounds_now);
     out.text(&caps_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
@@ -164,36 +214,26 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
         });
     }
-    {
-        // The pieces frame is re-read whole when `pieces` commits and sent
-        // only if it differs from the last one sent on this connection.
-        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
-        std::thread::spawn(move || {
-            let mut last = pieces_now;
-            while !closed.load(Ordering::Relaxed) {
-                match pieces_sub.recv_timeout(POLL) {
-                    Ok(Some(_)) => {
-                        while let Ok(Some(_)) = pieces_sub.try_recv() {}
-                        match db.read(pieces_frame) {
-                            Ok(frame) if frame == last => {}
-                            Ok(frame) => {
-                                if !out.text(&frame) {
-                                    return;
-                                }
-                                last = frame;
-                            }
-                            Err(e) => {
-                                error(&out, &format!("could not read pieces: {e}"));
-                                return;
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        });
-    }
+    // The pieces and wounds frames are re-read whole when their table
+    // commits and sent only if they differ from the last one sent here.
+    forward_frame(
+        pieces_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        pieces_now,
+        pieces_frame,
+        "pieces",
+    );
+    forward_frame(
+        wounds_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        wounds_now,
+        wounds_frame,
+        "wounds",
+    );
     {
         let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
         std::thread::spawn(move || {

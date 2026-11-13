@@ -2,7 +2,7 @@
 //! the table of frames.
 
 use crate::pose::{POSE_INTS, parse_pose};
-use crate::schema::{BodyId, PieceRow, VoxelKey, VoxelRow};
+use crate::schema::{BodyId, PieceRow, VoxelKey, VoxelRow, Wound};
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
     check_rigid, clip, valid_name,
@@ -130,6 +130,26 @@ pub fn pieces(rows: &[(BodyId, PieceRow)]) -> String {
             out.push_str(&format!(" {v}"));
         }
         out.push('\n');
+    }
+    out
+}
+
+/// The `wounds` text frame: one line per wound, `<body> <seq> <part> <3
+/// cell ints> <3 out ints> <size> <class> <severed 0|1> <at_ms>` (cell
+/// part-local, out a unit vector × 1000 in the part's bone frame). With no
+/// wounds it is just `wounds\n`; it is always sent on connect, after
+/// `pieces`.
+pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
+    let mut out = String::from("wounds\n");
+    for ((body, seq), w) in rows {
+        out.push_str(&format!("{body} {seq} {}", w.part));
+        for v in w.cell.iter().chain(&w.out) {
+            out.push_str(&format!(" {v}"));
+        }
+        out.push_str(&format!(
+            " {} {} {} {}\n",
+            w.size, w.class, w.severed as u8, w.at_ms
+        ));
     }
     out
 }
