@@ -341,6 +341,65 @@ pub fn open(dir: &str) -> fold3::Result<Db<Arena>> {
     Ok(db)
 }
 
+/// The marker file next to a store at `dir`: `<dir>.format`, holding the
+/// `FORMAT_VERSION` that wrote it. It is read before fold3 opens the store,
+/// because a store with an older row layout can fail inside fold3 itself
+/// (a corrupt-looking log) before the in-store `format` cell is reached.
+pub fn marker_path(dir: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("{dir}.format"))
+}
+
+/// A store set aside by [`open_store`]: the format its marker named (`None`
+/// when it had none, or one that was not a number) and where it now is.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MovedAside {
+    pub from: Option<u64>,
+    pub to: std::path::PathBuf,
+}
+
+/// Open the store at `dir`, first checking its marker file ([`marker_path`]).
+/// A store whose marker names another format, or a store with no marker at
+/// all, is neither opened nor deleted: its directory is renamed aside to
+/// `<dir>.v<format or "unknown">-<now_secs>` (with `-2`, `-3`… if that is
+/// taken) and a fresh store is made in its place. An empty or missing
+/// directory is a fresh store. Once the store opens and passes the in-store
+/// format check ([`open`]), the marker is written. Errs (with nothing moved)
+/// when the marker matches but the store does not open or fails that check.
+pub fn open_store(dir: &str, now_secs: u64) -> Result<(Db<Arena>, Option<MovedAside>), String> {
+    let marker = marker_path(dir);
+    let is_store = std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    let stored = std::fs::read_to_string(&marker)
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    let mut moved = None;
+    if is_store && stored != Some(FORMAT_VERSION) {
+        let version = stored.map_or("unknown".to_string(), |v| v.to_string());
+        let base = format!("{dir}.v{version}-{now_secs}");
+        let mut to = std::path::PathBuf::from(&base);
+        for n in 2.. {
+            if !to.exists() {
+                break;
+            }
+            to = std::path::PathBuf::from(format!("{base}-{n}"));
+        }
+        std::fs::rename(dir, &to).map_err(|e| {
+            format!(
+                "could not move the old store {dir} aside to {}: {e}",
+                to.display()
+            )
+        })?;
+        moved = Some(MovedAside { from: stored, to });
+    }
+    let db = open(dir).map_err(|e| e.to_string())?;
+    std::fs::write(&marker, format!("{FORMAT_VERSION}\n")).map_err(|e| {
+        format!(
+            "could not write the format marker {}: {e}",
+            marker.display()
+        )
+    })?;
+    Ok((db, moved))
+}
+
 pub fn memory() -> Db<Arena> {
     let db = Arena::memory()
         .version(SCHEMA_VERSION)
@@ -406,6 +465,128 @@ mod tests {
         let err = open(path).err().expect("data without a marker is refused");
         assert!(err.to_string().contains("no format marker"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -- the marker file and the upgrade path ------------------------------
+
+    /// A fresh parent directory and the store's path in it, `<parent>/arena`.
+    fn store_in(name: &str) -> (std::path::PathBuf, String) {
+        let parent = temp_dir(name);
+        std::fs::create_dir_all(&parent).unwrap();
+        let store = parent.join("arena").to_str().unwrap().to_string();
+        (parent, store)
+    }
+
+    fn marker(store: &str) -> String {
+        std::fs::read_to_string(marker_path(store))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    fn bodies(db: &Db<Arena>) -> usize {
+        db.read(|r| r.bodies.len().unwrap())
+    }
+
+    /// The directories in `parent` other than the store.
+    fn set_aside(parent: &std::path::Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("arena.v"))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_fresh_directory_gets_the_marker() {
+        let (parent, store) = store_in("marker-fresh");
+        let (db, moved) = open_store(&store, 1234).unwrap();
+        assert!(moved.is_none());
+        assert_eq!(marker(&store), FORMAT_VERSION.to_string());
+        assert_eq!(marker_path(&store), parent.join("arena.format"));
+        assert_eq!(bodies(&db), 0);
+        db.close().unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_matching_marker_opens_and_keeps_the_data() {
+        let (parent, store) = store_in("marker-match");
+        let (db, _) = open_store(&store, 1234).unwrap();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        db.close().unwrap();
+        let (db, moved) = open_store(&store, 5678).unwrap();
+        assert!(moved.is_none());
+        assert_eq!(bodies(&db), 2);
+        assert!(set_aside(&parent).is_empty());
+        db.close().unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_mismatched_marker_moves_the_store_aside_and_starts_fresh() {
+        let (parent, store) = store_in("marker-old");
+        let (db, _) = open_store(&store, 1234).unwrap();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        db.close().unwrap();
+        std::fs::write(marker_path(&store), "9\n").unwrap();
+        // a store with an older row layout fails inside fold3 itself: it
+        // must not be opened at all
+        std::fs::write(std::path::Path::new(&store).join("MANIFEST"), [0xff, 0x00]).unwrap();
+
+        let (db, moved) = open_store(&store, 1_800_000_000).unwrap();
+        let moved = moved.expect("moved aside");
+        assert_eq!(moved.from, Some(9));
+        assert_eq!(moved.to, parent.join("arena.v9-1800000000"));
+        assert_eq!(set_aside(&parent), ["arena.v9-1800000000"]);
+        // nothing deleted: the old store is all there
+        assert!(moved.to.join("MANIFEST").exists());
+        assert_eq!(bodies(&db), 0, "a fresh arena");
+        assert_eq!(marker(&store), FORMAT_VERSION.to_string());
+        db.close().unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_store_without_a_marker_moves_aside_and_starts_fresh() {
+        let (parent, store) = store_in("marker-none");
+        let (db, _) = open_store(&store, 1234).unwrap();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        db.close().unwrap();
+        std::fs::remove_file(marker_path(&store)).unwrap();
+
+        let (db, moved) = open_store(&store, 42).unwrap();
+        let moved = moved.expect("moved aside");
+        assert_eq!(moved.from, None);
+        assert_eq!(moved.to, parent.join("arena.vunknown-42"));
+        assert_eq!(bodies(&db), 0);
+        assert_eq!(marker(&store), FORMAT_VERSION.to_string());
+        db.close().unwrap();
+        // the same second again: a second name, nothing overwritten
+        std::fs::write(marker_path(&store), "garbage").unwrap();
+        let (db, moved) = open_store(&store, 42).unwrap();
+        assert_eq!(moved.unwrap().to, parent.join("arena.vunknown-42-2"));
+        db.close().unwrap();
+        assert_eq!(
+            set_aside(&parent),
+            ["arena.vunknown-42", "arena.vunknown-42-2"]
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn the_in_store_format_still_guards_a_marked_store() {
+        let (parent, store) = store_in("marker-cell");
+        let (db, _) = open_store(&store, 1234).unwrap();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        db.write(|tx| tx.format.set(FORMAT_VERSION + 1)).unwrap();
+        db.close().unwrap();
+        let err = open_store(&store, 1234).err().expect("refused");
+        assert!(err.contains(&(FORMAT_VERSION + 1).to_string()), "{err}");
+        assert!(set_aside(&parent).is_empty(), "nothing moved on this path");
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     fn voxel(x: i16, state: VoxelState) -> (VoxelKey, VoxelRow) {

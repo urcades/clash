@@ -41,7 +41,7 @@ The panel on the right edge lists every live tuning value, one number field each
 
 All stored state is a fold3 database in `data/arena` (`$BOG_DATA_DIR/arena` when `BOG_DATA_DIR` is set). The data directory is created at start. On start the server spawns the two bodies only if none are stored, and tuning overrides persist across restarts.
 
-Run `rm -rf data/arena` to clear everything. Do this after a change to the body shape or the schema. The store carries a format marker (`FORMAT_VERSION` in `game/src/schema.rs`). If it differs from the code's, or a store holding data has none, the server prints the store's path, tells you to delete it, and exits with status 1, rather than reading the old rows.
+Run `rm -rf data/arena data/arena.format` to clear everything. Next to the store sits a marker file, `data/arena.format`, holding the format that wrote it (`FORMAT_VERSION` in `game/src/schema.rs`); the server checks it before opening the store and writes it once the store has opened. If the marker names a different format, or the store has no marker, the server opens nothing and deletes nothing: it renames the store aside to `data/arena.v<format or unknown>-<unix seconds>`, prints one line saying the saved arena was from an older version and where it was moved, and starts a fresh arena. So a change to the body shape or the schema (with its `FORMAT_VERSION` bump) needs no manual step, and old arenas can be removed at leisure. The store also carries the format in a cell of its own, as a second check: if that differs from the code's while the marker matches, the server prints the error and exits with status 1, moving nothing.
 
 ## Tests
 
