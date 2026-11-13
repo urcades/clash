@@ -191,5 +191,9 @@ window.Weapons = (() => {
     return cells.filter((c) => c.y >= y0 && c.y <= y1);
   }
 
-  return { model, colours, shape, held, swingFor, reach, zoneAt, zones, stretch, lengthOf };
+  // The weapon row's family of swings ("blade", "spear", "fists"): see
+  // Attack.style, the one place it is decided.
+  const style = (weapon) => window.Attack.style(weapon);
+
+  return { model, colours, shape, held, swingFor, reach, zoneAt, zones, stretch, lengthOf, style };
 })();

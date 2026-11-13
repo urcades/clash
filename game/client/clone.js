@@ -58,16 +58,25 @@ window.Clone = (() => {
   // arm is left to its posture; the sword stays in that hand, drawn, for
   // as long as `holds` says so.
   const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
-  const arm = (rig, angles, holds, t, posture) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t) : angles);
+  // (`row`, optional: the weapon row it holds, for that weapon's carried
+  // pose; the sword's guard when not given)
+  const arm = (rig, angles, holds, t, posture, row) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t, row || undefined) : angles);
 
   // The clone's angle set after Motion.angles, finished in place for the
   // pose state `s`: its sword arm (`arm`), the flinch of the last blow
   // (Cut.lean; not while it lies or is going to: a body on the floor does
   // not flinch upright), held to the limits, and its root raised so that
-  // nothing is under the floor (Motion.floor). Returns `angles`.
-  function finish(rig, s, angles, holds, flinch, t) {
+  // nothing is under the floor (Motion.floor). Returns `angles`. With `row`
+  // (the weapon row it holds) and `both` (it holds it in both hands: a
+  // spear), that weapon's carried pose, and its left hand on the shaft
+  // (Attack.twoHands) while its left hand works (`s.hands[0]`).
+  function finish(rig, s, angles, holds, flinch, t, row, both) {
     const to = s.posture ? s.posture.to : STANDING;
-    arm(rig, angles, holds, t, to);
+    arm(rig, angles, holds, t, to, row);
+    if (row && both && carries(holds, to) && !(s.hands && !s.hands[0])) {
+      window.Rig.clamp(rig, angles);
+      window.Attack.twoHands(rig, angles, row, s.leftHold || (s.leftHold = {}), t);
+    }
     if (to < DRAGGING) window.Cut.lean(flinch, t, angles);
     window.Rig.clamp(rig, angles);
     return window.Motion.floor(rig, s, angles);

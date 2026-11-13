@@ -6,8 +6,12 @@
 // player's and the clone's are drawn from their weapon's model (one voxel
 // set per weapon type, Weapons.model, also used for weapons lying on the
 // floor), and the player swings what it holds, with that weapon's attack
-// rows (the sword's swings for every weapon, for now); holding nothing, it
-// draws nothing and swings nothing.
+// rows (the sword's swings for the one-handed weapons; the spear, held in
+// both hands, thrusts only: Attack.variant by the weapon's style); holding
+// nothing, it draws nothing and swings nothing. A two-handed weapon's
+// shaft is held in the left hand too (Attack.twoHands) while that hand can
+// grasp; it is only how it looks: the strike is the same. Each weapon has
+// its carried pose (the dagger's in view, the spear's across the body).
 //
 // A cut: when the swinging blade first touches a body it can cut (the clone
 // or a piece), one `strike` line goes to the server: the blade's remaining
@@ -120,7 +124,7 @@
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
   // capability bits of a `caps` line (game/src/caps.rs)
-  const GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
+  const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
 
   const canvas = document.getElementById("world");
   const renderer = Render.create(canvas);
@@ -207,6 +211,10 @@
   // server's `caps` say otherwise.
   let rightGrasp = true;
   const setRightGrasp = (can) => { rightGrasp = !!can; };
+  // Whether its left hand can grasp, so hold a two-handed weapon's shaft
+  // (else the weapon is held in the right hand alone): true until told.
+  let leftGrasp = true;
+  const playerLeftHold = {}; // its left hand's hold on a shaft, eased (Attack.twoHands)
   let modelsDirty = true; // the weapons' voxels wait for their rows and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
   // Each weapon's model by weapon id (built from `arms` once the voxel
@@ -395,7 +403,10 @@
     },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
-      if (mine) setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
+      if (mine) {
+        setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
+        leftGrasp = ((mine.caps >> GRASP_LEFT) & 1) === 1;
+      }
       if (clone) {
         if (cut) cloneCapsHeld = clone; // shown with the cut
         else showCloneCaps(clone);
@@ -631,13 +642,29 @@
   }
 
   // The swing variant a click would make now, from the movement keys and
-  // state.
+  // state, for the held weapon's style (the spear thrusts).
   function currentVariant() {
     const axis = (pos, neg) => (input.held.has(pos) ? 1 : 0) - (input.held.has(neg) ? 1 : 0);
     return Attack.variant({
       fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), ground: player.ground,
       boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
-    });
+    }, Weapons.style(heldRow(PLAYER)));
+  }
+  // The weapon row body `body` holds (null: none, or no row for it).
+  function heldRow(body) {
+    const held = Weapons.held(holds, body);
+    return (held && arms.weapons[held.weapon]) || null;
+  }
+  // Whether `body` holds a two-handed weapon in both hands (the left hand
+  // then holds its shaft: Attack.twoHands).
+  function bothHands(body) {
+    const held = Weapons.held(holds, body), row = held && arms.weapons[held.weapon];
+    return !!row && held.hands === 2 && Attack.style(row) === "spear";
+  }
+  // Whether the player's left arm can hold a shaft: it grasps (its caps),
+  // and its arm and hand are not limp or lost.
+  function playerLeftHand() {
+    return leftGrasp;
   }
 
   // A press's swing, held until its button is let go (or null: none when
@@ -1162,7 +1189,13 @@
       // swing runs), then the limits
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       const angles = Motion.angles(rig, playerPose, playerAngles);
-      const bones = Rig.matrices(rig, playerPose, Rig.clamp(rig, Attack.apply(rig, angles, swing, now)));
+      // (the held weapon's carried pose; a two-handed one's shaft in the
+      // left hand too, while it can hold it)
+      const row = heldRow(PLAYER);
+      Rig.clamp(rig, Attack.apply(rig, angles, swing, now, row));
+      if (row && bothHands(PLAYER) && playerLeftHand()) Attack.twoHands(rig, angles, row, playerLeftHold, now);
+      else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
+      const bones = Rig.matrices(rig, playerPose, angles);
       posed = { angles, bones };
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob.
@@ -1228,7 +1261,7 @@
           Motion.angles(rig, clonePose, cloneAngles);
           // the sword carried as the player carries it, the last blow's
           // flinch, the root kept off the floor
-          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now);
+          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, heldRow(CLONE), bothHands(CLONE));
         }
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);

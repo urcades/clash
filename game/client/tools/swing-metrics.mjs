@@ -98,3 +98,67 @@ export function stabMisses(f, margin = 0) {
   return out;
 }
 export const stabText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the blade, grip ${f.side.toFixed(2)} m out from the shoulder, point ${f.from.toFixed(2)} → ${f.to.toFixed(2)} m ahead`;
+
+// ---- the spear (style "spear") ----
+// Its thrusts are measured as the stabs are, standing and aimed level, the
+// point (the shaft's far end) against an aim line per variant: through the
+// spear's spot (Attack.spearSpot: where the point is at the middle of a
+// level thrust, from the weapon row), `spotZ` ahead on the aim line looking
+// level, along it; the plunge (a thrust down from the air) on a line
+// through the same spot falling PLUNGE_DOWN°.
+export const PLUNGE_DOWN = 15;
+export const SPEAR_VARIANTS = ["thrust", "lunge", "jab-left", "jab-right", "draw-thrust", "plunge"];
+export function spearLines(spotZ) {
+  const level = { spot: [0, 1.3, spotZ], dir: [0, 0, 1] }, d = (PLUNGE_DOWN * Math.PI) / 180;
+  const out = {};
+  for (const v of SPEAR_VARIANTS) out[v] = level;
+  out.plunge = { spot: [0, 1.3, spotZ], dir: [0, -Math.sin(d), Math.cos(d)] };
+  return out;
+}
+// The spear's limits: the point stays within `off` m of its line through
+// the active stage, at least `share` of its motion is along the shaft and
+// every step of it at least `cos` along the shaft (the server pierces only
+// a point travelling along it, from 0.82), it travels at least `travel` m
+// along the line, and passes within `near` m of the spot; the plunge
+// within `plungeOff` and `plungeNear`.
+export const SPEAR_LIMITS = { off: 0.04, share: 0.92, cos: 0.9, travel: 0.45, near: 0.05, plungeOff: 0.06, plungeNear: 0.15 };
+
+// A thrust's figures, for samples as above and a line { spot, dir }: off,
+// share, cos (the least over the samples, judged as the server judges a
+// point's travel: from the latest earlier sample at least STILL away, else
+// to the first later one, against the shaft there; game/src/strike.rs),
+// travel (along the line), near (the point's path to the spot), and the
+// point's first and last place.
+export const STILL = 0.005; // metres: a quarter of a 20 mm voxel
+export function thrustFigures(st, line) {
+  const d = unit(line.dir);
+  const offOf = (p) => { const q = sub(p, line.spot), t = dot(q, d); return Math.hypot(...q.map((v, k) => v - d[k] * t)); };
+  let off = 0, moved = 0, along = 0, cos = 1, near = Infinity;
+  const travelAt = (i) => {
+    let s = null;
+    for (let j = i - 1; j >= 0; j--) { s = sub(st[i].tip, st[j].tip); if (Math.hypot(...s) >= STILL) return s; }
+    for (let j = i + 1; j < st.length; j++) { s = sub(st[j].tip, st[i].tip); if (Math.hypot(...s) >= STILL) return s; }
+    return null;
+  };
+  st.forEach((o, i) => {
+    off = Math.max(off, offOf(o.tip));
+    const t = travelAt(i);
+    if (t) cos = Math.min(cos, Math.abs(dot(t, o.y)) / Math.hypot(...t));
+    if (!i) return;
+    const step = sub(o.tip, st[i - 1].tip), len = Math.hypot(...step);
+    moved += len; along += Math.abs(dot(step, o.y));
+    near = Math.min(near, segmentGap(line.spot, st[i - 1].tip, o.tip));
+  });
+  const first = st[0].tip, last = st[st.length - 1].tip;
+  return { off, share: moved > 0 ? along / moved : 0, cos, travel: dot(sub(last, first), d), near, from: first, to: last };
+}
+export function thrustMisses(variant, f, margin = 0) {
+  const L = SPEAR_LIMITS, out = [], plunge = variant === "plunge";
+  if (f.off > (plunge ? L.plungeOff : L.off) - margin) out.push(`the point leaves the aim line by ${f.off.toFixed(3)} m`);
+  if (f.share < L.share + margin) out.push(`${(100 * f.share).toFixed(1)}% of the point's motion is along the shaft`);
+  if (f.cos < L.cos + margin) out.push(`a step of the point is only ${f.cos.toFixed(2)} along the shaft`);
+  if (f.travel < L.travel + margin) out.push(`the point travels ${f.travel.toFixed(2)} m`);
+  if (f.near > (plunge ? L.plungeNear : L.near) - margin) out.push(`the point passes ${f.near.toFixed(3)} m from the spot`);
+  return out;
+}
+export const thrustText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.share).toFixed(1)}% along the shaft (each step ≥ ${f.cos.toFixed(2)}), travels ${f.travel.toFixed(2)} m, passes ${f.near.toFixed(3)} m from the spot, point z ${f.from[2].toFixed(2)} → ${f.to[2].toFixed(2)} m`;
