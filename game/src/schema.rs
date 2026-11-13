@@ -357,20 +357,78 @@ pub struct MovedAside {
     pub to: std::path::PathBuf,
 }
 
+/// Why [`open_store`] did not open the store.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Another process (another server) holds the store's lock: nothing was
+    /// moved, opened or written.
+    InUse,
+    /// Anything else, with the old store's new place if it had already been
+    /// set aside before the failure.
+    Failed {
+        why: String,
+        moved: Option<MovedAside>,
+    },
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpenError::InUse => {
+                f.write_str("another server is using this arena (its store is locked)")
+            }
+            OpenError::Failed { why, moved: None } => f.write_str(why),
+            OpenError::Failed {
+                why,
+                moved: Some(m),
+            } => write!(
+                f,
+                "{why} (the old store had already been moved to {})",
+                m.to.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// Whether another open store holds `<dir>/LOCK`: the probe takes the same
+/// lock fold3 takes on open (`File::try_lock`, exclusive, non-blocking)
+/// and lets go of it at once. No LOCK file means no open store.
+fn in_use(dir: &str) -> Result<bool, String> {
+    let path = std::path::Path::new(dir).join("LOCK");
+    let file = match std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("could not open {}: {e}", path.display())),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false), // released when `file` drops, before fold3 opens
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(format!("could not lock {}: {e}", path.display()))
+        }
+    }
+}
+
 /// Open the store at `dir`, first checking its marker file ([`marker_path`]).
-/// A store whose marker names another format, or a store with no marker at
-/// all, is neither opened nor deleted: its directory is renamed aside to
-/// `<dir>.v<format or "unknown">-<now_secs>` (with `-2`, `-3`… if that is
-/// taken) and a fresh store is made in its place. An empty or missing
-/// directory is a fresh store. Once the store opens and passes the in-store
-/// format check ([`open`]), the marker is written. Errs (with nothing moved)
-/// when the marker matches but the store does not open or fails that check.
-pub fn open_store(dir: &str, now_secs: u64) -> Result<(Db<Arena>, Option<MovedAside>), String> {
+/// A store another server has open (its lock held) is refused before
+/// anything else ([`OpenError::InUse`]). A store whose marker names another
+/// format, or a store with no marker at all, is neither opened nor deleted:
+/// its directory is renamed aside to `<dir>.v<format or "unknown">-<now_secs>`
+/// (with `-2`, `-3`… if that is taken) and a fresh store is made in its
+/// place. An empty or missing directory is a fresh store. Once the store
+/// opens and passes the in-store format check ([`open`]), the marker is
+/// written if it says anything else (a temporary file renamed over it).
+pub fn open_store(dir: &str, now_secs: u64) -> Result<(Db<Arena>, Option<MovedAside>), OpenError> {
+    let failed = |why: String, moved: Option<MovedAside>| OpenError::Failed { why, moved };
     let marker = marker_path(dir);
     let is_store = std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
-    let stored = std::fs::read_to_string(&marker)
-        .ok()
-        .and_then(|text| text.trim().parse::<u64>().ok());
+    if is_store && in_use(dir).map_err(|why| failed(why, None))? {
+        return Err(OpenError::InUse);
+    }
+    let text = std::fs::read_to_string(&marker).ok();
+    let stored = text.as_deref().and_then(|t| t.trim().parse::<u64>().ok());
     let mut moved = None;
     if is_store && stored != Some(FORMAT_VERSION) {
         let version = stored.map_or("unknown".to_string(), |v| v.to_string());
@@ -383,20 +441,34 @@ pub fn open_store(dir: &str, now_secs: u64) -> Result<(Db<Arena>, Option<MovedAs
             to = std::path::PathBuf::from(format!("{base}-{n}"));
         }
         std::fs::rename(dir, &to).map_err(|e| {
-            format!(
-                "could not move the old store {dir} aside to {}: {e}",
-                to.display()
+            failed(
+                format!(
+                    "could not move the old store {dir} aside to {}: {e}",
+                    to.display()
+                ),
+                None,
             )
         })?;
         moved = Some(MovedAside { from: stored, to });
     }
-    let db = open(dir).map_err(|e| e.to_string())?;
-    std::fs::write(&marker, format!("{FORMAT_VERSION}\n")).map_err(|e| {
-        format!(
-            "could not write the format marker {}: {e}",
-            marker.display()
-        )
-    })?;
+    let db = match open(dir) {
+        Ok(db) => db,
+        Err(fold3::Error::Locked(_)) if moved.is_none() => return Err(OpenError::InUse),
+        Err(e) => return Err(failed(e.to_string(), moved)),
+    };
+    let want = format!("{FORMAT_VERSION}\n");
+    if text.as_deref() != Some(want.as_str()) {
+        let tmp = std::path::PathBuf::from(format!("{dir}.format.tmp"));
+        let written = std::fs::write(&tmp, &want).and_then(|()| std::fs::rename(&tmp, &marker));
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            let why = format!(
+                "could not write the format marker {}: {e}",
+                marker.display()
+            );
+            return Err(failed(why, moved));
+        }
+    }
     Ok((db, moved))
 }
 
@@ -584,8 +656,96 @@ mod tests {
         db.write(|tx| tx.format.set(FORMAT_VERSION + 1)).unwrap();
         db.close().unwrap();
         let err = open_store(&store, 1234).err().expect("refused");
-        assert!(err.contains(&(FORMAT_VERSION + 1).to_string()), "{err}");
+        let text = err.to_string();
+        assert!(text.contains(&(FORMAT_VERSION + 1).to_string()), "{text}");
+        assert!(
+            matches!(err, OpenError::Failed { moved: None, .. }),
+            "{err:?}"
+        );
         assert!(set_aside(&parent).is_empty(), "nothing moved on this path");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// Another server has the store open (its marker missing, as on the
+    /// first start after markers came in): refused, and nothing moved.
+    #[test]
+    fn a_store_in_use_is_refused_and_not_moved() {
+        let (parent, store) = store_in("marker-in-use");
+        let (live, _) = open_store(&store, 1234).unwrap();
+        crate::bodies::ensure_spawned(&live).unwrap();
+        std::fs::remove_file(marker_path(&store)).unwrap();
+        for marker in [None, Some("9"), Some("10")] {
+            if let Some(text) = marker {
+                std::fs::write(marker_path(&store), text).unwrap();
+            }
+            let err = open_store(&store, 99).err().expect("refused");
+            assert!(matches!(err, OpenError::InUse), "{marker:?}: {err:?}");
+            assert!(err.to_string().contains("another server"), "{err}");
+            assert!(set_aside(&parent).is_empty(), "{marker:?}: nothing moved");
+            assert!(std::path::Path::new(&store).join("LOCK").exists());
+        }
+        // the live store is untouched and still works
+        assert_eq!(bodies(&live), 2);
+        live.close().unwrap();
+        // once it is closed the same directory opens (the marker matches)
+        let (db, moved) = open_store(&store, 99).unwrap();
+        assert!(moved.is_none());
+        assert_eq!(bodies(&db), 2);
+        db.close().unwrap();
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// A failure after the old store was set aside says where it went.
+    #[test]
+    fn a_failure_after_the_move_says_what_was_moved() {
+        let (parent, store) = store_in("marker-late");
+        let (db, _) = open_store(&store, 1234).unwrap();
+        db.close().unwrap();
+        // a marker that cannot be read, nor replaced: a directory
+        std::fs::remove_file(marker_path(&store)).unwrap();
+        std::fs::create_dir(marker_path(&store)).unwrap();
+        let err = open_store(&store, 77)
+            .err()
+            .expect("the marker cannot be written");
+        let OpenError::Failed {
+            moved: Some(moved), ..
+        } = &err
+        else {
+            panic!("{err:?}")
+        };
+        assert_eq!(moved.to, parent.join("arena.vunknown-77"));
+        assert!(moved.to.exists());
+        assert!(err.to_string().contains("arena.vunknown-77"), "{err}");
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    /// The marker is written only when it says something else, and then
+    /// whole (a temporary file renamed over it), never truncated in place.
+    #[test]
+    fn the_marker_is_rewritten_only_when_it_differs() {
+        use std::os::unix::fs::MetadataExt;
+        let (parent, store) = store_in("marker-rewrite");
+        let (db, _) = open_store(&store, 1234).unwrap();
+        db.close().unwrap();
+        let inode = || std::fs::metadata(marker_path(&store)).unwrap().ino();
+        let first = inode();
+        let (db, _) = open_store(&store, 1234).unwrap();
+        db.close().unwrap();
+        assert_eq!(inode(), first, "the same marker: left alone");
+        // the same format, written differently: rewritten as the code writes it
+        std::fs::write(marker_path(&store), " 10 ").unwrap();
+        let (db, moved) = open_store(&store, 1234).unwrap();
+        db.close().unwrap();
+        assert!(moved.is_none());
+        assert_eq!(
+            std::fs::read_to_string(marker_path(&store)).unwrap(),
+            format!("{FORMAT_VERSION}\n")
+        );
+        let names: Vec<String> = std::fs::read_dir(&parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
         let _ = std::fs::remove_dir_all(&parent);
     }
 
