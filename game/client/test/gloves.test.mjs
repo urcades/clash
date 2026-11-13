@@ -65,7 +65,7 @@ test("the_glove_is_not_blood_nor_a_bruise", () => {
 test("the_strike_segment_is_inside_the_glove", () => {
   // the fist's segment (the wrist to length_mm along the hand toward the
   // knuckles: Attack.blade) lies inside the drawn glove, on each hand, in
-  // the guard and through a punch
+  // the guard and through every punch
   const cells = { left: Weapons.glove(VOXEL, "left"), right: Weapons.glove(VOXEL, "right") };
   const check = (a, what) => {
     const bones = Rig.matrices(rig, ROOT, Rig.clamp(rig, a)), G = Attack.gloveMatrices(rig, bones);
@@ -80,9 +80,11 @@ test("the_strike_segment_is_inside_the_glove", () => {
     }
   };
   check(Attack.apply(rig, Rig.zero(rig), null, 0, GLOVES), "guard");
-  for (const kind of ["light", "heavy"]) {
-    const s = Attack.wield(Attack.start(DEFS[kind], kind, "jab", 0, { pitch: 0 }), GLOVES);
-    check(Attack.apply(rig, Rig.zero(rig), s, s.windup + s.active * 0.8, GLOVES), `${kind} punch`);
+  // every punch, light (the left fist) and heavy (the right), aimed low,
+  // level and high, every 20 ms through the whole swing
+  for (const kind of ["light", "heavy"]) for (const variant of Attack._internals.FIST_VARIANTS) for (const pitch of [-0.5, 0, 0.4]) {
+    const s = Attack.wield(Attack.start(DEFS[kind], kind, variant, 0, { pitch }), GLOVES);
+    for (let t = 0; t <= s.windup + s.active + s.recover; t += 20) check(Attack.apply(rig, Rig.zero(rig), s, t, GLOVES), `${kind} ${s.variant} ${pitch} at ${t} ms`);
   }
   // the glove's matrices are the hands' own bone matrices
   const bones = Rig.matrices(rig, ROOT, Rig.zero(rig)), G = Attack.gloveMatrices(rig, bones);

@@ -32,7 +32,7 @@
 //
 // The spear (style "spear": attack.js SPEAR_PATHS): its thrusts are not
 // keyed but solved along straight paths of the rear palm (Attack's
-// spearArm, from the reference arm SPEAR_REF). `check` measures every
+// strokeArm, from the reference arm SPEAR_REF). `check` measures every
 // variant, light and heavy, aimed at -0.4, 0 and 0.4, uncharged, half and
 // fully charged, through Attack.path (swing-metrics strokeRun /
 // thrustFigures, the server's cosine serverCos), and the lead hand on the
@@ -406,7 +406,7 @@ function spearPathSearch(name, iters) {
     };
     let best = null;
     for (let k = 0; k < 20; k++) {
-      const q = I.spearArm(c, W(0.5), I.pathPalm(P, 0.5), D, L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 40);
+      const q = I.strokeArm(c, W(0.5), I.pathPalm(P, 0.5), D, L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 40);
       if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
     }
     let err = 0, lead = 0;
@@ -414,7 +414,7 @@ function spearPathSearch(name, iters) {
       let q = best.slice();
       for (let i = 0; i <= 5; i++) {
         const s = 0.5 + (dir * i) / 10;
-        q = I.spearArm(c, W(s), I.pathPalm(P, s), D, L, q, new Array(6), 25);
+        q = I.strokeArm(c, W(s), I.pathPalm(P, s), D, L, q, new Array(6), 25);
         err = Math.max(err, missAt(q, s));
         if (s <= 0.75) {
           const a = copyAngles(STAND);

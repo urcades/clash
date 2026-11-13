@@ -290,8 +290,6 @@ window.Attack = (() => {
     high: { from: [-0.206, 0.894, -0.35], to: [-0.112, 1.017, 0.46], pitch: 28.4, yaw: 4.4, waist: [[-35, -15.9], [-6.5, 16.7]] },
   };
 
-
-
   // The arm (shoulder flex, abd, twist; elbow; wrist flex, dev, degrees)
   // at evenly spaced s from 0 to 1 along each path, standing: where
   // `spearArm` starts its solve (blended as the paths are).
@@ -337,9 +335,6 @@ window.Attack = (() => {
     ],
   };
 
-
-
-
   // Each variant: `start` (s the windup draws back to, light and heavy),
   // `full` (s at full charge), `drop` (metres the point is aimed below the
   // aimed spot: the plunge's, a thrust down from the air).
@@ -354,6 +349,9 @@ window.Attack = (() => {
 
   const SPEAR_LENGTH = 1.6; // metres, a row without one
   const SPEAR_AIM_TURN = 2; // degrees: the most a path is turned beyond the highest or lowest
+  // s: the deepest draw on the low path (the lead hand cannot reach the
+  // shaft drawn further back there); toward it, in proportion
+  const SPEAR_LOW_DRAW = 0.34, LOW_FROM = 0.5; // (from halfway toward the low path, in full by 90 %)
   // The spear's guard: the rear palm by the right hip, the shaft forward,
   // 25° up and turned in across the body (so the lead hand holds it 0.5 m
   // up from the rear hand), the waist upright.
@@ -498,7 +496,7 @@ window.Attack = (() => {
     "stab": { family: "stab", start: { light: 0.2, heavy: 0.1 }, full: 0, drop: 0 },
     "lunge": { family: "stab", start: { light: 0.05, heavy: 0 }, full: 0, drop: 0 },
     "draw-stab": { family: "stab", start: { light: 0.45, heavy: 0.35 }, full: 0.25, drop: 0 },
-    "hook-stab-right": { family: "hook-right", start: { light: 0.1, heavy: 0.05 }, full: 0.05, drop: 0, aim: 6 },
+    "hook-stab-right": { family: "hook-right", start: { light: 0.3, heavy: 0.25 }, full: 0.2, drop: 0, aim: 6 },
     "hook-stab-left": { family: "hook-left", start: { light: 0.1, heavy: 0.05 }, full: 0.05, drop: 0, aim: 6 },
     "plunge": { family: "plunge", start: { light: 0.15, heavy: 0.05 }, full: 0.05, drop: 0, aim: 4 },
   };
@@ -1517,11 +1515,10 @@ window.Attack = (() => {
   // variants (STROKES), its lever (palm to point, metres, from the row) and
   // how it aims and crouches.
   const strokeDir = (pitch, yaw) => [S(yaw) * C(pitch), S(pitch), C(yaw) * C(pitch)];
-  const spearDir = strokeDir;
   // the spear row's length ahead of the rear hand (metres)
   const spearLength = (weapon) => { const l = Number(weapon && (weapon.length_mm ?? weapon.blade_mm)); return l > 0 ? l / 1000 : SPEAR_LENGTH; };
   const STROKES = {
-    spear: { families: { thrust: SPEAR_PATHS }, refs: { thrust: SPEAR_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, crouch: 0.35 },
+    spear: { families: { thrust: SPEAR_PATHS }, refs: { thrust: SPEAR_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, crouch: 0.35, lowDraw: SPEAR_LOW_DRAW },
     dagger: { families: DAGGER_PATHS, refs: DAGGER_REF, variants: DAGGER_VARIANTS, fallback: "stab", lever: (w) => daggerLever(w), aim: 6, crouch: 0.35, ahead: DAGGER_AHEAD },
   };
   // the dagger row's point ahead of the palm (metres): its grip and length
@@ -1534,15 +1531,17 @@ window.Attack = (() => {
   const strokeVariant = (swing) => { const st = strokeOf(swing); return st.variants[swing && swing.variant] || st.variants[st.fallback]; };
   // Where a swing's draw has got to (s) at charge `k`: the variant's
   // start for its kind, deepening toward `full` as it charges (eased).
+  // Aimed low the deepest draw is held back (the aim's `floor`, from
+  // `strokeAimOf`, once it is known): there the lead hand cannot reach the
+  // shaft drawn right back.
   function strokeStart(swing, k) {
     const v = strokeVariant(swing), s0 = v.start[swing && swing.kind === "heavy" ? "heavy" : "light"];
-    return s0 + (v.full - s0) * smoothstep(clamp01(k));
+    const floor = swing && swing.strokeAim ? swing.strokeAim.floor : 0;
+    return Math.max(floor, s0 + (v.full - s0) * smoothstep(clamp01(k)));
   }
-  const spearStart = strokeStart;
   // where the aim is judged: the point at the middle of an uncharged light
   // stroke of the variant
   const strokeMid = (swing) => (strokeStart({ style: swing && swing.style, kind: "light", variant: swing && swing.variant }, 0) + 1) / 2;
-  const spearMid = strokeMid;
   // A path's palm at s (a straight line from `from` to `to`; through `via`,
   // a quadratic curve), the weapon's direction there (`pitch`, `yaw`; from
   // `pitch0`, `yaw0` at s = 0 turning to them by s = `turn`, the hook's),
@@ -1565,7 +1564,7 @@ window.Attack = (() => {
   // arms alike.
   function strokePath(paths, refs, height, mid, lever) {
     const list = Object.keys(paths).map((n) => ({ n, p: paths[n], h: pathPoint(paths[n], mid, lever)[1] })).sort((a, b) => a.h - b.h);
-    if (list.length === 1) return { ...list[0].p, ref: (s, out) => along(refs[list[0].n], s, out) };
+    if (list.length === 1) return { ...list[0].p, low: 0, ref: (s, out) => along(refs[list[0].n], s, out) };
     let i = 0;
     while (i < list.length - 2 && height > list[i + 1].h) i++;
     const lo = list[i], hi = list[i + 1], k = clamp01((height - lo.h) / (hi.h - lo.h)), mix = (x, y) => x + (y - x) * k;
@@ -1573,6 +1572,8 @@ window.Attack = (() => {
     const path = {
       from: A.from.map((v, j) => mix(v, B.from[j])), to: A.to.map((v, j) => mix(v, B.to[j])),
       pitch: mix(A.pitch, B.pitch), yaw: mix(A.yaw, B.yaw), waist: A.waist.map((w, j) => [mix(w[0], B.waist[j][0]), mix(w[1], B.waist[j][1])]),
+      // (how far toward the "low" path it is, 0..1)
+      low: lo.n === "low" ? 1 - k : 0,
     };
     path.ref = (s, out) => {
       const r = along(refs[lo.n], s, out), q = along(refs[hi.n], s, new Array(6));
@@ -1606,7 +1607,7 @@ window.Attack = (() => {
     const dy = spot[1] - pv[1], dz = spot[2] - pv[2], r = Math.hypot(dy, dz);
     const want = clamp(height - pv[1], -0.95 * r, 0.95 * r), most = v.aim ?? stroke.aim;
     const turn = clamp((Math.atan2(want, Math.sqrt(r * r - want * want)) - Math.atan2(dy, dz)) / DEG, -most, most);
-    const aim = { key, path, pv, turn, drop, X: Ik.axisTurn(0, -turn * DEG) };
+    const aim = { key, path, pv, turn, drop, X: Ik.axisTurn(0, -turn * DEG), floor: (stroke.lowDraw || 0) * clamp01((path.low - LOW_FROM) / (1 - LOW_FROM - 0.1)) };
     swing.strokeAim = aim;
     return aim;
   }
@@ -1620,14 +1621,13 @@ window.Attack = (() => {
     const pv = aim.pv, P = pathPalm(path, s), p = Ik.apply(aim.X, [P[0] - pv[0], P[1] - pv[1], P[2] - pv[2]]);
     return { P: [p[0] + pv[0], p[1] + pv[1], p[2] + pv[2]], D: Ik.apply(aim.X, pathDir(path, s)), w: [tw, ln, side || 0], ref: path.ref(s, new Array(6)) };
   }
-  const spearTarget = strokeTarget;
   // A stroke's aimed spot (body frame, standing): where its point is at the
   // middle of the active stage of a `kind` `variant` stroke of style
   // `style` charged `charge` (0..1) and aimed with `pitch`, for the weapon
   // row `weapon`.
   function strokeSpot(style, weapon, kind = "light", charge = 0, variant, pitch = 0) {
     const swing = { style, kind, variant: variant || STROKES[style].fallback, aim: { pitch } }, lever = STROKES[style].lever(weapon), aim = strokeAimOf(swing, lever);
-    const s = (strokeStart(swing, charge) + 1) / 2, p = pathPoint(aim.path, s, lever), pv = aim.pv;
+    const s = (strokeStart(swing, charge) + 1) / 2, p = pathPoint(aim.path, s, lever), pv = aim.pv; // (the aim known: its floor)
     const r = Ik.apply(aim.X, [p[0] - pv[0], p[1] - pv[1], p[2] - pv[2]]);
     return [r[0] + pv[0], r[1] + pv[1] - aim.drop, r[2] + pv[2]];
   }
@@ -1641,7 +1641,7 @@ window.Attack = (() => {
   // every step held to the joints'
   // limits; a fixed number of steps from the same start, so the same
   // target always gives the same arm.
-  const SPEAR_ITER = 10, SPEAR_STEP = 0.05, SPEAR_PALM = 0.3, STROKE_TURN_LEVER = 1.2; // steps; degrees, the derivative's; the palm's miss against the point's
+  const SPEAR_ITER = 10, SPEAR_STEP = 0.05, SPEAR_PALM = 0.15, STROKE_TURN_LEVER = 1.2; // steps; degrees, the derivative's; the palm's miss against the point's
   const SPEAR_R = new Float64Array(6), SPEAR_J = Array.from({ length: 6 }, () => new Float64Array(6));
   function strokeArm(c, w, P, D, length, ref, q, iters = SPEAR_ITER) {
     const dofs = [...c.joint.shoulder.dofs, ...c.joint.elbow.dofs, ...c.joint.wrist.dofs];
@@ -1733,6 +1733,7 @@ window.Attack = (() => {
     const guard = spear ? spearGuard(c) : carriedQ(c, angles, "short", SG.slice());
     const lever = swing && swing.strokeLever > 0 ? swing.strokeLever : spear ? spearLength(weapon) : daggerLever(weapon);
     const ph = swing && known(swing) ? phase(swing, t) : DONE;
+    if (swing && ph !== DONE) strokeAimOf(swing, lever); // (its floor first: strokeStart)
     let s, ease = 0;
     if (ph.stage === "windup") { s = strokeStart(swing, 0); ease = smoothstep(ph.u); }
     else if (ph.stage === "hold") { s = strokeStart(swing, ph.u); ease = 1; }
@@ -1988,7 +1989,7 @@ window.Attack = (() => {
   // alone). The strike is the same either way: this is only how it looks.
   const FORWARD_HAND = 0.5; // metres along the shaft, in the guard
   const LEAD_SPOT = [-0.045, 0.1, 0.345]; // metres, the chest's frame (from the torso's origin)
-  const PLACE_MIN = 0.15, PLACE_MAX = 1.2, SLIDE_STEP = 0.04, SLIDE_MOST = 0.32, PLACE_LEAP = 0.04; // metres along the shaft
+  const PLACE_MIN = 0.15, PLACE_MAX = 1.2, SLIDE_STEP = 0.04, SLIDE_MOST = 0.32, PLACE_LEAP = 0.04, PLACE_RATE = 1.5; // (PLACE_RATE m/s) // metres along the shaft
   const LEFT = ["upper-left-arm", "lower-left-arm", "left-hand"], LEFT_FINGERS = "left-fingers";
   const PALM_L = [-PALM[0], PALM[1], PALM[2]];
   const LEFT_POLE = (() => { const v = [0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
@@ -2090,6 +2091,12 @@ window.Attack = (() => {
         break;
       }
     }
+    // (holding, the hand slides along the shaft at most PLACE_RATE beyond
+    // the shaft's own slide through it, where that place still holds)
+    if (state && state.on && Number.isFinite(state.place) && Number.isFinite(state.own) && Number.isFinite(dt)) {
+      const was = state.place + (own - state.own), most = (PLACE_RATE * dt) / 1000, x = clamp(t, was - most, was + most);
+      if (x !== t && solve(x) <= HOLDS) t = x;
+    }
     const miss = solve(t); // (the arm left where it holds there)
     // (holding, a place that leaps along the shaft PLACE_LEAP further than
     // the shaft itself slid through the hand since the last frame is lost:
@@ -2159,7 +2166,7 @@ window.Attack = (() => {
   const fistSpot = (rig, swing) => fistAim(cache(rig), swing, spanOf(swing)).spot;
   const _internals = {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, PALM, PALM_L, GRIP,
-    SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, spearArm: strokeArm, strokeArm, spearTarget, strokeTarget, spearStart, strokeStart, pathPalm, pathPoint, pathDir, spearDir, strokeDir, spearGuard, spearMid, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
+    SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
   return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, daggerSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };

@@ -115,6 +115,19 @@ test("thrusts_run_straight_along_the_shaft", () => {
   console.log(`# spear thrusts (level): ${report.join("; ")}`);
 });
 
+test("no_spear_variant_sweeps", () => {
+  // the shaft turns at most 25° through the active stage, every variant,
+  // light and heavy, aimed low, level and high, uncharged and charged
+  let most = 0;
+  for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) for (const pitch of [-0.4, 0, 0.4]) for (const charge of [0, 1]) {
+    const st = strokeRun(ENV, kind, variant, { pitch, charge }).st;
+    const worst = Math.max(...st.map((o) => angle(o.y, st[0].y)));
+    most = Math.max(most, worst);
+    assert.ok(worst <= 25, `${kind} ${variant} ${pitch} charge ${charge}: the shaft turns ${worst.toFixed(1)}°`);
+  }
+  console.log(`# spear: the shaft turns at most ${most.toFixed(2)}° through an active stage`);
+});
+
 test("a_charge_draws_further_back_and_the_thrust_ends_in_the_same_place", () => {
   // looking level: an uncharged thrust's point travels 0.40-0.55 m (a
   // quick jab), a fully charged thrust's at least 0.85 m (the thrust,
@@ -153,8 +166,9 @@ test("held_the_draw_deepens_and_the_shaft_does_not_turn", () => {
     }
     const back = dot(sub(first.base, last.base), first.y);
     assert.ok(worst < 1, `${kind} ${variant} ${pitch}: the shaft turns ${worst.toFixed(2)}° while held`);
-    if (variant === "thrust") assert.ok(back >= 0.3, `${kind} ${variant} ${pitch}: the rear hand draws back only ${back.toFixed(2)} m`);
-    if (pitch === 0) rows.push(`${kind} ${variant}: drawn back ${back.toFixed(2)} m, waist ${first.a.torso[0].toFixed(0)}°/${first.a.torso[1].toFixed(0)}° → ${last.a.torso[0].toFixed(0)}°/${last.a.torso[1].toFixed(0)}° (twist/lean), shaft turns ${worst.toFixed(2)}°`);
+    // (aimed low the deepest draw is held back, so the lead hand keeps the shaft)
+    if (variant === "thrust") assert.ok(back >= (pitch < 0 ? 0.03 : 0.3), `${kind} ${variant} ${pitch}: the rear hand draws back only ${back.toFixed(2)} m`);
+    if (pitch !== 0.4) rows.push(`${kind} ${variant} ${pitch}: drawn back ${back.toFixed(2)} m, waist ${first.a.torso[0].toFixed(0)}°/${first.a.torso[1].toFixed(0)}° → ${last.a.torso[0].toFixed(0)}°/${last.a.torso[1].toFixed(0)}° (twist/lean), shaft turns ${worst.toFixed(2)}°`);
   }
   console.log(`# the draw while held: ${rows.join("; ")}`);
 });
@@ -228,19 +242,21 @@ test("the_spear_is_held_up_the_shaft_with_the_butt_behind", () => {
 test("the_left_hand_holds_the_shaft_and_lets_it_run", () => {
   // The lead hand (Attack.twoHands) holds where the shaft passes its own
   // spot in front of the lower chest, so the shaft slides through it.
-  // Light and heavy, uncharged and fully charged, standing and walking,
-  // looking level, time running on in 5 ms steps with the hand's state
+  // Light and heavy, uncharged, half and fully charged, aimed from -0.4
+  // (low: there the deepest draw is held back, SPEAR_LOW_DRAW) to +0.2,
+  // standing (and walking, aimed level), time running on in 5 ms steps with the hand's state
   // carried over (from a fresh state 300 ms before the guard is judged):
   // in the guard, through the windup and the hold it holds, within 0.03 m
   // of the shaft; it lets go only after the first tenth of the active stage (as
   // the rear hand comes up to it); by the end of the recovery it holds
   // again. Throughout: the left arm inside its limits, no left-arm joint
   // turning more than 12° in 5 ms, and while it holds the palm moving at
-  // most 25 mm in 5 ms in the body's frame (the shaft slides through it;
-  // the hand does not jump; in the active stage 20 mm more than the point
-  // moves, the chest lunging and the shaft driving through).
+  // most 30 mm in 5 ms in the body's frame (aimed low the body crouches
+  // into the windup; the shaft slides through the hand;
+  // the hand does not jump; in the active stage, the chest lunging in and
+  // letting go included, 45 mm).
   const PALM_L = Attack._internals.PALM_L;
-  let lo = Infinity, hi = -Infinity, worst = 0, worstStep = 0, worstTurn = 0;
+  let lo = Infinity, hi = -Infinity, worst = 0, worstStep = 0, worstTurn = 0, worstActive = 0;
   const report = [];
   const palmOf = (o) => {
     const m = o.m, h = 16 * LEFT_HAND;
@@ -263,10 +279,12 @@ test("the_left_hand_holds_the_shaft_and_lets_it_run", () => {
   const guard = poseAt(null, 0);
   holds(guard, "carried");
   assert.ok(guard.hold.place >= 0.45 && guard.hold.place <= 0.55, `in the guard the lead hand is ${guard.hold.place.toFixed(2)} m up the shaft`);
-  for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) for (const charge of [0, 1]) for (const speed of [0, 4]) {
-    const what = `${kind} ${variant}${charge ? " charged" : ""}${speed ? " walking" : ""}`;
+  const runs = [];
+  for (const pitch of [-0.4, -0.2, 0, 0.2]) for (const charge of [0, 0.5, 1]) for (const speed of pitch === 0 ? [0, 4] : [0]) runs.push({ pitch, charge, speed });
+  for (const variant of SPEAR_VARIANTS) for (const kind of KINDS) for (const { pitch, charge, speed } of runs) {
+    const what = `${kind} ${variant} pitch ${pitch}${charge ? ` charged ${charge}` : ""}${speed ? " walking" : ""}`;
     const from = Motion.angles(rig, { speed, stride: 0.3, air: 0, boost: 0, t: 3 });
-    const state = {}, s = swingOf(kind, variant, 0, 1000, { chargeMs: 900, quicken: 0.25 });
+    const state = {}, s = swingOf(kind, variant, pitch, 1000, { chargeMs: 900, quicken: 0.25 });
     const rel = 1000 + s.windup + 900 * charge;
     let prev = null, firstOff = null, end = Infinity;
     for (let t = 600; t <= end; t += 5) {
@@ -281,11 +299,9 @@ test("the_left_hand_holds_the_shaft_and_lets_it_run", () => {
         worstTurn = Math.max(worstTurn, turn);
         assert.ok(turn <= 12, `${what} at ${t - 1000} ms: a left-arm joint turns ${turn.toFixed(1)}° in 5 ms`);
         if (now.on && prev.on) {
-          // (in the active stage the body itself lunges in and the shaft
-          // drives through the hand: the palm may move with them, up to the
-          // point's own step more)
-          const step = Math.hypot(...sub(now.palm, prev.palm)), most = ph.stage === "active" ? 0.02 + Math.hypot(...sub(now.tip, prev.tip)) : 0.025;
-          if (ph.stage !== "active") worstStep = Math.max(worstStep, step);
+          // (in the active stage the body itself lunges in)
+          const step = Math.hypot(...sub(now.palm, prev.palm)), most = ph.stage === "active" ? 0.045 : 0.03;
+          if (ph.stage !== "active") worstStep = Math.max(worstStep, step); else worstActive = Math.max(worstActive, step);
           assert.ok(step <= most, `${what} at ${t - 1000} ms (${ph.stage}): the palm jumps ${(1000 * step).toFixed(1)} mm in 5 ms`);
         }
       }
@@ -293,9 +309,9 @@ test("the_left_hand_holds_the_shaft_and_lets_it_run", () => {
       if (t > end - 5) assert.ok(o.hold.on && gapOf(o) <= 0.03, `${what}: back on the shaft by the end of the recovery (${gapOf(o).toFixed(3)} m)`);
     }
     assert.ok(firstOff === null || firstOff >= 0.1, `${what}: it lets go at ${firstOff} of the active stage`);
-    if (!speed) report.push(`${kind} ${variant}${charge ? " charged" : ""} ${firstOff === null ? "never" : firstOff.toFixed(2)}`);
+    if (!speed && charge !== 0.5) report.push(`${kind} ${variant} ${pitch}${charge ? " charged" : ""} ${firstOff === null ? "never" : firstOff.toFixed(2)}`);
   }
-  console.log(`# the lead hand: within ${worst.toFixed(4)} m of the shaft in guard, windup and hold, ${lo.toFixed(2)}..${hi.toFixed(2)} m up the shaft (guard ${guard.hold.place.toFixed(2)}); holding, the palm moves at most ${(1000 * worstStep).toFixed(1)} mm in 5 ms outside the active stage; a joint turns at most ${worstTurn.toFixed(1)}° in 5 ms; lets go at (of the active stage, standing): ${report.join(", ")}`);
+  console.log(`# the lead hand: within ${worst.toFixed(4)} m of the shaft in guard, windup and hold, ${lo.toFixed(2)}..${hi.toFixed(2)} m up the shaft (guard ${guard.hold.place.toFixed(2)}); holding, the palm moves at most ${(1000 * worstStep).toFixed(1)} mm in 5 ms outside the active stage, ${(1000 * worstActive).toFixed(1)} mm in it; a joint turns at most ${worstTurn.toFixed(1)}° in 5 ms; lets go at (of the active stage, standing): ${report.join(", ")}`);
 });
 
 test("a_released_thrust_does_not_follow_the_camera", () => {

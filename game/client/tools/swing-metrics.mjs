@@ -115,7 +115,7 @@ export const stabText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.s
 // jab), a fully charged one at least `full` (the thrust, lunge,
 // draw-thrust: the jabs strafing and the plunge draw back less).
 export const SPEAR_VARIANTS = ["thrust", "lunge", "jab-left", "jab-right", "draw-thrust", "plunge"];
-export const SPEAR_LIMITS = { off: 0.04, share: 0.92, cos: 0.85, server: 0.9, near: 0.05, plungeOff: 0.06, plungeNear: 0.15, jab: [0.4, 0.55], full: 0.85 };
+export const SPEAR_LIMITS = { off: 0.04, share: 0.92, cos: 0.9, server: 0.9, near: 0.05, plungeOff: 0.06, plungeNear: 0.15, jab: [0.4, 0.55], full: 0.85 };
 export const SPEAR_FULL = new Set(["thrust", "lunge", "draw-thrust"]);
 export const SPEAR_JAB = new Set(["thrust", "lunge", "jab-left", "jab-right", "plunge"]);
 // `env` = { rig, Attack, row (the spear's), defs ({ light, heavy }) };

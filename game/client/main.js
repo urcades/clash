@@ -205,14 +205,19 @@
   // reveal queue), activeEnd (ms), prevBlade, prevU (last frame's blade and
   // u in the active stage), sentAt (ms, null until a strike is sent), uAt
   // and uEnd (u where the sent path starts and ends: the contact and 1,
-  // unless samples were added before or after, see sendStrike), travel (the blade's direction then), targets (the
-  // bodies the strike named), pending (a reply is awaited) }; null when none.
+  // unless samples were added before or after, see sendStrike), thrust
+  // (whether the point thrusts frame by frame: Cut.thrustAt's state),
+  // travel (the blade's direction then), targets (the bodies the strike
+  // named), pending (a reply is awaited) }; null when none.
   let cut = null;
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
   let hitPauseMs = 60; // strike.hit_pause_ms
   // what holding an attack does (strike.charge_ms, strike.charge_quicken),
   // as Attack.start takes it
   const charging = { chargeMs: 900, quicken: 0.25 };
+  // strike.thrust_cos: a point thrusts (pierces) only when it travels
+  // within this cosine of the weapon's axis (Cut.markThrust, as the server)
+  let thrustCos = Cut.THRUST_COS;
   // Whether the player's right hand can grasp, so swing: true until the
   // server's `caps` say otherwise.
   let rightGrasp = true;
@@ -504,6 +509,7 @@
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
         else if (key === "strike.charge_ms") charging.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
+        else if (key === "strike.thrust_cos") thrustCos = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
         else if (key === "clone.evade") cloneKnobs.evade = value > 0;
         else if (key === "clone.evade_range_mm") cloneKnobs.range = Math.max(0, value / 1e6);
@@ -832,6 +838,11 @@
     let blade = null;
     if (ph && ph.stage === "active" && posed && weapon) {
       blade = Attack.blade(rig, posed.bones, weapon, cut.swing.hand);
+      // whether the point thrusts this frame, as the server judges it (its
+      // first frame against a blade a little further along the path)
+      if (!cut.thrust) cut.thrust = {};
+      const ahead = cut.thrust.at ? null : Attack.path(rig, playerPose, posed.angles, weapon, swing, ph.u, 21)[1];
+      Cut.thrustAt(cut.thrust, blade, reach, thrustCos, voxelMm || 25, ahead);
       if (cut.sentAt === null) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
         let f = -1;
@@ -851,6 +862,7 @@
       // (not for the sword, whose strikes stay as they were)
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon) {
         const end = Attack.path(rig, playerPose, posed.angles, weapon, swing, 1, 1)[0];
+        if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
         const near = Cut.nearby([cut.prevBlade, end], placedBodies(), reach, Infinity).map((v) => v.rigid);
         const u = Cut.lastStretch(cut.prevBlade, cut.prevU, end, near, reach);
         if (u >= 0) {
@@ -1010,6 +1022,7 @@
     const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(swing, weapon));
     const stroke = Attack.path(rig, playerPose, posed.angles, weapon, swing, u, PATH_SAMPLES);
     let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, playerPose, posed.angles, weapon, swing) : null);
+    Cut.markThrust(samples, reach, thrustCos, voxelMm || 25); // (a point thrusts only where it travels along its axis)
     const after = samples.length - stroke.length;
     let near = Cut.nearby(samples, placedBodies(), reach);
     if (first && Attack.drivesIn(swing, weapon)) samples = Cut.fromSkin(samples, near.map((v) => v.rigid), reach);
@@ -1110,6 +1123,7 @@
     const met = new Map(); // body id → its hits
     if (aim.samples && weapon) {
       const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(ret.swing, weapon));
+      Cut.markThrust(aim.samples, reach, thrustCos, voxelMm || 25); // (judged per sample, as the server)
       let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
       const near = Cut.nearby(aim.samples, placedBodies(), reach, Infinity);
       aim.close = Cut.tooClose(aim.samples, near.map((v) => v.rigid), reach);

@@ -67,14 +67,15 @@ window.Cut = (() => {
   // against the cube grown by the thickest zone, the zone at the middle of
   // that clip (along = t × length_mm, `zoneAt`) decides; a thinner zone
   // must meet its own cube, and if the middle of that clip lies in another
-  // zone, that zone's own cube. When the weapon thrusts (`thrusting`: the
-  // swing drives its point straight in, Attack.drivesIn; the server judges
-  // each voxel by its point's travel against the axis, which for these
-  // swings is well inside `strike.thrust_cos`), a piercing or pointed zone
-  // pierces, and then the voxel's centre must also lie within the zone's
-  // grown half thickness of the segment (the server's axis rule); swung
-  // across, a piercing zone is blunt and a pointed one edged, with no axis
-  // rule. { box: true, thrust, lengthMm, zones: [{ fromMm, toMm, from, to
+  // zone, that zone's own cube. When the weapon thrusts, a piercing or
+  // pointed zone pierces, and then the voxel's centre must also lie within
+  // the zone's grown half thickness of the segment (the server's axis
+  // rule); swung across, a piercing zone is blunt and a pointed one edged,
+  // with no axis rule. Whether it thrusts is judged per instant, as the
+  // server judges it: a blade's own `thrust` flag (`markThrust` on a path's
+  // samples, `thrustAt` frame by frame), else the profile's `thrust` (the
+  // `thrusting` it was made with: Attack.drivesIn, a swing that may
+  // thrust). { box: true, thrust, lengthMm, zones: [{ fromMm, toMm, from, to
   // (fractions of base→tip), g (the grown cube's half size, metres), r (its
   // corner, g × √3: the bounding sphere every test culls with first),
   // point (piercing or pointed) }], grow (the thickest g), max (grow × √3),
@@ -166,7 +167,7 @@ window.Cut = (() => {
   // world's), when the weapon lies a→b (world metres): its index, −1 for
   // none. The met zone's clip (fractions of a→b) is left in CLIP. As the
   // server's `meet` in strike.rs `meetings_in`.
-  function meetZone(a, b, cx, cy, cz, axes, ax, prof) {
+  function meetZone(a, b, cx, cy, cz, axes, ax, prof, thrust = prof.thrust) {
     const px = a[0] - cx, py = a[1] - cy, pz = a[2] - cz, qx = b[0] - cx, qy = b[1] - cy, qz = b[2] - cz;
     if (axes) {
       for (let c = 0; c < 3; c++) {
@@ -194,12 +195,12 @@ window.Cut = (() => {
         if (!clip(LA, LB, g)) return -1;
       }
     }
-    if (prof.thrust && prof.zones[zi].point && originDist2(LA, LB) > g * g) return -1;
+    if (thrust && prof.zones[zi].point && originDist2(LA, LB) > g * g) return -1;
     return zi;
   }
   // Whether the segment a→b meets any of `points` (see worldOf) by box
   // profile `prof`: each point culled by the bounding box and sphere first.
-  function nearBox(a, b, points, prof) {
+  function nearBox(a, b, points, prof, thrust = prof.thrust) {
     const world = worldOf(points), axes = points && points.axes, bone = points && points.bone;
     const reach = prof.max, r2 = reach * reach;
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len2 = dx * dx + dy * dy + dz * dz;
@@ -214,22 +215,26 @@ window.Cut = (() => {
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz;
       if (ex * ex + ey * ey + ez * ez > r2) continue;
-      if (meetZone(a, b, px, py, pz, axes && bone ? axes : null, axes && bone ? 9 * bone[i / 3] : 0, prof) >= 0) return true;
+      if (meetZone(a, b, px, py, pz, axes && bone ? axes : null, axes && bone ? 9 * bone[i / 3] : 0, prof, thrust) >= 0) return true;
     }
     return false;
   }
   // Whether the segment a→b (a weapon, base to tip) meets any of `points`
   // by its reach.
-  function nearR(a, b, points, reach) {
+  function nearR(a, b, points, reach, thrust) {
     if (typeof reach === "number") return near(a, b, worldOf(points), reach);
-    return nearBox(a, b, points, reach);
+    return nearBox(a, b, points, reach, thrust === undefined ? reach.thrust : thrust);
   }
+  // Whether a pointed or piercing zone thrusts for `blade`: its own flag
+  // (`thrust`, set by `markThrust` or `thrustAt` as the server judges each
+  // instant), else the reach's (`thrusting` when it was made).
+  const thrustOf = (blade, reach) => (blade && typeof blade.thrust === "boolean" ? blade.thrust : typeof reach === "number" ? false : reach.thrust);
 
   // Whether `blade` meets, by `reach` (from `reach`), any of
   // `targetPoints`: the flat world positions of the target's voxel centres
   // this frame, or the placed body itself (see worldOf: a box profile then
   // tests each cube in its bone's frame).
-  const touches = (blade, targetPoints, reach) => nearR(blade.base, blade.tip, targetPoints, reach);
+  const touches = (blade, targetPoints, reach) => nearR(blade.base, blade.tip, targetPoints, reach, thrustOf(blade, reach));
 
   const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
   const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -244,10 +249,10 @@ window.Cut = (() => {
   // passes a voxel); −1 if it does not. With `from` null, `to` alone: 1 or −1.
   function firstTouch(from, to, targetPoints, reach) {
     if (!from) return touches(to, targetPoints, reach) ? 1 : -1;
-    const n = steps(from, to, reach);
+    const n = steps(from, to, reach), th = thrustOf(to, reach);
     for (let i = 1; i <= n; i++) {
       const f = i / n;
-      if (nearR(mix(from.base, to.base, f), mix(from.tip, to.tip, f), targetPoints, reach)) return f;
+      if (nearR(mix(from.base, to.base, f), mix(from.tip, to.tip, f), targetPoints, reach, th)) return f;
     }
     return -1;
   }
@@ -280,7 +285,7 @@ window.Cut = (() => {
     const hits = [], now = [];
     // tests the blade a→b against the candidates `cand[0..count)`; the ones
     // met are added to `hits`, nearest first
-    const test = (a, b, count) => {
+    const test = (a, b, count, th) => {
       const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len2 = dx * dx + dy * dy + dz * dz;
       now.length = 0;
       for (let c = 0; c < count; c++) {
@@ -294,7 +299,7 @@ window.Cut = (() => {
         if (boxed) {
           // the server's box (culled by its bounding sphere above), ordered
           // as the server orders, by the centre's distance to the blade
-          const zi = meetZone(a, b, world[3 * i], world[3 * i + 1], world[3 * i + 2], axes, axes ? 9 * body.bone[i] : 0, reach);
+          const zi = meetZone(a, b, world[3 * i], world[3 * i + 1], world[3 * i + 2], axes, axes ? 9 * body.bone[i] : 0, reach, th);
           if (zi < 0 || (zone >= 0 && zi !== zone)) continue;
         }
         met[i] = round; near2[i] = d2; now.push(i);
@@ -318,14 +323,14 @@ window.Cut = (() => {
       }
       return count;
     };
-    test(samples[0].base, samples[0].tip, gather(samples[0], samples[0]));
+    test(samples[0].base, samples[0].tip, gather(samples[0], samples[0]), thrustOf(samples[0], reach));
     let firstAt = hits.length ? 0 : Infinity;
     for (let k = 1; k < samples.length && hits.length < cap; k++) {
       const from = samples[k - 1], to = samples[k], count = gather(from, to);
       if (!count) continue;
-      const s = steps(from, to, reach);
+      const s = steps(from, to, reach), th = thrustOf(to, reach);
       for (let i = 1; i <= s && hits.length < cap; i++) {
-        test(mix(from.base, to.base, i / s), mix(from.tip, to.tip, i / s), count);
+        test(mix(from.base, to.base, i / s), mix(from.tip, to.tip, i / s), count, th);
         if (firstAt === Infinity && hits.length) firstAt = k - 1 + i / s;
       }
     }
@@ -366,6 +371,7 @@ window.Cut = (() => {
     const k = Math.min(samples.length - 1, Math.floor(at)), f = at - k, a = samples[k], b = samples[Math.min(samples.length - 1, k + 1)];
     const l = LANDED[0];
     for (let i = 0; i < 3; i++) { l.base[i] = a.base[i] + (b.base[i] - a.base[i]) * f; l.tip[i] = a.tip[i] + (b.tip[i] - a.tip[i]) * f; }
+    l.thrust = f > 0 ? b.thrust : a.thrust; // (judged as the instant it landed at)
     const m = preview(LANDED, body, reach, cap);
     return { hits: m.hits, first: m.first, firstAt: m.hits.length ? at : Infinity };
   }
@@ -401,10 +407,13 @@ window.Cut = (() => {
   function fromSkin(samples, bodies, reach, margin = SKIN_MARGIN) {
     if (!samples.length || !bodies.length) return samples;
     const s0 = samples[0], zone = headZone(reach);
+    // (a point that is not thrusting at its first sample, as the server
+    // judges it, meets as an edge or blunt: it is not backed out)
+    if (s0.thrust === false) return samples;
     const len = dist(s0.base, s0.tip);
     if (!(len > 0)) return samples;
     const axis = [0, 1, 2].map((k) => (s0.tip[k] - s0.base[k]) / len);
-    const back = (d) => ({ base: s0.base.map((v, k) => v - axis[k] * d), tip: s0.tip.map((v, k) => v - axis[k] * d) });
+    const back = (d) => ({ base: s0.base.map((v, k) => v - axis[k] * d), tip: s0.tip.map((v, k) => v - axis[k] * d), thrust: s0.thrust });
     const inside = (d) => {
       const one = [back(d)];
       return bodies.some((b) => preview(one, b, reach, 1, zone).first >= 0);
@@ -418,6 +427,61 @@ window.Cut = (() => {
     }
     for (let i = 0; i < 10; i++) { const m = (lo + hi) / 2; if (inside(m)) lo = m; else hi = m; }
     return [back(hi + margin), ...samples];
+  }
+
+  // Whether the weapon thrusts at each instant, as the server judges it
+  // (strike.rs `meetings_in`): a pointed or piercing zone pierces only when
+  // its point travels along the weapon's axis, |cos| between the axis and
+  // the travel at least `thrustCos` (strike.thrust_cos, 0.82), the travel
+  // since the latest earlier instant at least `still` (a quarter voxel)
+  // away, else to the earliest later one; less travel than that is no
+  // thrust. Judged at the middle of the weapon's last pointed zone.
+  // `markThrust` sets `thrust` on each of `samples` (a path, in order) and
+  // returns them; a reach with no pointed zone (the sword's, the mace's,
+  // the gloves') leaves them unmarked.
+  const THRUST_COS = 0.82;
+  const pointT = (reach) => {
+    if (typeof reach === "number") return -1;
+    for (let i = reach.zones.length - 1; i >= 0; i--) if (reach.zones[i].point) return (reach.zones[i].from + reach.zones[i].to) / 2;
+    return -1;
+  };
+  const pointOn = (blade, t) => [0, 1, 2].map((k) => blade.base[k] + (blade.tip[k] - blade.base[k]) * t);
+  function travelCos(blade, d, still) {
+    const ax = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), dd = Math.hypot(...d), aa = Math.hypot(...ax);
+    if (dd < still || aa === 0) return 0;
+    return Math.abs(d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]) / (dd * aa);
+  }
+  function markThrust(samples, reach, thrustCos = THRUST_COS, voxelMm = 20) {
+    const t = pointT(reach);
+    if (t < 0 || !samples.length) return samples;
+    const still = voxelMm / 4000, pts = samples.map((s) => pointOn(s, t));
+    for (let k = 0; k < samples.length; k++) {
+      let d = [0, 0, 0];
+      for (let j = k - 1; j >= 0; j--) { d = [0, 1, 2].map((i) => pts[k][i] - pts[j][i]); if (Math.hypot(...d) >= still) break; }
+      if (!(Math.hypot(...d) >= still)) for (let j = k + 1; j < samples.length; j++) { d = [0, 1, 2].map((i) => pts[j][i] - pts[k][i]); if (Math.hypot(...d) >= still) break; }
+      samples[k].thrust = travelCos(samples[k], d, still) >= thrustCos;
+    }
+    return samples;
+  }
+  // The same, frame by frame (the contact trigger): `blade` this frame
+  // judged against `state.at` (the point where it last was at least `still`
+  // back; the first frame against `ahead`, the blade a little further along
+  // the path, or the reach's own flag without one); sets `blade.thrust`,
+  // keeps `state` (from `{}`) and returns the flag. A reach with no pointed
+  // zone leaves the blade unmarked (undefined).
+  function thrustAt(state, blade, reach, thrustCos = THRUST_COS, voxelMm = 20, ahead = null) {
+    const t = pointT(reach);
+    if (t < 0) return undefined;
+    const still = voxelMm / 4000, p = pointOn(blade, t);
+    let d = null;
+    if (state.at) {
+      const back = [0, 1, 2].map((i) => p[i] - state.at[i]);
+      if (Math.hypot(...back) >= still) { d = back; state.at = p; }
+    } else state.at = p;
+    if (!d && ahead) d = [0, 1, 2].map((i) => pointOn(ahead, t)[i] - p[i]);
+    blade.thrust = d ? travelCos(blade, d, still) >= thrustCos : typeof state.thrust === "boolean" ? state.thrust : reach.thrust;
+    state.thrust = blade.thrust;
+    return blade.thrust;
   }
 
   // How far (metres) the weapon's tip travels along `samples` from `at`
@@ -485,7 +549,7 @@ window.Cut = (() => {
       if (px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1) continue;
       if (boxed) {
         // the stretch of the weapon inside the met zone's grown cube
-        if (meetZone(a, b, px, py, pz, axes, axes ? 9 * points.bone[i] : 0, reach) < 0) continue;
+        if (meetZone(a, b, px, py, pz, axes, axes ? 9 * points.bone[i] : 0, reach, thrustOf(blade, reach)) < 0) continue;
         if (CLIP[0] < t0) t0 = CLIP[0];
         if (CLIP[1] > t1) t1 = CLIP[1];
         continue;
@@ -686,10 +750,11 @@ window.Cut = (() => {
   // `voxelAt`, for its bone's frame), or null (kept until `flush`).
   function release(q, blade, pointOf, reach) {
     if (blade) {
-      if (!q.last) q.trail.push([blade.base, blade.tip]);
+      const th = thrustOf(blade, reach);
+      if (!q.last) q.trail.push([blade.base, blade.tip, th]);
       else {
         const n = steps(q.last, blade, reach);
-        for (let i = 1; i <= n; i++) q.trail.push([mix(q.last.base, blade.base, i / n), mix(q.last.tip, blade.tip, i / n)]);
+        for (let i = 1; i <= n; i++) q.trail.push([mix(q.last.base, blade.base, i / n), mix(q.last.tip, blade.tip, i / n), th]);
       }
       q.last = { base: blade.base.slice(), tip: blade.tip.slice() };
     }
@@ -698,7 +763,7 @@ window.Cut = (() => {
       const p = pointOf(h.change);
       let reached = false;
       if (p) {
-        for (let i = h.checked; i < q.trail.length && !reached; i++) reached = nearR(q.trail[i][0], q.trail[i][1], p, reach);
+        for (let i = h.checked; i < q.trail.length && !reached; i++) reached = nearR(q.trail[i][0], q.trail[i][1], p, reach, q.trail[i][2]);
         h.checked = q.trail.length;
       }
       (reached ? out : keep).push(reached ? h.change : h);
@@ -776,7 +841,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

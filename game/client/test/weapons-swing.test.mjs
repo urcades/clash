@@ -170,11 +170,12 @@ test("a_dagger_stab_reaches_less_far_than_a_sword_swing", () => {
     return [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
   })();
   const reach = (id, kind, variant) => Math.max(...Attack.path(rig, root, base, ARMS.weapons[id], swingOf(id, kind, variant), 0, 12).map((b) => dist(b.tip, shoulder)));
-  // every dagger stab (its own variants) falls well short of the sword's
-  // own stab (the sword's longest reach ahead)
+  // every dagger stab (its own variants) falls at least 0.3 m short of the
+  // sword's own stab, the sword's longest reach ahead (measured: 0.34 m
+  // short at the least, the plunge; the stabs 0.50 m)
   for (const kind of KINDS) for (const variant of ["stab", "lunge", "draw-stab", "hook-stab-left", "hook-stab-right", "plunge"]) {
     const d = reach("dagger", kind, variant), s = reach("broadsword", kind, "stab");
-    assert.ok(d < s - 0.2, `${kind} ${variant}: the dagger reaches ${d.toFixed(2)} m, the sword's stab ${s.toFixed(2)} m`);
+    assert.ok(d < s - 0.3, `${kind} ${variant}: the dagger reaches ${d.toFixed(2)} m, the sword's stab ${s.toFixed(2)} m`);
   }
   // the dagger's forward attack is the stab
   assert.equal(Attack.variant({ fwd: 1, side: 0, ground: true, boost: null }, "dagger"), "stab");

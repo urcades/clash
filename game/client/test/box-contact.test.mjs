@@ -226,6 +226,71 @@ test("a_thrusting_point_keeps_to_the_axis_and_a_swung_one_does_not", () => {
   assert.equal(Attack.drivesIn(swing(spear, "light", "thrust"), spear), true);
 });
 
+test("a_hooking_stab_is_judged_per_sample_as_the_server_judges_it", () => {
+  // The dagger's hook-stab sweeps in an arc before it drives in: there its
+  // point does not travel along the blade, and the server meets as an edge
+  // (strike.rs: per instant, |cos| between the axis and the point's travel
+  // since the latest instant at least a quarter voxel back, against
+  // strike.thrust_cos 0.82). The client marks each sample so
+  // (Cut.markThrust) and its preview meets what the server's rule meets,
+  // sample by sample: a block 0.5 m ahead in the arc (an edge) and one
+  // further on where it drives in (a thrust). The flags here are worked
+  // out apart from cut.js, from the travel of the blade's middle.
+  const dagger = ROWS.dagger, I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const base = window.Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+  const s = Attack.wield(Attack.start({ windup_ms: 120, active_ms: 110, recover_ms: 180 }, "light", "hook-stab-right", 0, { pitch: 0 }), dagger);
+  const path = Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, base, dagger, s, 0, 21);
+  const mid = (o) => o.base.map((v, k) => (v + o.tip[k]) / 2);
+  const flags = path.map((o, k) => {
+    let d = null;
+    for (let j = k - 1; j >= 0 && !d; j--) { const e = mid(o).map((v, i) => v - mid(path[j])[i]); if (Math.hypot(...e) >= VOXEL_MM / 4000) d = e; }
+    for (let j = k + 1; j < path.length && !d; j++) { const e = mid(path[j]).map((v, i) => v - mid(o)[i]); if (Math.hypot(...e) >= VOXEL_MM / 4000) d = e; }
+    const ax = o.tip.map((v, i) => v - o.base[i]);
+    return !!d && Math.abs(dot(d, ax)) / (Math.hypot(...d) * Math.hypot(...ax)) >= 0.82;
+  });
+  const reach = Cut.reach(dagger, VOXEL_MM, true), marked = Cut.markThrust(path.map((o) => ({ ...o })), reach, 0.82, VOXEL_MM);
+  assert.deepEqual(marked.map((o) => o.thrust), flags, "the client's flags are the server's");
+  assert.ok(!flags[2] && flags[flags.length - 1], "the arc is an edge, the drive a thrust");
+  // a 5 x 5 x 3 block of voxels centred on the point at sample k
+  const blockAt = (k) => {
+    const c = path[k].tip, pts = [];
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) for (let l = -1; l <= 1; l++) pts.push(c[0] + i * 0.02, c[1] + j * 0.02, c[2] + l * 0.02);
+    return { count: pts.length / 3, world: Float64Array.from(pts) };
+  };
+  // the server's rule over the same instants (the client's steps), each
+  // judged with its sample's flag: the voxels met, in order of first meeting
+  const serverHits = (body) => {
+    const met = new Set(), order = [];
+    const meetAll = (a, b, th) => {
+      for (let i = 0; i < body.count; i++) {
+        if (met.has(i)) continue;
+        const c = [0, 1, 2].map((k) => body.world[3 * i + k] * 1000);
+        if (serverMeets(dagger, a.map((v) => v * 1000), b.map((v) => v * 1000), c, I, th) >= 0) { met.add(i); order.push(i); }
+      }
+    };
+    meetAll(path[0].base, path[0].tip, flags[0]);
+    for (let k = 1; k < path.length; k++) {
+      const f = path[k - 1], t = path[k], n = Math.min(64, Math.max(1, Math.ceil(Math.max(Math.hypot(...t.base.map((v, i) => v - f.base[i])), Math.hypot(...t.tip.map((v, i) => v - f.tip[i]))) / reach.step)));
+      for (let j = 1; j <= n; j++) {
+        const lerp = (p, q) => p.map((v, i) => v + (q[i] - v) * (j / n));
+        meetAll(lerp(f.base, t.base), lerp(f.tip, t.tip), flags[k]);
+      }
+    }
+    return new Set(order);
+  };
+  for (const [k, what] of [[2, "in the arc (an edge)"], [19, "driving in (a thrust)"]]) {
+    const body = blockAt(k), mine = new Set(Cut.preview(marked, body, reach, 1000).hits), theirs = serverHits(body);
+    assert.ok(theirs.size > 0, `${what}: the server meets the block`);
+    assert.deepEqual([...mine].sort((a, b) => a - b), [...theirs].sort((a, b) => a - b), `${what}: the client meets what the server meets`);
+  }
+  // in the arc the point is 0.5 m out: where a clone at the dagger's
+  // working distance stands
+  assert.ok(Math.hypot(path[2].tip[0], path[2].tip[2]) > 0.45);
+  // a thrusting flag of false at the first sample is not backed out of the skin
+  const inside = blockAt(0);
+  assert.equal(Cut.fromSkin(marked, [inside], reach), marked);
+});
+
 test("the_sword_keeps_its_sphere", () => {
   // a number, as pinned in sword-contact.json; a row without zones too
   assert.equal(typeof Cut.reach(SWORD, VOXEL_MM), "number");
