@@ -30,10 +30,11 @@ window.Rig = (() => {
     waist: { blend: 100, dofs: [["twist", "y", 1, -35, 35], ["bend", "x", 1, -15, 30], ["side", "z", 1, -15, 15]] },
     neck: { blend: 40, dofs: [["yaw", "y", 1, -25, 25], ["pitch", "x", -1, -15, 20], ["roll", "z", 1, -10, 10]] },
     head: { blend: 40, dofs: [["yaw", "y", 1, -45, 45], ["pitch", "x", -1, -30, 30], ["roll", "z", 1, -10, 10]] },
-    // flexion raises forward, abduction moves away from the body; flexion is
-    // applied about the body's x axis after abduction, so the arm never
-    // crosses toward the midline however far it is raised
-    shoulder: { blend: 60, dofs: [["flex", "x", -1, -60, 170], ["abd", "z", "S", 0, 150], ["twist", "y", "S", -60, 60]] },
+    // flexion raises forward, abduction moves away from the body (negative,
+    // toward and across the midline: 30° of adduction, which with the arm
+    // raised forward brings it across the chest); flexion is applied about
+    // the body's x axis after abduction
+    shoulder: { blend: 60, dofs: [["flex", "x", -1, -60, 170], ["abd", "z", "S", -30, 150], ["twist", "y", "S", -60, 60]] },
     elbow: { blend: 50, dofs: [["bend", "x", -1, 0, 145]] }, // forearm swings forward
     wrist: { blend: 30, dofs: [["flex", "x", -1, -50, 50], ["dev", "z", "S", -20, 20]] },
     knuckles: { blend: 20, dofs: [["curl", "x", -1, 0, 90]] },

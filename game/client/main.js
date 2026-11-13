@@ -454,7 +454,7 @@
     }
     const def = arms.attacks[`${WEAPON}/light`];
     if (!rightGrasp || !def) return null;
-    aimSwing = aimSwing || Attack.start(def, "light", "sweep-right", now, { pitch: 0 });
+    aimSwing = aimSwing || Attack.start(def, "light", "slash", now, { pitch: 0 });
     aimSwing.variant = currentVariant();
     aimSwing.aim.pitch = input.pitch;
     return Attack.path(rig, playerPose, posed.angles, weapon, aimSwing, 0, RETICLE_SAMPLES);

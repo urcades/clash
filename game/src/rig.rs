@@ -69,7 +69,7 @@ const NECK: &[Dof] = &[dof(Y, Plus, -25, 25) /* yaw */, dof(X, Minus, -15, 20) /
 #[rustfmt::skip]
 const HEAD: &[Dof] = &[dof(Y, Plus, -45, 45) /* yaw */, dof(X, Minus, -30, 30) /* pitch */, dof(Z, Plus, -10, 10) /* roll */];
 #[rustfmt::skip]
-const SHOULDER: &[Dof] = &[dof(X, Minus, -60, 170) /* flex */, dof(Z, Side, 0, 150) /* abd */, dof(Y, Side, -60, 60) /* twist */];
+const SHOULDER: &[Dof] = &[dof(X, Minus, -60, 170) /* flex */, dof(Z, Side, -30, 150) /* abd */, dof(Y, Side, -60, 60) /* twist */];
 #[rustfmt::skip]
 const ELBOW: &[Dof] = &[dof(X, Minus, 0, 145) /* bend: forearm swings forward */];
 #[rustfmt::skip]

@@ -9,7 +9,7 @@
 window.Hud = (() => {
   const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
   const NEAR_W = 0.05; // clip w below this (metres in front of the eye) is behind or at the camera
-  const RING_UNDER = 24; // px: a path shorter than this is drawn as a ring (a thrust, a lunge)
+  const RING_UNDER = 24; // px: a path shorter than this is drawn as a ring (a stab, a lunge)
   const RING_RADIUS = 7, DOT_RADIUS = 2, CONTACT_RADIUS = 6;
   const PATH = "rgba(255, 244, 214, 0.9)", OUTLINE = "rgba(0, 0, 0, 0.75)";
   const CONTACT = "rgba(255, 196, 120, 1)";

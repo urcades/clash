@@ -22,7 +22,8 @@ const ARMS = {
 };
 const SWORD = ARMS.weapons.broadsword;
 const KINDS = ["light", "heavy"];
-const VARIANTS = ["sweep-left", "sweep-right", "thrust", "chop", "lunge"];
+const VARIANTS = ["slash", "sweep", "backhand", "stab", "chop", "lunge"];
+const SLASHES = ["slash", "sweep", "backhand"], LEVEL = ["sweep", "backhand"];
 const ARM_JOINTS = ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"];
 
 // Somewhere off the origin, turned, so nothing depends on the body frame
@@ -85,21 +86,23 @@ test("variant_follows_movement", () => {
   assert.equal(Attack.variant({ ...still, boost: 0 }), "lunge", "during a boost");
   assert.equal(Attack.variant({ ...still, boost: true }), "lunge", "during a boost, as a flag");
   assert.equal(Attack.variant({ ...still, boost: 150 }), "lunge", "150 ms after a boost");
-  assert.equal(Attack.variant({ ...still, boost: 151 }), "sweep-right", "too long after a boost");
-  assert.equal(Attack.variant({ ...still, fwd: 1 }), "thrust", "moving forward");
-  assert.equal(Attack.variant({ ...still, fwd: 1, side: 0.4 }), "thrust", "forward, a little sideways");
-  assert.equal(Attack.variant({ ...still, fwd: 1, side: -1 }), "sweep-left", "diagonal forward-left");
-  assert.equal(Attack.variant({ ...still, side: -1 }), "sweep-left", "moving left");
-  assert.equal(Attack.variant({ ...still, side: 1 }), "sweep-right", "moving right");
-  assert.equal(Attack.variant({ ...still, fwd: -1, side: 1 }), "sweep-right", "back and right");
-  assert.equal(Attack.variant(still), "sweep-right", "standing still");
-  assert.equal(Attack.variant({ ...still, fwd: -1 }), "sweep-right", "backing off");
+  assert.equal(Attack.variant({ ...still, boost: 151 }), "slash", "too long after a boost");
+  assert.equal(Attack.variant({ ...still, fwd: 1 }), "stab", "moving forward");
+  assert.equal(Attack.variant({ ...still, fwd: 1, side: 0.4 }), "stab", "forward, a little sideways");
+  assert.equal(Attack.variant({ ...still, fwd: 1, side: -1 }), "backhand", "diagonal forward-left");
+  assert.equal(Attack.variant({ ...still, fwd: 1, side: 1 }), "sweep", "diagonal forward-right");
+  assert.equal(Attack.variant({ ...still, side: -1 }), "backhand", "moving left");
+  assert.equal(Attack.variant({ ...still, side: 1 }), "sweep", "moving right");
+  assert.equal(Attack.variant({ ...still, fwd: -1, side: 1 }), "sweep", "back and right");
+  assert.equal(Attack.variant({ ...still, fwd: -1, side: -1 }), "backhand", "back and left");
+  assert.equal(Attack.variant(still), "slash", "standing still");
+  assert.equal(Attack.variant({ ...still, fwd: -1 }), "slash", "backing off");
 });
 
 test("phases_follow_the_attack_row", () => {
-  const s = Attack.start({ base_momentum: 90, windup_ms: 180, active_ms: 160, recover_ms: 260 }, "light", "thrust", 1000);
+  const s = Attack.start({ base_momentum: 90, windup_ms: 180, active_ms: 160, recover_ms: 260 }, "light", "stab", 1000);
   assert.equal(s.kind, "light");
-  assert.equal(s.variant, "thrust");
+  assert.equal(s.variant, "stab");
   assert.equal(s.stoppedAt, null);
   assert.deepEqual(Attack.phase(s, 1000 + 100).stage, "windup");
   assert.equal(Attack.phase(s, 1000 + 250).stage, "active");
@@ -112,7 +115,7 @@ test("phases_follow_the_attack_row", () => {
   assert.equal(Attack.phase(s, 900).u, 0);
   // the aim taken at the click; none means level
   assert.deepEqual(s.aim, { pitch: 0 });
-  assert.deepEqual(swingOf("light", "thrust", -0.3).aim, { pitch: -0.3 });
+  assert.deepEqual(swingOf("light", "stab", -0.3).aim, { pitch: -0.3 });
   // a swing whose stoppedAt was never set behaves as one not stopped
   const loose = { ...s };
   delete loose.stoppedAt;
@@ -120,7 +123,7 @@ test("phases_follow_the_attack_row", () => {
 });
 
 test("a_stopped_swing_freezes", () => {
-  const s = swingOf("light", "sweep-right");
+  const s = swingOf("light", "slash");
   s.stoppedAt = 0.4;
   let sawActive = false;
   for (let t = s.t0; t <= s.t0 + length(s) + 50; t += 5) {
@@ -139,13 +142,13 @@ test("a_stopped_swing_freezes", () => {
 
 test("apply_only_touches_the_right_arm_and_waist", () => {
   // apply writes the right arm and fingers and the waist's twist and lean;
-  // a sweep aimed low (it crouches) also the legs (hips, knees, ankles) and
+  // a slash aimed low (it crouches) also the legs (hips, knees, ankles) and
   // the root's lift. Nothing else, ever.
   const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
   for (const kind of KINDS) for (const variant of [...VARIANTS, null]) for (const pitch of [0, 0.4, -0.6]) {
     const base = Motion.angles(rig, walking);
     const swing = variant && swingOf(kind, variant, pitch);
-    const crouches = pitch < 0 && variant && variant.startsWith("sweep");
+    const crouches = pitch < 0 && SLASHES.includes(variant);
     for (const dt of [0, 100, 300, 500, 2000]) {
       const a = Attack.apply(rig, copy(base), swing, 1000 + dt);
       const done = !swing || Attack.phase(swing, 1000 + dt).stage === "done";
@@ -202,6 +205,111 @@ test("poses_stay_inside_the_limits_without_clamping", () => {
   }
 });
 
+// --- the swings' shapes (task 13's acceptance figures) ---
+// Measured in the body frame (x the body's left, y up, z its front, from
+// the root on the floor), standing still, aimed level. The target is the
+// aimed spot: 1.0 m ahead on the aim line, which looking level runs 1.3 m
+// above the floor along the body's centre line.
+const TARGET = [0, 1.3, 1.0];
+const bodyOf = (p) => { const v = sub(p, root.pos); return [dot(v, LEFT), v[1], dot(v, FWD)]; };
+const bodyDir = (v) => [dot(v, LEFT), v[1], dot(v, FWD)];
+const SHOULDER_BONE = rig.parts.findIndex((p) => p.id === "upper-right-arm");
+// The sword at clock `t` of `swing`, standing: grip centre, base, tip,
+// blade and edge directions, the right shoulder (body frame).
+function swordAt(swing, t) {
+  const a = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing), swing, t));
+  const m = Rig.matrices(rig, root, a), b = Attack.blade(rig, m, SWORD), sm = Attack.swordMatrix(rig, m, SWORD, 0.02);
+  const y = bodyDir(sub(b.tip, b.base).map((v) => v / 0.9)), base = bodyOf(b.base);
+  return {
+    base, tip: bodyOf(b.tip), y, edge: bodyDir([sm[0], sm[1], sm[2]]),
+    grip: base.map((v, k) => v - y[k] * SWORD.grip_mm / 1000), shoulder: bodyOf(origin(m, SHOULDER_BONE)),
+  };
+}
+// The active stage at n + 1 evenly spaced instants, each with the tip's
+// velocity (m/s, body frame, from 0.25 ms either side; the stage's last
+// instant from just before it).
+function activeStage(kind, variant, n) {
+  const swing = swingOf(kind, variant), out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = swing.t0 + swing.windup + (swing.active * i) / n, h = 0.25;
+    const o = swordAt(swing, Math.min(t, swing.t0 + swing.windup + swing.active - 1e-3));
+    const lo = swordAt(swing, Math.max(t - h, swing.t0 + swing.windup)), hi = swordAt(swing, Math.min(t + h, swing.t0 + swing.windup + swing.active - 1e-3));
+    o.v = sub(hi.tip, lo.tip).map((x) => x / ((hi === lo ? 1 : 2 * h) / 1000));
+    out.push(o);
+  }
+  return out;
+}
+const unitOf = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+const segmentGap = (p, a, b) => {
+  const ab = sub(b, a), s = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
+  return dist(p, a.map((v, k) => v + ab[k] * s));
+};
+
+test("slashes_cut_across_the_aimed_spot", () => {
+  // each slash, light and heavy, over its active stage: (1) the grip
+  // travels across at least 0.45 m (right to left, the backhand left to
+  // right), reaching the centre line; (2) the blade turns at least 110°;
+  // (3) wherever the blade is within 0.25 m of the target the point cuts
+  // across it, its velocity at most 35% along the blade, edge first (the
+  // edge within 0.8 of the way it moves); (4) the diagonal's point starts
+  // at least 0.35 m above the target and right of it, and ends at least
+  // 0.3 m below it and left of it; (5) the blade passes within 0.06 m of
+  // the target, near the middle of the stage
+  const report = [];
+  for (const kind of KINDS) for (const variant of SLASHES) {
+    const st = activeStage(kind, variant, 160), first = st[0], last = st[st.length - 1];
+    const travel = last.grip[0] - first.grip[0], way = variant === "backhand" ? -1 : 1;
+    const turn = angleOf(first.y, last.y);
+    let along = 0, edge = 1, near = Infinity, nearAt = 0, cutting = 0;
+    st.forEach((o, i) => {
+      const gap = segmentGap(TARGET, o.base, o.tip);
+      if (gap < near) { near = gap; nearAt = i / (st.length - 1); }
+      if (gap > 0.25) return;
+      cutting++;
+      const v = unitOf(o.v);
+      along = Math.max(along, Math.abs(dot(v, o.y)));
+      edge = Math.min(edge, Math.abs(dot(v, o.edge)));
+    });
+    const centre = variant === "backhand" ? first.grip[0] : last.grip[0];
+    report.push(`${kind} ${variant}: travel ${travel.toFixed(2)} m to ${centre.toFixed(2)}, turn ${turn.toFixed(0)}°, along ${along.toFixed(2)}, edge ${edge.toFixed(2)} (${cutting} samples), nearest ${near.toFixed(3)} m at ${nearAt.toFixed(2)}`
+      + (variant === "slash" ? `, point ${first.tip[1].toFixed(2)}/${first.tip[0].toFixed(2)} → ${last.tip[1].toFixed(2)}/${last.tip[0].toFixed(2)} m (height/left)` : ""));
+    assert.ok(travel * way >= 0.45, `${kind} ${variant}: the grip travels ${travel.toFixed(2)} m`);
+    assert.ok(centre >= -0.06, `${kind} ${variant}: the grip gets only to ${centre.toFixed(2)} m left of the centre line`);
+    assert.ok(turn >= 110, `${kind} ${variant}: the blade turns ${turn.toFixed(0)}°`);
+    assert.ok(cutting > 0 && along <= 0.35, `${kind} ${variant}: the point moves ${along.toFixed(2)} along the blade`);
+    assert.ok(edge >= 0.8, `${kind} ${variant}: the edge is ${edge.toFixed(2)} of the way it moves`);
+    assert.ok(near <= 0.06, `${kind} ${variant}: the blade passes ${near.toFixed(3)} m from the target`);
+    assert.ok(Math.abs(nearAt - 0.5) <= 0.25, `${kind} ${variant}: it passes the target at ${nearAt.toFixed(2)} of the stage`);
+    if (variant === "slash") {
+      assert.ok(first.tip[1] - TARGET[1] >= 0.35 && first.tip[0] < TARGET[0], `${kind} slash starts at ${first.tip.map((v) => v.toFixed(2))}`);
+      assert.ok(TARGET[1] - last.tip[1] >= 0.3 && last.tip[0] > TARGET[0], `${kind} slash ends at ${last.tip.map((v) => v.toFixed(2))}`);
+    }
+  }
+  console.log(`# slashes over the active stage: ${report.join("; ")}`);
+});
+
+test("stabs_drive_straight_along_the_aim_line", () => {
+  // the stab and the lunge, light and heavy, over the active stage: (6) the
+  // point stays within 0.05 m of the aim line and at least 90% of its
+  // motion is along the blade; (7) the grip starts at most 0.25 m out to
+  // the side of the shoulder
+  const report = [];
+  for (const kind of KINDS) for (const variant of ["stab", "lunge"]) {
+    const st = activeStage(kind, variant, 80);
+    let off = 0, moved = 0, along = 0;
+    st.forEach((o, i) => {
+      off = Math.max(off, Math.hypot(o.tip[0] - TARGET[0], o.tip[1] - TARGET[1]));
+      if (i) { const step = sub(o.tip, st[i - 1].tip); moved += Math.hypot(...step); along += Math.abs(dot(step, o.y)); }
+    });
+    const side = Math.abs(st[0].grip[0] - st[0].shoulder[0]), share = along / moved;
+    report.push(`${kind} ${variant}: off the line ${off.toFixed(3)} m, ${(100 * share).toFixed(1)}% along the blade, grip ${side.toFixed(2)} m out from the shoulder, point ${st[0].tip[2].toFixed(2)} → ${st[st.length - 1].tip[2].toFixed(2)} m ahead`);
+    assert.ok(off <= 0.05, `${kind} ${variant}: the point leaves the aim line by ${off.toFixed(3)} m`);
+    assert.ok(share >= 0.9, `${kind} ${variant}: ${(100 * share).toFixed(1)}% of the point's motion is along the blade`);
+    assert.ok(side <= 0.25, `${kind} ${variant}: the grip starts ${side.toFixed(2)} m out from the shoulder`);
+  }
+  console.log(`# stabs over the active stage: ${report.join("; ")}`);
+});
+
 // The tip's bearing around the body, degrees, positive to the left,
 // unwrapped along the path.
 function bearings(rel) {
@@ -215,10 +323,10 @@ function bearings(rel) {
   return out;
 }
 
-test("sweep_is_horizontal_and_wide", () => {
+test("sweeps_are_level_and_wide", () => {
   for (const kind of KINDS) {
     const travel = {};
-    for (const variant of ["sweep-left", "sweep-right"]) {
+    for (const variant of LEVEL) {
       const rel = relative(sweepOf(kind, variant), kind, variant);
       const mean = rel.reduce((s, r) => s + r.up, 0) / rel.length;
       for (const r of rel) assert.ok(Math.abs(r.up - mean) <= 0.25, `${kind} ${variant}: tip at ${r.up.toFixed(2)} m, mean ${mean.toFixed(2)}`);
@@ -227,45 +335,69 @@ test("sweep_is_horizontal_and_wide", () => {
       assert.ok(Math.abs(travel[variant]) >= 100, `${kind} ${variant}: ${travel[variant].toFixed(0)}°`);
       // one way only: the bearing never turns back
       for (let i = 1; i < b.length; i++) assert.ok((b[i] - b[i - 1]) * Math.sign(travel[variant]) > -1, `${kind} ${variant} turns back at ${i}`);
-      // it starts on the side it is named for and crosses the front, never the back
-      const side = variant === "sweep-right" ? -1 : 1;
+      // it starts on the side it comes from and crosses the front, never the back
+      const side = variant === "sweep" ? -1 : 1;
       assert.ok(b[0] * side > 30, `${kind} ${variant} starts at ${b[0].toFixed(0)}°`);
       assert.ok(Math.min(...b.map(Math.abs)) < 15, `${kind} ${variant} never passes in front: ${b.map((x) => x.toFixed(0))}`);
       for (const x of b) assert.ok(Math.abs(x) < 150, `${kind} ${variant} goes behind: ${x.toFixed(0)}°`);
     }
-    // from the side named, across the front: a right sweep goes right to left
-    assert.ok(travel["sweep-right"] > 0 && travel["sweep-left"] < 0, JSON.stringify(travel));
+    // the sweep goes right to left, the backhand left to right
+    assert.ok(travel.sweep > 0 && travel.backhand < 0, JSON.stringify(travel));
   }
 });
 
-test("sweep_follows_the_pitch", () => {
-  for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) {
-    // looking level, the sweep runs at chest height
-    for (const r of relative(sweepOf(kind, variant), kind, variant)) {
-      assert.ok(Math.abs(r.up - 1.3) <= 0.2, `${kind} ${variant}: tip at ${r.up.toFixed(2)} m`);
+// The aimed spot for `pitch`, body frame: AIM_DIST ahead on the lowered
+// view ray (the height held to 0.25..2 m).
+const spotOf = (pitch) => [0, Math.min(2, Math.max(0.25, 1.3 + 1.5 * Math.tan(pitch))), 1.0];
+// How near the blade passes `spot` (body frame) over the active stage, and
+// where (0..1 of it).
+function passes(kind, variant, pitch, spot, n = 100) {
+  const swing = swingOf(kind, variant, pitch);
+  let near = Infinity, at = 0;
+  for (let i = 0; i <= n; i++) {
+    const t = swing.t0 + swing.windup + swing.active * Math.min(i / n, 0.999);
+    const a = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing), swing, t));
+    const b = Attack.blade(rig, Rig.matrices(rig, root, a), SWORD), gap = segmentGap(spot, bodyOf(b.base), bodyOf(b.tip));
+    if (gap < near) { near = gap; at = i / n; }
+  }
+  return { near, at };
+}
+
+test("slashes_follow_the_pitch", () => {
+  // every slash cuts where the player looks: the blade passes the aimed spot
+  // (looking from well down, the spot near the shins, to well up), around
+  // the middle of the active stage
+  const report = [];
+  for (const kind of KINDS) for (const variant of SLASHES) {
+    const figures = [];
+    for (const pitch of [-0.6, -0.4, -0.2, 0, 0.2, 0.4]) {
+      const spot = spotOf(pitch), { near, at } = passes(kind, variant, pitch, spot);
+      figures.push(`${near.toFixed(3)}@${at.toFixed(2)}`);
+      assert.ok(near <= 0.13, `${kind} ${variant} pitch ${pitch}: the blade passes ${near.toFixed(3)} m from the spot ${spot[1].toFixed(2)} m up`);
+      assert.ok(Math.abs(at - 0.5) <= 0.25, `${kind} ${variant} pitch ${pitch}: it passes the spot at ${at.toFixed(2)} of the stage`);
     }
-    const mid = (pitch) => tipAt(swingOf(kind, variant, pitch), midStrike(swingOf(kind, variant, pitch))).up;
-    const level = mid(0), down = mid(-0.5), up = mid(0.3);
-    // (the plane tilts down less than it used to: further down, the arm out
-    // to the side cannot keep the blade in it)
-    assert.ok(level - down >= 0.25, `${kind} ${variant}: ${level.toFixed(2)} m level, ${down.toFixed(2)} m looking down`);
-    assert.ok(up - level >= 0.3, `${kind} ${variant}: ${level.toFixed(2)} m level, ${up.toFixed(2)} m looking up`);
+    report.push(`${kind} ${variant} ${figures.join("/")}`);
+  }
+  console.log(`# nearest pass of the aimed spot (m @ stage) at pitch -0.6/-0.4/-0.2/0/0.2/0.4: ${report.join(", ")}`);
+  // looking level, the sweeps run at chest height
+  for (const kind of KINDS) for (const variant of LEVEL) {
+    for (const r of relative(sweepOf(kind, variant), kind, variant)) assert.ok(Math.abs(r.up - 1.3) <= 0.2, `${kind} ${variant}: tip at ${r.up.toFixed(2)} m`);
   }
 });
 
-test("low_sweeps_crouch_to_reach_the_legs", () => {
-  // the sweep's mid-swing tip follows the view from the shins to above the
-  // head: crouching (the root lowered, hips and knees bent, feet where they
-  // were) and leaning in where the arm alone cannot reach
-  const PITCH = [-0.6, -0.4, -0.2, 0, 0.2, 0.4], heights = [];
-  for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) {
-    const h = PITCH.map((pitch) => tipAt(swingOf(kind, variant, pitch), midStrike(swingOf(kind, variant, pitch))).up);
-    heights.push(`${kind} ${variant} ${h.map((x) => x.toFixed(2)).join("/")}`);
-    for (let i = 1; i < h.length; i++) assert.ok(h[i] > h[i - 1], `${kind} ${variant}: ${h.map((x) => x.toFixed(2))}`);
-    assert.ok(h[0] <= 0.5, `${kind} ${variant} at pitch -0.6: ${h[0].toFixed(2)} m`);
-    assert.ok(h[h.length - 1] >= 1.6, `${kind} ${variant} at pitch 0.4: ${h[h.length - 1].toFixed(2)} m`);
+test("low_slashes_crouch_to_reach_the_legs", () => {
+  // aimed down at the shins, a slash crouches into it (the root lowered,
+  // hips and knees bent, feet where they were, the waist leaning in): the
+  // blade reaches below 0.5 m, where it passes the aimed spot
+  const heights = [];
+  for (const kind of KINDS) for (const variant of SLASHES) {
+    const swing = swingOf(kind, variant, -0.6), { at } = passes(kind, variant, -0.6, spotOf(-0.6));
+    const low = tipAt(swing, swing.t0 + swing.windup + at * swing.active).up;
+    heights.push(`${kind} ${variant} ${low.toFixed(2)}`);
+    assert.ok(low <= 0.5, `${kind} ${variant} at pitch -0.6: the tip at ${low.toFixed(2)} m`);
+    assert.ok(Attack.apply(rig, Motion.angles(rig, standing), swing, midStrike(swing)).lift < -0.2, `${kind} ${variant}: no crouch`);
   }
-  console.log(`# mid-sweep tip height at pitch ${PITCH.join("/")} (m): ${heights.join(", ")}`);
+  console.log(`# tip height passing the aimed spot at pitch -0.6 (m): ${heights.join(", ")}`);
   // through a low sweep, standing and walking: the legs and the root move
   // continuously, the soles stay on (never under) the floor, and a foot
   // standing still stays where it is
@@ -275,7 +407,7 @@ test("low_sweeps_crouch_to_reach_the_legs", () => {
   const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
   let lowest = Infinity, worstLeg = 0, worstLift = 0, worstFoot = 0;
   for (const speed of [0, 2]) for (const kind of KINDS) {
-    const swing = swingOf(kind, "sweep-right", -0.6, 30), next = walkStates(speed), a = Rig.zero(rig);
+    const swing = swingOf(kind, "slash", -0.6, 30), next = walkStates(speed), a = Rig.zero(rig);
     let prev = null, first = null;
     for (let t = 0; t <= 30 + length(swing) + 30; t++) {
       Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, next(), a), swing, t));
@@ -298,7 +430,7 @@ test("low_sweeps_crouch_to_reach_the_legs", () => {
       prev = { legs, lift: a.lift };
     }
   }
-  console.log(`# low sweep: lowest sole ${(lowest * 1000).toFixed(1)} mm, standing toe drift ${(worstFoot * 1000).toFixed(1)} mm, largest 1 ms step: leg ${worstLeg.toFixed(2)}°, root ${(worstLift * 1000).toFixed(2)} mm`);
+  console.log(`# low slash: lowest sole ${(lowest * 1000).toFixed(1)} mm, standing toe drift ${(worstFoot * 1000).toFixed(1)} mm, largest 1 ms step: leg ${worstLeg.toFixed(2)}°, root ${(worstLift * 1000).toFixed(2)} mm`);
   assert.ok(lowest >= -0.01, `a sole at ${lowest}`);
   assert.ok(worstFoot < 0.005, `a standing foot moves ${worstFoot}`);
   assert.ok(worstLeg <= 12 && worstLift <= 0.01, `legs ${worstLeg}°, root ${worstLift} m in 1 ms`);
@@ -319,7 +451,7 @@ test("low_sweeps_crouch_to_reach_the_legs", () => {
     const heights = [];
     try {
       const offsets = speed > 0 ? [0, 1, 2].map((i) => Math.round((1000 * Motion.cycle(speed) * i) / 3 / speed)) : [0];
-      for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) for (const offset of offsets) {
+      for (const kind of KINDS) for (const variant of SLASHES) for (const offset of offsets) {
         const swing = swingOf(kind, variant, -0.6, 30 + offset), next = walkStates(speed), a = Rig.zero(rig);
         let prev = null;
         for (let t = 0; t <= swing.t0 + length(swing) + 30; t++) {
@@ -336,9 +468,9 @@ test("low_sweeps_crouch_to_reach_the_legs", () => {
     } finally {
       Motion.crouch = crouch;
     }
-    figures.push({ speed, bind, leg, where, text: `${speed} m/s: clamp moves ${bind.toFixed(2)}°, 1 ms leg step ${leg.toFixed(2)}° (${where}), mid-sweep tip ${Math.min(...heights).toFixed(2)}-${Math.max(...heights).toFixed(2)} m` });
+    figures.push({ speed, bind, leg, where, text: `${speed} m/s: clamp moves ${bind.toFixed(2)}°, 1 ms leg step ${leg.toFixed(2)}° (${where}), mid-slash tip ${Math.min(...heights).toFixed(2)}-${Math.max(...heights).toFixed(2)} m` });
   }
-  console.log(`# low sweep (pitch -0.6) by speed: ${figures.map((f) => f.text).join("; ")}`);
+  console.log(`# low slash (pitch -0.6) by speed: ${figures.map((f) => f.text).join("; ")}`);
   for (const { speed, bind, leg, where } of figures) {
     if (speed < 5) continue;
     assert.ok(bind < 1e-6, `${speed} m/s: the crouch's clamp moves a leg ${bind.toFixed(2)}°`);
@@ -346,32 +478,32 @@ test("low_sweeps_crouch_to_reach_the_legs", () => {
   }
 });
 
-test("thrust_goes_forward", () => {
-  for (const kind of KINDS) for (const variant of ["thrust", "lunge"]) {
+test("stab_goes_forward", () => {
+  for (const kind of KINDS) for (const variant of ["stab", "lunge"]) {
     const rel = relative(sweepOf(kind, variant), kind, variant);
     const first = rel[0], last = rel[rel.length - 1];
-    // (0.8 m with the old hand-solved keys: holding the point level, this
-    // rig's wrist needs the forearm well below level, which shortens the draw)
-    assert.ok(last.fwd - first.fwd >= 0.65, `${kind} ${variant}: ${first.fwd.toFixed(2)} → ${last.fwd.toFixed(2)} m`);
-    assert.ok(Math.abs(last.left - first.left) < 0.35, `${kind} ${variant}: drifts ${(last.left - first.left).toFixed(2)} m sideways`);
-    // the point leads at chest height, right of the centre line (right-handed)
+    // (0.65 m when the point drove in from the right; kept on the aim line
+    // from a grip beside the hip, the blade must stay a right angle's worth
+    // off the forearm, which shortens the reach)
+    assert.ok(last.fwd - first.fwd >= 0.55, `${kind} ${variant}: ${first.fwd.toFixed(2)} → ${last.fwd.toFixed(2)} m`);
+    // the point leads at chest height, on the centre line
     for (const r of rel) {
       assert.ok(r.up > 1.0 && r.up < 1.6, `${kind} ${variant} tip at ${r.up.toFixed(2)} m`);
-      assert.ok(r.left < 0, `${kind} ${variant} tip ${r.left.toFixed(2)} m left of the centre line`);
+      assert.ok(Math.abs(r.left) < 0.06, `${kind} ${variant} tip ${r.left.toFixed(2)} m left of the centre line`);
     }
   }
-  // a lunge leans 15° further than a thrust at the waist
+  // a lunge leans 15° further than a stab at the waist
   const base = Motion.angles(rig, standing);
   for (const kind of KINDS) {
-    const t = swingOf(kind, "thrust"), l = swingOf(kind, "lunge");
+    const t = swingOf(kind, "stab"), l = swingOf(kind, "lunge");
     const mid = midStrike(t);
     const bend = (s) => Attack.apply(rig, copy(base), s, mid).torso[1];
     assert.ok(Math.abs(bend(l) - bend(t) - 15) < 1e-9, `${kind}: ${bend(l)} vs ${bend(t)}`);
   }
 });
 
-test("thrust_follows_the_pitch", () => {
-  for (const kind of KINDS) for (const variant of ["thrust", "lunge"]) {
+test("stab_follows_the_pitch", () => {
+  for (const kind of KINDS) for (const variant of ["stab", "lunge"]) {
     const ends = (pitch) => {
       const rel = relative(sweepOf(kind, variant, 12, pitch), kind, variant, pitch);
       return [rel[0], rel[rel.length - 1]];
@@ -440,16 +572,16 @@ test("heavy_winds_up_further_and_follows_through_longer", () => {
       for (let t = end; t <= end + s.recover; t += s.recover / 40) follow[kind] = Math.max(follow[kind], dot(sub(tipAt(s, t).at, last), unit));
     }
     // a heavy windup draws the blade visibly further back: 0.25 m more for
-    // the sweeps and the chop, 0.15 m for the thrusts
+    // the slashes and the chop, 0.15 m for the stabs
     draws.push(`${variant} ${draw.light.toFixed(2)}/${draw.heavy.toFixed(2)}`);
-    const more = variant === "thrust" || variant === "lunge" ? 0.15 : 0.25;
+    const more = variant === "stab" || variant === "lunge" ? 0.15 : 0.25;
     assert.ok(draw.heavy >= draw.light + more, `${variant}: heavy draws ${draw.heavy.toFixed(2)} m, light ${draw.light.toFixed(2)} m`);
     assert.ok(twist.heavy > twist.light, `${variant}: waist ${twist.heavy}° vs ${twist.light}°`);
     assert.ok(after.heavy > after.light, `${variant}: active stage's second half ${after.heavy.toFixed(2)} vs ${after.light.toFixed(2)} m`);
-    // heavy sweeps and the chop follow through in the recovery; thrusts
+    // heavy slashes and the chop follow through in the recovery; stabs
     // hold extended (no further than light, which eases straight back)
     follows.push(`${variant} ${follow.light.toFixed(2)}/${follow.heavy.toFixed(2)}`);
-    if (variant === "thrust" || variant === "lunge") assert.ok(follow.heavy < 0.05 && follow.light < 0.05, `${variant}: carries on ${follow.light.toFixed(2)}/${follow.heavy.toFixed(2)} m`);
+    if (variant === "stab" || variant === "lunge") assert.ok(follow.heavy < 0.05 && follow.light < 0.05, `${variant}: carries on ${follow.light.toFixed(2)}/${follow.heavy.toFixed(2)} m`);
     else assert.ok(follow.heavy >= follow.light + 0.1, `${variant}: follow-through ${follow.heavy.toFixed(2)} vs ${follow.light.toFixed(2)} m`);
   }
   console.log(`# windup draw, light/heavy (m): ${draws.join(", ")}`);
@@ -615,30 +747,22 @@ test("blade_follows_the_posed_sword", () => {
   console.log(`# worst blade residual through the active stage (°): ${Object.entries(residuals).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(", ")}`);
 });
 
-test("sweep_tip_stays_in_its_plane", () => {
-  // The brief asks for 0.05 m. Through the middle 80% of the active stage
-  // it holds but for the heavy sweeps aimed up or down (up to 0.083 m: the
-  // swivel is planned along the swing, not the best for each frame); at the
-  // stage's ends the wrist is at its limits (the residual reaches 7-11°)
-  // and the tip leaves the plane by up to 0.15 m.
-  const report = [];
-  for (const kind of KINDS) for (const variant of ["sweep-left", "sweep-right"]) for (const pitch of AIMS) {
+test("keyed_swings_hold_the_posed_edge", () => {
+  // a slash's or stab's arm is its keys (the flex turned for the aim), so
+  // the sword as drawn is the posed one, edge and all, and `normal` is the
+  // plane its blade and edge cut in
+  for (const kind of KINDS) for (const variant of [...SLASHES, "stab", "lunge"]) for (const pitch of AIMS) {
     const swing = swingOf(kind, variant, pitch), base = Motion.angles(rig, standing);
-    let mid = 0, ends = 0;
-    for (let i = 0; i <= 20; i++) {
-      // (the active stage's last instant is the recovery's first)
-      const t = swing.t0 + swing.windup + (swing.active * Math.min(i, 19.99)) / 20;
-      const a = Attack.apply(rig, copy(base), swing, t);
-      const want = Attack.posed(rig, a, swing, t);
-      const tip = Attack.blade(rig, Rig.matrices(rig, root, a), SWORD).tip;
-      const off = Math.abs(dot(sub(tip, toWorldP(want.origin)), toWorldV(want.normal)));
-      if (i >= 2 && i <= 18) mid = Math.max(mid, off); else ends = Math.max(ends, off);
+    for (let i = 0; i <= 10; i++) {
+      const t = swing.t0 + swing.windup + (swing.active * Math.min(i, 9.99)) / 10;
+      const a = Attack.apply(rig, copy(base), swing, t), want = Attack.posed(rig, a, swing, t);
+      const m = Rig.matrices(rig, root, a), sm = Attack.swordMatrix(rig, m, SWORD, 0.02), b = Attack.blade(rig, m, SWORD);
+      const edge = [sm[0], sm[1], sm[2]], blade = sub(b.tip, b.base);
+      assert.ok(angleOf(edge, toWorldV(want.z)) < 0.5, `${kind} ${variant} pitch ${pitch} at ${i}: the edge ${angleOf(edge, toWorldV(want.z)).toFixed(2)}° off`);
+      assert.ok(angleOf(blade, toWorldV(want.y)) < 0.5, `${kind} ${variant} pitch ${pitch} at ${i}: the blade off`);
+      assert.ok(Math.abs(angleOf(blade, toWorldV(want.normal)) - 90) < 0.5 && Math.abs(angleOf(edge, toWorldV(want.normal)) - 90) < 0.5);
     }
-    report.push(`${kind} ${variant} ${pitch}: ${mid.toFixed(3)}/${ends.toFixed(3)}`);
-    assert.ok(mid < 0.085, `${kind} ${variant} pitch ${pitch}: tip ${mid.toFixed(3)} m off its plane mid-swing`);
-    assert.ok(ends < 0.16, `${kind} ${variant} pitch ${pitch}: tip ${ends.toFixed(3)} m off its plane at the ends`);
   }
-  console.log(`# sweep tip off its plane, middle/ends of the active stage (m): ${report.join(", ")}`);
 });
 
 test("elbow_bends_the_right_way_and_the_hand_stays_on_the_grip", () => {
@@ -718,7 +842,7 @@ test("the_sword_arm_moves_continuously", () => {
 });
 
 test("pose_and_arm_are_fast", () => {
-  const swing = swingOf("heavy", "sweep-right", 0.2), a = Rig.zero(rig), out = new Float32Array(16 * rig.bones.length);
+  const swing = swingOf("heavy", "slash", 0.2), a = Rig.zero(rig), out = new Float32Array(16 * rig.bones.length);
   const n = 4000;
   for (let i = 0; i < 200; i++) Rig.matrices(rig, root, Attack.apply(rig, Motion.angles(rig, { ...walking, stride: i * 0.01 }, a), swing, swing.t0 + i), out);
   const t0 = performance.now();
@@ -733,7 +857,7 @@ test("pose_and_arm_are_fast", () => {
 test("reticle_path_is_fast", () => {
   // what main.js asks every frame with no swing running: the path of the
   // light swing a click would make, 16 samples, while the aim moves
-  const def = ARMS.attacks["broadsword/light"], aim = Attack.start(def, "light", "sweep-right", 0, { pitch: 0 });
+  const def = ARMS.attacks["broadsword/light"], aim = Attack.start(def, "light", "slash", 0, { pitch: 0 });
   const base = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, walking), null, 0));
   const frame = (i) => {
     aim.variant = VARIANTS[Math.floor(i / 50) % VARIANTS.length];

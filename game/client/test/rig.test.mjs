@@ -166,7 +166,7 @@ test("joint_table_has_the_required_limits", () => {
   assert.deepEqual(lim("head", "pitch"), [-30, 30]);
   for (const side of ["left", "right"]) {
     assert.deepEqual(lim(`upper-${side}-arm`, "flex"), [-60, 170]);
-    assert.deepEqual(lim(`upper-${side}-arm`, "abd"), [0, 150]);
+    assert.deepEqual(lim(`upper-${side}-arm`, "abd"), [-30, 150]);
     assert.deepEqual(lim(`upper-${side}-arm`, "twist"), [-60, 60]);
     assert.deepEqual(lim(`lower-${side}-arm`, "bend"), [0, 145]);
     assert.deepEqual(lim(`${side}-hand`, "flex"), [-50, 50]);
@@ -189,7 +189,7 @@ test("clamp_holds_every_axis_to_its_limits", () => {
   for (const [key, j] of joints()) j.dofs.forEach((d, k) => assert.equal(a[key][k], d.lo, `${key} ${d.name}`));
   assert.equal(a["lower-left-arm"][0], 0, "elbow never negative");
   assert.equal(a["left-knee"][0], 0, "knee never negative");
-  assert.equal(a["upper-right-arm"][dof("upper-right-arm", "abd")], 0, "shoulder never adducts");
+  assert.equal(a["upper-right-arm"][dof("upper-right-arm", "abd")], -30, "the shoulder adducts 30° at most");
   for (const [key, j] of joints()) j.dofs.forEach((_, k) => { a[key][k] = 1000; });
   Rig.clamp(rig, a);
   for (const [key, j] of joints()) j.dofs.forEach((d, k) => assert.equal(a[key][k], d.hi, `${key} ${d.name}`));
