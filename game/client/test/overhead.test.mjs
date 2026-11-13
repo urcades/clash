@@ -10,9 +10,9 @@ const UP = [0, 1, 0];
 const near = (a, b, eps, what) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
 
 // The overhead camera's view-projection for `focus`, a view w × h px.
-function camera(focus, w = 1920, h = 1080, knobs = K) {
-  const proj = Mat.perspective(knobs.over_fov_deg * DEG, w / h, 1, 200);
-  return Mat.multiply(proj, Mat.lookAt(Overhead.eye(focus, knobs), focus, UP));
+function camera(focus, w = 1920, h = 1080) {
+  const proj = Mat.perspective(K.over_fov_deg * DEG, w / h, 1, 200);
+  return Mat.multiply(proj, Mat.lookAt(Overhead.eye(focus, K), focus, UP));
 }
 // A world point's pixel (CSS px from the top-left corner).
 function pixel(vp, p, w = 1920, h = 1080) {
@@ -23,21 +23,14 @@ function pixel(vp, p, w = 1920, h = 1080) {
 test("the eye sits south of and above the focus at the pitch and distance", () => {
   const e = Overhead.eye([0, 1, 0], K);
   near(e[0], 0, 1e-6, "x");
-  near(e[1], 1 + 34 * Math.sin(50 * DEG), 1e-6, "y");
-  near(e[2], 34 * Math.cos(50 * DEG), 1e-6, "z");
+  near(e[1], 1 + 22 * Math.sin(50 * DEG), 1e-6, "y");
+  near(e[2], 22 * Math.cos(50 * DEG), 1e-6, "z");
 });
 
-// The brief asked for 85–125 px at the seeds; the seeds (34 m, 30°) give
-// about 68 px (a sixteenth of the screen). A tenth needs over_dist ≈ 22 m
-// (or over_fov_deg ≈ 20°): a tuning call left to the owner (see the report).
-test("a standing character's height on screen: 68 px at the seeds, a tenth of the screen at 22 m", () => {
-  const tall = (knobs) => {
-    const vp = camera([0, 1, 0], 1920, 1080, knobs);
-    return pixel(vp, [0, 0, 0]).y - pixel(vp, [0, 1.8, 0]).y;
-  };
-  const seeds = tall(K), closer = tall({ ...K, over_dist: 22 });
-  assert.ok(seeds >= 64 && seeds <= 72, `at the seeds ${seeds} px`);
-  assert.ok(closer >= 85 && closer <= 125, `at 22 m ${closer} px`);
+test("a standing character is about a tenth of the screen tall", () => {
+  const vp = camera([0, 1, 0]);
+  const tall = pixel(vp, [0, 0, 0]).y - pixel(vp, [0, 1.8, 0]).y;
+  assert.ok(tall >= 85 && tall <= 125, `height ${tall} px`);
 });
 
 test("screen up is north", () => {

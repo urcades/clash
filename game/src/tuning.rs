@@ -45,7 +45,7 @@ pub const KNOBS: &[Knob] = &[
     // overhead camera, read by the browser only (metres, degrees, seconds)
     knob("cam.over_pitch_deg", 50000, 20000, 85000),
     knob("cam.over_fov_deg", 30000, 10000, 90000),
-    knob("cam.over_dist", 34000, 5000, 80000),
+    knob("cam.over_dist", 22000, 5000, 80000),
     knob("cam.over_follow", 8000, 500, 30000),
     knob("cam.over_lean", 1000, 0, 4000),
     knob("cam.over_turn", 540000, 90000, 2000000),
@@ -181,7 +181,7 @@ mod tests {
         let want = [
             ("cam.over_pitch_deg", 50000, 20000, 85000),
             ("cam.over_fov_deg", 30000, 10000, 90000),
-            ("cam.over_dist", 34000, 5000, 80000),
+            ("cam.over_dist", 22000, 5000, 80000),
             ("cam.over_follow", 8000, 500, 30000),
             ("cam.over_lean", 1000, 0, 4000),
             ("cam.over_turn", 540000, 90000, 2000000),

@@ -165,9 +165,10 @@
   // the screen-relative movement.
   let overFocus = null, overInvViewProj = null, lastAxes = null, lastView = input.view;
   const overAim = { ray: null, floor: null, yaw: playerPose.yaw };
-  // The body's yaw: the swing's heading, the rack's facing test and where a
-  // dropped weapon lands (in first person the camera's yaw).
-  const bodyYaw = () => (input.view === "first" ? input.yaw : playerPose.yaw);
+  // The yaw the rack's facing test and a dropped weapon's place go by: the
+  // body's in overhead (the cursor plays no part), the camera's in first
+  // and third person (as it always was there).
+  const bodyYaw = () => (Input.over(input) ? playerPose.yaw : input.yaw);
   // The pitch a swing is aimed with (level in overhead, for now).
   const aimPitch = () => (Input.over(input) ? 0 : input.pitch);
   // The clone's place (Clone: it faces the player and edges away; its

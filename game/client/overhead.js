@@ -19,7 +19,7 @@
 //   over_waist      the share of the look yaw the waist takes (Motion)
 window.Overhead = (() => {
   const DEG = Math.PI / 180;
-  const DEFAULTS = { over_pitch_deg: 50, over_fov_deg: 30, over_dist: 34, over_follow: 8, over_lean: 1, over_turn: 540, over_pick_px: 12, over_waist: 0.5 };
+  const DEFAULTS = { over_pitch_deg: 50, over_fov_deg: 30, over_dist: 22, over_follow: 8, over_lean: 1, over_turn: 540, over_pick_px: 12, over_waist: 0.5 };
   const FOCUS_Y = 1.0; // the look-at point's height (m)
   const FEET_SLACK = 0.2; // a cursor nearer the feet than this has no direction (m)
   const DROP = 0.38; // a component under this share of the larger is no key (snapAxes)
