@@ -293,7 +293,8 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     `Piercing`); crushed tissue bursts (`Removed`) at `T × burst` unless
 ///     the zone is soft, costing `impact_f × crush_cost`, else takes the
 ///     old half-cost crush (crushed tissue absorbs half as much as intact
-///     tissue: it keeps `1000 − absorb_pm / 2`); intact flesh bursts in one blow at `burst`
+///     tissue: it keeps `1000 − absorb_pm / 2`; skin or fat bruised to
+///     level n keeps `1000 − absorb_pm × (4 − n) / 4`); intact flesh bursts in one blow at `burst`
 ///     times its crush threshold (skin and fat: their split threshold),
 ///     costing twice `impact_f × crush_cost`, unless the zone is soft (a
 ///     soft zone has no spikes either); else intact skin or fat is crushed (`Dented`) only
@@ -547,7 +548,13 @@ pub fn resolve_bodies(
                 .m_in;
             let z = &weapon.zones[zone];
             let skin_like = matches!(p.row.tissue, Tissue::Skin | Tissue::Fat);
-            let keep = i64::from(1000 - mat.absorb_pm);
+            // bruised skin and fat give way: at bruise level n (before this
+            // blow) they absorb (4 − n)/4 of what they would whole
+            let keep = if skin_like && !crushed {
+                1000 - i64::from(mat.absorb_pm) * (4 - i64::from(p.row.mark.min(3))) / 4
+            } else {
+                i64::from(1000 - mat.absorb_pm)
+            };
             let impact = i64::from(mat.impact_y) * spread_pm;
             let mut push = |effect: Effect, contact: Contact, key: &VoxelKey| {
                 outcome.effects.push((key.clone(), effect));
@@ -3818,6 +3825,48 @@ mod carve_tests {
             + second.effects.len();
         assert!(crushed_first > 0 && crushed_first < 12, "{crushed_first}");
         assert!(reached > crushed_first, "{reached} vs {crushed_first}");
+    }
+
+    /// Ruling Q21: under a blunt blow skin bruised to level n (before the
+    /// blow) absorbs (4 − n)/4 of what whole skin does: a layer of nine
+    /// skin voxels at level 2 leaves `(m − skin cost) × (1000 − absorb/2) /
+    /// 1000`; and so a second blow through bruised skin reaches the bone
+    /// under it with more momentum than the first.
+    #[test]
+    fn bruised_skin_gives_way_under_repeated_blows() {
+        let k = Knobs {
+            burst: 100_000,
+            split: 100_000,
+            ..blunt_knobs()
+        };
+        let mut wide = club();
+        wide.zones[0].half_thickness_mm = 40;
+        let mut nine = block(0..=0, -1..=1, -1..=1, Tissue::Skin);
+        for p in &mut nine {
+            p.row.mark = 2;
+        }
+        let start = 100_000;
+        let o = blow(&nine, &wide, start, &k);
+        let mat = materials(&seeded())[&Tissue::Skin].clone();
+        let cost = i64::from(mat.impact_f) * k.crush_cost * k.skin_cost / 1000;
+        let want = (o.start_pm - cost) * (1000 - i64::from(mat.absorb_pm) * 2 / 4) / 1000;
+        assert_eq!(o.left_pm, want);
+        // skin over bone, struck twice: the bone layer meets more the second
+        // time (the bone too strong to crush, so it is left as it was)
+        let mut line = layers(&[Tissue::Skin, Tissue::Skin, Tissue::Bone]);
+        let momentum_at_bone = |line: &[Placed]| {
+            // what is left after the skin layers alone
+            blow(&line[..2], &club(), start, &k).left_pm
+        };
+        let first = momentum_at_bone(&line);
+        let o = blow(&line, &club(), start, &k);
+        for (key, e) in &o.effects {
+            let p = line.iter_mut().find(|p| &p.key == key).unwrap();
+            p.row = e.after(&p.row).unwrap();
+        }
+        assert!(line[0].row.mark > 0, "bruised: {:?}", o.effects);
+        let second = momentum_at_bone(&line);
+        assert!(second > first, "{second} vs {first}");
     }
 
     /// Rule: only the weapon from the end of its grip to its tip meets
