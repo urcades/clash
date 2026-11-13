@@ -355,3 +355,22 @@ test("going_limp_eases_in", () => {
   const done = Motion.angles(rig, { ...idle, look, limp: head, limpFor: new Float32Array(16).fill(1) });
   near(get(done, "head", "pitch"), get(slack, "head", "pitch"), "and ends slack");
 });
+
+test("the waist's share of the look can be raised; unset it is 0.3", () => {
+  // the head, neck and torso as they were before the share could be set
+  const before = {
+    0.4: { head: [11.053658467089921, 10.509438566549266, 1.6566416703730777], neck: [4.583662361046587, 3.437746770784939, 0], torso: [6.875493541569879, -3.437746770784939, 0] },
+    "-1.1": { head: [-30.421051686113877, 11.747744423136346, -4.272351671274926], neck: [-12.605071492878112, 3.437746770784939, 0], torso: [-18.907607239317166, -3.437746770784939, 0] },
+    2.5: { head: [45, 17.73525469790631, 7.013667946905128], neck: [25, 3.437746770784939, 0], torso: [35, -3.437746770784939, 0] },
+  };
+  for (const [yaw, want] of Object.entries(before)) {
+    const a = Motion.angles(rig, { ...idle, look: { yaw: Number(yaw), pitch: 0.3 } });
+    for (const key of ["head", "neck", "torso"]) assert.deepEqual(Array.from(a[key]), want[key], `${key} at ${yaw}`);
+  }
+  // raised to a half: 60° of look twists the waist 30°; 90° reaches the rig's 35°
+  const half = Motion.angles(rig, { ...idle, look: { yaw: 60 * DEG, pitch: 0, waist: 0.5 } });
+  near(get(half, "torso", "twist"), 30, "waist at 60°");
+  near(get(half, "neck", "yaw"), 12, "the neck's share stays 0.2");
+  const right = Motion.angles(rig, { ...idle, look: { yaw: 90 * DEG, pitch: 0, waist: 0.5 } });
+  assert.equal(get(right, "torso", "twist"), 35, "waist at 90°: the rig's limit");
+});

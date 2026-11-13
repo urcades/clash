@@ -1220,11 +1220,12 @@ window.Motion = (() => {
         v[ANKLE_PITCH] = lerp(Math.min(d.hi, Math.max(d.lo, v[ANKLE_PITCH])), DOWN_FOOT, wDown * wDown * wDown);
       }
     });
-    // looking: yaw shared by the waist (30%) and neck (20%), pitch by the
-    // waist and neck (20% each); the head then turns to face the look
+    // looking: yaw shared by the waist (`look.waist`, 30% unset) and neck
+    // (20%), pitch by the waist and neck (20% each); the head then turns to
+    // face the look
     const look = s.look || NO_LOOK;
-    const ly = look.yaw * RAD, lp = look.pitch * RAD;
-    add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, 0.3 * ly);
+    const ly = look.yaw * RAD, lp = look.pitch * RAD, waist = Number.isFinite(look.waist) ? look.waist : 0.3;
+    add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, waist * ly);
     add(a, "neck", PITCH, 0.2 * lp); add(a, "torso", BEND, -0.2 * lp);
     const limp = s.limp | 0, dead = !!s.dead;
     const limpOf = (part) => ((limp >> part) & 1 ? (s.limpFor ? smoothstep(0, LIMP_S, Number(s.limpFor[part]) || 0) : 1) : 0);

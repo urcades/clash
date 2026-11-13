@@ -184,6 +184,9 @@ window.Input = (() => {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("pointerlockchange", () => {
       i.locked = isLocked();
+      // (a lock asked for by a click just before V brought the overhead
+      // view: let it go again)
+      if (i.locked && over(i)) document.exitPointerLock();
       if (!i.locked && !over(i)) releaseAll(i);
     });
     window.addEventListener("blur", () => releaseAll(i));
@@ -199,6 +202,7 @@ window.Input = (() => {
     });
     window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
     canvas.addEventListener("mousemove", (e) => {
+      if (isLocked()) return; // (a locked pointer stays put: its deltas turn)
       const r = canvas.getBoundingClientRect();
       cursorAt(i, e.clientX - r.left, e.clientY - r.top);
     });

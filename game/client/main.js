@@ -141,8 +141,9 @@
   // `sensitivity` is milliradians per pixel, as `Input.mouse` takes it.
   // `down_forward` and `down_drop` (metres): how far the first-person eye
   // leans forward and down looking down (Camera; the server may not send
-  // them yet, and these defaults stand until it does).
-  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS };
+  // them yet, and these defaults stand until it does). The `over_*` values
+  // are the overhead view's (Overhead).
+  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity);
   input.yaw = Math.PI; // at z = −4, facing the clone along +z
 
@@ -157,6 +158,18 @@
     pos: null, yaw: input.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
     look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet(),
   };
+  // The overhead view (Overhead): the camera's eased look-at point (null:
+  // taken at once), the inverse of last frame's view-projection there (null:
+  // none yet), where the cursor points ({ ray, floor, yaw: the yaw it asks
+  // the body to turn to }, each frame) and the last swing keys picked from
+  // the screen-relative movement.
+  let overFocus = null, overInvViewProj = null, lastAxes = null, lastView = input.view;
+  const overAim = { ray: null, floor: null, yaw: playerPose.yaw };
+  // The body's yaw: the swing's heading, the rack's facing test and where a
+  // dropped weapon lands (in first person the camera's yaw).
+  const bodyYaw = () => (input.view === "first" ? input.yaw : playerPose.yaw);
+  // The pitch a swing is aimed with (level in overhead, for now).
+  const aimPitch = () => (Input.over(input) ? 0 : input.pitch);
   // The clone's place (Clone: it faces the player and edges away; its
   // stance is kept by the server), and whether this connection's `stance`
   // frame has come (until then a sword never placed waits for it).
@@ -238,6 +251,8 @@
   // with (the bar's, then one per place).
   let rackModels = null;
   const rackBarAt = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
+  // the wall the rack hangs on, the −z one (Rack), as an index into Render.WALLS
+  const RACK_WALL = Render.WALLS.findIndex((w) => w.axis === "z" && w.at === -Render.ARENA_HALF);
   // The swap (Rack): what the player would take now (or null), holding E,
   // and a refused swap's words shown a moment ({ text, until } or null).
   let swapTarget = null, swapError = null;
@@ -655,11 +670,19 @@
   // Fills the player's pose state for this frame.
   function posePlayer(pos, dt, t) {
     const s = playerPose;
-    if (!input.third) {
+    if (Input.over(input)) {
+      // overhead: the look leads toward the cursor, the body follows turn-limited
+      s.yaw = Overhead.turn(s.yaw, overAim.yaw, cam, dt);
+      s.look.yaw = wrap(overAim.yaw - s.yaw);
+      s.look.pitch = 0;
+      s.look.waist = cam.over_waist;
+    } else if (!input.third) {
+      s.look.waist = undefined;
       s.yaw = input.yaw;
       s.look.yaw = 0;
       s.look.pitch = 0;
     } else {
+      s.look.waist = undefined;
       const d = wrap(input.yaw - s.yaw);
       s.yaw = wrap(s.yaw + Math.sign(d) * Math.min(Math.abs(d), dt * Math.min(TURN_MAX, TURN_EASE * Math.abs(d))));
       s.look.yaw = wrap(input.yaw - s.yaw);
@@ -734,10 +757,13 @@
 
   // The swing variant a click would make now, from the movement keys and
   // state, for the held weapon's style (the spear thrusts).
+  // In overhead the keys are screen directions, read in the body's frame.
   function currentVariant() {
     const axis = (pos, neg) => (input.held.has(pos) ? 1 : 0) - (input.held.has(neg) ? 1 : 0);
+    let fwd = axis("KeyW", "KeyS"), side = axis("KeyD", "KeyA");
+    if (Input.over(input)) ({ fwd, side } = lastAxes = Overhead.snapAxes(Overhead.axes(fwd, side, playerPose.yaw), lastAxes));
     return Attack.variant({
-      fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), ground: player.ground,
+      fwd, side, ground: player.ground,
       boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
     }, Weapons.style(heldRow(PLAYER)));
   }
@@ -767,7 +793,7 @@
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
     // (the fists punch with the kind's fist, which must grasp)
     if (!held || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
-    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch, height: player.p[1] }, charging), held.row);
+    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: aimPitch(), height: player.p[1] }, charging), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
     return s;
@@ -800,7 +826,7 @@
   function stepSwing(now) {
     const out = Attack.step({ swing, early }, {
       pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: player.p[1],
-      cancel: Input.takeCancel(input), pitch: input.pitch,
+      cancel: Input.takeCancel(input), pitch: aimPitch(),
     }, now, (kind) => makeSwing(kind, now));
     swing = out.swing;
     early = out.early;
@@ -1087,7 +1113,7 @@
     }
     aimSwing.variant = currentVariant();
     if (held.row && Weapons.style(held.row) === "fists") Attack.wield(aimSwing, held.row); // (the kind's own fist and variant name)
-    aimSwing.aim.pitch = input.pitch;
+    aimSwing.aim.pitch = aimPitch();
     aimSwing.aim.height = player.p[1];
     return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row, swing: aimSwing };
   }
@@ -1237,8 +1263,10 @@
   }
 
   // View matrix from the eye point: first person looks from it; third person
-  // looks at it from behind and above, kept inside the arena.
+  // looks at it from behind and above, kept inside the arena; overhead looks
+  // down at its own look-at point from outside the walls if need be.
   function view(eye) {
+    if (Input.over(input)) return Mat.lookAt(Overhead.eye(overFocus, cam), overFocus, UP);
     const cp = Math.cos(input.pitch);
     const dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
     if (!input.third) return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], UP);
@@ -1301,7 +1329,7 @@
   // toward it; a full hold asks the server.
   function swapFrame(dt) {
     const can = Rack.allowed(input.panel, !!swing, !!net && net.connected());
-    swapTarget = can ? Rack.nearest(player.p, input.yaw, rack, floorItems()) : null;
+    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
     const ask = Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
     if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget))) net.send(Rack.line(swapTarget));
   }
@@ -1347,8 +1375,39 @@
     // the clone stands in the player's way, unless they already overlap
     const other = sets.has(CLONE) && cloneTop !== null ? { pos: cloneState.pos, top: Math.max(BLOCK_MIN_TOP, cloneTop) } : null;
     blocker = other && !Move.blocks(player.p, Move.C.HEIGHT, other) ? other : null;
-    const { alpha } = Move.advance(player, frameMs, () => Input.sample(input), env);
+    if (input.view !== lastView) {
+      // entering overhead the body keeps its heading and the camera starts
+      // over the feet; leaving it, the look is the body's heading, level
+      if (input.view === "over") {
+        overFocus = overInvViewProj = null;
+        overAim.ray = overAim.floor = null;
+        overAim.yaw = playerPose.yaw;
+      } else if (lastView === "over") {
+        input.yaw = playerPose.yaw;
+        input.pitch = 0;
+      }
+      lastView = input.view;
+    }
+    if (Input.over(input)) {
+      // where the cursor points, through last frame's camera (none, or on
+      // the feet: the body keeps its yaw)
+      const size = viewSize();
+      overAim.ray = Overhead.ray(input.cursor, overInvViewProj, size.width, size.height);
+      overAim.floor = Overhead.floorPoint(overAim.ray);
+      overAim.yaw = Overhead.cursorYaw(player.p, overAim.floor, playerPose.yaw);
+    }
+    // (overhead moves in screen directions: yaw 0 is up the screen)
+    const { alpha } = Move.advance(player, frameMs, () => Input.sample(input, Input.over(input) ? 0 : undefined), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
+    // overhead: the camera's look-at point follows, and the walls between
+    // it and the camera are not drawn (nor the rack on one)
+    let wallsHidden = null;
+    if (Input.over(input)) {
+      overFocus = Overhead.focus(overFocus, pos, overAim.floor, cam, Math.min(0.1, frameMs / 1000));
+      const from = Overhead.eye(overFocus, cam);
+      wallsHidden = new Set();
+      Render.WALLS.forEach((w, k) => { if (Overhead.hides(w, from, overFocus)) wallsHidden.add(k); });
+    }
     if (lastPos && player.ground) {
       const d = Math.hypot(pos[0] - lastPos[0], pos[2] - lastPos[2]);
       stride += d;
@@ -1427,15 +1486,18 @@
       posed = { angles, bones };
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob, leaning forward and
-      // down over the feet looking down (Camera).
-      if (!input.third) {
+      // down over the feet looking down (Camera); overhead keeps the
+      // standing eye (the camera is its own, and the clone looks at this).
+      if (Input.over(input)) {
+        // (no bob, no lean)
+      } else if (!input.third) {
         eye[1] += Motion.eyeBob(playerPose);
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         const gloves = wears(PLAYER);
-        bodies.push({ id: PLAYER, bones, rest, hide: hideOf(!input.third, gloves) });
+        bodies.push({ id: PLAYER, bones, rest, hide: hideOf(input.view === "first", gloves) });
         if (gloves) drawGloves(bodies, PLAYER_GLOVES, bones, playerGloveBones);
         // the held weapon in the right hand, in both views; another weapon
         // in the hand takes the old one's stains with it
@@ -1539,7 +1601,7 @@
       const metres = (voxelMm || 25) / 1000;
       // a weapon just dropped is where the clone's was until it is released
       // (one the player put down falls at its feet, a little ahead)
-      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, input.yaw));
+      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, bodyYaw()));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);
@@ -1586,7 +1648,7 @@
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
-      drawRack(bodies);
+      if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000);
     }
     if (cut) cutFrame(now, posed);
@@ -1594,10 +1656,14 @@
     paintFrame();
 
     const size = viewSize(), aspect = size.width / size.height;
-    const proj = Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100), viewM = view(eye);
+    const proj = Input.over(input)
+      ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
+      : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
+    const viewM = view(eye);
     const reach = !!aim.contact;
+    if (Input.over(input)) overInvViewProj = Mat.invert(Mat.multiply(proj, viewM));
     Render.draw(renderer, {
-      view: viewM, proj, bodies, drops: Blood.drops(blood),
+      view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35,
     });

@@ -19,6 +19,8 @@
 // (`glow`, 0..1, its strength). `frame.floor` (optional) is a Float32Array of points
 // (x, y, z, ...; metres) drawn as a faint line strip, behind what stands in
 // front of it, with `frame.floorAlpha` (0..1) its opacity.
+// `frame.hideWalls` (optional) is a Set of indices into WALLS: those walls
+// are not drawn this frame (the floor and the others are).
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
@@ -287,6 +289,10 @@ void main() {
     }
     return new Float32Array(out);
   }
+
+  // The four walls in the order arena() lays them out after the floor:
+  // { axis, at } (the wall is the plane `axis` = `at`).
+  const WALLS = [{ axis: "x", at: ARENA_HALF }, { axis: "x", at: -ARENA_HALF }, { axis: "z", at: ARENA_HALF }, { axis: "z", at: -ARENA_HALF }];
 
   // Floor and four inward-facing walls, in world coordinates.
   function arena() {
@@ -583,7 +589,11 @@ void main() {
     gl.uniform1i(r.arena.floorUnit, 0);
     gl.uniform1i(r.arena.wallUnit, 1);
     gl.bindVertexArray(r.arena.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, r.arena.count);
+    if (frame.hideWalls && frame.hideWalls.size) {
+      // the floor, then each wall not hidden (WALLS order, 6 vertices each)
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      for (let k = 0; k < WALLS.length; k++) if (!frame.hideWalls.has(k)) gl.drawArrays(gl.TRIANGLES, 6 + 6 * k, 6);
+    } else gl.drawArrays(gl.TRIANGLES, 0, r.arena.count);
 
     // instances (a body's, or the highlight's) with the program `p` (the
     // voxel's or the glow's) and body `b`'s bones, cubes `grow` voxels wide
@@ -656,5 +666,5 @@ void main() {
     if (Number.isFinite(metres) && metres > 0) r.voxelSize = metres;
   }
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF, WALLS };
 })();
