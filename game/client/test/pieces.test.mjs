@@ -457,3 +457,23 @@ test("a_moving_piece_says_which_planes_it_touched_and_where", () => {
   assert.ok(piece.rested);
   assert.equal(piece.sim.touch, 0);
 });
+
+test("a_piece_says_once_when_it_first_comes_down_on_the_floor", () => {
+  // freed in the air: falls, lands, bounces and slides; told once
+  const { state, piece } = struck({ at: [0, 600, 0, 0, 0, 0, 10000], vel: [1500, 0, 0, 0, 0, 0] });
+  Pieces.release(state, 1000);
+  const env = { gravity: G, now: 0 }, told = [];
+  for (let i = 0; i < 240; i++) {
+    env.now += 1000 / 60;
+    for (const l of Pieces.step(state, 1 / 60, env)) told.push({ ...l, frame: i });
+  }
+  assert.equal(told.length, 1, JSON.stringify(told));
+  assert.equal(told[0].id, 1000);
+  assert.ok(Math.abs(told[0].at[1]) < 1e-6 && told[0].frame > 5, `on the floor, after falling: ${JSON.stringify(told[0])}`);
+  assert.ok(piece.rested);
+  // one found at rest on connect never says it
+  const { state: was, run } = loaded({ rested: 1 });
+  const env2 = { gravity: G, now: 0 };
+  assert.deepEqual(Pieces.step(was, 1 / 60, env2), []);
+  run(1);
+});

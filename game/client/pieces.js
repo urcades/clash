@@ -27,7 +27,8 @@
 // queues one `rest` line for the server (`reports`), and again each time it
 // is woken and settles. Each step notes the planes a moving piece touched
 // (`sim.touch`, a bit per PLANES index) and where (`sim.touchAt`), so its
-// sliding can smear paint.
+// sliding can smear paint; `step` returns the pieces that first touched the
+// floor (`sim.landed` set), for the noise of their landing.
 window.Pieces = (() => {
   // pieces: id → record; connected: the first frame after connecting has
   // come; early: ids released before their record came (id → the frames
@@ -240,6 +241,7 @@ window.Pieces = (() => {
     piece.sim = {
       c: [piece.at[0] + rc[0], piece.at[1] + rc[1], piece.at[2] + rc[2]], q,
       v: asleep ? [0, 0, 0] : vel.slice(0, 3), w: asleep ? [0, 0, 0] : vel.slice(3, 6), asleep, still: 0,
+      landed: asleep, // (one found at rest has long since come down)
     };
     piece.sim.anchor = { c: piece.sim.c.slice(), q };
   }
@@ -321,8 +323,10 @@ window.Pieces = (() => {
 
   // Moves every piece on by `dt` seconds. `env`: { gravity (m/s²), now
   // (ms) }. A piece without a shape (its voxels have not come) stays put.
+  // Returns the pieces that touched the floor for the first time this step,
+  // `{ id, kind, at }` (where, metres), for the noise they make.
   function step(state, dt, env) {
-    const g = env.gravity;
+    const g = env.gravity, landed = [];
     for (const piece of state.pieces.values()) {
       if (!piece.shape || piece.placed === false) continue;
       if (!piece.sim) {
@@ -336,6 +340,10 @@ window.Pieces = (() => {
       if (sim.asleep) continue;
       const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dt / SUBSTEP))), h = dt / n;
       for (let i = 0; i < n; i++) substep(piece, h, g);
+      if (sim.touch & 1 && !sim.landed) {
+        sim.landed = true;
+        landed.push({ id: piece.id, kind: piece.kind, at: sim.touchAt[0].slice() });
+      }
       // asleep once it has kept within SLEEP_SPEED and SLEEP_SPIN of where
       // it was for SLEEP_S (on average: a contact's buzz does not count)
       const a = sim.anchor;
@@ -355,6 +363,7 @@ window.Pieces = (() => {
         state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) });
       }
     }
+    return landed;
   }
 
   // A piece falling asleep with a voxel corner under the floor (its contact

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["mat.js", "sight.js", "render.js"]);
+load(["mat.js", "sight.js", "noise.js", "render.js"]);
 const { Mat, Sight, Render } = window;
 
 const CONSCIOUS = 4, ALIVE = 5, EYE_LEFT = 6, EYE_RIGHT = 7;

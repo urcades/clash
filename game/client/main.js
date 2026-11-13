@@ -112,6 +112,15 @@
 // touching one, smears the wall beside it as it moves along. A smear's
 // cells go the way a landing's do (drawn, queued, sent as `paint`).
 //
+// Noise (`noiseAt`, Noise): while an eye of the player's does not see, what
+// is heard shows the murk's shapes as fading outlines. Noises are made by
+// either body's footfalls (a landing counted), a swing beginning (at the
+// player's right hand), a blow landing (its `struck` reply; where the
+// weapon's head was at the strike's first contact sample, louder charged
+// and blunt), a piece or dropped weapon first touching the floor
+// (Pieces.step), the clone going down, and a rack swap asked for. With both
+// eyes seeing nothing is recorded and none is drawn.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
@@ -225,6 +234,10 @@
   let playerCaps = null;
   const sightState = Sight.create();
   const sight = { ...Sight.DEFAULTS };
+  // The noises showing in the murk (Noise; seconds on performance.now's
+  // clock), each body's foot landings as last seen, and the shader's slots.
+  const noises = Noise.create(), heardLands = new Map(), noiseSlots = new Float32Array(4 * Noise.MAX);
+  let swingHeard = false; // a swing began this frame: its noise once the hand is posed
   let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
@@ -373,6 +386,7 @@
   // `anatomy` (the knees snap to voxel layers).
   let rig = null, skin = null, rest = null, head = -1;
   let footBones = [-1, -1]; // the left and right feet's bones (smearFrame)
+  let handBone = -1; // the right hand's (a swing's noise)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
@@ -402,6 +416,7 @@
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
     footBones = [index("left-foot"), index("right-foot")];
+    handBone = index("right-hand");
     const ids = rig.parts.map((p) => p.id);
     hides = [false, true].map((firstPerson) => [false, true].map((gloves) => Camera.hidden(ids, { firstPerson, gloves })));
     try {
@@ -540,6 +555,7 @@
         return;
       }
       c.pending = false;
+      if (c.at) noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt));
       Cut.free(c.q, msg.pieces);
       const now = performance.now();
       c.replyAt = now; // the cut can finish soon after (Cut.finishAt)
@@ -638,7 +654,10 @@
     s.dead = !has(ALIVE);
     cloneAware = has(CONSCIOUS) && !s.dead;
     const down = (!s.stand[0] && !s.stand[1]) || !cloneAware;
-    if (down && !s.down) cloneDownAt = performance.now();
+    if (down && !s.down) {
+      cloneDownAt = performance.now();
+      noiseAt("fall", cloneState.pos);
+    }
     s.down = down;
   }
   // The broken bones, now: the clone's hinges are remade with its voxels.
@@ -873,7 +892,10 @@
     swing = out.swing;
     early = out.early;
     if (out.dropped && cut && cut.swing === out.dropped) finishCut();
-    if (out.begun) beginCut(out.begun);
+    if (out.begun) {
+      beginCut(out.begun);
+      swingHeard = true;
+    }
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its
@@ -1192,6 +1214,12 @@
     const mid = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
     const a = mid(samples[0]), b = mid(samples[1]);
     cut.travel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    // where its blow sounds if it lands: the weapon's head (its last zone's
+    // middle) at the first contact sample; as loud as its charge and head
+    const hd = Cut.head(weapon, voxelMm || 25), k = hd ? (hd.from + hd.to) / 2 : 1, s0 = samples[0];
+    cut.at = [0, 1, 2].map((j) => s0.base[j] + (s0.tip[j] - s0.base[j]) * k);
+    cut.charge = Attack.charge(swing, now);
+    cut.blunt = !!hd && hd.contact === "blunt";
     cut.sentAt = now;
     // the stroke's samples run from the contact to the end of the active
     // stage (already shortened by the charge); added ones take as long each
@@ -1466,7 +1494,25 @@
     const can = Rack.allowed(input.panel, !!swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
     const ask = Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
-    if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget))) net.send(Rack.line(swapTarget));
+    if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) noiseAt("swap", player.p);
+  }
+
+  // A noise of `kind` at `pos` (world, metres), `reach` metres out (its
+  // kind's when not given): recorded only while one of the player's eyes
+  // does not see.
+  function noiseAt(kind, pos, reach) {
+    const t = performance.now();
+    if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
+    Noise.push(noises, { kind, pos, reach, t: t / 1000 });
+  }
+  // The footfalls of body `id` (its walker record and bones) since the last frame.
+  function footfallNoise(id, walker, bones) {
+    const lands = [0, 1].map((n) => (walker && walker.feet && walker.feet[n] && walker.feet[n].lands) || 0);
+    const prev = heardLands.get(id) || null;
+    heardLands.set(id, lands);
+    if (!prev || !(lands[0] > prev[0] || lands[1] > prev[1])) return;
+    const feet = footBones.map((b) => (b >= 0 ? [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]] : null));
+    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p);
   }
 
   // R, sent: the server's whole-body changes follow; nothing held is
@@ -1503,6 +1549,7 @@
     // and eyes frames confirm it)
     Sight.clear(sightState);
     playerCaps = null;
+    noises.length = 0;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -1634,6 +1681,8 @@
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
       const bones = Rig.matrices(rig, playerPose, angles);
       posed = { angles, bones };
+      if (swingHeard && handBone >= 0) noiseAt("swing", [bones[16 * handBone + 12], bones[16 * handBone + 13], bones[16 * handBone + 14]]);
+      swingHeard = false;
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob, leaning forward and
       // down over the feet looking down (Camera); overhead keeps the
@@ -1758,7 +1807,7 @@
         if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
       }
       Pieces.nudge(pieces, player.p, player.v);
-      Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now });
+      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now })) noiseAt("drop", l.at);
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {
@@ -1798,6 +1847,8 @@
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
       smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);
+      if (posed) footfallNoise(PLAYER, playerPose.feet, posed.bones);
+      if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000);
@@ -1820,6 +1871,12 @@
     const blind = headBone >= 0
       ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), Array.from(posed.bones.subarray(headBone + 12, headBone + 15)))
       : Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.viewPlane(eye, input.yaw), eye.slice());
+    // what is heard in the murk (none kept while both eyes see)
+    let heard = null;
+    if (!blind) noises.length = 0;
+    else if (Noise.live(noises, now / 1000, sight).length) {
+      heard = { slots: Noise.uniforms(noises, now / 1000, noiseSlots), count: noises.length, ringSpeed: sight.ring_speed, fade: sight.outline_ms, outline: sight.outline };
+    }
     if (Input.over(input)) {
       const viewProj = Mat.multiply(proj, viewM);
       overInvViewProj = Mat.invert(viewProj);
@@ -1833,7 +1890,7 @@
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind,
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard,
     });
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind);
     requestAnimationFrame(frame);
