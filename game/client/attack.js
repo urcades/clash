@@ -347,13 +347,13 @@ window.Attack = (() => {
   // The fists (style "fists": the gloves, both hands, no weapon held): a
   // light attack is the LEFT fist's, a heavy one the RIGHT's. `jab` (light)
   // and `cross` (heavy) standing, `straight` moving forward,
-  // `lunging-straight` after a dash, `hook-left` / `hook-right` strafing
-  // (named for the way the fist travels), `hammer` in the air (a downward
-  // hammer fist). Keyed as the stabs are, in the RIGHT arm's joints (six
-  // keys from -ARM_SPAN to ARM_SPAN, aimed by the stab's turn at the
-  // fists' spot, FIST_SPOT ahead): four paths, `straight`, `hook-in` (the
-  // fist travelling across the body: the right's hook-left), `hook-out`
-  // (travelling outward), `hammer`. The left arm throws the same paths
+  // `lunging-straight` after a dash, a hook strafing either way (`hook-left`
+  // thrown by the left fist, a light one; `hook-right` by the right, a
+  // heavy one), `hammer` in the air (a downward hammer fist). Keyed as the
+  // stabs are, in the RIGHT arm's joints (six keys from -ARM_SPAN to
+  // ARM_SPAN, aimed at the fists' spot, `fistAim`): three paths,
+  // `straight`, `hook` (the fist sweeping inward across the body from its
+  // own side), `hammer`. The left arm throws the same paths
   // mirrored: the rig's mirror sign ("S", rig.js) makes the same joint
   // values on the left arm the mirror image of the right's, about the
   // body's centre plane, which holds the aimed spot; so a left punch is the
@@ -366,45 +366,38 @@ window.Attack = (() => {
   // fists' figures in swing-metrics.mjs.
   const FIST_KEYS = {
     "straight": [
-      [18.6, 55.4, -48.1, 103.6, 39.2, -2.9],
-      [33.6, 43.9, -52, 90.7, 42.2, -13.4],
-      [55.3, 27.2, -44.7, 62.5, 34.6, -13.8],
-      [64.3, 20.2, -47.2, 43.8, 36.4, 11.4],
-      [74.2, 11.1, -28.6, 21.2, 18.3, 14.7],
-      [87.3, 11.6, -45.8, 3.3, 2.2, 12.7],
+      [24.6, 72.4, -56.4, 129, 41.7, -3.3],
+      [38.1, 41.5, -48.2, 90.3, 42, -13.1],
+      [45, 30.5, -53.5, 80.8, 45.8, -2.3],
+      [60.5, 11.9, -53, 51, 45.4, -14.4],
+      [69.3, 3.2, -54.9, 27.8, 33.9, 11.1],
+      [78.7, -2.1, -49.6, 6.8, 21.2, -3.7],
     ],
-    "hook-in": [
-      [17.3, 3.9, 9.7, 100.9, 0.8, 2.8],
-      [49.8, -2.8, 2.1, 68.3, -24.1, 6.8],
-      [65.7, -2.6, 5.8, 46.2, -22.7, 8.5],
-      [75.8, -6.9, 10.1, 29.4, -15.1, 8.7],
-      [78.4, -14.4, 7.1, 23, -11.7, 8.6],
-      [75, -27, -16.9, 20.1, -10.1, 8.1],
-    ],
-    "hook-out": [
-      [66.3, -18, -37.2, 60.4, -26.9, 7.6],
-      [73.4, -9.8, -24.5, 48.9, -24.2, 8.7],
-      [77.7, -5.6, -31.7, 32.8, -17, 8.4],
-      [75.2, -5.6, -28.2, 30.4, -15.6, 8.5],
-      [66, -5.6, -23.5, 42, -20.8, 8.4],
-      [43, -0.6, -9.2, 80.6, -29.2, 6.2],
+    "hook": [
+      [7.7, -4.9, 20.5, 106.7, 27.5, 1],
+      [33.7, -8.1, 10.9, 87.1, -4.7, 3.3],
+      [52.8, -11.9, 7.7, 66.4, -25.3, 7],
+      [66.2, -19.6, 8.1, 43.3, -21.5, 8.4],
+      [71, -26.7, -2.8, 28.2, -14.5, 8.4],
+      [67.8, -27, -57, 25, -7.2, 4],
     ],
     "hammer": [
-      [89.1, -17.2, -25.4, 53.4, -17.4, 5.9],
-      [97.1, -17.3, -32.1, 15.7, -8.2, 7.3],
-      [94.7, -14.2, -37.1, 7.6, -3.9, 7.9],
-      [86.5, -11, -30.8, 10, -5.2, 7.7],
-      [70.7, -7.3, -22.5, 24.2, -11, 6.7],
-      [51.5, -7.3, -21.9, 34.1, -15.1, 5.2],
+      [78.9, -18.3, -31.4, 71.7, -14, 3.3],
+      [83.8, -15.4, -36.7, 45.8, -16.7, 4.4],
+      [81.7, -15.4, -35.6, 34.4, -15.2, 5.6],
+      [73.6, -15.3, -30.8, 28.7, -14.2, 6],
+      [59.8, -14.9, -23.6, 31.3, -15.1, 5.9],
+      [42.3, -14.9, -22.9, 37.4, -16.9, 4.9],
     ],
   };
   // each path's waist [twist, lean] keys, for the RIGHT fist (negated
   // twist for the left)
+  // (small: the guarding fist's shoulder moves with the waist, and the
+  // guard holds within 0.12 m in the body's frame: swing-metrics FIST_LIMITS)
   const FIST_WAIST = {
-    "straight": [[-5, 4], [15, 8], [30, 12]],
-    "hook-in": [[-20, 4], [10, 6], [30, 6]],
-    "hook-out": [[33, 18], [10, 12], [-15, 6]],
-    "hammer": [[5, -5], [10, 8], [15, 18]],
+    "straight": [[-8, 3], [2, 6], [12, 8]],
+    "hook": [[-14, 3], [0, 4], [12, 4]],
+    "hammer": [[0, -3], [4, 6], [8, 10]],
   };
   const FIST_GUARD = [30.5, -17.3, -33.7, 119.3, -19.7, 1.5];
   const FIST_GUARD_TWIST = -8, FIST_CURL = 90, LUNGE_LEAN = 3;
@@ -412,13 +405,13 @@ window.Attack = (() => {
   // The aimed spot, metres ahead of the body's centre: where the knuckles
   // are at the middle of a straight punch (about the arm's reach, the
   // shoulder brought forward by the waist).
-  const FIST_SPOT = 0.7;
+  const FIST_SPOT = 0.62;
   // The hand that throws a `kind` punch, and the path (of FIST_KEYS) a
   // variant thrown with it takes.
   const fistHand = (kind) => (kind === "heavy" ? "right" : "left");
   function fistPath(kind, variant) {
     if (variant === "hammer") return "hammer";
-    if (variant === "hook-left" || variant === "hook-right") return (fistHand(kind) === "right") === (variant === "hook-left") ? "hook-in" : "hook-out";
+    if (variant === "hook-left" || variant === "hook-right") return "hook";
     return "straight";
   }
   const FIST_SPANS = { light: {}, heavy: {} };
@@ -486,6 +479,8 @@ window.Attack = (() => {
       swing.hand = fistHand(swing.kind);
       if (swing.variant === "jab" && swing.kind === "heavy") swing.variant = "cross";
       else if (swing.variant === "cross" && swing.kind !== "heavy") swing.variant = "jab";
+      // a hook is the kind's fist's: hook-left the left's, hook-right the right's
+      if (swing.variant === "hook-left" || swing.variant === "hook-right") swing.variant = swing.hand === "left" ? "hook-left" : "hook-right";
       swing.aimDist = FIST_SPOT;
       swing.followScale = 1;
     }
@@ -523,14 +518,15 @@ window.Attack = (() => {
   // plunge, after a dash the lunge, strafing a jab to that side, backing off
   // the draw-thrust, else (standing, moving forward) the thrust.
   // With `style` "fists": in the air the hammer, after a dash the lunging
-  // straight, strafing a hook that travels that way, moving forward the
+  // straight, strafing either way a hook (the kind's fist's), moving forward the
   // straight, else the jab (a heavy one is the cross: `wield`).
   function variant(move, style) {
     if (style === "fists") {
       if (!move.ground) return "hammer";
       const b = move.boost;
       if (b === true || (typeof b === "number" && b >= 0 && b <= LUNGE_WINDOW)) return "lunging-straight";
-      if (Math.abs(move.side) >= 0.5 && Math.abs(move.side) >= Math.abs(move.fwd)) return move.side > 0 ? "hook-right" : "hook-left";
+      // (either way: the kind's fist hooks inward from its own side, `wield`)
+      if (Math.abs(move.side) >= 0.5 && Math.abs(move.side) >= Math.abs(move.fwd)) return "hook-left";
       if (move.fwd > 0.5) return "straight";
       return "jab";
     }
@@ -563,9 +559,11 @@ window.Attack = (() => {
   // past its windup (`holdMs` how long it held, `charge` 0..1, once let go).
   function start(def, kind, variant, t, aim, hold) {
     const pitch = aim && Number.isFinite(aim.pitch) ? aim.pitch : 0;
+    // (the feet's height above the floor, when given: the hammer's aim)
+    const carried = aim && Number.isFinite(aim.height) ? { pitch, height: Math.max(0, aim.height) } : { pitch };
     const active = Math.max(1, def.active_ms);
     return {
-      kind, variant, t0: t, stoppedAt: null, aim: { pitch },
+      kind, variant, t0: t, stoppedAt: null, aim: carried,
       windup: Math.max(1, def.windup_ms), active, recover: Math.max(1, def.recover_ms),
       held: !!hold, holdMs: 0, charge: 0, baseActive: active,
       chargeMs: hold ? Math.max(1, hold.chargeMs) : 1, quicken: hold ? clamp(hold.quicken, 0, 0.9) : 0,
@@ -602,6 +600,7 @@ window.Attack = (() => {
     if (input.cancel) return null;
     if (!input.down) return release(swing, t);
     if (Number.isFinite(input.pitch)) swing.aim.pitch = input.pitch;
+    if (Number.isFinite(input.height)) swing.aim.height = Math.max(0, input.height);
     return swing;
   }
 
@@ -644,7 +643,7 @@ window.Attack = (() => {
       if (!swing) swing = begun = begin(input.pressed);
       else if (!early && keeps(swing, t)) early = input.pressed;
     }
-    if (swing && swing.held) swing = follow(swing, { down: input.down(swing.kind), cancel: false, pitch: input.pitch }, t);
+    if (swing && swing.held) swing = follow(swing, { down: input.down(swing.kind), cancel: false, pitch: input.pitch, height: input.height }, t);
     return { swing, early, begun, dropped };
   }
 
@@ -785,7 +784,7 @@ window.Attack = (() => {
   function aimTurn(c, swing, span, sig) {
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
     if (v === "chop" && !isStab(swing)) return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
-    if (swing.style === "fists") return clamp(fistAim(c, swing, span).turn, -STAB_AIM, STAB_AIM);
+    if (swing.style === "fists") return clamp(fistAim(c, swing, span).turn, swing.variant === "hammer" ? -HAMMER_DOWN : -STAB_AIM, STAB_AIM);
     if (isStab(swing)) {
       // a stab's line runs as far below the shoulder as the aim line looking
       // level (the shoulder where the stab's waist has it at mid-strike): it
@@ -811,12 +810,22 @@ window.Attack = (() => {
   // and the punch is turned about the body's left-right axis at the
   // shoulder by the angle between them. { turn (degrees), spot (body
   // frame, the root on the floor, metres) }.
+  // The hammer (thrown in the air) is aimed at the spot's height in the
+  // world: the aim line's level is lowered by how high the feet are above
+  // the floor (`swing.aim.height`, carried as the pitch is), so from higher
+  // up it strikes further down, turned down as far as HAMMER_DOWN (and the
+  // shoulder's limits); where the line passes below the knuckles' reach, it
+  // turns toward the line's point FIST_SPOT ahead, as far as it can.
+  const HAMMER_DOWN = 80;
   function fistAim(c, swing, span) {
     const w = keysAt(span, 0, [0, 0]), at = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 }).at;
+    const h = swing.variant === "hammer" && swing.aim && swing.aim.height > 0 ? swing.aim.height : 0, L = SLASH_LEVEL - h;
     const y0 = SLASH_LEVEL - at[1], z0 = FIST_SPOT - at[2], r2 = y0 * y0 + z0 * z0, k = Math.tan(clamp(pitchOf(swing), -1.2, 1.2));
-    // (SLASH_LEVEL + z k − at.y)² + (z − at.z)² = r², the far root
-    const A = 1 + k * k, B = 2 * (k * (SLASH_LEVEL - at[1]) - at[2]), C = (SLASH_LEVEL - at[1]) ** 2 + at[2] * at[2] - r2;
-    const z = (-B + Math.sqrt(Math.max(0, B * B - 4 * A * C))) / (2 * A), y = SLASH_LEVEL + z * k;
+    // (L + z k − at.y)² + (z − at.z)² = r², the far root
+    const A = 1 + k * k, B = 2 * (k * (L - at[1]) - at[2]), C = (L - at[1]) ** 2 + at[2] * at[2] - r2;
+    // (out of reach, the line passing below it: turned toward the line's
+    // point FIST_SPOT ahead, as low as the turn and the limits allow)
+    const disc = B * B - 4 * A * C, z = disc >= 0 ? (-B + Math.sqrt(disc)) / (2 * A) : FIST_SPOT, y = L + z * k;
     const turn = (Math.atan2(y - at[1], z - at[2]) - Math.atan2(y0, z0)) / DEG;
     return { turn, spot: [0, y, z] };
   }
@@ -1334,6 +1343,7 @@ window.Attack = (() => {
     const c = cache(rig), tw = angles.torso, d = c.joint.torso.dofs;
     const left = !!(swing && swing.hand === "left");
     const base = clamp(tw[0] + FIST_GUARD_TWIST, d[0].lo, d[0].hi);
+    guardLean = tw[1]; // (motion's: the guard's lean)
     let q = FIST_GUARD, weight = 0;
     if (swing && known(swing)) {
       const span = spanOf(swing), ph = staged(phase(swing, t)), a0 = span.a[0], a1 = span.a[1];
@@ -1351,10 +1361,25 @@ window.Attack = (() => {
     } else tw[0] = base;
     const punch = left ? LEFT : ARM, guard = left ? ARM : LEFT;
     putArm(angles, punch, q);
-    putArm(angles, guard, FIST_GUARD);
+    putArm(angles, guard, weight > 0 ? holdGuard(rig, c, angles, guard, base) : FIST_GUARD);
     if (angles[FINGERS]) angles[FINGERS][0] = FIST_CURL;
     if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = FIST_CURL;
     return angles;
+  }
+  // The guarding arm while the waist turns for a punch: its upper arm kept
+  // turned as it is in the guard (the waist at `base`, motion's lean), in
+  // the body's frame, so the guarding fist moves only as far as its
+  // shoulder does (the waist's twist and lean are kept small, FIST_WAIST);
+  // the elbow and wrist as in the guard. Into FG, in the limits.
+  const FG = new Array(6), FG3 = [0, 0, 0];
+  let guardLean = 0;
+  function holdGuard(rig, c, angles, arm, base) {
+    const J = rig.joints[arm[0]], tw = angles.torso;
+    const was = Ik.rotation(c.joint.torso, [base, guardLean, tw[2]]), now = Ik.rotation(c.joint.torso, [tw[0], tw[1], tw[2]]);
+    Ik.dofs(J, Ik.mul(Ik.tmul(now, was), Ik.rotation(J, FIST_GUARD.slice(0, 3))), FG3);
+    for (let k = 0; k < 3; k++) FG[k] = clamp(FG3[k], J.dofs[k].lo, J.dofs[k].hi);
+    for (let k = 3; k < 6; k++) FG[k] = FIST_GUARD[k];
+    return FG;
   }
   function mixQ(a, b, w, out) {
     for (let k = 0; k < 6; k++) out[k] = lerp(a[k], b[k], w);

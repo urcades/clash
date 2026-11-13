@@ -42,10 +42,14 @@
 // The fists (style "fists": the gloves): `check` also measures every fist
 // variant, light (the left fist) and heavy (the right), aimed at pitch
 // -0.4, 0 and 0.4, uncharged and fully charged, through Attack.apply
-// (swing-metrics fistRun / fistFigures). Their keys (attack.js FIST_KEYS,
-// the right arm's; the left arm throws them mirrored) were found by an IK
-// design along each path and refined against the same figures; `check` is
-// what holds them.
+// (swing-metrics fistRun / fistFigures), and the guarding fist in the
+// body's frame. Their keys (attack.js FIST_KEYS, the right arm's; the left
+// arm throws them mirrored) were found by an IK design along each path and
+// refined against the same figures by
+//   node game/client/tools/swing-keys.mjs search fists:<straight|hook|hammer> [iterations]
+// a (1+1)-ES over that path's 36 arm keys (the waist keys stay as
+// committed), scoring the variants that use the path, light and heavy, at
+// pitch -0.4, 0 and 0.4; it prints the rows to paste into FIST_KEYS.
 import fs from "node:fs";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -301,7 +305,47 @@ function checkFists() {
   return ok;
 }
 
-if (cmd === "check") {
+// The fists' search (see the header).
+const FIST_PATH_VARIANTS = { straight: ["jab", "lunging-straight"], hook: ["hook-left"], hammer: ["hammer"] };
+function searchFists(name, iters) {
+  const env = { rig, Rig, Attack, gloves: GLOVES_ROW, defs: FIST_DEFS };
+  const limits = ["torso", "upper-left-arm", "lower-left-arm", "left-hand", "upper-right-arm", "lower-right-arm", "right-hand"].flatMap((k) => rig.joints[k].dofs);
+  const guard = { light: fistRun(env, "light", "jab").samples[0].guard, heavy: fistRun(env, "heavy", "cross").samples[0].guard };
+  const K = I.FIST_KEYS[name], variants = FIST_PATH_VARIANTS[name];
+  const put = (x) => { for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) K[i][k] = x[6 * i + k]; };
+  const score = (x) => {
+    put(x);
+    let c = 0;
+    for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) c += 2 * (hinge(DOFS[k].lo + 3 - x[6 * i + k]) + hinge(x[6 * i + k] - DOFS[k].hi + 3));
+    for (const pitch of [-0.4, 0, 0.4]) for (const kind of ["light", "heavy"]) for (const v of variants) {
+      const run = fistRun(env, kind, v, { pitch }), f = fistFigures(run.swing.variant, run, Attack.fistSpot(rig, run.swing), limits, guard[kind]);
+      const w = pitch === 0 ? 3 : 1;
+      c += w * (200 * hinge(f.near - 0.035) + 5 * f.atLimit + 2 * hinge(f.jump - 9) + 100 * hinge(f.guard - 0.1));
+      if (name === "hammer") c += w * 50 * hinge(0.7 - f.down);
+      else if (name === "hook") c += w * (50 * hinge(0.7 - f.lateral) + 0.5 * hinge(80 - f.turn) + (f.inward ? 0 : 20));
+      else c += w * (200 * hinge(0.915 - f.along) + 100 * hinge(0.38 - f.travel));
+    }
+    return c;
+  };
+  let x = K.flat(), fx = score(x), sigma = Number(process.env.SWING_SIGMA) || 2;
+  console.log(`fists:${name}: score ${fx.toFixed(3)} before`);
+  for (let it = 0; it < iters; it++) {
+    const y = x.map((val) => (Math.random() < 0.3 ? Math.round((val + sigma * gauss()) * 10) / 10 : val));
+    const fy = score(y);
+    // (a candidate no better is not taken once every figure is met: the
+    // keys do not wander)
+    if (fy < fx || (fy === fx && fx > 0)) { x = y; fx = fy; sigma = Math.min(10, sigma * 1.1); } else sigma = Math.max(0.1, sigma * 0.985);
+  }
+  put(x);
+  console.log(`fists:${name}: score ${fx.toFixed(3)} after`);
+  console.log(`\n    ${JSON.stringify(name)}: [\n${K.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
+}
+
+if (cmd === "search" && /^fists:/.test(variant || "")) {
+  const name = variant.slice(6);
+  if (!FIST_PATH_VARIANTS[name]) { console.log(`fists paths: ${Object.keys(FIST_PATH_VARIANTS).join(", ")}`); process.exit(2); }
+  searchFists(name, Number(itersArg || 2000));
+} else if (cmd === "check") {
   let ok = checkFists();
   for (const v of VARIANTS) {
     const { cost, figures, parts } = score(v, flatOf(v), true);
@@ -321,6 +365,6 @@ if (cmd === "check") {
   console.log(`\n    ${name}: [\n${d.keys.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
   console.log(`    ${name}: [${d.waist.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else {
-  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json]`);
+  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations]`);
   process.exit(2);
 }

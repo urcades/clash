@@ -76,15 +76,21 @@ window.Rack = (() => {
   }
 
   // Where a weapon the player gives up with no home falls from (world):
-  // AHEAD in front of its feet (`pos`, facing `yaw`), or BEHIND it when that
-  // spot ahead is within WALL_KEEP of a wall (at the rack: not into the
-  // wall, nor nearer than the rack's places).
-  const AHEAD = 0.35, BEHIND = 0.8, WALL_KEEP = 0.6, WALL = 12;
+  // AHEAD in front of its feet (`pos`, facing `yaw`) when that is at least
+  // WALL_KEEP from every wall; else the first of BEHIND it, to its left, to
+  // its right and ahead whose spot is at least CLEAR from every wall (at
+  // the rack: not into the wall, nor nearer than the rack's places; in a
+  // corner: not into the wall behind either); else ahead.
+  const AHEAD = 0.35, BEHIND = 0.8, WALL_KEEP = 0.6, CLEAR = 0.5, WALL = 12;
   function dropAt(pos, yaw) {
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
-    const ahead = [pos[0] + fx * AHEAD, pos[1], pos[2] + fz * AHEAD];
-    if (Math.max(Math.abs(ahead[0]), Math.abs(ahead[2])) <= WALL - WALL_KEEP) return ahead;
-    return [pos[0] - fx * BEHIND, pos[1], pos[2] - fz * BEHIND];
+    const at = (dx, dz) => [pos[0] + dx, pos[1], pos[2] + dz];
+    const room = (p) => WALL - Math.max(Math.abs(p[0]), Math.abs(p[2]));
+    const ahead = at(fx * AHEAD, fz * AHEAD);
+    if (room(ahead) >= WALL_KEEP) return ahead;
+    // (then to either side)
+    const tries = [at(-fx * BEHIND, -fz * BEHIND), at(fz * BEHIND, -fx * BEHIND), at(-fz * BEHIND, fx * BEHIND), ahead];
+    return tries.find((p) => room(p) >= CLEAR) || ahead;
   }
 
   // What the swap's key is (the target's identity: "rack:<place>" or

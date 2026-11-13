@@ -334,6 +334,13 @@ test("a_weapon_put_down_at_the_rack_falls_behind_and_is_not_offered_back", () =>
   // at the rack (facing the wall): behind the player, away from the wall
   const at = Rack.dropAt([0.3, 0, -11.5], 0);
   assert.ok(Math.abs(at[2] - (-11.5 + 0.8)) < 1e-9 && Math.abs(at[0] - 0.3) < 1e-9, `${at}`);
+  // in a corner (the wall behind too): to a side clear of every wall
+  const corner = Rack.dropAt([11.5, 0, -11.5], 0);
+  assert.ok(12 - Math.max(Math.abs(corner[0]), Math.abs(corner[2])) >= 0.5, `${corner}`);
+  for (const yaw of [0, 1, 2, 3, 4, 5, 6]) {
+    const p = Rack.dropAt([-11.55, 0, 11.55], yaw);
+    assert.ok(12 - Math.max(Math.abs(p[0]), Math.abs(p[2])) >= 0.35, `corner, yaw ${yaw}: ${p}`);
+  }
   // in the open: just ahead, as before
   const open = Rack.dropAt([0, 0, 0], 0);
   assert.ok(Math.abs(open[2] + 0.35) < 1e-9);

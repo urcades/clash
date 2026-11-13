@@ -8,8 +8,8 @@ import fs from "node:fs";
 import { load } from "./load.mjs";
 import { fistRun, fistFigures, fistMisses, FIST_LIMITS, FIST_STRAIGHTS } from "../tools/swing-metrics.mjs";
 
-load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js"]);
-const { Rig, Attack, Voxels, Weapons } = window;
+load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js", "paint.js"]);
+const { Rig, Attack, Voxels, Weapons, Paint } = window;
 
 const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
 const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);
@@ -43,7 +43,6 @@ test("the_fists_check_passes_for_both_arms", () => {
     const f = fistFigures(run.swing.variant, run, Attack.fistSpot(rig, run.swing), LIMITS, guardOf(kind));
     const m = fistMisses(f);
     if (m.length) lines.push(`${kind} ${run.swing.variant} pitch ${pitch} charge ${charge}: ${m.join("; ")}`);
-    if (pitch === 0 && charge === 0) console.log(`# ${kind} ${run.swing.variant}: near ${f.near.toFixed(3)} m, travel ${f.travel.toFixed(2)} m, along ${(100 * f.along).toFixed(1)}%, turn ${f.turn.toFixed(0)}°, sideways ${(100 * f.lateral).toFixed(0)}%, down ${(100 * f.down).toFixed(0)}%, joint step ${f.jump.toFixed(1)}°`);
   }
   assert.deepEqual(lines, []);
 });
@@ -53,14 +52,17 @@ test("every_input_gives_a_fist_variant", () => {
   assert.equal(v({}), "jab");
   assert.equal(v({ fwd: 1 }), "straight");
   assert.equal(v({ fwd: -1 }), "jab");
-  assert.equal(v({ side: 1 }), "hook-right");
-  assert.equal(v({ side: -1 }), "hook-left");
+  // strafing either way: a hook, the kind's fist's (named by the fist)
+  assert.equal(swingOf("light", v({ side: 1 })).variant, "hook-left");
+  assert.equal(swingOf("light", v({ side: -1 })).variant, "hook-left");
+  assert.equal(swingOf("heavy", v({ side: 1 })).variant, "hook-right");
+  assert.equal(swingOf("heavy", v({ side: -1 })).variant, "hook-right");
   assert.equal(v({ ground: false }), "hammer");
   assert.equal(v({ boost: 50 }), "lunging-straight");
   // a heavy jab is a cross, a light cross a jab
   assert.equal(swingOf("heavy", "jab").variant, "cross");
   assert.equal(swingOf("light", "cross").variant, "jab");
-  assert.equal(swingOf("light", "hook-left").variant, "hook-left");
+  assert.equal(swingOf("light", "hook-right").variant, "hook-left", "a light hook is the left fist's");
 });
 
 test("light_is_the_left_fist_and_heavy_the_right", () => {
@@ -69,9 +71,10 @@ test("light_is_the_left_fist_and_heavy_the_right", () => {
   for (const [kind, moving, still] of [["light", "upper-left-arm", "upper-right-arm"], ["heavy", "upper-right-arm", "upper-left-arm"]]) {
     for (const v of VARIANTS) {
       const s = swingOf(kind, v), mid = s.windup + s.active / 2;
-      const guard = posedAt(null, 0).a, hit = posedAt(s, mid).a;
+      const guard = posedAt(null, 0).a, hit = posedAt(s, mid).a, low = still.replace("upper", "lower");
       assert.notDeepEqual(Array.from(hit[moving]), Array.from(guard[moving]), `${kind} ${v}: ${moving} punches`);
-      assert.deepEqual(Array.from(hit[still]), Array.from(guard[still]), `${kind} ${v}: ${still} keeps its guard`);
+      // the guarding arm's elbow as in the guard (its shoulder turned against the waist's twist)
+      assert.deepEqual(Array.from(hit[low]), Array.from(guard[low]), `${kind} ${v}: ${low} keeps its guard`);
     }
   }
   // the left arm's punch is the right arm's mirrored: light and heavy share
@@ -117,14 +120,16 @@ test("hooks_come_round_and_straights_go_straight", () => {
       }
     }
   }
-  // the hooks travel the way they are named (x: the body's left)
-  const way = (kind, v) => {
-    const act = fistRun(ENV, kind, v).samples.filter((x) => x.stage === "active");
-    return act[act.length - 1].knuckles[0] - act[0].knuckles[0];
-  };
+  // a hook sweeps inward across the body from its fist's own side (x: the
+  // body's left): the left fist's from +x toward and past the centre
+  // plane, the right's from −x; at the spot it travels that way
+  const run = (kind) => fistRun(ENV, kind, "hook-left").samples.filter((x) => x.stage === "active");
+  const L = run("light"), R = run("heavy");
+  assert.ok(L[0].knuckles[0] > 0.15 && L[L.length - 1].knuckles[0] < 0, `left hook: x ${L[0].knuckles[0].toFixed(2)} → ${L[L.length - 1].knuckles[0].toFixed(2)}`);
+  assert.ok(R[0].knuckles[0] < -0.15 && R[R.length - 1].knuckles[0] > 0, `right hook: x ${R[0].knuckles[0].toFixed(2)} → ${R[R.length - 1].knuckles[0].toFixed(2)}`);
   for (const kind of ["light", "heavy"]) {
-    assert.ok(way(kind, "hook-left") > 0.2, `${kind} hook-left travels left`);
-    assert.ok(way(kind, "hook-right") < -0.2, `${kind} hook-right travels right`);
+    const r = fistRun(ENV, kind, "hook-left"), f = fistFigures(r.swing.variant, r, Attack.fistSpot(rig, r.swing), LIMITS, guardOf(kind));
+    assert.ok(f.inward, `${kind} hook arrives sweeping inward`);
   }
 });
 
@@ -172,12 +177,15 @@ test("a_hand_that_cannot_grasp_does_not_punch", () => {
 });
 
 test("the_other_arm_keeps_its_guard_through_a_punch", () => {
-  for (const kind of ["light", "heavy"]) for (const v of VARIANTS) for (const charge of [0, 1]) {
-    const run = fistRun(ENV, kind, v, { charge });
+  // in the body's frame: the guarding fist within FIST_LIMITS.guard (0.12 m)
+  // of where it is in the guard, through every punch, aimed high and low
+  assert.equal(FIST_LIMITS.guard, 0.12);
+  for (const kind of ["light", "heavy"]) for (const v of VARIANTS) for (const charge of [0, 1]) for (const pitch of [-0.4, 0, 0.4]) {
+    const run = fistRun(ENV, kind, v, { charge, pitch });
     const g = guardOf(kind);
     let worst = 0;
     for (const x of run.samples) worst = Math.max(worst, Math.hypot(...x.guard.map((c, k) => c - g[k])));
-    assert.ok(worst <= FIST_LIMITS.guard, `${kind} ${v}: the other fist ${worst.toFixed(3)} m off its guard`);
+    assert.ok(worst <= FIST_LIMITS.guard, `${kind} ${v} pitch ${pitch}: the other fist ${worst.toFixed(3)} m off its guard`);
   }
   // and it comes back to the guard after the punch
   const s = swingOf("heavy", "hook-left"), after = posedAt(s, s.windup + s.active + s.recover + 1).a, guard = posedAt(null, 0).a;
@@ -211,4 +219,59 @@ test("gloves_darken_the_wearers_hands", () => {
   assert.notDeepEqual(colour(worn, HAND, 3), glove, "a bruise still shows on top");
   assert.deepEqual(colour(worn, ARM, 0), colour(plain, ARM, 0), "the forearm is bare");
   assert.deepEqual(Voxels.exposed(set, null, null, null).colors, plain.colors, "none worn: as before");
+});
+
+test("a_hammer_from_a_jump_comes_down_on_the_head", () => {
+  // thrown with the feet `h` above the floor, aimed (at the world height a
+  // standing aim gives) at the face of a standing clone just ahead: the
+  // knuckles pass within 0.08 m of it wherever the arm can reach it
+  const FACE = [0, 1.6, 0.6], pitch = Math.atan2(FACE[1] - 1.3, FACE[2]);
+  const reached = [];
+  for (const h of [0.2, 0.6, 1.0]) for (const kind of ["light", "heavy"]) {
+    const run = fistRun(ENV, kind, "hammer", { pitch, height: h }), spot = [FACE[0], FACE[1] - h, FACE[2]];
+    const act = run.samples.filter((x) => x.stage === "active");
+    let near = Infinity, reach = 0;
+    // (how far the knuckles get from the shoulder: the arm's reach)
+    const { bones } = posedAt(run.swing, run.swing.windup + run.swing.active / 2);
+    const sh = origin(bones, ix(kind === "light" ? "upper-left-arm" : "upper-right-arm"));
+    for (const x of act) {
+      near = Math.min(near, Math.hypot(...x.knuckles.map((v, k) => v - spot[k])));
+      reach = Math.max(reach, Math.hypot(...x.knuckles.map((v, k) => v - sh[k])));
+    }
+    const reachable = Math.hypot(...spot.map((v, k) => v - sh[k])) <= reach;
+    if (reachable) {
+      assert.ok(near <= 0.08, `from ${h} m (${kind}): ${near.toFixed(3)} m from the face`);
+      reached.push(h);
+    } else {
+      // out of reach: it still comes down toward it, as low as it can
+      assert.ok(act[act.length - 1].knuckles[1] < act[0].knuckles[1] - 0.2, `from ${h} m (${kind}) it still comes down`);
+    }
+  }
+  assert.ok(reached.includes(0.2), "it connects from a low jump");
+});
+
+test("stains_wait_for_their_strikes_reply", () => {
+  const q = Paint.stainQueue();
+  // a reply in time: nothing painted until it says something was removed
+  assert.deepEqual(Paint.stainKeep(q, 1, ["a", "b"]), []);
+  assert.deepEqual(Paint.stainReply(q, 1, 4).sort(), ["a", "b"]);
+  assert.deepEqual(Paint.stainKeep(q, 1, ["c"]), ["c"], "after it, contact paints at once");
+  // a bruise only: never painted
+  Paint.stainKeep(q, 2, ["d"]);
+  assert.deepEqual(Paint.stainReply(q, 2, 0), []);
+  assert.deepEqual(Paint.stainKeep(q, 2, ["e"]), []);
+  // a late reply (its cut long over) still paints
+  Paint.stainKeep(q, 3, ["f"]);
+  Paint.stainKeep(q, 4, ["g"]); // a second strike before the first's reply
+  assert.deepEqual(Paint.stainReply(q, 4, 2), ["g"]);
+  assert.deepEqual(Paint.stainReply(q, 3, 1), ["f"]);
+  // refused: forgotten
+  Paint.stainKeep(q, 5, ["h"]);
+  Paint.stainRefused(q, 5);
+  assert.deepEqual(Paint.stainReply(q, 5, 3), []);
+  // bounded: the last STAIN_STRIKES strikes
+  for (let id = 10; id < 30; id++) Paint.stainKeep(q, id, [`k${id}`]);
+  assert.ok(q.size <= Paint.STAIN_STRIKES);
+  assert.deepEqual(Paint.stainReply(q, 29, 1), ["k29"]);
+  assert.deepEqual(Paint.stainReply(q, 10, 1), [], "the oldest was dropped");
 });

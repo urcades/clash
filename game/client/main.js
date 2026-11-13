@@ -269,7 +269,12 @@
   // A strike's hinges as they hung when it was sent, kept for the pieces
   // it freed ({ hinges (Rig.snapshot), ids (piece ids not yet carried) },
   // or null).
-  let carrySnap = null;
+  // By strike id, the last few strikes' hinges (Rig.snapshot, taken when
+  // sent); by piece id, those its strike freed it with, until it is carried.
+  const hingeSnaps = new Map(), carryFor = new Map(), SNAPS = 8;
+  const keepLast = (map, key, value) => { map.set(key, value); while (map.size > SNAPS) map.delete(map.keys().next().value); };
+  // The held weapon's stains waiting for their strike's reply (Paint.stainKeep).
+  const stains = Paint.stainQueue();
   const cloneBreak = Rig.breakage();
   // The weapon whose model each weapon body (the hands' and the items')
   // has uploaded: body id → weapon id.
@@ -451,17 +456,19 @@
       }
     },
     struck(msg) {
-      const c = cutFor(Cut.answered(replies));
+      const sid = Cut.answered(replies), c = cutFor(sid);
+      // (its stains and the hinges its pieces leave from, even after its cut)
+      const keys = Paint.stainReply(stains, sid, msg.removed);
+      if (keys.length) Paint.paintBlade(paint, keys);
+      const snap = hingeSnaps.get(sid);
+      hingeSnaps.delete(sid);
+      if (snap && snap.length) for (const id of msg.pieces) keepLast(carryFor, id, snap);
       if (!c) {
         // its cut is over: what it freed goes now
         for (const id of msg.pieces) Pieces.release(pieces, id);
         return;
       }
       c.pending = false;
-      c.removed = msg.removed;
-      if (c.hinges && c.hinges.length && msg.pieces.length) carrySnap = { hinges: c.hinges, ids: new Set(msg.pieces) };
-      if (msg.removed > 0) stain(c);
-      else if (c.stains) c.stains.clear();
       Cut.free(c.q, msg.pieces);
       const now = performance.now();
       c.replyAt = now; // the cut can finish soon after (Cut.finishAt)
@@ -508,8 +515,9 @@
       const how = Rack.errorKind(msg.message);
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^swap:/.test(msg.message)) return;
-      const c = cutFor(Cut.refused(replies, msg.message));
-      if (c) { c.pending = false; c.removed = 0; if (c.stains) c.stains.clear(); }
+      const rid = Cut.refused(replies, msg.message), c = cutFor(rid);
+      if (rid !== null) { Paint.stainRefused(stains, rid); hingeSnaps.delete(rid); }
+      if (c) c.pending = false;
       if (how === "hidden") return;
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);
@@ -740,7 +748,7 @@
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
     // (the fists punch with the kind's fist, which must grasp)
     if (!held || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
-    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch }, charging), held.row);
+    const s = Attack.wield(Attack.start(held.def, kind, currentVariant(), now, { pitch: input.pitch, height: player.p[1] }, charging), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
     return s;
@@ -772,7 +780,7 @@
   // sent, nothing is held).
   function stepSwing(now) {
     const out = Attack.step({ swing, early }, {
-      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind),
+      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: player.p[1],
       cancel: Input.takeCancel(input), pitch: input.pitch,
     }, now, (kind) => makeSwing(kind, now));
     swing = out.swing;
@@ -929,10 +937,10 @@
 
   // The stretch of the weapon inside the bodies the strike named, painted
   // on the voxels of its model (weapon id `weaponId`, row `weapon`) in that
-  // stretch along it (the sword's: its blade voxels, x −1 and 0): kept on
-  // the cut (`c.stains`) until the strike's reply, and painted only if it
-  // removed something (a blow that only bruises leaves the weapon clean;
-  // a refused strike paints nothing).
+  // stretch along it (the sword's: its blade voxels, x −1 and 0): kept by
+  // strike id until the strike's reply, and painted only if it removed
+  // something (Paint.stainKeep: a blow that only bruises leaves the weapon
+  // clean; a refused strike paints nothing; a late reply still paints).
   function paintBlade(c, blade, weaponId, weapon, reach) {
     const model = models.get(weaponId);
     if (!model) return;
@@ -944,15 +952,8 @@
     }
     if (t1 < 0) return;
     const keys = Weapons.stretch(model.cells, weapon, voxelMm || 25, t0, t1).map((v) => Paint.key(v.part, v.x, v.y, v.z));
-    if (!c.stains) c.stains = new Set();
-    for (const k of keys) c.stains.add(k);
-    if (c.removed > 0) stain(c);
-  }
-  // The stains a cut kept, painted on the weapon in the hand (its reply
-  // said something was removed).
-  function stain(c) {
-    if (c.stains && c.stains.size) Paint.paintBlade(paint, Array.from(c.stains));
-    if (c.stains) c.stains.clear();
+    const now = Paint.stainKeep(stains, c.swing.id, keys);
+    if (now.length) Paint.paintBlade(paint, now);
   }
 
   // Places a cuttable body with `bones` (Cut.place) and finds its bounding
@@ -1003,7 +1004,7 @@
       return;
     }
     cut.targets = new Set(targets.map((t) => t.body));
-    cut.hinges = Rig.snapshot(cloneBreak.hinges); // (where its pieces leave from, if a limb hangs)
+    if (cloneBreak.hinges.length) keepLast(hingeSnaps, swing.id, Rig.snapshot(cloneBreak.hinges)); // (where its pieces leave from)
     cut.pending = !!net && net.send(line);
     if (cut.pending) Cut.sent(replies, swing.id);
   }
@@ -1020,14 +1021,20 @@
       const samples = Attack.path(rig, playerPose, posed.angles, swing.row, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
       return { samples, weapon: swing.row };
     }
-    const held = Weapons.swingFor(arms, holds, PLAYER, "light");
-    if (!held || !Attack.canSwing(held.row, "light", { left: leftGrasp, right: rightGrasp })) return null;
+    // (the light attack's, or the heavy one's when only it can be made:
+    // the fists' right cross with the left hand lost)
+    const grasp = { left: leftGrasp, right: rightGrasp };
+    let kind = "light", held = Weapons.swingFor(arms, holds, PLAYER, kind);
+    if (held && !Attack.canSwing(held.row, kind, grasp)) { kind = "heavy"; held = Weapons.swingFor(arms, holds, PLAYER, kind); }
+    if (!held || !Attack.canSwing(held.row, kind, grasp)) return null;
     if (!aimSwing || aimSwing.def !== held.def) {
-      aimSwing = Attack.wield(Attack.start(held.def, "light", "slash", now, { pitch: 0 }), held.row);
+      aimSwing = Attack.wield(Attack.start(held.def, kind, "slash", now, { pitch: 0 }), held.row);
       aimSwing.def = held.def;
     }
     aimSwing.variant = currentVariant();
+    if (held.row && Weapons.style(held.row) === "fists") Attack.wield(aimSwing, held.row); // (the kind's own fist and variant name)
     aimSwing.aim.pitch = input.pitch;
+    aimSwing.aim.height = player.p[1];
     return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row };
   }
 
@@ -1263,7 +1270,8 @@
     Object.assign(holdE, back.hold);
     swapError = back.error;
     swapTarget = null;
-    carrySnap = null;
+    hingeSnaps.clear();
+    carryFor.clear();
     rewear();
     breaks = []; // and every break (its frame follows)
     breaksHeld = null;
@@ -1499,10 +1507,9 @@
             // (the hinges as they hung when its strike was sent, kept until
             // its pieces are carried; else those of the last two rebuilds)
             let hs;
-            if (carrySnap && carrySnap.ids.has(piece.id)) {
-              hs = carrySnap.hinges;
-              carrySnap.ids.delete(piece.id);
-              if (!carrySnap.ids.size) carrySnap = null;
+            if (carryFor.has(piece.id)) {
+              hs = carryFor.get(piece.id);
+              carryFor.delete(piece.id);
             } else {
               const now = cloneBreak.hinges, was = (cloneBreak.was || []).filter((h) => !now.some((c) => c.key === h.key));
               hs = was.concat(now);

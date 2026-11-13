@@ -431,6 +431,44 @@ window.Paint = (() => {
     if (back) for (const [k, level] of back) setBody(state, BLADE, k, level, 0, false);
   }
 
+  // A weapon's stains wait for their strike's reply: a queue (Map strike id
+  // → { keys (a Set of the held weapon's voxel keys in contact), removed
+  // (the reply's count; undefined until it comes) }) of the last
+  // STAIN_STRIKES strikes. `stainKeep` adds a contact frame's keys and
+  // returns those to paint now (its reply has come and removed something);
+  // `stainReply` takes the reply and returns the keys to paint (none, and
+  // the strike forgotten, when it removed nothing); `stainRefused` forgets a
+  // refused strike. A late reply still paints (its cut may be over).
+  const STAIN_STRIKES = 8;
+  const stainQueue = () => new Map();
+  function stainKeep(q, id, keys) {
+    let e = q.get(id);
+    if (!e) {
+      q.set(id, (e = { keys: new Set(), removed: undefined }));
+      while (q.size > STAIN_STRIKES) q.delete(q.keys().next().value);
+    }
+    if (e.removed === 0) return [];
+    for (const k of keys) e.keys.add(k);
+    return e.removed > 0 ? takeKeys(e) : [];
+  }
+  function stainReply(q, id, removed) {
+    const e = q.get(id);
+    if (!(removed > 0)) { q.delete(id); return []; }
+    if (!e) {
+      q.set(id, { keys: new Set(), removed });
+      while (q.size > STAIN_STRIKES) q.delete(q.keys().next().value);
+      return [];
+    }
+    e.removed = removed;
+    return takeKeys(e);
+  }
+  const stainRefused = (q, id) => { q.delete(id); };
+  function takeKeys(e) {
+    const out = Array.from(e.keys);
+    e.keys.clear();
+    return out;
+  }
+
   // Puts weapon `weapon`'s kept paint on body `body` (a weapon drawn on the
   // rack or the floor), replacing what it had; never sent.
   function wearWeapon(state, body, weapon) {
@@ -535,7 +573,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, wearWeapon, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
   };
 })();
