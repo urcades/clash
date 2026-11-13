@@ -1518,6 +1518,18 @@ window.Attack = (() => {
     return out;
   }
 
+  // The gloves' matrices (Float32Array(32): the left hand's bone matrix,
+  // then the right's, from bone matrices `bones`), which draw the pair of
+  // boxing gloves (Weapons.gloves: the left on part 0, the right on part 1)
+  // on the hands: each glove is laid out in its hand's own frame.
+  function gloveMatrices(rig, bones, out) {
+    out = out || new Float32Array(32);
+    const c = cache(rig);
+    out.set(bones.subarray(16 * c.leftHand, 16 * c.leftHand + 16), 0);
+    out.set(bones.subarray(16 * c.hand, 16 * c.hand + 16), 16);
+    return out;
+  }
+
   // ---- the left hand on a two-handed weapon ----
   // The forward hand: the left palm on the shaft FORWARD_HAND toward the
   // tip from the right hand's grip (the right hand is the rear hand, at the
@@ -1717,5 +1729,5 @@ window.Attack = (() => {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, SPEAR_KEYS, SPEAR_WAIST, SPEAR_DRAW, SPEAR_STAGES, PALM, PALM_L, GRIP,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
-  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, _internals };
+  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
 })();

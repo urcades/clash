@@ -10,7 +10,8 @@
 // What hangs where is the server's `rack` frame (Net: a map place → { item,
 // weapon } or null). Each weapon is drawn with its hand model (Weapons.model)
 // hanging vertically, point or head down from just under the bar; the spear
-// stands upright on its butt; the gloves (no model) as a small dark pair.
+// stands upright on its butt; the gloves as a pair of boxing gloves
+// (Weapons.glove) hanging cuff up, side by side.
 // The bar and pegs are a darker shade of the wall.
 //
 // A swap: facing a filled place within REACH (or standing within ITEM_REACH
@@ -26,7 +27,7 @@ window.Rack = (() => {
   const HOLD_S = 0.5;
   // body ids: the bar, then one per place (110–119 are the rack's)
   const BAR = 110, FIRST = 111;
-  const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54], GLOVE_RGB = [70, 48, 34];
+  const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
 
   // Each place: { place, pos (world, metres: where the weapon hangs from),
   // yaw (the way it faces) }.
@@ -201,15 +202,19 @@ window.Rack = (() => {
     return out;
   }
 
-  // The gloves as they hang on the rack: two small dark blocks.
+  // The gloves as they hang on the rack: the two boxing gloves the hands
+  // wear (Weapons.glove), knuckles down, their cuffs just under the bar,
+  // side by side a little apart, the palms facing out.
   function gloves(voxelMm) {
-    const m = voxelMm / 1000, cells = [];
-    const w = Math.max(2, Math.round(0.08 / m)), h = Math.max(3, Math.round(0.11 / m)), gap = Math.max(1, Math.round(0.02 / m));
-    for (const side of [-1, 1]) {
-      const x0 = side < 0 ? -gap - w : gap;
-      for (let x = x0; x < x0 + w; x++) for (let y = -h; y < 0; y++) for (let z = 0; z < 2; z++) cells.push({ part: 0, x, y, z, rgb: GLOVE_RGB });
+    const out = [], gap = Math.max(1, Math.round(0.01 / (voxelMm / 1000)));
+    for (const side of ["left", "right"]) {
+      const g = window.Weapons.glove(voxelMm, side);
+      let top = -Infinity, lo = Infinity, hi = -Infinity;
+      for (const c of g) { top = Math.max(top, c.y); lo = Math.min(lo, c.x); hi = Math.max(hi, c.x); }
+      const dx = side === "left" ? -gap - hi : gap - lo;
+      for (const c of g) out.push({ part: 0, x: c.x + dx, y: c.y - top - 1, z: c.z, rgb: c.rgb });
     }
-    return cells;
+    return out;
   }
 
   // The world matrix (column-major) of a weapon model hanging at `place`:

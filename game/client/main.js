@@ -109,7 +109,9 @@
   const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
-  const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101;
+  // PLAYER_GLOVES and CLONE_GLOVES: the boxing gloves drawn on a wearer's
+  // hands (Weapons.gloves), client-made voxel bodies too
+  const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103;
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
@@ -236,19 +238,22 @@
   let swapTarget = null, swapError = null;
   const holdE = Rack.holdState();
   let bladeWeapon = null; // the weapon type whose paint body 100 carries now (Paint.swapBlade)
-  // Gloves worn: the wearer's hand and finger skin drawn a dark brown
-  // (browser only; the base colour, so bruises and paint show on top), by
-  // body id → whether its last rebuild wore them.
-  const GLOVE_WEAR = { rgb: [62, 42, 30], mix: 0.8 };
-  const gloved = new Map();
+  // Gloves worn: a boxing glove drawn on each of the wearer's hands
+  // (Weapons.gloves, placed by Attack.gloveMatrices), its own hands and
+  // fingers not drawn (Camera.hidden); browser only.
   const wears = (id) => {
     const held = Weapons.held(holds, id), row = held && arms.weapons[held.weapon];
     return !!row && Weapons.style(row) === "fists";
   };
-  function wearOf(id) {
-    if (!wears(id) || !anatomyParts) return null;
-    const parts = new Set(["left-hand", "left-fingers", "right-hand", "right-fingers"].map((p) => anatomyParts.findIndex((a) => a.id === p)).filter((i) => i >= 0));
-    return { ...GLOVE_WEAR, parts };
+  const playerGloveBones = new Float32Array(32), cloneGloveBones = new Float32Array(32), gloveRest = new Float32Array(6);
+  // the parts a body is drawn without: by [first person][gloves] (Camera.hidden)
+  let hides = [[NO_HIDE, NO_HIDE], [NO_HIDE, NO_HIDE]];
+  const hideOf = (firstPerson, gloves) => hides[firstPerson ? 1 : 0][gloves ? 1 : 0];
+  // A wearer's gloves, drawn on its hands (`bones` its bone matrices, `out`
+  // the pair's matrices) as body `id`.
+  function drawGloves(bodies, id, bones, out) {
+    if (!rackModels || !showRackModel(id, "gloves", rackModels.pair)) return;
+    bodies.push({ id, bones: Attack.gloveMatrices(rig, bones, out), rest: gloveRest, hide: NO_HIDE });
   }
   // Who holds what (the server's `holds`: "body:hand" → { item, weapon };
   // null until it says). The clone's weapon is drawn, and its arm carries
@@ -314,7 +319,7 @@
 
   // The rig and its skinning description wait for both `scale` and
   // `anatomy` (the knees snap to voxel layers).
-  let rig = null, skin = null, rest = null, head = -1, firstPersonHide = new Set();
+  let rig = null, skin = null, rest = null, head = -1;
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
@@ -343,7 +348,8 @@
     cloneSkin = cloneRest = null;
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
-    firstPersonHide = Camera.hidden(rig.parts.map((p) => p.id), { firstPerson: true });
+    const ids = rig.parts.map((p) => p.id);
+    hides = [false, true].map((firstPerson) => [false, true].map((gloves) => Camera.hidden(ids, { firstPerson, gloves })));
     try {
       origins = Voxels.origins(anatomyParts, voxelMm);
     } catch (e) {
@@ -685,7 +691,7 @@
       for (const v of cells) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
       return set;
     };
-    rackModels = { bar: setOf(Rack.bar(voxelMm)), gloves: setOf(Rack.gloves(voxelMm)) };
+    rackModels = { bar: setOf(Rack.bar(voxelMm)), gloves: setOf(Rack.gloves(voxelMm)), pair: setOf(Weapons.gloves(voxelMm)) };
     Rack.barMatrix(voxelMm, rackBarAt);
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       try {
@@ -1350,11 +1356,6 @@
     if (modelsDirty) buildModels();
 
     sweepSets(now);
-    // gloves put on or taken off: the wearer's hands drawn again
-    for (const id of [PLAYER, CLONE]) {
-      const set = sets.get(id);
-      if (set && !set.dirty && gloved.has(id) && gloved.get(id) !== wears(id)) set.dirty = true;
-    }
     if (origins !== undefined) {
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
@@ -1363,8 +1364,7 @@
           const hs = id === CLONE && skin ? Rig.hinges(rig, cloneBreak.list, set.voxels.values(), voxelMm || 25, cloneBreak.hinges) : null;
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
-          const exposed = Voxels.exposed(set, origins, bodySkin, wearOf(id));
-          gloved.set(id, wears(id));
+          const exposed = Voxels.exposed(set, origins, bodySkin);
           if (hs) {
             // (the hinges before: a piece just cut from a hanging limb leaves from where it hung)
             if (hs !== cloneBreak.hinges) cloneBreak.was = cloneBreak.hinges;
@@ -1416,11 +1416,13 @@
       // down over the feet looking down (Camera).
       if (!input.third) {
         eye[1] += Motion.eyeBob(playerPose);
-        eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT);
+        eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
-        bodies.push({ id: PLAYER, bones, rest, hide: input.third ? NO_HIDE : firstPersonHide });
+        const gloves = wears(PLAYER);
+        bodies.push({ id: PLAYER, bones, rest, hide: hideOf(!input.third, gloves) });
+        if (gloves) drawGloves(bodies, PLAYER_GLOVES, bones, playerGloveBones);
         // the held weapon in the right hand, in both views; another weapon
         // in the hand takes the old one's stains with it
         const held = Weapons.held(holds, PLAYER), weapon = held && arms.weapons[held.weapon];
@@ -1506,7 +1508,9 @@
           placeBody(cv, cloneBones); // where the cut and the preview find it
           if (cv.placed) cloneTop = cv.top - clonePose.pos[1];
         }
-        bodies.push({ id: CLONE, bones: cloneBones, rest: cloneRest || rest, hide: new Set() });
+        const gloves = wears(CLONE);
+        bodies.push({ id: CLONE, bones: cloneBones, rest: cloneRest || rest, hide: hideOf(false, gloves) });
+        if (gloves) drawGloves(bodies, CLONE_GLOVES, cloneBones, cloneGloveBones);
         // its weapon in its right hand, drawn while the server says it holds
         // it (where the one it held last would be: where a dropped one starts)
         const held = Weapons.held(holds, CLONE);

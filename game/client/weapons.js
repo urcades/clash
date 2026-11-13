@@ -22,8 +22,19 @@
 //   that zone, as wide either side of the centre line as the zone's half
 //   thickness: flanged (the mace), or a ball with one-voxel spikes when the
 //   zone has spikes (the morning star);
-// - a soft zone (the gloves): no model, they are the hands themselves;
+// - a soft zone (the gloves): no model in the hand's grip; they are drawn
+//   on the hands instead (`glove`: a boxing glove on each);
 // - anything else: a plain steel bar the weapon's length.
+//
+// The gloves (`glove`, `gloves`): a large rounded boxing glove for each
+// hand, a ball of leather centred on the fist (GLOVE_*: slightly longer
+// along the forearm than across, flattened a little on the knuckle face)
+// with a short cream cuff round the wrist, laid out in the hand bone's own
+// frame (metres: the wrist at the origin, the knuckles toward −y, the
+// curled fingers toward +z; a cell's centre is its index × the voxel), so
+// the hand's bone matrix draws it on the hand. It encloses the fist's
+// strike segment (the wrist to `length_mm`, 110, along −y): what is drawn
+// is what hits. The left hand's frame is the right's mirrored in x.
 window.Weapons = (() => {
   const RIGHT = 1;
   // colours by shape (`colours`); the sword's are Attack.sword's own
@@ -38,6 +49,37 @@ window.Weapons = (() => {
     bar: { bar: STEEL },
     none: {},
   };
+
+  // The boxing glove (see the header), metres in the right hand's frame:
+  // the ball's centre and half-axes (x across the knuckles, y along the
+  // forearm, z through the palm), the knuckle face's flat (how far below
+  // the centre), and the cuff (an upright ellipse round the wrist from
+  // just inside the ball to above the wrist). Saddle-brown leather: an
+  // orange-brown with real green in it, a different hue from blood paint
+  // (crimson, Paint's [107, 8, 10]), sores (dark red) and bruises
+  // (blue-purple), and lighter than both; the cuff cream.
+  const GLOVE_CENTRE = [-0.02, -0.068, 0.028], GLOVE_HALF = [0.074, 0.084, 0.078], GLOVE_FLAT = 0.064;
+  const GLOVE_CUFF = { centre: [-0.02, 0.006] /* x, z */, half: [0.052, 0.05], from: -0.03, to: 0.05 };
+  const GLOVE_RGB = [158, 98, 46], CUFF_RGB = [222, 208, 176];
+  // The glove's voxels for `side` ("left" or "right"), at voxels of
+  // `voxelMm`: [{ part, x, y, z, rgb }] (`part` 0, or as given).
+  function glove(voxelMm, side = "right", part = 0) {
+    const v = voxelMm / 1000, out = [], m = side === "left" ? -1 : 1;
+    const [cx, cy, cz] = GLOVE_CENTRE, [hx, hy, hz] = GLOVE_HALF, k = GLOVE_CUFF;
+    const lo = (a) => Math.floor(a / v) - 1, hi = (a) => Math.ceil(a / v) + 1;
+    for (let i = lo(cx - hx); i <= hi(cx + hx); i++) for (let j = lo(cy - hy); j <= hi(k.to); j++) for (let l = lo(cz - hz); l <= hi(cz + hz); l++) {
+      const x = i * v, y = j * v, z = l * v;
+      const dx = (x - cx) / hx, dy = (y - cy) / hy, dz = (z - cz) / hz;
+      const ball = dx * dx + dy * dy + dz * dz <= 1 && y >= cy - GLOVE_FLAT;
+      const ex = (x - k.centre[0]) / k.half[0], ez = (z - k.centre[1]) / k.half[1];
+      const cuff = !ball && y >= k.from && y <= k.to && ex * ex + ez * ez <= 1;
+      if (ball || cuff) out.push({ part, x: m * i, y: j, z: l, rgb: ball ? GLOVE_RGB : CUFF_RGB });
+    }
+    return out;
+  }
+  // Both gloves as one model: the left on part 0, the right on part 1 (the
+  // pair drawn with the two hands' bone matrices: Attack.gloveMatrices).
+  const gloves = (voxelMm) => [...glove(voxelMm, "left", 0), ...glove(voxelMm, "right", 1)];
 
   const lengthOf = (weapon) => Number(weapon.length_mm ?? weapon.blade_mm) || 0;
 
@@ -200,5 +242,5 @@ window.Weapons = (() => {
   // Attack.style, the one place it is decided.
   const style = (weapon) => window.Attack.style(weapon);
 
-  return { model, colours, shape, held, swingFor, reach, zoneAt, zones, stretch, lengthOf, style };
+  return { model, colours, shape, held, swingFor, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();
