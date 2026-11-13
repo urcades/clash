@@ -292,7 +292,10 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     each while momentum ≥ its `shear_y`, at the piercing cost, recorded
 ///     `Piercing`); crushed tissue bursts (`Removed`) at `T × burst` unless
 ///     the zone is soft, costing `impact_f × crush_cost`, else takes the
-///     old half-cost crush; intact skin or fat is crushed (`Dented`) only
+///     old half-cost crush; intact flesh bursts in one blow at `burst`
+///     times its crush threshold (skin and fat: their split threshold),
+///     costing twice `impact_f × crush_cost`, unless the zone is soft (a
+///     soft zone has no spikes either); else intact skin or fat is crushed (`Dented`) only
 ///     at `T × split` and never by a soft zone, else it is `Bruised` to the
 ///     level its momentum reaches (`bruise`, never lowered) and costs
 ///     `skin_cost` of a crush; other intact tissue is `Dented` at `T`. Each
@@ -447,6 +450,9 @@ pub fn resolve_bodies(
         Vec::new()
     };
     let mut gone: HashSet<(usize, usize)> = HashSet::new();
+    // (spiked weapons only) every voxel handled so far, which a spike's
+    // further voxels must not touch again
+    let mut done: HashSet<(usize, usize)> = HashSet::new();
     let mut holes: Vec<Vec<(usize, VoxelKey)>> = vec![Vec::new(); weapon.zones.len()];
     for Met {
         instant,
@@ -460,8 +466,13 @@ pub fn resolve_bodies(
         if m < knobs.floor {
             break;
         }
+        // a voxel a spike already took is not met again (it was counted
+        // in `met` when the spike took it)
         if gone.contains(&(g, i)) {
             continue;
+        }
+        if spiked {
+            done.insert((g, i));
         }
         outcome.met += 1;
         let p = &groups[g].0[i];
@@ -488,6 +499,15 @@ pub fn resolve_bodies(
                 outcome.effects.push((key.clone(), effect));
                 outcome.contacts.push(contact);
             };
+            // fresh flesh bursts in one very heavy blow: at `burst` times
+            // what crushes it (skin and fat: what splits it); never under a
+            // soft zone
+            let crush_at = if skin_like {
+                impact * knobs.split / 1000
+            } else {
+                impact
+            };
+            let bursts_fresh = !z.soft && m >= crush_at * knobs.burst / 1000;
             // a spike goes into intact skin far enough from the last holes,
             // and on along the travel up to two voxels more
             let far = |k: &VoxelKey| {
@@ -502,7 +522,8 @@ pub fn resolve_bodies(
                             >= 2
                 })
             };
-            if usize::from(z.spikes) > holes[zone].len()
+            if !z.soft
+                && usize::from(z.spikes) > holes[zone].len()
                 && p.row.tissue == Tissue::Skin
                 && !crushed
                 && m >= i64::from(mat.shear_y) * 1000
@@ -525,10 +546,14 @@ pub fn resolve_bodies(
                         let Some(&j) = by_key[g].get(&key) else { break };
                         let q = &groups[g].0[j];
                         let qm = materials(q.row.tissue);
-                        if gone.contains(&(g, j)) || m < i64::from(qm.shear_y) * 1000 {
+                        if gone.contains(&(g, j))
+                            || done.contains(&(g, j))
+                            || m < i64::from(qm.shear_y) * 1000
+                        {
                             break;
                         }
                         gone.insert((g, j));
+                        outcome.met += 1;
                         m -= pierce(&qm);
                         push(Effect::Removed, Contact::Piercing, &q.key);
                     }
@@ -545,6 +570,10 @@ pub fn resolve_bodies(
                 } else {
                     m = m * 150 * keep / 1_000_000;
                 }
+            } else if bursts_fresh {
+                push(Effect::Removed, Contact::Blunt, &p.key);
+                m -= i64::from(mat.impact_f) * knobs.crush_cost * 2;
+                m = m * keep / 1000;
             } else if skin_like {
                 // skin and fat split only under a very hard blow, and never
                 // under a soft zone; otherwise they bruise and pass it on
@@ -667,6 +696,10 @@ struct Instant {
 /// `strike.thrust_cos`'s default, for tests that meet without knobs.
 #[cfg(test)]
 const THRUST_COS_DEFAULT: i64 = 820;
+
+/// How many instants back (or ahead) the travel of a point is looked for
+/// ([`meetings_in`]): further away than this it is stale (after a hold).
+const STILL_WINDOW: usize = 16;
 
 /// One voxel the weapon meets: at which instant, in which group, its index
 /// in the group's voxels, the zone (index into `Weapon::zones`) that met
@@ -795,14 +828,14 @@ fn meetings_in(
         };
         let here = point(instant);
         let mut d = [0.0; 3];
-        for from in (0..instant).rev() {
+        for from in (instant.saturating_sub(STILL_WINDOW)..instant).rev() {
             let p = point(from);
             d = [0, 1, 2].map(|i| here[i] - p[i]);
             if norm(d) >= still {
                 return d;
             }
         }
-        for to in instant + 1..blades.len() {
+        for to in instant + 1..blades.len().min(instant + 1 + STILL_WINDOW) {
             let q = point(to);
             let ahead = [0, 1, 2].map(|i| q[i] - here[i]);
             if norm(ahead) >= still {
@@ -2735,8 +2768,13 @@ mod carve_tests {
                 assert_eq!((m.zone, m.contact), (zone, Contact::Blunt), "x {x}");
             }
         }
+        // (with bursting out of reach: this is about piercing)
         let arms = Arms {
             sword: spear,
+            knobs: Knobs {
+                burst: 100_000,
+                ..default_knobs()
+            },
             ..Arms::new()
         };
         let head_only = block(92..=105, 0..=0, 0..=0, Tissue::Muscle);
@@ -2957,7 +2995,8 @@ mod carve_tests {
         let k = default_knobs();
         let placed = layers(&[Tissue::Skin, Tissue::Fat, Tissue::Muscle]);
         let split = threshold(Tissue::Skin) * k.split / 1000;
-        let o = blow(&placed, &club(), split * 3, &k);
+        // (twice the split threshold: three times would burst the skin)
+        let o = blow(&placed, &club(), split * 2, &k);
         for x in 0..3 {
             assert!(
                 matches!(effect_on(&o, &placed, x), Some(Effect::Dented(_))),
@@ -3033,8 +3072,11 @@ mod carve_tests {
     /// maximum, on the limb and on a line of skin, fat and crushed fat.
     #[test]
     fn a_soft_zone_never_crushes_skin_or_fat_at_any_momentum() {
-        let gloves = weapon_named("gloves");
-        assert!(gloves.zones[0].soft);
+        let plain = weapon_named("gloves");
+        assert!(plain.zones[0].soft);
+        // and gloves given spikes: a soft zone has none whatever its row says
+        let mut spiked = plain.clone();
+        spiked.zones[0].spikes = 4;
         let arms = Arms::new();
         let m = |t: Tissue| arms.materials[&t].clone();
         let bound = |key: &str, max: bool| {
@@ -3044,7 +3086,12 @@ mod carve_tests {
         let mut line = layers(&[Tissue::Skin, Tissue::Fat, Tissue::Fat, Tissue::Skin]);
         line[2].row.state = VoxelState::Crushed;
         let limb = limb(false);
-        for max in [false, true] {
+        for (gloves, max) in [
+            (&plain, false),
+            (&plain, true),
+            (&spiked, false),
+            (&spiked, true),
+        ] {
             let knobs = Knobs {
                 cut_cost: bound("strike.cut_cost", max),
                 crush_cost: bound("strike.crush_cost", max),
@@ -3084,7 +3131,7 @@ mod carve_tests {
                     placed,
                     &flat(),
                     &path,
-                    &gloves,
+                    gloves,
                     &a,
                     &m,
                     i32::MAX,
@@ -3127,8 +3174,13 @@ mod carve_tests {
                 }
             })
             .collect();
+        // (bursting out of reach: only the spikes remove anything)
         let arms = Arms {
             sword: star.clone(),
+            knobs: Knobs {
+                burst: 100_000,
+                ..default_knobs()
+            },
             ..Arms::new()
         };
         let o = arms.cut(&placed, &path, &arms.heavy, 0);
@@ -3139,6 +3191,12 @@ mod carve_tests {
             .filter(|((_, e), c)| *e == Effect::Removed && **c == Contact::Piercing)
             .map(|((k, _), _)| k)
             .collect();
+        let keys: BTreeSet<&VoxelKey> = o.effects.iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            keys.len(),
+            o.effects.len(),
+            "a voxel has one effect at most"
+        );
         let skin: Vec<&&VoxelKey> = holes.iter().filter(|k| k.x == 0).collect();
         assert!(
             !skin.is_empty() && skin.len() <= usize::from(head.spikes),
@@ -3316,8 +3374,10 @@ mod carve_tests {
                 }
             })
             .collect();
+        // enough to split skin and crush bone and muscle (nothing absorbs,
+        // crushing is free), short of bursting any of them
         let a = Attack {
-            base_momentum: 5000,
+            base_momentum: 100,
             ..arms.heavy.clone()
         };
         let o = arms.cut(&placed, &path, &a, 0);
@@ -3356,6 +3416,69 @@ mod carve_tests {
             .cloned()
             .collect();
         assert!(!sever::split(&old, Anchor::Largest, 3, 6).free.is_empty());
+    }
+
+    /// Rule (review ruling): fresh flesh bursts in one very heavy blow,
+    /// at `blunt.burst` times what crushes it (for skin and fat, what
+    /// splits it): removed, with a blunt contact.
+    #[test]
+    fn one_very_heavy_blow_bursts_fresh_flesh() {
+        let k = default_knobs();
+        let muscle = layers(&[Tissue::Muscle]);
+        let o = blow(
+            &muscle,
+            &club(),
+            threshold(Tissue::Muscle) * k.burst / 1000,
+            &k,
+        );
+        assert_eq!(effect_on(&o, &muscle, 0), Some(Effect::Removed));
+        assert_eq!(o.contacts, vec![Contact::Blunt]);
+        let skin = layers(&[Tissue::Skin]);
+        let split = threshold(Tissue::Skin) * k.split / 1000;
+        let o = blow(&skin, &club(), split * k.burst / 1000, &k);
+        assert_eq!(effect_on(&o, &skin, 0), Some(Effect::Removed));
+    }
+
+    /// Rule: just under the burst threshold the same blow only crushes
+    /// (muscle) or splits (skin).
+    #[test]
+    fn a_moderate_blow_still_only_crushes() {
+        let k = default_knobs();
+        let muscle = layers(&[Tissue::Muscle]);
+        let o = blow(
+            &muscle,
+            &club(),
+            threshold(Tissue::Muscle) * k.burst / 1000 - 10,
+            &k,
+        );
+        assert!(matches!(effect_on(&o, &muscle, 0), Some(Effect::Dented(_))));
+        let skin = layers(&[Tissue::Skin]);
+        let split = threshold(Tissue::Skin) * k.split / 1000;
+        let o = blow(&skin, &club(), split * k.burst / 1000 - 10, &k);
+        assert!(matches!(effect_on(&o, &skin, 0), Some(Effect::Dented(_))));
+    }
+
+    /// Rule: the travel of a point is looked for at most 16 instants back
+    /// (or ahead): after a long hold the thrust before it is stale. The
+    /// dagger thrust down, held still for 20 samples, then drifted
+    /// sideways 2 mm a sample: the voxel its first sideways step touches is
+    /// cut, not pierced.
+    #[test]
+    fn a_long_hold_forgets_the_thrust() {
+        let dagger = weapon_named("dagger");
+        let one = [voxel(0, 3, 0, Tissue::Muscle, [0.0, 70.0, 0.0])];
+        let at = |x: f32, tip: f32| Sample {
+            base: [x, tip + 280.0, 0.0],
+            tip: [x, tip, 0.0],
+        };
+        let mut path: Vec<Sample> = (0..14)
+            .map(|i| at(-14.0, 200.0 - 10.0 * i as f32))
+            .collect();
+        path.extend((0..20).map(|_| at(-14.0, 70.0)));
+        path.extend((1..=10).map(|i| at(-14.0 + 2.0 * i as f32, 70.0)));
+        let met = met_with(&one, &path, &dagger);
+        assert_eq!(met.len(), 1, "{met:?}");
+        assert_eq!(met[0].contact, Contact::Edged);
     }
 
     /// Rule: only the weapon from the end of its grip to its tip meets
@@ -7199,6 +7322,8 @@ mod apply_tests {
             tx.holds.upsert((PLAYER, bodies::RIGHT), 3)
         })
         .unwrap();
+        // no voxel bursts: this is about what stays
+        tuning::set(&db, "blunt.burst", 100_000).unwrap();
         let before = voxels_of(&db, CLONE);
         let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
         let req = Request {
@@ -7542,6 +7667,8 @@ mod apply_tests {
         })
         .unwrap();
         tuning::set(&db, "strike.crush_cost", 0).unwrap();
+        // and nothing bursts: this is a break, not a knock-off
+        tuning::set(&db, "blunt.burst", 100_000).unwrap();
         // no tissue absorbs: the blow certainly reaches the bone
         db.write(|tx| {
             let tissues: Vec<Tissue> = tx
