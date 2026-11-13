@@ -119,3 +119,43 @@ test("conditions_are_at_most_nine_lines", () => {
   assert.equal(nine.length, 9);
   assert.equal(nine[8], "right leg disabled");
 });
+
+// -- the charge --------------------------------------------------------------
+
+const centreArcs = (ctx) => ctx.calls.filter((c) => c[0] === "arc" && c[1] === W / 2 && c[2] === H / 2 && c[3] > 3);
+const widths = (ctx) => ctx.calls.filter((c) => c[0] === "=lineWidth").map((c) => c[1]);
+
+test("charge_looks_thicker_and_brighter_and_full_at_one", () => {
+  assert.equal(Hud.chargeLook(null), null, "nothing held");
+  const looks = [0, 0.25, 0.5, 0.75, 1].map(Hud.chargeLook);
+  for (let i = 1; i < looks.length; i++) {
+    assert.ok(looks[i].width > looks[i - 1].width, `thicker at ${i}`);
+    assert.ok(looks[i].glow > looks[i - 1].glow, `brighter at ${i}`);
+  }
+  assert.equal(looks[0].width, 1.5, "uncharged is the plain reticle");
+  assert.deepEqual(looks.map((l) => l.full), [false, false, false, false, true]);
+  assert.deepEqual(Hud.chargeLook(3), looks[4], "held to 1");
+  assert.deepEqual(Hud.chargeLook(-1), looks[0], "held to 0");
+});
+
+test("a_held_attack_draws_its_charge_round_the_centre", () => {
+  const plain = recorder();
+  Hud.draw(plain, { width: W, height: H, points: path, lines: [], reach: true, contact: null });
+  assert.equal(centreArcs(plain).length, 0, "no meter when nothing is held");
+  const half = recorder();
+  Hud.draw(half, { width: W, height: H, points: path, lines: [], reach: true, contact: null, charge: 0.5 });
+  const meter = centreArcs(half);
+  assert.ok(meter.length > 0, "a meter round the centre");
+  const sweep = Math.max(...meter.map((c) => c[5] - c[4]));
+  assert.ok(Math.abs(sweep - Math.PI) < 1e-9, `half a turn: ${sweep}`);
+  assert.ok(Math.max(...widths(half)) > Math.max(...widths(plain)), "the path is thicker");
+  const full = recorder();
+  Hud.draw(full, { width: W, height: H, points: path, lines: [], reach: true, contact: null, charge: 1 });
+  const rings = centreArcs(full);
+  assert.ok(rings.some((c) => Math.abs(c[5] - c[4] - 2 * Math.PI) < 1e-9), "a whole ring when full");
+  assert.ok(new Set(rings.map((c) => c[3])).size >= 2, "and a second ring round it");
+  // with no path (a stab's reticle may be a ring), the meter still shows
+  const alone = recorder();
+  Hud.draw(alone, { width: W, height: H, points: [], lines: [], reach: false, contact: null, charge: 0.3 });
+  assert.ok(centreArcs(alone).length > 0);
+});

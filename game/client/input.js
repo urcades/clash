@@ -15,10 +15,15 @@
 // right one a heavy attack; the canvas never shows a context menu.
 //
 // Attacks and resets are one-shot requests, kept until taken (`takeAttack`,
-// `takeReset`). R asks for a reset, locked or not. F and G also ask for a
-// light and a heavy attack, locked or not: testing aids for browsers (such
-// as automated ones) that cannot lock the pointer. None of the three counts
-// with Ctrl, Meta or Alt held (the browser's find, reload and the like).
+// `takeReset`). An attack's button is also held until it is released
+// (`attackHeld`): holding it charges the attack. R asks for a reset, locked
+// or not. F and G also ask for a light and a heavy attack, locked or not,
+// and hold and release exactly as the buttons do: testing aids for
+// browsers (such as automated ones) that cannot lock the pointer. None of
+// the three counts with Ctrl, Meta or Alt held (the browser's find, reload
+// and the like). Losing focus or the pointer lock, or opening the panel,
+// lets go of everything and asks for the held attack to be cancelled
+// (`takeCancel`).
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
@@ -30,6 +35,7 @@ window.Input = (() => {
     yaw: 0, pitch: 0, third: false, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
     attack: null, reset: false,
+    down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
@@ -38,7 +44,9 @@ window.Input = (() => {
   function keyDown(i, code, t, repeat, modified) {
     if (repeat) return;
     if (code === "KeyV") i.third = !i.third;
-    else if (ATTACK_KEYS[code]) { if (!i.panel && !modified) i.attack = ATTACK_KEYS[code]; }
+    else if (ATTACK_KEYS[code]) {
+      if (!i.panel && !modified) { i.attack = ATTACK_KEYS[code]; i.down.add(code); }
+    }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
@@ -51,12 +59,34 @@ window.Input = (() => {
 
   function keyUp(i, code, t) {
     i.held.delete(code);
+    i.down.delete(code);
     if (MOVE_KEYS.has(code)) tapUp(i.taps, code, t);
   }
 
   // A mouse button pressed on the canvas.
   function mouseDown(i, button) {
-    if (i.locked && !i.panel && ATTACK_BUTTONS[button]) i.attack = ATTACK_BUTTONS[button];
+    if (i.locked && !i.panel && ATTACK_BUTTONS[button]) {
+      i.attack = ATTACK_BUTTONS[button];
+      i.down.add(`mouse${button}`);
+    }
+  }
+
+  // A mouse button released (anywhere).
+  function mouseUp(i, button) {
+    i.down.delete(`mouse${button}`);
+  }
+
+  // Whether a key or button for the attack `kind` is held down.
+  function attackHeld(i, kind) {
+    for (const d of i.down) if ((ATTACK_KEYS[d] || ATTACK_BUTTONS[d.slice(5)]) === kind) return true;
+    return false;
+  }
+
+  // Whether the held attack was cancelled since the last call.
+  function takeCancel(i) {
+    const c = i.cancel;
+    i.cancel = false;
+    return c;
   }
 
   // The attack asked for since the last call ("light", "heavy" or null).
@@ -78,10 +108,13 @@ window.Input = (() => {
     i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch + (dy * sensitivity) / 1000));
   }
 
-  // Forget every held key, half-finished tap and attack not yet taken, for
-  // when keyups may be lost (focus or pointer lock leaving the page).
+  // Forget every held key and button, half-finished tap and attack not yet
+  // taken, for when keyups may be lost (focus or pointer lock leaving the
+  // page), and cancel the held attack.
   function releaseAll(i) {
     i.held.clear();
+    i.down.clear();
+    i.cancel = true;
     i.attack = null;
     i.boost = null;
     i.taps = taps();
@@ -112,6 +145,7 @@ window.Input = (() => {
     canvas.addEventListener("mousedown", (e) => {
       if (isLocked()) mouseDown(i, e.button);
     });
+    document.addEventListener("mouseup", (e) => mouseUp(i, e.button));
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     document.addEventListener("pointerlockchange", () => {
       i.locked = isLocked();
@@ -134,5 +168,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, takeAttack, takeReset, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, attackHeld, takeAttack, takeReset, takeCancel, mouse, releaseAll, sample, attach };
 })();

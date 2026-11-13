@@ -15,10 +15,17 @@
 // dropped if that swing's cut is over. A closed socket, or a new snapshot of
 // the clone, forgets the clone's capabilities until its next `caps`.
 //
+// A swing starts when its button is pressed and is held while the button
+// stays down (Attack.follow): past its windup it holds the drawn-back pose
+// and charges, aiming with the camera; let go, it strikes, its charge going
+// with the strike. A reset, losing focus or the pointer lock, or opening
+// the panel while it is held ends it unstruck.
+//
 // The reticle: the path the light attack the player would make now would
 // take (that variant, aimed with the camera pitch), or what is left of the
-// swing that runs, and what its blade would meet (Cut.preview against the
-// clone where it stands now). In the world: the clone's voxels in the
+// swing that runs (a held one: where it would go let go now), and what its
+// blade would meet (Cut.preview against the clone where it stands now); a
+// held swing's charge shows on it (Hud). In the world: the clone's voxels in the
 // blade's way glow (the first few hundred, surface voxels only), and the tip
 // path's shadow lies on the floor. Over it (Hud): the tip path, solid with a
 // ring at the first contact when the swing would connect, dimmed and dashed
@@ -109,6 +116,9 @@
   let cut = null;
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
   let hitPauseMs = 60; // strike.hit_pause_ms
+  // what holding an attack does (strike.charge_ms, strike.charge_quicken),
+  // as Attack.start takes it
+  const charging = { chargeMs: 900, quicken: 0.25 };
   // Whether the player's right hand can grasp, so swing: true until the
   // server's `caps` say otherwise.
   let rightGrasp = true;
@@ -222,6 +232,8 @@
         if (key.startsWith("move.")) Move.applyTuning(key.slice(5), value / 1000);
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
+        else if (key === "strike.charge_ms") charging.chargeMs = Math.max(1, value / 1000);
+        else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
       }
       Panel.update(panel, msg.values);
     },
@@ -356,20 +368,34 @@
     });
   }
 
-  // A click's swing: none while one runs or the right hand cannot grasp;
-  // which one comes from the movement keys and state, aimed with the
-  // camera's pitch.
+  // A press's swing, held until its button is let go: none while one runs
+  // or the right hand cannot grasp; which one comes from the movement keys
+  // and state, aimed with the camera's pitch.
   function startSwing(kind, now) {
     if (swing || !rightGrasp) return;
     const def = arms.attacks[`${WEAPON}/${kind}`];
     if (!def) return;
-    swing = Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch });
+    swing = Attack.start(def, kind, currentVariant(), now, { pitch: input.pitch }, charging);
     swing.id = ++swingSeq;
     if (cut) {
       applyChanges(CLONE, Cut.flush(cut.q)); // the last swing's leftovers
       releaseCloneCaps();
     }
     cut = { swing, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, uAt: 0, travel: null, pending: false };
+  }
+
+  // The held swing at `now` (see Attack.follow): aimed with the camera while
+  // its button is down, let go when it is not; cancelled, it ends unstruck,
+  // and so does its cut (nothing was sent, nothing is held).
+  function followSwing(now, cancel) {
+    if (!swing || !swing.held) return;
+    const was = swing;
+    swing = Attack.follow(swing, { down: Input.attackHeld(input, swing.kind), cancel, pitch: input.pitch }, now);
+    if (!swing && cut && cut.swing === was) {
+      applyChanges(CLONE, Cut.flush(cut.q));
+      cut = null;
+      releaseCloneCaps();
+    }
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its
@@ -398,7 +424,7 @@
     const reach = Cut.reach(weapon, voxelMm || 25);
     const ours = swing && swing === cut.swing;
     const ph = ours ? Attack.phase(swing, now) : null;
-    if (ours) cut.activeEnd = swing.t0 + swing.windup + swing.active;
+    if (ours) cut.activeEnd = Attack.activeEnd(swing);
     let blade = null;
     if (ph && ph.stage === "active" && posed && weapon) {
       blade = Attack.blade(rig, posed.bones, weapon);
@@ -431,7 +457,8 @@
     cut.uAt = u;
     let line;
     try {
-      line = Cut.request({ attacker: PLAYER, target: CLONE }, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos), 0,
+      line = Cut.request({ attacker: PLAYER, target: CLONE }, WEAPON, swing.kind, swing.variant, speedToward(clonePose.pos),
+        Attack.charge(swing, now),
         { pos: clonePose.pos, yaw: clonePose.yaw, angles: cloneAngles }, samples);
     } catch (e) {
       logOnce("strike", e);
@@ -442,15 +469,17 @@
   }
 
   // The blade samples the reticle shows: what is left of the running swing
-  // (none once it recovers or is stopped), else the light attack a click
-  // would make now; null when there is nothing to show.
+  // (a held one's as if let go now; none once it recovers or is stopped),
+  // else the light attack a click would make now; null when there is
+  // nothing to show.
   function reticleSamples(now, posed) {
     const weapon = arms.weapons[WEAPON];
     if (!posed || !weapon) return null;
     if (swing) {
       const ph = Attack.phase(swing, now);
-      if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "active")) return null;
-      return Attack.path(rig, playerPose, posed.angles, weapon, swing, ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
+      if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "hold" && ph.stage !== "active")) return null;
+      const asked = swing.held ? Attack.release({ ...swing }, now) : swing;
+      return Attack.path(rig, playerPose, posed.angles, weapon, asked, ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
     }
     const def = arms.attacks[`${WEAPON}/light`];
     if (!rightGrasp || !def) return null;
@@ -537,7 +566,8 @@
     const at = cloneRigid && reach ? cloneRigid.world : null, j = 3 * (reach ? meets.first : 0);
     const contact = at ? Hud.project([at[j], at[j + 1], at[j + 2]], viewProj, width, height) : null;
     const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id)) : [];
-    Hud.draw(hud, { width, height, points, lines, reach, contact });
+    const charge = swing && swing.held ? Attack.charge(swing, now) : null;
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge });
   }
 
   // Aims the clone's look at `target` (world) from its head at `from`.
@@ -593,8 +623,10 @@
     }
     if (swing) holdClock(swing, prev, now);
     if (swing && Attack.phase(swing, now).stage === "done") swing = null;
+    if (Input.takeCancel(input)) followSwing(now, true);
     const attack = Input.takeAttack(input);
     if (attack) startSwing(attack, now);
+    followSwing(now, false); // a press let go within the frame is a click
     if (swordDirty) buildSword();
 
     if (origins !== undefined) {

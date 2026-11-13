@@ -1,7 +1,8 @@
 // What is drawn over the world: the reticle (where the sword would go,
-// whether it would meet the target, and where first) and a body's
-// conditions. `project`, `reticle` and `conditions` are pure; `draw` paints
-// them on a 2D canvas context, in CSS pixels, clearing it first.
+// whether it would meet the target, and where first, and how charged a
+// held attack is) and a body's conditions. `project`, `reticle`,
+// `chargeLook` and `conditions` are pure; `draw` paints them on a 2D canvas
+// context, in CSS pixels, clearing it first.
 //
 // Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
 // gives the ids, in that order); capability bits are GRASP_LEFT 0,
@@ -15,6 +16,11 @@ window.Hud = (() => {
   const CONTACT = "rgba(255, 196, 120, 1)";
   const OUT_OF_REACH = { alpha: 0.45, dash: [5, 6] }; // the path when it meets nothing
   const TEXT = "#f2efe6", BACKING = "rgba(0, 0, 0, 0.55)";
+  // a held attack's charge: the path thickens from PATH_WIDTH by up to
+  // CHARGE_WIDTH and warms toward CHARGED; a meter round the centre dot
+  // fills a turn, and at full charge closes into a ring with a halo
+  const PATH_WIDTH = 1.5, CHARGE_WIDTH = 2.5, METER_RADIUS = 9, HALO_RADIUS = 13;
+  const PALE = [255, 244, 214], CHARGED = [255, 176, 64];
   const FONT_PX = 12, LINE_PX = 16, PAD = 6, MARGIN = 10;
 
   // The world point `p` (metres) projected by `viewProj` (Mat, column-major)
@@ -77,20 +83,46 @@ window.Hud = (() => {
     return out.length > MAX_LINES ? out.slice(0, MAX_LINES - 1).concat("…") : out;
   }
 
+  // How the reticle looks for a held attack's `charge` (0..1; null when
+  // none is held): the path's `width` and colour, its `glow` (0..1, how far
+  // toward CHARGED), and whether the charge is `full`.
+  function chargeLook(charge) {
+    if (charge === null || charge === undefined) return null;
+    const c = Math.min(1, Math.max(0, Number(charge) || 0));
+    const rgb = PALE.map((v, k) => Math.round(v + (CHARGED[k] - v) * c));
+    return { width: PATH_WIDTH + CHARGE_WIDTH * c, glow: c, color: `rgba(${rgb.join(", ")}, ${0.9 + 0.1 * c})`, full: c >= 1 };
+  }
+
   const length = (pts) => {
     let n = 0;
     for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     return n;
   };
 
-  // Strokes the current path twice: a dark outline under a pale line.
-  function stroke(ctx, width) {
+  // Strokes the current path twice: a dark outline under a pale (or the
+  // given) line.
+  function stroke(ctx, width, color = PATH) {
     ctx.strokeStyle = OUTLINE;
     ctx.lineWidth = width + 2;
     ctx.stroke();
-    ctx.strokeStyle = PATH;
+    ctx.strokeStyle = color;
     ctx.lineWidth = width;
     ctx.stroke();
+  }
+
+  // The charge meter round the centre (cx, cy): an arc from the top,
+  // clockwise, the charge's share of a turn; full, a whole ring and a halo.
+  function meter(ctx, cx, cy, look) {
+    const top = -Math.PI / 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, METER_RADIUS, top, top + 2 * Math.PI * look.glow);
+    stroke(ctx, look.full ? 3 : 2, look.color);
+    if (!look.full) return;
+    ctx.beginPath();
+    ctx.arc(cx, cy, HALO_RADIUS, top, top + 2 * Math.PI);
+    ctx.globalAlpha = 0.6;
+    stroke(ctx, 1, look.color);
+    ctx.globalAlpha = 1;
   }
 
   // Clears `ctx` (a `width` × `height` CSS-pixel view; the caller sets the
@@ -98,8 +130,11 @@ window.Hud = (() => {
   // a small ring at its end when shorter than RING_UNDER px): solid when the
   // swing would meet the target (`reach`), with a ring at the first contact
   // (`contact`, pixels, or null), else dimmed and dashed; then a centre dot,
-  // and the condition `lines` at the top left (nothing when empty).
-  function draw(ctx, { width, height, points, lines, reach, contact }) {
+  // and the condition `lines` at the top left (nothing when empty). With a
+  // held attack's `charge` (0..1, else null or missing), the path looks as
+  // `chargeLook` says and the charge meter rings the centre dot.
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null }) {
+    const look = chargeLook(charge);
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -114,7 +149,8 @@ window.Hud = (() => {
         const end = points[points.length - 1];
         ctx.arc(end.x, end.y, RING_RADIUS, 0, 2 * Math.PI);
       }
-      stroke(ctx, 1.5);
+      if (look) stroke(ctx, look.width, look.color);
+      else stroke(ctx, PATH_WIDTH);
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
     }
@@ -128,6 +164,7 @@ window.Hud = (() => {
       ctx.lineWidth = 2;
       ctx.stroke();
     }
+    if (look && look.glow > 0) meter(ctx, width / 2, height / 2, look);
     ctx.beginPath();
     ctx.arc(width / 2, height / 2, DOT_RADIUS, 0, 2 * Math.PI);
     ctx.fillStyle = OUTLINE;
@@ -147,5 +184,5 @@ window.Hud = (() => {
     }
   }
 
-  return { project, reticle, conditions, draw };
+  return { project, reticle, chargeLook, conditions, draw };
 })();

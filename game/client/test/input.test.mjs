@@ -175,3 +175,79 @@ test("shortcuts_with_ctrl_meta_or_alt_are_not_game_keys", () => {
   Input.keyDown(i, "KeyR", 0, false);
   assert.equal(Input.takeReset(i), true, "no modifiers given counts as none");
 });
+
+// -- held attacks ----------------------------------------------------------
+
+test("attack_buttons_are_held_until_released", () => {
+  const i = Input.create();
+  i.locked = true;
+  assert.equal(Input.attackHeld(i, "light"), false);
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), "light");
+  assert.equal(Input.attackHeld(i, "light"), true, "still down after the press is taken");
+  assert.equal(Input.attackHeld(i, "heavy"), false);
+  Input.mouseUp(i, 0);
+  assert.equal(Input.attackHeld(i, "light"), false);
+  Input.mouseDown(i, 2);
+  assert.equal(Input.attackHeld(i, "heavy"), true);
+  Input.mouseUp(i, 2);
+  assert.equal(Input.attackHeld(i, "heavy"), false);
+  // a release with no press is harmless; the middle button is no attack
+  Input.mouseUp(i, 0);
+  Input.mouseDown(i, 1);
+  assert.equal(Input.attackHeld(i, "light") || Input.attackHeld(i, "heavy"), false);
+  // nothing is held from a press that did not count
+  i.locked = false;
+  Input.mouseDown(i, 0);
+  assert.equal(Input.attackHeld(i, "light"), false, "unlocked");
+});
+
+test("f_and_g_hold_and_release_like_the_mouse_buttons", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyF", 0, false);
+  assert.equal(Input.takeAttack(i), "light");
+  assert.equal(Input.attackHeld(i, "light"), true);
+  Input.keyDown(i, "KeyF", 40, true); // the key's repeats change nothing
+  assert.equal(Input.attackHeld(i, "light"), true);
+  assert.equal(Input.takeAttack(i), null);
+  Input.keyUp(i, "KeyF", 500);
+  assert.equal(Input.attackHeld(i, "light"), false);
+  Input.keyDown(i, "KeyG", 600, false);
+  assert.equal(Input.takeAttack(i), "heavy");
+  assert.equal(Input.attackHeld(i, "heavy"), true);
+  Input.keyUp(i, "KeyG", 900);
+  assert.equal(Input.attackHeld(i, "heavy"), false);
+  // F and the left button both hold the light attack: it is held while either is
+  i.locked = true;
+  Input.keyDown(i, "KeyF", 1000, false);
+  Input.mouseDown(i, 0);
+  Input.keyUp(i, "KeyF", 1100);
+  assert.equal(Input.attackHeld(i, "light"), true, "the button is still down");
+  Input.mouseUp(i, 0);
+  assert.equal(Input.attackHeld(i, "light"), false);
+  // a modified key holds nothing
+  Input.keyDown(i, "KeyF", 1200, false, true);
+  assert.equal(Input.attackHeld(i, "light"), false);
+});
+
+test("losing_focus_or_the_lock_and_opening_the_panel_cancel_a_hold", () => {
+  for (const [what, cancel] of [
+    ["focus or pointer lock lost", (i) => Input.releaseAll(i)],
+    ["the panel opened", (i) => Input.keyDown(i, "Backquote", 300, false)],
+  ]) {
+    const i = Input.create();
+    i.locked = true;
+    assert.equal(Input.takeCancel(i), false, what);
+    Input.mouseDown(i, 2);
+    Input.keyDown(i, "KeyF", 0, false);
+    cancel(i);
+    assert.equal(Input.attackHeld(i, "heavy"), false, what);
+    assert.equal(Input.attackHeld(i, "light"), false, what);
+    assert.equal(Input.takeCancel(i), true, what);
+    assert.equal(Input.takeCancel(i), false, `${what}: taken once`);
+    // the button's own release, arriving later, is harmless
+    Input.mouseUp(i, 2);
+    Input.keyUp(i, "KeyF", 400);
+    assert.equal(Input.takeCancel(i), false, what);
+  }
+});

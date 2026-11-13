@@ -45,6 +45,12 @@
 // it, so for them the arm leads: their sword poses are where those keyed
 // joints put the sword, the shoulder's flex turned for the aim (and back
 // for a crouch's lean).
+// A held attack (its button still down) holds the pose at the end of its
+// windup until it is let go, its charge rising from 0 to 1 over `chargeMs`
+// as it holds (the waist winding on a little and trembling, the more the
+// more it is charged); let go, its active stage runs, shorter by `quicken`
+// of it at full charge (see start, release, charge, follow). Let go in its
+// windup, it is a click's swing, uncharged.
 // Windup, active stage and follow-through are stretches of the same path;
 // heavy swings draw back first, the waist wound round as far as it goes
 // (through a point further back on the path), and follow through further
@@ -266,21 +272,67 @@ window.Attack = (() => {
   // would go. `stoppedAt` (0..1 of the active stage, or null) is set by
   // whoever finds the blade stopped: the active stage then holds there until
   // it would have ended, and the recovery starts from that pose.
-  function start(def, kind, variant, t, aim) {
+  // With `hold` = { chargeMs, quicken } the swing's button is down: it is
+  // `held` until `release` (or `follow`) lets it go, and charges as it holds
+  // past its windup (`holdMs` how long it held, `charge` 0..1, once let go).
+  function start(def, kind, variant, t, aim, hold) {
     const pitch = aim && Number.isFinite(aim.pitch) ? aim.pitch : 0;
+    const active = Math.max(1, def.active_ms);
     return {
       kind, variant, t0: t, stoppedAt: null, aim: { pitch },
-      windup: Math.max(1, def.windup_ms), active: Math.max(1, def.active_ms), recover: Math.max(1, def.recover_ms),
+      windup: Math.max(1, def.windup_ms), active, recover: Math.max(1, def.recover_ms),
+      held: !!hold, holdMs: 0, charge: 0, baseActive: active,
+      chargeMs: hold ? Math.max(1, hold.chargeMs) : 1, quicken: hold ? clamp(hold.quicken, 0, 0.9) : 0,
     };
   }
 
+  // Lets a held swing go at `t` (in place; returns it): it held for as long
+  // as it was past its windup (none if it was not), its charge is that over
+  // `chargeMs` (at most 1), and its active stage is shorter by `quicken` ×
+  // the charge. A swing not held is left as it is.
+  function release(swing, t) {
+    if (!swing.held) return swing;
+    swing.held = false;
+    swing.holdMs = Math.max(0, t - swing.t0 - swing.windup);
+    swing.charge = clamp01(swing.holdMs / swing.chargeMs);
+    swing.active = Math.max(1, swing.baseActive * (1 - swing.quicken * swing.charge));
+    return swing;
+  }
+
+  // The swing's charge (0..1) at `t`: rising over `chargeMs` from the end of
+  // its windup while held; once let go, what it was then.
+  function charge(swing, t) {
+    if (!swing.held) return swing.charge || 0;
+    return clamp01((t - swing.t0 - swing.windup) / swing.chargeMs);
+  }
+
+  // What becomes of a swing at `t` with its button `input` = { down (still
+  // held), cancel (the hold was cancelled: reset, focus or the pointer lock
+  // lost, the panel opened), pitch (the camera's) }: a held swing aims with
+  // the camera; let go, it is released; cancelled, it ends unstruck (null:
+  // the carried pose). A swing not held is the player's and goes on as it is.
+  function follow(swing, input, t) {
+    if (!swing || !swing.held) return swing;
+    if (input.cancel) return null;
+    if (!input.down) return release(swing, t);
+    if (Number.isFinite(input.pitch)) swing.aim.pitch = input.pitch;
+    return swing;
+  }
+
+  // When the active stage starts and ends (ms; never while held).
+  const activeStart = (swing) => (swing.held ? Infinity : swing.t0 + swing.windup + (swing.holdMs || 0));
+  const activeEnd = (swing) => activeStart(swing) + swing.active;
+
   const stopped = (swing) => (swing.stoppedAt === null || swing.stoppedAt === undefined ? null : clamp01(swing.stoppedAt));
 
-  // Where the swing is at `t`: the stage and how far through it (0..1).
+  // Where the swing is at `t`: the stage and how far through it (0..1); a
+  // hold's `u` is its charge.
   function phase(swing, t) {
     let e = Math.max(0, t - swing.t0);
     if (e < swing.windup) return { stage: "windup", u: e / swing.windup };
     e -= swing.windup;
+    if (swing.held || e < (swing.holdMs || 0)) return { stage: "hold", u: clamp01(e / swing.chargeMs) };
+    e -= swing.holdMs || 0;
     if (e < swing.active) {
       const u = e / swing.active, s = stopped(swing);
       return { stage: "active", u: s === null ? u : Math.min(u, s) };
@@ -802,10 +854,32 @@ window.Attack = (() => {
   // z (edge), origin (the shoulder), normal (the plane a keyed path cuts
   // in; the chop's turned up; else up), phi (the arm's swivel) }.
   function posedIn(c, a, swing, t) {
-    const ph = swing ? phase(swing, t) : DONE;
+    const ph = staged(swing ? phase(swing, t) : DONE);
     return poseAt(c, swing, ph.stage, ph.u, shoulderOf(c, a));
   }
   const DONE = { stage: "done", u: 1 };
+  // A hold is the end of the windup.
+  const WINDUP_END = { stage: "windup", u: 1 };
+  const staged = (ph) => (ph.stage === "hold" ? WINDUP_END : ph);
+
+  // The hold's sign of life, [twist, lean] degrees on the waist (into out):
+  // held, the waist winds on the way its windup turned it, up to HOLD_WIND
+  // at full charge, and its lean trembles, up to HOLD_TREMOR at HOLD_HZ, the
+  // more the more it is charged; let go, both ease out over the first
+  // RELEASE_EASE of the active stage. Nothing for a swing that did not hold.
+  const HOLD_WIND = 1.5, HOLD_TREMOR = 0.3, HOLD_HZ = 7, RELEASE_EASE = 0.3; // degrees, degrees, Hz, of the active stage
+  function holdLife(swing, span, ph, t, out) {
+    out[0] = out[1] = 0;
+    let at = t, fade = 1;
+    if (ph.stage === "active" && swing.holdMs > 0) {
+      at = activeStart(swing);
+      fade = 1 - smoothstep(clamp01(ph.u / RELEASE_EASE));
+    } else if (ph.stage !== "hold") return out;
+    const since = at - swing.t0 - swing.windup, k = clamp01(since / swing.chargeMs) * fade, w = span.waist;
+    out[0] = Math.sign(w[0][0] - w[w.length - 1][0]) * HOLD_WIND * k;
+    out[1] = HOLD_TREMOR * k * Math.sin((2 * Math.PI * HOLD_HZ * since) / 1000);
+    return out;
+  }
 
   // The swing's pose at `t` on top of the angles `angles` (from
   // Motion.angles, clamped), in place; returns `angles`. It writes the
@@ -816,15 +890,22 @@ window.Attack = (() => {
   // motion. Every pose is within the joint limits as made, and continuous
   // in `t`; at the active stage (full weight) applying it again to its own
   // result changes nothing, so `path` may start from a posed frame.
-  const WAIST = [0, 0, 0];
+  const WAIST = [0, 0, 0], LIFE = [0, 0];
   function apply(rig, angles, swing, t) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
     const c = cache(rig);
     if (swing && known(swing.variant)) {
       // the waist first: the sword's frame sits on the shoulder it moves
-      const ph = phase(swing, t), w = waistOf(spanOf(swing), ph.stage, ph.u, swing, WAIST), tw = angles.torso;
+      const span = spanOf(swing), ph = phase(swing, t), st = staged(ph), tw = angles.torso;
+      const w = waistOf(span, st.stage, st.u, swing, WAIST);
       tw[0] = tw[0] * (1 - w[2]) + w[0] * w[2];
       tw[1] = tw[1] * (1 - w[2]) + w[1] * w[2];
+      const life = holdLife(swing, span, ph, t, LIFE);
+      if (life[0] || life[1]) {
+        const d = c.joint.torso.dofs;
+        tw[0] = clamp(tw[0] + life[0], d[0].lo, d[0].hi);
+        tw[1] = clamp(tw[1] + life[1], d[1].lo, d[1].hi);
+      }
       // a low slash crouches by the same weight: the root down to its
       // crouch (never up), the legs bent over the feet where they are
       const low = crouchOf(swing), lift = angles.lift || 0;
@@ -867,15 +948,18 @@ window.Attack = (() => {
   // The blade at `n` evenly spaced points of the active stage, from `fromU`
   // to 1, for the body at `root` with the motion angles `baseAngles` (left
   // untouched), aimed as the swing is. Ignores `stoppedAt`: this is where
-  // the swing would go. `swing` may be one made by `start` just to ask.
+  // the swing would go. `swing` may be one made by `start` just to ask; a
+  // held one is taken as let go at the end of its windup (to ask where it
+  // would go let go now, pass `release` of a copy).
   function path(rig, root, baseAngles, weapon, swing, fromU, n) {
     const out = [], bones = new Float32Array(16 * rig.bones.length);
     const a = { lift: baseAngles.lift, speed: baseAngles.speed };
     const at = { ...swing, stoppedAt: null };
+    if (at.held) release(at, at.t0 + at.windup);
     for (let i = 0; i < n; i++) {
       const u = n === 1 ? fromU : fromU + ((1 - fromU) * i) / (n - 1);
       for (const key in rig.joints) a[key] = Float64Array.from(baseAngles[key]);
-      apply(rig, a, at, at.t0 + at.windup + u * at.active);
+      apply(rig, a, at, activeStart(at) + u * at.active);
       out.push(blade(rig, window.Rig.matrices(rig, root, window.Rig.clamp(rig, a), bones), weapon));
     }
     return out;
@@ -918,5 +1002,5 @@ window.Attack = (() => {
     return out;
   }
 
-  return { variant, start, phase, apply, posed, blade, path, sword, swordMatrix };
+  return { variant, start, release, charge, follow, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix };
 })();
