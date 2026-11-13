@@ -48,6 +48,13 @@
 // the server (`rest`). Walking into a resting piece nudges it; the player
 // and the clone do not pass through each other (Move.blocks).
 //
+// The clone carries a sword in its right hand (Clone.arm, Attack's carried
+// pose) while the server's `holds` says so. When a strike makes the server
+// drop it, the item (a `pieces` line of kind 2, no voxels) is drawn as a
+// sword where the clone's sword is until the cut releases it, then falls
+// like a piece and reports its rest. Items are never cut, struck, aimed at
+// or landed on by drops.
+//
 // Wounds (the server's `wounds`) bleed drops (Blood) from where they are on
 // the bodies drawn this frame: the clone and the player by their bones, a
 // piece by its drawn bones (so a tumbling piece sprays as it spins, and its
@@ -69,8 +76,9 @@
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint } = window;
-  const PLAYER = 1, CLONE = 2, SWORD = 100; // SWORD: the player's sword, a client-made voxel body
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone } = window;
+  // SWORD and CLONE_SWORD: the player's and the clone's swords, client-made voxel bodies
+  const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101;
   const WEAPON = "broadsword";
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
@@ -160,6 +168,19 @@
   const setRightGrasp = (can) => { rightGrasp = !!can; };
   let swordDirty = true; // the sword's voxels wait for the weapon row and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
+  // The sword's voxel set (null until built) and its voxel centres in its
+  // model frame (flat, metres: an item's shape, Pieces.setShape).
+  let swordSet = null, swordPoints = null;
+  // Who holds what (the server's `holds`: "body:hand" → weapon id; null
+  // until it says). The clone's sword is drawn, and its arm carries it,
+  // while its right hand holds one; `cloneSwordAt` is that sword's world
+  // matrix this frame (null when the clone is not drawn), where a sword the
+  // server has just dropped starts from.
+  let holds = null;
+  const SPAWN_HOLDS = () => new Map([[`${PLAYER}:1`, WEAPON], [`${CLONE}:1`, WEAPON]]);
+  const cloneSwordBones = new Float32Array(16);
+  let cloneSwordAt = null;
+  const itemShown = new Set(); // items whose sword body is uploaded
   let playerAngles = null, cloneAngles = null, cloneBones = null;
   // The bodies a blade can cut (the clone and the pieces), by id: { id,
   // rigid (its voxels for rigid placement, Cut.rigid), exposed (its drawn
@@ -227,6 +248,7 @@
     cuttable.delete(id);
     drawn.delete(id);
     if (id === PLAYER) playerBody = null;
+    itemShown.delete(id);
     Paint.dropBody(paint, id);
     Render.dropBody(renderer, id);
   }
@@ -286,6 +308,9 @@
     },
     paint(msg) {
       Paint.load(paint, msg.entries);
+    },
+    holds(msg) {
+      holds = msg.holds;
     },
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
@@ -464,15 +489,23 @@
   }
 
   // The sword's voxel body, from the weapon row: drawn on its own (no
-  // anatomy origins, no skinning), every voxel on bone 0.
+  // anatomy origins, no skinning), every voxel on bone 0; the player's, the
+  // clone's and every dropped one (items, uploaded when drawn) alike.
   function buildSword() {
     const weapon = arms.weapons[WEAPON];
     if (!weapon || voxelMm === null) return;
     swordDirty = false;
-    const set = Voxels.create();
-    for (const v of Attack.sword(weapon, voxelMm)) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+    const set = Voxels.create(), metres = voxelMm / 1000, points = [];
+    for (const v of Attack.sword(weapon, voxelMm)) {
+      Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+      points.push(v.x * metres, v.y * metres, v.z * metres);
+    }
+    swordSet = set;
+    swordPoints = Float32Array.from(points);
+    itemShown.clear();
     try {
       showBody(SWORD, set, Voxels.exposed(set, null, null));
+      showBody(CLONE_SWORD, set, Voxels.exposed(set, null, null));
     } catch (e) {
       logOnce("sword", e);
     }
@@ -591,6 +624,10 @@
     const rec = pieces.pieces.get(c.body);
     return rec && rec.out ? Cut.point(c, rec.out, skin, metres) : null;
   }
+
+  // Where a dropped sword the browser has never placed falls from (1 m above
+  // it): the clone's place.
+  const itemDropAt = () => clonePose.pos;
 
   // The bodies placed this frame (the clone, pieces that have voxels and a
   // record, and the player): what drops land on and paint runs over.
@@ -915,7 +952,8 @@
       cut = null;
       flinch = null;
       clearCloneCaps();
-      for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all
+      for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
+      holds = SPAWN_HOLDS(); // and gives both swords back
       Blood.clear(blood); // and every wound
       Paint.clear(paint); // and every stain
     }
@@ -996,7 +1034,9 @@
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, eye);
           Motion.step(rig, clonePose, dt);
-          Cut.lean(flinch, now, Motion.angles(rig, clonePose, cloneAngles));
+          Motion.angles(rig, clonePose, cloneAngles);
+          Clone.arm(rig, cloneAngles, holds, now); // the sword carried as the player carries it
+          Cut.lean(flinch, now, cloneAngles);
         }
         cloneBones = Rig.matrices(rig, clonePose, Rig.clamp(rig, cloneAngles), cloneBones || undefined);
         if (head >= 0) {
@@ -1009,16 +1049,34 @@
           if (cv.placed) cloneTop = cv.top - clonePose.pos[1];
         }
         bodies.push({ id: CLONE, bones: cloneBones, rest, hide: new Set() });
-      }
+        // its sword in its right hand, drawn while the server says it holds it
+        const weapon = arms.weapons[WEAPON];
+        cloneSwordAt = weapon ? Attack.swordMatrix(rig, cloneBones, weapon, (voxelMm || 25) / 1000, cloneSwordBones) : null;
+        if (cloneSwordAt && Clone.weapon(holds)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
+      } else cloneSwordAt = null;
     }
     if (rig) {
       // the pieces move on (a walk nudges those at rest), and say where they came to rest
       const metres = (voxelMm || 25) / 1000;
+      // a sword just dropped is where the clone's sword was until it is released
+      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt());
+      for (const piece of Pieces.list(pieces)) if (piece.kind === Pieces.ITEM && !piece.shape && swordPoints) Pieces.setShape(piece, swordPoints, metres / 2);
       Pieces.nudge(pieces, player.p, player.v);
       Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now });
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of Pieces.list(pieces)) {
-        if (!sets.has(piece.id)) continue; // items have no voxels; a piece waits for its own
+        if (piece.kind === Pieces.ITEM) {
+          // drawn as the sword, by its own transform (no voxels of its own;
+          // never cut, struck or landed on)
+          if (!swordSet || piece.placed === false) continue;
+          if (!itemShown.has(piece.id)) {
+            showBody(piece.id, swordSet, Voxels.exposed(swordSet, null, null));
+            itemShown.add(piece.id);
+          }
+          bodies.push({ id: piece.id, bones: Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16))), rest: swordRest, hide: NO_HIDE });
+          continue;
+        }
+        if (!sets.has(piece.id)) continue; // a piece waits for its own voxels
         const v = cuttable.get(piece.id);
         if (v && piece.shapeOf !== v.rigid) {
           // new voxels: its shape, from where they are under the frozen pose

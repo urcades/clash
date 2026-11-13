@@ -12,7 +12,9 @@
 // <3 out> <size> <class> <severed 0|1> <at_ms>`; cell part-local, out a
 // unit vector × 1000 in the frame of the bone the cell moves with, class 0
 // drip, 1 spurt, 2 spray, at_ms the server's clock; decoded as a map
-// "body:seq" → wound), `error`. Binary frames are little-endian: kind u8
+// "body:seq" → wound), `holds` (one `<body> <hand> <weapon>` line per
+// weapon held, hand 0 left, 1 right; decoded as a map "body:hand" →
+// weapon id), `error`. Binary frames are little-endian: kind u8
 // (1 snapshot, 2 changes), body u32, count u32, then `count` voxels of 6
 // bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255 removed); or
 // kind 3, `paint` (see decodePaint). A binary kind this client does not
@@ -87,6 +89,18 @@ window.Net = (() => {
         });
       }
       return { type: "pieces", pieces };
+    }
+    if (kind === "holds") {
+      // one `<body> <hand> <weapon>` line per held weapon (hand 0 left, 1
+      // right), decoded as a map "body:hand" → weapon id; bare when none
+      const holds = new Map();
+      for (const line of rest.split("\n")) {
+        const words = line.trim().split(/\s+/);
+        if (words.length !== 3) continue;
+        const n = ints(`${words[0]} ${words[1]}`);
+        if (n && /^[\w-]+$/.test(words[2])) holds.set(`${n[0]}:${n[1]}`, words[2]);
+      }
+      return { type: "holds", holds };
     }
     if (kind === "wounds") {
       const wounds = new Map();

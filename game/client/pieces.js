@@ -9,12 +9,14 @@
 // Convention: a point's world position on a piece is R(quat) · p_frozen + pos,
 // where p_frozen is that point's WORLD position under the frozen pose. So `at`
 // is a rigid transform of the world applied after the frozen pose, and the
-// identity for a fresh piece.
+// identity for a fresh piece. An item (kind 2: no voxels, drawn as the
+// sword) has its own: world = R(quat) · p + pos with p in the sword's model
+// frame; it starts where the clone's sword was (placeItems).
 //
 // Motion: the browser moves each piece as one rigid body (`step`). Its shape
 // (`setShape`: the voxel centres under the frozen pose) gives the centre of
 // mass c0, a single moment of inertia and up to 14 extreme corners that touch
-// the floor and the walls. The body's centre c and rotation R are simulated;
+// the floor and the walls (an item, more: see ITEM_DIRS). The body's centre c and rotation R are simulated;
 // the transform drawn and reported is quat = R, pos = c − R·c0, which starts
 // at the stored `at`. A piece in the first `pieces` frame after connecting
 // was already there: at rest if the server says it rested, else falling from
@@ -30,6 +32,9 @@ window.Pieces = (() => {
   // piece's voxel count then), line }).
   const create = () => ({ pieces: new Map(), connected: false, early: new Map(), queue: [] });
   const EARLY_FRAMES = 5; // an early release waits this many `pieces` frames for its record
+  const ITEM = 2; // a `pieces` line's kind for an item
+  // the server's transform for an item no browser has placed: at the origin, unturned
+  const zeroAt = (at) => at[0] === 0 && at[1] === 0 && at[2] === 0 && at[3] === 0 && at[4] === 0 && at[5] === 0;
 
   const RELEASE_AFTER_MS = 3000; // a struck piece no cut released by then goes anyway
 
@@ -51,6 +56,9 @@ window.Pieces = (() => {
       if (!rec) {
         rec = { id, sim: null, shape: null, seenAt: now, loaded: !state.connected, go: !state.connected || state.early.has(id) };
         state.early.delete(id);
+        // an item: a new one is in the clone's hand until released; one
+        // loaded that never reported a rest has nowhere yet (placeItems)
+        rec.placed = d.kind !== ITEM || (rec.loaded && (!!d.rested || !zeroAt(d.at)));
       }
       if (rec.frozen !== d.frozen && String(rec.frozen) !== String(d.frozen)) rec.bones = null;
       Object.assign(rec, { kind: d.kind, origin: d.origin, bornMs: d.bornMs, item: d.item, live: true, frozen: d.frozen });
@@ -163,6 +171,13 @@ window.Pieces = (() => {
   // the 14 directions whose farthest voxel corner is a contact point
   const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) DIRS.push([x, y, z]);
+  // an item's: every direction of whole steps up to 4 each way, so a long
+  // thin blade's edges touch too, not only its ends
+  const ITEM_DIRS = [];
+  const gcd = (a, b) => (b ? gcd(b, a % b) : Math.abs(a));
+  for (let x = -4; x <= 4; x++) for (let y = -4; y <= 4; y++) for (let z = -4; z <= 4; z++) {
+    if ((x || y || z) && gcd(gcd(x, y), z) === 1) ITEM_DIRS.push([x, y, z]);
+  }
   // the planes a piece stays on the inside of: normal, offset (n · p ≥ offset)
   const PLANES = [[[0, 1, 0], 0], [[-1, 0, 0], -WALL], [[1, 0, 0], -WALL], [[0, 0, -1], -WALL], [[0, 0, 1], -WALL]];
 
@@ -186,12 +201,13 @@ window.Pieces = (() => {
     const c0 = [0, 0, 0];
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) c0[k] += points[3 * i + k] / n;
     let r2 = 0;
-    const best = DIRS.map(() => ({ d: -Infinity, p: null }));
+    const dirs = piece.kind === ITEM ? ITEM_DIRS : DIRS;
+    const best = dirs.map(() => ({ d: -Infinity, p: null }));
     for (let i = 0; i < n; i++) {
       const r = [points[3 * i] - c0[0], points[3 * i + 1] - c0[1], points[3 * i + 2] - c0[2]];
       const rr = dot(r, r);
       r2 += rr / n;
-      DIRS.forEach((dir, j) => {
+      dirs.forEach((dir, j) => {
         // the voxel's corner that way, and how far it lies along it
         const p = [r[0] + Math.sign(dir[0]) * half, r[1] + Math.sign(dir[1]) * half, r[2] + Math.sign(dir[2]) * half];
         const d = dot(p, dir);
@@ -298,7 +314,7 @@ window.Pieces = (() => {
   function step(state, dt, env) {
     const g = env.gravity;
     for (const piece of state.pieces.values()) {
-      if (!piece.shape) continue;
+      if (!piece.shape || piece.placed === false) continue;
       if (!piece.sim) {
         if (piece.loaded) start(piece, [0, 0, 0, 0, 0, 0], piece.rested);
         else if (piece.go || env.now - piece.seenAt >= RELEASE_AFTER_MS) start(piece, piece.vel, false);
@@ -324,6 +340,49 @@ window.Pieces = (() => {
       if (sim.asleep) {
         piece.rested = true;
         state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) });
+      }
+    }
+  }
+
+  // `piece`'s transform set to the rigid matrix `m` (column-major 4×4; its
+  // rotation orthonormal).
+  function setAt(piece, m) {
+    const tr = m[0] + m[5] + m[10];
+    let q;
+    if (tr > 0) {
+      const s = 2 * Math.sqrt(tr + 1);
+      q = [(m[6] - m[9]) / s, (m[8] - m[2]) / s, (m[1] - m[4]) / s, s / 4];
+    } else if (m[0] > m[5] && m[0] > m[10]) {
+      const s = 2 * Math.sqrt(1 + m[0] - m[5] - m[10]);
+      q = [s / 4, (m[4] + m[1]) / s, (m[8] + m[2]) / s, (m[6] - m[9]) / s];
+    } else if (m[5] > m[10]) {
+      const s = 2 * Math.sqrt(1 + m[5] - m[0] - m[10]);
+      q = [(m[4] + m[1]) / s, s / 4, (m[9] + m[6]) / s, (m[8] - m[2]) / s];
+    } else {
+      const s = 2 * Math.sqrt(1 + m[10] - m[0] - m[5]);
+      q = [(m[8] + m[2]) / s, (m[9] + m[6]) / s, s / 4, (m[1] - m[4]) / s];
+    }
+    piece.at = [m[12], m[13], m[14], ...normalise(q)];
+  }
+
+  // Items (kind 2) not yet moving. An item's transform maps the sword's
+  // own model frame (metres; Attack.sword's cells as Attack.swordMatrix
+  // draws them) into the world. A new one (a strike just dropped it) stays
+  // where `swordAt` puts it, the clone's sword's world matrix now, until it
+  // is released; one loaded that never reported a rest falls from
+  // DROP_HEIGHT above `dropAt` (the clone's stored place), once that is
+  // known (not null). A new one with no sword to follow drops the same way.
+  const DROP_HEIGHT = 1;
+  const DROP_TURN = [0, 0, Math.sin((35 * Math.PI) / 180), Math.cos((35 * Math.PI) / 180)]; // 70° off upright
+  function placeItems(state, swordAt, dropAt) {
+    for (const piece of state.pieces.values()) {
+      if (piece.kind !== ITEM || piece.sim) continue;
+      if (!piece.loaded && swordAt) {
+        setAt(piece, swordAt);
+        piece.placed = true;
+      } else if (!piece.placed && dropAt) {
+        piece.at = [dropAt[0], dropAt[1] + DROP_HEIGHT, dropAt[2], ...DROP_TURN];
+        piece.placed = true;
       }
     }
   }
@@ -375,6 +434,6 @@ window.Pieces = (() => {
 
   return {
     create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
-    setShape, step, nudge, restLine, reports,
+    setShape, step, nudge, restLine, reports, setAt, placeItems, ITEM,
   };
 })();
