@@ -111,6 +111,18 @@ pub struct Wound {
     pub at_ms: u64,
 }
 
+/// Where a body stands and how: its root position (mm), yaw, pitch and
+/// roll (mrad, wrapped into one turn about 0), and its posture
+/// (`bodies::STANDING` .. `bodies::CRUMPLED`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Stance {
+    pub pos_mm: [i32; 3],
+    pub yaw_mrad: i32,
+    pub pitch_mrad: i32,
+    pub roll_mrad: i32,
+    pub posture: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct ElementRow {
     pub kind: String,
@@ -214,6 +226,8 @@ pub struct Arena {
     pub paint_arena: Table<(u8, i16, i16), u8>,
     /// (body, hand: 0 left, 1 right) -> the weapon id that hand holds.
     pub holds: Table<(BodyId, u8), String>,
+    /// Where a body the browser moves stands (only the clone, for now).
+    pub stance: Table<BodyId, Stance>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -380,7 +394,7 @@ pub const SCHEMA_VERSION: u64 = 4;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 15;
+pub const FORMAT_VERSION: u64 = 16;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

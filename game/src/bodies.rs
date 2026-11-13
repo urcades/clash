@@ -8,7 +8,7 @@ use paperdoll::{Body, Element, Endpoint, Json, Side, Vessel};
 
 use crate::anatomy::{self, PARTS};
 use crate::schema::{
-    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, PieceRow, Tissue,
+    Arena, ArenaWrite, BodyId, BodyRow, ElementRow, FIRST_PIECE, PartIx, PieceRow, Stance, Tissue,
     VoxelKey, VoxelRow, VoxelState,
 };
 use crate::{paint, strike, voxels, wounds};
@@ -128,6 +128,50 @@ pub fn set_rest(db: &Db<Arena>, id: BodyId, at: [i32; 7]) -> Result<(), String> 
     })
 }
 
+/// Postures a stance may hold.
+pub const STANDING: u8 = 0;
+pub const KNEELING: u8 = 1;
+pub const SITTING: u8 = 2;
+pub const DRAGGING: u8 = 3;
+pub const CRUMPLED: u8 = 4;
+
+/// The most `stance` messages one connection may send in a second.
+pub const STANCES_PER_SECOND: u32 = 5;
+
+/// Store where `body` stands. Only the clone's stance is kept. The
+/// position is checked as a pose's is (each coordinate within
+/// ±`pose::MAX_POS_MM`); the angles, any `i32`, are wrapped into one turn
+/// about 0, as a pose's are; the posture must be `STANDING..=CRUMPLED`.
+/// Refused, with nothing written, otherwise. A stance already stored is
+/// not written again.
+pub fn set_stance(db: &Db<Arena>, body: BodyId, stance: Stance) -> Result<(), String> {
+    if body != CLONE {
+        return Err(format!(
+            "only the clone's stance is kept, not body {body}'s"
+        ));
+    }
+    if stance.posture > CRUMPLED {
+        return Err(format!("posture {} is not 0..={CRUMPLED}", stance.posture));
+    }
+    let mut pose = crate::pose::Pose::rest(stance.pos_mm, stance.yaw_mrad);
+    (pose.pitch_mrad, pose.roll_mrad) = (stance.pitch_mrad, stance.roll_mrad);
+    crate::pose::check(&pose)?;
+    let pose = pose.clamped();
+    let stance = Stance {
+        yaw_mrad: pose.yaw_mrad,
+        pitch_mrad: pose.pitch_mrad,
+        roll_mrad: pose.roll_mrad,
+        ..stance
+    };
+    db.write(|tx| {
+        if tx.stance.get(&body)?.as_ref() == Some(&stance) {
+            return Ok(());
+        }
+        tx.stance.upsert(body, stance)
+    })
+    .map_err(|e| format!("could not store the stance: {e}"))
+}
+
 /// A body that has no `pieces` row, so it cannot be put at rest.
 #[derive(Debug)]
 struct NotLoose(BodyId);
@@ -143,7 +187,8 @@ impl std::error::Error for NotLoose {}
 /// Respawn `PLAYER` and `CLONE` in one transaction: every voxel whole and
 /// intact, signal everywhere, each holding what it held at spawn
 /// (`SPAWN_HOLDS`). Every piece and item is removed, and all paint on
-/// bodies and on the arena. Strikes are kept.
+/// bodies and on the arena, and every stance (the clone goes back to its
+/// spawn place). Strikes are kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let r = tx.read();
@@ -158,6 +203,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
             remove_piece(tx, id)?;
         }
         tx.paint_arena.clear()?;
+        tx.stance.clear()?;
         write_body(tx, PLAYER, "player")?;
         write_body(tx, CLONE, "clone")?;
         seed_holds(tx)
@@ -475,6 +521,60 @@ mod tests {
             voxels: r.voxels.len().unwrap(),
             baseline: r.baseline.len().unwrap(),
         })
+    }
+
+    fn stances(db: &Db<Arena>) -> Vec<(BodyId, Stance)> {
+        db.read(|r| r.stance.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    #[test]
+    fn stance_is_stored_checked_and_reset() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let at = |posture| Stance {
+            pos_mm: [300, 0, -2500],
+            yaw_mrad: 1500,
+            pitch_mrad: 0,
+            roll_mrad: -10,
+            posture,
+        };
+        assert!(stances(&db).is_empty());
+        for (why, body, s) in [
+            ("the player", PLAYER, at(STANDING)),
+            ("an unknown body", 7, at(STANDING)),
+            ("a piece id", 1000, at(STANDING)),
+            ("posture 5", CLONE, at(5)),
+            (
+                "too far",
+                CLONE,
+                Stance {
+                    pos_mm: [0, 0, 100_001],
+                    ..at(STANDING)
+                },
+            ),
+        ] {
+            assert!(set_stance(&db, body, s).is_err(), "{why}");
+            assert!(stances(&db).is_empty(), "{why}");
+        }
+        set_stance(&db, CLONE, at(KNEELING)).unwrap();
+        assert_eq!(stances(&db), vec![(CLONE, at(KNEELING))]);
+        // the same again writes nothing
+        let sub = db.read(|r| r.stance.subscribe());
+        set_stance(&db, CLONE, at(KNEELING)).unwrap();
+        assert!(sub.try_recv().unwrap().is_none());
+        // angles are wrapped into one turn; the edge positions are fine
+        let turned = Stance {
+            pos_mm: [-100_000, 0, 100_000],
+            yaw_mrad: 1500 + 6283,
+            ..at(CRUMPLED)
+        };
+        set_stance(&db, CLONE, turned).unwrap();
+        let (_, kept) = &stances(&db)[0];
+        assert_eq!(kept.yaw_mrad, 1500);
+        assert_eq!(kept.posture, CRUMPLED);
+        reset(&db).unwrap();
+        assert!(stances(&db).is_empty());
     }
 
     fn holds_of(db: &Db<Arena>) -> Vec<((BodyId, u8), String)> {

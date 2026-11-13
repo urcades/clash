@@ -3,7 +3,7 @@
 
 use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
-use crate::schema::{BodyId, PieceRow, VoxelKey, VoxelRow, Wound};
+use crate::schema::{BodyId, PieceRow, Stance, VoxelKey, VoxelRow, Wound};
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
     check_rigid, clip, valid_name,
@@ -162,6 +162,21 @@ pub fn holds(rows: &[((BodyId, u8), String)]) -> String {
     let mut out = String::from("holds\n");
     for ((body, hand), weapon) in rows {
         out.push_str(&format!("{body} {hand} {weapon}\n"));
+    }
+    out
+}
+
+/// The `stance` text frame: one `<body> <x> <y> <z> <yaw> <pitch> <roll>
+/// <posture>` line per stored stance (mm, mrad). With none it is just
+/// `stance\n`; it is always sent on connect, after `holds`.
+pub fn stance(rows: &[(BodyId, Stance)]) -> String {
+    let mut out = String::from("stance\n");
+    for (body, s) in rows {
+        let [x, y, z] = s.pos_mm;
+        out.push_str(&format!(
+            "{body} {x} {y} {z} {} {} {} {}\n",
+            s.yaw_mrad, s.pitch_mrad, s.roll_mrad, s.posture
+        ));
     }
     out
 }
@@ -390,6 +405,45 @@ pub enum ClientMsg {
     Rest(BodyId, [i32; 7]),
     /// Spots of blood, not yet checked.
     Paint(Vec<Entry>),
+    /// Where a body stands, not yet checked.
+    Stance(BodyId, Stance),
+}
+
+/// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
+/// the body a `BodyId`, the six values `i32`, the posture a `u8`. Whether
+/// they are usable is `bodies::set_stance`'s to say.
+fn parse_stance(line: &str) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a stance line is `stance <body>`, 6 integers and a posture";
+    let words: Vec<&str> = line.split_whitespace().take(10).collect();
+    let [_, body, v @ .., posture] = words.as_slice() else {
+        return Err(USAGE.into());
+    };
+    if v.len() != 6 {
+        return Err(USAGE.into());
+    }
+    let body: BodyId = body
+        .parse()
+        .map_err(|_| format!("body {:?} is not an id", clip(body)))?;
+    let mut ints = [0i32; 6];
+    for (out, w) in ints.iter_mut().zip(v) {
+        *out = w
+            .parse()
+            .map_err(|_| format!("{:?} is not an integer in range", clip(w)))?;
+    }
+    let posture: u8 = posture
+        .parse()
+        .map_err(|_| format!("posture {:?} is not a number", clip(posture)))?;
+    let [x, y, z, yaw_mrad, pitch_mrad, roll_mrad] = ints;
+    Ok(ClientMsg::Stance(
+        body,
+        Stance {
+            pos_mm: [x, y, z],
+            yaw_mrad,
+            pitch_mrad,
+            roll_mrad,
+            posture,
+        },
+    ))
 }
 
 /// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: nine words, every one
@@ -422,6 +476,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["strike", ..] => parse_strike(line).map(|r| ClientMsg::Strike(Box::new(r))),
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
+        ["stance", ..] => parse_stance(line),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
@@ -674,6 +729,51 @@ mod tests {
         }
         let long = format!("rest {}", "1 ".repeat(100_000));
         assert!(parse(&long).unwrap_err().len() < 200);
+    }
+
+    #[test]
+    fn parses_a_stance_line() {
+        assert_eq!(
+            parse("stance 2 100 0 -4000 3141 -20 15 1"),
+            Ok(ClientMsg::Stance(
+                2,
+                Stance {
+                    pos_mm: [100, 0, -4000],
+                    yaw_mrad: 3141,
+                    pitch_mrad: -20,
+                    roll_mrad: 15,
+                    posture: 1,
+                }
+            ))
+        );
+        for bad in [
+            "stance",
+            "stance 2",
+            "stance 2 1 2 3 4 5 6",
+            "stance 2 1 2 3 4 5 6 0 9",
+            "stance x 1 2 3 4 5 6 0",
+            "stance 2 1 2 3 4 5 6.5 0",
+            "stance 2 1 2 3000000000 4 5 6 0",
+            "stance 2 1 2 3 4 5 6 256",
+            "stance 2 1 2 3 4 5 6 -1",
+        ] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+        assert_eq!(
+            stance(&[(
+                2,
+                Stance {
+                    pos_mm: [1, 2, 3],
+                    yaw_mrad: 4,
+                    pitch_mrad: 5,
+                    roll_mrad: 6,
+                    posture: 3
+                }
+            )]),
+            "stance\n2 1 2 3 4 5 6 3\n"
+        );
+        assert_eq!(stance(&[]), "stance\n");
     }
 
     #[test]

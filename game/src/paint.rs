@@ -193,18 +193,35 @@ fn of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<VoxelKey, u8>>
     tx.read().paint_body.range(lo..=hi).collect()
 }
 
-/// A connection's allowance of `paint` messages: at most
-/// `MAX_PER_SECOND` in each one-second window, the window starting at the
-/// first message after the last one ended.
-#[derive(Debug, Default)]
+/// A connection's allowance of one kind of message: at most `max` in each
+/// one-second window, the window starting at the first message after the
+/// last one ended. `Rate::new()` is the allowance for `paint`.
+#[derive(Debug)]
 pub struct Rate {
+    max: u32,
     since: Option<Instant>,
     used: u32,
 }
 
+impl Default for Rate {
+    fn default() -> Rate {
+        Rate::per_second(MAX_PER_SECOND)
+    }
+}
+
 impl Rate {
+    /// `MAX_PER_SECOND` `paint` messages a second.
     pub fn new() -> Rate {
         Rate::default()
+    }
+
+    /// `max` messages a second.
+    pub fn per_second(max: u32) -> Rate {
+        Rate {
+            max,
+            since: None,
+            used: 0,
+        }
     }
 
     /// May a message sent at `now` go through? Counts it if so.
@@ -216,7 +233,7 @@ impl Rate {
                 self.used = 0;
             }
         }
-        if self.used >= MAX_PER_SECOND {
+        if self.used >= self.max {
             return false;
         }
         self.used += 1;

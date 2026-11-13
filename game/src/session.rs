@@ -71,6 +71,12 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::holds(&rows))
 }
 
+/// The `stance` frame for every stored stance, as committed in `r`.
+fn stance_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let rows = r.stance.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::stance(&rows))
+}
+
 /// The binary `paint` frame for every painted spot, as committed in `r`.
 fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
     let body = r.paint_body.iter().collect::<fold3::Result<Vec<_>>>()?;
@@ -169,6 +175,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             wounds_frame(r)?,
             paint_frame(r)?,
             holds_frame(r)?,
+            stance_frame(r)?,
             caps_frame(r)?,
         ))
     });
@@ -181,6 +188,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         wounds_now,
         paint_now,
         holds_now,
+        stance_now,
         caps_now,
     ) = match setup {
         Ok(s) => s,
@@ -202,6 +210,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // browser that painted it already shows it
     out.send(&Frame::Binary(paint_now));
     out.text(&holds_now);
+    // sent once, here: only the browser that moves the clone sends it, and
+    // it already knows
+    out.text(&stance_now);
     out.text(&caps_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
@@ -336,12 +347,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 
     let mut rolls = Rolls::new();
     let mut paint_rate = paint::Rate::new();
+    let mut stance_rate = paint::Rate::per_second(bodies::STANCES_PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's, a rest's or a paint's refusal is labelled, so the client can
+        // a strike's, a rest's, a paint's or a stance's refusal is labelled, so the client can
         // tell it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
-            Some(word @ ("strike" | "rest" | "paint")) => Some(word),
+            Some(word @ ("strike" | "rest" | "paint" | "stance")) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
@@ -357,6 +369,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Paint(entries)) => {
                 if paint_rate.allow(Instant::now()) {
                     paint::apply(&db, &entries, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Stance(body, stance)) => {
+                if stance_rate.allow(Instant::now()) {
+                    bodies::set_stance(&db, body, stance)
                 } else {
                     Err("slow down".into())
                 }

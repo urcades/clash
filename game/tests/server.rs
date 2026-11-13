@@ -132,6 +132,7 @@ struct State {
     /// The binary `paint` frame after `wounds`.
     paint: Vec<u8>,
     holds: String,
+    stance: String,
     caps: String,
 }
 
@@ -165,6 +166,8 @@ fn initial(c: &mut Client) -> State {
     assert_eq!(paint[0], 3);
     let holds = c.text();
     assert!(holds.starts_with("holds\n"), "{holds:?}");
+    let stance = c.text();
+    assert!(stance.starts_with("stance\n"), "{stance:?}");
     let caps = c.text();
     State {
         scale,
@@ -176,6 +179,7 @@ fn initial(c: &mut Client) -> State {
         wounds,
         paint,
         holds,
+        stance,
         caps,
     }
 }
@@ -441,6 +445,41 @@ fn holds_are_sent_on_connect_and_when_they_change() {
     assert!(matches!(got.last(), Some(Frame::Text(t)) if t == SWORDS));
 }
 
+/// A `stance` line stores the clone's place, sent to the next viewer on
+/// connect. Refusals are labelled `stance: ` and write nothing; a sixth
+/// message within a second is refused with `stance: slow down`. Reset
+/// removes it.
+#[test]
+fn stance_is_stored_checked_and_reset() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    assert_eq!(initial(&mut a).stance, "stance\n");
+    a.send("stance 2 300 0 -2500 1500 0 -10 1");
+    assert!(a.quiet());
+    let stored = "stance\n2 300 0 -2500 1500 0 -10 1\n";
+    assert_eq!(initial(&mut Client::connect(addr)).stance, stored);
+    for (why, line) in [
+        ("the player", "stance 1 300 0 -2500 1500 0 -10 1"),
+        ("unknown body", "stance 7 300 0 -2500 1500 0 -10 1"),
+        ("posture 5", "stance 2 300 0 -2500 1500 0 -10 5"),
+        ("too far", "stance 2 300 0 100001 1500 0 -10 1"),
+    ] {
+        a.send(line);
+        let t = a.text();
+        assert!(t.starts_with("error\nstance: "), "{why}: {t}");
+    }
+    // that was five in this second: the sixth is refused
+    a.send("stance 2 0 0 0 0 0 0 0");
+    assert_eq!(a.text(), "error\nstance: slow down");
+    assert!(a.quiet());
+    assert_eq!(initial(&mut Client::connect(addr)).stance, stored);
+    a.send("stance 2 300 0");
+    assert!(a.text().starts_with("error\nstance: "));
+    bodies::reset(&db).unwrap();
+    assert_eq!(initial(&mut Client::connect(addr)).stance, "stance\n");
+}
+
 #[test]
 fn parse_client_messages() {
     assert!(matches!(
@@ -471,7 +510,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 38);
+    assert_eq!(s.tuning.len() - 1, 40);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     assert_eq!(s.snapshots, counts(&db));
     assert!(s.snapshots.iter().all(|&(_, n)| n > 0));
