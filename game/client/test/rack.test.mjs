@@ -417,3 +417,44 @@ test("a_weapon_without_a_row_is_not_offered", () => {
   assert.equal(Rack.offer(t, { mace: { hands: 1 } }, { left: true, right: true }), null);
   assert.equal(Rack.offer(t, null, { left: true, right: true }), null);
 });
+
+test("a_refused_swap_is_the_oldest_unanswered_ones", () => {
+  // the player swapped a moment before the clone: the first error is the
+  // player's, the next the clone's, whatever the time between them
+  const q = Rack.swaps();
+  Rack.swapSent(q, 1, 1003, 100);
+  Rack.swapSent(q, 2, 1003, 150);
+  assert.equal(Rack.swapPending(q, 2), true);
+  assert.equal(Rack.swapRefused(q).owner, 1);
+  assert.equal(Rack.swapRefused(q).owner, 2);
+  assert.equal(Rack.swapPending(q, 2), false);
+  assert.equal(Rack.swapRefused(q), null, "an error for no swap this page sent");
+  // the player's made (its holds show the item), then the clone's refused:
+  // the error is the clone's, not the made one's
+  Rack.swapSent(q, 1, 5, 200);
+  Rack.swapSent(q, 2, 1003, 210);
+  assert.deepEqual(Rack.swapHeld(q, decode("holds\n1 1 5 spear\n1 0 5 spear\n2 1 2 broadsword\n").holds).map((s) => s.owner), [1]);
+  assert.equal(Rack.swapRefused(q).owner, 2);
+  // the item a target asks for
+  assert.equal(Rack.targetItem({ kind: "rack", place: 3, item: 5 }), 5);
+  assert.equal(Rack.targetItem({ kind: "floor", id: 1003 }), 1003);
+});
+
+test("only_the_holds_frame_showing_the_clones_item_answers_its_swap", () => {
+  const q = Rack.swaps();
+  Rack.swapSent(q, 2, 1003, 0);
+  // a strike's holds frame (the player lets its sword go) answers nothing
+  assert.deepEqual(Rack.swapHeld(q, decode("holds\n2 1 2 broadsword\n").holds), []);
+  assert.deepEqual(Rack.swapHeld(q, new Map()), []);
+  assert.equal(Rack.swapPending(q, 2), true);
+  // the player holding that item answers the clone's swap no more
+  assert.deepEqual(Rack.swapHeld(q, decode("holds\n1 1 1003 broadsword\n").holds), []);
+  // the clone holding it (in its left hand) does
+  assert.deepEqual(Rack.swapHeld(q, decode("holds\n2 0 1003 broadsword\n").holds).map((s) => [s.owner, s.item]), [[2, 1003]]);
+  assert.equal(Rack.swapPending(q, 2), false);
+  // and one never answered is forgotten after a while, oldest first
+  Rack.swapSent(q, 2, 1004, 0);
+  Rack.swapSent(q, 1, 6, 2500);
+  assert.deepEqual(Rack.swapStale(q, 3100, 3000).map((s) => s.item), [1004]);
+  assert.equal(q.length, 1);
+});

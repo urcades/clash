@@ -163,3 +163,13 @@ test("decide_does_not_change_the_view", () => {
   decide(v);
   assert.equal(JSON.stringify(v), before);
 });
+
+test("a_new_mind_waits_a_pause_before_it_attacks", () => {
+  // after R (or a load) the clone does not strike the moment it starts
+  const m = Mind.rested(5000, KNOBS, () => 0.5);
+  assert.equal(m.nextAt, 5000 + 400 + 250);
+  assert.equal(decide(view(), KNOBS, 5100, () => 0.5, m).attack, null);
+  assert.ok(decide(view(), KNOBS, 5650, () => 0.5, m).attack);
+  // it walks meanwhile
+  assert.ok(decide(view({ other: { pos: [0, 0, -5] } }), KNOBS, 5100, () => 0.5, m).goal);
+});

@@ -132,6 +132,42 @@ window.Rack = (() => {
     return body === undefined || body === 1 ? `swap ${what}` : `swap ${body} ${what}`;
   }
 
+  // The swaps sent on this socket and not yet answered, oldest first:
+  // [{ owner (the body it is for), item (the item it asks for), at (ms) }].
+  // The server answers each refused swap with one `swap:` error, in the
+  // order the lines were sent; a swap it makes has no reply of its own (the
+  // `holds` frame that follows is sent whenever the holds change, whoever
+  // changed them, and only if they differ), so one is answered when a
+  // `holds` frame shows its body holding its item. An answered swap answers
+  // every older one too (the server takes them in order).
+  const swaps = () => [];
+  const swapSent = (q, owner, item, at) => { q.push({ owner, item, at }); };
+  // A `swap:` error: the oldest unanswered swap is the one refused
+  // (null: none known, an error for no swap this page sent).
+  const swapRefused = (q) => (q.length ? q.shift() : null);
+  // A `holds` frame (`holds`: Net's map "body:hand" → { item }): the swaps
+  // it answers (the newest whose body now holds its item, and every older
+  // one), taken from the queue; [] when none.
+  function swapHeld(q, holds) {
+    let last = -1;
+    q.forEach((s, i) => {
+      for (const [k, v] of holds || []) if (Number(k.slice(0, k.indexOf(":"))) === s.owner && v && v.item === s.item) last = i;
+    });
+    return last < 0 ? [] : q.splice(0, last + 1);
+  }
+  // Swaps still unanswered after `ms` (a reply lost: a holds frame that
+  // never came) are forgotten at `now`, so later errors are not pinned on
+  // them. Returns the forgotten.
+  function swapStale(q, now, ms) {
+    let n = 0;
+    while (n < q.length && now - q[n].at > ms) n++;
+    return q.splice(0, n);
+  }
+  // Whether a swap of body `owner` awaits its answer.
+  const swapPending = (q, owner) => q.some((s) => s.owner === owner);
+  // The item a swap of `target` (from `nearest`) asks for.
+  const targetItem = (target) => (target.kind === "rack" ? target.item : target.id);
+
   // Holding E: { t (seconds held toward a swap), fired (this hold has
   // swapped), key (the target held toward, targetKey) }.
   const holdState = () => ({ t: 0, fired: false, key: null });
@@ -266,6 +302,7 @@ window.Rack = (() => {
   }
 
   return {
+    swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };

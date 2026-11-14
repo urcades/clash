@@ -250,6 +250,7 @@
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
   const FACE_RANGE = 2.5; // m: K and L turn the clone to face a player this near (the test swing's facing)
+  const SWAP_FORGET_MS = 3000; // ms: a swap unanswered this long is forgotten (Rack.swapStale)
   const CHEST_AIM = 1.3; // m above the clone's feet: its aim while the player's chest is not known (Overhead's CHEST)
   // capability bits of a `caps` line (game/src/caps.rs; the rest are read by Mortal)
   const GRASP_LEFT = 0, GRASP_RIGHT = 1;
@@ -329,10 +330,18 @@
   // clone.pause_max_ms in ms; clone.walk_mm_s as `walk`, m/s standing; the
   // full charge time is strike.charge_ms, `charging`'s). Passive, the clone
   // is today's: Clone.step with `cloneKnobs`.
-  let fighting = true, mind = Mind.create(), modeNote = null;
   const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6 };
+  // (a new mind waits a pause before its first attack: Mind.rested)
+  let fighting = true, mind = Mind.rested(performance.now(), mindKnobs, Math.random), modeNote = null;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
-  let cloneTake = null; // the clone's floor swap awaiting its reply ({ id, at }: Bout.takeLine), or null
+  // the swaps this socket sent and not yet answered, the player's and the
+  // clone's, oldest first (Rack.swaps: a `swap:` error is the oldest's, a
+  // `holds` frame showing a swap's item held answers it)
+  const swaps = Rack.swaps();
+  // the clone's floor swap asked for ({ id, at }: Bout.takeLine; id null
+  // after a refusal), or null: none is asked again until it is answered,
+  // refused, or SWAP_MS has passed
+  let cloneTake = null;
   let stanceSeen = false;
   let reopened = false; // the socket closed since the clone's last snapshot
   const BLOCK_MIN_TOP = 1.0; // metres: the clone blocks the player at least this high (a lying clone is not a step)
@@ -785,7 +794,8 @@
       // once, with the rack frame
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
-      cloneTake = null; // (its swap answered, or overtaken: the mind asks again if it must)
+      // (the swaps it answers: the clone's holding the item it asked for)
+      for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
       const named = Hands.gripChange(before, Weapons.held(holds, PLAYER));
       if (named) gripNote = { text: named, since: performance.now() };
@@ -898,10 +908,10 @@
       // moment over the HUD, harmless races not at all; neither answers a
       // strike)
       const how = Rack.errorKind(msg.message);
-      // (a refused swap while the clone's awaits its reply, and the
-      // player's last one is older than a swap's reply takes, or one naming
-      // the clone, is the clone's: the console only)
-      if (/^swap:/.test(msg.message) && cloneTake && (/\bbody 2\b/.test(msg.message) || performance.now() - swapSentAt > Mortal.SWAP_MS)) {
+      // (a refused swap is the oldest unanswered one's, Rack.swapRefused;
+      // the clone's goes to the console only)
+      const refused = /^swap:/.test(msg.message) ? Rack.swapRefused(swaps) : null;
+      if (refused && refused.owner === CLONE) {
         cloneTake = { id: null, at: performance.now() }; // (not asked again for a moment: the swap rate is the connection's)
         return console.warn("clone swap refused:", msg.message);
       }
@@ -928,6 +938,7 @@
       // re-sent on the next connection
       Bout.closed(replies, fighters);
       cloneTake = null;
+      swaps.length = 0; // (nothing sent will be answered)
       clearCloneCaps();
       clearHeld(PLAYER); // (the next connection's frames say)
       Bout.dropEarly(waiting);
@@ -2051,6 +2062,7 @@
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     if (Rack.hold(holdE, !fp.locked && input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
       swapSentAt = performance.now();
+      Rack.swapSent(swaps, PLAYER, Rack.targetItem(swapTarget), swapSentAt);
       noiseAt("swap", player.p);
     }
   }
@@ -2134,8 +2146,9 @@
     deaths = new Map();
     fp.locked = false;
     cloneDeadAt = null;
-    // and the clone's mind starts afresh, fighting or passive as it was
-    mind = Mind.create();
+    // and the clone's mind starts afresh, fighting or passive as it was,
+    // waiting a pause before it attacks
+    mind = Mind.rested(performance.now(), mindKnobs, Math.random);
     mindSwing = cloneTake = null;
   }
 
@@ -2250,7 +2263,7 @@
     if (Input.takeMode(input)) {
       fighting = !fighting;
       modeNote = { text: fighting ? "clone fighting" : "clone passive", since: now };
-      mind = Mind.create();
+      mind = Mind.rested(now, mindKnobs, Math.random);
     }
     // the clone's swing, the same way, by its order (K, L, or its mind's):
     // its grasp, posture and lock from its own caps, as the player's
@@ -2270,9 +2283,13 @@
       const holdMs = a.holdMs > 0 && held ? Math.max(1, held.def.windup_ms) + a.holdMs : 0;
       if (held) Bout.give(fc, { kind: a.kind, holdUntil: now + holdMs, height: a.height });
     }
-    if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its reply lost or never coming)
+    if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
+    Rack.swapStale(swaps, now, SWAP_FORGET_MS);
     const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running());
-    if (takeAsk && net && net.send(takeAsk)) cloneTake = { id: decision.take, at: now };
+    if (takeAsk && net && net.send(takeAsk)) {
+      cloneTake = { id: decision.take, at: now };
+      Rack.swapSent(swaps, CLONE, decision.take, now);
+    }
     if (fc.swing) holdClock(fc.swing, prev, now);
     if (fc.locked) {
       fc.order = null;

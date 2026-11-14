@@ -8,6 +8,7 @@
 //     itemId | null }
 //   Mind.swung(m, recoveredAt, knobs, rng): a swing is over at `recoveredAt`
 //     (ms); the next waits a pause drawn from the knobs.
+//   Mind.rested(now, knobs, rng): a new mind that first waits such a pause.
 //
 // Yaw is Clone.step's: the yaw toward a body is atan2(self.x − other.x,
 // self.z − other.z). A fighting clone stands off at 0.85 of its reach (never
@@ -73,5 +74,9 @@ window.Mind = (() => {
     return m;
   }
 
-  return { create, decide, swung, STAND_OFF, ATTACK_SLACK, FACING };
+  // A mind made at `now` (a load, R) that waits a pause first, as after a
+  // swing, so it does not strike the moment it starts.
+  const rested = (now, knobs, rng) => swung(create(), now, knobs, rng);
+
+  return { create, decide, swung, rested, STAND_OFF, ATTACK_SLACK, FACING };
 })();

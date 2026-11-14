@@ -875,13 +875,14 @@ None changed. `FORMAT_VERSION` stays 36 and `SCHEMA_VERSION` 11; the knobs store
 - The radii are the player's blocker's, `Move.BODY_RADIUS` (0.25 m) for both bodies; the player is `down` when its posture is not standing; its chest is halfway from its waist joint to its neck's as last posed, its top the highest point of its placed body (1.3 m above its feet while unknown).
 - A charged attack's `holdMs` is the swing's own (time held past the windup), so the order is let go at `now + windup + holdMs`; a click (`holdMs` 0) is let go at once. Taking `now + holdMs` literally would leave most charges with no charge at all (a 40 % hold, 360 ms, is shorter than a heavy's windup).
 - The clone takes up only a weapon lying at rest (its piece asleep), not one still falling: the first version took its dropped sword in the frame it fell, before it reached the floor. While it falls the clone punches.
-- A refused swap is taken for the clone's when its swap awaits a reply and the player's last swap is older than 1 s, or the message names body 2; it is then only logged.
+- The swaps sent on the socket are kept in order (`Rack.swaps`): a `swap:` error is the oldest unanswered swap's (the server refuses in order, one error each); a swap made has no reply of its own, so it is answered when a `holds` frame shows its body holding its item (and every older one with it); one unanswered for 3 s is forgotten. A refusal of the clone's is only logged; the clone's pending swap is cleared only by its own answer, its refusal, or 1 s.
+- A new mind (a load, `R`, `P` back to fighting) waits a pause drawn from the knobs before its first attack (`Mind.rested`), as after a swing.
 - An order is ignored while the clone's swing runs or another order waits (`K` during an `L` charge used to let the heavy go at once and lose the light).
 - The reach and stand-off are judged by the game's own frame-by-frame contact test, not by a strike line over the whole remaining path (which, with the punch's carry-through, overstated the fist: live it lands at 0.7 m and not at 0.8 m; its stand-off is 0.52 m).
 
 ### Known and left
 
-- Standing still, the player died in about 28 s from a fresh load (about 5 s of walking up, then 11 blows, the last a charged heavy: `Heart cut by a sword`). Most light slashes take little; whether that is "a few blows" is a tuning call (the mix and the pauses are knobs).
+- Standing still, the player dies in roughly 7 to 11 sword blows (19 to 28 s from a fresh load, about 5 s of it walking up, over two runs), depending on the attack mix; most light slashes take little. At the sword's stand-off (1.12 m; it stood at 1.13 m in play) a heavy cuts about half as deep as at 0.6 m (31-45 voxels against 84): the stand-off is the first thing for the owner to tune.
 - A downed player is struck at its highest point with a standing swing aimed low; the slash comes down across the lying body rather than chopping into it.
 - Two browsers on one server each run a mind and each strike for body 2; the server's cadence per attacker bounds it.
 - The swap rate (4 a second) is the connection's: the clone's take and the player's `E` share it. After a refusal the clone waits 1 s.
@@ -891,7 +892,7 @@ None changed. `FORMAT_VERSION` stays 36 and `SCHEMA_VERSION` 11; the knobs store
 ### For the owner to judge by eye
 
 - The clone's pace: walking up at 1.6 m/s, how close it stands for each weapon (the sword 1.12 m, the spear 1.63, the dagger 0.63, a fist 0.52), and the pause between its swings.
-- How often it lands, and how fast the player dies standing still (see Known and left).
+- How often it lands, and how fast the player dies standing still (7 to 11 blows); first the stand-off, which sets how deep its heavies bite (see Known and left).
 - How its swings read from the receiving end: windup, a charge held, the hit pause, its blade passing and the wound appearing with it.
 - Losing its sword hand: the sword falling, the clone punching while it falls, then taking it up left-handed and fighting on; with both hands gone, only following.
 - On its knees after losing a foot: shuffling after you and swinging low.
