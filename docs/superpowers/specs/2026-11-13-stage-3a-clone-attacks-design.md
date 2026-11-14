@@ -270,6 +270,21 @@ clone attacks.**
   where it stands (through the real strike path), so every injury can be
   produced; it is removed or kept as a testing aid when 3A-3 lands.
 
+Calls made while planning 3A-1 (`docs/superpowers/plans/2026-11-13-stage-3a1-mortal-player.md`)
+- Revealing a blow on the player as the blade passes moves to 3A-3: until
+  the clone has a swing there is no blade to pass, and the reveal is tied
+  to the swing that 3A-3 makes per attacker. In 3A-1 a blow on the player
+  applies when the server answers.
+- The test key needs no new server message: the strike line already names
+  its attacker. `K` is a light and `L` a heavy blow from the clone's weapon,
+  aimed with the player's own look pitch; `clone.evade` must be off or the
+  clone keeps out of its own reach.
+- An unconscious body lets go of what it holds (today it keeps its grasp);
+  this holds for the clone too.
+- Unconsciousness comes only from a blunt blow to the head, and the clone
+  holds only its sword until 3A-3, so in 3A-1 it is checked by forcing the
+  state, not in play.
+
 3A-2, either hand
 - `swap` on the server always uses the right hand and checks only its
   grasp: it takes the able hand (right first), and refuses the spear
