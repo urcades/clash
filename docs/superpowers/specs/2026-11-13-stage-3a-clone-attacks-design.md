@@ -434,6 +434,26 @@ Calls made while planning 3A-2 (`docs/superpowers/plans/2026-11-14-stage-3a2-eit
   the run 8): the player can always walk away from it. Its speed is a
   tuning value for the owner to judge.
 
+Calls made while planning 3A-3 (`docs/superpowers/plans/2026-11-14-stage-3a3-clone-attacks.md`); all **(call)**
+- What the clone's blow did to the player is shown as its blade passes, as
+  the player's blow on the clone is, and that includes the player losing
+  grasp or being locked out.
+- The hit pause applies to the clone's swing too. The player's body does
+  not lean when struck (no hit indicator); the clone's lean stays.
+- The clone's weapon takes no blood stains yet.
+- The clone never walks to a weapon and never uses the rack: unarmed, it
+  takes a weapon lying within floor reach of it, else punches.
+- `K` and `L` make the clone perform a real light or heavy swing; `H`
+  stays. The passive key is `P`; the arena starts fighting; R keeps the mode.
+- The clone stops at 0.85 of the reach of what it holds, never nearer than
+  the two bodies' radii plus 0.15 m, and attacks when in reach and facing
+  within 20 degrees. A charged attack is held 40 to 100 % of full charge.
+- It aims at the middle of a standing player's chest and the highest point
+  of a downed one; from its knees or the ground its aim lands low.
+- `swap` names its body as an optional first word; the old lines mean the
+  player. New tuning values: `clone.walk_mm_s`, `clone.light`,
+  `clone.heavy`, `clone.charged`, `clone.pause_min_ms`, `clone.pause_max_ms`.
+
 ## 9. Done means
 
 - From a fresh load the clone walks to the player and attacks; standing
