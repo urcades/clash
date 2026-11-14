@@ -1001,3 +1001,189 @@ test("the_weapon_state_follows_the_swing", () => {
   f.swing = { kind: "light", t0: 0, windup: 100, held: true, chargeMs: 1000, active: 100, recover: 100, stoppedAt: null };
   assert.deepEqual(Bout.weaponState(f, 350), { attack: "light", chargePm: 250 });
 });
+
+// --- weapons clashing: the halt, the pause and the give (3B-1 Task 4) ---
+
+// Fighters `fp` and `fc` each swinging a light (windup 100, active 200,
+// recover 300) begun at `t0`, each with a pending cut sent at the contact
+// (u 0 to 1), as clashes find them.
+function clashPair(t0 = 850) {
+  const [fp, fc] = twoCuts();
+  for (const f of [fp, fc]) Object.assign(f.swing, { kind: "light", t0, windup: 100, held: false, holdMs: 0, charge: 0, chargeMs: 900, active: 200, recover: 300 });
+  for (const f of [fp, fc]) f.cut.sentAt = t0 + 100;
+  return [fp, fc];
+}
+const clashMsg = (outcome, atPm = 0, attacker = PLAYER, defender = CLONE) => ({ type: "clash", attacker, defender, outcome, atPm, leftPm: outcome === "T" ? 600 : 0, dir: [0, 0, -1000] });
+
+test("through_gives_the_defenders_weapon_and_halts_its_swing", () => {
+  const now = 1000, fighters = clashPair(); // (both 0.25 into their active stage)
+  const [fp, fc] = fighters, msg = clashMsg("T");
+  // what it does, without doing it
+  const out = Bout.clashed(fighters, msg, now);
+  assert.deepEqual(out.halts, [CLONE]);
+  assert.deepEqual(out.pauses.slice().sort(), [PLAYER, CLONE].sort());
+  assert.equal(out.gives.length, 1);
+  assert.deepEqual(out.gives[0], { id: CLONE, dir: [0, 0, -1], since: now, share: 1 });
+  assert.equal(fc.swing.stoppedAt, null);
+  assert.equal(fc.give, null);
+  // done: the defender's swing halts where it is, the attacker's goes on;
+  // both pause, the defender's weapon gives
+  Bout.showClash(fighters, msg, now, 60);
+  assert.ok(Math.abs(fc.swing.stoppedAt - 0.25) < 1e-9, `${fc.swing.stoppedAt}`);
+  assert.deepEqual(fc.swing.pause, { from: now, until: now + 60 });
+  assert.equal(fp.swing.stoppedAt, null);
+  assert.deepEqual(fp.swing.pause, { from: now, until: now + 60 });
+  assert.equal(fc.give.share, 1);
+  assert.equal(fp.give, null);
+  assert.equal(Bout.weaponState(fc, now), "C"); // (ruling R2)
+  // a carried weapon only gives
+  const [ap, ac] = clashPair();
+  ac.swing = null;
+  const carried = Bout.clashed([ap, ac], msg, now);
+  assert.deepEqual(carried.halts, []);
+  assert.deepEqual(carried.pauses, [PLAYER]);
+  assert.deepEqual(carried.gives.map((g) => g.id), [CLONE]);
+  // a defender still in its hold (a heavy charging) is let go, stopped at
+  // the start of its active stage
+  const [hp, hc] = clashPair();
+  Object.assign(hc.swing, { t0: 800, held: true });
+  Bout.showClash([hp, hc], msg, now, 60);
+  assert.equal(hc.swing.held, false);
+  assert.equal(hc.swing.stoppedAt, 0);
+  assert.equal(Bout.weaponState(hc, now), "C");
+});
+
+test("stopped_halts_the_attacker_only", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters, msg = clashMsg("S", 500);
+  const out = Bout.clashed(fighters, msg, now);
+  assert.deepEqual(out.halts, [PLAYER]);
+  assert.deepEqual(out.gives.map((g) => g.id), [CLONE]);
+  assert.ok(out.gives[0].share > 0 && out.gives[0].share < 1, "a little");
+  Bout.showClash(fighters, msg, now, 60);
+  // stopped where the meeting is along the sent path (u 0..1 here)
+  assert.equal(fp.swing.stoppedAt, Cut.stopAt(0, 500, 0.25, 1));
+  assert.deepEqual(fp.swing.pause, { from: now, until: now + 60 });
+  assert.equal(fc.swing.stoppedAt, null);
+  assert.equal(fp.give, null);
+  // the clone's test strike (no fighter's swing) halts no swing of the clone's
+  const [tp, tc] = clashPair();
+  assert.deepEqual(Bout.clashed([tp, tc], clashMsg("S", 0, CLONE, PLAYER), now, Bout.testTag()).halts, []);
+});
+
+test("a_stopped_attacker_reads_carried_in_the_winners_line", () => {
+  // on S the server does not record the winner: its own strike resolves
+  // normally, so the loser must read carried at once, before its `struck`
+  const now = 1000, fighters = clashPair(), [fp] = fighters;
+  assert.notEqual(Bout.weaponState(fp, now), "C");
+  Bout.showClash(fighters, clashMsg("S", 0), now, 60);
+  assert.equal(Bout.weaponState(fp, now), "C");
+  assert.equal(Bout.weaponState(fp, now + 1), "C");
+});
+
+test("both_halts_both", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters, msg = clashMsg("B", 0);
+  const out = Bout.clashed(fighters, msg, now);
+  assert.deepEqual(out.halts.slice().sort(), [PLAYER, CLONE].sort());
+  Bout.showClash(fighters, msg, now, 60);
+  for (const f of fighters) {
+    assert.ok(f.swing.stoppedAt !== null);
+    assert.deepEqual(f.swing.pause, { from: now, until: now + 60 });
+    assert.equal(Bout.weaponState(f, now), "C");
+  }
+  // each weapon gives back from the other
+  assert.deepEqual(fc.give.dir, [0, 0, -1]);
+  assert.deepEqual(fp.give.dir, [0, 0, 1]);
+});
+
+test("the_give_decays_to_nothing", () => {
+  const g = { id: CLONE, dir: [0, 0, -1], since: 1000, share: 1 };
+  assert.equal(Bout.giving(g, 1000, 250), 1);
+  const a = Bout.giving(g, 1050, 250), b = Bout.giving(g, 1125, 250);
+  assert.ok(a < 1 && b < a && b > 0, `${a} ${b}`);
+  assert.equal(Bout.giving(g, 1250, 250), 0);
+  assert.equal(Bout.giving(g, 9000, 250), 0);
+  assert.equal(Bout.giving(null, 1000, 250), 0);
+  assert.equal(Bout.giving(g, 1000, 0), 0);
+  assert.equal(Bout.giving({ ...g, share: 0.4 }, 1000, 250), 0.4);
+});
+
+const copyAngles = (a) => Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v && v.slice ? v.slice() : v]));
+test("the_arm_gives_along_the_knock_within_its_limits", () => {
+  const { clone, holds } = armedClone(), row = Weapons.swingFor(ARMS, holds, CLONE, "light").row;
+  const a = copyAngles(clone.angles), was = copyAngles(a), dir = [1, 0, 0];
+  // no give: not a bit changed
+  Attack.give(rig, a, row, "right", clone.root, dir, 0);
+  assert.deepEqual(a, was);
+  // a full give: the tip moves along the knock, the joints inside their limits
+  const tip = (x) => Attack.blade(rig, Rig.matrices(rig, clone.root, x), row, "right").tip;
+  Attack.give(rig, a, row, "right", clone.root, dir, 1);
+  const moved = sub3(tip(a), tip(was));
+  assert.ok(moved[0] > 0.1, `moved ${moved}`);
+  assert.deepEqual(Rig.clamp(rig, copyAngles(a)), a);
+  // only the weapon arm gives
+  for (const k of Object.keys(was)) if (!/right-(arm|hand)/.test(k)) assert.deepEqual(a[k], was[k], k);
+});
+
+test("a_clashed_refusal_is_quiet", () => {
+  const [fp] = twoCuts();
+  assert.equal(window.Mortal.quietRefusal("strike: clashed"), true);
+  assert.equal(Bout.refusal(Bout.tag(fp), "strike: clashed", PLAYER), "quiet");
+});
+
+test("the_mind_pauses_after_a_clash_stops_its_swing", () => {
+  const knobs = { light: 1, heavy: 0, charged: 0, pauseMin: 400, pauseMax: 400, chargeMs: 800 };
+  const fighters = clashPair(), [, fc] = fighters, now = 1000;
+  const viewNow = () => {
+    const v = Bout.view(fc, true, { pos: [0, 0, 0], yaw: 0, radius: 0.3 }, { pos: [0, 0, -1.2], radius: 0.3 }, [], rig);
+    v.self.reach = 1.4;
+    v.self.armed = true;
+    return v;
+  };
+  const m = Mind.create();
+  // the clash halts its swing: it is still its swing, so no new attack
+  Bout.showClash(fighters, clashMsg("B", 0), now, 60);
+  assert.equal(Mind.decide(m, viewNow(), knobs, now + 100, () => 0.5).attack, null);
+  // it runs out as any swing (its clock held by the pause), then the mind
+  // waits its pause as after any attack
+  fc.swing.t0 += 60; // (holdClock over the pause)
+  const over = Attack.activeEnd(fc.swing) + fc.swing.recover;
+  assert.equal(over, 850 + 60 + 100 + 200 + 300);
+  assert.equal(Attack.phase(fc.swing, over).stage, "done");
+  fc.swing = null;
+  Mind.swung(m, over, knobs, () => 0.5);
+  assert.equal(Mind.decide(m, viewNow(), knobs, over + 399, () => 0.5).attack, null);
+  assert.ok(Mind.decide(m, viewNow(), knobs, over + 400, () => 0.5).attack);
+});
+
+test("a_clash_and_a_struck_stop_the_swing_once", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  Bout.showClash(fighters, clashMsg("S", 500), now, 60);
+  const stopped = fp.swing.stoppedAt, pause = { ...fp.swing.pause };
+  // its `struck`, carrying the same stop, answers the cut and stops nothing again
+  const c = Bout.answer(fighters, Bout.tag(fp), { stoppedPm: 500, pieces: [] }, now + 20, 60);
+  assert.equal(c, fp.cut);
+  assert.equal(fp.cut.pending, false);
+  assert.equal(fp.swing.stoppedAt, stopped);
+  assert.deepEqual(fp.swing.pause, pause);
+  // on B the defender's own strike, if it went, is refused (quiet); a
+  // struck for it still stops nothing twice
+  const [bp, bc] = clashPair();
+  Bout.showClash([bp, bc], clashMsg("B", 0), now, 60);
+  const was = bc.swing.stoppedAt;
+  Bout.answer([bp, bc], Bout.tag(bc), { stoppedPm: 900, pieces: [] }, now + 30, 60);
+  assert.equal(bc.swing.stoppedAt, was);
+  assert.deepEqual(bc.swing.pause, { from: now, until: now + 60 });
+  // a swing no clash stopped is stopped by its struck as before
+  void fc;
+  const [sp, sc] = clashPair();
+  Bout.answer([sp, sc], Bout.tag(sp), { stoppedPm: 500, pieces: [] }, now, 60);
+  assert.equal(sp.swing.stoppedAt, Cut.stopAt(0, 500, 0.25, 1));
+});
+
+test("closing_the_socket_forgets_gives", () => {
+  const now = 1000, fighters = clashPair(), replies = Cut.replies();
+  Bout.showClash(fighters, clashMsg("B", 0), now, 60);
+  assert.ok(fighters.every((f) => f.give));
+  Bout.closed(replies, fighters);
+  assert.ok(fighters.every((f) => f.give === null));
+});

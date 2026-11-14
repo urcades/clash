@@ -36,8 +36,10 @@ window.Mortal = (() => {
 
   // A refusal of the player's own strike that only says the body could not
   // strike (it let go of its weapon, or cannot grasp it, or is dead or
-  // unconscious) while the browser had not heard yet: not worth the panel.
-  const quietRefusal = (message) => /^strike: (not holding |body \d+ (is dead|is unconscious|cannot grasp)|the .* is held in (one hand|two hands))/.test(message);
+  // unconscious) while the browser had not heard yet, or that its swing was
+  // already stopped by a clash (`clashed`: the other's strike met it first):
+  // not worth the panel.
+  const quietRefusal = (message) => /^strike: (clashed$|not holding |body \d+ (is dead|is unconscious|cannot grasp)|the .* is held in (one hand|two hands))/.test(message);
 
   // Whether a body's shown caps going from `before` to `after` is its death:
   // ALIVE known set, then clear. `before` unknown (null: a connect or a reset,

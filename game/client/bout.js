@@ -13,9 +13,11 @@ window.Bout = (() => {
   // `order`: what it is told to swing when its swing is not the player's
   // keys' ({ kind, holdUntil, height }: `input`), null when none; `heard`:
   // a swing of its began this frame (its noise, once its hand is posed).
+  // `give`: its weapon arm's give after a clash (showClash's { dir, since,
+  // share }), null when none.
   function fighter(id, other) {
     return {
-      id, other, swing: null, early: null, seq: 0, cut: null, order: null, heard: false,
+      id, other, swing: null, early: null, seq: 0, cut: null, order: null, heard: false, give: null,
       rec: null, pose: null, root: null, angles: null, bones: null,
       grasp: { left: true, right: true }, crumpled: false, locked: false,
       velocity: [0, 0, 0], position: [0, 0, 0], paints: false,
@@ -454,7 +456,8 @@ window.Bout = (() => {
     c.pending = false;
     window.Cut.free(c.q, reply.pieces);
     c.replyAt = now; // (Cut.finishAt)
-    if (reply.stoppedPm >= 0 && f.swing === c.swing) {
+    // (a swing a clash already halted, showClash, is not stopped again)
+    if (reply.stoppedPm >= 0 && f.swing === c.swing && !isStopped(f.swing)) {
       // stopped where the server says (per mille of the sent path's time,
       // contact to the end of the active stage), or where the blade is if
       // it has gone further; past the active stage it is not stopped
@@ -484,10 +487,111 @@ window.Bout = (() => {
     if (t.owner !== me) return "quiet";
     return window.Mortal.quietRefusal(message) ? "quiet" : "shown";
   }
-  // The socket closed: nothing sent will be answered.
+  // The socket closed: nothing sent will be answered, and no weapon gives.
   function closed(replies, fighters) {
     window.Cut.forget(replies);
-    for (const f of fighters) if (f.cut) f.cut.pending = false;
+    for (const f of fighters) {
+      if (f.cut) f.cut.pending = false;
+      f.give = null;
+    }
+  }
+
+  // --- Weapons clashing (3B-1) ---
+  // A `clash` frame (Net's { attacker, defender, outcome "T"|"S"|"B",
+  // atPm, leftPm, dir }) comes just before the `struck` of the strike it
+  // answers (the oldest awaiting one). What it does to the fighters:
+  //   T (the attacker goes through): the defender's weapon is knocked aside
+  //     (gives fully along the attacker's travel) and its swing, if one was
+  //     swinging (weaponState's S), halts;
+  //   S (the attacker is stopped): the attacker's swing halts at the
+  //     meeting (`atPm` along its sent path, as its `struck`'s stopped_pm
+  //     will say) and the defender's weapon gives a little;
+  //   B (both stop): both swings halt, and each weapon gives back from the
+  //     other.
+  // Every running swing of the two (windup, hold or active, not stopped)
+  // pauses (the hit pause, call 9). A halted swing reads carried from then
+  // on (weaponState, ruling R2) and sends no strike of its own (main.js).
+  // GIVE_SHARE: how much of a full give (Attack.give) each outcome's give
+  // is: a knock aside, a stopped blade's push, both stopping.
+  const GIVE_SHARE = Object.freeze({ T: 1, S: 0.35, B: 0.5 });
+  const isStopped = (swing) => swing.stoppedAt !== null && swing.stoppedAt !== undefined;
+  // Whether fighter `f`'s swing is running and not stopped at `now`.
+  function swingLive(f, now) {
+    if (!f || !f.swing || isStopped(f.swing)) return false;
+    const stage = window.Attack.phase(f.swing, now).stage;
+    return stage === "windup" || stage === "hold" || stage === "active";
+  }
+  // What clash `msg` does at `now` (pure: nothing changes): { halts (the
+  // fighter ids whose swings halt), pauses (whose swings pause), gives
+  // ([{ id, dir (unit, world), since, share (GIVE_SHARE's) }]), at (where
+  // it sounds: the attacker's blow's place, Bout.strikeLine's `at`; null
+  // when not known) }. `t` (optional) is the tag of the strike it answers
+  // (the oldest awaiting a reply): when that is not the attacker's running
+  // swing (the clone's test strike), no swing of the attacker's halts or
+  // pauses.
+  function clashed(fighters, msg, now, t) {
+    const out = { halts: [], pauses: [], gives: [], at: null };
+    const byId = (id) => fighters.find((f) => f.id === id) || null;
+    const a = byId(msg.attacker), d = byId(msg.defender);
+    const n = Math.hypot(msg.dir[0], msg.dir[1], msg.dir[2]);
+    const dir = n > 0 ? msg.dir.map((x) => x / n) : [0, 0, 0], back = dir.map((x) => (x === 0 ? 0 : -x));
+    const own = !!a && !!a.cut && a.cut.pending && !!a.swing && a.swing === a.cut.swing && (!t || (t.owner === a.id && t.id === a.swing.id));
+    const att = own && swingLive(a, now) ? a : null, def = swingLive(d, now) ? d : null;
+    if (own) out.at = a.cut.at || null;
+    for (const f of [att, def]) if (f) out.pauses.push(f.id);
+    const give = (f, way) => { if (f) out.gives.push({ id: f.id, dir: way, since: now, share: GIVE_SHARE[msg.outcome] }); };
+    if (msg.outcome === "T") {
+      if (def) out.halts.push(def.id);
+      give(d, dir);
+    } else if (msg.outcome === "S") {
+      if (att) out.halts.push(att.id);
+      give(d, dir);
+    } else if (msg.outcome === "B") {
+      for (const f of [att, def]) if (f) out.halts.push(f.id);
+      give(d, dir);
+      if (own) give(a, back);
+    }
+    return out;
+  }
+  // Fighter `f`'s running swing halts at `now` for clash `msg`: the
+  // attacker's where the meeting is along its sent path (Cut.stopAt, as
+  // `answer` stops it), any other's where it is now (the start of its
+  // active stage while it winds up or holds; a held one is let go); then
+  // it pauses `pauseMs`. Returns whether it halted.
+  function halt(f, msg, now, pauseMs) {
+    const { Attack, Cut } = window, swing = f.swing, c = f.cut;
+    if (!swingLive(f, now)) return false;
+    const ph = Attack.phase(swing, now), uNow = ph.stage === "active" ? ph.u : 0;
+    const mine = f.id === msg.attacker && c && c.swing === swing && Number.isFinite(c.uAt);
+    swing.stoppedAt = mine ? Cut.stopAt(c.uAt, msg.atPm, uNow, c.uEnd) : uNow;
+    if (swing.held) Attack.release(swing, now);
+    pause(swing, now, pauseMs);
+    return true;
+  }
+  // The swing's clock is held from `now` for `pauseMs` (holdClock), or to
+  // then if it is already held.
+  function pause(swing, now, pauseMs) {
+    const until = now + pauseMs;
+    swing.pause = swing.pause ? { from: swing.pause.from, until: Math.max(swing.pause.until, until) } : { from: now, until };
+  }
+  // Clash `msg` shown at `now` (`clashed`, then done): the swings halt and
+  // pause `pauseMs`, the weapons' gives start (each fighter's `give`).
+  // Returns `clashed`'s answer.
+  function showClash(fighters, msg, now, pauseMs, t) {
+    const out = clashed(fighters, msg, now, t), byId = (id) => fighters.find((f) => f.id === id);
+    for (const id of out.halts) halt(byId(id), msg, now, pauseMs);
+    for (const id of out.pauses) if (!out.halts.includes(id)) pause(byId(id).swing, now, pauseMs);
+    for (const g of out.gives) byId(g.id).give = { dir: g.dir, since: g.since, share: g.share };
+    return out;
+  }
+  // How much give `g` (a fighter's `give`, null: none) leaves at `now`,
+  // 0..1: its share at once, falling to nothing over `ms` (clash.give_ms)
+  // and nothing after (or with no time).
+  function giving(g, now, ms) {
+    if (!g || !(ms > 0)) return 0;
+    const e = (now - g.since) / ms;
+    if (!(e >= 0) || e >= 1) return 0;
+    return g.share * (1 - e) * (1 - e);
   }
 
   // --- Held results, by the struck body ---
@@ -635,6 +739,7 @@ window.Bout = (() => {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, reach, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
+    clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
     waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
   };

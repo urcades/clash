@@ -95,6 +95,13 @@ window.Clone = (() => {
       const w = weapon(holds, body);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
     } else arm(rig, angles, holds, t, to, row, grip, body);
+    // (a clash's give, `s.give` = { dir, amount } (Bout.giving's): the
+    // weapon arm pushed along the knock, before a second hand follows it;
+    // none, not a bit changed: Attack.give)
+    if (s.give && row) {
+      const w = weapon(holds, body);
+      window.Attack.give(rig, angles, row, swing ? swing.hand : w ? w.hand : undefined, { yaw: s.yaw, pitch: angles.pitch, roll: angles.roll }, s.give.dir, s.give.amount);
+    }
     if (row && both && carries(holds, to, body) && !(s.hands && !s.hands[0])) {
       window.Rig.clamp(rig, angles);
       if (window.Attack.style(row, grip) === "blade2") window.Attack.offHand(rig, angles, row, s.offHold || (s.offHold = {}), t);

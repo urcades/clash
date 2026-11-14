@@ -2173,6 +2173,46 @@ window.Attack = (() => {
     return { base: at(from), tip: at(from + (weapon.length_mm ?? weapon.blade_mm)) };
   }
 
+  // The weapon arm's give after a clash (3B-1): angle set `a` (posed:
+  // the carried pose or the swing's, before a second hand follows it)
+  // changed in place so that weapon row `weapon`'s tip, held by `hand`
+  // (the spear in the right hand's frame, as `blade` has it), moves about
+  // `amount` (0..1, Bout.giving's) × GIVE_M m along `dir` (unit, world) for
+  // the body at `root` ({ yaw, pitch?, roll? }): the arm's shoulder, elbow
+  // and wrist turned by the step along the arm's own motion (its Jacobian,
+  // transposed) that best moves the tip so, each by at most GIVE_MOST_DEG,
+  // then every joint held to its limits (Rig.clamp). With no `amount` (0),
+  // no weapon or no direction, `a` is not touched. Returns `a`.
+  const GIVE_M = 0.3, GIVE_MOST_DEG = 45;
+  const GIVE_ARMS = { right: ["upper-right-arm", "lower-right-arm", "right-hand"], left: ["upper-left-arm", "lower-left-arm", "left-hand"] };
+  function give(rig, a, weapon, hand, root, dir, amount) {
+    if (!(amount > 0) || !weapon || !dir) return a;
+    const { Rig } = window;
+    const keys = GIVE_ARMS[hand === "left" && style(weapon) !== "spear" ? "left" : "right"].filter((k) => a[k] && rig.joints[k]);
+    Rig.clamp(rig, a);
+    const at = { pos: [0, 0, 0], yaw: root.yaw || 0, pitch: root.pitch || 0, roll: root.roll || 0 };
+    const tip = () => blade(rig, Rig.matrices(rig, at, a), weapon, hand).tip;
+    const t0 = tip(), cols = [];
+    for (const k of keys) {
+      for (let i = 0; i < a[k].length; i++) {
+        const was = a[k][i];
+        a[k][i] = was + 1; // (a degree)
+        const t = tip();
+        a[k][i] = was;
+        cols.push({ k, i, d: [t[0] - t0[0], t[1] - t0[1], t[2] - t0[2]] });
+      }
+    }
+    const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    const e = dir.map((x) => x * GIVE_M * amount), g = cols.map((c) => dot(c.d, e));
+    const m = [0, 0, 0];
+    cols.forEach((c, n) => { for (let r = 0; r < 3; r++) m[r] += c.d[r] * g[n]; });
+    const mm = dot(m, m);
+    if (!(mm > 0)) return a;
+    const step = dot(e, m) / mm;
+    cols.forEach((c, n) => { a[c.k][c.i] += clamp(g[n] * step, -GIVE_MOST_DEG, GIVE_MOST_DEG); });
+    return Rig.clamp(rig, a);
+  }
+
   // The blade at `n` evenly spaced points of the active stage, from `fromU`
   // to 1, for the body at `root` with the motion angles `baseAngles` (left
   // untouched), aimed as the swing is. Ignores `stoppedAt`: this is where
@@ -2794,5 +2834,5 @@ window.Attack = (() => {
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
-  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, _internals };
 })();
