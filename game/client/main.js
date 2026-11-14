@@ -646,6 +646,7 @@
     itemShown.delete(id);
     Paint.dropBody(paint, id);
     Render.dropBody(renderer, id);
+    Bout.forgetEarly(waiting, id); // (changes kept for its record: it will not come)
   }
   // Frees the sets of loose bodies that are not (or no longer) pieces.
   function sweepSets(now) {
@@ -704,7 +705,7 @@
         set.madeAt = performance.now();
         sets.set(msg.body, set);
       }
-      if (Bout.waitsForRecord(running(), msg.body, pieces.pieces.has(msg.body))) {
+      if (Bout.waitsForRecord(running(), msg.body, pieces.pieces.has(msg.body), waiting)) {
         // a piece whose record has not come: which cut it waits for depends
         // on the body it came from (the `pieces` handler routes them)
         for (const c of msg.changes) c.body = msg.body;

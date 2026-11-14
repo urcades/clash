@@ -181,8 +181,10 @@ window.Bout = (() => {
   }
   // Whether piece `id`'s changes wait for its record: it has none yet
   // (`known` false) while a cut runs (with none running they are applied
-  // at once, as before).
-  const waitsForRecord = (cuts, id, known) => id >= window.Pieces.FIRST_LOOSE && !known && cuts.length > 0;
+  // at once, as before), or changes of it are already kept in `h` (the
+  // held record, optional): later ones join them, so none is applied
+  // before an older one.
+  const waitsForRecord = (cuts, id, known, h) => id >= window.Pieces.FIRST_LOOSE && !known && (cuts.length > 0 || (!!h && h.early.has(id)));
   // Piece `id`'s changes kept until its record comes (added to any kept).
   function keepEarly(h, id, changes) {
     const list = h.early.get(id);
@@ -202,6 +204,9 @@ window.Bout = (() => {
   // Every kept piece change is forgotten (the socket closed, R, a body's
   // snapshot: what follows replaces them).
   const dropEarly = (h) => { h.early.clear(); };
+  // Piece `id`'s kept changes are forgotten (its set is freed: it was
+  // removed, or its record never came).
+  const forgetEarly = (h, id) => { h.early.delete(id); };
   // Whether a running cut holds `body` (holderOf; `h` the held record, as
   // the rest take it).
   const holding = (h, cuts, body, origin) => holderOf(cuts, body, origin) !== null;
@@ -292,6 +297,6 @@ window.Bout = (() => {
     fighter, placed, speedToward, strikeLine,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
-    waitsForRecord, keepEarly, routeEarly, dropEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
+    waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
   };
 })();

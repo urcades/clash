@@ -321,6 +321,30 @@ test("or_apply_at_once_when_no_cut_strikes_it", () => {
   assert.equal(Bout.routeEarly(h, [fp.cut, fc.cut], piece, null).cut, null);
 });
 
+test("later_changes_of_a_waiting_piece_join_the_kept_ones", () => {
+  const h = Bout.held(), piece = Pieces.FIRST_LOOSE + 7;
+  // kept while a cut ran; that cut is over and the record has not come
+  Bout.keepEarly(h, piece, [{ part: 1, removed: false }]);
+  assert.equal(Bout.waitsForRecord([], piece, false, h), true, "kept behind the older ones, not applied first");
+  Bout.keepEarly(h, piece, [{ part: 1, removed: true }]);
+  // the record comes with no cut running: all of them, in the order they came
+  assert.deepEqual(Bout.routeEarly(h, [], piece, PLAYER).changes, [{ part: 1, removed: false }, { part: 1, removed: true }]);
+  // nothing kept now: applied at once again
+  assert.equal(Bout.waitsForRecord([], piece, false, h), false);
+  // another piece's kept changes do not hold this one's
+  Bout.keepEarly(h, piece + 1, [{ part: 2 }]);
+  assert.equal(Bout.waitsForRecord([], piece, false, h), false);
+});
+
+test("a_freed_piece_forgets_its_kept_changes", () => {
+  const h = Bout.held(), piece = Pieces.FIRST_LOOSE + 7;
+  Bout.keepEarly(h, piece, [{ part: 1 }]);
+  Bout.keepEarly(h, piece + 1, [{ part: 2 }]);
+  Bout.forgetEarly(h, piece);
+  assert.equal(h.early.has(piece), false);
+  assert.deepEqual(h.early.get(piece + 1), [{ part: 2 }], "only its own");
+});
+
 test("a_held_whole_arena_frame_waits_at_most_a_second", () => {
   const h = Bout.held(), wounds = [{ body: 1 }], later = [{ body: 2 }], breaks = [{ body: 2 }];
   Bout.holdWhole(h, "wounds", wounds, 1000);
