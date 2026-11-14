@@ -150,8 +150,8 @@ fn two_handed(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<bool> {
         .is_some_and(|w| w.hands >= 2))
 }
 
-/// The `holds` keys an item of `weapon` at `place` fills: one hand for a
-/// one-handed weapon held, both for a two-handed one held (its place is
+/// The `holds` keys an item of `weapon` at `place` fills: the one hand
+/// (`RIGHT` or `LEFT`) a one-handed weapon is held in, both for a two-handed one held (its place is
 /// `Held { hand: RIGHT }`) and for one worn, none elsewhere.
 fn hands_at(tx: &ArenaWrite<'_>, weapon: &str, place: &Place) -> fold3::Result<Vec<(BodyId, u8)>> {
     Ok(match *place {

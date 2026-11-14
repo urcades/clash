@@ -8407,6 +8407,59 @@ mod apply_tests {
         assert_eq!(state(&db), before);
     }
 
+    /// The player's sword in its left hand, the right hand knocked out of
+    /// play: the player's blow is accepted with the left grasp alone.
+    #[test]
+    fn a_left_hand_sword_strikes() {
+        let db = arena();
+        holding_item_in(&db, PLAYER, 1, bodies::LEFT);
+        db.write(|tx| tx.signal.upsert((PLAYER, RIGHT_HAND), false))
+            .unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, PLAYER).unwrap();
+            assert!(holds(held, caps::GRASP_LEFT), "{held:b}");
+            assert!(!holds(held, caps::GRASP_RIGHT), "{held:b}");
+        });
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let s = apply(&db, &heavy(path), T0 + 10_000, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+    }
+
+    /// Cutting off the left forearm drops a sword held in the left hand.
+    #[test]
+    fn losing_the_left_hand_drops_a_left_hand_sword() {
+        let db = arena();
+        holding_item_in(&db, PLAYER, 1, bodies::LEFT);
+        apply(
+            &db,
+            &clone_strikes(player_forearm(&db, LOWER_LEFT_ARM, LEFT_HAND)),
+            T0,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(items(&db).len(), 1);
+        assert_eq!(holds_rows(&db), vec![((CLONE, bodies::RIGHT), 2)]);
+    }
+
+    /// Cutting off the right forearm leaves a sword in the left hand.
+    #[test]
+    fn losing_the_right_hand_keeps_a_left_hand_sword() {
+        let db = arena();
+        holding_item_in(&db, PLAYER, 1, bodies::LEFT);
+        apply(
+            &db,
+            &clone_strikes(player_forearm(&db, LOWER_RIGHT_ARM, RIGHT_HAND)),
+            T0,
+            1000,
+        )
+        .unwrap();
+        assert!(items(&db).is_empty());
+        assert_eq!(
+            holds_rows(&db),
+            vec![((PLAYER, bodies::LEFT), 1), ((CLONE, bodies::RIGHT), 2)]
+        );
+    }
+
     /// Worn gloves need only one hand that grasps: with the left hand cut
     /// off, the player still punches.
     #[test]
@@ -9433,13 +9486,16 @@ mod apply_tests {
     /// its item body goes; for the player, another item makes the sword go
     /// to the rack.
     fn holding_item(db: &Db<Arena>, body: BodyId, item: schema::ItemId) {
+        holding_item_in(db, body, item, bodies::RIGHT);
+    }
+
+    /// [`holding_item`] in `hand`: any other hand of `body` that held the
+    /// item lets go of it.
+    fn holding_item_in(db: &Db<Arena>, body: BodyId, item: schema::ItemId, hand: u8) {
         db.write(|tx| {
-            let at = schema::Place::Held {
-                body,
-                hand: bodies::RIGHT,
-            };
+            let at = schema::Place::Held { body, hand };
             let row = tx.items.get(&item)?.expect("that item");
-            if row.at == at && tx.holds.get(&(body, bodies::RIGHT))? == Some(item) {
+            if row.at == at && tx.holds.get(&(body, hand))? == Some(item) {
                 return Ok(());
             }
             if body == PLAYER && item != 1 {
@@ -9448,8 +9504,13 @@ mod apply_tests {
             if let schema::Place::Floor(p) = row.at {
                 tx.pieces.remove(&p)?;
             }
+            for other in [bodies::LEFT, bodies::RIGHT] {
+                if other != hand && tx.holds.get(&(body, other))? == Some(item) {
+                    tx.holds.remove(&(body, other))?;
+                }
+            }
             tx.items.update(&item, |i| i.at = at)?;
-            tx.holds.upsert((body, bodies::RIGHT), item)?;
+            tx.holds.upsert((body, hand), item)?;
             Ok(())
         })
         .unwrap();

@@ -25,6 +25,38 @@ pub fn is_worn(weapon: &Weapon) -> bool {
     weapon.zones.iter().any(|z| z.soft)
 }
 
+/// Where a taken `weapon` (named `name`) goes, given which hands grasp:
+/// `Ok(None)` worn (on both hands; one is enough), `Ok(Some(hand))` held at
+/// `hand`. A one-handed weapon goes to the right hand if it grasps, else to
+/// the left; a two-handed one needs both and answers `RIGHT` (as
+/// `bodies::move_item` stores it). Otherwise the refusal's text.
+pub(crate) fn hand_for(
+    name: &str,
+    weapon: &Weapon,
+    left: bool,
+    right: bool,
+) -> Result<Option<u8>, String> {
+    if is_worn(weapon) {
+        if left || right {
+            Ok(None)
+        } else {
+            Err(format!("neither hand can take the {name}"))
+        }
+    } else if weapon.hands >= 2 {
+        if left && right {
+            Ok(Some(RIGHT))
+        } else {
+            Err(format!("both hands must grasp to take the {name}"))
+        }
+    } else if right {
+        Ok(Some(RIGHT))
+    } else if left {
+        Ok(Some(LEFT))
+    } else {
+        Err(format!("neither hand can grasp the {name}"))
+    }
+}
+
 /// A swap refused, with its reason.
 #[derive(Debug)]
 struct Refused(String);
@@ -45,7 +77,8 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// in one transaction (`holds`, `items` and `pieces` change together):
 ///
 /// - the taken item goes to the hands: a one-handed weapon to the right
-///   hand (`Held { hand: RIGHT }`), a two-handed one to both
+///   hand (`Held { hand: RIGHT }`), or to the left (`Held { hand: LEFT }`)
+///   when only the left can grasp ([`hand_for`]), a two-handed one to both
 ///   (`Held { hand: RIGHT }`, a `holds` row for each hand), worn ones (the
 ///   gloves) on both (`Worn`, a row for each hand); taken from the floor,
 ///   its item body is removed (the item is not sent home);
@@ -58,9 +91,9 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// Refused, with nothing written, when: `body` is not the player; the
 /// place is not on the rack, or empty; the floor id is not an item body;
 /// the player has not recovered from its last strike
-/// ([`strike::recovered_at`]); the hands cannot take it: the right hand
-/// must grasp for a one-handed weapon, both for a two-handed one, at least
-/// one for the gloves.
+/// ([`strike::recovered_at`]); the hands cannot take it: one hand
+/// must grasp for a one-handed weapon (the right first, else the left),
+/// both for a two-handed one, at least one for the gloves.
 pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(), String> {
     if body != PLAYER {
         return Err(format!("only the player swaps, not body {body}"));
@@ -103,22 +136,10 @@ pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(),
         let (_, held) = caps::read(&r, body)?;
         let grasps = |cap: u8| held & (1 << cap) != 0;
         let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
-        let name = &taken_row.weapon;
-        let to = if is_worn(&weapon) {
-            if !(left || right) {
-                return refuse(format!("neither hand can take the {name}"));
-            }
-            Place::Worn { body }
-        } else if weapon.hands >= 2 {
-            if !(left && right) {
-                return refuse(format!("both hands must grasp to take the {name}"));
-            }
-            Place::Held { body, hand: RIGHT }
-        } else {
-            if !right {
-                return refuse(format!("the right hand cannot grasp the {name}"));
-            }
-            Place::Held { body, hand: RIGHT }
+        let to = match hand_for(&taken_row.weapon, &weapon, left, right) {
+            Ok(None) => Place::Worn { body },
+            Ok(Some(hand)) => Place::Held { body, hand },
+            Err(why) => return refuse(why),
         };
         // what it holds or wears now, each item once
         let mut given: Vec<ItemId> = Vec::new();
@@ -533,20 +554,97 @@ mod tests {
         db.write(|tx| tx.signal.upsert((PLAYER, part), on)).unwrap();
     }
 
-    /// Hands that cannot grasp refuse what they cannot take: the right hand
+    fn weapon(name: &str) -> Weapon {
+        let db = arena();
+        db.read(|r| r.weapons.get(&name.to_string()))
+            .unwrap()
+            .expect("a seeded weapon")
+    }
+
+    fn left_held(body: BodyId) -> Place {
+        Place::Held { body, hand: LEFT }
+    }
+
+    /// The player's sword sent home, so the hands are empty (a hand that
+    /// cannot grasp does not itself move the item in a rack test).
+    fn sword_home(db: &Db<Arena>) {
+        db.write(|tx| bodies::move_item(tx, 1, Place::Rack(0)))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_one_handed_weapon_goes_to_the_able_hand_right_first() {
+        let sword = weapon("broadsword");
+        let n = "broadsword";
+        assert_eq!(hand_for(n, &sword, true, true), Ok(Some(RIGHT)));
+        assert_eq!(hand_for(n, &sword, false, true), Ok(Some(RIGHT)));
+        assert_eq!(hand_for(n, &sword, true, false), Ok(Some(LEFT)));
+        assert_eq!(
+            hand_for(n, &sword, false, false),
+            Err("neither hand can grasp the broadsword".into())
+        );
+        let spear = weapon("spear");
+        assert_eq!(hand_for("spear", &spear, true, true), Ok(Some(RIGHT)));
+        assert_eq!(
+            hand_for("spear", &spear, true, false),
+            Err("both hands must grasp to take the spear".into())
+        );
+        assert_eq!(hand_for("gloves", &weapon("gloves"), true, false), Ok(None));
+    }
+
+    #[test]
+    fn the_left_hand_takes_the_mace_when_the_right_cannot() {
+        let db = arena();
+        signal(&db, RIGHT_HAND, false);
+        sword_home(&db);
+        swap_ok(&db, Take::Rack(1));
+        assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
+        assert_eq!(
+            holds(&db)
+                .into_iter()
+                .filter(|((b, _), _)| *b == PLAYER)
+                .collect::<Holds>(),
+            vec![((PLAYER, LEFT), 3)]
+        );
+        assert_eq!(holds(&db), vec![((PLAYER, LEFT), 3), ((CLONE, RIGHT), 2)]);
+    }
+
+    #[test]
+    fn a_left_handed_swap_sends_the_old_weapon_home() {
+        let db = arena();
+        signal(&db, RIGHT_HAND, false);
+        sword_home(&db);
+        swap_ok(&db, Take::Rack(1));
+        swap_ok(&db, Take::Rack(2));
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        assert_eq!(at(&db, 4), Some(left_held(PLAYER)));
+        assert_eq!(holds(&db), vec![((PLAYER, LEFT), 4), ((CLONE, RIGHT), 2)]);
+    }
+
+    #[test]
+    fn the_spear_still_needs_both_hands() {
+        let db = arena();
+        signal(&db, RIGHT_HAND, false);
+        sword_home(&db);
+        let before = places(&db);
+        refused(
+            &db,
+            PLAYER,
+            Take::Rack(3),
+            T0,
+            "both hands must grasp to take the spear",
+        );
+        assert_eq!(places(&db), before);
+    }
+
+    /// Hands that cannot grasp refuse what they cannot take: neither hand
     /// for a one-handed weapon, both for the spear, either for the gloves.
     /// (The player keeps its hands in play for now; the arena is doctored.)
     #[test]
     fn the_hands_must_be_able_to_take_it() {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
-        refused(
-            &db,
-            PLAYER,
-            Take::Rack(1),
-            T0,
-            "the right hand cannot grasp the mace",
-        );
+        // the left hand alone takes a one-handed weapon, not the spear
         refused(
             &db,
             PLAYER,
@@ -563,10 +661,10 @@ mod tests {
             PLAYER,
             Take::Rack(0),
             T0,
-            "the right hand cannot grasp the broadsword",
+            "neither hand can grasp the broadsword",
         );
         signal(&db, RIGHT_HAND, true);
-        // the left hand alone does not matter to a one-handed weapon
+        // the left hand alone does not matter when the right can grasp
         swap_ok(&db, Take::Rack(4));
         assert_eq!(at(&db, 6), Some(held(PLAYER)));
         refused(
