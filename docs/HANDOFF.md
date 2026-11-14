@@ -151,7 +151,7 @@ Standing constraints from the owner:
 - 3B brainstorm is finished. The owner's answers are quoted in section 1 of
   the 3B design; the **(call)** lines there are the designer's and the owner
   has not yet read the document.
-- A builder check of the 3B design is DONE and folded into section 11 of the design (two questions for the owner are at its end, not yet answered). Original note: its findings go to
+- A builder check of the 3B design is DONE and folded into section 11 of the design (the owner answered its one question: remove the dip for thrusts too and re-record the spear fixture; the owner has NOT yet approved the design as a whole). Original note: its findings go to
   `.superpowers/sdd/2026-11-14-stage-3b/builder-check.md`. If that file is
   missing or incomplete, run the check again (prompt template:
   `…/skills/brainstorming/builder-check-prompt.md`). It was asked to

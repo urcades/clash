@@ -340,9 +340,11 @@ Calls made on it **(call)**
 - With `F` taken for block, the light-attack key for browsers that cannot
   lock the pointer moves to `X`; `G` stays heavy.
 
-For the owner (section 6 depends on these)
-- Removing the dip applies to thrusts as well as slashes, and means
-  re-recording `two-handed-spear-poses.json` at its low-aim entries.
-- Without the dip, a standing fighter's low blows reach less far down. To
-  reach an opponent lying on the ground you would crouch; the clone would
-  crouch for that one purpose, though it does not otherwise crouch in 3B.
+Decided by the owner (2026-11-14, "Yes, both")
+- **(owner)** The low-aim dip is removed for thrusts as well as slashes, and
+  `two-handed-spear-poses.json` is re-recorded at its low-aim entries. This
+  is the only pinned fixture that changes; the re-record is part of 3B-2
+  and is shown to the owner as a before/after of those entries.
+- Consequence, accepted with it: a standing fighter's low blows reach less
+  far down; to reach an opponent lying on the ground you crouch, and the
+  clone crouches for that one purpose in 3B.
