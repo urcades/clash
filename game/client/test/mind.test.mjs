@@ -39,7 +39,7 @@ const wrapd = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 test("it_never_comes_nearer_than_the_two_radii", () => {
   const v = view({ self: { reach: 0.3, radius: 0.4 }, other: { pos: [0, 0, -4], radius: 0.5 } });
   const r = decide(v);
-  assert.ok(Math.abs(Math.hypot(r.goal[0], r.goal[1] + 4) - 1.05) < 1e-9, `${r.goal}`);
+  assert.ok(Math.abs(Math.hypot(r.goal[0], r.goal[1] + 4) - 0.9) < 1e-9, `${r.goal}`);
 });
 
 test("in_reach_and_facing_it_attacks", () => {
@@ -128,8 +128,23 @@ test("unarmed_beside_its_weapon_it_takes_it", () => {
   assert.equal(decide(v, KNOBS, 116, () => 0.5, m).take, 4);
 });
 
+test("a_short_reach_still_attacks", () => {
+  load(["clone.js"]);
+  const c = window.Clone.create();
+  window.Clone.restore(c, null);
+  const m = Mind.create(), rng = lcg(3);
+  let attacks = 0;
+  for (let i = 0; i < 600; i++) {
+    const v = view({ self: { pos: [c.pos[0], 0, c.pos[2]], yaw: c.yaw, reach: 0.5, radius: 0.3, armed: false }, other: { pos: [0, 0, 1], radius: 0.3 } });
+    const r = Mind.decide(m, v, KNOBS, i * 16, rng);
+    if (i > 300 && r.attack) attacks++;
+    window.Clone.step(c, 1 / 60, null, 0, { goal: r.goal, face: r.face, walk: 1.6 });
+  }
+  assert.ok(attacks > 0, `settled at ${c.pos}`);
+});
+
 test("unarmed_with_nothing_near_it_punches", () => {
-  const v = view({ self: { armed: false, reach: 0.7 }, other: { pos: [0, 0, -0.65] }, items: [{ id: 9, pos: [3, 0, 0], weapon: true }] });
+  const v = view({ self: { armed: false, reach: 0.7 }, other: { pos: [0, 0, -0.6] }, items: [{ id: 9, pos: [3, 0, 0], weapon: true }] });
   const r = decide(v);
   assert.equal(r.take, null);
   assert.ok(r.attack);

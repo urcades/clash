@@ -199,7 +199,7 @@ window.Clone = (() => {
     s.backing = false;
     const g = knobs.goal;
     const gx = g ? g[0] - s.pos[0] : 0, gz = g ? g[1] - s.pos[2] : 0, left = Math.hypot(gx, gz);
-    const top = posture === STANDING ? knobs.walk : SPEEDS[posture];
+    const top = posture === STANDING ? (Number.isFinite(knobs.walk) ? knobs.walk : SPEEDS[STANDING]) : SPEEDS[posture];
     // slowing so that it comes to rest at the goal (v² = 2·ACCEL·distance)
     const target = g && left > GOAL_NEAR ? Math.min(top, Math.sqrt(2 * ACCEL * (left - GOAL_NEAR / 2))) : 0;
     s.v = Math.max(0, s.v + clamp(target - s.v, -ACCEL * dt, ACCEL * dt));

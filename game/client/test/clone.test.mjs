@@ -570,12 +570,31 @@ test("a_downed_clone_shuffles_at_its_posture_speed", () => {
 });
 
 test("step_without_a_goal_is_todays", () => {
-  const a = known(), b = known();
-  const player = [0.4, 0, 3];
-  for (let i = 0; i < 120; i++) {
-    const x = Clone.step(a, 1 / 60, player, 0, KNOBS);
-    const y = Clone.step(b, 1 / 60, player, 0, { ...KNOBS, walk: 3, face: 2 }); // no `goal` key
-    assert.deepEqual([x.pos.slice(), x.yaw, x.speed, x.travel.slice()], [y.pos.slice(), y.yaw, y.speed, y.travel.slice()]);
+  // numbers recorded from the function before the goal mode existed (120 steps of 1/60 from home)
+  const recorded = [
+    [[0.4, 0, 3], 0, { pos: [-0.4555725629943678, 0, 5.138931407485911], yaw: -0.38050637711236623, speed: 0, travel: [-5.0870765933014125e-14, -1.0000000000000002] }],
+    [[5, 0, 4], 1, { pos: [0, 0, 4], yaw: -1.5707963267948966, speed: 0, travel: [0, 1] }],
+  ];
+  for (const [player, posture, want] of recorded) {
+    const s = known();
+    let r;
+    for (let i = 0; i < 120; i++) r = Clone.step(s, 1 / 60, player, posture, KNOBS);
+    const got = [...r.pos, r.yaw, r.speed, ...r.travel], exp = [...want.pos, want.yaw, want.speed, ...want.travel];
+    got.forEach((g, k) => assert.ok(Math.abs(g - exp[k]) < 1e-9, `value ${k}: ${g} vs ${exp[k]}`));
   }
-  assert.ok(a.pos[2] > 4, "it backed away (evade)");
+  // extra knobs without a `goal` key change nothing
+  const a = known(), b = known();
+  for (let i = 0; i < 120; i++) {
+    Clone.step(a, 1 / 60, [0.4, 0, 3], 0, KNOBS);
+    Clone.step(b, 1 / 60, [0.4, 0, 3], 0, { ...KNOBS, walk: 3, face: 2 });
+  }
+  assert.deepEqual(a.pos, b.pos);
+});
+
+test("a_missing_walk_speed_falls_back_to_standing_pace", () => {
+  for (const walk of [undefined, NaN, Infinity]) {
+    const s = known();
+    for (let i = 0; i < 60; i++) Clone.step(s, 1 / 60, [0, 0, 0], 0, { goal: [8, 4], face: null, walk });
+    assert.ok(Number.isFinite(s.pos[0]) && s.pos[0] > 0.5 && s.speed <= 1.6 + 1e-9, `walk ${walk}: ${s.pos}`);
+  }
 });

@@ -11,13 +11,13 @@
 //
 // Yaw is Clone.step's: the yaw toward a body is atan2(self.x − other.x,
 // self.z − other.z). A fighting clone stands off at 0.85 of its reach (never
-// nearer than the two radii and 0.15 m), faces the other, and attacks when
-// it is not swinging, its pause is over, the other is within reach and in
+// nearer than the two radii), faces the other, and attacks when
+// it is not swinging, its pause is over, the other is within reach (or 0.05 m past the stand-off, for a short reach) and in
 // front (within 20°). Unarmed with a weapon on the floor in reach of a
 // hand, it takes that instead. Nothing happens when not fighting, or when it
 // is dead or unconscious.
 window.Mind = (() => {
-  const STAND_OFF = 0.85, MARGIN = 0.15, FACING = (20 * Math.PI) / 180;
+  const STAND_OFF = 0.85, ATTACK_SLACK = 0.05, FACING = (20 * Math.PI) / 180;
   const NOTHING = () => ({ goal: null, face: null, attack: null, take: null });
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
@@ -40,7 +40,7 @@ window.Mind = (() => {
     if (!view || !view.fighting || !me || !you || !me.alive || !me.awake) return NOTHING();
     const dx = me.pos[0] - you.pos[0], dz = me.pos[2] - you.pos[2], dist = Math.hypot(dx, dz);
     const face = dist > 1e-9 ? Math.atan2(dx, dz) : me.yaw;
-    const off = Math.max(STAND_OFF * me.reach, me.radius + you.radius + MARGIN);
+    const off = Math.max(STAND_OFF * me.reach, me.radius + you.radius);
     const ux = dist > 1e-9 ? dx / dist : Math.sin(me.yaw), uz = dist > 1e-9 ? dz / dist : Math.cos(me.yaw);
     const goal = [you.pos[0] + ux * off, you.pos[2] + uz * off];
     const out = { goal, face, attack: null, take: null };
@@ -61,7 +61,7 @@ window.Mind = (() => {
         return out;
       }
     }
-    if (me.swinging || now < m.nextAt || dist > me.reach) return out;
+    if (me.swinging || now < m.nextAt || dist > Math.max(me.reach, off + ATTACK_SLACK)) return out;
     if (Math.abs(wrap(face - me.yaw)) > FACING) return out;
     const pick = choose(knobs, rng);
     out.attack = { kind: pick.kind, holdMs: pick.holdMs, height: (you.down ? you.top : you.chest) - me.pos[1] };
@@ -73,5 +73,5 @@ window.Mind = (() => {
     return m;
   }
 
-  return { create, decide, swung, STAND_OFF, MARGIN, FACING };
+  return { create, decide, swung, STAND_OFF, ATTACK_SLACK, FACING };
 })();
