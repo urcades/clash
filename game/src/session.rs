@@ -11,7 +11,7 @@ use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
 use crate::rate::Rate;
 use crate::schema::{
-    Arena, ArenaRead, BodyId, ItemId, Place, RACK_PLACES, VoxelKey, VoxelRow, is_loose,
+    Arena, ArenaRead, BodyId, Death, ItemId, Place, RACK_PLACES, VoxelKey, VoxelRow, is_loose,
 };
 use crate::wire::{self, ClientMsg};
 use crate::{anatomy, arms, bodies, caps, paint, rack, strike, tuning};
@@ -225,6 +225,12 @@ fn eyes_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     eyes_frame_at(r, now_ms())
 }
 
+/// The `death` frame: every `deaths` row, in body order.
+fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
+    Ok(wire::death(&rows))
+}
+
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let Ok(mut sock) = Socket::accept(stream, offer) else {
@@ -246,6 +252,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let items_sub = r.items.subscribe();
         let breaks_sub = r.breaks.subscribe();
         let shut_sub = r.shut.subscribe();
+        let deaths_sub = r.deaths.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -257,7 +264,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Ok((
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub,
-                items_sub, breaks_sub, shut_sub,
+                items_sub, breaks_sub, shut_sub, deaths_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -271,6 +278,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             stance_frame(r)?,
             caps_frame(r)?,
             eyes_frame(r)?,
+            death_frame(r)?,
         ))
     });
     let (
@@ -285,6 +293,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             items_sub,
             breaks_sub,
             shut_sub,
+            deaths_sub,
         ),
         knobs,
         arms_json,
@@ -298,6 +307,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         stance_now,
         caps_now,
         eyes_now,
+        death_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -327,6 +337,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // how long each shut eye stays shut, counted down by the browser from
     // receipt; sent again whenever `shut` changes
     out.text(&eyes_now);
+    // the blow that killed each dead body; sent again whenever it changes
+    out.text(&death_now);
 
     // Each forwarder polls with a timeout and stops when `closed` is set
     // (the reading loop below ended), when its outbox is gone, or when the
@@ -405,6 +417,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         eyes_now,
         eyes_frame,
         "eyes",
+    );
+    forward_frame(
+        deaths_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        death_now,
+        death_frame,
+        "deaths",
     );
     forward_frame(
         wounds_sub,

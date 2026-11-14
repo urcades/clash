@@ -5,7 +5,7 @@ use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
 use crate::rack::Take;
 use crate::schema::{
-    BodyId, Break, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
+    BodyId, Break, Cause, Death, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
 };
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
@@ -182,6 +182,33 @@ pub fn eyes(rows: &[(BodyId, u64, u64)]) -> String {
     let mut out = String::from("eyes\n");
     for (body, left, right) in rows {
         out.push_str(&format!("{body} {left} {right}\n"));
+    }
+    out
+}
+
+/// The `death` text frame: one
+/// `<body> <attacker> <weapon> <attack> <variant> <cause> <contact> <eye>`
+/// line per body with a `deaths` row, in body order (`cause` head, brain
+/// or heart; `contact` edged, blunt or piercing; `eye` 1 when a point went
+/// into an eye, else 0). With none it is just `death\n`; it is always sent
+/// on connect, right after `eyes`, and again whenever it changes.
+pub fn death(rows: &[(BodyId, Death)]) -> String {
+    let mut out = String::from("death\n");
+    for (body, d) in rows {
+        let cause = match d.cause {
+            Cause::Head => "head",
+            Cause::Brain => "brain",
+            Cause::Heart => "heart",
+        };
+        out.push_str(&format!(
+            "{body} {} {} {} {} {cause} {} {}\n",
+            d.attacker,
+            d.weapon,
+            d.attack,
+            d.variant,
+            crate::arms::contact_name(d.contact),
+            u8::from(d.eye)
+        ));
     }
     out
 }
@@ -855,6 +882,28 @@ mod tests {
 
     /// One line per body with a row, milliseconds left on each eye (0
     /// open); bare `eyes\n` with none.
+    #[test]
+    fn death_frame() {
+        use crate::schema::Contact;
+        assert_eq!(
+            death(&[(
+                1,
+                Death {
+                    attacker: 2,
+                    weapon: "broadsword".into(),
+                    attack: "light".into(),
+                    variant: "slash".into(),
+                    cause: Cause::Brain,
+                    contact: Contact::Edged,
+                    eye: false,
+                    at_ms: 5,
+                }
+            )]),
+            "death\n1 2 broadsword light slash brain edged 0\n"
+        );
+        assert_eq!(death(&[]), "death\n");
+    }
+
     #[test]
     fn eyes_frame() {
         assert_eq!(eyes(&[]), "eyes\n");

@@ -3,9 +3,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-use duel::anatomy::{LEFT_HAND, LOWER_LEFT_ARM, body_pivot};
+use duel::anatomy::{HEAD, LEFT_HAND, LOWER_LEFT_ARM, NECK, body_pivot};
 use duel::pose::{self, Pose};
-use duel::schema::{self, Arena, VoxelKey};
+use duel::schema::{self, Arena, PartIx, VoxelKey};
 use duel::{arms, bodies, wire};
 use fold3::schema::Db;
 
@@ -138,6 +138,8 @@ struct State {
     caps: String,
     /// The `eyes` frame after `caps`.
     eyes: String,
+    /// The `death` frame after `eyes`.
+    death: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -180,6 +182,8 @@ fn initial(c: &mut Client) -> State {
     assert!(caps.starts_with("caps\n"), "{caps:?}");
     let eyes = c.text();
     assert!(eyes.starts_with("eyes\n"), "{eyes:?}");
+    let death = c.text();
+    assert!(death.starts_with("death\n"), "{death:?}");
     State {
         scale,
         anatomy,
@@ -195,6 +199,7 @@ fn initial(c: &mut Client) -> State {
         stance,
         caps,
         eyes,
+        death,
     }
 }
 
@@ -1048,17 +1053,21 @@ fn clone_target() -> String {
 /// The forearm sweep, charged `charge_pm`, naming `targets` (the count and
 /// each target's words).
 fn forearm_line(db: &Db<Arena>, charge_pm: i32, targets: &str) -> String {
+    let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
+    row_line(db, LOWER_LEFT_ARM, mid, charge_pm, targets)
+}
+
+/// The player's heavy broadsword sweep through the clone's `part` (at
+/// rest at (0, 0, −1500)), across its row nearest body height `y_mm`,
+/// charged `charge_pm`, naming `targets`.
+fn row_line(db: &Db<Arena>, part: PartIx, y_mm: i32, charge_pm: i32, targets: &str) -> String {
     let pose = Pose::rest([0, 0, -1500], 0);
     let placed = db.read(|r| pose::place(r, bodies::CLONE, &pose)).unwrap();
-    let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
-    let mine: Vec<_> = placed
-        .iter()
-        .filter(|p| p.key.part == LOWER_LEFT_ARM)
-        .collect();
+    let mine: Vec<_> = placed.iter().filter(|p| p.key.part == part).collect();
     let row_y = mine
         .iter()
         .map(|p| p.key.y)
-        .min_by_key(|&y| (body_pivot(LOWER_LEFT_ARM)[1] + 20 * i32::from(y) - mid).abs())
+        .min_by_key(|&y| (body_pivot(part)[1] + 20 * i32::from(y) - y_mm).abs())
         .unwrap();
     let row: Vec<[f32; 3]> = mine
         .iter()
@@ -1833,4 +1842,67 @@ fn too_many_eye_messages_are_refused() {
         |f| matches!(f, Frame::Text(t) if t.starts_with("error\neye: an eye line")),
     );
     assert!(!got.is_empty());
+}
+
+// -- the killing blow ----------------------------------------------------
+
+/// The player's fully charged heavy sweep through the clone's neck.
+fn neck_strike(db: &Db<Arena>) -> String {
+    let y = (body_pivot(NECK)[1] + body_pivot(HEAD)[1]) / 2;
+    row_line(db, NECK, y, 1000, &clone_target())
+}
+
+/// The next `death` frame, skipping anything else (a kill sends many).
+fn next_death(c: &mut Client) -> String {
+    for _ in 0..40 {
+        if let Frame::Text(t) = c.frame()
+            && t.starts_with("death\n")
+        {
+            return t;
+        }
+    }
+    panic!("no death frame in 40 frames");
+}
+
+const NECK_DEATH: &str = "death\n2 1 broadsword heavy sweep head edged 0\n";
+
+#[test]
+fn death_follows_eyes_on_connect() {
+    let db = spawned();
+    let addr = start(db);
+    assert_eq!(initial(&mut Client::connect(addr)).death, "death\n");
+}
+
+#[test]
+fn a_kill_sends_death() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&neck_strike(&db));
+    assert_eq!(next_death(&mut a), NECK_DEATH);
+}
+
+#[test]
+fn death_survives_a_reconnect() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&neck_strike(&db));
+    assert_eq!(next_death(&mut a), NECK_DEATH);
+    assert_eq!(initial(&mut Client::connect(addr)).death, NECK_DEATH);
+}
+
+#[test]
+fn reset_clears_death() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&neck_strike(&db));
+    assert_eq!(next_death(&mut a), NECK_DEATH);
+    a.send("reset");
+    assert_eq!(next_death(&mut a), "death\n");
+    assert_eq!(initial(&mut Client::connect(addr)).death, "death\n");
 }

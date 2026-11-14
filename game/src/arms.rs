@@ -206,7 +206,7 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
     })
 }
 
-fn contact_name(c: Contact) -> &'static str {
+pub(crate) fn contact_name(c: Contact) -> &'static str {
     match c {
         Contact::Edged => "edged",
         Contact::Blunt => "blunt",
@@ -520,6 +520,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 32);
+        assert_eq!(FORMAT_VERSION, 33);
     }
 }

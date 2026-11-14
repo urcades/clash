@@ -757,6 +757,9 @@ fn remove_body(
             tx.shut.remove(&(body, eye))?;
         }
     }
+    if r.deaths.get(&body)?.is_some() {
+        tx.deaths.remove(&body)?;
+    }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;
     paint::remove_all(tx, body)

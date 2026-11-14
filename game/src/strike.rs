@@ -6,11 +6,12 @@ use std::collections::{HashMap, HashSet};
 
 use fold3::schema::Db;
 
-use crate::anatomy::{PARTS, TORSO, body_pivot};
+use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
-    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Contact, ItemId, Kind, Material, PartIx,
-    PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, Wound, eye_of,
+    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, ItemId, Kind,
+    Material, PartIx, PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon,
+    Wound, eye_of,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
@@ -1465,6 +1466,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         }
         let materials: HashMap<Tissue, Material> =
             r.materials.iter().collect::<fold3::Result<_>>()?;
+        let lives = lives_before(&r, req)?;
         let knobs = knobs_in(&r)?;
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
@@ -1550,6 +1552,9 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let mut pieces = Vec::new();
         // per struck body, how many voxels of each part it keeps
         let mut kept_parts: HashMap<BodyId, [usize; 16]> = HashMap::new();
+        // per struck body, the most head voxels any one piece made from it
+        // in this strike holds
+        let mut head_off: HashMap<BodyId, usize> = HashMap::new();
         let partly = breaks::partly_pm(&values);
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
@@ -1654,6 +1659,12 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                         tx.breaks.upsert((*id, *part, *segment), now)?;
                     }
                 }
+                let head = made
+                    .iter()
+                    .map(|(_, keys)| keys.iter().filter(|k| k.part == HEAD).count())
+                    .max()
+                    .unwrap_or(0);
+                head_off.insert(*body, head);
                 pieces.extend(made);
                 split.kept
             } else {
@@ -1695,6 +1706,16 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             .collect();
         swell(tx, &struck_bodies, &outcome.shut, &values, now_ms)?;
         let items = release(tx, req, &pieces, &kept_parts, now_ms)?;
+        let blow = Blow {
+            req,
+            weapon: &weapon,
+            outcome: &outcome,
+            rows: &rows,
+            lives: &lives,
+            head_off: &head_off,
+            now_ms,
+        };
+        blow.record_deaths(tx)?;
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
         // took
@@ -1741,6 +1762,127 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     })
+}
+
+/// What a strike knows when it records the bodies it killed.
+struct Blow<'a> {
+    req: &'a Request,
+    weapon: &'a Weapon,
+    outcome: &'a Outcome,
+    /// Each struck voxel's row before the strike.
+    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    /// Each target alive before the strike: its head voxels then.
+    lives: &'a HashMap<BodyId, usize>,
+    /// Per struck body, the most head voxels one piece made from it holds.
+    head_off: &'a HashMap<BodyId, usize>,
+    now_ms: u64,
+}
+
+impl Blow<'_> {
+    /// One `deaths` row for each target that is not loose, was alive as
+    /// committed before the strike (`lives`) and is not now (this transaction's
+    /// writes, read after [`release`]), and has no row yet: the cause is
+    /// `Head` when a piece made from it holds more than half the head
+    /// voxels it had, else `Heart` when its heart's organ condition fails,
+    /// else `Brain`; the contact the most frequent among this strike's
+    /// effects on that organ's tissue (all its effects for `Head`; ties to
+    /// piercing, then edged, then blunt; with none, the weapon's first
+    /// zone's); `eye` when a point went into one of its eyes.
+    fn record_deaths(&self, tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+        for t in &self.req.targets {
+            let body = t.body;
+            let Some(&head_before) = self.lives.get(&body) else {
+                continue;
+            };
+            let (_, held) = caps::read_in(tx, body)?;
+            if held & (1 << caps::ALIVE) != 0 || tx.deaths.get(&body)?.is_some() {
+                continue;
+            }
+            let head_off = self.head_off.get(&body).copied().unwrap_or(0);
+            let cause = if 2 * head_off > head_before {
+                Cause::Head
+            } else if tx.organ_ok.get(&(body, Tissue::Heart))? == Some(false) {
+                Cause::Heart
+            } else {
+                Cause::Brain
+            };
+            let organ = match cause {
+                Cause::Head => None,
+                Cause::Heart => Some(Tissue::Heart),
+                Cause::Brain => Some(Tissue::Brain),
+            };
+            // counts by contact: edged, blunt, piercing
+            let mut counts = [0usize; 3];
+            let mut eye = false;
+            for ((key, _), contact) in self.outcome.effects.iter().zip(&self.outcome.contacts) {
+                if key.body != body {
+                    continue;
+                }
+                let tissue = self.rows[key].tissue;
+                if *contact == Contact::Piercing
+                    && matches!(tissue, Tissue::EyeLeft | Tissue::EyeRight)
+                {
+                    eye = true;
+                }
+                if organ.is_none_or(|o| o == tissue) {
+                    counts[*contact as usize] += 1;
+                }
+            }
+            let contact = [Contact::Piercing, Contact::Edged, Contact::Blunt]
+                .into_iter()
+                .filter(|c| counts[*c as usize] > 0)
+                // the first of the most frequent, in tie order
+                .fold(None, |best: Option<Contact>, c| match best {
+                    Some(b) if counts[b as usize] >= counts[c as usize] => Some(b),
+                    _ => Some(c),
+                })
+                .unwrap_or(self.weapon.zones[0].contact);
+            tx.deaths.upsert(
+                body,
+                Death {
+                    attacker: self.req.attacker,
+                    weapon: self.req.weapon.clone(),
+                    attack: self.req.attack.clone(),
+                    variant: self.req.variant.clone(),
+                    cause,
+                    contact,
+                    eye,
+                    at_ms: self.now_ms,
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Each target that is not loose and is alive as committed in `r`, with
+/// how many head voxels it has.
+fn lives_before(r: &ArenaRead<'_>, req: &Request) -> fold3::Result<HashMap<BodyId, usize>> {
+    let mut lives = HashMap::new();
+    for t in &req.targets {
+        let body = t.body;
+        if crate::schema::is_loose(body) || caps::read(r, body)?.1 & (1 << caps::ALIVE) == 0 {
+            continue;
+        }
+        let head = r
+            .voxels
+            .range(part_range(body, HEAD))
+            .try_fold(0usize, |n, row| row.map(|_| n + 1))?;
+        lives.insert(body, head);
+    }
+    Ok(lives)
+}
+
+/// Every voxel key of `body`'s `part`.
+fn part_range(body: BodyId, part: PartIx) -> std::ops::RangeInclusive<VoxelKey> {
+    let at = |c: i16| VoxelKey {
+        body,
+        part,
+        x: c,
+        y: c,
+        z: c,
+    };
+    at(i16::MIN)..=at(i16::MAX)
 }
 
 /// The identity transform: position 0, quaternion (0, 0, 0, 1) × 10000.
@@ -13664,5 +13806,248 @@ mod apply_tests {
         );
         apply(&db, &req, T0 + 2000, 1000).unwrap();
         assert_eq!(shut_rows(&db), BTreeMap::new());
+    }
+
+    // -- the killing blow ----------------------------------------------------
+
+    fn deaths(db: &Db<Arena>) -> Vec<(BodyId, schema::Death)> {
+        db.read(|r| r.deaths.iter().collect::<fold3::Result<_>>())
+            .unwrap()
+    }
+
+    /// A `Death` as the tests expect it: `at_ms` T0.
+    fn death_by(
+        attacker: BodyId,
+        weapon: &str,
+        attack: &str,
+        variant: &str,
+        cause: schema::Cause,
+        contact: Contact,
+        eye: bool,
+    ) -> schema::Death {
+        schema::Death {
+            attacker,
+            weapon: weapon.into(),
+            attack: attack.into(),
+            variant: variant.into(),
+            cause,
+            contact,
+            eye,
+            at_ms: T0,
+        }
+    }
+
+    #[test]
+    fn a_decapitation_is_recorded() {
+        let db = arena();
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0);
+        assert_eq!(
+            deaths(&db),
+            vec![(
+                CLONE,
+                death_by(
+                    PLAYER,
+                    "broadsword",
+                    "heavy",
+                    "sweep",
+                    schema::Cause::Head,
+                    Contact::Edged,
+                    false
+                )
+            )]
+        );
+    }
+
+    /// The single cut of `a_sword_that_stops_in_the_brain_still_kills`: a
+    /// fully charged light cut across the head at roll 1150, the edge
+    /// stopping in the skull.
+    #[test]
+    fn a_blade_in_the_brain_is_recorded() {
+        let db = arena();
+        let path = depth_sweep_from(&db, HEAD, None, 0.0, 1.0, false);
+        let req = Request {
+            attack: "light".into(),
+            ..charged(heavy(path), 1000)
+        };
+        apply(&db, &req, T0, 1150).unwrap();
+        assert_eq!(
+            deaths(&db),
+            vec![(
+                CLONE,
+                death_by(
+                    PLAYER,
+                    "broadsword",
+                    "light",
+                    "sweep",
+                    schema::Cause::Brain,
+                    Contact::Edged,
+                    false
+                )
+            )]
+        );
+    }
+
+    /// The mace blow of `a_kill_to_the_head_drops_the_sword`: fully
+    /// charged, crushing the brain.
+    #[test]
+    fn a_mace_on_the_skull_is_recorded() {
+        let db = arena();
+        holding(&db, "mace");
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let brain: Vec<&Placed> = placed
+            .iter()
+            .filter(|p| p.row.tissue == Tissue::Brain)
+            .collect();
+        let n = brain.len() as f64;
+        let site =
+            [0, 1, 2].map(|i| brain.iter().map(|p| f64::from(p.world_mm[i])).sum::<f64>() / n);
+        let w = weapon_row(&db, "mace");
+        let along = f64::from(w.zones[1].from_mm + w.zones[1].to_mm) / 2.0;
+        let req = swing_at(
+            &db,
+            &clone_pose(),
+            HEAD,
+            site,
+            "mace",
+            along,
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            "heavy",
+            1000,
+        );
+        let variant = req.variant.clone();
+        apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(
+            deaths(&db),
+            vec![(
+                CLONE,
+                death_by(
+                    PLAYER,
+                    "mace",
+                    "heavy",
+                    &variant,
+                    schema::Cause::Brain,
+                    Contact::Blunt,
+                    false
+                )
+            )]
+        );
+    }
+
+    /// A light dagger stab (a click) into the left eye's inner voxel kills
+    /// through the opened orbit (the eye table's first row).
+    #[test]
+    fn a_thrust_through_the_eye_is_recorded() {
+        let db = arena();
+        holding(&db, "dagger");
+        let site = head_voxel(&db, crate::voxels::eye_cells(0)[0]);
+        let req = face_thrust(&db, site, "dagger", "light", 0);
+        apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(
+            deaths(&db),
+            vec![(
+                CLONE,
+                death_by(
+                    PLAYER,
+                    "dagger",
+                    "light",
+                    "stab",
+                    schema::Cause::Brain,
+                    Contact::Piercing,
+                    true
+                )
+            )]
+        );
+    }
+
+    /// The spear thrust of `a_point_or_blade_through_the_heart_kills`: fully
+    /// charged, into the heart from the front.
+    #[test]
+    fn a_thrust_to_the_heart_is_recorded() {
+        let db = arena();
+        holding(&db, "spear");
+        let c = centre_of(&db, Tissue::Heart);
+        let req = thrust_at(
+            &db,
+            &clone_pose(),
+            [c[0], c[1], c[2] - 160.0],
+            [0.0, 0.0, 1.0],
+            "spear",
+            "heavy",
+            1000,
+            40.0,
+            260.0,
+        );
+        apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(
+            deaths(&db),
+            vec![(
+                CLONE,
+                death_by(
+                    PLAYER,
+                    "spear",
+                    "heavy",
+                    "stab",
+                    schema::Cause::Heart,
+                    Contact::Piercing,
+                    false
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn a_wound_that_does_not_kill_records_nothing() {
+        let db = arena();
+        let (_, req) = forearm(&db);
+        apply(&db, &req, T0, 1000).unwrap();
+        assert!(holds(clone_caps(&db).1, caps::ALIVE));
+        assert_eq!(deaths(&db), vec![]);
+    }
+
+    /// The headless clone struck again through the chest: its row stays
+    /// as the first blow wrote it.
+    #[test]
+    fn a_dead_body_is_not_recorded_twice() {
+        let db = arena();
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0);
+        let first = deaths(&db);
+        assert_eq!(first.len(), 1);
+        let c = centre_of(&db, Tissue::Heart);
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, c[1].round() as i32);
+        let s = apply(&db, &charged(heavy(path), 1000), T0 + 10_000, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        assert_eq!(deaths(&db), first);
+    }
+
+    #[test]
+    fn the_players_death_is_recorded() {
+        let db = arena();
+        let (_, path) = row_sweep_on(&db, PLAYER, &player_pose(), NECK, between(NECK, HEAD));
+        apply(&db, &charged(clone_strikes(path), 1000), T0, 1000).unwrap();
+        assert_eq!(
+            deaths(&db),
+            vec![(
+                PLAYER,
+                death_by(
+                    CLONE,
+                    "broadsword",
+                    "heavy",
+                    "sweep",
+                    schema::Cause::Head,
+                    Contact::Edged,
+                    false
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn reset_forgets_the_dead() {
+        let db = arena();
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0);
+        assert_eq!(deaths(&db).len(), 1);
+        bodies::reset(&db).unwrap();
+        assert_eq!(deaths(&db), vec![]);
     }
 }

@@ -292,6 +292,33 @@ pub struct Strike {
     pub at_ms: u64,
 }
 
+/// What killed a body: its head cut off (a piece made by the killing blow
+/// holds more than half of the head it had), its heart, or else its brain.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub enum Cause {
+    Head,
+    Brain,
+    Heart,
+}
+
+/// The blow that killed a body: who struck it, with what (weapon id,
+/// attack, variant, as the strike named them), what failed (`cause`), how
+/// the weapon met the tissue that failed (the most frequent contact among
+/// the strike's effects on it; all its effects on the body for `Head`),
+/// whether a point went into an eye, and when (server `now_ms`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Death {
+    pub attacker: BodyId,
+    pub weapon: String,
+    pub attack: String,
+    pub variant: String,
+    pub cause: Cause,
+    pub contact: Contact,
+    pub eye: bool,
+    pub at_ms: u64,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -341,6 +368,10 @@ pub struct Arena {
     /// blunt blow, opens again (server `now_ms`). An expired deadline is
     /// simply open; a body without that eye has no row.
     pub shut: Table<(BodyId, u8), u64>,
+    /// The body that died -> the blow that killed it, written once by the
+    /// strike that took its life (never rewritten); cleared with the body
+    /// (`bodies::remove_body`, so by `reset`).
+    pub deaths: Table<BodyId, Death>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -639,7 +670,7 @@ pub const SCHEMA_VERSION: u64 = 11;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 32;
+pub const FORMAT_VERSION: u64 = 33;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
