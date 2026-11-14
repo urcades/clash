@@ -31,7 +31,8 @@ window.Mortal = (() => {
   // How a death is worded, from a decoded `death` entry (null: "").
   function cause(death) {
     if (!death) return "";
-    const w = NAMES[death.weapon] || death.weapon;
+    const id = typeof death.weapon === "string" ? death.weapon : "";
+    const w = id === "" ? "weapon" : Object.hasOwn(NAMES, id) ? NAMES[id] : id;
     const piercing = death.contact === "piercing", edged = death.contact === "edged", blunt = death.contact === "blunt";
     if (death.cause === "head") return `Decapitated by a ${w}`;
     if (death.cause === "brain") {
@@ -59,8 +60,8 @@ window.Mortal = (() => {
   // crawling, kneeling and so on at `speeds[posture]` m/s, 4 prone: still.
   function moveInput(sample, posture, speeds) {
     if (!posture) return sample;
-    const out = { ...sample, walk: true, jump: false, boost: null, down: true, cap: speeds[posture] };
-    if (posture === 4) { out.fwd = 0; out.side = 0; out.cap = 0; }
+    const out = { ...sample, walk: true, jump: false, boost: null, down: true, cap: speeds?.[posture] ?? 0 };
+    if (posture >= 4) { out.fwd = 0; out.side = 0; out.cap = 0; }
     return out;
   }
 

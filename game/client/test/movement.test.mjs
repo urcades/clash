@@ -150,9 +150,43 @@ test("down ignores jump and boost", () => {
 });
 
 test("no cap moves as before", () => {
-  const a = fresh(), b = fresh();
+  // literal values from the file at commit cdcb0df, before the cap existed
+  const a = fresh();
   run(a, 100 * TICK_MS, keys({ fwd: 1, side: 0.5, yaw: 0.3 }));
+  assert.deepEqual(a.p, [1.8814712107560443, 0, -11.394273061081911]);
+  assert.deepEqual(a.v, [1.3033452630908173, 0, -7.893116692737966]);
+  const b = fresh();
   run(b, 100 * TICK_MS, keys({ fwd: 1, side: 0.5, yaw: 0.3, cap: undefined, down: false }));
-  assert.deepEqual(a.p, b.p);
-  assert.deepEqual(a.v, b.v);
+  assert.deepEqual(b.p, a.p);
+  assert.deepEqual(b.v, a.v);
+});
+
+test("caps 0.3 and 0.2 settle at the cap", () => {
+  for (const cap of [0.3, 0.2]) {
+    const s = fresh();
+    run(s, 300 * TICK_MS, keys({ fwd: 1, cap }));
+    assert.ok(speed(s) > cap - 0.01 && speed(s) <= cap + 1e-9, `cap ${cap}: ${speed(s)}`);
+  }
+});
+
+test("releasing the keys under a cap stops within 5 ticks", () => {
+  const s = fresh();
+  run(s, 300 * TICK_MS, keys({ fwd: 1, cap: 0.45 }));
+  run(s, 5 * TICK_MS, keys({ fwd: 0, cap: 0.45 }));
+  assert.equal(speed(s), 0);
+});
+
+test("cap 0 never moves and never gives NaN", () => {
+  const s = fresh();
+  run(s, 100 * TICK_MS, keys({ fwd: 1, side: 1, cap: 0 }), floor, (t) => {
+    assert.ok(t.p.every(Number.isFinite) && t.v.every(Number.isFinite));
+  });
+  assert.deepEqual(s.p, [0, 0, 0]);
+  assert.equal(speed(s), 0);
+});
+
+test("down in the air still falls and lands", () => {
+  const s = fresh([0, 3, 0]);
+  run(s, 200 * TICK_MS, keys({ down: true, jump: true }));
+  assert.ok(s.ground && s.p[1] <= 0.05, `landed at ${s.p[1]}`);
 });

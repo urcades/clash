@@ -79,3 +79,21 @@ test("fromHand and constants", () => {
   assert.equal(Mortal.fromHand(1000, 2001), true);
   assert.equal(Mortal.fromHand(-Infinity, 0), true);
 });
+
+test("cause guards its weapon", () => {
+  assert.equal(Mortal.cause({ cause: "head", weapon: "constructor" }), "Decapitated by a constructor");
+  assert.equal(Mortal.cause({ cause: "head", weapon: "toString" }), "Decapitated by a toString");
+  assert.equal(Mortal.cause({ cause: "head" }), "Decapitated by a weapon");
+  assert.equal(Mortal.cause({ cause: "head", weapon: "" }), "Decapitated by a weapon");
+  assert.equal(Mortal.cause({ cause: "brain", contact: "piercing", eye: true }), "Weapon thrust through the eye");
+  assert.equal(Mortal.cause({}), "Killed by a weapon");
+});
+
+test("moveInput guards its speeds and posture", () => {
+  const s = { yaw: 0, fwd: 1, side: 1, jump: true, boost: null, walk: false };
+  const sp = [1.6, 0.45, 0.3, 0.2, 0];
+  const five = Mortal.moveInput(s, 7, sp);
+  assert.equal(five.fwd, 0); assert.equal(five.side, 0); assert.equal(five.cap, 0);
+  assert.equal(Mortal.moveInput(s, 2, undefined).cap, 0);
+  assert.equal(Mortal.moveInput(s, 2, [1]).cap, 0);
+});

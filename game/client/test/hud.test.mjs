@@ -332,3 +332,28 @@ test("an unconscious screen draws no dim", () => {
   assert.ok(!ctx.calls.some((c) => c[0] === "fillRect" && c[3] === H));
   assert.equal(ctx.calls.filter((c) => c[0] === "fillText").length, 1);
 });
+
+test("notice with no since is null", () => {
+  assert.equal(Hud.notice("hello", null, 0), null);
+  assert.equal(Hud.notice("hello", undefined, 0), null);
+});
+
+test("the death screen's text shrinks to fit the canvas", () => {
+  const sized = (w, text) => {
+    const calls = [];
+    let font = "";
+    const ctx = new Proxy({}, {
+      get(_, key) {
+        if (key === "measureText") return (t) => ({ width: 0.6 * Number(/(\d+(?:\.\d+)?)px/.exec(font)[1]) * t.length });
+        return (...a) => calls.push([key, ...a, font]);
+      },
+      set(_, key, v) { if (key === "font") font = v; return true; },
+    });
+    Hud.draw(ctx, { width: w, height: 600, points: null, lines: [], reach: false, contact: null, screen: { title: text, sub: "", hint: "", dim: 0, murk: true } });
+    const f = calls.find((c) => c[0] === "fillText").at(-1);
+    return Number(/(\d+(?:\.\d+)?)px/.exec(f)[1]);
+  };
+  const title = "UNCONSCIOUS — press R";
+  for (const w of [375, 800]) assert.ok(0.6 * sized(w, title) * title.length <= w - 32 + 1e-9, `fits ${w}`);
+  assert.equal(sized(1600, "YOU DIED"), 96);
+});

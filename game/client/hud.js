@@ -316,8 +316,11 @@ window.Hud = (() => {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.lineJoin = "round";
-    const put = (text, px, y, weight) => {
+    const put = (text, nominal, y, weight) => {
       if (!text) return;
+      ctx.font = `${weight}${nominal}px ui-monospace, Menlo, Consolas, monospace`;
+      const measured = ctx.measureText(text).width;
+      const px = measured > 0 ? nominal * Math.min(1, (width - 32) / measured) : nominal;
       ctx.font = `${weight}${px}px ui-monospace, Menlo, Consolas, monospace`;
       ctx.lineWidth = Math.max(2, px / 8);
       ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
@@ -335,6 +338,7 @@ window.Hud = (() => {
 
   // `text` while `now` is within LABEL_MS of `since` (ms), else null.
   function notice(text, since, now) {
+    if (since === null || since === undefined) return null;
     return now - since < LABEL_MS ? text : null;
   }
 
