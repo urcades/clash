@@ -1,8 +1,9 @@
 // The clone: the sword it carries, where it is, and its posture.
 //
 // The sword: while the server's `holds` says its right hand holds a weapon,
-// its right arm takes the carried pose (Attack's, the player's idle guard)
-// and that weapon is drawn in that hand; once the server releases it (the
+// its right arm takes the carried pose (Attack's, the player's idle guard,
+// in the grip its `holds` say: a weapon in two hands has the left on it
+// too, `finish`) and that weapon is drawn in that hand; once the server releases it (the
 // hand lost, or its grip), the arm is left to motion and the weapon falls
 // as an item (Pieces.placeItems).
 //
@@ -63,24 +64,30 @@ window.Clone = (() => {
   // stays in that hand, drawn, for as long as `holds` says so.
   const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
   // (`row`, optional: the weapon row it holds, for that weapon's carried
-  // pose; the sword's guard when not given)
-  const arm = (rig, angles, holds, t, posture, row) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds).hand) : angles);
+  // pose; the sword's guard when not given; `grip`, optional: the hands on
+  // it, 1 or 2, Attack.apply's: a blade in two is the two-handed guard)
+  const arm = (rig, angles, holds, t, posture, row, grip) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds).hand, grip) : angles);
 
   // The clone's angle set after Motion.angles, finished in place for the
   // pose state `s`: its weapon arm (`arm`), the flinch of the last blow
   // (Cut.lean; not while it lies or is going to: a body on the floor does
   // not flinch upright), held to the limits, and its root raised so that
   // nothing is under the floor (Motion.floor). Returns `angles`. With `row`
-  // (the weapon row it holds) and `both` (it holds it in both hands: a
-  // spear), that weapon's carried pose, and its left hand on the shaft
-  // (Attack.twoHands) while its left hand works (`s.hands[0]`).
-  function finish(rig, s, angles, holds, flinch, t, row, both) {
+  // (the weapon row it holds: its grip's shape row, the one-handed
+  // spear's `spear-1h`) and `both` (it holds it in both hands), that
+  // weapon's carried pose in grip `grip` (1 or 2; absent: the row's own),
+  // and its left hand on it while its left hand works (`s.hands[0]`): on
+  // the spear's shaft (Attack.twoHands), or under the right hand on a
+  // sword's, mace's or morning star's handle (Attack.offHand: style
+  // "blade2"; Hands.secondHand).
+  function finish(rig, s, angles, holds, flinch, t, row, both, grip) {
     const to = s.posture ? s.posture.to : STANDING;
-    arm(rig, angles, holds, t, to, row);
+    arm(rig, angles, holds, t, to, row, grip);
     if (row && both && carries(holds, to) && !(s.hands && !s.hands[0])) {
       window.Rig.clamp(rig, angles);
-      window.Attack.twoHands(rig, angles, row, s.leftHold || (s.leftHold = {}), t);
-    }
+      if (window.Attack.style(row, grip) === "blade2") window.Attack.offHand(rig, angles, row, s.offHold || (s.offHold = {}), t);
+      else window.Attack.twoHands(rig, angles, row, s.leftHold || (s.leftHold = {}), t);
+    } else s.offHold = undefined; // (taken up again with a fresh hold: eased on)
     if (to < DRAGGING) window.Cut.lean(flinch, t, angles);
     window.Rig.clamp(rig, angles);
     return window.Motion.floor(rig, s, angles);

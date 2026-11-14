@@ -792,3 +792,44 @@ Stage 3A has its own design, `docs/superpowers/specs/2026-11-13-stage-3a-clone-a
 - Standing unarmed with the arms down, the arm rising into the punch and the other arm coming up to guard only while a punch runs.
 - One glove on the hand that is left, and the stump bare.
 - `H` taking the hand in one press, and the sword falling from it.
+
+## 22. Grips: one hand or two (stage 3A-2b, 2026-11-14)
+
+3A-2b is the third plan of the 3A design (`docs/superpowers/specs/2026-11-13-stage-3a-clone-attacks-design.md`, section 5b; the plan is `docs/superpowers/plans/2026-11-14-stage-3a2b-grips.md`). This section records what was built, the stored data it changed, the calls made while building it, and what is left for the owner to judge by eye.
+
+### What was built
+
+- **The naming rule** (server and browser agree). A weapon row's own `hands` is its default grip `d`; the other grip `g` exists exactly when the attack row `(<weapon>, "light-<g>h")` does. That grip's attack rows are `(<weapon>, "<kind>-<g>h")`, and its shape row, when it differs, is `"<weapon>-<g>h"`. No existing weapon or attack row was edited; the Weapon and Attack structs gained no field.
+- **The rows.** The broadsword, mace and morning star have `light-2h` and `heavy-2h`: force ×4/3, wind-up and active ×5/6, recovery ×5/4 (the broadsword's light 117 at 150/133/325 ms, heavy 667 at 350/167/600; the mace's 187 and 1047; the morning star's 213 and 1040). The spear has `light-1h` and `heavy-1h`, the reverse: force ×3/4, wind-up and active ×5/6, recovery ×4/5 (60 at 183/150/240, 68 at 383/183/416), and the shape row `spear-1h`: the same 2.4 m spear held at its middle, 1200 mm ahead of the hand and 1200 behind, never an item. The dagger, gloves and fist have one grip.
+- **The grip on the wire.** The grip held is the number of `holds` lines naming the held item. `grip 1` / `grip 2` asks for one; the refusals, after `grip: `: `a grip is 1 or 2`, `nothing held to grip`, `the <weapon> has no one-handed grip` / `no two-handed grip`, `body <n> is still recovering for <ms> ms`, `both hands must grasp to hold the <weapon> in two`, and the rate's `slow down`. A strike in the other grip names that grip's attack (`heavy-2h`, `light-1h`; the default grip keeps plain `light` / `heavy`) and the variant the player asked for; naming the wrong grip's attack is refused with `strike: the <weapon> is held in one hand` (or `in two hands`), which the browser keeps quiet. A body that loses a hand keeps a two-handed weapon in the other; the spear is taken one-handed when only one hand grasps. The clone uses the same rules and keeps its default grip (it never changes grip in this stage).
+- **`Q`** (`Hands.gripPress`): with a weapon that has two grips, no swing running and the body not locked, it sends `Weapons.gripLine(next)`. During a swing or its recovery the HUD's top line says `finish the swing first`; with one grasping hand, asking for two says `needs both hands`; otherwise nothing. A change is shown only when the `holds` frame confirms it, and the top line then names the new grip, `two hands` / `one hand` (`Hands.gripChange`: for any change of the same item's grip, a lost hand's too). `grip:` errors go to the HUD's swap line (`Rack.errorKind`), never the panel.
+- **The two styles.** `blade2`, a sword, mace or morning star in two hands: carried in the two-handed guard (the hands by the belly, the blade forward and up), swung with its own keyed swings (`ARM_KEYS_2H`: slash, sweep, backhand, stab, lunge, chop, and the cleave, which every grounded heavy that is not the lunge is), the right hand upper and never mirrored, the left palm on the handle 90 mm below the right (`Attack.offHand`, eased on and off, one state per body). `spear1`, the spear in one hand: carried couched (point forward and 10° up, butt behind under the forearm), thrusting with the one arm along `SPEAR1_PATHS` in either hand (mirrored in the left), about three quarters of the two-handed reach, drawn with the `spear-1h` row's model. Swings, the reticle (its swing rebuilt when the weapon, hand or grip changes), the overhead aim, stage times and recovery all use the grip's rows (`Weapons.swingFor`).
+- **Drawing.** The player and the clone are drawn in the grip their `holds` say (`carriedBy` in `main.js`; `Clone.finish` takes the grip). A hand lost while two-handed lets go: the weapon stays in the other, left-handed one-handed if the right went. A change of grip or of the holding hand while no swing runs eases both arms from the pose last shown over 150 ms (`Hands.carryBlend`; the two guards are 234 mm apart at the right hand, now at most 38 mm a frame). A one-handed spear that falls is placed as the spear's own item where the drawn one was (the two models' butts meet). The blade's stains are kept per model, so the spear's two grips keep their own.
+- **The test key `H`** still takes the right hand. With a weapon in two hands the blade's short end is kept to 0.035 of its length past the cut (`Hands.AT_HELD`; 0.15 otherwise), because the left palm lies about 0.1 m below on the handle and the first version took both hands.
+
+### Stored data
+
+`FORMAT_VERSION` is 35 (it was 34: the grip's rows, and the grip kept in `holds`). `SCHEMA_VERSION` stays 11. No knob was added.
+
+### Calls made while building
+
+- The grip notice shows for any change of the same item's grip, not only one asked for with `Q`: a hand lost while two-handed shows `one hand`.
+- The grip-change ease is in the browser over the carried pose (both arms, both bodies), not in `Attack.apply`; a swing never eases, and a swap or picking up is not eased (as before).
+- The off hand's left arm is not asked of `Attack.offHand` when the left hand cannot grasp, even before the `holds` frame drops the grip.
+- The blade's stains on body 100 are keyed by the model drawn (`spear` / `spear-1h`), because the two models' voxels sit 400 mm apart along the shaft; a rack spear wears the two-handed model's stains only.
+
+### Known and left
+
+- The cleave lands right of the body's centre line: a target standing straight ahead 1 m away is missed (seen in play: no strike sent from straight ahead; moved 0.3 m aside it took 49 head voxels). The Task 5 review also found that the heavy lunge aimed down lets go of the handle in its windup and that some two-handed cuts travel near flat (not checked in play here). A separate fix to `attack.js` and its tools is in progress; this stage was played with `attack.js` as at 21de463.
+- In first person with a blade in two hands the hands are out of view, but the blade stands up the middle of the view (the guard points it at the opponent's chest).
+- Overhead, a spear thrust (either grip) hovered at the head lands at the neck or torso or bruises only; hovering a leg with a two-handed slash meets the arm that hangs in front of it (the aim is by height only, as in section 21).
+- The clone's grips are reached only by forcing its `holds` (or a strike that cuts its hand while it holds the spear, which needs the clone to hold one: 3A-3).
+- The rack's spear and the hand's one-handed spear do not share stains (above).
+
+### For the owner to judge by eye
+
+- How much harder two hands feel: the broadsword's heavy took 28 head voxels in one hand and 49 in two (the cleave, the clone standing, 0.3 m aside); the light slash 13 and 19.
+- The cleave: its arc from overhead, and where it comes down (see Known and left).
+- The recovery cost: ×5/4 in two hands, and whether it reads as a commitment.
+- The one-handed spear's reach and couched carry, and its jabs (a light thrust took 7 to 8 torso voxels, like the two-handed one's 7).
+- The off hand's look on the handle in the guard and through the swings, and the 150 ms ease when the grip changes.

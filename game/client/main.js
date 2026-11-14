@@ -16,6 +16,29 @@
 // shaft is held in the left hand too (Attack.twoHands) while that hand can
 // grasp; it is only how it looks: the strike is the same. Each weapon has
 // its carried pose (the dagger's in view, the spear's across the body).
+//
+// Grips: a weapon is held in one hand or two, as the server's `holds` say
+// (the grip is the number of hands whose line names the held item). Q asks
+// for the held weapon's other grip (`grip 1` / `grip 2`: Weapons.nextGrip,
+// Hands.gripPress) when it has two, no swing runs and the body is not
+// locked; during a swing or its recovery the HUD says `finish the swing
+// first`, and with one grasping hand two hands `needs both hands`. The
+// change is shown only when the `holds` frame confirms it, with a brief
+// notice naming the new grip (`two hands` / `one hand`: Hands.gripChange,
+// for any change of the same item's grip, a lost hand's too). Swings, the
+// reticle, the overhead aim, stage times and recovery use the grip's rows
+// (Weapons.swingFor: its attack row, and its shape row when it has one: the
+// one-handed spear's `spear-1h`), and the strike names the grip's attack
+// (`held.attack`, e.g. `heavy-2h`) with the variant the player asked for. A
+// sword, mace or morning star in two hands is carried in the two-handed
+// guard and swung with the two-handed swings (a grounded heavy is the
+// cleave), the left hand on the handle under the right (Attack.offHand);
+// the spear in one hand is carried couched and thrusts with the one arm,
+// drawn with the `spear-1h` row's model. A hand lost while two-handed lets
+// go, and the weapon stays in the other (the server's word). A change of
+// grip or of the holding hand while no swing runs eases the carried pose
+// over Hands.CARRY_BLEND_MS (both bodies). The clone carries what its
+// `holds` say in the same grips (it never changes grip itself).
 // Holding nothing, it draws nothing and stands with its arms as motion
 // has them (no guard), and a click punches bare-fisted (the `fist` row,
 // Weapons.swingFor) with a hand that grasps (both clicks with the one
@@ -417,6 +440,10 @@
   // lets it go): true until told.
   let leftGrasp = true;
   const playerLeftHold = {}; // its left hand's hold on a shaft, eased (Attack.twoHands)
+  let playerOffHold = {}; // its left hand's hold on a two-handed blade's handle, eased (Attack.offHand)
+  // the carried pose eased across a change of grip or hand (Hands.carryBlend), per body
+  const playerCarry = {}, cloneCarry = {};
+  let gripNote = null; // the grip's notice on the HUD ({ text, since }: Hud.slot), or null
   let modelsDirty = true; // the weapons' voxels wait for their rows and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
   // Each weapon's model by weapon id (built from `arms` once the voxel
@@ -469,6 +496,23 @@
   const SPAWN_HOLDS = () => new Map([[`${PLAYER}:1`, { item: 1, weapon: "broadsword" }], [`${CLONE}:1`, { item: 2, weapon: "broadsword" }]]);
   const cloneSwordBones = new Float32Array(16);
   let cloneSwordAt = null, cloneWeapon = null, cloneHand = "right";
+  let cloneCarried = null; // what the clone carried last (carriedBy): where a dropped one starts
+  // Where a weapon drawn with its grip's shape (`c`, carriedBy) would lie as
+  // its item, for the drawn matrix `m`: the item is the weapon's own model,
+  // so a shape row's matrix (the one-handed spear's, whose hand is further
+  // along the shaft) is moved along the shaft until the two models' butts
+  // meet (into `out`); `m` itself when the drawn model is the item's.
+  const playerItemAt = new Float32Array(16), cloneItemAt = new Float32Array(16);
+  function itemAt(c, m, out) {
+    if (!c || c.model === c.held.weapon) return m;
+    const drawn = models.get(c.model), item = models.get(c.held.weapon);
+    if (!drawn || !item || !drawn.cells.length || !item.cells.length) return m;
+    const low = (cells) => cells.reduce((a, v) => Math.min(a, v.y), Infinity);
+    const by = (low(drawn.cells) - low(item.cells)) * ((voxelMm || 25) / 1000);
+    out.set(m);
+    for (let r = 0; r < 3; r++) out[12 + r] += m[4 + r] * by;
+    return out;
+  }
   // The rack's places (the server's `rack`: place → { item, weapon } or
   // null): as a fresh arena has them until told.
   let rack = Rack.SPAWN();
@@ -664,7 +708,11 @@
       // a sword the clone lets go by a strike leaves its hand with the cut's
       // reveal, as its capabilities do: until then it is carried; the
       // player's own hands (a swap) are shown at once, with the rack frame
+      const before = Weapons.held(holds, PLAYER);
       holds = Clone.holdsArrive(holdsWait, msg.holds, !!cut).shown;
+      // (a new grip of the same weapon named a moment: the change confirmed)
+      const named = Hands.gripChange(before, Weapons.held(holds, PLAYER));
+      if (named) gripNote = { text: named, since: performance.now() };
     },
     rack(msg) {
       rack = msg.places;
@@ -773,11 +821,12 @@
       // the oldest awaiting strike's reply: no hit; that swing finishes and
       // its held changes are applied as usual. Any other error answers no
       // strike.
-      // (how each is shown: Rack.errorKind; a refused swap said a moment
-      // over the HUD, harmless races not at all)
+      // (how each is shown: Rack.errorKind; a refused swap or grip said a
+      // moment over the HUD, harmless races not at all; neither answers a
+      // strike)
       const how = Rack.errorKind(msg.message);
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
-      if (/^swap:/.test(msg.message)) return;
+      if (/^(swap|grip):/.test(msg.message)) return;
       const rid = Cut.refused(replies, msg.message), c = cutFor(rid);
       // (the clone's test strike refused: nothing of the player's swing)
       if (rid !== null && rid !== Mortal.TEST) Paint.stainRefused(stains, rid);
@@ -1006,30 +1055,41 @@
     }
   }
 
-  // The swing variant a click would make now, from the movement keys and
-  // state, for the held weapon's style (the spear thrusts; holding nothing,
-  // the fists' punches).
+  // The swing variant a `kind` click ("light" when not given) would make
+  // now, from the movement keys and state, for the held weapon's style in
+  // its grip (the spear thrusts, in one hand or two; a blade in two hands
+  // cleaves on a grounded heavy; holding nothing, the fists' punches).
   // In overhead the keys are screen directions, read in the body's frame.
-  function currentVariant() {
+  function currentVariant(kind = "light") {
     const axis = (pos, neg) => (input.held.has(pos) ? 1 : 0) - (input.held.has(neg) ? 1 : 0);
     let fwd = axis("KeyW", "KeyS"), side = axis("KeyD", "KeyA");
     if (Input.over(input)) ({ fwd, side } = lastAxes = Overhead.snapAxes(Overhead.axes(fwd, side, playerPose.yaw), lastAxes));
     return Attack.variant({
       fwd, side, ground: player.ground,
       boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
-    }, Weapons.style(heldRow(PLAYER) || arms.weapons[Weapons.BARE] || null)); // (holding nothing: the bare fist's)
+    }, gripStyle(Weapons.swingFor(arms, holds, PLAYER, kind)), kind); // (holding nothing: the bare fist's)
   }
+  // The style (Attack.style) of what Weapons.swingFor answered (`h`, or
+  // null: no style), in its grip.
+  const gripStyle = (h) => (h ? Attack.style(h.row, h.grip) : null);
   // The weapon row body `body` holds (null: none, or no row for it); the
   // hand it holds it in is Weapons.held's.
   function heldRow(body) {
     const held = Weapons.held(holds, body);
     return (held && arms.weapons[held.weapon]) || null;
   }
-  // Whether `body` holds a two-handed weapon in both hands (the left hand
-  // then holds its shaft: Attack.twoHands).
-  function bothHands(body) {
-    const held = Weapons.held(holds, body), row = held && arms.weapons[held.weapon];
-    return !!row && held.hands === 2 && Attack.style(row) === "spear";
+  // What `body` carries now, in its grip (null: holding nothing, or no
+  // row for it): { held (Weapons.held's), row (the grip's shape row: the
+  // one-handed spear's `spear-1h`, else the weapon's own), grip (1 or 2),
+  // hand, model (the id of `row`, whose model is drawn), second (how the
+  // left hand takes it: Hands.secondHand; null in one hand) }.
+  function carriedBy(body) {
+    const held = Weapons.held(holds, body), own = held && arms.weapons[held.weapon];
+    if (!own) return null;
+    const h = Weapons.swingFor(arms, holds, body, "light");
+    const row = h && !h.bare ? h.row : own, grip = held.hands;
+    const shape = `${held.weapon}-${grip}h`;
+    return { held, row, grip, hand: held.hand, model: row !== own && arms.weapons[shape] === row ? shape : held.weapon, second: held.hands === 2 ? Hands.secondHand(Attack.style(row, grip)) : null };
   }
   // Whether the player's left arm can hold a shaft: it grasps (its caps),
   // and its arm and hand are not limp or lost.
@@ -1048,8 +1108,11 @@
     const held = Weapons.swingFor(arms, holds, PLAYER, kind), grasp = graspNow();
     // (the fists punch with a fist that grasps: the kind's with both, else
     // the one left; a crumpled body swings nothing)
-    if (!held || crumpled() || !Attack.canSwing(held.row, kind, grasp, held.hand)) return null;
-    return Overhead.beginSwing(held, kind, currentVariant(), now, charging, aimState(), rig, grasp);
+    if (!held || crumpled() || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    const s = Overhead.beginSwing(held, kind, currentVariant(kind), now, charging, aimState(), rig, grasp);
+    const c = carriedBy(PLAYER);
+    s.model = c ? c.model : held.weapon; // (the model it stains: Paint)
+    return s;
   }
   // Which of the player's hands grasp now (its caps): { left, right }.
   const graspNow = () => ({ left: leftGrasp, right: rightGrasp });
@@ -1130,7 +1193,7 @@
     const lost = Mortal.losesSwing({
       sent: swingSent(), stage: Attack.phase(swing, now).stage, held: !!h, same: !!h && h.weapon === swing.weapon,
       // (a punch only while its own fist grasps: Hands.goesOn)
-      can: Hands.goesOn(swing.style, swing.hand, graspNow(), Attack.canSwing(swing.row, swing.kind, graspNow(), swing.hand)),
+      can: Hands.goesOn(swing.style, swing.hand, graspNow(), Attack.canSwing(swing.row, swing.kind, graspNow(), swing.hand, swing.grip)),
     });
     if (lost) dropSwing();
   }
@@ -1180,7 +1243,7 @@
         }
         if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u, !cut.prevBlade);
       }
-      if (cut.sentAt !== null) paintBlade(cut, blade, cut.swing.weapon, weapon, reach);
+      if (cut.sentAt !== null) paintBlade(cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
     } else {
@@ -1468,7 +1531,8 @@
     let line;
     try {
       const spanMs = Math.max(1, (1 - u) * swing.active * (samples.length - 1) / (stroke.length - 1));
-      line = Cut.request(PLAYER, swing.weapon, swing.kind, swing.variant, speedToward(near[0].centre),
+      // (the grip's attack: `heavy-2h`, `light-1h`, or the plain kind)
+      line = Cut.request(PLAYER, swing.weapon, swing.attack || swing.kind, swing.variant, speedToward(near[0].centre),
         Attack.charge(swing, now), spanMs, samples, targets);
     } catch (e) {
       logOnce("strike", e);
@@ -1497,8 +1561,8 @@
       console.warn("test strike: the clone holds nothing");
       return;
     }
-    const style = Weapons.style(held.row);
-    let variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, style), stroke, samples;
+    const style = Attack.style(held.row, held.grip); // (in the grip its holds say)
+    let variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, style, kind), stroke, samples;
     if (asked === "hand") {
       // level through the wrist of a hand not yet taken (its part not limp:
       // a lost part is limp), right first
@@ -1506,7 +1570,10 @@
       const hb = side === "left" ? leftHandBone : handBone, fb = foreBones[side === "left" ? 0 : 1];
       const at = (b) => [playerBones[16 * b + 12], playerBones[16 * b + 13], playerBones[16 * b + 14]];
       const length = Number(held.row.length_mm ?? held.row.blade_mm) / 1000;
-      samples = stroke = side && playerBones && hb >= 0 && fb >= 0 ? Hands.blow(at(hb), at(fb), playerRoot.pos, length, PATH_SAMPLES) : null;
+      // (a blade in two hands: the other palm is just below on the handle,
+      // so the blade's short end is kept short: Hands.AT_HELD)
+      const pc = carriedBy(PLAYER), share = pc && pc.second === "offHand" ? Hands.AT_HELD : Hands.AT;
+      samples = stroke = side && playerBones && hb >= 0 && fb >= 0 ? Hands.blow(at(hb), at(fb), playerRoot.pos, length, PATH_SAMPLES, share) : null;
       if (!samples) {
         console.warn("test strike: the player has no hand to strike");
         return;
@@ -1516,7 +1583,7 @@
       // (the look's pitch held to TEST_PITCH: past its top the blade would pass
       // over the head; overhead has no look pitch of its own: level)
       const pitch = Input.over(input) ? 0 : clamp(input.pitch, TEST_PITCH[0], TEST_PITCH[1]);
-      const s = Attack.wield(Attack.start(held.def, kind, variant, now, { pitch }, null), held.row, { hand: held.hand });
+      const s = Attack.wield(Attack.start(held.def, kind, variant, now, { pitch }, null), held.row, { hand: held.hand, grip: held.grip });
       s.weapon = held.weapon;
       s.row = held.row;
       variant = s.variant;
@@ -1532,7 +1599,7 @@
     let line;
     try {
       const spanMs = Math.max(1, Math.max(1, active) * (samples.length - 1) / (stroke.length - 1));
-      line = Cut.request(CLONE, held.weapon, kind, variant, 0, 0, spanMs, samples, [playerTarget()]);
+      line = Cut.request(CLONE, held.weapon, held.attack, variant, 0, 0, spanMs, samples, [playerTarget()]);
     } catch (e) {
       logOnce("test strike", e);
       return;
@@ -1562,19 +1629,21 @@
     // click would choose it (the one left with one hand: Attack.fistHand)
     const grasp = graspNow();
     let kind = "light", held = Weapons.swingFor(arms, holds, PLAYER, kind);
-    if (held && !Attack.canSwing(held.row, kind, grasp, held.hand)) { kind = "heavy"; held = Weapons.swingFor(arms, holds, PLAYER, kind); }
-    if (!held || crumpled() || !Attack.canSwing(held.row, kind, grasp, held.hand)) return null;
-    const variant = currentVariant();
-    // made again for another weapon or hand, and a left-handed one for
-    // another variant (its mirrored twin is made once per swing: Attack)
-    if (!aimSwing || aimSwing.def !== held.def || aimSwing.heldHand !== held.hand || (held.hand === "left" && aimSwing.asked !== variant)) {
-      aimSwing = Attack.wield(Attack.start(held.def, kind, "slash", now, { pitch: 0 }), held.row, { hand: held.hand, grasp });
+    if (held && !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) { kind = "heavy"; held = Weapons.swingFor(arms, holds, PLAYER, kind); }
+    if (!held || crumpled() || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    const variant = currentVariant(kind);
+    // made again for another weapon, hand or grip, and a left-handed one
+    // for another variant (its mirrored twin is made once per swing: Attack)
+    if (!aimSwing || aimSwing.def !== held.def || aimSwing.heldWeapon !== held.weapon || aimSwing.heldHand !== held.hand || aimSwing.grip !== held.grip || (held.hand === "left" && aimSwing.asked !== variant)) {
+      aimSwing = Attack.wield(Attack.start(held.def, kind, "slash", now, { pitch: 0 }), held.row, { hand: held.hand, grasp, grip: held.grip });
       aimSwing.def = held.def;
+      aimSwing.heldWeapon = held.weapon;
       aimSwing.heldHand = held.hand;
+      aimSwing.grip = held.grip;
     }
     aimSwing.asked = variant;
     aimSwing.variant = variant;
-    if (held.row && Weapons.style(held.row) === "fists") Attack.wield(aimSwing, held.row, { hand: held.hand, grasp }); // (the punching fist and its variant name)
+    if (held.row && Weapons.style(held.row) === "fists") Attack.wield(aimSwing, held.row, { hand: held.hand, grasp, grip: held.grip }); // (the punching fist and its variant name)
     aimSwing.row = held.row;
     aimSwing.aim.pitch = aimPitch(aimSwing);
     aimSwing.aim.height = player.p[1];
@@ -1711,7 +1780,10 @@
     const swap = hint || error ? { text: hint, progress: ring ? Rack.progress(holdE) : 0, ring, error } : null;
     const cursor = input.cursor.known ? { x: input.cursor.x, y: input.cursor.y } : null;
     // (the clone's death takes the view name's place, the later of the two)
-    const label = Hud.slot(input.view, viewChangedAt, cloneDeadAt === null ? null : { text: "CLONE DEAD", since: cloneDeadAt }, now);
+    // (and the grip's notice, the later of it and the clone's death)
+    const dead = cloneDeadAt === null ? null : { text: "CLONE DEAD", since: cloneDeadAt };
+    const note = gripNote && (!dead || gripNote.since >= dead.since) && Hud.notice(gripNote.text, gripNote.since, now) !== null ? gripNote : dead;
+    const label = Hud.slot(input.view, viewChangedAt, note, now);
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen });
   }
 
@@ -1846,7 +1918,7 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !playerLocked && (leftGrasp || rightGrasp) && Rack.allowed(input.panel, !!swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
-    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow());
+    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks); // (the spear offered to one hand: its one-handed rows)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
     if (Rack.hold(holdE, !playerLocked && input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
       swapSentAt = performance.now();
@@ -1883,6 +1955,7 @@
     clearCloneCaps();
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back (the rack's frame follows)
+    gripNote = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
@@ -2012,6 +2085,13 @@
     if (eyeAsked && !playerLocked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
     if ((testAsked === "light" || testAsked === "heavy" || testAsked === "hand") && !playerLocked) testStrike(testAsked, now);
+    // Q: the held weapon's other grip, asked for (the `holds` frame confirms
+    // it), or why not on the HUD (Hands.gripPress)
+    if (Input.takeGrip(input)) {
+      const q = Hands.gripPress(Weapons.nextGrip(arms, Weapons.held(holds, PLAYER)), { swinging: !!swing, locked: playerLocked, grasp: graspNow() });
+      if (q && q.notice) gripNote = { text: q.notice, since: now };
+      else if (q && q.send && !(net && net.send(Weapons.gripLine(q.send)))) Panel.error(panel, "not connected: the grip was not changed");
+    }
     if (swing) holdClock(swing, prev, now);
     if (playerLocked) lockSwing(now);
     else {
@@ -2096,16 +2176,24 @@
       // the arms hang as motion has them, and a bare punch rises from there
       // and comes back to it: Hands.bareWeight; the fists' guard is never
       // posed on an arm that does not work: Hands.hang)
-      const held = Weapons.held(holds, PLAYER), row = heldRow(PLAYER);
+      // (in its grip: the two-handed guard, the one-handed spear's couched
+      // carry; a two-handed sword's, mace's or morning star's handle in the
+      // left hand under the right: Attack.offHand; the carried pose eased
+      // across a change of grip or hand: Hands.carryBlend)
+      const carried = carriedBy(PLAYER), held = carried && carried.held, row = carried && carried.row;
       const bare = !!swing && swing.weapon === Weapons.BARE && !crumpled();
       const fists = !crumpled() && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
       if (fists) Hands.keep(angles, bareKept);
-      if (!crumpled() && (swing || row)) Attack.apply(rig, angles, swing, now, row, held ? held.hand : undefined);
+      if (!crumpled() && (swing || row)) Attack.apply(rig, angles, swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined);
       if (bare) Hands.ease(angles, bareKept, Hands.bareWeight(Attack.phase(swing, now)));
       if (fists) Hands.hang(angles, bareKept, [armWorks(playerRec, 0), armWorks(playerRec, 1)]);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
-      if (!crumpled() && row && bothHands(PLAYER) && playerLeftHand()) Attack.twoHands(rig, angles, row, playerLeftHold, now);
+      const second = !crumpled() && row && playerLeftHand() ? carried.second : null;
+      if (second === "twoHands") Attack.twoHands(rig, angles, row, playerLeftHold, now);
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
+      if (second === "offHand") Attack.offHand(rig, angles, row, playerOffHold, now);
+      else playerOffHold = {}; // (taken up again with a fresh hold: eased on)
+      Hands.carryBlend(playerCarry, carried && !crumpled() ? { item: held.id, hand: carried.hand, grip: carried.grip } : null, !!swing, angles, now);
       Motion.floor(rig, playerPose, angles);
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
@@ -2164,20 +2252,22 @@
         const gloves = wears(PLAYER);
         bodies.push({ id: PLAYER, bones, rest: playerRec.rest || rest, hide: hideOf(input.view === "first", gloves) });
         if (gloves) drawGloves(bodies, PLAYER_GLOVES, bones, playerGloveBones, playerRec);
-        // the held weapon in the hand that holds it, in every view; another
-        // weapon in the hand takes the old one's stains with it
-        const weapon = held && arms.weapons[held.weapon];
-        const heldKey = held ? `${held.id}:${held.weapon}` : null;
+        // the held weapon in the hand that holds it, in every view, drawn
+        // with its grip's shape (the one-handed spear's `spear-1h` model);
+        // another weapon (or shape) in the hand takes the old one's stains
+        // with it (stains are kept per model: Paint)
+        const weapon = row;
+        const heldKey = held ? `${held.id}:${carried.model}` : null;
         if (heldKey !== bladeHeld) {
           // the old weapon keeps its stains (on the rack, and when taken again)
-          const to = held ? held.weapon : null;
+          const to = held ? carried.model : null;
           Paint.swapBlade(paint, bladeWeapon, to);
           bladeWeapon = to;
           bladeHeld = heldKey;
           rewear();
         }
-        if (weapon && showWeapon(SWORD, held.weapon)) {
-          playerSwordAt = Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, held.hand);
+        if (weapon && showWeapon(SWORD, carried.model)) {
+          playerSwordAt = itemAt(carried, Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, held.hand), playerItemAt);
           bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
         }
       }
@@ -2216,7 +2306,11 @@
           Motion.angles(rig, clonePose, cloneAngles);
           // the sword carried as the player carries it, the last blow's
           // flinch, the root kept off the floor
-          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, heldRow(CLONE), bothHands(CLONE));
+          // (in the grip its holds say: Clone.finish; eased across a change
+          // of grip or hand, as the player's)
+          const cc = carriedBy(CLONE), lies = clonePose.posture && clonePose.posture.to >= Clone.DRAGGING;
+          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, cc ? cc.row : null, !!cc && !!cc.second, cc ? cc.grip : undefined);
+          Hands.carryBlend(cloneCarry, cc && !lies ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, false, cloneAngles, now);
         }
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);
@@ -2246,11 +2340,13 @@
         // its weapon in the hand that holds it, drawn while the server says
         // it holds it (where the one it held last would be, in the hand it
         // was in: where a dropped one starts)
-        const held = Weapons.held(holds, CLONE);
-        if (held) { cloneWeapon = held.weapon; cloneHand = held.hand; }
-        const weapon = cloneWeapon && arms.weapons[cloneWeapon];
+        // (in its grip's shape: the one-handed spear's `spear-1h` model)
+        const held = Weapons.held(holds, CLONE), cc = held ? carriedBy(CLONE) : null;
+        if (cc) { cloneWeapon = held.weapon; cloneHand = held.hand; cloneCarried = cc; }
+        const weapon = cloneWeapon && cloneCarried && cloneCarried.held.weapon === cloneWeapon ? cloneCarried.row : cloneWeapon && arms.weapons[cloneWeapon];
         cloneSwordAt = weapon ? Attack.swordMatrix(rig, cloneBones, weapon, (voxelMm || 25) / 1000, cloneSwordBones, cloneHand) : null;
-        if (cloneSwordAt && held && showWeapon(CLONE_SWORD, held.weapon)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
+        if (cloneSwordAt && cloneCarried && cloneCarried.held.weapon === cloneWeapon) cloneSwordAt = itemAt(cloneCarried, cloneSwordAt, cloneItemAt);
+        if (cloneSwordAt && held && showWeapon(CLONE_SWORD, cc ? cc.model : held.weapon)) bodies.push({ id: CLONE_SWORD, bones: cloneSwordBones, rest: swordRest, hide: NO_HIDE });
       } else cloneSwordAt = null;
     }
     if (rig) {

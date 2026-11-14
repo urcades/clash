@@ -142,3 +142,95 @@ test("H_blow_points_the_blade_away_from_the_body", () => {
 test("H_blow_with_no_forearm_is_null", () => {
   assert.equal(Hands.blow([0, 1, 0], [0, 1, 0], [0, 0, 0], 0.9, 12), null);
 });
+
+// ---- grips (Q) ----
+
+test("gripPress_asks_for_the_next_grip_only_when_it_may", () => {
+  const both = { left: true, right: true }, rightOnly = { left: false, right: true };
+  assert.deepEqual(Hands.gripPress(2, { swinging: false, locked: false, grasp: both }), { send: 2 });
+  assert.deepEqual(Hands.gripPress(1, { swinging: false, locked: false, grasp: both }), { send: 1 });
+  // during a swing or its recovery: a notice, nothing sent
+  assert.deepEqual(Hands.gripPress(2, { swinging: true, locked: false, grasp: both }), { notice: "finish the swing first" });
+  assert.deepEqual(Hands.gripPress(1, { swinging: true, locked: false, grasp: both }), { notice: "finish the swing first" });
+  // one grasping hand: two hands cannot be asked for; one hand still can
+  assert.deepEqual(Hands.gripPress(2, { swinging: false, locked: false, grasp: rightOnly }), { notice: "needs both hands" });
+  assert.deepEqual(Hands.gripPress(2, { swinging: false, locked: false, grasp: { left: true, right: false } }), { notice: "needs both hands" });
+  assert.deepEqual(Hands.gripPress(1, { swinging: false, locked: false, grasp: rightOnly }), { send: 1 });
+  // one grip (the dagger, the gloves, nothing held), or locked: nothing
+  assert.equal(Hands.gripPress(null, { swinging: false, locked: false, grasp: both }), null);
+  assert.equal(Hands.gripPress(null, { swinging: true, locked: false, grasp: both }), null);
+  assert.equal(Hands.gripPress(2, { swinging: false, locked: true, grasp: both }), null);
+  assert.equal(Hands.gripPress(2, { swinging: true, locked: true, grasp: both }), null);
+});
+
+test("gripChange_names_the_new_grip_of_the_same_item", () => {
+  const one = { id: 7, weapon: "broadsword", hands: 1, hand: "right" }, two = { ...one, hands: 2 };
+  assert.equal(Hands.gripChange(one, two), "two hands");
+  assert.equal(Hands.gripChange(two, one), "one hand");
+  assert.equal(Hands.gripChange(two, { ...one, hand: "left" }), "one hand", "a lost right hand: kept in the left");
+  assert.equal(Hands.gripChange(one, one), null);
+  assert.equal(Hands.gripChange(one, { ...two, id: 8 }), null, "another item (a swap)");
+  assert.equal(Hands.gripChange(null, two), null);
+  assert.equal(Hands.gripChange(two, null), null);
+});
+
+test("secondHand_by_style", () => {
+  assert.equal(Hands.secondHand("spear"), "twoHands");
+  assert.equal(Hands.secondHand("blade2"), "offHand");
+  for (const s of ["blade", "spear1", "dagger", "fists", undefined]) assert.equal(Hands.secondHand(s), null, String(s));
+});
+
+test("carryBlend_eases_the_arms_across_a_change_of_grip_or_hand", () => {
+  const pose = (v) => Object.fromEntries([...Hands.ARM_JOINTS[0], ...Hands.ARM_JOINTS[1], "torso"].map((k) => [k, Float64Array.of(v, v, v)]));
+  const st = {}, sword = (grip, hand = "right") => ({ item: 1, hand, grip });
+  // settled one-handed at 0
+  Hands.carryBlend(st, sword(1), false, pose(0), 0);
+  // the grip changes: from 0 toward 10 over CARRY_BLEND_MS
+  let a = Hands.carryBlend(st, sword(2), false, pose(10), 1000);
+  assert.equal(a["upper-right-arm"][0], 0, "starts where it was");
+  assert.equal(a.torso[0], 10, "the waist is not eased");
+  a = Hands.carryBlend(st, sword(2), false, pose(10), 1000 + Hands.CARRY_BLEND_MS / 2);
+  assert.ok(near(a["upper-right-arm"][0], 5) && near(a["lower-left-arm"][2], 5), "halfway");
+  a = Hands.carryBlend(st, sword(2), false, pose(10), 1000 + Hands.CARRY_BLEND_MS);
+  assert.equal(a["right-hand"][1], 10, "there at the end");
+  // a change mid-blend starts from what was shown
+  Hands.carryBlend(st, sword(1), false, pose(0), 2000);
+  const mid = Hands.carryBlend(st, sword(1), false, pose(0), 2000 + Hands.CARRY_BLEND_MS / 2)["upper-right-arm"][0];
+  assert.ok(near(mid, 5));
+  a = Hands.carryBlend(st, sword(2), false, pose(10), 2100);
+  assert.ok(near(a["upper-right-arm"][0], mid), "from the pose last shown");
+  Hands.carryBlend(st, sword(2), false, pose(10), 2100 + Hands.CARRY_BLEND_MS);
+  // the holding hand changes (a lost right hand): eased too
+  a = Hands.carryBlend(st, sword(1, "left"), false, pose(0), 3000);
+  assert.equal(a["upper-left-arm"][0], 10);
+  Hands.carryBlend(st, sword(1, "left"), false, pose(0), 3000 + Hands.CARRY_BLEND_MS);
+  // during a swing: never eased, and a swing stops a blend
+  a = Hands.carryBlend(st, sword(2, "right"), true, pose(10), 4000);
+  assert.equal(a["upper-right-arm"][0], 10);
+  Hands.carryBlend(st, sword(1), false, pose(0), 5000);
+  a = Hands.carryBlend(st, sword(1), true, pose(0), 5010);
+  assert.equal(a["upper-right-arm"][0], 0);
+  // another item (a swap), or nothing carried: not eased
+  a = Hands.carryBlend(st, { item: 2, hand: "right", grip: 2 }, false, pose(10), 6000);
+  assert.equal(a["upper-right-arm"][0], 10);
+  a = Hands.carryBlend(st, null, false, pose(0), 7000);
+  assert.equal(a["upper-right-arm"][0], 0);
+  a = Hands.carryBlend(st, { item: 2, hand: "right", grip: 1 }, false, pose(10), 8000);
+  assert.equal(a["upper-right-arm"][0], 10, "taken up from nothing: at once");
+  // the first frame of a body: nothing to ease from
+  a = Hands.carryBlend({}, sword(2), false, pose(3), 0);
+  assert.equal(a["upper-right-arm"][0], 3);
+});
+
+test("blow_keeps_its_short_end_short_with_both_hands_on_a_handle", () => {
+  const wrist = [-0.03, 1.06, 3.05], elbow = [-0.1, 1.12, 2.8], centre = [0, 0, 2.8];
+  const wide = Hands.blow(wrist, elbow, centre, 0.9, 12), held = Hands.blow(wrist, elbow, centre, 0.9, 12, Hands.AT_HELD);
+  const len = (s) => Math.hypot(...s.tip.map((v, j) => v - s.base[j]));
+  for (let k = 0; k < 12; k++) {
+    assert.ok(near(len(held[k]), 0.9, 1e-9), "the same blade");
+    // the same line through the same cut point, the base nearer it
+    const cutW = wide[k].base.map((v, j) => v + (wide[k].tip[j] - v) * Hands.AT), cutH = held[k].base.map((v, j) => v + (held[k].tip[j] - v) * Hands.AT_HELD);
+    assert.ok(near(Math.hypot(...cutW.map((v, j) => v - cutH[j])), 0, 1e-9));
+  }
+  assert.ok(Hands.AT_HELD * 0.9 < 0.05, "the short end stops within 5 cm of the cut");
+});

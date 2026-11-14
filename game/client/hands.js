@@ -1,7 +1,10 @@
 // The hands, for main.js: which of a body's hands are on it (a glove is
 // drawn only on a hand that is), how a bare punch rises from the arms as
 // they hang and comes back to them (an unarmed body has no guard), and the
-// test key H's blow: which wrist it takes and the blade's path through it.
+// test key H's blow: which wrist it takes and the blade's path through it;
+// and the grips: what Q does, the notice a new grip shows, how the other
+// hand takes a two-handed weapon, and the carried pose eased across a
+// change of grip or hand.
 // Pure; assigns window.Hands.
 window.Hands = (() => {
   const UP = [0, 1, 0];
@@ -106,8 +109,14 @@ window.Hands = (() => {
   // so no other part is in the blade's way. (Pointed the other way, with a
   // forearm held at an angle, a walking body or the spear's carry, the long
   // end ran into the torso and the hand stayed on.)
-  // Null when the forearm has no length.
-  function blow(wrist, elbow, centre, length, n) {
+  // Null when the forearm has no length. `at` (a share of the length; AT
+  // when not given) is where the wrist sits from the blade's base: with the
+  // other hand on the same handle just below this one (a sword, mace or
+  // morning star in two hands: Attack.offHand, the palms about 0.1 m
+  // apart), AT_HELD, so the short end stops short of that hand and only
+  // this one is taken.
+  const AT_HELD = 0.035;
+  function blow(wrist, elbow, centre, length, n, at = AT) {
     const a = norm(sub(wrist, elbow));
     if (!a) return null;
     // inward and level, across the forearm's level part
@@ -127,10 +136,88 @@ window.Hands = (() => {
     const out = [];
     for (let k = 0; k < n; k++) {
       const s = FROM + ((TO - FROM) * k) / (n - 1), m = [c[0] + t[0] * s, c[1] + t[1] * s, c[2] + t[2] * s];
-      out.push({ base: sub(m, scale(b, AT * length)), tip: [m[0] + b[0] * (1 - AT) * length, m[1] + b[1] * (1 - AT) * length, m[2] + b[2] * (1 - AT) * length] });
+      out.push({ base: sub(m, scale(b, at * length)), tip: [m[0] + b[0] * (1 - at) * length, m[1] + b[1] * (1 - at) * length, m[2] + b[2] * (1 - at) * length] });
     }
     return out;
   }
 
-  return { counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, goesOn, target, blow, WRIST_BACK, FROM, TO, AT };
+  // ---- grips (Q) ----
+  // What Q does now: `next` is the grip it would ask for (Weapons.nextGrip:
+  // null when the weapon held has one grip, or nothing is held); `o` is
+  // { swinging (a swing runs, recovery included), locked (dead or
+  // unconscious), grasp ({ left, right }: the hands that grasp) }. Returns
+  // { send: n } (ask the server for grip n: Weapons.gripLine), { notice }
+  // (a line for the HUD, nothing asked), or null (nothing at all: locked,
+  // or one grip). Two hands need both to grasp.
+  const FINISH_FIRST = "finish the swing first", BOTH_HANDS = "needs both hands";
+  function gripPress(next, o) {
+    if ((o && o.locked) || (next !== 1 && next !== 2)) return null;
+    if (o && o.swinging) return { notice: FINISH_FIRST };
+    if (next === 2 && !(o && o.grasp && o.grasp.left && o.grasp.right)) return { notice: BOTH_HANDS };
+    return { send: next };
+  }
+  // The notice naming a new grip, for what a body held before a `holds`
+  // frame and after it (`before`, `after`: Weapons.held's, or null): the
+  // same item in another number of hands; null otherwise (nothing held on
+  // either side, another item, the same grip).
+  const GRIP_NAMES = { 1: "one hand", 2: "two hands" };
+  function gripChange(before, after) {
+    if (!before || !after || before.id !== after.id || before.hands === after.hands) return null;
+    return GRIP_NAMES[after.hands] || null;
+  }
+  // How the other hand takes a weapon carried in Attack's style `style`
+  // (Attack.style(row, grip)): "twoHands" for the spear in two hands (its
+  // shaft), "offHand" for a sword, mace or morning star in two (its handle
+  // under the right hand); null for any other (one hand, the fists).
+  const secondHand = (style) => (style === "spear" ? "twoHands" : style === "blade2" ? "offHand" : null);
+
+  // The carried pose eased when the grip or the holding hand changes while
+  // no swing runs (the two guards are 234 mm apart at the right hand): both
+  // arms (ARM_JOINTS) go from the pose last shown to the new one over
+  // CARRY_BLEND_MS (smoothstep). `state` ({}: one per body, kept by the
+  // caller); `carried` is { item, hand, grip } (or null: nothing carried,
+  // crumpled); `swinging`: a swing runs (no blend starts, a running one
+  // stops); `angles` the pose made this frame, eased in place; `now` ms.
+  // Another item (a swap) or nothing carried is not eased (as before).
+  // Returns `angles`.
+  const CARRY_BLEND_MS = 150;
+  const ARMS = [...ARM_JOINTS[0], ...ARM_JOINTS[1]];
+  function carryBlend(state, carried, swinging, angles, now) {
+    const key = carried ? `${carried.hand}|${carried.grip}` : null, item = carried ? carried.item : null;
+    if (swinging || !carried) state.from = null;
+    else if (state.last && state.item === item && state.key !== key) {
+      state.from = copyArms(state.last, state.from || {});
+      state.at = now;
+    }
+    state.key = key;
+    state.item = item;
+    if (state.from) {
+      const u = (now - state.at) / CARRY_BLEND_MS;
+      if (!(u < 1)) state.from = null;
+      else {
+        const w = smoothstep(u);
+        for (const k of ARMS) {
+          const a = angles[k], b = state.from[k];
+          if (!a || !b || a.length !== b.length) continue;
+          for (let i = 0; i < a.length; i++) a[i] = b[i] + (a[i] - b[i]) * w;
+        }
+      }
+    }
+    state.last = copyArms(angles, state.last || {});
+    return angles;
+  }
+  function copyArms(angles, into) {
+    for (const k of ARMS) {
+      const a = angles[k];
+      if (!a) { delete into[k]; continue; }
+      if (!into[k] || into[k].length !== a.length) into[k] = new Float64Array(a.length);
+      into[k].set(a);
+    }
+    return into;
+  }
+
+  return {
+    counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, goesOn, target, blow, WRIST_BACK, FROM, TO, AT, AT_HELD,
+    gripPress, gripChange, secondHand, carryBlend, CARRY_BLEND_MS, FINISH_FIRST, BOTH_HANDS,
+  };
 })();

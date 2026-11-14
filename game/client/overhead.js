@@ -246,12 +246,17 @@ window.Overhead = (() => {
   // in the view `state` (when that is a number). It is swung in the hand
   // `held.hand` ("left" or "right"; the right when absent), the fists'
   // punching fist chosen by `grasp` ({ left, right }, optional: which hands
-  // grasp; Attack.fistHand).
+  // grasp; Attack.fistHand), in the grip `held.grip` (1 or 2, the hands
+  // on it; absent: the row's own, as before), which it keeps as
+  // `swing.grip`; `swing.attack` is the attack's wire name (`held.attack`,
+  // e.g. "heavy-2h"; absent: `kind`).
   function beginSwing(held, kind, variant, now, hold, state, rig, grasp) {
-    const opts = { hand: held.hand === "left" ? "left" : "right", grasp };
+    const opts = { hand: held.hand === "left" ? "left" : "right", grasp, grip: held.grip };
     const s = window.Attack.wield(window.Attack.start(held.def, kind, variant, now, { pitch: 0, height: state.feet }, hold), held.row, opts);
     s.weapon = held.weapon;
     s.row = held.row;
+    s.grip = held.grip;
+    s.attack = held.attack || kind;
     // (its aim follows the view it began in only: Review Focus 3)
     s.aimedOver = !!state.over;
     const pitch = swingPitch(state, s, s.row, rig);
