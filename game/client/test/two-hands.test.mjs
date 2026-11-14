@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
-import { TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, twoFloor, stabFigures } from "../tools/swing-metrics.mjs";
+import { TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, stabFigures, twoStage, edgeFigures, centreFigure } from "../tools/swing-metrics.mjs";
 
 load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js"]);
 const { Rig, Motion, Attack } = window;
@@ -55,15 +55,22 @@ function held(id, swing, t) {
 }
 const ARMS = ["torso", "upper-right-arm", "lower-right-arm", "right-hand", "upper-left-arm", "lower-left-arm", "left-hand"];
 
+// Every pitch a swing can be aimed with (TWO_LIMITS.pitches: the camera's
+// ±1.55 and between; every aim's turn is held short of these).
+const PITCHES = TWO_LIMITS.pitches;
 test("every_two_handed_swing_keeps_the_left_hand_on", () => {
   let worst = 0, where = "";
   for (const id of WEAPONS) {
-    // the two-handed guard, no swing
-    const g = Attack.apply(rig, copy(base), null, 0, ROWS[id], "right", 2);
-    Attack.offHand(rig, g, ROWS[id]);
-    const guard = Attack.offHandGap(rig, Rig.matrices(rig, BODY, g), ROWS[id]);
-    assert.ok(guard <= OFF_HAND_HOLDS, `${id} guard: the left palm ${guard.toFixed(3)} m off its spot`);
-    for (const kind of KINDS) for (const variant of VARIANTS_2H) for (const pitch of [0, 0.4]) {
+    // the two-handed guard, no swing, through the waist's whole twist
+    for (const twist of [-35, -25, -15, 0, 15, 25, 35]) {
+      const b = copy(base);
+      b.torso[0] = twist;
+      const g = Attack.apply(rig, b, null, 0, ROWS[id], "right", 2);
+      Attack.offHand(rig, g, ROWS[id]);
+      const guard = Attack.offHandGap(rig, Rig.matrices(rig, BODY, g), ROWS[id]);
+      assert.ok(guard <= OFF_HAND_HOLDS, `${id} guard, the waist turned ${twist}°: the left palm ${guard.toFixed(3)} m off its spot`);
+    }
+    for (const kind of KINDS) for (const variant of VARIANTS_2H) for (const pitch of PITCHES) {
       const s = swingOf(id, kind, variant, pitch, 2);
       assert.equal(s.style, "blade2");
       for (const t of instants(s)) {
@@ -76,16 +83,54 @@ test("every_two_handed_swing_keeps_the_left_hand_on", () => {
   assert.ok(worst <= OFF_HAND_HOLDS, `the left palm ${worst.toFixed(3)} m off its spot: ${where}`);
 });
 
+// The pose as `apply` makes it and `offHand` leaves it, before any
+// Rig.clamp, inside the limits: the right arm and the waist are `apply`'s
+// alone (this fails when a swing poses them past a limit). The left arm is
+// held to its limits inside `offHand`'s solve, joint by joint as it goes,
+// so where the hold costs reach it shows as the palm's gap after it
+// (every_two_handed_swing_keeps_the_left_hand_on, which can fail); how far
+// the solve wanted past a limit before it held (`past`, °) is printed.
 test("two_handed_swings_stay_inside_joint_limits", () => {
-  for (const id of WEAPONS) for (const kind of KINDS) for (const variant of VARIANTS_2H) for (const pitch of [0, 0.4]) {
+  let past = 0, where = "";
+  for (const id of WEAPONS) for (const kind of KINDS) for (const variant of VARIANTS_2H) for (const pitch of PITCHES) {
     const s = swingOf(id, kind, variant, pitch, 2);
     for (const t of instants(s)) {
-      const { a } = held(id, s, t), b = Rig.clamp(rig, copy(a));
+      const { a, h } = held(id, s, t), b = Rig.clamp(rig, copy(a));
       for (const j of ARMS) for (let d = 0; d < a[j].length; d++) {
         assert.ok(Math.abs(a[j][d] - b[j][d]) < 1e-6, `${id} ${kind} ${variant} pitch ${pitch} at ${t - s.t0} ms: ${j}[${d}] ${a[j][d]} past its limit`);
       }
+      if (h.past > past) { past = h.past; where = `${id} ${kind} ${variant} pitch ${pitch} at ${t - s.t0} ms`; }
     }
   }
+  console.log(`# the left arm's solve wanted at most ${past.toFixed(2)}° past a limit before holding it (${where})`);
+});
+
+// Through every played swing at 60 Hz with a carried state (as main.js
+// will call it), aimed level and down: the left palm stays on the grip and
+// the elbow's swivel turns at most 12.5° a frame (OFF_SWIVEL_RATE), but
+// where that would let go of the grip at most 33.3° (OFF_SWIVEL_FAST), in
+// at most 2% of the frames.
+test("the_left_elbow_turns_smoothly_and_the_hand_holds_at_60_hz", () => {
+  let gap = 0, step = 0, where = "", frames = 0, fast = 0;
+  for (const id of WEAPONS) for (const kind of KINDS) for (const variant of [...PLAYED[kind], "cleave"]) for (const pitch of [-0.6, -0.3, 0, 0.4]) {
+    const s = swingOf(id, kind, variant, pitch, 2), state = {}, end = s.t0 + s.windup + s.active + s.recover;
+    let was = null;
+    // (taking hold in the guard first)
+    for (let t = s.t0 - 500; t <= end; t += 1000 / 60) {
+      const a = Attack.apply(rig, copy(base), t < s.t0 ? null : s, t, ROWS[id], "right", 2), h = Attack.offHand(rig, a, ROWS[id], state, t);
+      if (t < s.t0) { was = h.swivel; continue; }
+      const g = Attack.offHandGap(rig, Rig.matrices(rig, BODY, a), ROWS[id]);
+      if (g > gap) { gap = g; where = `${id} ${kind} ${variant} pitch ${pitch} at ${(t - s.t0).toFixed(0)} ms`; }
+      step = Math.max(step, Math.abs(h.swivel - was));
+      frames++;
+      if (Math.abs(h.swivel - was) > 12.5 + 1e-9) fast++;
+      was = h.swivel;
+    }
+  }
+  console.log(`# at 60 Hz the left palm at most ${(1000 * gap).toFixed(1)} mm off (${where}), the swivel at most ${step.toFixed(1)}° a frame, over 12.5° in ${fast} of ${frames} frames`);
+  assert.ok(gap <= OFF_HAND_HOLDS, `the left palm ${gap.toFixed(3)} m off: ${where}`);
+  assert.ok(step <= 2000 / 60 + 1e-9, `the swivel turns ${step.toFixed(1)}° in a frame`);
+  assert.ok(fast <= 0.02 * frames, `the swivel turns over 12.5° in ${fast} of ${frames} frames`);
 });
 
 // The tip's travel (metres, its path's length) and the waist's twist range
@@ -224,6 +269,35 @@ test("the_lunge_and_the_air_chop_are_kept", () => {
   }
 });
 
+// A cut leads with its edge (TWO_LIMITS.edge*, judged with the sword:
+// swing-metrics `edgeFigures`), standing, aimed level.
+const STAGE_ENV = { rig, Rig, Attack, base, rows: ROWS, defs: DEFS };
+test("two_handed_cuts_lead_with_the_edge", () => {
+  const report = [];
+  for (const kind of KINDS) for (const variant of [...PLAYED[kind], "cleave"]) {
+    if (!TWO_CUTS.has(variant)) continue;
+    const e = edgeFigures(variant, twoStage(STAGE_ENV, "broadsword", swingOf("broadsword", kind, variant, 0, 2), 40));
+    report.push(`${kind} ${variant}: ${(100 * e.within).toFixed(0)}% within ${TWO_LIMITS.edge}°, worst ${e.worst.toFixed(0)}°`);
+    assert.ok(e.within >= TWO_LIMITS.edgeShare, `${kind} ${variant}: the edge leads within ${TWO_LIMITS.edge}° in ${(100 * e.within).toFixed(0)}% of the stage`);
+    assert.ok(e.worst <= TWO_LIMITS.edgeMost, `${kind} ${variant}: the edge ${e.worst.toFixed(0)}° off its travel`);
+  }
+  console.log(`# two-handed edges: ${report.join("; ")}`);
+});
+
+// The cleave and the chop come down the middle: where the blade is 1.3–1.7
+// m up and 0.8–1.0 m ahead it passes within 0.10 m of the centre plane
+// (swing-metrics `centreFigure`), every weapon, light and heavy, aimed
+// level and at the chop's aim's limits.
+test("the_cleave_and_the_chop_come_down_the_middle", () => {
+  const report = [];
+  for (const id of WEAPONS) for (const kind of KINDS) for (const variant of TWO_CENTRED) for (const pitch of [-0.35, 0, 0.35]) {
+    const c = centreFigure(twoStage(STAGE_ENV, id, swingOf(id, kind, variant, pitch, 2), 60));
+    if (pitch === 0) report.push(`${id} ${kind} ${variant}: ${c.toFixed(3)} m`);
+    assert.ok(c <= TWO_LIMITS.centre, `${id} ${kind} ${variant} pitch ${pitch}: the blade passes ${c.toFixed(3)} m from the centre plane`);
+  }
+  console.log(`# down the middle: ${report.join("; ")}`);
+});
+
 test("the_cleave_comes_from_overhead", () => {
   const SIDE = Math.sin((15 * Math.PI) / 180);
   const ix = (id) => rig.parts.findIndex((p) => p.id === id);
@@ -312,4 +386,24 @@ test("the_left_hand_eases_onto_the_grip_and_off_it", () => {
   const b = Attack.apply(rig, copy(base), null, 0, row, "right", 2), g = Attack.offHand(rig, b, row);
   assert.equal(g.on, true);
   assert.ok(gapAt(b) <= OFF_HAND_HOLDS);
+});
+
+test("the_two_handed_guard_keeps_the_blade_out_of_the_eye_line", () => {
+  // the camera at the head bone (EYE_ABOVE_HEAD 0.08 m above it, as main.js
+  // puts the first-person eye), looking ahead level: no point of the
+  // carried blade within 12° of the view's centre, every weapon, standing
+  const HEAD = rig.parts.findIndex((p) => p.id === "head"), DEG_ = 180 / Math.PI, report = [];
+  for (const id of WEAPONS) {
+    const a = Attack.apply(rig, copy(base), null, 0, ROWS[id], "right", 2);
+    Attack.offHand(rig, a, ROWS[id]);
+    const m = Rig.matrices(rig, BODY, a), b = Attack.blade(rig, m, ROWS[id]), eye = [m[16 * HEAD + 12], m[16 * HEAD + 13] + 0.08, m[16 * HEAD + 14]];
+    let least = 180;
+    for (let i = 0; i <= 60; i++) {
+      const d = b.base.map((x, k) => x + ((b.tip[k] - x) * i) / 60 - eye[k]);
+      least = Math.min(least, Math.atan2(Math.hypot(d[0], d[1]), d[2]) * DEG_);
+    }
+    report.push(`${id} ${least.toFixed(1)}°`);
+    assert.ok(least >= 12, `${id}: the carried blade ${least.toFixed(1)}° from the view's centre`);
+  }
+  console.log(`# the two-handed guard's blade from the view's centre: ${report.join(", ")}`);
 });

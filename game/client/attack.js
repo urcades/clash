@@ -207,10 +207,13 @@ window.Attack = (() => {
   const CARRIES = {
     blade: { p: [-0.08, -0.44, 0.24], y: [S(7) * C(25), S(25), C(7) * C(25)] },
     short: { p: [-0.04, -0.2, 0.42], y: [S(12) * C(30), S(30), C(12) * C(30)] },
-    // a blade in two hands ("blade2"): the hands in front of the belly by
-    // the centre line, the left one below the right on the grip (`offHand`),
-    // the blade forward and up toward the opponent's chest
-    blade2: { p: [0.145, -0.37, 0.26], y: [S(5) * C(40), S(40), C(5) * C(40)] },
+    // a blade in two hands ("blade2"): the hands low in front of the
+    // belly, left of the centre line (where the left hand holds the grip
+    // below the right, `offHand`, through the waist's whole twist: the guard
+    // is level, it does not turn with the chest), the blade forward, up and
+    // across to the left, out of the eye line (at least 12° from the
+    // first-person view's centre looking ahead)
+    blade2: { p: [0.362, -0.254, 0.209], y: [S(27.6) * C(24.8), S(24.8), C(27.6) * C(24.8)] },
   };
   function carry(o, kind) {
     const k = CARRIES[kind] || CARRIES.blade;
@@ -272,70 +275,70 @@ window.Attack = (() => {
   // A blunt head follows through as far as in one hand (`followScale`).
   const ARM_KEYS_2H = {
     slash: [
-      [92.8, -27, 41, 6.5, -6.6, -16.9],
-      [84, -27.5, 34.4, 14.9, -18.1, -16.7],
-      [62.7, -24.6, 22.4, 12.8, -37.5, -15.6],
-      [35.7, -26.2, 7.5, 3, -47, -16.5],
-      [20.2, -27.2, -15, 14.6, -29.6, -14.7],
-      [-23.3, -27.7, -8.8, 7.7, -29.5, -16.9],
+      [99.7, -27.4, 43.5, 11.9, -5.6, -15.3],
+      [87.5, -26.9, 37.7, 22.1, -24.2, -9.9],
+      [71.8, -25.3, 24.6, 15.3, -37.1, -12.8],
+      [53.4, -26.8, 6.1, 9.4, -37.7, -11.2],
+      [16, -26.6, -3.8, 7, -31.6, -13.1],
+      [-15.2, -27.1, -6.6, 10.8, -33, -8.4],
     ],
     sweep: [
-      [71.3, -27.2, 52.5, 12.1, -8.6, -16.2],
-      [61.7, -26.1, 46.2, 13.2, -20.9, -17],
-      [61.1, -24.3, 25.5, 12.3, -35.6, -16.7],
-      [43.7, -25.6, 4.8, 5, -42.8, -17],
-      [22, -27.9, -16.8, 11.8, -25.5, -16.6],
-      [-16.2, -28.4, -16.1, 13.3, -22.7, -16.9],
+      [78.1, -27.6, 46.9, 13.1, -8, -10.9],
+      [65.4, -25.6, 45.9, 11.3, -19.2, -15.4],
+      [60.2, -26.3, 30, 4.9, -32.6, -14.9],
+      [48.9, -27, -0.2, 3.3, -40.5, -16.6],
+      [22.7, -27, -21.2, 11.9, -34.8, -17],
+      [-16.1, -27, -18.2, 25.3, -18.2, -14.9],
     ],
     backhand: [
-      [-15.7, -27.8, -17.1, 16.4, -24.6, -15.5],
-      [21.6, -27.4, -20.1, 16.4, -24.4, -17],
-      [41.8, -26.2, -1.3, 4.5, -42.6, -16.9],
-      [62.6, -23.9, 27.1, 12.9, -37.7, -16.5],
-      [61.8, -26.8, 49.8, 15.2, -21.2, -17],
-      [52.4, -27, 57, 7.9, -12.8, -17],
+      [-13.8, -27.3, -20, 19, -25.1, -16.2],
+      [19, -27, -13.3, 16.6, -25.3, -17],
+      [43.8, -29.6, -5.2, 5.9, -43.8, -17],
+      [64.2, -23.8, 24.5, 10.9, -39.7, -16.8],
+      [63.3, -25, 51, 17.3, -20.5, -17],
+      [53.2, -26.8, 57, 8.3, -13, -16.9],
     ],
     stab: [
-      [-68.4, -0.6, -60, 60.1, 11.8, -13.5],
-      [-51.7, -4.8, -44.8, 63.7, -0.7, -15.9],
-      [3.7, -23.4, -19.7, 48.7, -31.5, -17],
-      [16.9, -25, -10.8, 40.5, -33.7, -17],
-      [26.9, -35, 4.9, 36, -35, -16.4],
-      [54, -27.5, 25.3, 20.8, -42.1, -16.2],
+      [-67.9, -1.4, -66, 63.8, 10.3, -13.7],
+      [-52.2, -4.2, -45.8, 64.9, -0.4, -15.6],
+      [5.4, -25.3, -18, 47.3, -32.5, -17],
+      [15.7, -25.3, -9.9, 41.3, -33.6, -17],
+      [27.6, -36.3, 5.6, 36.4, -34.8, -16.6],
+      [55.6, -27.2, 26.3, 21.5, -42.1, -16.5],
     ],
     lunge: [
-      [-68.3, -1.3, -62.4, 58.5, 14.6, -14.9],
-      [-51.4, -5.3, -45.2, 63, 0.7, -16.3],
-      [1.4, -22.5, -21.8, 49.1, -29.2, -16.8],
-      [15.9, -23.9, -12.8, 40.1, -32.6, -16.2],
-      [23.6, -35.1, 4.6, 36.2, -34, -17],
-      [52.9, -28.6, 27.4, 20, -42.2, -17],
+      [-68.7, -1.2, -66.3, 61.7, 14, -15.1],
+      [-51.1, -4.8, -45, 64.7, -0.6, -12.9],
+      [2.4, -22.6, -22, 47.9, -29.1, -16.7],
+      [17, -24.2, -12.5, 39, -33.3, -14.7],
+      [23.5, -35.1, 4.6, 36, -34.7, -16.7],
+      [52.1, -28.8, 27.3, 20.7, -43.1, -16.6],
     ],
     cleave: [
-      [124.3, -25.9, -19.9, 54.6, -20.6, -8.1],
-      [97.8, -26.1, -14.2, 44.1, -22.2, -10],
-      [71.3, -26.3, -8.5, 33.6, -23.8, -11.9],
-      [44.7, -26.5, -2.8, 23.2, -25.4, -13.7],
-      [18.1, -26.6, 2.9, 13, -26.9, -15.4],
-      [-8.5, -26.7, 8.6, 3, -28.4, -17],
+      [125.9, -23.4, -21.4, 55.9, -26.5, 3.9],
+      [100.2, -24.6, -16.8, 45.5, -28.8, 1.4],
+      [74.5, -25.8, -12.1, 35.1, -31.1, -1.1],
+      [48.8, -26.6, -7.2, 24.9, -33.2, -3.7],
+      [23.1, -26.9, -2.1, 15, -35.2, -6.4],
+      [-2.6, -27, 3, 5.3, -37.2, -9.2],
     ],
     chop: [
-      [140, -20.7, -31.2, 59.9, -15.3, -14.9],
-      [111.5, -23, -19.5, 48.4, -20.3, -15.1],
-      [83, -24.9, -7.8, 36.9, -25.3, -15.3],
-      [54.4, -26.1, 3.9, 25.5, -30.3, -15.4],
-      [25.7, -26.7, 15.6, 14.2, -35.3, -15.4],
-      [-3, -27, 27.4, 3, -40.3, -15.4],
+      [127.3, -20.5, -20, 63.2, -22.9, 5.3],
+      [102.8, -23.2, -20.3, 53.3, -27.3, 9.1],
+      [77.6, -25.5, -19.6, 42.1, -32.3, 12.2],
+      [51.3, -27, -17.4, 29.1, -37.6, 13.3],
+      [22.4, -28.8, -14.3, 14.1, -43.2, 8.9],
+      [-6.6, -27.1, -4.4, 4, -44.2, -4.3],
     ],
   };
   const WAIST_KEYS_2H = {
-    slash: [[-34.5, -12], [16.3, 10], [32.3, 20.1]],
-    sweep: [[-34.5, -5.6], [18.6, 12.3], [34.5, 16.5]],
-    backhand: [[34.5, 18.4], [23.4, 13.5], [-34.5, -11.5]],
-    stab: [[0.5, 9.2], [2.5, 16.3], [16.7, 12.9]],
-    lunge: [[1.9, 11.1], [0.9, 17], [17.2, 9.8]],
-    cleave: [[-1.8, 4.6], [-8.9, 9.4], [-17.2, 17.6]],
-    chop: [[34.5, -1.3], [34.2, -0.5], [-34.5, 26.5]],
+    slash: [[-34.5, -6.4], [18.5, 20.7], [34.5, 27]],
+    sweep: [[-34.5, -5.2], [21.7, 7.1], [34.5, 21.1]],
+    backhand: [[34.5, 18.5], [25.6, 14.9], [-34.5, -12]],
+    stab: [[0.4, 10.6], [3.6, 15], [17.5, 14]],
+    lunge: [[1.6, 12.8], [0, 16.8], [16.8, 9.1]],
+    cleave: [[-12.7, 4.3], [-5.4, 6.3], [4.6, 15.5]],
+    chop: [[34.5, -11.9], [0.6, -9.9], [-34.5, 27]],
   };
   const SPANS_2H = { light: {}, heavy: {} };
   for (const v in WAIST_KEYS_2H) {
@@ -831,6 +834,12 @@ window.Attack = (() => {
     swing.style = st === "spear" || st === "spear1" || st === "fists" || st === "dagger" || st === "blade2" ? st : "blade";
     swing.carry = carryOf(weapon, grip);
     if (swing.style === "spear" || swing.style === "spear1") swing.strokeLever = spearLength(weapon);
+    // (the spear's two-handed row held in one hand: its lever is the
+    // two-handed hold's; the one-handed shape row (`rowFor`) is what to give)
+    if (swing.style === "spear1" && Number(weapon && weapon.hands) >= 2) {
+      if (!warnedSpear1) { warnedSpear1 = true; console.warn("Attack.wield: the spear in one hand was given its two-handed row; use its one-handed shape row (Attack.rowFor)"); }
+      swing.strokeLever = SPEAR1_LENGTH;
+    }
     if (swing.style === "dagger") { swing.strokeLever = daggerLever(weapon); swing.followScale = 1; }
     swing.hand = swing.style !== "spear" && swing.style !== "blade2" && opts && opts.hand === "left" ? "left" : "right";
     if (swing.style === "fists") {
@@ -844,6 +853,16 @@ window.Attack = (() => {
       swing.followScale = 1;
     }
     return swing;
+  }
+  let warnedSpear1 = false;
+  // The row to give `wield`, `blade` and the rest for weapon `id` held with
+  // `grip` hands, from the arms' `weapons` table: the weapon's shape row for
+  // that grip (`<id>-<grip>h`, the spear's `spear-1h`) when it has one, else
+  // its own row (as the server's naming rule has it).
+  function rowFor(weapons, id, grip) {
+    if (!weapons) return null;
+    const shape = Number.isFinite(grip) ? weapons[`${id}-${grip}h`] : null;
+    return shape || weapons[id] || null;
   }
   const zonesOf = (weapon) => (weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : weapon ? [weapon] : []);
   // The weapon row's family of swings: "spear" (two hands and a pointed
@@ -885,9 +904,10 @@ window.Attack = (() => {
   // C.BOOST_MS`).
   // Moving forward stabs; strafing sweeps, right to left when moving right,
   // a backhand when moving left; anything else (standing, backing off) is
-  // the diagonal slash. With `style` "spear" (from `style`): in the air the
-  // plunge, after a dash the lunge, strafing a jab to that side, backing off
-  // the draw-thrust, else (standing, moving forward) the thrust.
+  // the diagonal slash. With `style` "spear" or "spear1" (from `style`: the
+  // spear in two hands or in one): in the air the plunge, after a dash the
+  // lunge, strafing a jab to that side, backing off the draw-thrust, else
+  // (standing, moving forward) the thrust.
   // With `style` "fists": in the air the hammer, after a dash the lunging
   // straight, strafing either way a hook (the kind's fist's), moving forward the
   // straight, else the jab (a heavy one is the cross: `wield`).
@@ -1155,11 +1175,21 @@ window.Attack = (() => {
   const NO_CROUCH = { lean: 0, drop: 0 };
   // (the fists' spot is on the same aim line, nearer: FIST_SPOT ahead)
   const aimedHeight = (swing) => clamp(SLASH_LEVEL + (swing.style === "fists" ? FIST_SPOT : AIM_AHEAD) * Math.tan(pitchOf(swing)), SLASH_LOW, SLASH_HIGH);
+  // A two-handed cut leans more into its keys, so its crouch leans in only
+  // as far as keeps the waist inside its bend (WAIST_BEND_MOST: rig.js's
+  // torso bend limit) at its keys' deepest lean.
+  const WAIST_BEND_MOST = 30;
   function crouchOf(swing) {
     if (!SLASHES.has(swing.variant)) return NO_CROUCH;
     const height = aimedHeight(swing);
     const k = smoothstep(clamp01((CROUCH_FROM - height) / (CROUCH_FROM - CROUCH_FULL)));
-    return k > 0 ? { lean: CROUCH_LEAN * k, drop: CROUCH_DROP * k } : NO_CROUCH;
+    if (!(k > 0)) return NO_CROUCH;
+    let lean = CROUCH_LEAN * k;
+    if (swing.style === "blade2") {
+      const span = spanOf(swing), most = span ? Math.max(...span.waist.map((w) => w[1])) : 0;
+      lean = Math.max(0, Math.min(lean, WAIST_BEND_MOST - most));
+    }
+    return { lean, drop: CROUCH_DROP * k };
   }
 
   // The aim's turn (degrees, + up, about the shoulder's left-right axis)
@@ -2327,23 +2357,26 @@ window.Attack = (() => {
   // at once. Returns { on (it holds the shaft now), reach (the shaft is in
   // reach), slide, miss (metres: palm to its point, holding), at (the
   // point, body frame of HAND_ROOT), w } or null when the rig has no left
-  // arm.
+  // arm or the weapon is not the two-handed spear (the left arm untouched).
   // The left arm of `angles` set (in place, from its pose `L.start`) so
   // that the left palm lands on `T` with the hand laid along `d` (body
   // frame of HAND_ROOT; `Rp`, `S` the arm's parent's rotation and its
   // shoulder there): two-bone IK, the elbow toward `pole` (LEFT_POLE when
   // not given; the parent's frame), the joints held to their limits,
   // solved three times so the palm, not the wrist, lands. Returns what the
-  // palm misses `T` by (metres; the palm in L.palm).
+  // palm misses `T` by (metres; the palm in L.palm; in L.past how far, in
+  // degrees, the last solve wanted a joint past its limits before it held
+  // it there).
   function leftOnto(rig, L, angles, Rp, S, T, d, pole = LEFT_POLE) {
     const W = L.wrist, pal = L.palm, st = L.start;
     const a1 = angles[LEFT[0]], a2 = angles[LEFT[1]], a3 = angles[LEFT[2]];
     const J1 = rig.joints[LEFT[0]], J2 = rig.joints[LEFT[1]], J3 = rig.joints[LEFT[2]];
-    const hold = (j, v) => j.dofs.forEach((q, i) => { v[i] = clamp(v[i], q.lo, q.hi); });
+    const hold = (j, v) => j.dofs.forEach((q, i) => { const x = clamp(v[i], q.lo, q.hi); L.past = Math.max(L.past, Math.abs(v[i] - x)); v[i] = x; });
     const l1 = Math.hypot(...L.c1), l2 = Math.hypot(...L.c2);
     a1[0] = st[0]; a1[1] = st[1]; a1[2] = st[2]; a2[0] = st[3]; a3[0] = st[4]; a3[1] = st[5];
     let Rh = Ik.mul(Rp, Ik.mul(Ik.mul(Ik.rotation(J1, a1), Ik.rotation(J2, a2)), Ik.rotation(J3, a3)));
     for (let it = 0; it < 3; it++) {
+      L.past = 0;
       const off = Ik.apply(Rh, PALM_L);
       for (let k = 0; k < 3; k++) W[k] = T[k] - off[k] - S[k];
       const Tl = Ik.tapply(Rp, W);
@@ -2367,6 +2400,7 @@ window.Attack = (() => {
     return Math.hypot(pal[0] - T[0], pal[1] - T[1], pal[2] - T[2]);
   }
   function twoHands(rig, angles, weapon, state, clock) {
+    if (style(weapon) !== "spear") return null; // (only the spear in two hands has a lead hand)
     const L = leftCache(rig);
     if (!L || !angles[LEFT[0]] || !angles[LEFT[1]] || !angles[LEFT[2]]) return null;
     const m = window.Rig.matrices(rig, HAND_ROOT, angles, L.bones);
@@ -2486,8 +2520,12 @@ window.Attack = (() => {
   // tried every OFF_SWIVEL_STEP, then halved twice about the best, each
   // degree away from the swivel it held last (none: 0) weighed as
   // OFF_SWIVEL_COST metres, so the elbow keeps where it was while that
-  // reaches.
-  const OFF_SWIVEL_MOST = 60, OFF_SWIVEL_STEP = 10, OFF_SWIVEL_COST = 0.0002; // degrees, degrees, metres per degree
+  // reaches. With a state the swivel turns at most OFF_SWIVEL_RATE from the
+  // one it held at the last call (12.5° a 60 Hz frame), so the elbow does
+  // not snap round; where within that the palm would let go of the grip, at
+  // most OFF_SWIVEL_FAST (33° a frame) instead. The tests hold the palm's
+  // gap at 60 Hz with it.
+  const OFF_SWIVEL_MOST = 60, OFF_SWIVEL_STEP = 10, OFF_SWIVEL_COST = 0.0002, OFF_SWIVEL_RATE = 0.75, OFF_SWIVEL_FAST = 2; // degrees, degrees, metres per degree, degrees per ms (twice)
   // The left palm's spot on the handle for bone matrices `m`: the right
   // palm moved OFF_HAND_DROP back along the grip line (into `out`), and the
   // grip's direction.
@@ -2506,8 +2544,9 @@ window.Attack = (() => {
   // EASE_RATE. Without `state` it holds where it reaches, else is relaxed
   // at once. Returns { on, reach, gap (metres: palm to its spot, as
   // solved), at (the spot, body frame of HAND_ROOT), w } or null when the
-  // rig has no left arm.
+  // rig has no left arm or `weapon` is no blade (the left arm untouched).
   function offHand(rig, angles, weapon, state, clock) {
+    if (style(weapon, 2) !== "blade2") return null; // (only a blade has this grip in two hands)
     const L = leftCache(rig);
     if (!L || !angles[LEFT[0]] || !angles[LEFT[1]] || !angles[LEFT[2]]) return null;
     const m = window.Rig.matrices(rig, HAND_ROOT, angles, L.bones), T = L.point;
@@ -2515,18 +2554,28 @@ window.Attack = (() => {
     const a1 = angles[LEFT[0]], a2 = angles[LEFT[1]], a3 = angles[LEFT[2]];
     st[0] = a1[0]; st[1] = a1[1]; st[2] = a1[2]; st[3] = a2[0]; st[4] = a3[0]; st[5] = a3[1];
     const u = norm(Ik.tapply(Rp, [T[0] - S[0], T[1] - S[1], T[2] - S[2]])), was = state && Number.isFinite(state.swivel) ? state.swivel : 0;
-    const poleAt = (phi) => Ik.apply(Ik.axisAngle(u, phi * DEG), LEFT_POLE);
-    let swivel = was, best = Infinity;
-    const tryAt = (phi) => {
-      if (phi < -OFF_SWIVEL_MOST || phi > OFF_SWIVEL_MOST) return;
-      const cost = leftOnto(rig, L, angles, Rp, S, T, d, poleAt(phi)) + OFF_SWIVEL_COST * Math.abs(phi - was);
-      if (cost < best) { best = cost; swivel = phi; }
-    };
-    tryAt(was);
-    for (let phi = -OFF_SWIVEL_MOST; phi <= OFF_SWIVEL_MOST; phi += OFF_SWIVEL_STEP) tryAt(phi);
-    for (let step = OFF_SWIVEL_STEP / 2; step >= OFF_SWIVEL_STEP / 4; step /= 2) { const at = swivel; tryAt(at - step); tryAt(at + step); }
-    const gap = leftOnto(rig, L, angles, Rp, S, T, d, poleAt(swivel)), reach = gap <= OFF_HAND_HOLDS; // (the arm left where it holds there)
     const dt = state && Number.isFinite(state.t) && Number.isFinite(clock) ? Math.max(0, clock - state.t) : Infinity;
+    const poleAt = (phi) => Ik.apply(Ik.axisAngle(u, phi * DEG), LEFT_POLE);
+    // the best swivel within `rate` (degrees per ms) of the last
+    const within = (rate) => {
+      const turn = state && Number.isFinite(state.swivel) ? rate * dt : Infinity;
+      const lo = Math.max(-OFF_SWIVEL_MOST, was - turn), hi = Math.min(OFF_SWIVEL_MOST, was + turn);
+      let swivel = was, best = Infinity;
+      const tryAt = (phi) => {
+        if (phi < lo || phi > hi) return;
+        const cost = leftOnto(rig, L, angles, Rp, S, T, d, poleAt(phi)) + OFF_SWIVEL_COST * Math.abs(phi - was);
+        if (cost < best) { best = cost; swivel = phi; }
+      };
+      tryAt(was);
+      for (let phi = -OFF_SWIVEL_MOST; phi <= OFF_SWIVEL_MOST; phi += OFF_SWIVEL_STEP) tryAt(phi);
+      tryAt(lo); tryAt(hi);
+      for (let step = OFF_SWIVEL_STEP / 2; step >= OFF_SWIVEL_STEP / 4; step /= 2) { const at = swivel; tryAt(at - step); tryAt(at + step); }
+      return swivel;
+    };
+    let swivel = within(OFF_SWIVEL_RATE), gap = leftOnto(rig, L, angles, Rp, S, T, d, poleAt(swivel));
+    // (where that lets go of the grip, the elbow turns faster rather)
+    if (gap > OFF_HAND_HOLDS) { swivel = within(OFF_SWIVEL_FAST); gap = leftOnto(rig, L, angles, Rp, S, T, d, poleAt(swivel)); }
+    const reach = gap <= OFF_HAND_HOLDS; // (the arm left where it holds there)
     const out = L.out;
     out[0] = a1[0]; out[1] = a1[1]; out[2] = a1[2]; out[3] = a2[0]; out[4] = a3[0]; out[5] = a3[1];
     let on = reach;
@@ -2555,7 +2604,7 @@ window.Attack = (() => {
     a1[0] = out[0]; a1[1] = out[1]; a1[2] = out[2]; a2[0] = out[3]; a3[0] = out[4]; a3[1] = out[5];
     for (const [id] of RELAXED_LEFT) { const a = angles[id], j = rig.joints[id]; for (let i = 0; i < a.length; i++) a[i] = clamp(a[i], j.dofs[i].lo, j.dofs[i].hi); }
     if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = state ? state.curl : on ? HOLD_CURL : RELAXED_CURL;
-    return { on, reach, gap, swivel, at: T.slice(), w: on ? 1 : 0 };
+    return { on, reach, gap, past: L.past, swivel, at: T.slice(), w: on ? 1 : 0 };
   }
   // How far (metres) the left palm is from its spot on the handle, for bone
   // matrices `bones` (Rig.matrices, any root) and the weapon row `weapon`.
@@ -2745,5 +2794,5 @@ window.Attack = (() => {
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
-  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
 })();

@@ -77,23 +77,28 @@
 // two-handed variant (slash, sweep, backhand, stab, lunge, cleave, chop),
 // light and heavy, with each of the three weapons, through Attack.apply
 // and Attack.offHand (swing-metrics twoHold / twoStage / twoArc /
-// cleaveFigures, limits TWO_LIMITS): at 24 instants over the whole swing,
-// aimed at pitch 0 and 0.4, the left palm within 0.03 m of its spot and
-// both arms inside their limits; for the swings Attack.variant makes in
-// two hands (TWO_PLAYED), the tip's travel over the active stage and the
-// waist's twist range against the same weapon's one-handed swing of the
-// name (at least 1.25× and 1.3×; see swing-metrics for the two that
-// cannot turn 1.3×); the cleave's own figures.
+// cleaveFigures, edgeFigures, centreFigure, limits TWO_LIMITS): at 24
+// instants over the whole swing, aimed at every pitch a swing turns to
+// (TWO_LIMITS.pitches), the left palm within 0.03 m of its spot and both
+// arms and the waist inside their limits; for the swings Attack.variant
+// makes in two hands (TWO_PLAYED), the tip's travel over the active stage
+// and the waist's twist range against the same weapon's one-handed swing
+// of the name (twoFloor), the thrusts on the aim line, the cuts leading
+// with the edge, the cleave and chop down the middle; the cleave's own
+// figures.
 //   node game/client/tools/swing-keys.mjs search <variant> --two [iterations] [seed.json]
 //     a (1+1)-ES over that variant's 36 arm keys and its waist's three
 //     twist and three lean keys, from the committed ARM_KEYS_2H (or
 //     seed.json), scoring the sword and the mace, light and heavy, through
-//     the real pose: the left palm's gap (0.015 m with a margin), the
+//     the real pose: the left palm's gap (0.015 m with a margin, aimed
+//     from -1.55 to 1.55), the
 //     figures with margins (tip 1.28×, waist 1.34×, at most ±34.5°), the
 //     slashes' cut through the target (as the one-handed ones: passing it
 //     mid-stage, edge first, the point across it; the diagonal from high
 //     right to low left; the sweeps level), the thrusts within 0.03 m of the aim line, the
 //     cleave's figures, the blade and hands out of the torso and head, the
+//     edge leading (90% within 25°, never 45° off), the cleave and chop
+//     within 0.08 m of the centre plane (aimed level and ±0.35), the
 //     keys 3° inside the arm's limits, the waist turning and leaning one
 //     way; prints the rows to paste into
 //     ARM_KEYS_2H and WAIST_KEYS_2H and writes <variant>-2h-keys.json.
@@ -118,7 +123,7 @@ import {
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
   DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf,
   fistRun, fistFigures, fistMisses, fistText,
-  TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, twoFloor, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
+  TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, edgeFigures, edgeMisses, centreFigure, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
 } from "./swing-metrics.mjs";
 
 const client = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -630,14 +635,17 @@ function score2(v, x, report) {
   // the left hand on the grip all through, aimed level and up, the sword
   // light and heavy, the mace's heavy (its longer follow-through)
   let gap = 0;
-  for (const [id, kind, pitch] of [["broadsword", "light", 0], ["broadsword", "light", 0.4], ["broadsword", "heavy", 0], ["broadsword", "heavy", 0.4], ["mace", "heavy", 0], ["morning-star", "light", 0.4]]) {
-    const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 24);
+  // (every pitch a swing turns to, light and heavy)
+  const holds = [["mace", "heavy", 0], ["mace", "heavy", -1.55], ["morning-star", "heavy", -0.6], ["morning-star", "light", 0.4]];
+  for (const kind of ["light", "heavy"]) for (const pitch of [-1.55, -0.3, 0, 0.4, 1.55]) holds.push(["broadsword", kind, pitch]);
+  for (const [id, kind, pitch] of holds) {
+    const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 20);
     gap = Math.max(gap, h.solved);
     cost += 600 * hinge(h.solved - 0.015) + 3000 * hinge(h.solved - 0.024) + 30 * h.limit;
   }
   figures.gap = gap;
   mark("hold");
-  for (const [id, kind] of [["broadsword", "light"], ["broadsword", "heavy"], ["mace", "light"]]) {
+  for (const [id, kind] of [["broadsword", "light"], ["broadsword", "heavy"], ["mace", "light"], ["mace", "heavy"]]) {
     const s = twoSwing(ENV2, id, kind, v), st = twoStage(ENV2, id, s, 30), arc = twoArc(st), w = id === "broadsword" ? 1 : 0.5;
     const f = (figures[`${id} ${kind}`] = { arc });
     if (v !== "cleave") {
@@ -650,7 +658,17 @@ function score2(v, x, report) {
       const c = (f.cleave = cleaveFigures(ENV2, id, s, st));
       cost += 30 * hinge(TWO_LIMITS.headTop + 0.05 - c.from[1]) + 30 * hinge(0.05 - c.behind) + 30 * hinge(c.to[1] - (TWO_LIMITS.hip - 0.05)) + 30 * hinge(0.1 - c.ahead) + 2 * hinge(c.side - 12);
     }
+    if (TWO_CENTRED.has(v)) {
+      const c = centreFigure(st); f.centre = c;
+      cost += 300 * hinge(Math.min(1, c) - (TWO_LIMITS.centre - 0.02));
+      // (aimed at the chop's aim's limits too)
+      if (id === "broadsword") for (const pitch of [-0.35, 0.35]) cost += 300 * hinge(Math.min(1, centreFigure(twoStage(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 30))) - (TWO_LIMITS.centre - 0.02));
+    }
     if (id !== "broadsword") continue;
+    if (TWO_CUTS.has(v)) {
+      const e = (f.edge = edgeFigures(v, twoStage(ENV2, id, s, 40)));
+      cost += (played(kind, v) || v === "cleave" ? 1 : 0.3) * (200 * hinge(TWO_LIMITS.edgeShare + 0.03 - e.within) + 2 * hinge(e.worst - (TWO_LIMITS.edgeMost - 5)));
+    }
     if (TWO_STABS.has(v)) {
       const sf = (f.stab = stabFigures(st));
       // (one way: the point does not run back along the blade)
@@ -720,13 +738,23 @@ function checkTwo() {
     const misses = [], lines = [];
     let gap = 0, limit = 0;
     for (const id of Object.keys(TWO_ROWS)) {
-      for (const pitch of [0, 0.4]) {
+      for (const pitch of TWO_LIMITS.pitches) {
         const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch));
         gap = Math.max(gap, h.gap); limit = Math.max(limit, h.limit);
         if (h.gap > TWO_LIMITS.gap) misses.push(`${id} pitch ${pitch}: the left palm ${h.gap.toFixed(3)} m off its spot at ${h.gapAt.toFixed(2)} of the swing`);
         if (h.limit > TWO_LIMITS.limit) misses.push(`${id} pitch ${pitch}: a joint ${h.limit.toFixed(2)}° past its limit at ${h.limitAt.toFixed(2)}`);
       }
       const s = twoSwing(ENV2, id, kind, v), st = twoStage(ENV2, id, s, 60), arc = twoArc(st);
+      if (TWO_CENTRED.has(v)) {
+        const c = centreFigure(st);
+        lines.push(`${id}: ${c.toFixed(3)} m from the centre plane`);
+        if (!(c <= TWO_LIMITS.centre)) misses.push(`${id}: the blade passes ${c.toFixed(3)} m from the centre plane`);
+      }
+      if (id === "broadsword" && TWO_CUTS.has(v)) {
+        const e = edgeFigures(v, twoStage(ENV2, id, s, 40));
+        lines.push(`edge within ${TWO_LIMITS.edge}° ${(100 * e.within).toFixed(0)}%, worst ${e.worst.toFixed(0)}°`);
+        if (played(kind, v) || v === "cleave") misses.push(...edgeMisses(e));
+      }
       if (v === "cleave") {
         const f = cleaveFigures(ENV2, id, s, st);
         lines.push(`${id}: ${cleaveText(f)}`);
@@ -769,7 +797,7 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   console.log(`two-handed ${variant}: score ${score2(variant, x0).toFixed(3)} before`);
   const x = search2(variant, x0, iters), { cost, figures, parts } = score2(variant, x, true);
   console.log(`two-handed ${variant}: score ${cost.toFixed(3)} after ${iters} iterations (${Object.entries(parts).map(([k, p]) => `${k} ${p.toFixed(2)}`).join(", ")}); the left palm at most ${(1000 * figures.gap).toFixed(0)} mm off`);
-  for (const [k, f] of Object.entries(figures)) if (typeof f === "object") console.log(`  ${k}: travel ${f.arc.travel.toFixed(2)} m, waist ${f.arc.waist.toFixed(1)}°${f.tip ? `, tip ×${f.tip.toFixed(2)}, waist ×${f.waist.toFixed(2)}` : ""}${f.cleave ? `, ${cleaveText(f.cleave)}` : ""}${f.stab ? `, ${stabText(f.stab)}` : ""}${f.slash ? `, ${slashText(variant, f.slash)}` : ""}`);
+  for (const [k, f] of Object.entries(figures)) if (typeof f === "object") console.log(`  ${k}: travel ${f.arc.travel.toFixed(2)} m, waist ${f.arc.waist.toFixed(1)}°${f.tip ? `, tip ×${f.tip.toFixed(2)}, waist ×${f.waist.toFixed(2)}` : ""}${f.cleave ? `, ${cleaveText(f.cleave)}` : ""}${f.stab ? `, ${stabText(f.stab)}` : ""}${f.slash ? `, ${slashText(variant, f.slash)}` : ""}${f.edge ? `, edge within ${TWO_LIMITS.edge}° ${(100 * f.edge.within).toFixed(0)}%, worst ${f.edge.worst.toFixed(0)}°` : ""}${f.centre !== undefined ? `, ${f.centre.toFixed(3)} m from the centre plane` : ""}`);
   fs.writeFileSync(`${variant}-2h-keys.json`, JSON.stringify(x));
   const W = I.WAIST_KEYS_2H[variant];
   console.log(`\n    ${JSON.stringify(variant)}: [\n${I.ARM_KEYS_2H[variant].map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);

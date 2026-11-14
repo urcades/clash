@@ -163,7 +163,36 @@ test("the_left_arm_is_free", () => {
       const s = swingOf(SPEAR_1H, kind, variant, 0.2, 0.5), T = total(s);
       for (let i = 0; i <= 12; i++) check(Attack.apply(rig, copy(from), s, s.t0 + (T * i) / 12, SPEAR_1H), `${kind} ${variant} ${i}/12`);
     }
+    // the lead hand's and the two-handed blade's left arm leave it alone
+    for (const row of [SPEAR_1H]) {
+      const a = Attack.apply(rig, copy(from), null, 0, row);
+      assert.equal(Attack.twoHands(rig, a, row, {}, 0), null, "twoHands: no lead hand");
+      assert.equal(Attack.offHand(rig, a, row, {}, 0), null, "offHand: no blade");
+      check(a, "after twoHands and offHand");
+    }
   }
+});
+
+test("the_one_handed_spear_wants_its_shape_row", () => {
+  const W = { spear: SPEAR, "spear-1h": SPEAR_1H, broadsword: row(120, 900, 1, [zone(0, 900, "edged", 2, 45)]) };
+  assert.equal(Attack.rowFor(W, "spear", 1), SPEAR_1H);
+  assert.equal(Attack.rowFor(W, "spear", 2), SPEAR);
+  assert.equal(Attack.rowFor(W, "spear"), SPEAR);
+  assert.equal(Attack.rowFor(W, "broadsword", 2), W.broadsword);
+  assert.equal(Attack.rowFor(W, "nothing", 1), null);
+  // the two-handed row given with grip 1: warned (once), and thrust with the
+  // one-handed lever all the same
+  const warn = console.warn, said = [];
+  console.warn = (...m) => said.push(m.join(" "));
+  try {
+    const def = { windup_ms: 200, active_ms: 150, recover_ms: 300 };
+    const wrong = Attack.wield(Attack.start(def, "light", "thrust", 0), SPEAR, { grip: 1 });
+    Attack.wield(Attack.start(def, "light", "thrust", 0), SPEAR, { grip: 1 });
+    const right = Attack.wield(Attack.start(def, "light", "thrust", 0), SPEAR_1H);
+    assert.equal(wrong.style, "spear1");
+    assert.equal(wrong.strokeLever, right.strokeLever);
+    assert.equal(said.length, 1, "warned once");
+  } finally { console.warn = warn; }
 });
 
 test("a_left_handed_spear_is_the_mirror", () => {

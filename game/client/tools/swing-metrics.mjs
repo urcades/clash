@@ -388,6 +388,18 @@ export const fistText = (f) => `passes ${f.near.toFixed(3)} m from the spot, tra
 //   short), so a two-handed thrust starts with the hilt in front of the
 //   body and travels less, and with both hands on the centre line the
 //   waist cannot turn it far without swinging the point off the line.
+// A two-handed cut (slash, sweep, backhand, chop, cleave: TWO_CUTS) leads
+// with its edge (`edgeFigures`, judged with the sword): through the active
+// stage (its middle 80%: the ends are where the cut turns in and out) the
+// blade's edge axis is within `edge` (25°) of the travel across the blade
+// of its point two thirds of the way to the tip (as the review measured
+// the one-handed swings) in at
+// least `edgeShare` (90%) of the samples and never more than `edgeMost`
+// (45°) off; one edge leads all through (the edge leading in most
+// samples), but either edge may lead on the sweep and backhand. The cleave
+// and the chop come down the middle (`centreFigure`): where the blade is
+// between `centreBand` heights (1.3–1.7 m) and depths (0.8–1.0 m ahead),
+// its nearest point is within `centre` (0.10 m) of the body's centre plane.
 // The cleave (`cleaveFigures`): its tip starts
 // at least `headTop` m up (the head's top standing) and behind the
 // shoulders, ends below `hip` m (the legs' pivots) in front of them, every
@@ -395,7 +407,44 @@ export const fistText = (f) => `passes ${f.near.toFixed(3)} m from the spot, tra
 export const TWO_LIMITS = {
   gap: 0.03, limit: 1e-6, tip: 1.25, waist: 1.3, waistMost: 1.25, thrust: { line: 0.04, tip: 0.75, waist: 0.5 },
   headTop: 1.82, hip: 0.91, side: 15, instants: 24,
+  edge: 25, edgeShare: 0.9, edgeMost: 45, centre: 0.1, centreBand: { y: [1.3, 1.7], z: [0.8, 1.0] },
+  // the pitches a swing can be aimed with (first person: the camera's,
+  // input.js ±1.55; overhead: Attack.aimPitch's ±1.2): every swing turns
+  // no further past these (its aim's turn is held), so these cover them
+  pitches: [-1.55, -0.6, -0.3, 0, 0.4, 1.55],
 };
+export const TWO_CUTS = new Set(["slash", "sweep", "backhand", "chop", "cleave"]);
+export const TWO_CENTRED = new Set(["chop", "cleave"]);
+// The edge's figures over a stage (twoStage's samples): `within` the share
+// of samples within TWO_LIMITS.edge, `worst` the most off (°).
+export function edgeFigures(variant, st) {
+  const either = variant === "sweep" || variant === "backhand", cs = [], n = st.length - 1;
+  const at = (o) => o.base.map((x, k) => x + ((o.tip[k] - x) * 2) / 3);
+  for (let i = Math.max(1, Math.ceil(0.1 * n)); i <= Math.min(n - 1, Math.floor(0.9 * n)); i++) {
+    const o = st[i], d = at(st[i + 1]).map((x, k) => x - at(st[i - 1])[k]);
+    const along = d[0] * o.y[0] + d[1] * o.y[1] + d[2] * o.y[2], w = d.map((x, k) => x - o.y[k] * along), l = Math.hypot(...w);
+    if (l < 1e-9) continue;
+    cs.push((w[0] * o.edge[0] + w[1] * o.edge[1] + w[2] * o.edge[2]) / l);
+  }
+  const lead = Math.sign(cs.reduce((a, c) => a + c, 0)) || 1;
+  const off = cs.map((c) => (Math.acos(Math.max(-1, Math.min(1, either ? Math.abs(c) : c * lead))) * 180) / Math.PI);
+  return { within: off.filter((a) => a <= TWO_LIMITS.edge).length / Math.max(1, off.length), worst: Math.max(0, ...off) };
+}
+export const edgeMisses = (f) => [
+  ...(f.within < TWO_LIMITS.edgeShare ? [`the edge leads within ${TWO_LIMITS.edge}° in ${(100 * f.within).toFixed(0)}% of the stage`] : []),
+  ...(f.worst > TWO_LIMITS.edgeMost ? [`the edge is ${f.worst.toFixed(0)}° off its travel`] : []),
+];
+// How near the centre plane (m) the blade comes in TWO_LIMITS.centreBand
+// over a stage (Infinity: it never passes through the band).
+export function centreFigure(st) {
+  const B = TWO_LIMITS.centreBand;
+  let near = Infinity;
+  for (const o of st) for (let i = 0; i <= 60; i++) {
+    const p = o.base.map((x, k) => x + ((o.tip[k] - x) * i) / 60);
+    if (p[1] >= B.y[0] && p[1] <= B.y[1] && p[2] >= B.z[0] && p[2] <= B.z[1]) near = Math.min(near, Math.abs(p[0]));
+  }
+  return near;
+}
 export const TWO_VARIANTS = ["slash", "sweep", "backhand", "stab", "lunge", "cleave", "chop"];
 export const TWO_PLAYED = { light: ["slash", "sweep", "backhand", "stab", "lunge", "chop"], heavy: ["lunge", "chop"] };
 export const TWO_THRUSTS = new Set(["stab", "lunge"]);
