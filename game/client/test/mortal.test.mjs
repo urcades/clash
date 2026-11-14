@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["mortal.js"]);
+const { Mortal } = window;
+
+test("state reads the alive and conscious bits", () => {
+  assert.equal(Mortal.state(255), "alive");
+  assert.equal(Mortal.state(255 & ~16), "unconscious");
+  assert.equal(Mortal.state(255 & ~32), "dead");
+  assert.equal(Mortal.state(255 & ~32 & ~16), "dead");
+  assert.equal(Mortal.state(null), "alive");
+  assert.equal(Mortal.state(undefined), "alive");
+});
+
+test("locks is true for dead and unconscious", () => {
+  assert.equal(Mortal.locks("dead"), true);
+  assert.equal(Mortal.locks("unconscious"), true);
+  assert.equal(Mortal.locks("alive"), false);
+});
+
+test("flags", () => {
+  assert.deepEqual(Mortal.flags(0xffff, 255), { limp: 0, stand: [true, true], dead: false, aware: true, down: false });
+  const f = Mortal.flags(0xffff & ~(1 << 5), 255 & ~4 & ~8);
+  assert.equal(f.limp, 32);
+  assert.equal(f.down, true);
+  assert.deepEqual(f.stand, [false, false]);
+  const one = Mortal.flags(0xffff, 255 & ~4);
+  assert.equal(one.down, false, "one leg stands");
+  assert.equal(Mortal.flags(0xffff, 255 & ~16).down, true, "unconscious is down");
+  assert.equal(Mortal.flags(0xffff, 255 & ~32).dead, true);
+});
+
+test("cause wording", () => {
+  const c = (cause, contact, weapon, eye = false) => Mortal.cause({ cause, contact, weapon, eye });
+  for (const [w, name] of [["broadsword", "sword"], ["dagger", "dagger"], ["spear", "spear"], ["mace", "mace"], ["morning-star", "morning star"], ["gloves", "punch"], ["halberd", "halberd"]]) {
+    assert.equal(c("head", "edged", w), `Decapitated by a ${name}`);
+    assert.equal(c("head", "blunt", w, true), `Decapitated by a ${name}`);
+    assert.equal(c("brain", "piercing", w, false), `Brain pierced by a ${name}`);
+    assert.equal(c("brain", "edged", w), `Brain cut by a ${name}`);
+    assert.equal(c("brain", "blunt", w), `Skull crushed by a ${name}`);
+    assert.equal(c("heart", "piercing", w), `Heart pierced by a ${name}`);
+    assert.equal(c("heart", "edged", w), `Heart cut by a ${name}`);
+    assert.equal(c("heart", "blunt", w), `Chest crushed by a ${name}`);
+    assert.equal(c("bleed", "edged", w), `Killed by a ${name}`);
+  }
+  assert.equal(Mortal.cause(null), "");
+  assert.equal(c("brain", "piercing", "spear", true), "Spear thrust through the eye");
+  assert.equal(c("brain", "piercing", "morning-star", true), "Morning star thrust through the eye");
+  assert.equal(Mortal.cause({ cause: "head", weapon: "broadsword" }), "Decapitated by a sword");
+  assert.equal(c("brain", "blunt", "gloves"), "Skull crushed by a punch");
+});
+
+test("screen", () => {
+  assert.equal(Mortal.screen("alive", { cause: "head", weapon: "spear" }), null);
+  assert.deepEqual(Mortal.screen("dead", { cause: "head", weapon: "spear" }), { title: "YOU DIED", sub: "Decapitated by a spear", hint: "press R", dim: 0.55, murk: false });
+  assert.deepEqual(Mortal.screen("dead", null), { title: "YOU DIED", sub: "", hint: "press R", dim: 0.55, murk: false });
+  assert.deepEqual(Mortal.screen("unconscious", null), { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true });
+});
+
+test("moveInput", () => {
+  const sp = [1.6, 0.45, 0.3, 0.2, 0];
+  const s = { yaw: 1, fwd: 1, side: -1, jump: true, boost: "KeyW", walk: false };
+  assert.equal(Mortal.moveInput(s, 0, sp), s);
+  assert.deepEqual(Mortal.moveInput(s, 2, sp), { yaw: 1, fwd: 1, side: -1, jump: false, boost: null, walk: true, down: true, cap: 0.3 });
+  assert.equal(Mortal.moveInput(s, 1, sp).cap, 0.45);
+  assert.equal(Mortal.moveInput(s, 3, sp).cap, 0.2);
+  const four = Mortal.moveInput(s, 4, sp);
+  assert.equal(four.fwd, 0); assert.equal(four.side, 0); assert.equal(four.cap, 0); assert.equal(four.down, true);
+  assert.equal(s.jump, true, "the sample is not mutated");
+});
+
+test("fromHand and constants", () => {
+  assert.equal(Mortal.SWAP_MS, 1000);
+  assert.equal(Mortal.TEST, -1);
+  assert.equal(Mortal.fromHand(1000, 1500), false);
+  assert.equal(Mortal.fromHand(1000, 2000), false);
+  assert.equal(Mortal.fromHand(1000, 2001), true);
+  assert.equal(Mortal.fromHand(-Infinity, 0), true);
+});

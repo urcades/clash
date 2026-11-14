@@ -134,3 +134,25 @@ test("apply_tuning_changes_feel", () => {
   const { peak } = jumpOnce(Move.make([0, 0, 0]));
   assert.ok(peak > 2.3 && peak < 2.5, `peak ${peak}`);
 });
+
+test("a cap limits ground speed", () => {
+  const s = fresh();
+  run(s, 300 * TICK_MS, keys({ fwd: 1, cap: 0.45 }));
+  assert.ok(speed(s) > 0.40 && speed(s) <= 0.45 + 1e-9, `speed ${speed(s)}`);
+});
+
+test("down ignores jump and boost", () => {
+  const s = fresh();
+  run(s, 50 * TICK_MS, keys({ jump: true, boost: "KeyW", down: true, fwd: 1 }), floor, (t) => {
+    assert.ok(t.ground, "stays on the ground");
+    assert.ok(!t.boost, "no boost");
+  });
+});
+
+test("no cap moves as before", () => {
+  const a = fresh(), b = fresh();
+  run(a, 100 * TICK_MS, keys({ fwd: 1, side: 0.5, yaw: 0.3 }));
+  run(b, 100 * TICK_MS, keys({ fwd: 1, side: 0.5, yaw: 0.3, cap: undefined, down: false }));
+  assert.deepEqual(a.p, b.p);
+  assert.deepEqual(a.v, b.v);
+});

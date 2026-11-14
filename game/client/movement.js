@@ -163,10 +163,11 @@ window.Move = (() => {
   }
 
   // ---- Source's pieces ----
-  function friction(s, dt) {
+  // `stop` (optional): the stop speed, in place of sv_stopspeed
+  function friction(s, dt, stop = C.sv_stopspeed) {
     const speed = hlen(s.v);
     if (speed < 0.1 / UNITS) return;
-    const control = speed < C.sv_stopspeed ? C.sv_stopspeed : speed;
+    const control = speed < stop ? stop : speed;
     const drop = control * C.sv_friction * dt;
     const k = Math.max(speed - drop, 0) / speed;
     s.v[0] *= k;
@@ -196,18 +197,22 @@ window.Move = (() => {
     if (s.ground && !was) s.landed = s.v[1];
   }
   // what the keys ask for: a direction (horizontal) and a speed: the run
-  // speed, or with `input.walk` the walk's share of it
+  // speed, or with `input.walk` the walk's share of it, at most `input.cap`
+  // (m/s) when given
   function wish(input) {
     const y = input.yaw, f = [-Math.sin(y), 0, -Math.cos(y)], r = [Math.cos(y), 0, -Math.sin(y)];
     const v = [f[0] * input.fwd + r[0] * input.side, 0, f[2] * input.fwd + r[2] * input.side];
     const len = hlen(v);
     if (len < 1e-6) return { dir: [0, 0, 0], speed: 0 };
-    return { dir: [v[0] / len, 0, v[2] / len], speed: C.sv_maxspeed * (input.walk ? C.WALK : 1) * Math.min(1, len) };
+    const speed = C.sv_maxspeed * (input.walk ? C.WALK : 1) * Math.min(1, len);
+    return { dir: [v[0] / len, 0, v[2] / len], speed: input.cap === undefined ? speed : Math.min(speed, input.cap) };
   }
 
   // ---- one tick ----
   // input: { yaw, fwd, side (−1 to 1), jump, boost ("KeyW", "KeyA", "KeyS"
-  // or "KeyD" on the tick a double tap fires, else null) }
+  // or "KeyD" on the tick a double tap fires, else null), cap (optional, m/s:
+  // the most the wish speed can be), down (optional: jump and boost are
+  // ignored) }
   // env: { hits(p, height), autohop }
   function step(s, input, env) {
     const dt = C.TICK;
@@ -216,14 +221,14 @@ window.Move = (() => {
     s.hopped = false;
     // a boost dash asked for (a double tap), off its cooldown; while one
     // runs, it takes the tick
-    if (input.boost && !s.boost && s.t >= s.boostReady) startBoost(s, input);
+    if (input.boost && !input.down && !s.boost && s.t >= s.boostReady) startBoost(s, input);
     if (s.boost) { boosting(s, input, env, dt); return s; }
     const w = wish(input);
     const g = C.sv_gravity;
     // StartGravity
     if (!s.ground) s.v[1] -= g * 0.5 * dt;
     // CheckJumpButton
-    const press = input.jump && (!s.oldJump || env.autohop !== false);
+    const press = input.jump && !input.down && (!s.oldJump || env.autohop !== false);
     if (s.ground && press) {
       // Source's CheckJumpButton finishes this tick's gravity itself
       s.v[1] = C.JUMP_SPEED - g * 0.5 * dt;
@@ -233,7 +238,9 @@ window.Move = (() => {
     s.oldJump = input.jump;
     if (s.ground) {
       s.v[1] = 0;
-      friction(s, dt);
+      // under a cap the stop speed is held to the wish speed, else the
+      // friction at the stop speed would out-pull a slow wish
+      friction(s, dt, input.cap !== undefined && w.speed > 0 ? Math.min(C.sv_stopspeed, w.speed) : C.sv_stopspeed);
     }
     checkVelocity(s);
     if (s.ground) {

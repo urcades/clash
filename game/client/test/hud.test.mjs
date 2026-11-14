@@ -293,3 +293,42 @@ test("a path half in the murk draws its seen parts as a seen path does", () => {
   assert.equal(words(closeWhole.calls).length, 1);
   assert.deepEqual(words(closePart.calls), words(closeWhole.calls));
 });
+
+test("notice shows its text for LABEL_MS after since", () => {
+  assert.equal(Hud.notice("hello", 1000, 1000), "hello");
+  assert.equal(Hud.notice("hello", 1000, 2499), "hello");
+  assert.equal(Hud.notice("hello", 1000, 2500), null);
+});
+
+test("a null screen draws as no screen", () => {
+  const base = { width: W, height: H, points: path, lines: [], reach: true, contact: null };
+  const a = recorder(), b = recorder();
+  Hud.draw(a, base);
+  Hud.draw(b, { ...base, screen: null });
+  assert.deepEqual(b.calls, a.calls);
+});
+
+test("the death screen dims the world and writes the cause", () => {
+  const ctx = recorder();
+  const screen = { title: "YOU DIED", sub: "Decapitated by a sword", hint: "press R", dim: 0.55, murk: false };
+  Hud.draw(ctx, { width: W, height: H, points: null, lines: [], reach: false, contact: null, screen });
+  const fills = ctx.calls.filter((c) => c[0] === "fillRect");
+  assert.deepEqual(fills[0], ["fillRect", 0, 0, W, H]);
+  const at = ctx.calls.findIndex((c) => c[0] === "fillRect");
+  assert.deepEqual(ctx.calls[at - 1], ["=fillStyle", "rgba(0,0,0,0.55)"]);
+  assert.ok(ctx.calls.slice(0, at).every((c) => ["clearRect", "=lineJoin", "=lineCap", "=fillStyle"].includes(c[0])), "nothing is drawn before it");
+  for (const text of ["YOU DIED", "Decapitated by a sword", "press R"]) {
+    assert.equal(ctx.calls.filter((c) => c[0] === "fillText" && c[1] === text).length, 1, text);
+  }
+  const title = ctx.calls.find((c) => c[0] === "fillText" && c[1] === "YOU DIED");
+  assert.equal(title[3], H * 0.42);
+  const last = ctx.calls.map((c) => c[0]).lastIndexOf("fillText");
+  assert.equal(ctx.calls[last][1], "press R", "text comes after everything else");
+});
+
+test("an unconscious screen draws no dim", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: null, lines: [], reach: false, contact: null, screen: { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true } });
+  assert.ok(!ctx.calls.some((c) => c[0] === "fillRect" && c[3] === H));
+  assert.equal(ctx.calls.filter((c) => c[0] === "fillText").length, 1);
+});

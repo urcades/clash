@@ -1,0 +1,71 @@
+// The mortal player: what the player's own body's capability bits and the
+// server's `death` frame mean for the client. Pure functions.
+//
+// Caps bits: GRASP_LEFT 0, GRASP_RIGHT 1, STAND_LEFT 2, STAND_RIGHT 3,
+// CONSCIOUS 4, ALIVE 5, EYE_LEFT 6, EYE_RIGHT 7.
+window.Mortal = (() => {
+  const STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
+  const SWAP_MS = 1000; // a swap's reply is expected within this
+  const TEST = -1; // the id under which the clone's test strike waits for its reply
+  const has = (caps, bit) => (caps & (1 << bit)) !== 0;
+  const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "punch" };
+
+  // "alive", "unconscious" or "dead"; unknown caps (null) count as alive.
+  function state(caps) {
+    if (caps === null || caps === undefined) return "alive";
+    if (!has(caps, ALIVE)) return "dead";
+    return has(caps, CONSCIOUS) ? "alive" : "unconscious";
+  }
+
+  const locks = (s) => s === "dead" || s === "unconscious";
+
+  // `limp`: the part bits that are gone; `stand`: [left, right]; `down`: no
+  // leg stands, or the body is not aware.
+  function flags(parts, caps) {
+    const stand = [has(caps, STAND_LEFT), has(caps, STAND_RIGHT)];
+    const dead = !has(caps, ALIVE);
+    const aware = has(caps, CONSCIOUS) && !dead;
+    return { limp: ~parts & 0xffff, stand, dead, aware, down: (!stand[0] && !stand[1]) || !aware };
+  }
+
+  // How a death is worded, from a decoded `death` entry (null: "").
+  function cause(death) {
+    if (!death) return "";
+    const w = NAMES[death.weapon] || death.weapon;
+    const piercing = death.contact === "piercing", edged = death.contact === "edged", blunt = death.contact === "blunt";
+    if (death.cause === "head") return `Decapitated by a ${w}`;
+    if (death.cause === "brain") {
+      if (piercing && death.eye) return `${w[0].toUpperCase()}${w.slice(1)} thrust through the eye`;
+      if (piercing) return `Brain pierced by a ${w}`;
+      if (edged) return `Brain cut by a ${w}`;
+      if (blunt) return `Skull crushed by a ${w}`;
+    }
+    if (death.cause === "heart") {
+      if (piercing) return `Heart pierced by a ${w}`;
+      if (edged) return `Heart cut by a ${w}`;
+      if (blunt) return `Chest crushed by a ${w}`;
+    }
+    return `Killed by a ${w}`;
+  }
+
+  // What the HUD draws over the view; null when alive.
+  function screen(st, death) {
+    if (st === "dead") return { title: "YOU DIED", sub: cause(death), hint: "press R", dim: 0.55, murk: false };
+    if (st === "unconscious") return { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true };
+    return null;
+  }
+
+  // The movement input for a posture: 0 upright (the sample as it is), 1..3
+  // crawling, kneeling and so on at `speeds[posture]` m/s, 4 prone: still.
+  function moveInput(sample, posture, speeds) {
+    if (!posture) return sample;
+    const out = { ...sample, walk: true, jump: false, boost: null, down: true, cap: speeds[posture] };
+    if (posture === 4) { out.fwd = 0; out.side = 0; out.cap = 0; }
+    return out;
+  }
+
+  // A new item of the player's was dropped by a hand, not put down by a swap.
+  const fromHand = (swapSentAt, now) => now - swapSentAt > SWAP_MS;
+
+  return { state, locks, flags, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
+})();

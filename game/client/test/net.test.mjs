@@ -216,3 +216,13 @@ test("decodes_eyes", () => {
   assert.deepEqual(Net.decode("eyes"), { type: "eyes", eyes: new Map() });
   assert.deepEqual(Net.decode("eyes\n2 5\n2 -1 4\n3 10 20 30\n4 1 x\n1 10 20").eyes, new Map([[1, [10, 20]]]), "bad lines skipped");
 });
+
+test("decodes_death", () => {
+  assert.deepEqual(Net.decode("death\n1 2 broadsword light slash brain edged 0\n"), {
+    type: "death",
+    deaths: new Map([[1, { attacker: 2, weapon: "broadsword", attack: "light", variant: "slash", cause: "brain", contact: "edged", eye: false }]]),
+  });
+  assert.equal(Net.decode("death\n3 4 spear thrust stab brain piercing 1").deaths.get(3).eye, true);
+  assert.deepEqual(Net.decode("death\n"), { type: "death", deaths: new Map() });
+  assert.deepEqual(Net.decode("death\nx y\n1 2 a b c d e").deaths.size, 0, "bad lines skipped");
+});

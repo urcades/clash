@@ -212,12 +212,16 @@ window.Hud = (() => {
   // much of it the eyes see there, 1 when missing): the path is then drawn a
   // segment at a time, each at the lesser `see` of its ends (not at all at
   // 0), and the ring, the contact ring and the head disc at their own.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null }) {
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
+    if (screen && screen.dim > 0) {
+      ctx.fillStyle = `rgba(0,0,0,${screen.dim})`;
+      ctx.fillRect(0, 0, width, height);
+    }
     if (!seen && points.length) {
       unseenPath(ctx, points, close, reach, look, head);
     } else if (close && points && points.length) {
@@ -301,6 +305,37 @@ window.Hud = (() => {
       ctx.fillStyle = TEXT;
       lines.forEach((l, i) => ctx.fillText(l, MARGIN + PAD, MARGIN + PAD + i * LINE_PX));
     }
+    if (screen) screenText(ctx, width, height, screen);
+  }
+
+  // The death or unconscious screen's words, centred: the title at 42 % of
+  // the height, the cause under it at a third of its size, the hint at a
+  // quarter; white with a dark outline.
+  function screenText(ctx, width, height, { title, sub, hint }) {
+    const big = Math.min(width / 8, 96);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    const put = (text, px, y, weight) => {
+      if (!text) return;
+      ctx.font = `${weight}${px}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.lineWidth = Math.max(2, px / 8);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+      ctx.strokeText(text, width / 2, y);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(text, width / 2, y);
+    };
+    const y = height * 0.42;
+    put(title, big, y, "bold ");
+    put(sub, big / 3, y + big * 0.8, "");
+    put(hint, big / 4, y + big * 0.8 + big / 3 + big * 0.2, "");
+    ctx.textAlign = "start";
+    ctx.textBaseline = "top";
+  }
+
+  // `text` while `now` is within LABEL_MS of `since` (ms), else null.
+  function notice(text, since, now) {
+    return now - since < LABEL_MS ? text : null;
   }
 
   const seeOf = (p) => (p && Number.isFinite(p.see) ? Math.max(0, Math.min(1, p.see)) : 1);
@@ -390,5 +425,5 @@ window.Hud = (() => {
     ctx.textBaseline = "top";
   }
 
-  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, draw };
+  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, draw };
 })();

@@ -157,6 +157,19 @@ window.Net = (() => {
       }
       return { type: "stance", stances };
     }
+    if (kind === "death") {
+      // one `<body> <attacker> <weapon> <attack> <variant> <cause> <contact>
+      // <eye>` line per death; bare when none
+      const deaths = new Map();
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w.length !== 8) continue;
+        const n = ints([w[0], w[1], w[7]].join(" "));
+        if (!n || (n[2] !== 0 && n[2] !== 1)) continue;
+        deaths.set(n[0], { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 });
+      }
+      return { type: "death", deaths };
+    }
     if (kind === "eyes") {
       const eyes = new Map();
       for (const line of rest.split("\n")) {
