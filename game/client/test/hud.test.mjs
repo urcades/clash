@@ -372,3 +372,15 @@ test("slot shows the view's name or the notice, the later of the two", () => {
   assert.equal(Hud.slot("third", null, { text: "CLONE DEAD", since: 1000 }, 2500), null);
   assert.equal(Hud.slot("third", null, null, 0), null);
 });
+
+test("a swap hint that offers nothing has no ring", () => {
+  const arcs = (ctx) => ctx.calls.filter((c) => c[0] === "arc").length;
+  const texts = (ctx) => ctx.calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
+  const offered = recorder(), named = recorder(), none = recorder();
+  Hud.draw(none, { width: W, height: H, points: [], lines: [], reach: false, contact: null });
+  Hud.draw(offered, { width: W, height: H, points: [], lines: [], reach: false, contact: null, swap: { text: "hold E: take the sword", progress: 0.5 } });
+  Hud.draw(named, { width: W, height: H, points: [], lines: [], reach: false, contact: null, swap: { text: "the spear needs both hands", progress: 0, ring: false } });
+  assert.equal(arcs(offered) - arcs(none), 2, "the ring and its fill");
+  assert.equal(arcs(named) - arcs(none), 0, "no ring");
+  assert.ok(texts(named).includes("the spear needs both hands"));
+});

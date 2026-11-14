@@ -176,6 +176,13 @@ test("overhead_aim_is_the_same_for_either_hand", () => {
     const left = swingOf("broadsword", kind, variant, 0, "left"), twin = swingOf("broadsword", kind, Attack.mirrorVariant(variant));
     assert.equal(Attack.aimPitch(left, w, h, rig), Attack.aimPitch(twin, w, h, rig), `${kind} ${variant} at ${h}`);
   }
+  // the dagger's hook-stabs (bisected from the stroke's own spot, which
+  // differs by side): a left one aims as its right twin
+  const d = WEAPONS.dagger;
+  for (const kind of KINDS) for (const variant of ["hook-stab-left", "hook-stab-right"]) for (const h of [0.3, 0.9, 1.5]) {
+    const left = swingOf("dagger", kind, variant, 0, "left"), twin = swingOf("dagger", kind, Attack.mirrorVariant(variant));
+    assert.equal(Attack.aimPitch(left, d, h, rig), Attack.aimPitch(twin, d, h, rig), `dagger ${kind} ${variant} at ${h}`);
+  }
   // asking for a left swing first does not poison the right's table
   const fresh = () => Rig.build(fixture.anatomy, fixture.voxel_mm);
   for (const variant of ["slash", "sweep", "stab"]) {

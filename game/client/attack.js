@@ -1892,6 +1892,9 @@ window.Attack = (() => {
 
   // The sword as posed for the angle set `a` (after `apply`) and the swing
   // at `t`, in the body frame: { p, y, z, origin, normal } (see posedIn).
+  // Right-handed only: it reads the right arm's frame and ignores
+  // `swing.hand` (a left-handed swing's sword is its right twin's mirrored;
+  // use `blade` or `swordMatrix` with the hand for where it really is).
   function posed(rig, a, swing, t) {
     const o = posedIn(cache(rig), a, swing, t);
     return { p: o.p, y: o.y, z: o.z, origin: o.origin, normal: o.normal };
@@ -1909,8 +1912,9 @@ window.Attack = (() => {
   // gloves: style "fists"): the striking `hand`'s ("left" or "right"; the
   // right when not given) from its wrist, `length_mm` along the hand toward
   // the knuckles. Any other weapon in the left `hand`: in the left hand's
-  // frame, the grip mirrored (GRIP_L, PALM_L) as the left arm mirrors the
-  // right's (rig.js's joint sign).
+  // frame (GRIP_L, PALM_L): the left hand's bone is the right's mirror
+  // image (rig.js's joint sign), so the grip direction is the same numbers
+  // and only the palm's offset is mirrored.
   function blade(rig, bones, weapon, hand) {
     if (style(weapon) === "fists") {
       const c = cache(rig), h = 16 * (hand === "left" ? c.leftHand : c.hand), len = (Number(weapon.length_mm ?? weapon.blade_mm) || 0) / 1000;
@@ -2012,9 +2016,9 @@ window.Attack = (() => {
   // `voxelMetres` per cell, in the right hand for bone matrices `bones`:
   // the blade's centre line runs from `blade`'s base to its tip, its width
   // along EDGE. In the left `hand` (the right when not given): the left
-  // hand's frame, the grip and edge mirrored (GRIP_L, EDGE_L, PALM_L) and
-  // the third axis the mirror's negated, so the matrix stays right-handed
-  // (determinant +1) and the model is not drawn inside out.
+  // hand's frame (GRIP_L, EDGE_L, ACROSS_L, PALM_L: the bone carries the
+  // mirror, only the palm's offset is mirrored), the matrix right-handed
+  // (determinant +1) so the model is not drawn inside out.
   function swordMatrix(rig, bones, weapon, voxelMetres, out, hand) {
     out = out || new Float32Array(16);
     const left = hand === "left" && style(weapon) !== "spear", c = cache(rig), o = 16 * (left ? c.leftHand : c.hand);
@@ -2060,17 +2064,22 @@ window.Attack = (() => {
   // arm's reach, the nearest place up or down the shaft that it reaches
   // (SLIDE_STEP apart, up to SLIDE_MOST away). For any body (the player's,
   // the clone's); the caller does not call it when the left arm is limp,
-  // lost or cannot grasp (the weapon is then held in the right hand
-  // alone). The strike is the same either way: this is only how it looks.
+  // lost or cannot grasp (the spear needs both hands: a body that loses
+  // either lets go of it, and until the server's `holds` says so it is
+  // drawn in the right hand alone). The strike is the same either way:
+  // this is only how it looks.
   const FORWARD_HAND = 0.5; // metres along the shaft, in the guard
   const LEAD_SPOT = [-0.045, 0.1, 0.345]; // metres, the chest's frame (from the torso's origin)
   const PLACE_MIN = 0.15, PLACE_MAX = 1.2, SLIDE_STEP = 0.04, SLIDE_MOST = 0.32, PLACE_LEAP = 0.04, PLACE_RATE = 1.5; // (PLACE_RATE m/s) // metres along the shaft
   const LEFT = ["upper-left-arm", "lower-left-arm", "left-hand"], LEFT_FINGERS = "left-fingers";
   const PALM_L = [-PALM[0], PALM[1], PALM[2]];
-  // the grip frame in the left hand: GRIP and EDGE mirrored across the
-  // hand's x (as PALM_L), and the third axis ([1, 0, 0] in the right) the
-  // mirror's negated: [-1,0,0] mirrored is [1,0,0], negated so x, y, z stay
-  // a right-handed frame
+  // the grip frame in the left hand: GRIP_L, EDGE_L and ACROSS_L are the
+  // same numbers as GRIP, EDGE and the right's third axis ([1, 0, 0]):
+  // GRIP and EDGE have no x part, so mirroring them across the hand's x
+  // changes nothing. The mirroring comes from the left hand's bone, which
+  // the rig's mirrored joint signs make the right's mirror image; only
+  // the palm's offset (PALM_L) is mirrored here. Kept as names so the left
+  // hand's code reads as the right's.
   const GRIP_L = [-GRIP[0], GRIP[1], GRIP[2]], EDGE_L = [-EDGE[0], EDGE[1], EDGE[2]], ACROSS_L = [1, 0, 0];
   const LEFT_POLE = (() => { const v = [0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
   const HOLDS = 0.02; // metres: a palm this near its point holds the shaft

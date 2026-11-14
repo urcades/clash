@@ -749,3 +749,45 @@ Stage 3A has its own design, `docs/superpowers/specs/2026-11-13-stage-3a-clone-a
 - Falling beside the clone: you fall short of it (the body eased back up to 1.5 m/s while the head would be inside its hull). Whether that reads as falling short or as sliding back.
 - Crawling sounds like walking when an eye is gone, and a sitting body still leaves sole prints.
 - A reload while dead moves the corpse to the spawn point, face down.
+
+## 21. Either hand (stage 3A-2, 2026-11-14)
+
+3A-2 is the second plan of the 3A design (`docs/superpowers/specs/2026-11-13-stage-3a-clone-attacks-design.md`, section 5; the plan is `docs/superpowers/plans/2026-11-14-stage-3a2-either-hand.md`). This section records what was built, the stored data it changed, the calls made while building it, and what is left for the owner to judge by eye.
+
+### What was built
+
+- **The swap rule** (`rack::swap`, the rack and the floor alike). A one-handed weapon goes to the right hand while it can grasp, else to the left. The spear needs both hands. The gloves (worn) need at least one. The refusals, after `swap: `: `neither hand can grasp the <weapon>`, `both hands must grasp to take the spear`, `neither hand can take the gloves`. While both hands grasp everything is as before.
+- **What the browser offers** (`Rack.offer`): `hold E: take the <weapon>` with the ring when the hands can take it; with one hand, the spear is named but not offered: `the spear needs both hands`, no ring, and holding E sends nothing; with no hand that grasps, no hint at all.
+- **A weapon in the left hand** is drawn there (`Attack.swordMatrix(..., hand)`), carried by the left arm, swung with it, and falls from that hand when let go (`playerSwordAt` is the left hand's matrix). The reticle, the overhead hover aim, the contact test, the strike's path and the swing's noise all follow the swing's hand. The clone is drawn and posed in either hand the same way (its left-hand holding is only reached by forcing its holds until 3A-3), and a body leans on the hand that does not hold the weapon.
+- **The mirror rule.** A left-handed swing is computed as its right-handed twin, the variant's side swapped (sweep and backhand, the dagger's hook-stabs, the spear's jabs), then mirrored about the body's centre plane: the waist's twist and side bend negated, the right arm's solution written into the left arm's joints. So the blade crosses the way the player asked: strafing right still sweeps right to left on the screen. The overhead aim tables are the twin's. The strike line names the variant the player asked for (`sweep`), not the twin's (`backhand`). The spear is not mirrored (it needs both hands). The pinned right-handed sword is unchanged: `sword-paths.json`, `swing-keys.mjs check`, and the sent line of a right-handed swing from a fixed stance is character for character what d154841 sent (72 lines over every blade variant, both kinds, three pitches, first person and overhead).
+- **The bare fist.** A body with nothing in either hand strikes with the `fist` row: a seventh weapon in the `arms` frame that is never an item, never on the rack, never drawn, painted or dropped. Its zone is soft, like the gloves': 90 mm long, 38 mm half-thick, contact area 300, speed share 150 per mille; light 60 (100/120/160 ms), heavy 120 (220/140/260 ms) base momentum, against the gloves' 100 and 230. An uncharged heavy punch bruises and breaks nothing at every roll (it bruises from 95 and breaks a forearm from 155: 120 sits in the middle). The server takes `fist` from a body with no `holds` row and at least one grasping hand; the cause of death reads `... by a punch`.
+- **Standing unarmed:** the arms hang as motion has them, with no guard; a click punches, the punching arm rising from where it hangs over the windup and back over the recovery (`Hands.bareWeight` eases the fists' pose in over motion's: no pop at either end). Gloves are not drawn and the hands show.
+- **One hand:** with the gloves or bare, both clicks punch with the hand that is left (`Attack.fistHand`); with both, light is the left fist and heavy the right as before. A glove is drawn only on a hand that is on the body (any voxel of its part, limp or not: `Weapons.gloveHides`). With both hands gone nothing swings, nothing is offered and nothing is said.
+- **The test key `H`:** the clone's held weapon makes one heavy blow through the player's right wrist as it is posed now, or the left once the right hand is taken (its part limp, as a lost part is): the blade lies across the forearm and its travel and sweeps level from 0.3 m outside the wrist to 0.08 m past it, 0.02 m short of the wrist pivot so the whole hand leaves (`Hands.blow`). It goes through the test strike's path: attacker 2, variant `sweep`, charge 0, its reply queued under `Mortal.TEST`. `clone.evade` must be 0, as for `K` and `L`. An unarmed clone does not punch for `K`, `L` or `H` in this stage ("the clone holds nothing").
+
+### Stored data
+
+`FORMAT_VERSION` is 34 (it was 33: the `fist` weapon and its two attack rows). `SCHEMA_VERSION` stays 11. No knob was added.
+
+### Calls made while building
+
+- The strike line keeps its layout: it does not say which hand swung (the server needs only the item held), and it names the variant the player asked for.
+- Which wrist `H` takes goes by the hand part's limp bit, not by its voxels: the first version cut 0.01 m into the hand, which left a few of its voxels on the stump, so a second press hit the stump again and a glove stayed drawn there. It now cuts just short of the wrist.
+- The reticle's swing is made again for a left-handed variant change, because the mirrored twin is made once per swing.
+- The spear's comments that said it is held in the right hand alone when the left cannot grasp are corrected: in this stage it is dropped instead (grips, 3A-2b, change that).
+
+### Known and left
+
+- A hand counts for its glove while any voxel of its part is on the body: a cut that leaves a sliver of the hand leaves its glove drawn on the stump.
+- The overhead hover aims height only: hovering one leg, a left-handed slash meets the other leg first (it comes from the other side), as a right-handed one meets the near hand before the hovered leg.
+- `Weapons.held` shows one item per body; holding two different items, one per hand, does not arise (a swap gives up what is held).
+- The rack's offer for an unknown weapon row shows nothing (before the first `arms` frame only the broadsword is known).
+- Driving the page faster than real time (the play-test's `?tick` hook) floods the server's paint limit (`paint: slow down`); at real speed there are no such errors.
+
+### For the owner to judge by eye
+
+- How a left-handed swing reads: the same swings mirrored, the right arm left where motion has it, the blade crossing the screen the way you asked.
+- The bare punch's weight: light 60 and heavy 120, against the gloves' 100 and 230; it bruises, it does not break.
+- Standing unarmed with the arms down, the arm rising into the punch and the other arm coming up to guard only while a punch runs.
+- One glove on the hand that is left, and the stump bare.
+- `H` taking the hand in one press, and the sword falling from it.

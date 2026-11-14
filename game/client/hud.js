@@ -3,7 +3,8 @@
 // attack is, and for a blunt weapon its head at the end of the path), a
 // body's conditions, and the swap hint at the bottom centre (`swap`: {
 // text (the hint, or null), progress (0..1, E held toward it: a ring that
-// fills), error (a refused swap's words, or null) }). With `close` (only a
+// fills), ring (false: no ring, the words only: nothing is offered; true
+// when not given), error (a refused swap's words, or null) }). With `close` (only a
 // shaft or a haft would meet the target: Cut.tooClose) the path is drawn
 // thin and dim with a small "too close", and no ring, contact or head.
 // In the overhead view (`view` "over") the same path is drawn, seen from
@@ -405,9 +406,9 @@ window.Hud = (() => {
     ctx.globalAlpha = 1;
   }
 
-  // The swap hint at the bottom centre: a ring filling as E is held, then
-  // the words; a refused swap's words above it.
-  function hintAt(ctx, width, height, { text, progress = 0, error = null }) {
+  // The swap hint at the bottom centre: a ring filling as E is held (none
+  // with `ring` false), then the words; a refused swap's words above it.
+  function hintAt(ctx, width, height, { text, progress = 0, ring: hasRing = true, error = null }) {
     ctx.font = `${HINT_PX}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textBaseline = "middle";
     const y = height - HINT_BOTTOM;
@@ -419,9 +420,15 @@ window.Hud = (() => {
       ctx.fillText(error, width / 2 - w / 2, y - 34);
     }
     if (!text) return;
-    const w = ctx.measureText(text).width, ring = 2 * HINT_RING + PAD, left = width / 2 - (w + ring) / 2;
+    const w = ctx.measureText(text).width, ring = hasRing ? 2 * HINT_RING + PAD : 0, left = width / 2 - (w + ring) / 2;
     ctx.fillStyle = BACKING;
     ctx.fillRect(left - PAD, y - HINT_PX / 2 - PAD, w + ring + 2 * PAD, HINT_PX + 2 * PAD);
+    if (!hasRing) {
+      ctx.fillStyle = TEXT;
+      ctx.fillText(text, left, y);
+      ctx.textBaseline = "top";
+      return;
+    }
     const cx = left + HINT_RING, p = Math.max(0, Math.min(1, progress));
     ctx.beginPath();
     ctx.arc(cx, y, HINT_RING - 1, 0, 2 * Math.PI);
