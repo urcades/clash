@@ -172,8 +172,8 @@ test("held_results_go_by_the_struck_body", () => {
   fp.cut.targets.add(piece);
   assert.equal(Bout.holderOf([fc.cut, fp.cut], piece, null), fp.cut);
   assert.equal(Bout.holderOf([fc.cut, fp.cut], piece, PLAYER), fp.cut, "named beats the origin");
-  // a new piece whose origin is not known yet: held by a running cut, as before
-  assert.equal(Bout.holderOf([fc.cut], piece + 1, undefined), fc.cut);
+  // a new piece whose origin is not known yet: no cut here (it waits for its record: routeEarly)
+  assert.equal(Bout.holderOf([fp.cut, fc.cut], piece + 1, undefined), null);
   assert.equal(Bout.holderOf([], piece + 1, undefined), null);
   // whose eyes and hands wait
   assert.deepEqual([...Bout.heldBodies([fp.cut])], [CLONE]);
@@ -241,7 +241,8 @@ test("a_refused_clone_strike_is_quiet_and_leaves_the_player_alone", () => {
   assert.equal(Bout.refusal(t, message, PLAYER), "quiet");
   // the player's own: shown, unless it is one sent before it heard it could not strike
   assert.equal(Bout.refusal(Bout.tag(fp), message, PLAYER), "shown");
-  assert.equal(Bout.refusal(Bout.tag(fp), "strike: body 1 is dead", PLAYER), Mortal.quietRefusal("strike: body 1 is dead") ? "quiet" : "shown");
+  assert.equal(Bout.refusal(Bout.tag(fp), "strike: body 1 is dead", PLAYER), "quiet");
+  assert.equal(Bout.refusal(Bout.tag(fp), "strike: not holding anything", PLAYER), "quiet");
   // the test strike, and an error answering no strike
   assert.equal(Bout.refusal(Bout.testTag(), message, PLAYER), "test");
   assert.equal(Bout.isTest(Bout.testTag()), true);
@@ -274,4 +275,94 @@ test("a_cut_over_reveals_the_hands_no_cut_still_strikes", () => {
   Bout.revealHolds(g, Bout.heldBodies([]));
   assert.equal(g.shown.size, 0);
   assert.equal(g.waiting, null);
+});
+
+test("changes_for_an_unknown_piece_wait_for_its_record", () => {
+  const [fp, fc] = twoCuts(), h = Bout.held(), piece = Pieces.FIRST_LOOSE + 7;
+  // no record while a cut runs: they wait; with none running they apply at once (as before)
+  assert.equal(Bout.waitsForRecord([fp.cut, fc.cut], piece, false), true);
+  assert.equal(Bout.waitsForRecord([], piece, false), false);
+  assert.equal(Bout.waitsForRecord([fp.cut], piece, true), false);
+  assert.equal(Bout.waitsForRecord([fp.cut], CLONE, false), false, "a body is never a piece");
+  Bout.keepEarly(h, piece, [{ part: 1 }]);
+  Bout.keepEarly(h, piece, [{ part: 2 }]);
+  assert.deepEqual(h.early.get(piece), [{ part: 1 }, { part: 2 }]);
+  // nothing kept for another piece
+  assert.equal(Bout.routeEarly(h, [fp.cut, fc.cut], piece + 1, CLONE), null);
+  // dropped on close, R or a snapshot
+  Bout.dropEarly(h);
+  assert.equal(Bout.routeEarly(h, [fp.cut, fc.cut], piece, CLONE), null);
+});
+
+test("then_go_to_the_cut_striking_its_origin", () => {
+  const [fp, fc] = twoCuts(), h = Bout.held(), piece = Pieces.FIRST_LOOSE + 7;
+  // the player's limb (origin PLAYER) cut off by the clone: the clone's cut,
+  // though the player's comes first
+  Bout.keepEarly(h, piece, [{ part: 5 }]);
+  const r = Bout.routeEarly(h, [fp.cut, fc.cut], piece, PLAYER);
+  assert.equal(r.cut, fc.cut);
+  assert.deepEqual(r.changes, [{ part: 5 }]);
+  // given back once
+  assert.equal(Bout.routeEarly(h, [fp.cut, fc.cut], piece, PLAYER), null);
+  // and the clone's limb to the player's cut
+  Bout.keepEarly(h, piece, [{ part: 6 }]);
+  assert.equal(Bout.routeEarly(h, [fc.cut, fp.cut], piece, CLONE).cut, fp.cut);
+});
+
+test("or_apply_at_once_when_no_cut_strikes_it", () => {
+  const [fp, fc] = twoCuts(), h = Bout.held(), piece = Pieces.FIRST_LOOSE + 7;
+  Bout.keepEarly(h, piece, [{ part: 5 }]);
+  // only the player's cut runs now (the clone's ended before the record came)
+  const r = Bout.routeEarly(h, [fp.cut], piece, PLAYER);
+  assert.equal(r.cut, null);
+  assert.deepEqual(r.changes, [{ part: 5 }]);
+  // nor a piece already moving that no cut named
+  Bout.keepEarly(h, piece, [{ part: 6 }]);
+  assert.equal(Bout.routeEarly(h, [fp.cut, fc.cut], piece, null).cut, null);
+});
+
+test("a_held_whole_arena_frame_waits_at_most_a_second", () => {
+  const h = Bout.held(), wounds = [{ body: 1 }], later = [{ body: 2 }], breaks = [{ body: 2 }];
+  Bout.holdWhole(h, "wounds", wounds, 1000);
+  assert.equal(Bout.staleWhole(h, 1000 + Bout.WHOLE_WAIT_MS - 1), null);
+  // a later frame replaces it, its wait counted from the first
+  Bout.holdWhole(h, "wounds", later, 1500);
+  Bout.holdWhole(h, "breaks", breaks, 1600);
+  assert.deepEqual(Bout.staleWhole(h, 2000), { wounds: later, breaks });
+  assert.equal(h.wounds, null);
+  assert.equal(h.breaks, null);
+  assert.equal(Bout.staleWhole(h, 5000), null);
+  // a cut's end shows them sooner, and the wait starts again after
+  Bout.holdWhole(h, "breaks", breaks, 6000);
+  const [fp] = twoCuts();
+  assert.equal(Bout.release(h, [], fp.cut).breaks, breaks);
+  Bout.holdWhole(h, "wounds", wounds, 9000);
+  assert.equal(Bout.staleWhole(h, 9500), null);
+  assert.equal(Bout.staleWhole(h, 10000).wounds, wounds);
+});
+
+test("a_snapshot_clears_only_its_own_body", () => {
+  const [fp, fc] = twoCuts(), h = Bout.held(), wounds = [{ body: 1 }];
+  Bout.keepCaps(h, CLONE, { caps: 1 });
+  Bout.keepCaps(h, PLAYER, { caps: 2 });
+  h.eyes = new Map([[CLONE, null], [PLAYER, null]]);
+  Bout.holdWhole(h, "wounds", wounds, 0);
+  // the clone made anew while the clone's cut on the player runs: the
+  // player's things and the wounds keep waiting
+  const a = Bout.clearBody(h, [fp.cut, fc.cut], CLONE);
+  assert.deepEqual([...a.still], [PLAYER]);
+  assert.equal(a.wounds, null);
+  assert.equal(Bout.takeCaps(h, CLONE), undefined);
+  assert.deepEqual(h.caps.get(PLAYER), { caps: 2 });
+  assert.deepEqual([...h.eyes.keys()], [PLAYER]);
+  assert.equal(h.wounds, wounds);
+  // the player's too: nothing still struck, the wounds come
+  const b = Bout.clearBody(h, [fp.cut, fc.cut], PLAYER);
+  assert.deepEqual([...b.still], [CLONE]);
+  assert.equal(b.wounds, null, "the player's cut on the clone still runs");
+  const c = Bout.clearBody(h, [fp.cut], CLONE);
+  assert.equal(c.still.size, 0);
+  assert.equal(c.wounds, wounds);
+  assert.equal(h.caps.size, 0);
+  assert.equal(h.eyes.size, 0);
 });

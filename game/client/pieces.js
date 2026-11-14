@@ -427,8 +427,14 @@ window.Pieces = (() => {
     for (const piece of state.pieces.values()) {
       if (piece.kind !== ITEM || piece.sim) continue;
       const mine = piece.origin === PLAYER, held = !!waits(piece.origin);
-      // where a waiting item follows its body's hand, or falls from when none
-      const follow = mine && held ? handAt : swordAt, fall = mine && held ? feetAt : dropAt;
+      // where a waiting item follows its own body's hand until released
+      // (also once no cut strikes that body any more: the reveal or the
+      // late reply lets it go), or falls from when none; a player's item
+      // not placed and with no feet to fall at follows the clone's sword
+      // (as before); one already let go (`go`) stays where it was put
+      const own = mine ? handAt : swordAt;
+      const follow = mine && !held && !piece.placed ? swordAt : mine && piece.go ? null : own;
+      const fall = mine && held ? feetAt : dropAt;
       if (mine && !held && !piece.placed && piece.fromHand && handAt) {
         setAt(piece, handAt);
         piece.placed = piece.placedHere = true;

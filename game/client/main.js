@@ -671,10 +671,12 @@
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels";
       else if (msg.body === PLAYER) playerRec.settle = true; // (a connect: put in its posture once known)
       if (msg.body === PLAYER || msg.body === CLONE) {
-        // the snapshot carries what a cut striking it held
+        // the snapshot carries what a cut striking it held (and the pieces'
+        // changes waiting for their records: what follows replaces them)
         for (const c of running()) if (Bout.strikes(c, msg.body)) Cut.drop(c.q);
+        Bout.dropEarly(waiting);
       }
-      if (msg.body === PLAYER) Bout.takeCaps(waiting, PLAYER); // (its caps follow)
+      if (msg.body === PLAYER) clearHeld(PLAYER); // (its caps follow)
       if (msg.body === CLONE) {
         clearCloneCaps(); // a fresh body: its caps follow
         if (sets.has(CLONE)) {
@@ -702,6 +704,13 @@
         set.madeAt = performance.now();
         sets.set(msg.body, set);
       }
+      if (Bout.waitsForRecord(running(), msg.body, pieces.pieces.has(msg.body))) {
+        // a piece whose record has not come: which cut it waits for depends
+        // on the body it came from (the `pieces` handler routes them)
+        for (const c of msg.changes) c.body = msg.body;
+        Bout.keepEarly(waiting, msg.body, msg.changes);
+        return;
+      }
       const cut = holderFor(msg.body);
       if (cut) {
         // revealed with the blade; a piece this strike freed leaves then
@@ -718,11 +727,22 @@
       for (const [id, rec] of pieces.pieces) {
         if (!before.has(id) && !rec.loaded && rec.kind === Pieces.ITEM && rec.origin === PLAYER) rec.fromHand = Mortal.fromHand(swapSentAt, now);
       }
+      // the changes of pieces that came before their records: to the cut
+      // that strikes the body each came from, or shown now
+      for (const id of [...waiting.early.keys()]) {
+        const rec = pieces.pieces.get(id);
+        if (!rec) continue;
+        const r = Bout.routeEarly(waiting, running(), id, rec.sim ? null : rec.origin);
+        if (r.cut) {
+          Cut.hold(r.cut.q, r.changes);
+          if (!r.cut.targets.has(id)) Cut.free(r.cut.q, [id]);
+        } else applyChanges(id, r.changes);
+      }
       sweepSets(now);
     },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
-      if (!Bout.lastCut(running())) waiting.wounds = msg.wounds;
+      if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "wounds", msg.wounds, performance.now());
       else Blood.wounds(blood, msg.wounds, performance.now());
     },
     paint(msg) {
@@ -745,7 +765,7 @@
       rack = msg.places;
     },
     breaks(msg) {
-      if (!Bout.lastCut(running())) waiting.breaks = msg.breaks; // shown with the cut
+      if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "breaks", msg.breaks, performance.now()); // shown with the cut
       else showBreaks(msg.breaks);
     },
     stance(msg) {
@@ -867,7 +887,8 @@
       // re-sent on the next connection
       Bout.closed(replies, fighters);
       clearCloneCaps();
-      Bout.takeCaps(waiting, PLAYER); // (the next connection's frame says)
+      clearHeld(PLAYER); // (the next connection's frames say)
+      Bout.dropEarly(waiting);
       capsKnown = false; // (the next connection's first frame says)
       Pieces.disconnected(pieces);
       Blood.disconnected(blood);
@@ -934,17 +955,18 @@
     holds = Bout.revealHolds(holdsWait, Bout.heldBodies(cuts)).shown;
     if (out.wounds) Blood.wounds(blood, out.wounds, performance.now());
   }
-  // The wounds that waited for the cuts, now (their bleeding starts now).
-  function showWounds() {
-    if (waiting.wounds) Blood.wounds(blood, waiting.wounds, performance.now());
-    waiting.wounds = null;
+  // Body `body` made anew (its snapshot, the socket closed): its held caps
+  // and eye row are forgotten (its next frames say), its hands shown as the
+  // server last said (R replaces them after), and the held wounds shown
+  // unless a cut still strikes the other body (Bout.clearBody).
+  function clearHeld(body) {
+    const r = Bout.clearBody(waiting, running(), body);
+    holds = Bout.revealHolds(holdsWait, r.still).shown;
+    if (r.wounds) Blood.wounds(blood, r.wounds, performance.now());
   }
   // Back to a whole clone (a reset): the server's caps confirm it.
   function clearCloneCaps() {
-    Bout.takeCaps(waiting, CLONE);
-    waiting.eyes.delete(CLONE); // (the next connection's frame, or R, says)
-    holds = Clone.holdsReveal(holdsWait).shown; // the server's word stands (R replaces it after)
-    showWounds();
+    clearHeld(CLONE);
     clearCaps(cloneRec);
   }
   // A body's pose back to whole (record `rec`): its caps, limp parts,
@@ -1972,6 +1994,7 @@
     clearCloneCaps();
     Bout.takeCaps(waiting, PLAYER); // (the player stands whole: below)
     waiting.eyes.clear();
+    Bout.dropEarly(waiting);
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back (the rack's frame follows)
     gripNote = null;
@@ -1991,7 +2014,7 @@
     carryFor.clear();
     rewear();
     breaks = []; // and every break (its frame follows)
-    waiting.breaks = null;
+    waiting.breaks = waiting.wholeAt = null;
     Rig.clearBreaks(cloneRec.brk);
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true; // drawn whole again this frame
@@ -2442,6 +2465,12 @@
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000);
+    }
+    {
+      // whole-arena frames held too long by overlapping cuts (Bout.staleWhole)
+      const stale = Bout.staleWhole(waiting, performance.now());
+      if (stale && stale.breaks) showBreaks(stale.breaks);
+      if (stale && stale.wounds) Blood.wounds(blood, stale.wounds, performance.now());
     }
     if (fp.cut) {
       fp.position = player.p; // (as the frame left them)

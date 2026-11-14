@@ -156,25 +156,52 @@ window.Bout = (() => {
   // What a strike did to a body waits for its cut's reveal (the blade
   // passing): `caps` its latest caps line, by body; `eyes` the latest
   // `eyes` frame's rows held back (Sight.onEyes), by body; `wounds` and
-  // `breaks` the latest whole-arena frames, shown when the last cut ends.
-  const held = () => ({ caps: new Map(), eyes: new Map(), wounds: null, breaks: null });
+  // `breaks` the latest whole-arena frames, shown when the last cut ends
+  // (or WHOLE_WAIT_MS after the first of them was held: `wholeAt`);
+  // `early` the changes of pieces whose `pieces` record has not come yet,
+  // by piece id (keepEarly: which cut they wait for depends on the body the
+  // piece came from).
+  const held = () => ({ caps: new Map(), eyes: new Map(), wounds: null, breaks: null, wholeAt: null, early: new Map() });
   // Whether cut `c` strikes `body`: the body its fighter fights (from the
   // swing's start, before anything is sent), or one its strike named.
   const strikes = (c, body) => c.other === body || c.targets.has(body);
   // The running cut (of `cuts`) that holds body `body`'s changes, or null.
   // A body (the player, the clone) is held by a cut that strikes it; a
   // piece by a cut that named it, or, when it is new (not moving yet:
-  // `origin` the body it came from, undefined when not yet known; null for
-  // a piece already moving), by a cut that strikes the body it came from
-  // (unknown: the first running cut, as any cut held a new piece before).
+  // `origin` the body it came from; null for a piece already moving), by a
+  // cut that strikes the body it came from. A piece whose origin is not
+  // known yet (undefined: no record) is held by none here: its changes wait
+  // for its record (keepEarly, routeEarly).
   function holderOf(cuts, body, origin) {
     const loose = window.Pieces.FIRST_LOOSE;
     if (body < loose) return cuts.find((c) => strikes(c, body)) || null;
     const named = cuts.find((c) => c.targets.has(body));
-    if (named || origin === null) return named || null;
-    if (origin === undefined) return cuts[0] || null;
+    if (named || origin === null || origin === undefined) return named || null;
     return cuts.find((c) => strikes(c, origin)) || null;
   }
+  // Whether piece `id`'s changes wait for its record: it has none yet
+  // (`known` false) while a cut runs (with none running they are applied
+  // at once, as before).
+  const waitsForRecord = (cuts, id, known) => id >= window.Pieces.FIRST_LOOSE && !known && cuts.length > 0;
+  // Piece `id`'s changes kept until its record comes (added to any kept).
+  function keepEarly(h, id, changes) {
+    const list = h.early.get(id);
+    if (list) list.push(...changes);
+    else h.early.set(id, changes.slice());
+  }
+  // Piece `id`'s record has come (its body of origin `origin`; null if it
+  // is already moving): its kept changes and the running cut that holds
+  // them (holderOf), or cut null when none does (they apply at once); null
+  // when none were kept. They are then forgotten.
+  function routeEarly(h, cuts, id, origin) {
+    const changes = h.early.get(id);
+    if (!changes) return null;
+    h.early.delete(id);
+    return { changes, cut: holderOf(cuts, id, origin) };
+  }
+  // Every kept piece change is forgotten (the socket closed, R, a body's
+  // snapshot: what follows replaces them).
+  const dropEarly = (h) => { h.early.clear(); };
   // Whether a running cut holds `body` (holderOf; `h` the held record, as
   // the rest take it).
   const holding = (h, cuts, body, origin) => holderOf(cuts, body, origin) !== null;
@@ -187,8 +214,27 @@ window.Bout = (() => {
     }
     return out;
   }
-  // Whether no cut runs (the whole-arena frames are shown only then).
+  // Whether no cut runs (the whole-arena frames are shown only then). Two
+  // fighters' cuts that keep overlapping would hold them from one swing to
+  // the next, so a held frame is also shown once it has waited
+  // WHOLE_WAIT_MS (staleWhole).
   const lastCut = (cuts) => cuts.length === 0;
+  const WHOLE_WAIT_MS = 1000;
+  // A whole-arena frame (`kind` "wounds" or "breaks") held at `now` (ms);
+  // a later one replaces it, its wait counted from the first held.
+  function holdWhole(h, kind, frame, now) {
+    h[kind] = frame;
+    if (h.wholeAt === null) h.wholeAt = now;
+  }
+  // The held whole-arena frames, taken to be shown at `now` if they have
+  // waited WHOLE_WAIT_MS though a cut still runs: { wounds, breaks } (each
+  // null when none), or null when not yet.
+  function staleWhole(h, now) {
+    if (h.wholeAt === null || now - h.wholeAt < WHOLE_WAIT_MS) return null;
+    const out = { wounds: h.wounds, breaks: h.breaks };
+    h.wounds = h.breaks = h.wholeAt = null;
+    return out;
+  }
   // Body `body`'s caps line, kept for its cut's reveal (a later one replaces it).
   const keepCaps = (h, body, entry) => { h.caps.set(body, entry); };
   // Body `body`'s kept caps line, given back once (undefined: none kept).
@@ -212,9 +258,27 @@ window.Bout = (() => {
     if (lastCut(cuts)) {
       out.wounds = h.wounds;
       out.breaks = h.breaks;
-      h.wounds = h.breaks = null;
+      h.wounds = h.breaks = h.wholeAt = null;
     }
     return out;
+  }
+  // Body `body` is made anew (its snapshot, or the socket closed: its
+  // caps follow): its kept caps and eye row are forgotten. Returns { still
+  // (the bodies a running cut still strikes, but `body`: whose hands keep
+  // waiting, revealHolds), wounds (the held wounds frame, taken, when no
+  // other body is still struck; else null: they wait for that cut) }.
+  function clearBody(h, cuts, body) {
+    takeCaps(h, body);
+    h.eyes.delete(body);
+    const still = heldBodies(cuts);
+    still.delete(body);
+    let wounds = null;
+    if (!still.size) {
+      wounds = h.wounds;
+      h.wounds = null;
+      if (!h.breaks) h.wholeAt = null;
+    }
+    return { still, wounds };
   }
   // The holds gate `g` (Clone.holdsGate) once a cut is over: what waited is
   // shown but for the hands of the bodies a running cut still strikes
@@ -228,5 +292,6 @@ window.Bout = (() => {
     fighter, placed, speedToward, strikeLine,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
+    waitsForRecord, keepEarly, routeEarly, dropEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
   };
 })();
