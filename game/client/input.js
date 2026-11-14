@@ -32,8 +32,9 @@
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
 // "left" or "right". K and L, testing aids too, ask for the clone's held
 // weapon to strike the player once, light or heavy, and H for the blow at the
-// hand (`takeTest`: "light", "heavy" or "hand"). None of these counts with Ctrl, Meta or Alt held (the
-// browser's find, reload and the like) or with the panel open. Losing
+// hand (`takeTest`: "light", "heavy" or "hand"). None of these counts with
+// Ctrl, Meta or Alt held (the browser's find, reload and the like) or with
+// the panel open. Losing
 // focus or the pointer lock, or opening the panel, lets go of everything
 // and asks for the held attack to be cancelled (`takeCancel`).
 window.Input = (() => {

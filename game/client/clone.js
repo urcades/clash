@@ -55,19 +55,19 @@ window.Clone = (() => {
     return null;
   };
 
-  // The clone's angle set `angles` (from Motion.angles) with its right arm
-  // carrying the sword while `holds` says it holds one (Attack.apply with no
-  // swing: the carried pose), in place; returns `angles`. Not while it is
-  // dragging itself or crumpled (`posture` 3, 4, or going to one), when the
-  // arm is left to its posture; the sword stays in that hand, drawn, for
-  // as long as `holds` says so.
+  // The clone's angle set `angles` (from Motion.angles) with the arm of the
+  // hand that holds a weapon carrying it while `holds` says it holds one
+  // (Attack.apply with no swing and that hand: the carried pose), in place;
+  // returns `angles`. Not while it is dragging itself or crumpled (`posture`
+  // 3, 4, or going to one), when the arm is left to its posture; the weapon
+  // stays in that hand, drawn, for as long as `holds` says so.
   const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
   // (`row`, optional: the weapon row it holds, for that weapon's carried
   // pose; the sword's guard when not given)
-  const arm = (rig, angles, holds, t, posture, row) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t, row || undefined) : angles);
+  const arm = (rig, angles, holds, t, posture, row) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds).hand) : angles);
 
   // The clone's angle set after Motion.angles, finished in place for the
-  // pose state `s`: its sword arm (`arm`), the flinch of the last blow
+  // pose state `s`: its weapon arm (`arm`), the flinch of the last blow
   // (Cut.lean; not while it lies or is going to: a body on the floor does
   // not flinch upright), held to the limits, and its root raised so that
   // nothing is under the floor (Motion.floor). Returns `angles`. With `row`

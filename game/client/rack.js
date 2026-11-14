@@ -166,10 +166,11 @@ window.Rack = (() => {
   // grasp as `grasp` ({ left, right }), with `weapons` (the `arms` frame's
   // rows): { text, take } (`take`: a swap may be sent). A weapon needing
   // both hands is named but not offered with one; null (nothing shown)
-  // when no hand grasps or there is no target.
+  // when no hand grasps, there is no target or `weapons` has no row for it.
   function offer(target, weapons, grasp) {
     if (!target || !grasp || !(grasp.left || grasp.right)) return null;
     const row = weapons && weapons[target.weapon];
+    if (!row) return null;
     if (Number(row && row.hands) >= 2 && !(grasp.left && grasp.right)) return { text: `the ${name(target.weapon)} needs both hands`, take: false };
     return { text: hint(target), take: true };
   }

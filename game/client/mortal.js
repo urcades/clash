@@ -28,7 +28,8 @@ window.Mortal = (() => {
   // Whether the player's running swing is dropped because what it needs is
   // gone (a hand cut off or useless, the weapon let go, without dying):
   // { sent (its strike went), stage (Attack.phase's), held (the player still
-  // holds a weapon with this kind's attack: Weapons.swingFor), same (that
+  // has something to swing with this kind's attack, the bare fist when
+  // nothing is held: Weapons.swingFor), same (that
   // weapon is the swing's), can (its hands can swing it: Attack.canSwing) }.
   // As under the lock, a swing whose strike went finishes.
   const losesSwing = ({ sent, stage, held, same, can }) => !sent && stage !== "done" && !(held && same && can);

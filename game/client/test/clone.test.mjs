@@ -508,3 +508,18 @@ test("the_clone_carries_in_either_hand", () => {
   assert.equal(Clone.weapon(new Map([["2:0", { item: 1, weapon: "dagger" }], ["2:1", { item: 2, weapon: "mace" }]])).id, "mace", "right first");
   assert.equal(Clone.weapon(null), null);
 });
+
+test("the_carried_pose_is_in_the_holding_hand", () => {
+  const s = { pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
+  const hold = (k) => new Map([[k, { item: 2, weapon: "broadsword" }]]);
+  const joints = (side) => ["upper", "lower"].map((p) => `${p}-${side}-arm`);
+  const run = (holds) => {
+    const base = Motion.angles(rig, s, Rig.zero(rig));
+    const before = Object.fromEntries(["left", "right"].map((side) => [side, joints(side).map((j) => Array.from(base[j]))]));
+    Clone.arm(rig, base, holds, 1000, 0, SWORD);
+    const moved = (side) => joints(side).some((j, n) => Array.from(base[j]).some((v, k) => v !== before[side][n][k]));
+    return { left: moved("left"), right: moved("right") };
+  };
+  assert.deepEqual(run(hold("2:0")), { left: true, right: false });
+  assert.deepEqual(run(hold("2:1")), { left: false, right: true });
+});

@@ -399,3 +399,9 @@ test("both_hands_offer_as_before", () => {
   const s = { kind: "floor", id: 9, weapon: "spear" };
   assert.deepEqual(Rack.offer(s, { spear: { hands: 2 } }, g), { text: Rack.hint(s), take: true });
 });
+
+test("a_weapon_without_a_row_is_not_offered", () => {
+  const t = { kind: "rack", place: 1, item: 3, weapon: "halberd" };
+  assert.equal(Rack.offer(t, { mace: { hands: 1 } }, { left: true, right: true }), null);
+  assert.equal(Rack.offer(t, null, { left: true, right: true }), null);
+});

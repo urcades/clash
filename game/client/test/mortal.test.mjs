@@ -224,3 +224,10 @@ test("the_bare_fist_is_a_punch_in_a_cause", () => {
 test("a_click_before_the_new_holds_arrive_starts_nothing", () => {
   assert.equal(Mortal.losesSwing({ sent: false, stage: "windup", held: true, same: true, can: false }), true);
 });
+
+test("the_bare_fist_wording_for_heart_head_and_the_default", () => {
+  const c = (cause, contact) => Mortal.cause({ weapon: "fist", cause, contact });
+  assert.equal(c("heart", "blunt"), "Chest crushed by a punch");
+  assert.equal(c("head", "blunt"), "Decapitated by a punch");
+  assert.equal(c("other", "blunt"), "Killed by a punch");
+});
