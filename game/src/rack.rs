@@ -30,15 +30,11 @@ pub fn is_worn(weapon: &Weapon) -> bool {
 /// `swap`).
 pub const GRIPS_PER_SECOND: u32 = SWAPS_PER_SECOND;
 
-/// Does `weapon` (named `name`) have a grip in `grip` hands: its default
-/// (`hands`), or the other one when its `(name, "light-<grip>h")` attack
-/// row exists.
+/// [`bodies::has_grip`] read as committed in `r`.
 fn has_grip(r: &ArenaRead<'_>, name: &str, weapon: &Weapon, grip: u8) -> fold3::Result<bool> {
-    let default = if weapon.hands >= 2 { 2 } else { 1 };
-    Ok(grip == default
-        || r.attacks
-            .get(&(name.to_string(), format!("light-{grip}h")))?
-            .is_some())
+    bodies::has_grip(name, Some(weapon), grip, |k| {
+        Ok(r.attacks.get(k)?.is_some())
+    })
 }
 
 /// Where a taken `weapon` (named `name`) goes, given which hands grasp and
@@ -223,19 +219,28 @@ pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(),
 /// RIGHT }`; in one, the row of the right hand if it grasps, else the
 /// left's if it does, else the right's (see [`bodies::set_grip`]).
 ///
-/// Refused, with nothing written, in this order: `grip` is not 1 or 2; it
-/// holds no weapon (bare hands, or the gloves, which are worn); the
+/// Refused, with nothing written, in this order: `grip` is not 1 or 2; the
+/// body is dead or unconscious (the strike path's texts); it holds no
+/// weapon (bare hands, or the gloves, which are worn); the
 /// weapon has no such grip (`arms`' naming rule: its default `hands`, or
 /// its `light-<grip>h` attack row); then, already in that grip, `Ok` with
 /// nothing written; it has not recovered from its last strike
 /// ([`strike::recovered_at`]); two hands are asked for and one cannot
-/// grasp.
+/// grasp; the other hand holds a different item (two hands are asked
+/// for).
 pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), String> {
     if !matches!(grip, 1 | 2) {
         return Err("a grip is 1 or 2".into());
     }
     db.write(|tx| {
         let r = tx.read();
+        let (_, held) = caps::read(&r, body)?;
+        if held & (1 << caps::ALIVE) == 0 {
+            return refuse(format!("body {body} is dead"));
+        }
+        if held & (1 << caps::CONSCIOUS) == 0 {
+            return refuse(format!("body {body} is unconscious"));
+        }
         let mut found = None;
         for hand in [RIGHT, LEFT] {
             if let Some(item) = tx.holds.get(&(body, hand))?
@@ -267,7 +272,6 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
                 ready - now_ms
             ));
         }
-        let (_, held) = caps::read(&r, body)?;
         let grasps = |cap: u8| held & (1 << cap) != 0;
         let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
         if grip == 2 && !(left && right) {
@@ -275,6 +279,17 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
                 "both hands must grasp to hold the {} in two",
                 row.weapon
             ));
+        }
+        if grip == 2 {
+            for hand in [LEFT, RIGHT] {
+                if tx
+                    .holds
+                    .get(&(body, hand))?
+                    .is_some_and(|other| other != item)
+                {
+                    return refuse("the other hand is not free".into());
+                }
+            }
         }
         let hand = if right || !left { RIGHT } else { LEFT };
         bodies::set_grip(tx, body, item, grip, hand)
@@ -938,6 +953,85 @@ mod tests {
             vec![((PLAYER, LEFT), 5), ((PLAYER, RIGHT), 5)]
         );
         assert_eq!(at(&db, 5), Some(held(PLAYER)));
+    }
+
+    /// The spear one-handed in the right hand and the sword one-handed in
+    /// the left (a state no request makes): going to two hands is refused,
+    /// and nothing changes.
+    #[test]
+    fn two_hands_are_refused_when_the_other_holds_another_item() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(3));
+        grip_ok(&db, 1);
+        db.write(|tx| bodies::set_grip(tx, PLAYER, 1, 1, LEFT))
+            .unwrap();
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 1), ((PLAYER, RIGHT), 5)]
+        );
+        bodies::each_item_in_one_place(&db);
+        grip_refused(&db, 2, T0, "the other hand is not free");
+        // the one-handed grip it is in already is still a no-op
+        grip_refused_not(&db, 1);
+    }
+
+    /// The player's brain voxels: removed (dead), or `crushed_pm` per
+    /// mille of them blunt-crushed (alive, not conscious at 600).
+    fn hurt_brain(db: &Db<Arena>, crushed_pm: Option<usize>) {
+        let brain: Vec<(schema::VoxelKey, schema::VoxelRow)> = db
+            .read(|r| r.voxels.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+            .into_iter()
+            .filter(|(k, v)| k.body == PLAYER && v.tissue == schema::Tissue::Brain)
+            .collect();
+        assert!(!brain.is_empty());
+        db.write(|tx| {
+            match crushed_pm {
+                None => {
+                    for (k, _) in &brain {
+                        tx.voxels.remove(k)?;
+                    }
+                }
+                Some(pm) => {
+                    for (k, v) in &brain[..brain.len() * pm / 1000] {
+                        tx.voxels.upsert(
+                            k.clone(),
+                            schema::VoxelRow {
+                                state: schema::VoxelState::Crushed,
+                                mark: 1,
+                                ..v.clone()
+                            },
+                        )?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// A dead or unconscious body cannot change its grip, whatever the
+    /// grip: the strike path's texts, and only a bad grip number comes
+    /// first.
+    #[test]
+    fn a_dead_or_unconscious_body_cannot_change_its_grip() {
+        for (pm, why) in [
+            (None, "body 1 is dead"),
+            (Some(600), "body 1 is unconscious"),
+        ] {
+            let db = arena();
+            swap_ok(&db, Take::Rack(3));
+            hurt_brain(&db, pm);
+            for g in [1, 2] {
+                grip_refused(&db, g, T0, why);
+            }
+            grip_refused(&db, 3, T0, "a grip is 1 or 2");
+            // refused before "nothing held to grip"
+            let db = arena();
+            sword_home(&db);
+            hurt_brain(&db, pm);
+            grip_refused(&db, 1, T0, why);
+        }
     }
 
     #[test]

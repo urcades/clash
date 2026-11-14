@@ -10,7 +10,7 @@ use crate::anatomy::{self, PARTS};
 use crate::schema::RACK_PLACES;
 use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, Contact, ElementRow, FIRST_PIECE, ItemId, ItemRow, Kind,
-    PartIx, PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState, is_loose,
+    PartIx, PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, is_loose,
 };
 use crate::{caps, paint, strike, voxels, wounds};
 
@@ -142,13 +142,30 @@ impl std::error::Error for NoIdsLeft {}
 pub const STILL: [i32; 7] = [0, 0, 0, 0, 0, 0, 10000];
 
 /// The default grip of `weapon`: how many hands its row says (2 for
-/// `hands >= 2`), read with this transaction's writes. A weapon with no
-/// row counts as one-handed.
-fn default_grip(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<u8> {
-    Ok(match tx.weapons.get(&weapon.to_string())? {
+/// `hands >= 2`, else 1). The one place this rule is written; a weapon
+/// with no row counts as one-handed (callers pass `None`'s answer, 1).
+pub(crate) fn default_grip(weapon: Option<&Weapon>) -> u8 {
+    match weapon {
         Some(w) if w.hands >= 2 => 2,
         _ => 1,
-    })
+    }
+}
+
+/// Does `weapon` (named `name`, `None` for no row) have a grip in `grip`
+/// hands (1 or 2): its default, or the other one when its `(name,
+/// "light-<grip>h")` attack row exists. `has_attack` looks that row up in
+/// whichever view the caller reads. The one place this rule is written.
+pub(crate) fn has_grip(
+    name: &str,
+    weapon: Option<&Weapon>,
+    grip: u8,
+    has_attack: impl FnOnce(&(String, String)) -> fold3::Result<bool>,
+) -> fold3::Result<bool> {
+    debug_assert!(matches!(grip, 1 | 2));
+    if grip == default_grip(weapon) {
+        return Ok(true);
+    }
+    has_attack(&(name.to_string(), format!("light-{grip}h")))
 }
 
 /// The `holds` keys an item at `place` fills, held in `grip` hands: the
@@ -207,8 +224,9 @@ fn move_in_grip(
     };
     let grip = match grip {
         Some(g) => g,
-        None => default_grip(tx, &row.weapon)?,
+        None => default_grip(tx.weapons.get(&row.weapon)?.as_ref()),
     };
+    debug_assert!(matches!(grip, 1 | 2));
     let to = match to {
         Place::Held { body, .. } if grip >= 2 => Place::Held { body, hand: RIGHT },
         to => to,
@@ -245,6 +263,7 @@ pub(crate) fn set_grip(
     grip: u8,
     hand: u8,
 ) -> fold3::Result<()> {
+    debug_assert!(matches!(grip, 1 | 2));
     move_in_grip(tx, item, Place::Held { body, hand }, Some(grip))
 }
 
@@ -958,14 +977,8 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
         let pieces: Vec<(BodyId, PieceRow)> = r.pieces.iter().collect::<fold3::Result<_>>()?;
         // whether `weapon` has a grip in `g` hands
         let has = |weapon: &str, g: u8| -> fold3::Result<bool> {
-            let default = match r.weapons.get(&weapon.to_string())? {
-                Some(w) if w.hands >= 2 => 2,
-                _ => 1,
-            };
-            Ok(g == default
-                || r.attacks
-                    .get(&(weapon.to_string(), format!("light-{g}h")))?
-                    .is_some())
+            let w = r.weapons.get(&weapon.to_string())?;
+            has_grip(weapon, w.as_ref(), g, |k| Ok(r.attacks.get(k)?.is_some()))
         };
         let mut seen = HashSet::new();
         for (id, row) in &items {

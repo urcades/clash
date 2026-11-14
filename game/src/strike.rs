@@ -1467,7 +1467,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         // the bare fist and the worn gloves have none
         let weapon = match held_item(&r, req.attacker, &req.weapon)? {
             Some(item) if !crate::rack::is_worn(&weapon) => {
-                let default = if weapon.hands >= 2 { 2 } else { 1 };
+                let default = bodies::default_grip(Some(&weapon));
                 let grip = bodies::grip_of(tx, req.attacker, item)?;
                 let kind = crate::arms::base_kind(&req.attack);
                 if req.attack != crate::arms::grip_attack(kind, grip, default) {
@@ -2489,12 +2489,10 @@ fn release(
 /// its default grip is one hand (or it has no row), or it has a
 /// `light-1h` attack.
 fn has_one_handed_grip(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<bool> {
-    let default = tx.weapons.get(&weapon.to_string())?.map_or(1, |w| w.hands);
-    Ok(default < 2
-        || tx
-            .attacks
-            .get(&(weapon.to_string(), "light-1h".to_string()))?
-            .is_some())
+    let row = tx.weapons.get(&weapon.to_string())?;
+    bodies::has_grip(weapon, row.as_ref(), 1, |k| {
+        Ok(tx.attacks.get(k)?.is_some())
+    })
 }
 
 /// Why `body` (holding an item of `weapon`) cannot strike with it, as
@@ -13328,6 +13326,70 @@ mod apply_tests {
         let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
         assert_eq!(s.pieces.len(), 1, "the forearm, no item: {s:?}");
         kept_in(&db, 2, bodies::LEFT);
+    }
+
+    /// The player holds the spear in both hands and the clone cuts off the
+    /// player's right hand: it stays in the left, one-handed, no item body,
+    /// and the player's next strike must name the one-handed attacks.
+    #[test]
+    fn the_players_spear_survives_a_lost_right_hand() {
+        use crate::anatomy::{LOWER_RIGHT_ARM, RIGHT_HAND};
+        let db = arena();
+        db.write(|tx| bodies::move_item(tx, 1, schema::Place::Rack(0)))
+            .unwrap();
+        db.write(|tx| {
+            bodies::move_item(
+                tx,
+                5,
+                schema::Place::Held {
+                    body: PLAYER,
+                    hand: bodies::RIGHT,
+                },
+            )
+        })
+        .unwrap();
+        let player_rows = |db: &Db<Arena>| -> Vec<((BodyId, u8), schema::ItemId)> {
+            holds_rows(db)
+                .into_iter()
+                .filter(|((b, _), _)| *b == PLAYER)
+                .collect()
+        };
+        assert_eq!(
+            player_rows(&db),
+            vec![((PLAYER, bodies::LEFT), 5), ((PLAYER, bodies::RIGHT), 5)]
+        );
+        let s = apply(
+            &db,
+            &clone_strikes(player_forearm(&db, LOWER_RIGHT_ARM, RIGHT_HAND)),
+            T0,
+            1000,
+        )
+        .unwrap();
+        assert!(!s.pieces.is_empty(), "{s:?}");
+        assert_eq!(player_rows(&db), vec![((PLAYER, bodies::LEFT), 5)]);
+        db.read(|r| {
+            assert_eq!(
+                r.items.get(&5).unwrap().unwrap().at,
+                Place::Held {
+                    body: PLAYER,
+                    hand: bodies::LEFT
+                }
+            )
+        });
+        assert!(items(&db).is_empty(), "{:?}", items(&db));
+        bodies::each_item_in_one_place(&db);
+        // the player's next strike is one-handed
+        let mut stab = Request {
+            weapon: "spear".into(),
+            ..heavy(miss().path)
+        };
+        stab.attack = "light".into();
+        let before = state(&db);
+        let err = apply(&db, &stab, T0 + 5000, 1000).unwrap_err();
+        assert_eq!(err, "the spear is held in one hand");
+        assert_eq!(state(&db), before);
+        stab.attack = "light-1h".into();
+        apply(&db, &stab, T0 + 5000, 1000).unwrap();
     }
 
     /// Both hands lost, one strike after the other: the sword moves to the
