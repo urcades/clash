@@ -367,13 +367,13 @@
   // shares, degrees); what the player cannot see is murked (Sight.frame).
   let playerCaps = null;
   // The latest `death` frame's rows (body → Net's decoded death; empty: none
-  // dead), whether the player is locked this frame (dead or unconscious:
-  // Mortal.locks), and when the clone was last seen to die (ms, for its
-  // notice; null: not since the page loaded or R); whether this
-  // connection's first `caps` frame has come (until then the clone's caps
+  // dead; whether the player is locked this frame is `fp.locked`), and
+  // when the clone was last seen to die (ms, for its notice; null: not
+  // since the page loaded or R); whether this connection's first `caps`
+  // frame has come (until then the clone's caps
   // are not known, so a clone found dead is no death; after it a clone
   // with no caps shown is whole, as after R).
-  let deaths = new Map(), playerLocked = false, cloneDeadAt = null, capsKnown = false;
+  let deaths = new Map(), cloneDeadAt = null, capsKnown = false;
   // when R was last sent (ms): a clone's death in a `caps` frame within
   // RESET_QUIET_MS of it was on its way before the reset (no kill is that quick)
   let resetAt = -Infinity;
@@ -408,20 +408,31 @@
       "broadsword/heavy": { base_momentum: 500, windup_ms: 420, active_ms: 200, recover_ms: 480 },
     },
   };
-  let swing = null; // the player's swing (Attack.start, plus its number `id`), null when none runs
-  let early = null; // the kind of an early press kept for when the swing ends (Attack.step), or null
-  let swingSeq = 0; // the last swing's number
+  // The player as a fighter (Bout.fighter): `swing` its swing (Attack.start,
+  // plus its number `id`), null when none runs; `early` the kind of an
+  // early press kept for when the swing ends (Attack.step), or null; `seq`
+  // the last swing's number; `cut` (below); `grasp` whether each hand can
+  // grasp, so swing what it holds (a swap puts a one-handed weapon in the
+  // right; the left holds a weapon the right cannot, and a two-handed
+  // weapon's shaft: the spear needs both hands, losing either lets it go),
+  // both true until the server's `caps` say otherwise; `locked` dead or
+  // unconscious (Mortal.locks); `crumpled`, `angles`, `bones`, `position`
+  // and `velocity` filled each frame. Its weapon takes blood stains.
+  const fp = Bout.fighter(PLAYER, CLONE);
+  fp.paints = true;
+  fp.rec = playerRec;
+  fp.pose = playerPose;
+  fp.root = playerRoot;
   const replies = Cut.replies(); // the swings whose strikes await the server's reply
-  // The cut of the current (or last) swing against the clone, from the
-  // swing's start until its held changes are all applied: { swing, q (the
-  // reveal queue), activeEnd (ms), prevBlade, prevU (last frame's blade and
+  // A fighter's `cut`: that of its current (or last) swing against the
+  // clone, from the swing's start until its held changes are all applied:
+  // { swing, q (the reveal queue), activeEnd (ms), prevBlade, prevU (last frame's blade and
   // u in the active stage), sentAt (ms, null until a strike is sent), uAt
   // and uEnd (u where the sent path starts and ends: the contact and 1,
   // unless samples were added before or after, see sendStrike), thrust
   // (whether the point thrusts frame by frame: Cut.thrustAt's state),
   // travel (the blade's direction then), targets (the bodies the strike
   // named), pending (a reply is awaited) }; null when none.
-  let cut = null;
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
   let hitPauseMs = 60; // strike.hit_pause_ms
   // what holding an attack does (strike.charge_ms, strike.charge_quicken),
@@ -430,15 +441,6 @@
   // strike.thrust_cos: a point thrusts (pierces) only when it travels
   // within this cosine of the weapon's axis (Cut.markThrust, as the server)
   let thrustCos = Cut.THRUST_COS;
-  // Whether the player's right hand can grasp, so swing what it holds (and
-  // a swap puts a one-handed weapon in it): true until the server's `caps`
-  // say otherwise.
-  let rightGrasp = true;
-  const setRightGrasp = (can) => { rightGrasp = !!can; };
-  // Whether its left hand can grasp, so hold a weapon the right cannot, and
-  // a two-handed weapon's shaft (the spear needs both hands: losing either
-  // lets it go): true until told.
-  let leftGrasp = true;
   const playerLeftHold = {}; // its left hand's hold on a shaft, eased (Attack.twoHands)
   let playerOffHold = {}; // its left hand's hold on a two-handed blade's handle, eased (Attack.offHand)
   // the carried pose eased across a change of grip or hand (Hands.carryBlend), per body
@@ -660,7 +662,7 @@
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels";
       else if (msg.body === PLAYER) playerRec.settle = true; // (a connect: put in its posture once known)
       if (msg.body === CLONE) {
-        if (cut) Cut.drop(cut.q); // the snapshot carries them
+        if (fp.cut) Cut.drop(fp.cut.q); // the snapshot carries them
         clearCloneCaps(); // a fresh body: its caps follow
         if (sets.has(CLONE)) {
           // made anew (a respawn or a reconnect): its stains, wounds and
@@ -687,11 +689,11 @@
         set.madeAt = performance.now();
         sets.set(msg.body, set);
       }
-      if (cut && holdsFor(msg.body)) {
+      if (fp.cut && holdsFor(msg.body)) {
         // revealed with the blade; a piece this strike freed leaves then
         for (const c of msg.changes) c.body = msg.body;
-        Cut.hold(cut.q, msg.changes);
-        if (msg.body !== CLONE && !cut.targets.has(msg.body)) Cut.free(cut.q, [msg.body]);
+        Cut.hold(fp.cut.q, msg.changes);
+        if (msg.body !== CLONE && !fp.cut.targets.has(msg.body)) Cut.free(fp.cut.q, [msg.body]);
       } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
@@ -706,7 +708,7 @@
     },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
-      if (cut) woundsHeld = msg.wounds;
+      if (fp.cut) woundsHeld = msg.wounds;
       else Blood.wounds(blood, msg.wounds, performance.now());
     },
     paint(msg) {
@@ -718,7 +720,7 @@
       // reveal, as its capabilities do: until then it is carried; the
       // player's own hands (a swap) are shown at once, with the rack frame
       const before = Weapons.held(holds, PLAYER);
-      holds = Clone.holdsArrive(holdsWait, msg.holds, !!cut).shown;
+      holds = Clone.holdsArrive(holdsWait, msg.holds, !!fp.cut).shown;
       // (a new grip of the same weapon named a moment: the change confirmed)
       const named = Hands.gripChange(before, Weapons.held(holds, PLAYER));
       if (named) gripNote = { text: named, since: performance.now() };
@@ -728,7 +730,7 @@
       rack = msg.places;
     },
     breaks(msg) {
-      if (cut) breaksHeld = msg.breaks; // shown with the cut
+      if (fp.cut) breaksHeld = msg.breaks; // shown with the cut
       else showBreaks(msg.breaks);
     },
     stance(msg) {
@@ -743,12 +745,12 @@
       if (mine) {
         // (the player's own are shown at once, as its voxels are)
         playerCaps = mine.caps;
-        setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
-        leftGrasp = ((mine.caps >> GRASP_LEFT) & 1) === 1;
+        fp.grasp.right = !!((mine.caps >> GRASP_RIGHT) & 1);
+        fp.grasp.left = ((mine.caps >> GRASP_LEFT) & 1) === 1;
         showCaps(playerRec, mine);
       }
       if (clone) {
-        if (cut) cloneCapsHeld = clone; // shown with the cut
+        if (fp.cut) cloneCapsHeld = clone; // shown with the cut
         else showCaps(cloneRec, clone);
       }
       capsKnown = true;
@@ -758,8 +760,8 @@
     },
     eyes(msg) {
       // (the clone's row is shown with the cut, as its caps are)
-      const held = Sight.onEyes(sightState, msg.eyes, performance.now(), cut ? CLONE_ONLY : null);
-      eyesHeld = cut ? held : null;
+      const held = Sight.onEyes(sightState, msg.eyes, performance.now(), fp.cut ? CLONE_ONLY : null);
+      eyesHeld = fp.cut ? held : null;
     },
     struck(msg) {
       const sid = Cut.answered(replies);
@@ -774,7 +776,7 @@
         if (testTravel) playerFlinch = Cut.flinch(msg.absorbed, testTravel, playerPose.yaw, performance.now()) || playerFlinch;
         return;
       }
-      const c = cutFor(sid);
+      const c = cutFor(fp, sid);
       // (its stains and the hinges its pieces leave from, even after its cut)
       const keys = Paint.stainReply(stains, sid, msg.removed);
       if (keys.length) Paint.paintBlade(paint, keys);
@@ -791,14 +793,14 @@
       Cut.free(c.q, msg.pieces);
       const now = performance.now();
       c.replyAt = now; // the cut can finish soon after (Cut.finishAt)
-      if (msg.stoppedPm >= 0 && swing === c.swing) {
+      if (msg.stoppedPm >= 0 && fp.swing === c.swing) {
         // stopped where the server says (per mille of the sent path's time,
         // contact to the end of the active stage), or where the blade is if
         // it has gone further; past the active stage it is not stopped
-        const ph = Attack.phase(swing, now);
+        const ph = Attack.phase(fp.swing, now);
         if (ph.stage === "windup" || ph.stage === "active") {
-          swing.stoppedAt = Cut.stopAt(c.uAt, msg.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
-          swing.pause = { from: now, until: now + hitPauseMs };
+          fp.swing.stoppedAt = Cut.stopAt(c.uAt, msg.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
+          fp.swing.pause = { from: now, until: now + hitPauseMs };
         }
       }
       if (c.targets.has(CLONE)) flinch = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now) || flinch;
@@ -838,7 +840,7 @@
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(swap|grip):/.test(msg.message)) return;
-      const rid = Cut.refused(replies, msg.message), c = cutFor(rid);
+      const rid = Cut.refused(replies, msg.message), c = cutFor(fp, rid);
       // (the clone's test strike refused: nothing of the player's swing)
       if (rid !== null && rid !== Mortal.TEST) Paint.stainRefused(stains, rid);
       if (rid !== null) hingeSnaps.delete(rid);
@@ -855,7 +857,7 @@
       // nothing sent will be answered, and what the clone could do is
       // re-sent on the next connection
       Cut.forget(replies);
-      if (cut) cut.pending = false;
+      if (fp.cut) fp.cut.pending = false;
       clearCloneCaps();
       capsKnown = false; // (the next connection's first frame says)
       Pieces.disconnected(pieces);
@@ -867,9 +869,9 @@
       reopened = true; // the next clone snapshot is the reconnect's
     },
   };
-  // The cut a reply for swing number `id` applies to, or null when that
-  // swing's cut is over (or there was none).
-  const cutFor = (id) => (id !== null && cut && cut.pending && cut.swing.id === id ? cut : null);
+  // Fighter `f`'s cut a reply for swing number `id` applies to, or null when
+  // that swing's cut is over (or there was none).
+  const cutFor = (f, id) => (id !== null && f.cut && f.cut.pending && f.cut.swing.id === id ? f.cut : null);
   // Whether the running cut holds body `id`'s changes for the blade: the
   // clone's always; those of the pieces it named and of new pieces (it
   // freed them; held whenever a cut runs, as the clone's are, so a limb is
@@ -878,7 +880,7 @@
     if (id === CLONE) return true;
     if (id < Pieces.FIRST_LOOSE) return false;
     const rec = pieces.pieces.get(id);
-    return cut.targets.has(id) || !(rec && rec.sim);
+    return fp.cut.targets.has(id) || !(rec && rec.sim);
   }
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
 
@@ -977,7 +979,7 @@
   // Fills the player's pose state for this frame.
   function posePlayer(pos, dt, t) {
     const s = playerPose;
-    if (playerLocked) {
+    if (fp.locked) {
       // (locked: the body lies as it fell, the camera looks about)
       s.look.yaw = s.look.pitch = 0;
     } else if (Input.over(input)) {
@@ -1105,7 +1107,7 @@
   // Whether the player's left arm can hold a shaft: it grasps (its caps),
   // and its arm and hand are not limp or lost.
   function playerLeftHand() {
-    return leftGrasp;
+    return fp.grasp.left;
   }
 
   // A press's swing, held until its button is let go (or null: none when
@@ -1114,36 +1116,36 @@
   // nothing); which one comes from the movement keys and state, aimed with
   // the camera's pitch, swung in the hand that holds it (`held.hand`). It
   // keeps its weapon (`weapon` the id, `row` its row) and hand for its
-  // whole run.
-  function makeSwing(kind, now) {
+  // whole run. Fighter `f`'s (the player's: its keys and aim).
+  function makeSwing(f, kind, now) {
     if (gripPending) return null; // (a grip asked for: not in the grip going away; Hands.gripSettled)
-    const held = Weapons.swingFor(arms, holds, PLAYER, kind), grasp = graspNow();
+    const held = Weapons.swingFor(arms, holds, f.id, kind), grasp = f.grasp;
     // (the fists punch with a fist that grasps: the kind's with both, else
     // the one left; a crumpled body swings nothing)
-    if (!held || crumpled() || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
     const s = Overhead.beginSwing(held, kind, currentVariant(kind), now, charging, aimState(), rig, grasp);
-    const c = carriedBy(PLAYER);
+    const c = carriedBy(f.id);
     s.model = c ? c.model : held.weapon; // (the model it stains: Paint)
     return s;
   }
   // Which of the player's hands grasp now (its caps): { left, right }.
-  const graspNow = () => ({ left: leftGrasp, right: rightGrasp });
+  const graspNow = () => ({ left: fp.grasp.left, right: fp.grasp.right });
 
-  // The cut is over: what it holds is applied, the pieces it freed start
-  // moving, and the clone's capabilities that waited are shown.
-  function finishCut() {
-    applyHeld(Cut.flush(cut.q));
-    for (const id of Cut.freed(cut.q)) Pieces.release(pieces, id);
-    cut = null;
+  // Fighter `f`'s cut is over: what it holds is applied, the pieces it
+  // freed start moving, and the clone's capabilities that waited are shown.
+  function finishCut(f) {
+    applyHeld(Cut.flush(f.cut.q));
+    for (const id of Cut.freed(f.cut.q)) Pieces.release(pieces, id);
+    f.cut = null;
     releaseCloneCaps();
   }
 
-  // A swing has begun: it gets its number and its cut (the last swing's
-  // leftovers applied first).
-  function beginCut(s) {
-    s.id = ++swingSeq;
-    if (cut) finishCut();
-    cut = {
+  // A swing of fighter `f` has begun: it gets its number and its cut (the
+  // last swing's leftovers applied first).
+  function beginCut(f, s) {
+    s.id = ++f.seq;
+    if (f.cut) finishCut(f);
+    f.cut = {
       swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, replyAt: null, uAt: 0, uEnd: 1, travel: null,
       targets: new Set(), pending: false,
     };
@@ -1156,19 +1158,19 @@
   // A held swing's aim follows the camera's pitch, or in overhead the
   // hover, while the view is the one it began in; after a change of view it
   // keeps the aim it had (a swing let go keeps its aim anyway).
-  function stepSwing(now) {
+  function stepSwing(f, now) {
     // (in overhead the held swing's own pitch, while its button is down, as
     // Attack.follow sets the camera's)
-    const aimed = Overhead.heldAim(swing, aimState(), !!swing && Input.attackHeld(input, swing.kind), rig);
-    const out = Attack.step({ swing, early }, {
+    const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && Input.attackHeld(input, f.swing.kind), rig);
+    const out = Attack.step({ swing: f.swing, early: f.early }, {
       pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: aimed.height,
       cancel: Input.takeCancel(input), pitch: aimed.pitch,
-    }, now, (kind) => makeSwing(kind, now));
-    swing = out.swing;
-    early = out.early;
-    if (out.dropped && cut && cut.swing === out.dropped) finishCut();
+    }, now, (kind) => makeSwing(f, kind, now));
+    f.swing = out.swing;
+    f.early = out.early;
+    if (out.dropped && f.cut && f.cut.swing === out.dropped) finishCut(f);
     if (out.begun) {
-      beginCut(out.begun);
+      beginCut(f, out.begun);
       swingHeard = true;
     }
   }
@@ -1178,36 +1180,37 @@
   // running swing is dropped unstruck unless its strike was sent
   // (Mortal.dropsSwing); a sent one runs to its end and its cut finishes as
   // usual (its reply is still the next one awaited).
-  function lockSwing(now) {
+  function lockSwing(f, now) {
     Input.takeAttack(input);
     Input.takeCancel(input);
-    early = null;
-    if (!swing) return;
-    const stage = Attack.phase(swing, now).stage;
-    if (stage === "done") swing = null;
-    else if (Mortal.dropsSwing(true, stage, swingSent())) dropSwing();
+    f.early = null;
+    if (!f.swing) return;
+    const stage = Attack.phase(f.swing, now).stage;
+    if (stage === "done") f.swing = null;
+    else if (Mortal.dropsSwing(true, stage, swingSent(f))) dropSwing(f);
   }
-  // Whether the running swing's strike was sent.
-  const swingSent = () => !!cut && cut.swing === swing && cut.sentAt !== null;
-  // The running swing ends unstruck, and so does its cut (nothing was sent,
-  // nothing is its).
-  function dropSwing() {
-    const dropped = swing;
-    swing = null;
-    if (cut && cut.swing === dropped) finishCut();
+  // Whether fighter `f`'s running swing's strike was sent.
+  const swingSent = (f) => !!f.cut && f.cut.swing === f.swing && f.cut.sentAt !== null;
+  // Fighter `f`'s running swing ends unstruck, and so does its cut (nothing
+  // was sent, nothing is its).
+  function dropSwing(f) {
+    const dropped = f.swing;
+    f.swing = null;
+    if (f.cut && f.cut.swing === dropped) finishCut(f);
   }
   // The running swing ends unstruck when what it needs is gone without the
   // lock (its hand cut off or useless, its weapon let go: Mortal.losesSwing),
   // so no strike the server would refuse is sent.
-  function loseSwing(now) {
+  function loseSwing(f, now) {
+    const swing = f.swing;
     if (!swing) return;
-    const h = Weapons.swingFor(arms, holds, PLAYER, swing.kind);
+    const h = Weapons.swingFor(arms, holds, f.id, swing.kind);
     const lost = Mortal.losesSwing({
-      sent: swingSent(), stage: Attack.phase(swing, now).stage, held: !!h, same: !!h && h.weapon === swing.weapon,
+      sent: swingSent(f), stage: Attack.phase(swing, now).stage, held: !!h, same: !!h && h.weapon === swing.weapon,
       // (a punch only while its own fist grasps: Hands.goesOn)
-      can: Hands.goesOn(swing.style, swing.hand, graspNow(), Attack.canSwing(swing.row, swing.kind, graspNow(), swing.hand, swing.grip)),
+      can: Hands.goesOn(swing.style, swing.hand, f.grasp, Attack.canSwing(swing.row, swing.kind, f.grasp, swing.hand, swing.grip)),
     });
-    if (lost) dropSwing();
+    if (lost) dropSwing(f);
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its
@@ -1219,18 +1222,14 @@
     if (now >= s.pause.until) s.pause = null;
   }
 
-  // The player's horizontal speed toward `target` (world), m/s (never negative).
-  function speedToward(target) {
-    const dx = target[0] - player.p[0], dz = target[2] - player.p[2], d = Math.hypot(dx, dz);
-    return d > 0 ? Math.max(0, (player.v[0] * dx + player.v[2] * dz) / d) : 0;
-  }
-
-  // This frame's part of the cut: the contact test (until a strike is
-  // sent), then revealing held changes as the blade reaches them, and the
-  // final flush. `posed` is { angles, bones } of the player when the rig is
-  // known (the angles with the swing applied: in the active stage that is
-  // the swing's own arm and waist, which Attack.path replaces anyway).
-  function cutFrame(now, posed) {
+  // This frame's part of fighter `f`'s cut: the contact test (until a
+  // strike is sent), then revealing held changes as the blade reaches them,
+  // and the final flush. `f.angles` and `f.bones` are its posed ones this
+  // frame, null when the rig is not known (the angles with the swing
+  // applied: in the active stage that is the swing's own arm and waist,
+  // which Attack.path replaces anyway).
+  function cutFrame(f, now) {
+    const cut = f.cut, swing = f.swing, posed = !!f.bones;
     const weapon = cut.swing.row;
     const metres = (voxelMm || 25) / 1000;
     const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(cut.swing, weapon)); // (a thrust: the server's axis rule)
@@ -1239,23 +1238,23 @@
     if (ours) cut.activeEnd = Attack.activeEnd(swing);
     let blade = null;
     if (ph && ph.stage === "active" && posed && weapon) {
-      blade = Attack.blade(rig, posed.bones, weapon, cut.swing.hand);
+      blade = Attack.blade(rig, f.bones, weapon, cut.swing.hand);
       // whether the point thrusts this frame, as the server judges it (its
       // first frame against a blade a little further along the path)
       if (!cut.thrust) cut.thrust = {};
-      const ahead = cut.thrust.at ? null : Attack.path(rig, playerRoot, posed.angles, weapon, swing, ph.u, 21)[1];
+      const ahead = cut.thrust.at ? null : Attack.path(rig, f.root, f.angles, weapon, swing, ph.u, 21)[1];
       Cut.thrustAt(cut.thrust, blade, reach, thrustCos, voxelMm || 25, ahead);
       if (cut.sentAt === null) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
-        let f = -1;
+        let g0 = -1;
         const sweep = cut.prevBlade ? [cut.prevBlade, blade] : [blade];
-        for (const v of Cut.nearby(sweep, placedBodies(), reach, Infinity)) {
+        for (const v of Cut.nearby(sweep, placedBodies(f), reach, Infinity)) {
           const g = Cut.firstTouch(cut.prevBlade, blade, v.rigid, reach);
-          if (g >= 0 && (f < 0 || g < f)) f = g;
+          if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
         }
-        if (f >= 0) sendStrike(now, posed, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * f : ph.u, !cut.prevBlade);
+        if (g0 >= 0) sendStrike(f, now, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * g0 : ph.u, !cut.prevBlade);
       }
-      if (cut.sentAt !== null) paintBlade(cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
+      if (cut.sentAt !== null) paintBlade(f, cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
     } else {
@@ -1263,12 +1262,12 @@
       // where it ends (u 1), is tested too, as the reticle's path has it
       // (not for the sword, whose strikes stay as they were)
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon) {
-        const end = Attack.path(rig, playerRoot, posed.angles, weapon, swing, 1, 1)[0];
+        const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
-        const near = Cut.nearby([cut.prevBlade, end], placedBodies(), reach, Infinity).map((v) => v.rigid);
+        const near = Cut.nearby([cut.prevBlade, end], placedBodies(f), reach, Infinity).map((v) => v.rigid);
         const u = Cut.lastStretch(cut.prevBlade, cut.prevU, end, near, reach);
         if (u >= 0) {
-          sendStrike(now, posed, weapon, u, false);
+          sendStrike(f, now, weapon, u, false);
           blade = end; // (on the reveal's trail: its changes come in step)
         }
       }
@@ -1278,7 +1277,7 @@
       const released = Cut.release(cut.q, blade, (c) => heldPoint(c, metres), reach);
       if (released.length) applyHeld(released);
     } else if (blade) Cut.release(cut.q, blade, () => null, reach); // keep the trail
-    if (now >= Cut.finishAt(cut)) finishCut();
+    if (now >= Cut.finishAt(cut)) finishCut(f);
   }
 
   // Where a held change's voxel is now (world, with its bone's axes:
@@ -1302,14 +1301,16 @@
     if (playerBody && playerBody.placed && playerBody.rigid.count && sets.has(PLAYER)) out.push(playerBody);
     return out;
   }
-  // The bodies a blade can meet this frame: the clone and the pieces (kind
-  // 1) placed this frame; other loose bodies cannot be struck.
-  function placedBodies() {
-    return placedAll().filter((v) => {
-      if (v.id === CLONE) return true;
-      const rec = v.id >= Pieces.FIRST_LOOSE && pieces.pieces.get(v.id);
-      return !!rec && rec.kind === 1;
-    });
+  // The bodies fighter `f`'s blade can meet this frame: the other body and
+  // the pieces (kind 1) placed this frame; other loose bodies cannot be
+  // struck (Bout.placed).
+  function placedBodies(f) {
+    return Bout.placed(placedAll(), f, pieceKind);
+  }
+  // The kind of piece `id` (undefined: no record).
+  function pieceKind(id) {
+    const rec = pieces.pieces.get(id);
+    return rec ? rec.kind : undefined;
   }
 
   // Where wound `w` is this frame ({ p, d, v }, see Blood.emit), or null
@@ -1468,12 +1469,14 @@
   // strike id until the strike's reply, and painted only if it removed
   // something (Paint.stainKeep: a blow that only bruises leaves the weapon
   // clean; a refused strike paints nothing; a late reply still paints).
-  function paintBlade(c, blade, weaponId, weapon, reach) {
+  // Only a fighter whose weapon `paints` (the player's: body 100).
+  function paintBlade(f, c, blade, weaponId, weapon, reach) {
+    if (!f.paints) return;
     const model = models.get(weaponId);
     if (!model || !model.cells.length) return; // (the gloves and the bare fist: nothing to paint)
     let t0 = Infinity, t1 = -Infinity;
-    for (const v of placedBodies()) {
-      if (!cut.targets.has(v.id)) continue;
+    for (const v of placedBodies(f)) {
+      if (!f.cut.targets.has(v.id)) continue;
       const s = Cut.contactSpan(blade, v.rigid, v.rigid.count, reach);
       if (s) { t0 = Math.min(t0, s.t0); t1 = Math.max(t1, s.t1); }
     }
@@ -1500,60 +1503,41 @@
     v.placed = v.rigid.count > 0 && Number.isFinite(v.radius);
   }
 
-  // Sends the strike for the contact at `u` of the active stage (`first`:
-  // on the active stage's first frame). A punch's path carries on past the
-  // active stage (Attack.carryThrough); a thrust or a punch whose head was
-  // already inside a body on that first frame starts outside the skin
-  // (Cut.fromSkin). Either adds samples, each the same share of time.
-  function sendStrike(now, posed, weapon, u, first) {
-    const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(swing, weapon));
-    const stroke = Attack.path(rig, playerRoot, posed.angles, weapon, swing, u, PATH_SAMPLES);
-    let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, playerRoot, posed.angles, weapon, swing) : null);
-    Cut.markThrust(samples, reach, thrustCos, voxelMm || 25); // (a point thrusts only where it travels along its axis)
-    const after = samples.length - stroke.length;
-    let near = Cut.nearby(samples, placedBodies(), reach);
-    if (first && Attack.drivesIn(swing, weapon)) samples = Cut.fromSkin(samples, near.map((v) => v.rigid), reach);
-    const before = samples.length - stroke.length - after;
-    if (before) near = Cut.nearby(samples, placedBodies(), reach);
-    const targets = [];
-    for (const v of near) {
-      if (v.id === CLONE) {
-        targets.push(Clone.target(cloneState, cloneAngles, cloneRoot)); // as it is drawn now
-      } else {
-        const rec = pieces.pieces.get(v.id);
-        if (rec && rec.kind === 1) targets.push({ body: v.id, at: rec.at });
-      }
-    }
-    if (!targets.length) return;
-    const mid = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
-    const a = mid(samples[0]), b = mid(samples[1]);
-    cut.travel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    // where its blow sounds if it lands: the weapon's head (its last zone's
-    // middle) at the first contact sample; as loud as its charge and head
-    const hd = Cut.head(weapon, voxelMm || 25), k = hd ? (hd.from + hd.to) / 2 : 1, s0 = samples[0];
-    cut.at = [0, 1, 2].map((j) => s0.base[j] + (s0.tip[j] - s0.base[j]) * k);
-    cut.charge = Attack.charge(swing, now);
-    cut.blunt = !!hd && hd.contact === "blunt";
-    cut.sentAt = now;
-    // the stroke's samples run from the contact to the end of the active
-    // stage (already shortened by the charge); added ones take as long each
-    const per = (1 - u) / (stroke.length - 1);
-    cut.uAt = u - before * per;
-    cut.uEnd = 1 + after * per;
-    let line;
+  // Sends fighter `f`'s strike for the contact at `u` of the active stage
+  // (`first`: on the active stage's first frame), built by Bout.strikeLine
+  // against the bodies it may hit (placedBodies) as they are drawn now.
+  function sendStrike(f, now, weapon, u, first) {
+    const swing = f.swing, cut = f.cut;
+    let out;
     try {
-      const spanMs = Math.max(1, (1 - u) * swing.active * (samples.length - 1) / (stroke.length - 1));
-      // (the grip's attack: `heavy-2h`, `light-1h`, or the plain kind)
-      line = Cut.request(PLAYER, swing.weapon, swing.attack || swing.kind, swing.variant, speedToward(near[0].centre),
-        Attack.charge(swing, now), spanMs, samples, targets);
+      out = Bout.strikeLine(f, {
+        rig, bodies: placedBodies(f), target: strikeTarget, voxelMm: voxelMm || 25, thrustCos, pathSamples: PATH_SAMPLES,
+      }, now, weapon, u, first);
     } catch (e) {
       logOnce("strike", e);
       return;
     }
-    cut.targets = new Set(targets.map((t) => t.body));
+    if (!out) return;
+    cut.travel = out.travel;
+    // where its blow sounds if it lands, as loud as its charge and head
+    cut.at = out.at;
+    cut.charge = out.charge;
+    cut.blunt = out.blunt;
+    cut.sentAt = now;
+    cut.uAt = out.uAt;
+    cut.uEnd = out.uEnd;
+    cut.targets = new Set(out.targets.map((t) => t.body));
     if (cloneRec.brk.hinges.length) keepLast(hingeSnaps, swing.id, Rig.snapshot(cloneRec.brk.hinges)); // (where its pieces leave from)
-    cut.pending = !!net && net.send(line);
+    cut.pending = !!net && net.send(out.line);
     if (cut.pending) Cut.sent(replies, swing.id);
+  }
+  // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
+  // clone as it is drawn now, a piece (kind 1) where it is; null for any
+  // other.
+  function strikeTarget(v) {
+    if (v.id === CLONE) return Clone.target(cloneState, cloneAngles, cloneRoot);
+    const rec = pieces.pieces.get(v.id);
+    return rec && rec.kind === 1 ? { body: v.id, at: rec.at } : null;
   }
 
   // The player as a strike target (the test keys'): its pose as it is drawn
@@ -1630,6 +1614,7 @@
   // nothing to show.
   function reticleSamples(now, posed) {
     if (!posed) return null;
+    const swing = fp.swing;
     if (swing) {
       const ph = Attack.phase(swing, now);
       if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "hold" && ph.stage !== "active")) return null;
@@ -1696,7 +1681,7 @@
       const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(ret.swing, weapon));
       Cut.markThrust(aim.samples, reach, thrustCos, voxelMm || 25); // (judged per sample, as the server)
       let budget = Cut.PREVIEW_CAP, firstAt = Infinity;
-      const near = Cut.nearby(aim.samples, placedBodies(), reach, Infinity);
+      const near = Cut.nearby(aim.samples, placedBodies(fp), reach, Infinity);
       aim.close = Cut.tooClose(aim.samples, near.map((v) => v.rigid), reach);
       for (const v of aim.close ? [] : near) {
         if (budget <= 0) break;
@@ -1773,7 +1758,7 @@
     if (contact && seeAt) contact.see = seeAt(aim.contact);
     const eyes = cloneRec.caps && { left: Sight.status(sightState, CLONE, cloneRec.caps.caps, 0, now), right: Sight.status(sightState, CLONE, cloneRec.caps.caps, 1, now) };
     const lines = cloneRec.caps && anatomyParts ? Hud.conditions(cloneRec.caps.parts, cloneRec.caps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE), eyes) : [];
-    const charge = swing && swing.held ? Attack.charge(swing, now) : null;
+    const charge = fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : null;
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
     let head = null;
@@ -1928,11 +1913,11 @@
     // (none while locked: no target, no hint, and holding E counts nothing)
     // (nor while neither hand can grasp; a weapon the hands cannot take,
     // the spear with one, is named and not asked for: Rack.offer)
-    const can = !playerLocked && (leftGrasp || rightGrasp) && Rack.allowed(input.panel, !!swing, !!net && net.connected());
+    const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
     swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks); // (the spear offered to one hand: its one-handed rows)
-    const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
-    if (Rack.hold(holdE, !playerLocked && input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
+    const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
+    if (Rack.hold(holdE, !fp.locked && input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
       swapSentAt = performance.now();
       noiseAt("swap", player.p);
     }
@@ -1959,10 +1944,10 @@
   // R, sent: the server's whole-body changes follow; nothing held is
   // wanted, and everything here goes back to the start.
   function resetHere() {
-    swing = null;
-    early = null;
-    if (cut) Cut.drop(cut.q);
-    cut = null;
+    fp.swing = null;
+    fp.early = null;
+    if (fp.cut) Cut.drop(fp.cut.q);
+    fp.cut = null;
     flinch = null;
     clearCloneCaps();
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
@@ -2009,7 +1994,7 @@
     // and no death, lock or notice (the server's `death` frame follows)
     resetAt = performance.now();
     deaths = new Map();
-    playerLocked = false;
+    fp.locked = false;
     cloneDeadAt = null;
   }
 
@@ -2048,8 +2033,8 @@
     if (playerRec.settle) playerGoal = playerPose.posture ? playerPose.posture.to : Clone.STANDING;
     // dead or unconscious: locked, still as crumpled whatever its posture says
     let playerState = Mortal.state(playerCaps);
-    playerLocked = Mortal.locks(playerState);
-    const moveAs = () => (playerLocked ? Clone.CRUMPLED : playerGoal);
+    fp.locked = Mortal.locks(playerState);
+    const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerGoal);
     // (overhead moves in screen directions: yaw 0 is up the screen)
     const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), moveAs(), Clone.SPEEDS), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
@@ -2095,13 +2080,13 @@
     }
     // (the eye and test keys are taken while locked too, and do nothing)
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
-    if (eyeAsked && !playerLocked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
+    if (eyeAsked && !fp.locked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if ((testAsked === "light" || testAsked === "heavy" || testAsked === "hand") && !playerLocked) testStrike(testAsked, now);
+    if ((testAsked === "light" || testAsked === "heavy" || testAsked === "hand") && !fp.locked) testStrike(testAsked, now);
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
     // it), or why not on the HUD (Hands.gripPress)
     if (Input.takeGrip(input)) {
-      const q = Hands.gripPress(Weapons.nextGrip(arms, Weapons.held(holds, PLAYER)), { swinging: !!swing, locked: playerLocked, grasp: graspNow() });
+      const q = Hands.gripPress(Weapons.nextGrip(arms, Weapons.held(holds, PLAYER)), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
       if (q && q.notice) gripNote = { text: q.notice, since: now };
       else if (q && q.send) {
         if (net && net.send(Weapons.gripLine(q.send))) gripPending = { grip: q.send, item: Weapons.held(holds, PLAYER).id, since: now };
@@ -2109,11 +2094,12 @@
       }
     }
     if (Hands.gripSettled(gripPending, Weapons.held(holds, PLAYER), now)) gripPending = null; // (at most GRIP_WAIT_MS)
-    if (swing) holdClock(swing, prev, now);
-    if (playerLocked) lockSwing(now);
+    fp.crumpled = crumpled(); // (as makeSwing reads it, before this frame's posture)
+    if (fp.swing) holdClock(fp.swing, prev, now);
+    if (fp.locked) lockSwing(fp, now);
     else {
-      loseSwing(now);
-      stepSwing(now); // a press let go within the frame is a click
+      loseSwing(fp, now);
+      stepSwing(fp, now); // a press let go within the frame is a click
     }
     if (modelsDirty) buildModels();
 
@@ -2177,6 +2163,7 @@
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
     let viewUp = UP; // (first person in a posture: rolled with the body)
     let posed = null;
+    fp.angles = fp.bones = null;
     if (rig) {
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
       // motion and its posture (blending from the pose last drawn), then
@@ -2198,12 +2185,12 @@
       // left hand under the right: Attack.offHand; the carried pose eased
       // across a change of grip or hand: Hands.carryBlend)
       // (a running swing keeps its own grip: Hands.swingCarried)
-      const carried = Hands.swingCarried(carriedBy(PLAYER), swing), held = carried && carried.held, row = carried && carried.row;
-      const bare = !!swing && swing.weapon === Weapons.BARE && !crumpled();
-      const fists = !crumpled() && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
+      const carried = Hands.swingCarried(carriedBy(PLAYER), fp.swing), held = carried && carried.held, row = carried && carried.row;
+      const bare = !!fp.swing && fp.swing.weapon === Weapons.BARE && !crumpled();
+      const fists = !crumpled() && (fp.swing ? fp.swing.style === "fists" : !!row && Weapons.style(row) === "fists");
       if (fists) Hands.keep(angles, bareKept);
-      if (!crumpled() && (swing || row)) Attack.apply(rig, angles, swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined);
-      if (bare) Hands.ease(angles, bareKept, Hands.bareWeight(Attack.phase(swing, now)));
+      if (!crumpled() && (fp.swing || row)) Attack.apply(rig, angles, fp.swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined);
+      if (bare) Hands.ease(angles, bareKept, Hands.bareWeight(Attack.phase(fp.swing, now)));
       if (fists) Hands.hang(angles, bareKept, [armWorks(playerRec, 0), armWorks(playerRec, 1)]);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       const second = !crumpled() && row && playerLeftHand() ? carried.second : null;
@@ -2211,7 +2198,7 @@
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
       if (second === "offHand") Attack.offHand(rig, angles, row, playerOffHold, now);
       else playerOffHold = {}; // (taken up again with a fresh hold: eased on)
-      Hands.carryBlend(playerCarry, carried && !crumpled() ? { item: held.id, hand: carried.hand, grip: carried.grip } : null, !!swing, angles, now);
+      Hands.carryBlend(playerCarry, carried && !crumpled() ? { item: held.id, hand: carried.hand, grip: carried.grip } : null, !!fp.swing, angles, now);
       Motion.floor(rig, playerPose, angles);
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
@@ -2219,6 +2206,8 @@
       const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };
+      fp.angles = angles;
+      fp.bones = bones;
       // off its feet beside the clone, its head is kept out of the clone's
       // hull: the body is eased back along its facing (it falls short), at
       // most HEAD_PUSH m/s; standing, nothing here runs
@@ -2234,7 +2223,7 @@
           }
         }
       }
-      const hb = swing && swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
+      const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
       if (swingHeard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]]);
       swingHeard = false;
       // Third person looks at the head; first person keeps the steady
@@ -2430,7 +2419,11 @@
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000);
     }
-    if (cut) cutFrame(now, posed);
+    if (fp.cut) {
+      fp.position = player.p; // (as the frame left them)
+      fp.velocity = player.v;
+      cutFrame(fp, now);
+    }
     aimFrame(now, posed);
     paintFrame();
 
@@ -2461,7 +2454,7 @@
     if (Input.over(input)) {
       const viewProj = Mat.multiply(proj, viewM);
       overInvViewProj = Mat.invert(viewProj);
-      hover = rig ? Overhead.pick(input.cursor, Overhead.parts(placedBodies()), viewProj, size.width, size.height, cam.over_pick_px, hover) : null;
+      hover = rig ? Overhead.pick(input.cursor, Overhead.parts(placedBodies(fp)), viewProj, size.width, size.height, cam.over_pick_px, hover) : null;
       // the hovered part tinted on its body: bright when this frame's swing
       // would meet that body, dim when it cannot reach
       const tint = Overhead.hoverTint(hover, aim.met, aim.close);
