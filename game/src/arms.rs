@@ -632,7 +632,13 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 36);
+        assert_eq!(FORMAT_VERSION, 37);
+    }
+
+    /// The `clashes` table (stage 3B-1) came with schema 12.
+    #[test]
+    fn schema_version_was_bumped() {
+        assert_eq!(crate::schema::SCHEMA_VERSION, 12);
     }
 
     #[test]

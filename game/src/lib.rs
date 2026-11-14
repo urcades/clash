@@ -6,6 +6,7 @@ pub mod arms;
 pub mod bodies;
 pub mod breaks;
 pub mod caps;
+pub mod clash;
 pub mod page;
 pub mod paint;
 pub mod pose;

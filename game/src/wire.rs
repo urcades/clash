@@ -2,6 +2,7 @@
 //! the table of frames.
 
 use crate::bodies::{CLONE, PLAYER};
+use crate::clash::{Clash, WeaponState};
 use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
 use crate::rack::Take;
@@ -106,6 +107,25 @@ pub fn struck(s: &Struck) -> String {
         out.push_str(&format!(" {id}"));
     }
     out
+}
+
+/// The `clash` text frame, to a strike's sender before its `struck`:
+/// `<attacker> <defender> <outcome T|S|B> <at_pm> <left_pm> <dx> <dy>
+/// <dz>`: through, stopped or both; the meeting's place in the path's
+/// time, per mille; the thousandths of the attacker's momentum left (0
+/// unless through); the attacker's travel there, a unit vector × 1000.
+pub fn clash(c: &Clash) -> String {
+    format!(
+        "clash\n{} {} {} {} {} {} {} {}",
+        c.attacker,
+        c.defender,
+        c.outcome.letter(),
+        c.at_pm,
+        c.left_pm,
+        c.dir[0],
+        c.dir[1],
+        c.dir[2]
+    )
 }
 
 /// The `caps` text frame: one `<body> <part_works bits> <caps bits>\n`
@@ -359,21 +379,34 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
 const STRIKE_HEAD: usize = 8;
 /// The most words one target can take: body, tag, a pose.
 const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
+/// The most words the weapons tail can take: `w`, `m`, and `m` entries of
+/// at most four words (`<body> S <attack> <charge_pm>`).
+const MAX_TAIL_WORDS: usize = 2 + 4 * MAX_TARGETS;
 /// The most words a `strike` line can have.
 const MAX_STRIKE_WORDS: usize =
-    STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS;
-/// The longest a `strike` line can be: the three names, and every other
-/// word an `i32` (at most 11 characters) with a separator.
-const MAX_STRIKE_BYTES: usize = 3 * (MAX_NAME + 1) + (MAX_STRIKE_WORDS - 3) * 12;
+    STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS + MAX_TAIL_WORDS;
+/// The most names a `strike` line can hold: weapon, attack, variant, and
+/// an attack per weapons tail entry.
+const MAX_STRIKE_NAMES: usize = 3 + MAX_TARGETS;
+/// The longest a `strike` line can be: the names, and every other word an
+/// `i32` (at most 11 characters) with a separator.
+const MAX_STRIKE_BYTES: usize =
+    MAX_STRIKE_NAMES * (MAX_NAME + 1) + (MAX_STRIKE_WORDS - MAX_STRIKE_NAMES) * 12;
 
 /// `strike <attacker> <weapon> <attack> <variant> <speed_mm_s> <charge_pm>
 /// <span_ms> <n> <6n sample ints> <k>` then k targets, each `<body> A
 /// <POSE_INTS pose ints>` (an articulated body) or `<body> R <7 transform
-/// ints>` (a piece: position mm, quaternion × 10000, not zero). Bounded
-/// before anything is allocated from the line: its length, its word count,
-/// then `n`, then `k` (1..=`MAX_TARGETS`). The charge is any `i32` here;
-/// `strike::apply` clamps it. The span is clamped into 1..=`MAX_SPAN_MS`.
-/// A line in an older format does not add up and is refused.
+/// ints>` (a piece: position mm, quaternion × 10000, not zero), and then
+/// optionally the weapons tail: `w <m>` and `m` (0..=`MAX_TARGETS`)
+/// entries, each `<body> C` (its weapon carried) or `<body> S <attack>
+/// <charge_pm>` (swinging that attack, charged that much; any `i32` here,
+/// `strike::apply` clamps it). Without the tail every struck weapon is
+/// carried. Whether a named body is a posed target is `strike::apply`'s
+/// to say. Bounded before anything is allocated from the line: its
+/// length, its word count, then `n`, then `k` (1..=`MAX_TARGETS`), then
+/// `m`. The charge is any `i32` here; `strike::apply` clamps it. The span
+/// is clamped into 1..=`MAX_SPAN_MS`. A line in an older format does not
+/// add up and is refused.
 fn parse_strike(line: &str) -> Result<Request, String> {
     if line.len() > MAX_STRIKE_BYTES {
         return Err(format!(
@@ -458,6 +491,33 @@ fn parse_strike(line: &str) -> Result<Request, String> {
         targets.push(Target { body, at });
         rest = &tail[count..];
     }
+    let mut weapons = Vec::new();
+    if let ["w", m, tail @ ..] = rest {
+        let m: usize = num(m, "weapon count")?;
+        if m > MAX_TARGETS {
+            return Err(format!("a strike names 0..={MAX_TARGETS} weapons, not {m}"));
+        }
+        rest = tail;
+        for _ in 0..m {
+            match rest {
+                [body, "C", tail @ ..] => {
+                    weapons.push((num(body, "weapon body")?, WeaponState::Carried));
+                    rest = tail;
+                }
+                [body, "S", attack, charge, tail @ ..] => {
+                    weapons.push((
+                        num(body, "weapon body")?,
+                        WeaponState::Swinging {
+                            attack: name(attack)?,
+                            charge_pm: num(charge, "weapon charge")?,
+                        },
+                    ));
+                    rest = tail;
+                }
+                _ => return Err(format!("{m} weapons do not fit the line")),
+            }
+        }
+    }
     if !rest.is_empty() {
         return Err(format!("{} words after the last target", rest.len()));
     }
@@ -471,6 +531,7 @@ fn parse_strike(line: &str) -> Result<Request, String> {
         span_ms: num::<i32>(words[7], "span")?.clamp(1, MAX_SPAN_MS),
         path,
         targets,
+        weapons,
     })
 }
 
@@ -636,6 +697,7 @@ mod tests {
             momentum: 150,
             absorbed: 140,
             pieces: vec![],
+            clash: None,
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 0");
         let s = Struck {
@@ -721,6 +783,7 @@ mod tests {
                 body: 2,
                 at: Placement::Posed(the_pose()),
             }],
+            weapons: vec![],
         };
         assert_eq!(*req, want);
         // extra whitespace is fine, and so is the most samples
@@ -778,6 +841,139 @@ mod tests {
             panic!()
         };
         assert_eq!(req.targets.len(), MAX_TARGETS);
+    }
+
+    /// The weapons tail: `w <m>` and m entries, carried (`C`) or swinging
+    /// (`S <attack> <charge_pm>`), in the order sent.
+    #[test]
+    fn parses_a_strike_tail() {
+        let targets = format!("2 2 A {} 3 A {}", words(&pose_ints()), words(&pose_ints()));
+        let tailed = format!(
+            "{} w 2 2 S heavy-2h 750 3 C",
+            line(HEAD, "2", &two(), &targets)
+        );
+        let ClientMsg::Strike(req) = parse(&tailed).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            req.weapons,
+            vec![
+                (
+                    2,
+                    WeaponState::Swinging {
+                        attack: "heavy-2h".into(),
+                        charge_pm: 750
+                    }
+                ),
+                (3, WeaponState::Carried),
+            ]
+        );
+        // the charge is read as sent (apply clamps it); `w 0` is no tail
+        let ok = |tail: &str| {
+            parse(&format!(
+                "{} {tail}",
+                line(HEAD, "2", &two(), &clone_target())
+            ))
+        };
+        let Ok(ClientMsg::Strike(req)) = ok("w 1 2 S light -5") else {
+            panic!()
+        };
+        assert_eq!(
+            req.weapons,
+            vec![(
+                2,
+                WeaponState::Swinging {
+                    attack: "light".into(),
+                    charge_pm: -5
+                }
+            )]
+        );
+        let Ok(ClientMsg::Strike(req)) = ok("w 0") else {
+            panic!()
+        };
+        assert_eq!(req.weapons, vec![]);
+        // the most: eight posed bodies, the most samples, eight swinging
+        // weapons with the longest names
+        let eight: Vec<String> = (2..10)
+            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .collect();
+        let swings: Vec<String> = (2..10)
+            .map(|b| format!("{b} S {} -2147483648", "a".repeat(MAX_NAME)))
+            .collect();
+        let most = format!(
+            "{} w 8 {}",
+            line(
+                HEAD,
+                "64",
+                &vec![[-99999; 6]; MAX_SAMPLES],
+                &format!("8 {}", eight.join(" "))
+            ),
+            swings.join(" ")
+        );
+        assert!(most.len() <= MAX_STRIKE_BYTES);
+        let ClientMsg::Strike(req) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(req.weapons.len(), MAX_TARGETS);
+        // malformed tails are refused
+        for bad in [
+            "w",
+            "w 1",
+            "w 2 2 C",
+            "w 1 2 X",
+            "w 1 2 S light",
+            "w 1 2 S li/ght 0",
+            "w 1 2 S light full",
+            "w 1 x C",
+            "w 9 2 C 3 C 4 C 5 C 6 C 7 C 8 C 9 C 10 C",
+            "w -1",
+            "w 1 2 C 9",
+            "x 1 2 C",
+        ] {
+            let err = ok(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+    }
+
+    /// A line with no tail parses exactly as before: every weapon carried.
+    #[test]
+    fn a_line_without_a_tail_parses_as_before() {
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        let ClientMsg::Strike(req) = parse(&plain).unwrap() else {
+            panic!()
+        };
+        assert_eq!(req.weapons, vec![]);
+        let ClientMsg::Strike(empty) = parse(&format!("{plain} w 0")).unwrap() else {
+            panic!()
+        };
+        assert_eq!(req, empty);
+    }
+
+    #[test]
+    fn writes_a_clash_frame() {
+        use crate::clash::Outcome;
+        let c = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: Outcome::Through { left_pm: 640 },
+            at_pm: 412,
+            left_pm: 640,
+            dir: [0, -6, 1000],
+        };
+        assert_eq!(clash(&c), "clash\n1 2 T 412 640 0 -6 1000");
+        let c = Clash {
+            attacker: 2,
+            defender: 1,
+            outcome: Outcome::Stopped,
+            left_pm: 0,
+            ..c
+        };
+        assert_eq!(clash(&c), "clash\n2 1 S 412 0 0 -6 1000");
+        let c = Clash {
+            outcome: Outcome::Both,
+            ..c
+        };
+        assert_eq!(clash(&c), "clash\n2 1 B 412 0 0 -6 1000");
     }
 
     /// The span is the time the samples cover, held to 1..=2000 ms.

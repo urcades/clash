@@ -907,7 +907,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 75);
+    assert_eq!(s.tuning.len() - 1, 80);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1270,6 +1270,58 @@ fn strike_round_trip() {
         "{other:?}"
     );
     assert!(b.quiet());
+}
+
+/// A light sweep into the clone's carried sword (held out in front of it
+/// at rest, crossing height 1000 mm at z ≈ −2068) and on into its right
+/// forearm: the sender hears `clash` (through) before `struck`, and no
+/// one else hears either.
+#[test]
+fn a_clash_is_reported_before_struck() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let (mut a, mut b) = (Client::connect(addr), Client::connect(addr));
+    initial(&mut a);
+    initial(&mut b);
+    let n = 33;
+    let mut words = vec![
+        "strike 1 broadsword light slash 0 0 200".to_string(),
+        n.to_string(),
+    ];
+    for i in 0..n {
+        let z = -2600 + 1300 * i / (n - 1);
+        for v in [420, 1000, z, 190, 1000, z] {
+            words.push(v.to_string());
+        }
+    }
+    words.push(clone_target());
+    a.send(&words.join(" "));
+    let mut texts = Vec::new();
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            texts.push(t.clone());
+        }
+        texts.iter().any(|t| t.starts_with("struck\n"))
+    });
+    let at = |kind: &str| texts.iter().position(|t| t.starts_with(kind));
+    let (clash, struck) = (
+        at("clash\n").expect("a clash frame"),
+        at("struck\n").unwrap(),
+    );
+    assert!(clash < struck, "{texts:?}");
+    let fields: Vec<&str> = texts[clash]["clash\n".len()..].split(' ').collect();
+    assert_eq!(fields.len(), 8, "{fields:?}");
+    assert_eq!(&fields[..3], ["1", "2", "T"], "{fields:?}");
+    let left: i64 = fields[4].parse().unwrap();
+    assert!((1..1000).contains(&left), "{fields:?}");
+    assert_eq!(&fields[5..], ["0", "0", "1000"], "{fields:?}");
+    let other = frames_until(&mut b, |f| is_changes_for(f, 2));
+    assert!(
+        !other.iter().any(
+            |f| matches!(f, Frame::Text(t) if t.starts_with("clash") || t.starts_with("struck"))
+        ),
+        "{other:?}"
+    );
 }
 
 /// With its sword put away the player holds nothing, and a bare light

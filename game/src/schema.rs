@@ -372,6 +372,11 @@ pub struct Arena {
     /// strike that took its life (never rewritten); cleared with the body
     /// (`bodies::remove_body`, so by `reset`).
     pub deaths: Table<BodyId, Death>,
+    /// A body whose swing a clash stopped or knocked aside -> until when
+    /// (server `now_ms`) its own strikes are refused (`strike: clashed`):
+    /// the meeting plus its attack's recovery. An expired row is simply
+    /// no clash; cleared by `reset`.
+    pub clashes: Table<BodyId, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -664,13 +669,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 11;
+pub const SCHEMA_VERSION: u64 = 12;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 36;
+pub const FORMAT_VERSION: u64 = 37;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

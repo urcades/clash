@@ -57,12 +57,15 @@ pub struct Held<'a> {
     pub grip: u8,
 }
 
-/// [`Held`] owning its weapon row, as [`held_by`] reads it.
+/// [`Held`] owning its weapon row, as [`held_by`] reads it, with the
+/// item's weapon name (`name`, the key of its attacks; the shape row may
+/// be another).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Holding {
     pub hand: Hand,
     pub weapon: Weapon,
     pub grip: u8,
+    pub name: String,
 }
 
 impl Holding {
@@ -137,6 +140,7 @@ pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>>
                 hand: Hand::of(hand),
                 weapon,
                 grip: 1,
+                name: row.weapon.clone(),
             });
             continue;
         }
@@ -160,6 +164,7 @@ pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>>
             },
             weapon,
             grip,
+            name: row.weapon.clone(),
         });
     }
     Ok(out)

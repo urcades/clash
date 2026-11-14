@@ -630,6 +630,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         }
         tx.paint_arena.clear()?;
         tx.stance.clear()?;
+        tx.clashes.clear()?;
         seed_holds(tx)
     })
 }

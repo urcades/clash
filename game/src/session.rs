@@ -529,6 +529,11 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
             Ok(ClientMsg::Strike(req)) => {
                 strike::apply(&db, &req, now_ms(), rolls.next_pm()).map(|s| {
+                    // the clash first: the browser halts and gives before
+                    // it reads what the blade did
+                    if let Some(c) = &s.clash {
+                        out.text(&wire::clash(c));
+                    }
                     out.text(&wire::struck(&s));
                 })
             }

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use fold3::schema::Db;
 
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
+use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
     Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, ItemId, Kind,
@@ -15,7 +16,7 @@ use crate::schema::{
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
-use crate::{bodies, breaks, caps, paint, rig, tuning, wounds};
+use crate::{bodies, breaks, caps, paint, rig, tuning, wield, wounds};
 
 /// The six face neighbours of a cell, as steps.
 const FACE_STEPS: [(i16, i16, i16); 6] = [
@@ -226,9 +227,10 @@ impl Effect {
 /// What a blade did, in the order it met the voxels. `momentum` is the
 /// starting momentum and `left` what remained at the end (truncated to
 /// whole units, never negative), `left_pm` the same in thousandths;
-/// `stopped_pm` is −1 when the edge was never stopped, else where along the
-/// path it stopped, per mille of path time; `met` counts the voxels the
-/// blade met before its momentum fell below the floor.
+/// `stopped_pm` is −1 when the blade was never stopped, else where along
+/// the path it stopped, per mille of path time (an edge in flesh, or any
+/// weapon at another weapon in a clash, [`resolve_halted`]); `met` counts
+/// the voxels the blade met before its momentum fell below the floor.
 ///
 /// `per_body` has one entry per body the blade met (a voxel handled while
 /// momentum ≥ floor), in the order it first met them: the body, the
@@ -349,8 +351,10 @@ pub type Group<'a> = (&'a [Placed], &'a Bones);
 ///     Otherwise momentum is multiplied by `0.15 × (1000 − absorb_pm) /
 ///     1000`.
 /// - `stopped_pm` is where in the path's time the edge stopped, per mille
-///   (0..=1000), or −1 if it was never stopped (always −1 for a blunt
-///   weapon). The samples are evenly spaced in time, so an instant `j` of
+///   (0..=1000), or −1 if it was never stopped (here always −1 for a blunt
+///   weapon: flesh never stops one; a clash with another weapon can stop
+///   any weapon, blunt too, see [`resolve_halted`] and [`apply`]). The
+///   samples are evenly spaced in time, so an instant `j` of
 ///   the `n` checked in sample interval `k` (counting from 0) is at
 ///   `(k + j / n) / (samples − 1)`, truncated to a whole per mille.
 #[allow(clippy::too_many_arguments)]
@@ -426,9 +430,22 @@ pub fn resolve_bodies(
     charge_pm: i32,
     knobs: &Knobs,
 ) -> Outcome {
-    debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
-    debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
-    debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
+    resolve_halted(
+        groups, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs, None,
+    )
+    .0
+}
+
+/// The starting momentum of a blow, thousandths, as [`resolve`] states it
+/// (not yet held to 0: a negative base can make it negative).
+pub(crate) fn start_momentum(
+    weapon: &Weapon,
+    attack: &Attack,
+    speed_mm_s: i32,
+    roll_pm: i32,
+    charge_pm: i32,
+    knobs: &Knobs,
+) -> i64 {
     // momentum is carried in thousandths; the attacker's speed adds the
     // weapon's share of `speed_gain` (`speed_pm`, 1000 for the sword)
     let swung = i64::from(attack.base_momentum) * i64::from(roll_pm)
@@ -440,7 +457,48 @@ pub fn resolve_bodies(
     // here or in the arithmetic on it below
     let gain = 1_000_000 + i128::from(knobs.charge_gain) * i128::from(charge_pm);
     let most = i128::from(i32::MAX) * 1000 + 999;
-    let start = (i128::from(swung) * gain / 1_000_000).clamp(-most, most) as i64;
+    (i128::from(swung) * gain / 1_000_000).clamp(-most, most) as i64
+}
+
+/// Where a clash cuts a blow's path ([`resolve_halted`]): at carving
+/// instant `instant` (the first at or after the meeting, see
+/// [`crate::clash::Meeting`]), `at_pm` per mille of the path's time; the
+/// blow goes on with `left_pm` thousandths of its momentum, or (`None`)
+/// stops there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Halt {
+    pub instant: usize,
+    pub at_pm: i32,
+    pub left_pm: Option<i64>,
+}
+
+/// [`resolve_bodies`], cut by a clash at `halt`. Voxels met before the
+/// halt's instant are carved exactly as without it. At the halt, every open
+/// blunt layer is settled; then, if the blade still moves there (its edge
+/// not stopped in flesh before it, its momentum not under the floor), the
+/// halt is reached: a blow that goes on carves the rest at its momentum ×
+/// `left_pm` / 1000, one that stops ends there with `stopped_pm` at the
+/// halt's `at_pm` (for a blunt weapon too) and touches nothing after. The
+/// flag says whether the halt was reached; when it was not, the outcome is
+/// only good to throw away (the clash never happened: resolve without it).
+/// With no halt it is [`resolve_bodies`] and the flag is false.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_halted(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    attack: &Attack,
+    materials: &dyn Fn(Tissue) -> Material,
+    speed_mm_s: i32,
+    roll_pm: i32,
+    charge_pm: i32,
+    knobs: &Knobs,
+    halt: Option<Halt>,
+) -> (Outcome, bool) {
+    debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
+    debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
+    debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
+    let start = start_momentum(weapon, attack, speed_mm_s, roll_pm, charge_pm, knobs);
     let mut outcome = Outcome {
         effects: Vec::new(),
         contacts: Vec::new(),
@@ -457,7 +515,7 @@ pub fn resolve_bodies(
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
-        return outcome;
+        return (outcome, false);
     }
 
     let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos);
@@ -474,6 +532,9 @@ pub fn resolve_bodies(
     }
     let mut m = start;
     let mut stopped = false;
+    // a clash's halt: passed yet, reached (see `resolve_halted`), and
+    // whether the floor ended the blow before it
+    let (mut halted, mut reached, mut floored) = (false, false, false);
     // spikes: each group's voxels by key (only for a spiked weapon), the
     // voxels spikes removed ahead of the met order, and per zone the
     // skin cells where a spike went in
@@ -544,6 +605,28 @@ pub fn resolve_bodies(
         dent,
     } in met
     {
+        if let Some(h) = halt
+            && !halted
+            && instant >= h.instant
+        {
+            halted = true;
+            for open in layers.iter_mut() {
+                if let Some(l) = open.take() {
+                    settle(&mut m, &l);
+                    outcome.per_body[l.at].1 = m.max(0);
+                }
+            }
+            reached = !stopped && m >= knobs.floor;
+            match h.left_pm {
+                Some(left) if reached => m = m * left / 1000,
+                _ => {
+                    if reached {
+                        outcome.stopped_pm = h.at_pm;
+                    }
+                    break;
+                }
+            }
+        }
         let step = instants[instant].step;
         // a non-blunt voxel closes every layer; a blunt one, its body's
         // layer of another step
@@ -559,6 +642,7 @@ pub fn resolve_bodies(
         // the floor stops the blow between layers (a voxel of an open
         // layer is decided by what entered it)
         if layers[g].is_none() && m < knobs.floor {
+            floored = true;
             break;
         }
         // a voxel a spike already took is not met again (it was counted
@@ -821,10 +905,22 @@ pub fn resolve_bodies(
         settle(&mut m, &l);
         outcome.per_body[l.at].1 = m.max(0);
     }
+    // a halt after the last voxel met
+    if let Some(h) = halt
+        && !halted
+    {
+        reached = !floored && !stopped && m >= knobs.floor;
+        if reached {
+            match h.left_pm {
+                Some(left) => m = m * left / 1000,
+                None => outcome.stopped_pm = h.at_pm,
+            }
+        }
+    }
     let left = m.max(0);
     outcome.left = units(left);
     outcome.left_pm = left;
-    outcome
+    (outcome, reached)
 }
 
 /// Thousandths to whole units, saturating.
@@ -871,6 +967,13 @@ struct Instant {
     time_pm: i32,
     step: usize,
     interval: usize,
+}
+
+/// How many instants the carving checks between two consecutive samples
+/// whose farther-moving blade end travels `travel` mm: one per half voxel,
+/// at least 1 and at most `MAX_SUBSTEPS` (see [`resolve`]).
+pub(crate) fn substeps(travel: f64) -> usize {
+    ((travel / (f64::from(VOXEL_MM) / 2.0)).ceil() as usize).clamp(1, MAX_SUBSTEPS)
 }
 
 /// `strike.thrust_cos`'s default, for tests that meet without knobs.
@@ -967,7 +1070,7 @@ fn meetings_in(
     for (k, w) in path.windows(2).enumerate() {
         let (a0, a1, b0, b1) = (v(w[0].base), v(w[1].base), v(w[0].tip), v(w[1].tip));
         let travel = distance2(a0, a1, a1).max(distance2(b0, b1, b1)).sqrt();
-        let n = ((travel / (f64::from(VOXEL_MM) / 2.0)).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let n = substeps(travel);
         for j in 1..=n {
             let t = j as f64 / n as f64;
             let lerp = |p: V3, q: V3| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * t);
@@ -1272,6 +1375,9 @@ pub struct Request {
     pub path: Vec<Sample>,
     /// 1..=`MAX_TARGETS` bodies, each named once.
     pub targets: Vec<Target>,
+    /// What some posed targets' weapons are doing (the line's tail), each
+    /// body named once; a target not named here carries its weapon.
+    pub weapons: Vec<(BodyId, WeaponState)>,
 }
 
 /// A body a strike may cross, and where it is.
@@ -1298,7 +1404,9 @@ pub const MAX_SPAN_MS: i32 = 2000;
 /// What [`apply`] did. `id` is the raw id of the `strikes` row; `removed`
 /// counts every voxel gone, the blade's and the crumbs a cut left loose;
 /// `momentum` is the starting momentum and `absorbed` how much of it the
-/// bodies took; `pieces` the bodies it cut loose, in id order.
+/// bodies took (and, through a weapon, the weapon); `pieces` the bodies it
+/// cut loose, in id order; `clash` the struck weapon the blade met, if it
+/// met one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Struck {
     pub id: u64,
@@ -1308,6 +1416,7 @@ pub struct Struck {
     pub momentum: i32,
     pub absorbed: i32,
     pub pieces: Vec<BodyId>,
+    pub clash: Option<Clash>,
 }
 
 /// The farthest a blade end may be from the world origin, in mm.
@@ -1387,6 +1496,22 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// again ([`ready_at`]) over `charge_ms`; a first strike may claim all of
 /// it, and one after a strike from the future none. Over-claims are
 /// clamped, not refused.
+///
+/// Weapons clash ([`crate::clash`]): every posed target's held weapons are
+/// placed from its pose ([`wield::solids`]) and the first one the blade
+/// meets along the path is met. What it brings ([`clash::brings`]: its
+/// state from `weapons`, carried unless named swinging an attack its
+/// weapon has) is put against the blow's starting momentum
+/// ([`clash::resolve`]); the carving is then cut at the meeting
+/// ([`resolve_halted`]): flesh before it as without a weapon, the rest at
+/// what the blow kept, or nothing after a stop. A blade stopped in flesh
+/// (or under the floor) before the meeting never gets there: no clash. A
+/// near-even meeting, and a swing the blow went through, give the struck
+/// body a `clashes` row until the meeting plus that attack's recovery (a
+/// carried weapon's: its light attack's); until then its own strikes are
+/// refused `clashed`, before any other check but the attacker's own. The
+/// attacker's expired row goes when it strikes. `weapons` naming a body
+/// that is not a posed target, or naming one twice, is refused.
 pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result<Struck, String> {
     check(req)?;
     let roll_pm = roll_pm.clamp(850, 1150);
@@ -1398,8 +1523,17 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         if r.pieces.get(&req.attacker)?.is_some() {
             return refuse(format!("body {} is loose and cannot strike", req.attacker));
         }
+        // a swing a clash stopped does not land
+        if r.clashes
+            .get(&req.attacker)?
+            .is_some_and(|until| now_ms < until)
+        {
+            return refuse("clashed".into());
+        }
         // each target's voxels and bones, and how a piece cut from it starts
         let mut placed_bodies: Vec<(BodyId, Vec<Placed>, Bones, Origin)> = Vec::new();
+        // each articulated target's clamped pose, to place what it holds
+        let mut posed: Vec<(BodyId, Pose)> = Vec::new();
         for t in &req.targets {
             let piece = r.pieces.get(&t.body)?;
             if piece.as_ref().is_some_and(|p| p.kind == Kind::Item) {
@@ -1411,6 +1545,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                         return refuse(format!("there is no body {}", t.body));
                     }
                     let pose = pose.clamped();
+                    posed.push((t.body, pose));
                     placed_bodies.push((
                         t.body,
                         pose::place(&r, t.body, &pose)?,
@@ -1511,17 +1646,96 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             .iter()
             .map(|(_, placed, bones, _)| (placed.as_slice(), bones))
             .collect();
-        let outcome = resolve_bodies(
-            &groups,
-            &req.path,
-            &weapon,
-            &attack,
-            &|t| materials[&t].clone(),
-            req.speed_mm_s,
-            roll_pm,
-            charge_pm,
-            &knobs,
-        );
+        let carve = |halt: Option<Halt>| {
+            resolve_halted(
+                &groups,
+                &req.path,
+                &weapon,
+                &attack,
+                &|t| materials[&t].clone(),
+                req.speed_mm_s,
+                roll_pm,
+                charge_pm,
+                &knobs,
+                halt,
+            )
+        };
+        // the first struck weapon the blade meets, and the clash there:
+        // what it did, and the defender's `clashes` deadline if it gets one
+        let met = first_weapon_met(tx, req, &posed, &weapon)?;
+        let (outcome, clash) = match met {
+            None => (carve(None).0, None),
+            Some((defender, holding, hands, m)) => {
+                let ck = clash::Knobs::read(&r)?;
+                let blow =
+                    start_momentum(&weapon, &attack, req.speed_mm_s, roll_pm, charge_pm, &knobs);
+                let row = |name: &str| r.attacks.get(&(holding.name.clone(), name.to_string()));
+                let light = row("light")?.unwrap_or(Attack {
+                    base_momentum: 0,
+                    windup_ms: 0,
+                    active_ms: 0,
+                    recover_ms: 0,
+                });
+                // a swing the line names; an attack the weapon lacks counts
+                // as carried
+                let swing = match req.weapons.iter().find(|(b, _)| *b == defender) {
+                    Some((_, WeaponState::Swinging { attack, charge_pm })) => {
+                        row(attack)?.map(|a| (a, *charge_pm))
+                    }
+                    _ => None,
+                };
+                let state = match &swing {
+                    Some((attack, charge_pm)) => State::Swinging {
+                        attack,
+                        charge_pm: *charge_pm,
+                    },
+                    None => State::Carried,
+                };
+                let brought = clash::brings(state, &light, hands, m.along_pm, &ck);
+                let result = clash::resolve(blow.max(0), brought, &ck);
+                let left_pm = match result {
+                    clash::Outcome::Through { left_pm } => Some(left_pm),
+                    _ => None,
+                };
+                let (outcome, reached) = carve(Some(Halt {
+                    instant: m.instant,
+                    at_pm: m.sample_pm,
+                    left_pm,
+                }));
+                if reached {
+                    // a swing stopped or knocked aside, and a weapon in a
+                    // near-even meeting, go to recovery from the meeting
+                    let records = match result {
+                        clash::Outcome::Both => true,
+                        clash::Outcome::Through { .. } => swing.is_some(),
+                        clash::Outcome::Stopped => false,
+                    };
+                    let until = records.then(|| {
+                        let recover = swing
+                            .as_ref()
+                            .map_or(light.recover_ms, |(a, _)| a.recover_ms);
+                        let into_path = u64::from(m.sample_pm.max(0).unsigned_abs())
+                            * u64::from(req.span_ms.max(1).unsigned_abs())
+                            / 1000;
+                        now_ms
+                            .saturating_add(into_path)
+                            .saturating_add(u64::from(recover.max(0).unsigned_abs()))
+                    });
+                    let clash = Clash {
+                        attacker: req.attacker,
+                        defender,
+                        outcome: result,
+                        at_pm: m.sample_pm,
+                        left_pm: left_pm.unwrap_or(0),
+                        dir: m.dir,
+                    };
+                    (outcome, Some((clash, until)))
+                } else {
+                    // the blade never got there: no clash
+                    (carve(None).0, None)
+                }
+            }
+        };
         let effects: HashMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
         let rows: HashMap<&VoxelKey, &VoxelRow> = placed_bodies
@@ -1779,6 +1993,15 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             // the clock as it is: after a step back the cadence runs from here
             at_ms: now_ms,
         })?;
+        // the attacker's own clash has run out (it struck); the defender's
+        // swing a clash stopped waits out its recovery
+        if tx.read().clashes.get(&req.attacker)?.is_some() {
+            tx.clashes.remove(&req.attacker)?;
+        }
+        if let Some((c, Some(until))) = &clash {
+            let had = tx.read().clashes.get(&c.defender)?.unwrap_or(0);
+            tx.clashes.upsert(c.defender, had.max(*until))?;
+        }
         Ok(Struck {
             id: id.raw(),
             removed,
@@ -1787,12 +2010,48 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             momentum: outcome.momentum,
             absorbed: outcome.momentum.saturating_sub(outcome.left).max(0),
             pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
+            clash: clash.map(|(c, _)| c),
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     })
+}
+
+/// The first weapon held by a posed target that the blade meets along the
+/// path (the earliest meeting; between equals, the target named first,
+/// then its left hand): the body, what it holds there, how many hands
+/// hold it, and the meeting. The blade's zones are `weapon`'s (the shape
+/// it strikes with).
+fn first_weapon_met(
+    tx: &ArenaWrite<'_>,
+    req: &Request,
+    posed: &[(BodyId, Pose)],
+    weapon: &Weapon,
+) -> fold3::Result<Option<(BodyId, wield::Holding, u8, clash::Meeting)>> {
+    let blade: Vec<(i32, i32, i32)> = weapon
+        .zones
+        .iter()
+        .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
+        .collect();
+    let mut first: Option<(BodyId, wield::Holding, u8, clash::Meeting)> = None;
+    for (body, pose) in posed {
+        let holding = wield::held_by(tx, *body)?;
+        let held: Vec<wield::Held<'_>> = holding.iter().map(wield::Holding::held).collect();
+        for (h, solid) in holding.iter().zip(wield::solids(pose, &held)) {
+            let Some(m) = clash::meeting(&req.path, &blade, &solid) else {
+                continue;
+            };
+            let earlier = first
+                .as_ref()
+                .is_none_or(|f| (m.instant, m.sample_pm) < (f.3.instant, f.3.sample_pm));
+            if earlier {
+                first = Some((*body, h.clone(), solid.hands, m));
+            }
+        }
+    }
+    Ok(first)
 }
 
 /// What a strike knows when it records the bodies it killed.
@@ -2630,6 +2889,25 @@ fn check(req: &Request) -> Result<(), String> {
     for name in [&req.weapon, &req.attack, &req.variant] {
         if !valid_name(name) {
             return Err(format!("{:?} is not a valid name", clip(name)));
+        }
+    }
+    for (i, (body, state)) in req.weapons.iter().enumerate() {
+        let posed = req
+            .targets
+            .iter()
+            .any(|t| t.body == *body && matches!(t.at, Placement::Posed(_)));
+        if !posed {
+            return Err(format!(
+                "body {body}'s weapon is named but it is not a posed target"
+            ));
+        }
+        if req.weapons[..i].iter().any(|(b, _)| b == body) {
+            return Err(format!("body {body}'s weapon is named twice"));
+        }
+        if let WeaponState::Swinging { attack, .. } = state
+            && !valid_name(attack)
+        {
+            return Err(format!("{:?} is not a valid name", clip(attack)));
         }
     }
     if !(2..=MAX_SAMPLES).contains(&req.path.len()) {
@@ -6742,6 +7020,7 @@ mod apply_tests {
             span_ms: 400,
             path,
             targets: vec![posed(CLONE, clone_pose())],
+            weapons: Vec::new(),
         }
     }
 
@@ -10015,6 +10294,7 @@ mod apply_tests {
             span_ms,
             path,
             targets: vec![posed(CLONE, *pose)],
+            weapons: Vec::new(),
         }
     }
 
@@ -10056,6 +10336,7 @@ mod apply_tests {
             span_ms,
             path,
             targets: vec![posed(CLONE, *pose)],
+            weapons: Vec::new(),
         }
     }
 
@@ -13307,6 +13588,7 @@ mod apply_tests {
                 span_ms: 100,
                 path,
                 targets: vec![posed(CLONE, pose)],
+                weapons: Vec::new(),
             };
             let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{attack}: {e}"));
             (s, taken_from(&before, &db, UPPER_LEFT_ARM))
@@ -15266,5 +15548,518 @@ mod apply_tests {
         assert_eq!(deaths(&db).len(), 1);
         bodies::reset(&db).unwrap();
         assert_eq!(deaths(&db), vec![]);
+    }
+
+    // --- weapons clash (stage 3B-1) ---
+
+    /// The clone's held weapons placed for `pose`, as a strike places them.
+    fn clone_solids(db: &Db<Arena>, pose: &Pose) -> Vec<wield::Solid> {
+        db.write(|tx| {
+            let h = wield::held_by(tx, CLONE)?;
+            let held: Vec<_> = h.iter().map(wield::Holding::held).collect();
+            Ok(wield::solids(pose, &held))
+        })
+        .unwrap()
+    }
+
+    /// The clone lets go of its sword (to rack place 0) and holds `item`
+    /// in its right hand, or nothing.
+    fn clone_holding(db: &Db<Arena>, item: Option<schema::ItemId>) {
+        db.write(|tx| {
+            bodies::move_item(tx, 2, schema::Place::Rack(0))?;
+            if let Some(item) = item {
+                bodies::move_item(
+                    tx,
+                    item,
+                    schema::Place::Held {
+                        body: CLONE,
+                        hand: bodies::RIGHT,
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// A blade lying along x, base at `x_base` and tip at `x_tip`, at
+    /// height `y`, swept along z from `z0` to `z1` in 33 samples.
+    fn along_x(x_base: f32, x_tip: f32, y: f32, z0: f32, z1: f32) -> Vec<Sample> {
+        let n = 33;
+        (0..n)
+            .map(|i| {
+                let z = z0 + (z1 - z0) * i as f32 / (n - 1) as f32;
+                Sample {
+                    base: [x_base, y, z],
+                    tip: [x_tip, y, z],
+                }
+            })
+            .collect()
+    }
+
+    // The clone at rest (`clone_pose`) holds its sword out in front of it
+    // (−z) from its right hand at x 300: base (300, 876, −1606), tip (300,
+    // 1109, −2475), so it crosses height 1000 at z ≈ −2068, in front of
+    // the right forearm (x 200..300, z −1520..−1460 at that height).
+
+    /// From in front of the clone toward it: the clone's sword first, then
+    /// its right forearm (and with `x_tip` low enough, its belly).
+    fn into_the_sword(x_tip: f32) -> Vec<Sample> {
+        along_x(420.0, x_tip, 1000.0, -2600.0, -1300.0)
+    }
+
+    /// From behind the clone forward: its right forearm first, then its
+    /// sword.
+    fn out_through_the_sword() -> Vec<Sample> {
+        along_x(420.0, 190.0, 1000.0, -1300.0, -2600.0)
+    }
+
+    /// The clone swings `attack` charged `charge_pm` (the line's tail).
+    fn swinging(mut req: Request, attack: &str, charge_pm: i32) -> Request {
+        req.weapons = vec![(
+            CLONE,
+            WeaponState::Swinging {
+                attack: attack.into(),
+                charge_pm,
+            },
+        )];
+        req
+    }
+
+    fn clash_row(db: &Db<Arena>, body: BodyId) -> Option<u64> {
+        db.read(|r| r.clashes.get(&body)).unwrap()
+    }
+
+    #[test]
+    fn the_clone_holds_its_sword_where_the_clash_scenes_say() {
+        let s = clone_solids(&arena(), &clone_pose());
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            (s[0].base, s[0].tip),
+            ([300, 876, -1606], [300, 1109, -2475])
+        );
+    }
+
+    /// The same blow (the same-blow test's request) with no tail, with an
+    /// explicit tail saying the clone's weapon is carried, and at a clone
+    /// holding nothing: its path meets no weapon, so the three are one.
+    #[test]
+    fn a_blow_that_meets_no_weapon_is_unchanged() {
+        for attack in ["light", "heavy"] {
+            let blow = |db: &Db<Arena>| {
+                let (_, path) =
+                    row_sweep_on(db, CLONE, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+                Request {
+                    attack: attack.into(),
+                    ..heavy(path)
+                }
+            };
+            let plain = arena();
+            let a = apply(&plain, &blow(&plain), T0, 1000).unwrap();
+            let tailed = arena();
+            let mut req = blow(&tailed);
+            req.weapons = vec![(CLONE, WeaponState::Carried)];
+            let b = apply(&tailed, &req, T0, 1000).unwrap();
+            let bare = arena();
+            clone_holding(&bare, None);
+            let c = apply(&bare, &blow(&bare), T0, 1000).unwrap();
+            assert_eq!(a.clash, None);
+            assert!(a.removed > 0, "{a:?}");
+            // the row ids are each arena's own
+            let same = |s: &Struck| Struck { id: 0, ..s.clone() };
+            assert_eq!(same(&a), same(&b), "{attack}");
+            assert_eq!(same(&a), same(&c), "{attack}");
+            assert_eq!(voxels_of(&plain, CLONE), voxels_of(&tailed, CLONE));
+            assert_eq!(voxels_of(&plain, CLONE), voxels_of(&bare, CLONE));
+        }
+    }
+
+    /// A heavy blow into the clone's sword swung back at it harder is
+    /// stopped there: the forearm behind the sword is untouched, the stop
+    /// is where the weapons met, and the clone's swing goes on (no
+    /// `clashes` row). Unarmed, the same blow cuts.
+    #[test]
+    fn a_stopped_blade_cuts_nothing_past_the_weapon() {
+        let db = arena();
+        let before = voxels_of(&db, CLONE);
+        let req = swinging(heavy(into_the_sword(190.0)), "heavy", 1000);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the sword");
+        assert_eq!((c.attacker, c.defender), (PLAYER, CLONE));
+        assert_eq!(c.outcome, clash::Outcome::Stopped);
+        assert_eq!(c.left_pm, 0);
+        assert_eq!(c.dir, [0, 0, 1000]);
+        assert!((300..=450).contains(&c.at_pm), "{c:?}");
+        assert_eq!((s.removed, s.crushed, s.absorbed), (0, 0, 0));
+        assert_eq!(s.stopped_pm, c.at_pm);
+        assert_eq!(voxels_of(&db, CLONE), before);
+        assert_eq!(clash_row(&db, CLONE), None);
+        let row = state(&db).strikes.pop().unwrap();
+        assert_eq!(row.stopped_pm, c.at_pm);
+
+        let bare = arena();
+        clone_holding(&bare, None);
+        let s = apply(&bare, &req, T0, 1000).unwrap();
+        assert_eq!(s.clash, None);
+        assert!(s.removed > 0, "{s:?}");
+    }
+
+    /// Flesh the blade meets before the weapon is carved as if there were
+    /// no weapon: through the forearm, then stopped at the sword, the
+    /// forearm fares as it does at an unarmed clone.
+    #[test]
+    fn flesh_before_the_weapon_is_cut_at_full_force() {
+        let db = arena();
+        let req = swinging(heavy(out_through_the_sword()), "heavy", 1000);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the sword");
+        assert_eq!(c.outcome, clash::Outcome::Stopped);
+        assert_eq!(c.dir, [0, 0, -1000]);
+        assert_eq!(s.stopped_pm, c.at_pm);
+
+        let bare = arena();
+        clone_holding(&bare, None);
+        let u = apply(&bare, &req, T0, 1000).unwrap();
+        assert_eq!(u.clash, None);
+        assert!(u.removed > 0, "{u:?}");
+        assert_eq!((s.removed, s.crushed), (u.removed, u.crushed));
+        let forearm = |db: &Db<Arena>| -> Vec<(VoxelKey, VoxelRow)> {
+            voxels_of(db, CLONE)
+                .into_iter()
+                .filter(|(k, _)| k.part == LOWER_RIGHT_ARM)
+                .collect()
+        };
+        assert_eq!(forearm(&db), forearm(&bare));
+    }
+
+    /// Through the clone's carried sword and on into its forearm and belly,
+    /// a light blow keeps less than all its momentum and carves less than
+    /// at an unarmed clone, but still carves.
+    #[test]
+    fn a_blade_through_a_carried_sword_arrives_weaker() {
+        let req = light(into_the_sword(-150.0));
+        let db = arena();
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the sword");
+        let clash::Outcome::Through { left_pm } = c.outcome else {
+            panic!("{c:?}")
+        };
+        assert!((1..1000).contains(&left_pm), "{c:?}");
+        assert_eq!(c.left_pm, left_pm);
+        // a carried weapon knocked aside is not a swing stopped
+        assert_eq!(clash_row(&db, CLONE), None);
+
+        let bare = arena();
+        clone_holding(&bare, None);
+        let u = apply(&bare, &req, T0, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        assert!(s.removed < u.removed, "{s:?} against unarmed {u:?}");
+    }
+
+    /// The player's spear, fully charged, thrust into the head of the
+    /// clone's mace as it swings a heavy blow: the thrust is not stopped,
+    /// the mace's swing is (a `clashes` row), and the clone's own strike
+    /// for that swing is refused `clashed`.
+    ///
+    /// Ignored: it cannot hold with the plan's numbers. The charged light
+    /// thrust brings 80 × 2.5 = 200 (the heavy, 90 × 2.5 = 225); the mace's
+    /// uncharged heavy (785) at the middle of its head (leverage about
+    /// 0.56) brings about 443, at its very tip still 392. Reported for the
+    /// controller's ruling (task 2 report).
+    #[test]
+    #[ignore = "the brief's spear-against-mace example loses with the plan's numbers; see the task 2 report"]
+    fn a_spear_thrust_stops_a_mace_swing() {
+        spear_into_a_mace_swing("light", 1000, "heavy");
+    }
+
+    /// The same thrust, the heavy fully charged, into the mace's light
+    /// swing: the mechanism `a_spear_thrust_stops_a_mace_swing` asks for,
+    /// with numbers that hold (225 against about 79).
+    #[test]
+    fn a_spear_thrust_knocks_aside_a_light_mace_swing() {
+        spear_into_a_mace_swing("heavy", 1000, "light");
+    }
+
+    /// The player's spear thrust `attack` charged `charge` into the head of
+    /// the clone's mace swinging `swing` uncharged: the thrust is not
+    /// stopped, the mace's swing is (a `clashes` row), and the clone's own
+    /// strike for that swing is refused `clashed`.
+    fn spear_into_a_mace_swing(attack: &str, charge: i32, swing: &str) {
+        let db = arena();
+        holding(&db, "spear");
+        clone_holding(&db, Some(3));
+        let mace = &clone_solids(&db, &clone_pose())[0];
+        let head = mace_head(mace);
+        let req = swinging(
+            thrust_at(
+                &db,
+                &clone_pose(),
+                head,
+                [-1.0, 0.0, 0.0],
+                "spear",
+                attack,
+                charge,
+                300.0,
+                100.0,
+            ),
+            swing,
+            0,
+        );
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the mace");
+        assert_ne!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        let until = clash_row(&db, CLONE).expect("the mace's swing stopped");
+        assert!(until > T0, "{until}");
+        let blow = Request {
+            attacker: CLONE,
+            weapon: "mace".into(),
+            attack: "heavy".into(),
+            targets: vec![posed(PLAYER, player_pose())],
+            ..heavy(miss().path)
+        };
+        assert_eq!(apply(&db, &blow, T0 + 1, 1000), Err("clashed".to_string()));
+    }
+
+    /// A tail may only speak of a posed target's weapon, once.
+    #[test]
+    fn a_tail_names_only_posed_targets_once() {
+        let db = arena();
+        let mut req = heavy(miss().path);
+        req.weapons = vec![(PLAYER, WeaponState::Carried)];
+        assert!(
+            apply(&db, &req, T0, 1000)
+                .unwrap_err()
+                .contains("not a posed target")
+        );
+        req.weapons = vec![(CLONE, WeaponState::Carried), (CLONE, WeaponState::Carried)];
+        assert!(
+            apply(&db, &req, T0, 1000)
+                .unwrap_err()
+                .contains("named twice")
+        );
+        req.weapons = vec![(CLONE, swing_named("bad name"))];
+        assert!(
+            apply(&db, &req, T0, 1000)
+                .unwrap_err()
+                .contains("not a valid name")
+        );
+        // an attack the clone's weapon lacks counts as carried
+        req.weapons = vec![(CLONE, swing_named("nothing"))];
+        assert!(apply(&db, &req, T0, 1000).is_ok());
+    }
+
+    fn swing_named(attack: &str) -> WeaponState {
+        WeaponState::Swinging {
+            attack: attack.into(),
+            charge_pm: 0,
+        }
+    }
+
+    /// The middle of a mace's head (520..700 mm along it).
+    fn mace_head(mace: &wield::Solid) -> V3 {
+        let (b, t) = (mace.base.map(f64::from), mace.tip.map(f64::from));
+        [0, 1, 2].map(|i| b[i] + (t[i] - b[i]) * 610.0 / 700.0)
+    }
+
+    /// A dagger's light stab into a swinging mace's head is stopped, and
+    /// the mace swings on: no `clashes` row, its strike is not refused.
+    #[test]
+    fn a_dagger_does_not_stop_a_mace() {
+        let db = arena();
+        holding(&db, "dagger");
+        clone_holding(&db, Some(3));
+        let head = mace_head(&clone_solids(&db, &clone_pose())[0]);
+        let req = swinging(
+            thrust_at(
+                &db,
+                &clone_pose(),
+                head,
+                [-1.0, 0.0, 0.0],
+                "dagger",
+                "light",
+                0,
+                300.0,
+                100.0,
+            ),
+            "heavy",
+            0,
+        );
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the mace");
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert_eq!(s.stopped_pm, c.at_pm);
+        assert_eq!(clash_row(&db, CLONE), None);
+        let blow = Request {
+            attacker: CLONE,
+            weapon: "mace".into(),
+            attack: "heavy".into(),
+            targets: vec![posed(PLAYER, player_pose())],
+            ..heavy(miss().path)
+        };
+        let s = apply(&db, &blow, T0 + 1, 1000).unwrap();
+        assert_eq!(s.clash, None);
+    }
+
+    /// A blunt blow is stopped by a stronger weapon as an edge is: it
+    /// ends at the meeting (`stopped_pm` set, though blunt) and crushes
+    /// nothing behind it.
+    #[test]
+    fn blunt_weapons_can_be_stopped() {
+        let db = arena();
+        holding(&db, "mace");
+        let before = voxels_of(&db, CLONE);
+        let req = Request {
+            weapon: "mace".into(),
+            attack: "light".into(),
+            ..swinging(heavy(into_the_sword(190.0)), "heavy", 0)
+        };
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the sword");
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert!(s.stopped_pm >= 0);
+        assert_eq!(s.stopped_pm, c.at_pm);
+        assert_eq!((s.removed, s.crushed), (0, 0));
+        assert_eq!(voxels_of(&db, CLONE), before);
+    }
+
+    /// Near even, both stop: the clone's swing gets a `clashes` row (until
+    /// the meeting plus its heavy's recovery), its strike for it is refused
+    /// `clashed` until then and allowed after; R clears the row.
+    #[test]
+    fn reset_clears_clashes() {
+        let db = arena();
+        // the heavy's 500 against the swung heavy's 500 × 1.375 charged ×
+        // its leverage there (about 0.73): even
+        let req = swinging(heavy(into_the_sword(190.0)), "heavy", 250);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the sword");
+        assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
+        assert_eq!((s.removed, s.crushed), (0, 0));
+        let until = clash_row(&db, CLONE).expect("both stop");
+        let into_path = u64::try_from(c.at_pm).unwrap() * 400 / 1000;
+        assert_eq!(until, T0 + into_path + 480);
+        let blow = clone_strikes(miss().path);
+        assert_eq!(
+            apply(&db, &blow, until - 1, 1000),
+            Err("clashed".to_string())
+        );
+        bodies::reset(&db).unwrap();
+        assert_eq!(clash_row(&db, CLONE), None);
+        assert!(apply(&db, &blow, T0 + 1, 1000).is_ok());
+        // and once the row has run out the body strikes, which clears it
+        let db = arena();
+        apply(&db, &req, T0, 1000).unwrap();
+        assert!(apply(&db, &blow, until, 1000).is_ok());
+        assert_eq!(clash_row(&db, CLONE), None);
+    }
+
+    /// Step 4 of task 3B-1/2, a measurement, not a check: each of the
+    /// player's recorded strike lines (`player-strike-lines.json`, the
+    /// clone carrying its sword as the recording placed it) replayed at a
+    /// fresh arena, the player holding that line's weapon: does the blade
+    /// meet the clone's carried sword, where, with what outcome, and what
+    /// it carves against what it carves at a clone holding nothing
+    /// (`cargo test -p duel how_often -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn how_often_a_normal_cut_clips_the_carried_sword() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/player-strike-lines.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<(String, String)> = text
+            .lines()
+            .filter_map(|l| {
+                let q: Vec<&str> = l.split('"').collect();
+                (q.len() >= 4).then(|| (q[1].to_string(), q[3].to_string()))
+            })
+            .collect();
+        assert_eq!(lines.len(), 14);
+        // the player holds the line's weapon, as the recording had it
+        let arm = |db: &Db<Arena>, key: &str| {
+            let case = key.split('|').next().unwrap();
+            match case {
+                "spear-light" => holding(db, "spear"),
+                "dagger-light" => holding(db, "dagger"),
+                "mace-light-2h" => {
+                    holding(db, "mace");
+                    gripped(db, PLAYER, 3, 2);
+                }
+                "sword-light-left" => holding_item_in(db, PLAYER, 1, bodies::LEFT),
+                "fist-light" => db
+                    .write(|tx| bodies::move_item(tx, 1, schema::Place::Rack(0)))
+                    .unwrap(),
+                _ => {}
+            }
+        };
+        println!(
+            "| line | meets the sword | outcome | meeting at_pm | along_pm | left_pm | blade stopped_pm | removed + crushed | unarmed clone |"
+        );
+        println!("|---|---|---|---|---|---|---|---|---|");
+        let mut met = 0;
+        for (key, line) in &lines {
+            let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+                panic!("{key}")
+            };
+            let db = arena();
+            arm(&db, key);
+            let Placement::Posed(pose) = req.targets[0].at else {
+                panic!()
+            };
+            let pose = pose.clamped();
+            let solid = &clone_solids(&db, &pose)[0];
+            let weapon = db
+                .write(|tx| {
+                    let r = tx.read();
+                    let held = held_item(&r, PLAYER, &req.weapon)?;
+                    let w = r.weapons.get(&req.weapon)?.unwrap();
+                    Ok(match held {
+                        Some(item) if !crate::rack::is_worn(&w) => {
+                            let grip = bodies::grip_of(tx, PLAYER, item)?;
+                            let default = bodies::default_grip(Some(&w));
+                            let shape = crate::arms::grip_shape(&req.weapon, grip, default);
+                            r.weapons.get(&shape)?.unwrap_or(w)
+                        }
+                        _ => w,
+                    })
+                })
+                .unwrap();
+            let blade: Vec<(i32, i32, i32)> = weapon
+                .zones
+                .iter()
+                .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
+                .collect();
+            let meeting = clash::meeting(&req.path, &blade, solid);
+            let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+            let bare = arena();
+            arm(&bare, key);
+            clone_holding(&bare, None);
+            let u = apply(&bare, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+            let (outcome, left) = match s.clash {
+                Some(c) => {
+                    met += 1;
+                    let o = match c.outcome {
+                        clash::Outcome::Through { .. } => "through",
+                        clash::Outcome::Stopped => "stopped",
+                        clash::Outcome::Both => "both stop",
+                    };
+                    (o.to_string(), c.left_pm.to_string())
+                }
+                None => ("-".into(), "-".into()),
+            };
+            let meets = match (&meeting, s.clash) {
+                (Some(_), Some(_)) => "yes",
+                (Some(_), None) => "on its path, not reached",
+                (None, _) => "no",
+            };
+            println!(
+                "| {key} | {meets} | {outcome} | {} | {} | {left} | {} | {} | {} |",
+                meeting.map_or("-".into(), |m| m.sample_pm.to_string()),
+                meeting.map_or("-".into(), |m| m.along_pm.to_string()),
+                s.stopped_pm,
+                s.removed + s.crushed,
+                u.removed + u.crushed,
+            );
+        }
+        println!("{met} of {} lines meet the carried sword", lines.len());
     }
 }
