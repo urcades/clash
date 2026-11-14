@@ -1448,6 +1448,9 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         if !holds_weapon(&r, req.attacker, &req.weapon)? {
             return refuse(format!("not holding {}", req.weapon));
         }
+        if let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon)? {
+            return refuse(why);
+        }
         let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
         };
@@ -2164,12 +2167,13 @@ struct HandFate {
     gone: bool,
 }
 
-/// Hands that let go. For each struck body (not the player's: its hands
-/// cannot be lost yet), each item it holds or wears, once however many
-/// hands carry it:
+/// Hands that let go. For each struck body (the player's as the clone's),
+/// each item it holds or wears, once however many hands carry it:
 ///
-/// - held (one hand, or both for a two-handed weapon): if any hand that
-///   holds it can no longer grasp or went off with a piece made in this
+/// - held (one hand, or both for a two-handed weapon): if the body is not
+///   conscious after the strike (dead or knocked out: it grasps with
+///   neither hand), or any hand that holds it can no longer grasp or went
+///   off with a piece made in this
 ///   strike (`made`; the piece holding most of the hand part holds more of
 ///   it than the body keeps, by `kept`, so a chip off the hand is not the
 ///   hand), it drops: one new item body on the floor
@@ -2194,10 +2198,9 @@ fn release(
     let mut items = Vec::new();
     for t in &req.targets {
         let body = t.body;
-        if body == bodies::PLAYER {
-            continue;
-        }
         let (_, held) = caps::read_in(tx, body)?;
+        // an unconscious body lets go as a dead one does
+        let conscious = held & (1 << caps::CONSCIOUS) != 0;
         // (hand, item) for each hand that holds something, and its fate
         let mut holding: Vec<(u8, ItemId, HandFate)> = Vec::new();
         for (hand, part, grasp) in [
@@ -2221,7 +2224,7 @@ fn release(
             let stays = kept.get(&body).and_then(|k| k.get(part as usize)).copied();
             let carrier = carrier.filter(|&(n, _)| n > stays.unwrap_or(0));
             let fate = HandFate {
-                grasps: held & (1 << grasp) != 0,
+                grasps: conscious && held & (1 << grasp) != 0,
                 carrier: carrier.map(|(_, id)| id),
                 gone: carrier.is_some() || stays == Some(0),
             };
@@ -2281,6 +2284,44 @@ fn release(
         }
     }
     Ok(items)
+}
+
+/// Why `body` (holding an item of `weapon`) cannot strike with it, as
+/// committed in `r`: it is dead, or unconscious, or a hand it needs cannot
+/// grasp. A held weapon needs every hand that holds it; a worn one (the
+/// gloves) needs at least one.
+fn cannot_strike(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    name: &str,
+    weapon: &Weapon,
+) -> fold3::Result<Option<String>> {
+    let (_, held) = caps::read(r, body)?;
+    let has = |cap: u8| held & (1 << cap) != 0;
+    if !has(caps::ALIVE) {
+        return Ok(Some(format!("body {body} is dead")));
+    }
+    if !has(caps::CONSCIOUS) {
+        return Ok(Some(format!("body {body} is unconscious")));
+    }
+    let mut grasps = Vec::new();
+    for (hand, grasp) in [
+        (bodies::LEFT, caps::GRASP_LEFT),
+        (bodies::RIGHT, caps::GRASP_RIGHT),
+    ] {
+        let Some(item) = r.holds.get(&(body, hand))? else {
+            continue;
+        };
+        if r.items.get(&item)?.is_some_and(|i| i.weapon == name) {
+            grasps.push(has(grasp));
+        }
+    }
+    let able = if crate::rack::is_worn(weapon) {
+        grasps.iter().any(|&g| g)
+    } else {
+        grasps.iter().all(|&g| g)
+    };
+    Ok((!able).then(|| format!("body {body} cannot grasp {name}")))
 }
 
 /// Does `body` hold (in either hand) an item of `weapon`, as committed in
@@ -6415,11 +6456,23 @@ mod apply_tests {
         (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2
     }
 
-    /// The row of `part` nearest body height `y_mm`, and a blade lying
-    /// along world x across exactly that row's x extent, swept along z from
-    /// 40 mm in front of it to 40 mm behind. `pose` must not turn the part.
+    /// [`row_sweep_on`] the clone.
     fn row_sweep(db: &Db<Arena>, pose: &Pose, part: PartIx, y_mm: i32) -> (i16, Vec<Sample>) {
-        let placed = db.read(|r| pose::place(r, CLONE, pose)).unwrap();
+        row_sweep_on(db, CLONE, pose, part, y_mm)
+    }
+
+    /// The row of `body`'s `part` nearest body height `y_mm`, and a blade
+    /// lying along world x across exactly that row's x extent, swept along
+    /// z from 40 mm in front of it to 40 mm behind. `pose` must not turn
+    /// the part.
+    fn row_sweep_on(
+        db: &Db<Arena>,
+        body: BodyId,
+        pose: &Pose,
+        part: PartIx,
+        y_mm: i32,
+    ) -> (i16, Vec<Sample>) {
+        let placed = db.read(|r| pose::place(r, body, pose)).unwrap();
         let mine: Vec<&Placed> = placed.iter().filter(|p| p.key.part == part).collect();
         let row_y = mine
             .iter()
@@ -8016,6 +8069,219 @@ mod apply_tests {
         assert!(items(&db).is_empty());
     }
 
+    // -- the player's hands, and who may strike -------------------------------
+
+    /// The player standing at rest at the origin, facing −z like the clone.
+    fn player_pose() -> Pose {
+        Pose::rest([0, 0, 0], 0)
+    }
+
+    /// The clone strikes the player at rest: a heavy broadsword sweep along
+    /// `path`.
+    fn clone_strikes(path: Vec<Sample>) -> Request {
+        Request {
+            attacker: CLONE,
+            targets: vec![posed(PLAYER, player_pose())],
+            ..heavy(path)
+        }
+    }
+
+    /// The clone's brain written directly: `crushed_pm` per mille of its
+    /// voxels crushed by a blunt blow (mark 1), the rest intact.
+    fn crush_clone_brain(db: &Db<Arena>, crushed_pm: usize) {
+        let brain: Vec<(VoxelKey, VoxelRow)> = voxels_of(db, CLONE)
+            .into_iter()
+            .filter(|(_, v)| v.tissue == Tissue::Brain)
+            .collect();
+        assert!(!brain.is_empty());
+        let n = brain.len() * crushed_pm / 1000;
+        db.write(|tx| {
+            for (k, v) in &brain[..n] {
+                tx.voxels.upsert(
+                    k.clone(),
+                    VoxelRow {
+                        state: VoxelState::Crushed,
+                        mark: 1,
+                        ..v.clone()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The clone alive but not conscious: 60 % of its brain blunt-crushed
+    /// (40 % intact: under half, over 27 %; all of it still there).
+    fn knock_out_clone(db: &Db<Arena>) {
+        crush_clone_brain(db, 600);
+        db.read(|r| {
+            let (_, held) = caps::read(r, CLONE).unwrap();
+            assert!(holds(held, caps::ALIVE), "{held:b}");
+            assert!(!holds(held, caps::CONSCIOUS), "{held:b}");
+        });
+    }
+
+    fn player_forearm(db: &Db<Arena>, part: PartIx, hand: PartIx) -> Vec<Sample> {
+        let mid = (body_pivot(part)[1] + body_pivot(hand)[1]) / 2;
+        row_sweep_on(db, PLAYER, &player_pose(), part, mid).1
+    }
+
+    /// The clone cuts off the player's sword hand: the player lets go, as
+    /// the clone does. The sword lies on the floor as an item body cut from
+    /// the player, listed last in the reply.
+    #[test]
+    fn the_players_hand_lets_go_too() {
+        let db = arena();
+        let s = apply(
+            &db,
+            &clone_strikes(player_forearm(&db, LOWER_RIGHT_ARM, RIGHT_HAND)),
+            T0,
+            1000,
+        )
+        .unwrap();
+        assert!(
+            !holds_rows(&db)
+                .iter()
+                .any(|(k, _)| *k == (PLAYER, bodies::RIGHT)),
+            "{:?}",
+            holds_rows(&db)
+        );
+        let at = db.read(|r| r.items.get(&1)).unwrap().unwrap().at;
+        let schema::Place::Floor(p) = at else {
+            panic!("the sword is {at:?}");
+        };
+        let rows = pieces_rows(&db);
+        let (_, row) = rows.iter().find(|(id, _)| *id == p).unwrap();
+        assert_eq!(row.kind, schema::Kind::Item);
+        assert_eq!(row.origin, PLAYER);
+        assert_eq!(s.pieces.last(), Some(&p), "{s:?}");
+        // the clone keeps its own
+        assert!(holds_rows(&db).contains(&((CLONE, bodies::RIGHT), 2)));
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// A cut through the player's thigh leaves the sword hand whole and
+    /// able: the player keeps the sword.
+    #[test]
+    fn the_player_keeps_the_sword_when_cut_elsewhere() {
+        let db = arena();
+        let (_, path) = row_sweep_on(&db, PLAYER, &player_pose(), LEFT_LEG, THIGH_MM);
+        apply(&db, &clone_strikes(path), T0, 1000).unwrap();
+        assert_eq!(holds_rows(&db), sword_holds());
+        assert!(items(&db).is_empty(), "{:?}", items(&db));
+    }
+
+    /// An unconscious body keeps its grasp bits, but lets go of what it
+    /// holds when it is struck: a light cut to the knocked-out clone's
+    /// thigh drops its sword.
+    #[test]
+    fn an_unconscious_body_lets_go() {
+        let db = arena();
+        knock_out_clone(&db);
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let s = apply(&db, &light(path), T0, 1000).unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, CLONE).unwrap();
+            assert!(holds(held, caps::ALIVE), "{held:b}");
+            assert!(!holds(held, caps::CONSCIOUS), "{held:b}");
+        });
+        assert_eq!(holds_rows(&db), sword_holds()[..1].to_vec());
+        let at = db.read(|r| r.items.get(&2)).unwrap().unwrap().at;
+        let schema::Place::Floor(p) = at else {
+            panic!("the clone's sword is {at:?}");
+        };
+        assert_eq!(s.pieces.last(), Some(&p), "{s:?}");
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// The clone with its head off is dead: even with a sword put back in
+    /// its hand, its strike is refused and changes nothing.
+    #[test]
+    fn a_dead_body_cannot_strike() {
+        let db = arena();
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0);
+        holding_item(&db, CLONE, 2);
+        assert!(holds_rows(&db).contains(&((CLONE, bodies::RIGHT), 2)));
+        let (_, path) = row_sweep_on(&db, PLAYER, &player_pose(), LEFT_LEG, THIGH_MM);
+        let before = state(&db);
+        let err = apply(&db, &clone_strikes(path), T0 + 10_000, 1000).unwrap_err();
+        assert!(err.contains("body 2 is dead"), "{err}");
+        assert_eq!(state(&db), before);
+    }
+
+    /// The knocked-out clone still grasps its sword, but cannot strike.
+    #[test]
+    fn an_unconscious_body_cannot_strike() {
+        let db = arena();
+        knock_out_clone(&db);
+        let (_, path) = row_sweep_on(&db, PLAYER, &player_pose(), LEFT_LEG, THIGH_MM);
+        let before = state(&db);
+        let err = apply(&db, &clone_strikes(path), T0 + 10_000, 1000).unwrap_err();
+        assert!(err.contains("body 2 is unconscious"), "{err}");
+        assert_eq!(state(&db), before);
+    }
+
+    /// The player's right hand cut off (the sword drops), then the sword
+    /// put back in it directly: a hand that cannot grasp cannot swing it.
+    #[test]
+    fn a_hand_that_cannot_grasp_cannot_strike() {
+        let db = arena();
+        apply(
+            &db,
+            &clone_strikes(player_forearm(&db, LOWER_RIGHT_ARM, RIGHT_HAND)),
+            T0,
+            1000,
+        )
+        .unwrap();
+        holding_item(&db, PLAYER, 1);
+        db.read(|r| {
+            let (_, held) = caps::read(r, PLAYER).unwrap();
+            assert!(!holds(held, caps::GRASP_RIGHT), "{held:b}");
+            assert!(holds(held, caps::CONSCIOUS), "{held:b}");
+        });
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let before = state(&db);
+        let err = apply(&db, &heavy(path), T0 + 10_000, 1000).unwrap_err();
+        assert!(err.contains("body 1 cannot grasp broadsword"), "{err}");
+        assert_eq!(state(&db), before);
+    }
+
+    /// Worn gloves need only one hand that grasps: with the left hand cut
+    /// off, the player still punches.
+    #[test]
+    fn one_fist_still_punches() {
+        let db = arena();
+        db.write(|tx| {
+            bodies::move_item(tx, 1, Place::Rack(0))?;
+            bodies::move_item(tx, 7, Place::Worn { body: PLAYER })
+        })
+        .unwrap();
+        bodies::each_item_in_one_place(&db);
+        apply(
+            &db,
+            &clone_strikes(player_forearm(&db, LOWER_LEFT_ARM, LEFT_HAND)),
+            T0,
+            1000,
+        )
+        .unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, PLAYER).unwrap();
+            assert!(!holds(held, caps::GRASP_LEFT), "{held:b}");
+            assert!(holds(held, caps::GRASP_RIGHT), "{held:b}");
+            assert_eq!(
+                r.items.get(&7).unwrap().unwrap().at,
+                Place::Worn { body: PLAYER }
+            );
+        });
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let req = Request {
+            weapon: "gloves".into(),
+            ..light(path)
+        };
+        apply(&db, &req, T0 + 10_000, 1000).unwrap();
+    }
+
     /// A blunt blow through `apply` stores what it did in the rows: skin it
     /// bruised keeps its state with the bruise level (1..=3) as its mark,
     /// and every voxel it crushed has a dent direction (1..=26). The reply
@@ -8987,30 +9253,43 @@ mod apply_tests {
     /// The player's right hand holds an item of `weapon` (the sword goes to
     /// the rack).
     fn holding(db: &Db<Arena>, weapon: &str) {
-        db.write(|tx| {
-            let ids: Vec<schema::ItemId> = tx
-                .read()
-                .items
-                .iter()
-                .map(|r| r.map(|(k, _)| k))
-                .collect::<fold3::Result<_>>()?;
-            let mut item = None;
-            for id in ids {
-                if tx.items.get(&id)?.is_some_and(|i| i.weapon == weapon) {
-                    item = Some(id);
-                }
-            }
-            let item = item.expect("an item of that weapon");
-            if item != 1 {
-                tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
-                tx.items.update(&item, |i| {
-                    i.at = schema::Place::Held {
-                        body: PLAYER,
-                        hand: bodies::RIGHT,
+        let item = db
+            .read(|r| -> fold3::Result<Option<schema::ItemId>> {
+                let mut item = None;
+                for row in r.items.iter() {
+                    let (id, i) = row?;
+                    if i.weapon == weapon {
+                        item = Some(id);
                     }
-                })?;
-                tx.holds.upsert((PLAYER, bodies::RIGHT), item)?;
+                }
+                Ok(item)
+            })
+            .unwrap()
+            .expect("an item of that weapon");
+        holding_item(db, PLAYER, item);
+    }
+
+    /// `body`'s right hand holds `item`, written directly: from the floor
+    /// its item body goes; for the player, another item makes the sword go
+    /// to the rack.
+    fn holding_item(db: &Db<Arena>, body: BodyId, item: schema::ItemId) {
+        db.write(|tx| {
+            let at = schema::Place::Held {
+                body,
+                hand: bodies::RIGHT,
+            };
+            let row = tx.items.get(&item)?.expect("that item");
+            if row.at == at && tx.holds.get(&(body, bodies::RIGHT))? == Some(item) {
+                return Ok(());
             }
+            if body == PLAYER && item != 1 {
+                tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
+            }
+            if let schema::Place::Floor(p) = row.at {
+                tx.pieces.remove(&p)?;
+            }
+            tx.items.update(&item, |i| i.at = at)?;
+            tx.holds.upsert((body, bodies::RIGHT), item)?;
             Ok(())
         })
         .unwrap();
