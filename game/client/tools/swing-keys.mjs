@@ -41,6 +41,20 @@
 // `check` measures every variant, light and heavy, aimed at -0.6, 0 and
 // 0.35 (the knee, the chest, the face 0.65 m ahead), uncharged and fully
 // charged (swing-metrics daggerRun / stabFiguresOf).
+// The spear in one hand (style "spear1": attack.js SPEAR1_PATHS, the
+// `spear-1h` row) strokes the same way without the lead hand; `check`
+// measures every variant, light and heavy, aimed at -0.4, 0 and 0.4,
+// uncharged and fully charged (checkSpear1: the shaft within 5° of the
+// stroke line, the palm's travel 0.75 ± 0.05 of the two-handed stroke's,
+// the server's cosine at least 0.98).
+//   node game/client/tools/swing-keys.mjs spear1-refs
+//     prints SPEAR1_REF for the committed SPEAR1_PATHS, as spear-refs does.
+//   node game/client/tools/swing-keys.mjs spear1-path <low|level|high> [iterations]
+//     a local random search from the committed path: the palm's start,
+//     the shaft's pitch and yaw, the waist's ends (the path itself runs
+//     along the shaft, SPEAR1_REACH of the two-handed path's length),
+//     scored by the arm's miss along it, the joints kept 3° inside their
+//     limits, and the spot's height (as spear-path's) on the centre line.
 //   node game/client/tools/swing-keys.mjs dagger-refs
 //     prints DAGGER_REF for the committed DAGGER_PATHS, as spear-refs does.
 //   node game/client/tools/swing-keys.mjs spear-refs
@@ -369,7 +383,7 @@ function checkSpear() {
 // header): the spear's (SPEAR_REF) or the dagger's (DAGGER_REF).
 const DAGGER_ROW = { grip_mm: 100, length_mm: 280, blade_mm: 280, hands: 1, zones: [{ from_mm: 0, to_mm: 280, contact: "edged", half_thickness_mm: 2, pointed: true }] };
 function strokeRefs(style) {
-  const lerp = (a, b, t) => a + (b - a) * t, stroke = I.STROKES[style], L = stroke.lever(style === "spear" ? SPEAR_ROW : DAGGER_ROW);
+  const lerp = (a, b, t) => a + (b - a) * t, stroke = I.STROKES[style], L = stroke.lever({ spear: SPEAR_ROW, spear1: SPEAR1_ROW, dagger: DAGGER_ROW }[style]);
   const out = [];
   for (const [fam, paths] of Object.entries(stroke.families)) {
     const rows = {};
@@ -400,8 +414,100 @@ function strokeRefs(style) {
     out.push({ fam, rows });
   }
   const body = (rows, pad) => Object.entries(rows).map(([name, { r, worst }]) => `${pad}${JSON.stringify(name)}: [ // the palm and point miss at most ${(1000 * worst).toFixed(0)} mm\n${r.map((x) => `${pad}  [${x.join(", ")}],`).join("\n")}\n${pad}],`).join("\n");
-  if (style === "spear") console.log(body(out[0].rows, "    "));
+  if (style === "spear" || style === "spear1") console.log(body(out[0].rows, "    "));
   else console.log(out.map(({ fam, rows }) => `    ${JSON.stringify(fam)}: {\n${body(rows, "      ")}\n    },`).join("\n"));
+}
+
+// The one-handed spear's row as game/src/arms.rs seeds it (`spear-1h`: the
+// hand at the middle of the same spear, 1200 mm of shaft behind it and
+// 1200 mm ahead).
+const SPEAR1_ROW = {
+  grip_mm: 1200, length_mm: 1200, blade_mm: 1200, hands: 1,
+  zones: [{ from_mm: 0, to_mm: 900, contact: "blunt", half_thickness_mm: 15 }, { from_mm: 900, to_mm: 1200, contact: "piercing", half_thickness_mm: 6, pointed: true }],
+};
+// A search for one of the one-handed spear's paths (see the header): the
+// palm's start, the shaft's pitch and yaw and the waist's ends; the path
+// runs along the shaft's own line, SPEAR1_REACH of the two-handed path's
+// length.
+function spear1PathSearch(name, iters) {
+  const lerp = (a, b, t) => a + (b - a) * t, L = SPEAR1_ROW.length_mm / 1000, target = { low: 0.98, level: 1.3, high: 1.75 }[name];
+  const two = I.SPEAR_PATHS[name], len = I.SPEAR1_REACH * Math.hypot(...two.to.map((v, k) => v - two.from[k]));
+  const td = J.torso.dofs, n = (v) => Math.round(v * 1000) / 1000;
+  const make = (from, pitch, yaw, waist) => { const d = I.strokeDir(pitch, yaw); return { from, to: from.map((v, k) => n(v + len * d[k])), pitch, yaw, waist }; };
+  function judge(P) {
+    const W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
+    const missAt = (q, s) => {
+      const D = I.pathDir(P, s), sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
+      return Math.max(Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])), Math.hypot(...p.map((v, k) => v - at[k])));
+    };
+    let best = null;
+    for (let k = 0; k < 20; k++) {
+      const q = I.strokeArm(c, W(0.5), I.pathPalm(P, 0.5), I.pathDir(P, 0.5), L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 40);
+      if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
+    }
+    let err = 0, edge = 0;
+    for (const dir of [1, -1]) {
+      let q = best.slice();
+      for (let i = 0; i <= 10; i++) {
+        const s = 0.5 + (dir * i) / 20;
+        q = I.strokeArm(c, W(s), I.pathPalm(P, s), I.pathDir(P, s), L, q, new Array(6), 25);
+        err = Math.max(err, missAt(q, s));
+        for (let k = 0; k < 6; k++) edge += hinge(3 - Math.min(q[k] - DOFS[k].lo, DOFS[k].hi - q[k]));
+      }
+    }
+    const spot = I.pathPoint(P, 0.745, L);
+    const score = 1000 * err + 0.5 * edge + 200 * Math.abs(spot[1] - target) + 300 * hinge(Math.abs(spot[0] + 0.01) - 0.02);
+    return { score, err, edge, spot };
+  }
+  const cur = I.SPEAR1_PATHS[name];
+  let best = { P: make(cur.from, cur.pitch, cur.yaw, cur.waist) };
+  best.r = judge(best.P);
+  console.log(`spear1-path ${name}: score ${best.r.score.toFixed(1)} committed (length ${len.toFixed(3)} m)`);
+  for (let i = 0; i < iters; i++) {
+    const b = best.P, g = (x, sd) => x + sd * (Math.random() * 2 - 1), cl = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+    const waist = [[cl(g(b.waist[0][0], 3), td[0].lo + 1, -5), cl(g(b.waist[0][1], 2), td[1].lo + 1, td[1].hi - 1)], [cl(g(b.waist[1][0], 3), -10, td[0].hi - 1), cl(g(b.waist[1][1], 2), td[1].lo + 1, td[1].hi - 1)]];
+    const P = make(b.from.map((v) => n(g(v, 0.02))), n(g(b.pitch, 1.5)), n(g(b.yaw, 1.5)), waist.map((w) => w.map((x) => Math.round(x * 10) / 10)));
+    const r = judge(P);
+    if (r.score < best.r.score) {
+      best = { P, r };
+      console.log(`  ${r.score.toFixed(1)}: ${name}: { from: [${P.from}], to: [${P.to}], pitch: ${P.pitch}, yaw: ${P.yaw}, waist: [[${P.waist[0]}], [${P.waist[1]}]] }, (arm misses ${(1000 * r.err).toFixed(0)} mm, joints ${r.edge.toFixed(1)}° near limits, spot ${r.spot.map((v) => v.toFixed(2))})`);
+    }
+  }
+}
+
+// The one-handed spear's check (see the header): each variant, light and
+// heavy, aimed at -0.4, 0 and 0.4, uncharged and fully charged, through
+// Attack.path: the shaft within SPEAR1_STRAIGHT° of the point's line
+// through the active stage, the palm's travel SPEAR1_REACH ± 0.05 of the
+// two-handed stroke's (the rear palm's), the server's cosine of the head's
+// travel against the shaft.
+const SPEAR1_STRAIGHT = 5, SPEAR1_DEFS = { light: { windup_ms: 183, active_ms: 150, recover_ms: 240 }, heavy: { windup_ms: 383, active_ms: 183, recover_ms: 416 } };
+function spear1Run(row, defs, kind, v, pitch, charge) {
+  const s = Attack.wield(Attack.start(defs[kind], kind, v, 0, { pitch }, { chargeMs: 1000, quicken: 0.25 }), row);
+  Attack.release(s, s.windup + charge * 1000);
+  return { s, st: Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, row, s, 0, 25) };
+}
+function checkSpear1() {
+  let ok = true;
+  const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); }, d3 = (a, b) => a.map((v, k) => v - b[k]);
+  for (const v of SPEAR_VARIANTS) for (const kind of ["light", "heavy"]) {
+    let off = 0, lo = Infinity, hi = 0, server = 1;
+    for (const pitch of [-0.4, 0, 0.4]) for (const charge of [0, 1]) {
+      const one = spear1Run(SPEAR1_ROW, SPEAR1_DEFS, kind, v, pitch, charge), two = spear1Run(SPEAR_ROW, SPEAR_DEFS, kind, v, pitch, charge).st, st = one.st;
+      const line = unit(d3(st[st.length - 1].tip, st[0].tip));
+      for (const o of st) { const y = unit(d3(o.tip, o.base)); off = Math.max(off, Math.acos(Math.min(1, Math.abs(y.reduce((x, c, k) => x + c * line[k], 0)))) / DEG); }
+      const r = Math.hypot(...d3(st[st.length - 1].base, st[0].base)) / Math.hypot(...d3(two[two.length - 1].base, two[0].base));
+      lo = Math.min(lo, r); hi = Math.max(hi, r);
+      for (const u of [0, 0.5]) server = Math.min(server, serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, SPEAR1_ROW, one.s, u, 12), [0.75, 0.9, 0.95, 1]));
+    }
+    const misses = [];
+    if (off > SPEAR1_STRAIGHT) misses.push(`the shaft ${off.toFixed(2)}° off the stroke line`);
+    if (lo < I.SPEAR1_REACH - 0.05 || hi > I.SPEAR1_REACH + 0.05) misses.push(`the palm travels ${lo.toFixed(3)}..${hi.toFixed(3)} of the two-handed stroke's`);
+    if (server < 0.98) misses.push(`the server finds the point only ${server.toFixed(3)} along the shaft`);
+    console.log(`  spear1:${v} ${kind}: shaft ≤ ${off.toFixed(2)}° off its line, palm travel ×${lo.toFixed(3)}..${hi.toFixed(3)}, the server's ≥ ${server.toFixed(4)}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    ok = ok && !misses.length;
+  }
+  return ok;
 }
 
 // The dagger's check (see the header).
@@ -646,8 +752,10 @@ function checkTwo() {
   return ok;
 }
 
-if (cmd === "spear-refs" || cmd === "dagger-refs") {
-  strokeRefs(cmd === "spear-refs" ? "spear" : "dagger");
+if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
+  strokeRefs(cmd.slice(0, -5));
+} else if (cmd === "spear1-path" && I.SPEAR1_PATHS[variant]) {
+  spear1PathSearch(variant, Number(itersArg || 100));
 } else if (cmd === "spear-path" && I.SPEAR_PATHS[variant]) {
   spearPathSearch(variant, Number(itersArg || 100));
 } else if (cmd === "search" && /^fists:/.test(variant || "")) {
@@ -669,6 +777,7 @@ if (cmd === "spear-refs" || cmd === "dagger-refs") {
 } else if (cmd === "check") {
   let ok = checkFists();
   ok = checkSpear() && ok;
+  ok = checkSpear1() && ok;
   ok = checkDagger() && ok;
   for (const v of VARIANTS) {
     const { cost, figures, parts } = score(v, flatOf(v), true);
@@ -689,6 +798,6 @@ if (cmd === "spear-refs" || cmd === "dagger-refs") {
   console.log(`\n    ${name}: [\n${d.keys.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
   console.log(`    ${name}: [${d.waist.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else {
-  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations]`);
+  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations] | spear1-refs | spear1-path <low|level|high> [iterations]`);
   process.exit(2);
 }

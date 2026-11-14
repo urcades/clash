@@ -457,6 +457,78 @@ window.Attack = (() => {
   // 25° up and turned in across the body (so the lead hand holds it 0.5 m
   // up from the rear hand), the waist upright.
   const SPEAR_GUARD = { palm: [-0.2, 0.96, -0.08], pitch: 25, yaw: 20 };
+  // The spear in one hand (style "spear1": the `spear-1h` shape row, the
+  // same spear held at its middle: the weapon's base is the palm, 1200 mm
+  // of shaft behind it and 1200 mm ahead to the point). The same six
+  // thrusts (SPEAR_VARIANTS: the same draws, by kind and charge) as
+  // strokes of the one arm, the left hand free: each path (SPEAR1_PATHS,
+  // low, level and high, for the same aimed heights as the two-handed
+  // spear's) runs straight along the shaft's own line, so the point drives
+  // straight in along the shaft, and is SPEAR1_REACH of the two-handed
+  // path's length (the palm travels that much less: one arm reaches less
+  // far than two). The rest as the two-handed spear's: blended for the aim
+  // (`strokePath`, `strokeAimOf`), crouching for a low aim, the arm solved
+  // for each pose (`strokeArm`, from SPEAR1_REF; tools/swing-keys.mjs
+  // `spear1-path` and `spear1-refs`). Aimed low its deepest draw is held
+  // back as the two-handed spear's is (SPEAR_LOW_DRAW), though no lead hand
+  // needs it, so every stroke stays SPEAR1_REACH of its two-handed twin. In
+  // the left hand the right-handed stroke mirrored (as every one-handed
+  // weapon: `apply`).
+  const SPEAR1_REACH = 0.75, SPEAR1_LENGTH = 1.2; // (the length ahead of the hand of a row without one: metres)
+  const SPEAR1_PATHS = {
+    low: { from: [-0.156, 0.83, -0.24], to: [-0.101, 0.888, 0.421], pitch: 5.025, yaw: 4.793, waist: [[-30.2, -14], [26.4, 22.1]] },
+    level: { from: [-0.129, 0.846, -0.169], to: [-0.089, 1.02, 0.448], pitch: 15.732, yaw: 3.754, waist: [[-29.2, -13.2], [14, 4.8]] },
+    high: { from: [-0.239, 0.841, 0.005], to: [-0.159, 1.179, 0.516], pitch: 33.171, yaw: 8.942, waist: [[-26.2, -13.5], [-2.7, 8]] },
+  };
+  // The arm along each path, as SPEAR_REF (tools/swing-keys.mjs `spear1-refs`).
+  const SPEAR1_REF = {
+    "low": [ // the palm and point miss at most 5 mm
+      [-25.5, -3.4, -35.2, 2.1, -4.9, 6],
+      [-20.3, -8.8, -28.7, 4.6, -10.3, 11.2],
+      [-14.5, -13, -23, 7.2, -15.5, 11.8],
+      [-8.3, -15.7, -18, 10.3, -20.6, 8],
+      [-1.8, -16.6, -14.6, 13.5, -25.2, -2.7],
+      [4.9, -15.6, -12.6, 16.5, -28.4, -19.9],
+      [12.7, -15.6, -6.1, 17.9, -32.4, -20],
+      [20.4, -14.2, 0.4, 19.6, -36.6, -20],
+      [28.1, -11.6, 6.6, 20.9, -40.9, -20],
+      [35.8, -7.5, 12.4, 21.3, -45, -20],
+      [43.8, -1.8, 17.6, 19.8, -48.6, -20],
+    ],
+    "level": [ // the palm and point miss at most 13 mm
+      [-30.7, -1.9, -37.8, 27.2, -13.5, 0.7],
+      [-27.9, -7, -33.1, 33.3, -22.2, 7.3],
+      [-23.5, -11.9, -28.7, 37.4, -29.7, 10.6],
+      [-17.8, -15.6, -24.9, 40.4, -36.6, 8],
+      [-10.7, -17.2, -22.1, 42, -42.2, -3.2],
+      [-2.3, -17.1, -20, 41.7, -45.8, -20],
+      [6.9, -18.8, -13.6, 39.9, -50, -20],
+      [18.9, -19.2, -6.4, 31.8, -50, -20],
+      [31.3, -17.6, 0.5, 23.3, -50, -20],
+      [43.6, -14, 6.7, 13.8, -50, -20],
+      [56.2, -8.7, 11.6, 3, -50, -20],
+    ],
+    "high": [ // the palm and point miss at most 36 mm
+      [-2.6, -4.6, -36.6, 6.7, -0.7, -11.8],
+      [-1.7, -4.9, -34, 19.9, -12.7, -8.3],
+      [0.7, -6.2, -31.4, 29.8, -23.4, -5],
+      [4.6, -8, -29.2, 36.6, -32.6, -4.4],
+      [10.2, -9.4, -27.8, 41, -40.3, -9],
+      [17, -9.8, -27.1, 43.8, -46.8, -18.8],
+      [26.4, -12.2, -24, 40.1, -50, -20],
+      [38.1, -14.7, -20, 31.2, -50, -20],
+      [50.5, -16.3, -15.6, 21.5, -50, -20],
+      [64, -17, -10.8, 10.6, -50, -20],
+      [77.9, -16.5, -6.8, 0, -50, -20],
+    ],
+  };
+  // The one-handed spear's carried pose: couched under the forearm, the
+  // palm forward of the right hip, the point forward and a little up, the
+  // shaft behind the hand running back under the forearm and elbow past
+  // the hip, clear of the body (turned in a little, so the butt swings
+  // out). The wrist cannot lay the shaft along the forearm: it crosses
+  // under the wrist some 50° from it, the elbow some 0.2 m above it.
+  const SPEAR1_GUARD = { palm: [-0.25, 0.95, 0.24], pitch: 11, yaw: 4 };
   // The dagger (style "dagger": a single pointed edged zone under SHORT_MM:
   // see `style`): every attack a stab, the point driven along the blade,
   // as the spear's thrusts are (a stroke: the right palm along a path, the
@@ -697,6 +769,7 @@ window.Attack = (() => {
     blade: { keys: ARM_KEYS, spans: SPANS, stabs: STABS },
     blade2: { keys: ARM_KEYS_2H, spans: SPANS_2H, stabs: STABS },
     spear: { keys: SPEAR_VARIANTS, spans: { light: {}, heavy: {} }, stabs: { has: (v) => Object.prototype.hasOwnProperty.call(SPEAR_VARIANTS, v) } },
+    spear1: { keys: SPEAR_VARIANTS, spans: { light: {}, heavy: {} }, stabs: { has: (v) => Object.prototype.hasOwnProperty.call(SPEAR_VARIANTS, v) } },
     dagger: { keys: DAGGER_VARIANTS, spans: { light: {}, heavy: {} }, stabs: { has: (v) => Object.prototype.hasOwnProperty.call(DAGGER_VARIANTS, v) } },
     fists: { keys: null, spans: FIST_SPANS, stabs: { has: (v) => FIST_VARIANTS.includes(v) } },
   };
@@ -746,15 +819,18 @@ window.Attack = (() => {
   // morning star in two hands swings the two-handed swings (style
   // "blade2": ARM_KEYS_2H, the right hand upper, never mirrored; a blunt
   // head's follow-through as long as in one hand) from the two-handed
-  // guard (CARRIES.blade2).
+  // guard (CARRIES.blade2). The spear in one hand (style "spear1": the
+  // `spear-1h` row, or the spear's own row with grip 1; its lever is the
+  // row's `length_mm`, so give it the `spear-1h` row) thrusts with the one
+  // arm (SPEAR1_PATHS) in either hand, mirrored in the left.
   function wield(swing, weapon, opts) {
     if (!swing) return swing;
     const zones = zonesOf(weapon), head = zones[zones.length - 1], grip = opts ? opts.grip : undefined;
     swing.followScale = head && head.contact === "blunt" ? BLUNT_FOLLOW : 1;
     const st = style(weapon, grip);
-    swing.style = st === "spear" || st === "fists" || st === "dagger" || st === "blade2" ? st : "blade";
+    swing.style = st === "spear" || st === "spear1" || st === "fists" || st === "dagger" || st === "blade2" ? st : "blade";
     swing.carry = carryOf(weapon, grip);
-    if (swing.style === "spear") swing.strokeLever = spearLength(weapon);
+    if (swing.style === "spear" || swing.style === "spear1") swing.strokeLever = spearLength(weapon);
     if (swing.style === "dagger") { swing.strokeLever = daggerLever(weapon); swing.followScale = 1; }
     swing.hand = swing.style !== "spear" && swing.style !== "blade2" && opts && opts.hand === "left" ? "left" : "right";
     if (swing.style === "fists") {
@@ -788,14 +864,15 @@ window.Attack = (() => {
     if (zones.length === 1 && last && last.pointed && last.contact === "edged" && len > 0 && len < SHORT_MM) return "dagger";
     return grip === 2 && !(last && last.pointed) ? "blade2" : "blade";
   }
-  // The weapon row's carried pose (see CARRIES): the spear's, a short
-  // weapon's (under SHORT_MM long), else the blade's guard; with `grip` 2 a
-  // blade's is the two-handed guard ("blade2").
+  // The weapon row's carried pose (see CARRIES): the spear's (in one hand,
+  // "spear1": SPEAR1_GUARD), a short weapon's (under SHORT_MM long), else
+  // the blade's guard; with `grip` 2 a blade's is the two-handed guard
+  // ("blade2").
   const SHORT_MM = 400;
   function carryOf(weapon, grip) {
-    const st = style(weapon, grip === 2 ? 2 : undefined);
+    const st = style(weapon, grip === 2 || grip === 1 ? grip : undefined);
     if (st === "blade2") return "blade2";
-    if (st === "spear") return "spear";
+    if (st === "spear" || st === "spear1") return st;
     if (st === "fists") return "fists"; // (no weapon carried: the fists' guard is theirs to define)
     const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
     return len > 0 && len < SHORT_MM ? "short" : "blade";
@@ -838,7 +915,7 @@ window.Attack = (() => {
       if (move.fwd < -0.5) return "draw-stab";
       return "stab";
     }
-    if (style === "spear") {
+    if (style === "spear" || style === "spear1") {
       if (!move.ground) return "plunge";
       const b = move.boost;
       if (b === true || (typeof b === "number" && b >= 0 && b <= LUNGE_WINDOW)) return "lunge";
@@ -1606,7 +1683,7 @@ window.Attack = (() => {
   const WAIST = [0, 0, 0], LIFE = [0, 0];
   function apply(rig, angles, swing, t, weapon, hand, grip) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
-    if ((swing ? swing.hand : hand) === "left" && mirrors(swing, weapon, grip)) return leftHanded(rig, angles, swing, t, weapon);
+    if ((swing ? swing.hand : hand) === "left" && mirrors(swing, weapon, grip)) return leftHanded(rig, angles, swing, t, weapon, grip);
     return rightHanded(rig, angles, swing, t, weapon, grip);
   }
   // Whether a left-handed pose is a mirrored one: not the fists' (both
@@ -1622,13 +1699,13 @@ window.Attack = (() => {
   // left arm and fingers (the rig's mirrored joint sign makes the same
   // values the mirror image: rig.js), the right's put back as they were.
   const KEEP = new Float64Array(7);
-  function leftHanded(rig, angles, swing, t, weapon) {
+  function leftHanded(rig, angles, swing, t, weapon, grip) {
     if (!angles[LEFT[0]] || !angles[LEFT[1]] || !angles[LEFT[2]]) return angles;
     const tw = angles.torso, r0 = angles[ARM[0]], r1 = angles[ARM[1]], r2 = angles[ARM[2]], rf = angles[FINGERS];
     KEEP[0] = r0[0]; KEEP[1] = r0[1]; KEEP[2] = r0[2]; KEEP[3] = r1[0]; KEEP[4] = r2[0]; KEEP[5] = r2[1];
     if (rf) KEEP[6] = rf[0];
     tw[0] = -tw[0]; tw[2] = -tw[2];
-    rightHanded(rig, angles, swing && twinOf(swing), t, weapon);
+    rightHanded(rig, angles, swing && twinOf(swing), t, weapon, grip);
     tw[0] = -tw[0]; tw[2] = -tw[2];
     putArm(angles, LEFT, [r0[0], r0[1], r0[2], r1[0], r2[0], r2[1]]);
     if (rf && angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = rf[0];
@@ -1655,13 +1732,18 @@ window.Attack = (() => {
   // aim's probes), or the swing itself when it is not a left-handed one.
   const rightTwin = (swing) => (swing && swing.hand === "left" && swing.style !== "fists" && swing.style !== "spear" ? { ...swing, variant: mirrorVariant(swing.variant), hand: "right" } : swing);
   function rightHanded(rig, angles, swing, t, weapon, grip) {
-    // the fists: no weapon, both arms (`fists`); the spear: its own path (`spear`)
+    // the fists: no weapon, both arms (`fists`); the spear, in two hands or
+    // one: its own paths and guard (`strokePose`)
     if ((swing && swing.style === "fists") || (!swing && weapon && carryOf(weapon) === "fists")) return fists(rig, angles, swing, t);
-    if ((swing && swing.style === "spear") || (!swing && weapon && carryOf(weapon) === "spear")) return strokePose(rig, angles, swing, t, weapon);
+    if (swing && (swing.style === "spear" || swing.style === "spear1")) return strokePose(rig, angles, swing, t, weapon, swing.style);
+    if (!swing && weapon) {
+      const k = carryOf(weapon, grip);
+      if (k === "spear" || k === "spear1") return strokePose(rig, angles, null, t, weapon, k);
+    }
     // the dagger's stabs (`strokePose`); its carried pose, as a blade's, below
     let carried = weapon ? carryOf(weapon, grip) : undefined;
     if (swing && swing.style === "dagger") {
-      if (phase(swing, t).stage !== "done") return strokePose(rig, angles, swing, t, weapon);
+      if (phase(swing, t).stage !== "done") return strokePose(rig, angles, swing, t, weapon, "dagger");
       carried = carried || swing.carry;
       swing = null; // (over: the carried pose)
     }
@@ -1711,6 +1793,7 @@ window.Attack = (() => {
   const spearLength = (weapon) => { const l = Number(weapon && (weapon.length_mm ?? weapon.blade_mm)); return l > 0 ? l / 1000 : SPEAR_LENGTH; };
   const STROKES = {
     spear: { families: { thrust: SPEAR_PATHS }, refs: { thrust: SPEAR_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, crouch: 0.35, lowDraw: SPEAR_LOW_DRAW },
+    spear1: { families: { thrust: SPEAR1_PATHS }, refs: { thrust: SPEAR1_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, crouch: 0.35, lowDraw: SPEAR_LOW_DRAW },
     dagger: { families: DAGGER_PATHS, refs: DAGGER_REF, variants: DAGGER_VARIANTS, fallback: "stab", lever: (w) => daggerLever(w), aim: 6, crouch: 0.35, ahead: DAGGER_AHEAD },
   };
   // the dagger row's point ahead of the palm (metres): its grip and length
@@ -1903,6 +1986,13 @@ window.Attack = (() => {
     const g = SPEAR_GUARD, ref = along(SPEAR_REF.level, 0.45, new Array(6));
     return (c.spearGuard = strokeArm(c, [0, 0, 0], g.palm, strokeDir(g.pitch, g.yaw), SPEAR_LENGTH, ref, new Array(6), 60).slice());
   }
+  // The one-handed spear's carried arm (per rig, once): the palm at
+  // SPEAR1_GUARD's, the shaft its way, the waist upright.
+  function spear1Guard(c) {
+    if (c.spear1Guard) return c.spear1Guard;
+    const g = SPEAR1_GUARD, ref = along(SPEAR1_REF.level, 0.8, new Array(6));
+    return (c.spear1Guard = strokeArm(c, [0, 0, 0], g.palm, strokeDir(g.pitch, g.yaw), SPEAR1_LENGTH, ref, new Array(6), 60).slice());
+  }
   // The arm of a carried pose `kind` (CARRIES: the dagger's "short") for
   // the waist as `angles` has it, into q (as `apply` poses it with no swing).
   const CQ = { [ARM[0]]: new Float64Array(3), [ARM[1]]: new Float64Array(1), [ARM[2]]: new Float64Array(2) };
@@ -1911,8 +2001,9 @@ window.Attack = (() => {
     q[0] = CQ[ARM[0]][0]; q[1] = CQ[ARM[0]][1]; q[2] = CQ[ARM[0]][2]; q[3] = CQ[ARM[1]][0]; q[4] = CQ[ARM[2]][0]; q[5] = CQ[ARM[2]][1];
     return q;
   }
-  // A stroke's pose at `t` on top of `angles` (see apply): the guard (the
-  // spear's own; a dagger's its carried pose), or the swing along its path:
+  // A stroke's pose at `t` on top of `angles` (see apply) for the style
+  // `kind` ("spear", "spear1" or "dagger"): the guard (the spear's own, in
+  // two hands or one; a dagger's its carried pose), or the swing along its path:
   // the windup eases (in the joints) from the guard to its start, the waist
   // from motion's to the path's; held, the draw deepens with the charge;
   // the active stage drives on to full extension at an even pace; the
@@ -1920,10 +2011,10 @@ window.Attack = (() => {
   // weight (the root down, never up; at a run only a shallow dip, as a low
   // slash's).
   const SG = new Array(6);
-  function strokePose(rig, angles, swing, t, weapon) {
-    const c = cache(rig), tw = angles.torso, spear = !swing || swing.style === "spear";
-    const guard = spear ? spearGuard(c) : carriedQ(c, angles, "short", SG.slice());
-    const lever = swing && swing.strokeLever > 0 ? swing.strokeLever : spear ? spearLength(weapon) : daggerLever(weapon);
+  function strokePose(rig, angles, swing, t, weapon, kind) {
+    const c = cache(rig), tw = angles.torso;
+    const guard = kind === "spear" ? spearGuard(c) : kind === "spear1" ? spear1Guard(c) : carriedQ(c, angles, "short", SG.slice());
+    const lever = swing && swing.strokeLever > 0 ? swing.strokeLever : kind === "dagger" ? daggerLever(weapon) : spearLength(weapon);
     const ph = swing && known(swing) ? phase(swing, t) : DONE;
     if (swing && ph !== DONE) strokeAimOf(swing, lever); // (its floor first: strokeStart)
     let s, ease = 0;
@@ -2025,8 +2116,9 @@ window.Attack = (() => {
   // How far ahead of the palm (mm, along the grip) the weapon row's base
   // is: a one-handed weapon's grip is in the fist and its base (the
   // guard) `grip_mm` ahead; the spear's base is the rear hand itself, held
-  // a third of the way up, its `grip_mm` the butt behind.
-  const baseAhead = (weapon) => (style(weapon) === "spear" ? 0 : Number(weapon.grip_mm) || 0);
+  // a third of the way up, its `grip_mm` the butt behind (in one hand,
+  // "spear1", the hand at its middle: the same).
+  const baseAhead = (weapon) => { const st = style(weapon); return st === "spear" || st === "spear1" ? 0 : Number(weapon.grip_mm) || 0; };
   // The weapon in world metres for bone matrices `bones` (Rig.matrices) and
   // the weapon row: `base` where it leaves the grip (the spear's: the rear
   // palm), `tip` its far end, `length_mm` further on (a row without it:
@@ -2105,11 +2197,11 @@ window.Attack = (() => {
 
   // Whether the swing drives its head straight in, so that a strike begun
   // with the head already in a body starts outside the skin (Cut.fromSkin):
-  // every spear thrust, every punch, every dagger stab, and a pointed
+  // every spear thrust (in two hands or one), every punch, every dagger stab, and a pointed
   // blade's stab or lunge.
   function drivesIn(swing, weapon) {
     const st = style(weapon);
-    if (st === "spear" || st === "fists" || st === "dagger") return true;
+    if (st === "spear" || st === "spear1" || st === "fists" || st === "dagger") return true;
     const zones = zonesOf(weapon), last = zones[zones.length - 1];
     return !!(last && last.pointed) && (swing.variant === "stab" || swing.variant === "lunge");
   }
@@ -2513,7 +2605,7 @@ window.Attack = (() => {
   //     reaches no lower than about 0.66 m);
   //   the chop: the same aim line, its turn held to ±CHOP_AIM (aimTurn), in
   //     closed form;
-  //   spear and dagger: the point's height where the aim is judged (the
+  //   spear (in two hands or one) and dagger: the point's height where the aim is judged (the
   //     middle of an uncharged light stroke of the variant: `strokeSpot`,
   //     its path families' and turn's limits included), by bisection;
   //   fists: the spot the punch is turned to pass (`fistAim`, the hammer's
@@ -2533,7 +2625,7 @@ window.Attack = (() => {
       const t = measuredTable(rig, row, swing);
       return pitchFor((p) => tableAt(t, p), height, -AIM_PITCH, AIM_PITCH);
     }
-    if (st === "spear" || st === "dagger") {
+    if (st === "spear" || st === "spear1" || st === "dagger") {
       const variant = swing.variant || STROKES[st].fallback;
       return pitchFor((p) => strokeSpot(st, row, "light", 0, variant, p)[1], height, -AIM_PITCH, AIM_PITCH);
     }
@@ -2648,7 +2740,7 @@ window.Attack = (() => {
   }
   const _internals = {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, PALM, PALM_L, GRIP,
-    SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
+    SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     slashCrossing, MEASURED, measuredTable, stabPitches,
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
