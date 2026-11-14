@@ -503,3 +503,50 @@ test("an item put down by a swap starts at the feet", () => {
   assert.deepEqual(rec.at.slice(0, 3), [5, 0.5, 5]);
   assert.equal(rec.go, true);
 });
+
+test("an_item_put_down_outside_a_cut_does_not_wait", () => {
+  const hand = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1.2, 3, 1]);
+  const sword = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 1.1, 2, 1]);
+  const fresh = (origin) => {
+    const state = Pieces.create();
+    Pieces.sync(state, new Map(), 0);
+    Pieces.sync(state, new Map([[1001, entry(1001, { kind: 2, origin, item: "broadsword", at: [0, 0, 0, 0, 0, 0, 10000] })]]), 10);
+    return { state, rec: state.pieces.get(1001) };
+  };
+  // the clone's, no cut strikes the clone: from its hand at once
+  const a = fresh(2);
+  Pieces.placeItems(a.state, sword, [2, 0, 3], [5, 0, 5], hand, () => false);
+  assert.deepEqual(a.rec.at.slice(0, 3).map((v) => +v.toFixed(6)), [7, 1.1, 2]);
+  assert.equal(a.rec.go, true, "it falls at once");
+  // (no hand to follow: from above its place, at once)
+  const a2 = fresh(2);
+  Pieces.placeItems(a2.state, null, [2, 0, 3], [5, 0, 5], hand, () => false);
+  assert.deepEqual(a2.rec.at.slice(0, 3), [2, 1, 3]);
+  assert.equal(a2.rec.go, true);
+  // the clone's while a cut strikes it: at its hand, waiting (as before)
+  const b = fresh(2);
+  Pieces.placeItems(b.state, sword, [2, 0, 3], [5, 0, 5], hand, (o) => o === 2);
+  assert.deepEqual(b.rec.at.slice(0, 3).map((v) => +v.toFixed(6)), [7, 1.1, 2]);
+  assert.ok(!b.rec.go, "it waits for the reveal");
+  // the player's while a cut strikes the player: at the player's hand, waiting
+  const c = fresh(1);
+  c.rec.fromHand = true;
+  Pieces.placeItems(c.state, sword, [2, 0, 3], [5, 0, 5], hand, (o) => o === 1);
+  assert.deepEqual(c.rec.at.slice(0, 3).map((v) => +v.toFixed(6)), [1, 1.2, 3]);
+  assert.ok(!c.rec.go, "it waits for the reveal");
+  // ...and once no cut strikes it, it is already placed: the reveal (Pieces.release) lets it go
+  Pieces.placeItems(c.state, sword, [2, 0, 3], [5, 0, 5], hand, () => false);
+  assert.ok(!c.rec.go);
+  // the player's with no cut: at once, as before (and with the predicate omitted)
+  for (const waits of [() => false, undefined]) {
+    const d = fresh(1);
+    d.rec.fromHand = true;
+    Pieces.placeItems(d.state, sword, [2, 0, 3], [5, 0, 5], hand, waits);
+    assert.deepEqual(d.rec.at.slice(0, 3).map((v) => +v.toFixed(6)), [1, 1.2, 3]);
+    assert.equal(d.rec.go, true);
+  }
+  // and the clone's with the predicate omitted waits, as before
+  const e = fresh(2);
+  Pieces.placeItems(e.state, sword, [2, 0, 3], [5, 0, 5], hand);
+  assert.ok(!e.rec.go);
+});

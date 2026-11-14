@@ -598,3 +598,24 @@ test("a_missing_walk_speed_falls_back_to_standing_pace", () => {
     assert.ok(Number.isFinite(s.pos[0]) && s.pos[0] > 0.5 && s.speed <= 1.6 + 1e-9, `walk ${walk}: ${s.pos}`);
   }
 });
+
+test("the_holds_gate_takes_a_set_of_bodies", () => {
+  const { Clone, Net } = window;
+  const before = Net.decode("holds\n1 1 1 broadsword\n2 1 2 broadsword").holds;
+  const after = Net.decode("holds\n1 1 3 mace").holds;
+  // a set of one is today's number
+  const one = Clone.holdsArrive(Clone.holdsGate(before), after, true, new Set([2]));
+  const num = Clone.holdsArrive(Clone.holdsGate(before), after, true);
+  assert.deepEqual([...one.shown], [...num.shown]);
+  // both gated: both hands as shown until the reveal
+  const both = Clone.holdsArrive(Clone.holdsGate(before), after, true, new Set([1, 2]));
+  assert.deepEqual([...both.shown].sort(), [...before].sort());
+  assert.equal(both.waiting, after);
+  // the player's alone gated: the clone's let go at once, the player's waits
+  const mine = Clone.holdsArrive(Clone.holdsGate(before), after, true, new Set([1]));
+  assert.deepEqual([...mine.shown], [["1:1", before.get("1:1")]]);
+  // an empty set, or no cut: all at once
+  assert.deepEqual([...Clone.holdsArrive(Clone.holdsGate(before), after, true, new Set()).shown], [...after]);
+  assert.deepEqual([...Clone.holdsArrive(Clone.holdsGate(before), after, false, new Set([1, 2])).shown], [...after]);
+  assert.equal(Clone.holdsReveal(both).shown, after);
+});

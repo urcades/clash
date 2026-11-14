@@ -194,12 +194,14 @@
 // pitch), its whole active stage taken from the clone's place with its yaw
 // turned to face the player. It is sent at the key press; no swing is
 // drawn and what it does to the player applies as it arrives, except that
-// its wounds and new pieces wait for the player's own running cut, as any
-// do. A refused test strike is only logged (console.warn). With
-// `clone.evade` on the clone keeps 1.8 m away and the blow falls short:
-// set it to 0 to be struck. The strike waits in the same reply queue as
-// the player's own, under Mortal.TEST: its `struck` or `strike:` error
-// leaves the player's swing and cut alone, and the pieces its `struck`
+// its wounds wait for any running cut (a whole-arena frame, as any do);
+// nothing of it waits for a cut that does not strike the player. A
+// refused test strike is only logged (console.warn). With `clone.evade`
+// on the clone keeps 1.8 m away and the blow falls short: set it to 0 to
+// be struck. The strike waits in the same reply queue as the player's
+// own, tagged Bout.testTag() ({ owner: 0, id: Mortal.TEST }): its `struck`
+// or `strike:` error leaves the player's swing and cut alone, and the
+// pieces its `struck`
 // names are released at once. Nothing is queued when the clone holds
 // nothing (it does not punch for a test) or the line is not sent.
 // H: a heavy blow of the clone's weapon, level, through the player's right
@@ -354,13 +356,12 @@
   // falls), or null
   let playerSwordAt = null, swapSentAt = -Infinity, playerFlinch = null;
   let testTravel = null; // the last test strike's blade direction (where its blow pushes)
-  // The clone's `caps` line waiting for the cut (or null); the one shown is
-  // its record's (cloneRec.caps).
-  let cloneCapsHeld = null;
-  // the clone's row of the latest `eyes` frame while a cut runs (Sight.onEyes'
-  // held rows, shown with its caps), else null
-  let eyesHeld = null;
-  const CLONE_ONLY = new Set([CLONE]);
+  // What a strike did to the body it struck, waiting for its cut's reveal
+  // (Bout.held): each body's `caps` line (the one shown is its record's,
+  // rec.caps), its row of the latest `eyes` frame (Sight.onEyes' held rows,
+  // shown with its caps), and the latest whole-arena `wounds` and `breaks`
+  // frames (shown when the last cut ends).
+  const waiting = Bout.held();
   // Sight: the player's own caps bits as the server last sent them (null:
   // not yet, or reset: seeing), the shut eyes of both bodies (the `eyes`
   // frame) and the `sight.*` knobs in their natural units (Sight: seconds,
@@ -388,7 +389,6 @@
   // the head bone's pivot (offset `at` in `bones`), for Sight.frame: one array, refilled each frame
   const blindHead = [0, 0, 0];
   const blindHeadAt = (bones, at) => { blindHead[0] = bones[at + 12]; blindHead[1] = bones[at + 13]; blindHead[2] = bones[at + 14]; return blindHead; };
-  let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   const bareKept = {}; // the arms as motion has them, under the fists' pose (Hands.keep)
   // the most voxels each hand's part ([left, right]) has been seen with on
@@ -423,7 +423,16 @@
   fp.rec = playerRec;
   fp.pose = playerPose;
   fp.root = playerRoot;
-  const replies = Cut.replies(); // the swings whose strikes await the server's reply
+  // The clone as a fighter: it never swings yet (its weapon takes no stains).
+  const fc = Bout.fighter(CLONE, PLAYER);
+  fc.rec = cloneRec;
+  fc.pose = clonePose;
+  fc.root = cloneRoot;
+  const fighters = [fp, fc];
+  const running = () => Bout.cuts(fighters); // the cuts running now
+  // the strikes awaiting the server's reply, as their tags (Bout.tag: the
+  // fighter's body and its swing's number; the test keys' Bout.testTag)
+  const replies = Cut.replies();
   // A fighter's `cut`: that of its current (or last) swing against the
   // clone, from the swing's start until its held changes are all applied:
   // { swing, q (the reveal queue), activeEnd (ms), prevBlade, prevU (last frame's blade and
@@ -529,10 +538,10 @@
   let rack = Rack.SPAWN();
   // The broken bones (the server's `breaks`: { body, part, segment, level,
   // y } each) as shown (a strike's wait for its cut's reveal, as the caps
-  // do: `breaksHeld`); each body's fully broken segments hang (its
+  // do: `waiting.breaks`); each body's fully broken segments hang (its
   // record's `brk`, Rig.breakage: its hinges are made with its voxels, and
   // with them its record's `skin`, its skin with the break bones, and `rest`).
-  let breaks = [], breaksHeld = null;
+  let breaks = [];
   // A strike's hinges as they hung when it was sent, kept for the pieces
   // it freed ({ hinges (Rig.snapshot), ids (piece ids not yet carried) },
   // or null).
@@ -661,8 +670,12 @@
     snapshot(msg) {
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels";
       else if (msg.body === PLAYER) playerRec.settle = true; // (a connect: put in its posture once known)
+      if (msg.body === PLAYER || msg.body === CLONE) {
+        // the snapshot carries what a cut striking it held
+        for (const c of running()) if (Bout.strikes(c, msg.body)) Cut.drop(c.q);
+      }
+      if (msg.body === PLAYER) Bout.takeCaps(waiting, PLAYER); // (its caps follow)
       if (msg.body === CLONE) {
-        if (fp.cut) Cut.drop(fp.cut.q); // the snapshot carries them
         clearCloneCaps(); // a fresh body: its caps follow
         if (sets.has(CLONE)) {
           // made anew (a respawn or a reconnect): its stains, wounds and
@@ -689,11 +702,12 @@
         set.madeAt = performance.now();
         sets.set(msg.body, set);
       }
-      if (fp.cut && holdsFor(msg.body)) {
+      const cut = holderFor(msg.body);
+      if (cut) {
         // revealed with the blade; a piece this strike freed leaves then
         for (const c of msg.changes) c.body = msg.body;
-        Cut.hold(fp.cut.q, msg.changes);
-        if (msg.body !== CLONE && !fp.cut.targets.has(msg.body)) Cut.free(fp.cut.q, [msg.body]);
+        Cut.hold(cut.q, msg.changes);
+        if (msg.body >= Pieces.FIRST_LOOSE && !cut.targets.has(msg.body)) Cut.free(cut.q, [msg.body]);
       } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
@@ -708,7 +722,7 @@
     },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
-      if (fp.cut) woundsHeld = msg.wounds;
+      if (!Bout.lastCut(running())) waiting.wounds = msg.wounds;
       else Blood.wounds(blood, msg.wounds, performance.now());
     },
     paint(msg) {
@@ -716,11 +730,12 @@
       rewear(); // (the stored paint was replaced; weapons put on their kept stains again)
     },
     holds(msg) {
-      // a sword the clone lets go by a strike leaves its hand with the cut's
-      // reveal, as its capabilities do: until then it is carried; the
-      // player's own hands (a swap) are shown at once, with the rack frame
-      const before = Weapons.held(holds, PLAYER);
-      holds = Clone.holdsArrive(holdsWait, msg.holds, !!fp.cut).shown;
+      // a sword a body lets go by a strike leaves its hand with the cut's
+      // reveal, as its capabilities do: until then it is carried; the hands
+      // of a body no cut strikes (the player's own, a swap) are shown at
+      // once, with the rack frame
+      const before = Weapons.held(holds, PLAYER), cuts = running();
+      holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
       // (a new grip of the same weapon named a moment: the change confirmed)
       const named = Hands.gripChange(before, Weapons.held(holds, PLAYER));
       if (named) gripNote = { text: named, since: performance.now() };
@@ -730,7 +745,7 @@
       rack = msg.places;
     },
     breaks(msg) {
-      if (fp.cut) breaksHeld = msg.breaks; // shown with the cut
+      if (!Bout.lastCut(running())) waiting.breaks = msg.breaks; // shown with the cut
       else showBreaks(msg.breaks);
     },
     stance(msg) {
@@ -741,17 +756,13 @@
       stanceSeen = true;
     },
     caps(msg) {
-      const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
-      if (mine) {
-        // (the player's own are shown at once, as its voxels are)
-        playerCaps = mine.caps;
-        fp.grasp.right = !!((mine.caps >> GRASP_RIGHT) & 1);
-        fp.grasp.left = ((mine.caps >> GRASP_LEFT) & 1) === 1;
-        showCaps(playerRec, mine);
-      }
-      if (clone) {
-        if (fp.cut) cloneCapsHeld = clone; // shown with the cut
-        else showCaps(cloneRec, clone);
+      // (a body a cut strikes: shown with the cut, as its voxels are; else at once)
+      const cuts = running();
+      for (const body of [PLAYER, CLONE]) {
+        const entry = msg.bodies.get(body);
+        if (!entry) continue;
+        if (Bout.holding(waiting, cuts, body)) Bout.keepCaps(waiting, body, entry);
+        else applyCaps(body, entry);
       }
       capsKnown = true;
     },
@@ -759,51 +770,47 @@
       deaths = msg.deaths; // (the player's row gives the death screen its cause)
     },
     eyes(msg) {
-      // (the clone's row is shown with the cut, as its caps are)
-      const held = Sight.onEyes(sightState, msg.eyes, performance.now(), fp.cut ? CLONE_ONLY : null);
-      eyesHeld = fp.cut ? held : null;
+      // (the rows of the bodies a cut strikes are shown with it, as their caps are)
+      const cuts = running();
+      waiting.eyes = Sight.onEyes(sightState, msg.eyes, performance.now(), cuts.length ? Bout.heldBodies(cuts) : null);
     },
     struck(msg) {
       const sid = Cut.answered(replies);
-      if (sid === Mortal.TEST) {
+      if (Bout.isTest(sid)) {
         // the clone's test strike: nothing of the player's swing; what it
         // freed goes now (from where a hanging limb hung when it was sent),
         // and the blow says which way the player would fall
-        const snap = hingeSnaps.get(Mortal.TEST);
-        hingeSnaps.delete(Mortal.TEST);
+        const key = Bout.key(sid), snap = hingeSnaps.get(key);
+        hingeSnaps.delete(key);
         if (snap && snap.length) for (const id of msg.pieces) keepLast(carryFor, id, snap);
         for (const id of msg.pieces) Pieces.release(pieces, id);
         if (testTravel) playerFlinch = Cut.flinch(msg.absorbed, testTravel, playerPose.yaw, performance.now()) || playerFlinch;
         return;
       }
-      const c = cutFor(fp, sid);
-      // (its stains and the hinges its pieces leave from, even after its cut)
-      const keys = Paint.stainReply(stains, sid, msg.removed);
-      if (keys.length) Paint.paintBlade(paint, keys);
-      const snap = hingeSnaps.get(sid);
-      hingeSnaps.delete(sid);
+      // (its stains, if its fighter's weapon takes them, and the hinges its
+      // pieces leave from, even after its cut)
+      const owner = Bout.ownerOf(fighters, sid), key = sid && Bout.key(sid);
+      if (owner && owner.paints) {
+        const keys = Paint.stainReply(stains, key, msg.removed);
+        if (keys.length) Paint.paintBlade(paint, keys);
+      }
+      const snap = key && hingeSnaps.get(key);
+      if (key) hingeSnaps.delete(key);
       if (snap && snap.length) for (const id of msg.pieces) keepLast(carryFor, id, snap);
+      // its owner's cut answered (its freed pieces leave with the reveal,
+      // its swing stopped where the server says and paused); none else touched
+      const now = performance.now();
+      const c = Bout.answer(fighters, sid, msg, now, hitPauseMs);
       if (!c) {
         // its cut is over: what it freed goes now
         for (const id of msg.pieces) Pieces.release(pieces, id);
         return;
       }
-      c.pending = false;
       if (c.at) noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt));
-      Cut.free(c.q, msg.pieces);
-      const now = performance.now();
-      c.replyAt = now; // the cut can finish soon after (Cut.finishAt)
-      if (msg.stoppedPm >= 0 && fp.swing === c.swing) {
-        // stopped where the server says (per mille of the sent path's time,
-        // contact to the end of the active stage), or where the blade is if
-        // it has gone further; past the active stage it is not stopped
-        const ph = Attack.phase(fp.swing, now);
-        if (ph.stage === "windup" || ph.stage === "active") {
-          fp.swing.stoppedAt = Cut.stopAt(c.uAt, msg.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
-          fp.swing.pause = { from: now, until: now + hitPauseMs };
-        }
-      }
+      // the clone leans from the blow; the player only learns which way it
+      // would fall (no hit indicator)
       if (c.targets.has(CLONE)) flinch = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now) || flinch;
+      if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
     },
     tuning(msg) {
       for (const [key, value] of msg.values) {
@@ -840,25 +847,27 @@
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(swap|grip):/.test(msg.message)) return;
-      const rid = Cut.refused(replies, msg.message), c = cutFor(fp, rid);
-      // (the clone's test strike refused: nothing of the player's swing)
-      if (rid !== null && rid !== Mortal.TEST) Paint.stainRefused(stains, rid);
-      if (rid !== null) hingeSnaps.delete(rid);
-      if (c) c.pending = false;
+      const rid = Cut.refused(replies, msg.message), owner = Bout.ownerOf(fighters, rid);
+      // (the clone's test strike, or another fighter's, refused: nothing of
+      // the player's swing)
+      if (owner && owner.paints) Paint.stainRefused(stains, Bout.key(rid));
+      if (rid !== null) hingeSnaps.delete(Bout.key(rid));
+      Bout.refuse(fighters, rid); // (its cut finishes as usual)
       if (how === "hidden") return;
-      if (rid === Mortal.TEST) return console.warn("test strike refused:", msg.message); // (not the panel's business)
-      // (the player's own, sent before the browser heard it had let go or
-      // could not strike: quiet)
-      if (rid !== null && Mortal.quietRefusal(msg.message)) return console.warn("strike refused:", msg.message);
+      const told = Bout.refusal(rid, msg.message, PLAYER);
+      if (told === "test") return console.warn("test strike refused:", msg.message); // (not the panel's business)
+      // (the clone's, or the player's own sent before the browser heard it
+      // had let go or could not strike: quiet)
+      if (told === "quiet") return console.warn("strike refused:", msg.message);
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);
     },
     close() {
       // nothing sent will be answered, and what the clone could do is
       // re-sent on the next connection
-      Cut.forget(replies);
-      if (fp.cut) fp.cut.pending = false;
+      Bout.closed(replies, fighters);
       clearCloneCaps();
+      Bout.takeCaps(waiting, PLAYER); // (the next connection's frame says)
       capsKnown = false; // (the next connection's first frame says)
       Pieces.disconnected(pieces);
       Blood.disconnected(blood);
@@ -869,18 +878,13 @@
       reopened = true; // the next clone snapshot is the reconnect's
     },
   };
-  // Fighter `f`'s cut a reply for swing number `id` applies to, or null when
-  // that swing's cut is over (or there was none).
-  const cutFor = (f, id) => (id !== null && f.cut && f.cut.pending && f.cut.swing.id === id ? f.cut : null);
-  // Whether the running cut holds body `id`'s changes for the blade: the
-  // clone's always; those of the pieces it named and of new pieces (it
-  // freed them; held whenever a cut runs, as the clone's are, so a limb is
-  // never shown twice).
-  function holdsFor(id) {
-    if (id === CLONE) return true;
-    if (id < Pieces.FIRST_LOOSE) return false;
-    const rec = pieces.pieces.get(id);
-    return fp.cut.targets.has(id) || !(rec && rec.sim);
+  // The running cut that holds body `id`'s changes for the blade, or null
+  // (Bout.holderOf): a body's, a cut that strikes it; a piece's, a cut that
+  // named it or, a new piece (not moving yet), a cut that strikes the body
+  // it came from (so a limb is never shown twice).
+  function holderFor(id) {
+    const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
+    return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
 
@@ -909,26 +913,36 @@
       if (set) set.dirty = true;
     }
   }
-  // The capabilities that waited for the cut, now that it is revealed.
-  function releaseCloneCaps() {
-    if (cloneCapsHeld) showCaps(cloneRec, cloneCapsHeld);
-    cloneCapsHeld = null;
-    Sight.release(sightState, eyesHeld);
-    eyesHeld = null;
-    if (breaksHeld) showBreaks(breaksHeld);
-    breaksHeld = null;
-    holds = Clone.holdsReveal(holdsWait).shown;
-    showWounds();
+  // Body `body`'s caps line `entry`, shown now: the player's also say
+  // which hands grasp and whether it is locked (playerCaps).
+  function applyCaps(body, entry) {
+    if (body === PLAYER) {
+      playerCaps = entry.caps;
+      fp.grasp.right = !!((entry.caps >> GRASP_RIGHT) & 1);
+      fp.grasp.left = ((entry.caps >> GRASP_LEFT) & 1) === 1;
+    }
+    showCaps(mortals.get(body), entry);
   }
-  // The wounds that waited for the cut, now (their bleeding starts now).
+  // What waited for cut `done`, now that it is revealed (Bout.release): the
+  // capabilities, eyes and hands of the bodies no running cut still
+  // strikes, and, once no cut runs, the breaks and wounds.
+  function releaseHeld(done) {
+    const cuts = running(), out = Bout.release(waiting, cuts, done);
+    for (const [body, entry] of out.caps) applyCaps(body, entry);
+    Sight.release(sightState, out.eyes);
+    if (out.breaks) showBreaks(out.breaks);
+    holds = Bout.revealHolds(holdsWait, Bout.heldBodies(cuts)).shown;
+    if (out.wounds) Blood.wounds(blood, out.wounds, performance.now());
+  }
+  // The wounds that waited for the cuts, now (their bleeding starts now).
   function showWounds() {
-    if (woundsHeld) Blood.wounds(blood, woundsHeld, performance.now());
-    woundsHeld = null;
+    if (waiting.wounds) Blood.wounds(blood, waiting.wounds, performance.now());
+    waiting.wounds = null;
   }
   // Back to a whole clone (a reset): the server's caps confirm it.
   function clearCloneCaps() {
-    cloneCapsHeld = null;
-    eyesHeld = null; // (the next connection's frame, or R, says)
+    Bout.takeCaps(waiting, CLONE);
+    waiting.eyes.delete(CLONE); // (the next connection's frame, or R, says)
     holds = Clone.holdsReveal(holdsWait).shown; // the server's word stands (R replaces it after)
     showWounds();
     clearCaps(cloneRec);
@@ -1132,12 +1146,13 @@
   const graspNow = () => ({ left: fp.grasp.left, right: fp.grasp.right });
 
   // Fighter `f`'s cut is over: what it holds is applied, the pieces it
-  // freed start moving, and the clone's capabilities that waited are shown.
+  // freed start moving, and what of the body it struck waited is shown.
   function finishCut(f) {
-    applyHeld(Cut.flush(f.cut.q));
-    for (const id of Cut.freed(f.cut.q)) Pieces.release(pieces, id);
+    const done = f.cut;
+    applyHeld(Cut.flush(done.q));
+    for (const id of Cut.freed(done.q)) Pieces.release(pieces, id);
     f.cut = null;
-    releaseCloneCaps();
+    releaseHeld(done);
   }
 
   // A swing of fighter `f` has begun: it gets its number and its cut (the
@@ -1147,7 +1162,7 @@
     if (f.cut) finishCut(f);
     f.cut = {
       swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, replyAt: null, uAt: 0, uEnd: 1, travel: null,
-      targets: new Set(), pending: false,
+      targets: new Set(), pending: false, by: f.id, other: f.other,
     };
   }
 
@@ -1285,6 +1300,7 @@
   // not known (it waits for the flush).
   function heldPoint(c, metres) {
     if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.voxelAt(c, cloneBones, cloneRec.skin || skin, metres) : null;
+    if (c.body === PLAYER) return playerBones ? Cut.voxelAt(c, playerBones, playerRec.skin || skin, metres) : null;
     const rec = pieces.pieces.get(c.body);
     return rec && rec.out ? Cut.voxelAt(c, rec.out, skin, metres) : null;
   }
@@ -1482,7 +1498,7 @@
     }
     if (t1 < 0) return;
     const keys = Weapons.stretch(model.cells, weapon, voxelMm || 25, t0, t1).map((v) => Paint.key(v.part, v.x, v.y, v.z));
-    const now = Paint.stainKeep(stains, c.swing.id, keys);
+    const now = Paint.stainKeep(stains, Bout.key({ owner: f.id, id: c.swing.id }), keys);
     if (now.length) Paint.paintBlade(paint, now);
   }
 
@@ -1515,6 +1531,7 @@
       }, now, weapon, u, first);
     } catch (e) {
       logOnce("strike", e);
+      cut.sentAt = now; // (tried: not again every active frame)
       return;
     }
     if (!out) return;
@@ -1527,9 +1544,10 @@
     cut.uAt = out.uAt;
     cut.uEnd = out.uEnd;
     cut.targets = new Set(out.targets.map((t) => t.body));
-    if (cloneRec.brk.hinges.length) keepLast(hingeSnaps, swing.id, Rig.snapshot(cloneRec.brk.hinges)); // (where its pieces leave from)
+    const t = Bout.tag(f), struck = mortals.get(f.other);
+    if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
     cut.pending = !!net && net.send(out.line);
-    if (cut.pending) Cut.sent(replies, swing.id);
+    if (cut.pending) Cut.sent(replies, t);
   }
   // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
   // clone as it is drawn now, a piece (kind 1) where it is; null for any
@@ -1547,7 +1565,7 @@
 
   // The test keys: the clone's held weapon strikes the player once (`asked`
   // "light", "heavy", or "hand": H's heavy blow through a wrist; see the
-  // header). Sent at once, never drawn; queued under Mortal.TEST when sent.
+  // header). Sent at once, never drawn; queued under Bout.testTag() when sent.
   function testStrike(asked, now) {
     if (!rig || !playerPose.pos) return;
     const kind = asked === "hand" ? "heavy" : asked;
@@ -1601,9 +1619,9 @@
       return;
     }
     if (net && net.send(line)) {
-      Cut.sent(replies, Mortal.TEST);
+      Cut.sent(replies, Bout.testTag());
       testTravel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; // (approximate: the active stage's first step, not at the contact; it only picks a fall's way)
-      if (playerRec.brk.hinges.length) keepLast(hingeSnaps, Mortal.TEST, Rig.snapshot(playerRec.brk.hinges)); // (where its pieces leave from)
+      if (playerRec.brk.hinges.length) keepLast(hingeSnaps, Bout.key(Bout.testTag()), Rig.snapshot(playerRec.brk.hinges)); // (where its pieces leave from)
     } else Panel.error(panel, "not connected: no test strike was sent");
   }
 
@@ -1944,12 +1962,16 @@
   // R, sent: the server's whole-body changes follow; nothing held is
   // wanted, and everything here goes back to the start.
   function resetHere() {
-    fp.swing = null;
-    fp.early = null;
-    if (fp.cut) Cut.drop(fp.cut.q);
-    fp.cut = null;
+    for (const f of fighters) {
+      f.swing = null;
+      f.early = null;
+      if (f.cut) Cut.drop(f.cut.q);
+      f.cut = null;
+    }
     flinch = null;
     clearCloneCaps();
+    Bout.takeCaps(waiting, PLAYER); // (the player stands whole: below)
+    waiting.eyes.clear();
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back (the rack's frame follows)
     gripNote = null;
@@ -1969,7 +1991,7 @@
     carryFor.clear();
     rewear();
     breaks = []; // and every break (its frame follows)
-    breaksHeld = null;
+    waiting.breaks = null;
     Rig.clearBreaks(cloneRec.brk);
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true; // drawn whole again this frame
@@ -2365,7 +2387,9 @@
       // a weapon just dropped is where the clone's was until it is released
       // (one the player put down falls at its feet, a little ahead; one its
       // hand let go falls from that hand)
-      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, bodyYaw()), playerSwordAt);
+      // (one from a body no cut strikes falls at once: Bout.holding)
+      const cuts = running();
+      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, bodyYaw()), playerSwordAt, (origin) => Bout.holding(waiting, cuts, origin));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);

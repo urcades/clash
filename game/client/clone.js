@@ -100,16 +100,19 @@ window.Clone = (() => {
   // capabilities do, so until then it is carried (and a dropped one starts
   // where it was carried). Only the clone's (body `gated`) hands wait: any
   // other body's (the player's own, changed by a swap) are shown at once.
+  // `gated` is one body id or a Set of them (the bodies a running cut
+  // strikes: Bout.heldBodies).
   // `holdsArrive` takes a frame (all of it at once when no cut runs),
   // `holdsReveal` shows what waited. Both return the record.
   const holdsGate = (shown = null) => ({ shown, waiting: null });
   function holdsArrive(g, next, cutRunning, gated = 2) {
     if (!cutRunning || !next) { g.shown = next; g.waiting = null; return g; }
     g.waiting = next;
-    // the others' hands now, the gated body's as shown until the reveal
-    const prefix = `${gated}:`, shown = new Map();
-    for (const [k, v] of next) if (!k.startsWith(prefix)) shown.set(k, v);
-    if (g.shown) for (const [k, v] of g.shown) if (k.startsWith(prefix)) shown.set(k, v);
+    // the others' hands now, the gated bodies' as shown until the reveal
+    const bodies = gated instanceof Set ? gated : new Set([gated]), shown = new Map();
+    const isGated = (k) => bodies.has(Number(k.slice(0, k.indexOf(":"))));
+    for (const [k, v] of next) if (!isGated(k)) shown.set(k, v);
+    if (g.shown) for (const [k, v] of g.shown) if (isGated(k)) shown.set(k, v);
     g.shown = shown;
     return g;
   }

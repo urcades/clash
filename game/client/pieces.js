@@ -413,24 +413,41 @@ window.Pieces = (() => {
   // (origin PLAYER, `fromHand` set by the caller: the hand or its grip was
   // lost) falls at once from `handAt`, the player's weapon's world matrix
   // as last drawn (given, else from the feet).
+  // `waits(origin)` says whether a running cut strikes the body an item
+  // came from (Bout.holding): such an item waits for that cut's reveal at
+  // its body's hand (the player's: `handAt`, else its feet; any other's:
+  // `swordAt`, else `dropAt`), as the clone's always did; one whose body no
+  // cut strikes is placed at once and falls (the clone's from `swordAt`,
+  // else `dropAt`). Omitted, only the player's are not waited for (as
+  // before a second fighter).
   const DROP_HEIGHT = 1, FEET_HEIGHT = 0.5, PLAYER = 1;
   const DROP_TURN = [0, 0, Math.sin((35 * Math.PI) / 180), Math.cos((35 * Math.PI) / 180)]; // 70° off upright
-  function placeItems(state, swordAt, dropAt, feetAt, handAt) {
+  function placeItems(state, swordAt, dropAt, feetAt, handAt, waits = (origin) => origin !== PLAYER) {
+    const above = (p, h) => [p[0], p[1] + h, p[2], ...DROP_TURN];
     for (const piece of state.pieces.values()) {
       if (piece.kind !== ITEM || piece.sim) continue;
-      if (piece.origin === PLAYER && !piece.placed && piece.fromHand && handAt) {
+      const mine = piece.origin === PLAYER, held = !!waits(piece.origin);
+      // where a waiting item follows its body's hand, or falls from when none
+      const follow = mine && held ? handAt : swordAt, fall = mine && held ? feetAt : dropAt;
+      if (mine && !held && !piece.placed && piece.fromHand && handAt) {
         setAt(piece, handAt);
         piece.placed = piece.placedHere = true;
         piece.go = true; // (nothing to wait for: the player's own changes are shown at once)
-      } else if (piece.origin === PLAYER && !piece.placed && feetAt) {
-        piece.at = [feetAt[0], feetAt[1] + FEET_HEIGHT, feetAt[2], ...DROP_TURN];
+      } else if (mine && !held && !piece.placed && feetAt) {
+        piece.at = above(feetAt, FEET_HEIGHT);
         piece.placed = piece.placedHere = true;
         piece.go = true; // nothing to wait for: no cut put it down
-      } else if (!piece.loaded && swordAt) {
-        setAt(piece, swordAt);
+      } else if (!mine && !held && !piece.placed && !piece.loaded && (swordAt || dropAt)) {
+        // another body's, let go outside any cut that strikes it: at once
+        if (swordAt) setAt(piece, swordAt);
+        else piece.at = above(dropAt, DROP_HEIGHT);
         piece.placed = piece.placedHere = true;
-      } else if (!piece.placed && dropAt) {
-        piece.at = [dropAt[0], dropAt[1] + DROP_HEIGHT, dropAt[2], ...DROP_TURN];
+        piece.go = true;
+      } else if (!piece.loaded && follow) {
+        setAt(piece, follow);
+        piece.placed = piece.placedHere = true;
+      } else if (!piece.placed && fall) {
+        piece.at = above(fall, mine && held ? FEET_HEIGHT : DROP_HEIGHT);
         piece.placed = piece.placedHere = true;
       }
     }

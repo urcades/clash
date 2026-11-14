@@ -85,5 +85,148 @@ window.Bout = (() => {
     return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd };
   }
 
-  return { fighter, placed, speedToward, strikeLine };
+  // --- Replies, by their owner ---
+  // A strike awaiting the server's reply is queued (Cut.sent) as a tag
+  // { owner, id }: the fighter's body and its swing's number (each
+  // fighter numbers its own swings, so the id alone is not enough). The
+  // clone's test strike (K, L, H, sent for no fighter) is `testTag()`:
+  // { owner: 0, id: Mortal.TEST }.
+  const tag = (f) => ({ owner: f.id, id: f.swing.id });
+  const testTag = () => ({ owner: 0, id: window.Mortal.TEST });
+  const isTest = (t) => !!t && t.owner === 0 && t.id === window.Mortal.TEST;
+  // The key a tag's leftovers are kept by (its stains, its hinge snapshot).
+  const key = (t) => `${t.owner}:${t.id}`;
+  // The fighter (of `fighters`) a reply's tag belongs to, or null.
+  const ownerOf = (fighters, t) => (t ? fighters.find((f) => f.id === t.owner) || null : null);
+  // Fighter `f`'s cut a reply tagged `t` applies to, or null when it is
+  // another's, or that swing's cut is over (or there was none).
+  const cutFor = (f, t) => (t && f && t.owner === f.id && f.cut && f.cut.pending && f.cut.swing.id === t.id ? f.cut : null);
+  // The running cuts of `fighters` (each fighter's, when it has one).
+  const cuts = (fighters) => fighters.map((f) => f.cut).filter(Boolean);
+
+  // A `struck` reply (`reply`: Net's decoded { stoppedPm, pieces, … }) for
+  // tag `t`, at `now`: its owner's cut, if still awaiting it, is answered
+  // (its freed pieces leave with its reveal; it can finish soon after) and
+  // that owner's swing, if it is the cut's, is stopped where the server
+  // says and paused `pauseMs`. Returns the cut, or null (none of these: its
+  // pieces should go now). Only the owner's records change.
+  function answer(fighters, t, reply, now, pauseMs) {
+    const f = ownerOf(fighters, t), c = cutFor(f, t);
+    if (!c) return null;
+    c.pending = false;
+    window.Cut.free(c.q, reply.pieces);
+    c.replyAt = now; // (Cut.finishAt)
+    if (reply.stoppedPm >= 0 && f.swing === c.swing) {
+      // stopped where the server says (per mille of the sent path's time,
+      // contact to the end of the active stage), or where the blade is if
+      // it has gone further; past the active stage it is not stopped
+      const ph = window.Attack.phase(f.swing, now);
+      if (ph.stage === "windup" || ph.stage === "active") {
+        f.swing.stoppedAt = window.Cut.stopAt(c.uAt, reply.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
+        f.swing.pause = { from: now, until: now + pauseMs };
+      }
+    }
+    return c;
+  }
+  // A strike's refusal for tag `t`: its owner's cut awaits no reply (it
+  // finishes as usual). Returns the cut, or null.
+  function refuse(fighters, t) {
+    const c = cutFor(ownerOf(fighters, t), t);
+    if (c) c.pending = false;
+    return c;
+  }
+  // How the refusal `message` of the strike tagged `t` is told, the page
+  // being body `me`'s: "test" (the clone's test strike: the console),
+  // "quiet" (the console only: another fighter's, or `me`'s own sent
+  // before it heard it could not strike, Mortal.quietRefusal) or "shown"
+  // (the panel; also an error that answers no strike, `t` null).
+  function refusal(t, message, me) {
+    if (!t) return "shown";
+    if (isTest(t)) return "test";
+    if (t.owner !== me) return "quiet";
+    return window.Mortal.quietRefusal(message) ? "quiet" : "shown";
+  }
+  // The socket closed: nothing sent will be answered.
+  function closed(replies, fighters) {
+    window.Cut.forget(replies);
+    for (const f of fighters) if (f.cut) f.cut.pending = false;
+  }
+
+  // --- Held results, by the struck body ---
+  // What a strike did to a body waits for its cut's reveal (the blade
+  // passing): `caps` its latest caps line, by body; `eyes` the latest
+  // `eyes` frame's rows held back (Sight.onEyes), by body; `wounds` and
+  // `breaks` the latest whole-arena frames, shown when the last cut ends.
+  const held = () => ({ caps: new Map(), eyes: new Map(), wounds: null, breaks: null });
+  // Whether cut `c` strikes `body`: the body its fighter fights (from the
+  // swing's start, before anything is sent), or one its strike named.
+  const strikes = (c, body) => c.other === body || c.targets.has(body);
+  // The running cut (of `cuts`) that holds body `body`'s changes, or null.
+  // A body (the player, the clone) is held by a cut that strikes it; a
+  // piece by a cut that named it, or, when it is new (not moving yet:
+  // `origin` the body it came from, undefined when not yet known; null for
+  // a piece already moving), by a cut that strikes the body it came from
+  // (unknown: the first running cut, as any cut held a new piece before).
+  function holderOf(cuts, body, origin) {
+    const loose = window.Pieces.FIRST_LOOSE;
+    if (body < loose) return cuts.find((c) => strikes(c, body)) || null;
+    const named = cuts.find((c) => c.targets.has(body));
+    if (named || origin === null) return named || null;
+    if (origin === undefined) return cuts[0] || null;
+    return cuts.find((c) => strikes(c, origin)) || null;
+  }
+  // Whether a running cut holds `body` (holderOf; `h` the held record, as
+  // the rest take it).
+  const holding = (h, cuts, body, origin) => holderOf(cuts, body, origin) !== null;
+  // The bodies (not pieces) the running cuts strike: whose eyes and hands wait.
+  function heldBodies(cuts) {
+    const loose = window.Pieces.FIRST_LOOSE, out = new Set();
+    for (const c of cuts) {
+      if (c.other !== undefined && c.other !== null) out.add(c.other);
+      for (const b of c.targets) if (b < loose) out.add(b);
+    }
+    return out;
+  }
+  // Whether no cut runs (the whole-arena frames are shown only then).
+  const lastCut = (cuts) => cuts.length === 0;
+  // Body `body`'s caps line, kept for its cut's reveal (a later one replaces it).
+  const keepCaps = (h, body, entry) => { h.caps.set(body, entry); };
+  // Body `body`'s kept caps line, given back once (undefined: none kept).
+  function takeCaps(h, body) {
+    const e = h.caps.get(body);
+    h.caps.delete(body);
+    return e;
+  }
+  // Cut `done` is over (`cuts` those still running): what waited for it
+  // and no running cut still holds, taken from `h` to be shown now:
+  // { caps: [[body, entry]…], eyes (Map body → row, for Sight.release),
+  // wounds, breaks (null unless no cut runs now) }.
+  function release(h, cuts, done) {
+    const still = heldBodies(cuts), out = { caps: [], eyes: new Map(), wounds: null, breaks: null };
+    for (const body of heldBodies([done])) {
+      if (still.has(body)) continue;
+      const e = takeCaps(h, body);
+      if (e !== undefined) out.caps.push([body, e]);
+      if (h.eyes.has(body)) { out.eyes.set(body, h.eyes.get(body)); h.eyes.delete(body); }
+    }
+    if (lastCut(cuts)) {
+      out.wounds = h.wounds;
+      out.breaks = h.breaks;
+      h.wounds = h.breaks = null;
+    }
+    return out;
+  }
+  // The holds gate `g` (Clone.holdsGate) once a cut is over: what waited is
+  // shown but for the hands of the bodies a running cut still strikes
+  // (`still`, heldBodies), which keep waiting. Returns the gate.
+  function revealHolds(g, still) {
+    if (g.waiting && still.size) return window.Clone.holdsArrive(g, g.waiting, true, still);
+    return window.Clone.holdsReveal(g);
+  }
+
+  return {
+    fighter, placed, speedToward, strikeLine,
+    tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
+    held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
+  };
 })();
