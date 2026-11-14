@@ -63,11 +63,12 @@ window.Clone = (() => {
   // returns `angles`. Not while it is dragging itself or crumpled (`posture`
   // 3, 4, or going to one), when the arm is left to its posture; the weapon
   // stays in that hand, drawn, for as long as `holds` says so.
-  const carries = (holds, posture) => !!weapon(holds) && !((posture | 0) >= DRAGGING);
+  const carries = (holds, posture, body = CLONE) => !!weapon(holds, body) && !((posture | 0) >= DRAGGING);
   // (`row`, optional: the weapon row it holds, for that weapon's carried
   // pose; the sword's guard when not given; `grip`, optional: the hands on
   // it, 1 or 2, Attack.apply's: a blade in two is the two-handed guard)
-  const arm = (rig, angles, holds, t, posture, row, grip) => (carries(holds, posture) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds).hand, grip) : angles);
+  // (`body`, optional: whose holds; the clone's when not given)
+  const arm = (rig, angles, holds, t, posture, row, grip, body = CLONE) => (carries(holds, posture, body) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds, body).hand, grip) : angles);
 
   // The clone's angle set after Motion.angles, finished in place for the
   // pose state `s`: its weapon arm (`arm`), the flinch of the last blow
@@ -81,10 +82,20 @@ window.Clone = (() => {
   // the spear's shaft (Attack.twoHands), or under the right hand on a
   // sword's, mace's or morning star's handle (Attack.offHand: style
   // "blade2"; Hands.secondHand).
-  function finish(rig, s, angles, holds, flinch, t, row, both, grip) {
+  // With `swing` (its running swing, Attack.start's; null: none, the above
+  // exactly) the arms are the swing's instead, as the player's are
+  // (Hands.poseFists: a bare punch rising from the arms as motion has them,
+  // kept on `s.bareKept`; the fists' guard not on an arm that does not
+  // work, `s.armsWork` [left, right], both when not given), unless it is
+  // crumpled (its arms are its posture's), as the player's are. `body`:
+  // whose holds (the clone's when not given).
+  function finish(rig, s, angles, holds, flinch, t, row, both, grip, swing = null, body = CLONE) {
     const to = s.posture ? s.posture.to : STANDING;
-    arm(rig, angles, holds, t, to, row, grip);
-    if (row && both && carries(holds, to) && !(s.hands && !s.hands[0])) {
+    if (swing && to !== CRUMPLED) {
+      const w = weapon(holds, body);
+      window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
+    } else arm(rig, angles, holds, t, to, row, grip, body);
+    if (row && both && carries(holds, to, body) && !(s.hands && !s.hands[0])) {
       window.Rig.clamp(rig, angles);
       if (window.Attack.style(row, grip) === "blade2") window.Attack.offHand(rig, angles, row, s.offHold || (s.offHold = {}), t);
       else window.Attack.twoHands(rig, angles, row, s.leftHold || (s.leftHold = {}), t);

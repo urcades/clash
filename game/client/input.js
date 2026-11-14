@@ -30,9 +30,9 @@
 // browsers (such as automated ones) that cannot lock the pointer. `[` and
 // `]`, another testing aid, ask for the player's own left or right eye to
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
-// "left" or "right". K and L, testing aids too, ask for the clone's held
-// weapon to strike the player once, light or heavy, and H for the blow at the
-// hand (`takeTest`: "light", "heavy" or "hand"). None of these counts with
+// "left" or "right". K and L, testing aids too, ask the clone to swing at
+// the player once, light or heavy (what it holds, else its fist), and H for
+// its weapon's blow at the hand (`takeTest`: "light", "heavy" or "hand"). None of these counts with
 // Ctrl, Meta or Alt held (the browser's find, reload and the like) or with
 // the panel open. Losing
 // focus or the pointer lock, or opening the panel, lets go of everything
@@ -152,8 +152,8 @@ window.Input = (() => {
     return e;
   }
 
-  // The clone's test strike on the player asked for since the last call
-  // ("light", "heavy", "hand" or null).
+  // The clone's test swing ("light", "heavy") or blow at the hand ("hand")
+  // asked for since the last call, or null.
   function takeTest(i) {
     const k = i.test;
     i.test = null;

@@ -390,3 +390,243 @@ test("a_snapshot_clears_only_its_own_body", () => {
   assert.equal(h.caps.size, 0);
   assert.equal(h.eyes.size, 0);
 });
+
+// --- the clone swings (task 4) ---
+
+load(["hands.js"]);
+const { Rig, Motion, Attack, Overhead, Voxels, Net, Weapons, Clone, Hands } = window;
+import { ARMS } from "../tools/record-strike-lines.mjs";
+
+const POSES = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
+const SKIN = Rig.skin(rig, VOXEL_MM);
+const CHARGING = { chargeMs: 900, quicken: 0.25 };
+const boneAt = (bones, id) => {
+  const b = rig.parts.findIndex((p) => p.id === id);
+  return [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]];
+};
+// A body as a fresh arena spawns it (fixtures/clone.bin: the player's is
+// the same), its rigid for body `id`, placed with `bones` as main.js's
+// placeBody does.
+function bodyOf(id, bones) {
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const msg = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const set = Voxels.create();
+  for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+  const v = { id, rigid: Cut.rigid(set, SKIN, VOXEL_MM / 1000), placed: false, centre: [0, 0, 0], radius: 0, top: 0 };
+  const w = Cut.place(v.rigid, bones), half = VOXEL_MM / 2000;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < v.rigid.count; i++) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], w[3 * i + k]); hi[k] = Math.max(hi[k], w[3 * i + k]); }
+  v.centre = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2);
+  v.radius = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 + half * Math.sqrt(3);
+  v.top = hi[1] + half;
+  v.placed = true;
+  return v;
+}
+const standingPose = (root) => ({ ...root, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] });
+// holds of body `body` holding `weapon` in `hands`
+function holdsOf(body, weapon, hands) {
+  const h = new Map();
+  for (const hand of hands) h.set(`${body}:${hand === "right" ? 1 : 0}`, { item: 9, weapon });
+  return h;
+}
+// The player standing `dist` m in front of the clone (at Clone.HOME, yaw 0,
+// facing −z), facing it, holding nothing: its target and placed body.
+function playerAhead(dist) {
+  const root = { pos: [0, 0, Clone.HOME[2] - dist], yaw: Math.PI, pitch: 0, roll: 0, lift: 0 };
+  const angles = Rig.clamp(rig, Motion.angles(rig, standingPose(root), Rig.zero(rig)));
+  const bones = Rig.matrices(rig, root, angles);
+  const body = bodyOf(PLAYER, bones);
+  const chest = (boneAt(bones, "torso")[1] + boneAt(bones, "neck")[1]) / 2;
+  return { root, angles, bones, body, chest, target: () => Clone.target(null, angles, root, PLAYER) };
+}
+// The clone's fighter swinging `weapon` (null: nothing) of `kind` in
+// `hands` at the player, aimed at its chest, let go at once (a click):
+// { f, holds, held, swing, pose(now) (its angles posed then, Clone.finish
+// with the swing, as main.js poses it), env }.
+function cloneSwinging(weapon, kind, hands, dist, now = 1000) {
+  const p = playerAhead(dist), holds = weapon ? holdsOf(CLONE, weapon, hands) : new Map();
+  const root = { pos: Clone.HOME.slice(), yaw: 0, pitch: 0, roll: 0, lift: 0 };
+  const f = Bout.fighter(CLONE, PLAYER);
+  const held = Weapons.swingFor(ARMS, holds, CLONE, kind);
+  const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
+  const swing = Bout.begin(f, held, kind, variant, now, CHARGING, { height: Bout.aimHeight(true, p.chest, p.body.top, 0), feet: 0 }, rig);
+  Bout.input({ kind, holdUntil: now }, now); // (marks nothing here: the click's release follows)
+  Attack.release(swing, now + 1);
+  f.swing = swing;
+  f.root = root;
+  const s = standingPose(root);
+  const pose = (t) => {
+    const a = Motion.angles(rig, s, Rig.zero(rig));
+    const both = held.grip === 2;
+    return Clone.finish(rig, s, a, holds, null, t, held.bare ? null : held.row, both, held.grip, swing);
+  };
+  const others = [p.body, bodyOf(CLONE, Rig.matrices(rig, root, pose(now)))];
+  const env = {
+    rig, bodies: Bout.placed(others, f, () => undefined), target: (v) => (v.id === PLAYER ? p.target() : v.id === CLONE ? Clone.target(null, Rig.zero(rig), root) : null),
+    voxelMm: VOXEL_MM, thrustCos: Cut.THRUST_COS, pathSamples: PATH_SAMPLES,
+  };
+  return { f, holds, held, swing, pose, env, p };
+}
+// The first strike line over the active stage (u in tenths), or null.
+function firstLine(c) {
+  const start = c.swing.t0 + c.swing.windup + (c.swing.holdMs || 0);
+  for (let k = 0; k <= 10; k++) {
+    const u = k / 10, now = start + u * c.swing.active;
+    c.f.angles = c.pose(now);
+    const out = Bout.strikeLine(c.f, c.env, now, c.swing.row, u, k === 0);
+    if (out) return out;
+  }
+  return null;
+}
+
+test("the_clones_strike_line_names_it_and_targets_the_player", () => {
+  const c = cloneSwinging("broadsword", "light", ["right"], 1.2);
+  // the clone's own body is in the arena, but never a body it may strike
+  assert.deepEqual(c.env.bodies.map((v) => v.id), [PLAYER]);
+  const out = firstLine(c);
+  assert.ok(out);
+  assert.match(out.line, /^strike 2 broadsword light /);
+  assert.deepEqual(out.targets.map((t) => t.body), [PLAYER]);
+  // out of reach, none
+  assert.equal(firstLine(cloneSwinging("broadsword", "light", ["right"], 3.5)), null);
+});
+
+for (const [name, weapon, kind, hands, dist] of [
+  ["a_clone_swing_at_chest_height_reaches_a_standing_player", "broadsword", "light", ["right"], 1.2],
+  ["a_clone_spear_in_two_hands_reaches_a_standing_player", "spear", "light", ["right", "left"], 1.8],
+  ["a_clone_dagger_reaches_a_standing_player", "dagger", "light", ["right"], 0.9],
+  ["a_clone_bare_fist_reaches_a_standing_player", null, "light", [], 0.8],
+]) {
+  test(name, () => {
+    const c = cloneSwinging(weapon, kind, hands, dist);
+    if (weapon === "spear") assert.equal(c.held.grip, 2);
+    if (!weapon) assert.equal(c.held.weapon, Weapons.BARE);
+    const out = firstLine(c);
+    assert.ok(out, `${weapon || "fist"} at ${dist} m reaches nothing`);
+    assert.deepEqual(out.targets.map((t) => t.body), [PLAYER]);
+  });
+}
+
+test("the_aim_is_the_chest_standing_and_the_top_when_down", () => {
+  const p = playerAhead(1.2);
+  // (the middle of the chest, about the overhead view's CHEST height)
+  const h = Bout.aimHeight(true, p.chest, p.body.top, 0);
+  assert.ok(h > 1.1 && h < 1.4, `chest at ${h.toFixed(2)} m`);
+  assert.equal(Bout.aimHeight(false, p.chest, 0.4, 0.1), 0.4 - 0.1);
+  // aimed there, the swing's pitch is overhead's for that height
+  const f = Bout.fighter(CLONE, PLAYER), held = Weapons.swingFor(ARMS, holdsOf(CLONE, "broadsword", ["right"]), CLONE, "light");
+  const s = Bout.begin(f, held, "light", "slash", 0, CHARGING, { height: h, feet: 0.2 }, rig);
+  assert.ok(Math.abs(s.aim.pitch - Attack.aimPitch(s, held.row, h, rig)) < 1e-12);
+  // the player's view passes through unchanged
+  const view = { over: false, pitch: 0.17, hover: null, feet: 0 };
+  assert.equal(Bout.begin(f, held, "light", "slash", 0, CHARGING, view, rig).aim.pitch, 0.17);
+  // nothing begins crumpled, or with a hand that does not grasp
+  assert.equal(Bout.begin({ ...f, crumpled: true }, held, "light", "slash", 0, CHARGING, view, rig), null);
+  assert.equal(Bout.begin({ ...f, grasp: { left: true, right: false } }, held, "light", "slash", 0, CHARGING, view, rig), null);
+  assert.equal(Bout.begin(f, null, "light", "slash", 0, CHARGING, view, rig), null);
+});
+
+test("synthetic_input_releases_a_charge_at_hold_until", () => {
+  const f = Bout.fighter(CLONE, PLAYER), held = Weapons.swingFor(ARMS, holdsOf(CLONE, "broadsword", ["right"]), CLONE, "heavy");
+  const t0 = 1000, holdUntil = t0 + held.def.windup_ms + 450;
+  const order = { kind: "heavy", holdUntil, height: 1.25 };
+  const begin = (kind) => Bout.begin(f, held, kind, "slash", t0, CHARGING, { height: order.height, feet: 0 }, rig);
+  let now = { swing: null, early: null };
+  // pressed once only
+  const first = Bout.input(order, t0);
+  assert.equal(first.pressed, "heavy");
+  assert.equal(first.cancel, false);
+  assert.equal(first.pitch, undefined);
+  let out = Attack.step(now, first, t0, begin);
+  assert.ok(out.begun && out.swing.held);
+  for (let t = t0 + 16; t < holdUntil; t += 16) {
+    const inp = Bout.input(order, t);
+    assert.equal(inp.pressed, null);
+    out = Attack.step({ swing: out.swing, early: out.early }, inp, t, begin);
+    assert.ok(out.swing.held, `held at ${t}`);
+  }
+  out = Attack.step({ swing: out.swing, early: out.early }, Bout.input(order, holdUntil), holdUntil, begin);
+  assert.equal(out.swing.held, false);
+  assert.equal(out.swing.holdMs, 450);
+  assert.equal(out.swing.charge, 0.5);
+  // its aim is the one it began with (no pitch to follow)
+  assert.ok(Math.abs(out.swing.aim.pitch - Attack.aimPitch(out.swing, held.row, 1.25, rig)) < 1e-12);
+  // a light order is a click: let go on the frame it is pressed
+  const light = { kind: "light", holdUntil: t0, height: 1.25 }, lh = Weapons.swingFor(ARMS, holdsOf(CLONE, "broadsword", ["right"]), CLONE, "light");
+  const o2 = Attack.step({ swing: null, early: null }, Bout.input(light, t0), t0, (k) => Bout.begin(f, lh, k, "slash", t0, CHARGING, { height: 1.25, feet: 0 }, rig));
+  assert.equal(o2.swing.held, false);
+  assert.equal(o2.swing.holdMs, 0);
+  // no order: nothing pressed, nothing down
+  const none = Bout.input(null, t0);
+  assert.equal(none.pressed, null);
+  assert.equal(none.down("light"), false);
+});
+
+test("the_clone_loses_its_swing_with_its_hand", () => {
+  // as main.js's loseSwing judges it (Mortal.losesSwing, Hands.goesOn):
+  // its sword hand stops grasping mid-windup, before anything was sent
+  const c = cloneSwinging("broadsword", "light", ["right"], 1.2);
+  const mid = c.swing.t0 + c.swing.windup / 2;
+  c.f.grasp = { left: true, right: false };
+  const h = Weapons.swingFor(ARMS, c.holds, CLONE, c.swing.kind);
+  const lost = Mortal.losesSwing({
+    sent: false, stage: Attack.phase(c.swing, mid).stage, held: !!h, same: !!h && h.weapon === c.swing.weapon,
+    can: Hands.goesOn(c.swing.style, c.swing.hand, c.f.grasp, Attack.canSwing(c.swing.row, c.swing.kind, c.f.grasp, c.swing.hand, c.swing.grip)),
+  });
+  assert.equal(lost, true);
+  // and a swing it cannot begin is none: no line is ever built for it
+  assert.equal(Bout.begin(c.f, c.held, "light", c.swing.variant, mid, CHARGING, { height: 1.2, feet: 0 }, rig), null);
+});
+
+// main.js's player's arm posing before it was lifted into Hands.poseFists
+// (2235-2239 at 9addad2), kept here as the reference it must match.
+function playerArmsBefore(angles, swing, now, carried, bareKept, works, isCrumpled) {
+  const held = carried && carried.held, row = carried && carried.row;
+  const bare = !!swing && swing.weapon === Weapons.BARE && !isCrumpled;
+  const fists = !isCrumpled && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
+  if (fists) Hands.keep(angles, bareKept);
+  if (!isCrumpled && (swing || row)) Attack.apply(rig, angles, swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined);
+  if (bare) Hands.ease(angles, bareKept, Hands.bareWeight(Attack.phase(swing, now)));
+  if (fists) Hands.hang(angles, bareKept, works);
+  return angles;
+}
+
+test("the_players_fist_pose_is_unchanged", () => {
+  const GLOVES = {
+    contact: "blunt", grip_mm: 0, length_mm: 110, blade_mm: 110, hands: 2, half_thickness_mm: 42, contact_area: 300,
+    zones: [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 42, contact_area: 300, soft: true }],
+  };
+  const arms = { weapons: { ...ARMS.weapons, gloves: GLOVES }, attacks: { ...ARMS.attacks, "gloves/light": ARMS.attacks["fist/light"], "gloves/heavy": ARMS.attacks["fist/heavy"] } };
+  const root = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+  const cases = [];
+  for (const kind of ["light", "heavy"]) {
+    for (const [weapon, hands] of [[null, []], ["gloves", ["right", "left"]], ["broadsword", ["right"]]]) {
+      const holds = weapon ? holdsOf(PLAYER, weapon, hands) : new Map();
+      const held = Weapons.swingFor(arms, holds, PLAYER, kind);
+      const carried = weapon ? { held: Weapons.held(holds, PLAYER), row: held.row, grip: held.grip, hand: held.hand } : null;
+      const swing = Overhead.beginSwing(held, kind, Attack.variant({ fwd: 0, side: 0, ground: true, boost: 1e6 }, Attack.style(held.row, held.grip), kind), 0, CHARGING, { over: false, pitch: 0.1, hover: null, feet: 0 }, rig, { left: true, right: true });
+      Attack.release(swing, kind === "heavy" ? swing.windup + 300 : 1);
+      const end = swing.windup + swing.holdMs + swing.active + swing.recover + 50;
+      for (let t = 0; t <= end; t += 37) {
+        for (const works of [[true, true], [false, true], [true, false]]) {
+          cases.push({ swing, t, carried, works, crumpled: false });
+          cases.push({ swing: null, t, carried, works, crumpled: false });
+        }
+        cases.push({ swing, t, carried, works: [true, true], crumpled: true });
+      }
+    }
+  }
+  const keptA = {}, keptB = {};
+  let n = 0;
+  for (const c of cases) {
+    const s = { ...standingPose(root), t: c.t / 1000 + 1, speed: 0.8, stride: c.t / 500 };
+    const a = Motion.angles(rig, s, Rig.zero(rig)), b = Motion.angles(rig, s, Rig.zero(rig));
+    playerArmsBefore(a, c.swing, c.t, c.carried, keptA, c.works, c.crumpled);
+    const held = c.carried && c.carried.held;
+    Hands.poseFists(rig, b, c.swing, c.t, c.carried ? c.carried.row : null, held ? held.hand : undefined, c.carried ? c.carried.grip : undefined, keptB, c.works, c.crumpled);
+    for (const k of Object.keys(rig.joints)) assert.deepEqual(Array.from(b[k]), Array.from(a[k]), `${k} #${n}`);
+    assert.equal(b.lift, a.lift);
+    n++;
+  }
+  assert.ok(n > 300);
+});

@@ -619,3 +619,71 @@ test("the_holds_gate_takes_a_set_of_bodies", () => {
   assert.deepEqual([...Clone.holdsArrive(Clone.holdsGate(before), after, false, new Set([1, 2])).shown], [...after]);
   assert.equal(Clone.holdsReveal(both).shown, after);
 });
+
+// --- the clone swings (stage 3A-3, task 4) ---
+
+load(["overhead.js", "weapons.js", "hands.js"]);
+const { Weapons, Hands, Overhead } = window;
+const ROWS = {
+  broadsword: { contact: "edged", grip_mm: 120, blade_mm: 900, length_mm: 900, hands: 1, half_thickness_mm: 2, contact_area: 45, zones: [{ from_mm: 0, to_mm: 900, contact: "edged", half_thickness_mm: 2, contact_area: 45 }] },
+  fist: { contact: "blunt", grip_mm: 0, blade_mm: 60, length_mm: 60, hands: 1, half_thickness_mm: 30, contact_area: 30, zones: [{ from_mm: 0, to_mm: 60, contact: "blunt", half_thickness_mm: 30, contact_area: 30, soft: true }] },
+};
+const ARMS4 = {
+  weapons: ROWS,
+  attacks: {
+    "broadsword/light": { base_momentum: 88, windup_ms: 180, active_ms: 160, recover_ms: 260 },
+    "fist/light": { base_momentum: 30, windup_ms: 100, active_ms: 100, recover_ms: 160 },
+  },
+};
+const standing4 = () => ({ pos: [0, 0, 4], yaw: 0, pitch: 0, roll: 0, lift: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] });
+// A clicked swing of `kind` with what `holds` give the clone, begun at 0.
+function swingOf(holds, kind = "light") {
+  const held = Weapons.swingFor(ARMS4, holds, 2, kind);
+  const s = Overhead.beginSwing(held, kind, Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind), 0, null, { over: true, hover: { centre: [0, 1.25, 0] }, feet: 0 }, rig, { left: true, right: true });
+  return { held, s, mid: s.windup + s.active / 2, done: s.windup + s.active + s.recover + 1 };
+}
+const ARMSET = ["upper-right-arm", "lower-right-arm", "right-hand", "upper-left-arm", "lower-left-arm", "left-hand", "torso"];
+const snap = (a) => ARMSET.map((k) => Array.from(a[k]));
+
+test("finish_without_a_swing_is_unchanged", () => {
+  for (const holds of [HOLDING, new Map()]) {
+    const s1 = standing4(), s2 = standing4();
+    const a = Motion.angles(rig, s1, Rig.zero(rig)), b = Motion.angles(rig, s2, Rig.zero(rig));
+    const flinch = { at: 900, side: 1, push: 0.6 };
+    Clone.finish(rig, s1, a, holds, flinch, 1000, holds.size ? SWORD : null, false, 1);
+    Clone.finish(rig, s2, b, holds, flinch, 1000, holds.size ? SWORD : null, false, 1, null, 2);
+    for (const k of Object.keys(rig.joints)) assert.deepEqual(Array.from(b[k]), Array.from(a[k]), k);
+    assert.equal(b.lift, a.lift);
+  }
+});
+
+test("the_clone_arm_follows_its_swing", () => {
+  const holds = Net.decode("holds\n2 1 2 broadsword").holds, { held, s, mid } = swingOf(holds);
+  const carry = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, mid, held.row, false, 1);
+  const swung = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, mid, held.row, false, 1, s);
+  // the swinging arm is not the carry's
+  const d = Math.hypot(...swung["upper-right-arm"].map((v, i) => v - carry["upper-right-arm"][i]));
+  assert.ok(d > 0.1, `the swinging arm is ${d.toFixed(3)} rad from the carry`);
+  // it is Attack.apply's on a bare rig, held to the limits (as the player's)
+  const bare = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing4(), Rig.zero(rig)), s, mid, held.row, "right", 1));
+  assert.deepEqual(snap(swung), snap(bare));
+});
+
+test("an_unarmed_clone_poses_a_punch", () => {
+  const holds = new Map(), { held, s, mid, done } = swingOf(holds);
+  assert.equal(held.weapon, Weapons.BARE);
+  const hanging = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, mid, null, false, undefined);
+  const punch = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, mid, null, false, undefined, s);
+  const d = Math.max(...ARMSET.slice(0, 6).map((k) => Math.hypot(...punch[k].map((v, i) => v - hanging[k][i]))));
+  assert.ok(d > 0.2, `the punching arm moved ${d.toFixed(3)} rad`);
+  // and once it is over the arms hang as motion has them again
+  const after = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, done, null, false, undefined, s);
+  const still = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, done, null, false, undefined);
+  assert.deepEqual(snap(after), snap(still));
+  // an arm that does not work keeps hanging under the punch
+  // (the light punch is the left fist's)
+  const s2 = { ...standing4(), armsWork: [false, true] };
+  const lame = Clone.finish(rig, s2, Motion.angles(rig, s2, Rig.zero(rig)), holds, null, mid, null, false, undefined, s);
+  assert.ok(Math.hypot(...punch["upper-left-arm"].map((v, i) => v - hanging["upper-left-arm"][i])) > 0.2);
+  assert.deepEqual(Array.from(lame["upper-left-arm"]), Array.from(hanging["upper-left-arm"]));
+});

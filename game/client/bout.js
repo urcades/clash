@@ -10,9 +10,12 @@ window.Bout = (() => {
   // frame's posed; null when not posed), `grasp` ({ left, right }: which
   // hands grasp, its caps), `crumpled`, `locked`, `velocity` and `position`
   // (world, m/s and m), and `paints` (its weapon takes blood stains).
+  // `order`: what it is told to swing when its swing is not the player's
+  // keys' ({ kind, holdUntil, height }: `input`), null when none; `heard`:
+  // a swing of its began this frame (its noise, once its hand is posed).
   function fighter(id, other) {
     return {
-      id, other, swing: null, early: null, seq: 0, cut: null,
+      id, other, swing: null, early: null, seq: 0, cut: null, order: null, heard: false,
       rec: null, pose: null, root: null, angles: null, bones: null,
       grasp: { left: true, right: true }, crumpled: false, locked: false,
       velocity: [0, 0, 0], position: [0, 0, 0], paints: false,
@@ -84,6 +87,42 @@ window.Bout = (() => {
       Attack.charge(swing, now), spanMs, samples, targets);
     return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd };
   }
+
+  // --- Beginning a swing ---
+  // The swing fighter `f` begins at `now` with `held` (Weapons.swingFor's
+  // row for `kind`; holding nothing, the bare fist's) in `variant`, `charging`
+  // ({ chargeMs, quicken }: its button down, Attack.start's hold), or null
+  // when it cannot (nothing to swing, crumpled, or the hand it needs does
+  // not grasp: Attack.canSwing by `f.grasp`). Aimed by `aim`: the player's
+  // view (main.js's aimState(), passed through unchanged), or, with
+  // `aim.height` (m above its feet, at `aim.feet` world), at that height
+  // as overhead aims at a hovered part (Overhead.beginSwing, swingPitch).
+  function begin(f, held, kind, variant, now, charging, aim, rig) {
+    const { Attack, Overhead } = window;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, f.grasp, held.hand, held.grip)) return null;
+    const feet = aim && Number.isFinite(aim.feet) ? aim.feet : 0;
+    const state = aim && Number.isFinite(aim.height) ? { over: true, hover: { centre: [0, feet + aim.height, 0] }, feet } : aim;
+    return Overhead.beginSwing(held, kind, variant, now, charging, state, rig, f.grasp);
+  }
+  // What Attack.step takes for a fighter swung by an `order` ({ kind,
+  // holdUntil (ms: its button let go then; at or before the press, a
+  // click), height }; null: none) at `now`, in place of the player's keys:
+  // the kind pressed once (the order is marked `pressed`), its button down
+  // until `holdUntil`, never cancelled, and no pitch or feet height to
+  // follow (`pitch`, `height` undefined: the swing keeps the aim it began
+  // with; `order.height` is that aim, Bout.begin's).
+  function input(order, now) {
+    const pressed = order && !order.pressed ? order.kind : null;
+    if (pressed) order.pressed = true;
+    return {
+      pressed, down: (kind) => !!order && kind === order.kind && now < order.holdUntil, cancel: false, pitch: undefined, height: undefined,
+    };
+  }
+  // The height (m above `feet`, world) a fighter aims at its foe: the
+  // middle of its chest while it stands (halfway from the waist joint to
+  // the neck's: `chest`, world y), else the highest point of its body
+  // (`top`, world y).
+  const aimHeight = (standing, chest, top, feet) => (standing ? chest : top) - feet;
 
   // --- Replies, by their owner ---
   // A strike awaiting the server's reply is queued (Cut.sent) as a tag
@@ -294,7 +333,7 @@ window.Bout = (() => {
   }
 
   return {
-    fighter, placed, speedToward, strikeLine,
+    fighter, placed, speedToward, strikeLine, begin, input, aimHeight,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
     waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,

@@ -184,31 +184,31 @@
 // eyes seeing nothing is recorded and none is drawn.
 //
 // The test keys (Input.takeTest: K light, L heavy, H the hand; a testing
-// aid): the clone's held weapon strikes the player once through the real strike
-// line (`testStrike`): attacker 2, the single target the player as it is
-// posed now (`playerTarget`). The swing is the plain standing variant for
-// the weapon's style, charge 0, body speed 0, aimed with the player's own
-// look pitch held to −0.6..0.3 rad (TEST_PITCH; looking down brings the
-// blow low, a leg; level the torso or arm; looking up, however far, the
-// head with the sword about a metre away; level in overhead, which has no look
-// pitch), its whole active stage taken from the clone's place with its yaw
-// turned to face the player. It is sent at the key press; no swing is
-// drawn and what it does to the player applies as it arrives, except that
-// its wounds wait for any running cut (a whole-arena frame, as any do);
-// nothing of it waits for a cut that does not strike the player. A
-// refused test strike is only logged (console.warn). With `clone.evade`
-// on the clone keeps 1.8 m away and the blow falls short: set it to 0 to
-// be struck. The strike waits in the same reply queue as the player's
-// own, tagged Bout.testTag() ({ owner: 0, id: Mortal.TEST }): its `struck`
-// or `strike:` error leaves the player's swing and cut alone, and the
-// pieces its `struck`
-// names are released at once. Nothing is queued when the clone holds
-// nothing (it does not punch for a test) or the line is not sent.
+// aid). K and L: the clone performs a light or heavy swing at the player
+// through its own fighter (`fc`), the same code as the player's swing: an
+// order ({ kind, holdUntil, height }: Bout.input) fed to Attack.step, the
+// swing drawn on its arm (Clone.finish), its contact test (cutFrame) and its
+// strike line (Bout.strikeLine: attacker 2, the player and pieces as
+// targets), its reply, hit pause and reveal as the player's are. It holds
+// nothing: it punches (the bare fist). A light is a click; a heavy is held
+// through its windup and half the charge time. It aims at the middle of
+// the player's chest while the player stands, else at the highest point
+// of its body (Bout.aimHeight); with the player within FACE_RANGE it is
+// first turned to face them (the next stage's mind turns it for real).
+// With `clone.evade` on the clone keeps 1.8 m away and the blow falls
+// short: set it to 0 to be struck. While the clone's swing runs, J (its
+// joint demo) does nothing.
 // H: a heavy blow of the clone's weapon, level, through the player's right
 // wrist as it is posed now (the left once the right hand is taken: its
 // part limp, as a lost part is; Hands.target, Hands.blow), so a hand can
-// be taken off in one press;
-// sent and queued as K and L are, `clone.evade` 0 as for them.
+// be taken off in one press: sent at the key press through the real strike
+// line (attacker 2, the single target the player as posed now), no swing
+// drawn, what it does to the player applied as it arrives (its wounds
+// wait for any running cut). It waits in the same reply queue as the
+// fighters' strikes, tagged Bout.testTag() ({ owner: 0, id: Mortal.TEST }):
+// its `struck` or `strike:` error (only logged) leaves both fighters'
+// swings and cuts alone, and the pieces its `struck` names are released at
+// once. Nothing is sent when the clone holds nothing.
 //
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
@@ -236,7 +236,8 @@
   const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
-  const TEST_PITCH = [-0.6, 0.3]; // radians: the test strike's aim, lowest and highest
+  const FACE_RANGE = 2.5; // m: K and L turn the clone to face a player this near (the test swing's facing)
+  const CHEST_AIM = 1.3; // m above the clone's feet: its aim while the player's chest is not known (Overhead's CHEST)
   // capability bits of a `caps` line (game/src/caps.rs; the rest are read by Mortal)
   const GRASP_LEFT = 0, GRASP_RIGHT = 1;
   const WHOLE_CAPS = 255; // every caps bit: a body with none shown (whole)
@@ -385,7 +386,6 @@
   // The noises showing in the murk (Noise; seconds on performance.now's
   // clock), each body's foot landings as last seen, and the shader's slots.
   const noises = Noise.create(), heardLands = new Map(), noiseSlots = new Float32Array(4 * Noise.MAX);
-  let swingHeard = false; // a swing began this frame: its noise once the hand is posed
   // the head bone's pivot (offset `at` in `bones`), for Sight.frame: one array, refilled each frame
   const blindHead = [0, 0, 0];
   const blindHeadAt = (bones, at) => { blindHead[0] = bones[at + 12]; blindHead[1] = bones[at + 13]; blindHead[2] = bones[at + 14]; return blindHead; };
@@ -423,11 +423,13 @@
   fp.rec = playerRec;
   fp.pose = playerPose;
   fp.root = playerRoot;
-  // The clone as a fighter: it never swings yet (its weapon takes no stains).
+  // The clone as a fighter: it swings when told to (K, L: its `order`);
+  // its weapon takes no stains.
   const fc = Bout.fighter(CLONE, PLAYER);
   fc.rec = cloneRec;
   fc.pose = clonePose;
   fc.root = cloneRoot;
+  fc.position = cloneState.pos.slice();
   const fighters = [fp, fc];
   const running = () => Bout.cuts(fighters); // the cuts running now
   // the strikes awaiting the server's reply, as their tags (Bout.tag: the
@@ -591,6 +593,7 @@
   let footBones = [-1, -1]; // the left and right feet's bones (smearFrame)
   let handBone = -1, leftHandBone = -1; // the right and left hands' (a swing's noise, H's blow)
   let foreBones = [-1, -1]; // the left and right forearms' (H's blow)
+  let torsoBone = -1, neckBone = -1; // the waist's and neck's (the clone's aim at the player's chest)
   let handParts = [-1, -1]; // the left and right hands' part indices (which hands a body has: Hands.counts)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
@@ -626,6 +629,8 @@
     handBone = index("right-hand");
     leftHandBone = index("left-hand");
     foreBones = [index("lower-left-arm"), index("lower-right-arm")];
+    torsoBone = index("torso");
+    neckBone = index("neck");
     handParts = [leftHandBone, handBone]; // (a part's bone is its own index)
     const ids = rig.parts.map((p) => p.id);
     hides = [false, true].map((firstPerson) => [false, true].map((gloves) => Camera.hidden(ids, { firstPerson, gloves })));
@@ -1159,10 +1164,25 @@
     const held = Weapons.swingFor(arms, holds, f.id, kind), grasp = f.grasp;
     // (the fists punch with a fist that grasps: the kind's with both, else
     // the one left; a crumpled body swings nothing)
+    // (checked before the variant is read, which keeps overhead's snapped axes)
     if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
-    const s = Overhead.beginSwing(held, kind, currentVariant(kind), now, charging, aimState(), rig, grasp);
+    const s = Bout.begin(f, held, kind, currentVariant(kind), now, charging, aimState(), rig);
     const c = carriedBy(f.id);
     s.model = c ? c.model : held.weapon; // (the model it stains: Paint)
+    return s;
+  }
+  // A swing the clone's order begins (Bout.begin; null: none can): what it
+  // holds (holding nothing, the bare fist), the plain standing variant of
+  // its style, aimed at the order's height above its feet.
+  function cloneSwing(kind, now) {
+    const order = fc.order, held = order && Weapons.swingFor(arms, holds, CLONE, kind);
+    if (!held) return null;
+    const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
+    const s = Bout.begin(fc, held, kind, variant, now, charging, { height: order.height, feet: clonePose.pos[1] }, rig);
+    if (s) {
+      const c = carriedBy(CLONE);
+      s.model = c ? c.model : held.weapon;
+    }
     return s;
   }
   // Which of the player's hands grasp now (its caps): { left, right }.
@@ -1189,38 +1209,42 @@
     };
   }
 
-  // This frame of the player's swing (Attack.step): presses, early presses
-  // held through the end of a swing, holding, letting go and cancels. A
-  // held swing cancelled ends unstruck, and so does its cut (nothing was
-  // sent, nothing is held).
-  // A held swing's aim follows the camera's pitch, or in overhead the
-  // hover, while the view is the one it began in; after a change of view it
-  // keeps the aim it had (a swing let go keeps its aim anyway).
-  function stepSwing(f, now) {
-    // (in overhead the held swing's own pitch, while its button is down, as
-    // Attack.follow sets the camera's)
-    const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && Input.attackHeld(input, f.swing.kind), rig);
-    const out = Attack.step({ swing: f.swing, early: f.early }, {
-      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: aimed.height,
-      cancel: Input.takeCancel(input), pitch: aimed.pitch,
-    }, now, (kind) => makeSwing(f, kind, now));
+  // This frame of fighter `f`'s swing (Attack.step) by `inp` (Attack.step's
+  // input: the player's keys, `playerInput`; the clone's order, Bout.input),
+  // a press's swing made by `begin(kind)`: presses, early presses held
+  // through the end of a swing, holding, letting go and cancels. A held
+  // swing cancelled ends unstruck, and so does its cut (nothing was sent,
+  // nothing is held). A swing begun is heard (`f.heard`, from its hand).
+  function stepSwing(f, now, inp, begin) {
+    const out = Attack.step({ swing: f.swing, early: f.early }, inp, now, begin);
     f.swing = out.swing;
     f.early = out.early;
     if (out.dropped && f.cut && f.cut.swing === out.dropped) finishCut(f);
     if (out.begun) {
       beginCut(f, out.begun);
-      swingHeard = true;
+      f.heard = true;
     }
   }
+  // The player's keys as Attack.step takes them, this frame. A held
+  // swing's aim follows the camera's pitch, or in overhead the hover, while
+  // the view is the one it began in; after a change of view it keeps the
+  // aim it had (a swing let go keeps its aim anyway).
+  function playerInput(f) {
+    // (in overhead the held swing's own pitch, while its button is down, as
+    // Attack.follow sets the camera's)
+    const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && Input.attackHeld(input, f.swing.kind), rig);
+    return {
+      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: aimed.height,
+      cancel: Input.takeCancel(input), pitch: aimed.pitch,
+    };
+  }
 
-  // This frame of the player's swing while it is locked: presses and
-  // cancels are taken and do nothing, an early press is forgotten, and the
-  // running swing is dropped unstruck unless its strike was sent
-  // (Mortal.dropsSwing); a sent one runs to its end and its cut finishes as
-  // usual (its reply is still the next one awaited).
+  // This frame of fighter `f`'s swing while it is locked (the player's
+  // presses and cancels are taken by the caller and do nothing): an early
+  // press is forgotten, and the running swing is dropped unstruck unless
+  // its strike was sent (Mortal.dropsSwing); a sent one runs to its end and
+  // its cut finishes as usual (its reply is still the next one awaited).
   function lockSwing(f, now) {
-    Input.takeAttack(input);
-    Input.takeCancel(input);
     f.early = null;
     if (!f.swing) return;
     const stage = Attack.phase(f.swing, now).stage;
@@ -1573,63 +1597,74 @@
     if (cut.pending) Cut.sent(replies, t);
   }
   // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
-  // clone as it is drawn now, a piece (kind 1) where it is; null for any
-  // other.
+  // clone or the player as it is drawn now, a piece (kind 1) where it is;
+  // null for any other.
   function strikeTarget(v) {
     if (v.id === CLONE) return Clone.target(cloneState, cloneAngles, cloneRoot);
+    if (v.id === PLAYER) return playerTarget();
     const rec = pieces.pieces.get(v.id);
     return rec && rec.kind === 1 ? { body: v.id, at: rec.at } : null;
   }
 
-  // The player as a strike target (the test keys'): its pose as it is drawn
-  // (its root, Motion.root: lowered and tilted in a posture), with the
+  // The player as a strike target (the clone's and H's): its pose as it is
+  // drawn (its root, Motion.root: lowered and tilted in a posture), with the
   // angles it was last posed with.
   const playerTarget = () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER);
 
-  // The test keys: the clone's held weapon strikes the player once (`asked`
-  // "light", "heavy", or "hand": H's heavy blow through a wrist; see the
-  // header). Sent at once, never drawn; queued under Bout.testTag() when sent.
-  function testStrike(asked, now) {
+  // K and L: the clone is told to swing `kind` ("light" or "heavy") at the
+  // player (see the header): an order for its fighter, taken by its next
+  // frame's Attack.step. Within FACE_RANGE of the player it is turned to
+  // face them now. Nothing when the rig, the player's place or the clone's
+  // swing row is not known.
+  function cloneOrder(kind, now) {
+    if (!rig || !playerPose.pos || !sets.has(CLONE)) return;
+    const held = Weapons.swingFor(arms, holds, CLONE, kind); // (holding nothing, the bare fist's)
+    if (!held) return console.warn(`test swing: no ${kind} attack for what the clone holds`);
+    const p = playerPose.pos, dx = p[0] - cloneState.pos[0], dz = p[2] - cloneState.pos[2];
+    if (Math.hypot(dx, dz) <= FACE_RANGE) clonePose.yaw = cloneState.yaw = Math.atan2(-dx, -dz);
+    // (a heavy held through its windup and half the charge time: charge 0.5)
+    const holdMs = kind === "heavy" ? Math.max(1, held.def.windup_ms) + charging.chargeMs / 2 : 0;
+    fc.order = { kind, holdUntil: now + holdMs, height: playerAim() };
+  }
+  // Where the clone aims at the player now, m above the clone's feet
+  // (Bout.aimHeight): the middle of its chest standing (its waist joint to
+  // its neck's), else the highest point of its body as last placed; the
+  // overhead view's chest height while neither is known.
+  function playerAim() {
+    const feet = clonePose.pos[1], standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
+    const t = torsoBone, n = neckBone;
+    if (standing && playerBones && t >= 0 && n >= 0) return Bout.aimHeight(true, (playerBones[16 * t + 13] + playerBones[16 * n + 13]) / 2, 0, feet);
+    if (!standing && playerBody && playerBody.placed) return Bout.aimHeight(false, 0, playerBody.top, feet);
+    return CHEST_AIM;
+  }
+
+  // H: the clone's held weapon strikes the player's wrist once (see the
+  // header). Sent at once, never drawn; queued under Bout.testTag() when
+  // sent.
+  function testStrike(now) {
     if (!rig || !playerPose.pos) return;
-    const kind = asked === "hand" ? "heavy" : asked;
+    const kind = "heavy";
     const held = Weapons.swingFor(arms, holds, CLONE, kind);
-    // (an unarmed clone does not punch for a test in this stage)
+    // (an unarmed clone has no blade for this blow)
     if (!held || held.bare) {
       console.warn("test strike: the clone holds nothing");
       return;
     }
-    const style = Attack.style(held.row, held.grip); // (in the grip its holds say)
-    let variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, style, kind), stroke, samples;
-    if (asked === "hand") {
-      // level through the wrist of a hand not yet taken (its part not limp:
-      // a lost part is limp), right first
-      const side = Hands.target(!partLimp(playerRec, "right-hand"), !partLimp(playerRec, "left-hand"));
-      const hb = side === "left" ? leftHandBone : handBone, fb = foreBones[side === "left" ? 0 : 1];
-      const at = (b) => [playerBones[16 * b + 12], playerBones[16 * b + 13], playerBones[16 * b + 14]];
-      const length = Number(held.row.length_mm ?? held.row.blade_mm) / 1000;
-      // (a blade in two hands: the other palm is just below on the handle,
-      // so the blade's short end is kept short: Hands.AT_HELD)
-      const pc = carriedBy(PLAYER), share = pc && pc.second === "offHand" ? Hands.AT_HELD : Hands.AT;
-      samples = stroke = side && playerBones && hb >= 0 && fb >= 0 ? Hands.blow(at(hb), at(fb), playerRoot.pos, length, PATH_SAMPLES, share) : null;
-      if (!samples) {
-        console.warn("test strike: the player has no hand to strike");
-        return;
-      }
-      variant = "sweep";
-    } else {
-      // (the look's pitch held to TEST_PITCH: past its top the blade would pass
-      // over the head; overhead has no look pitch of its own: level)
-      const pitch = Input.over(input) ? 0 : clamp(input.pitch, TEST_PITCH[0], TEST_PITCH[1]);
-      const s = Attack.wield(Attack.start(held.def, kind, variant, now, { pitch }, null), held.row, { hand: held.hand, grip: held.grip });
-      s.weapon = held.weapon;
-      s.row = held.row;
-      variant = s.variant;
-      // from where the clone is drawn, turned to face the player
-      const p = playerPose.pos, dx = p[0] - cloneRoot.pos[0], dz = p[2] - cloneRoot.pos[2];
-      const root = { ...cloneRoot, pos: cloneRoot.pos.slice(), yaw: Math.atan2(-dx, -dz) };
-      stroke = Attack.path(rig, root, cloneAngles, held.row, s, 0, PATH_SAMPLES);
-      samples = Attack.carryThrough(stroke, held.row, style === "fists" ? Attack.endTravel(rig, root, cloneAngles, held.row, s) : null);
+    // level through the wrist of a hand not yet taken (its part not limp:
+    // a lost part is limp), right first
+    const side = Hands.target(!partLimp(playerRec, "right-hand"), !partLimp(playerRec, "left-hand"));
+    const hb = side === "left" ? leftHandBone : handBone, fb = foreBones[side === "left" ? 0 : 1];
+    const at = (b) => [playerBones[16 * b + 12], playerBones[16 * b + 13], playerBones[16 * b + 14]];
+    const length = Number(held.row.length_mm ?? held.row.blade_mm) / 1000;
+    // (a blade in two hands: the other palm is just below on the handle,
+    // so the blade's short end is kept short: Hands.AT_HELD)
+    const pc = carriedBy(PLAYER), share = pc && pc.second === "offHand" ? Hands.AT_HELD : Hands.AT;
+    const samples = side && playerBones && hb >= 0 && fb >= 0 ? Hands.blow(at(hb), at(fb), playerRoot.pos, length, PATH_SAMPLES, share) : null;
+    if (!samples) {
+      console.warn("test strike: the player has no hand to strike");
+      return;
     }
+    const stroke = samples, variant = "sweep";
     const active = held.def.active_ms;
     const mid = (k) => [0, 1, 2].map((j) => (samples[k].base[j] + samples[k].tip[j]) / 2);
     const a = mid(0), b = mid(1);
@@ -2128,7 +2163,8 @@
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !fp.locked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if ((testAsked === "light" || testAsked === "heavy" || testAsked === "hand") && !fp.locked) testStrike(testAsked, now);
+    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked) cloneOrder(testAsked, now);
+    else if (testAsked === "hand" && !fp.locked) testStrike(now);
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
     // it), or why not on the HUD (Hands.gripPress)
     if (Input.takeGrip(input)) {
@@ -2142,11 +2178,30 @@
     if (Hands.gripSettled(gripPending, Weapons.held(holds, PLAYER), now)) gripPending = null; // (at most GRIP_WAIT_MS)
     fp.crumpled = crumpled(); // (as makeSwing reads it, before this frame's posture)
     if (fp.swing) holdClock(fp.swing, prev, now);
-    if (fp.locked) lockSwing(fp, now);
-    else {
+    if (fp.locked) {
+      Input.takeAttack(input);
+      Input.takeCancel(input);
+      lockSwing(fp, now);
+    } else {
       loseSwing(fp, now);
-      stepSwing(fp, now); // a press let go within the frame is a click
+      stepSwing(fp, now, playerInput(fp), (kind) => makeSwing(fp, kind, now)); // a press let go within the frame is a click
     }
+    // the clone's swing, the same way, by its order (K, L): its grasp,
+    // posture and lock from its own caps, as the player's
+    const cloneCaps = cloneRec.caps ? cloneRec.caps.caps : null;
+    fc.grasp.right = cloneCaps === null || ((cloneCaps >> GRASP_RIGHT) & 1) === 1;
+    fc.grasp.left = cloneCaps === null || ((cloneCaps >> GRASP_LEFT) & 1) === 1;
+    fc.crumpled = !!clonePose.posture && clonePose.posture.to === Clone.CRUMPLED;
+    fc.locked = Mortal.locks(Mortal.state(cloneCaps));
+    if (fc.swing) holdClock(fc.swing, prev, now);
+    if (fc.locked) {
+      fc.order = null;
+      lockSwing(fc, now);
+    } else if (rig) {
+      loseSwing(fc, now);
+      stepSwing(fc, now, Bout.input(fc.order, now), (kind) => cloneSwing(kind, now));
+    }
+    if (fc.order && fc.order.pressed && now >= fc.order.holdUntil) fc.order = null; // (taken and let go)
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -2210,6 +2265,7 @@
     let viewUp = UP; // (first person in a posture: rolled with the body)
     let posed = null;
     fp.angles = fp.bones = null;
+    fc.angles = fc.bones = null;
     if (rig) {
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
       // motion and its posture (blending from the pose last drawn), then
@@ -2232,12 +2288,7 @@
       // across a change of grip or hand: Hands.carryBlend)
       // (a running swing keeps its own grip: Hands.swingCarried)
       const carried = Hands.swingCarried(carriedBy(PLAYER), fp.swing), held = carried && carried.held, row = carried && carried.row;
-      const bare = !!fp.swing && fp.swing.weapon === Weapons.BARE && !crumpled();
-      const fists = !crumpled() && (fp.swing ? fp.swing.style === "fists" : !!row && Weapons.style(row) === "fists");
-      if (fists) Hands.keep(angles, bareKept);
-      if (!crumpled() && (fp.swing || row)) Attack.apply(rig, angles, fp.swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined);
-      if (bare) Hands.ease(angles, bareKept, Hands.bareWeight(Attack.phase(fp.swing, now)));
-      if (fists) Hands.hang(angles, bareKept, [armWorks(playerRec, 0), armWorks(playerRec, 1)]);
+      Hands.poseFists(rig, angles, fp.swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined, bareKept, [armWorks(playerRec, 0), armWorks(playerRec, 1)], crumpled());
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       const second = !crumpled() && row && playerLeftHand() ? carried.second : null;
       if (second === "twoHands") Attack.twoHands(rig, angles, row, playerLeftHold, now);
@@ -2270,8 +2321,8 @@
         }
       }
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
-      if (swingHeard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]]);
-      swingHeard = false;
+      if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]]);
+      fp.heard = false;
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob, leaning forward and
       // down over the feet looking down (Camera), and out of the head as
@@ -2338,7 +2389,8 @@
         clonePose.stride = cloneState.stride;
         clonePose.travel[0] = moved.travel[0];
         clonePose.travel[1] = moved.travel[1];
-        if (!input.panel && input.held.has("KeyJ")) {
+        // (not while its own swing runs: its arm is the swing's)
+        if (!input.panel && input.held.has("KeyJ") && !fc.swing) {
           demoT += dt;
           // the demo's angles stand in for the clone's own (a strike sends them)
           const a = Motion.demo(rig, demoT, demoAngles);
@@ -2364,9 +2416,13 @@
           // flinch, the root kept off the floor
           // (in the grip its holds say: Clone.finish; eased across a change
           // of grip or hand, as the player's)
+          // (its swing, when one runs, as the player's: Clone.finish with it,
+          // in the grip the swing keeps: Hands.swingCarried)
           const cc = carriedBy(CLONE), lies = clonePose.posture && clonePose.posture.to >= Clone.DRAGGING;
-          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, cc ? cc.row : null, !!cc && !!cc.second, cc ? cc.grip : undefined);
-          Hands.carryBlend(cloneCarry, cc && !lies ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, false, cloneAngles, now);
+          const sc = Hands.swingCarried(cc, fc.swing);
+          clonePose.armsWork = [armWorks(cloneRec, 0), armWorks(cloneRec, 1)];
+          Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing);
+          Hands.carryBlend(cloneCarry, cc && !lies ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
         }
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);
@@ -2385,6 +2441,11 @@
           cloneHead = cloneHead || [0, 0, 0];
           for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
         }
+        fc.angles = cloneAngles; // (its cut's, below)
+        fc.bones = cloneBones;
+        const chb = fc.swing && fc.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
+        if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]]);
+        fc.heard = false;
         const cv = cuttable.get(CLONE);
         if (cv) {
           placeBody(cv, cloneBones); // where the cut and the preview find it
@@ -2478,6 +2539,13 @@
       fp.velocity = player.v;
       cutFrame(fp, now);
     }
+    {
+      // the clone's: its velocity from how far it moved this frame
+      const was = fc.position, dt = frameMs / 1000;
+      fc.velocity = dt > 0 ? [0, 1, 2].map((k) => (cloneState.pos[k] - was[k]) / dt) : [0, 0, 0];
+      fc.position = cloneState.pos.slice();
+    }
+    if (fc.cut) cutFrame(fc, now);
     aimFrame(now, posed);
     paintFrame();
 

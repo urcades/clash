@@ -80,6 +80,26 @@ window.Hands = (() => {
     return angles;
   }
 
+  // A body's arms for its running `swing` (or null) and what it carries,
+  // at `t` (ms), on `angles` from Motion (in place; returns `angles`): the
+  // swing's pose, or the carried pose of `row` (null: nothing carried) in
+  // `hand` and `grip` (Attack.apply); holding nothing, the arms hang as
+  // motion has them and a bare punch rises from there and comes back to it
+  // (bareWeight; `kept` the body's own record of them, `keep`); the fists'
+  // guard is never posed on an arm that does not work (`works`, [left,
+  // right]: `hang`). A `crumpled` body's arms are its posture's: untouched.
+  // The player's and the clone's (Clone.finish with a swing) alike.
+  function poseFists(rig, angles, swing, t, row, hand, grip, kept, works, crumpled) {
+    const { Attack, Weapons } = window;
+    const bare = !!swing && swing.weapon === Weapons.BARE && !crumpled;
+    const fists = !crumpled && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
+    if (fists) keep(angles, kept);
+    if (!crumpled && (swing || row)) Attack.apply(rig, angles, swing, t, row, hand, grip);
+    if (bare) ease(angles, kept, bareWeight(Attack.phase(swing, t)));
+    if (fists) hang(angles, kept, works);
+    return angles;
+  }
+
   // Whether a running swing may go on, by the hands that grasp now (`grasp`,
   // { left, right }): a punch (`style` "fists", gloved or bare) only while
   // its own fist (`hand`) grasps, though another fist could start one; any
@@ -242,7 +262,7 @@ window.Hands = (() => {
   }
 
   return {
-    counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, goesOn, target, blow, WRIST_BACK, FROM, TO, AT, AT_HELD,
+    counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, poseFists, goesOn, target, blow, WRIST_BACK, FROM, TO, AT, AT_HELD,
     gripPress, gripChange, secondHand, carryBlend, gripSettled, swingCarried, GRIP_WAIT_MS, CARRY_BLEND_MS, FINISH_FIRST, BOTH_HANDS,
   };
 })();
