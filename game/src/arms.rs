@@ -56,7 +56,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 14] = [
+const ATTACKS: [(&str, &str, Attack); 22] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(80, 120, 110, 180)),
@@ -73,7 +73,49 @@ const ATTACKS: [(&str, &str, Attack); 14] = [
     // roll, uncharged and standing; 120 sits in the middle (`bare_heavy_scan`)
     (BARE, "light", attack(60, 100, 120, 160)),
     (BARE, "heavy", attack(120, 220, 140, 260)),
+    // the other grip: a one-handed weapon held in two hands hits harder and
+    // slower to recover (force x 4/3, wind-up and active x 5/6, recovery
+    // x 5/4); the two-handed spear held in one hand is the reverse (force
+    // x 3/4, wind-up and active x 5/6, recovery x 4/5)
+    ("broadsword", "light-2h", attack(117, 150, 133, 325)),
+    ("broadsword", "heavy-2h", attack(667, 350, 167, 600)),
+    ("mace", "light-2h", attack(187, 217, 150, 425)),
+    ("mace", "heavy-2h", attack(1047, 433, 183, 750)),
+    ("morning-star", "light-2h", attack(213, 250, 158, 475)),
+    ("morning-star", "heavy-2h", attack(1040, 483, 192, 825)),
+    ("spear", "light-1h", attack(60, 183, 150, 240)),
+    ("spear", "heavy-1h", attack(68, 383, 183, 416)),
 ];
+
+/// The other grip: one hand becomes two and two becomes one.
+pub fn other_grip(weapon_hands: u8) -> u8 {
+    if weapon_hands >= 2 { 1 } else { 2 }
+}
+
+/// The attack row for `kind` held in `grip` hands, when `default` is the
+/// weapon's own grip: `kind` itself, else `"{kind}-{grip}h"`.
+pub fn grip_attack(kind: &str, grip: u8, default: u8) -> String {
+    if grip == default {
+        kind.to_string()
+    } else {
+        format!("{kind}-{grip}h")
+    }
+}
+
+/// The shape row for `weapon` held in `grip` hands: `weapon` itself for
+/// the default grip, else `"{weapon}-{grip}h"` (the caller falls back to
+/// `weapon` when that row is missing).
+pub fn grip_shape(weapon: &str, grip: u8, default: u8) -> String {
+    grip_attack(weapon, grip, default)
+}
+
+/// An attack name without its grip suffix: `"heavy-2h"` is `"heavy"`.
+pub fn base_kind(attack: &str) -> &str {
+    attack
+        .strip_suffix("-1h")
+        .or_else(|| attack.strip_suffix("-2h"))
+        .unwrap_or(attack)
+}
 
 /// A plain zone: not pointed, not soft, no spikes.
 const fn zone(
@@ -96,10 +138,11 @@ const fn zone(
     }
 }
 
-/// The seven weapons, the bare fist among them. The broadsword is one
+/// The eight weapons, the bare fist and the one-handed spear's shape among
+/// them. The broadsword is one
 /// plain edged zone, exactly the single-contact sword of before; the
 /// others' numbers are starting points.
-fn weapons() -> [(&'static str, Weapon); 7] {
+fn weapons() -> [(&'static str, Weapon); 8] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -142,6 +185,26 @@ fn weapons() -> [(&'static str, Weapon); 7] {
                     Zone {
                         pointed: true,
                         ..zone(1300, 1600, Piercing, 6, 1900)
+                    },
+                ],
+            ),
+        ),
+        (
+            // the spear held in one hand, at its middle: the same 2.4 m
+            // spear, so the hand is 1200 mm from the butt. A shape row only,
+            // never an item (the spear's one-handed attacks are rows of
+            // `spear`)
+            "spear-1h",
+            weapon(
+                1200,
+                1200,
+                1,
+                250,
+                vec![
+                    zone(0, 900, Blunt, 15, 2000),
+                    Zone {
+                        pointed: true,
+                        ..zone(900, 1200, Piercing, 6, 1900)
                     },
                 ],
             ),
@@ -420,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_gives_seven_weapons_with_zones() {
+    fn seed_gives_eight_weapons_with_zones() {
         let db = memory();
         seed(&db).unwrap();
         db.read(|r| {
@@ -435,7 +498,8 @@ mod tests {
                     "gloves",
                     "mace",
                     "morning-star",
-                    "spear"
+                    "spear",
+                    "spear-1h"
                 ]
             );
             for (id, w) in &rows {
@@ -453,6 +517,10 @@ mod tests {
                     1
                 };
                 assert_eq!(w.hands, hands, "{id}");
+                // spear-1h is a shape row only: its attacks are the spear's
+                if id == "spear-1h" {
+                    continue;
+                }
                 for attack in ["light", "heavy"] {
                     let key = (id.clone(), attack.to_string());
                     assert!(r.attacks.get(&key).unwrap().is_some(), "{id}/{attack}");
@@ -564,6 +632,234 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 34);
+        assert_eq!(FORMAT_VERSION, 35);
+    }
+
+    #[test]
+    fn the_other_grip_has_rows() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let attack = |w: &str, a: &str| r.attacks.get(&(w.to_string(), a.to_string())).unwrap();
+            for (w, a, want) in [
+                ("broadsword", "light-2h", super::attack(117, 150, 133, 325)),
+                ("broadsword", "heavy-2h", super::attack(667, 350, 167, 600)),
+                ("mace", "light-2h", super::attack(187, 217, 150, 425)),
+                ("mace", "heavy-2h", super::attack(1047, 433, 183, 750)),
+                (
+                    "morning-star",
+                    "light-2h",
+                    super::attack(213, 250, 158, 475),
+                ),
+                (
+                    "morning-star",
+                    "heavy-2h",
+                    super::attack(1040, 483, 192, 825),
+                ),
+                ("spear", "light-1h", super::attack(60, 183, 150, 240)),
+                ("spear", "heavy-1h", super::attack(68, 383, 183, 416)),
+            ] {
+                assert_eq!(attack(w, a), Some(want), "{w}/{a}");
+            }
+            let one = r.weapons.get(&"spear-1h".to_string()).unwrap().unwrap();
+            assert_eq!(
+                one,
+                Weapon {
+                    grip_mm: 1200,
+                    length_mm: 1200,
+                    hands: 1,
+                    speed_pm: 250,
+                    zones: vec![
+                        zone(0, 900, Contact::Blunt, 15, 2000),
+                        Zone {
+                            pointed: true,
+                            ..zone(900, 1200, Contact::Piercing, 6, 1900)
+                        },
+                    ],
+                }
+            );
+            // no attack rows of its own
+            for a in ["light", "heavy", "light-1h", "heavy-1h"] {
+                assert_eq!(attack("spear-1h", a), None, "{a}");
+            }
+            // dagger, gloves and fist have no other grip
+            for w in ["dagger", "gloves", BARE] {
+                for a in ["light", "heavy"] {
+                    for g in ["1h", "2h"] {
+                        assert_eq!(attack(w, &format!("{a}-{g}")), None, "{w}/{a}-{g}");
+                    }
+                }
+                assert_eq!(r.weapons.get(&format!("{w}-1h")).unwrap(), None);
+                assert_eq!(r.weapons.get(&format!("{w}-2h")).unwrap(), None);
+            }
+        });
+    }
+
+    /// Every row that existed before the other grip, as literal values.
+    #[test]
+    fn todays_rows_are_untouched() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            for (w, a, m, wi, ac, re) in [
+                ("broadsword", "light", 88, 180, 160, 260),
+                ("broadsword", "heavy", 500, 420, 200, 480),
+                ("dagger", "light", 80, 120, 110, 180),
+                ("dagger", "heavy", 220, 280, 140, 320),
+                ("spear", "light", 80, 220, 180, 300),
+                ("spear", "heavy", 90, 460, 220, 520),
+                ("mace", "light", 140, 260, 180, 340),
+                ("mace", "heavy", 785, 520, 220, 600),
+                ("morning-star", "light", 160, 300, 190, 380),
+                ("morning-star", "heavy", 780, 580, 230, 660),
+                ("gloves", "light", 100, 100, 120, 160),
+                ("gloves", "heavy", 230, 220, 140, 260),
+                ("fist", "light", 60, 100, 120, 160),
+                ("fist", "heavy", 120, 220, 140, 260),
+            ] {
+                let got = r.attacks.get(&(w.to_string(), a.to_string())).unwrap();
+                assert_eq!(got, Some(super::attack(m, wi, ac, re)), "{w}/{a}");
+            }
+            let plain = |from, to, contact, ht, area| zone(from, to, contact, ht, area);
+            use Contact::{Blunt, Edged, Piercing};
+            let w = |g, l, h, s, zones| Weapon {
+                grip_mm: g,
+                length_mm: l,
+                hands: h,
+                speed_pm: s,
+                zones,
+            };
+            let want = [
+                (
+                    "broadsword",
+                    w(120, 900, 1, 1000, vec![plain(0, 900, Edged, 2, 45)]),
+                ),
+                (
+                    "dagger",
+                    w(
+                        100,
+                        280,
+                        1,
+                        200,
+                        vec![Zone {
+                            pointed: true,
+                            pierce_pm: 590,
+                            ..plain(0, 280, Edged, 2, 25)
+                        }],
+                    ),
+                ),
+                (
+                    "spear",
+                    w(
+                        800,
+                        1600,
+                        2,
+                        250,
+                        vec![
+                            plain(0, 1300, Blunt, 15, 2000),
+                            Zone {
+                                pointed: true,
+                                ..plain(1300, 1600, Piercing, 6, 1900)
+                            },
+                        ],
+                    ),
+                ),
+                (
+                    "mace",
+                    w(
+                        120,
+                        700,
+                        1,
+                        250,
+                        vec![
+                            plain(0, 520, Blunt, 12, 1900),
+                            plain(520, 700, Blunt, 45, 1700),
+                        ],
+                    ),
+                ),
+                (
+                    "morning-star",
+                    w(
+                        120,
+                        850,
+                        1,
+                        250,
+                        vec![
+                            plain(0, 660, Blunt, 12, 1900),
+                            Zone {
+                                spikes: 3,
+                                ..plain(660, 850, Blunt, 50, 1850)
+                            },
+                        ],
+                    ),
+                ),
+                (
+                    "gloves",
+                    w(
+                        0,
+                        110,
+                        2,
+                        150,
+                        vec![Zone {
+                            soft: true,
+                            ..plain(0, 110, Blunt, 42, 300)
+                        }],
+                    ),
+                ),
+                (
+                    "fist",
+                    w(
+                        0,
+                        90,
+                        1,
+                        150,
+                        vec![Zone {
+                            soft: true,
+                            ..plain(0, 90, Blunt, 38, 300)
+                        }],
+                    ),
+                ),
+            ];
+            for (id, row) in want {
+                assert_eq!(r.weapons.get(&id.to_string()).unwrap(), Some(row), "{id}");
+            }
+        });
+    }
+
+    #[test]
+    fn grip_names() {
+        assert_eq!(grip_attack("light", 2, 1), "light-2h");
+        assert_eq!(grip_attack("light", 1, 1), "light");
+        assert_eq!(grip_attack("heavy", 1, 2), "heavy-1h");
+        assert_eq!(grip_shape("spear", 1, 2), "spear-1h");
+        assert_eq!(grip_shape("spear", 2, 2), "spear");
+        assert_eq!(base_kind("heavy-2h"), "heavy");
+        assert_eq!(base_kind("light-1h"), "light");
+        assert_eq!(base_kind("heavy"), "heavy");
+        assert_eq!(other_grip(1), 2);
+        assert_eq!(other_grip(2), 1);
+    }
+
+    #[test]
+    fn arms_json_lists_the_other_grip() {
+        let db = memory();
+        seed(&db).unwrap();
+        let json = db.read(|r| arms_json(r)).unwrap();
+        let attacks = member(&json, "attacks");
+        let heavy = member(attacks, "mace/heavy-2h");
+        assert_eq!(member(heavy, "base_momentum"), &Json::Int(1047));
+        assert_eq!(member(heavy, "recover_ms"), &Json::Int(750));
+        let spear = member(attacks, "spear/light-1h");
+        assert_eq!(member(spear, "windup_ms"), &Json::Int(183));
+        let one = member(member(&json, "weapons"), "spear-1h");
+        assert_eq!(member(one, "hands"), &Json::Int(1));
+        assert_eq!(member(one, "grip_mm"), &Json::Int(1200));
+        let Json::Arr(zones) = member(one, "zones") else {
+            panic!("zones")
+        };
+        assert_eq!(zones.len(), 2);
+        let Json::Obj(a) = attacks else { panic!() };
+        assert_eq!(a.len(), 22);
+        assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 }
