@@ -834,6 +834,8 @@
       const cuts = running();
       waiting.eyes = Sight.onEyes(sightState, msg.eyes, performance.now(), cuts.length ? Bout.heldBodies(cuts) : null);
     },
+    // (3B-1 Task 3: logged only; Task 4 shows the clash)
+    clash(msg) { console.info("clash", msg.attacker, msg.defender, msg.outcome, msg.atPm, msg.leftPm, msg.dir.join(" ")); },
     struck(msg) {
       const sid = Cut.answered(replies);
       if (Bout.isTest(sid)) {
@@ -1350,7 +1352,8 @@
       Cut.thrustAt(cut.thrust, blade, reach, thrustCos, voxelMm || 25, ahead);
       if (cut.sentAt === null) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
-        const g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach);
+        // (and the other fighter's held weapons: a blade meeting only one still strikes)
+        const g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon);
         if (g0 >= 0) sendStrike(f, now, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * g0 : ph.u, !cut.prevBlade);
       }
       if (cut.sentAt !== null) paintBlade(f, cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
@@ -1363,7 +1366,7 @@
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon) {
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
-        const u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach);
+        const u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
         if (u >= 0) {
           sendStrike(f, now, weapon, u, false);
           blade = end; // (on the reveal's trail: its changes come in step)
@@ -1399,6 +1402,21 @@
     for (const v of cuttable.values()) if (v.placed && v.rigid.count && sets.has(v.id)) out.push(v);
     if (playerBody && playerBody.placed && playerBody.rigid.count && sets.has(PLAYER)) out.push(playerBody);
     return out;
+  }
+  // The fighter `f` fights (its record, null when neither fighter is it).
+  const foeOf = (f) => (f.other === fp.id ? fp : f.other === fc.id ? fc : null);
+  // The held weapons of the body fighter `f` fights, as solids posed this
+  // frame (Bout.solids: none when it is not posed or holds nothing).
+  function foeSolids(f) {
+    const o = foeOf(f);
+    return o && o.bones && rig ? Bout.solids(o, rig, o.bones, Bout.wielded(arms, holds, o.id)) : [];
+  }
+  // The body fighter `f` fights as Bout.strikeLine's `foe` (its placed
+  // body, its held weapons, what its weapon is doing at `now`), or
+  // undefined when it is not placed this frame.
+  function foeOfStrike(f, now) {
+    const o = foeOf(f), body = o && placedBodies(f).find((v) => v.id === o.id);
+    return body ? { body, solids: foeSolids(f), state: Bout.weaponState(o, now) } : undefined;
   }
   // The bodies fighter `f`'s blade can meet this frame: the other body and
   // the pieces (kind 1) placed this frame; other loose bodies cannot be
@@ -1610,7 +1628,7 @@
     let out;
     try {
       out = Bout.strikeLine(f, {
-        rig, bodies: placedBodies(f), target: strikeTarget, voxelMm: voxelMm || 25, thrustCos, pathSamples: PATH_SAMPLES,
+        rig, bodies: placedBodies(f), target: strikeTarget, voxelMm: voxelMm || 25, thrustCos, pathSamples: PATH_SAMPLES, foe: foeOfStrike(f, now),
       }, now, weapon, u, first);
     } catch (e) {
       logOnce("strike", e);

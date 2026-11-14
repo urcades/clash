@@ -857,3 +857,147 @@ test("the_clones_velocity_is_no_faster_than_it_walks", () => {
   assert.deepEqual(Bout.velocity(was, [0, 0, 3.99], 0, 1.6), [0, 0, 0], "no time");
   assert.deepEqual(Bout.velocity(was, was, 0.016, 1.6), [0, 0, 0]);
 });
+
+// --- held weapons in the contact test and on the wire (3B-1, Task 3) ---
+
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add3 = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const unit3 = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); };
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// The clone of the recorded scene (its sword in its right hand, carried),
+// its bones and its held weapons as solids.
+function armedClone() {
+  const clone = cloneScene(), bones = Rig.matrices(rig, clone.root, clone.angles);
+  const holds = holdsOf(CLONE, "broadsword", ["right"]), f = Bout.fighter(CLONE, PLAYER);
+  return { clone, bones, holds, f, solids: Bout.solids(f, rig, bones, Bout.wielded(ARMS, holds, CLONE)) };
+}
+
+test("a_blade_that_meets_only_the_weapon_still_sends_a_strike", () => {
+  // the player's light 4 m from the clone: its body is out of reach
+  const clone = cloneScene(), { f, env, now, weapon } = player({ ...CASES[0], dist: 4 }, 0, clone);
+  assert.equal(Bout.strikeLine(f, env, now, weapon, 0, true), null);
+  // a weapon held across the path, between samples 5 and 6
+  const samples = Attack.path(rig, f.root, f.angles, weapon, f.swing, 0, PATH_SAMPLES);
+  const mid = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
+  const at = [0, 1, 2].map((k) => (mid(samples[5])[k] + mid(samples[6])[k]) / 2);
+  const along = unit3(cross3(sub3(samples[5].tip, samples[5].base), sub3(mid(samples[6]), mid(samples[5]))));
+  const solid = { base: add3(at, along, -0.3), tip: add3(at, along, 0.6), zones: [{ from: 0, to: 1, half: 0.002 }], hands: 1 };
+  const reach = Cut.reach(weapon, VOXEL_MM, false);
+  // frame by frame: the body is not touched, the weapon is
+  assert.equal(Bout.firstTouch(samples[5], samples[6], [clone.body], reach), -1);
+  const g = Bout.firstTouch(samples[5], samples[6], [clone.body], reach, [solid], weapon);
+  assert.ok(g > 0 && g < 1, `met at ${g}`);
+  const w = Bout.weaponTouch(samples[5], samples[6], [solid], weapon);
+  assert.equal(w.u, g);
+  assert.ok(Math.abs(w.along - 1 / 3) < 0.05, `along ${w.along}`);
+  assert.equal(w.solid, 0);
+  // the last stretch too (u from 0.5 to 1 here)
+  assert.equal(Bout.lastTouch(samples[5], 0.5, samples[6], [clone.body], reach), -1);
+  assert.ok(Math.abs(Bout.lastTouch(samples[5], 0.5, samples[6], [clone.body], reach, [solid], weapon) - (0.5 + 0.5 * g)) < 1e-12);
+  // and the strike is sent, naming the clone posed (the server places its weapon)
+  const out = Bout.strikeLine(f, { ...env, foe: { body: clone.body, solids: [solid], state: "C" } }, now, weapon, 0, true);
+  assert.ok(out);
+  assert.deepEqual(out.targets.map((t) => t.body), [CLONE]);
+  assert.ok(out.targets[0].pose);
+  assert.ok(!out.line.includes(" w "), "carried: no tail");
+  // swinging: the tail says so
+  const sw = Bout.strikeLine(f, { ...env, foe: { body: clone.body, solids: [solid], state: { attack: "heavy", chargePm: 250 } } }, now, weapon, 0, true);
+  assert.ok(sw.line.endsWith(" w 1 2 S heavy 250"), sw.line.slice(-30));
+  // a foe whose weapon is not on the path is not named
+  const away = { ...solid, base: add3(solid.base, [0, 5, 0]), tip: add3(solid.tip, [0, 5, 0]) };
+  assert.equal(Bout.strikeLine(f, { ...env, foe: { body: clone.body, solids: [away], state: "C" } }, now, weapon, 0, true), null);
+});
+
+test("a_carried_foe_leaves_the_players_lines_unchanged", () => {
+  // the recorded lines with the clone's real carried sword as the foe's
+  const { clone, solids } = armedClone();
+  assert.equal(solids.length, 1);
+  for (const c of CASES) for (const u of US) {
+    const key = `${c.name}|${u}`, { f, env, now, weapon } = player(c, u, clone);
+    const out = Bout.strikeLine(f, { ...env, foe: { body: clone.body, solids, state: "C" } }, now, weapon, u, u === 0);
+    assert.equal(out.line, recorded[key], key);
+  }
+});
+
+test("gloves_are_two_solids", () => {
+  const { clone, bones } = armedClone(), f = Bout.fighter(CLONE, PLAYER);
+  const holds = new Map([[`${CLONE}:0`, { item: 5, weapon: "gloves" }], [`${CLONE}:1`, { item: 5, weapon: "gloves" }]]);
+  const held = Bout.wielded(REAL, holds, CLONE);
+  assert.deepEqual(held.map((h) => [h.hand, h.grip]), [["left", 1], ["right", 1]]);
+  const s = Bout.solids(f, rig, bones, held);
+  assert.equal(s.length, 2);
+  for (const [i, hand] of [[0, "left"], [1, "right"]]) {
+    const b = Attack.blade(rig, bones, REAL.weapons.gloves, hand);
+    assert.deepEqual(s[i].base, b.base);
+    assert.deepEqual(s[i].tip, b.tip);
+    assert.equal(s[i].hands, 1);
+    assert.deepEqual(s[i].zones, [{ from: 0, to: 1, half: 0.042 }]);
+  }
+  assert.ok(Math.hypot(...sub3(s[0].base, s[1].base)) > 0.1, "one at each hand");
+  // one glove worn: one solid
+  assert.equal(Bout.solids(f, rig, bones, Bout.wielded(REAL, new Map([[`${CLONE}:1`, { item: 5, weapon: "gloves" }]]), CLONE)).length, 1);
+  // f.bones when no bones are given
+  assert.deepEqual(Bout.solids({ ...f, bones }, rig, null, held), s);
+  void clone;
+});
+
+test("an_unarmed_body_has_no_solid", () => {
+  const { bones, f } = armedClone();
+  assert.deepEqual(Bout.wielded(REAL, new Map(), CLONE), []);
+  assert.deepEqual(Bout.wielded(REAL, null, CLONE), []);
+  assert.deepEqual(Bout.solids(f, rig, bones, Bout.wielded(REAL, new Map(), CLONE)), []);
+  assert.deepEqual(Bout.solids(f, rig, bones, null), []);
+  // and nothing to meet: the contact test is the body's alone
+  const blade = { base: [0, 1, 0], tip: [0, 2, 0] };
+  assert.equal(Bout.weaponTouch(null, blade, [], REAL.weapons.broadsword), null);
+  // an armed body not posed has none either
+  assert.deepEqual(Bout.solids(f, rig, null, Bout.wielded(ARMS, holdsOf(CLONE, "broadsword", ["right"]), CLONE)), []);
+  // a weapon in two hands is one solid, held by the right, two hands on it
+  const two = Bout.wielded(REAL, holdsOf(CLONE, "spear", ["right", "left"]), CLONE);
+  assert.deepEqual(two.map((h) => [h.hand, h.grip]), [["right", 2]]);
+  assert.equal(Bout.solids(f, rig, bones, two)[0].hands, 2);
+  // one in the left hand is placed in the left hand
+  const left = Bout.wielded(REAL, holdsOf(CLONE, "broadsword", ["left"]), CLONE);
+  assert.deepEqual(left.map((h) => h.hand), ["left"]);
+  assert.deepEqual(Bout.solids(f, rig, bones, left)[0].base, Attack.blade(rig, bones, REAL.weapons.broadsword, "left").base);
+});
+
+test("the_handle_is_not_part_of_the_solid", () => {
+  const { clone, solids } = armedClone(), s = solids[0], sword = ARMS.weapons.broadsword;
+  const d = unit3(sub3(s.tip, s.base));
+  // the solid runs from the base (grip_mm ahead of the palm) to the tip
+  assert.ok(Math.abs(Math.hypot(...sub3(s.tip, s.base)) - 0.9) < 1e-6);
+  const palm = add3(s.base, d, -sword.grip_mm / 1000);
+  // a blade swept across the grip, through the fingers' place between the
+  // palm and the base
+  const e = unit3(cross3(d, [0, 1, 0])), n = cross3(d, e);
+  const across = (p, off) => ({ base: add3(add3(p, e, -0.15), n, off), tip: add3(add3(p, e, 0.15), n, off) });
+  const handle = add3(palm, d, 0.04);
+  const reach = Cut.reach(sword, VOXEL_MM, false);
+  const g = Bout.firstTouch(across(handle, -0.1), across(handle, 0.1), [clone.body], reach, solids, sword);
+  assert.ok(g >= 0, "the fingers are touched");
+  assert.equal(Bout.weaponTouch(across(handle, -0.1), across(handle, 0.1), solids, sword), null, "the handle is not met");
+  assert.equal(Bout.firstTouch(across(handle, -0.1), across(handle, 0.1), [clone.body], reach), g, "the body's touch, as without the weapon");
+  // the same sweep a third of the way up the blade meets the weapon there
+  const up = Bout.weaponTouch(across(add3(s.base, d, 0.3), -0.1), across(add3(s.base, d, 0.3), 0.1), solids, sword);
+  assert.ok(up && Math.abs(up.along - 1 / 3) < 0.01 && Math.abs(up.u - 0.5) < 0.05, JSON.stringify(up));
+});
+
+test("the_weapon_state_follows_the_swing", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  assert.equal(Bout.weaponState(f, 0), "C");
+  assert.equal(Bout.weaponState(null, 0), "C");
+  // windup 100, held (charge) to 600 of a 900 ms charge, active 200, recover 300
+  f.swing = { kind: "heavy", attack: "heavy-2h", t0: 1000, windup: 100, held: false, holdMs: 500, chargeMs: 900, charge: 0.5, active: 200, recover: 300, stoppedAt: null };
+  const at = (t) => Bout.weaponState(f, t);
+  assert.deepEqual(at(1050), { attack: "heavy-2h", chargePm: 500 });
+  assert.deepEqual(at(1300), { attack: "heavy-2h", chargePm: 500 }); // (its hold)
+  assert.deepEqual(at(1700), { attack: "heavy-2h", chargePm: 500 }); // active
+  assert.equal(at(1850), "C"); // recovering
+  assert.equal(at(5000), "C"); // done
+  f.swing.stoppedAt = 0.3; // stopped (by flesh; by a clash, ruling R2)
+  assert.equal(at(1700), "C");
+  // the plain kind when the grip has no other name; a held charge counted now
+  f.swing = { kind: "light", t0: 0, windup: 100, held: true, chargeMs: 1000, active: 100, recover: 100, stoppedAt: null };
+  assert.deepEqual(Bout.weaponState(f, 350), { attack: "light", chargePm: 250 });
+});

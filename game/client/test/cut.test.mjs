@@ -109,6 +109,38 @@ test("request_names_several_bodies_posed_and_rigid", () => {
     [{ body: 1000, at: [0, 0, 0, 0, 0, 0, 0] }]), /quaternion/);
 });
 
+// --- the weapons tail (3B-1, call 7) ---
+
+test("the_tail_names_a_swinging_weapon", () => {
+  const targets = [{ body: 2, pose: knownPose() }, { body: 1000, at: [0, 0, 0, 0, 0, 0, 1] }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  const swinging = [{ body: 2, state: { attack: "heavy", chargePm: 250 } }];
+  const line = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, swinging);
+  // the line as before, then `w 1 2 S heavy 250`
+  assert.equal(line, `${plain} w 1 2 S heavy 250`);
+  // the charge held to 0..1000, whole
+  const held = (pm) => Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { attack: "light-2h", chargePm: pm } }]);
+  assert.ok(held(1400.4).endsWith(" w 1 2 S light-2h 1000"));
+  assert.ok(held(-3).endsWith(" w 1 2 S light-2h 0"));
+  // only posed targets are named, each once, in the targets' order; a
+  // carried one beside a swinging one is `C`
+  const both = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples,
+    [{ body: 1, pose: knownPose() }, ...targets],
+    [{ body: 2, state: { attack: "light", chargePm: 0 } }, { body: 1000, state: { attack: "heavy", chargePm: 9 } }, { body: 1, state: "C" }, { body: 2, state: "C" }, { body: 7, state: { attack: "heavy", chargePm: 1 } }]);
+  assert.ok(both.endsWith(" w 2 1 C 2 S light 0"), both.slice(-40));
+  // naming only bodies that are not posed targets adds nothing
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 1000, state: { attack: "heavy", chargePm: 9 } }]), plain);
+});
+
+test("the_tail_is_absent_when_every_weapon_is_carried", () => {
+  const targets = [{ body: 2, pose: knownPose() }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  for (const weapons of [undefined, null, [], [{ body: 2, state: "C" }]]) {
+    assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, weapons), plain);
+  }
+  assert.ok(!plain.includes(" w "));
+});
+
 test("request_sends_the_span_in_whole_ms_held_to_1_2000", () => {
   const span = (ms) => one(0, 0, knownPose(), twoSamples, ms).split(" ")[7];
   assert.equal(span(400), "400");

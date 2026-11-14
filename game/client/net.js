@@ -80,6 +80,16 @@ window.Net = (() => {
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
       return { type: "struck", id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
     }
+    if (kind === "clash") {
+      // `<attacker> <defender> <T|S|B> <at_pm> <left_pm> <dx> <dy> <dz>`:
+      // the strike's blade met the defender's weapon and went through (T),
+      // was stopped (S), or both stopped (B); where along the sent path and
+      // the momentum it kept (thousandths), its travel there (× 1000)
+      const w = rest.trim().split(/\s+/);
+      const n = w.length === 8 && /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3)].join(" ")) : null;
+      if (!n) return null;
+      return { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
+    }
     if (kind === "caps") {
       const bodies = new Map();
       for (const line of rest.split("\n")) {

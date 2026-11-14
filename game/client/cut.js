@@ -636,9 +636,15 @@ window.Cut = (() => {
   // mrad, then every angle in JOINT_ORDER in centidegrees (a joint the angle
   // set lacks is sent as 0; keys the server does not know are not sent). A
   // transform `at` is metres x y z then a quaternion x y z w (Pieces' `at`):
-  // sent as mm and the quaternion normalised, × 10000. Throws on a
-  // non-finite number, no targets or more than 8, or a zero quaternion.
-  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets) {
+  // sent as mm and the quaternion normalised, × 10000. `weapons`
+  // (optional) says what posed targets' held weapons do: [{ body, state }],
+  // state "C" (carried) or { attack, chargePm } (swinging that attack at
+  // that charge, thousandths); when any posed target's state is not "C"
+  // the line ends `w <m>` and, for each posed target named there (once,
+  // in the targets' order), `<body> C` or `<body> S <attack> <charge_pm>`;
+  // otherwise nothing is added (no tail: every weapon carried). Throws on
+  // a non-finite number, no targets or more than 8, or a zero quaternion.
+  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons) {
     const words = ["strike", int(attacker, "attacker"), weaponId, kind, variant,
       Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge"))),
       Math.min(MAX_SPAN_MS, Math.max(1, int(spanMs, "span")))];
@@ -668,6 +674,19 @@ window.Cut = (() => {
         words.push("R");
         for (let k = 0; k < 3; k++) words.push(int(at[k] * 1000, "position"));
         for (let k = 0; k < 4; k++) words.push(int((q[k] / len) * 10000, "quaternion"));
+      }
+    }
+    const tail = [];
+    for (const t of targets) {
+      const w = t.pose && weapons ? weapons.find((x) => x.body === t.body) : null;
+      if (w && !tail.some((x) => x.body === t.body)) tail.push(w);
+    }
+    if (tail.some((w) => w.state !== "C")) {
+      words.push("w", tail.length);
+      for (const w of tail) {
+        words.push(int(w.body, "weapon body"));
+        if (w.state === "C") words.push("C");
+        else words.push("S", w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
       }
     }
     return words.join(" ");

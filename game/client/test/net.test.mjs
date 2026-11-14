@@ -69,6 +69,19 @@ test("decodes_arms", () => {
   }
 });
 
+test("decodes_clash", () => {
+  // the attacker, the defender, the outcome (through, stopped, both), where
+  // along the path and the momentum kept (thousandths), the travel × 1000
+  assert.deepEqual(Net.decode("clash\n1 2 T 400 890 0 0 1000"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "T", atPm: 400, leftPm: 890, dir: [0, 0, 1000],
+  });
+  assert.equal(Net.decode("clash\n2 1 S 0 0 -707 0 707").outcome, "S");
+  assert.deepEqual(Net.decode("clash\n2 1 B 999 0 -707 0 707").dir, [-707, 0, 707]);
+  for (const bad of ["clash\n1 2 X 400 890 0 0 1000", "clash\n1 2 T 400 890 0 0", "clash\n1 2 T 400 890 0 0 1000 5", "clash\n", "clash\n1 2 T 4.5 890 0 0 1000"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
 test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("struck\n7 120 14 430 172 160"), {
     type: "struck", id: 7, removed: 120, crushed: 14, stoppedPm: 430, momentum: 172, absorbed: 160, pieces: [],

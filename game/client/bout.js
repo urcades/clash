@@ -45,7 +45,11 @@ window.Bout = (() => {
   // (Cut.fromSkin). Either adds samples, each the same share of time.
   // `env` = { rig, bodies (the placed bodies `f` may hit: `placed`),
   // target(body) (its strike target entry, or null: not struck), voxelMm,
-  // thrustCos, pathSamples }. Returns { line, targets, samples, travel (the
+  // thrustCos, pathSamples, foe? }; `foe` (optional) = { body (the other
+  // fighter's placed body), solids (its held weapons, Bout.solids), state
+  // (weaponState's) }: a path meeting its solids names it even out of
+  // reach, and its state is the line's weapons tail (Cut.request: none
+  // while it is carried). Returns { line, targets, samples, travel (the
   // blade's direction at the contact), at (where its blow sounds: the
   // weapon's head at the first sample), charge, blunt, uAt, uEnd (u where
   // the sent path starts and ends) }, or null when nothing it may strike is
@@ -62,6 +66,10 @@ window.Bout = (() => {
     if (first && Attack.drivesIn(swing, weapon)) samples = Cut.fromSkin(samples, near.map((v) => v.rigid), reach);
     const before = samples.length - stroke.length - after;
     if (before) near = Cut.nearby(samples, env.bodies, reach);
+    // the other fighter is struck whenever its weapon is met on the path,
+    // its body in reach or not: the server places its weapon from its pose
+    const foe = env.foe;
+    if (foe && foe.body && !near.includes(foe.body) && near.length < Cut.MAX_TARGETS && pathMeets(samples, foe.solids, weapon)) near.push(foe.body);
     const targets = [];
     for (const v of near) {
       const t = env.target(v); // (as it is drawn now)
@@ -82,10 +90,140 @@ window.Bout = (() => {
     const per = (1 - u) / (stroke.length - 1);
     const uAt = u - before * per, uEnd = 1 + after * per;
     const spanMs = Math.max(1, (1 - u) * swing.active * (samples.length - 1) / (stroke.length - 1));
+    // (what the other fighter's weapon is doing, when it is struck posed:
+    // the tail, sent only when it swings)
+    const weapons = foe && foe.body && foe.state !== undefined ? [{ body: foe.body.id, state: foe.state }] : undefined;
     // (the grip's attack: `heavy-2h`, `light-1h`, or the plain kind)
     const line = Cut.request(f.id, swing.weapon, swing.attack || swing.kind, swing.variant, speedToward(f, near[0].centre),
-      Attack.charge(swing, now), spanMs, samples, targets);
+      Attack.charge(swing, now), spanMs, samples, targets, weapons);
     return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd };
+  }
+
+  // --- Held weapons as solids (the server's wield::solids, clash::meeting) ---
+  // What body `id` holds in `holds` (Net's), as `solids` takes it: [{ row
+  // (the shape row of its grip, Weapons.swingFor's), hand ("left" or
+  // "right"; a two-handed hold the right), grip (1 or 2) }]; the gloves
+  // once per hand that wears them, in grip 1; [] holding nothing (or rows
+  // `arms` lacks). As the server's wield::held_by reads it.
+  function wielded(arms, holds, id) {
+    const { Weapons, Attack } = window, held = Weapons.held(holds, id);
+    const h = held && Weapons.swingFor(arms, holds, id, "light");
+    if (!h || h.bare || !h.row) return [];
+    if (Attack.style(h.row) !== "fists") return [{ row: h.row, hand: h.hand, grip: h.grip }];
+    return ["left", "right"].filter((hand) => {
+      const e = holds.get(`${id}:${hand === "right" ? 1 : 0}`);
+      return !!e && e.weapon === held.weapon;
+    }).map((hand) => ({ row: h.row, hand, grip: 1 }));
+  }
+  // A weapon row's zones as a solid has them: [{ from, to (fractions of
+  // base→tip, by the last zone's end), half (half thickness, m) }]; [] for
+  // a row with no length.
+  function solidZones(row) {
+    const zones = window.Weapons.zones(row), len = Math.max(0, ...zones.map((z) => Number(z.to_mm) || 0));
+    if (!(len > 0)) return [];
+    return zones.map((z) => ({ from: z.from_mm / len, to: z.to_mm / len, half: Math.max(0, Number(z.half_thickness_mm) || 0) / 1000 }));
+  }
+  // The held weapons of the other fighter `f` as solids, in world metres:
+  // [{ base, tip (Attack.blade's, posed by bone matrices `bones`; f.bones
+  // when not given), zones (solidZones), hands (on it: its grip; a glove
+  // 1) }], one per entry of `weapons` (wielded's); none when unarmed or
+  // not posed. The handle between the palm and the base is not part of a
+  // solid: fingers on the grip stay the body's.
+  function solids(f, rig, bones, weapons) {
+    const { Attack } = window, b = bones || (f && f.bones);
+    if (!b || !rig || !weapons || !weapons.length) return [];
+    return weapons.map((w) => {
+      const fists = Attack.style(w.row) === "fists", { base, tip } = Attack.blade(rig, b, w.row, w.hand);
+      return { base, tip, zones: solidZones(w.row), hands: fists ? 1 : w.grip };
+    });
+  }
+
+  // The closest points of segments p0–p1 and q0–q1: [s, t, squared distance].
+  function closest(p0, p1, q0, q1) {
+    const d1 = [0, 1, 2].map((k) => p1[k] - p0[k]), d2 = [0, 1, 2].map((k) => q1[k] - q0[k]), r = [0, 1, 2].map((k) => p0[k] - q0[k]);
+    const dot = (a, c) => a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+    const a = dot(d1, d1), e = dot(d2, d2), ff = dot(d2, r), cl = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+    let s, t;
+    if (a <= 1e-18 && e <= 1e-18) { s = t = 0; }
+    else if (a <= 1e-18) { s = 0; t = cl(ff / e); }
+    else {
+      const c = dot(d1, r);
+      if (e <= 1e-18) { t = 0; s = cl(-c / a); }
+      else {
+        const b = dot(d1, d2), den = a * e - b * b;
+        s = den > 1e-18 ? cl((b * ff - c * e) / den) : 0;
+        t = (b * s + ff) / e;
+        if (t < 0) { t = 0; s = cl(-c / a); } else if (t > 1) { t = 1; s = cl((b - c) / a); }
+      }
+    }
+    const x = [0, 1, 2].map((k) => p0[k] + d1[k] * s - q0[k] - d2[k] * t);
+    return [s, t, dot(x, x)];
+  }
+  const lerp3 = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  // Whether blade `blade` (zones `zb`) and solid `s` touch, both inflated by
+  // their zones' half thicknesses: where along the solid (0..1), or −1.
+  function meets(blade, zb, s) {
+    let best = -1, deep = -Infinity;
+    for (const za of zb) {
+      const pa = lerp3(blade.base, blade.tip, za.from), pb = lerp3(blade.base, blade.tip, za.to);
+      for (const zs of s.zones) {
+        const qa = lerp3(s.base, s.tip, zs.from), qb = lerp3(s.base, s.tip, zs.to);
+        const [, t, d2] = closest(pa, pb, qa, qb), depth = za.half + zs.half - Math.sqrt(d2);
+        if (depth >= 0 && depth > deep) { deep = depth; best = zs.from + (zs.to - zs.from) * t; }
+      }
+    }
+    return best;
+  }
+  // Where between last frame's blade `prev` (null: none) and this frame's
+  // `blade` the attacking weapon (row `weapon`: its zones' thickness, as
+  // the server inflates the sent path) first meets any of `solids`: { u
+  // (fraction 0..1] of the way; 1 with `prev` null), along (where along
+  // that solid, 0 base .. 1 tip), solid (its index) }, or null when it
+  // meets none. Checked in steps no longer than the two thinnest half
+  // thicknesses together (at least 1 mm), as clash::meeting does, so a thin
+  // blade cannot pass through a thin weapon unseen.
+  const MAX_FINE = 4096;
+  function weaponTouch(prev, blade, solidList, weapon) {
+    if (!blade || !solidList || !solidList.length || !weapon) return null;
+    const zb = solidZones(weapon);
+    if (!zb.length) return null;
+    const first = (b) => {
+      for (let i = 0; i < solidList.length; i++) {
+        if (!solidList[i].zones.length) continue;
+        const along = meets(b, zb, solidList[i]);
+        if (along >= 0) return { along, solid: i };
+      }
+      return null;
+    };
+    if (!prev) {
+      const m = first(blade);
+      return m ? { u: 1, ...m } : null;
+    }
+    const thin = (zs) => Math.min(...zs.map((z) => z.half));
+    const others = solidList.filter((s) => s.zones.length);
+    if (!others.length) return null;
+    const step = Math.max(0.001, thin(zb) + Math.min(...others.map((s) => thin(s.zones))));
+    const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    const n = Math.min(MAX_FINE, Math.max(1, Math.ceil(Math.max(dist(prev.base, blade.base), dist(prev.tip, blade.tip)) / step)));
+    for (let i = 1; i <= n; i++) {
+      const u = i / n, m = first({ base: lerp3(prev.base, blade.base, u), tip: lerp3(prev.tip, blade.tip, u) });
+      if (m) return { u, ...m };
+    }
+    return null;
+  }
+  // What the other fighter `f`'s weapon is doing at `now`, for the strike
+  // line's tail (Cut.request): { attack (its swing's wire name), chargePm
+  // (Attack.charge in thousandths) } while its swing is in its windup, its
+  // hold or its active stage and not stopped (`stoppedAt`: by flesh, and
+  // from 3B-1 Task 4 by a clash, ruling R2); else "C", carried (no swing,
+  // a stopped swing, or one recovering or done).
+  function weaponState(f, now) {
+    const { Attack } = window, swing = f && f.swing;
+    if (!swing || (swing.stoppedAt !== null && swing.stoppedAt !== undefined)) return "C";
+    const stage = Attack.phase(swing, now).stage;
+    if (stage !== "windup" && stage !== "hold" && stage !== "active") return "C";
+    const pm = Math.round(Attack.charge(swing, now) * 1000);
+    return { attack: swing.attack || swing.kind, chargePm: Math.min(1000, Math.max(0, pm)) };
   }
 
   // --- The contact test, frame by frame (main.js's cutFrame) ---
@@ -93,21 +231,42 @@ window.Bout = (() => {
   // stage's first frame) and this frame's `blade` the weapon first touches
   // any of `bodies` (the placed bodies it may hit, Bout.placed), as a
   // fraction (0..1] of the way (Cut.firstTouch); −1 when it touches none.
-  function firstTouch(prev, blade, bodies, reach) {
+  // With `solids` (the other fighter's held weapons, Bout.solids) and
+  // `weapon` (the attacking row), the earlier of that and the first meeting
+  // with one of them (weaponTouch).
+  function firstTouch(prev, blade, bodies, reach, solidList, weapon) {
     const { Cut } = window;
     let g0 = -1;
     for (const v of Cut.nearby(prev ? [prev, blade] : [blade], bodies, reach, Infinity)) {
       const g = Cut.firstTouch(prev, blade, v.rigid, reach);
       if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
     }
+    const w = weaponTouch(prev, blade, solidList, weapon);
+    if (w && (g0 < 0 || w.u < g0)) g0 = w.u;
     return g0;
   }
   // The active stage ended between two frames: where (u) on its last
   // stretch, from `prev` (at `prevU`) to `end` (the blade at u 1), it first
-  // touches any of `bodies` (Cut.lastStretch); −1 when none.
-  function lastTouch(prev, prevU, end, bodies, reach) {
+  // touches any of `bodies` (Cut.lastStretch); −1 when none. With `solids`
+  // and `weapon`, the earlier of that and its first meeting with a held
+  // weapon (for every reach, the sword's too).
+  function lastTouch(prev, prevU, end, bodies, reach, solidList, weapon) {
     const { Cut } = window;
-    return Cut.lastStretch(prev, prevU, end, Cut.nearby([prev, end], bodies, reach, Infinity).map((v) => v.rigid), reach);
+    let u = Cut.lastStretch(prev, prevU, end, Cut.nearby([prev, end], bodies, reach, Infinity).map((v) => v.rigid), reach);
+    const w = prev && end && prevU < 1 ? weaponTouch(prev, end, solidList, weapon) : null;
+    if (w) {
+      const uw = prevU + (1 - prevU) * w.u;
+      if (u < 0 || uw < u) u = uw;
+    }
+    return u;
+  }
+  // Whether the blade moving along `samples` (Attack.path's) meets any of
+  // `solids` (weaponTouch from sample to sample, and at the first).
+  function pathMeets(samples, solidList, weapon) {
+    if (!samples.length || !solidList || !solidList.length) return false;
+    if (weaponTouch(null, samples[0], solidList, weapon)) return true;
+    for (let k = 1; k < samples.length; k++) if (weaponTouch(samples[k - 1], samples[k], solidList, weapon)) return true;
+    return false;
   }
 
   // Whether fighter `f`'s running swing is lost at `now` because what it
@@ -474,7 +633,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, losesSwing, give, velocity, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
     waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
