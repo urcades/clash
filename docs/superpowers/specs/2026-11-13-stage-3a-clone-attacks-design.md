@@ -357,6 +357,25 @@ Calls made while planning 3A-1 (`docs/superpowers/plans/2026-11-13-stage-3a1-mor
   is the left fist and heavy the right).
 - A glove is not drawn on a hand that is gone.
 
+Calls made while planning 3A-2 (`docs/superpowers/plans/2026-11-14-stage-3a2-either-hand.md`)
+- A left-handed swing is computed as its right-handed twin and mirrored
+  about the body's centre plane; the side-named variants are exchanged
+  first, so the blade crosses the way the player asked. The strike still
+  names the variant the player asked for.
+- The bare fist is a seventh weapon row, `fist`, that is never an item: a
+  body with nothing in either hand holds it, and one grasping hand is
+  enough. Its numbers are set so an uncharged punch bruises and breaks
+  nothing.
+- An unarmed body stands with its arms down, as today; the guard is the
+  gloves'.
+- One-handed and neither hand grasps: the swap is refused with "neither
+  hand can grasp the <weapon>". With one hand, the spear is named but not
+  offered: "the spear needs both hands".
+- A test key, `H`: the clone's sword takes the player's right hand (the
+  left if the right is gone), so either hand can be tried in one press.
+- The clone cannot pick anything up until 3A-3; in 3A-2 its left-hand
+  holding is checked by forcing its holds.
+
 3A-2b, grips (section 5b; built after 3A-2 and before 3A-3, its own plan)
 - Built second so either hand can be played while it is made, and so the
   mirroring of 3A-2 is settled before each weapon gains a second set of
