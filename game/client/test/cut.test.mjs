@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "net.js", "cut.js"]);
-const { Rig, Voxels, Cut } = window;
+load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "net.js", "cut.js", "mortal.js"]);
+const { Rig, Voxels, Cut, Mortal } = window;
 
 // The real anatomy, voxel size and the server's joint order.
 const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
@@ -449,6 +449,23 @@ test("only_a_strike_error_answers_a_strike", () => {
   assert.deepEqual(q.ids, [4]);
   assert.equal(Cut.answered(q), 4);
   assert.equal(Cut.refused(q, "strike: too soon"), null, "nothing awaits a reply");
+});
+
+test("a reply to the test strike leaves the player's swing pending", () => {
+  // the clone's test strike waits in the same queue under Mortal.TEST: the
+  // replies come in the order the strikes were sent, whichever is first
+  let q = Cut.replies();
+  Cut.sent(q, 7);
+  Cut.sent(q, Mortal.TEST);
+  assert.equal(Cut.answered(q), 7, "the player's swing is answered first");
+  assert.equal(Cut.answered(q), Mortal.TEST, "then the test strike");
+  assert.equal(Cut.answered(q), null);
+  q = Cut.replies();
+  Cut.sent(q, Mortal.TEST);
+  Cut.sent(q, 7);
+  assert.equal(Cut.refused(q, "strike: body 2 cannot strike again for 300 ms"), Mortal.TEST, "the test strike's refusal is its own");
+  assert.deepEqual(q.ids, [7], "the player's swing still awaits its reply");
+  assert.equal(Cut.answered(q), 7);
 });
 
 test("a_late_stop_never_takes_the_blade_back", () => {

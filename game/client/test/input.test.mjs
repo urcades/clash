@@ -391,3 +391,26 @@ test("moving is at a walk unless Shift is held", () => {
   Input.releaseAll(i);
   assert.equal(Input.sample(i).walk, true);
 });
+
+test("K and L are one-shot test strikes, not with the panel open or a modifier", () => {
+  const i = Input.create();
+  assert.equal(Input.takeTest(i), null);
+  Input.keyDown(i, "KeyK", 0, false);
+  assert.equal(Input.takeTest(i), "light");
+  assert.equal(Input.takeTest(i), null, "taken once");
+  Input.keyDown(i, "KeyL", 10, false);
+  assert.equal(Input.takeTest(i), "heavy");
+  Input.keyDown(i, "KeyL", 20, true);
+  assert.equal(Input.takeTest(i), null, "a key repeat asks nothing");
+  Input.keyDown(i, "KeyK", 30, false, true);
+  assert.equal(Input.takeTest(i), null, "not with Ctrl, Meta or Alt");
+  Input.keyDown(i, "Backquote", 40, false);
+  Input.keyDown(i, "KeyK", 50, false);
+  Input.keyDown(i, "KeyL", 55, false);
+  assert.equal(Input.takeTest(i), null, "not with the panel open");
+  Input.keyDown(i, "Backquote", 60, false);
+  Input.keyDown(i, "KeyL", 70, false);
+  assert.equal(Input.takeTest(i), "heavy");
+  assert.equal(i.held.has("KeyK") || i.held.has("KeyL"), false, "not held keys");
+  assert.equal(Input.takeAttack(i), null, "not the player's own attack");
+});

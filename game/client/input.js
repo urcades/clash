@@ -30,7 +30,8 @@
 // browsers (such as automated ones) that cannot lock the pointer. `[` and
 // `]`, another testing aid, ask for the player's own left or right eye to
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
-// "left" or "right". None of these counts with Ctrl, Meta or Alt held (the
+// "left" or "right". K and L, testing aids too, ask for the clone's held
+// weapon to strike the player once, light or heavy (`takeTest`). None of these counts with Ctrl, Meta or Alt held (the
 // browser's find, reload and the like) or with the panel open. Losing
 // focus or the pointer lock, or opening the panel, lets go of everything
 // and asks for the held attack to be cancelled (`takeCancel`).
@@ -44,12 +45,13 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, reset: false, eye: null,
+    attack: null, reset: false, eye: null, test: null,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
   const EYE_KEYS = { BracketLeft: "left", BracketRight: "right" };
+  const TEST_KEYS = { KeyK: "light", KeyL: "heavy" };
 
   const VIEWS = ["first", "third", "over"];
 
@@ -82,6 +84,7 @@ window.Input = (() => {
     }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
+    else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
@@ -144,6 +147,14 @@ window.Input = (() => {
     const e = i.eye;
     i.eye = null;
     return e;
+  }
+
+  // The clone's test strike on the player asked for since the last call
+  // ("light", "heavy" or null).
+  function takeTest(i) {
+    const k = i.test;
+    i.test = null;
+    return k;
   }
 
   function mouse(i, dx, dy, sensitivity) {
@@ -225,5 +236,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeTest, takeCancel, mouse, releaseAll, sample, attach };
 })();

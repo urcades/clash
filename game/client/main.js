@@ -121,6 +121,22 @@
 // (Pieces.step), the clone going down, and a rack swap asked for. With both
 // eyes seeing nothing is recorded and none is drawn.
 //
+// The test keys (Input.takeTest: K light, L heavy; a testing aid): the
+// clone's held weapon strikes the player once through the real strike
+// line (`testStrike`): attacker 2, the single target the player as it is
+// posed now (`playerTarget`). The swing is the plain standing variant for
+// the weapon's style, charge 0, body speed 0, aimed with the player's own
+// look pitch (looking up brings the blow high, down brings it low), its
+// whole active stage taken from the clone's place with its yaw turned to
+// face the player. It is sent at the key press; no swing is drawn and
+// nothing waits: what it does to the player applies as it arrives. With
+// `clone.evade` on the clone keeps 1.8 m away and the blow falls short:
+// set it to 0 to be struck. The strike waits in the same reply queue as
+// the player's own, under Mortal.TEST: its `struck` or `strike:` error
+// leaves the player's swing and cut alone, and the pieces its `struck`
+// names are released at once. Nothing is queued when the clone holds
+// nothing or the line is not sent.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
@@ -551,7 +567,13 @@
       eyesHeld = cut ? held : null;
     },
     struck(msg) {
-      const sid = Cut.answered(replies), c = cutFor(sid);
+      const sid = Cut.answered(replies);
+      if (sid === Mortal.TEST) {
+        // the clone's test strike: nothing of the player's swing; what it freed goes now
+        for (const id of msg.pieces) Pieces.release(pieces, id);
+        return;
+      }
+      const c = cutFor(sid);
       // (its stains and the hinges its pieces leave from, even after its cut)
       const keys = Paint.stainReply(stains, sid, msg.removed);
       if (keys.length) Paint.paintBlade(paint, keys);
@@ -614,7 +636,8 @@
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^swap:/.test(msg.message)) return;
       const rid = Cut.refused(replies, msg.message), c = cutFor(rid);
-      if (rid !== null) { Paint.stainRefused(stains, rid); hingeSnaps.delete(rid); }
+      // (the clone's test strike refused: nothing of the player's swing)
+      if (rid !== null && rid !== Mortal.TEST) { Paint.stainRefused(stains, rid); hingeSnaps.delete(rid); }
       if (c) c.pending = false;
       if (how === "hidden") return;
       console.error("server:", msg.message);
@@ -1253,6 +1276,44 @@
     if (cut.pending) Cut.sent(replies, swing.id);
   }
 
+  // The player as a strike target (the test keys'): its pose as it is drawn,
+  // upright (no pitch or roll), with the angles it was last posed with.
+  function playerTarget() {
+    return { body: PLAYER, pose: { pos: playerPose.pos, yaw: playerPose.yaw, pitch: 0, roll: 0, angles: playerAngles } };
+  }
+
+  // The test keys: the clone's held weapon strikes the player once (`kind`
+  // "light" or "heavy"; see the header). Sent at once, never drawn; queued
+  // under Mortal.TEST when sent.
+  function testStrike(kind, now) {
+    if (!rig || !playerPose.pos || !playerAngles) return;
+    const held = Weapons.swingFor(arms, holds, CLONE, kind);
+    if (!held) {
+      console.warn("test strike: the clone holds nothing");
+      return;
+    }
+    const style = Weapons.style(held.row);
+    const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, style);
+    const s = Attack.wield(Attack.start(held.def, kind, variant, now, { pitch: input.pitch }, null), held.row);
+    s.weapon = held.weapon;
+    s.row = held.row;
+    // from where the clone is drawn, turned to face the player
+    const p = playerPose.pos, dx = p[0] - cloneRoot.pos[0], dz = p[2] - cloneRoot.pos[2];
+    const root = { ...cloneRoot, pos: cloneRoot.pos.slice(), yaw: Math.atan2(-dx, -dz) };
+    const stroke = Attack.path(rig, root, cloneAngles, held.row, s, 0, PATH_SAMPLES);
+    const samples = Attack.carryThrough(stroke, held.row, style === "fists" ? Attack.endTravel(rig, root, cloneAngles, held.row, s) : null);
+    let line;
+    try {
+      const spanMs = Math.max(1, s.active * (samples.length - 1) / (stroke.length - 1));
+      line = Cut.request(CLONE, held.weapon, kind, s.variant, 0, 0, spanMs, samples, [playerTarget()]);
+    } catch (e) {
+      logOnce("test strike", e);
+      return;
+    }
+    if (net && net.send(line)) Cut.sent(replies, Mortal.TEST);
+    else Panel.error(panel, "not connected: no test strike was sent");
+  }
+
   // The blade samples the reticle shows and the weapon row they are of:
   // what is left of the running swing (a held one's as if let go now; none
   // once it recovers or is stopped), else the light attack a click would
@@ -1633,6 +1694,8 @@
     }
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
+    const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
+    if (testAsked) testStrike(testAsked, now);
     if (swing) holdClock(swing, prev, now);
     stepSwing(now); // a press let go within the frame is a click
     if (modelsDirty) buildModels();
