@@ -244,7 +244,7 @@
   let swingHeard = false; // a swing began this frame: its noise once the hand is posed
   // the head bone's pivot (offset `at` in `bones`), for Sight.frame: one array, refilled each frame
   const blindHead = [0, 0, 0];
-  const headAt = (bones, at) => { blindHead[0] = bones[at + 12]; blindHead[1] = bones[at + 13]; blindHead[2] = bones[at + 14]; return blindHead; };
+  const blindHeadAt = (bones, at) => { blindHead[0] = bones[at + 12]; blindHead[1] = bones[at + 13]; blindHead[2] = bones[at + 14]; return blindHead; };
   let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
@@ -1881,7 +1881,7 @@
     const firstPerson = !Input.over(input) && !input.third;
     const headBone = !firstPerson && posed && head >= 0 ? 16 * head : -1;
     const blind = headBone >= 0
-      ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), headAt(posed.bones, headBone))
+      ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), blindHeadAt(posed.bones, headBone))
       : Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.viewPlane(eye, input.yaw), eye.slice());
     // what is heard in the murk (none kept while both eyes see)
     let heard = null;
