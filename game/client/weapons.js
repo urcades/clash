@@ -223,19 +223,53 @@ window.Weapons = (() => {
   // The bare fist: the weapon row an empty hand swings (the `arms` frame's).
   const BARE = "fist";
 
+  // The grips (hands: 1, 2) weapon `id` can be held in, by the naming rule:
+  // the row's own `hands` is its default grip; the other grip exists exactly
+  // when its `light-<g>h` attack row does. `[]` for the gloves and the fist
+  // (a soft zone: they take no grip) and for a weapon `arms` lacks.
+  function grips(arms, id) {
+    const row = arms && arms.weapons && arms.weapons[id];
+    if (!row || id === BARE || zones(row).some((z) => z.soft)) return [];
+    const d = Number(row.hands) >= 2 ? 2 : 1, o = 3 - d;
+    const out = arms.attacks && arms.attacks[`${id}/light-${o}h`] ? [d, o] : [d];
+    return out.sort();
+  }
+
+  // The request line that asks for grip `n` (1 or 2).
+  const gripLine = (n) => `grip ${n}`;
+
+  // The grip `Q` asks for: the other of the held weapon's two (`h`: from
+  // `held`), or null when it has only one or nothing is held.
+  function nextGrip(arms, h) {
+    if (!h || grips(arms, h.weapon).length < 2) return null;
+    return h.hands >= 2 ? 1 : 2;
+  }
+
   // What body `body` would swing with a `kind` attack ("light", "heavy")
-  // now: { weapon (id), row (its weapon row), def (its attack row), item,
-  // hands, hand, bare }. Holding nothing it is the bare fist (`item` null,
-  // `bare` true, one hand, the right); null when `arms` lacks either row.
+  // now: { weapon (id), row (its weapon row: the grip's shape row when
+  // there is one), def (its attack row), item, hands, hand, bare, grip (=
+  // hands), attack (the wire name: `kind`, or `<kind>-<g>h` in the weapon's
+  // other grip) }. Holding nothing it is the bare fist (`item` null, `bare`
+  // true, one hand, the right); null when `arms` lacks either row. A grip
+  // whose attack row `arms` lacks (an older server) answers as the weapon's
+  // default grip does.
   function swingFor(arms, holds, body, kind) {
     if (!arms) return null;
     const h = held(holds, body);
     const id = h ? h.weapon : BARE;
-    const row = arms.weapons && arms.weapons[id], def = arms.attacks && arms.attacks[`${id}/${kind}`];
+    let row = arms.weapons && arms.weapons[id], def = arms.attacks && arms.attacks[`${id}/${kind}`], attack = kind;
     if (!row || !def) return null;
+    if (h && grips(arms, id).length > 1 && h.hands !== (Number(row.hands) >= 2 ? 2 : 1)) {
+      const name = `${kind}-${h.hands}h`, other = arms.attacks[`${id}/${name}`];
+      if (other) {
+        def = other;
+        attack = name;
+        row = arms.weapons[`${id}-${h.hands}h`] || row;
+      }
+    }
     return h
-      ? { weapon: id, row, def, item: h.id, hands: h.hands, hand: h.hand, bare: false }
-      : { weapon: id, row, def, item: null, hands: 1, hand: "right", bare: true };
+      ? { weapon: id, row, def, item: h.id, hands: h.hands, hand: h.hand, bare: false, grip: h.hands, attack }
+      : { weapon: id, row, def, item: null, hands: 1, hand: "right", bare: true, grip: 1, attack };
   }
 
   // The glove model's parts to hide (left is part 0, right part 1) when a
@@ -255,5 +289,5 @@ window.Weapons = (() => {
   // Attack.style, the one place it is decided.
   const style = (weapon) => window.Attack.style(weapon);
 
-  return { model, colours, shape, held, swingFor, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, grips, gripLine, nextGrip, swingFor, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

@@ -47,7 +47,7 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, reset: false, eye: null, test: null,
+    attack: null, reset: false, eye: null, test: null, grip: false,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
@@ -84,6 +84,7 @@ window.Input = (() => {
     else if (ATTACK_KEYS[code]) {
       if (!i.panel && !modified) { i.attack = ATTACK_KEYS[code]; i.down.add(code); }
     }
+    else if (code === "KeyQ") { if (!i.panel && !modified) i.grip = true; }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
@@ -157,6 +158,13 @@ window.Input = (() => {
     const k = i.test;
     i.test = null;
     return k;
+  }
+
+  // Whether Q asked for a grip change since the last call (one-shot).
+  function takeGrip(i) {
+    const g = i.grip;
+    i.grip = false;
+    return g;
   }
 
   function mouse(i, dx, dy, sensitivity) {
@@ -238,5 +246,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeTest, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeTest, takeGrip, takeCancel, mouse, releaseAll, sample, attach };
 })();

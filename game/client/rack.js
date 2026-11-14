@@ -111,6 +111,8 @@ window.Rack = (() => {
   function errorKind(message) {
     if (/^rest:/.test(message)) return "hidden";
     if (/^swap:/.test(message)) return /^swap: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    // a refused grip change: the same line over the HUD, for the same time
+    if (/^grip:/.test(message)) return /^grip: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     return "shown";
   }
 
@@ -167,11 +169,14 @@ window.Rack = (() => {
   // rows): { text, take } (`take`: a swap may be sent). A weapon needing
   // both hands is named but not offered with one; null (nothing shown)
   // when no hand grasps, there is no target or `weapons` has no row for it.
-  function offer(target, weapons, grasp) {
+  // `attacks` (the `arms` frame's, optional): a weapon with a `light-1h`
+  // row has a one-handed grip and is offered to one hand.
+  function offer(target, weapons, grasp, attacks) {
     if (!target || !grasp || !(grasp.left || grasp.right)) return null;
     const row = weapons && weapons[target.weapon];
     if (!row) return null;
-    if (Number(row && row.hands) >= 2 && !(grasp.left && grasp.right)) return { text: `the ${name(target.weapon)} needs both hands`, take: false };
+    const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]);
+    if (Number(row && row.hands) >= 2 && !oneHand && !(grasp.left && grasp.right)) return { text: `the ${name(target.weapon)} needs both hands`, take: false };
     return { text: hint(target), take: true };
   }
 

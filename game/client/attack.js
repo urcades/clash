@@ -667,13 +667,19 @@ window.Attack = (() => {
   // last zone), "fists" (a soft zone: the gloves), "dagger" (a single
   // pointed edged zone, the weapon under SHORT_MM long: stabs), else
   // "blade" (the sword's swings: the sword, the mace, the morning star).
-  function style(weapon) {
+  // With `grip` (1 or 2, the hands on it): the spear's shape held in one
+  // hand (its `spear-1h` row, or its own row asked with grip 1) is
+  // "spear1"; a "blade" in two hands is "blade2". The dagger, gloves and
+  // fist ignore the grip; `grip` absent answers as without it (but for
+  // the one-handed spear row, always "spear1").
+  function style(weapon, grip) {
     const zones = zonesOf(weapon), last = zones[zones.length - 1];
     if (zones.some((z) => z.soft)) return "fists";
-    if (weapon && weapon.hands === 2 && last && last.pointed) return "spear";
+    if (weapon && weapon.hands === 2 && last && last.pointed) return grip === 1 ? "spear1" : "spear";
+    if (weapon && Number(weapon.hands) === 1 && last && last.pointed && last.contact === "piercing") return grip === 2 ? "spear" : "spear1";
     const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
     if (zones.length === 1 && last && last.pointed && last.contact === "edged" && len > 0 && len < SHORT_MM) return "dagger";
-    return "blade";
+    return grip === 2 && !(last && last.pointed) ? "blade2" : "blade";
   }
   // The weapon row's carried pose (see CARRIES): the spear's, a short
   // weapon's (under SHORT_MM long), else the blade's guard.
@@ -2247,9 +2253,11 @@ window.Attack = (() => {
   // punch with any hand that grasps (`fistHand`); a two-handed weapon
   // needs both; any other weapon the hand that holds it, `hand` ("left" or
   // "right": the right when not given).
-  function canSwing(weapon, kind, grasp, hand) {
+  // With `grip` (1 or 2): two hands need both, one hand `hand`'s, whatever
+  // the row's own `hands`.
+  function canSwing(weapon, kind, grasp, hand, grip) {
     if (style(weapon) === "fists") return !!(grasp.left || grasp.right);
-    if (Number(weapon && weapon.hands) >= 2) return !!(grasp.left && grasp.right);
+    if (grip === 2 || (grip !== 1 && Number(weapon && weapon.hands) >= 2)) return !!(grasp.left && grasp.right);
     return !!(hand === "left" ? grasp.left : grasp.right);
   }
   // The spot a punch (a fists swing, `wield`) is aimed at (see fistAim).
