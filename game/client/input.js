@@ -39,7 +39,7 @@ window.Input = (() => {
   const PITCH_LIMIT = 1.55;
   const SENSITIVITY = 2.2; // milliradians per pixel
   const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
-  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack)
+  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack; Shift: run)
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
@@ -164,13 +164,14 @@ window.Input = (() => {
     i.taps = taps();
   }
 
-  // Input for one movement tick; the boost request is consumed.
+  // Input for one movement tick; the boost request is consumed. Moving is
+  // at a walk unless Shift is held (`walk` false: a run).
   // `moveYaw`, when a finite number, is the yaw to move by instead of `i.yaw`.
   function sample(i, moveYaw) {
     const axis = (pos, neg) => (i.held.has(pos) ? 1 : 0) - (i.held.has(neg) ? 1 : 0);
     const boost = i.boost;
     i.boost = null;
-    return { yaw: Number.isFinite(moveYaw) ? moveYaw : i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost };
+    return { yaw: Number.isFinite(moveYaw) ? moveYaw : i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost, walk: !(i.held.has("ShiftLeft") || i.held.has("ShiftRight")) };
   }
 
   function attach(i, canvas, getSensitivity = () => SENSITIVITY) {

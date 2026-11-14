@@ -63,6 +63,7 @@ window.Move = (() => {
     sv_airaccelerate: 100,
     AIR_WISH_CAP: u(30),
     sv_maxspeed: u(320), // HL2DM's sprint, our run
+    WALK: 0.35, // walking's share of the run speed (`input.walk`: Shift not held)
     // Source's GAMEMOVEMENT_JUMP_HEIGHT is 45 in HL2DM (CS:S 57): 48 here
     JUMP_HEIGHT: u(48),
     STEP: u(18),
@@ -194,13 +195,14 @@ window.Move = (() => {
     if (s.ground) { const vy = s.v[1]; sweep(s, 1, -C.GROUND_PROBE, env); s.v[1] = vy; }
     if (s.ground && !was) s.landed = s.v[1];
   }
-  // what the keys ask for: a direction (horizontal) and a speed
+  // what the keys ask for: a direction (horizontal) and a speed: the run
+  // speed, or with `input.walk` the walk's share of it
   function wish(input) {
     const y = input.yaw, f = [-Math.sin(y), 0, -Math.cos(y)], r = [Math.cos(y), 0, -Math.sin(y)];
     const v = [f[0] * input.fwd + r[0] * input.side, 0, f[2] * input.fwd + r[2] * input.side];
     const len = hlen(v);
     if (len < 1e-6) return { dir: [0, 0, 0], speed: 0 };
-    return { dir: [v[0] / len, 0, v[2] / len], speed: C.sv_maxspeed * Math.min(1, len) };
+    return { dir: [v[0] / len, 0, v[2] / len], speed: C.sv_maxspeed * (input.walk ? C.WALK : 1) * Math.min(1, len) };
   }
 
   // ---- one tick ----

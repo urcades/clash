@@ -377,3 +377,17 @@ test("[ and ] are one-shot eye requests, not with the panel open", () => {
   assert.equal(Input.takeEye(i), "left");
   assert.equal(i.held.has("BracketLeft"), false, "not a held key");
 });
+
+test("moving is at a walk unless Shift is held", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyW", 0, false, false);
+  assert.equal(Input.sample(i).walk, true);
+  Input.keyDown(i, "ShiftLeft", 10, false, false);
+  assert.equal(Input.sample(i).walk, false);
+  Input.keyUp(i, "ShiftLeft", 20);
+  assert.equal(Input.sample(i).walk, true);
+  Input.keyDown(i, "ShiftRight", 30, false, false);
+  assert.equal(Input.sample(i).walk, false);
+  Input.releaseAll(i);
+  assert.equal(Input.sample(i).walk, true);
+});

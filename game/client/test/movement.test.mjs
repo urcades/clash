@@ -22,6 +22,14 @@ test("runs_up_to_max_speed", () => {
   assert.ok(Math.abs(speed(s) - 8) < 0.05, `speed ${speed(s)}`);
 });
 
+test("walks_at_its_share_of_the_run", () => {
+  const s = fresh();
+  run(s, 2000, keys({ fwd: 1, walk: true }));
+  assert.ok(Math.abs(speed(s) - 8 * Move.C.WALK) < 0.05, `speed ${speed(s)}`);
+  run(s, 2000, keys({ fwd: 1, walk: false }));
+  assert.ok(Math.abs(speed(s) - 8) < 0.05, `speed ${speed(s)}`);
+});
+
 test("stops_under_friction", () => {
   const s = fresh();
   run(s, 2000, keys({ fwd: 1 }));

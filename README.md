@@ -26,7 +26,7 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
 ## Controls
 
 - Click the page to capture the mouse. Moving the mouse then turns the view.
-- `W` `A` `S` `D`: move. Double-tap a direction to dash.
+- `W` `A` `S` `D`: walk (2.8 m/s). Hold `Shift` to run (8 m/s, `move.sv_maxspeed`). Double-tap a direction to dash.
 - `Space`: jump.
 - Left mouse (or `F`): light attack. Right mouse (or `G`): heavy attack. A click swings at once; holding the button holds the weapon drawn back and charges for up to 0.9 s, and releasing strikes harder and faster. The ring on the reticle shows the charge. A held spear or dagger is drawn further back the longer it charges, and the thrust or stab then drives further (to the same end point). With the gloves, light is the left fist and heavy the right.
 - The swing depends on how you are moving at the press and on the weapon's style. Looking up or down aims it.
