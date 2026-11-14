@@ -88,6 +88,66 @@ window.Bout = (() => {
     return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd };
   }
 
+  // --- The contact test, frame by frame (main.js's cutFrame) ---
+  // Where between last frame's blade `prev` (null: none, this is the active
+  // stage's first frame) and this frame's `blade` the weapon first touches
+  // any of `bodies` (the placed bodies it may hit, Bout.placed), as a
+  // fraction (0..1] of the way (Cut.firstTouch); −1 when it touches none.
+  function firstTouch(prev, blade, bodies, reach) {
+    const { Cut } = window;
+    let g0 = -1;
+    for (const v of Cut.nearby(prev ? [prev, blade] : [blade], bodies, reach, Infinity)) {
+      const g = Cut.firstTouch(prev, blade, v.rigid, reach);
+      if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
+    }
+    return g0;
+  }
+  // The active stage ended between two frames: where (u) on its last
+  // stretch, from `prev` (at `prevU`) to `end` (the blade at u 1), it first
+  // touches any of `bodies` (Cut.lastStretch); −1 when none.
+  function lastTouch(prev, prevU, end, bodies, reach) {
+    const { Cut } = window;
+    return Cut.lastStretch(prev, prevU, end, Cut.nearby([prev, end], bodies, reach, Infinity).map((v) => v.rigid), reach);
+  }
+
+  // Whether fighter `f`'s running swing is lost at `now` because what it
+  // needs is gone (Mortal.losesSwing): `held` is Weapons.swingFor's row for
+  // its kind now (null: nothing to swing), `sent` whether its strike went;
+  // a punch goes on only while its own fist grasps (Hands.goesOn).
+  function losesSwing(f, held, sent, now) {
+    const { Attack, Hands, Mortal } = window, swing = f.swing;
+    if (!swing) return false;
+    return Mortal.losesSwing({
+      sent, stage: Attack.phase(swing, now).stage, held: !!held, same: !!held && held.weapon === swing.weapon,
+      can: Hands.goesOn(swing.style, swing.hand, f.grasp, Attack.canSwing(swing.row, swing.kind, f.grasp, swing.hand, swing.grip)),
+    });
+  }
+
+  // Fighter `f` is told to swing by `order` ({ kind, holdUntil, height }):
+  // taken only while it has no swing running and no order waiting (one
+  // order never replaces another: a heavy being held is not let go by a
+  // light asked for meanwhile). Returns whether it was taken.
+  function give(f, order) {
+    if (f.swing || f.order) return false;
+    f.order = order;
+    return true;
+  }
+
+  // A body's velocity (world, m/s) from where it was (`was`) and is (`pos`)
+  // over `dt` s, for a strike's speed: no faster than `top` m/s (its
+  // walking pace now); a move faster than JUMP_FACTOR × `top` (or any move
+  // with `top` 0, or no time) is a jump (a stance, a snapshot, R), not a
+  // walk: no velocity.
+  const JUMP_FACTOR = 2;
+  function velocity(was, pos, dt, top) {
+    if (!(dt > 0)) return [0, 0, 0];
+    const v = [0, 1, 2].map((k) => (pos[k] - was[k]) / dt), s = Math.hypot(v[0], v[1], v[2]);
+    if (!(s > 0)) return [0, 0, 0];
+    const most = Math.max(0, top || 0);
+    if (s > JUMP_FACTOR * most) return [0, 0, 0];
+    return s > most ? v.map((x) => (x * most) / s) : v;
+  }
+
   // --- Beginning a swing ---
   // The swing fighter `f` begins at `now` with `held` (Weapons.swingFor's
   // row for `kind`; holding nothing, the bare fist's) in `variant`, `charging`
@@ -123,6 +183,86 @@ window.Bout = (() => {
   // the neck's: `chest`, world y), else the highest point of its body
   // (`top`, world y).
   const aimHeight = (standing, chest, top, feet) => (standing ? chest : top) - feet;
+
+  // --- What the clone's mind sees ---
+  // How far (m, horizontal) weapon row `row` reaches swung in `style`
+  // (Attack.style's for it and its grip): the largest horizontal distance
+  // of its tip from the body's root over the active stage of its standing
+  // light swing (the plain variant of the style), aimed at REACH_AIM m above
+  // the feet, measured from the swing itself (Attack.path), on rig `rig`,
+  // held in `grip` hands (1 or 2) by `hand`. Cached per rig, row, style,
+  // grip and hand.
+  const REACH_AIM = 1.3, REACH_SAMPLES = 24, reaches = new WeakMap();
+  function reach(row, style, rig, grip = 1, hand = "right") {
+    const { Attack, Motion, Rig } = window;
+    if (!row || !rig) return 0;
+    let byRow = reaches.get(rig);
+    if (!byRow) reaches.set(rig, (byRow = new WeakMap()));
+    let byKey = byRow.get(row);
+    if (!byKey) byRow.set(row, (byKey = new Map()));
+    const key = `${style}|${grip}|${hand}`;
+    if (byKey.has(key)) return byKey.get(key);
+    const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, style, "light");
+    // (the timing does not move the path; any attack row will do)
+    const def = { windup_ms: 100, active_ms: 100, recover_ms: 100, base_momentum: 0 };
+    const held = { weapon: "reach", row, def, hand, grip, attack: "light" };
+    const s = begin(fighter(0, 0), held, "light", variant, 0, null, { height: REACH_AIM, feet: 0 }, rig);
+    let most = 0;
+    if (s) {
+      const root = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+      const pose = { ...root, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
+      const angles = Motion.angles(rig, pose, Rig.zero(rig));
+      for (const p of Attack.path(rig, root, angles, row, s, 0, REACH_SAMPLES)) most = Math.max(most, Math.hypot(p.tip[0], p.tip[2]));
+    }
+    byKey.set(key, most);
+    return most;
+  }
+  // The view Mind.decide takes, for fighter `f` (its grasp, swing and
+  // order) fighting its foe, `fighting` whether the mind is on:
+  //   me = { pos, yaw, posture (its place: Clone.create's), caps (its caps
+  //     bits, null: whole), held (Weapons.swingFor's light row for it;
+  //     holding nothing, the bare fist's; null: unknown), radius (m) }
+  //   you = { pos (feet, world), posture (0 standing), caps, radius, chest
+  //     (world y of the middle of its chest, or null), top (world y of its
+  //     highest point, or null) }
+  //   items = [{ id, pos, row (its weapon's row, or null) }]: what lies on
+  //     the floor; the gloves (a "fists" row) are not a weapon to take up.
+  // `rig` measures the reach (reach). Unknown chest and top heights are
+  // AIM_CHEST above the foe's feet. Other is `down` when its posture is not
+  // standing. Self is `swinging` while its swing runs or an order waits.
+  const AIM_CHEST = 1.3;
+  // The line asking the server that body `f.id` take up floor item `take`
+  // (the mind's; null: none), or null when it asks nothing: none asked, one
+  // of its swaps already awaits its reply (`pending`), or a running cut (of
+  // `cuts`) strikes it (what its hands hold is shown only at that cut's
+  // reveal: until then it may look unarmed with its weapon already taken).
+  function takeLine(f, take, pending, cuts) {
+    if (take === null || take === undefined || pending) return null;
+    if (heldBodies(cuts).has(f.id)) return null;
+    return window.Rack.line({ kind: "floor", id: take }, f.id);
+  }
+  function view(f, fighting, me, you, items, rig) {
+    const { Attack, Mortal, Weapons } = window;
+    const st = (caps) => Mortal.state(caps === undefined ? null : caps);
+    const held = me.held || null;
+    const swing = f.swing;
+    const chest = Number.isFinite(you.chest) ? you.chest : you.pos[1] + AIM_CHEST;
+    return {
+      fighting: !!fighting,
+      self: {
+        pos: me.pos, yaw: me.yaw, posture: me.posture || 0, alive: st(me.caps) !== "dead", awake: st(me.caps) === "alive",
+        grasp: { left: !!f.grasp.left, right: !!f.grasp.right }, armed: !!held && !held.bare,
+        reach: held ? reach(held.row, Attack.style(held.row, held.grip), rig, held.grip, held.hand) : 0,
+        radius: me.radius, swinging: !!swing || !!f.order,
+        readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
+      },
+      other: {
+        pos: you.pos, radius: you.radius, alive: st(you.caps) !== "dead", awake: st(you.caps) === "alive",
+        down: (you.posture || 0) !== 0, chest, top: Number.isFinite(you.top) ? you.top : chest,
+      },
+      items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" })),
+    };
+  }
 
   // --- Replies, by their owner ---
   // A strike awaiting the server's reply is queued (Cut.sent) as a tag
@@ -333,7 +473,8 @@ window.Bout = (() => {
   }
 
   return {
-    fighter, placed, speedToward, strikeLine, begin, input, aimHeight,
+    fighter, placed, speedToward, strikeLine, begin, input, aimHeight, reach, view, takeLine, REACH_AIM, AIM_CHEST,
+    firstTouch, lastTouch, losesSwing, give, velocity, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
     waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,

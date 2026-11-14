@@ -47,7 +47,7 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, reset: false, eye: null, test: null, grip: false,
+    attack: null, reset: false, eye: null, test: null, grip: false, mode: false,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
@@ -85,6 +85,7 @@ window.Input = (() => {
       if (!i.panel && !modified) { i.attack = ATTACK_KEYS[code]; i.down.add(code); }
     }
     else if (code === "KeyQ") { if (!i.panel && !modified) i.grip = true; }
+    else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
@@ -167,6 +168,14 @@ window.Input = (() => {
     return g;
   }
 
+  // Whether P asked to switch the clone between fighting and passive since
+  // the last call (one-shot).
+  function takeMode(i) {
+    const m = i.mode;
+    i.mode = false;
+    return m;
+  }
+
   function mouse(i, dx, dy, sensitivity) {
     if (over(i)) return;
     i.yaw += (dx * sensitivity) / 1000;
@@ -246,5 +255,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeTest, takeGrip, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeTest, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

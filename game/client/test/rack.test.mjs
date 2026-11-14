@@ -77,6 +77,18 @@ test("a_floor_item_can_be_the_target", () => {
   assert.equal(Rack.line({ kind: "rack", place: 3 }), "swap rack 3");
 });
 
+test("the_players_swap_line_is_unchanged", () => {
+  for (const body of [undefined, 1]) {
+    assert.equal(Rack.line({ kind: "floor", id: 1001 }, body), "swap floor 1001");
+    assert.equal(Rack.line({ kind: "rack", place: 3 }, body), "swap rack 3");
+  }
+});
+
+test("the_swap_line_names_the_clone", () => {
+  assert.equal(Rack.line({ kind: "floor", id: 1001 }, 2), "swap 2 floor 1001");
+  assert.equal(Rack.line({ kind: "rack", place: 4 }, 2), "swap 2 rack 4");
+});
+
 test("hold_fires_once_after_half_a_second_and_resets_on_release", () => {
   const h = Rack.holdState();
   let fired = 0, t = 0;

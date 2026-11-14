@@ -443,11 +443,11 @@ function playerAhead(dist) {
 // `hands` at the player, aimed at its chest, let go at once (a click):
 // { f, holds, held, swing, pose(now) (its angles posed then, Clone.finish
 // with the swing, as main.js poses it), env }.
-function cloneSwinging(weapon, kind, hands, dist, now = 1000) {
+function cloneSwinging(weapon, kind, hands, dist, now = 1000, arms = ARMS) {
   const p = playerAhead(dist), holds = weapon ? holdsOf(CLONE, weapon, hands) : new Map();
   const root = { pos: Clone.HOME.slice(), yaw: 0, pitch: 0, roll: 0, lift: 0 };
   const f = Bout.fighter(CLONE, PLAYER);
-  const held = Weapons.swingFor(ARMS, holds, CLONE, kind);
+  const held = Weapons.swingFor(arms, holds, CLONE, kind);
   const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
   const swing = Bout.begin(f, held, kind, variant, now, CHARGING, { height: Bout.aimHeight(true, p.chest, p.body.top, 0), feet: 0 }, rig);
   Bout.input({ kind, holdUntil: now }, now); // (marks nothing here: the click's release follows)
@@ -477,6 +477,30 @@ function firstLine(c) {
     if (out) return out;
   }
   return null;
+}
+
+// Whether the swing touches anything it may strike as the game's contact
+// test judges it (main.js's cutFrame: Bout.firstTouch frame by frame over
+// the active stage, its blade where the posed arm holds it, then the last
+// stretch to u 1 with Bout.lastTouch), with frames `frameMs` apart, the
+// first `offset` ms into the active stage: the u it touches at, or −1.
+function frameContact(c, offset = 0, frameMs = 1000 / 60) {
+  const swing = c.swing, row = swing.row, start = c.swing.t0 + c.swing.windup + (c.swing.holdMs || 0);
+  const reach = Cut.reach(row, VOXEL_MM, Attack.drivesIn(swing, row));
+  let prev = null, prevU = 0;
+  for (let t = start + offset; ; t += frameMs) {
+    const ph = Attack.phase(swing, t), angles = c.pose(t);
+    if (ph.stage !== "active") {
+      if (!prev) return -1;
+      const end = Attack.path(rig, c.f.root, angles, row, swing, 1, 1)[0];
+      return Bout.lastTouch(prev, prevU, end, c.env.bodies, reach);
+    }
+    const blade = Attack.blade(rig, Rig.matrices(rig, c.f.root, angles), row, swing.hand);
+    const g = Bout.firstTouch(prev, blade, c.env.bodies, reach);
+    if (g >= 0) return prev ? prevU + (ph.u - prevU) * g : ph.u;
+    prev = blade;
+    prevU = ph.u;
+  }
 }
 
 test("the_clones_strike_line_names_it_and_targets_the_player", () => {
@@ -563,19 +587,27 @@ test("synthetic_input_releases_a_charge_at_hold_until", () => {
 });
 
 test("the_clone_loses_its_swing_with_its_hand", () => {
-  // as main.js's loseSwing judges it (Mortal.losesSwing, Hands.goesOn):
-  // its sword hand stops grasping mid-windup, before anything was sent
+  // its sword hand stops grasping mid-windup, before anything was sent:
+  // its running swing is lost (main.js's loseSwing drops it and its cut)
   const c = cloneSwinging("broadsword", "light", ["right"], 1.2);
-  const mid = c.swing.t0 + c.swing.windup / 2;
+  const mid = c.swing.t0 + c.swing.windup / 2, held = () => Weapons.swingFor(ARMS, c.holds, CLONE, c.swing.kind);
+  assert.equal(Bout.losesSwing(c.f, held(), false, mid), false, "both hands grasp: it goes on");
   c.f.grasp = { left: true, right: false };
-  const h = Weapons.swingFor(ARMS, c.holds, CLONE, c.swing.kind);
-  const lost = Mortal.losesSwing({
-    sent: false, stage: Attack.phase(c.swing, mid).stage, held: !!h, same: !!h && h.weapon === c.swing.weapon,
-    can: Hands.goesOn(c.swing.style, c.swing.hand, c.f.grasp, Attack.canSwing(c.swing.row, c.swing.kind, c.f.grasp, c.swing.hand, c.swing.grip)),
-  });
-  assert.equal(lost, true);
-  // and a swing it cannot begin is none: no line is ever built for it
-  assert.equal(Bout.begin(c.f, c.held, "light", c.swing.variant, mid, CHARGING, { height: 1.2, feet: 0 }, rig), null);
+  assert.equal(Bout.losesSwing(c.f, held(), false, mid), true);
+  // its strike already sent, it finishes (its reply is awaited in order)
+  assert.equal(Bout.losesSwing(c.f, held(), true, mid), false);
+  // the sword let go (nothing held now): lost too
+  c.f.grasp = { left: true, right: true };
+  assert.equal(Bout.losesSwing(c.f, null, false, mid), true);
+  // a punch goes on only while its own fist grasps
+  const p = cloneSwinging(null, "light", [], 0.8), pmid = p.swing.t0 + p.swing.windup / 2;
+  const fist = Weapons.swingFor(ARMS, new Map(), CLONE, "light");
+  assert.equal(Bout.losesSwing(p.f, fist, false, pmid), false);
+  p.f.grasp = { left: true, right: false };
+  assert.equal(Bout.losesSwing(p.f, fist, false, pmid), p.swing.hand === "right");
+  // no swing, nothing lost; and a swing it cannot begin is none
+  assert.equal(Bout.losesSwing(Bout.fighter(CLONE, PLAYER), held(), false, mid), false);
+  assert.equal(Bout.begin({ ...c.f, grasp: { left: true, right: false } }, c.held, "light", c.swing.variant, mid, CHARGING, { height: 1.2, feet: 0 }, rig), null);
 });
 
 // main.js's player's arm posing before it was lifted into Hands.poseFists
@@ -629,4 +661,199 @@ test("the_players_fist_pose_is_unchanged", () => {
     n++;
   }
   assert.ok(n > 300);
+});
+
+// --- the clone fights (task 6) ---
+
+load(["rack.js", "mind.js"]);
+const { Mind } = window;
+
+// The arms rows as game/src/arms.rs seeds them (weapons() and ATTACKS): the
+// stand-off is the real game's.
+const zoneR = (from_mm, to_mm, contact, half_thickness_mm, contact_area, flags = {}) => ({
+  from_mm, to_mm, contact, half_thickness_mm, contact_area, pointed: false, soft: false, spikes: 0, ...flags,
+});
+const rowR = (grip_mm, length_mm, hands, zones) => ({
+  grip_mm, contact: zones[0].contact, half_thickness_mm: zones[0].half_thickness_mm, contact_area: zones[0].contact_area,
+  blade_mm: length_mm, length_mm, hands, zones,
+});
+const atk = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
+const REAL = {
+  weapons: {
+    broadsword: rowR(120, 900, 1, [zoneR(0, 900, "edged", 2, 45)]),
+    dagger: rowR(100, 280, 1, [zoneR(0, 280, "edged", 2, 25, { pointed: true })]),
+    spear: rowR(800, 1600, 2, [zoneR(0, 1300, "blunt", 15, 2000), zoneR(1300, 1600, "piercing", 6, 1900, { pointed: true })]),
+    "spear-1h": rowR(1200, 1200, 1, [zoneR(0, 900, "blunt", 15, 2000), zoneR(900, 1200, "piercing", 6, 1900, { pointed: true })]),
+    mace: rowR(120, 700, 1, [zoneR(0, 520, "blunt", 12, 1900), zoneR(520, 700, "blunt", 45, 1700)]),
+    "morning-star": rowR(120, 850, 1, [zoneR(0, 660, "blunt", 12, 1900), zoneR(660, 850, "blunt", 50, 1850, { spikes: 3 })]),
+    gloves: rowR(0, 110, 2, [zoneR(0, 110, "blunt", 42, 300, { soft: true })]),
+    fist: rowR(0, 90, 1, [zoneR(0, 90, "blunt", 38, 300, { soft: true })]),
+  },
+  attacks: {
+    "broadsword/light": atk(88, 180, 160, 260), "broadsword/heavy": atk(500, 420, 200, 480),
+    "dagger/light": atk(80, 120, 110, 180), "dagger/heavy": atk(220, 280, 140, 320),
+    "spear/light": atk(80, 220, 180, 300), "spear/heavy": atk(90, 460, 220, 520),
+    "mace/light": atk(140, 260, 180, 340), "mace/heavy": atk(785, 520, 220, 600),
+    "morning-star/light": atk(160, 300, 190, 380), "morning-star/heavy": atk(780, 580, 230, 660),
+    "gloves/light": atk(100, 100, 120, 160), "gloves/heavy": atk(230, 220, 140, 260),
+    "fist/light": atk(60, 100, 120, 160), "fist/heavy": atk(120, 220, 140, 260),
+    "broadsword/light-2h": atk(117, 150, 133, 433), "broadsword/heavy-2h": atk(667, 350, 167, 800),
+    "mace/light-2h": atk(187, 217, 150, 567), "mace/heavy-2h": atk(1047, 433, 183, 1000),
+    "morning-star/light-2h": atk(213, 250, 158, 633), "morning-star/heavy-2h": atk(1040, 483, 192, 1100),
+    "spear/light-1h": atk(60, 183, 150, 240), "spear/heavy-1h": atk(68, 383, 183, 416),
+  },
+};
+// The reach of what body CLONE holds (`weapon` in `hands`; null: nothing),
+// as Bout.view measures it.
+function reachOf(weapon, hands, arms = REAL) {
+  const held = Weapons.swingFor(arms, weapon ? holdsOf(CLONE, weapon, hands) : new Map(), CLONE, "light");
+  return Bout.reach(held.row, Attack.style(held.row, held.grip), rig, held.grip, held.hand);
+}
+
+test("reach_is_measured_from_the_swing", () => {
+  const sword = reachOf("broadsword", ["right"]), spear2 = reachOf("spear", ["right", "left"]), spear1 = reachOf("spear", ["right"]);
+  const fist = reachOf(null, []), dagger = reachOf("dagger", ["right"]), mace = reachOf("mace", ["right"]), star = reachOf("morning-star", ["right"]);
+  assert.ok(sword < spear2, `sword ${sword} spear ${spear2}`);
+  assert.ok(spear1 < spear2, `spear one-handed ${spear1} two ${spear2}`);
+  for (const [name, r] of [["sword", sword], ["spear1", spear1], ["dagger", dagger], ["mace", mace], ["star", star]]) assert.ok(fist < r, `fist ${fist} ${name} ${r}`);
+  // longer than the arm alone, shorter than arm and weapon laid end to end
+  assert.ok(sword > 0.9 && sword < 0.9 + 0.8, `${sword}`);
+  // the same answer again (cached), and per row: a longer blade reaches further
+  assert.equal(reachOf("broadsword", ["right"]), sword);
+  const long = { weapons: { ...REAL.weapons, broadsword: rowR(120, 1200, 1, [zoneR(0, 1200, "edged", 2, 45)]) }, attacks: REAL.attacks };
+  assert.ok(reachOf("broadsword", ["right"], long) > sword + 0.2);
+  // nothing to measure: none
+  assert.equal(Bout.reach(null, "blade", rig), 0);
+});
+
+// The mind's view of the clone (at `pos`, facing −z) holding `weapon` in
+// `hands`, against the player standing at `you` (feet) with `over`.
+function viewOf(weapon, hands, pos, you, over = {}) {
+  const f = Bout.fighter(CLONE, PLAYER);
+  const held = Weapons.swingFor(REAL, weapon ? holdsOf(CLONE, weapon, hands) : new Map(), CLONE, "light");
+  const me = { pos, yaw: 0, posture: 0, caps: null, held, radius: Move.BODY_RADIUS };
+  const them = { pos: you, posture: 0, caps: null, radius: Move.BODY_RADIUS, chest: 1.3, top: 1.8, ...over };
+  return Bout.view(f, true, me, them, over.items || [], rig);
+}
+
+test("the_view_reports_a_downed_player", () => {
+  const at = [0, 0, Clone.HOME[2] - 1.0];
+  const standing = viewOf("broadsword", ["right"], Clone.HOME.slice(), at);
+  assert.equal(standing.other.down, false);
+  assert.equal(standing.other.alive, true);
+  assert.equal(standing.other.awake, true);
+  assert.equal(standing.self.armed, true);
+  assert.equal(standing.self.swinging, false);
+  const m = Mind.create(), knobs = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
+  assert.ok(Math.abs(Mind.decide(m, standing, knobs, 0, () => 0.5).attack.height - 1.3) < 1e-9, "the chest standing");
+  // kneeling: down, aimed at its top
+  const down = viewOf("broadsword", ["right"], Clone.HOME.slice(), at, { posture: Clone.KNEELING, top: 0.9 });
+  assert.equal(down.other.down, true);
+  assert.ok(Math.abs(Mind.decide(Mind.create(), down, knobs, 0, () => 0.5).attack.height - 0.9) < 1e-9, "its top down");
+  // unconscious: not awake (it stands over them); dead: not alive
+  const CONSCIOUS = 1 << 4, ALIVE = 1 << 5;
+  assert.equal(viewOf("broadsword", ["right"], Clone.HOME.slice(), at, { caps: ALIVE }).other.awake, false);
+  assert.equal(viewOf("broadsword", ["right"], Clone.HOME.slice(), at, { caps: CONSCIOUS }).other.alive, false);
+  assert.equal(Mind.decide(Mind.create(), viewOf("broadsword", ["right"], Clone.HOME.slice(), at, { caps: ALIVE }), knobs, 0, () => 0.5).attack, null);
+  // unknown heights: the chest's default above its feet
+  const unknown = viewOf(null, [], Clone.HOME.slice(), [0, 0.2, 0], { chest: null, top: null });
+  assert.ok(Math.abs(unknown.other.chest - (0.2 + Bout.AIM_CHEST)) < 1e-12);
+  assert.equal(unknown.other.top, unknown.other.chest);
+  assert.equal(unknown.self.armed, false);
+  // floor items: a weapon is one, the gloves are not
+  const items = viewOf(null, [], Clone.HOME.slice(), at, { items: [{ id: 1001, pos: [0, 0, 3], row: REAL.weapons.mace }, { id: 1002, pos: [0, 0, 3], row: REAL.weapons.gloves }] }).items;
+  assert.deepEqual(items.map((it) => [it.id, it.weapon]), [[1001, true], [1002, false]]);
+});
+
+test("at_the_stand_off_every_weapons_light_swing_reaches_a_standing_player", () => {
+  const knobs = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
+  for (const [name, weapon, hands] of [
+    ["sword", "broadsword", ["right"]], ["mace", "mace", ["right"]], ["morning star", "morning-star", ["right"]],
+    ["spear", "spear", ["right", "left"]], ["dagger", "dagger", ["right"]], ["fist", null, []],
+  ]) {
+    // where the mind stops it: walking up from 5 m away
+    const you = [0, 0, Clone.HOME[2] - 5];
+    const far = viewOf(weapon, hands, Clone.HOME.slice(), you);
+    const goal = Mind.decide(Mind.create(), far, knobs, 0, () => 0.5).goal;
+    const off = Math.hypot(goal[0] - you[0], goal[1] - you[2]);
+    assert.ok(Math.abs(off - Math.max(Mind.STAND_OFF * far.self.reach, 2 * Move.BODY_RADIUS)) < 1e-9, name);
+    // standing there it attacks
+    const there = viewOf(weapon, hands, Clone.HOME.slice(), [0, 0, Clone.HOME[2] - off]);
+    const order = Mind.decide(Mind.create(), there, knobs, 0, () => 0.5).attack;
+    assert.ok(order && order.kind === "light", `${name}: no attack at ${off.toFixed(2)} m`);
+    // and its light swing, aimed at the chest, touches the player as the
+    // game's frame-by-frame contact test judges it, whatever the frames'
+    // phase, and the strike line it then sends names the player
+    const c = cloneSwinging(weapon, "light", hands, off, 1000, REAL);
+    for (const offset of [0, 4, 8, 12]) {
+      const u = frameContact(c, offset);
+      assert.ok(u >= 0, `${name} at its stand-off ${off.toFixed(2)} m (reach ${far.self.reach.toFixed(2)}) touches nothing (frames +${offset} ms)`);
+      const now = c.swing.t0 + c.swing.windup + u * c.swing.active;
+      c.f.angles = c.pose(now);
+      const out = Bout.strikeLine(c.f, c.env, now, c.swing.row, u, false);
+      assert.ok(out, `${name}: no strike line at u ${u.toFixed(2)}`);
+      assert.deepEqual(out.targets.map((t) => t.body), [PLAYER], name);
+    }
+  }
+});
+
+test("the_clone_asks_no_swap_inside_a_reveal", () => {
+  // unarmed next to its dropped sword while the player's cut on it runs:
+  // its hands wait for that reveal, so it asks for nothing yet
+  const [fp, fc] = twoCuts();
+  const item = Pieces.FIRST_LOOSE + 7;
+  fc.cut = null;
+  assert.equal(Bout.takeLine(fc, item, null, Bout.cuts([fp, fc])), null);
+  // the cut over: it asks, naming itself
+  assert.equal(Bout.takeLine(fc, item, null, []), `swap 2 floor ${item}`);
+  // one at a time: not while one awaits its reply; nothing asked, nothing sent
+  assert.equal(Bout.takeLine(fc, item, { id: item, at: 0 }, []), null);
+  assert.equal(Bout.takeLine(fc, null, null, []), null);
+  // its own cut on the player holds the player's hands, not its own
+  const [, fc2] = twoCuts();
+  assert.equal(Bout.takeLine(fc2, item, null, [fc2.cut]), `swap 2 floor ${item}`);
+});
+
+test("the_fists_reach_is_judged_as_the_game_judges_contact", () => {
+  // live, the bare fist does not land on a standing player at 0.8 m, and
+  // does at 0.7 m (Task 4's review): the frame-by-frame test agrees, and
+  // the fist's reach is no further than where it lands
+  const at = (d) => frameContact(cloneSwinging(null, "light", [], d, 1000, REAL));
+  assert.equal(at(0.8), -1);
+  assert.ok(at(0.7) >= 0);
+  assert.ok(reachOf(null, []) < 0.8);
+});
+
+test("an_order_never_replaces_another", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  const heavy = { kind: "heavy", holdUntil: 2000, height: 1.3 }, light = { kind: "light", holdUntil: 1000, height: 1.3 };
+  assert.equal(Bout.give(f, heavy), true);
+  // L charging (its order waits or is held): K is ignored, the heavy still down
+  assert.equal(Bout.give(f, light), false);
+  assert.equal(f.order, heavy);
+  const inp = Bout.input(f.order, 1500);
+  assert.equal(inp.down("heavy"), true);
+  // a swing running with no order: ignored too
+  f.order = null;
+  f.swing = { kind: "heavy" };
+  assert.equal(Bout.give(f, light), false);
+  assert.equal(f.order, null);
+  // nothing running: taken
+  f.swing = null;
+  assert.equal(Bout.give(f, light), true);
+  assert.equal(f.order, light);
+});
+
+test("the_clones_velocity_is_no_faster_than_it_walks", () => {
+  const was = [0, 0, 4];
+  // a walk: as moved
+  assert.deepEqual(Bout.velocity(was, [0, 0, 4 - 0.016], 0.016, 1.6).map((x) => +x.toFixed(9)), [0, 0, -1]);
+  // a little faster than it walks (a frame's jitter): clamped to its pace
+  const v = Bout.velocity(was, [0, 0, 4 - 0.03], 0.016, 1.6);
+  assert.ok(Math.abs(Math.hypot(...v) - 1.6) < 1e-9 && v[2] < 0);
+  // a jump (a stance, a snapshot, R): none
+  assert.deepEqual(Bout.velocity(was, [0, 0, -2], 0.016, 1.6), [0, 0, 0]);
+  assert.deepEqual(Bout.velocity(was, [0, 0, 3.99], 0.016, 0), [0, 0, 0], "it cannot move: any move is a jump");
+  assert.deepEqual(Bout.velocity(was, [0, 0, 3.99], 0, 1.6), [0, 0, 0], "no time");
+  assert.deepEqual(Bout.velocity(was, was, 0.016, 1.6), [0, 0, 0]);
 });

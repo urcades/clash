@@ -835,3 +835,64 @@ Stage 3A has its own design, `docs/superpowers/specs/2026-11-13-stage-3a-clone-a
 - The cleave comes down on the head of a standing opponent wherever it is aimed (see Known and left): whether aim should matter for a heavy in two hands.
 - The one-handed spear's reach and couched carry, and its jabs (a light thrust took 7 to 8 torso voxels, like the two-handed one's 7).
 - The off hand's look on the handle in the guard and through the swings, and the 150 ms ease when the grip changes.
+
+## 23. The clone attacks (stage 3A-3, 2026-11-14)
+
+3A-3 is the fourth plan of the 3A design (`docs/superpowers/specs/2026-11-13-stage-3a-clone-attacks-design.md`, sections 3, 6-9; the plan is `docs/superpowers/plans/2026-11-14-stage-3a3-clone-attacks.md`). This section records what was built, the calls made while planning and building it, and what is left for the owner to judge by eye.
+
+### What was built
+
+- **A fighter per attacker** (`bout.js`, `Bout.fighter`). The browser's swing, contact and strike glue, which was the player's alone, is a record per attacker: the player's (`fp`, its keys) and the clone's (`fc`, its orders). Both go through the same `Attack.step`, the same frame-by-frame contact test (`Bout.firstTouch`, `Bout.lastTouch`), the same strike line (`Bout.strikeLine`, attacker 1 or 2) and the same server rules. The player's lines are byte-identical to before (pinned by `player-strike-lines.json`, recorded before the move). Replies go to their owner (`Bout.tag`: owner and swing number); what a strike does to a body (its voxels, caps, wounds, breaks, eyes, hands, pieces) waits for the reveal of the cut that struck that body (`Bout.held`), so both cuts can run at once.
+- **The clone swings.** An order `{ kind, holdUntil, height }` (`Bout.input`) is fed to its fighter as synthetic keys; the swing is the plain standing variant of its weapon's style, aimed at a height (`Bout.begin`), drawn on its arm (`Clone.finish` with the swing), and paused when its blade meets something. Holding nothing it punches with the bare fist. A new order is taken only while no swing runs and none waits (`Bout.give`). A swing is lost, for either fighter, when its hand or weapon goes before its strike was sent (`Bout.losesSwing`).
+- **The mind** (`mind.js`, `Mind.create/decide/swung`): pure, from a narrow view (`Bout.view`: both bodies' places, facings, caps, the held weapon's reach and swing state, the player's chest and top heights, the weapons lying on the floor) it returns where to walk, which way to face, an attack (`kind`, `holdMs`, `height`) and an item to take. It stands off at max(0.85 × reach, the two radii) and attacks when within max(reach, stand-off + 0.05 m) and facing within 20°, its pause over and no swing running. `Mind.decide` is called once per frame; `Mind.swung` when the clone's swing ends.
+- **The reach** (`Bout.reach(row, style, rig, grip, hand)`): the largest horizontal distance of the weapon's tip from the root over the active stage of its standing light swing, aimed at 1.3 m, measured from the swing itself and cached. With the seeded rows: broadsword 1.32 m (stand-off 1.12), mace 1.14 (0.97), morning star 1.27 (1.08), spear two-handed 1.92 (1.63), one-handed 1.60 (1.36), dagger 0.74 (0.63), bare fist 0.61 (0.52, the radii floor 0.5).
+- **Fighting** (`main.js`). The arena starts fighting. `Clone.step` gets the mind's goal and face and walks at `clone.walk_mm_s` standing (its posture's slow pace down); `clone.evade` is not read and `J` does nothing. The mind's attack becomes an order (a charge held past the windup for `holdMs`); its look goes to the player's head. Unarmed, with a grasping hand and a weapon lying at rest within 1.2 m (`Rack.ITEM_REACH`), it sends `swap 2 floor <id>` (`Bout.takeLine`, `Rack.line(target, 2)`): one at a time, never while a cut strikes it, cleared by the `holds` frame, an error (quiet, and not asked again for 1 s) or 1 s. The gloves on the floor are not a weapon to take up.
+- **`P`** (`Input.takeMode`): fighting ↔ passive, `clone fighting` / `clone passive` in the view name's slot (the latest of it, the grip's notice and `CLONE DEAD`). Passive is the clone of before: `Clone.step` with `{ evade, range }`, evading, `J` working, its head on the camera eye. `R` keeps the mode and starts its mind afresh.
+- **`K` / `L`** are real: a visible light or heavy swing at the player through the clone's fighter, in either mode (passive, it is first turned to face the player within 2.5 m; fighting, it turns at its rate). **`H`** is unchanged.
+- **The server** gained only `swap <body> rack|floor …` for body 1 or 2 (refusing a dead or unconscious body) and six knobs: `clone.walk_mm_s` 1600000, `clone.light` 600, `clone.heavy` 250, `clone.charged` 150, `clone.pause_min_ms` 600000, `clone.pause_max_ms` 1200000. A test pins that the same blow resolves the same whoever throws it.
+- **The clone's strike speed** is its velocity toward the player, clamped to its walking pace now, and none after a jump (a stance, a snapshot, R: `Bout.velocity`), since the server does not cap `speed_mm_s`.
+
+### Stored data
+
+None changed. `FORMAT_VERSION` stays 36 and `SCHEMA_VERSION` 11; the knobs store only overrides.
+
+### Calls made while planning
+
+1. What the clone's blow does to the player waits for its blade to pass, as the player's does on the clone, the player's grasp and lock included; a player strike the server refuses in that window stays quiet.
+2. The hit pause applies to the clone's swing too. The player's body does not lean when struck (no hit indicator); the clone's lean stays.
+3. The clone's weapon takes no blood stains in 3A-3.
+4. Re-arming: the clone never walks to a weapon and never uses the rack. Unarmed with a grasping hand it takes a weapon lying within 1.2 m of it, else punches.
+5. `K` / `L` became real swings; `H` stays.
+6. The passive toggle is `P`; the arena starts fighting; `R` keeps the mode.
+7. Wire: `swap <body> rack <place>` / `swap <body> floor <id>`; the 3-word forms stay the player's.
+8. Stand-off: replaced while building (Ruling M1): max(0.85 × reach, the two radii), attacking within max(reach, stand-off + 0.05 m), facing within 20°. The plan's "radii plus 0.15 m" floor was larger than the fist's reach, so an unarmed clone would never have attacked.
+9. A charged attack holds for a random 40 %–100 % of the full charge time.
+10. Aim: the middle of the player's chest standing, the player's highest point down; from its knees or the ground the clone's aim is worked out as if standing and lands low.
+11. Fighting and the `J` demo are exclusive.
+
+### Calls made while building
+
+- The radii are the player's blocker's, `Move.BODY_RADIUS` (0.25 m) for both bodies; the player is `down` when its posture is not standing; its chest is halfway from its waist joint to its neck's as last posed, its top the highest point of its placed body (1.3 m above its feet while unknown).
+- A charged attack's `holdMs` is the swing's own (time held past the windup), so the order is let go at `now + windup + holdMs`; a click (`holdMs` 0) is let go at once. Taking `now + holdMs` literally would leave most charges with no charge at all (a 40 % hold, 360 ms, is shorter than a heavy's windup).
+- The clone takes up only a weapon lying at rest (its piece asleep), not one still falling: the first version took its dropped sword in the frame it fell, before it reached the floor. While it falls the clone punches.
+- A refused swap is taken for the clone's when its swap awaits a reply and the player's last swap is older than 1 s, or the message names body 2; it is then only logged.
+- An order is ignored while the clone's swing runs or another order waits (`K` during an `L` charge used to let the heavy go at once and lose the light).
+- The reach and stand-off are judged by the game's own frame-by-frame contact test, not by a strike line over the whole remaining path (which, with the punch's carry-through, overstated the fist: live it lands at 0.7 m and not at 0.8 m; its stand-off is 0.52 m).
+
+### Known and left
+
+- Standing still, the player died in about 28 s from a fresh load (about 5 s of walking up, then 11 blows, the last a charged heavy: `Heart cut by a sword`). Most light slashes take little; whether that is "a few blows" is a tuning call (the mix and the pauses are knobs).
+- A downed player is struck at its highest point with a standing swing aimed low; the slash comes down across the lying body rather than chopping into it.
+- Two browsers on one server each run a mind and each strike for body 2; the server's cadence per attacker bounds it.
+- The swap rate (4 a second) is the connection's: the clone's take and the player's `E` share it. After a refusal the clone waits 1 s.
+- A clone that loses its sword hand to a test blow (`H`-like forcing) re-arms within about a second and a half; through a real swing of the player's it waits for that cut's reveal first.
+- The clone's weapon still takes no stains (call 3).
+
+### For the owner to judge by eye
+
+- The clone's pace: walking up at 1.6 m/s, how close it stands for each weapon (the sword 1.12 m, the spear 1.63, the dagger 0.63, a fist 0.52), and the pause between its swings.
+- How often it lands, and how fast the player dies standing still (see Known and left).
+- How its swings read from the receiving end: windup, a charge held, the hit pause, its blade passing and the wound appearing with it.
+- Losing its sword hand: the sword falling, the clone punching while it falls, then taking it up left-handed and fighting on; with both hands gone, only following.
+- On its knees after losing a foot: shuffling after you and swinging low.
+- `P`: the notice, the passive clone backing away as before, and fighting again.

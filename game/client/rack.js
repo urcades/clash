@@ -124,8 +124,13 @@ window.Rack = (() => {
   // swing or charge running (`swinging` false), the socket open.
   const allowed = (panel, swinging, connected) => !panel && !swinging && !!connected;
 
-  // The line that asks for the swap of `target` (from `nearest`).
-  const line = (target) => (target.kind === "rack" ? `swap rack ${target.place}` : `swap floor ${target.id}`);
+  // The line that asks for the swap of `target` (from `nearest`) for body
+  // `body`: the player's (`body` undefined or 1) names no body; another's
+  // (the clone, 2) names it first.
+  function line(target, body) {
+    const what = target.kind === "rack" ? `rack ${target.place}` : `floor ${target.id}`;
+    return body === undefined || body === 1 ? `swap ${what}` : `swap ${body} ${what}`;
+  }
 
   // Holding E: { t (seconds held toward a swap), fired (this hold has
   // swapped), key (the target held toward, targetKey) }.

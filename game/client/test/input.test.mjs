@@ -426,3 +426,25 @@ test("H asks for the test blow at the hand", () => {
   Input.keyDown(i, "KeyH", 20, false);
   assert.equal(Input.takeTest(i), null, "not with the panel open");
 });
+
+test("p_toggles_the_clone_once_per_press", () => {
+  const i = Input.create();
+  assert.equal(Input.takeMode(i), false);
+  Input.keyDown(i, "KeyP", 0, false);
+  assert.equal(Input.takeMode(i), true);
+  assert.equal(Input.takeMode(i), false, "taken once");
+  Input.keyDown(i, "KeyP", 10, true);
+  assert.equal(Input.takeMode(i), false, "a repeat asks nothing");
+  Input.keyUp(i, "KeyP", 20);
+  Input.keyDown(i, "KeyP", 30, false, true);
+  assert.equal(Input.takeMode(i), false, "not with a modifier");
+  // two presses before a frame takes it are still one toggle asked
+  Input.keyDown(i, "KeyP", 40, false);
+  Input.keyDown(i, "KeyP", 50, false);
+  assert.equal(Input.takeMode(i), true);
+  assert.equal(Input.takeMode(i), false);
+  Input.keyDown(i, "Backquote", 60, false);
+  Input.keyDown(i, "KeyP", 70, false);
+  assert.equal(Input.takeMode(i), false, "not with the panel open");
+  assert.equal(i.held.has("KeyP"), false, "P is not a held key");
+});

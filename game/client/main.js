@@ -193,11 +193,24 @@
 // nothing: it punches (the bare fist). A light is a click; a heavy is held
 // through its windup and half the charge time. It aims at the middle of
 // the player's chest while the player stands, else at the highest point
-// of its body (Bout.aimHeight); with the player within FACE_RANGE it is
-// first turned to face them (the next stage's mind turns it for real).
-// With `clone.evade` on the clone keeps 1.8 m away and the blow falls
-// short: set it to 0 to be struck. While the clone's swing runs, J (its
-// joint demo) does nothing.
+// of its body (Bout.aimHeight). Passive, with the player within
+// FACE_RANGE it is first turned to face them; fighting, its mind turns it.
+// Passive with `clone.evade` on, the clone keeps 1.8 m away and the blow
+// falls short: set it to 0 to be struck. While the clone's swing runs, J
+// (its joint demo) does nothing.
+//
+// The clone fights (P switches it to passive and back; the arena starts
+// fighting, R keeps the mode; `clone fighting` / `clone passive` said a
+// moment where the view's name is). Each frame its mind (Mind.decide, once,
+// on Bout.view's view of both bodies) says where it walks (a stand-off
+// from the player by the reach of what it holds, Bout.reach) and faces,
+// which Clone.step follows at clone.walk_mm_s; when to attack, which
+// becomes an order for its fighter as K and L give (a charge held past the
+// windup for its share of strike.charge_ms); and, unarmed, a weapon on the
+// floor within reach to take up (`swap 2 floor <id>`, one at a time:
+// Bout.takeLine). When its swing is over the mind waits its pause
+// (Mind.swung). Fighting, `clone.evade` is not read, J does nothing, and
+// its head looks at the player's head. Passive, it is the clone of before.
 // H: a heavy blow of the clone's weapon, level, through the player's right
 // wrist as it is posed now (the left once the right hand is taken: its
 // part limp, as a lost part is; Hands.target, Hands.blow), so a hand can
@@ -310,6 +323,16 @@
   // frame has come (until then a sword never placed waits for it).
   const cloneState = Clone.create();
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
+  // The clone's mind (Mind): `fighting` (P switches it; the arena starts
+  // fighting and R keeps it), its memory, and its knobs (clone.light,
+  // clone.heavy, clone.charged as shares; clone.pause_min_ms and
+  // clone.pause_max_ms in ms; clone.walk_mm_s as `walk`, m/s standing; the
+  // full charge time is strike.charge_ms, `charging`'s). Passive, the clone
+  // is today's: Clone.step with `cloneKnobs`.
+  let fighting = true, mind = Mind.create(), modeNote = null;
+  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6 };
+  let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
+  let cloneTake = null; // the clone's floor swap awaiting its reply ({ id, at }: Bout.takeLine), or null
   let stanceSeen = false;
   let reopened = false; // the socket closed since the clone's last snapshot
   const BLOCK_MIN_TOP = 1.0; // metres: the clone blocks the player at least this high (a lying clone is not a step)
@@ -762,6 +785,7 @@
       // once, with the rack frame
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
+      cloneTake = null; // (its swap answered, or overtaken: the mind asks again if it must)
       // (a new grip of the same weapon named a moment: the change confirmed)
       const named = Hands.gripChange(before, Weapons.held(holds, PLAYER));
       if (named) gripNote = { text: named, since: performance.now() };
@@ -844,12 +868,16 @@
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
         else if (key.startsWith("sight.")) sight[key.slice(6)] = value / 1000;
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
-        else if (key === "strike.charge_ms") charging.chargeMs = Math.max(1, value / 1000);
+        else if (key === "strike.charge_ms") charging.chargeMs = mindKnobs.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
         else if (key === "strike.thrust_cos") thrustCos = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
         else if (key === "clone.evade") cloneKnobs.evade = value > 0;
         else if (key === "clone.evade_range_mm") cloneKnobs.range = Math.max(0, value / 1e6);
+        else if (key === "clone.light" || key === "clone.heavy" || key === "clone.charged") mindKnobs[key.slice(6)] = Math.max(0, value / 1000);
+        else if (key === "clone.pause_min_ms") mindKnobs.pauseMin = Math.max(0, value / 1000);
+        else if (key === "clone.pause_max_ms") mindKnobs.pauseMax = Math.max(0, value / 1000);
+        else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
       }
       Panel.update(panel, msg.values);
     },
@@ -870,6 +898,13 @@
       // moment over the HUD, harmless races not at all; neither answers a
       // strike)
       const how = Rack.errorKind(msg.message);
+      // (a refused swap while the clone's awaits its reply, and the
+      // player's last one is older than a swap's reply takes, or one naming
+      // the clone, is the clone's: the console only)
+      if (/^swap:/.test(msg.message) && cloneTake && (/\bbody 2\b/.test(msg.message) || performance.now() - swapSentAt > Mortal.SWAP_MS)) {
+        cloneTake = { id: null, at: performance.now() }; // (not asked again for a moment: the swap rate is the connection's)
+        return console.warn("clone swap refused:", msg.message);
+      }
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(swap|grip):/.test(msg.message)) return;
@@ -892,6 +927,7 @@
       // nothing sent will be answered, and what the clone could do is
       // re-sent on the next connection
       Bout.closed(replies, fighters);
+      cloneTake = null;
       clearCloneCaps();
       clearHeld(PLAYER); // (the next connection's frames say)
       Bout.dropEarly(waiting);
@@ -1266,13 +1302,8 @@
   function loseSwing(f, now) {
     const swing = f.swing;
     if (!swing) return;
-    const h = Weapons.swingFor(arms, holds, f.id, swing.kind);
-    const lost = Mortal.losesSwing({
-      sent: swingSent(f), stage: Attack.phase(swing, now).stage, held: !!h, same: !!h && h.weapon === swing.weapon,
-      // (a punch only while its own fist grasps: Hands.goesOn)
-      can: Hands.goesOn(swing.style, swing.hand, f.grasp, Attack.canSwing(swing.row, swing.kind, f.grasp, swing.hand, swing.grip)),
-    });
-    if (lost) dropSwing(f);
+    // (a punch only while its own fist grasps: Bout.losesSwing)
+    if (Bout.losesSwing(f, Weapons.swingFor(arms, holds, f.id, swing.kind), swingSent(f), now)) dropSwing(f);
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its
@@ -1308,12 +1339,7 @@
       Cut.thrustAt(cut.thrust, blade, reach, thrustCos, voxelMm || 25, ahead);
       if (cut.sentAt === null) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
-        let g0 = -1;
-        const sweep = cut.prevBlade ? [cut.prevBlade, blade] : [blade];
-        for (const v of Cut.nearby(sweep, placedBodies(f), reach, Infinity)) {
-          const g = Cut.firstTouch(cut.prevBlade, blade, v.rigid, reach);
-          if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
-        }
+        const g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach);
         if (g0 >= 0) sendStrike(f, now, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * g0 : ph.u, !cut.prevBlade);
       }
       if (cut.sentAt !== null) paintBlade(f, cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
@@ -1326,8 +1352,7 @@
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon) {
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
-        const near = Cut.nearby([cut.prevBlade, end], placedBodies(f), reach, Infinity).map((v) => v.rigid);
-        const u = Cut.lastStretch(cut.prevBlade, cut.prevU, end, near, reach);
+        const u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach);
         if (u >= 0) {
           sendStrike(f, now, weapon, u, false);
           blade = end; // (on the reveal's trail: its changes come in step)
@@ -1613,18 +1638,21 @@
 
   // K and L: the clone is told to swing `kind` ("light" or "heavy") at the
   // player (see the header): an order for its fighter, taken by its next
-  // frame's Attack.step. Within FACE_RANGE of the player it is turned to
-  // face them now. Nothing when the rig, the player's place or the clone's
+  // frame's Attack.step, unless its swing runs or an order waits (then
+  // nothing). Passive, within FACE_RANGE of the player it is turned to face
+  // them now. Nothing when the rig, the player's place or the clone's
   // swing row is not known.
   function cloneOrder(kind, now) {
     if (!rig || !playerPose.pos || !sets.has(CLONE)) return;
     const held = Weapons.swingFor(arms, holds, CLONE, kind); // (holding nothing, the bare fist's)
     if (!held) return console.warn(`test swing: no ${kind} attack for what the clone holds`);
     const p = playerPose.pos, dx = p[0] - cloneState.pos[0], dz = p[2] - cloneState.pos[2];
-    if (Math.hypot(dx, dz) <= FACE_RANGE) clonePose.yaw = cloneState.yaw = Math.atan2(-dx, -dz);
     // (a heavy held through its windup and half the charge time: charge 0.5)
     const holdMs = kind === "heavy" ? Math.max(1, held.def.windup_ms) + charging.chargeMs / 2 : 0;
-    fc.order = { kind, holdUntil: now + holdMs, height: playerAim() };
+    // (not while its swing runs or an order waits: Bout.give)
+    if (!Bout.give(fc, { kind, holdUntil: now + holdMs, height: playerAim() })) return;
+    // (passive only: fighting, the mind's `face` turns it, at its turn rate)
+    if (!fighting && Math.hypot(dx, dz) <= FACE_RANGE) clonePose.yaw = cloneState.yaw = Math.atan2(-dx, -dz);
   }
   // Where the clone aims at the player now, m above the clone's feet
   // (Bout.aimHeight): the middle of its chest standing (its waist joint to
@@ -1636,6 +1664,31 @@
     if (standing && playerBones && t >= 0 && n >= 0) return Bout.aimHeight(true, (playerBones[16 * t + 13] + playerBones[16 * n + 13]) / 2, 0, feet);
     if (!standing && playerBody && playerBody.placed) return Bout.aimHeight(false, 0, playerBody.top, feet);
     return CHEST_AIM;
+  }
+
+  // What the clone's mind sees this frame (Bout.view): the clone's place,
+  // caps (`cloneCaps`), the light swing of what it holds (holding nothing,
+  // the bare fist's) and its fighter; the player's feet, posture, caps as
+  // shown, the middle of its chest (its waist joint to its neck's, as last
+  // posed) and its top (as last placed); both bodies as wide as the
+  // player's blocker (Move.BODY_RADIUS); the weapons lying on the floor.
+  function mindView(cloneCaps) {
+    const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
+    const t = torsoBone, n = neckBone;
+    const chest = playerBones && t >= 0 && n >= 0 ? (playerBones[16 * t + 13] + playerBones[16 * n + 13]) / 2 : null;
+    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, held: Weapons.swingFor(arms, holds, CLONE, "light"), radius: Move.BODY_RADIUS };
+    const you = {
+      pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
+      radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
+    };
+    // (a weapon it can take up lies on the floor: not one still falling)
+    const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null }));
+    return Bout.view(fc, fighting, me, you, items, rig);
+  }
+  // The player's head (world, as last posed), or `fallback` while unknown.
+  function playerHeadAt(fallback) {
+    if (!playerBones || head < 0) return fallback;
+    return [playerBones[16 * head + 12], playerBones[16 * head + 13], playerBones[16 * head + 14]];
   }
 
   // H: the clone's held weapon strikes the player's wrist once (see the
@@ -1854,8 +1907,10 @@
     const cursor = input.cursor.known ? { x: input.cursor.x, y: input.cursor.y } : null;
     // (the clone's death takes the view name's place, the later of the two)
     // (and the grip's notice, the later of it and the clone's death)
+    // (and the clone's mode, P's: the latest of the three still showing)
     const dead = cloneDeadAt === null ? null : { text: "CLONE DEAD", since: cloneDeadAt };
-    const note = gripNote && (!dead || gripNote.since >= dead.since) && Hud.notice(gripNote.text, gripNote.since, now) !== null ? gripNote : dead;
+    let note = dead;
+    for (const n of [gripNote, modeNote]) if (n && (!note || n.since >= note.since) && Hud.notice(n.text, n.since, now) !== null) note = n;
     const label = Hud.slot(input.view, viewChangedAt, note, now);
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen });
   }
@@ -1973,12 +2028,13 @@
       bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
     }
   }
-  // The weapons lying on the floor (items): { id, weapon, pos (world) }.
+  // The weapons lying on the floor (items): { id, weapon, pos (world),
+  // moving (still falling or sliding: its Pieces sim not yet asleep) }.
   function floorItems() {
     const out = [];
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
-      out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at });
+      out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     return out;
   }
@@ -2023,6 +2079,7 @@
     for (const f of fighters) {
       f.swing = null;
       f.early = null;
+      f.order = null;
       if (f.cut) Cut.drop(f.cut.q);
       f.cut = null;
     }
@@ -2077,6 +2134,9 @@
     deaths = new Map();
     fp.locked = false;
     cloneDeadAt = null;
+    // and the clone's mind starts afresh, fighting or passive as it was
+    mind = Mind.create();
+    mindSwing = cloneTake = null;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -2186,13 +2246,33 @@
       loseSwing(fp, now);
       stepSwing(fp, now, playerInput(fp), (kind) => makeSwing(fp, kind, now)); // a press let go within the frame is a click
     }
-    // the clone's swing, the same way, by its order (K, L): its grasp,
-    // posture and lock from its own caps, as the player's
+    // P: the clone fights or is passive (today's clone), said a moment on the HUD
+    if (Input.takeMode(input)) {
+      fighting = !fighting;
+      modeNote = { text: fighting ? "clone fighting" : "clone passive", since: now };
+      mind = Mind.create();
+    }
+    // the clone's swing, the same way, by its order (K, L, or its mind's):
+    // its grasp, posture and lock from its own caps, as the player's
     const cloneCaps = cloneRec.caps ? cloneRec.caps.caps : null;
     fc.grasp.right = cloneCaps === null || ((cloneCaps >> GRASP_RIGHT) & 1) === 1;
     fc.grasp.left = cloneCaps === null || ((cloneCaps >> GRASP_LEFT) & 1) === 1;
     fc.crumpled = !!clonePose.posture && clonePose.posture.to === Clone.CRUMPLED;
     fc.locked = Mortal.locks(Mortal.state(cloneCaps));
+    // what its mind decides this frame (once; passive, nothing): where it
+    // walks and faces (Clone.step, below), an attack (an order for its
+    // fighter, unless one is already given or a swing runs), a weapon on
+    // the floor to take up (a swap for body 2: Bout.takeLine)
+    const decision = Mind.decide(mind, mindView(cloneCaps), mindKnobs, now, Math.random);
+    if (decision.attack && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
+      const a = decision.attack, held = Weapons.swingFor(arms, holds, CLONE, a.kind);
+      // (a charge is held past the windup: its holdMs is the swing's)
+      const holdMs = a.holdMs > 0 && held ? Math.max(1, held.def.windup_ms) + a.holdMs : 0;
+      if (held) Bout.give(fc, { kind: a.kind, holdUntil: now + holdMs, height: a.height });
+    }
+    if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its reply lost or never coming)
+    const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running());
+    if (takeAsk && net && net.send(takeAsk)) cloneTake = { id: decision.take, at: now };
     if (fc.swing) holdClock(fc.swing, prev, now);
     if (fc.locked) {
       fc.order = null;
@@ -2202,6 +2282,10 @@
       stepSwing(fc, now, Bout.input(fc.order, now), (kind) => cloneSwing(kind, now));
     }
     if (fc.order && fc.order.pressed && now >= fc.order.holdUntil) fc.order = null; // (taken and let go)
+    // a swing of the clone's over (recovered, or dropped): its mind's pause
+    // runs from then
+    if (mindSwing && fc.swing !== mindSwing) Mind.swung(mind, Math.min(now, Attack.activeEnd(mindSwing) + mindSwing.recover), mindKnobs, Math.random);
+    mindSwing = fc.swing;
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -2383,14 +2467,17 @@
         // its posture's pace; its root then feeds motion as the player's does
         // (the last blow fells it its way)
         const posture = postureFor(cloneRec, cuttable.get(CLONE), cloneState.posture, flinch);
-        const moved = Clone.step(cloneState, dt, player.p, posture, cloneKnobs);
+        // (fighting: walking to its mind's goal, facing where it says, at
+        // clone.walk_mm_s standing; passive: today's knobs, evading)
+        const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk: mindKnobs.walk } : cloneKnobs);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;
         clonePose.stride = cloneState.stride;
         clonePose.travel[0] = moved.travel[0];
         clonePose.travel[1] = moved.travel[1];
         // (not while its own swing runs: its arm is the swing's)
-        if (!input.panel && input.held.has("KeyJ") && !fc.swing) {
+        // (nor while it fights: the demo and fighting are exclusive)
+        if (!fighting && !input.panel && input.held.has("KeyJ") && !fc.swing) {
           demoT += dt;
           // the demo's angles stand in for the clone's own (a strike sends them)
           const a = Motion.demo(rig, demoT, demoAngles);
@@ -2407,7 +2494,7 @@
             const k = Math.min(1, LOOK_EASE * dt);
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
-          } else if (cloneHead) lookAt(clonePose, cloneHead, eye);
+          } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? playerHeadAt(eye) : eye); // (fighting: at the player's head, not the camera)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
           Motion.posture(rig, clonePose, posture, dt, cloneAngles);
@@ -2540,9 +2627,11 @@
       cutFrame(fp, now);
     }
     {
-      // the clone's: its velocity from how far it moved this frame
-      const was = fc.position, dt = frameMs / 1000;
-      fc.velocity = dt > 0 ? [0, 1, 2].map((k) => (cloneState.pos[k] - was[k]) / dt) : [0, 0, 0];
+      // the clone's: its velocity from how far it moved this frame, no
+      // faster than it walks now (a jump, a stance or R, is none: Bout.velocity)
+      const was = fc.position, dt = frameMs / 1000, cp = cloneState.posture || Clone.STANDING;
+      const top = fighting && cp === Clone.STANDING ? mindKnobs.walk : Clone.SPEEDS[cp] || 0;
+      fc.velocity = Bout.velocity(was, cloneState.pos, dt, top);
       fc.position = cloneState.pos.slice();
     }
     if (fc.cut) cutFrame(fc, now);
