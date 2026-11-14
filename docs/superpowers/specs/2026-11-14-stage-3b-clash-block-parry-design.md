@@ -290,3 +290,59 @@ open and being parried can all be produced in play.
   approval).
 - The owner plays each build and judges the feel; the numbers are tuning
   values.
+
+## 11. What the builder check found, and the calls made on it
+
+The check read the code against this document
+(`.superpowers/sdd/2026-11-14-stage-3b/builder-check.md`, with file:line).
+
+Facts
+- The low-aim dip exists for slashes and for spear and dagger thrusts
+  (`crouchOf`, `Motion.crouch` in the browser). Of the pinned fixtures only
+  `two-handed-spear-poses.json` contains it (its 20 entries at pitch −0.4).
+  The sword fixtures, the one-handed poses, the player's strike lines and the
+  Rust sword pin do not. Some crouch tests in `attack.test.mjs` would change.
+- The server knows the attacker's weapon only as the sent blade path. It can
+  place the struck body's weapon itself: the strike already carries that
+  body's full pose, the server has the rig, the holds, the grips and the
+  weapon zones, and lacks only the hand-placement constants. It sees that
+  weapon at one frozen instant, with no swing path, charge or speed.
+- The browser sends a strike only when the blade touches a body or a piece,
+  so its contact test must learn about weapons.
+- The halt on contact exists end to end (`stopped_pm`, the 60 ms hit pause)
+  but only for an edge that fails to cut; nothing pauses or moves the struck
+  body's arm, and the reply cannot say a weapon was met. There is no server
+  state for guarding, guard load, opened-up, or "both go to recovery".
+- `F` is only the light attack, kept for browsers that cannot lock the
+  pointer. `C` is free. There is no crouch posture; the five postures are
+  injury-driven. `Motion.crouch` is reusable.
+- The server resolves a strike on its own clock when the line arrives, and
+  already caps the charge by server time, so a guard-start request stamped
+  on arrival gives the parry window one clock.
+
+Calls made on it **(call)**
+- Two swings meeting: the strike request also says what the struck body's
+  weapon is doing (guarding, carried, or swinging which attack at what stage
+  and charge), and the server credits a swinging weapon with that attack's
+  force while placing it frozen at the sent pose. When a clash stops the
+  other swing, the server records it against that body, and that body's own
+  strike arriving for the same swing is refused quietly; its browser halts
+  the swing from the clash it was told about. The builder may refine this.
+- An honest browser is assumed, as everywhere else in this game: the browser
+  already drives the clone and builds both poses. The server judges the
+  window and the clash on its own clock, and that is all.
+- A guard's weight is derived from numbers the weapon rows already have
+  (base momentum, length, grip), so no stored column and no format bump for
+  it. Guarding, guard load and the opened-up state are new stored state and
+  do bump the format.
+- Bare forearms in a guard are flesh: struck by today's rules, with no
+  clash, push-back, guard load or parry. Gloves are a weapon and do clash.
+- With `F` taken for block, the light-attack key for browsers that cannot
+  lock the pointer moves to `X`; `G` stays heavy.
+
+For the owner (section 6 depends on these)
+- Removing the dip applies to thrusts as well as slashes, and means
+  re-recording `two-handed-spear-poses.json` at its low-aim entries.
+- Without the dip, a standing fighter's low blows reach less far down. To
+  reach an opponent lying on the ground you would crouch; the clone would
+  crouch for that one purpose, though it does not otherwise crouch in 3B.
