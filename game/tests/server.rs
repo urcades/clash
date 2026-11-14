@@ -763,6 +763,37 @@ fn swap_refusals_are_labelled() {
     assert_eq!((fresh.holds.as_str(), fresh.rack.as_str()), (SWORDS, RACK));
 }
 
+/// A `grip` line changes the held weapon's `holds` rows, sent to every
+/// viewer; the grip it already has sends nothing; a refusal arrives as
+/// `error\ngrip: <why>`.
+#[test]
+fn a_grip_change_sends_holds() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("grip 2");
+    gets(
+        &mut a,
+        &["holds\n1 0 1 broadsword\n1 1 1 broadsword\n2 1 2 broadsword\n"],
+    );
+    a.send("grip 2");
+    assert!(a.quiet());
+    a.send("grip 1");
+    gets(&mut a, &[SWORDS]);
+    a.send("swap rack 4");
+    next_texts(&mut a, 2);
+    for (line, why) in [
+        ("grip 2", "the dagger has no two-handed grip"),
+        ("grip 3", "a grip line is `grip 1` or `grip 2`"),
+        ("grip", "a grip line is `grip 1` or `grip 2`"),
+    ] {
+        a.send(line);
+        assert_eq!(a.text(), format!("error\ngrip: {why}"), "{line}");
+    }
+    assert!(a.quiet());
+}
+
 /// A `stance` line stores the clone's place, sent to the next viewer on
 /// connect. Refusals are labelled `stance: ` and write nothing. Reset
 /// removes it. (The five-a-second limit is `rate::tests`'; this sends no

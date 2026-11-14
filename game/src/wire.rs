@@ -489,6 +489,9 @@ pub enum ClientMsg {
     /// The player takes what is at a rack place or on the floor, not yet
     /// checked.
     Swap(Take),
+    /// The player holds its weapon in this many hands (1 or 2), not yet
+    /// checked.
+    Grip(u8),
     /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
     /// on to its next state, seeing -> shut -> gone -> seeing.
     Eye(u8),
@@ -581,6 +584,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
         ["swap", ..] => parse_swap(&words),
+        ["grip", "1"] => Ok(ClientMsg::Grip(1)),
+        ["grip", "2"] => Ok(ClientMsg::Grip(2)),
+        ["grip", ..] => Err("a grip line is `grip 1` or `grip 2`".into()),
         ["eye", "left"] => Ok(ClientMsg::Eye(0)),
         ["eye", "right"] => Ok(ClientMsg::Eye(1)),
         ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
@@ -866,6 +872,23 @@ mod tests {
         }
         let long = format!("swap rack {}", "9".repeat(100_000));
         assert!(parse(&long).unwrap_err().len() < 200);
+    }
+
+    /// `grip 1` and `grip 2`: exactly two words. Whether the held weapon
+    /// has that grip is `rack::grip`'s to say.
+    #[test]
+    fn parses_a_grip_line() {
+        assert_eq!(parse("grip 1"), Ok(ClientMsg::Grip(1)));
+        assert_eq!(parse(" grip\t2 "), Ok(ClientMsg::Grip(2)));
+        for bad in [
+            "grip 3", "grip", "grip 1 2", "grip 0", "grip x", "grip -1", "grip 01",
+        ] {
+            assert_eq!(
+                parse(bad),
+                Err("a grip line is `grip 1` or `grip 2`".into()),
+                "{bad}"
+            );
+        }
     }
 
     /// `eye left` and `eye right`: exactly two words, naming the sender's

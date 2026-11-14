@@ -511,14 +511,17 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
+    let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's, a rest's, a paint's, a stance's, a swap's or an eye's
-        // refusal is labelled, so the client can tell it apart as the
-        // answer to what it sent
+        // a strike's, a rest's, a paint's, a stance's, a swap's, a grip's
+        // or an eye's refusal is labelled, so the client can tell it apart
+        // as the answer to what it sent
         let label = match line.split_whitespace().next() {
-            Some(word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "eye")) => Some(word),
+            Some(word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "grip" | "eye")) => {
+                Some(word)
+            }
             _ => None,
         };
         let result = match wire::parse(&line) {
@@ -558,6 +561,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Swap(take)) => {
                 if swap_rate.allow(Instant::now()) {
                     rack::swap(&db, bodies::PLAYER, take, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // only the player grips: a browser plays the player
+            Ok(ClientMsg::Grip(n)) => {
+                if grip_rate.allow(Instant::now()) {
+                    rack::grip(&db, bodies::PLAYER, n, now_ms())
                 } else {
                     Err("slow down".into())
                 }

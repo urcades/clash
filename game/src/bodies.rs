@@ -141,23 +141,23 @@ impl std::error::Error for NoIdsLeft {}
 /// reports where it came to rest.
 pub const STILL: [i32; 7] = [0, 0, 0, 0, 0, 0, 10000];
 
-/// Is `weapon` held in both hands (its row says `hands: 2`), read with
-/// this transaction's writes. A weapon with no row counts as one-handed.
-fn two_handed(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<bool> {
-    Ok(tx
-        .weapons
-        .get(&weapon.to_string())?
-        .is_some_and(|w| w.hands >= 2))
+/// The default grip of `weapon`: how many hands its row says (2 for
+/// `hands >= 2`), read with this transaction's writes. A weapon with no
+/// row counts as one-handed.
+fn default_grip(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<u8> {
+    Ok(match tx.weapons.get(&weapon.to_string())? {
+        Some(w) if w.hands >= 2 => 2,
+        _ => 1,
+    })
 }
 
-/// The `holds` keys an item of `weapon` at `place` fills: the one hand
-/// (`RIGHT` or `LEFT`) a one-handed weapon is held in, both for a
-/// two-handed one held (its place is `Held { hand: RIGHT }`), and none
-/// for one worn or elsewhere.
-fn hands_at(tx: &ArenaWrite<'_>, weapon: &str, place: &Place) -> fold3::Result<Vec<(BodyId, u8)>> {
-    Ok(match *place {
+/// The `holds` keys an item at `place` fills, held in `grip` hands: the
+/// one hand (`RIGHT` or `LEFT`) for grip 1, both for grip 2 (its place is
+/// then `Held { hand: RIGHT }`), both worn, and none elsewhere.
+fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
+    match *place {
         Place::Held { body, hand } => {
-            if two_handed(tx, weapon)? {
+            if grip >= 2 {
                 vec![(body, LEFT), (body, RIGHT)]
             } else {
                 vec![(body, hand)]
@@ -165,29 +165,55 @@ fn hands_at(tx: &ArenaWrite<'_>, weapon: &str, place: &Place) -> fold3::Result<V
         }
         Place::Worn { body } => vec![(body, LEFT), (body, RIGHT)],
         Place::Rack(_) | Place::Floor(_) => Vec::new(),
-    })
+    }
+}
+
+/// How many hands of `body` hold `item`: the number of its `holds` rows
+/// naming it (0 when not held), read with this transaction's writes.
+pub(crate) fn grip_of(tx: &ArenaWrite<'_>, body: BodyId, item: ItemId) -> fold3::Result<u8> {
+    let mut n = 0;
+    for hand in [LEFT, RIGHT] {
+        if tx.holds.get(&(body, hand))? == Some(item) {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// Move item `item` to `to`, writing its `items` row and the `holds` rows
 /// together, read with this transaction's writes: the rows of the body it
 /// was on that still hold it and that `to` does not fill are removed, the
-/// rows `to` fills are written over whatever they hold. A two-handed
-/// weapon held is always at `Held { hand: RIGHT }` with both hands' rows;
-/// worn, both hands' rows. A row already right is not written again, and
-/// no row is removed and written again. An item with no row is left
-/// alone. The caller frees the hands `to` fills first, or moves what they
-/// held afterwards (its rows are then no longer its own, so they stay).
+/// rows `to` fills are written over whatever they hold. Held, it is held
+/// in its weapon's default grip (`weapons[..].hands`): two-handed, always
+/// at `Held { hand: RIGHT }` with both hands' rows; worn, both hands'
+/// rows. A row already right is not written again, and no row is removed
+/// and written again. An item with no row is left alone. The caller frees
+/// the hands `to` fills first, or moves what they held afterwards (its
+/// rows are then no longer its own, so they stay).
 pub(crate) fn move_item(tx: &mut ArenaWrite<'_>, item: ItemId, to: Place) -> fold3::Result<()> {
+    move_in_grip(tx, item, to, None)
+}
+
+/// [`move_item`] held in `grip` hands instead of the default one when
+/// `grip` is given (and `to` is `Held`).
+fn move_in_grip(
+    tx: &mut ArenaWrite<'_>,
+    item: ItemId,
+    to: Place,
+    grip: Option<u8>,
+) -> fold3::Result<()> {
     let Some(row) = tx.items.get(&item)? else {
         return Ok(());
     };
+    let grip = match grip {
+        Some(g) => g,
+        None => default_grip(tx, &row.weapon)?,
+    };
     let to = match to {
-        Place::Held { body, .. } if two_handed(tx, &row.weapon)? => {
-            Place::Held { body, hand: RIGHT }
-        }
+        Place::Held { body, .. } if grip >= 2 => Place::Held { body, hand: RIGHT },
         to => to,
     };
-    let fills = hands_at(tx, &row.weapon, &to)?;
+    let fills = hands_at(&to, grip);
     if let Place::Held { body, .. } | Place::Worn { body } = row.at {
         for key in [(body, LEFT), (body, RIGHT)] {
             if !fills.contains(&key) && tx.holds.get(&key)? == Some(item) {
@@ -204,6 +230,22 @@ pub(crate) fn move_item(tx: &mut ArenaWrite<'_>, item: ItemId, to: Place) -> fol
         tx.items.upsert(item, ItemRow { at: to, ..row })?;
     }
     Ok(())
+}
+
+/// Hold item `item` in `body`'s hands in `grip` hands, wherever it is
+/// now: `grip == 2` both hands' rows, at `Held { hand: RIGHT }`; `grip ==
+/// 1` only `hand`'s row, at `Held { hand }`. A row that stays is kept
+/// (not written again), the other is removed; no key is removed and
+/// written again. Whether the weapon has that grip is the caller's to
+/// say.
+pub(crate) fn set_grip(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    item: ItemId,
+    grip: u8,
+    hand: u8,
+) -> fold3::Result<()> {
+    move_in_grip(tx, item, Place::Held { body, hand }, Some(grip))
 }
 
 /// Put item `item` on the floor: a new item body (`PieceRow` of kind
@@ -897,23 +939,33 @@ pub fn export(db: &Db<Arena>, body: BodyId) -> fold3::Result<Option<Json>> {
 /// Every item is in exactly one place, as committed (a test check):
 ///
 /// - no two items share a place;
-/// - `holds` and `items` agree both ways: an item `Held` in one hand has
-///   that hand's row; a two-handed one is `Held { hand: RIGHT }` with both
-///   hands' rows; one `Worn` has both rows; every row names an item that
-///   says so;
+/// - `holds` and `items` agree both ways: an item `Held` has one or two
+///   rows (its grip): one, that hand's row, only when its weapon has a
+///   one-handed grip; two, both hands' rows at `Held { hand: RIGHT }`,
+///   only when it has a two-handed grip (its default, `hands`, or the
+///   other one, whose `(weapon, "light-<g>h")` attack row exists); one
+///   `Worn` has both rows; every row names an item that says so;
 /// - a rack place holds only the item whose home it is;
 /// - a floor item's body exists, is of kind `Item` and names the same
 ///   weapon; every item body has its item.
 ///
-/// A weapon with no `weapons` row counts as one-handed.
+/// A weapon with no `weapons` row counts as one-handed only.
 #[cfg(test)]
 pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
     db.read(|r| -> fold3::Result<()> {
         let items: Vec<(ItemId, ItemRow)> = r.items.iter().collect::<fold3::Result<_>>()?;
         let holds: Vec<((BodyId, u8), ItemId)> = r.holds.iter().collect::<fold3::Result<_>>()?;
         let pieces: Vec<(BodyId, PieceRow)> = r.pieces.iter().collect::<fold3::Result<_>>()?;
-        let two = |weapon: &str| -> fold3::Result<bool> {
-            Ok(r.weapons.get(&weapon.to_string())?.is_some_and(|w| w.hands >= 2))
+        // whether `weapon` has a grip in `g` hands
+        let has = |weapon: &str, g: u8| -> fold3::Result<bool> {
+            let default = match r.weapons.get(&weapon.to_string())? {
+                Some(w) if w.hands >= 2 => 2,
+                _ => 1,
+            };
+            Ok(g == default
+                || r.attacks
+                    .get(&(weapon.to_string(), format!("light-{g}h")))?
+                    .is_some())
         };
         let mut seen = HashSet::new();
         for (id, row) in &items {
@@ -924,11 +976,15 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                 .map(|(k, _)| *k)
                 .collect();
             match row.at {
-                Place::Held { body, hand } if two(&row.weapon)? => {
+                Place::Held { body, hand } if rows.len() == 2 => {
+                    assert!(has(&row.weapon, 2)?, "item {id} in two hands");
                     assert_eq!(hand, RIGHT, "two-handed item {id}");
                     assert_eq!(rows, vec![(body, LEFT), (body, RIGHT)], "item {id}");
                 }
-                Place::Held { body, hand } => assert_eq!(rows, vec![(body, hand)], "item {id}"),
+                Place::Held { body, hand } => {
+                    assert!(has(&row.weapon, 1)?, "item {id} in one hand");
+                    assert_eq!(rows, vec![(body, hand)], "item {id}")
+                }
                 Place::Worn { body } => {
                     assert_eq!(rows, vec![(body, LEFT), (body, RIGHT)], "item {id}")
                 }
