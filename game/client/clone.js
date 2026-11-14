@@ -34,6 +34,7 @@ window.Clone = (() => {
   const TURNS = [Math.PI, Math.PI / 3, Math.PI / 3, Math.PI / 3, 0]; // rad/s by posture
   const ACCEL = 6; // m/s², speeding up and slowing down
   const HYSTERESIS = 0.3; // metres past the range at which it stops backing off
+  const GOAL_NEAR = 0.05; // m: within this of its goal it has arrived
   const LIMIT = 12 - 0.6; // the walls are at ±12 m
   const STILL_S = 0.5, MIN_GAP_MS = 250;
   const STANDING = 0, KNEELING = 1, SITTING = 2, DRAGGING = 3, CRUMPLED = 4;
@@ -136,9 +137,14 @@ window.Clone = (() => {
   // (boolean), range (m) }, `env` (optional) { limit (m from the centre
   // lines) }. Returns { pos, yaw, speed (m/s, as moved), travel ([x, z]: the
   // unit direction moved, in the body frame, +x left, +z front) }.
+  // With a `goal` key in `knobs` ({ goal [x, z] | null, face yaw | null, walk
+  // m/s standing }; the mind's) it does not evade: it turns toward `face` at
+  // its posture's turn rate and walks to `goal` (at `walk` standing, its
+  // posture's SPEEDS down), easing in and out, stopping within GOAL_NEAR.
   function step(s, dt, player, posture, knobs, env) {
     const limit = env && Number.isFinite(env.limit) ? env.limit : LIMIT;
     s.posture = posture;
+    if ("goal" in knobs) return approach(s, dt, posture, knobs, limit);
     const on = !!knobs.evade && !!player;
     let dx = 0, dz = 0, dist = Infinity;
     if (player) {
@@ -173,6 +179,44 @@ window.Clone = (() => {
     // held fast (in a corner) it banks no speed: it eases away once free,
     // not off at full speed (sliding along a wall it keeps its pace)
     if (v0 > 0 && dt > 0 && moved < 1e-4 * v0 * dt) s.v = 0;
+    s.stride += moved;
+    if (moved > 1e-9) {
+      const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
+      s.travel = [(-cy * mx + sy * mz) / moved, (-sy * mx - cy * mz) / moved];
+    }
+    if (moved > 1e-5 || Math.abs(wrap(s.yaw - yaw0)) > 1e-5) s.still = 0;
+    else s.still += dt;
+    return { pos: s.pos, yaw: s.yaw, speed: s.speed, travel: s.travel };
+  }
+
+  // `step` with a goal (see there).
+  function approach(s, dt, posture, knobs, limit) {
+    const yaw0 = s.yaw;
+    if (Number.isFinite(knobs.face)) {
+      const most = TURNS[posture] * dt;
+      s.yaw = wrap(s.yaw + clamp(wrap(knobs.face - s.yaw), -most, most));
+    }
+    s.backing = false;
+    const g = knobs.goal;
+    const gx = g ? g[0] - s.pos[0] : 0, gz = g ? g[1] - s.pos[2] : 0, left = Math.hypot(gx, gz);
+    const top = posture === STANDING ? knobs.walk : SPEEDS[posture];
+    // slowing so that it comes to rest at the goal (v² = 2·ACCEL·distance)
+    const target = g && left > GOAL_NEAR ? Math.min(top, Math.sqrt(2 * ACCEL * (left - GOAL_NEAR / 2))) : 0;
+    s.v = Math.max(0, s.v + clamp(target - s.v, -ACCEL * dt, ACCEL * dt));
+    const v0 = s.v;
+    let mx = 0, mz = 0;
+    if (s.v > 0 && left > 1e-9) {
+      const run = Math.min(s.v * dt, left);
+      const nx = clamp(s.pos[0] + (gx / left) * run, -limit, limit);
+      const nz = clamp(s.pos[2] + (gz / left) * run, -limit, limit);
+      mx = nx - s.pos[0];
+      mz = nz - s.pos[2];
+      s.pos[0] = nx;
+      s.pos[2] = nz;
+    }
+    const moved = Math.hypot(mx, mz);
+    s.speed = dt > 0 ? moved / dt : 0;
+    if (v0 > 0 && dt > 0 && moved < 1e-4 * v0 * dt) s.v = 0; // held fast (a goal past the wall)
     s.stride += moved;
     if (moved > 1e-9) {
       const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);

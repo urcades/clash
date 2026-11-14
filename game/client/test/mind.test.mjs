@@ -1,0 +1,150 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js", "rack.js", "input.js", "net.js", "pieces.js", "paint.js", "mind.js"]);
+const { Mind, Rack } = window;
+
+const KNOBS = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 400, pauseMax: 900, chargeMs: 800 };
+// yaw toward a body, Clone.step's convention
+const toward = (a, b) => Math.atan2(a[0] - b[0], a[2] - b[2]);
+function view(over = {}) {
+  const v = {
+    fighting: true,
+    self: { pos: [0, 0, 0], yaw: 0, posture: 0, alive: true, awake: true, grasp: { left: true, right: true }, armed: true, reach: 1.4, radius: 0.3, swinging: false, readyAt: 0 },
+    other: { pos: [0, 0, -1.2], radius: 0.3, alive: true, awake: true, down: false, chest: 1.3, top: 1.8 },
+    items: [],
+  };
+  v.self.yaw = toward(v.self.pos, v.other.pos) + 0; // facing: yaw 0 faces −z
+  return { ...v, self: { ...v.self, ...(over.self || {}) }, other: { ...v.other, ...(over.other || {}) }, items: over.items || [], ...(over.top || {}) };
+}
+const seq = (...xs) => { let i = 0; return () => xs[i++ % xs.length]; };
+const lcg = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+const decide = (v, knobs = KNOBS, now = 0, rng = () => 0.5, m = Mind.create()) => Mind.decide(m, v, knobs, now, rng);
+
+test("passive_decides_nothing", () => {
+  assert.deepEqual(decide(view({ top: { fighting: false } })), { goal: null, face: null, attack: null, take: null });
+});
+
+test("it_walks_to_the_stand_off_and_faces_the_player", () => {
+  const v = view({ other: { pos: [0, 0, -5] } });
+  const r = decide(v);
+  assert.ok(Math.abs(r.goal[0]) < 1e-9 && Math.abs(r.goal[1] - (-5 + 0.85 * 1.4)) < 1e-9, `${r.goal}`);
+  const v2 = view({ self: { pos: [3, 0, 0] }, other: { pos: [0, 0, 0] } });
+  assert.ok(Math.abs(wrapd(decide(v2).face - toward([3, 0, 0], [0, 0, 0]))) < 1e-9);
+  assert.equal(r.attack, null);
+});
+const wrapd = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+
+test("it_never_comes_nearer_than_the_two_radii", () => {
+  const v = view({ self: { reach: 0.3, radius: 0.4 }, other: { pos: [0, 0, -4], radius: 0.5 } });
+  const r = decide(v);
+  assert.ok(Math.abs(Math.hypot(r.goal[0], r.goal[1] + 4) - 1.05) < 1e-9, `${r.goal}`);
+});
+
+test("in_reach_and_facing_it_attacks", () => {
+  const r = decide(view());
+  assert.ok(r.attack && r.attack.kind === "light" && r.attack.holdMs === 0);
+  assert.equal(r.take, null);
+});
+
+test("out_of_reach_or_turned_away_it_does_not", () => {
+  assert.equal(decide(view({ other: { pos: [0, 0, -1.6] } })).attack, null);
+  assert.equal(decide(view({ self: { yaw: 0.5 } })).attack, null); // 28° off
+  assert.ok(decide(view({ self: { yaw: 0.3 } })).attack); // 17° off
+  assert.equal(decide(view({ self: { swinging: true } })).attack, null);
+});
+
+test("it_waits_out_the_pause", () => {
+  const m = Mind.create();
+  Mind.swung(m, 1000, KNOBS, () => 0.5);
+  assert.equal(m.nextAt, 1000 + 400 + 250);
+  assert.equal(decide(view(), KNOBS, 1600, () => 0.5, m).attack, null);
+  assert.ok(decide(view(), KNOBS, 1650, () => 0.5, m).attack);
+});
+
+test("the_mix_follows_the_knobs", () => {
+  const rng = lcg(7), count = { light: 0, heavy: 0, charged: 0 };
+  const v = view();
+  for (let i = 0; i < 1000; i++) {
+    const a = decide(v, KNOBS, 0, rng).attack;
+    if (a.holdMs > 0) count.charged++;
+    else count[a.kind]++;
+  }
+  assert.ok(Math.abs(count.light - 600) <= 40, JSON.stringify(count));
+  assert.ok(Math.abs(count.heavy - 250) <= 40, JSON.stringify(count));
+  assert.ok(Math.abs(count.charged - 150) <= 40, JSON.stringify(count));
+  const zero = { ...KNOBS, light: 0, heavy: 0, charged: 0 };
+  for (let i = 0; i < 20; i++) {
+    const a = decide(v, zero, 0, rng).attack;
+    assert.ok(a.kind === "light" && a.holdMs === 0);
+  }
+});
+
+test("a_charge_holds_between_40_and_100_percent", () => {
+  const only = { ...KNOBS, light: 0, heavy: 0, charged: 1 };
+  assert.ok(Math.abs(decide(view(), only, 0, seq(0.5, 0.9, 0)).attack.holdMs - 320) < 1e-9);
+  assert.ok(Math.abs(decide(view(), only, 0, seq(0.5, 0.9, 1)).attack.holdMs - 800) < 1e-9);
+  assert.equal(decide(view(), only, 0, seq(0.5, 0.2, 0.5)).attack.kind, "light");
+  assert.equal(decide(view(), only, 0, seq(0.5, 0.7, 0.5)).attack.kind, "heavy");
+});
+
+test("it_aims_at_the_chest_of_a_standing_player_and_the_top_of_a_downed_one", () => {
+  assert.ok(Math.abs(decide(view({ self: { pos: [0, 0.1, 0] } })).attack.height - 1.2) < 1e-9);
+  const down = view({ self: { pos: [0, 0.1, 0] }, other: { down: true, top: 0.5 } });
+  assert.ok(Math.abs(decide(down).attack.height - 0.4) < 1e-9);
+});
+
+test("it_stands_over_a_dead_or_unconscious_player", () => {
+  for (const o of [{ alive: false }, { awake: false }]) {
+    const r = decide(view({ other: { pos: [0, 0, -5], ...o } }));
+    assert.ok(r.goal && r.face !== null);
+    assert.equal(r.attack, null);
+  }
+});
+
+test("dead_or_unconscious_it_does_nothing", () => {
+  for (const s of [{ alive: false }, { awake: false }]) {
+    assert.deepEqual(decide(view({ self: s })), { goal: null, face: null, attack: null, take: null });
+  }
+});
+
+test("with_no_working_hand_it_only_follows", () => {
+  const v = view({ self: { grasp: { left: false, right: false }, armed: false }, items: [{ id: 3, pos: [0.2, 0, 0], weapon: true }] });
+  const r = decide(v);
+  assert.ok(r.goal && r.face !== null);
+  assert.equal(r.attack, null);
+  assert.equal(r.take, null);
+});
+
+test("unarmed_beside_its_weapon_it_takes_it", () => {
+  const v = view({ self: { armed: false }, items: [{ id: 9, pos: [1.5, 0, 0], weapon: true }, { id: 4, pos: [Rack.ITEM_REACH - 0.1, 0, 0], weapon: true }, { id: 5, pos: [0.1, 0, 0], weapon: false }] });
+  const m = Mind.create();
+  const r = decide(v, KNOBS, 100, () => 0.5, m);
+  assert.equal(r.take, 4);
+  assert.equal(r.attack, null);
+  // once per step of `now`
+  assert.equal(decide(v, KNOBS, 100, () => 0.5, m).take, null);
+  assert.equal(decide(v, KNOBS, 116, () => 0.5, m).take, 4);
+});
+
+test("unarmed_with_nothing_near_it_punches", () => {
+  const v = view({ self: { armed: false, reach: 0.7 }, other: { pos: [0, 0, -0.65] }, items: [{ id: 9, pos: [3, 0, 0], weapon: true }] });
+  const r = decide(v);
+  assert.equal(r.take, null);
+  assert.ok(r.attack);
+});
+
+test("it_does_not_take_while_swinging", () => {
+  const v = view({ self: { armed: false, swinging: true }, items: [{ id: 4, pos: [0.3, 0, 0], weapon: true }] });
+  const r = decide(v);
+  assert.equal(r.take, null);
+  assert.equal(r.attack, null);
+});
+
+test("decide_does_not_change_the_view", () => {
+  const v = view({ self: { armed: false }, items: [{ id: 4, pos: [0.3, 0, 0], weapon: true }] });
+  const before = JSON.stringify(v);
+  decide(v);
+  assert.equal(JSON.stringify(v), before);
+});

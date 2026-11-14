@@ -523,3 +523,59 @@ test("the_carried_pose_is_in_the_holding_hand", () => {
   assert.deepEqual(run(hold("2:0")), { left: true, right: false });
   assert.deepEqual(run(hold("2:1")), { left: false, right: true });
 });
+
+// ---- its place when it has somewhere to go (the mind's goal) ----
+test("step_with_a_goal_walks_and_turns", () => {
+  const s = known(); // at [0, 0, 4], facing −z
+  const goal = [3, 4], knobs = { goal, face: -Math.PI / 2, walk: 1.2 };
+  const speeds = [];
+  for (let i = 0; i < 30; i++) speeds.push(Clone.step(s, 1 / 60, [0, 0, 0], 0, knobs).speed);
+  assert.ok(s.pos[0] > 0 && Math.abs(s.pos[2] - 4) < 1e-9, `toward +x (${s.pos})`);
+  assert.ok(Math.max(...speeds) <= 1.2 + 1e-9 && speeds[0] < speeds[10], "eased up to at most the walk speed");
+  assert.ok(Math.abs(s.yaw - -Math.PI / 2) < 1e-9, `turned toward face (${s.yaw})`);
+  // no face: it keeps its yaw
+  const k = known();
+  Clone.step(k, 0.5, [0, 0, 0], 0, { goal: [3, 4], face: null, walk: 1.2 });
+  assert.equal(k.yaw, 0);
+});
+
+test("step_with_a_goal_stops_at_it", () => {
+  const s = known();
+  const goal = [2, 3];
+  for (let i = 0; i < 600; i++) Clone.step(s, 1 / 60, [0, 0, 0], 0, { goal, face: null, walk: 1.6 });
+  assert.ok(Math.hypot(s.pos[0] - goal[0], s.pos[2] - goal[1]) <= 0.05 + 1e-9, `at the goal (${s.pos})`);
+  assert.equal(s.speed, 0);
+  // a null goal: it stays, and still turns
+  const t = known();
+  for (let i = 0; i < 60; i++) Clone.step(t, 1 / 60, [0, 0, 0], 0, { goal: null, face: 1, walk: 1.6 });
+  assert.deepEqual(t.pos, [0, 0, 4]);
+  assert.ok(Math.abs(t.yaw - 1) < 1e-9);
+  // a goal beyond the wall: held inside LIMIT
+  const w = known();
+  for (let i = 0; i < 1200; i++) Clone.step(w, 1 / 60, [0, 0, 0], 0, { goal: [30, 30], face: null, walk: 1.6 });
+  assert.ok(Math.abs(w.pos[0] - 11.4) < 1e-9 && Math.abs(w.pos[2] - 11.4) < 1e-9);
+});
+
+test("a_downed_clone_shuffles_at_its_posture_speed", () => {
+  for (const [posture, speed] of [[1, 0.45], [2, 0.3], [3, 0.2]]) {
+    const s = known();
+    const speeds = [];
+    for (let i = 0; i < 60; i++) speeds.push(Clone.step(s, 1 / 60, [0, 0, 0], posture, { goal: [8, 4], face: null, walk: 1.6 }).speed);
+    assert.ok(Math.abs(Math.max(...speeds) - speed) < 1e-9, `posture ${posture}: ${Math.max(...speeds)}`);
+  }
+  const c = known();
+  for (let i = 0; i < 60; i++) Clone.step(c, 1 / 60, [0, 0, 0], 4, { goal: [8, 4], face: 1, walk: 1.6 });
+  assert.deepEqual(c.pos, [0, 0, 4]);
+  assert.equal(c.yaw, 0);
+});
+
+test("step_without_a_goal_is_todays", () => {
+  const a = known(), b = known();
+  const player = [0.4, 0, 3];
+  for (let i = 0; i < 120; i++) {
+    const x = Clone.step(a, 1 / 60, player, 0, KNOBS);
+    const y = Clone.step(b, 1 / 60, player, 0, { ...KNOBS, walk: 3, face: 2 }); // no `goal` key
+    assert.deepEqual([x.pos.slice(), x.yaw, x.speed, x.travel.slice()], [y.pos.slice(), y.yaw, y.speed, y.travel.slice()]);
+  }
+  assert.ok(a.pos[2] > 4, "it backed away (evade)");
+});
