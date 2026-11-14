@@ -477,3 +477,29 @@ test("a_piece_says_once_when_it_first_comes_down_on_the_floor", () => {
   assert.deepEqual(Pieces.step(was, 1 / 60, env2), []);
   run(1);
 });
+
+test("an item dropped by the player's hand starts at the hand", () => {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  Pieces.sync(state, new Map([[1001, entry(1001, { kind: 2, origin: 1, item: "broadsword", at: [0, 0, 0, 0, 0, 0, 10000] })]]), 10);
+  const rec = state.pieces.get(1001);
+  rec.fromHand = true;
+  const hand = Mat.identity ? Mat.identity() : new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  hand[12] = 1; hand[13] = 1.2; hand[14] = 3;
+  Pieces.placeItems(state, null, null, [5, 0, 5], hand);
+  assert.deepEqual(rec.at.slice(0, 3).map((v) => +v.toFixed(6)), [1, 1.2, 3]);
+  assert.equal(rec.go, true, "it falls at once");
+  assert.equal(rec.placed, true);
+});
+
+test("an item put down by a swap starts at the feet", () => {
+  const state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  Pieces.sync(state, new Map([[1001, entry(1001, { kind: 2, origin: 1, item: "broadsword", at: [0, 0, 0, 0, 0, 0, 10000] })]]), 10);
+  const rec = state.pieces.get(1001);
+  rec.fromHand = false;
+  const hand = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1.2, 3, 1]);
+  Pieces.placeItems(state, null, null, [5, 0, 5], hand);
+  assert.deepEqual(rec.at.slice(0, 3), [5, 0.5, 5]);
+  assert.equal(rec.go, true);
+});

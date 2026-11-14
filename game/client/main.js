@@ -58,7 +58,23 @@
 // when it would meet nothing; and the clone's conditions. The
 // clone's `caps` set its pose's limp, standing and down fields; while a cut
 // runs they wait with its held changes, so the body gives way when the cut
-// is revealed. The player's own `caps` say whether its right hand can grasp.
+// is revealed. The player's own `caps` say whether its hands can grasp,
+// and fill its pose the same way at once (`showCaps`, one routine for both
+// bodies).
+//
+// The player's body acts on its damage as the clone's does (one record per
+// body, `mortals`): its posture comes from its own caps and what is left of
+// its legs (`postureFor`), posed by Motion with the swing on top and the
+// root kept off the floor (a swing is allowed in any posture but crumpled);
+// its root (`playerRoot`, Motion.root) is what its bones, wounds, weapon,
+// strike paths, the test strike's target, footfalls and smears go by. Off
+// its feet it moves at its posture's pace (Mortal.moveInput: no run, dash or
+// jump; crumpled, not at all), and in first person the eye is its head's,
+// the view rolled with the body. Its fully broken segments hang (its own
+// Rig.breakage, hinges and break skin), and a piece cut from a hanging limb
+// leaves from where it hung. A weapon its hand lets go (not one a swap put
+// down: Mortal.fromHand) falls from that hand. R stands it up whole. While
+// it stands unhurt all of this is exactly what it was before.
 //
 // Pieces (Pieces) fall, bounce and come to rest here; each rest is told to
 // the server (`rest`). Walking into a resting piece nudges it; the player
@@ -72,8 +88,8 @@
 // Its posture is posed by Motion (kneeling, sitting, dragging, crumpled,
 // blended over a stumble from the pose last drawn); the root that posture
 // gives (Motion.root: moved, lowered and tilted) is the one it is drawn,
-// struck, cut and bled from, and its settled tilt goes into the stance. A
-// reload or R puts it in its posture at once.
+// struck, cut and bled from (as the player's is, above), and its settled
+// tilt goes into the stance. A reload or R puts it in its posture at once.
 // Everything aimed at the clone (strikes, contact, the reticle, blocking,
 // wounds, its sword, its look) takes it where it is now.
 //
@@ -160,8 +176,8 @@
   const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
-  // capability bits of a `caps` line (game/src/caps.rs)
-  const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
+  // capability bits of a `caps` line (game/src/caps.rs; the rest are read by Mortal)
+  const GRASP_LEFT = 0, GRASP_RIGHT = 1;
 
   const canvas = document.getElementById("world");
   const renderer = Render.create(canvas);
@@ -188,11 +204,19 @@
   const env = { hits: (p, h) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT || Move.blocks(p, h, blocker) };
   const player = Move.make([0, 0, -4]);
   // Pose states, reused every frame (see Motion.angles), each with its
-  // walker record (`feet`), moved on once a frame by Motion.step.
+  // walker record (`feet`), moved on once a frame by Motion.step. Both
+  // bodies carry what their damage does to the pose (as the clone's below):
+  // unhurt, the player's pose is exactly what it always was.
   const playerPose = {
     pos: null, yaw: input.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
     look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet(),
+    limp: 0, limpFor: new Float32Array(16), stand: [true, true], down: false, downFor: 0, dead: false,
+    posture: null, lame: 0, hands: [true, true], hull: null, fall: "forward",
   };
+  Motion.settle(playerPose, 0);
+  // where the player is drawn, struck and bled from (Motion.root): standing
+  // unhurt, playerPose's own place and yaw, untilted
+  const playerRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
   // The overhead view (Overhead): the camera's eased look-at point (null:
   // taken at once), the inverse of last frame's view-projection there (null:
   // none yet), where the cursor points ({ ray, floor, yaw: the yaw it asks
@@ -225,7 +249,6 @@
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   let stanceSeen = false;
   let reopened = false; // the socket closed since the clone's last snapshot
-  let cloneLegs = null, cloneLegsOf = null; // what is left of its legs (Clone.legs), for the entry it was counted from
   const BLOCK_MIN_TOP = 1.0; // metres: the clone blocks the player at least this high (a lying clone is not a step)
   const clonePose = {
     pos: cloneState.pos, yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, feet: Motion.feet(),
@@ -238,11 +261,34 @@
   };
   Motion.settle(clonePose, 0);
   const cloneRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 }; // where it is drawn (Motion.root)
-  const cloneLimpAt = new Float64Array(16); // when each of the clone's parts went limp (ms)
-  // The clone's latest `caps` line ({ parts, caps }) as shown, the one
-  // waiting for the cut (or null), when it went down (ms) and whether it is
-  // awake to look at the player.
-  let cloneCaps = null, cloneCapsHeld = null, cloneDownAt = 0, cloneAware = true;
+  // What a body's damage does to its pose, one record per body (the player
+  // and the clone alike): { id, pose (its pose state), caps (its latest
+  // `caps` line as shown, { parts, caps }, or null: whole), limpAt (when
+  // each part went limp, ms), downAt (when it went down, ms), aware (awake
+  // to look about), legs and legsOf (what is left of its legs, Clone.legs,
+  // and the cuttable entry they were counted from; not counted while
+  // legsWait: true, a reset's voxels are on their way; "voxels", they came
+  // and are counted once its set is remade), brk (Rig.breakage: its
+  // fully broken segments hang; the hinges are made with its voxels), skin
+  // and rest (its skin and rest pose with the break bones, or null) }.
+  const mortal = (id, pose) => ({
+    id, pose, caps: null, limpAt: new Float64Array(16), downAt: 0, aware: true, legs: null, legsOf: null, legsWait: false,
+    brk: Rig.breakage(), skin: null, rest: null,
+  });
+  const playerRec = mortal(PLAYER, playerPose), cloneRec = mortal(CLONE, clonePose);
+  const mortals = new Map([[PLAYER, playerRec], [CLONE, cloneRec]]);
+  // the player's bone matrices, with room for its break bones (Rig.hinge)
+  let playerBones = null;
+  // the player's weapon's world matrix as last drawn (null: never), where a
+  // weapon its hand lets go starts from (Pieces.placeItems); when a swap
+  // was last asked for (ms), so a weapon it puts down is told from one it
+  // drops (Mortal.fromHand); the last blow on it (Cut.flinch: which way it
+  // falls), or null
+  let playerSwordAt = null, swapSentAt = -Infinity, playerFlinch = null;
+  let testTravel = null; // the last test strike's blade direction (where its blow pushes)
+  // The clone's `caps` line waiting for the cut (or null); the one shown is
+  // its record's (cloneRec.caps).
+  let cloneCapsHeld = null;
   // the clone's row of the latest `eyes` frame while a cut runs (Sight.onEyes'
   // held rows, shown with its caps), else null
   let eyesHeld = null;
@@ -358,9 +404,9 @@
   // The broken bones (the server's `breaks`: { body, part, segment, level,
   // y } each) as shown (a strike's wait for its cut's reveal, as the caps
   // do: `breaksHeld`); the clone's fully broken segments hang
-  // (`cloneBreak`, Rig.breakage: its hinges are made with its voxels, and
-  // with them `cloneSkin`, its skin with the break bones, and `cloneRest`).
-  let breaks = [], breaksHeld = null, cloneSkin = null, cloneRest = null;
+  // (`cloneRec.brk`, Rig.breakage: its hinges are made with its voxels, and
+  // with them `cloneRec.skin`, its skin with the break bones, and `cloneRec.rest`).
+  let breaks = [], breaksHeld = null;
   // A strike's hinges as they hung when it was sent, kept for the pieces
   // it freed ({ hinges (Rig.snapshot), ids (piece ids not yet carried) },
   // or null).
@@ -370,7 +416,6 @@
   const keepLast = (map, key, value) => { map.set(key, value); while (map.size > SNAPS) map.delete(map.keys().next().value); };
   // The held weapon's stains waiting for their strike's reply (Paint.stainKeep).
   const stains = Paint.stainQueue();
-  const cloneBreak = Rig.breakage();
   // The weapon whose model each weapon body (the hands' and the items')
   // has uploaded: body id → weapon id.
   const itemShown = new Map();
@@ -433,9 +478,11 @@
     demoAngles = Rig.zero(rig);
     playerAngles = Rig.zero(rig);
     cloneAngles = Rig.zero(rig);
-    cloneBones = null;
-    cloneBreak.hinges = []; // (made again with the clone's voxels, below)
-    cloneSkin = cloneRest = null;
+    cloneBones = playerBones = null;
+    for (const m of mortals.values()) {
+      m.brk.hinges = []; // (made again with the body's voxels, below)
+      m.skin = m.rest = null;
+    }
     const index = (id) => rig.parts.findIndex((p) => p.id === id);
     head = index("head");
     footBones = [index("left-foot"), index("right-foot")];
@@ -481,6 +528,7 @@
       placeParts();
     },
     snapshot(msg) {
+      if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels";
       if (msg.body === CLONE) {
         if (cut) Cut.drop(cut.q); // the snapshot carries them
         clearCloneCaps(); // a fresh body: its caps follow
@@ -501,6 +549,7 @@
       sets.set(msg.body, set);
     },
     changes(msg) {
+      if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels"; // (the reset's: counted once remade)
       if (!sets.has(msg.body)) {
         if (msg.body < Pieces.FIRST_LOOSE) return; // its snapshot will carry these
         // a piece's voxels arrive as changes, perhaps before its `pieces` line
@@ -516,8 +565,13 @@
       } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
-      const now = performance.now();
+      const now = performance.now(), before = new Set(pieces.pieces.keys());
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
+      // a weapon of the player's new now: dropped by its hand (it falls from
+      // there), unless a swap just put it down (at its feet)
+      for (const [id, rec] of pieces.pieces) {
+        if (!before.has(id) && !rec.loaded && rec.kind === Pieces.ITEM && rec.origin === PLAYER) rec.fromHand = Mortal.fromHand(swapSentAt, now);
+      }
       sweepSets(now);
     },
     wounds(msg) {
@@ -552,13 +606,15 @@
     caps(msg) {
       const mine = msg.bodies.get(PLAYER), clone = msg.bodies.get(CLONE);
       if (mine) {
+        // (the player's own are shown at once, as its voxels are)
         playerCaps = mine.caps;
         setRightGrasp((mine.caps >> GRASP_RIGHT) & 1);
         leftGrasp = ((mine.caps >> GRASP_LEFT) & 1) === 1;
+        showCaps(playerRec, mine);
       }
       if (clone) {
         if (cut) cloneCapsHeld = clone; // shown with the cut
-        else showCloneCaps(clone);
+        else showCaps(cloneRec, clone);
       }
     },
     eyes(msg) {
@@ -569,8 +625,14 @@
     struck(msg) {
       const sid = Cut.answered(replies);
       if (sid === Mortal.TEST) {
-        // the clone's test strike: nothing of the player's swing; what it freed goes now
+        // the clone's test strike: nothing of the player's swing; what it
+        // freed goes now (from where a hanging limb hung when it was sent),
+        // and the blow says which way the player would fall
+        const snap = hingeSnaps.get(Mortal.TEST);
+        hingeSnaps.delete(Mortal.TEST);
+        if (snap && snap.length) for (const id of msg.pieces) keepLast(carryFor, id, snap);
         for (const id of msg.pieces) Pieces.release(pieces, id);
+        if (testTravel) playerFlinch = Cut.flinch(msg.absorbed, testTravel, playerPose.yaw, performance.now()) || playerFlinch;
         return;
       }
       const c = cutFor(sid);
@@ -637,7 +699,8 @@
       if (/^swap:/.test(msg.message)) return;
       const rid = Cut.refused(replies, msg.message), c = cutFor(rid);
       // (the clone's test strike refused: nothing of the player's swing)
-      if (rid !== null && rid !== Mortal.TEST) { Paint.stainRefused(stains, rid); hingeSnaps.delete(rid); }
+      if (rid !== null && rid !== Mortal.TEST) Paint.stainRefused(stains, rid);
+      if (rid !== null) hingeSnaps.delete(rid);
       if (c) c.pending = false;
       if (how === "hidden") return;
       console.error("server:", msg.message);
@@ -673,35 +736,31 @@
   }
   net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
 
-  // The clone's capabilities, now: its conditions and what its pose loses.
-  function showCloneCaps(entry) {
-    const has = (bit) => ((entry.caps >> bit) & 1) === 1;
-    const s = clonePose;
-    cloneCaps = entry;
-    const limp = ~entry.parts & 0xffff, now = performance.now();
-    for (let i = 0; i < 16; i++) if ((limp >> i) & 1 && !((s.limp >> i) & 1)) cloneLimpAt[i] = now;
-    s.limp = limp;
-    s.stand[0] = has(STAND_LEFT);
-    s.stand[1] = has(STAND_RIGHT);
-    s.dead = !has(ALIVE);
-    cloneAware = has(CONSCIOUS) && !s.dead;
-    const down = (!s.stand[0] && !s.stand[1]) || !cloneAware;
-    if (down && !s.down) {
-      cloneDownAt = performance.now();
-      noiseAt("fall", cloneState.pos);
+  // A body's capabilities (record `rec`, its `caps` line `entry`), now: its
+  // conditions and what its pose loses (Mortal.showCaps); going down is
+  // heard.
+  function showCaps(rec, entry) {
+    const now = performance.now();
+    rec.caps = entry;
+    const r = Mortal.showCaps(rec.pose, rec.limpAt, entry, now);
+    rec.aware = r.aware;
+    if (r.fell) {
+      rec.downAt = now;
+      noiseAt("fall", rec.pose.pos);
     }
-    s.down = down;
   }
-  // The broken bones, now: the clone's hinges are remade with its voxels.
+  // The broken bones, now: each body's hinges are remade with its voxels.
   function showBreaks(list) {
     breaks = list;
-    Rig.setBreaks(cloneBreak, list, CLONE);
-    const set = sets.get(CLONE);
-    if (set) set.dirty = true;
+    for (const [id, m] of mortals) {
+      Rig.setBreaks(m.brk, list, id);
+      const set = sets.get(id);
+      if (set) set.dirty = true;
+    }
   }
   // The capabilities that waited for the cut, now that it is revealed.
   function releaseCloneCaps() {
-    if (cloneCapsHeld) showCloneCaps(cloneCapsHeld);
+    if (cloneCapsHeld) showCaps(cloneRec, cloneCapsHeld);
     cloneCapsHeld = null;
     Sight.release(sightState, eyesHeld);
     eyesHeld = null;
@@ -717,16 +776,22 @@
   }
   // Back to a whole clone (a reset): the server's caps confirm it.
   function clearCloneCaps() {
-    const s = clonePose;
-    cloneCaps = cloneCapsHeld = null;
+    cloneCapsHeld = null;
     eyesHeld = null; // (the next connection's frame, or R, says)
     holds = Clone.holdsReveal(holdsWait).shown; // the server's word stands (R replaces it after)
     showWounds();
+    clearCaps(cloneRec);
+  }
+  // A body's pose back to whole (record `rec`): its caps, limp parts,
+  // stand, down and dead forgotten.
+  function clearCaps(rec) {
+    const s = rec.pose;
+    rec.caps = null;
     s.limp = 0;
     s.stand[0] = s.stand[1] = true;
     s.down = s.dead = false;
     s.downFor = 0;
-    cloneAware = true;
+    rec.aware = true;
   }
 
   // Held changes (each marked with its `body`, the clone's when unmarked),
@@ -884,8 +949,9 @@
   // `row` its row) for its whole run.
   function makeSwing(kind, now) {
     const held = Weapons.swingFor(arms, holds, PLAYER, kind);
-    // (the fists punch with the kind's fist, which must grasp)
-    if (!held || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
+    // (the fists punch with the kind's fist, which must grasp; a crumpled
+    // body swings nothing)
+    if (!held || crumpled() || !Attack.canSwing(held.row, kind, { left: leftGrasp, right: rightGrasp })) return null;
     return Overhead.beginSwing(held, kind, currentVariant(), now, charging, aimState(), rig);
   }
 
@@ -966,7 +1032,7 @@
       // whether the point thrusts this frame, as the server judges it (its
       // first frame against a blade a little further along the path)
       if (!cut.thrust) cut.thrust = {};
-      const ahead = cut.thrust.at ? null : Attack.path(rig, playerPose, posed.angles, weapon, swing, ph.u, 21)[1];
+      const ahead = cut.thrust.at ? null : Attack.path(rig, playerRoot, posed.angles, weapon, swing, ph.u, 21)[1];
       Cut.thrustAt(cut.thrust, blade, reach, thrustCos, voxelMm || 25, ahead);
       if (cut.sentAt === null) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
@@ -986,7 +1052,7 @@
       // where it ends (u 1), is tested too, as the reticle's path has it
       // (not for the sword, whose strikes stay as they were)
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && posed && weapon) {
-        const end = Attack.path(rig, playerPose, posed.angles, weapon, swing, 1, 1)[0];
+        const end = Attack.path(rig, playerRoot, posed.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
         const near = Cut.nearby([cut.prevBlade, end], placedBodies(), reach, Infinity).map((v) => v.rigid);
         const u = Cut.lastStretch(cut.prevBlade, cut.prevU, end, near, reach);
@@ -1008,7 +1074,7 @@
   // Cut.voxelAt), on the clone or on a piece as drawn this frame; null when
   // not known (it waits for the flush).
   function heldPoint(c, metres) {
-    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.voxelAt(c, cloneBones, cloneSkin || skin, metres) : null;
+    if (c.body === undefined || c.body === CLONE) return cloneBones ? Cut.voxelAt(c, cloneBones, cloneRec.skin || skin, metres) : null;
     const rec = pieces.pieces.get(c.body);
     return rec && rec.out ? Cut.voxelAt(c, rec.out, skin, metres) : null;
   }
@@ -1040,8 +1106,8 @@
   function placeWound(w, posed, metres) {
     let bones = null, sim = null;
     let bodySkin = skin;
-    if (w.body === CLONE) { bones = sets.has(CLONE) ? cloneBones : null; bodySkin = cloneSkin || skin; }
-    else if (w.body === PLAYER) bones = sets.has(PLAYER) && posed ? posed.bones : null;
+    if (w.body === CLONE) { bones = sets.has(CLONE) ? cloneBones : null; bodySkin = cloneRec.skin || skin; }
+    else if (w.body === PLAYER) { bones = sets.has(PLAYER) && posed ? posed.bones : null; bodySkin = playerRec.skin || skin; }
     else if (w.body >= Pieces.FIRST_LOOSE) {
       const rec = pieces.pieces.get(w.body);
       if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
@@ -1115,20 +1181,22 @@
   }
   const bodyWall = (along, up) => Paint.rect(along, up, 0, 1, BODY_WALL.w, BODY_WALL.h);
   const pieceWall = (along, up) => Paint.patch(along, up, PIECE_PATCH);
+  // Whether a body (record `rec`) still has its foot n (0 left, 1 right).
+  const SIDES = ["left", "right"];
+  const hasFootOf = (rec) => (n) => !rec.legs || !rec.legs[SIDES[n]] || rec.legs[SIDES[n]].foot > 0;
   // This frame's smears: the player's and the clone's feet and walls, the
   // lying clone, and the moving pieces (`listed`) on the floor and walls.
   function smearFrame(dt, posed, listed) {
     if (posed && playerPose.pos) {
-      const p = playerPose.pos, r = smearer(PLAYER);
-      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerPose.yaw, player.v, player.ground && p[1] < 0.05, !!player.boost, () => true);
+      const p = playerRoot.pos, r = smearer(PLAYER);
+      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground && p[1] < 0.05, !!player.boost, hasFootOf(playerRec));
       smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
     }
     if (sets.has(CLONE) && cloneBones) {
       const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
       if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
       r.prev = p.slice();
-      const side = ["left", "right"], hasFoot = (n) => !cloneLegs || !cloneLegs[side[n]] || cloneLegs[side[n]].foot > 0;
-      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, false, hasFoot);
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, false, hasFootOf(cloneRec));
       smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
       // lying: where it lies on the floor, as it slides or rolls
       const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < 0.4);
@@ -1228,8 +1296,8 @@
   // (Cut.fromSkin). Either adds samples, each the same share of time.
   function sendStrike(now, posed, weapon, u, first) {
     const reach = Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(swing, weapon));
-    const stroke = Attack.path(rig, playerPose, posed.angles, weapon, swing, u, PATH_SAMPLES);
-    let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, playerPose, posed.angles, weapon, swing) : null);
+    const stroke = Attack.path(rig, playerRoot, posed.angles, weapon, swing, u, PATH_SAMPLES);
+    let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, playerRoot, posed.angles, weapon, swing) : null);
     Cut.markThrust(samples, reach, thrustCos, voxelMm || 25); // (a point thrusts only where it travels along its axis)
     const after = samples.length - stroke.length;
     let near = Cut.nearby(samples, placedBodies(), reach);
@@ -1271,16 +1339,15 @@
       return;
     }
     cut.targets = new Set(targets.map((t) => t.body));
-    if (cloneBreak.hinges.length) keepLast(hingeSnaps, swing.id, Rig.snapshot(cloneBreak.hinges)); // (where its pieces leave from)
+    if (cloneRec.brk.hinges.length) keepLast(hingeSnaps, swing.id, Rig.snapshot(cloneRec.brk.hinges)); // (where its pieces leave from)
     cut.pending = !!net && net.send(line);
     if (cut.pending) Cut.sent(replies, swing.id);
   }
 
-  // The player as a strike target (the test keys'): its pose as it is drawn,
-  // upright (no pitch or roll), with the angles it was last posed with.
-  function playerTarget() {
-    return { body: PLAYER, pose: { pos: playerPose.pos, yaw: playerPose.yaw, pitch: 0, roll: 0, angles: playerAngles } };
-  }
+  // The player as a strike target (the test keys'): its pose as it is drawn
+  // (its root, Motion.root: lowered and tilted in a posture), with the
+  // angles it was last posed with.
+  const playerTarget = () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER);
 
   // The test keys: the clone's held weapon strikes the player once (`kind`
   // "light" or "heavy"; see the header). Sent at once, never drawn; queued
@@ -1302,6 +1369,8 @@
     const root = { ...cloneRoot, pos: cloneRoot.pos.slice(), yaw: Math.atan2(-dx, -dz) };
     const stroke = Attack.path(rig, root, cloneAngles, held.row, s, 0, PATH_SAMPLES);
     const samples = Attack.carryThrough(stroke, held.row, style === "fists" ? Attack.endTravel(rig, root, cloneAngles, held.row, s) : null);
+    const mid = (k) => [0, 1, 2].map((j) => (samples[k].base[j] + samples[k].tip[j]) / 2);
+    const a = mid(0), b = mid(1);
     let line;
     try {
       const spanMs = Math.max(1, s.active * (samples.length - 1) / (stroke.length - 1));
@@ -1310,8 +1379,11 @@
       logOnce("test strike", e);
       return;
     }
-    if (net && net.send(line)) Cut.sent(replies, Mortal.TEST);
-    else Panel.error(panel, "not connected: no test strike was sent");
+    if (net && net.send(line)) {
+      Cut.sent(replies, Mortal.TEST);
+      testTravel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      if (playerRec.brk.hinges.length) keepLast(hingeSnaps, Mortal.TEST, Rig.snapshot(playerRec.brk.hinges)); // (where its pieces leave from)
+    } else Panel.error(panel, "not connected: no test strike was sent");
   }
 
   // The blade samples the reticle shows and the weapon row they are of:
@@ -1324,7 +1396,7 @@
     if (swing) {
       const ph = Attack.phase(swing, now);
       if (swing.stoppedAt !== null || (ph.stage !== "windup" && ph.stage !== "hold" && ph.stage !== "active")) return null;
-      const samples = Attack.path(rig, playerPose, posed.angles, swing.row, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
+      const samples = Attack.path(rig, playerRoot, posed.angles, swing.row, Attack.asReleased(swing, now), ph.stage === "active" ? ph.u : 0, RETICLE_SAMPLES);
       return { samples, weapon: swing.row, swing };
     }
     // (the light attack's, or the heavy one's when only it can be made:
@@ -1332,7 +1404,7 @@
     const grasp = { left: leftGrasp, right: rightGrasp };
     let kind = "light", held = Weapons.swingFor(arms, holds, PLAYER, kind);
     if (held && !Attack.canSwing(held.row, kind, grasp)) { kind = "heavy"; held = Weapons.swingFor(arms, holds, PLAYER, kind); }
-    if (!held || !Attack.canSwing(held.row, kind, grasp)) return null;
+    if (!held || crumpled() || !Attack.canSwing(held.row, kind, grasp)) return null;
     if (!aimSwing || aimSwing.def !== held.def) {
       aimSwing = Attack.wield(Attack.start(held.def, kind, "slash", now, { pitch: 0 }), held.row);
       aimSwing.def = held.def;
@@ -1342,7 +1414,7 @@
     aimSwing.row = held.row;
     aimSwing.aim.pitch = aimPitch(aimSwing);
     aimSwing.aim.height = player.p[1];
-    return { samples: Attack.path(rig, playerPose, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row, swing: aimSwing };
+    return { samples: Attack.path(rig, playerRoot, posed.angles, held.row, aimSwing, 0, RETICLE_SAMPLES), weapon: held.row, swing: aimSwing };
   }
 
   // Each voxel's drawn instance (see `cuttable`), for the voxel set `set`
@@ -1453,8 +1525,8 @@
     const reach = !!aim.contact;
     const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
     if (contact && seeAt) contact.see = seeAt(aim.contact);
-    const eyes = cloneCaps && { left: Sight.status(sightState, CLONE, cloneCaps.caps, 0, now), right: Sight.status(sightState, CLONE, cloneCaps.caps, 1, now) };
-    const lines = cloneCaps && anatomyParts ? Hud.conditions(cloneCaps.parts, cloneCaps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE), eyes) : [];
+    const eyes = cloneRec.caps && { left: Sight.status(sightState, CLONE, cloneRec.caps.caps, 0, now), right: Sight.status(sightState, CLONE, cloneRec.caps.caps, 1, now) };
+    const lines = cloneRec.caps && anatomyParts ? Hud.conditions(cloneRec.caps.parts, cloneRec.caps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE), eyes) : [];
     const charge = swing && swing.held ? Attack.charge(swing, now) : null;
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
@@ -1475,19 +1547,52 @@
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label });
   }
 
-  // Whether the clone can lean on hand n (0 left, 1 right): its arm and
-  // hand work (by its caps; a lost part does not), and the right does not
-  // hold the sword.
-  function handWorks(n) {
-    if (n === 1 && Clone.weapon(holds)) return false;
+  // Whether a body (record `rec`) can lean on hand n (0 left, 1 right): its
+  // arm and hand work (`armWorks`), and the right does not hold a weapon.
+  function handWorks(rec, n) {
+    if (n === 1 && Clone.weapon(holds, rec.id)) return false;
+    return armWorks(rec, n);
+  }
+  // Whether a body's arm n (0 left, 1 right) and its hand work: none of them
+  // is limp (by its caps; a lost part is limp).
+  function armWorks(rec, n) {
     if (!anatomyParts) return true;
     const side = n === 0 ? "left" : "right";
     for (const id of [`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`]) {
       const i = anatomyParts.findIndex((p) => p.id === id);
-      if (i >= 0 && (clonePose.limp >> i) & 1) return false;
+      if (i >= 0 && (rec.pose.limp >> i) & 1) return false;
     }
     return true;
   }
+
+  // The posture a body's damage gives it this frame (record `rec`, its
+  // cuttable entry `entry`; `fallback` while it has no caps), setting on its
+  // pose what the posture is made with: what is left of its legs and its
+  // hull, counted again when its voxels change; the side it cannot stand
+  // on; the hands it can lean on; which way the last blow (`blow`,
+  // Cut.flinch, or null) would fell it.
+  function postureFor(rec, entry, fallback, blow) {
+    const s = rec.pose;
+    if (entry && skin && entry !== rec.legsOf && !rec.legsWait) {
+      rec.legsOf = entry;
+      rec.legs = Clone.legs(entry.voxels, skin, anatomyParts && anatomyParts.map((p) => p.id));
+      s.hull = Motion.hull(rig, entry.rigid, (voxelMm || 25) / 2000); // what it rests on
+    }
+    const posture = rec.caps ? Clone.posture(rec.caps, rec.legs) : fallback;
+    if (rec.caps) s.lame = Clone.lameSide(rec.caps, rec.legs);
+    for (let n = 0; n < 2; n++) s.hands[n] = handWorks(rec, n);
+    s.fall = Motion.fallOf(blow);
+    return posture;
+  }
+  // How long a body (record `rec`) has been down and each part limp, on its
+  // pose, at `now` (ms).
+  function downAndLimp(rec, now) {
+    const s = rec.pose;
+    s.downFor = s.down ? (now - rec.downAt) / 1000 : 0;
+    for (let i = 0; i < 16; i++) s.limpFor[i] = (now - rec.limpAt[i]) / 1000; // read for limp parts only
+  }
+  // Whether the player lies crumpled (or is going to): no swing then.
+  const crumpled = () => !!playerPose.posture && playerPose.posture.to === Clone.CRUMPLED;
 
   // Aims the clone's look at `target` (world) from its head at `from`.
   function lookAt(s, from, target) {
@@ -1498,14 +1603,15 @@
     s.look.pitch = Math.atan2(dy, Math.hypot(dx, dz));
   }
 
-  // View matrix from the eye point: first person looks from it; third person
+  // View matrix from the eye point (`up`: first person's, rolled with a body
+  // off its feet): first person looks from it; third person
   // looks at it from behind and above, kept inside the arena; overhead looks
   // down at its own look-at point from outside the walls if need be.
-  function view(eye) {
+  function view(eye, up = UP) {
     if (Input.over(input)) return Mat.lookAt(Overhead.eye(overFocus, cam), overFocus, UP);
     const cp = Math.cos(input.pitch);
     const dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
-    if (!input.third) return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], UP);
+    if (!input.third) return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], up);
     const from = [
       clamp(eye[0] - dir[0] * cam.third_back, -CAMERA_LIMIT, CAMERA_LIMIT),
       Math.max(CAMERA_FLOOR, eye[1] - dir[1] * cam.third_back + cam.third_up),
@@ -1567,7 +1673,10 @@
     const can = Rack.allowed(input.panel, !!swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
     const ask = Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
-    if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) noiseAt("swap", player.p);
+    if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
+      swapSentAt = performance.now();
+      noiseAt("swap", player.p);
+    }
   }
 
   // A noise of `kind` at `pos` (world, metres), `reach` metres out (its
@@ -1615,7 +1724,7 @@
     rewear();
     breaks = []; // and every break (its frame follows)
     breaksHeld = null;
-    Rig.clearBreaks(cloneBreak);
+    Rig.clearBreaks(cloneRec.brk);
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true; // drawn whole again this frame
     // and both bodies see again, with no murk left over (the server's caps
@@ -1623,6 +1732,18 @@
     Sight.clear(sightState);
     playerCaps = null;
     noises.length = 0;
+    // and the player stands whole: no posture, limp parts, breaks or hinges
+    // left, and no blow to fall by (the server's frames confirm it)
+    clearCaps(playerRec);
+    Motion.settle(playerPose, 0);
+    // (its legs as whole until its voxels come back: the ones it has now
+    // are the cut ones)
+    playerRec.legs = null;
+    playerRec.legsWait = true;
+    playerFlinch = testTravel = null;
+    Rig.clearBreaks(playerRec.brk);
+    const ps = sets.get(PLAYER);
+    if (ps) ps.dirty = true;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -1653,8 +1774,11 @@
       lastView = input.view;
       viewChangedAt = now;
     }
+    // the posture the player's damage gives it (standing while whole): it
+    // moves at that posture's pace, with no run, dash or jump off the knees
+    let playerGoal = rig ? postureFor(playerRec, playerBody, Clone.STANDING, playerFlinch) : Clone.STANDING;
     // (overhead moves in screen directions: yaw 0 is up the screen)
-    const { alpha } = Move.advance(player, frameMs, () => Input.sample(input, Input.over(input) ? 0 : undefined), env);
+    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerGoal, Clone.SPEEDS), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows, and the walls between
     // it and the camera are not drawn (nor the rack on one)
@@ -1690,7 +1814,10 @@
     if (Input.takeReset(input)) {
       // not sent (the socket is closed): nothing is reset, here or there
       if (!(net && net.send("reset"))) Panel.error(panel, "not connected: nothing was reset");
-      else resetHere();
+      else {
+        resetHere();
+        playerGoal = Clone.STANDING; // (this frame's, counted before the reset)
+      }
     }
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
@@ -1705,18 +1832,20 @@
       for (const [id, set] of sets) {
         if (!set.dirty) continue;
         try {
-          // the clone's skin carries its breaks (pieces and the player have none)
-          const hs = id === CLONE && skin ? Rig.hinges(rig, cloneBreak.list, set.voxels.values(), voxelMm || 25, cloneBreak.hinges) : null;
+          // a body's skin carries its breaks (pieces have none)
+          const m = mortals.get(id);
+          if (m && m.legsWait === "voxels") m.legsWait = false; // (remade with the voxels that came)
+          const hs = m && skin ? Rig.hinges(rig, m.brk.list, set.voxels.values(), voxelMm || 25, m.brk.hinges) : null;
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           const exposed = Voxels.exposed(set, origins, bodySkin);
           if (hs) {
             // (the hinges before: a piece just cut from a hanging limb leaves from where it hung)
-            if (hs !== cloneBreak.hinges) cloneBreak.was = cloneBreak.hinges;
-            cloneBreak.hinges = hs;
-            cloneBreak.stale = false;
-            cloneSkin = bodySkin;
-            cloneRest = Rig.breakRest(rig, rest, hs, cloneRest || undefined);
+            if (hs !== m.brk.hinges) m.brk.was = m.brk.hinges;
+            m.brk.hinges = hs;
+            m.brk.stale = false;
+            m.skin = bodySkin;
+            m.rest = Rig.breakRest(rig, rest, hs, m.rest || undefined);
           }
           if (rigid) {
             const instance = instanceMap(set, exposed), voxels = Array.from(set.voxels.values());
@@ -1741,29 +1870,46 @@
     // The player's standing eye height; third person follows the head once
     // the rig is known.
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
+    let viewUp = UP; // (first person in a posture: rolled with the body)
     let posed = null;
     if (rig) {
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
-      // motion, then the sword arm's pose on top (the carried pose when no
-      // swing runs), then the limits
+      // motion and its posture (blending from the pose last drawn), then
+      // the sword arm's pose on top (the carried pose when no swing runs),
+      // then the limits, the root kept off the floor (a swing from the
+      // knees or the ground)
       Motion.step(rig, posePlayer(pos, dt, t), dt);
+      downAndLimp(playerRec, now);
+      Motion.posture(rig, playerPose, playerGoal, dt, playerAngles);
       const angles = Motion.angles(rig, playerPose, playerAngles);
       // (the held weapon's carried pose; a two-handed one's shaft in the
-      // left hand too, while it can hold it)
+      // left hand too, while it can hold it; a crumpled body's arms are
+      // its posture's, and so is an empty arm that has gone limp)
       const row = heldRow(PLAYER);
-      Rig.clamp(rig, Attack.apply(rig, angles, swing, now, row));
-      if (row && bothHands(PLAYER) && playerLeftHand()) Attack.twoHands(rig, angles, row, playerLeftHold, now);
+      if (!crumpled() && (swing || row || armWorks(playerRec, 1))) Rig.clamp(rig, Attack.apply(rig, angles, swing, now, row));
+      if (!crumpled() && row && bothHands(PLAYER) && playerLeftHand()) Attack.twoHands(rig, angles, row, playerLeftHold, now);
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
-      const bones = Rig.matrices(rig, playerPose, angles);
+      Motion.floor(rig, playerPose, angles);
+      // drawn (and struck, cut and bled from) where its posture puts it; a
+      // fully broken limb hangs from its break
+      Motion.root(playerPose, angles, playerRoot);
+      const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
+      Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };
       if (swingHeard && handBone >= 0) noiseAt("swing", [bones[16 * handBone + 12], bones[16 * handBone + 13], bones[16 * handBone + 14]]);
       swingHeard = false;
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob, leaning forward and
-      // down over the feet looking down (Camera); overhead keeps the
-      // standing eye (the camera is its own, and the clone looks at this).
+      // down over the feet looking down (Camera), and out of the head as
+      // third person has it once the body is in (or going to) a posture
+      // other than standing, the view rolled with the body; overhead keeps
+      // the standing eye (the camera is its own, and the clone looks at this).
+      const pp = playerPose.posture, posing = pp.to !== Clone.STANDING || pp.u < 1;
       if (Input.over(input)) {
         // (no bob, no lean)
+      } else if (!input.third && posing && head >= 0) {
+        eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
+        viewUp = Mortal.up(playerRoot.yaw, playerRoot.roll);
       } else if (!input.third) {
         eye[1] += Motion.eyeBob(playerPose);
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
@@ -1771,7 +1917,7 @@
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         const gloves = wears(PLAYER);
-        bodies.push({ id: PLAYER, bones, rest, hide: hideOf(input.view === "first", gloves) });
+        bodies.push({ id: PLAYER, bones, rest: playerRec.rest || rest, hide: hideOf(input.view === "first", gloves) });
         if (gloves) drawGloves(bodies, PLAYER_GLOVES, bones, playerGloveBones);
         // the held weapon in the right hand, in both views; another weapon
         // in the hand takes the old one's stains with it
@@ -1786,23 +1932,15 @@
           rewear();
         }
         if (weapon && showWeapon(SWORD, held.weapon)) {
-          Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones);
+          playerSwordAt = Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones);
           bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
         }
       }
       if (sets.has(CLONE)) {
         // its place: facing the player, edging away when they come close, at
         // its posture's pace; its root then feeds motion as the player's does
-        const cv0 = cuttable.get(CLONE);
-        if (cv0 && skin && cv0 !== cloneLegsOf) {
-          cloneLegsOf = cv0;
-          cloneLegs = Clone.legs(cv0.voxels, skin, anatomyParts && anatomyParts.map((p) => p.id));
-          clonePose.hull = Motion.hull(rig, cv0.rigid, (voxelMm || 25) / 2000); // what it rests on
-        }
-        const posture = cloneCaps ? Clone.posture(cloneCaps, cloneLegs) : cloneState.posture;
-        clonePose.lame = cloneCaps ? Clone.lameSide(cloneCaps, cloneLegs) : clonePose.lame;
-        for (let n = 0; n < 2; n++) clonePose.hands[n] = handWorks(n);
-        clonePose.fall = Motion.fallOf(flinch); // the last blow fells it its way
+        // (the last blow fells it its way)
+        const posture = postureFor(cloneRec, cuttable.get(CLONE), cloneState.posture, flinch);
         const moved = Clone.step(cloneState, dt, player.p, posture, cloneKnobs);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;
@@ -1819,11 +1957,10 @@
         } else {
           demoT = 0;
           clonePose.t = t;
-          clonePose.downFor = clonePose.down ? (now - cloneDownAt) / 1000 : 0;
-          for (let i = 0; i < 16; i++) clonePose.limpFor[i] = (now - cloneLimpAt[i]) / 1000; // read for limp parts only
+          downAndLimp(cloneRec, now);
           // its head (as last drawn) turns toward the player's eyes while
           // it is awake, and comes back to rest when it is not
-          if (!cloneAware) {
+          if (!cloneRec.aware) {
             const k = Math.min(1, LOOK_EASE * dt);
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
@@ -1848,7 +1985,7 @@
         cloneBones = Rig.matrices(rig, cloneRoot, Rig.clamp(rig, cloneAngles), cloneBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
         // a fully broken limb hangs from its break (drawn, struck at, bled
         // from and painted so; the pose sent is the one unbroken)
-        Rig.hinge(rig, cloneBreak.hinges, cloneBones, dt);
+        Rig.hinge(rig, cloneRec.brk.hinges, cloneBones, dt);
         if (head >= 0) {
           cloneHead = cloneHead || [0, 0, 0];
           for (let k = 0; k < 3; k++) cloneHead[k] = cloneBones[16 * head + 12 + k];
@@ -1859,7 +1996,7 @@
           if (cv.placed) cloneTop = cv.top - clonePose.pos[1];
         }
         const gloves = wears(CLONE);
-        bodies.push({ id: CLONE, bones: cloneBones, rest: cloneRest || rest, hide: hideOf(false, gloves) });
+        bodies.push({ id: CLONE, bones: cloneBones, rest: cloneRec.rest || rest, hide: hideOf(false, gloves) });
         if (gloves) drawGloves(bodies, CLONE_GLOVES, cloneBones, cloneGloveBones);
         // its weapon in its right hand, drawn while the server says it holds
         // it (where the one it held last would be: where a dropped one starts)
@@ -1874,8 +2011,9 @@
       // the pieces move on (a walk nudges those at rest), and say where they came to rest
       const metres = (voxelMm || 25) / 1000;
       // a weapon just dropped is where the clone's was until it is released
-      // (one the player put down falls at its feet, a little ahead)
-      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, bodyYaw()));
+      // (one the player put down falls at its feet, a little ahead; one its
+      // hand let go falls from that hand)
+      Pieces.placeItems(pieces, cloneSwordAt, itemDropAt(), Rack.dropAt(player.p, bodyYaw()), playerSwordAt);
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);
@@ -1895,9 +2033,10 @@
         if (!sets.has(piece.id)) continue; // a piece waits for its own voxels
         const v = cuttable.get(piece.id);
         if (v && piece.shapeOf !== v.rigid) {
-          // cut from the clone's hanging limb: it starts where that hung,
-          // not where the unbroken pose the server froze would put it
-          if (!piece.loaded && !piece.sim && !piece.carried && piece.origin === CLONE) {
+          // cut from a body's hanging limb: it starts where that hung, not
+          // where the unbroken pose the server froze would put it
+          const owner = mortals.get(piece.origin);
+          if (!piece.loaded && !piece.sim && !piece.carried && owner) {
             piece.carried = true;
             // (the hinges as they hung when its strike was sent, kept until
             // its pieces are carried; else those of the last two rebuilds)
@@ -1906,7 +2045,7 @@
               hs = carryFor.get(piece.id);
               carryFor.delete(piece.id);
             } else {
-              const now = cloneBreak.hinges, was = (cloneBreak.was || []).filter((h) => !now.some((c) => c.key === h.key));
+              const now = owner.brk.hinges, was = (owner.brk.was || []).filter((h) => !now.some((c) => c.key === h.key));
               hs = was.concat(now);
             }
             const before = piece.at.join();
@@ -1936,7 +2075,7 @@
     const proj = Input.over(input)
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
-    const viewM = view(eye);
+    const viewM = view(eye, viewUp);
     const reach = !!aim.contact;
     // what the player cannot see: the blind side of the plane through the
     // eye along the camera in first person (its edge the screen's centre

@@ -386,3 +386,32 @@ test("a_lying_body_that_loses_a_part_settles_over_a_moment", () => {
   assert.ok(before - lifts[0] < 0.5 * drop, `not in one frame (${((before - lifts[0]) * 1000).toFixed(0)} of ${(drop * 1000).toFixed(0)} mm)`);
   assert.ok(Math.abs(lifts[17] - end) < 0.002, "settled within 0.3 s");
 });
+
+// The player's pose state as main.js makes it.
+const playerState = () => ({
+  pos: [0.4, 0, -3], yaw: 2.1, speed: 0, stride: 0, air: 0, boost: 0, t: 1.3, vy: 0,
+  look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet(),
+});
+
+test("a standing root is the pose itself", () => {
+  // with no posture, and settled at standing: the root to draw and to send
+  // is the pose's own place and yaw, untilted
+  for (const settled of [false, true]) {
+    const s = playerState();
+    if (settled) Motion.settle(s, 0);
+    const root = Motion.root(s, Motion.angles(rig, s, Rig.zero(rig)), { pos: [0, 0, 0] });
+    assert.deepEqual(root.pos, s.pos);
+    assert.equal(root.yaw, s.yaw);
+    assert.ok(!root.pitch, `pitch ${root.pitch}`);
+    assert.ok(!root.roll, `roll ${root.roll}`);
+  }
+});
+
+test("a kneeling root is lowered", () => {
+  const s = playerState();
+  Motion.settle(s, Clone.KNEELING);
+  const a = Motion.angles(rig, s, Rig.zero(rig));
+  const bones = Rig.matrices(rig, Motion.root(s, a), a);
+  const y = bones[16 * bone("head") + 13];
+  assert.ok(y < 1.2 && y > 0.4, `head at ${y.toFixed(2)} m`);
+});

@@ -97,3 +97,39 @@ test("moveInput guards its speeds and posture", () => {
   assert.equal(Mortal.moveInput(s, 2, undefined).cap, 0);
   assert.equal(Mortal.moveInput(s, 2, [1]).cap, 0);
 });
+
+test("showCaps fills a pose from a caps line, as the clone's always was", () => {
+  const s = { limp: 0, stand: [true, true], down: false, dead: false };
+  const limpAt = new Float64Array(16).fill(-1);
+  const ALL = 0b111111;
+  // the left leg lost (part 12) and its STAND bit gone: newly limp, not down
+  let r = Mortal.showCaps(s, limpAt, { parts: 0xffff & ~(1 << 12), caps: ALL & ~(1 << 2) }, 500);
+  assert.equal(s.limp, 1 << 12);
+  assert.deepEqual(s.stand, [false, true]);
+  assert.equal(s.dead, false);
+  assert.equal(s.down, false);
+  assert.deepEqual(r, { aware: true, fell: false });
+  assert.equal(limpAt[12], 500);
+  assert.equal(limpAt[0], -1);
+  // both legs: down, newly; the left keeps its first time
+  r = Mortal.showCaps(s, limpAt, { parts: 0xffff & ~(1 << 12) & ~(1 << 14), caps: ALL & ~(1 << 2) & ~(1 << 3) }, 900);
+  assert.equal(s.down, true);
+  assert.deepEqual(r, { aware: true, fell: true });
+  assert.equal(limpAt[12], 500);
+  assert.equal(limpAt[14], 900);
+  // dead: down already, not newly; not aware
+  r = Mortal.showCaps(s, limpAt, { parts: 0xffff, caps: 0 }, 1000);
+  assert.equal(s.dead, true);
+  assert.equal(s.limp, 0);
+  assert.deepEqual(r, { aware: false, fell: false });
+});
+
+test("the view's up rolls toward the body's right", () => {
+  assert.deepEqual(Mortal.up(1.3, 0), [0, 1, 0]);
+  // yaw 0 faces −z: the right is +x
+  const u = Mortal.up(0, 0.5);
+  assert.ok(Math.abs(u[0] - Math.sin(0.5)) < 1e-12 && Math.abs(u[1] - Math.cos(0.5)) < 1e-12 && Math.abs(u[2]) < 1e-12, String(u));
+  // yaw π/2 faces −x: the right is −z
+  const v = Mortal.up(Math.PI / 2, 0.5);
+  assert.ok(Math.abs(v[0]) < 1e-12 && Math.abs(v[2] + Math.sin(0.5)) < 1e-12, String(v));
+});

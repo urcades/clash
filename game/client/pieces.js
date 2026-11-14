@@ -409,13 +409,20 @@ window.Pieces = (() => {
   // known (not null). A new one with no sword to follow drops the same way.
   // One the player put down (origin PLAYER: a swap gave up a weapon with no
   // home place) falls at once from FEET_HEIGHT above `feetAt` (world, where
-  // the player stands; given, else as above).
+  // the player stands; given, else as above). One the player's hand let go
+  // (origin PLAYER, `fromHand` set by the caller: the hand or its grip was
+  // lost) falls at once from `handAt`, the player's weapon's world matrix
+  // as last drawn (given, else from the feet).
   const DROP_HEIGHT = 1, FEET_HEIGHT = 0.5, PLAYER = 1;
   const DROP_TURN = [0, 0, Math.sin((35 * Math.PI) / 180), Math.cos((35 * Math.PI) / 180)]; // 70° off upright
-  function placeItems(state, swordAt, dropAt, feetAt) {
+  function placeItems(state, swordAt, dropAt, feetAt, handAt) {
     for (const piece of state.pieces.values()) {
       if (piece.kind !== ITEM || piece.sim) continue;
-      if (piece.origin === PLAYER && !piece.placed && feetAt) {
+      if (piece.origin === PLAYER && !piece.placed && piece.fromHand && handAt) {
+        setAt(piece, handAt);
+        piece.placed = piece.placedHere = true;
+        piece.go = true; // (nothing to wait for: the player's own changes are shown at once)
+      } else if (piece.origin === PLAYER && !piece.placed && feetAt) {
         piece.at = [feetAt[0], feetAt[1] + FEET_HEIGHT, feetAt[2], ...DROP_TURN];
         piece.placed = piece.placedHere = true;
         piece.go = true; // nothing to wait for: no cut put it down

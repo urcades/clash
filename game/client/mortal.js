@@ -28,6 +28,30 @@ window.Mortal = (() => {
     return { limp: ~parts & 0xffff, stand, dead, aware, down: (!stand[0] && !stand[1]) || !aware };
   }
 
+  // A body's pose state `s` ({ limp, stand, dead, down }) filled from its
+  // `caps` line `entry` ({ parts, caps }) at `now` (ms), as `flags` reads
+  // it; `limpAt` (16, ms) gets `now` for each part newly limp. Returns
+  // { aware, fell (it is newly down) }.
+  function showCaps(s, limpAt, entry, now) {
+    const f = flags(entry.parts, entry.caps);
+    for (let i = 0; i < 16; i++) if ((f.limp >> i) & 1 && !((s.limp >> i) & 1)) limpAt[i] = now;
+    s.limp = f.limp;
+    s.stand[0] = f.stand[0];
+    s.stand[1] = f.stand[1];
+    s.dead = f.dead;
+    const fell = f.down && !s.down;
+    s.down = f.down;
+    return { aware: f.aware, fell };
+  }
+
+  // The first-person view's up for a body at `yaw` (Move's) whose root
+  // rolls by `roll` (Motion.root: + toward the body's right).
+  function up(yaw, roll) {
+    if (!roll) return [0, 1, 0];
+    const k = Math.sin(roll);
+    return [Math.cos(yaw) * k, Math.cos(roll), -Math.sin(yaw) * k];
+  }
+
   // How a death is worded, from a decoded `death` entry (null: "").
   function cause(death) {
     if (!death) return "";
@@ -68,5 +92,5 @@ window.Mortal = (() => {
   // A new item of the player's was dropped by a hand, not put down by a swap.
   const fromHand = (swapSentAt, now) => now - swapSentAt > SWAP_MS;
 
-  return { state, locks, flags, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
+  return { state, locks, flags, showCaps, up, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
 })();

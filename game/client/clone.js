@@ -286,11 +286,11 @@ window.Clone = (() => {
     return left.usable && !right.usable ? 1 : 0;
   }
 
-  // The clone as a strike's target: its pose as drawn, `root` ({ pos, yaw,
-  // pitch, roll }: Motion.root; without it, its place untilted) and the
-  // angle set `angles` (with its lift).
-  const target = (s, angles, root) => ({
-    body: CLONE,
+  // The clone (or body `body`) as a strike's target: its pose as drawn,
+  // `root` ({ pos, yaw, pitch, roll }: Motion.root; without it, its place
+  // untilted) and the angle set `angles` (with its lift).
+  const target = (s, angles, root, body = CLONE) => ({
+    body,
     pose: root
       ? { pos: root.pos.slice(), yaw: root.yaw, pitch: root.pitch || 0, roll: root.roll || 0, angles }
       : { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, angles },
