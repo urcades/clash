@@ -1,0 +1,171 @@
+# Handoff: the voxel duel arena
+
+Written 2026-11-14 for an agent picking this work up from another session.
+Read this first, then the files it points to. Everything here was true at
+`main` = 1f2ee4c, branch `stage-3b` (the 3B design, uncommitted).
+
+## 1. What this is
+
+A 1v1 voxel "tester arena" duel game. The owner owns **fold3** (a Rust
+embedded database) and **paperdoll**; the game exists partly to exercise
+fold3. One browser plays one player against one clone.
+
+- Server: Rust crate `duel` in `game/src`, on fold3 (pinned clone at
+  `.reference/fold3`, commit 81cc070; **never** modify it or `../fold3`;
+  report database findings to the owner). One transaction per strike, swap
+  or grip; no floats stored; views cannot read tuning or the clock. The
+  server is the authority for all damage, capabilities, holds and deaths.
+- Client: plain JS + WebGL2 in `game/client`, no libraries, no build step.
+  Files are embedded with `include_str!` in `game/src/page.rs` (`FILES`,
+  28 entries) and served as `/game.js`. One WebSocket.
+- Tests: `cargo test -p duel` (lib 440 + 13 ignored, server 58),
+  `node --test game/client/test/` (732), `node game/client/tools/swing-keys.mjs check`.
+- Versions: `FORMAT_VERSION` 36, `SCHEMA_VERSION` 11 (`game/src/schema.rs`).
+  A format bump moves the stored arena aside automatically.
+- No git remote. Nothing is ever pushed.
+
+## 2. How the game has been designed
+
+The master design is `docs/superpowers/specs/2026-11-12-voxel-duel-arena-design.md`.
+Its numbered sections 14-23 are amendments, one per built piece, each ending
+with "Known and left" and a judge-by-eye list for the owner. Piece designs:
+
+| Piece | Design | State |
+|---|---|---|
+| Stage 1 (bodies, movement) | master design | merged |
+| 2A sword, swings, charge, carving | master design | merged |
+| 2B-1 severing, pieces, blood, clone postures | `2026-11-12-stage-2b1-severing-design.md` | merged |
+| 2B-2 mace, morning star, spear, dagger, gloves, rack, blunt damage | `2026-11-13-stage-2b2-weapons-design.md` | merged |
+| Overhead camera with hover aiming | `2026-11-13-overhead-camera-design.md` | merged |
+| Eyes and blindness | `2026-11-13-eyes-and-blindness-design.md` | merged |
+| 3A-1 mortal player, 3A-2 either hand, 3A-2b grips, 3A-3 the clone attacks | `2026-11-13-stage-3a-clone-attacks-design.md` | merged (main 1f2ee4c) |
+| **3B weapons clash, block, parry, crouch** | `2026-11-14-stage-3b-clash-block-parry-design.md` | **design drafted, awaiting builder check and owner approval** |
+| 3C dash i-frames + stamina; 3D per-hand wielding + shields; 3E the clever clone | section 1 of the 3A design | not started |
+
+Later ideas the owner has mentioned: bleeding consequences and bandages,
+armour that dents, weapons taking damage, projectile weapons (bow, thrown
+knives).
+
+Design principles that have held throughout:
+- Physical, not abstract. Damage is voxels and tissues; capabilities
+  (grasp, stand, see) follow from what is left. No health bars, no hit
+  indicators ("the injuries I sustain are enough").
+- One rule for both bodies. The clone uses the player's swing, contact and
+  strike code; a server test pins that a blow is resolved the same whoever
+  throws it.
+- "The sword does not change": pinned by `a_sword_strike_is_unchanged`,
+  `sword-paths.json`, `sword-contact.json`, and since 3A-3
+  `player-strike-lines.json`. Never re-record a pin without the owner.
+- New numbers are tuning values (panel on `` ` ``) or weapon data rows.
+- The owner judges by look and feel: show screenshots or a playable build
+  early. Attack feel matters more than motion polish.
+
+Keys today: WASD, Shift run, Space, mouse left/right light/heavy (also F/G),
+E hold = rack / pick up, Q grip, V view, R reset, P clone fighting/passive,
+K/L clone swings on demand, H clone takes your hand, [ ] eyes, J joint demo,
+`` ` `` tuning. 3B will make F block and C crouch.
+
+## 3. The development method
+
+Each piece goes through the superpowers workflow (plugin at
+`~/.claude/plugins/cache/claude-plugins-official/superpowers/7.0.0/skills/`):
+
+1. **Brainstorm** with the owner (one question per message, play back in
+   chunks, mark guesses as guesses).
+2. **Design doc** in `docs/superpowers/specs/`, lines marked **(owner)** or
+   **(call)**. A fresh subagent does a **builder check** against the code;
+   only questions the owner alone can answer go back to them, once.
+3. **Owner approves the design.** Nothing is built before that.
+4. **Plan** in `docs/superpowers/plans/` (writing-plans skill): tasks with
+   exact interfaces and named tests, Global Constraints, Review Focus.
+5. **Subagent-driven build**: a workspace per plan under
+   `.superpowers/sdd/<date>-<stage>/` (git-ignored, kept on purpose) holding
+   `progress.md` (the ledger: every ruling, parked finding, commit),
+   `shared.md` (rules every task obeys), `interface-digest.md`, task
+   briefs / reports / reviews, screenshots. One server writer and one client
+   writer at a time, never two writers in one file. Each task: implementer
+   → task review (spec + quality, reviewer probes or plays from a
+   `git archive` export on port 8099) → fix rounds → ledger. The controller
+   rules on conflicts and records `Ruling: …` instead of stalling.
+6. **Final whole-branch review played in a browser**, one fix dispatch.
+7. **Refresh the owner's try-out copy** (section 4) and hand over: what was
+   verified, what was only forced, what is a guess, a judge-by-eye list.
+8. **Merge to `main` only on the owner's explicit word** (fast-forward).
+
+Lessons recorded along the way:
+- `main.js` is loaded by no test. After any change to it, run the client
+  suite (it has a parse test) and load the page in a browser.
+- Move logic out of `main.js` into loadable modules (`bout.js`, `mind.js`,
+  `hands.js`) so it can be tested; record today's output as a fixture
+  before a refactor.
+- Calibrate from client-shaped strike paths, standing still
+  (`speed_mm_s` in a strike is the attacker's body speed).
+- When a figure in a brief cannot hold on the real code, the builder stops
+  with evidence and the controller rules.
+- The in-app browser pane has no pointer lock and throttles timers: drive
+  it with synthetic key events and, if needed, an uncommitted tick hook in
+  a scratch copy.
+
+Standing constraints from the owner:
+- Never touch ports 8090 / 8095 / 8096 or the repo's `data/` carelessly.
+  Builders use 8097 (server) and 8098 (client), reviewers 8099, always with
+  a scratch data folder; stop servers by pid, never `pkill`.
+- Say so before or when restarting 8095.
+- Do not load 8095 in a second browser while the owner plays: each page
+  runs its own clone mind in the shared arena.
+- The owner's name, email and project details are private: never send them
+  to external services.
+- Commit trailer: `Co-Authored-By: <model name> <noreply@anthropic.com>`.
+- The owner often follows over Remote Control: put any question in the
+  message text, not only in a button.
+
+## 4. Where things live on this machine
+
+- Repo: `/Users/edouard/Developer/fold-paperdoll-test`
+- This session's transcript (the full conversation, JSONL; large, so grep
+  or read it in parts):
+  `/Users/edouard/.claude/projects/-Users-edouard-Developer-fold-paperdoll-test/d14a0bdd-4f57-47f3-a3d2-3d8640b5eb02.jsonl`
+- Session memory (short notes on stage status and owner preferences):
+  `/Users/edouard/.claude/projects/-Users-edouard-Developer-fold-paperdoll-test/memory/`
+  (`MEMORY.md` is the index).
+- The owner's try-out copy on http://127.0.0.1:8095/: a scratch worktree at
+  `/private/tmp/claude-501/-Users-edouard--claude-spares-spare-Dgs6vq/d14a0bdd-4f57-47f3-a3d2-3d8640b5eb02/scratchpad/try`
+  (currently detached at 1f2ee4c). It is under `/private/tmp`, so a reboot
+  can clear it; recreate it with `git worktree add --detach <path> <commit>`
+  and link `.reference` into it if missing. To refresh: there,
+  `git checkout --detach <commit>`, `cargo build -q --release -p duel`, kill
+  only the `target/release/duel` listener on 8095 (the other pid on that
+  port is the owner's browser), `PORT=8095 nohup cargo run -q --release -p duel > ../try-server.log &`,
+  wait with `until curl -sf …`, check `/game.js` parses with `node --check`.
+- Ledgers to read before planning anything:
+  `.superpowers/sdd/2026-11-14-stage-3a3-clone-attacks/progress.md` (latest
+  build), `…/interface-digest.md` beside it (a file:line map of the swing
+  pipeline, the clone, the server's strike and swap paths, tuning, keys),
+  and the earlier `…/2026-11-14-stage-3a2b-grips/`,
+  `…/2026-11-14-stage-3a2-either-hand/`, `…/2026-11-13-stage-3a1-mortal-player/`.
+
+## 5. Exactly where the work stopped
+
+- `main` = 1f2ee4c holds everything through 3A-3. Branch `stage-3b` is
+  checked out with two uncommitted files: this handoff and the 3B design.
+- 3B brainstorm is finished. The owner's answers are quoted in section 1 of
+  the 3B design; the **(call)** lines there are the designer's and the owner
+  has not yet read the document.
+- A builder check of the 3B design was dispatched; its findings go to
+  `.superpowers/sdd/2026-11-14-stage-3b/builder-check.md`. If that file is
+  missing or incomplete, run the check again (prompt template:
+  `…/skills/brainstorming/builder-check-prompt.md`). It was asked to
+  establish five facts: whether a low aim dips the body today and which
+  pinned fixtures include that; whether the server knows where weapons are
+  at strike time; what "halt on contact" a clash can reuse; whether F and C
+  are free and whether a crouch posture exists; and what clock a parry
+  window can be judged on.
+- Next steps: fold the check into the design; bring the owner only the
+  questions that are theirs, in one message; get the owner's approval of the
+  design; then plan 3B-1 (weapons clash) and build it by the method above.
+  3B is three builds (clash; block + crouch; parry), each played before the
+  next is planned.
+- Open owner decision from 3A-3: how close the clone stands (0.85 of reach,
+  1.13 m with the sword, a constant in `game/client/mind.js`). At that
+  distance a heavy cuts about half as deep as at 0.6 m; a standing player
+  dies in 7-11 sword blows.
