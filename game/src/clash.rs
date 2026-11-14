@@ -7,7 +7,8 @@
 //! path's base–tip segment at every instant, inflated the same way by the
 //! attacker's own zones. [`meeting`] finds the first instant the two touch;
 //! [`brings`] says what the struck weapon puts against the blow there;
-//! [`resolve`] compares that with what the blow brings.
+//! [`blow`] what the blow brings (a pointed weapon's thrust brings more);
+//! [`resolve`] compares the two.
 //!
 //! All of it is pure. Distances are f64 while they are measured; what comes
 //! out is integers (thousandths, mm), and nothing here is stored.
@@ -34,6 +35,13 @@ pub struct Knobs {
     /// How long a knocked weapon's arm gives, thousandths of a ms (read
     /// by the browser only).
     pub give_ms: i64,
+    /// What a thrust brings against a weapon, thousandths of its blow
+    /// (a pointed weapon travelling along its own axis at the meeting,
+    /// within `strike.thrust_cos`: its force goes down its length).
+    pub thrust_pm: i64,
+    /// `strike.thrust_cos`: how near its own axis a blade must travel to
+    /// thrust.
+    pub thrust_cos: i64,
     /// `strike.charge_gain`: a swinging weapon's charge scales it exactly
     /// as a strike's charge scales a strike.
     pub charge_gain: i64,
@@ -49,6 +57,8 @@ impl Knobs {
             tip_pm: get("clash.tip_pm")?,
             even_pm: get("clash.even_pm")?,
             give_ms: get("clash.give_ms")?,
+            thrust_pm: get("clash.thrust_pm")?,
+            thrust_cos: get("strike.thrust_cos")?,
             charge_gain: get("strike.charge_gain")?,
         })
     }
@@ -75,13 +85,16 @@ pub enum State<'a> {
 /// before the weapon; `sample_pm`, the meeting's place in the path's time,
 /// per mille (truncated); `along_pm`, where along the struck weapon, 0 its
 /// base and 1000 its tip; `dir`, the attacker's travel there, a unit
-/// vector × 1000 (0 when it did not move).
+/// vector × 1000 (0 when it did not move); `axis_cos_pm`, how nearly that
+/// travel runs along the attacker's own blade (|cos| × 1000: 1000 a pure
+/// thrust, 0 a pure cut or no travel).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meeting {
     pub instant: usize,
     pub sample_pm: i32,
     pub along_pm: i32,
     pub dir: [i32; 3],
+    pub axis_cos_pm: i32,
 }
 
 /// A clash a strike resolved, as the `clash` frame tells its sender: who
@@ -282,6 +295,15 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
             } else {
                 [0; 3]
             };
+            let axis = sub(tip, base);
+            let alen = dot(axis, axis).sqrt();
+            let axis_cos_pm = if len > 0.0 && alen > 0.0 {
+                (dot(d, axis).abs() / (len * alen) * 1000.0)
+                    .round()
+                    .min(1000.0) as i32
+            } else {
+                0
+            };
             // the first carving instant of this interval at or after f
             let j = (f * coarse as f64 - 1e-9).ceil().max(0.0) as usize;
             let sample_pm = ((k as f64 + f) * 1000.0 / intervals as f64) as i32;
@@ -290,6 +312,7 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
                 sample_pm: sample_pm.clamp(0, 1000),
                 along_pm: (u * 1000.0).round().clamp(0.0, 1000.0) as i32,
                 dir,
+                axis_cos_pm,
             });
         }
         before += coarse;
@@ -324,6 +347,19 @@ pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs:
     (own * lever / 1000).clamp(0, i128::from(i64::MAX)) as i64
 }
 
+/// What a blow of `momentum` (thousandths) brings to a clash at meeting
+/// `m`: a pointed weapon (`pointed`) thrusting there (travelling within
+/// `thrust_cos` of its own axis) brings `thrust_pm` thousandths of it,
+/// anything else all of it.
+pub fn blow(momentum: i64, pointed: bool, m: &Meeting, knobs: &Knobs) -> i64 {
+    if pointed && i64::from(m.axis_cos_pm) >= knobs.thrust_cos {
+        (i128::from(momentum) * i128::from(knobs.thrust_pm) / 1000)
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    } else {
+        momentum
+    }
+}
+
 /// The clash sum: within `even_pm` thousandths of the larger the two are
 /// even and both stop; otherwise the larger wins. An attacker that wins
 /// goes through with the defender's share taken off (`left_pm` of its
@@ -352,6 +388,8 @@ mod tests {
         tip_pm: 500,
         even_pm: 150,
         give_ms: 250_000,
+        thrust_pm: 3500,
+        thrust_cos: 820,
         charge_gain: 1500,
     };
 
@@ -534,5 +572,31 @@ mod tests {
         // meeting (9 samples, 75 mm apart: 8 instants per interval; met at
         // the start of interval 4, instant 32)
         assert_eq!(m.instant, 32);
+    }
+
+    /// A pointed blade travelling along its own axis at the meeting (a
+    /// thrust) brings `thrust_pm` of its blow; a cut, or a blade with no
+    /// point, brings all of it and no more.
+    #[test]
+    fn a_thrust_brings_more_against_a_weapon() {
+        // a blade standing along y, driven along y into the sword (along
+        // x at y 0): a pure thrust
+        let thrust: Vec<Sample> = (0..9)
+            .map(|i| {
+                let y = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [450.0, y - 900.0, 0.0],
+                    tip: [450.0, y, 0.0],
+                }
+            })
+            .collect();
+        let m = meeting(&thrust, &BLADE, &sword()).expect("met");
+        assert_eq!(m.axis_cos_pm, 1000);
+        assert_eq!(blow(80_000, true, &m, &KNOBS), 280_000);
+        assert_eq!(blow(80_000, false, &m, &KNOBS), 80_000);
+        // swept across: a cut
+        let cut = meeting(&sweep(450.0, 300.0, -300.0, 9), &BLADE, &sword()).expect("met");
+        assert_eq!(cut.axis_cos_pm, 0);
+        assert_eq!(blow(80_000, true, &cut, &KNOBS), 80_000);
     }
 }

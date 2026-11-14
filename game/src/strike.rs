@@ -1700,7 +1700,10 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     None => State::Carried,
                 };
                 let brought = clash::brings(state, &light, hands, m.along_pm, &ck);
-                let result = clash::resolve(blow.max(0), brought, &ck);
+                // (a thrust brings more against a weapon: `clash.thrust_pm`)
+                let pointed = weapon.zones.iter().any(|z| z.pointed);
+                let blow = clash::blow(blow.max(0), pointed, &m, &ck);
+                let result = clash::resolve(blow, brought, &ck);
                 let left_pm = match result {
                     clash::Outcome::Through { left_pm } => Some(left_pm),
                     _ => None,
@@ -15781,13 +15784,11 @@ mod apply_tests {
     /// the mace's swing is (a `clashes` row), and the clone's own strike
     /// for that swing is refused `clashed`.
     ///
-    /// Ignored: it cannot hold with the plan's numbers. The charged light
-    /// thrust brings 80 × 2.5 = 200 (the heavy, 90 × 2.5 = 225); the mace's
-    /// uncharged heavy (785) at the middle of its head (leverage about
-    /// 0.56) brings about 443, at its very tip still 392. Reported for the
-    /// controller's ruling (task 2 report).
+    /// The charged light thrust brings 80 × 2.5 = 200, and as a thrust
+    /// `clash.thrust_pm` (3.5×) of that, 700; the mace's uncharged heavy
+    /// (785) at the middle of its head (leverage about 0.56) brings about
+    /// 443.
     #[test]
-    #[ignore = "the brief's spear-against-mace example loses with the plan's numbers; see the task 2 report"]
     fn a_spear_thrust_stops_a_mace_swing() {
         spear_into_a_mace_swing("light", 1000, "heavy");
     }
@@ -16339,5 +16340,224 @@ mod apply_tests {
             );
         }
         println!("{met} of {} lines meet the carried sword", lines.len());
+    }
+
+    /// The recorded line of case `name` in `clash-lines.json`
+    /// (`record-clash-lines.mjs`: the player's strike as the browser
+    /// builds it, both bodies standing still).
+    fn clash_line(name: &str) -> Request {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/clash-lines.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let case = &text[text.find(&format!("\"{name}\": {{")).expect(name)..];
+        let from = case.find("\"line\": \"").unwrap() + "\"line\": \"".len();
+        let line = &case[from..from + case[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+            panic!("{name}")
+        };
+        *req
+    }
+
+    /// The owner's examples (spec section 8, 3B-1), with the recorded
+    /// lines and the default knobs: the clash each one comes to.
+    fn owner_example(name: &str, clone_weapon: &str) -> (Db<Arena>, Struck) {
+        let req = clash_line(name);
+        assert_eq!(req.speed_mm_s, 0, "{name}: recorded standing still");
+        let db = clash_arena(&req, clone_weapon, 1);
+        let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{name}: {e}"));
+        (db, s)
+    }
+
+    /// A charged spear thrust into a mace's heavy swing is not stopped and
+    /// stops the mace: the thrust goes on, the mace's swing gets its
+    /// `clashes` row.
+    #[test]
+    fn owner_example_a_charged_spear_thrust_stops_a_mace_swing() {
+        let (db, s) = owner_example("spear-charged-into-mace-heavy", "mace");
+        let c = s.clash.expect("met the mace");
+        assert!(matches!(c.outcome, clash::Outcome::Through { .. }), "{c:?}");
+        assert!(clash_row(&db, CLONE).is_some());
+        assert_eq!(clash_row(&db, PLAYER), None);
+    }
+
+    /// A dagger's light (a stab) into a mace's heavy swing is stopped.
+    #[test]
+    fn owner_example_a_dagger_into_a_mace_swing_is_stopped() {
+        let (db, s) = owner_example("dagger-into-mace-heavy", "mace");
+        let c = s.clash.expect("met the mace");
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert_eq!(s.stopped_pm, c.at_pm);
+        assert_eq!((s.removed, s.crushed), (0, 0));
+        assert_eq!(clash_row(&db, CLONE), None);
+        assert!(clash_row(&db, PLAYER).is_some());
+    }
+
+    /// A sword's light into a carried sword goes through, weakened.
+    #[test]
+    fn owner_example_a_sword_light_goes_through_a_carried_sword_weakened() {
+        let (db, s) = owner_example("sword-light-into-carried-sword", "broadsword");
+        let c = s.clash.expect("met the sword");
+        let clash::Outcome::Through { left_pm } = c.outcome else {
+            panic!("{c:?}")
+        };
+        assert!((500..1000).contains(&left_pm), "{c:?}");
+        assert_eq!(clash_row(&db, CLONE), None);
+    }
+
+    /// Two equal sword lights meeting stop both.
+    #[test]
+    fn owner_example_two_equal_sword_lights_stop_both() {
+        let (db, s) = owner_example("sword-light-into-sword-light", "broadsword");
+        let c = s.clash.expect("met the sword");
+        assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
+        assert_eq!((s.removed, s.crushed), (0, 0));
+        assert!(clash_row(&db, CLONE).is_some());
+        assert!(clash_row(&db, PLAYER).is_some());
+    }
+
+    /// The arena for a recorded clash line (`record-clash-lines.mjs`): the
+    /// player holds the line's weapon (its default grip), the clone holds
+    /// `clone_weapon` in its right hand, in `clone_grip` hands.
+    fn clash_arena(req: &Request, clone_weapon: &str, clone_grip: u8) -> Db<Arena> {
+        let db = arena();
+        if req.weapon != "broadsword" {
+            holding(&db, &req.weapon);
+        }
+        let item = match clone_weapon {
+            "broadsword" => 2,
+            "mace" => 3,
+            "morning-star" => 4,
+            "spear" => 5,
+            "dagger" => 6,
+            other => panic!("{other}"),
+        };
+        if item != 2 {
+            clone_holding(&db, Some(item));
+        }
+        if clone_grip == 2 && item != 5 {
+            db.write(|tx| bodies::set_grip(tx, CLONE, item, 2, bodies::RIGHT))
+                .unwrap();
+        }
+        if item == 5 {
+            holding_item_in(&db, CLONE, 5, bodies::RIGHT);
+            db.write(|tx| bodies::set_grip(tx, CLONE, 5, 2, bodies::RIGHT))
+                .unwrap();
+        }
+        db
+    }
+
+    /// What a recorded clash line meets and brings at a fresh arena: the
+    /// attacker's starting momentum, the meeting's place along the clone's
+    /// weapon, what the blow and that weapon bring there, and the strike's
+    /// clash.
+    #[allow(clippy::type_complexity)]
+    fn clash_figures(
+        db: &Db<Arena>,
+        req: &Request,
+    ) -> (i64, Option<(i32, i64, i64)>, Option<Clash>) {
+        let (a, d) = db
+            .write(|tx| {
+                let r = tx.read();
+                let w = r.weapons.get(&req.weapon)?.unwrap();
+                let weapon = match held_item(&r, PLAYER, &req.weapon)? {
+                    Some(item) if !crate::rack::is_worn(&w) => {
+                        let grip = bodies::grip_of(tx, PLAYER, item)?;
+                        let default = bodies::default_grip(Some(&w));
+                        let shape = crate::arms::grip_shape(&req.weapon, grip, default);
+                        r.weapons.get(&shape)?.unwrap_or(w)
+                    }
+                    _ => w,
+                };
+                let attack = r
+                    .attacks
+                    .get(&(req.weapon.clone(), req.attack.clone()))?
+                    .unwrap();
+                let a = start_momentum(
+                    &weapon,
+                    &attack,
+                    req.speed_mm_s,
+                    1000,
+                    req.charge_pm.clamp(0, 1000),
+                    &knobs_in(&r)?,
+                );
+                let posed: Vec<(BodyId, Pose)> = req
+                    .targets
+                    .iter()
+                    .filter_map(|t| match &t.at {
+                        Placement::Posed(p) => Some((t.body, p.clamped())),
+                        Placement::Rigid(_) => None,
+                    })
+                    .collect();
+                let met = first_weapon_met(tx, req, &posed, &weapon)?;
+                let d = match met {
+                    None => None,
+                    Some((body, holding, hands, m)) => {
+                        let ck = clash::Knobs::read(&r)?;
+                        let row = |n: &str| r.attacks.get(&(holding.name.clone(), n.to_string()));
+                        let light = row("light")?.unwrap();
+                        let swing = match req.weapons.iter().find(|(b, _)| *b == body) {
+                            Some((_, WeaponState::Swinging { attack, charge_pm })) => {
+                                row(attack)?.map(|a| (a, *charge_pm))
+                            }
+                            _ => None,
+                        };
+                        let state = match &swing {
+                            Some((attack, charge_pm)) => clash::State::Swinging {
+                                attack,
+                                charge_pm: *charge_pm,
+                            },
+                            None => clash::State::Carried,
+                        };
+                        let pointed = weapon.zones.iter().any(|z| z.pointed);
+                        Some((
+                            m.along_pm,
+                            clash::blow(a, pointed, &m, &ck),
+                            clash::brings(state, &light, hands, m.along_pm, &ck),
+                        ))
+                    }
+                };
+                Ok((a, d))
+            })
+            .unwrap();
+        let s = apply(db, req, T0, 1000).unwrap_or_else(|e| panic!("{e}"));
+        (a, d, s.clash)
+    }
+
+    /// A calibration aid, not a check: each line of the file named by
+    /// `CLASH_LINES` (`name<TAB>clone weapon<TAB>clone grip<TAB>strike
+    /// line`), at a fresh arena with the knobs `CLASH_SET` names
+    /// (`key=value,...`): what the blow brings, where it meets the clone's
+    /// weapon, what that brings, and the clash (`cargo test -p duel
+    /// measure_clash_lines -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn measure_clash_lines() {
+        let Ok(file) = std::env::var("CLASH_LINES") else {
+            return;
+        };
+        let set = std::env::var("CLASH_SET").unwrap_or_default();
+        let text = std::fs::read_to_string(file).unwrap();
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            let f: Vec<&str> = l.splitn(4, '\t').collect();
+            let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(f[3]).unwrap() else {
+                panic!("{}", f[0])
+            };
+            let db = clash_arena(&req, f[1], f[2].parse().unwrap());
+            for kv in set.split(',').filter(|kv| !kv.is_empty()) {
+                let (k, v) = kv.split_once('=').unwrap();
+                tuning::set(&db, k, v.parse().unwrap()).unwrap();
+            }
+            let (a, d, c) = clash_figures(&db, &req);
+            println!(
+                "{}\ta {}\tmeets {:?}\tclash {}",
+                f[0],
+                a / 1000,
+                d.map(|(along, a, d)| (along, a / 1000, d / 1000)),
+                c.map_or("-".to_string(), |c| format!(
+                    "{:?} at {} left {}",
+                    c.outcome, c.at_pm, c.left_pm
+                )),
+            );
+        }
     }
 }

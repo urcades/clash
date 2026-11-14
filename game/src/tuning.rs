@@ -145,13 +145,16 @@ pub const KNOBS: &[Knob] = &[
     // weapons clash: what a merely carried weapon brings (thousandths of
     // its light attack's base momentum), what two hands on it multiply
     // that by, the share it keeps at its tip (falling linearly from its
-    // base), how near even (thousandths of the larger) both stop, and
+    // base), how near even (thousandths of the larger) both stop, what a
+    // pointed weapon's thrust brings against a weapon (thousandths of its
+    // blow), and
     // (read by the browser only) how long a knocked weapon's arm gives and
     // how far its weapon's tip is pushed at most (mm)
     knob("clash.carried_pm", 150, 0, 1000),
     knob("clash.two_hands_pm", 1300, 1000, 3000),
     knob("clash.tip_pm", 500, 0, 1000),
-    knob("clash.even_pm", 150, 0, 1000),
+    knob("clash.even_pm", 250, 0, 1000),
+    knob("clash.thrust_pm", 3500, 1000, 10000),
     knob("clash.give_ms", 250000, 0, 2000000),
     knob("clash.give_mm", 300, 0, 1000),
 ];
@@ -245,7 +248,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 81);
+        assert_eq!(KNOBS.len(), 82);
     }
 
     #[test]
@@ -254,7 +257,9 @@ mod tests {
             ("clash.carried_pm", 150, 0, 1000),
             ("clash.two_hands_pm", 1300, 1000, 3000),
             ("clash.tip_pm", 500, 0, 1000),
-            ("clash.even_pm", 150, 0, 1000),
+            // calibrated against the owner's examples (stage 3B-1 Task 5)
+            ("clash.even_pm", 250, 0, 1000),
+            ("clash.thrust_pm", 3500, 1000, 10000),
             // thousandths of a ms, as strike.hit_pause_ms (ruling R1): 250 ms
             ("clash.give_ms", 250000, 0, 2000000),
             // mm, as cam.down_forward: the browser reads 0.3 m
@@ -291,7 +296,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 81);
+        assert_eq!(effective(&db).unwrap().len(), 82);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -310,7 +315,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 81);
+        assert_eq!(all.len(), 82);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
