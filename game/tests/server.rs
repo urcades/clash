@@ -1061,6 +1061,12 @@ fn forearm_line(db: &Db<Arena>, charge_pm: i32, targets: &str) -> String {
 /// rest at (0, 0, −1500)), across its row nearest body height `y_mm`,
 /// charged `charge_pm`, naming `targets`.
 fn row_line(db: &Db<Arena>, part: PartIx, y_mm: i32, charge_pm: i32, targets: &str) -> String {
+    let head = format!("strike 1 broadsword heavy sweep 0 {charge_pm} 400");
+    row_line_as(db, &head, part, y_mm, targets)
+}
+
+/// [`row_line`] with the line's words before the samples given whole.
+fn row_line_as(db: &Db<Arena>, head: &str, part: PartIx, y_mm: i32, targets: &str) -> String {
     let pose = Pose::rest([0, 0, -1500], 0);
     let placed = db.read(|r| pose::place(r, bodies::CLONE, &pose)).unwrap();
     let mine: Vec<_> = placed.iter().filter(|p| p.key.part == part).collect();
@@ -1078,7 +1084,7 @@ fn row_line(db: &Db<Arena>, part: PartIx, y_mm: i32, charge_pm: i32, targets: &s
     let hi = |i: usize| row.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max) as i64;
     let y = row[0][1] as i64;
     let n = 33;
-    let mut words: Vec<String> = format!("strike 1 broadsword heavy sweep 0 {charge_pm} 400")
+    let mut words: Vec<String> = head
         .split(' ')
         .map(str::to_string)
         .collect();
@@ -1185,6 +1191,37 @@ fn strike_round_trip() {
         "{other:?}"
     );
     assert!(b.quiet());
+}
+
+/// With its sword put away the player holds nothing, and a bare light
+/// jab through the clone's forearm is struck.
+#[test]
+fn an_unarmed_player_punches() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    db.write(|tx| {
+        tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
+        tx.holds.remove(&(bodies::PLAYER, bodies::RIGHT)).map(|_| ())
+    })
+    .unwrap();
+    let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
+    let line = row_line_as(
+        &db,
+        "strike 1 fist light jab 0 0 220",
+        LOWER_LEFT_ARM,
+        mid,
+        &clone_target(),
+    );
+    a.send(&line);
+    let got = frames_until(&mut a, |f| {
+        matches!(f, Frame::Text(t) if t.starts_with("struck\n") || t.starts_with("error\n"))
+    });
+    assert!(
+        matches!(got.last(), Some(Frame::Text(t)) if t.starts_with("struck\n")),
+        "{got:?}"
+    );
 }
 
 /// A strike that cuts the forearm off: the striker gets the clone's

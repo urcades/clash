@@ -2441,7 +2441,7 @@ fn release(
 /// Why `body` (holding an item of `weapon`) cannot strike with it, as
 /// committed in `r`: it is dead, or unconscious, or a hand it needs cannot
 /// grasp. A held weapon needs every hand that holds it; a worn one (the
-/// gloves) needs at least one.
+/// gloves) needs at least one, and so does the bare fist.
 fn cannot_strike(
     r: &ArenaRead<'_>,
     body: BodyId,
@@ -2455,6 +2455,11 @@ fn cannot_strike(
     }
     if !has(caps::CONSCIOUS) {
         return Ok(Some(format!("body {body} is unconscious")));
+    }
+    if name == crate::arms::BARE {
+        // the bare fist is held by no hand: either hand that grasps makes one
+        let able = has(caps::GRASP_LEFT) || has(caps::GRASP_RIGHT);
+        return Ok((!able).then(|| format!("body {body} cannot grasp {name}")));
     }
     let mut grasps = Vec::new();
     for (hand, grasp) in [
@@ -2477,8 +2482,17 @@ fn cannot_strike(
 }
 
 /// Does `body` hold (in either hand) an item of `weapon`, as committed in
-/// `r`.
+/// `r`. The bare fist ([`crate::arms::BARE`]) is held exactly when `body`
+/// holds nothing.
 fn holds_weapon(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool> {
+    if weapon == crate::arms::BARE {
+        for hand in [bodies::LEFT, bodies::RIGHT] {
+            if r.holds.get(&(body, hand))?.is_some() {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
     for hand in [bodies::LEFT, bodies::RIGHT] {
         let Some(item) = r.holds.get(&(body, hand))? else {
             continue;
@@ -8495,6 +8509,239 @@ mod apply_tests {
         apply(&db, &req, T0 + 10_000, 1000).unwrap();
     }
 
+    /// The player puts its sword on the rack and holds nothing.
+    fn unarmed(db: &Db<Arena>) {
+        db.write(|tx| bodies::move_item(tx, 1, Place::Rack(0)))
+            .unwrap();
+        bodies::each_item_in_one_place(db);
+        assert!(
+            holds_rows(db).iter().all(|((body, _), _)| *body != PLAYER),
+            "{:?}",
+            holds_rows(db)
+        );
+    }
+
+    /// A light bare jab on the clone's upper arm.
+    fn bare_jab(db: &Db<Arena>) -> Request {
+        let (_, path) = row_sweep(db, &clone_pose(), UPPER_LEFT_ARM, upper_arm_mid());
+        Request {
+            weapon: arms::BARE.into(),
+            attack: "light".into(),
+            variant: "jab".into(),
+            ..light(path)
+        }
+    }
+
+    /// A body that holds nothing punches with its bare fist.
+    #[test]
+    fn an_unarmed_body_punches() {
+        let db = arena();
+        unarmed(&db);
+        apply(&db, &bare_jab(&db), T0, 1000).unwrap();
+        let rows = strikes(&db);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].weapon, "fist");
+        assert_eq!(rows[0].attacker, PLAYER);
+    }
+
+    /// Holding anything, there is no bare fist to strike with.
+    #[test]
+    fn a_body_holding_a_weapon_has_no_bare_fist() {
+        let db = arena();
+        let req = bare_jab(&db);
+        let before = state(&db);
+        assert_eq!(apply(&db, &req, T0, 1000).unwrap_err(), "not holding fist");
+        assert_eq!(state(&db), before);
+    }
+
+    /// Both hands out of play: no fist to make.
+    #[test]
+    fn a_body_with_no_grasp_cannot_punch() {
+        let db = arena();
+        unarmed(&db);
+        db.write(|tx| {
+            tx.signal.upsert((PLAYER, LEFT_HAND), false)?;
+            tx.signal.upsert((PLAYER, RIGHT_HAND), false)
+        })
+        .unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, PLAYER).unwrap();
+            assert!(!holds(held, caps::GRASP_LEFT), "{held:b}");
+            assert!(!holds(held, caps::GRASP_RIGHT), "{held:b}");
+            assert!(holds(held, caps::CONSCIOUS), "{held:b}");
+        });
+        let req = bare_jab(&db);
+        let before = state(&db);
+        assert_eq!(
+            apply(&db, &req, T0, 1000).unwrap_err(),
+            "body 1 cannot grasp fist"
+        );
+        assert_eq!(state(&db), before);
+    }
+
+    /// One grasping hand is enough for a bare punch.
+    #[test]
+    fn one_hand_is_enough_to_punch() {
+        let db = arena();
+        unarmed(&db);
+        db.write(|tx| tx.signal.upsert((PLAYER, RIGHT_HAND), false))
+            .unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, PLAYER).unwrap();
+            assert!(holds(held, caps::GRASP_LEFT), "{held:b}");
+            assert!(!holds(held, caps::GRASP_RIGHT), "{held:b}");
+        });
+        apply(&db, &bare_jab(&db), T0, 1000).unwrap();
+    }
+
+    /// An uncharged bare blow, standing still, at the middle of the fist:
+    /// `part` is the clone's left forearm, left upper arm, left thigh or
+    /// head.
+    fn bare_blow(db: &Db<Arena>, part: PartIx, weapon: &str, attack: &str) -> Request {
+        const DOWN: V3 = [0.0, -1.0, 0.0];
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        const ACROSS: V3 = [1.0, 0.0, 0.0];
+        if part == HEAD {
+            return head_blow(db, weapon, attack, 0, HeadSide::Front);
+        }
+        let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+        let (site, axis, travel) = if part == LEFT_LEG {
+            let mut thigh: Vec<i16> = placed
+                .iter()
+                .filter(|p| {
+                    p.key.part == LEFT_LEG && crate::breaks::segment_of(LEFT_LEG, p.key.y) == 0
+                })
+                .map(|p| p.key.y)
+                .collect();
+            thigh.sort_unstable();
+            thigh.dedup();
+            let row = thigh[thigh.len() / 2];
+            (row_centre(&placed, LEFT_LEG, Some(row)).1, ACROSS, FORE)
+        } else {
+            (row_centre(&placed, part, None).1, FORE, DOWN)
+        };
+        swing_at(
+            db,
+            &spread_pose(),
+            part,
+            site,
+            weapon,
+            45.0,
+            axis,
+            travel,
+            attack,
+            0,
+        )
+    }
+
+    const BARE_PARTS: [PartIx; 4] = [LOWER_LEFT_ARM, UPPER_LEFT_ARM, LEFT_LEG, HEAD];
+
+    /// What a bare blow did, and why it fails the bruise rule (if it
+    /// does): `heavy` must bruise; neither may break, free or sever.
+    fn bare_verdict(h: &Hit, part: PartIx, heavy: bool) -> Result<String, String> {
+        let m = format!(
+            "momentum {} bruise {} breaks {:?} pieces {} crushed {} removed {}",
+            h.s.momentum,
+            h.bruise(part),
+            h.breaks
+                .iter()
+                .map(|(k, b)| (k.1, k.2, b.level))
+                .collect::<Vec<_>>(),
+            h.pieces.len(),
+            h.crushed(None, None),
+            h.s.removed
+        );
+        let mut fails = Vec::new();
+        if heavy && h.bruise(part) < 1 {
+            fails.push("no bruise");
+        }
+        if !h.breaks.is_empty() {
+            fails.push("broke");
+        }
+        if !h.pieces.is_empty() {
+            fails.push("freed");
+        }
+        if h.wounds.iter().any(|w| w.severed) {
+            fails.push("severed");
+        }
+        verdict(m, fails)
+    }
+
+    /// A bare click bruises and never breaks: at every roll an uncharged
+    /// heavy punch, standing, bruises the forearm, upper arm, thigh and
+    /// head and breaks nothing; a light one breaks nothing either.
+    #[test]
+    fn a_bare_click_bruises_and_breaks_nothing() {
+        let mut fails = Vec::new();
+        for roll in [850, 1000, 1150] {
+            for part in BARE_PARTS {
+                for attack in ["heavy", "light"] {
+                    let h = hit(arms::BARE, roll, &|db: &Db<Arena>| {
+                        bare_blow(db, part, arms::BARE, attack)
+                    });
+                    if let Err(e) = bare_verdict(&h, part, attack == "heavy") {
+                        fails.push(format!("{attack} part {part} @{roll}: {e}"));
+                    }
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    }
+
+    /// The same blow lands softer bare-fisted than in the gloves.
+    #[test]
+    fn a_bare_fist_is_weaker_than_a_glove() {
+        for attack in ["light", "heavy"] {
+            let bare = hit(arms::BARE, 1000, &|db: &Db<Arena>| {
+                bare_blow(db, UPPER_LEFT_ARM, arms::BARE, attack)
+            });
+            let gloved = hit("gloves", 1000, &|db: &Db<Arena>| Request {
+                weapon: "gloves".into(),
+                ..bare_blow(db, UPPER_LEFT_ARM, arms::BARE, attack)
+            });
+            assert!(
+                bare.s.momentum < gloved.s.momentum,
+                "{attack}: bare {} gloves {}",
+                bare.s.momentum,
+                gloved.s.momentum
+            );
+        }
+    }
+
+    /// Scan of the fist's heavy base momentum: for each value, the
+    /// weakest bruise and whether anything broke over the bruise test's
+    /// rolls and parts. `cargo test -p duel bare_heavy_scan -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn bare_heavy_scan() {
+        for base in (20..=200).step_by(5) {
+            let mut line = Vec::new();
+            for roll in [850, 1000, 1150] {
+                for part in BARE_PARTS {
+                    let db = arena();
+                    db.write(|tx| {
+                        tx.attacks
+                            .update(&(arms::BARE.into(), "heavy".into()), |a| {
+                                a.base_momentum = base
+                            })?;
+                        Ok(())
+                    })
+                    .unwrap();
+                    let h = hit_on(db, arms::BARE, roll, &|db: &Db<Arena>| {
+                        bare_blow(db, part, arms::BARE, "heavy")
+                    });
+                    let mark = match bare_verdict(&h, part, true) {
+                        Ok(_) => "ok".to_string(),
+                        Err(e) => e,
+                    };
+                    line.push(format!("p{part}@{roll}: {mark}"));
+                }
+            }
+            println!("base {base}:\n  {}", line.join("\n  "));
+        }
+    }
+
     /// A blunt blow through `apply` stores what it did in the rows: skin it
     /// bruised keeps its state with the bruise level (1..=3) as its mark,
     /// and every voxel it crushed has a dent direction (1..=26). The reply
@@ -9674,8 +9921,17 @@ mod apply_tests {
     }
 
     fn hit(weapon: &str, roll: i32, req: &dyn Fn(&Db<Arena>) -> Request) -> Hit {
-        let db = arena();
-        holding(&db, weapon);
+        hit_on(arena(), weapon, roll, req)
+    }
+
+    /// [`hit`] on `db`; the bare fist ([`arms::BARE`]) is struck with
+    /// nothing held.
+    fn hit_on(db: Db<Arena>, weapon: &str, roll: i32, req: &dyn Fn(&Db<Arena>) -> Request) -> Hit {
+        if weapon == arms::BARE {
+            unarmed(&db);
+        } else {
+            holding(&db, weapon);
+        }
         let req = req(&db);
         let pose = match &req.targets[0].at {
             Placement::Posed(p) => *p,

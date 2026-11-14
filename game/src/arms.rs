@@ -39,6 +39,11 @@ const MATERIALS: [(Tissue, Material); 12] = [
     (Tissue::EyeRight, material(25, 45, 20, 60, 100)),
 ];
 
+/// The bare fist: the weapon a body strikes with when it holds nothing.
+/// It is a weapon row and two attack rows, never an item: it is never on
+/// the rack, in `items` or in `holds`.
+pub const BARE: &str = "fist";
+
 /// (base_momentum, windup_ms, active_ms, recover_ms).
 const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: i32) -> Attack {
     Attack {
@@ -51,7 +56,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 12] = [
+const ATTACKS: [(&str, &str, Attack); 14] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(80, 120, 110, 180)),
@@ -64,6 +69,10 @@ const ATTACKS: [(&str, &str, Attack); 12] = [
     ("morning-star", "heavy", attack(780, 580, 230, 660)),
     ("gloves", "light", attack(100, 100, 120, 160)),
     ("gloves", "heavy", attack(230, 220, 140, 260)),
+    // the bare heavy bruises (from 95) and breaks nothing (to 150) at every
+    // roll, uncharged and standing; 120 sits in the middle (`bare_heavy_scan`)
+    (BARE, "light", attack(60, 100, 120, 160)),
+    (BARE, "heavy", attack(120, 220, 140, 260)),
 ];
 
 /// A plain zone: not pointed, not soft, no spikes.
@@ -87,10 +96,10 @@ const fn zone(
     }
 }
 
-/// The six weapons. The broadsword is one plain edged zone, exactly the
+/// The seven weapons, the bare fist among them. The broadsword is one plain edged zone, exactly the
 /// single-contact sword of before; the others' numbers are starting
 /// points.
-fn weapons() -> [(&'static str, Weapon); 6] {
+fn weapons() -> [(&'static str, Weapon); 7] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -176,6 +185,21 @@ fn weapons() -> [(&'static str, Weapon); 6] {
                 vec![Zone {
                     soft: true,
                     ..zone(0, 110, Blunt, 42, 300)
+                }],
+            ),
+        ),
+        (
+            // a bare hand, smaller and softer than a gloved one; never an
+            // item, so never on the rack
+            BARE,
+            weapon(
+                0,
+                90,
+                1,
+                150,
+                vec![Zone {
+                    soft: true,
+                    ..zone(0, 90, Blunt, 38, 300)
                 }],
             ),
         ),
@@ -358,6 +382,13 @@ mod tests {
         assert_eq!(blade, &Json::Int(900));
         let heavy = member(member(&json, "attacks"), "broadsword/heavy");
         assert_eq!(member(heavy, "base_momentum"), &Json::Int(500));
+        // the bare fist, which is never an item, is a weapon the client reads
+        let fist = member(member(&json, "weapons"), "fist");
+        assert_eq!(member(fist, "length_mm"), &Json::Int(90));
+        assert!(matches!(
+            member(member(&json, "attacks"), "fist/light"),
+            Json::Obj(_)
+        ));
         // the zones, and the first zone's fields at the top for old readers
         let mace = member(member(&json, "weapons"), "mace");
         assert_eq!(member(mace, "length_mm"), &Json::Int(700));
@@ -389,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_gives_six_weapons_with_zones() {
+    fn seed_gives_seven_weapons_with_zones() {
         let db = memory();
         seed(&db).unwrap();
         db.read(|r| {
@@ -400,6 +431,7 @@ mod tests {
                 [
                     "broadsword",
                     "dagger",
+                    "fist",
                     "gloves",
                     "mace",
                     "morning-star",
@@ -447,6 +479,18 @@ mod tests {
             let gloves = get("gloves");
             assert_eq!(gloves.length_mm, 110);
             assert!(gloves.zones[0].soft && gloves.zones[0].contact == Contact::Blunt);
+            let fist = get(BARE);
+            assert_eq!(
+                (fist.grip_mm, fist.length_mm, fist.hands, fist.speed_pm),
+                (0, 90, 1, 150)
+            );
+            assert_eq!(
+                fist.zones,
+                vec![Zone {
+                    soft: true,
+                    ..zone(0, 90, Contact::Blunt, 38, 300)
+                }]
+            );
         });
     }
 
@@ -520,6 +564,6 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 33);
+        assert_eq!(FORMAT_VERSION, 34);
     }
 }
