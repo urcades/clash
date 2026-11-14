@@ -1084,10 +1084,7 @@ fn row_line_as(db: &Db<Arena>, head: &str, part: PartIx, y_mm: i32, targets: &st
     let hi = |i: usize| row.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max) as i64;
     let y = row[0][1] as i64;
     let n = 33;
-    let mut words: Vec<String> = head
-        .split(' ')
-        .map(str::to_string)
-        .collect();
+    let mut words: Vec<String> = head.split(' ').map(str::to_string).collect();
     words.push(n.to_string());
     for i in 0..n {
         let z = hi(2) + 40 + (lo(2) - hi(2) - 80) * i / (n - 1);
@@ -1203,7 +1200,9 @@ fn an_unarmed_player_punches() {
     initial(&mut a);
     db.write(|tx| {
         tx.items.update(&1, |i| i.at = schema::Place::Rack(0))?;
-        tx.holds.remove(&(bodies::PLAYER, bodies::RIGHT)).map(|_| ())
+        tx.holds
+            .remove(&(bodies::PLAYER, bodies::RIGHT))
+            .map(|_| ())
     })
     .unwrap();
     let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
@@ -1215,9 +1214,10 @@ fn an_unarmed_player_punches() {
         &clone_target(),
     );
     a.send(&line);
-    let got = frames_until(&mut a, |f| {
-        matches!(f, Frame::Text(t) if t.starts_with("struck\n") || t.starts_with("error\n"))
-    });
+    let got = frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("struck\n") || t.starts_with("error\n")),
+    );
     assert!(
         matches!(got.last(), Some(Frame::Text(t)) if t.starts_with("struck\n")),
         "{got:?}"

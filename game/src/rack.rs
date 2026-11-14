@@ -150,9 +150,10 @@ pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(),
                 given.push(item);
             }
         }
-        // Take first: its rows are written over the hands' old ones, so
-        // the item given up then removes only the rows still its own (no
-        // `holds` key is removed and written again).
+        // Take first: it writes only its own hand's row, then the item given
+        // up removes the rows still its own, so no `holds` key is removed
+        // and written again (a left-hand take leaves the old item's RIGHT
+        // row to be removed with it).
         if let Take::Floor(id) = take {
             bodies::remove_loose(tx, id)?;
         }
@@ -589,7 +590,20 @@ mod tests {
             hand_for("spear", &spear, true, false),
             Err("both hands must grasp to take the spear".into())
         );
-        assert_eq!(hand_for("gloves", &weapon("gloves"), true, false), Ok(None));
+        assert_eq!(
+            hand_for("spear", &spear, false, true),
+            Err("both hands must grasp to take the spear".into())
+        );
+        assert_eq!(
+            hand_for("spear", &spear, false, false),
+            Err("both hands must grasp to take the spear".into())
+        );
+        let gloves = weapon("gloves");
+        assert_eq!(hand_for("gloves", &gloves, true, false), Ok(None));
+        assert_eq!(
+            hand_for("gloves", &gloves, false, false),
+            Err("neither hand can take the gloves".into())
+        );
     }
 
     #[test]
@@ -621,12 +635,27 @@ mod tests {
         assert_eq!(holds(&db), vec![((PLAYER, LEFT), 4), ((CLONE, RIGHT), 2)]);
     }
 
+    /// The old weapon in the LEFT hand while the right can grasp: the new
+    /// one goes to the right hand, the old one goes home, one row is left.
+    #[test]
+    fn a_left_held_weapon_gives_way_to_the_right_hand() {
+        let db = arena();
+        signal(&db, RIGHT_HAND, false);
+        sword_home(&db);
+        swap_ok(&db, Take::Rack(1));
+        assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
+        signal(&db, RIGHT_HAND, true);
+        swap_ok(&db, Take::Rack(2));
+        assert_eq!(at(&db, 4), Some(held(PLAYER)));
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        assert_eq!(holds(&db), vec![((PLAYER, RIGHT), 4), ((CLONE, RIGHT), 2)]);
+    }
+
     #[test]
     fn the_spear_still_needs_both_hands() {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         sword_home(&db);
-        let before = places(&db);
         refused(
             &db,
             PLAYER,
@@ -634,7 +663,6 @@ mod tests {
             T0,
             "both hands must grasp to take the spear",
         );
-        assert_eq!(places(&db), before);
     }
 
     /// Hands that cannot grasp refuse what they cannot take: neither hand

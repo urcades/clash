@@ -96,9 +96,9 @@ const fn zone(
     }
 }
 
-/// The seven weapons, the bare fist among them. The broadsword is one plain edged zone, exactly the
-/// single-contact sword of before; the others' numbers are starting
-/// points.
+/// The seven weapons, the bare fist among them. The broadsword is one
+/// plain edged zone, exactly the single-contact sword of before; the
+/// others' numbers are starting points.
 fn weapons() -> [(&'static str, Weapon); 7] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {

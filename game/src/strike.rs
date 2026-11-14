@@ -8579,6 +8579,88 @@ mod apply_tests {
         assert_eq!(state(&db), before);
     }
 
+    /// The player's heart or brain crushed directly (`pm` per mille of
+    /// its voxels of `tissue`).
+    fn items_weapons(db: &Db<Arena>) -> Vec<String> {
+        db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+            .into_iter()
+            .map(|(_, row)| row.weapon)
+            .collect()
+    }
+
+    fn crush_player(db: &Db<Arena>, tissue: Tissue, pm: usize) {
+        let found: Vec<(VoxelKey, VoxelRow)> = voxels_of(db, PLAYER)
+            .into_iter()
+            .filter(|(_, v)| v.tissue == tissue)
+            .collect();
+        assert!(!found.is_empty());
+        let n = found.len() * pm / 1000;
+        db.write(|tx| {
+            for (k, v) in &found[..n] {
+                tx.voxels.upsert(
+                    k.clone(),
+                    VoxelRow {
+                        state: VoxelState::Crushed,
+                        mark: 1,
+                        ..v.clone()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// An unarmed body that is dead or unconscious is refused for that,
+    /// not for a grasp, whatever the weapon it names.
+    #[test]
+    fn a_dead_or_unconscious_unarmed_body_cannot_punch() {
+        for (tissue, pm, why) in [
+            (Tissue::Brain, 1000, "body 1 is dead"),
+            (Tissue::Brain, 600, "body 1 is unconscious"),
+        ] {
+            let db = arena();
+            unarmed(&db);
+            crush_player(&db, tissue, pm);
+            let req = bare_jab(&db);
+            let before = state(&db);
+            assert_eq!(apply(&db, &req, T0, 1000).unwrap_err(), why);
+            assert_eq!(state(&db), before);
+        }
+    }
+
+    /// Wearing the gloves is holding something: no bare fist.
+    #[test]
+    fn a_body_wearing_only_the_gloves_has_no_bare_fist() {
+        let db = arena();
+        unarmed(&db);
+        db.write(|tx| bodies::move_item(tx, 7, Place::Worn { body: PLAYER }))
+            .unwrap();
+        bodies::each_item_in_one_place(&db);
+        let req = bare_jab(&db);
+        let before = state(&db);
+        assert_eq!(apply(&db, &req, T0, 1000).unwrap_err(), "not holding fist");
+        assert_eq!(state(&db), before);
+    }
+
+    /// The bare fist is no item: no `items` row names it, at spawn or
+    /// after a reset.
+    #[test]
+    fn no_item_is_the_bare_fist() {
+        let db = arena();
+        let named = |db: &Db<Arena>| {
+            items_weapons(db)
+                .into_iter()
+                .filter(|w| w == arms::BARE)
+                .count()
+        };
+        assert_eq!(named(&db), 0);
+        unarmed(&db);
+        bodies::reset(&db).unwrap();
+        assert_eq!(named(&db), 0);
+    }
+
     /// One grasping hand is enough for a bare punch.
     #[test]
     fn one_hand_is_enough_to_punch() {
@@ -8710,7 +8792,8 @@ mod apply_tests {
 
     /// Scan of the fist's heavy base momentum: for each value, the
     /// weakest bruise and whether anything broke over the bruise test's
-    /// rolls and parts. `cargo test -p duel bare_heavy_scan -- --ignored
+    /// rolls and parts. Uncharged standing blows only (no charge, no
+    /// speed). `cargo test -p duel bare_heavy_scan -- --ignored
     /// --nocapture`.
     #[test]
     #[ignore]
