@@ -142,10 +142,14 @@
 // line (`testStrike`): attacker 2, the single target the player as it is
 // posed now (`playerTarget`). The swing is the plain standing variant for
 // the weapon's style, charge 0, body speed 0, aimed with the player's own
-// look pitch (looking up brings the blow high, down brings it low), its
-// whole active stage taken from the clone's place with its yaw turned to
-// face the player. It is sent at the key press; no swing is drawn and
-// nothing waits: what it does to the player applies as it arrives. With
+// look pitch held to −0.6..0.3 rad (TEST_PITCH; looking down brings the
+// blow low, a leg; level the torso or arm; looking up, however far, the
+// head with the sword about a metre away; level in overhead, which has no look
+// pitch), its whole active stage taken from the clone's place with its yaw
+// turned to face the player. It is sent at the key press; no swing is
+// drawn and what it does to the player applies as it arrives, except that
+// its wounds and new pieces wait for the player's own running cut, as any
+// do. A refused test strike is only logged (console.warn). With
 // `clone.evade` on the clone keeps 1.8 m away and the blow falls short:
 // set it to 0 to be struck. The strike waits in the same reply queue as
 // the player's own, under Mortal.TEST: its `struck` or `strike:` error
@@ -176,6 +180,7 @@
   const FLOOR_LIFT = 0.003; // metres: the tip path's shadow, just above the floor
   const GLOW = 0.5, GLOW_PULSE = 0.08, GLOW_HZ = 1.5; // the highlight's strength, and its slow pulse
   const LOOK_EASE = 6; // per second: an unconscious clone's head comes back to rest
+  const TEST_PITCH = [-0.6, 0.3]; // radians: the test strike's aim, lowest and highest
   // capability bits of a `caps` line (game/src/caps.rs; the rest are read by Mortal)
   const GRASP_LEFT = 0, GRASP_RIGHT = 1;
 
@@ -703,6 +708,7 @@
       if (rid !== null) hingeSnaps.delete(rid);
       if (c) c.pending = false;
       if (how === "hidden") return;
+      if (rid === Mortal.TEST) return console.warn("test strike refused:", msg.message); // (not the panel's business)
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);
     },
@@ -1353,7 +1359,7 @@
   // "light" or "heavy"; see the header). Sent at once, never drawn; queued
   // under Mortal.TEST when sent.
   function testStrike(kind, now) {
-    if (!rig || !playerPose.pos || !playerAngles) return;
+    if (!rig || !playerPose.pos) return;
     const held = Weapons.swingFor(arms, holds, CLONE, kind);
     if (!held) {
       console.warn("test strike: the clone holds nothing");
@@ -1361,7 +1367,10 @@
     }
     const style = Weapons.style(held.row);
     const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, style);
-    const s = Attack.wield(Attack.start(held.def, kind, variant, now, { pitch: input.pitch }, null), held.row);
+    // (the look's pitch held to TEST_PITCH: past its top the blade would pass
+    // over the head; overhead has no look pitch of its own: level)
+    const pitch = Input.over(input) ? 0 : clamp(input.pitch, TEST_PITCH[0], TEST_PITCH[1]);
+    const s = Attack.wield(Attack.start(held.def, kind, variant, now, { pitch }, null), held.row);
     s.weapon = held.weapon;
     s.row = held.row;
     // from where the clone is drawn, turned to face the player

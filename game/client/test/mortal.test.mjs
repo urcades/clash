@@ -133,3 +133,8 @@ test("the view's up rolls toward the body's right", () => {
   const v = Mortal.up(Math.PI / 2, 0.5);
   assert.ok(Math.abs(v[0]) < 1e-12 && Math.abs(v[2] + Math.sin(0.5)) < 1e-12, String(v));
 });
+
+test("the test strike's id is a number below 0 (never a swing's)", () => {
+  assert.equal(typeof Mortal.TEST, "number");
+  assert.ok(Mortal.TEST < 0);
+});
