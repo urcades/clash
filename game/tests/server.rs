@@ -728,6 +728,57 @@ fn swaps_send_holds_rack_and_pieces() {
     );
 }
 
+/// `swap 2 floor <id>` is the clone's: its own dropped sword goes back into
+/// its hand, and the `holds` frame names body 2. A body that is neither
+/// the player nor the clone is refused with the label.
+#[test]
+fn the_clone_swaps_over_the_wire() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    let first = initial(&mut a);
+    assert_eq!(first.holds, SWORDS);
+    // the clone's sword dropped, as a strike that frees its hand does
+    db.write(|tx| {
+        let id = bodies::new_body(tx)?;
+        tx.holds.remove(&(2, 1))?;
+        tx.items.update(&2, |i| i.at = schema::Place::Floor(id))?;
+        tx.pieces.upsert(
+            id,
+            schema::PieceRow {
+                kind: schema::Kind::Item,
+                origin: 2,
+                born_ms: 5,
+                item: "broadsword".into(),
+                frozen: vec![],
+                vel: [0; 6],
+                at: [0, 0, 0, 0, 0, 0, 10000],
+                rested: false,
+            },
+        )
+    })
+    .unwrap();
+    let dropped = next_texts(&mut a, 2);
+    assert!(
+        dropped
+            .iter()
+            .any(|t| t.starts_with("holds\n1 1 1 broadsword"))
+    );
+    assert!(!dropped.iter().any(|t| t.contains("\n2 1 2")));
+    a.send("swap 2 floor 1000");
+    let got = next_texts(&mut a, 2);
+    assert!(
+        got.iter()
+            .any(|t| t.starts_with("holds\n") && t.contains("\n2 1 2 broadsword")),
+        "{got:?}"
+    );
+    assert!(got.iter().any(|t| t == "pieces\n"), "{got:?}");
+    assert!(a.quiet());
+    std::thread::sleep(Duration::from_millis(300));
+    a.send("swap 3 rack 1");
+    assert!(a.text().starts_with("error\n"));
+}
+
 /// A refused swap gets `error\nswap: <why>` and writes nothing; more than
 /// four swaps a second are refused with `swap: slow down`. A malformed line
 /// is refused before it counts.
@@ -856,7 +907,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 69);
+    assert_eq!(s.tuning.len() - 1, 75);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

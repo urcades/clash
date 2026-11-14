@@ -557,10 +557,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
-            // only the player swaps: a browser plays the player
-            Ok(ClientMsg::Swap(take)) => {
+            // the player or the clone swaps; the rate is the connection's
+            Ok(ClientMsg::Swap(body, take)) => {
                 if swap_rate.allow(Instant::now()) {
-                    rack::swap(&db, bodies::PLAYER, take, now_ms())
+                    rack::swap(&db, body, take, now_ms())
                 } else {
                     Err("slow down".into())
                 }

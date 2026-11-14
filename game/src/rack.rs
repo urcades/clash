@@ -5,7 +5,7 @@
 use fold3::schema::Db;
 
 use crate::arms;
-use crate::bodies::{self, LEFT, PLAYER, RIGHT};
+use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
 use crate::caps;
 use crate::schema::{Arena, ArenaRead, BodyId, ItemId, Place, RACK_PLACES, Weapon};
 use crate::strike;
@@ -106,7 +106,8 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 ///   player's feet and reports the rest of;
 /// - holding nothing, the item is just taken.
 ///
-/// Refused, with nothing written, when: `body` is not the player; the
+/// Refused, with nothing written, when: `body` is neither the player nor
+/// the clone; `body` is dead or unconscious (the texts `grip` uses); the
 /// place is not on the rack, or empty; the floor id is not an item body;
 /// the player has not recovered from its last strike
 /// ([`strike::recovered_at`]); the hands cannot take it: one hand
@@ -114,8 +115,10 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// or a two-handed one with a one-handed grip, both for a two-handed one
 /// without, at least one for the gloves.
 pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(), String> {
-    if body != PLAYER {
-        return Err(format!("only the player swaps, not body {body}"));
+    if body != PLAYER && body != CLONE {
+        return Err(format!(
+            "only the player or the clone swaps, not body {body}"
+        ));
     }
     if let Take::Rack(place) = take
         && place >= RACK_PLACES
@@ -124,6 +127,13 @@ pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(),
     }
     db.write(|tx| {
         let r = tx.read();
+        let (_, alive) = caps::read(&r, body)?;
+        if alive & (1 << caps::ALIVE) == 0 {
+            return refuse(format!("body {body} is dead"));
+        }
+        if alive & (1 << caps::CONSCIOUS) == 0 {
+            return refuse(format!("body {body} is unconscious"));
+        }
         let (taken, taken_row) = match take {
             Take::Rack(place) => match bodies::item_at(tx, &Place::Rack(place))? {
                 Some(found) => found,
@@ -307,7 +317,7 @@ mod tests {
     use super::*;
     use crate::anatomy::{LEFT_HAND, RIGHT_HAND};
     use crate::arms;
-    use crate::bodies::{CLONE, STILL, each_item_in_one_place};
+    use crate::bodies::{STILL, each_item_in_one_place};
     use crate::schema::{self, ItemRow, Kind, PieceRow, Strike};
 
     const T0: u64 = 1_000_000;
@@ -547,10 +557,10 @@ mod tests {
         let db = arena();
         refused(
             &db,
-            CLONE,
+            3,
             Take::Rack(1),
             T0,
-            "only the player swaps, not body 2",
+            "only the player or the clone swaps, not body 3",
         );
         refused(&db, PLAYER, Take::Rack(6), T0, "there is no rack place 6");
         refused(
@@ -978,11 +988,15 @@ mod tests {
     /// The player's brain voxels: removed (dead), or `crushed_pm` per
     /// mille of them blunt-crushed (alive, not conscious at 600).
     fn hurt_brain(db: &Db<Arena>, crushed_pm: Option<usize>) {
+        hurt_brain_of(db, PLAYER, crushed_pm);
+    }
+
+    fn hurt_brain_of(db: &Db<Arena>, body: BodyId, crushed_pm: Option<usize>) {
         let brain: Vec<(schema::VoxelKey, schema::VoxelRow)> = db
             .read(|r| r.voxels.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
             .into_iter()
-            .filter(|(k, v)| k.body == PLAYER && v.tissue == schema::Tissue::Brain)
+            .filter(|(k, v)| k.body == body && v.tissue == schema::Tissue::Brain)
             .collect();
         assert!(!brain.is_empty());
         db.write(|tx| {
@@ -1032,6 +1046,51 @@ mod tests {
             hurt_brain(&db, pm);
             grip_refused(&db, 1, T0, why);
         }
+    }
+
+    /// The clone's right hand cannot grasp: a mace lying on the floor goes
+    /// to its left hand, and the clone's sword gives way.
+    #[test]
+    fn the_clone_takes_a_floor_item_in_its_able_hand() {
+        let db = arena();
+        db.write(|tx| tx.signal.upsert((CLONE, RIGHT_HAND), false))
+            .unwrap();
+        let lying = db
+            .write(|tx| bodies::put_on_floor(tx, 3, CLONE, T0, [0; 6]))
+            .unwrap();
+        each_item_in_one_place(&db);
+        swap(&db, CLONE, Take::Floor(lying), T0).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(at(&db, 3), Some(left_held(CLONE)));
+        assert_eq!(
+            holds(&db)
+                .into_iter()
+                .filter(|((b, _), _)| *b == CLONE)
+                .collect::<Holds>(),
+            vec![((CLONE, LEFT), 3)]
+        );
+        // the player's hand is untouched
+        assert_eq!(at(&db, 1), Some(held(PLAYER)));
+    }
+
+    /// A dead or unconscious body cannot swap, in `grip`'s words, whichever
+    /// body it is.
+    fn swap_of_hurt_body(body: BodyId, pm: Option<usize>, why: &str) {
+        let db = arena();
+        hurt_brain_of(&db, body, pm);
+        refused(&db, body, Take::Rack(1), T0, why);
+    }
+
+    #[test]
+    fn a_dead_body_cannot_swap() {
+        swap_of_hurt_body(PLAYER, None, "body 1 is dead");
+        swap_of_hurt_body(CLONE, None, "body 2 is dead");
+    }
+
+    #[test]
+    fn an_unconscious_body_cannot_swap() {
+        swap_of_hurt_body(PLAYER, Some(600), "body 1 is unconscious");
+        swap_of_hurt_body(CLONE, Some(600), "body 2 is unconscious");
     }
 
     #[test]

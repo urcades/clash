@@ -12563,6 +12563,75 @@ mod apply_tests {
         }
     }
 
+    /// Nothing in a strike tells the player from the clone: the same
+    /// broadsword blow, thrown by either body at the other (the target
+    /// posed the same, the blade swept through the same row of its voxels),
+    /// with the same roll, takes, stops and costs the same, and changes
+    /// the same voxels of the struck body the same way.
+    #[test]
+    fn a_blow_is_resolved_the_same_whoever_throws_it() {
+        type Changes = Vec<(PartIx, i16, i16, i16, Option<(schema::VoxelState, u8)>)>;
+        // the voxels of `body` that differ from the fresh arena's, by
+        // position (the body id is not part of a position)
+        let changed = |db: &Db<Arena>, body: BodyId| -> Changes {
+            let was = voxels_of(&arena(), body);
+            let now = voxels_of(db, body);
+            let mut out = Vec::new();
+            for (k, v) in &was {
+                if now.get(k) != Some(v) {
+                    // a removed voxel has no row any more
+                    let n = now.get(k).map(|n| (n.state, n.mark));
+                    out.push((k.part, k.x, k.y, k.z, n));
+                }
+            }
+            out
+        };
+        for (attack, roll) in [
+            ("light", 1000),
+            ("heavy", 1000),
+            ("light", 1150),
+            ("heavy", 850),
+        ] {
+            let blow = |db: &Db<Arena>, attacker: BodyId, target: BodyId| {
+                let (_, path) =
+                    row_sweep_on(db, target, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+                Request {
+                    attacker,
+                    attack: attack.into(),
+                    targets: vec![posed(target, clone_pose())],
+                    ..heavy(path)
+                }
+            };
+            // A: the player strikes the clone
+            let a = arena();
+            let req_a = blow(&a, PLAYER, CLONE);
+            let struck_a = apply(&a, &req_a, T0, roll).unwrap();
+            // B: the clone, holding the same broadsword, strikes the player
+            let b = arena();
+            let req_b = blow(&b, CLONE, PLAYER);
+            assert_eq!(req_a.path, req_b.path, "the geometry is the same");
+            let struck_b = apply(&b, &req_b, T0, roll).unwrap();
+            let key = |s: &Struck| {
+                (
+                    s.removed,
+                    s.crushed,
+                    s.stopped_pm,
+                    s.momentum,
+                    s.absorbed,
+                    s.pieces.len(),
+                )
+            };
+            assert!(
+                struck_a.removed + struck_a.crushed > 0,
+                "{attack}: a real hit {struck_a:?}"
+            );
+            assert_eq!(key(&struck_a), key(&struck_b), "{attack} at {roll}");
+            let (ca, cb) = (changed(&a, CLONE), changed(&b, PLAYER));
+            assert!(!ca.is_empty());
+            assert_eq!(ca, cb, "{attack} at {roll}");
+        }
+    }
+
     /// Prints, per weapon and attack, the strikes a second (the cadence:
     /// windup, active and recover, plus the charge hold for a full one)
     /// and the starting momentum, click and full, at roll 1000, standing

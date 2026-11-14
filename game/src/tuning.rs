@@ -113,6 +113,15 @@ pub const KNOBS: &[Knob] = &[
     // away (mm)
     knob("clone.evade", 1000, 0, 1000),
     knob("clone.evade_range_mm", 1800000, 0, 20000000),
+    // read by the browser only: how the clone fights. Its walk (mm/s), the
+    // share of its swings that are light, heavy, charged (per mille), and
+    // how long it pauses between swings, between the least and the most
+    knob("clone.walk_mm_s", 1600000, 0, 8000000),
+    knob("clone.light", 600, 0, 1000),
+    knob("clone.heavy", 250, 0, 1000),
+    knob("clone.charged", 150, 0, 1000),
+    knob("clone.pause_min_ms", 600000, 0, 10000000),
+    knob("clone.pause_max_ms", 1200000, 0, 10000000),
     // The sight.* knobs are in their own units, NOT thousandths: unlike
     // every other `_ms` knob (stored in thousandths of a ms, so
     // `blood.fade_ms` 14000000 is 14 s), `sight.*_ms` are plain
@@ -218,16 +227,38 @@ mod tests {
             ("sight.outline", 700, 0, 1000),
         ];
         for (key, default, min, max) in want {
-            let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
+            let k = KNOBS
+                .iter()
+                .find(|k| k.key == key)
+                .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 69);
+        assert_eq!(KNOBS.len(), 75);
+    }
+
+    #[test]
+    fn clone_fight_knobs_are_seeded() {
+        let want = [
+            ("clone.walk_mm_s", 1600000, 8000000),
+            ("clone.light", 600, 1000),
+            ("clone.heavy", 250, 1000),
+            ("clone.charged", 150, 1000),
+            ("clone.pause_min_ms", 600000, 10000000),
+            ("clone.pause_max_ms", 1200000, 10000000),
+        ];
+        for (key, default, max) in want {
+            let k = KNOBS
+                .iter()
+                .find(|k| k.key == key)
+                .unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, 0, max), "{key}");
+        }
     }
 
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 69);
+        assert_eq!(effective(&db).unwrap().len(), 75);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -246,7 +277,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 69);
+        assert_eq!(all.len(), 75);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
