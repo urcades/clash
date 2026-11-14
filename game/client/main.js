@@ -1936,7 +1936,7 @@
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !playerLocked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if (testAsked && !playerLocked) testStrike(testAsked, now);
+    if ((testAsked === "light" || testAsked === "heavy") && !playerLocked) testStrike(testAsked, now);
     if (swing) holdClock(swing, prev, now);
     if (playerLocked) lockSwing(now);
     else {

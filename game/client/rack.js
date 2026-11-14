@@ -162,6 +162,18 @@ window.Rack = (() => {
   // The hint for `target` (from `nearest`), or null when there is none.
   const hint = (target) => (target ? `hold E: take the ${name(target.weapon)}` : null);
 
+  // What the swap offers `target` (from `nearest`) to a body whose hands
+  // grasp as `grasp` ({ left, right }), with `weapons` (the `arms` frame's
+  // rows): { text, take } (`take`: a swap may be sent). A weapon needing
+  // both hands is named but not offered with one; null (nothing shown)
+  // when no hand grasps or there is no target.
+  function offer(target, weapons, grasp) {
+    if (!target || !grasp || !(grasp.left || grasp.right)) return null;
+    const row = weapons && weapons[target.weapon];
+    if (Number(row && row.hands) >= 2 && !(grasp.left && grasp.right)) return { text: `the ${name(target.weapon)} needs both hands`, take: false };
+    return { text: hint(target), take: true };
+  }
+
   // What the rack shows for the `rack` frame: per filled place its body id
   // and weapon, in place order; but a place whose item `holds` (Net's map,
   // optional) says some hand holds is drawn empty: the `holds` and `rack`
@@ -243,7 +255,7 @@ window.Rack = (() => {
   }
 
   return {
-    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, holdState, hold, progress, clearHold, hint, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
+    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };
 })();

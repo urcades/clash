@@ -43,12 +43,16 @@ window.Clone = (() => {
   // whole leg's is about a third); less, it has no knee left (it sits)
   const KNEE_STUMP_SHARE = 0.05;
 
-  // The weapon id hand `hand` of body `body` holds in `holds` (Net's map
-  // "body:hand" → { item, weapon }), or null; holds not yet told (null), or
-  // an item whose weapon is not known, hold nothing.
-  const weapon = (holds, body = CLONE, hand = RIGHT) => {
-    const h = holds && holds.get(`${body}:${hand}`);
-    return (h && h.weapon) || null;
+  // What body `body` holds in `holds` (Net's map "body:hand" → { item,
+  // weapon }): { id (the weapon id), weapon (the same), hand ("right" or
+  // "left") } for the right hand first, then the left, or null; holds not
+  // yet told (null), or an item whose weapon is not known, hold nothing.
+  const weapon = (holds, body = CLONE) => {
+    for (const [n, hand] of [[RIGHT, "right"], [1 - RIGHT, "left"]]) {
+      const h = holds && holds.get(`${body}:${n}`);
+      if (h && h.weapon) return { id: h.weapon, weapon: h.weapon, hand };
+    }
+    return null;
   };
 
   // The clone's angle set `angles` (from Motion.angles) with its right arm

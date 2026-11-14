@@ -205,9 +205,10 @@ window.Weapons = (() => {
 
   // What body `body` holds in `holds` (Net's map "body:hand" → { item,
   // weapon }; null: not told, nothing): { id (the item), weapon (its
-  // weapon id), hands (2 when both hands hold the same item, else 1) }, or
-  // null when it holds nothing. A one-handed weapon is in the right hand;
-  // a hand holding an item whose weapon is not known holds nothing.
+  // weapon id), hands (2 when both hands hold the same item, else 1), hand
+  // ("right" when the right hand holds it or both do, else "left") }, or
+  // null when it holds nothing. A hand holding an item whose weapon is not
+  // known holds nothing.
   function held(holds, body) {
     if (!holds) return null;
     const of = (hand) => {
@@ -216,18 +217,30 @@ window.Weapons = (() => {
     };
     const right = of(RIGHT), left = of(1 - RIGHT), h = right || left;
     if (!h) return null;
-    return { id: h.item, weapon: h.weapon, hands: right && left && right.item === left.item ? 2 : 1 };
+    return { id: h.item, weapon: h.weapon, hands: right && left && right.item === left.item ? 2 : 1, hand: right ? "right" : "left" };
   }
+
+  // The bare fist: the weapon row an empty hand swings (the `arms` frame's).
+  const BARE = "fist";
 
   // What body `body` would swing with a `kind` attack ("light", "heavy")
   // now: { weapon (id), row (its weapon row), def (its attack row), item,
-  // hands }, or null when it holds nothing or `arms` lacks either row.
+  // hands, hand, bare }. Holding nothing it is the bare fist (`item` null,
+  // `bare` true, one hand, the right); null when `arms` lacks either row.
   function swingFor(arms, holds, body, kind) {
+    if (!arms) return null;
     const h = held(holds, body);
-    if (!h || !arms) return null;
-    const row = arms.weapons && arms.weapons[h.weapon], def = arms.attacks && arms.attacks[`${h.weapon}/${kind}`];
-    return row && def ? { weapon: h.weapon, row, def, item: h.id, hands: h.hands } : null;
+    const id = h ? h.weapon : BARE;
+    const row = arms.weapons && arms.weapons[id], def = arms.attacks && arms.attacks[`${id}/${kind}`];
+    if (!row || !def) return null;
+    return h
+      ? { weapon: id, row, def, item: h.id, hands: h.hands, hand: h.hand, bare: false }
+      : { weapon: id, row, def, item: null, hands: 1, hand: "right", bare: true };
   }
+
+  // The glove model's parts to hide (left is part 0, right part 1) when a
+  // hand is missing: none while both are there.
+  const gloveHides = (hasLeft, hasRight) => [...(hasLeft ? [] : [0]), ...(hasRight ? [] : [1])];
 
   // The model's voxels (`cells`, from `model`) in the stretch of the weapon
   // from `t0` to `t1` (fractions of base→tip): those of the rows from the
@@ -242,5 +255,5 @@ window.Weapons = (() => {
   // Attack.style, the one place it is decided.
   const style = (weapon) => window.Attack.style(weapon);
 
-  return { model, colours, shape, held, swingFor, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, swingFor, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

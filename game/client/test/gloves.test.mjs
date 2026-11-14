@@ -148,3 +148,9 @@ test("wearing_the_gloves_the_eye_leans_only_a_little_so_it_stays_behind_them", (
   }
   console.log(`# gloves: nearest glove voxel to the eye at 60° down: ${nearest(Camera.firstPersonEye([0, Move.eye(), 0], -60 * DEG, Math.PI, undefined, Infinity, true)).toFixed(3)} m (with the full lean ${nearest(Camera.firstPersonEye([0, Move.eye(), 0], -60 * DEG, Math.PI)).toFixed(3)} m)`);
 });
+
+test("a_missing_hand_hides_its_glove", () => {
+  const hide = Weapons.gloveHides(false, true);
+  assert.ok(hide.includes(0), "the left glove (part 0) is hidden");
+  assert.ok(!hide.includes(1), "the right glove (part 1) shows");
+});

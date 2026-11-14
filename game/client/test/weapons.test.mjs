@@ -202,12 +202,12 @@ test("zones_and_reach", () => {
 test("held_reads_holds", () => {
   const holds = (text) => Net.decode(`holds\n${text}`).holds;
   // one-handed: in the right hand
-  assert.deepEqual(Weapons.held(holds("1 1 1 broadsword\n2 1 2 broadsword"), 1), { id: 1, weapon: "broadsword", hands: 1 });
-  assert.deepEqual(Weapons.held(holds("1 1 1 broadsword\n2 1 2 broadsword"), 2), { id: 2, weapon: "broadsword", hands: 1 });
-  assert.deepEqual(Weapons.held(holds("1 1 3 mace"), 1), { id: 3, weapon: "mace", hands: 1 });
+  assert.deepEqual(Weapons.held(holds("1 1 1 broadsword\n2 1 2 broadsword"), 1), { id: 1, weapon: "broadsword", hands: 1, hand: "right" });
+  assert.deepEqual(Weapons.held(holds("1 1 1 broadsword\n2 1 2 broadsword"), 2), { id: 2, weapon: "broadsword", hands: 1, hand: "right" });
+  assert.deepEqual(Weapons.held(holds("1 1 3 mace"), 1), { id: 3, weapon: "mace", hands: 1, hand: "right" });
   // two-handed, and worn (the gloves): the same item in both hands
-  assert.deepEqual(Weapons.held(holds("1 0 5 spear\n1 1 5 spear"), 1), { id: 5, weapon: "spear", hands: 2 });
-  assert.deepEqual(Weapons.held(holds("1 0 7 gloves\n1 1 7 gloves"), 1), { id: 7, weapon: "gloves", hands: 2 });
+  assert.deepEqual(Weapons.held(holds("1 0 5 spear\n1 1 5 spear"), 1), { id: 5, weapon: "spear", hands: 2, hand: "right" });
+  assert.deepEqual(Weapons.held(holds("1 0 7 gloves\n1 1 7 gloves"), 1), { id: 7, weapon: "gloves", hands: 2, hand: "right" });
   // nothing: no rows, not told, another body's rows, an unknown weapon
   assert.equal(Weapons.held(holds(""), 1), null);
   assert.equal(Weapons.held(null, 1), null);
@@ -274,4 +274,44 @@ test("the_stretch_inside_flesh_is_found_along_the_weapon", () => {
   const mace = ARMS.weapons.mace, head = Weapons.stretch(Weapons.model(mace, VOXEL), mace, VOXEL, 0.9, 1);
   assert.ok(head.some((c) => Math.abs(c.x + 0.5) > 1) && head.every((c) => c.y >= 31));
   assert.deepEqual(Weapons.stretch(cells, sword, VOXEL, 0.2, 0.1), []);
+});
+
+const holdsOf = (entries) => new Map(entries.map(([k, item, weapon]) => [k, { item, weapon }]));
+const FIST_ARMS = {
+  weapons: { fist: { grip_mm: 0, length_mm: 90, hands: 1, speed_pm: 150, zones: [{ from_mm: 0, to_mm: 90, contact: "blunt", soft: true }] }, mace: { hands: 1 } },
+  attacks: { "fist/light": { id: "fl" }, "fist/heavy": { id: "fh" }, "mace/light": { id: "ml" } },
+};
+
+test("held_names_the_hand", () => {
+  assert.equal(Weapons.held(holdsOf([["1:1", 1, "mace"]]), 1).hand, "right");
+  const left = Weapons.held(holdsOf([["1:0", 1, "mace"]]), 1);
+  assert.equal(left.hand, "left");
+  assert.equal(left.hands, 1);
+  const both = Weapons.held(holdsOf([["1:1", 2, "spear"], ["1:0", 2, "spear"]]), 1);
+  assert.deepEqual([both.hands, both.hand], [2, "right"]);
+});
+
+test("an_empty_hand_swings_the_bare_fist", () => {
+  const s = Weapons.swingFor(FIST_ARMS, new Map(), 1, "light");
+  assert.equal(s.weapon, "fist");
+  assert.equal(s.bare, true);
+  assert.equal(s.item, null);
+  assert.equal(s.hands, 1);
+  assert.equal(s.hand, "right");
+  assert.equal(s.def, FIST_ARMS.attacks["fist/light"]);
+  assert.equal(Weapons.BARE, "fist");
+  const m = Weapons.swingFor(FIST_ARMS, holdsOf([["1:0", 3, "mace"]]), 1, "light");
+  assert.deepEqual([m.weapon, m.bare, m.hand, m.item], ["mace", false, "left", 3]);
+});
+
+test("no_fist_row_means_no_swing", () => {
+  assert.equal(Weapons.swingFor({ weapons: {}, attacks: {} }, new Map(), 1, "light"), null);
+  assert.equal(Weapons.swingFor(FIST_ARMS, holdsOf([["1:1", 3, "mace"]]), 1, "heavy"), null);
+});
+
+test("gloveHides_names_the_missing_hands_parts", () => {
+  assert.deepEqual(Weapons.gloveHides(true, true), []);
+  assert.deepEqual(Weapons.gloveHides(false, true), [0]);
+  assert.deepEqual(Weapons.gloveHides(true, false), [1]);
+  assert.deepEqual(Weapons.gloveHides(false, false), [0, 1]);
 });

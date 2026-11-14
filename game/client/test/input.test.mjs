@@ -414,3 +414,15 @@ test("K and L are one-shot test strikes, not with the panel open or a modifier",
   assert.equal(i.held.has("KeyK") || i.held.has("KeyL"), false, "not held keys");
   assert.equal(Input.takeAttack(i), null, "not the player's own attack");
 });
+
+test("H asks for the test blow at the hand", () => {
+  const i = Input.create();
+  Input.keyDown(i, "KeyH", 0, false);
+  assert.equal(Input.takeTest(i), "hand");
+  assert.equal(Input.takeTest(i), null, "taken once");
+  Input.keyDown(i, "KeyH", 10, false, true);
+  assert.equal(Input.takeTest(i), null, "not with a modifier");
+  i.panel = true;
+  Input.keyDown(i, "KeyH", 20, false);
+  assert.equal(Input.takeTest(i), null, "not with the panel open");
+});

@@ -161,11 +161,11 @@ test("a_swap_gives_up_to_its_own_place_in_the_picture", () => {
   let holds = decode("holds\n1 1 1 broadsword\n2 1 2 broadsword\n").holds, rack = decode(SPAWN_RACK).places;
   holds = decode("holds\n1 1 3 mace\n2 1 2 broadsword\n").holds;
   rack = decode("rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n").places;
-  assert.deepEqual(Weapons.held(holds, 1), { id: 3, weapon: "mace", hands: 1 });
+  assert.deepEqual(Weapons.held(holds, 1), { id: 3, weapon: "mace", hands: 1, hand: "right" });
   const shown = Rack.shown(rack);
   assert.deepEqual(shown.find((s) => s.place === 0), { place: 0, body: 111, weapon: "broadsword" }, "the sword on its own place 0");
   assert.equal(shown.find((s) => s.place === 1), undefined, "the mace's place empty");
-  assert.deepEqual(Weapons.held(holds, 2), { id: 2, weapon: "broadsword", hands: 1 }, "the clone keeps its sword");
+  assert.deepEqual(Weapons.held(holds, 2), { id: 2, weapon: "broadsword", hands: 1, hand: "right" }, "the clone keeps its sword");
   // facing the mace's place, now empty: nothing to take there
   const at = standAt(1, 0.4);
   const t = Rack.nearest(at.pos, at.yaw, rack, []);
@@ -173,11 +173,11 @@ test("a_swap_gives_up_to_its_own_place_in_the_picture", () => {
   // the spear in both hands; the mace home again
   holds = decode("holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n").holds;
   rack = decode("rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n").places;
-  assert.deepEqual(Weapons.held(holds, 1), { id: 5, weapon: "spear", hands: 2 });
+  assert.deepEqual(Weapons.held(holds, 1), { id: 5, weapon: "spear", hands: 2, hand: "right" });
   assert.deepEqual(Rack.shown(rack).map((s) => s.weapon), ["broadsword", "mace", "morning-star", "dagger", "gloves"]);
   // the gloves worn: both hands, nothing in the hand drawn
   holds = decode("holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n").holds;
-  assert.deepEqual(Weapons.held(holds, 1), { id: 7, weapon: "gloves", hands: 2 });
+  assert.deepEqual(Weapons.held(holds, 1), { id: 7, weapon: "gloves", hands: 2, hand: "right" });
   const GLOVES = { contact: "blunt", grip_mm: 0, length_mm: 110, half_thickness_mm: 40, contact_area: 80, zones: [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 40, contact_area: 80, soft: true }] };
   assert.equal(Weapons.style(GLOVES), "fists");
   assert.deepEqual(Weapons.model(GLOVES, 20), []);
@@ -372,4 +372,30 @@ test("how_errors_are_shown_and_when_a_swap_may_be_asked", () => {
   assert.equal(Rack.mayRequest({ ...base, panel: true }), false);
   assert.equal(Rack.mayRequest({ ...base, swinging: true }), false);
   assert.equal(Rack.mayRequest({ ...base, connected: false }), false);
+});
+
+test("the_spear_with_one_hand_is_named_but_not_offered", () => {
+  const t = { kind: "rack", place: 3, item: 5, weapon: "spear" };
+  const weapons = { spear: { hands: 2 }, mace: { hands: 1 } };
+  assert.deepEqual(Rack.offer(t, weapons, { left: false, right: true }), { text: "the spear needs both hands", take: false });
+  assert.deepEqual(Rack.offer(t, weapons, { left: true, right: false }), { text: "the spear needs both hands", take: false });
+});
+
+test("a_mace_with_only_the_left_hand_is_offered", () => {
+  const t = { kind: "rack", place: 1, item: 3, weapon: "mace" };
+  assert.deepEqual(Rack.offer(t, { mace: { hands: 1 } }, { left: true, right: false }), { text: "hold E: take the mace", take: true });
+});
+
+test("no_hand_no_offer", () => {
+  const t = { kind: "rack", place: 1, item: 3, weapon: "mace" };
+  assert.equal(Rack.offer(t, { mace: { hands: 1 } }, { left: false, right: false }), null);
+  assert.equal(Rack.offer(null, {}, { left: true, right: true }), null);
+});
+
+test("both_hands_offer_as_before", () => {
+  const t = { kind: "rack", place: 4, item: 6, weapon: "morning-star" };
+  const g = { left: true, right: true };
+  assert.deepEqual(Rack.offer(t, { "morning-star": { hands: 1 }, spear: { hands: 2 } }, g), { text: Rack.hint(t), take: true });
+  const s = { kind: "floor", id: 9, weapon: "spear" };
+  assert.deepEqual(Rack.offer(s, { spear: { hands: 2 } }, g), { text: Rack.hint(s), take: true });
 });

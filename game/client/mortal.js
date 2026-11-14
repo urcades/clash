@@ -8,7 +8,7 @@ window.Mortal = (() => {
   const SWAP_MS = 1000; // a swap's reply is expected within this
   const TEST = -1; // the id under which the clone's test strike waits for its reply
   const has = (caps, bit) => (caps & (1 << bit)) !== 0;
-  const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "punch" };
+  const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "punch", fist: "punch" };
 
   // "alive", "unconscious" or "dead"; unknown caps (null) count as alive.
   function state(caps) {

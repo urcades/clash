@@ -69,10 +69,10 @@ test("the_clone_carries_a_sword", () => {
 });
 
 test("the_clone_sword_is_hidden_when_holds_is_empty", () => {
-  assert.equal(Clone.weapon(HOLDING), "broadsword");
+  assert.equal(Clone.weapon(HOLDING).id, "broadsword");
   assert.equal(Clone.weapon(Net.decode("holds\n").holds), null);
   assert.equal(Clone.weapon(Net.decode("holds\n1 1 1 broadsword").holds), null); // only the player's
-  assert.equal(Clone.weapon(Net.decode("holds\n2 0 2 broadsword").holds), null); // the left hand is not the sword hand
+  assert.equal(Clone.weapon(Net.decode("holds\n2 0 2 broadsword").holds).hand, "left"); // either hand
   assert.equal(Clone.weapon(null), null); // not told yet
   // without it the arm is left to motion
   const s = { pos: [0, 0, 4], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
@@ -418,7 +418,7 @@ test("the_sword_leaves_the_hand_with_the_cut", () => {
   const gate = Clone.holdsGate(HOLDING);
   const atStrike = Attack.swordMatrix(rig, poseClone(root, gate.shown), SWORD, VOXEL);
   Clone.holdsArrive(gate, Net.decode("holds\n1 1 1 broadsword").holds, true); // a cut runs
-  assert.equal(Clone.weapon(gate.shown), "broadsword", "still carried until the reveal");
+  assert.equal(Clone.weapon(gate.shown).id, "broadsword", "still carried until the reveal");
   const state = Pieces.create();
   Pieces.sync(state, new Map(), 0);
   Pieces.sync(state, new Map([[1001, item(1001)]]), 10);
@@ -438,7 +438,7 @@ test("the_sword_leaves_the_hand_with_the_cut", () => {
   assert.ok(Math.hypot(hanging[12] - atStrike[12], hanging[13] - atStrike[13], hanging[14] - atStrike[14]) > 0.05);
   // with no cut running, a frame is shown at once
   Clone.holdsArrive(gate, HOLDING, false);
-  assert.equal(Clone.weapon(gate.shown), "broadsword");
+  assert.equal(Clone.weapon(gate.shown).id, "broadsword");
 });
 
 test("a_swap_during_a_reveal_is_shown_at_once", () => {
@@ -496,4 +496,15 @@ test("cornered_it_does_not_bank_speed", () => {
   assert.equal(c.v, 0);
   Clone.step(c, 1 / 60, [11.4, 0, 10.2], 0, KNOBS); // now it can go along the wall
   assert.ok(c.speed <= 6 / 60 + 1e-9, `left at ${c.speed.toFixed(2)} m/s`);
+});
+
+test("the_clone_carries_in_either_hand", () => {
+  const h = (k, item, weapon) => new Map([[k, { item, weapon }]]);
+  const left = Clone.weapon(h("2:0", 2, "mace"));
+  assert.deepEqual(left, { id: "mace", weapon: "mace", hand: "left" });
+  assert.equal(Clone.carries(h("2:0", 2, "mace"), 0), true);
+  assert.equal(Clone.carries(h("2:0", 2, "mace"), 4), false);
+  assert.equal(Clone.weapon(h("2:1", 2, "mace")).hand, "right");
+  assert.equal(Clone.weapon(new Map([["2:0", { item: 1, weapon: "dagger" }], ["2:1", { item: 2, weapon: "mace" }]])).id, "mace", "right first");
+  assert.equal(Clone.weapon(null), null);
 });

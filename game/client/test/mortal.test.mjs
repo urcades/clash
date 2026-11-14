@@ -216,3 +216,11 @@ test("headClear: how far back along `back` the head must go to leave a circle", 
   const d = Mortal.headClear([0.3, 4], [0, 4], [0, -1], 0.4);
   assert.ok(Math.abs(Math.hypot(0.3, -d) - 0.4) < 1e-12);
 });
+
+test("the_bare_fist_is_a_punch_in_a_cause", () => {
+  assert.equal(Mortal.cause({ weapon: "fist", cause: "brain", contact: "blunt" }), "Skull crushed by a punch");
+});
+
+test("a_click_before_the_new_holds_arrive_starts_nothing", () => {
+  assert.equal(Mortal.losesSwing({ sent: false, stage: "windup", held: true, same: true, can: false }), true);
+});

@@ -31,7 +31,8 @@
 // `]`, another testing aid, ask for the player's own left or right eye to
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
 // "left" or "right". K and L, testing aids too, ask for the clone's held
-// weapon to strike the player once, light or heavy (`takeTest`). None of these counts with Ctrl, Meta or Alt held (the
+// weapon to strike the player once, light or heavy, and H for the blow at the
+// hand (`takeTest`: "light", "heavy" or "hand"). None of these counts with Ctrl, Meta or Alt held (the
 // browser's find, reload and the like) or with the panel open. Losing
 // focus or the pointer lock, or opening the panel, lets go of everything
 // and asks for the held attack to be cancelled (`takeCancel`).
@@ -51,7 +52,7 @@ window.Input = (() => {
   const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
   const EYE_KEYS = { BracketLeft: "left", BracketRight: "right" };
-  const TEST_KEYS = { KeyK: "light", KeyL: "heavy" };
+  const TEST_KEYS = { KeyK: "light", KeyL: "heavy", KeyH: "hand" };
 
   const VIEWS = ["first", "third", "over"];
 
@@ -150,7 +151,7 @@ window.Input = (() => {
   }
 
   // The clone's test strike on the player asked for since the last call
-  // ("light", "heavy" or null).
+  // ("light", "heavy", "hand" or null).
   function takeTest(i) {
     const k = i.test;
     i.test = null;
