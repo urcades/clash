@@ -151,7 +151,7 @@ Standing constraints from the owner:
 - 3B brainstorm is finished. The owner's answers are quoted in section 1 of
   the 3B design; the **(call)** lines there are the designer's and the owner
   has not yet read the document.
-- A builder check of the 3B design is DONE and folded into section 11 of the design (the owner answered its one question: remove the dip for thrusts too and re-record the spear fixture; the owner has NOT yet approved the design as a whole). Original note: its findings go to
+- A builder check of the 3B design is DONE and folded into section 11 of the design (the owner answered its one question: remove the dip for thrusts too and re-record the spear fixture; the owner then APPROVED the design: "Approved, plan it"). Original note: its findings go to
   `.superpowers/sdd/2026-11-14-stage-3b/builder-check.md`. If that file is
   missing or incomplete, run the check again (prompt template:
   `…/skills/brainstorming/builder-check-prompt.md`). It was asked to
@@ -169,3 +169,20 @@ Standing constraints from the owner:
   1.13 m with the sword, a constant in `game/client/mind.js`). At that
   distance a heavy cuts about half as deep as at 0.6 m; a standing player
   dies in 7-11 sword blows.
+
+## 6. Update, later on 2026-11-14
+
+- The owner approved the 3B design. The plan for the first build is written
+  and committed: `docs/superpowers/plans/2026-11-14-stage-3b1-weapons-clash.md`
+  (five tasks: place a held weapon on the server; the clash rule in the
+  strike; weapons in the browser's contact test and strike line; showing the
+  clash; calibrate, play, document). Its "Calls made while planning" 1-10
+  are the designer's and the owner has not read them yet.
+- Nothing of 3B is built. To continue: get the owner's word on the plan,
+  then run it with superpowers:subagent-driven-development. Create the
+  workspace with that skill's `scripts/sdd-workspace <plan>`; write a
+  `shared.md` like the one in
+  `.superpowers/sdd/2026-11-14-stage-3a3-clone-attacks/`; Task 1 (server)
+  can run first on its own, Task 2 after it; Tasks 3-4 are the client
+  writer's, after Task 2's wire format is in.
+- Branch: `stage-3b` (from main 1f2ee4c), docs only so far.
