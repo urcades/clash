@@ -57,6 +57,33 @@
 //     crouches) and its place on the centre line; prints each better path
 //     to paste into SPEAR_PATHS (then run spear-refs).
 //
+// A blade in two hands (style "blade2": attack.js ARM_KEYS_2H, WAIST_KEYS_2H;
+// the sword, the mace and the morning star with grip 2, the left hand put
+// on the grip below the right by Attack.offHand): `check` measures every
+// two-handed variant (slash, sweep, backhand, stab, lunge, cleave, chop),
+// light and heavy, with each of the three weapons, through Attack.apply
+// and Attack.offHand (swing-metrics twoHold / twoStage / twoArc /
+// cleaveFigures, limits TWO_LIMITS): at 24 instants over the whole swing,
+// aimed at pitch 0 and 0.4, the left palm within 0.03 m of its spot and
+// both arms inside their limits; for the swings Attack.variant makes in
+// two hands (TWO_PLAYED), the tip's travel over the active stage and the
+// waist's twist range against the same weapon's one-handed swing of the
+// name (at least 1.25× and 1.3×; see swing-metrics for the two that
+// cannot turn 1.3×); the cleave's own figures.
+//   node game/client/tools/swing-keys.mjs search <variant> --two [iterations] [seed.json]
+//     a (1+1)-ES over that variant's 36 arm keys and its waist's three
+//     twist and three lean keys, from the committed ARM_KEYS_2H (or
+//     seed.json), scoring the sword and the mace, light and heavy, through
+//     the real pose: the left palm's gap (0.015 m with a margin), the
+//     figures with margins (tip 1.28×, waist 1.34×, at most ±34.5°), the
+//     slashes' cut through the target (as the one-handed ones: passing it
+//     mid-stage, edge first, the point across it; the diagonal from high
+//     right to low left; the sweeps level), the stabs on the aim line, the
+//     cleave's figures, the blade and hands out of the torso and head, the
+//     keys 3° inside the arm's limits, the waist turning and leaning one
+//     way; prints the rows to paste into
+//     ARM_KEYS_2H and WAIST_KEYS_2H and writes <variant>-2h-keys.json.
+//
 // The fists (style "fists": the gloves): `check` also measures every fist
 // variant, light (the left fist) and heavy (the right), aimed at pitch
 // -0.4, 0 and 0.4, uncharged and fully charged, through Attack.apply
@@ -77,6 +104,7 @@ import {
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
   DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf,
   fistRun, fistFigures, fistMisses, fistText,
+  TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_PENDING, twoFloor, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
 } from "./swing-metrics.mjs";
 
 const client = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -443,6 +471,178 @@ function spearPathSearch(name, iters) {
   }
 }
 
+// ---- a blade in two hands (see the header) ----
+const TWO_ROWS = {
+  broadsword: { grip_mm: 120, length_mm: 900, blade_mm: 900, hands: 1, contact: "edged", zones: [{ from_mm: 0, to_mm: 900, contact: "edged", half_thickness_mm: 2 }] },
+  mace: { grip_mm: 120, length_mm: 700, blade_mm: 700, hands: 1, contact: "blunt", zones: [{ from_mm: 0, to_mm: 520, contact: "blunt", half_thickness_mm: 12 }, { from_mm: 520, to_mm: 700, contact: "blunt", half_thickness_mm: 45 }] },
+  "morning-star": { grip_mm: 120, length_mm: 850, blade_mm: 850, hands: 1, contact: "blunt", zones: [{ from_mm: 0, to_mm: 660, contact: "blunt", half_thickness_mm: 12 }, { from_mm: 660, to_mm: 850, contact: "blunt", half_thickness_mm: 50, spikes: 3 }] },
+};
+// (game/src/arms.rs: each weapon's one-handed and two-handed attack rows)
+const TWO_DEFS = {
+  "broadsword/light": { windup_ms: 180, active_ms: 160, recover_ms: 260 }, "broadsword/heavy": { windup_ms: 420, active_ms: 200, recover_ms: 480 },
+  "mace/light": { windup_ms: 260, active_ms: 180, recover_ms: 340 }, "mace/heavy": { windup_ms: 520, active_ms: 220, recover_ms: 600 },
+  "morning-star/light": { windup_ms: 300, active_ms: 190, recover_ms: 380 }, "morning-star/heavy": { windup_ms: 580, active_ms: 230, recover_ms: 660 },
+  "broadsword/light-2h": { windup_ms: 150, active_ms: 133, recover_ms: 325 }, "broadsword/heavy-2h": { windup_ms: 350, active_ms: 167, recover_ms: 600 },
+  "mace/light-2h": { windup_ms: 217, active_ms: 150, recover_ms: 425 }, "mace/heavy-2h": { windup_ms: 433, active_ms: 183, recover_ms: 750 },
+  "morning-star/light-2h": { windup_ms: 250, active_ms: 158, recover_ms: 475 }, "morning-star/heavy-2h": { windup_ms: 483, active_ms: 192, recover_ms: 825 },
+};
+const ENV2 = { rig, Rig, Attack, base: STAND, rows: TWO_ROWS, defs: TWO_DEFS };
+const TWO_SWEEPS = new Set(["sweep", "backhand"]), TWO_STABS = new Set(["stab", "lunge"]);
+const played = (kind, v) => TWO_PLAYED[kind].includes(v);
+// the one-handed swing's tip travel and waist range (by weapon, kind and
+// variant), measured once
+const ONE = {};
+const oneOf = (id, kind, v) => ONE[`${id}|${kind}|${v}`] || (ONE[`${id}|${kind}|${v}`] = twoArc(twoStage(ENV2, id, twoSwing(ENV2, id, kind, v, 0, 1), 60)));
+// A two-handed swing's parameters, flat: 36 arm angles, the 3 waist
+// twists, the 3 waist leans; written into attack.js's tables in place.
+const flat2 = (v) => [...I.ARM_KEYS_2H[v].flat(), ...I.WAIST_KEYS_2H[v].map((k) => k[0]), ...I.WAIST_KEYS_2H[v].map((k) => k[1])];
+function install2(v, x) {
+  const K = I.ARM_KEYS_2H[v], W = I.WAIST_KEYS_2H[v];
+  for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) K[i][k] = x[6 * i + k];
+  for (let k = 0; k < 3; k++) { W[k][0] = x[6 * NK + k]; W[k][1] = x[6 * NK + 3 + k]; }
+  const h = I.SPANS_2H.heavy[v];
+  if (h.viaWaist && !(v === "cleave" || v === "chop")) h.viaWaist[1] = W[0][1];
+}
+// the blade and grip out of the torso (a box in the twisted chest's
+// frame) and the head (a ball), as the one-handed search judges them
+function inside2(st) {
+  let inside = 0;
+  for (const o of st) {
+    const Rt = Ik.axisTurn(1, -o.twist * DEG);
+    for (const P of [o.grip, ...[0.15, 0.4, 0.7, 1.0].map((t) => o.grip.map((g, k) => g + (o.tip[k] - o.grip[k]) * t))]) {
+      const L = Ik.apply(Rt, [P[0], P[1] - 1.07, P[2]]);
+      if (L[1] > -0.2 && L[1] < 0.45) inside += 40 * hinge(0.17 - Math.abs(L[0])) * hinge(0.15 - Math.abs(L[2] - 0.01));
+      inside += 5 * hinge(0.16 - Math.hypot(P[0], P[1] - 1.66, P[2] + 0.01));
+    }
+  }
+  return inside;
+}
+function score2(v, x, report) {
+  install2(v, x);
+  let cost = 0;
+  const parts = {}, mark = (name) => { parts[name] = cost - Object.values(parts).reduce((a, b) => a + b, 0); }, figures = {};
+  // the left hand on the grip all through, aimed level and up, the sword
+  // light and heavy, the mace's heavy (its longer follow-through)
+  let gap = 0;
+  for (const [id, kind, pitch] of [["broadsword", "light", 0], ["broadsword", "light", 0.4], ["broadsword", "heavy", 0], ["broadsword", "heavy", 0.4], ["mace", "heavy", 0], ["morning-star", "light", 0.4]]) {
+    const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 24);
+    gap = Math.max(gap, h.solved);
+    cost += 600 * hinge(h.solved - 0.015) + 3000 * hinge(h.solved - 0.024) + 30 * h.limit;
+  }
+  figures.gap = gap;
+  mark("hold");
+  for (const [id, kind] of [["broadsword", "light"], ["broadsword", "heavy"], ["mace", "light"]]) {
+    const s = twoSwing(ENV2, id, kind, v), st = twoStage(ENV2, id, s, 30), arc = twoArc(st), w = id === "broadsword" ? 1 : 0.5;
+    const f = (figures[`${id} ${kind}`] = { arc });
+    if (v !== "cleave") {
+      const one = oneOf(id, kind, v), k = played(kind, v) ? 1 : 0.3;
+      f.tip = arc.travel / one.travel; f.waist = arc.waist / one.waist;
+      // (SWING_TIP, SWING_WAIST, environment: other targets for the search)
+      const tip = Number(process.env.SWING_TIP) || twoFloor(kind, v, "tip") + 0.03, waist = Number(process.env.SWING_WAIST) || twoFloor(kind, v, "waist") + 0.04;
+      cost += w * k * (40 * hinge(tip - f.tip) + 2 * hinge(Math.min(69, waist * one.waist) - arc.waist));
+    } else if (id === "broadsword") {
+      const c = (f.cleave = cleaveFigures(ENV2, id, s, st));
+      cost += 30 * hinge(TWO_LIMITS.headTop + 0.05 - c.from[1]) + 30 * hinge(0.05 - c.behind) + 30 * hinge(c.to[1] - (TWO_LIMITS.hip - 0.05)) + 30 * hinge(0.1 - c.ahead) + 2 * hinge(c.side - 12);
+    }
+    if (id !== "broadsword") continue;
+    if (TWO_STABS.has(v)) {
+      const sf = (f.stab = stabFigures(st));
+      // (one way: the point does not run back along the blade)
+      cost += 400 * (arc.travel - Math.hypot(...st[st.length - 1].tip.map((p, k) => p - st[0].tip[k])));
+      // aimed low and high, the point 1 m ahead at the aimed height (the
+      // one-handed stab's aim within 0.025 m: attack.test.mjs)
+      if (kind === "light") for (const pitch of [-0.26, 0.2]) {
+        const pts = twoStage(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 30).map((o) => o.tip), want = 1.3 + 1.5 * Math.tan(pitch);
+        let h = NaN;
+        for (let i = 1; i < pts.length; i++) if (pts[i - 1][2] < 1 && pts[i][2] >= 1) h = pts[i - 1][1] + ((1 - pts[i - 1][2]) / (pts[i][2] - pts[i - 1][2])) * (pts[i][1] - pts[i - 1][1]);
+        cost += Number.isFinite(h) ? 300 * hinge(Math.abs(h - want) - 0.012) : 30;
+      }
+      // (held to the line: a stab that leaves it is no stab, and the aim
+      // assumes it, attack.js aimTurn)
+      cost += 600 * hinge(sf.off - (LIMITS.off - 0.015)) + 800 * hinge(LIMITS.share + 0.02 - sf.share);
+    } else if (v === "slash" || TWO_SWEEPS.has(v)) {
+      const sf = (f.slash = slashFigures(v, st)), way = v === "backhand" ? -1 : 1;
+      cost += 20 * hinge(0.25 - sf.travel * way) + 0.2 * hinge(LIMITS.turn - sf.turn);
+      cost += 30 * hinge(sf.along - (LIMITS.along - 0.05)) + 30 * hinge(LIMITS.edge + 0.04 - sf.edge) + (sf.cutting ? 0 : 20);
+      cost += 40 * hinge(sf.near - 0.03) + 20 * hinge(Math.abs(sf.nearAt - 0.5) - (LIMITS.mid - 0.05));
+      if (v === "slash") {
+        cost += 10 * hinge(TARGET[1] + LIMITS.above + 0.05 - sf.start[1]) + 10 * hinge(sf.start[0] + 0.06);
+        cost += 10 * hinge(sf.end[1] - (TARGET[1] - LIMITS.below - 0.05)) + 10 * hinge(0.06 - sf.end[0]);
+      } else {
+        let level = 0;
+        for (const o of st) level = Math.max(level, Math.abs(o.tip[1] - TARGET[1]));
+        cost += 10 * hinge(level - 0.2);
+      }
+    }
+    cost += 30 * inside2(st);
+  }
+  mark("figures");
+  // the keys in the arm's limits (3° inside), the waist's twist within
+  // 34.5° and its lean -12..27°
+  let lim = 0, smooth = 0;
+  for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) {
+    const val = x[6 * i + k], dof = DOFS[k];
+    lim += hinge(dof.lo + 3 - val) + hinge(val - dof.hi + 3);
+    if (i > 0 && i < NK - 1) smooth += (x[6 * (i + 1) + k] - 2 * val + x[6 * (i - 1) + k]) ** 2;
+  }
+  for (let k = 0; k < 3; k++) lim += 10 * hinge(Math.abs(x[6 * NK + k]) - 34.5) + 10 * hinge(-12 - x[6 * NK + 3 + k]) + 10 * hinge(x[6 * NK + 3 + k] - 27);
+  // the waist turns and leans one way through the swing (into it), not
+  // back and forth
+  for (const j of [6 * NK, 6 * NK + 3]) { const a = x[j + 1] - x[j], b = x[j + 2] - x[j + 1]; if (a * b < 0) lim += Math.min(Math.abs(a), Math.abs(b)); }
+  cost += lim;
+  mark("limits");
+  cost += 0.001 * smooth;
+  mark("smooth");
+  return report ? { cost, figures, parts } : cost;
+}
+function search2(v, x0, iters) {
+  let x = x0.slice(), fx = score2(v, x), sigma = Number(process.env.SWING_SIGMA) || 2;
+  for (let it = 0; it < iters; it++) {
+    const y = x.map((val) => (Math.random() < 0.3 ? Math.round((val + sigma * gauss()) * 10) / 10 : val));
+    const fy = score2(v, y);
+    if (fy <= fx) { x = y; fx = fy; sigma = Math.min(20, sigma * 1.1); } else sigma = Math.max(0.05, sigma * 0.985);
+    if (process.env.SWING_LOG && it % 500 === 0) console.log(`  ${it}: ${fx.toFixed(3)} (σ ${sigma.toFixed(2)})`);
+  }
+  x = x.map((val) => Math.round(val * 10) / 10);
+  install2(v, x);
+  return x;
+}
+// The check of every two-handed variant (see the header): whether all pass.
+function checkTwo() {
+  let ok = true;
+  for (const v of TWO_VARIANTS) for (const kind of ["light", "heavy"]) {
+    const misses = [], lines = [];
+    let gap = 0, limit = 0;
+    for (const id of Object.keys(TWO_ROWS)) {
+      for (const pitch of [0, 0.4]) {
+        const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch));
+        gap = Math.max(gap, h.gap); limit = Math.max(limit, h.limit);
+        if (h.gap > TWO_LIMITS.gap) misses.push(`${id} pitch ${pitch}: the left palm ${h.gap.toFixed(3)} m off its spot at ${h.gapAt.toFixed(2)} of the swing`);
+        if (h.limit > TWO_LIMITS.limit) misses.push(`${id} pitch ${pitch}: a joint ${h.limit.toFixed(2)}° past its limit at ${h.limitAt.toFixed(2)}`);
+      }
+      const s = twoSwing(ENV2, id, kind, v), st = twoStage(ENV2, id, s, 60), arc = twoArc(st);
+      if (v === "cleave") {
+        const f = cleaveFigures(ENV2, id, s, st);
+        lines.push(`${id}: ${cleaveText(f)}`);
+        misses.push(...cleaveMisses(f).map((m) => `${id}: ${m}`));
+      } else {
+        const one = oneOf(id, kind, v), tip = arc.travel / one.travel, waist = arc.waist / one.waist;
+        let line = `${id}: tip ×${tip.toFixed(2)} (${arc.travel.toFixed(2)} m), waist ×${waist.toFixed(2)} (${arc.waist.toFixed(1)}°)`;
+        if (id === "broadsword" && TWO_STABS.has(v)) line += `, ${stabText(stabFigures(st))}`;
+        lines.push(line);
+        if (played(kind, v)) {
+          if (tip < twoFloor(kind, v, "tip")) misses.push(`${id}: the tip travels ${tip.toFixed(2)}× the one-handed`);
+          if (waist < twoFloor(kind, v, "waist")) misses.push(`${id}: the waist turns ${waist.toFixed(2)}× the one-handed`);
+        }
+      }
+    }
+    const pending = TWO_PENDING[`${kind}|${v}`], held = pending ? ` (held to ${Object.entries(pending).map(([k, x]) => `${k} ${x}× for ${TWO_LIMITS[k]}×`).join(", ")}: pending)` : "";
+    console.log(`  two-handed ${kind} ${v}${played(kind, v) || v === "cleave" ? held : " (not made in play)"}: left palm ≤ ${(1000 * gap).toFixed(0)} mm, joints ≤ ${limit.toFixed(2)}° past; ${lines.join(" | ")}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    ok = ok && !misses.length;
+  }
+  return ok;
+}
+
 if (cmd === "spear-refs" || cmd === "dagger-refs") {
   strokeRefs(cmd === "spear-refs" ? "spear" : "dagger");
 } else if (cmd === "spear-path" && I.SPEAR_PATHS[variant]) {
@@ -451,6 +651,18 @@ if (cmd === "spear-refs" || cmd === "dagger-refs") {
   const name = variant.slice(6);
   if (!FIST_PATH_VARIANTS[name]) { console.log(`fists paths: ${Object.keys(FIST_PATH_VARIANTS).join(", ")}`); process.exit(2); }
   searchFists(name, Number(itersArg || 2000));
+} else if (cmd === "search" && process.argv.includes("--two")) {
+  const rest = process.argv.slice(3).filter((a) => a !== "--two"), iters = Number(rest[1] || 20000), seed = rest[2];
+  if (!TWO_VARIANTS.includes(variant)) { console.log(`two-handed variants: ${TWO_VARIANTS.join(", ")}`); process.exit(2); }
+  const x0 = seed ? JSON.parse(fs.readFileSync(seed, "utf8")) : flat2(variant);
+  console.log(`two-handed ${variant}: score ${score2(variant, x0).toFixed(3)} before`);
+  const x = search2(variant, x0, iters), { cost, figures, parts } = score2(variant, x, true);
+  console.log(`two-handed ${variant}: score ${cost.toFixed(3)} after ${iters} iterations (${Object.entries(parts).map(([k, p]) => `${k} ${p.toFixed(2)}`).join(", ")}); the left palm at most ${(1000 * figures.gap).toFixed(0)} mm off`);
+  for (const [k, f] of Object.entries(figures)) if (typeof f === "object") console.log(`  ${k}: travel ${f.arc.travel.toFixed(2)} m, waist ${f.arc.waist.toFixed(1)}°${f.tip ? `, tip ×${f.tip.toFixed(2)}, waist ×${f.waist.toFixed(2)}` : ""}${f.cleave ? `, ${cleaveText(f.cleave)}` : ""}${f.stab ? `, ${stabText(f.stab)}` : ""}${f.slash ? `, ${slashText(variant, f.slash)}` : ""}`);
+  fs.writeFileSync(`${variant}-2h-keys.json`, JSON.stringify(x));
+  const W = I.WAIST_KEYS_2H[variant];
+  console.log(`\n    ${JSON.stringify(variant)}: [\n${I.ARM_KEYS_2H[variant].map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
+  console.log(`    ${JSON.stringify(variant)}: [${W.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else if (cmd === "check") {
   let ok = checkFists();
   ok = checkSpear() && ok;
@@ -460,6 +672,7 @@ if (cmd === "spear-refs" || cmd === "dagger-refs") {
     console.log(`${v}: score ${cost.toFixed(3)} (${Object.entries(parts).map(([k, x]) => `${k} ${x.toFixed(2)}`).join(", ")})`);
     ok = show(v, figures) && ok;
   }
+  ok = checkTwo() && ok;
   console.log(ok ? "all keyed swings pass" : "some keyed swings miss");
   process.exit(ok ? 0 : 1);
 } else if (cmd === "search" && VARIANTS.includes(variant)) {
@@ -473,6 +686,6 @@ if (cmd === "spear-refs" || cmd === "dagger-refs") {
   console.log(`\n    ${name}: [\n${d.keys.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
   console.log(`    ${name}: [${d.waist.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else {
-  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations]`);
+  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations]`);
   process.exit(2);
 }

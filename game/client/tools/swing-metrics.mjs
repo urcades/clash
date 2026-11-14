@@ -356,3 +356,132 @@ export function fistMisses(f, L = FIST_LIMITS, margin = 0) {
   return out;
 }
 export const fistText = (f) => `passes ${f.near.toFixed(3)} m from the spot, travels ${f.travel.toFixed(2)} m, ${(100 * f.along).toFixed(1)}% along the forearm, turns ${f.turn.toFixed(0)}°, arrives ${(100 * f.lateral).toFixed(0)}% sideways / ${(100 * f.down).toFixed(0)}% down, other fist ≤ ${f.guard.toFixed(3)} m, largest joint step ${f.jump.toFixed(1)}°/${FIST_STEP} ms`;
+
+// ---- a blade in two hands (style "blade2": attack.js ARM_KEYS_2H) ----
+// A two-handed swing is measured through the real pose (Attack.apply on
+// the standing rig, then Attack.offHand for the left arm, Rig.matrices),
+// body frame (the root at the origin turned so that x is the body's left
+// and z its front), against the same weapon's one-handed swing of the
+// same name and kind (Attack.wield without the grip). It passes when, at
+// each of `instants` evenly spaced instants over the whole swing (windup,
+// active stage, recovery; aimed at pitch 0 and 0.4), the left palm is
+// within `gap` m of its spot on the grip (Attack.offHandGap) and both arms
+// and the waist are inside their limits (`limit`°, clamping changes
+// nothing); and, for the swings `TWO_PLAYED` (what Attack.variant makes in
+// two hands), the tip travels (its path's length over the active stage) at
+// least `tip` × the one-handed swing's, and the waist's twist ranges over
+// it at least `waist` × as far; but for the swings in TWO_PENDING, which
+// the body cannot give those figures (see there), held to the figures
+// proposed in their place (`twoFloor`). The cleave (`cleaveFigures`): its tip starts
+// at least `headTop` m up (the head's top standing) and behind the
+// shoulders, ends below `hip` m (the legs' pivots) in front of them, every
+// step of it within `side`° of the body's forward-vertical plane.
+export const TWO_LIMITS = { gap: 0.03, limit: 1e-6, tip: 1.25, waist: 1.3, headTop: 1.82, hip: 0.91, side: 15, instants: 24 };
+export const TWO_VARIANTS = ["slash", "sweep", "backhand", "stab", "lunge", "cleave", "chop"];
+export const TWO_PLAYED = { light: ["slash", "sweep", "backhand", "stab", "lunge", "chop"], heavy: ["lunge", "chop"] };
+// The figures above that these swings cannot give, by "kind|variant",
+// each with the figure proposed in its place (stage 3A-2b, Task 5's
+// report: pending the controller's decision; test/two-hands.test.mjs
+// keeps the figures asked as a todo):
+// - the waist: the one-handed backhand turns 54.2° and the heavy chop 55°;
+//   1.3× either is more than the waist's whole range (−35..35°, rig.js),
+//   so at most 70/54.2 = 1.29× and 70/55 = 1.27×, keys at the limits;
+//   proposed 1.25× (keys at ±34.5°).
+// - the stab and the lunge (a thrust driven along the aim line, along
+//   the blade): the one-handed stab starts with the hilt beside and behind
+//   the right hip, where the left hand cannot reach the grip (0.29 m short:
+//   Attack.offHand's gap there), so a two-handed thrust starts with the
+//   hilt in front of the body and its point travels less, and with the
+//   hands on the centre line the waist cannot turn it much without
+//   swinging the point off the line; proposed the best a search found
+//   (tools/swing-keys.mjs search stab|lunge --two), less a margin.
+export const TWO_PENDING = {
+  "light|backhand": { waist: 1.25 },
+  "heavy|backhand": { waist: 1.25 },
+  "heavy|chop": { waist: 1.25 },
+  "light|stab": { tip: 0.75, waist: 0.5 },
+  "heavy|stab": { tip: 0.75, waist: 0.5 },
+  "light|lunge": { tip: 0.75, waist: 0.5 },
+  "heavy|lunge": { tip: 0.75, waist: 0.5 },
+};
+// The figure (`name`: "tip" or "waist") a swing is held to.
+export const twoFloor = (kind, variant, name) => (TWO_PENDING[`${kind}|${variant}`] || {})[name] ?? TWO_LIMITS[name];
+export const TWO_BODY = { pos: [0, 0, 0], yaw: Math.PI };
+export const TWO_ARMS = ["torso", "upper-right-arm", "lower-right-arm", "right-hand", "upper-left-arm", "lower-left-arm", "left-hand"];
+// `env` = { rig, Rig, Attack, base (motion's standing angles), rows (id →
+// the weapon row), defs ("id/kind" and "id/kind-2h" → attack rows) }.
+export function twoSwing(env, id, kind, variant, pitch = 0, grip = 2) {
+  const def = env.defs[`${id}/${kind}${grip === 2 ? "-2h" : ""}`];
+  return env.Attack.wield(env.Attack.start(def, kind, variant, 1000, { pitch }), env.rows[id], { grip });
+}
+const anglesOf = (env) => { const a = {}; for (const k in env.rig.joints) a[k] = Float64Array.from(env.base[k]); return a; };
+// The pose at `t` (the left hand on the grip when the swing is two-handed)
+// and its bone matrices, body frame.
+export function twoPose(env, id, swing, t) {
+  const a = env.Attack.apply(env.rig, anglesOf(env), swing, t, env.rows[id]);
+  const hold = swing.style === "blade2" ? env.Attack.offHand(env.rig, a, env.rows[id]) : null;
+  return { a, hold, bones: env.Rig.matrices(env.rig, TWO_BODY, a) };
+}
+// The worst left palm's gap and joint excess over the instants: `gap` as
+// posed (Attack.offHandGap: a hand that cannot reach lets go, so far off),
+// `solved` as Attack.offHand solved it (how near it came: what a search
+// follows).
+export function twoHold(env, id, swing, n = TWO_LIMITS.instants) {
+  const total = swing.windup + swing.active + swing.recover, out = { gap: 0, gapAt: 0, solved: 0, limit: 0, limitAt: 0 };
+  for (let i = 0; i < n; i++) {
+    const t = swing.t0 + (total * i) / (n - 1), { a, hold, bones } = twoPose(env, id, swing, t);
+    const gap = env.Attack.offHandGap(env.rig, bones, env.rows[id]);
+    if (hold) out.solved = Math.max(out.solved, hold.gap);
+    if (gap > out.gap) { out.gap = gap; out.gapAt = i / (n - 1); }
+    for (const j of TWO_ARMS) env.rig.joints[j].dofs.forEach((d, k) => {
+      const x = Math.max(0, d.lo - a[j][k], a[j][k] - d.hi);
+      if (x > out.limit) { out.limit = x; out.limitAt = i / (n - 1); }
+    });
+  }
+  return out;
+}
+// The active stage at n + 1 instants, body frame: per sample { grip, base,
+// tip, y, edge, shoulder, v (the tip's travel to the next sample; the
+// last's from the one before) } and the waist's twist (as swing-metrics'
+// slash and stab figures read them).
+export function twoStage(env, id, swing, n = 40) {
+  const row = env.rows[id], ix = env.rig.parts.findIndex((p) => p.id === "upper-right-arm"), out = [];
+  const L = (row.grip_mm || 0) / 1000;
+  for (let i = 0; i <= n; i++) {
+    const t = swing.t0 + swing.windup + Math.min(swing.active * i / n, swing.active - 1e-3);
+    const { a, bones } = twoPose(env, id, swing, t), b = env.Attack.blade(env.rig, bones, row), m = env.Attack.swordMatrix(env.rig, bones, row, 0.02);
+    const d = sub(b.tip, b.base), l = Math.hypot(...d), y = d.map((v) => v / l);
+    out.push({ base: b.base, tip: b.tip, y, edge: [m[0], m[1], m[2]], grip: b.base.map((v, k) => v - y[k] * L), shoulder: [bones[16 * ix + 12], bones[16 * ix + 13], bones[16 * ix + 14]], twist: a.torso[0] });
+  }
+  out.forEach((o, i) => { o.v = i + 1 < out.length ? sub(out[i + 1].tip, o.tip) : sub(o.tip, out[i - 1].tip); });
+  return out;
+}
+// The tip's travel (m) and the waist's twist range (°) over a stage.
+export function twoArc(st) {
+  let travel = 0, lo = Infinity, hi = -Infinity;
+  st.forEach((o, i) => { if (i) travel += Math.hypot(...sub(o.tip, st[i - 1].tip)); lo = Math.min(lo, o.twist); hi = Math.max(hi, o.twist); });
+  return { travel, waist: hi - lo };
+}
+// The cleave's figures over a stage (and the shoulders' depth at its
+// first and last instants: `env` and the swing to pose them).
+export function cleaveFigures(env, id, swing, st) {
+  const sh = ["upper-left-arm", "upper-right-arm"].map((p) => env.rig.parts.findIndex((q) => q.id === p));
+  const depth = (t) => { const { bones } = twoPose(env, id, swing, t); return (bones[16 * sh[0] + 14] + bones[16 * sh[1] + 14]) / 2; };
+  let side = 0;
+  for (let i = 1; i < st.length; i++) { const d = sub(st[i].tip, st[i - 1].tip), l = Math.hypot(...d); if (l > 1e-9) side = Math.max(side, Math.abs(d[0]) / l); }
+  const first = st[0].tip, last = st[st.length - 1].tip;
+  return {
+    from: first, to: last, behind: depth(swing.t0 + swing.windup) - first[2], ahead: last[2] - depth(swing.t0 + swing.windup + swing.active - 1e-3),
+    side: (Math.asin(Math.min(1, side)) * 180) / Math.PI,
+  };
+}
+export function cleaveMisses(f, L = TWO_LIMITS) {
+  const out = [];
+  if (f.from[1] < L.headTop) out.push(`the tip starts ${f.from[1].toFixed(2)} m up`);
+  if (!(f.behind > 0)) out.push(`the tip starts ${(-f.behind).toFixed(2)} m ahead of the shoulders`);
+  if (f.to[1] >= L.hip) out.push(`the tip ends ${f.to[1].toFixed(2)} m up`);
+  if (!(f.ahead > 0)) out.push(`the tip ends ${(-f.ahead).toFixed(2)} m behind the shoulders`);
+  if (f.side > L.side) out.push(`a step of the tip ${f.side.toFixed(1)}° off the forward-vertical plane`);
+  return out;
+}
+export const cleaveText = (f) => `tip ${f.from[1].toFixed(2)} m up, ${f.behind.toFixed(2)} m behind the shoulders → ${f.to[1].toFixed(2)} m up, ${f.ahead.toFixed(2)} m ahead of them, at most ${f.side.toFixed(1)}° aside`;
