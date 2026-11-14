@@ -2177,16 +2177,18 @@ window.Attack = (() => {
   // the carried pose or the swing's, before a second hand follows it)
   // changed in place so that weapon row `weapon`'s tip, held by `hand`
   // (the spear in the right hand's frame, as `blade` has it), moves about
-  // `amount` (0..1, Bout.giving's) × GIVE_M m along `dir` (unit, world) for
+  // `amount` (0..1, Bout.giving's) × `metres` (the `clash.give_mm` knob;
+  // GIVE_M when not given) along `dir` (unit, world) for
   // the body at `root` ({ yaw, pitch?, roll? }): the arm's shoulder, elbow
   // and wrist turned by the step along the arm's own motion (its Jacobian,
   // transposed) that best moves the tip so, each by at most GIVE_MOST_DEG,
   // then every joint held to its limits (Rig.clamp). With no `amount` (0),
-  // no weapon or no direction, `a` is not touched. Returns `a`.
+  // no `metres` (0), no weapon or no direction, `a` is not touched.
+  // Returns `a`.
   const GIVE_M = 0.3, GIVE_MOST_DEG = 45;
   const GIVE_ARMS = { right: ["upper-right-arm", "lower-right-arm", "right-hand"], left: ["upper-left-arm", "lower-left-arm", "left-hand"] };
-  function give(rig, a, weapon, hand, root, dir, amount) {
-    if (!(amount > 0) || !weapon || !dir) return a;
+  function give(rig, a, weapon, hand, root, dir, amount, metres = GIVE_M) {
+    if (!(amount > 0) || !(metres > 0) || !weapon || !dir) return a;
     const { Rig } = window;
     const keys = GIVE_ARMS[hand === "left" && style(weapon) !== "spear" ? "left" : "right"].filter((k) => a[k] && rig.joints[k]);
     Rig.clamp(rig, a);
@@ -2203,7 +2205,7 @@ window.Attack = (() => {
       }
     }
     const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
-    const e = dir.map((x) => x * GIVE_M * amount), g = cols.map((c) => dot(c.d, e));
+    const e = dir.map((x) => x * metres * amount), g = cols.map((c) => dot(c.d, e));
     const m = [0, 0, 0];
     cols.forEach((c, n) => { for (let r = 0; r < 3; r++) m[r] += c.d[r] * g[n]; });
     const mm = dot(m, m);

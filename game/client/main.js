@@ -479,6 +479,7 @@
   let flinch = null; // the clone's flinch (Cut.flinch), null when none
   let hitPauseMs = 60; // strike.hit_pause_ms
   let giveMs = 250; // clash.give_ms: how long a clashed weapon's arm gives (Bout.giving)
+  let giveM = Attack.GIVE_M; // clash.give_mm: how far it gives at most, metres (Attack.give)
   // what holding an attack does (strike.charge_ms, strike.charge_quicken),
   // as Attack.start takes it
   const charging = { chargeMs: 900, quicken: 0.25 };
@@ -840,7 +841,9 @@
       // swing halts at the other weapon, the knocked or stopped weapon's arm
       // gives, both swings pause (Bout.showClash); heard as loud as a blow
       const now = performance.now(), out = Bout.showClash(fighters, msg, now, hitPauseMs, replies.ids[0] || null);
-      const d = fighters.find((f) => f.id === msg.defender), hand = d && d.bones && handBone >= 0 ? [d.bones[16 * handBone + 12], d.bones[16 * handBone + 13], d.bones[16 * handBone + 14]] : null;
+      // (else at the hand that holds the struck weapon)
+      const d = fighters.find((f) => f.id === msg.defender), hb = Bout.weaponHand(arms, holds, msg.defender) === "left" ? leftHandBone : handBone;
+      const hand = d && d.bones && hb >= 0 ? [d.bones[16 * hb + 12], d.bones[16 * hb + 13], d.bones[16 * hb + 14]] : null;
       noiseAt("clash", out.at || hand, Noise.KINDS.blow);
     },
     struck(msg) {
@@ -888,6 +891,7 @@
         else if (key.startsWith("sight.")) sight[key.slice(6)] = value / 1000;
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
         else if (key === "clash.give_ms") giveMs = Math.max(0, value / 1000);
+        else if (key === "clash.give_mm") giveM = Math.max(0, value / 1000);
         else if (key === "strike.charge_ms") charging.chargeMs = mindKnobs.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
         else if (key === "strike.thrust_cos") thrustCos = value / 1000;
@@ -1371,7 +1375,9 @@
     } else {
       // the active stage ended between two frames: the last stretch, to
       // where it ends (u 1), is tested too, as the reticle's path has it
-      // (not for the sword, whose strikes stay as they were)
+      // (against bodies, not for the sword, whose strikes stay as they
+      // were; against the other fighter's held weapons, for every weapon,
+      // the sword's too: Bout.lastTouch)
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && swing.stoppedAt === null && posed && weapon) {
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
@@ -2422,7 +2428,7 @@
       // (a clash's give: the weapon arm pushed along the knock, before the
       // left hand follows it; none, not a bit changed: Attack.give)
       const playerGive = Bout.giving(fp.give, now, giveMs);
-      if (playerGive > 0 && row && !crumpled()) Attack.give(rig, angles, row, fp.swing ? fp.swing.hand : held.hand, { yaw: playerPose.yaw, pitch: angles.pitch, roll: angles.roll }, fp.give.dir, playerGive);
+      if (playerGive > 0 && row && !crumpled()) Attack.give(rig, angles, row, fp.swing ? fp.swing.hand : held.hand, { yaw: playerPose.yaw, pitch: angles.pitch, roll: angles.roll }, fp.give.dir, playerGive, giveM);
       const second = !crumpled() && row && playerLeftHand() ? carried.second : null;
       if (second === "twoHands") Attack.twoHands(rig, angles, row, playerLeftHold, now);
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
@@ -2558,7 +2564,7 @@
           const sc = Hands.swingCarried(cc, fc.swing);
           clonePose.armsWork = [armWorks(cloneRec, 0), armWorks(cloneRec, 1)];
           const cloneGive = Bout.giving(fc.give, now, giveMs); // (a clash's: Clone.finish)
-          clonePose.give = cloneGive > 0 ? { dir: fc.give.dir, amount: cloneGive } : null;
+          clonePose.give = cloneGive > 0 ? { dir: fc.give.dir, amount: cloneGive, metres: giveM } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing);
           Hands.carryBlend(cloneCarry, cc && !lies ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
         }

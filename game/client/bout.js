@@ -117,6 +117,14 @@ window.Bout = (() => {
       return !!e && e.weapon === held.weapon;
     }).map((hand) => ({ row: h.row, hand, grip: 1 }));
   }
+  // The hand that holds body `id`'s weapon in `holds` ("left" or "right";
+  // a weapon in two hands, or the gloves, the right; null holding
+  // nothing): where a clash on it sounds when the blow has no point of its
+  // own.
+  function weaponHand(arms, holds, id) {
+    const w = wielded(arms, holds, id);
+    return w.length ? (w.some((h) => h.hand === "right") ? "right" : w[0].hand) : null;
+  }
   // A weapon row's zones as a solid has them: [{ from, to (fractions of
   // base→tip, by the last zone's end), half (half thickness, m) }]; [] for
   // a row with no length.
@@ -737,7 +745,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

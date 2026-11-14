@@ -687,3 +687,28 @@ test("an_unarmed_clone_poses_a_punch", () => {
   assert.ok(Math.hypot(...punch["upper-left-arm"].map((v, i) => v - hanging["upper-left-arm"][i])) > 0.2);
   assert.deepEqual(Array.from(lame["upper-left-arm"]), Array.from(hanging["upper-left-arm"]));
 });
+
+test("a_crumpled_clone_does_not_give", () => {
+  // a clash's give (s.give, Bout.giving's) pushes a standing clone's
+  // weapon arm, but not a crumpled clone's: its arms are its posture's
+  const holds = Net.decode("holds\n2 1 2 broadsword").holds;
+  const give = { dir: [1, 0, 0], amount: 1, metres: 0.3 };
+  const posed = (s) => snap(Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, null, 1000, SWORD, false, 1));
+  const standing = posed(standing4()), knocked = posed({ ...standing4(), give });
+  assert.notDeepEqual(knocked, standing);
+  const crumpled = () => ({ ...standing4(), posture: { from: Clone.CRUMPLED, to: Clone.CRUMPLED, u: 1, snap: null, fall: 0, go: 0 } });
+  assert.deepEqual(posed({ ...crumpled(), give }), posed(crumpled()));
+});
+
+test("the_give_is_as_far_as_its_knob_says", () => {
+  // s.give.metres (clash.give_mm): twice the metres, the arm moves further
+  const holds = Net.decode("holds\n2 1 2 broadsword").holds;
+  const tipAt = (metres) => {
+    const s = { ...standing4(), give: metres === null ? null : { dir: [1, 0, 0], amount: 1, metres } };
+    const a = Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, null, 1000, SWORD, false, 1);
+    return Attack.blade(rig, Rig.matrices(rig, { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, lift: a.lift || 0 }, a), SWORD, "right").tip;
+  };
+  const still = tipAt(null), near = tipAt(0.15), far = tipAt(0.3);
+  assert.ok(far[0] - still[0] > near[0] - still[0] + 0.03, `0.15 m: ${near[0] - still[0]}, 0.3 m: ${far[0] - still[0]}`);
+  assert.deepEqual(tipAt(0), still);
+});

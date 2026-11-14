@@ -95,12 +95,13 @@ window.Clone = (() => {
       const w = weapon(holds, body);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
     } else arm(rig, angles, holds, t, to, row, grip, body);
-    // (a clash's give, `s.give` = { dir, amount } (Bout.giving's): the
-    // weapon arm pushed along the knock, before a second hand follows it;
-    // none, not a bit changed: Attack.give)
-    if (s.give && row) {
+    // (a clash's give, `s.give` = { dir, amount (Bout.giving's), metres
+    // (clash.give_mm) }: the weapon arm pushed along the knock, before a
+    // second hand follows it; none, not a bit changed: Attack.give; not
+    // while it is crumpled, when its arms are its posture's)
+    if (s.give && row && to !== CRUMPLED) {
       const w = weapon(holds, body);
-      window.Attack.give(rig, angles, row, swing ? swing.hand : w ? w.hand : undefined, { yaw: s.yaw, pitch: angles.pitch, roll: angles.roll }, s.give.dir, s.give.amount);
+      window.Attack.give(rig, angles, row, swing ? swing.hand : w ? w.hand : undefined, { yaw: s.yaw, pitch: angles.pitch, roll: angles.roll }, s.give.dir, s.give.amount, s.give.metres);
     }
     if (row && both && carries(holds, to, body) && !(s.hands && !s.hands[0])) {
       window.Rig.clamp(rig, angles);

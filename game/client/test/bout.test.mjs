@@ -1187,3 +1187,13 @@ test("closing_the_socket_forgets_gives", () => {
   Bout.closed(replies, fighters);
   assert.ok(fighters.every((f) => f.give === null));
 });
+
+test("a_clash_sounds_at_the_hand_that_holds_the_weapon", () => {
+  // where the clash noise falls back to when the blow has no point of its
+  // own: the hand that holds the struck weapon (a weapon in two hands, the
+  // right; holding nothing, none)
+  assert.equal(Bout.weaponHand(REAL, holdsOf(CLONE, "broadsword", ["left"]), CLONE), "left");
+  assert.equal(Bout.weaponHand(REAL, holdsOf(CLONE, "broadsword", ["right"]), CLONE), "right");
+  assert.equal(Bout.weaponHand(REAL, holdsOf(CLONE, "spear", ["right", "left"]), CLONE), "right");
+  assert.equal(Bout.weaponHand(REAL, new Map(), CLONE), null);
+});
