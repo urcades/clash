@@ -287,13 +287,18 @@
   // each part went limp, ms), downAt (when it went down, ms), aware (awake
   // to look about), legs and legsOf (what is left of its legs, Clone.legs,
   // and the cuttable entry they were counted from; not counted while
-  // legsWait: true, a reset's voxels are on their way; "voxels", they came
-  // and are counted once its set is remade), brk (Rig.breakage: its
+  // legsWait: true, R was pressed with a foot gone, so the server's voxels
+  // putting it back are on their way (with both feet there R leaves the
+  // count alone: no voxel frame need come, and none matters to the
+  // posture); "voxels", they came and are counted once its set is remade),
+  // settle (the player's, on a connect: its posture is put in place at once,
+  // with no fall, when its caps and its legs from the current voxels are
+  // known; until then it keeps the posture it has), brk (Rig.breakage: its
   // fully broken segments hang; the hinges are made with its voxels), skin
   // and rest (its skin and rest pose with the break bones, or null) }.
   const mortal = (id, pose) => ({
     id, pose, caps: null, limpAt: new Float64Array(16), downAt: 0, aware: true, legs: null, legsOf: null, legsWait: false,
-    brk: Rig.breakage(), skin: null, rest: null,
+    settle: false, brk: Rig.breakage(), skin: null, rest: null,
   });
   const playerRec = mortal(PLAYER, playerPose), cloneRec = mortal(CLONE, clonePose);
   const mortals = new Map([[PLAYER, playerRec], [CLONE, cloneRec]]);
@@ -326,6 +331,7 @@
   // are not known, so a clone found dead is no death; after it a clone
   // with no caps shown is whole, as after R).
   let deaths = new Map(), playerLocked = false, cloneDeadAt = null, capsKnown = false;
+  let eyeDown = false; // the first-person eye is going down from its feet (Mortal.eyeDown)
   const sightState = Sight.create();
   const sight = { ...Sight.DEFAULTS };
   // The noises showing in the murk (Noise; seconds on performance.now's
@@ -557,6 +563,7 @@
     },
     snapshot(msg) {
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels";
+      else if (msg.body === PLAYER) playerRec.settle = true; // (a connect: put in its posture once known)
       if (msg.body === CLONE) {
         if (cut) Cut.drop(cut.q); // the snapshot carries them
         clearCloneCaps(); // a fresh body: its caps follow
@@ -782,7 +789,7 @@
     rec.aware = r.aware;
     if (r.fell) {
       rec.downAt = now;
-      noiseAt("fall", rec.pose.pos);
+      if (!rec.settle) noiseAt("fall", rec.pose.pos); // (a connect's posture is not a fall)
     }
   }
   // The broken bones, now: each body's hinges are remade with its voxels.
@@ -1442,7 +1449,7 @@
     }
     if (net && net.send(line)) {
       Cut.sent(replies, Mortal.TEST);
-      testTravel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      testTravel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; // (approximate: the active stage's first step, not at the contact; it only picks a fall's way)
       if (playerRec.brk.hinges.length) keepLast(hingeSnaps, Mortal.TEST, Rig.snapshot(playerRec.brk.hinges)); // (where its pieces leave from)
     } else Panel.error(panel, "not connected: no test strike was sent");
   }
@@ -1800,10 +1807,11 @@
     // left, and no blow to fall by (the server's frames confirm it)
     clearCaps(playerRec);
     Motion.settle(playerPose, 0);
-    // (its legs as whole until its voxels come back: the ones it has now
-    // are the cut ones)
+    // (its legs as whole; with a foot gone, not counted again until the
+    // server's voxels putting it back have come: the ones it has now are the
+    // cut ones)
+    playerRec.legsWait = !!playerRec.legs && Clone.posture(null, playerRec.legs) !== Clone.STANDING;
     playerRec.legs = null;
-    playerRec.legsWait = true;
     playerFlinch = testTravel = null;
     Rig.clearBreaks(playerRec.brk);
     const ps = sets.get(PLAYER);
@@ -1845,6 +1853,8 @@
     // the posture the player's damage gives it (standing while whole): it
     // moves at that posture's pace, with no run, dash or jump off the knees
     let playerGoal = rig ? postureFor(playerRec, playerBody, Clone.STANDING, playerFlinch) : Clone.STANDING;
+    // (a connect: the posture it has is kept until it is known, below)
+    if (playerRec.settle) playerGoal = playerPose.posture ? playerPose.posture.to : Clone.STANDING;
     // dead or unconscious: locked, still as crumpled whatever its posture says
     let playerState = Mortal.state(playerCaps);
     playerLocked = Mortal.locks(playerState);
@@ -1939,6 +1949,16 @@
       }
     }
 
+    if (playerRec.settle && rig && playerRec.caps && playerBody) {
+      // a connect: once its caps and its voxels are known (its legs counted
+      // from them now, this frame's set), put in its posture at once, with
+      // no fall replayed (lying forward: its stance is not stored)
+      playerGoal = postureFor(playerRec, playerBody, Clone.STANDING, playerFlinch);
+      if (playerRec.legsOf === playerBody) {
+        Motion.settle(playerPose, playerGoal, Motion.fallOf(null));
+        playerRec.settle = false;
+      } else playerGoal = playerPose.posture ? playerPose.posture.to : Clone.STANDING;
+    }
     for (const v of cuttable.values()) v.placed = false;
     if (playerBody) playerBody.placed = false;
     const bodies = [];
@@ -1961,7 +1981,9 @@
       // left hand too, while it can hold it; a crumpled body's arms are
       // its posture's, and so is an empty arm that has gone limp)
       const row = heldRow(PLAYER);
-      if (!crumpled() && (swing || row || armWorks(playerRec, 1))) Rig.clamp(rig, Attack.apply(rig, angles, swing, now, row));
+      // (and an empty right arm gone limp hangs: no carried pose for it)
+      if (!crumpled() && (swing || row || armWorks(playerRec, 1))) Attack.apply(rig, angles, swing, now, row);
+      Rig.clamp(rig, angles); // (in every case, as the clone's are)
       if (!crumpled() && row && bothHands(PLAYER) && playerLeftHand()) Attack.twoHands(rig, angles, row, playerLeftHold, now);
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
       Motion.floor(rig, playerPose, angles);
@@ -1980,11 +2002,23 @@
       // other than standing, the view rolled with the body; overhead keeps
       // the standing eye (the camera is its own, and the clone looks at this).
       const pp = playerPose.posture, posing = pp.to !== Clone.STANDING || pp.u < 1;
+      eyeDown = Mortal.eyeDown(eyeDown, pp);
       if (Input.over(input)) {
         // (no bob, no lean)
       } else if (!input.third && posing && head >= 0) {
-        eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
-        viewUp = Mortal.up(playerRoot.yaw, playerRoot.roll);
+        // (going down from its feet the eye moves from the standing one to
+        // the head's over the stumble, Mortal.eyeShare; R stands it at once)
+        const at = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
+        const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
+        if (k < 1) {
+          eye[1] += Motion.eyeBob(playerPose);
+          const stand = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
+          eye = stand.map((v, j) => v + (at[j] - v) * k);
+          viewUp = UP.map((v, j) => v + (up[j] - v) * k);
+        } else {
+          eye = at;
+          viewUp = up;
+        }
       } else if (!input.third) {
         eye[1] += Motion.eyeBob(playerPose);
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));

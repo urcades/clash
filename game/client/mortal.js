@@ -63,6 +63,23 @@ window.Mortal = (() => {
     return [Math.cos(yaw) * k, Math.cos(roll), -Math.sin(yaw) * k];
   }
 
+  // Whether the first-person eye is still going down from its feet, for
+  // `posture` (Motion's { from, to, u }) with `was` last frame's answer: a
+  // stumble that began from standing, through any change of goal on the way
+  // (the legs counted a frame late), until it ends or turns back to standing.
+  function eyeDown(was, posture) {
+    if (!posture || posture.to === 0 || !(posture.u < 1)) return false;
+    return !!was || posture.from === 0;
+  }
+  // The head bone's share (0..1) of the first-person eye: while going down
+  // (`down`, eyeDown's), smoothstep of the stumble's progress `posture.u`,
+  // from the standing eye to the head's; otherwise 1.
+  function eyeShare(posture, down) {
+    if (!down || !posture || !(posture.u < 1)) return 1;
+    const u = Math.max(0, posture.u);
+    return u * u * (3 - 2 * u);
+  }
+
   // How a death is worded, from a decoded `death` entry (null: "").
   function cause(death) {
     if (!death) return "";
@@ -103,5 +120,5 @@ window.Mortal = (() => {
   // A new item of the player's was dropped by a hand, not put down by a swap.
   const fromHand = (swapSentAt, now) => now - swapSentAt > SWAP_MS;
 
-  return { state, locks, dropsSwing, died, flags, showCaps, up, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
+  return { state, locks, dropsSwing, died, flags, showCaps, up, eyeDown, eyeShare, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
 })();

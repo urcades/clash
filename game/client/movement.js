@@ -212,7 +212,7 @@ window.Move = (() => {
   // input: { yaw, fwd, side (−1 to 1), jump, boost ("KeyW", "KeyA", "KeyS"
   // or "KeyD" on the tick a double tap fires, else null), cap (optional, m/s:
   // the most the wish speed can be), down (optional: jump and boost are
-  // ignored) }
+  // ignored, and a boost running ends) }
   // env: { hits(p, height), autohop }
   function step(s, input, env) {
     const dt = C.TICK;
@@ -222,6 +222,8 @@ window.Move = (() => {
     // a boost dash asked for (a double tap), off its cooldown; while one
     // runs, it takes the tick
     if (input.boost && !input.down && !s.boost && s.t >= s.boostReady) startBoost(s, input);
+    // (one running when the body goes down ends at once, no faster than its cap)
+    if (s.boost && input.down) endBoost(s, input.cap);
     if (s.boost) { boosting(s, input, env, dt); return s; }
     const w = wish(input);
     const g = C.sv_gravity;
@@ -296,6 +298,12 @@ window.Move = (() => {
       if (sp > 1e-6) { s.v[0] *= out / sp; s.v[2] *= out / sp; }
       s.boost = null;
     }
+  }
+  // A boost cut short: over, its speed held to `cap` (m/s) when given.
+  function endBoost(s, cap) {
+    s.boost = null;
+    const sp = hlen(s.v);
+    if (cap !== undefined && sp > cap) { const k = sp > 1e-9 ? cap / sp : 0; s.v[0] *= k; s.v[2] *= k; }
   }
   // Double taps, from key presses as they come (not ticks): `tapDown`
   // says whether this press of a move key is a double tap's second;

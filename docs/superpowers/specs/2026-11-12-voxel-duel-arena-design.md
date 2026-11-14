@@ -726,6 +726,8 @@ Stage 3A has its own design, `docs/superpowers/specs/2026-11-13-stage-3a-clone-a
 - With the sword the test keys cut erratically below the knee: the same aim cut a shin once and at the knee in eight later tries. An arm bone broken through by the clone's sword was not produced; the hanging arm was checked by forcing a `breaks` frame.
 - The player's posture uses the leg count of the frame before (harmless in play).
 - After R on a player that was not hurt the server sends no `caps` frame, so the browser keeps what it had until the next one; both are whole.
+- The overhead view's hover aim is worked out as if standing (the feet's height and the standing aim tables), so from the knees or the ground the blow lands lower than the hovered part.
+- A reload with the player off its feet puts it straight into its posture, lying forward whichever way it fell (its stance is not stored, unlike the clone's).
 
 ### For the owner to judge by eye
 

@@ -190,3 +190,13 @@ test("down in the air still falls and lands", () => {
   run(s, 200 * TICK_MS, keys({ down: true, jump: true }));
   assert.ok(s.ground && s.p[1] <= 0.05, `landed at ${s.p[1]}`);
 });
+
+test("a dash running when the body goes down ends at once, at the cap", () => {
+  const s = fresh();
+  run(s, 200, keys({}));
+  Move.advance(s, TICK_MS, keys({ boost: "KeyW" }), floor);
+  assert.ok(s.boost, "dashing");
+  Move.advance(s, TICK_MS, keys({ fwd: 1, down: true, walk: true, cap: 0.45 }), floor);
+  assert.equal(s.boost, null);
+  assert.ok(speed(s) <= 0.45 + 1e-9, `speed ${speed(s)}`);
+});

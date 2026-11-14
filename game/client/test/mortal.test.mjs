@@ -165,3 +165,23 @@ test("caps not known before (a connect, a reset) is no death", () => {
   assert.equal(Mortal.died(null, 255 & ~32), false);
   assert.equal(Mortal.died(undefined, 255 & ~32), false);
 });
+
+test("eyeShare: the head's share of the first-person eye, over the stumble down", () => {
+  assert.equal(Mortal.eyeShare({ from: 0, to: 1, u: 0 }, true), 0);
+  assert.equal(Mortal.eyeShare({ from: 0, to: 2, u: 0.5 }, true), 0.5);
+  assert.ok(Math.abs(Mortal.eyeShare({ from: 0, to: 4, u: 0.25 }, true) - 0.15625) < 1e-12); // smoothstep
+  assert.equal(Mortal.eyeShare({ from: 0, to: 3, u: 1 }, true), 1);
+  assert.equal(Mortal.eyeShare({ from: 1, to: 2, u: 0.1 }, false), 1); // not going down from its feet
+  assert.equal(Mortal.eyeShare(null, true), 1);
+});
+
+test("eyeDown: from standing, through a change of goal on the way, until the stumble ends", () => {
+  let d = Mortal.eyeDown(false, { from: 0, to: 1, u: 0.02 });
+  assert.equal(d, true);
+  d = Mortal.eyeDown(d, { from: 1, to: 2, u: 0.02 }); // the legs counted a frame late
+  assert.equal(d, true);
+  assert.equal(Mortal.eyeDown(d, { from: 1, to: 2, u: 1 }), false); // over
+  assert.equal(Mortal.eyeDown(false, { from: 1, to: 2, u: 0.3 }), false); // already off its feet
+  assert.equal(Mortal.eyeDown(true, { from: 2, to: 0, u: 0.3 }), false); // back to standing
+  assert.equal(Mortal.eyeDown(true, null), false);
+});
