@@ -180,7 +180,8 @@ able hand is left over."
   and shields are 3D.
 - **(call)** The spear needs two working hands. With one, it cannot be
   wielded: the rack and the floor hint say so and offer nothing; a spear
-  already held when a hand is lost is dropped.
+  already held when a hand is lost is dropped. (This holds for the
+  either-hand build only; section 5b replaces it when grips are built.)
 - The gloves: a glove on a hand that is gone is gone with it; the other
   still punches.
 - **(call)** With no weapon and at least one working hand, a body punches
@@ -195,6 +196,60 @@ able hand is left over."
   hand's weapon. The strike line's layout is kept; if it cannot say which
   hand swung, the builder extends it in the least disruptive way and says
   how.
+
+## 5b. Grips: one hand or two (added 2026-11-14)
+
+**(owner)** "Maybe we do support both one-handed and two-handed holding for
+all weapons where it makes sense to (two-handed wielding of gloves makes no
+sense, but you can reasonably one or two-hand the other weapons)." Asked
+what two hands should give: "More force for sure, higher-velocity attacks,
+deeper penetration, maybe a slightly different attack pattern."
+
+This replaces section 5's rule that the spear needs two hands, and is built
+after either hand (see section 8, 3A-2b).
+
+- **(call)** The sword, mace, morning star and spear each have two grips:
+  one-handed and two-handed. The dagger is one-handed only and the gloves
+  are unchanged.
+- **(call)** One key switches grip while both hands can grasp. A weapon is
+  taken up in the grip it has today (the spear in two hands, the others in
+  one). The grip is remembered per body until the weapon changes.
+- **(call)** With one grasping hand the grip is one-handed and the key does
+  nothing. A body holding two-handed that loses the use of a hand keeps the
+  weapon in the other hand, one-handed; it drops it only when neither hand
+  can grasp. So the spear can now be held and used with one hand.
+- **(owner)** Two hands give more force, faster blows and deeper wounds.
+  **(call)** The grip a weapon has today keeps today's numbers exactly, so
+  the recorded sword strikes (one-handed, right-handed) do not change. The
+  new grip is seeded from it: a new two-handed grip (sword, mace, morning
+  star) hits about a third harder, moves about a fifth faster and cuts or
+  crushes deeper in proportion; the new one-handed spear loses about the
+  same and reaches shorter, held nearer the middle ("faster" is made
+  precise in section 8, 3A-2b). The exact numbers are
+  the builder's to seed and the owner's to tune; each is a tuning value or
+  a weapon number, not a constant buried in code.
+- **(owner)** "Maybe a slightly different attack pattern." **(call)** Each
+  grip has its own swings for the same clicks and aims:
+  - two-handed sword, mace and morning star: wider arcs with the body
+    turning into them, and the heavy attack is an overhead cleave;
+  - one-handed spear: jabs only, shorter and quicker, no sweep;
+  - one-handed sword, mace and morning star and the two-handed spear:
+    today's swings.
+  The owner judges these by playing; they are the first thing to change if
+  they read wrong.
+- **(call)** Two hands cost something so the choice is real: a two-handed
+  swing takes longer to recover from than the same weapon's one-handed
+  swing. Stamina is 3C and is not part of this.
+- **(call)** The free hand of a one-handed grip does nothing in 3A. A
+  second weapon, a shield, or choosing which hand holds are 3D.
+- The server is the authority for the grip: it is part of what a body
+  holds, the strike is resolved with the numbers of the grip the server
+  has, and the server refuses a two-handed grip when a hand cannot grasp.
+- The clone uses the same rules. In 3A-3 it holds each weapon in the grip
+  it is taken up in and goes one-handed when it loses a hand; choosing a
+  grip to suit the moment is 3E.
+- A lost hand that held a two-handed weapon is drawn letting go: the
+  weapon stays in the other hand and does not fall.
 
 ## 6. Constraints
 
@@ -302,6 +357,44 @@ Calls made while planning 3A-1 (`docs/superpowers/plans/2026-11-13-stage-3a1-mor
   is the left fist and heavy the right).
 - A glove is not drawn on a hand that is gone.
 
+3A-2b, grips (section 5b; built after 3A-2 and before 3A-3, its own plan)
+- Built second so either hand can be played while it is made, and so the
+  mirroring of 3A-2 is settled before each weapon gains a second set of
+  swings.
+- It undoes one thing 3A-2 builds: the spear being refused and dropped
+  with one hand.
+- What the builder check found (2026-11-14,
+  `.superpowers/sdd/2026-11-14-stage-3a2-either-hand/builder-check-grips.md`);
+  all **(call)**:
+  - "Faster" has no meaning in the server's force sum (momentum is the
+    weapon's base, the roll, the body's speed and the charge; the blade's
+    speed never counts). It means shorter wind-up and active times in the
+    grip's attack rows. Seed for a new two-handed grip: force × 4/3,
+    wind-up and active × 5/6, recovery × 1.25.
+  - Today's rows are not edited. A new grip is new rows beside them (the
+    attack name carries the grip, so the recorded strike, the recovery
+    timing and the death wording can tell them apart), and the `Weapon`
+    row gains no field, because a pinned test compares it whole.
+  - The grip lives in `holds`: one row is one hand, two rows naming one
+    item are two. Every place that derives two-handedness from the
+    weapon's `hands` number follows the holds instead. Which grips a
+    weapon allows comes from data.
+  - The one-handed spear is a different shape on the server as well as in
+    the browser (grip point, length, zones), not only different numbers.
+    It has no sweep today; its six strokes become shorter one-arm strokes.
+  - Every grounded heavy attack of a two-handed sword, mace or morning
+    star is the overhead cleave, except the lunge; the air chop is kept.
+  - A grip cannot change during a swing or its recovery; the key shows a
+    brief notice then, and does nothing with the dagger or gloves. Taking
+    an item up again gives its default grip.
+  - A two-handed weapon whose right hand is lost goes to the left hand, so
+    the one-handed spear needs left-hand (mirrored) strokes too.
+  - The toggle is one new request line; the strike request is unchanged.
+  - The key is Q.
+  - Size: eight or nine tasks. The riskiest is the two-handed swings: the
+    swing-key tool has only ever solved one arm, and must keep a second
+    hand on the handle through wide arcs within the joints' limits.
+
 3A-3, the clone attacks
 - The swing, cut and strike pipeline in the browser is a set of single
   globals wired to the player as attacker and the clone as target. It
@@ -329,7 +422,9 @@ Calls made while planning 3A-1 (`docs/superpowers/plans/2026-11-13-stage-3a1-mor
   Losing the sword hand drops the sword; walking to it and holding E takes
   it up in the left hand, and it swings.
 - The clone, maimed the same ways, does the same.
-- The spear cannot be used one-handed.
+- After 3A-2 the spear cannot be used one-handed; after 3A-2b it can, and
+  the sword, mace, morning star and spear each switch between one hand and
+  two with a key, two hands hitting visibly harder and deeper.
 - The passive key gives back today's clone.
 - A recorded exchange shows the clone's blow resolved with the same
   numbers the player's identical blow gets (same weapon, attack, charge,
