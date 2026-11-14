@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
-import { TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_PENDING, twoFloor } from "../tools/swing-metrics.mjs";
+import { TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, twoFloor, stabFigures } from "../tools/swing-metrics.mjs";
 
 load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js"]);
 const { Rig, Motion, Attack } = window;
@@ -107,29 +107,48 @@ const ratios = (id, kind, variant) => {
   const one = arc(id, swingOf(id, kind, variant)), two = arc(id, swingOf(id, kind, variant, 0, 2));
   return { one, two, tip: two.travel / one.travel, waist: two.waist / one.waist };
 };
-// At least TWO_LIMITS.tip (1.25×) the tip's travel and TWO_LIMITS.waist
-// (1.3×) the waist's turn; the swings in TWO_PENDING, which cannot give
-// those (swing-metrics says why), at least the figures proposed for them.
-test("two_handed_arcs_are_wider", () => {
+// A cut arcs wider, the body turning into it: at least TWO_LIMITS.tip
+// (1.25×) the tip's travel and TWO_LIMITS.waist (1.3×) the waist's turn,
+// the backhand and heavy chop TWO_LIMITS.waistMost (1.25×: 1.3× would be
+// more than the waist's whole range; swing-metrics says why).
+test("two_handed_cuts_arc_wider", () => {
   const report = [];
   for (const id of WEAPONS) for (const kind of KINDS) for (const variant of PLAYED[kind]) {
+    if (TWO_THRUSTS.has(variant)) continue;
     const { one, two, tip, waist } = ratios(id, kind, variant);
     report.push(`${id} ${kind} ${variant}: tip ×${tip.toFixed(2)}, waist ×${waist.toFixed(2)}`);
     assert.ok(tip >= twoFloor(kind, variant, "tip"), `${id} ${kind} ${variant}: the tip travels ${two.travel.toFixed(2)} m, ${tip.toFixed(2)}× the one-handed ${one.travel.toFixed(2)} m`);
     assert.ok(waist >= twoFloor(kind, variant, "waist"), `${id} ${kind} ${variant}: the waist turns ${two.waist.toFixed(1)}°, ${waist.toFixed(2)}× the one-handed ${one.waist.toFixed(1)}°`);
   }
-  console.log(`# two-handed against one-handed: ${report.join("; ")}`);
+  console.log(`# two-handed cuts against one-handed: ${report.join("; ")}`);
 });
-// The figures asked of the swings in TWO_PENDING, kept as a todo until the
-// figures proposed in their place are accepted or the swings changed.
-test("two_handed_arcs_meet_the_figures_asked", { todo: "the waist of the backhand and heavy chop, the stab's and lunge's tip and waist: see TWO_PENDING" }, () => {
-  for (const id of WEAPONS) for (const key of Object.keys(TWO_PENDING)) {
-    const [kind, variant] = key.split("|");
-    if (!PLAYED[kind].includes(variant)) continue;
-    const { tip, waist } = ratios(id, kind, variant);
-    assert.ok(tip >= TWO_LIMITS.tip, `${id} ${key}: the tip ×${tip.toFixed(2)}`);
-    assert.ok(waist >= TWO_LIMITS.waist, `${id} ${key}: the waist ×${waist.toFixed(2)}`);
+// A thrust (stab, lunge) is no arc: its own figures (TWO_LIMITS.thrust).
+// Its point stays within 0.04 m of the aim line through the active stage
+// (judged with the sword, as the one-handed stab is: swing-metrics), it
+// travels at least 0.75× and the waist turns at least 0.5× the one-handed
+// thrust's (the left palm's 0.03 m: every_two_handed_swing_keeps_the_left_hand_on).
+test("two_handed_thrusts_keep_to_the_aim_line", () => {
+  const T = TWO_LIMITS.thrust, report = [];
+  for (const kind of KINDS) for (const variant of PLAYED[kind]) {
+    if (!TWO_THRUSTS.has(variant)) continue;
+    const s = swingOf("broadsword", kind, variant, 0, 2), st = [];
+    for (let i = 0; i <= 60; i++) {
+      const t = s.t0 + s.windup + Math.min((s.active * i) / 60, s.active - 1e-3);
+      const a = Attack.apply(rig, copy(base), s, t, ROWS.broadsword), b = Attack.blade(rig, Rig.matrices(rig, BODY, a), ROWS.broadsword);
+      const d = sub(b.tip, b.base), l = Math.hypot(...d);
+      st.push({ tip: b.tip, y: d.map((v) => v / l), grip: b.base, shoulder: [0, 0, 0] });
+    }
+    const off = stabFigures(st).off;
+    assert.ok(off <= T.line, `${kind} ${variant}: the point leaves the aim line by ${off.toFixed(3)} m`);
+    for (const id of WEAPONS) {
+      const { tip, waist } = ratios(id, kind, variant);
+      report.push(`${id} ${kind} ${variant}: tip ×${tip.toFixed(2)}, waist ×${waist.toFixed(2)}`);
+      assert.ok(tip >= T.tip, `${id} ${kind} ${variant}: the tip ×${tip.toFixed(2)}`);
+      assert.ok(waist >= T.waist, `${id} ${kind} ${variant}: the waist ×${waist.toFixed(2)}`);
+    }
+    report.push(`sword ${kind} ${variant} off the line ${off.toFixed(3)} m`);
   }
+  console.log(`# two-handed thrusts: ${report.join("; ")}`);
 });
 
 // The height a slash (its pass AIM_DIST ahead) or a stab (its point's

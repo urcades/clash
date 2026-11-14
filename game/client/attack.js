@@ -264,9 +264,11 @@ window.Attack = (() => {
   // behind the head straight down through the front to below the hips; in
   // the air the chop. Found by tools/swing-keys.mjs (`search <variant>
   // --two`) against the figures `check` prints for them (swing-metrics
-  // TWO_LIMITS): the left palm on its spot, both arms in their limits, the
-  // tip travelling further and the waist turning further than the
-  // one-handed swing's of the name, the waist turning and leaning one way.
+  // TWO_LIMITS): the left palm on its spot, both arms in their limits; the
+  // cuts' tips travelling further and the waist turning further than the
+  // one-handed swing's of the name; the thrusts (stab, lunge) kept to the
+  // aim line, shorter than one hand's (the left hand cannot reach the grip
+  // where a one-handed stab draws back to).
   // A blunt head follows through as far as in one hand (`followScale`).
   const ARM_KEYS_2H = {
     slash: [
@@ -294,20 +296,20 @@ window.Attack = (() => {
       [52.4, -27, 57, 7.9, -12.8, -17],
     ],
     stab: [
-      [-68.5, -1.3, -61.6, 59.2, 13.3, -12.2],
-      [-51.4, -4.8, -44.9, 63.8, -0.2, -16.4],
-      [2.4, -23.1, -20.9, 48.4, -29.7, -16.9],
-      [16.9, -24.2, -12.3, 39.4, -32.9, -17],
-      [25.9, -35.6, 4.8, 35.8, -34.9, -16.9],
-      [52.8, -26.9, 26.1, 20.3, -41.2, -16.4],
+      [-68.4, -0.6, -60, 60.1, 11.8, -13.5],
+      [-51.7, -4.8, -44.8, 63.7, -0.7, -15.9],
+      [3.7, -23.4, -19.7, 48.7, -31.5, -17],
+      [16.9, -25, -10.8, 40.5, -33.7, -17],
+      [26.9, -35, 4.9, 36, -35, -16.4],
+      [54, -27.5, 25.3, 20.8, -42.1, -16.2],
     ],
     lunge: [
-      [-68.4, -1.4, -62.6, 58.3, 14.8, -15.1],
-      [-51.4, -5.3, -45.2, 62.9, 0.9, -16.5],
-      [1.4, -22.5, -21.8, 49.2, -29.1, -16.8],
-      [15.9, -24, -12.9, 40.2, -32.5, -16.4],
-      [23.6, -35.1, 4.6, 36.1, -33.8, -17],
-      [52.9, -28.8, 27.5, 20.1, -42, -16.9],
+      [-68.3, -1.3, -62.4, 58.5, 14.6, -14.9],
+      [-51.4, -5.3, -45.2, 63, 0.7, -16.3],
+      [1.4, -22.5, -21.8, 49.1, -29.2, -16.8],
+      [15.9, -23.9, -12.8, 40.1, -32.6, -16.2],
+      [23.6, -35.1, 4.6, 36.2, -34, -17],
+      [52.9, -28.6, 27.4, 20, -42.2, -17],
     ],
     cleave: [
       [124.3, -25.9, -19.9, 54.6, -20.6, -8.1],
@@ -330,8 +332,8 @@ window.Attack = (() => {
     slash: [[-34.5, -12], [16.3, 10], [32.3, 20.1]],
     sweep: [[-34.5, -5.6], [18.6, 12.3], [34.5, 16.5]],
     backhand: [[34.5, 18.4], [23.4, 13.5], [-34.5, -11.5]],
-    stab: [[1, 10.3], [1, 16.6], [16.5, 11.3]],
-    lunge: [[1.9, 11.3], [0.7, 17.1], [17.3, 9.7]],
+    stab: [[0.5, 9.2], [2.5, 16.3], [16.7, 12.9]],
+    lunge: [[1.9, 11.1], [0.9, 17], [17.2, 9.8]],
     cleave: [[-1.8, 4.6], [-8.9, 9.4], [-17.2, 17.6]],
     chop: [[34.5, -1.3], [34.2, -0.5], [-34.5, 26.5]],
   };

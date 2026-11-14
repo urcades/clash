@@ -367,45 +367,44 @@ export const fistText = (f) => `passes ${f.near.toFixed(3)} m from the spot, tra
 // active stage, recovery; aimed at pitch 0 and 0.4), the left palm is
 // within `gap` m of its spot on the grip (Attack.offHandGap) and both arms
 // and the waist are inside their limits (`limit`°, clamping changes
-// nothing); and, for the swings `TWO_PLAYED` (what Attack.variant makes in
-// two hands), the tip travels (its path's length over the active stage) at
-// least `tip` × the one-handed swing's, and the waist's twist ranges over
-// it at least `waist` × as far; but for the swings in TWO_PENDING, which
-// the body cannot give those figures (see there), held to the figures
-// proposed in their place (`twoFloor`). The cleave (`cleaveFigures`): its tip starts
+// nothing). The swings `TWO_PLAYED` (what Attack.variant makes in two
+// hands) are held to figures against the same weapon's one-handed swing of
+// the name (`twoFloor`): the tip's travel (its path's length over the
+// active stage) and the waist's twist range over it.
+// - A cut (slash, sweep, backhand, chop) arcs wider, the body turning into
+//   it: the tip travels at least `tip` (1.25×) and the waist turns at least
+//   `waist` (1.3×) as far; but the backhand and the heavy chop at least
+//   `waistMost` (1.25×): the one-handed ones turn 54.2° and 55°, and 1.3×
+//   either is more than the waist's whole range (−35..35°, rig.js).
+// - A thrust (stab, lunge: TWO_THRUSTS) is not an arc and has its own
+//   figures (`thrust`): its point stays within `line` m of the aim line
+//   through the active stage (stabFigures' `off`, judged with the sword as
+//   the one-handed stab's figures are: a shorter weapon's point is nearer
+//   the hands on the same pitched blade, the one-handed mace's 0.12 m off
+//   it and the two-handed's 0.09 m), travels at least `tip`
+//   (0.75×) and the waist turns at least `waist` (0.5×) the one-handed
+//   thrust's. The one-handed stab starts with the hilt beside and behind
+//   the right hip, where the left hand cannot reach the grip (0.29 m
+//   short), so a two-handed thrust starts with the hilt in front of the
+//   body and travels less, and with both hands on the centre line the
+//   waist cannot turn it far without swinging the point off the line.
+// The cleave (`cleaveFigures`): its tip starts
 // at least `headTop` m up (the head's top standing) and behind the
 // shoulders, ends below `hip` m (the legs' pivots) in front of them, every
 // step of it within `side`° of the body's forward-vertical plane.
-export const TWO_LIMITS = { gap: 0.03, limit: 1e-6, tip: 1.25, waist: 1.3, headTop: 1.82, hip: 0.91, side: 15, instants: 24 };
+export const TWO_LIMITS = {
+  gap: 0.03, limit: 1e-6, tip: 1.25, waist: 1.3, waistMost: 1.25, thrust: { line: 0.04, tip: 0.75, waist: 0.5 },
+  headTop: 1.82, hip: 0.91, side: 15, instants: 24,
+};
 export const TWO_VARIANTS = ["slash", "sweep", "backhand", "stab", "lunge", "cleave", "chop"];
 export const TWO_PLAYED = { light: ["slash", "sweep", "backhand", "stab", "lunge", "chop"], heavy: ["lunge", "chop"] };
-// The figures above that these swings cannot give, by "kind|variant",
-// each with the figure proposed in its place (stage 3A-2b, Task 5's
-// report: pending the controller's decision; test/two-hands.test.mjs
-// keeps the figures asked as a todo):
-// - the waist: the one-handed backhand turns 54.2° and the heavy chop 55°;
-//   1.3× either is more than the waist's whole range (−35..35°, rig.js),
-//   so at most 70/54.2 = 1.29× and 70/55 = 1.27×, keys at the limits;
-//   proposed 1.25× (keys at ±34.5°).
-// - the stab and the lunge (a thrust driven along the aim line, along
-//   the blade): the one-handed stab starts with the hilt beside and behind
-//   the right hip, where the left hand cannot reach the grip (0.29 m short:
-//   Attack.offHand's gap there), so a two-handed thrust starts with the
-//   hilt in front of the body and its point travels less, and with the
-//   hands on the centre line the waist cannot turn it much without
-//   swinging the point off the line; proposed the best a search found
-//   (tools/swing-keys.mjs search stab|lunge --two), less a margin.
-export const TWO_PENDING = {
-  "light|backhand": { waist: 1.25 },
-  "heavy|backhand": { waist: 1.25 },
-  "heavy|chop": { waist: 1.25 },
-  "light|stab": { tip: 0.75, waist: 0.5 },
-  "heavy|stab": { tip: 0.75, waist: 0.5 },
-  "light|lunge": { tip: 0.75, waist: 0.5 },
-  "heavy|lunge": { tip: 0.75, waist: 0.5 },
-};
-// The figure (`name`: "tip" or "waist") a swing is held to.
-export const twoFloor = (kind, variant, name) => (TWO_PENDING[`${kind}|${variant}`] || {})[name] ?? TWO_LIMITS[name];
+export const TWO_THRUSTS = new Set(["stab", "lunge"]);
+// The figure (`name`: "tip" or "waist") a two-handed swing is held to.
+export function twoFloor(kind, variant, name) {
+  if (TWO_THRUSTS.has(variant)) return TWO_LIMITS.thrust[name];
+  if (name === "waist" && (variant === "backhand" || (kind === "heavy" && variant === "chop"))) return TWO_LIMITS.waistMost;
+  return TWO_LIMITS[name];
+}
 export const TWO_BODY = { pos: [0, 0, 0], yaw: Math.PI };
 export const TWO_ARMS = ["torso", "upper-right-arm", "lower-right-arm", "right-hand", "upper-left-arm", "lower-left-arm", "left-hand"];
 // `env` = { rig, Rig, Attack, base (motion's standing angles), rows (id →

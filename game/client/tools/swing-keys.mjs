@@ -78,7 +78,7 @@
 //     figures with margins (tip 1.28×, waist 1.34×, at most ±34.5°), the
 //     slashes' cut through the target (as the one-handed ones: passing it
 //     mid-stage, edge first, the point across it; the diagonal from high
-//     right to low left; the sweeps level), the stabs on the aim line, the
+//     right to low left; the sweeps level), the thrusts within 0.03 m of the aim line, the
 //     cleave's figures, the blade and hands out of the torso and head, the
 //     keys 3° inside the arm's limits, the waist turning and leaning one
 //     way; prints the rows to paste into
@@ -104,7 +104,7 @@ import {
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
   DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf,
   fistRun, fistFigures, fistMisses, fistText,
-  TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_PENDING, twoFloor, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
+  TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, twoFloor, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
 } from "./swing-metrics.mjs";
 
 const client = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -559,7 +559,7 @@ function score2(v, x, report) {
       }
       // (held to the line: a stab that leaves it is no stab, and the aim
       // assumes it, attack.js aimTurn)
-      cost += 600 * hinge(sf.off - (LIMITS.off - 0.015)) + 800 * hinge(LIMITS.share + 0.02 - sf.share);
+      cost += 600 * hinge(sf.off - (TWO_LIMITS.thrust.line - 0.01)) + 800 * hinge(LIMITS.share + 0.02 - sf.share);
     } else if (v === "slash" || TWO_SWEEPS.has(v)) {
       const sf = (f.slash = slashFigures(v, st)), way = v === "backhand" ? -1 : 1;
       cost += 20 * hinge(0.25 - sf.travel * way) + 0.2 * hinge(LIMITS.turn - sf.turn);
@@ -628,7 +628,11 @@ function checkTwo() {
       } else {
         const one = oneOf(id, kind, v), tip = arc.travel / one.travel, waist = arc.waist / one.waist;
         let line = `${id}: tip ×${tip.toFixed(2)} (${arc.travel.toFixed(2)} m), waist ×${waist.toFixed(2)} (${arc.waist.toFixed(1)}°)`;
-        if (id === "broadsword" && TWO_STABS.has(v)) line += `, ${stabText(stabFigures(st))}`;
+        if (TWO_THRUSTS.has(v)) {
+          const sf = stabFigures(st);
+          line += `, ${id === "broadsword" ? stabText(sf) : `off the line ${sf.off.toFixed(3)} m`}`;
+          if (id === "broadsword" && sf.off > TWO_LIMITS.thrust.line) misses.push(`${id}: the point leaves the aim line by ${sf.off.toFixed(3)} m`);
+        }
         lines.push(line);
         if (played(kind, v)) {
           if (tip < twoFloor(kind, v, "tip")) misses.push(`${id}: the tip travels ${tip.toFixed(2)}× the one-handed`);
@@ -636,8 +640,7 @@ function checkTwo() {
         }
       }
     }
-    const pending = TWO_PENDING[`${kind}|${v}`], held = pending ? ` (held to ${Object.entries(pending).map(([k, x]) => `${k} ${x}× for ${TWO_LIMITS[k]}×`).join(", ")}: pending)` : "";
-    console.log(`  two-handed ${kind} ${v}${played(kind, v) || v === "cleave" ? held : " (not made in play)"}: left palm ≤ ${(1000 * gap).toFixed(0)} mm, joints ≤ ${limit.toFixed(2)}° past; ${lines.join(" | ")}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    console.log(`  two-handed ${kind} ${v}${played(kind, v) || v === "cleave" ? "" : " (not made in play)"}: left palm ≤ ${(1000 * gap).toFixed(0)} mm, joints ≤ ${limit.toFixed(2)}° past; ${lines.join(" | ")}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
     ok = ok && !misses.length;
   }
   return ok;
