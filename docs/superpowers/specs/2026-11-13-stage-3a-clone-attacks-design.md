@@ -389,7 +389,10 @@ Calls made while planning 3A-2 (`docs/superpowers/plans/2026-11-14-stage-3a2-eit
     weapon's base, the roll, the body's speed and the charge; the blade's
     speed never counts). It means shorter wind-up and active times in the
     grip's attack rows. Seed for a new two-handed grip: force × 4/3,
-    wind-up and active × 5/6, recovery × 1.25.
+    wind-up and active × 5/6, recovery × 5/3. (First seeded at × 1.25;
+    the final review measured that two hands then cost nothing between
+    swings, so the recovery was raised until a full two-handed cycle is
+    about a fifth longer than the one-handed one.)
   - Today's rows are not edited. A new grip is new rows beside them (the
     attack name carries the grip, so the recorded strike, the recovery
     timing and the death wording can tell them apart), and the `Weapon`
