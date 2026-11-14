@@ -186,3 +186,8 @@ Standing constraints from the owner:
   can run first on its own, Task 2 after it; Tasks 3-4 are the client
   writer's, after Task 2's wire format is in.
 - Branch: `stage-3b` (from main 1f2ee4c), docs only so far.
+- The owner chose to hand off here ("Hand off instead") without saying yes
+  or no to the 3B-1 plan itself. Start by asking the owner whether the plan
+  captures what they want (its calls 1-10 and the carried-sword risk in its
+  Review Focus), then build. No agents are running and no servers were left
+  up by this session except the owner's try-out copy on 8095 (at 1f2ee4c).
