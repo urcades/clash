@@ -313,8 +313,9 @@
   // known; until then it keeps the posture it has), brk (Rig.breakage: its
   // fully broken segments hang; the hinges are made with its voxels), skin
   // and rest (its skin and rest pose with the break bones, or null), hands
-  // ([left, right]: whether each hand is on its body, by its voxels:
-  // Hands.present; both until its voxels say) }.
+  // ([left, right]: whether each hand is on its body: at least half of its
+  // part's voxels, against the most that part has been seen with on either
+  // body, `handFull`: Hands.counts, Hands.there; both until its voxels say) }.
   const mortal = (id, pose) => ({
     id, pose, caps: null, limpAt: new Float64Array(16), downAt: 0, aware: true, legs: null, legsOf: null, legsWait: false,
     settle: false, brk: Rig.breakage(), skin: null, rest: null, hands: [true, true],
@@ -366,7 +367,12 @@
   const blindHeadAt = (bones, at) => { blindHead[0] = bones[at + 12]; blindHead[1] = bones[at + 13]; blindHead[2] = bones[at + 14]; return blindHead; };
   let woundsHeld = null; // the latest `wounds` frame, waiting for the cut's reveal
   let aimSwing = null; // the swing the reticle asks Attack.path about, reused
-  const bareKept = {}; // the arms as motion has them, under a bare punch (Hands.keep)
+  const bareKept = {}; // the arms as motion has them, under the fists' pose (Hands.keep)
+  // the most voxels each hand's part ([left, right]) has been seen with on
+  // either body: a whole hand's count (the bodies are made alike; a page
+  // that connects to two bodies both missing a hand takes what is left as
+  // whole until R)
+  const handFull = [0, 0];
   let demoAngles = null, demoT = 0; // the clone's range-of-motion demo (hold J)
 
   // Weapons and attacks, as the `arms` message gives them. FALLBACK: a copy
@@ -521,7 +527,7 @@
   let footBones = [-1, -1]; // the left and right feet's bones (smearFrame)
   let handBone = -1, leftHandBone = -1; // the right and left hands' (a swing's noise, H's blow)
   let foreBones = [-1, -1]; // the left and right forearms' (H's blow)
-  let handParts = [-1, -1]; // the left and right hands' part indices (which hands a body has: Hands.present)
+  let handParts = [-1, -1]; // the left and right hands' part indices (which hands a body has: Hands.counts)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
@@ -1123,7 +1129,8 @@
     const h = Weapons.swingFor(arms, holds, PLAYER, swing.kind);
     const lost = Mortal.losesSwing({
       sent: swingSent(), stage: Attack.phase(swing, now).stage, held: !!h, same: !!h && h.weapon === swing.weapon,
-      can: Attack.canSwing(swing.row, swing.kind, graspNow(), swing.hand),
+      // (a punch only while its own fist grasps: Hands.goesOn)
+      can: Hands.goesOn(swing.style, swing.hand, graspNow(), Attack.canSwing(swing.row, swing.kind, graspNow(), swing.hand)),
     });
     if (lost) dropSwing();
   }
@@ -2025,7 +2032,11 @@
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           const exposed = Voxels.exposed(set, origins, bodySkin);
-          if (m) m.hands = Hands.present(set.voxels.values(), handParts[0], handParts[1]);
+          if (m) {
+            const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
+            for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
+            m.hands = [0, 1].map((n) => handParts[n] < 0 || Hands.there(c[n], handFull[n]));
+          }
           if (hs) {
             // (the hinges before: a piece just cut from a hanging limb leaves from where it hung)
             if (hs !== m.brk.hinges) m.brk.was = m.brk.hinges;
@@ -2083,12 +2094,15 @@
       // it; a two-handed one's shaft in the left hand too, while it can
       // hold it; a crumpled body's arms are its posture's; holding nothing,
       // the arms hang as motion has them, and a bare punch rises from there
-      // and comes back to it: Hands.bareWeight)
+      // and comes back to it: Hands.bareWeight; the fists' guard is never
+      // posed on an arm that does not work: Hands.hang)
       const held = Weapons.held(holds, PLAYER), row = heldRow(PLAYER);
       const bare = !!swing && swing.weapon === Weapons.BARE && !crumpled();
-      if (bare) Hands.keep(angles, bareKept);
+      const fists = !crumpled() && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
+      if (fists) Hands.keep(angles, bareKept);
       if (!crumpled() && (swing || row)) Attack.apply(rig, angles, swing, now, row, held ? held.hand : undefined);
       if (bare) Hands.ease(angles, bareKept, Hands.bareWeight(Attack.phase(swing, now)));
+      if (fists) Hands.hang(angles, bareKept, [armWorks(playerRec, 0), armWorks(playerRec, 1)]);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       if (!crumpled() && row && bothHands(PLAYER) && playerLeftHand()) Attack.twoHands(rig, angles, row, playerLeftHold, now);
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)

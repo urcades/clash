@@ -13,14 +13,41 @@ const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); };
 
-test("present_counts_a_hand_while_any_voxel_of_it_is_on_the_body", () => {
+test("counts_counts_each_hands_voxels", () => {
   const vox = (parts) => parts.map((part) => ({ part }));
-  assert.deepEqual(Hands.present(vox([0, 3, 5, 7]), 5, 7), [true, true]);
-  assert.deepEqual(Hands.present(vox([0, 3, 7]), 5, 7), [false, true]);
-  assert.deepEqual(Hands.present(vox([0, 5]), 5, 7), [true, false]);
-  assert.deepEqual(Hands.present(vox([]), 5, 7), [false, false]);
-  // a rig without the part: counted as there (nothing to hide)
-  assert.deepEqual(Hands.present(vox([]), -1, -1), [true, true]);
+  assert.deepEqual(Hands.counts(vox([0, 3, 5, 5, 7, 7, 7]), 5, 7), [2, 3]);
+  assert.deepEqual(Hands.counts(vox([0, 3]), 5, 7), [0, 0]);
+});
+
+test("a_hand_is_there_while_half_of_it_is", () => {
+  assert.equal(Hands.there(45, 45), true);
+  assert.equal(Hands.there(23, 45), true);
+  assert.equal(Hands.there(22, 45), false, "a sliver on a stump is no hand");
+  assert.equal(Hands.there(0, 45), false);
+  // a rig without the part: nothing to hide
+  assert.equal(Hands.there(0, 0), true);
+});
+
+test("a_punch_goes_on_only_while_its_own_fist_grasps", () => {
+  // a left punch (gloved or bare), the left grasp lost, the right fine: lost
+  assert.equal(Hands.goesOn("fists", "left", { left: false, right: true }, true), false);
+  assert.equal(Hands.goesOn("fists", "left", { left: true, right: false }, true), true);
+  assert.equal(Hands.goesOn("fists", "right", { left: true, right: false }, true), false);
+  // a sword in the right hand, the left grasp lost: kept (canSwing's word)
+  assert.equal(Hands.goesOn("blade", "right", { left: false, right: true }, true), true);
+  assert.equal(Hands.goesOn("blade", "right", { left: true, right: false }, false), false);
+});
+
+test("hang_keeps_an_arm_that_does_not_work_out_of_the_guard", () => {
+  const motion = { "upper-right-arm": Float64Array.from([1, 2, 3]), "upper-left-arm": Float64Array.from([4, 5, 6]), torso: Float64Array.from([0, 0, 0]) };
+  const kept = Hands.keep(motion, {});
+  const posed = { "upper-right-arm": Float64Array.from([30, -17, -33]), "upper-left-arm": Float64Array.from([80, 1, 2]), torso: Float64Array.from([5, 0, 0]) };
+  Hands.hang(posed, kept, [true, false]);
+  assert.deepEqual(Array.from(posed["upper-right-arm"]), [1, 2, 3], "the right arm hangs as motion has it");
+  assert.deepEqual(Array.from(posed["upper-left-arm"]), [80, 1, 2], "the working left arm keeps its pose");
+  assert.deepEqual(Array.from(posed.torso), [5, 0, 0]);
+  Hands.hang(posed, kept, [true, true]);
+  assert.deepEqual(Array.from(posed["upper-right-arm"]), [1, 2, 3]);
 });
 
 test("a_bare_punch_rises_from_the_hanging_arms_and_comes_back", () => {
@@ -97,6 +124,19 @@ test("H_blow_crosses_a_forearm_held_forward_with_an_upright_blade", () => {
   const { travel, blade } = shape(s);
   assert.ok(near(travel[1], 0, 1e-9) && travel[0] < -0.99, "level, inward");
   assert.ok(Math.abs(blade[1]) > 0.99, "upright");
+});
+
+test("H_blow_points_the_blade_away_from_the_body", () => {
+  const centre = [0, 0, 0];
+  const away = (s) => Math.hypot(s.tip[0], s.tip[2]) - Math.hypot(s.base[0], s.base[2]);
+  // a forearm held forward and out at an angle (a walking body, the spear's carry)
+  const angled = Hands.blow([-0.19, 0.98, 0.1], [-0.27, 1.19, 0.007], centre, 0.9, 12);
+  for (const s of angled) assert.ok(away(s) > 0, "the tip end further from the centre line");
+  // held forward, the blade upright: tip up
+  const forward = Hands.blow([0.25, 1.1, -0.28], [0.25, 1.1, 0], centre, 0.9, 12);
+  for (const s of forward) assert.ok(s.tip[1] > s.base[1]);
+  // the long end beyond the wrist: AT of the blade from the base
+  assert.ok(Hands.AT < 0.5);
 });
 
 test("H_blow_with_no_forearm_is_null", () => {

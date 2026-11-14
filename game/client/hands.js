@@ -12,18 +12,22 @@ window.Hands = (() => {
   const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]); return l > 1e-9 ? scale(a, 1 / l) : null; };
   const smoothstep = (u) => { const x = Math.min(1, Math.max(0, u)); return x * x * (3 - 2 * x); };
 
-  // Which hands are on a body: [left, right], each true while any voxel of
-  // its part (part index `leftPart`, `rightPart`; −1: the rig has none) is
-  // in `voxels` (an iterable of { part }), limp or not.
-  function present(voxels, leftPart, rightPart) {
-    let left = leftPart < 0, right = rightPart < 0;
+  // How many voxels of each hand's part (part index `leftPart`,
+  // `rightPart`; −1: the rig has none) are in `voxels` (an iterable of
+  // { part }): [left, right].
+  function counts(voxels, leftPart, rightPart) {
+    let left = 0, right = 0;
     for (const v of voxels) {
-      if (v.part === leftPart) left = true;
-      else if (v.part === rightPart) right = true;
-      if (left && right) break;
+      if (v.part === leftPart) left++;
+      else if (v.part === rightPart) right++;
     }
     return [left, right];
   }
+  // Whether a hand is on its body, limp or not: at least half of its part's
+  // voxels (`count` of `full`, the whole hand's) remain. So a sliver left on
+  // a stump is no hand (its glove goes). A part the rig lacks (`full` 0)
+  // counts as there: there is nothing to hide.
+  const there = (count, full) => !(full > 0) || 2 * count >= full;
 
   // How much of a bare punch's pose (Attack.apply's) is shown over the
   // arms as motion has them, for the swing's phase `ph` (Attack.phase):
@@ -38,8 +42,9 @@ window.Hands = (() => {
     return 0;
   }
   // The joints a punch moves (Attack's fists: the waist, both arms, both
-  // hands' fingers).
-  const PUNCH_JOINTS = ["torso", "upper-left-arm", "lower-left-arm", "left-hand", "left-fingers", "upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"];
+  // hands' fingers), and each arm's own ([left, right]).
+  const ARM_JOINTS = ["left", "right"].map((s) => [`upper-${s}-arm`, `lower-${s}-arm`, `${s}-hand`, `${s}-fingers`]);
+  const PUNCH_JOINTS = ["torso", ...ARM_JOINTS[0], ...ARM_JOINTS[1]];
   // `angles`' PUNCH_JOINTS copied into `into` (an object reused: joint →
   // Float64Array), so they can be eased back to (`ease`). Returns `into`.
   function keep(angles, into) {
@@ -61,6 +66,22 @@ window.Hands = (() => {
     }
     return angles;
   }
+  // The fists' guard is not posed on an arm that does not work: arm n (0
+  // left, 1 right) of `angles` put back, in place, to `kept`'s for each n
+  // whose `works[n]` is false. Returns `angles`.
+  function hang(angles, kept, works) {
+    for (let n = 0; n < 2; n++) {
+      if (works[n]) continue;
+      for (const k of ARM_JOINTS[n]) if (angles[k] && kept[k]) angles[k].set(kept[k]);
+    }
+    return angles;
+  }
+
+  // Whether a running swing may go on, by the hands that grasp now (`grasp`,
+  // { left, right }): a punch (`style` "fists", gloved or bare) only while
+  // its own fist (`hand`) grasps, though another fist could start one; any
+  // other swing as Attack.canSwing said (`can`).
+  const goesOn = (style, hand, grasp, can) => (style === "fists" ? !!(grasp && grasp[hand === "left" ? "left" : "right"]) : !!can);
 
   // The hand the test key H takes: the right while it is on the body, else
   // the left; null with neither.
@@ -70,15 +91,21 @@ window.Hands = (() => {
   // in the forearm, so the whole hand leaves with the cut (none of its
   // part stays on the body, so its glove goes with it); the sweep starts
   // FROM outside it and ends TO past its middle, toward the body's centre
-  // line (metres); the wrist sits at AT of the blade's length from its base.
-  const WRIST_BACK = 0.02, FROM = -0.3, TO = 0.08, AT = 0.7;
+  // line (metres); the wrist sits at AT of the blade's length from its
+  // base, near the guard, so the rest of the blade reaches away.
+  const WRIST_BACK = 0.02, FROM = -0.3, TO = 0.08, AT = 0.15;
   // The blade samples (n of them, n ≥ 2: { base, tip }, world metres) of a
   // blow through the wrist at `wrist` (the hand bone's pivot) of a forearm
   // from `elbow` (the forearm bone's pivot), for a body whose centre line
   // passes through `centre` (its root), with a blade `length` metres long.
   // It travels level, from outside the wrist toward the centre line and
   // across the forearm; the blade lies across both the forearm and its
-  // travel (level for a hanging forearm, upright for one held forward).
+  // travel (level for a hanging forearm, upright for one held forward),
+  // its tip end pointing away from the body (outward from the centre line
+  // as far as it leans either way; upward when it stands nearly upright),
+  // so no other part is in the blade's way. (Pointed the other way, with a
+  // forearm held at an angle, a walking body or the spear's carry, the long
+  // end ran into the torso and the hand stayed on.)
   // Null when the forearm has no length.
   function blow(wrist, elbow, centre, length, n) {
     const a = norm(sub(wrist, elbow));
@@ -92,9 +119,11 @@ window.Hands = (() => {
       t = norm(sub(inward, scale(u, dot(inward, u)))) || norm(cross(UP, u));
       if (dot(t, inward) < 0) t = scale(t, -1);
     }
-    const b = norm(cross(t, a));
+    let b = norm(cross(t, a));
     if (!b) return null;
     const c = [wrist[0] - a[0] * WRIST_BACK, wrist[1] - a[1] * WRIST_BACK, wrist[2] - a[2] * WRIST_BACK];
+    const out0 = [c[0] - centre[0], 0, c[2] - centre[2]], level = Math.hypot(b[0], b[2]);
+    if (level < 0.3 ? b[1] < 0 : dot(b, out0) < 0) b = scale(b, -1);
     const out = [];
     for (let k = 0; k < n; k++) {
       const s = FROM + ((TO - FROM) * k) / (n - 1), m = [c[0] + t[0] * s, c[1] + t[1] * s, c[2] + t[2] * s];
@@ -103,5 +132,5 @@ window.Hands = (() => {
     return out;
   }
 
-  return { present, bareWeight, PUNCH_JOINTS, keep, ease, target, blow, WRIST_BACK, FROM, TO, AT };
+  return { counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, goesOn, target, blow, WRIST_BACK, FROM, TO, AT };
 })();
