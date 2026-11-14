@@ -1367,7 +1367,18 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// [`pose::check`]; the path has fewer than 2 or more than `MAX_SAMPLES`
 /// samples, or a blade end that is not finite or is more than
 /// `MAX_REACH_MM` from the origin; a tissue of a target has no material
-/// row; or the attacker's cadence forbids it (see [`ready_at`]).
+/// row; the attack is not the one of the grip the weapon is held in (see
+/// below); or the attacker's cadence forbids it (see [`ready_at`]).
+///
+/// A held weapon (not the bare fist or the worn gloves) is held in as
+/// many hands as its `holds` rows name its item ([`bodies::grip_of`]).
+/// The attack must be [`crate::arms::grip_attack`] of its kind in that
+/// grip (`heavy` in the weapon's default grip, `weapons[..].hands`;
+/// `heavy-2h` or `heavy-1h` in the other), else `the {weapon} is held in
+/// {one hand|two hands}`. The attack row is the request's; the blade's
+/// zones are the grip's shape row ([`crate::arms::grip_shape`]) when it
+/// exists, else the weapon's. The `strikes` row and a `deaths` row keep
+/// the request's attack name, so the cadence reads the row that struck.
 /// `roll_pm` is clamped into 850..=1150.
 ///
 /// The claimed charge is clamped into 0..=1000, then to what the time
@@ -1452,6 +1463,26 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         if let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon)? {
             return refuse(why);
         }
+        // the grip the weapon is held in names its attacks and its shape;
+        // the bare fist and the worn gloves have none
+        let weapon = match held_item(&r, req.attacker, &req.weapon)? {
+            Some(item) if !crate::rack::is_worn(&weapon) => {
+                let default = if weapon.hands >= 2 { 2 } else { 1 };
+                let grip = bodies::grip_of(tx, req.attacker, item)?;
+                let kind = crate::arms::base_kind(&req.attack);
+                if req.attack != crate::arms::grip_attack(kind, grip, default) {
+                    let hands = if grip >= 2 { "two hands" } else { "one hand" };
+                    return refuse(format!("the {} is held in {hands}", req.weapon));
+                }
+                if grip == default {
+                    weapon
+                } else {
+                    let shape = crate::arms::grip_shape(&req.weapon, grip, default);
+                    r.weapons.get(&shape)?.unwrap_or(weapon)
+                }
+            }
+            _ => weapon,
+        };
         let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
         };
@@ -2323,15 +2354,20 @@ struct HandFate {
 /// Hands that let go. For each struck body (the player's as the clone's),
 /// each item it holds or wears, once however many hands carry it:
 ///
-/// - held (one hand, or both for a two-handed weapon): if the body is not
-///   conscious after the strike (dead or knocked out: it grasps with
-///   neither hand), or any hand that holds it can no longer grasp or went
-///   off with a piece made in this strike (`made`; the piece holding most
-///   of the hand part holds more of it than the body keeps, by `kept`, so
-///   a chip off the hand is not the hand), it drops: one new item body on
-///   the floor ([`bodies::put_on_floor`]: no voxels, the identity transform
-///   until the browser reports its rest, the velocity of the piece that
-///   took a hand away, else none) and every `holds` row of it goes;
+/// - held (in one hand, or both in a two-handed grip): a hand holds on
+///   while the body is conscious after the strike (dead or knocked out:
+///   it grasps with neither hand), the hand can still grasp and it did not
+///   go off with a piece made in this strike (`made`; the piece holding
+///   most of the hand part holds more of it than the body keeps, by
+///   `kept`, so a chip off the hand is not the hand). When every hand
+///   holding it holds on, nothing changes. When one of two does, and the
+///   weapon has a one-handed grip (its default, or a `light-1h` row), it
+///   stays in that hand alone ([`bodies::set_grip`] to grip 1: the other
+///   row goes, the item is `Held` in that hand; no item body). Otherwise
+///   it drops: one new item body on the floor ([`bodies::put_on_floor`]:
+///   no voxels, the identity transform until the browser reports its
+///   rest, the velocity of the piece that took a hand away, else none)
+///   and every `holds` row of it goes;
 /// - worn (the gloves): never dropped. They stay worn while either hand is
 ///   still on the body; when neither is (both taken, in this strike or
 ///   before), they go home to their rack place if it is free, else to the
@@ -2419,7 +2455,18 @@ fn release(
                 }
                 continue;
             }
-            if fates.iter().all(|(_, f)| f.grasps && f.carrier.is_none()) {
+            let holds_on = |f: &HandFate| f.grasps && f.carrier.is_none();
+            if fates.iter().all(|(_, f)| holds_on(f)) {
+                continue;
+            }
+            // a hand that still holds keeps it, one-handed, when the weapon
+            // has a one-handed grip: the failed hands' rows go
+            let keeper = fates.iter().find(|(_, f)| holds_on(f)).map(|&(h, _)| h);
+            if let Some(hand) = keeper
+                && matches!(row.at, Place::Held { body: b, .. } if b == body)
+                && has_one_handed_grip(tx, &row.weapon)?
+            {
+                bodies::set_grip(tx, body, item, 1, hand)?;
                 continue;
             }
             let vel = match fates.iter().find_map(|(_, f)| f.carrier) {
@@ -2438,9 +2485,22 @@ fn release(
     Ok(items)
 }
 
+/// Can `weapon` be held in one hand, read with this transaction's writes:
+/// its default grip is one hand (or it has no row), or it has a
+/// `light-1h` attack.
+fn has_one_handed_grip(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<bool> {
+    let default = tx.weapons.get(&weapon.to_string())?.map_or(1, |w| w.hands);
+    Ok(default < 2
+        || tx
+            .attacks
+            .get(&(weapon.to_string(), "light-1h".to_string()))?
+            .is_some())
+}
+
 /// Why `body` (holding an item of `weapon`) cannot strike with it, as
 /// committed in `r`: it is dead, or unconscious, or a hand it needs cannot
-/// grasp. A held weapon needs every hand that holds it; a worn one (the
+/// grasp. A held weapon needs every hand that holds it (both in a
+/// two-handed grip, the one in a one-handed grip); a worn one (the
 /// gloves) needs at least one, and so does the bare fist.
 fn cannot_strike(
     r: &ArenaRead<'_>,
@@ -2493,15 +2553,21 @@ fn holds_weapon(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<
         }
         return Ok(true);
     }
+    Ok(held_item(r, body, weapon)?.is_some())
+}
+
+/// The item of `weapon` that `body` holds (the left hand's first), as
+/// committed in `r`; `None` for the bare fist, which is no item.
+fn held_item(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<Option<ItemId>> {
     for hand in [bodies::LEFT, bodies::RIGHT] {
         let Some(item) = r.holds.get(&(body, hand))? else {
             continue;
         };
         if r.items.get(&item)?.is_some_and(|i| i.weapon == weapon) {
-            return Ok(true);
+            return Ok(Some(item));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Hold the arena to `max` loose pieces: remove the oldest resting pieces
@@ -9793,8 +9859,8 @@ mod apply_tests {
         (12_000.0 * (f64::from(grip_mm) + along_mm) / 1020.0).max(6_000.0)
     }
 
-    /// The player's right hand holds an item of `weapon` (the sword goes to
-    /// the rack).
+    /// The player holds an item of `weapon` in its default grip, in its
+    /// right hand or both (the sword goes to the rack).
     fn holding(db: &Db<Arena>, weapon: &str) {
         let item = db
             .read(|r| -> fold3::Result<Option<schema::ItemId>> {
@@ -9810,6 +9876,11 @@ mod apply_tests {
             .unwrap()
             .expect("an item of that weapon");
         holding_item(db, PLAYER, item);
+        // a two-handed weapon (not the gloves) in both hands, its default grip
+        let w = weapon_row(db, weapon);
+        if w.hands >= 2 && !crate::rack::is_worn(&w) {
+            gripped(db, PLAYER, item, 2);
+        }
     }
 
     /// `body`'s right hand holds `item`, written directly: from the floor
@@ -12961,45 +13032,373 @@ mod apply_tests {
             .collect()
     }
 
-    /// The spear is held in both hands: losing either hand, or the grasp
-    /// of either, drops it once (one item body) and both rows go.
+    // -- grips: one hand or two --------------------------------------------
+
+    /// `body`'s item `item` held in `grip` hands, as a grip request puts it
+    /// (one-handed in the right hand).
+    fn gripped(db: &Db<Arena>, body: BodyId, item: schema::ItemId, grip: u8) {
+        db.write(|tx| bodies::set_grip(tx, body, item, grip, bodies::RIGHT))
+            .unwrap();
+        bodies::each_item_in_one_place(db);
+    }
+
+    /// The voxels of `part` the clone had that are now on no body: what
+    /// the blade (and the walk) took, not what went off with a piece.
+    fn taken_from(before: &BTreeMap<VoxelKey, VoxelRow>, db: &Db<Arena>, part: PartIx) -> usize {
+        let from_clone: BTreeSet<BodyId> = pieces_rows(db)
+            .into_iter()
+            .filter(|(_, p)| p.origin == CLONE)
+            .map(|(id, _)| id)
+            .chain([CLONE])
+            .collect();
+        let now: BTreeSet<(PartIx, i16, i16, i16)> = state(db)
+            .voxels
+            .into_iter()
+            .filter(|(k, _)| from_clone.contains(&k.body))
+            .map(|(k, _)| (k.part, k.x, k.y, k.z))
+            .collect();
+        before
+            .keys()
+            .filter(|k| k.part == part && !now.contains(&(k.part, k.x, k.y, k.z)))
+            .count()
+    }
+
+    /// The strike `req` makes with `attack` of the player's `weapon` (the
+    /// sword it holds, else that weapon's item in its right hand) held in
+    /// `grip` hands, at roll 1000, on a fresh arena: the reply and the
+    /// voxels of `part` taken.
+    fn heavy_in_grip(
+        weapon: &str,
+        grip: u8,
+        attack: &str,
+        req: &dyn Fn(&Db<Arena>) -> Request,
+        part: PartIx,
+    ) -> (Struck, usize) {
+        let db = arena();
+        if weapon != "broadsword" {
+            holding(&db, weapon);
+        }
+        let item = db
+            .read(|r| r.holds.get(&(PLAYER, bodies::RIGHT)))
+            .unwrap()
+            .unwrap();
+        if grip == 2 {
+            gripped(&db, PLAYER, item, 2);
+        }
+        let before = voxels_of(&db, CLONE);
+        let mut req = req(&db);
+        req.weapon = weapon.into();
+        req.attack = attack.into();
+        let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{weapon} {attack}: {e}"));
+        let taken = taken_from(&before, &db, part);
+        (s, taken)
+    }
+
+    /// A sweep across the clone's chest, 1200 mm up: deep enough to cut
+    /// into it, and no piece comes off (a heavy through the upper arm or
+    /// the thigh severs it in either grip, so both take the same slab).
+    fn chest(db: &Db<Arena>) -> Request {
+        heavy(row_sweep(db, &clone_pose(), TORSO, 1200).1)
+    }
+
+    /// The broadsword in two hands, `heavy-2h`, starts with 667/500 of the
+    /// momentum of `heavy` in one, and the same sweep across the chest
+    /// (which neither severs) takes more of it.
     #[test]
-    fn a_two_handed_weapon_drops_once() {
+    fn a_two_handed_sword_hits_harder() {
+        let (one, one_taken) = heavy_in_grip("broadsword", 1, "heavy", &chest, TORSO);
+        let (two, two_taken) = heavy_in_grip("broadsword", 2, "heavy-2h", &chest, TORSO);
+        println!(
+            "broadsword, chest: heavy {one:?}, {one_taken} taken; heavy-2h {two:?}, {two_taken} taken"
+        );
+        assert!(
+            one.pieces.is_empty() && two.pieces.is_empty(),
+            "{one:?} {two:?}"
+        );
+        let expect = i64::from(one.momentum) * 667 / 500;
+        assert!(
+            (i64::from(two.momentum) - expect).abs() <= 1,
+            "{} vs {expect}",
+            two.momentum
+        );
+        assert!(two_taken > one_taken, "{two_taken} vs {one_taken}");
+    }
+
+    /// For the owner: what each one-handed weapon's heavy takes of the
+    /// chest in one hand and in two (run with `--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn two_handed_heavy_scan() {
+        for weapon in ["broadsword", "mace", "morning-star"] {
+            let (one, one_taken) = heavy_in_grip(weapon, 1, "heavy", &chest, TORSO);
+            let (two, two_taken) = heavy_in_grip(weapon, 2, "heavy-2h", &chest, TORSO);
+            println!(
+                "{weapon}: heavy momentum {} removed {} crushed {} taken {one_taken} pieces {}; \
+                 heavy-2h momentum {} removed {} crushed {} taken {two_taken} pieces {}",
+                one.momentum,
+                one.removed,
+                one.crushed,
+                one.pieces.len(),
+                two.momentum,
+                two.removed,
+                two.crushed,
+                two.pieces.len()
+            );
+        }
+    }
+
+    /// An attack of the other grip is refused, and changes nothing.
+    #[test]
+    fn the_wrong_grips_attack_is_refused() {
+        let db = arena();
+        let before = state(&db);
+        let err = apply(
+            &db,
+            &Request {
+                attack: "heavy-2h".into(),
+                ..miss()
+            },
+            T0,
+            1000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "the broadsword is held in one hand");
+        assert_eq!(state(&db), before);
+        gripped(&db, PLAYER, 1, 2);
+        let before = state(&db);
+        let err = apply(&db, &miss(), T0, 1000).unwrap_err();
+        assert_eq!(err, "the broadsword is held in two hands");
+        let err = apply(
+            &db,
+            &Request {
+                attack: "light".into(),
+                ..miss()
+            },
+            T0,
+            1000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "the broadsword is held in two hands");
+        assert_eq!(state(&db), before);
+        // the right names are accepted
+        apply(
+            &db,
+            &Request {
+                attack: "heavy-2h".into(),
+                ..miss()
+            },
+            T0,
+            1000,
+        )
+        .unwrap();
+    }
+
+    /// The spear in one hand strikes with the `spear-1h` shape, whose head
+    /// is 900..1200 mm from the hand. A thrust along +z through the raised
+    /// upper arm, the arm 860..960 mm from the base of a 1200 mm blade: in
+    /// one hand the head's 900..960 is in the arm and pierces it; the same
+    /// path read with the two-handed shape puts the arm at 1150..1280 mm,
+    /// all shaft (the head begins at 1300), which pierces nothing.
+    #[test]
+    fn a_one_handed_spear_uses_its_own_shape() {
+        let pose = spread_pose();
+        let run = |grip: u8, attack: &str| -> (Struck, usize) {
+            let db = arena();
+            holding(&db, "spear");
+            if grip == 1 {
+                gripped(&db, PLAYER, 5, 1);
+            }
+            let placed = db.read(|r| pose::place(r, CLONE, &pose)).unwrap();
+            let (_, c) = row_centre(&placed, UPPER_LEFT_ARM, None);
+            // the farthest any voxel near the line through `c` reaches in +z
+            let far = placed
+                .iter()
+                .filter(|p| {
+                    (f64::from(p.world_mm[0]) - c[0]).abs() <= 45.0
+                        && (f64::from(p.world_mm[1]) - c[1]).abs() <= 45.0
+                })
+                .map(|p| f64::from(p.world_mm[2]) + 10.0)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let n = 9;
+            let path = (0..n)
+                .map(|i| {
+                    let z = far - 960.0 + 40.0 * f64::from(i) / f64::from(n - 1);
+                    Sample {
+                        base: [c[0] as f32, c[1] as f32, z as f32],
+                        tip: [c[0] as f32, c[1] as f32, (z + 1200.0) as f32],
+                    }
+                })
+                .collect();
+            let before = voxels_of(&db, CLONE);
+            let req = Request {
+                attacker: PLAYER,
+                weapon: "spear".into(),
+                attack: attack.into(),
+                variant: "stab".into(),
+                speed_mm_s: 0,
+                charge_pm: 0,
+                span_ms: 100,
+                path,
+                targets: vec![posed(CLONE, pose)],
+            };
+            let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{attack}: {e}"));
+            (s, taken_from(&before, &db, UPPER_LEFT_ARM))
+        };
+        let (one, one_taken) = run(1, "heavy-1h");
+        let (two, two_taken) = run(2, "heavy");
+        println!(
+            "spear thrust: one hand {one:?} taken {one_taken}; two hands {two:?} taken {two_taken}"
+        );
+        assert!(one_taken > 0, "the one-handed head pierces: {one:?}");
+        assert_eq!(
+            two.removed, 0,
+            "the two-handed head is not in the arm: {two:?}"
+        );
+        assert!(two.absorbed > 0, "the shaft is: {two:?}");
+    }
+
+    /// The cadence runs from the row of the grip that struck: `heavy-2h`
+    /// recovers in 600 ms, `heavy` in 480, each plus the next attack's
+    /// wind-up.
+    #[test]
+    fn recovery_follows_the_grip_that_struck() {
+        let two = Request {
+            attack: "heavy-2h".into(),
+            ..miss()
+        };
+        let db = arena();
+        gripped(&db, PLAYER, 1, 2);
+        apply(&db, &two, T0, 1000).unwrap();
+        assert_eq!(strikes(&db)[0].attack, "heavy-2h");
+        // heavy-2h after heavy-2h: 600 + 350
+        let err = apply(&db, &two, T0 + 949, 1000).unwrap_err();
+        assert!(err.contains("cannot strike again for 1 ms"), "{err}");
+        apply(&db, &two, T0 + 950, 1000).unwrap();
+        // heavy after heavy-2h: 600 + 420
+        let db = arena();
+        gripped(&db, PLAYER, 1, 2);
+        apply(&db, &two, T0, 1000).unwrap();
+        gripped(&db, PLAYER, 1, 1);
+        assert!(apply(&db, &miss(), T0 + 1019, 1000).is_err());
+        apply(&db, &miss(), T0 + 1020, 1000).unwrap();
+        // heavy after heavy: 480 + 420
+        let db = arena();
+        apply(&db, &miss(), T0, 1000).unwrap();
+        assert!(apply(&db, &miss(), T0 + 899, 1000).is_err());
+        apply(&db, &miss(), T0 + 900, 1000).unwrap();
+    }
+
+    /// The clone's sword (item 2) in both its hands.
+    fn clone_two_handed(db: &Db<Arena>) {
+        gripped(db, CLONE, 2, 2);
+        assert_eq!(
+            clone_holds_rows(db),
+            vec![((CLONE, bodies::LEFT), 2), ((CLONE, bodies::RIGHT), 2)]
+        );
+    }
+
+    /// The clone holds `item` in `hand` alone, and nothing lies on the
+    /// floor.
+    fn kept_in(db: &Db<Arena>, item: schema::ItemId, hand: u8) {
+        assert_eq!(clone_holds_rows(db), vec![((CLONE, hand), item)]);
+        db.read(|r| {
+            assert_eq!(
+                r.items.get(&item).unwrap().unwrap().at,
+                Place::Held { body: CLONE, hand }
+            )
+        });
+        assert!(items(db).is_empty(), "{:?}", items(db));
+        bodies::each_item_in_one_place(db);
+    }
+
+    #[test]
+    fn losing_the_left_hand_keeps_a_two_handed_sword_in_the_right() {
+        let db = arena();
+        clone_two_handed(&db);
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.pieces, vec![PIECE], "the forearm, no item");
+        kept_in(&db, 2, bodies::RIGHT);
+    }
+
+    #[test]
+    fn losing_the_right_hand_moves_a_two_handed_sword_to_the_left() {
+        let db = arena();
+        clone_two_handed(&db);
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        assert_eq!(s.pieces.len(), 1, "the forearm, no item: {s:?}");
+        kept_in(&db, 2, bodies::LEFT);
+    }
+
+    /// Both hands lost, one strike after the other: the sword moves to the
+    /// left hand, then drops, once.
+    #[test]
+    fn losing_both_drops_it_once() {
+        let db = arena();
+        clone_two_handed(&db);
+        apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        kept_in(&db, 2, bodies::LEFT);
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0 + 5000, 1000).unwrap();
+        let lying = items(&db);
+        assert_eq!(lying.len(), 1, "{s:?}");
+        assert_eq!(lying[0].1.item, "broadsword");
+        assert_eq!(s.pieces.last(), Some(&lying[0].0));
+        assert_ne!(lying[0].1.vel, [0; 6], "the hand's velocity");
+        assert!(clone_holds_rows(&db).is_empty());
+        db.read(|r| {
+            assert_eq!(
+                r.items.get(&2).unwrap().unwrap().at,
+                Place::Floor(lying[0].0)
+            )
+        });
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// The spear (two-handed by default) survives a lost hand or grasp in
+    /// the other hand, one-handed, and its next strike names the
+    /// one-handed attacks; losing both hands drops it once.
+    #[test]
+    fn a_two_handed_spear_survives_a_lost_hand() {
         let held = Place::Held {
             body: CLONE,
             hand: bodies::RIGHT,
         };
-        // the right hand cut off
+        // the right hand cut off: the spear goes to the left
         let db = arena();
         clone_takes(&db, 5, held.clone());
         assert_eq!(
             clone_holds_rows(&db),
             vec![((CLONE, bodies::LEFT), 5), ((CLONE, bodies::RIGHT), 5)]
         );
-        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        apply(&db, &right_forearm(&db), T0, 1000).unwrap();
+        kept_in(&db, 5, bodies::LEFT);
+        // the clone's next strike is one-handed
+        let mut stab = Request {
+            weapon: "spear".into(),
+            ..clone_strikes(miss().path)
+        };
+        let before = state(&db);
+        let err = apply(&db, &stab, T0 + 5000, 1000).unwrap_err();
+        assert_eq!(err, "the spear is held in one hand");
+        assert_eq!(state(&db), before);
+        stab.attack = "heavy-1h".into();
+        apply(&db, &stab, T0 + 5000, 1000).unwrap();
+        // then the left hand: it drops, once, and both rows are gone
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0 + 10_000, 1000).unwrap();
         let lying = items(&db);
         assert_eq!(lying.len(), 1, "{s:?}");
         assert_eq!(lying[0].1.item, "spear");
-        assert_ne!(lying[0].1.vel, [0; 6], "the hand's velocity");
-        db.read(|r| {
-            assert_eq!(
-                r.items.get(&5).unwrap().unwrap().at,
-                Place::Floor(lying[0].0)
-            )
-        });
         assert!(clone_holds_rows(&db).is_empty());
         bodies::each_item_in_one_place(&db);
-        // the left hand cut off
+        // the left hand cut off: the spear stays in the right
         let db = arena();
         clone_takes(&db, 5, held.clone());
         let (_, req) = forearm(&db);
         apply(&db, &req, T0, 1000).unwrap();
-        let lying = items(&db);
-        assert_eq!(lying.len(), 1);
-        assert_eq!(lying[0].1.item, "spear");
-        assert!(clone_holds_rows(&db).is_empty());
-        bodies::each_item_in_one_place(&db);
-        // the right arm's nerve gone: it cannot grasp, nothing comes off
+        kept_in(&db, 5, bodies::RIGHT);
+        // the right arm's nerve gone: it cannot grasp, the left keeps it
         let db = arena();
         clone_takes(&db, 5, held);
         let nerve: Vec<VoxelKey> = voxels_of(&db, CLONE)
@@ -13016,10 +13415,56 @@ mod apply_tests {
         .unwrap();
         let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
         let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+        assert!(s.pieces.is_empty(), "{s:?}");
+        kept_in(&db, 5, bodies::LEFT);
+    }
+
+    /// A two-handed weapon with no one-handed grip still drops when either
+    /// hand fails: here the spear's one-handed rows are gone.
+    #[test]
+    fn a_two_handed_weapon_without_a_one_handed_grip_drops() {
+        let db = arena();
+        clone_takes(
+            &db,
+            5,
+            Place::Held {
+                body: CLONE,
+                hand: bodies::RIGHT,
+            },
+        );
+        db.write(|tx| {
+            tx.attacks.remove(&("spear".into(), "light-1h".into()))?;
+            tx.attacks
+                .remove(&("spear".into(), "heavy-1h".into()))
+                .map(|_| ())
+        })
+        .unwrap();
+        let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
         let lying = items(&db);
-        assert_eq!(s.pieces, vec![lying[0].0]);
-        assert_eq!(lying[0].1.vel, [0; 6]);
+        assert_eq!(lying.len(), 1, "{s:?}");
+        assert_eq!(lying[0].1.item, "spear");
         assert!(clone_holds_rows(&db).is_empty());
+    }
+
+    /// A knocked-out body lets go of a weapon in both hands, though both
+    /// still grasp: one item, both rows gone.
+    #[test]
+    fn an_unconscious_body_lets_go_of_a_two_handed_weapon() {
+        let db = arena();
+        clone_two_handed(&db);
+        knock_out_clone(&db);
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let s = apply(&db, &light(path), T0, 1000).unwrap();
+        let lying = items(&db);
+        assert_eq!(lying.len(), 1, "{s:?}");
+        assert_eq!(s.pieces.last(), Some(&lying[0].0));
+        assert!(clone_holds_rows(&db).is_empty());
+        db.read(|r| {
+            assert_eq!(
+                r.items.get(&2).unwrap().unwrap().at,
+                Place::Floor(lying[0].0)
+            )
+        });
         bodies::each_item_in_one_place(&db);
     }
 
