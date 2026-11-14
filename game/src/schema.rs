@@ -670,7 +670,7 @@ pub const SCHEMA_VERSION: u64 = 11;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 35;
+pub const FORMAT_VERSION: u64 = 36;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

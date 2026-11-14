@@ -13256,7 +13256,7 @@ mod apply_tests {
     }
 
     /// The cadence runs from the row of the grip that struck: `heavy-2h`
-    /// recovers in 600 ms, `heavy` in 480, each plus the next attack's
+    /// recovers in 800 ms, `heavy` in 480, each plus the next attack's
     /// wind-up.
     #[test]
     fn recovery_follows_the_grip_that_struck() {
@@ -13268,17 +13268,17 @@ mod apply_tests {
         gripped(&db, PLAYER, 1, 2);
         apply(&db, &two, T0, 1000).unwrap();
         assert_eq!(strikes(&db)[0].attack, "heavy-2h");
-        // heavy-2h after heavy-2h: 600 + 350
-        let err = apply(&db, &two, T0 + 949, 1000).unwrap_err();
+        // heavy-2h after heavy-2h: 800 + 350
+        let err = apply(&db, &two, T0 + 1149, 1000).unwrap_err();
         assert!(err.contains("cannot strike again for 1 ms"), "{err}");
-        apply(&db, &two, T0 + 950, 1000).unwrap();
-        // heavy after heavy-2h: 600 + 420
+        apply(&db, &two, T0 + 1150, 1000).unwrap();
+        // heavy after heavy-2h: 800 + 420
         let db = arena();
         gripped(&db, PLAYER, 1, 2);
         apply(&db, &two, T0, 1000).unwrap();
         gripped(&db, PLAYER, 1, 1);
-        assert!(apply(&db, &miss(), T0 + 1019, 1000).is_err());
-        apply(&db, &miss(), T0 + 1020, 1000).unwrap();
+        assert!(apply(&db, &miss(), T0 + 1219, 1000).is_err());
+        apply(&db, &miss(), T0 + 1220, 1000).unwrap();
         // heavy after heavy: 480 + 420
         let db = arena();
         apply(&db, &miss(), T0, 1000).unwrap();

@@ -75,14 +75,14 @@ const ATTACKS: [(&str, &str, Attack); 22] = [
     (BARE, "heavy", attack(120, 220, 140, 260)),
     // the other grip: a one-handed weapon held in two hands hits harder and
     // slower to recover (force x 4/3, wind-up and active x 5/6, recovery
-    // x 5/4); the two-handed spear held in one hand is the reverse (force
+    // x 5/3); the two-handed spear held in one hand is the reverse (force
     // x 3/4, wind-up and active x 5/6, recovery x 4/5)
-    ("broadsword", "light-2h", attack(117, 150, 133, 325)),
-    ("broadsword", "heavy-2h", attack(667, 350, 167, 600)),
-    ("mace", "light-2h", attack(187, 217, 150, 425)),
-    ("mace", "heavy-2h", attack(1047, 433, 183, 750)),
-    ("morning-star", "light-2h", attack(213, 250, 158, 475)),
-    ("morning-star", "heavy-2h", attack(1040, 483, 192, 825)),
+    ("broadsword", "light-2h", attack(117, 150, 133, 433)),
+    ("broadsword", "heavy-2h", attack(667, 350, 167, 800)),
+    ("mace", "light-2h", attack(187, 217, 150, 567)),
+    ("mace", "heavy-2h", attack(1047, 433, 183, 1000)),
+    ("morning-star", "light-2h", attack(213, 250, 158, 633)),
+    ("morning-star", "heavy-2h", attack(1040, 483, 192, 1100)),
     ("spear", "light-1h", attack(60, 183, 150, 240)),
     ("spear", "heavy-1h", attack(68, 383, 183, 416)),
 ];
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 35);
+        assert_eq!(FORMAT_VERSION, 36);
     }
 
     #[test]
@@ -642,19 +642,19 @@ mod tests {
         db.read(|r| {
             let attack = |w: &str, a: &str| r.attacks.get(&(w.to_string(), a.to_string())).unwrap();
             for (w, a, want) in [
-                ("broadsword", "light-2h", super::attack(117, 150, 133, 325)),
-                ("broadsword", "heavy-2h", super::attack(667, 350, 167, 600)),
-                ("mace", "light-2h", super::attack(187, 217, 150, 425)),
-                ("mace", "heavy-2h", super::attack(1047, 433, 183, 750)),
+                ("broadsword", "light-2h", super::attack(117, 150, 133, 433)),
+                ("broadsword", "heavy-2h", super::attack(667, 350, 167, 800)),
+                ("mace", "light-2h", super::attack(187, 217, 150, 567)),
+                ("mace", "heavy-2h", super::attack(1047, 433, 183, 1000)),
                 (
                     "morning-star",
                     "light-2h",
-                    super::attack(213, 250, 158, 475),
+                    super::attack(213, 250, 158, 633),
                 ),
                 (
                     "morning-star",
                     "heavy-2h",
-                    super::attack(1040, 483, 192, 825),
+                    super::attack(1040, 483, 192, 1100),
                 ),
                 ("spear", "light-1h", super::attack(60, 183, 150, 240)),
                 ("spear", "heavy-1h", super::attack(68, 383, 183, 416)),
@@ -840,6 +840,30 @@ mod tests {
         assert_eq!(other_grip(2), 1);
     }
 
+    /// Two hands hit as hard and wind up quicker, but the whole cycle is
+    /// about 20% longer than in one hand, so the grip is a real choice.
+    #[test]
+    fn two_hands_cost_time() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let cycle = |w: &str, a: &str| {
+                let a = r
+                    .attacks
+                    .get(&(w.to_string(), a.to_string()))
+                    .unwrap()
+                    .unwrap();
+                (a.windup_ms + a.active_ms + a.recover_ms) as f64
+            };
+            for w in ["broadsword", "mace", "morning-star"] {
+                for k in ["light", "heavy"] {
+                    let ratio = cycle(w, &format!("{k}-2h")) / cycle(w, k);
+                    assert!((1.15..=1.25).contains(&ratio), "{w}/{k}: {ratio}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn arms_json_lists_the_other_grip() {
         let db = memory();
@@ -848,7 +872,7 @@ mod tests {
         let attacks = member(&json, "attacks");
         let heavy = member(attacks, "mace/heavy-2h");
         assert_eq!(member(heavy, "base_momentum"), &Json::Int(1047));
-        assert_eq!(member(heavy, "recover_ms"), &Json::Int(750));
+        assert_eq!(member(heavy, "recover_ms"), &Json::Int(1000));
         let spear = member(attacks, "spear/light-1h");
         assert_eq!(member(spear, "windup_ms"), &Json::Int(183));
         let one = member(member(&json, "weapons"), "spear-1h");
