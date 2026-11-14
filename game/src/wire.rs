@@ -883,6 +883,16 @@ mod tests {
     /// One line per body with a row, milliseconds left on each eye (0
     /// open); bare `eyes\n` with none.
     #[test]
+    fn eyes_frame() {
+        assert_eq!(eyes(&[]), "eyes\n");
+        assert_eq!(
+            eyes(&[(1, 0, 1200), (2, 7400, 0)]),
+            "eyes\n1 0 1200\n2 7400 0\n"
+        );
+    }
+
+    /// One line per dead body, the blow that killed it; bare `death\n` with none.
+    #[test]
     fn death_frame() {
         use crate::schema::Contact;
         assert_eq!(
@@ -902,15 +912,6 @@ mod tests {
             "death\n1 2 broadsword light slash brain edged 0\n"
         );
         assert_eq!(death(&[]), "death\n");
-    }
-
-    #[test]
-    fn eyes_frame() {
-        assert_eq!(eyes(&[]), "eyes\n");
-        assert_eq!(
-            eyes(&[(1, 0, 1200), (2, 7400, 0)]),
-            "eyes\n1 0 1200\n2 7400 0\n"
-        );
     }
 
     #[test]

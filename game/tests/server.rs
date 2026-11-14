@@ -1906,3 +1906,75 @@ fn reset_clears_death() {
     assert_eq!(next_death(&mut a), "death\n");
     assert_eq!(initial(&mut Client::connect(addr)).death, "death\n");
 }
+
+/// Every text frame until the connection has been quiet a moment.
+fn drain(c: &mut Client) -> Vec<String> {
+    let mut texts = Vec::new();
+    while !c.quiet() {
+        if let Frame::Text(t) = c.frame() {
+            texts.push(t);
+        }
+    }
+    texts
+}
+
+/// Send `line` until it is not refused for cadence; every text frame from
+/// the accepted strike's `struck` reply until quiet, and those before it.
+fn strike_until_accepted(a: &mut Client, line: &str) -> Vec<String> {
+    for _ in 0..20 {
+        a.send(line);
+        let mut texts = Vec::new();
+        loop {
+            if let Frame::Text(t) = a.frame() {
+                if t.starts_with("struck\n") {
+                    texts.push(t);
+                    texts.extend(drain(a));
+                    return texts;
+                }
+                if t.starts_with("error\n") {
+                    assert!(t.contains("cannot strike again"), "{t}");
+                    break;
+                }
+                texts.push(t);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("never accepted");
+}
+
+fn deaths_in(texts: &[String]) -> Vec<&str> {
+    texts
+        .iter()
+        .filter(|t| t.starts_with("death\n"))
+        .map(String::as_str)
+        .collect()
+}
+
+/// A connection that did not strike gets the `death` frame once, as the
+/// striker does; a strike or a reset that leaves `deaths` as it was sends
+/// none.
+#[test]
+fn death_goes_to_a_bystander_once_and_only_on_change() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let mut b = Client::connect(addr);
+    initial(&mut b);
+    let got = strike_until_accepted(&mut a, &neck_strike(&db));
+    assert_eq!(deaths_in(&got), vec![NECK_DEATH], "{got:?}");
+    let got = drain(&mut b);
+    assert_eq!(deaths_in(&got), vec![NECK_DEATH], "{got:?}");
+    // the dead clone struck again: no frame anywhere
+    let got = strike_until_accepted(&mut a, &forearm_strike(&db));
+    assert_eq!(deaths_in(&got), Vec::<&str>::new(), "{got:?}");
+    let got = drain(&mut b);
+    assert!(!got.is_empty(), "the bystander saw the second strike");
+    assert_eq!(deaths_in(&got), Vec::<&str>::new(), "{got:?}");
+    // a reset clears it once; a second reset changes nothing
+    a.send("reset");
+    assert_eq!(deaths_in(&drain(&mut b)), vec!["death\n"]);
+    a.send("reset");
+    assert_eq!(deaths_in(&drain(&mut b)), Vec::<&str>::new());
+}

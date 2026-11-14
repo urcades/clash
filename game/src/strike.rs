@@ -1786,8 +1786,9 @@ impl Blow<'_> {
     /// voxels it had, else `Heart` when its heart's organ condition fails,
     /// else `Brain`; the contact the most frequent among this strike's
     /// effects on that organ's tissue (all its effects for `Head`; ties to
-    /// piercing, then edged, then blunt; with none, the weapon's first
-    /// zone's); `eye` when a point went into one of its eyes.
+    /// piercing, then edged, then blunt; with none on the organ, the most
+    /// frequent among all its effects on the body, and with none at all the
+    /// weapon's first zone's); `eye` when a point went into one of its eyes.
     fn record_deaths(&self, tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         for t in &self.req.targets {
             let body = t.body;
@@ -1811,8 +1812,10 @@ impl Blow<'_> {
                 Cause::Heart => Some(Tissue::Heart),
                 Cause::Brain => Some(Tissue::Brain),
             };
-            // counts by contact: edged, blunt, piercing
+            // counts by contact (edged, blunt, piercing): on the organ's
+            // tissue, and on the whole body
             let mut counts = [0usize; 3];
+            let mut all = [0usize; 3];
             let mut eye = false;
             for ((key, _), contact) in self.outcome.effects.iter().zip(&self.outcome.contacts) {
                 if key.body != body {
@@ -1824,18 +1827,13 @@ impl Blow<'_> {
                 {
                     eye = true;
                 }
+                all[*contact as usize] += 1;
                 if organ.is_none_or(|o| o == tissue) {
                     counts[*contact as usize] += 1;
                 }
             }
-            let contact = [Contact::Piercing, Contact::Edged, Contact::Blunt]
-                .into_iter()
-                .filter(|c| counts[*c as usize] > 0)
-                // the first of the most frequent, in tie order
-                .fold(None, |best: Option<Contact>, c| match best {
-                    Some(b) if counts[b as usize] >= counts[c as usize] => Some(b),
-                    _ => Some(c),
-                })
+            let contact = most_frequent(&counts)
+                .or_else(|| most_frequent(&all))
                 .unwrap_or(self.weapon.zones[0].contact);
             tx.deaths.upsert(
                 body,
@@ -1853,6 +1851,19 @@ impl Blow<'_> {
         }
         Ok(())
     }
+}
+
+/// The most frequent contact in `counts` (indexed by `Contact`), ties to
+/// piercing, then edged, then blunt; `None` when all are 0.
+fn most_frequent(counts: &[usize; 3]) -> Option<Contact> {
+    [Contact::Piercing, Contact::Edged, Contact::Blunt]
+        .into_iter()
+        .filter(|c| counts[*c as usize] > 0)
+        // the first of the most frequent, in tie order
+        .fold(None, |best: Option<Contact>, c| match best {
+            Some(b) if counts[b as usize] >= counts[c as usize] => Some(b),
+            _ => Some(c),
+        })
 }
 
 /// Each target that is not loose and is alive as committed in `r`, with
@@ -2315,13 +2326,12 @@ struct HandFate {
 /// - held (one hand, or both for a two-handed weapon): if the body is not
 ///   conscious after the strike (dead or knocked out: it grasps with
 ///   neither hand), or any hand that holds it can no longer grasp or went
-///   off with a piece made in this
-///   strike (`made`; the piece holding most of the hand part holds more of
-///   it than the body keeps, by `kept`, so a chip off the hand is not the
-///   hand), it drops: one new item body on the floor
-///   ([`bodies::put_on_floor`]: no voxels, the identity transform until the
-///   browser reports its rest, the velocity of the piece that took a hand
-///   away, else none) and every `holds` row of it goes;
+///   off with a piece made in this strike (`made`; the piece holding most
+///   of the hand part holds more of it than the body keeps, by `kept`, so
+///   a chip off the hand is not the hand), it drops: one new item body on
+///   the floor ([`bodies::put_on_floor`]: no voxels, the identity transform
+///   until the browser reports its rest, the velocity of the piece that
+///   took a hand away, else none) and every `holds` row of it goes;
 /// - worn (the gloves): never dropped. They stay worn while either hand is
 ///   still on the body; when neither is (both taken, in this strike or
 ///   before), they go home to their rack place if it is free, else to the
@@ -6696,6 +6706,10 @@ mod apply_tests {
         voxels: Vec<(VoxelKey, VoxelRow)>,
         strikes: Vec<Strike>,
         signal: Vec<((BodyId, PartIx), bool)>,
+        holds: Vec<((BodyId, u8), schema::ItemId)>,
+        items: Vec<(schema::ItemId, schema::ItemRow)>,
+        pieces: Vec<(BodyId, schema::PieceRow)>,
+        deaths: Vec<(BodyId, schema::Death)>,
     }
 
     fn state(db: &Db<Arena>) -> State {
@@ -6708,6 +6722,10 @@ mod apply_tests {
                     .map(|row| row.map(|(_, s)| s))
                     .collect::<fold3::Result<_>>()?,
                 signal: r.signal.iter().collect::<fold3::Result<_>>()?,
+                holds: r.holds.iter().collect::<fold3::Result<_>>()?,
+                items: r.items.iter().collect::<fold3::Result<_>>()?,
+                pieces: r.pieces.iter().collect::<fold3::Result<_>>()?,
+                deaths: r.deaths.iter().collect::<fold3::Result<_>>()?,
             })
         })
         .unwrap()
@@ -14040,6 +14058,229 @@ mod apply_tests {
                 )
             )]
         );
+    }
+
+    fn head_count(db: &Db<Arena>, body: BodyId) -> usize {
+        voxels_of(db, body)
+            .keys()
+            .filter(|k| k.part == HEAD)
+            .count()
+    }
+
+    /// A fully charged heavy cut through the clone's head at head-local row
+    /// `y`: what it recorded, and the most head voxels one piece took, of
+    /// how many the head had.
+    fn head_row_cut(y: i16) -> (Vec<(BodyId, schema::Death)>, usize, usize) {
+        let db = arena();
+        let before = head_count(&db, CLONE);
+        let s = sever(&db, HEAD, body_pivot(HEAD)[1] + 20 * i32::from(y), 1000, T0);
+        let most = s
+            .pieces
+            .iter()
+            .map(|&p| head_count(&db, p))
+            .max()
+            .unwrap_or(0);
+        (deaths(&db), most, before)
+    }
+
+    /// More than half the head in one piece is a head cut off; a smaller
+    /// cap off the top that kills through the brain is a brain death.
+    #[test]
+    fn half_the_head_is_the_line() {
+        let (d, most, before) = head_row_cut(8);
+        assert!(most > 0 && 2 * most <= before, "{most} of {before}");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(
+            (d[0].1.cause, d[0].1.contact),
+            (schema::Cause::Brain, Contact::Edged)
+        );
+        let (d, most, before) = head_row_cut(4);
+        assert!(2 * most > before, "{most} of {before}");
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(
+            (d[0].1.cause, d[0].1.contact),
+            (schema::Cause::Head, Contact::Edged)
+        );
+    }
+
+    /// `Blow::record_deaths` on the clone, called directly: the clone's
+    /// `kill` tissues removed first, `head_off_pm` per mille of its head
+    /// counted as taken by one piece, and `effects` as this strike's (on
+    /// the clone's voxels, with their contacts).
+    fn record_directly(
+        weapon: &str,
+        head_off_pm: usize,
+        kill: &[Tissue],
+        effects: &[(Tissue, Contact)],
+    ) -> Vec<(BodyId, schema::Death)> {
+        let db = arena();
+        let mine = voxels_of(&db, CLONE);
+        let head = head_count(&db, CLONE);
+        // each effect on a distinct voxel of its tissue
+        let mut used = BTreeSet::new();
+        let mut keyed: Vec<(VoxelKey, Effect)> = Vec::new();
+        let mut contacts = Vec::new();
+        for &(tissue, contact) in effects {
+            let (k, _) = mine
+                .iter()
+                .find(|(k, v)| v.tissue == tissue && !used.contains(*k))
+                .expect("a voxel of that tissue");
+            used.insert(k.clone());
+            keyed.push((k.clone(), Effect::Bruised(1)));
+            contacts.push(contact);
+        }
+        let rows: HashMap<&VoxelKey, &VoxelRow> = mine.iter().collect();
+        let outcome = Outcome {
+            effects: keyed,
+            contacts,
+            momentum: 0,
+            start_pm: 0,
+            left: 0,
+            left_pm: 0,
+            stopped_pm: -1,
+            met: 0,
+            per_body: vec![],
+            met_in: vec![],
+            parts_met_in: vec![],
+            shut: vec![],
+        };
+        let req = Request {
+            weapon: weapon.into(),
+            ..heavy(vec![])
+        };
+        let w = weapon_row(&db, weapon);
+        let lives: HashMap<BodyId, usize> = [(CLONE, head)].into();
+        let off: HashMap<BodyId, usize> = [(CLONE, head * head_off_pm / 1000)].into();
+        db.write(|tx| {
+            for (k, v) in &mine {
+                if kill.contains(&v.tissue) {
+                    tx.voxels.remove(k)?;
+                }
+            }
+            Blow {
+                req: &req,
+                weapon: &w,
+                outcome: &outcome,
+                rows: &rows,
+                lives: &lives,
+                head_off: &off,
+                now_ms: T0,
+            }
+            .record_deaths(tx)
+        })
+        .unwrap();
+        deaths(&db)
+    }
+
+    fn cause_and_contact(d: &[(BodyId, schema::Death)]) -> (schema::Cause, Contact) {
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, CLONE);
+        (d[0].1.cause, d[0].1.contact)
+    }
+
+    /// No real strike both takes the head off and destroys the heart (the
+    /// blade stops in the ribs), so the order is pinned on the recording
+    /// itself: the head first, then the heart, then the brain.
+    #[test]
+    fn the_head_comes_before_the_heart() {
+        use schema::Cause::{Brain, Head, Heart};
+        let heart = [Tissue::Heart];
+        let both = [Tissue::Heart, Tissue::Brain];
+        let edged = [(Tissue::Skin, Contact::Edged)];
+        let d = record_directly("broadsword", 1000, &heart, &edged);
+        assert_eq!(cause_and_contact(&d), (Head, Contact::Edged));
+        let d = record_directly("broadsword", 400, &heart, &edged);
+        assert_eq!(cause_and_contact(&d).0, Heart);
+        let d = record_directly("broadsword", 0, &both, &edged);
+        assert_eq!(cause_and_contact(&d).0, Heart);
+        let d = record_directly("broadsword", 0, &[Tissue::Brain], &edged);
+        assert_eq!(cause_and_contact(&d).0, Brain);
+    }
+
+    /// The contact: the organ's own effects first; with none on it, all of
+    /// this strike's effects on the body; with none at all, the weapon's
+    /// first zone. Ties go to piercing, then edged, then blunt.
+    #[test]
+    fn the_contact_falls_back_to_the_body_then_the_weapon() {
+        use Contact::{Blunt, Edged, Piercing};
+        let brain = [Tissue::Brain];
+        let on = |t: Tissue, c: Contact, n: usize| vec![(t, c); n];
+        // the organ's effects win over more of another contact elsewhere
+        let mut fx = on(Tissue::Skin, Piercing, 3);
+        fx.extend(on(Tissue::Brain, Blunt, 1));
+        // (the brain voxel the effect names is removed first: its row is
+        // as it was before the strike)
+        let d = record_directly("broadsword", 0, &brain, &fx);
+        assert_eq!(cause_and_contact(&d).1, Blunt);
+        // none on the organ: the body's most frequent
+        let mut fx = on(Tissue::Skin, Piercing, 2);
+        fx.extend(on(Tissue::Bone, Blunt, 1));
+        let d = record_directly("broadsword", 0, &brain, &fx);
+        assert_eq!(cause_and_contact(&d).1, Piercing);
+        // ties
+        let d = record_directly(
+            "mace",
+            0,
+            &brain,
+            &[(Tissue::Skin, Edged), (Tissue::Skin, Piercing)],
+        );
+        assert_eq!(cause_and_contact(&d).1, Piercing);
+        let d = record_directly(
+            "mace",
+            0,
+            &brain,
+            &[(Tissue::Skin, Blunt), (Tissue::Skin, Edged)],
+        );
+        assert_eq!(cause_and_contact(&d).1, Edged);
+        // nothing at all: the first zone (the spear's is its blunt shaft)
+        let d = record_directly("broadsword", 0, &brain, &[]);
+        assert_eq!(cause_and_contact(&d).1, Edged);
+        let d = record_directly("spear", 0, &brain, &[]);
+        assert_eq!(cause_and_contact(&d).1, Blunt);
+    }
+
+    /// A loose piece struck in the same blow as the clone's neck: only the
+    /// clone gets a row.
+    #[test]
+    fn a_loose_piece_never_gets_a_row() {
+        let db = arena();
+        let s = sever(&db, LOWER_LEFT_ARM, forearm_mid(), 1000, T0);
+        let piece = s.pieces[0];
+        let row = db.read(|r| r.pieces.get(&piece)).unwrap().unwrap();
+        let frozen = Pose::from_ints(&row.frozen).unwrap();
+        let on_piece = db
+            .read(|r| pose::place_piece(r, piece, &frozen, row.at))
+            .unwrap();
+        let n = on_piece.len() as f64;
+        let centre = [0, 1, 2].map(|i| {
+            on_piece
+                .iter()
+                .map(|p| f64::from(p.world_mm[i]))
+                .sum::<f64>()
+                / n
+        });
+        let (row_y, path) = row_sweep(&db, &clone_pose(), NECK, between(NECK, HEAD));
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let neck = row_centre(&placed, NECK, Some(row_y)).1;
+        // the piece moved so its centre is on the neck's row
+        let mut at = row.at;
+        for i in 0..3 {
+            at[i] += (neck[i] - centre[i]) as i32;
+        }
+        let before = voxels_of(&db, piece).len();
+        let mut req = charged(heavy(path), 1000);
+        req.targets.push(Target {
+            body: piece,
+            at: Placement::Rigid(at),
+        });
+        apply(&db, &req, T0 + 10_000, 1000).unwrap();
+        assert!(
+            voxels_of(&db, piece).len() < before,
+            "the blade missed the piece"
+        );
+        let d = deaths(&db);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].0, CLONE);
     }
 
     #[test]
