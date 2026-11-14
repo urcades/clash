@@ -99,10 +99,14 @@ test("the_punch_segment_is_the_striking_fist", () => {
     const path = Attack.path(rig, ROOT, Rig.zero(rig), GLOVES, s, 0.5, 1)[0];
     assert.ok(path.base.every((v, k) => Math.abs(v - seg.base[k]) < 1e-6) && path.tip.every((v, k) => Math.abs(v - seg.tip[k]) < 1e-6));
   }
-  // the sword's segment is unchanged by the hand argument
+  // the sword's segment: the right hand's when no hand is given; in the
+  // left hand, the mirror of the right's (here the body frame is the world:
+  // either-hand.test.mjs)
   const SWORD = { contact: "edged", grip_mm: 120, blade_mm: 900, length_mm: 900, half_thickness_mm: 10, contact_area: 45 };
   const bones = Rig.matrices(rig, ROOT, Rig.zero(rig));
-  assert.deepEqual(Attack.blade(rig, bones, SWORD, "left"), Attack.blade(rig, bones, SWORD));
+  assert.deepEqual(Attack.blade(rig, bones, SWORD, "right"), Attack.blade(rig, bones, SWORD));
+  const l = Attack.blade(rig, bones, SWORD, "left"), r = Attack.blade(rig, bones, SWORD);
+  for (const end of ["base", "tip"]) assert.ok(Math.hypot(l[end][0] + r[end][0], l[end][1] - r[end][1], l[end][2] - r[end][2]) < 1e-6, `the left ${end} mirrors the right's`);
 });
 
 test("hooks_come_round_and_straights_go_straight", () => {
@@ -161,18 +165,22 @@ test("a_hand_that_cannot_grasp_does_not_punch", () => {
   const all = { left: true, right: true };
   assert.equal(Attack.canSwing(GLOVES, "light", all), true);
   assert.equal(Attack.canSwing(GLOVES, "heavy", all), true);
-  assert.equal(Attack.canSwing(GLOVES, "light", { left: false, right: true }), false, "no left: no jab");
+  // one grasping hand punches for both kinds (Attack.fistHand)
+  assert.equal(Attack.canSwing(GLOVES, "light", { left: false, right: true }), true, "no left: the right jabs too");
   assert.equal(Attack.canSwing(GLOVES, "heavy", { left: false, right: true }), true, "the right still crosses");
-  assert.equal(Attack.canSwing(GLOVES, "heavy", { left: true, right: false }), false, "no right: no cross");
+  assert.equal(Attack.canSwing(GLOVES, "heavy", { left: true, right: false }), true, "no right: the left crosses too");
   assert.equal(Attack.canSwing(GLOVES, "light", { left: true, right: false }), true);
-  // any other weapon: the right hand, as before
+  assert.equal(Attack.canSwing(GLOVES, "light", { left: false, right: false }), false, "no hand: no punch");
+  // any other weapon: the hand that holds it (the right when not given)
   const SWORD = { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 10, contact_area: 45 };
   assert.equal(Attack.canSwing(SWORD, "light", { left: false, right: true }), true);
   assert.equal(Attack.canSwing(SWORD, "light", { left: true, right: false }), false);
+  assert.equal(Attack.canSwing(SWORD, "light", { left: true, right: false }, "left"), true, "held in the left");
   // and a swing is not begun without it (Attack.step with a maker that asks)
-  const make = (grasp) => (kind) => (Attack.canSwing(GLOVES, kind, grasp) ? Attack.wield(Attack.start(DEFS[kind], kind, "jab", 0), GLOVES) : null);
+  const make = (grasp) => (kind) => (Attack.canSwing(GLOVES, kind, grasp) ? Attack.wield(Attack.start(DEFS[kind], kind, "jab", 0), GLOVES, { grasp }) : null);
   const press = (grasp, kind) => Attack.step({ swing: null, early: null }, { pressed: kind, down: () => true, cancel: false, pitch: 0 }, 0, make(grasp)).swing;
-  assert.equal(press({ left: false, right: true }, "light"), null);
+  assert.equal(press({ left: false, right: false }, "light"), null);
+  assert.equal(press({ left: false, right: true }, "light").hand, "right");
   assert.equal(press({ left: false, right: true }, "heavy").hand, "right");
 });
 

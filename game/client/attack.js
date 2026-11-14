@@ -565,8 +565,19 @@ window.Attack = (() => {
   // shoulder brought forward by the waist).
   const FIST_SPOT = 0.62;
   // The hand that throws a `kind` punch, and the path (of FIST_KEYS) a
-  // variant thrown with it takes.
-  const fistHand = (kind) => (kind === "heavy" ? "right" : "left");
+  // variant thrown with it takes. With both hands grasping (or `grasp`, {
+  // left, right }, not given) a light punch is the left fist's and a heavy
+  // the right's; with one grasping hand, both kinds are that hand's.
+  function fistHand(kind, grasp) {
+    if (grasp && !!grasp.left !== !!grasp.right) return grasp.left ? "left" : "right";
+    return kind === "heavy" ? "right" : "left";
+  }
+  // The variant's name for the other side: a swing made in the left hand is
+  // its right-handed twin (the same kind, this variant) mirrored about the
+  // body's centre plane, so a sweep (right to left) is the twin backhand's
+  // mirror. Only names with a side in them change.
+  const MIRRORED = { sweep: "backhand", backhand: "sweep", "hook-stab-right": "hook-stab-left", "hook-stab-left": "hook-stab-right", "jab-right": "jab-left", "jab-left": "jab-right" };
+  const mirrorVariant = (variant) => (Object.prototype.hasOwnProperty.call(MIRRORED, variant) ? MIRRORED[variant] : variant);
   function fistPath(kind, variant) {
     if (variant === "hammer") return "hammer";
     if (variant === "hook-left" || variant === "hook-right") return "hook";
@@ -625,7 +636,11 @@ window.Attack = (() => {
   // one-handed weapon swings the sword's keyed swings and variants, with
   // its own stage times (its attack row, given to `start`) and its own
   // grip and length (`blade`); the carried pose is the same guard.
-  function wield(swing, weapon) {
+  // `opts` ({ hand, grasp }, optional): the hand that holds the weapon,
+  // "left" or "right" (the right when not given; the two-handed spear is
+  // always the right's: it is not mirrored), set as `swing.hand`; for the
+  // fists the punching fist is `fistHand(kind, opts.grasp)`.
+  function wield(swing, weapon, opts) {
     if (!swing) return swing;
     const zones = zonesOf(weapon), head = zones[zones.length - 1];
     swing.followScale = head && head.contact === "blunt" ? BLUNT_FOLLOW : 1;
@@ -634,11 +649,12 @@ window.Attack = (() => {
     swing.carry = carryOf(weapon);
     if (swing.style === "spear") swing.strokeLever = spearLength(weapon);
     if (swing.style === "dagger") { swing.strokeLever = daggerLever(weapon); swing.followScale = 1; }
+    swing.hand = swing.style !== "spear" && opts && opts.hand === "left" ? "left" : "right";
     if (swing.style === "fists") {
-      // the kind's fist: a heavy jab is a cross, a light cross a jab
-      swing.hand = fistHand(swing.kind);
-      if (swing.variant === "jab" && swing.kind === "heavy") swing.variant = "cross";
-      else if (swing.variant === "cross" && swing.kind !== "heavy") swing.variant = "jab";
+      // the punching fist's straight: the right's a cross, the left's a jab
+      swing.hand = fistHand(swing.kind, opts && opts.grasp);
+      if (swing.variant === "jab" && swing.hand === "right") swing.variant = "cross";
+      else if (swing.variant === "cross" && swing.hand === "left") swing.variant = "jab";
       // a hook is the kind's fist's: hook-left the left's, hook-right the right's
       if (swing.variant === "hook-left" || swing.variant === "hook-right") swing.variant = swing.hand === "left" ? "hook-left" : "hook-right";
       swing.aimDist = FIST_SPOT;
@@ -1460,9 +1476,63 @@ window.Attack = (() => {
   // motion. Every pose is within the joint limits as made, and continuous
   // in `t`; at the active stage (full weight) applying it again to its own
   // result changes nothing, so `path` may start from a posed frame.
+  // `hand` ("left" or "right", the right when not given) is the hand that
+  // carries `weapon` when there is no swing; a swing's own `swing.hand`
+  // rules. In the left hand (not the fists', not the spear's) it is the
+  // right-handed twin's pose (`twinOf`) mirrored about the body's centre
+  // plane (`leftHanded`): the right arm and fingers keep what they held.
   const WAIST = [0, 0, 0], LIFE = [0, 0];
-  function apply(rig, angles, swing, t, weapon) {
+  function apply(rig, angles, swing, t, weapon, hand) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
+    if ((swing ? swing.hand : hand) === "left" && mirrors(swing, weapon)) return leftHanded(rig, angles, swing, t, weapon);
+    return rightHanded(rig, angles, swing, t, weapon);
+  }
+  // Whether a left-handed pose is a mirrored one: not the fists' (both
+  // arms, `fists`, mirrored there), not the spear's (two hands, the right
+  // the rear one).
+  function mirrors(swing, weapon) {
+    const st = swing ? swing.style : weapon ? carryOf(weapon) : undefined;
+    return st !== "fists" && st !== "spear";
+  }
+  // The left-handed pose: the right-handed twin's into `angles` with the
+  // waist mirrored first (its twist and side bend negated), then the waist
+  // mirrored back and the right arm's and fingers' solution moved to the
+  // left arm and fingers (the rig's mirrored joint sign makes the same
+  // values the mirror image: rig.js), the right's put back as they were.
+  const KEEP = new Float64Array(7);
+  function leftHanded(rig, angles, swing, t, weapon) {
+    if (!angles[LEFT[0]] || !angles[LEFT[1]] || !angles[LEFT[2]]) return angles;
+    const tw = angles.torso, r0 = angles[ARM[0]], r1 = angles[ARM[1]], r2 = angles[ARM[2]], rf = angles[FINGERS];
+    KEEP[0] = r0[0]; KEEP[1] = r0[1]; KEEP[2] = r0[2]; KEEP[3] = r1[0]; KEEP[4] = r2[0]; KEEP[5] = r2[1];
+    if (rf) KEEP[6] = rf[0];
+    tw[0] = -tw[0]; tw[2] = -tw[2];
+    rightHanded(rig, angles, swing && twinOf(swing), t, weapon);
+    tw[0] = -tw[0]; tw[2] = -tw[2];
+    putArm(angles, LEFT, [r0[0], r0[1], r0[2], r1[0], r2[0], r2[1]]);
+    if (rf && angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = rf[0];
+    r0[0] = KEEP[0]; r0[1] = KEEP[1]; r0[2] = KEEP[2]; r1[0] = KEEP[3]; r2[0] = KEEP[4]; r2[1] = KEEP[5];
+    if (rf) rf[0] = KEEP[6];
+    return angles;
+  }
+  // A left-handed swing's right-handed twin: the same swing (read through,
+  // so its release and charge show) with the variant's side swapped
+  // (`mirrorVariant`) and the right hand; one per swing, so what a stroke
+  // keeps on it (`strokeAim`) is kept.
+  const TWINS = new WeakMap();
+  function twinOf(swing) {
+    let twin = TWINS.get(swing);
+    if (!twin) {
+      twin = Object.create(swing);
+      twin.variant = mirrorVariant(swing.variant);
+      twin.hand = "right";
+      TWINS.set(swing, twin);
+    }
+    return twin;
+  }
+  // The same as a plain object (for what copies the swing it is given: the
+  // aim's probes), or the swing itself when it is not a left-handed one.
+  const rightTwin = (swing) => (swing && swing.hand === "left" && swing.style !== "fists" && swing.style !== "spear" ? { ...swing, variant: mirrorVariant(swing.variant), hand: "right" } : swing);
+  function rightHanded(rig, angles, swing, t, weapon) {
     // the fists: no weapon, both arms (`fists`); the spear: its own path (`spear`)
     if ((swing && swing.style === "fists") || (!swing && weapon && carryOf(weapon) === "fists")) return fists(rig, angles, swing, t);
     if ((swing && swing.style === "spear") || (!swing && weapon && carryOf(weapon) === "spear")) return strokePose(rig, angles, swing, t, weapon);
@@ -1838,16 +1908,18 @@ window.Attack = (() => {
   // `blade_mm`). The fists' (the
   // gloves: style "fists"): the striking `hand`'s ("left" or "right"; the
   // right when not given) from its wrist, `length_mm` along the hand toward
-  // the knuckles.
+  // the knuckles. Any other weapon in the left `hand`: in the left hand's
+  // frame, the grip mirrored (GRIP_L, PALM_L) as the left arm mirrors the
+  // right's (rig.js's joint sign).
   function blade(rig, bones, weapon, hand) {
     if (style(weapon) === "fists") {
       const c = cache(rig), h = 16 * (hand === "left" ? c.leftHand : c.hand), len = (Number(weapon.length_mm ?? weapon.blade_mm) || 0) / 1000;
       const base = [bones[h + 12], bones[h + 13], bones[h + 14]];
       return { base, tip: [0, 1, 2].map((r) => base[r] - bones[h + 4 + r] * len) };
     }
-    const o = 16 * cache(rig).hand;
+    const left = hand === "left" && style(weapon) !== "spear", c = cache(rig), o = 16 * (left ? c.leftHand : c.hand);
     const axis = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
-    const d = axis(GRIP), palm = axis(PALM);
+    const d = axis(left ? GRIP_L : GRIP), palm = axis(left ? PALM_L : PALM);
     const at = (mm) => [0, 1, 2].map((r) => bones[o + 12 + r] + palm[r] + (d[r] * mm) / 1000);
     const from = baseAhead(weapon);
     return { base: at(from), tip: at(from + (weapon.length_mm ?? weapon.blade_mm)) };
@@ -1939,12 +2011,15 @@ window.Attack = (() => {
   // model (or any weapon's, laid out as it: Weapons.model), at
   // `voxelMetres` per cell, in the right hand for bone matrices `bones`:
   // the blade's centre line runs from `blade`'s base to its tip, its width
-  // along EDGE.
-  function swordMatrix(rig, bones, weapon, voxelMetres, out) {
+  // along EDGE. In the left `hand` (the right when not given): the left
+  // hand's frame, the grip and edge mirrored (GRIP_L, EDGE_L, PALM_L) and
+  // the third axis the mirror's negated, so the matrix stays right-handed
+  // (determinant +1) and the model is not drawn inside out.
+  function swordMatrix(rig, bones, weapon, voxelMetres, out, hand) {
     out = out || new Float32Array(16);
-    const o = 16 * cache(rig).hand;
+    const left = hand === "left" && style(weapon) !== "spear", c = cache(rig), o = 16 * (left ? c.leftHand : c.hand);
     const axis = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
-    const x = axis(EDGE), y = axis(GRIP), z = axis([1, 0, 0]), palm = axis(PALM);
+    const x = axis(left ? EDGE_L : EDGE), y = axis(left ? GRIP_L : GRIP), z = axis(left ? ACROSS_L : [1, 0, 0]), palm = axis(left ? PALM_L : PALM);
     const lift = baseAhead(weapon) / 1000 + voxelMetres / 2, side = voxelMetres / 2;
     for (let r = 0; r < 3; r++) {
       out[r] = x[r]; out[4 + r] = y[r]; out[8 + r] = z[r];
@@ -1992,6 +2067,11 @@ window.Attack = (() => {
   const PLACE_MIN = 0.15, PLACE_MAX = 1.2, SLIDE_STEP = 0.04, SLIDE_MOST = 0.32, PLACE_LEAP = 0.04, PLACE_RATE = 1.5; // (PLACE_RATE m/s) // metres along the shaft
   const LEFT = ["upper-left-arm", "lower-left-arm", "left-hand"], LEFT_FINGERS = "left-fingers";
   const PALM_L = [-PALM[0], PALM[1], PALM[2]];
+  // the grip frame in the left hand: GRIP and EDGE mirrored across the
+  // hand's x (as PALM_L), and the third axis ([1, 0, 0] in the right) the
+  // mirror's negated: [-1,0,0] mirrored is [1,0,0], negated so x, y, z stay
+  // a right-handed frame
+  const GRIP_L = [-GRIP[0], GRIP[1], GRIP[2]], EDGE_L = [-EDGE[0], EDGE[1], EDGE[2]], ACROSS_L = [1, 0, 0];
   const LEFT_POLE = (() => { const v = [0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
   const HOLDS = 0.02; // metres: a palm this near its point holds the shaft
   const HAND_ROOT = { pos: [0, 0, 0], yaw: 0 }, ORIGIN = [0, 0, 0];
@@ -2155,12 +2235,13 @@ window.Attack = (() => {
   // for the game)
   // Whether a `kind` attack can be made with the weapon row `weapon` by a
   // body whose hands grasp as `grasp` says ({ left, right }): the fists
-  // punch with the kind's fist (a light attack the left, a heavy the
-  // right), which must grasp; every other weapon is swung by the right
-  // hand.
-  function canSwing(weapon, kind, grasp) {
-    if (style(weapon) === "fists") return !!(fistHand(kind) === "left" ? grasp.left : grasp.right);
-    return !!grasp.right;
+  // punch with any hand that grasps (`fistHand`); a two-handed weapon
+  // needs both; any other weapon the hand that holds it, `hand` ("left" or
+  // "right": the right when not given).
+  function canSwing(weapon, kind, grasp, hand) {
+    if (style(weapon) === "fists") return !!(grasp.left || grasp.right);
+    if (Number(weapon && weapon.hands) >= 2) return !!(grasp.left && grasp.right);
+    return !!(hand === "left" ? grasp.left : grasp.right);
   }
   // The spot a punch (a fists swing, `wield`) is aimed at (see fistAim).
   const fistSpot = (rig, swing) => fistAim(cache(rig), swing, spanOf(swing)).spot;
@@ -2196,8 +2277,10 @@ window.Attack = (() => {
   // Bisection: AIM_STEPS halvings over ±AIM_PITCH. A height that is not a
   // number aims level.
   const AIM_PITCH = 1.2, AIM_STEPS = 40, AIM_FLAT = 1e-6; // radians, halvings, metres
+  // A left-handed swing aims as its right-handed twin (the same tables).
   function aimPitch(swing, row, height, rig) {
     if (!Number.isFinite(height) || !swing) return 0;
+    swing = rightTwin(swing);
     const st = swing.style || style(row);
     if (st === "blade" && MEASURED.has(swing.variant) && rig && window.Motion) {
       const t = measuredTable(rig, row, swing);
@@ -2322,5 +2405,5 @@ window.Attack = (() => {
     slashCrossing, MEASURED,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
   };
-  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, carryOf, twoHands, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, path, sword, swordMatrix, gloveMatrices, _internals };
 })();
