@@ -637,17 +637,37 @@ window.Paint = (() => {
   // Another weapon in the hand: the paint on body 100 is kept as weapon
   // `from`'s (its id; none kept when null), and weapon `to`'s kept paint
   // (if any) is put on body 100 instead. A weapon keeps its stains while
-  // the page lives, per weapon type (browser only; lost on reload).
-  function swapBlade(state, from, to) {
+  // the page lives, per weapon type (browser only; lost on reload), in its
+  // own model's cells (the item's, as the rack and the floor draw it).
+  // `fromRows` and `toRows` (0 when not given) say how many rows the model
+  // drawn in the hand sits from the weapon's own along the blade (a grip's
+  // shape row, the one-handed spear's: `shapeRows`), so the same stains
+  // follow the weapon across its grips: blood on the point stays on the
+  // point.
+  function swapBlade(state, from, to, fromRows = 0, toRows = 0) {
     if (from) {
       const blade = state.bodies.get(BLADE), kept = new Map();
-      if (blade) for (const [k, packed] of blade) kept.set(k, levelOf(packed));
+      if (blade) for (const [k, packed] of blade) { const m = shiftKey(k, -fromRows); if (m !== null) kept.set(m, levelOf(packed)); }
       if (kept.size) state.weapons.set(from, kept);
       else state.weapons.delete(from);
     }
     clearBlade(state);
     const back = to && state.weapons.get(to);
-    if (back) for (const [k, level] of back) setBody(state, BLADE, k, level, 0, false);
+    if (back) for (const [k, level] of back) { const m = shiftKey(k, toRows); if (m !== null) setBody(state, BLADE, m, level, 0, false); }
+  }
+  // Voxel key `k` moved `rows` along y (null when that leaves the key's range).
+  function shiftKey(k, rows) {
+    if (!rows) return k;
+    const v = unkey(k), y = v.y + rows;
+    return y < -128 || y > 127 ? null : key(v.part, v.x, y, v.z);
+  }
+  // How many rows a weapon's model drawn with a grip's shape row (`drawn`,
+  // Weapons.model's cells) sits from its own model (`own`) along the blade:
+  // the two butts (their lowest rows) meet. 0 when either has no cells.
+  function shapeRows(drawn, own) {
+    if (!drawn || !own || !drawn.length || !own.length) return 0;
+    const low = (cells) => cells.reduce((a, v) => Math.min(a, v.y), Infinity);
+    return low(drawn) - low(own);
   }
 
   // A weapon's stains wait for their strike's reply: a queue (Map strike id
@@ -796,7 +816,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
     smear, smearFloor, smearWall, sole, plant, print, rect, patch, track, moved,
     SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, POOL_WALK, POOL_FILM, WALL_WALK, WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,

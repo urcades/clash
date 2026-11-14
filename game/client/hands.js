@@ -171,6 +171,31 @@ window.Hands = (() => {
   // under the right hand); null for any other (one hand, the fists).
   const secondHand = (style) => (style === "spear" ? "twoHands" : style === "blade2" ? "offHand" : null);
 
+  // A grip asked for and not yet answered (`pending`: { grip, item, since
+  // (ms) }, or null) is settled once the `holds` frame shows that item in
+  // that grip (`held`: Weapons.held's), shows another item or none, or
+  // GRIP_WAIT_MS have passed since it was sent (a refusal settles it too:
+  // main.js clears it on a `grip:` error). Until then no swing starts, so
+  // none is swung in the grip that is going away.
+  const GRIP_WAIT_MS = 500;
+  function gripSettled(pending, held, now) {
+    if (!pending) return true;
+    if (!(now - pending.since < GRIP_WAIT_MS)) return true;
+    if (!held || held.id !== pending.item) return true;
+    return held.hands === pending.grip;
+  }
+  // What a body draws and poses with while a swing runs: `carried` (main.js
+  // carriedBy: { held, row, grip, hand, model, second }) as the newest
+  // `holds` say, unless the running `swing` is of the same weapon in another
+  // grip; then the swing's own grip, row, model (`swing.model`, else
+  // `carried.model`) and second hand (by the swing's style), so the left
+  // hand never reaches for a handle the swing does not hold. No swing, or
+  // nothing carried: `carried`.
+  function swingCarried(carried, swing) {
+    if (!carried || !swing || swing.weapon !== carried.held.weapon || !(swing.grip === 1 || swing.grip === 2) || swing.grip === carried.grip) return carried;
+    return { ...carried, row: swing.row || carried.row, grip: swing.grip, model: swing.model || carried.model, second: swing.grip === 2 ? secondHand(swing.style) : null };
+  }
+
   // The carried pose eased when the grip or the holding hand changes while
   // no swing runs (the two guards are 234 mm apart at the right hand): both
   // arms (ARM_JOINTS) go from the pose last shown to the new one over
@@ -218,6 +243,6 @@ window.Hands = (() => {
 
   return {
     counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, goesOn, target, blow, WRIST_BACK, FROM, TO, AT, AT_HELD,
-    gripPress, gripChange, secondHand, carryBlend, CARRY_BLEND_MS, FINISH_FIRST, BOTH_HANDS,
+    gripPress, gripChange, secondHand, carryBlend, gripSettled, swingCarried, GRIP_WAIT_MS, CARRY_BLEND_MS, FINISH_FIRST, BOTH_HANDS,
   };
 })();

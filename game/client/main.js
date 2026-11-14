@@ -444,6 +444,8 @@
   // the carried pose eased across a change of grip or hand (Hands.carryBlend), per body
   const playerCarry = {}, cloneCarry = {};
   let gripNote = null; // the grip's notice on the HUD ({ text, since }: Hud.slot), or null
+  // a grip asked for and not yet answered ({ grip, item, since }: Hands.gripSettled), or null: no swing starts meanwhile
+  let gripPending = null;
   let modelsDirty = true; // the weapons' voxels wait for their rows and the voxel size
   const swordBones = new Float32Array(16), swordRest = new Float32Array(3);
   // Each weapon's model by weapon id (built from `arms` once the voxel
@@ -464,6 +466,7 @@
   let swapOffer = null; // what the swap offers that target (Rack.offer: { text, take }), or null
   const holdE = Rack.holdState();
   let bladeWeapon = null; // the weapon type whose paint body 100 carries now (Paint.swapBlade)
+  let bladeRows = 0; // how many rows the model drawn on body 100 sits from that weapon's own (modelRows)
   // Gloves worn: a boxing glove drawn on each of the wearer's hands
   // (Weapons.gloves, placed by Attack.gloveMatrices), its own hands and
   // fingers not drawn (Camera.hidden); browser only.
@@ -504,14 +507,20 @@
   // meet (into `out`); `m` itself when the drawn model is the item's.
   const playerItemAt = new Float32Array(16), cloneItemAt = new Float32Array(16);
   function itemAt(c, m, out) {
-    if (!c || c.model === c.held.weapon) return m;
-    const drawn = models.get(c.model), item = models.get(c.held.weapon);
-    if (!drawn || !item || !drawn.cells.length || !item.cells.length) return m;
-    const low = (cells) => cells.reduce((a, v) => Math.min(a, v.y), Infinity);
-    const by = (low(drawn.cells) - low(item.cells)) * ((voxelMm || 25) / 1000);
+    const rows = modelRows(c);
+    if (!rows) return m;
+    const by = rows * ((voxelMm || 25) / 1000);
     out.set(m);
     for (let r = 0; r < 3; r++) out[12 + r] += m[4 + r] * by;
     return out;
+  }
+  // How many rows the model drawn for `c` (carriedBy) sits from its
+  // weapon's own model along the blade (Paint.shapeRows): 0 unless it is
+  // drawn with a grip's shape row (the one-handed spear's, 16 rows at 25 mm).
+  function modelRows(c) {
+    if (!c || c.model === c.held.weapon) return 0;
+    const drawn = models.get(c.model), item = models.get(c.held.weapon);
+    return drawn && item ? Paint.shapeRows(drawn.cells, item.cells) : 0;
   }
   // The rack's places (the server's `rack`: place → { item, weapon } or
   // null): as a fresh arena has them until told.
@@ -713,6 +722,7 @@
       // (a new grip of the same weapon named a moment: the change confirmed)
       const named = Hands.gripChange(before, Weapons.held(holds, PLAYER));
       if (named) gripNote = { text: named, since: performance.now() };
+      if (Hands.gripSettled(gripPending, Weapons.held(holds, PLAYER), performance.now())) gripPending = null;
     },
     rack(msg) {
       rack = msg.places;
@@ -826,6 +836,7 @@
       // strike)
       const how = Rack.errorKind(msg.message);
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
+      if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(swap|grip):/.test(msg.message)) return;
       const rid = Cut.refused(replies, msg.message), c = cutFor(rid);
       // (the clone's test strike refused: nothing of the player's swing)
@@ -1105,6 +1116,7 @@
   // keeps its weapon (`weapon` the id, `row` its row) and hand for its
   // whole run.
   function makeSwing(kind, now) {
+    if (gripPending) return null; // (a grip asked for: not in the grip going away; Hands.gripSettled)
     const held = Weapons.swingFor(arms, holds, PLAYER, kind), grasp = graspNow();
     // (the fists punch with a fist that grasps: the kind's with both, else
     // the one left; a crumpled body swings nothing)
@@ -1956,6 +1968,7 @@
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back (the rack's frame follows)
     gripNote = null;
+    gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
@@ -2090,8 +2103,12 @@
     if (Input.takeGrip(input)) {
       const q = Hands.gripPress(Weapons.nextGrip(arms, Weapons.held(holds, PLAYER)), { swinging: !!swing, locked: playerLocked, grasp: graspNow() });
       if (q && q.notice) gripNote = { text: q.notice, since: now };
-      else if (q && q.send && !(net && net.send(Weapons.gripLine(q.send)))) Panel.error(panel, "not connected: the grip was not changed");
+      else if (q && q.send) {
+        if (net && net.send(Weapons.gripLine(q.send))) gripPending = { grip: q.send, item: Weapons.held(holds, PLAYER).id, since: now };
+        else Panel.error(panel, "not connected: the grip was not changed");
+      }
     }
+    if (Hands.gripSettled(gripPending, Weapons.held(holds, PLAYER), now)) gripPending = null; // (at most GRIP_WAIT_MS)
     if (swing) holdClock(swing, prev, now);
     if (playerLocked) lockSwing(now);
     else {
@@ -2180,7 +2197,8 @@
       // carry; a two-handed sword's, mace's or morning star's handle in the
       // left hand under the right: Attack.offHand; the carried pose eased
       // across a change of grip or hand: Hands.carryBlend)
-      const carried = carriedBy(PLAYER), held = carried && carried.held, row = carried && carried.row;
+      // (a running swing keeps its own grip: Hands.swingCarried)
+      const carried = Hands.swingCarried(carriedBy(PLAYER), swing), held = carried && carried.held, row = carried && carried.row;
       const bare = !!swing && swing.weapon === Weapons.BARE && !crumpled();
       const fists = !crumpled() && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
       if (fists) Hands.keep(angles, bareKept);
@@ -2254,15 +2272,18 @@
         if (gloves) drawGloves(bodies, PLAYER_GLOVES, bones, playerGloveBones, playerRec);
         // the held weapon in the hand that holds it, in every view, drawn
         // with its grip's shape (the one-handed spear's `spear-1h` model);
-        // another weapon (or shape) in the hand takes the old one's stains
-        // with it (stains are kept per model: Paint)
+        // another weapon in the hand takes the old one's stains with it; the
+        // same weapon in another grip keeps its stains, moved to the shape
+        // drawn (kept per weapon in its own model's cells, as the rack and
+        // the floor draw it: Paint.swapBlade, shapeRows)
         const weapon = row;
         const heldKey = held ? `${held.id}:${carried.model}` : null;
         if (heldKey !== bladeHeld) {
           // the old weapon keeps its stains (on the rack, and when taken again)
-          const to = held ? carried.model : null;
-          Paint.swapBlade(paint, bladeWeapon, to);
+          const to = held ? held.weapon : null, rows = held ? modelRows(carried) : 0;
+          Paint.swapBlade(paint, bladeWeapon, to, bladeRows, rows);
           bladeWeapon = to;
+          bladeRows = rows;
           bladeHeld = heldKey;
           rewear();
         }

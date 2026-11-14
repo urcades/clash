@@ -234,3 +234,43 @@ test("blow_keeps_its_short_end_short_with_both_hands_on_a_handle", () => {
   }
   assert.ok(Hands.AT_HELD * 0.9 < 0.05, "the short end stops within 5 cm of the cut");
 });
+
+test("gripSettled_waits_for_the_holds_or_the_time", () => {
+  const p = { grip: 2, item: 1, since: 1000 };
+  const one = { id: 1, weapon: "broadsword", hands: 1, hand: "right" };
+  assert.equal(Hands.gripSettled(null, one, 0), true, "nothing asked");
+  assert.equal(Hands.gripSettled(p, one, 1100), false, "the holds still say one hand");
+  assert.equal(Hands.gripSettled(p, { ...one, hands: 2 }, 1100), true, "confirmed");
+  assert.equal(Hands.gripSettled(p, { ...one, id: 9 }, 1100), true, "another item");
+  assert.equal(Hands.gripSettled(p, null, 1100), true, "nothing held");
+  assert.equal(Hands.gripSettled(p, one, 1000 + Hands.GRIP_WAIT_MS - 1), false);
+  assert.equal(Hands.gripSettled(p, one, 1000 + Hands.GRIP_WAIT_MS), true, "given up after GRIP_WAIT_MS");
+  assert.equal(Hands.gripSettled({ grip: 1, item: 1, since: 0 }, one, 10), true);
+});
+
+test("swingCarried_follows_the_swings_own_grip", () => {
+  const row1 = { id: "spear-1h" }, row2 = { id: "spear" }, sword = { id: "broadsword" };
+  const twoNow = { held: { id: 1, weapon: "broadsword", hands: 2 }, row: sword, grip: 2, hand: "right", model: "broadsword", second: "offHand" };
+  // a one-handed swing still running after the holds said two: no off hand
+  const s1 = { weapon: "broadsword", grip: 1, row: sword, style: "blade", model: "broadsword" };
+  const c = Hands.swingCarried(twoNow, s1);
+  assert.equal(c.grip, 1);
+  assert.equal(c.second, null);
+  assert.equal(c.held, twoNow.held);
+  // the reverse: a two-handed swing after the holds said one
+  const oneNow = { ...twoNow, held: { ...twoNow.held, hands: 1 }, grip: 1, second: null };
+  const s2 = { weapon: "broadsword", grip: 2, row: sword, style: "blade2", model: "broadsword" };
+  assert.equal(Hands.swingCarried(oneNow, s2).second, "offHand");
+  // the spear: the swing's shape row and model
+  const spear2 = { held: { id: 5, weapon: "spear", hands: 2 }, row: row2, grip: 2, hand: "right", model: "spear", second: "twoHands" };
+  const sp1 = Hands.swingCarried(spear2, { weapon: "spear", grip: 1, row: row1, style: "spear1", model: "spear-1h" });
+  assert.equal(sp1.row, row1);
+  assert.equal(sp1.model, "spear-1h");
+  assert.equal(sp1.second, null);
+  // the same grip, another weapon, no swing, nothing carried, a fist: as carried
+  assert.equal(Hands.swingCarried(twoNow, s2), twoNow);
+  assert.equal(Hands.swingCarried(twoNow, { ...s1, weapon: "fist" }), twoNow);
+  assert.equal(Hands.swingCarried(twoNow, null), twoNow);
+  assert.equal(Hands.swingCarried(null, s1), null);
+  assert.equal(Hands.swingCarried(twoNow, { ...s1, grip: undefined }), twoNow);
+});
