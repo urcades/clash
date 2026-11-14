@@ -25,6 +25,19 @@ window.Mortal = (() => {
   // reply is consumed in order.
   const dropsSwing = (locked, stage, sent) => !!locked && !sent && stage !== "done";
 
+  // Whether the player's running swing is dropped because what it needs is
+  // gone (a hand cut off or useless, the weapon let go, without dying):
+  // { sent (its strike went), stage (Attack.phase's), held (the player still
+  // holds a weapon with this kind's attack: Weapons.swingFor), same (that
+  // weapon is the swing's), can (its hands can swing it: Attack.canSwing) }.
+  // As under the lock, a swing whose strike went finishes.
+  const losesSwing = ({ sent, stage, held, same, can }) => !sent && stage !== "done" && !(held && same && can);
+
+  // A refusal of the player's own strike that only says the body could not
+  // strike (it let go of its weapon, or cannot grasp it, or is dead or
+  // unconscious) while the browser had not heard yet: not worth the panel.
+  const quietRefusal = (message) => /^strike: (not holding |body \d+ (is dead|is unconscious|cannot grasp))/.test(message);
+
   // Whether a body's shown caps going from `before` to `after` is its death:
   // ALIVE known set, then clear. `before` unknown (null: a connect or a reset,
   // not yet told) is no death.
@@ -80,6 +93,16 @@ window.Mortal = (() => {
     return u * u * (3 - 2 * u);
   }
 
+  // How far (metres, 0 or more) a head at `head` ([x, z]) must move along
+  // the unit direction `back` ([x, z]) to be `radius` from `centre`
+  // ([x, z]): 0 when it already is.
+  function headClear(head, centre, back, radius) {
+    const rx = head[0] - centre[0], rz = head[1] - centre[1], rr = rx * rx + rz * rz;
+    if (rr >= radius * radius) return 0;
+    const rb = rx * back[0] + rz * back[1];
+    return -rb + Math.sqrt(rb * rb - rr + radius * radius);
+  }
+
   // How a death is worded, from a decoded `death` entry (null: "").
   function cause(death) {
     if (!death) return "";
@@ -120,5 +143,5 @@ window.Mortal = (() => {
   // A new item of the player's was dropped by a hand, not put down by a swap.
   const fromHand = (swapSentAt, now) => now - swapSentAt > SWAP_MS;
 
-  return { state, locks, dropsSwing, died, flags, showCaps, up, eyeDown, eyeShare, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
+  return { state, locks, dropsSwing, losesSwing, quietRefusal, died, flags, showCaps, up, eyeDown, eyeShare, headClear, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
 })();

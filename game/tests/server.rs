@@ -1826,13 +1826,18 @@ fn too_many_eye_messages_are_refused() {
     for _ in 0..n + 2 {
         a.send("eye right");
     }
+    // (each accepted eye line commits a change whose frames interleave with
+    // the errors, uncoalesced when the machine is idle: counted here with a
+    // cap of its own, not frames_until's)
     let mut refused = 0;
-    frames_until(&mut a, |f| {
-        if matches!(f, Frame::Text(t) if t == "error\neye: slow down") {
+    for _ in 0..60 {
+        if matches!(a.frame(), Frame::Text(t) if t == "error\neye: slow down") {
             refused += 1;
+            if refused == 2 {
+                break;
+            }
         }
-        refused == 2
-    });
+    }
     assert_eq!(refused, 2);
     // still connected: a new message after the second is answered
     std::thread::sleep(Duration::from_millis(1100));

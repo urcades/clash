@@ -185,3 +185,34 @@ test("eyeDown: from standing, through a change of goal on the way, until the stu
   assert.equal(Mortal.eyeDown(true, { from: 2, to: 0, u: 0.3 }), false); // back to standing
   assert.equal(Mortal.eyeDown(true, null), false);
 });
+
+test("losesSwing: an unsent swing is dropped when its weapon or grasp is gone", () => {
+  const ok = { sent: false, stage: "hold", held: true, same: true, can: true };
+  assert.equal(Mortal.losesSwing(ok), false);
+  for (const stage of ["windup", "hold", "active", "recover"]) {
+    assert.equal(Mortal.losesSwing({ ...ok, stage, held: false, same: false, can: false }), true, `${stage}: nothing held`);
+    assert.equal(Mortal.losesSwing({ ...ok, stage, same: false }), true, `${stage}: another weapon`);
+    assert.equal(Mortal.losesSwing({ ...ok, stage, can: false }), true, `${stage}: cannot grasp`);
+  }
+  // a strike that went finishes; a finished swing is not dropped
+  assert.equal(Mortal.losesSwing({ ...ok, stage: "active", sent: true, held: false }), false);
+  assert.equal(Mortal.losesSwing({ ...ok, stage: "done", held: false }), false);
+});
+
+test("quietRefusal: the player's own strike refused for a body that cannot strike", () => {
+  for (const m of ["strike: not holding broadsword", "strike: body 1 is dead", "strike: body 1 is unconscious", "strike: body 1 cannot grasp mace"]) assert.equal(Mortal.quietRefusal(m), true, m);
+  for (const m of ["strike: body 1 cannot strike again for 120 ms", "strike: bad line", "swap: no", "not holding broadsword"]) assert.equal(Mortal.quietRefusal(m), false, m);
+});
+
+test("headClear: how far back along `back` the head must go to leave a circle", () => {
+  // head at the circle's centre, going back along +z: the whole radius
+  assert.ok(Math.abs(Mortal.headClear([0, 4], [0, 4], [0, -1], 0.4) - 0.4) < 1e-12);
+  // head 0.1 inside the near edge
+  assert.ok(Math.abs(Mortal.headClear([0, 3.7], [0, 4], [0, -1], 0.4) - 0.1) < 1e-12);
+  // already clear: nothing
+  assert.equal(Mortal.headClear([0, 3.5], [0, 4], [0, -1], 0.4), 0);
+  assert.equal(Mortal.headClear([1, 4], [0, 4], [0, -1], 0.4), 0);
+  // off to the side: less than the radius, and the result is on the edge
+  const d = Mortal.headClear([0.3, 4], [0, 4], [0, -1], 0.4);
+  assert.ok(Math.abs(Math.hypot(0.3, -d) - 0.4) < 1e-12);
+});

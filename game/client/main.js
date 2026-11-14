@@ -185,6 +185,9 @@
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
   const CAMERA_LIMIT = 11.8, CAMERA_FLOOR = 0.2;
+  // metres beyond the clone's hull a downed player's head is kept, and how
+  // fast (m/s) its body is eased back to keep it there
+  const HEAD_MARGIN = 0.15, HEAD_PUSH = 1.5;
   const EYE_ABOVE_HEAD = 0.08;
   const TURN_MAX = 2 * Math.PI, TURN_EASE = 6; // body turn: up to 360°/s, slowing as it closes in
   const AIR_RAMP = 6, BOOST_RAMP = 8; // per second, the pose's air and boost factors
@@ -331,6 +334,10 @@
   // are not known, so a clone found dead is no death; after it a clone
   // with no caps shown is whole, as after R).
   let deaths = new Map(), playerLocked = false, cloneDeadAt = null, capsKnown = false;
+  // when R was last sent (ms): a clone's death in a `caps` frame within
+  // RESET_QUIET_MS of it was on its way before the reset (no kill is that quick)
+  let resetAt = -Infinity;
+  const RESET_QUIET_MS = 1000;
   let eyeDown = false; // the first-person eye is going down from its feet (Mortal.eyeDown)
   const sightState = Sight.create();
   const sight = { ...Sight.DEFAULTS };
@@ -437,9 +444,9 @@
   let rack = Rack.SPAWN();
   // The broken bones (the server's `breaks`: { body, part, segment, level,
   // y } each) as shown (a strike's wait for its cut's reveal, as the caps
-  // do: `breaksHeld`); the clone's fully broken segments hang
-  // (`cloneRec.brk`, Rig.breakage: its hinges are made with its voxels, and
-  // with them `cloneRec.skin`, its skin with the break bones, and `cloneRec.rest`).
+  // do: `breaksHeld`); each body's fully broken segments hang (its
+  // record's `brk`, Rig.breakage: its hinges are made with its voxels, and
+  // with them its record's `skin`, its skin with the break bones, and `rest`).
   let breaks = [], breaksHeld = null;
   // A strike's hinges as they hung when it was sent, kept for the pieces
   // it freed ({ hinges (Rig.snapshot), ids (piece ids not yet carried) },
@@ -743,6 +750,9 @@
       if (c) c.pending = false;
       if (how === "hidden") return;
       if (rid === Mortal.TEST) return console.warn("test strike refused:", msg.message); // (not the panel's business)
+      // (the player's own, sent before the browser heard it had let go or
+      // could not strike: quiet)
+      if (rid !== null && Mortal.quietRefusal(msg.message)) return console.warn("strike refused:", msg.message);
       console.error("server:", msg.message);
       Panel.error(panel, msg.message);
     },
@@ -783,7 +793,8 @@
   function showCaps(rec, entry) {
     const now = performance.now();
     // (its notice: shown caps from alive to dead; none shown is whole once known)
-    if (rec === cloneRec && Mortal.died(capsKnown ? (rec.caps ? rec.caps.caps : WHOLE_CAPS) : null, entry.caps)) cloneDeadAt = now;
+    // (not from a frame sent before R reached the server: within RESET_QUIET_MS of it)
+    if (rec === cloneRec && now - resetAt >= RESET_QUIET_MS && Mortal.died(capsKnown ? (rec.caps ? rec.caps.caps : WHOLE_CAPS) : null, entry.caps)) cloneDeadAt = now;
     rec.caps = entry;
     const r = Mortal.showCaps(rec.pose, rec.limpAt, entry, now);
     rec.aware = r.aware;
@@ -1057,11 +1068,28 @@
     if (!swing) return;
     const stage = Attack.phase(swing, now).stage;
     if (stage === "done") swing = null;
-    else if (Mortal.dropsSwing(true, stage, !!cut && cut.swing === swing && cut.sentAt !== null)) {
-      const dropped = swing;
-      swing = null;
-      if (cut && cut.swing === dropped) finishCut(); // (nothing was sent, nothing is its)
-    }
+    else if (Mortal.dropsSwing(true, stage, swingSent())) dropSwing();
+  }
+  // Whether the running swing's strike was sent.
+  const swingSent = () => !!cut && cut.swing === swing && cut.sentAt !== null;
+  // The running swing ends unstruck, and so does its cut (nothing was sent,
+  // nothing is its).
+  function dropSwing() {
+    const dropped = swing;
+    swing = null;
+    if (cut && cut.swing === dropped) finishCut();
+  }
+  // The running swing ends unstruck when what it needs is gone without the
+  // lock (its hand cut off or useless, its weapon let go: Mortal.losesSwing),
+  // so no strike the server would refuse is sent.
+  function loseSwing(now) {
+    if (!swing) return;
+    const h = Weapons.swingFor(arms, holds, PLAYER, swing.kind);
+    const lost = Mortal.losesSwing({
+      sent: swingSent(), stage: Attack.phase(swing, now).stage, held: !!h, same: !!h && h.weapon === swing.weapon,
+      can: Attack.canSwing(swing.row, swing.kind, { left: leftGrasp, right: rightGrasp }),
+    });
+    if (lost) dropSwing();
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its
@@ -1741,7 +1769,8 @@
   // toward it; a full hold asks the server.
   function swapFrame(dt) {
     // (none while locked: no target, no hint, and holding E counts nothing)
-    const can = !playerLocked && Rack.allowed(input.panel, !!swing, !!net && net.connected());
+    // (nor while neither hand can grasp)
+    const can = !playerLocked && (leftGrasp || rightGrasp) && Rack.allowed(input.panel, !!swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
     const ask = can && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
     if (Rack.hold(holdE, !playerLocked && input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
@@ -1817,6 +1846,7 @@
     const ps = sets.get(PLAYER);
     if (ps) ps.dirty = true;
     // and no death, lock or notice (the server's `death` frame follows)
+    resetAt = performance.now();
     deaths = new Map();
     playerLocked = false;
     cloneDeadAt = null;
@@ -1909,7 +1939,10 @@
     if (testAsked && !playerLocked) testStrike(testAsked, now);
     if (swing) holdClock(swing, prev, now);
     if (playerLocked) lockSwing(now);
-    else stepSwing(now); // a press let go within the frame is a click
+    else {
+      loseSwing(now);
+      stepSwing(now); // a press let go within the frame is a click
+    }
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -1993,6 +2026,21 @@
       const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };
+      // off its feet beside the clone, its head is kept out of the clone's
+      // hull: the body is eased back along its facing (it falls short), at
+      // most HEAD_PUSH m/s; standing, nothing here runs
+      if (playerPose.posture && playerPose.posture.to !== Clone.STANDING && head >= 0 && sets.has(CLONE) && cloneTop !== null) {
+        const back = [Math.sin(playerRoot.yaw), Math.cos(playerRoot.yaw)];
+        const d = Mortal.headClear([bones[16 * head + 12], bones[16 * head + 14]], [cloneState.pos[0], cloneState.pos[2]], back, Move.BODY_RADIUS + HEAD_MARGIN);
+        const step = Math.min(d, HEAD_PUSH * dt), lim = Render.ARENA_HALF - Move.BODY_RADIUS;
+        if (step > 0) {
+          for (const [k, b] of [[0, back[0]], [2, back[1]]]) {
+            const to = clamp(player.p[k] + b * step, -lim, lim), by = to - player.p[k];
+            player.p[k] = to;
+            if (player.prev) player.prev[k] += by;
+          }
+        }
+      }
       if (swingHeard && handBone >= 0) noiseAt("swing", [bones[16 * handBone + 12], bones[16 * handBone + 13], bones[16 * handBone + 14]]);
       swingHeard = false;
       // Third person looks at the head; first person keeps the steady
