@@ -19,6 +19,17 @@ window.Mortal = (() => {
 
   const locks = (s) => s === "dead" || s === "unconscious";
 
+  // Whether the lock drops the player's running swing at `stage` (Attack.phase's):
+  // one whose strike was not sent (`sent` false: in its windup, held, or not
+  // yet met anything) ends unstruck; one whose strike went finishes, so its
+  // reply is consumed in order.
+  const dropsSwing = (locked, stage, sent) => !!locked && !sent && stage !== "done";
+
+  // Whether a body's shown caps going from `before` to `after` is its death:
+  // ALIVE known set, then clear. `before` unknown (null: a connect or a reset,
+  // not yet told) is no death.
+  const died = (before, after) => before !== null && before !== undefined && has(before, ALIVE) && !has(after, ALIVE);
+
   // `limp`: the part bits that are gone; `stand`: [left, right]; `down`: no
   // leg stands, or the body is not aware.
   function flags(parts, caps) {
@@ -92,5 +103,5 @@ window.Mortal = (() => {
   // A new item of the player's was dropped by a hand, not put down by a swap.
   const fromHand = (swapSentAt, now) => now - swapSentAt > SWAP_MS;
 
-  return { state, locks, flags, showCaps, up, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
+  return { state, locks, dropsSwing, died, flags, showCaps, up, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
 })();

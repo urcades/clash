@@ -138,3 +138,30 @@ test("the test strike's id is a number below 0 (never a swing's)", () => {
   assert.equal(typeof Mortal.TEST, "number");
   assert.ok(Mortal.TEST < 0);
 });
+
+test("the lock drops a swing whose strike was not sent, in any stage", () => {
+  for (const stage of ["windup", "hold", "active", "recover"]) assert.equal(Mortal.dropsSwing(true, stage, false), true, stage);
+});
+
+test("a swing whose strike was sent finishes under the lock", () => {
+  for (const stage of ["active", "recover"]) assert.equal(Mortal.dropsSwing(true, stage, true), false, stage);
+});
+
+test("nothing is dropped without the lock, nor a finished swing", () => {
+  for (const stage of ["windup", "hold", "active", "recover", "done"]) assert.equal(Mortal.dropsSwing(false, stage, false), false, stage);
+  assert.equal(Mortal.dropsSwing(true, "done", false), false);
+});
+
+test("the clone died: its shown caps went from alive to not alive", () => {
+  assert.equal(Mortal.died(255, 255 & ~32), true);
+  assert.equal(Mortal.died(255 & ~16, 255 & ~32 & ~16), true); // (unconscious, then dead)
+  assert.equal(Mortal.died(255, 255), false);
+  assert.equal(Mortal.died(255, 255 & ~16), false); // unconscious is alive
+  assert.equal(Mortal.died(255 & ~32, 255 & ~32), false); // already dead
+  assert.equal(Mortal.died(255 & ~32, 255), false); // back alive (R)
+});
+
+test("caps not known before (a connect, a reset) is no death", () => {
+  assert.equal(Mortal.died(null, 255 & ~32), false);
+  assert.equal(Mortal.died(undefined, 255 & ~32), false);
+});

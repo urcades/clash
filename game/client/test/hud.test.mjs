@@ -357,3 +357,18 @@ test("the death screen's text shrinks to fit the canvas", () => {
   for (const w of [375, 800]) assert.ok(0.6 * sized(w, title) * title.length <= w - 32 + 1e-9, `fits ${w}`);
   assert.equal(sized(1600, "YOU DIED"), 96);
 });
+
+test("slot shows the view's name or the notice, the later of the two", () => {
+  // only the view changed
+  assert.equal(Hud.slot("third", 1000, null, 1200), "third person");
+  // only the notice
+  assert.equal(Hud.slot("first", null, { text: "CLONE DEAD", since: 1000 }, 1200), "CLONE DEAD");
+  // both showing: the later wins
+  assert.equal(Hud.slot("third", 1000, { text: "CLONE DEAD", since: 1100 }, 1200), "CLONE DEAD");
+  assert.equal(Hud.slot("third", 1100, { text: "CLONE DEAD", since: 1000 }, 1200), "third person");
+  // the later one gone: the earlier still shows for its own time
+  assert.equal(Hud.slot("third", 1000, { text: "CLONE DEAD", since: 500 }, 2100), "third person");
+  // the notice's time over
+  assert.equal(Hud.slot("third", null, { text: "CLONE DEAD", since: 1000 }, 2500), null);
+  assert.equal(Hud.slot("third", null, null, 0), null);
+});

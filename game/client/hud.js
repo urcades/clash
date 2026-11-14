@@ -161,6 +161,17 @@ window.Hud = (() => {
     return VIEW_NAMES[view] || null;
   }
 
+  // The top centre's words at `now`: the view's name (as viewLabel, for the
+  // view entered at `viewSince`) or the notice `note` ({ text, since }, or
+  // null; as `notice`), whichever began later while both show; null when
+  // neither does.
+  function slot(view, viewSince, note, now) {
+    const a = viewLabel(view, viewSince, now);
+    const b = note ? notice(note.text, note.since, now) : null;
+    if (a === null || b === null) return a === null ? b : a;
+    return note.since >= viewSince ? b : a;
+  }
+
   const length = (pts) => {
     let n = 0;
     for (let i = 1; i < pts.length; i++) n += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -429,5 +440,5 @@ window.Hud = (() => {
     ctx.textBaseline = "top";
   }
 
-  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, draw };
+  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, slot, draw };
 })();

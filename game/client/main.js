@@ -76,6 +76,20 @@
 // down: Mortal.fromHand) falls from that hand. R stands it up whole. While
 // it stands unhurt all of this is exactly what it was before.
 //
+// Dead or unconscious (Mortal.state of its own caps), the player is locked
+// (Mortal.locks): it moves as crumpled (Mortal.moveInput posture 4) and does
+// not turn, no swing starts, a swing whose strike was not sent is dropped
+// unstruck (one whose strike went finishes: Mortal.dropsSwing), and the
+// swap, the eye keys and the test keys do nothing; R, V and the panel work.
+// The HUD shows Mortal.screen over the view: dead, the world dimmed and
+// unmurked (no blindness given to the renderer or the HUD) with `YOU DIED`,
+// the cause from the latest `death` frame (`deaths`; none until its row
+// comes) and `press R`; unconscious, the murk as Sight gives it with
+// `UNCONSCIOUS — press R`. A reload shows the same from the frames alone.
+// When the clone's shown caps go from alive to dead (Mortal.died: not on a
+// connect to a dead clone), `CLONE DEAD` takes the view name's place for its
+// time (Hud.slot: the later of the two). R clears all of it here at once.
+//
 // Pieces (Pieces) fall, bounce and come to rest here; each rest is told to
 // the server (`rest`). Walking into a resting piece nudges it; the player
 // and the clone do not pass through each other (Move.blocks).
@@ -183,6 +197,7 @@
   const TEST_PITCH = [-0.6, 0.3]; // radians: the test strike's aim, lowest and highest
   // capability bits of a `caps` line (game/src/caps.rs; the rest are read by Mortal)
   const GRASP_LEFT = 0, GRASP_RIGHT = 1;
+  const WHOLE_CAPS = 255; // every caps bit: a body with none shown (whole)
 
   const canvas = document.getElementById("world");
   const renderer = Render.create(canvas);
@@ -303,6 +318,14 @@
   // frame) and the `sight.*` knobs in their natural units (Sight: seconds,
   // shares, degrees); what the player cannot see is murked (Sight.frame).
   let playerCaps = null;
+  // The latest `death` frame's rows (body → Net's decoded death; empty: none
+  // dead), whether the player is locked this frame (dead or unconscious:
+  // Mortal.locks), and when the clone was last seen to die (ms, for its
+  // notice; null: not since the page loaded or R); whether this
+  // connection's first `caps` frame has come (until then the clone's caps
+  // are not known, so a clone found dead is no death; after it a clone
+  // with no caps shown is whole, as after R).
+  let deaths = new Map(), playerLocked = false, cloneDeadAt = null, capsKnown = false;
   const sightState = Sight.create();
   const sight = { ...Sight.DEFAULTS };
   // The noises showing in the murk (Noise; seconds on performance.now's
@@ -621,6 +644,10 @@
         if (cut) cloneCapsHeld = clone; // shown with the cut
         else showCaps(cloneRec, clone);
       }
+      capsKnown = true;
+    },
+    death(msg) {
+      deaths = msg.deaths; // (the player's row gives the death screen its cause)
     },
     eyes(msg) {
       // (the clone's row is shown with the cut, as its caps are)
@@ -718,6 +745,7 @@
       Cut.forget(replies);
       if (cut) cut.pending = false;
       clearCloneCaps();
+      capsKnown = false; // (the next connection's first frame says)
       Pieces.disconnected(pieces);
       Blood.disconnected(blood);
       // the next connection's `stance` says where the clone is; nothing is
@@ -747,6 +775,8 @@
   // heard.
   function showCaps(rec, entry) {
     const now = performance.now();
+    // (its notice: shown caps from alive to dead; none shown is whole once known)
+    if (rec === cloneRec && Mortal.died(capsKnown ? (rec.caps ? rec.caps.caps : WHOLE_CAPS) : null, entry.caps)) cloneDeadAt = now;
     rec.caps = entry;
     const r = Mortal.showCaps(rec.pose, rec.limpAt, entry, now);
     rec.aware = r.aware;
@@ -834,7 +864,10 @@
   // Fills the player's pose state for this frame.
   function posePlayer(pos, dt, t) {
     const s = playerPose;
-    if (Input.over(input)) {
+    if (playerLocked) {
+      // (locked: the body lies as it fell, the camera looks about)
+      s.look.yaw = s.look.pitch = 0;
+    } else if (Input.over(input)) {
       // overhead: the look leads toward the cursor, the body follows turn-limited
       s.yaw = Overhead.turn(s.yaw, overAim.yaw, cam, dt);
       s.look.yaw = wrap(overAim.yaw - s.yaw);
@@ -1002,6 +1035,25 @@
     if (out.begun) {
       beginCut(out.begun);
       swingHeard = true;
+    }
+  }
+
+  // This frame of the player's swing while it is locked: presses and
+  // cancels are taken and do nothing, an early press is forgotten, and the
+  // running swing is dropped unstruck unless its strike was sent
+  // (Mortal.dropsSwing); a sent one runs to its end and its cut finishes as
+  // usual (its reply is still the next one awaited).
+  function lockSwing(now) {
+    Input.takeAttack(input);
+    Input.takeCancel(input);
+    early = null;
+    if (!swing) return;
+    const stage = Attack.phase(swing, now).stage;
+    if (stage === "done") swing = null;
+    else if (Mortal.dropsSwing(true, stage, !!cut && cut.swing === swing && cut.sentAt !== null)) {
+      const dropped = swing;
+      swing = null;
+      if (cut && cut.swing === dropped) finishCut(); // (nothing was sent, nothing is its)
     }
   }
 
@@ -1516,8 +1568,9 @@
 
   // Draws the HUD over this frame (viewProj: the camera's, for a view of
   // `size`, from viewSize; `blind`: Sight.frame's, the path fading where the
-  // player cannot see; the HUD itself is never murked).
-  function drawHud(now, posed, viewProj, size, blind) {
+  // player cannot see; the HUD itself is never murked; `screen`:
+  // Mortal.screen's, drawn over it, or null).
+  function drawHud(now, posed, viewProj, size, blind, screen) {
     const dpr = window.devicePixelRatio || 1;
     const { width, height } = size;
     const w = Math.round(width * dpr), h = Math.round(height * dpr);
@@ -1552,8 +1605,9 @@
     if (swapError && !error) swapError = null;
     const swap = hint || error ? { text: hint, progress: Rack.progress(holdE), error } : null;
     const cursor = input.cursor.known ? { x: input.cursor.x, y: input.cursor.y } : null;
-    const label = Hud.viewLabel(input.view, viewChangedAt, now);
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label });
+    // (the clone's death takes the view name's place, the later of the two)
+    const label = Hud.slot(input.view, viewChangedAt, cloneDeadAt === null ? null : { text: "CLONE DEAD", since: cloneDeadAt }, now);
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen });
   }
 
   // Whether a body (record `rec`) can lean on hand n (0 left, 1 right): its
@@ -1679,10 +1733,11 @@
   // charge runs, the panel is open or the socket is closed), and holding E
   // toward it; a full hold asks the server.
   function swapFrame(dt) {
-    const can = Rack.allowed(input.panel, !!swing, !!net && net.connected());
+    // (none while locked: no target, no hint, and holding E counts nothing)
+    const can = !playerLocked && Rack.allowed(input.panel, !!swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
-    const ask = Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
-    if (Rack.hold(holdE, input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
+    const ask = can && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!swing, connected: !!net && net.connected() });
+    if (Rack.hold(holdE, !playerLocked && input.held.has("KeyE"), dt, ask, Rack.targetKey(swapTarget)) && net.send(Rack.line(swapTarget))) {
       swapSentAt = performance.now();
       noiseAt("swap", player.p);
     }
@@ -1753,6 +1808,10 @@
     Rig.clearBreaks(playerRec.brk);
     const ps = sets.get(PLAYER);
     if (ps) ps.dirty = true;
+    // and no death, lock or notice (the server's `death` frame follows)
+    deaths = new Map();
+    playerLocked = false;
+    cloneDeadAt = null;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -1786,8 +1845,12 @@
     // the posture the player's damage gives it (standing while whole): it
     // moves at that posture's pace, with no run, dash or jump off the knees
     let playerGoal = rig ? postureFor(playerRec, playerBody, Clone.STANDING, playerFlinch) : Clone.STANDING;
+    // dead or unconscious: locked, still as crumpled whatever its posture says
+    let playerState = Mortal.state(playerCaps);
+    playerLocked = Mortal.locks(playerState);
+    const moveAs = () => (playerLocked ? Clone.CRUMPLED : playerGoal);
     // (overhead moves in screen directions: yaw 0 is up the screen)
-    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerGoal, Clone.SPEEDS), env);
+    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), moveAs(), Clone.SPEEDS), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows, and the walls between
     // it and the camera are not drawn (nor the rack on one)
@@ -1826,14 +1889,17 @@
       else {
         resetHere();
         playerGoal = Clone.STANDING; // (this frame's, counted before the reset)
+        playerState = "alive"; // (and unlocked at once: resetHere)
       }
     }
+    // (the eye and test keys are taken while locked too, and do nothing)
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
-    if (eyeAsked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
+    if (eyeAsked && !playerLocked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if (testAsked) testStrike(testAsked, now);
+    if (testAsked && !playerLocked) testStrike(testAsked, now);
     if (swing) holdClock(swing, prev, now);
-    stepSwing(now); // a press let go within the frame is a click
+    if (playerLocked) lockSwing(now);
+    else stepSwing(now); // a press let go within the frame is a click
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -2091,9 +2157,13 @@
     // line), else through the head along the way the head faces
     const firstPerson = !Input.over(input) && !input.third;
     const headBone = !firstPerson && posed && head >= 0 ? 16 * head : -1;
-    const blind = headBone >= 0
-      ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), blindHeadAt(posed.bones, headBone))
-      : Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.viewPlane(eye, input.yaw), eye.slice());
+    // (dead, nothing is murked: the screen dims the world instead)
+    const screen = Mortal.screen(playerState, deaths.get(PLAYER) || null);
+    const blind = screen && !screen.murk
+      ? null
+      : headBone >= 0
+        ? Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.plane(posed.bones, headBone), blindHeadAt(posed.bones, headBone))
+        : Sight.frame(sightState, PLAYER, playerCaps, now, sight, Sight.viewPlane(eye, input.yaw), eye.slice());
     // what is heard in the murk (none kept while both eyes see)
     let heard = null;
     if (!blind) noises.length = 0;
@@ -2115,7 +2185,7 @@
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard,
     });
-    drawHud(now, posed, Mat.multiply(proj, viewM), size, blind);
+    drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

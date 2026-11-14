@@ -36,9 +36,9 @@ Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the pla
   - Gloves (fists): standing a jab (light) or cross (heavy), moving forward a straight, strafing either way that attack's fist's hook (light left, heavy right) sweeping inward, in the air a downward hammer fist, just after a dash a lunging straight.
 - The reticle glows on the voxels the weapon will meet and is dashed when the clone is out of reach. For a blunt weapon it marks where the head will land. When only a spear's shaft or a haft could touch (you stand too close for the head), the path is thin and dim with a small "too close" and no ring.
 - `E` (hold for 0.5 s): at the rack, face a weapon within 1.6 m and hold E to swap: what you hold goes back to its own place on the rack and the weapon you faced comes to your hand. Standing within 1.2 m of a weapon lying on the floor (the clone's dropped sword), hold E to pick it up. A hint at the bottom names the weapon and a ring fills while you hold. It does nothing during a swing or charge, with the panel open, until your last swing has recovered, or when the hands cannot take it.
-- `R`: restore both bodies.
+- `R`: restore both bodies. It also ends the death and unconscious screens below.
 - `[` and `]` (a testing aid): move your own left or right eye on, through the server: seeing, swollen shut (8 s), gone, seeing again. Press one twice to lose that eye; both twice to be blind.
-- `K` and `L` (a testing aid): the clone's held weapon strikes you once, light (`K`) or heavy (`L`), from where the clone stands, turned to face you. The blow is aimed with your own look: looking level it meets the torso or arm, looking down a leg, looking up (however far: the aim is held between 0.6 rad down and 0.3 rad up) the head, with the sword about a metre away. In the overhead view it is aimed level. Nothing is drawn: the wound, blood and any piece cut off appear at once. The clone's evasion keeps it 1.8 m away and the blow falls short, so set `clone.evade` to 0 in the panel and stand within reach in front of it. It does nothing when the clone holds nothing; the clone's own cadence applies (a press too soon after the last is refused).
+- `K` and `L` (a testing aid): the clone's held weapon strikes you once, light (`K`) or heavy (`L`), from where the clone stands, turned to face you. The blow is aimed with your own look: looking level it meets the torso or arm, looking down a leg, looking up (however far: the aim is held between 0.6 rad down and 0.3 rad up) the head, with the sword within about 0.8 m (at a metre it often passes in front). In the overhead view it is aimed level. Nothing is drawn: the wound, blood and any piece cut off appear at once. The clone's evasion keeps it 1.8 m away and the blow falls short, so set `clone.evade` to 0 in the panel and stand within reach in front of it. It does nothing when the clone holds nothing; the clone's own cadence applies (a press too soon after the last is refused).
 - `V`: cycle the views: first person, third person, overhead (and back to first). The view's name shows at the top for 1.5 s after each change. In first person, looking down leans the eye forward and down (up to 0.25 m and 0.05 m at 60°; 0.05 m forward with the gloves on, so the eye stays behind them), and your own head, neck, torso and hips are not drawn: you see your arms, weapon, legs and feet and the ground ahead.
 - `` ` `` (backquote): open or close the tuning panel. Opening it releases the mouse and ignores movement keys until it is closed.
 
@@ -51,6 +51,13 @@ In the overhead view (a fixed camera south of you, looking down at 50°; the nea
 - The swing's path is drawn on the arena as in first person, seen from above (dashed and dim when it meets nothing; a thrust's short path is a ring); the voxels it would meet glow as before. There is no centre dot; the charge ring is drawn at the cursor.
 
 - Hold J: the clone sweeps each joint through its range, for judging the joints.
+
+When you are hurt (the clone's blows, through `K` and `L` for now):
+
+- A lost leg puts you down as it does the clone: kneeling, sitting or dragging, at its slow speeds (0.45, 0.3, 0.2 m/s), with no run, dash or jump. You can still swing from the ground. A lost or useless sword hand drops the sword, which falls from the hand.
+- **Dead:** the world dims under `YOU DIED`, the cause (for example `Decapitated by a sword`, `Brain cut by a sword`) and `press R`. Nothing but `R`, `V` and the panel does anything; a swing you were drawing back is dropped. A reload shows the same screen.
+- **Unconscious:** the view goes to murk with `UNCONSCIOUS — press R` and you are locked the same way. Nothing heals, so only `R` ends it. (Only a blunt blow to the head does this, so it cannot happen until the clone can hold a mace.)
+- When the clone dies, `CLONE DEAD` shows briefly at the top, where the view's name does.
 
 What happens to the clone:
 

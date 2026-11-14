@@ -688,3 +688,50 @@ Not built now, as the eyes design agreed with the owner:
 - Walking through a pool wears it down a level per step on the cells stepped on; at a run (strides of about 2.7 m) a small pool is often caught by one foot only, so the trail of prints comes from that foot; a body near a wall smears a fixed patch at shoulder height, not where a limb touches.
 - After a reload the cells a smear lowered are back at their old level while its streaks and prints stay (the server keeps the higher level), so walking through a pool repeatedly and reloading adds blood.
 - A loud blow's ring can be cut short: the noise list keeps eight and drops the oldest, so several footfalls from two walking bodies can push out a blow's ring before its fade ends.
+
+## 20. The mortal player (stage 3A-1, 2026-11-13)
+
+Stage 3A has its own design, `docs/superpowers/specs/2026-11-13-stage-3a-clone-attacks-design.md` ("the 3A design" below); 3A-1 is the first of its three plans, `docs/superpowers/plans/2026-11-13-stage-3a1-mortal-player.md`. This section records what was built, the stored data and messages it added, the calls made while building it, and what is left for the owner to judge by eye.
+
+### What was built, by section 4 of the 3A design
+
+- **The server lets the player's hands go.** The skip that kept the player's hands from being lost is gone: a hand cut off, or whose arm is broken through or nerve-cut, drops what it held, the player's as the clone's. A body that is not conscious after a strike counts as grasping with neither hand, so a knocked-out or dead body drops its weapon (the clone too). Worn gloves still come off only when both hands are gone.
+- **The server refuses a blow a body cannot make,** before the cadence check, reading the committed caps; nothing changes. The refusals, after `strike: `: `body <id> is dead`, `body <id> is unconscious`, `body <id> cannot grasp <weapon>` (a held weapon needs every hand that holds it; a worn one at least one).
+- **The killing blow is recorded.** A `deaths` table (`Table<BodyId, Death>`) gets a row, in the strike's own transaction, for each target that was alive before the strike and is not after it (and has no row yet): the attacker, the weapon, attack and variant as the strike named them, the cause, the contact and whether a point went into an eye, and the server time. The cause is `head` when one piece the blow made holds more than half of the head the body had, else `heart` when the heart failed, else `brain`. The contact is the most frequent among the blow's effects on the failed organ's tissue (all its effects on the body for `head`), ties going to piercing, then edged, then blunt. R (removing the bodies) clears the rows.
+- **The `death` frame:** `death\n`, then one line per row in body order, `<body> <attacker> <weapon> <attack> <variant> <cause> <contact> <eye 0|1>`, e.g. `1 2 broadsword heavy slash brain edged 0`; bare `death\n` when no body is dead. It is sent on connect after `eyes` and again whenever `deaths` changes. The browser (`Net`) keeps a line only with all eight fields and an eye of 0 or 1.
+- **The cause's words** (`Mortal.cause`): `Decapitated by a <weapon>`; a brain: `<Weapon> thrust through the eye`, `Brain pierced by a <weapon>`, `Brain cut by a <weapon>`, `Skull crushed by a <weapon>`; a heart: `Heart pierced by a <weapon>`, `Heart cut by a <weapon>`, `Chest crushed by a <weapon>`; otherwise `Killed by a <weapon>`. The weapon is named `sword`, `morning star` and `punch` for the broadsword, the morning star and the gloves, and by its id otherwise.
+- **The player's body acts on its damage** as the clone's does, one implementation for both bodies: its posture from its own caps and what is left of its legs (kneeling, sitting, dragging, crumpled), the root that posture gives (what its bones, wounds, weapon, strike paths, footfalls and smears go by), its fully broken limbs hanging, a piece cut from a hanging limb leaving from where it hung, and a weapon its hand lets go falling from that hand (one a swap puts down still lands at its feet). Off its feet it moves at the clone's posture speeds (1.6, 0.45, 0.3, 0.2 m/s; crumpled 0) with no run, dash or jump; in first person the eye is its head's, the view rolled with the body. A swing is allowed in every posture but crumpled. The player's own condition list is not shown.
+- **Dead:** the world stays drawn and is dimmed (black at 0.55 over it), not murked: the renderer and the HUD get no blindness, although a dead body's caps read as blind, so no murk and no noise outlines. Over it, centred, `YOU DIED`, the cause, and `press R`. The body lies crumpled and the camera stays with it. Until the `death` row has come (it and the caps arrive in either order, perhaps a frame apart) the cause line is simply absent, never a wrong one. A reload while dead shows the same screen from the connect frames alone.
+- **Unconscious:** the both-eyes murk as it already falls out of `Sight` (an unconscious body sees nothing), with `UNCONSCIOUS — press R` over it.
+- **The lock,** while dead or unconscious: movement is the crumpled sample (still), the body does not turn (the camera still looks about), no swing starts, a swing whose strike was not sent (in its windup, held, or not yet met anything) ends unstruck, the swap does nothing (no target, no hint, holding E counts nothing), and the eye keys and the test keys do nothing. R, V and the tuning panel work. A swing whose strike was already sent runs to its end and its reply is consumed in order.
+- **The clone's death:** when its shown caps go from alive to dead (its caps wait for the player's blow to be revealed, so the notice comes with the reveal), `CLONE DEAD` shows for 1.5 s where the view's name does; whichever of the two began later has the place. Not on connecting to an arena whose clone is already dead. No full-screen text; its condition list says `dead` as before.
+- **R** clears the death rows, the lock and the notice in the browser at once; the server's `death\n` follows.
+- **The test keys** (a testing aid, until 3A-3 gives the clone its own swing): `K` and `L` make the clone's held weapon strike the player once, light or heavy, through the real strike line (attacker 2, the player as it is posed now the one target): the plain standing variant for the weapon's style, charge 0, from where the clone stands turned to face the player, aimed with the player's look pitch held to −0.6..0.3 rad (level in overhead). `clone.evade` must be 0, or the clone keeps 1.8 m away and the blow falls short. The clone's cadence applies. With the sword, looking up meets the head from about 0.8 m; at 1.0 m and beyond it often passes in front.
+
+### Stored data
+
+`FORMAT_VERSION` is 33 (it was 32: the `deaths` table). `SCHEMA_VERSION` stays 11. No knob was added.
+
+### Calls made while building
+
+- A blow on the player applies when the server's answer arrives (its voxels, caps, wounds, breaks and pieces), until 3A-3 gives the clone a swing whose blade can reveal it; only its wounds and new pieces wait for the player's own running cut, as any do.
+- Unconsciousness cannot be produced in play yet: it comes from a blunt blow to the head, and the clone holds only its sword until 3A-3. It was checked by forcing the player's caps in the browser.
+- The test strike was first aimed at the player's pose before its root existed (ruling P1); it now goes by the root. Its aim is clamped to −0.6..0.3 rad (ruling P6), since past 0.3 rad up the blade passes over the head.
+- Under a speed cap the ground friction's stop speed is the lesser of `sv_stopspeed` and the wished speed, or a capped body stalled at 0.07 m/s (ruling P2); with no cap movement is unchanged.
+- The lock drops any swing whose strike has not gone, not only one in its windup or held: a crumpled body's blade could otherwise still meet the clone in its active stage and be refused by the server.
+- Fixed on the way: since ef7edd1 (before this stage) `main.js` declared `headAt` twice and did not load in any browser; a test now checks every client file parses.
+
+### Known and left
+
+- With the sword the test keys cut erratically below the knee: the same aim cut a shin once and at the knee in eight later tries. An arm bone broken through by the clone's sword was not produced; the hanging arm was checked by forcing a `breaks` frame.
+- The player's posture uses the leg count of the frame before (harmless in play).
+- After R on a player that was not hurt the server sends no `caps` frame, so the browser keeps what it had until the next one; both are whole.
+
+### For the owner to judge by eye
+
+- The crawl speeds (the clone's posture speeds: kneeling 0.45, sitting 0.3, dragging 0.2 m/s).
+- The first-person eye when down: from the head bone, rolled with the body; when dead it is about 0.2 m off the floor.
+- The dim's strength on the death screen, 0.55.
+- The cause wording (above), and that a sword stopping in the brain reads `Brain cut by a sword`.
+- That the dead body cannot be turned with the mouse while the camera can look about.
+- The unconscious screen is the full murk with one line; there is no coming round in 3A.
