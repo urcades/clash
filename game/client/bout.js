@@ -318,6 +318,19 @@ window.Bout = (() => {
     return s > most ? v.map((x) => (x * most) / s) : v;
   }
 
+  // Both fighters placed as the frame left them (every frame, not only
+  // while a cut runs: a guard's push and a parry's knock-back are worked
+  // out from where both stand, `clashed`): the player's `fp` at its own
+  // place `p` and velocity `v` (kept, not copied), the clone's `fc` at a
+  // copy of `clonePos` with its velocity from how far it moved over `dt` s,
+  // no faster than `top` m/s (`velocity`).
+  function place(fp, fc, p, v, clonePos, dt, top) {
+    fp.position = p;
+    fp.velocity = v;
+    fc.velocity = velocity(fc.position, clonePos, dt, top);
+    fc.position = clonePos.slice();
+  }
+
   // --- Beginning a swing ---
   // The swing fighter `f` begins at `now` with `held` (Weapons.swingFor's
   // row for `kind`; holding nothing, the bare fist's) in `variant`, `charging`
@@ -782,7 +795,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

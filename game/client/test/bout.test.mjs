@@ -859,6 +859,27 @@ test("the_clones_velocity_is_no_faster_than_it_walks", () => {
   assert.deepEqual(Bout.velocity(was, was, 0.016, 1.6), [0, 0, 0]);
 });
 
+test("both_fighters_are_placed_from_the_frame", () => {
+  // every frame (not only while a cut runs): a guard's push and a parry's
+  // knock-back are worked out from where both stand (Bout.clashed)
+  const fp = Bout.fighter(PLAYER, CLONE), fc = Bout.fighter(CLONE, PLAYER);
+  const p = [1, 0, 2], v = [0.5, 0, 0];
+  fc.position = [0, 0, 4];
+  const clonePos = [0, 0, 4 - 0.016];
+  Bout.place(fp, fc, p, v, clonePos, 0.016, 1.6);
+  // the player's: its own place and velocity (the very arrays, as before)
+  assert.equal(fp.position, p);
+  assert.equal(fp.velocity, v);
+  // the clone's: its velocity from how far it moved (Bout.velocity), its place a copy
+  assert.deepEqual(fc.velocity.map((x) => +x.toFixed(9)), [0, 0, -1]);
+  assert.deepEqual(fc.position, clonePos);
+  assert.notEqual(fc.position, clonePos);
+  // a jump (a stance, R): no velocity, the place taken
+  Bout.place(fp, fc, p, v, [3, 0, 0], 0.016, 1.6);
+  assert.deepEqual(fc.velocity, [0, 0, 0]);
+  assert.deepEqual(fc.position, [3, 0, 0]);
+});
+
 // --- held weapons in the contact test and on the wire (3B-1, Task 3) ---
 
 const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];

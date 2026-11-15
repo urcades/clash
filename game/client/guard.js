@@ -6,7 +6,7 @@
 // starts and the parried state its parry tail starts. Pure functions over a
 // small record per body; main.js sends, draws and moves.
 //
-//   Guard.create(body) → g;  Guard.reset(g) → g (everything forgotten)
+//   Guard.create(body) → g;  Guard.reset(g) → g (everything forgotten but whether the key is down)
 //   Guard.aim({ over, pitch, lookYaw, hover, feet }) → { level, side }
 //   Guard.wants(g, { held, swinging, pressed, locked, crumpled }, now) → boolean
 //   Guard.holding(g, key, now) → whether the weapon held changed (re-lowered)
