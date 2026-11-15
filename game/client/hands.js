@@ -4,7 +4,8 @@
 // test key H's blow: which wrist it takes and the blade's path through it;
 // and the grips: what Q does, the notice a new grip shows, how the other
 // hand takes a two-handed weapon, and the carried pose eased across a
-// change of grip or hand.
+// change of grip or hand; and the tired carry (stage 3C): the carried
+// weapon hangs lower as wind runs out (`carryLow`, `carrySide`, `lower`).
 // Pure; assigns window.Hands.
 window.Hands = (() => {
   const UP = [0, 1, 0];
@@ -261,7 +262,56 @@ window.Hands = (() => {
     return into;
   }
 
+  // ---- the tired carry (stage 3C Task 5) ----
+  // How far (metres) the carried hand hangs below its carried pose for a
+  // breath (Wind.breath's; null: none): SAG_LOW at full sag, and in a gasp
+  // down to GASP_LOW (the gasp's low carry, the weapon by the thigh), eased
+  // by the gasp's bend. 0 when fresh.
+  const SAG_LOW = 0.08, GASP_LOW = 0.25;
+  function carryLow(breath) {
+    if (!breath) return 0;
+    const sag = Math.min(1, Math.max(0, Number(breath.sag) || 0)), gasp = Math.min(1, Math.max(0, Number(breath.gasp) || 0));
+    const low = SAG_LOW * sag;
+    return low + (GASP_LOW - low) * gasp;
+  }
+  // The arm that carries a weapon in Attack's style `style` (Attack.style)
+  // held in `hand`: the spear in two hands and a blade in two are carried
+  // by the right (the left follows: Attack.twoHands, Attack.offHand), any
+  // other by its hand; the fists' (nothing carried): null.
+  const carrySide = (style, hand) => (style === "fists" ? null : style === "spear" || style === "blade2" ? "right" : hand === "left" ? "left" : "right");
+  // The arm `side` of angle set `angles` (posed, in the limits) turned at
+  // its shoulder so its hand hangs `metres` lower (straight down in the
+  // body's frame, the chest's own lean taken out), in place; the forearm
+  // and wrist as they were, so what it holds tips with it; at most as low
+  // as the arm reaches (straight down from the shoulder), the shoulder held
+  // in its limits (it then hangs less far). 0 changes nothing.
+  // Returns `angles`.
+  function lower(rig, angles, side, metres) {
+    const d = Number(metres) || 0, Ik = window.Ik;
+    if (!(d > 0) || !side || !rig) return angles;
+    const sh = `upper-${side}-arm`, el = `lower-${side}-arm`, wr = `${side}-hand`;
+    const js = rig.joints[sh], je = rig.joints[el];
+    const pe = rig.parts.find((p) => p.id === el), pw = rig.parts.find((p) => p.id === wr);
+    if (!js || !je || !pe || !pw || !angles[sh] || !angles[el]) return angles;
+    // the hand's place from the shoulder, in the chest's frame
+    const Rs = Ik.rotation(js, angles[sh]);
+    const p = Ik.apply(Rs, [0, 1, 2].map((k) => pe.pivot[k] + Ik.apply(Ik.rotation(je, angles[el]), pw.pivot)[k]));
+    // straight down in the chest's frame (the waist's turn taken out)
+    const down = angles.torso && rig.joints.torso ? Ik.tapply(Ik.rotation(rig.joints.torso, angles.torso), [0, -1, 0]) : [0, -1, 0];
+    const r = Math.hypot(p[0], p[1], p[2]), a = dot(p, down), axis = norm(cross(p, down));
+    if (!(r > 1e-6) || !axis) return angles;
+    // turned toward `down` about `axis` until its share along it is `d` more
+    const turn = Math.asin(Math.min(1, (a + d) / r)) - Math.asin(Math.max(-1, Math.min(1, a / r)));
+    if (!(turn > 0)) return angles;
+    const c = Math.cos(turn), s1 = Math.sin(turn), t = 1 - c, [x, y, z] = axis;
+    const R = [t * x * x + c, t * x * y + s1 * z, t * x * z - s1 * y, t * x * y - s1 * z, t * y * y + c, t * y * z + s1 * x, t * x * z + s1 * y, t * y * z - s1 * x, t * z * z + c];
+    const v = Ik.dofs(js, Ik.mul(R, Rs), new Float64Array(angles[sh].length));
+    js.dofs.forEach((q, k) => { angles[sh][k] = Math.min(q.hi, Math.max(q.lo, v[k])); });
+    return angles;
+  }
+
   return {
+    carryLow, carrySide, lower, SAG_LOW, GASP_LOW,
     counts, there, bareWeight, ARM_JOINTS, PUNCH_JOINTS, keep, ease, hang, poseFists, goesOn, target, blow, WRIST_BACK, FROM, TO, AT, AT_HELD,
     gripPress, gripChange, secondHand, carryBlend, gripSettled, swingCarried, GRIP_WAIT_MS, CARRY_BLEND_MS, FINISH_FIRST, BOTH_HANDS,
   };

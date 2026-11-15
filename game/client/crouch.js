@@ -16,8 +16,11 @@
 //   Crouch.cloneWants(decision, f, playerDown) → boolean
 //   Crouch.aimHeight(height, drop) → the height a crouched attacker asks
 //   Crouch.DASH_DROP: the `dash.drop_mm` knob's start value (m)
-//   Crouch.dashDrop(elapsedMs, totalMs, depth) → the dash's drop (m) then
+//   Crouch.dashDrop(elapsedMs, totalMs, depth) → the dash's drop (m)
+//     `elapsedMs` into a dash of `totalMs`
 //   Crouch.dashDepth(depth, travel) → the most a dash along `travel` drops
+//   Crouch.dashFrame(was, { boost, alpha, tickMs, totalMs, depth, travel,
+//     frameMs }) → the dash's drop this frame (m), from last frame's `was`
 //   Crouch.lower(crouchDrop, dashDrop) → the drop the body is posed with
 //
 // The dash (stage 3C) lowers the body through this same layer: its drop
@@ -103,8 +106,21 @@ window.Crouch = (() => {
     const d = Math.max(0, Number(depth) || 0), x = travel ? Math.min(1, Math.abs(Number(travel[0]) || 0)) : 0;
     return Math.min(d, REACH_SIDE + (REACH_AHEAD - REACH_SIDE) * (1 - x));
   }
+  // The dash's drop for this frame, from the last frame's (`was`, m): while
+  // a dash runs (`boost`, Move's record), at the time the drawn place is (a
+  // tick, `tickMs`, behind the last tick's end, `alpha` of the way), as deep
+  // as the dash's way allows (`dashDepth` of the `depth` knob, m, and
+  // `travel`); once none runs, a drop left over (a dash cut short: knocked
+  // open) rises at the curve's own pace for that depth (all of it over a
+  // quarter of `totalMs`), not at once.
+  function dashFrame(was, { boost, alpha, tickMs, totalMs, depth, travel, frameMs }) {
+    const T = Number(totalMs), d = dashDepth(depth, travel);
+    if (boost) return dashDrop(Math.max(0, (Number(boost.elapsed) || 0) - (1 - (Number(alpha) || 0)) * (Number(tickMs) || 0)), T, d);
+    const rate = d / Math.max(1, T / 4);
+    return Math.max(0, (Number(was) || 0) - rate * Math.max(0, Number(frameMs) || 0));
+  }
   // the drop a body is posed with: the larger of the crouch's and the dash's
   const lower = (crouchDrop, dashDropM) => Math.max(Number(crouchDrop) || 0, Number(dashDropM) || 0);
 
-  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight, DASH_DROP, dashDrop, dashDepth, lower };
+  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight, DASH_DROP, dashDrop, dashDepth, dashFrame, lower };
 })();

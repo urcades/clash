@@ -106,6 +106,12 @@ window.Clone = (() => {
       const fists = guarding && window.Attack.guardFamily(row || null, grip) === "fists";
       if (fists) window.Hands.keep(angles, s.guardKept || (s.guardKept = {}));
       arm(rig, angles, holds, t, to, row, grip, body);
+      // (tired, the carried weapon hangs lower, standing: Hands.lower by its
+      // breath, `s.breath`, Hands.carryLow; less as a guard rises)
+      if (s.breath && row && to === STANDING && carries(holds, to, body)) {
+        const w = weapon(holds, body), H = window.Hands;
+        H.lower(rig, angles, H.carrySide(window.Attack.style(row, grip), w ? w.hand : undefined), H.carryLow(s.breath) * (1 - (guarding ? s.guard.weight : 0)));
+      }
       if (guarding) {
         const w = weapon(holds, body);
         window.Attack.guard(rig, angles, row || null, w ? w.hand : "right", grip, s.guard.aim, s.guard.weight);

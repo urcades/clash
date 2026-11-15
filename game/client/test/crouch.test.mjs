@@ -129,3 +129,40 @@ test("a_sideways_dash_drops_only_as_far_as_the_trailing_leg_reaches", () => {
   assert.equal(Crouch.dashDepth(0.2, [1, 0]), 0.2, "a shallower knob stands");
   assert.equal(Crouch.dashDepth(0.35, null), 0.35);
 });
+
+// --- the dash's drop, frame by frame (3C Task 5: out of main.js) ---
+
+test("the_dash_frame_reads_the_drop_where_the_drawn_place_is", () => {
+  // a dash running: the drop at the drawn place's time, a tick behind the
+  // last tick's end by (1 − alpha), as deep as the way allows
+  const tick = 1000 / 125, T = 200;
+  const at = (elapsed, alpha, travel) => Crouch.dashFrame(0, { boost: { elapsed }, alpha, tickMs: tick, totalMs: T, depth: 0.35, travel, frameMs: 16 });
+  near(at(100, 1, [0, 1]), Crouch.dashDrop(100, T, 0.35), "alpha 1: the tick's end");
+  near(at(30, 0.25, [0, 1]), Crouch.dashDrop(30 - 0.75 * tick, T, 0.35), "a tick back, a quarter of the way");
+  near(at(100, 1, [1, 0]), 0.24, "sideways: the leg's reach");
+  near(at(100, 1, [0, -1]), 0.35, "back: the whole knob");
+  assert.equal(at(2, 0, [0, 1]), 0, "never before the dash's start");
+});
+
+test("a_dash_cut_short_rises_at_its_own_depths_pace", () => {
+  // knocked open mid-dash (no boost now): the drop left rises over a
+  // quarter of the dash at the pace of its own way's depth, so a sideways
+  // duck (0.24 m) takes as long to clear as a forward one (0.35 m)
+  const T = 200, frame = 1000 / 60;
+  const rise = (from, travel) => {
+    let d = from, ms = 0;
+    while (d > 0) {
+      d = Crouch.dashFrame(d, { boost: null, alpha: 0, tickMs: 8, totalMs: T, depth: 0.35, travel, frameMs: frame });
+      ms += frame;
+      assert.ok(ms < 1000, "it rises");
+    }
+    return ms;
+  };
+  const ahead = rise(0.35, [0, 1]), side = rise(0.24, [1, 0]);
+  assert.ok(Math.abs(ahead - side) <= frame + 1e-9, `${ahead} vs ${side} ms`);
+  assert.ok(ahead >= T / 4 && ahead <= T / 4 + frame + 1e-9, `${ahead} ms`);
+  // one frame's fall sideways is 0.24 m's share, not 0.35's
+  near(0.24 - Crouch.dashFrame(0.24, { boost: null, totalMs: T, depth: 0.35, travel: [1, 0], frameMs: 10 }), 0.24 * 10 / 50, "sideways rate");
+  // nothing left, nothing to do
+  assert.equal(Crouch.dashFrame(0, { boost: null, totalMs: T, depth: 0.35, travel: [0, 1], frameMs: 16 }), 0);
+});

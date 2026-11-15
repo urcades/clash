@@ -385,7 +385,8 @@ test("a_long_frame_is_clamped", () => {
 
 test("reset_refills", () => {
   const k = knobs(), w = Wind.create();
-  assert.deepEqual(w, { wind: 1000, capacity: 1000, restUntil: 0, gaspUntil: 0, gaspDue: false });
+  assert.deepEqual(w, { wind: 1000, capacity: 1000, restUntil: 0, gaspUntil: 0, gaspDue: false, breath: { phase: 0, effort: 0, sag: 0, gaspU: 0, heard: 0 } });
+  Wind.breath(w, 500, 4000, k);
   w.wind = 100;
   Wind.spend(w, 180, 5000, k, { defer: true });
   w.gaspUntil = 9000;

@@ -18,8 +18,9 @@
 // origin rolls with every frame, so the floats stay small however long the
 // page has run.
 window.Noise = (() => {
-  // reach in metres by kind; a blow's grows with its charge and a blunt head (blowReach)
-  const KINDS = Object.freeze({ step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2 });
+  // reach in metres by kind; a blow's grows with its charge and a blunt head
+  // (blowReach); `breath`, a gasping body's (stage 3C, call 12)
+  const KINDS = Object.freeze({ step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2, breath: 3 });
   const MAX = 8;
   const PALE = [0.80, 0.86, 0.90]; // an outline's colour
   const EDGE = 0.38; // a cube face's border: within 12 % of a side (face coordinates −0.5..0.5)

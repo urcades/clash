@@ -38,6 +38,14 @@
 //   Wind.swung(w, swing, stage, paid, now, knobs) → { paid, holding,
 //     swinging }: a swing paid for once, when it leaves its windup or hold
 //     (`stage`: Attack.phase's), and what it has the body doing
+//   Wind.breath(w, frameMs, now, knobs) → { phase, depth, sag, gasp }: how
+//     the body breathes, for Motion.angles (`s.breath`), the carried
+//     weapon's sag (Hands.carryLow) and the first-person eye
+//     (Motion.eyeBreath): the breath's place in its cycle (0..1, 0 breathed
+//     out), how deep it is, how far the shoulders sag, how far into a gasp's
+//     bend it is (stage 3C Task 5; kept on `w.breath`)
+//   Wind.heard(w, now, knobs) → how many breath noises are due this frame:
+//     one when a gasp starts, one at its middle (call 12)
 window.Wind = (() => {
   // call 2's figures (stage 3C plan)
   const DEFAULTS = Object.freeze({
@@ -75,7 +83,10 @@ window.Wind = (() => {
   }
 
   const WHOLE = 1000; // a whole body's store, what costs and the fresh mark are measured against
-  const create = () => ({ wind: WHOLE, capacity: WHOLE, restUntil: 0, gaspUntil: 0, gaspDue: false });
+  // (`breath`: Wind.breath's own, how hard the body breathes 0..1 and its
+  // sag, each following the wind smoothly, the gasp's ease 0..1 and which
+  // of a gasp's noises have been heard)
+  const create = () => ({ wind: WHOLE, capacity: WHOLE, restUntil: 0, gaspUntil: 0, gaspDue: false, breath: { phase: 0, effort: 0, sag: 0, gaspU: 0, heard: 0 } });
   function reset(w) {
     Object.assign(w, create());
     return w;
@@ -206,5 +217,47 @@ window.Wind = (() => {
     return { paid: p, holding: !!swing && stage === "hold", swinging: !!swing && stage !== "hold" && stage !== "done" };
   }
 
-  return { DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung };
+  // How the body breathes, wind shown with no meter (stage 3C Task 5). How
+  // hard (`effort`, 0..1) is how far the store is below a whole body's 1000
+  // (a gasp: all of it): the breath's rate runs from BREATH_HZ[0] (fresh) to
+  // BREATH_HZ[1] (empty or gasping) and its depth from BREATH_DEPTH[0] to 1.
+  // The shoulders sag below the fresh mark only (0 at it, 1 at empty). Both
+  // follow the wind at most BREATH_FOLLOW of their range a second, so a
+  // dash's spend deepens the breath over a moment rather than at once; the
+  // phase moves on at the rate of the moment, so it never jumps. A gasp's
+  // bend eases in over GASP_IN_MS and out over GASP_OUT_MS. A frame is
+  // clamped as Wind.step's.
+  const BREATH_HZ = [0.25, 1.6], BREATH_DEPTH = [0.05, 1], BREATH_FOLLOW = 2, GASP_IN_MS = 150, GASP_OUT_MS = 300;
+  const toward = (x, to, most) => x + Math.max(-most, Math.min(most, to - x));
+  const smooth = (u) => u * u * (3 - 2 * u);
+  function breath(w, frameMs, now, knobs) {
+    const b = w.breath || (w.breath = create().breath);
+    const ms = Math.min(MAX_FRAME_MS, Math.max(0, num(frameMs))), dt = ms / 1000;
+    const g = gasping(w, now), fresh = k(knobs, "fresh");
+    const effort = g ? 1 : clamp01(1 - num(w.wind) / WHOLE);
+    const sag = fresh > 0 ? clamp01(1 - num(w.wind) / fresh) : 0;
+    b.effort = toward(b.effort, effort, BREATH_FOLLOW * dt);
+    b.sag = toward(b.sag, sag, BREATH_FOLLOW * dt);
+    b.gaspU = clamp01(b.gaspU + (g ? ms / GASP_IN_MS : -ms / GASP_OUT_MS));
+    const hz = BREATH_HZ[0] + (BREATH_HZ[1] - BREATH_HZ[0]) * b.effort;
+    b.phase = (b.phase + hz * dt) % 1;
+    return { phase: b.phase, depth: BREATH_DEPTH[0] + (BREATH_DEPTH[1] - BREATH_DEPTH[0]) * b.effort, sag: b.sag, gasp: smooth(b.gaspU) };
+  }
+
+  // (call 12) A gasping body is heard breathing: once as its gasp starts and
+  // once at its middle (`breath.heard` 0 none yet, 1 the start, 2 both; back
+  // to 0 once it is over).
+  function heard(w, now, knobs) {
+    const b = w.breath || (w.breath = create().breath);
+    if (!gasping(w, now)) {
+      b.heard = 0;
+      return 0;
+    }
+    let n = 0;
+    if (b.heard < 1) { b.heard = 1; n++; }
+    if (b.heard < 2 && num(now) >= w.gaspUntil - k(knobs, "gasp_ms") / 2) { b.heard = 2; n++; }
+    return n;
+  }
+
+  return { DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard };
 })();

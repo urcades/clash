@@ -384,3 +384,38 @@ test("a swap hint that offers nothing has no ring", () => {
   assert.equal(arcs(named) - arcs(none), 0, "no ring");
   assert.ok(texts(named).includes("the spear needs both hands"));
 });
+
+// -- the testing bars (stage 3C, wind.show) ------------------------------------
+
+test("two_bars_with_a_capacity_mark", () => {
+  const player = { wind: 640, capacity: 1000 }, clone = { wind: 250, capacity: 870 };
+  const bars = Hud.windBars({ player, clone }, { width: W, height: H });
+  assert.equal(bars.length, 2);
+  const [you, it] = bars;
+  assert.deepEqual([you.fill, you.mark, it.fill, it.mark], [0.64, 1, 0.25, 0.87]);
+  assert.ok(you.y > it.y, "the player's lowest");
+  for (const b of bars) {
+    assert.ok(b.x >= 0 && b.x + b.w <= W && b.y >= 0 && b.y + b.h <= H, "on the canvas");
+    assert.ok(b.w > 0 && b.h > 0);
+  }
+  // out-of-range figures held to the bar
+  const [odd] = Hud.windBars({ player: { wind: -5, capacity: 1500 } }, { width: W, height: H });
+  assert.deepEqual([odd.fill, odd.mark], [0, 1]);
+  // drawn: a backing, a fill as long as the wind, a mark at the capacity
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null, wind: { player, clone } });
+  const rects = ctx.calls.filter((c) => c[0] === "fillRect");
+  assert.ok(rects.some((c) => c[1] === you.x && c[2] === you.y && Math.abs(c[3] - you.w * 0.64) < 1e-9), "the player's fill");
+  assert.ok(rects.some((c) => c[1] === it.x && c[2] === it.y && Math.abs(c[3] - it.w * 0.25) < 1e-9), "the clone's fill");
+  assert.ok(rects.some((c) => Math.abs(c[1] + 1 - (it.x + it.w * 0.87)) < 1e-9), "the clone's capacity mark");
+});
+
+test("no_wind_field_draws_no_bar", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null });
+  assert.equal(ctx.calls.filter((c) => c[0] === "fillRect").length, 0);
+  const off = recorder();
+  Hud.draw(off, { width: W, height: H, points: [], lines: [], reach: false, contact: null, wind: undefined });
+  assert.equal(off.calls.filter((c) => c[0] === "fillRect").length, 0);
+  assert.deepEqual(Hud.windBars({}, { width: W, height: H }), []);
+});

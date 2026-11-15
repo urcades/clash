@@ -17,6 +17,12 @@
 // Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
 // gives the ids, in that order); capability bits are GRASP_LEFT 0,
 // GRASP_RIGHT 1, STAND_LEFT 2, STAND_RIGHT 3, CONSCIOUS 4, ALIVE 5.
+//
+// The testing bars (stage 3C, `wind.show` on): with `wind` ({ player,
+// clone }: Wind records) two bars at the bottom left, the player's lowest,
+// each filled to its wind and marked at its capacity (`windBars`, pure);
+// without `wind`, none. A testing aid, not the game's: wind is meant to be
+// read from the bodies.
 window.Hud = (() => {
   const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
   const NEAR_W = 0.05; // clip w below this (metres in front of the eye) is behind or at the camera
@@ -224,7 +230,38 @@ window.Hud = (() => {
   // much of it the eyes see there, 1 when missing): the path is then drawn a
   // segment at a time, each at the lesser `see` of its ends (not at all at
   // 0), and the ring, the contact ring and the head disc at their own.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null }) {
+  // The testing bars' places (CSS px) for `wind` ({ player, clone }, Wind
+  // records; either may be missing) on a `size` ({ width, height }) canvas:
+  // [{ x, y, w, h, fill, mark, name }], the player's first and lowest;
+  // `fill` its wind and `mark` its capacity, each against a whole body's
+  // 1000 (0..1); `name` the label drawn over it.
+  const BAR_W = 160, BAR_H = 8, BAR_GAP = 14, BAR_WHOLE = 1000;
+  const BAR_NAMES = ["you", "clone"];
+  function windBars(wind, size) {
+    const out = [], share = (v) => Math.min(1, Math.max(0, (Number(v) || 0) / BAR_WHOLE));
+    const h = Number(size && size.height) || 0;
+    [wind && wind.player, wind && wind.clone].forEach((w, i) => {
+      if (!w) return;
+      out.push({ x: MARGIN, y: h - MARGIN - BAR_H - i * (BAR_H + BAR_GAP), w: BAR_W, h: BAR_H, fill: share(w.wind), mark: share(w.capacity), name: BAR_NAMES[i] });
+    });
+    return out;
+  }
+  function windDraw(ctx, bars) {
+    ctx.font = `${FONT_PX - 2}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.textBaseline = "bottom";
+    for (const b of bars) {
+      ctx.fillStyle = BACKING;
+      ctx.fillRect(b.x - 2, b.y - 2, b.w + 4, b.h + 4);
+      ctx.fillStyle = PATH;
+      ctx.fillRect(b.x, b.y, b.w * b.fill, b.h);
+      ctx.fillStyle = CONTACT;
+      ctx.fillRect(b.x + b.w * b.mark - 1, b.y - 3, 2, b.h + 6);
+      ctx.fillStyle = TEXT;
+      ctx.fillText(b.name || "", b.x, b.y - 3);
+    }
+  }
+
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -317,6 +354,7 @@ window.Hud = (() => {
       ctx.fillStyle = TEXT;
       lines.forEach((l, i) => ctx.fillText(l, MARGIN + PAD, MARGIN + PAD + i * LINE_PX));
     }
+    if (wind) windDraw(ctx, windBars(wind, { width, height }));
     if (screen) screenText(ctx, width, height, screen);
   }
 
@@ -447,5 +485,5 @@ window.Hud = (() => {
     ctx.textBaseline = "top";
   }
 
-  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, slot, draw };
+  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, slot, windBars, draw };
 })();

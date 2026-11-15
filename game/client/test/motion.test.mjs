@@ -509,3 +509,129 @@ test("a_dashing_head_is_lower_by_the_drop", () => {
   }
   console.log(`# a dashing head lowered by ${out.join(", ")} m`);
 });
+
+test("a_dash_pose_stays_inside_the_joint_limits_every_15_degrees", () => {
+  // the four ways above, and every way between: 24 directions of travel,
+  // every 20 ms of the dash, drops 0 → the way's depth by 0.05 and the depth
+  let worst = 0, at = 0;
+  for (let deg = 0; deg < 360; deg += 15) {
+    const travel = [Math.sin(deg * DEG), Math.cos(deg * DEG)], depth = Crouch.dashDepth(DASH_DROP, travel);
+    const drops = [];
+    for (let d = 0; d < depth - 1e-9; d += 0.05) drops.push(d);
+    drops.push(depth);
+    for (let ms = 0; ms <= 200; ms += 20) {
+      const stride = 12.5 * ms / 1000, base = toes(Motion.angles(rig, dashing(travel, stride)));
+      for (const d of drops) {
+        const a = Motion.angles(rig, dashing(travel, stride, d)), before = plain(a), after = plain(Rig.clamp(rig, a));
+        for (const key in before) {
+          if (!Array.isArray(before[key])) continue;
+          before[key].forEach((v, k) => assert.ok(Math.abs(v - after[key][k]) <= 1e-6, `${deg}° ${ms} ms, drop ${d.toFixed(2)}: Rig.clamp moved ${key}[${k}]`));
+        }
+        const now = toes(a);
+        for (let n = 0; n < 2; n++) {
+          const off = Math.hypot(...now[n].map((v, k) => v - base[n][k]));
+          if (off > worst) { worst = off; at = deg; }
+          assert.ok(off <= 0.010, `${deg}° ${ms} ms, drop ${d.toFixed(2)}: toe ${n} moved ${(off * 1000).toFixed(1)} mm`);
+        }
+      }
+    }
+  }
+  console.log(`# dash poses every 15°: toes within ${(worst * 1000).toFixed(2)} mm (worst at ${at}°)`);
+});
+
+// ---- the breath (3C Task 5): wind seen on the body ----
+// Wind.breath's record as Motion.angles takes it (`s.breath`)
+const BREATHS = [];
+for (const depth of [0.05, 0.5, 1]) for (const sag of [0, 1]) for (const gasp of [0, 0.5, 1]) for (const phase of [0, 0.25, 0.5, 0.75]) BREATHS.push({ phase, depth, sag, gasp });
+// bit for bit: every joint value the same number (and the same zero sign)
+function same(a, b, what) {
+  for (const key in a) {
+    if (ArrayBuffer.isView(a[key])) a[key].forEach((v, k) => assert.ok(Object.is(v, b[key][k]), `${what}: ${key}[${k}] ${v} vs ${b[key][k]}`));
+    else assert.ok(Object.is(a[key], b[key]), `${what}: ${key} ${a[key]} vs ${b[key]}`);
+  }
+}
+// standing, walking, running, crouched, dashing, in the air, guarding (as
+// Motion sees it: walking at the guard's pace, the look down a little; its
+// arms are Attack's, posed after), a lame leg, down
+const BREATH_STATES = {
+  standing: idle,
+  walking: { ...idle, speed: 1.4, stride: 0.6 },
+  running: { ...idle, speed: 7, stride: 2.1 },
+  crouched: { ...idle, crouch: 0.3 },
+  "crouched walking": { ...idle, speed: 0.8, stride: 0.4, crouch: 0.3 },
+  dashing: { ...idle, boost: 1, speed: 12.5, stride: 1.2, travel: [0, 1], crouch: 0.35 },
+  air: { ...idle, air: 1, vy: 2 },
+  guarding: { ...idle, speed: 2.8, stride: 1.1, look: { yaw: 0.3, pitch: -0.4 } },
+  "looking down": { ...idle, look: { yaw: 0, pitch: -1.2 } },
+  lame: { ...idle, speed: 1, stride: 0.5, stand: [false, true] },
+  down: { ...idle, down: true, downFor: 1 },
+};
+
+test("no_breath_leaves_the_pose_unchanged", () => {
+  for (const [name, s] of Object.entries(BREATH_STATES)) {
+    const want = Motion.angles(rig, s);
+    same(Motion.angles(rig, { ...s, breath: undefined }), want, `${name}: no breath`);
+    same(Motion.angles(rig, { ...s, breath: null }), want, `${name}: null`);
+    for (const phase of [0, 0.3, 0.5]) same(Motion.angles(rig, { ...s, breath: { phase, depth: 0, sag: 0, gasp: 0 } }), want, `${name}: all 0 at ${phase}`);
+    // into an angle set that breathed hard last: nothing kept
+    const out = Rig.zero(rig);
+    Motion.angles(rig, { ...s, breath: { phase: 0.1, depth: 1, sag: 1, gasp: 1 } }, out);
+    same(Motion.angles(rig, { ...s, breath: { phase: 0.1, depth: 0, sag: 0, gasp: 0 } }, out), want, `${name}: after a gasp`);
+  }
+  assert.equal(Motion.eyeBreath(null), 0);
+  assert.equal(Motion.eyeBreath({ phase: 0, depth: 0, sag: 0, gasp: 0 }), 0);
+});
+
+test("breathing_and_gasping_stay_inside_the_joint_limits", () => {
+  // every breath on every state, and on each injury posture settled and
+  // mid-blend: no joint outside its limits, and the clamp moves nothing
+  const check = (a, what) => {
+    const before = plain(a), after = plain(Rig.clamp(rig, a));
+    for (const key in before) {
+      if (!Array.isArray(before[key])) continue;
+      before[key].forEach((v, k) => assert.ok(Math.abs(v - after[key][k]) <= 1e-6, `${what}: ${key}[${k}] ${v} outside its limits`));
+    }
+  };
+  let n = 0;
+  for (const [name, s] of Object.entries(BREATH_STATES)) for (const b of BREATHS) { check(Motion.angles(rig, { ...s, breath: b }), `${name} ${JSON.stringify(b)}`); n++; }
+  for (const which of [1, 2, 3, 4]) for (const u of [1, 0.5]) for (const b of BREATHS) {
+    const s = { ...idle, look: { yaw: 0, pitch: 0 }, travel: [0, 1], lame: 1, hands: [true, true], stand: [false, true], down: true, downFor: 1, breath: b };
+    Motion.settle(s, which, "forward");
+    if (u < 1) { s.posture.from = 0; s.posture.u = u; }
+    check(Motion.angles(rig, s), `posture ${which} at ${u} ${JSON.stringify(b)}`);
+    n++;
+  }
+  // the gasp's bend reaches the waist's limit (a half degree short) when
+  // standing up straight, and the breath's swing still shows there
+  const w = (phase) => get(Motion.angles(rig, { ...idle, breath: { phase, depth: 1, sag: 1, gasp: 1 } }), "torso", "bend");
+  near(w(0), 29.5, "breathed out: bent the most", 1e-6);
+  near(w(0.5), 29.5 - 5, "breathed in: the chest up by the breath's whole swing", 1e-6);
+  console.log(`# breath poses in their limits: ${n}`);
+});
+
+test("breathing_does_not_move_the_feet", () => {
+  // the heave lowers the root on bent knees; the toes stay (within 2 mm)
+  // standing, walking, crouched and guarding, at every point of the breath
+  let worst = 0, deepest = 0;
+  for (const name of ["standing", "walking", "crouched", "crouched walking", "guarding"]) {
+    const s = BREATH_STATES[name], base = Motion.angles(rig, s), was = toes(base);
+    for (const b of BREATHS) {
+      const a = Motion.angles(rig, { ...s, breath: b }), now = toes(a);
+      deepest = Math.max(deepest, base.lift - a.lift);
+      for (let n = 0; n < 2; n++) {
+        const off = Math.hypot(...now[n].map((v, k) => v - was[n][k]));
+        worst = Math.max(worst, off);
+        assert.ok(off <= 0.002, `${name} ${JSON.stringify(b)}: toe ${n} moved ${(off * 1000).toFixed(2)} mm`);
+      }
+    }
+  }
+  // breathed out at full depth the body sinks the heave's 25 mm; breathed in, not at all
+  const out = Motion.angles(rig, { ...idle, breath: { phase: 0, depth: 1, sag: 0, gasp: 0 } }), inn = Motion.angles(rig, { ...idle, breath: { phase: 0.5, depth: 1, sag: 0, gasp: 0 } });
+  const still = Motion.angles(rig, idle);
+  near(still.lift - out.lift, 0.025, "the heave", 1e-3);
+  near(still.lift - inn.lift, 0, "breathed in", 1e-9);
+  // and the first-person eye sinks up to 15 mm with it
+  near(Motion.eyeBreath({ phase: 0, depth: 1, sag: 0, gasp: 0 }), -0.015, "the eye breathed out", 1e-12);
+  near(Motion.eyeBreath({ phase: 0.5, depth: 1, sag: 0, gasp: 0 }), 0, "the eye breathed in", 1e-12);
+  console.log(`# breathing: toes within ${(worst * 1000).toFixed(2)} mm; root down at most ${(deepest * 1000).toFixed(1)} mm`);
+});

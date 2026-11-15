@@ -2066,7 +2066,9 @@
     let note = dead;
     for (const n of [gripNote, modeNote]) if (n && (!note || n.since >= note.since) && Hud.notice(n.text, n.since, now) !== null) note = n;
     const label = Hud.slot(input.view, viewChangedAt, note, now);
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen });
+    // (wind.show on: the testing bars, both bodies' wind with a mark at each capacity)
+    const wind = windKnobs.show ? { player: playerWind, clone: cloneWind } : undefined;
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind });
   }
 
   // Whether a body (record `rec`) can lean on hand n (0 left, 1 right): its
@@ -2230,6 +2232,13 @@
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
   }
+  // A gasping body is heard breathing, at its chest, as its gasp starts and
+  // at its middle (Wind.heard; Noise.KINDS.breath).
+  function breathNoise(w, bones, now) {
+    const n = Wind.heard(w, now, windKnobs), y = Bout.chestOf(bones, torsoBone, neckBone);
+    if (y === null) return;
+    for (let i = 0; i < n; i++) noiseAt("breath", [bones[16 * torsoBone + 12], y, bones[16 * torsoBone + 14]]);
+  }
   // The footfalls of body `id` (its walker record and bones) since the last frame.
   function footfallNoise(id, walker, bones) {
     const lands = [0, 1].map((n) => (walker && walker.feet && walker.feet[n] && walker.feet[n].lands) || 0);
@@ -2376,14 +2385,10 @@
     // starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs);
     if (!player.boost) Wind.dashEnded(playerWind, now, windKnobs);
-    // the dash's duck, at the time the drawn place is (a tick behind the
-    // last tick's end, `alpha` of the way), as deep as the dash's way allows
-    // (Crouch.dashDepth); a dash cut short (knocked open) rises at the
-    // curve's own pace, not at once
-    if (player.boost) {
-      const tickMs = Move.C.TICK * 1000, at = Math.max(0, player.boost.elapsed - (1 - alpha) * tickMs);
-      playerDashDrop = Crouch.dashDrop(at, Move.C.BOOST_MS, Crouch.dashDepth(dashDropM, playerPose.travel));
-    } else playerDashDrop = Math.max(0, playerDashDrop - dashDropM * frameMs / Math.max(1, Move.C.BOOST_MS / 4));
+    // the dash's duck, at the time the drawn place is, as deep as the
+    // dash's way allows; a dash cut short (knocked open) rises at the
+    // curve's own pace, not at once (Crouch.dashFrame)
+    playerDashDrop = Crouch.dashFrame(playerDashDrop, { boost: player.boost, alpha, tickMs: Move.C.TICK * 1000, totalMs: Move.C.BOOST_MS, depth: dashDropM, travel: playerPose.travel, frameMs });
     playerLow = Crouch.lower(playerCrouch.drop, playerDashDrop);
     // a blow stopped on its guard pushes it back along the line from the
     // attacker to it (over clash.give_ms from the meeting); parried, it is
@@ -2484,6 +2489,9 @@
     const playerRuns = !!playerMoved && !playerMoved.walk && (playerMoved.fwd !== 0 || playerMoved.side !== 0) && player.ground && !player.boost;
     if (fp.locked) Wind.reset(playerWind);
     else Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging, guarding: !!playerGuard.up }, now, windKnobs);
+    // and how it breathes, shown on the body (Motion.angles, the carried
+    // weapon's sag, the first-person eye: Wind.breath); locked, not at all
+    playerPose.breath = fp.locked ? null : Wind.breath(playerWind, frameMs, now, windKnobs);
     // P: the clone fights or is passive (today's clone), said a moment on the HUD
     if (Input.takeMode(input)) {
       fighting = !fighting;
@@ -2549,6 +2557,7 @@
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.reset(cloneWind);
     else Wind.step(cloneWind, frameMs, { running: false, air: false, dashing: false, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs);
+    clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
     if (mindSwing && fc.swing !== mindSwing) Mind.swung(mind, Math.min(now, Attack.activeEnd(mindSwing) + mindSwing.recover), mindKnobs, Math.random);
@@ -2646,6 +2655,12 @@
       // carried pose; none while a swing runs or crumpled; bare-handed or
       // gloved both forearms, an arm that does not work left hanging)
       const playerGuardW = Guard.weight(playerGuard, now, raiseMs);
+      // (tired, the carried weapon hangs lower, standing and with no swing
+      // running: Hands.lower by Hands.carryLow; less as the guard rises)
+      const playerUpright = playerPose.posture.to === Clone.STANDING && playerPose.posture.u >= 1;
+      if (row && held && !fp.swing && !crumpled() && playerUpright && playerPose.breath) {
+        Hands.lower(rig, angles, Hands.carrySide(Attack.style(row, carried.grip), held.hand), Hands.carryLow(playerPose.breath) * (1 - playerGuardW));
+      }
       if (playerGuardW > 0 && !fp.swing && !crumpled()) {
         const fists = Attack.guardFamily(row || null, carried ? carried.grip : undefined) === "fists";
         if (fists && !row) Hands.keep(angles, bareKept); // (bare: the arms as motion has them; the gloves': kept by poseFists)
@@ -2690,6 +2705,7 @@
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
       if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]]);
       fp.heard = false;
+      breathNoise(playerWind, bones, now); // (gasping: heard at its chest)
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob, leaning forward and
       // down over the feet looking down (Camera), and out of the head as
@@ -2706,7 +2722,7 @@
         const at = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
-          eye[1] += Motion.eyeBob(playerPose) - playerLow; // (going down from a crouch: from the crouched eye)
+          eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow; // (going down from a crouch: from the crouched eye)
           const stand = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
@@ -2715,8 +2731,9 @@
           viewUp = up;
         }
       } else if (!input.third) {
-        // (crouched or dashing, the eye as far down as the body)
-        eye[1] += Motion.eyeBob(playerPose) - playerLow;
+        // (crouched or dashing, the eye as far down as the body; breathing
+        // hard, it sinks a little breathing out: Motion.eyeBreath)
+        eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {
@@ -2828,6 +2845,7 @@
         const chb = fc.swing && fc.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
         if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]]);
         fc.heard = false;
+        breathNoise(cloneWind, cloneBones, now);
         const cv = cuttable.get(CLONE);
         if (cv) {
           placeBody(cv, cloneBones); // where the cut and the preview find it

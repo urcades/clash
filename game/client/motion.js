@@ -29,6 +29,8 @@
 // hands, hull and fall; and crouch (optional, metres: Crouch's drop; a
 // standing body's root is lowered by it through `crouch`, the feet kept;
 // going down or in a posture it is ignored, and 0 or absent changes
+// nothing); and breath (optional: Wind.breath's { phase, depth, sag, gasp },
+// how the body breathes, see "the breath" below; absent or all 0 changes
 // nothing).
 //
 // A limp part's own joint (the one to its parent) goes to its slack pose
@@ -128,6 +130,44 @@ window.Motion = (() => {
       put(a, N[side].fingers, 0, 10);
     }
   }
+
+  // ---- the breath (stage 3C Task 5: wind seen on the body) ----
+  // `b` is Wind.breath's: the cycle's `phase` (0 breathed out, 0.5 in), its
+  // `depth` (0..1), the shoulders' `sag` and the gasp's bend `gasp` (0..1).
+  // Breathing in, the chest rises (the waist bends back up to BREATH_PITCH
+  // at full depth, forward as much breathing out) and the arms lift a
+  // little from the shoulders (BREATH_ABD); the rig has no joint that
+  // raises a shoulder, so breathing out the whole body sinks on its knees
+  // by up to HEAVE (the root lowered through the crouch's leg solve, the
+  // feet kept), from nothing at the fresh body's depth (HEAVE_FROM) to all
+  // of it at full depth, none while dashing or in the air. Sagging, the
+  // spine bows forward up to SAG_BOW and the arms hang closer by SAG_ABD. A
+  // gasp bends the waist forward up to GASP_BEND, as far as its limit
+  // allows (WAIST_SPARE short of it, with room left for the breath), and
+  // the head looks down by GASP_HEAD more than its look. Degrees and
+  // metres.
+  const BREATH_PITCH = 2.5, BREATH_ABD = 3, HEAVE = 0.025, HEAVE_FROM = 0.05;
+  const SAG_BOW = 6, SAG_ABD = 4, GASP_BEND = 35, GASP_HEAD = 25, WAIST_SPARE = 0.5;
+  const breathing = (b) => !!b && (b.depth > 0 || b.sag > 0 || b.gasp > 0);
+  const inhaled = (b) => 0.5 - 0.5 * Math.cos(TAU * (Number(b.phase) || 0)); // 0 breathed out .. 1 in
+  // the waist and arms, in place (the joints' limits kept: `hi` the waist's
+  // bend limit)
+  function breathe(a, b, hi) {
+    const depth = clamp01(b.depth), sag = clamp01(b.sag), gasp = clamp01(b.gasp), w = inhaled(b);
+    if (a.torso) {
+      const cur = a.torso[BEND], swing = BREATH_PITCH * depth;
+      const forward = Math.min(SAG_BOW * sag + GASP_BEND * gasp, Math.max(0, hi - WAIST_SPARE - swing - cur));
+      a.torso[BEND] = cur + forward - swing * (2 * w - 1);
+    }
+    for (const side of SIDES) add(a, N[side].arm, ABD, BREATH_ABD * depth * w - SAG_ABD * sag);
+  }
+  // how far the breath lowers the root now (metres, ≥ 0), by what else the
+  // body is doing (`free`: 1 standing on the ground, 0 dashing or in the air)
+  const heaveOf = (b, free) => HEAVE * clamp01((clamp01(b.depth) - HEAVE_FROM) / (1 - HEAVE_FROM)) * (1 - inhaled(b)) * free;
+  // The first-person eye's share (metres, ≤ 0): it sinks breathing out by
+  // up to EYE_BREATH at full depth, beside the footfall bob (`eyeBob`).
+  const EYE_BREATH = 0.015;
+  const eyeBreath = (b) => (breathing(b) ? -EYE_BREATH * clamp01(b.depth) * (1 - inhaled(b)) : 0);
 
   // ---- the gait ----
   const TAU = 2 * Math.PI;
@@ -1231,6 +1271,10 @@ window.Motion = (() => {
     const ly = look.yaw * RAD, lp = look.pitch * RAD, waist = Number.isFinite(look.waist) ? look.waist : 0.3;
     add(a, "neck", YAW, 0.2 * ly); add(a, "torso", TWIST, waist * ly);
     add(a, "neck", PITCH, 0.2 * lp); add(a, "torso", BEND, -0.2 * lp);
+    // the breath (`s.breath`: Wind.breath's), on the gait and the look and
+    // before the crouch; a limp part keeps its slack (below)
+    const breath = breathing(s.breath) ? s.breath : null;
+    if (breath) breathe(a, breath, L.joint.torso ? L.joint.torso.dofs[BEND].hi : 0);
     const limp = s.limp | 0, dead = !!s.dead;
     const limpOf = (part) => ((limp >> part) & 1 ? (s.limpFor ? smoothstep(0, LIMP_S, Number(s.limpFor[part]) || 0) : 1) : 0);
     slacken(L, a, limp, dead, wDown, limpOf);
@@ -1238,7 +1282,7 @@ window.Motion = (() => {
     // a head going limp leaves the look as it goes slack
     const headLimp = L.head >= 0 ? limpOf(L.head) : 0;
     if (a.head && !dead && headLimp < 1) {
-      face(L, a, ly, lp);
+      face(L, a, ly, breath ? lp - GASP_HEAD * clamp01(breath.gasp) : lp);
       if (headLimp > 0) for (let k = 0; k < a.head.length; k++) a.head[k] = lerp(a.head[k], SLACK.head[k], headLimp);
     }
     Rig.clamp(rig, a);
@@ -1253,7 +1297,9 @@ window.Motion = (() => {
     // the crouch (`s.crouch`, metres: Crouch): a standing body's root
     // lowered by it, the legs solved again with the feet kept (`crouch`);
     // a body going down or in a posture ignores it
-    const drop = Number(s.crouch) || 0;
+    // (and the breath's heave: breathing out, the body sinks a little on
+    // its knees, as the crouch lowers it)
+    const drop = (Number(s.crouch) || 0) + (breath ? heaveOf(breath, (1 - wAir) * (1 - wBoost)) : 0);
     if (drop > 0 && !posing && !(wDown > 0)) crouch(rig, a, a.lift - drop);
     if (posing) postured(rig, L, s, a);
     else if (a.pitch || a.roll) a.pitch = a.roll = 0;
@@ -1376,7 +1422,7 @@ window.Motion = (() => {
   }
 
   return {
-    angles, feet: walker, step, demo, eyeBob, cycle, gait: gaitOnly, crouch,
+    angles, feet: walker, step, demo, eyeBob, eyeBreath, cycle, gait: gaitOnly, crouch,
     posture, settle, root, hull, floor, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
   };
 })();

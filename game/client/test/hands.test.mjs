@@ -274,3 +274,71 @@ test("swingCarried_follows_the_swings_own_grip", () => {
   assert.equal(Hands.swingCarried(null, s1), null);
   assert.equal(Hands.swingCarried(twoNow, { ...s1, grip: undefined }), twoNow);
 });
+
+// ---- the tired carry (stage 3C Task 5) ----
+load(["mat.js", "rig.js", "ik.js"]);
+const { Rig } = window;
+const ROWS = [
+  ["head", "neck", [0, 120, -15]], ["neck", "torso", [0, 390, 0]], ["torso", "hips", [0, 105, 0]],
+  ["hips", null, [0, 952, 0]],
+  ["upper-left-arm", "torso", [195, 330, 0]], ["lower-left-arm", "upper-left-arm", [45, -255, -15]],
+  ["left-hand", "lower-left-arm", [45, -240, 15]], ["left-fingers", "left-hand", [15, -105, 0]],
+  ["upper-right-arm", "torso", [-195, 330, 0]], ["lower-right-arm", "upper-right-arm", [-45, -255, -15]],
+  ["right-hand", "lower-right-arm", [-45, -240, 15]], ["right-fingers", "right-hand", [-15, -105, 0]],
+  ["left-leg", "hips", [90, -45, 0]], ["left-foot", "left-leg", [15, -810, -15]],
+  ["right-leg", "hips", [-90, -45, 0]], ["right-foot", "right-leg", [-15, -810, -15]],
+];
+const rig = Rig.build(ROWS.map(([id, parent, pivot]) => ({ id, parent, pivot })), 15);
+const handAt = (a, side) => {
+  const m = Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, a), i = rig.parts.findIndex((p) => p.id === `${side}-hand`);
+  return [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
+};
+// a sword carried before the body: the arm forward and the elbow bent
+const carrying = (side, torsoBend = 0) => {
+  const a = Rig.zero(rig);
+  a[`upper-${side}-arm`].set([35, 10, 0]);
+  a[`lower-${side}-arm`].set([70]);
+  a[`${side}-hand`].set([10, 0]);
+  a.torso.set([0, torsoBend, 0]);
+  return a;
+};
+
+test("the_carried_hand_hangs_lower_when_tired", () => {
+  assert.equal(Hands.carryLow(null), 0);
+  assert.equal(Hands.carryLow({ phase: 0.3, depth: 0.05, sag: 0, gasp: 0 }), 0, "fresh: nothing");
+  assert.ok(near(Hands.carryLow({ depth: 1, sag: 1, gasp: 0 }), 0.08), "full sag: 80 mm");
+  assert.ok(near(Hands.carryLow({ depth: 1, sag: 0.5, gasp: 0 }), 0.04));
+  assert.ok(near(Hands.carryLow({ depth: 1, sag: 1, gasp: 1 }), Hands.GASP_LOW), "gasping: the low carry");
+  assert.ok(Hands.carryLow({ depth: 1, sag: 1, gasp: 0.5 }) > 0.08);
+  // the arm that carries
+  assert.equal(Hands.carrySide("blade", "left"), "left");
+  assert.equal(Hands.carrySide("blade", "right"), "right");
+  assert.equal(Hands.carrySide("spear1", "left"), "left");
+  assert.equal(Hands.carrySide("spear", "left"), "right");
+  assert.equal(Hands.carrySide("blade2", "left"), "right");
+  assert.equal(Hands.carrySide("fists", "right"), null);
+  // lowered: the hand that much lower, either side, upright or the chest
+  // bent forward; the other arm and the forearm untouched; in the limits
+  for (const side of ["right", "left"]) for (const lean of [0, 25]) for (const d of [0.04, 0.08, 0.25]) {
+    const a = carrying(side, lean), was = handAt(a, side), fore = Array.from(a[`lower-${side}-arm`]);
+    const other = side === "right" ? "left" : "right", otherWas = Array.from(a[`upper-${other}-arm`]);
+    Hands.lower(rig, a, side, d);
+    const now = handAt(a, side);
+    // (bent forward, the gasp's 0.25 m is more than the arm hangs below
+    // the shoulder: it hangs as low as it reaches, straight down)
+    if (lean > 0 && d > 0.2) assert.ok(was[1] - now[1] > 0.12 && was[1] - now[1] < d, `${side} lean ${lean} by ${d}: as low as it reaches, ${(was[1] - now[1]).toFixed(4)}`);
+    else assert.ok(Math.abs(was[1] - now[1] - d) <= 0.002, `${side} lean ${lean} by ${d}: ${(was[1] - now[1]).toFixed(4)}`);
+    assert.deepEqual(Array.from(a[`lower-${side}-arm`]), fore);
+    assert.deepEqual(Array.from(a[`upper-${other}-arm`]), otherWas);
+    rig.joints[`upper-${side}-arm`].dofs.forEach((q, k) => assert.ok(a[`upper-${side}-arm`][k] >= q.lo && a[`upper-${side}-arm`][k] <= q.hi));
+  }
+  // nothing asked, not a bit changed
+  for (const d of [0, -1, NaN, undefined]) {
+    const a = carrying("right"), was = Array.from(a["upper-right-arm"]);
+    Hands.lower(rig, a, "right", d);
+    assert.deepEqual(Array.from(a["upper-right-arm"]), was, `${d}`);
+  }
+  const a = carrying("right"), was = Array.from(a["upper-right-arm"]);
+  Hands.lower(rig, a, null, 0.08);
+  assert.deepEqual(Array.from(a["upper-right-arm"]), was, "no side (the fists)");
+});

@@ -38,9 +38,11 @@
 // Layered on: a move key tapped twice is a boost dash that way: a short,
 // quick step (two and a half blocks in a fifth of a second), on the ground
 // only, the world collided with as any move, then out at 6 blocks a second
-// unless you were going faster; another may follow at once (what limits it
-// is the wind, stage 3C). The body ducks through it (Crouch.dashDrop,
-// posed by the page).
+// unless you were going faster; another may follow at once. What limits it
+// is the body's wind (Wind, stage 3C, applied by the page): each dash costs
+// some, a tired dash is slower (`input.boostScale`), and a body out of wind
+// gasps and cannot dash at all for a moment. The body ducks through it
+// (Crouch.dashDrop, posed by the page).
 //
 // Everything here is pure: `step(state, input, env)` advances one tick;
 // `advance` runs as many ticks as a frame's time holds and says how far
