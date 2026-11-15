@@ -1547,3 +1547,86 @@ Each was tried as written in Task 4's play at the knobs as built (1460 ms sword 
 - **Be parried.** Stand in front of the clone, press `X` and tap `B` about 90 ms later: your sword is flung out to the right, you are thrown back about 0.7 m and for about 1.5 s your presses do nothing and you move slowly. Tried 3 of 3 (thrown back 0.61 m at 250 ms, 0.70 m at 700 ms; an `X` 0.7 s in began no swing; the slow walk was measured in Task 3's play, not this time). Hold `B` from before `X` and it only blocks (10 of 10 at the old opening).
 - **A heavier weapon stays open longer** (not tried in play this time): take the mace from the rack and be parried with it (`X`, `B` tapped): about 1.76 s.
 - **Does the opened-up state read?** Watch the parried clone's arm in third person (`V`): it should look thrown wide, not just lowered. Tried once, in a still only (`t4-parried-third.jpg`): too small to judge the arm.
+
+## 27. The dash and the breath (stage 3C-1, 2026-11-15)
+
+3C-1 is the first of the two builds of the 3C design (`docs/superpowers/specs/2026-11-15-stage-3c-dash-and-stamina-design.md`, owner-approved; sections 3, 4.1-4.5 and 5; the plan is `docs/superpowers/plans/2026-11-15-stage-3c-dash-and-stamina.md`, Tasks 2-5). The double-tap dash becomes a short, low step on the ground with no cooldown, and each body gets one store of wind ("stamina") that dashing, running, jumping and swinging spend and that rest brings back; out of it, the body gasps for a moment. Wind is shown on the bodies, not on a bar: they breathe faster and deeper, sag, and in a gasp bend forward with the weapon low. A testing switch draws two bars. Nothing about wind weakens a swing or a guard yet, and nothing about it reaches the server in a strike: that is 3C-2 (Tasks 6-9; the server's half, Task 6, is already in and invisible at full wind). The owner has played the dash ("it feels good") and wind's slowdown ("it feels right so far") before this section was written; the breathing and the bars (Task 5) have not been played by the owner yet.
+
+### What was built
+
+- **The dash** (Task 3). Double-tap a direction: the body steps about 2.5 m in 0.2 s (12.5 m/s, `move.BOOST_SPEED`, `move.BOOST_MS` 200), leaving at 6 m/s (`move.BOOST_EXIT`; a runner keeps the run), so a tap alone stops about 3.6-3.8 m away. Another dash can start the moment one ends (`move.BOOST_COOLDOWN` 0). Only on the ground: a double tap in the air does nothing and costs nothing. Not while crouched, guarding or opened (as 3B). The body ducks through it: the hips drop up to 0.35 m (`dash.drop_mm`), eased in over the first quarter and out over the last, through the crouch's own leg solve, so the drop is in the drawn pose, the contact test and the pose a strike line carries (measured in play: the passive clone's light carried the player's lift at −212 mm mid-dash, against −3 to −11 standing). Sideways the drop is 0.24 m: the leg trailing out cannot reach the floor lower (rig reach, `Crouch.dashDepth`). The dash and the crouch do not add: the body takes the deeper of the two.
+- **Wind** (Task 4, `game/client/wind.js`, both bodies through the same functions). A store from 0 to the body's capacity (a whole body's 1000; lung wounds lower it in 3C-2). Costs: a dash 180, a jump 60 (each autohop too), a light swing 70 and a heavy 140 plus up to 100 for its charge, paid when the swing is let go; running (`Shift` with a direction on the ground) 35 a second, holding a charge 40 a second. After any spending, recovery waits 1 s, then runs 160 a second (a raised guard, 40 % of that); empty to full takes about 6.3 s after the wait. Below half a whole body's store (`wind.fresh_pm`) the dash is slower (half as long at empty), the jump lower (0.6 of its height), and the run sinks toward a walk. A cost bigger than what is left takes what is left and starts **the gasp**: 1 s in which the body walks at the crouch's pace with no run, dash or jump (a dash's gasp starts when the dash ends). `R`, a reload, death and unconsciousness give a full store.
+- **The breath** (Task 5). `Wind.breath` turns each body's store into how it breathes, and `Motion.angles` poses it on top of the walk and before the crouch, on both bodies:
+  - how hard it breathes follows how far the store is below a whole body's 1000: from 0.25 breaths a second and a breath that barely moves anything (fresh) to 1.6 a second and the full depth (empty or gasping); it follows the store over about half a second, so a dash deepens the breath over a moment rather than in one jump;
+  - breathing in, the chest rises (the waist leans back up to 2.5° at full depth, forward as much breathing out) and the arms lift a little from the shoulders (3°); breathing out, the whole body sinks up to 25 mm on its knees (the feet stay put; none while dashing or in the air);
+  - below the fresh mark the spine bows forward (up to 6°), the free arms hang closer, and the carried weapon hangs up to 80 mm lower (both bodies; not under a raised guard, which takes it up as it rises; not during a swing);
+  - **the gasp**: over 0.15 s the waist bends forward as far as it goes (about 30°, its limit), the head is pulled down by 25° from where it looks, and the carried weapon drops to a low carry by the thigh (0.25 m lower, or as low as the arm reaches); it eases out over 0.3 s when the gasp ends;
+  - in first person the eye sinks up to 15 mm breathing out, at full depth;
+  - a gasping body is heard, for a blind player's sonar, at its chest as its gasp starts and again at its middle (a new noise kind, `breath`, reach 3 m).
+- **The testing bars.** `wind.show` (off by default) set to 1 in the panel draws two plain bars at the bottom left, the clone's above yours, each filled to that body's wind and marked at its capacity.
+
+### Stored data and wire
+
+- **Nothing stored.** `FORMAT_VERSION` 39 and `SCHEMA_VERSION` 13 unchanged.
+- **Knobs** 102 → 127 (Task 2): the 25 `wind.*` and `dash.*` knobs (call 2 below) and new defaults for the four `move.BOOST_*`. The server reads only `wind.fresh_pm`, `wind.force_floor_pm`, `wind.guard_floor_pm` and `wind.raise_pm` (3C-2's); everything else is the browser's.
+- **The server's 3C-2 frames** (Task 6, in this branch; the browser reads them since Task 5): the `clash` frame's guard tail carries a third number, what the guard took in whole units of momentum, a parry's too (`clash\n2 1 S 412 0 0 -6 1000 g 13 1050 501`, `clash\n2 1 S 380 0 835 -533 136 g 0 0 97 p 700 1460`); each `caps` line carries a fourth integer, the per mille of the torso's lung voxels still intact (`caps\n1 65535 255 1000\n2 4087 192 995\n`). The browser keeps both in what it decodes and uses neither yet. A strike line may end in a wind tail ` b <attacker_wind> <m> {<body> <wind>}`; today's browser never writes one (3C-2).
+
+### Calls made
+
+The spec's own **(call)** lines (section 3: the short low ground-only dash, no cooldown, the exit speed of 6 m/s and the weaker lunge, the eye and aim dropping with the body; section 4: the store and its figures, the measure against a whole body's 1000, the gasp; section 5: the breathing layer, the gasp pose, the bars), and the plan's, none ruled on by the owner:
+
+1. One plan, two builds: 3C-1 (this section) and 3C-2.
+2. The 25 knobs and their start values (`wind.dash` 180, `wind.light` 70, `wind.heavy` 140, `wind.charge` 100, `wind.jump` 60, `wind.hold_per_s` 40, `wind.run_per_s` 35, `wind.block` 160, `wind.regen_per_s` 160, `wind.guard_regen_pm` 400, `wind.rest_ms` 1000, `wind.fresh_pm` 500, `wind.gasp_ms` 1000, `wind.dash_floor_pm` 500, `wind.force_floor_pm` 600, `wind.windup_pm` 1400, `wind.guard_floor_pm` 600, `wind.raise_pm` 1400, `wind.jump_floor_pm` 600, `wind.lung_gain` 35, `wind.lungs_floor_pm` 150, `wind.clone_rest` 250, `wind.clone_ready` 700, `wind.show` 0, `dash.drop_mm` 350).
+3. The dash's defaults: 12.5 m/s for 200 ms, out at 6, no cooldown.
+4. Strength is one number, 1 at or above the fresh mark, wind ÷ fresh below it, 0 in a gasp; each weakened thing goes from its floor at 0 to whole at 1.
+5. A tired dash is slower, not briefer (so the lunge's window is unchanged); a tired jump is lower.
+6. Spending follows what the movement did, not what was asked (a refused dash or hop costs nothing; every autohop costs).
+7. The gasp never sends the crouch's `down` (it would end the dash that caused it); it walks at the crouch's pace instead, and a dash's gasp starts when the dash ends.
+8. The dash's drop and the crouch's do not add.
+12. The breath noise is pushed only for a gasping body, at its start and its middle, reach 3 m.
+- R5. The test keys (`K`, `L`, later `T`) cost the clone wind whether it fights or is passive; nothing a passive clone does by itself costs anything.
+- R8. The server's 3C-2 task ran beside 3C-1; the owner plays 3C-1 before 3C-2 is shown.
+
+Made while building (the builders' and controller's, not the owner's):
+
+- The sideways dash drops 0.24 m, not 0.35 (rig reach; Task 3, ruled by the controller).
+- Running is `Shift` and a direction held on the ground (what is asked, not the speed reached), so it drains against a wall too (Task 4).
+- Recovery waits the full second even during a gasp (Task 4; left as built after the owner's "feels right so far").
+- The waist cannot bend 35° (its limit is 30°): the gasp bends it to half a degree short of its limit, room kept for the breath's swing, and the head goes down by 25° more than its look (Task 5).
+- The rig has no joint that lifts a shoulder: "the shoulders rise 25 mm" is built as the whole body sinking 25 mm on its knees breathing out, plus the arms lifting 3° breathing in (Task 5).
+- The breath follows the store over about half a second rather than jumping at a spend (Task 5).
+- The dash's drop for each frame moved out of `main.js` into `Crouch.dashFrame`, and a dash cut short now rises at its own depth's pace (sideways 0.24 m clears in the same 50 ms as 0.35 m ahead) (Task 5).
+
+### What play showed
+
+At 60 frames a second on the real clock (62-63 measured), through a real socket, keys sent by script through the page's own key handlers, at the default knobs. Forced: the look (turned by setting it; there is no pointer lock in the test browser). Everything else below was reached by play unless it says forced.
+
+- **The dash** (Task 3): 2.50 m when it ends, 200 ms, deepest drop 0.350 m backward, 0.240 m sideways; two dashes back to back 6.19 m; refused in the air, crouched and guarding; a click just after a dash, or 80 ms into it, is still the lunge.
+- **Wind** (Task 4): double taps 0.4 s apart leave 820, 640, 460, 280, 100: **the sixth gasps** (Task 5 played it again: the same, 6). The fifteenth light swing in a row gasps (the clone's `K` too, Task 5: 15). Running gasps after 28.6 s (top speed 8.0 m/s for 15 s, then sinking to about 4). The gasp lasts 1.0 s, walking 0.81 m/s; empty to full 6.26 s after the wait. A tired dash is 2.50 / 1.88 / 1.25 m at wind 1000 / 250 / 0 and a jump 1.20 / 0.72 m at 1000 / 0 (wind set directly: forced).
+- **The breath** (Task 5): the player's breath went from depth 0.05 at a whole store to 1 in the gasp, sag to 1; the two breath noises came 513 ms apart; the clone's breath followed its `K` swings (depth 0.74 and sag 0.44 at 279 wind; 0.83 and 0.65 at 175). The bodies were judged in still screenshots from the side (`.superpowers/sdd/2026-11-15-stage-3c-dash-and-stamina/t5-fresh.jpg`, `t5-tired.jpg`, `t5-gasping.jpg`: the clone fresh, tired at 175 after twelve `K`, gasping after fifteen): in profile the gasp is plain (bent forward, knees bent, sword low); tired is subtler (the chest high on the in-breath, the head back, the sword a little lower). **Seen from in front** (the usual third-person view of the clone), a gasp reads mostly as the sword dropping low; the forward bend is foreshortened and hard to tell from fresh. Screenshot timing and the side view were set by script (forced); the gasps were reached by play.
+- **The bars:** `wind.show` 1 (set in the panel) drew both bars, matching the stores (yours 0.64 after two dashes, the clone's 1.0); set back to 0, none.
+- **`R` and a reload** refill both stores (1000 at once, no gasp due).
+- **3B still works with the new frames:** with the clone fighting and `F` held, its blows met the guard and pushed (15, 15, 96 and 27 mm); the player's `X` with `B` tapped after it was parried (thrown back 700 mm, opened 1460 ms); `H` took the player's sword hand: the `caps` frame arrived (`1 62463 253 1000`) and the sword fell. Console clean.
+
+### Known and left
+
+- **The duck against the clone's slash.** The clone's sword swing is a diagonal slash at the chest; against it a dash protects by distance, not by ducking. A level blow at head height passes over a dashing body (pinned by tests in all four ways), but nothing the clone does today swings level at the head; the duck was not seen to save anyone in play.
+- **The lunge is weaker.** A lunge gets the attacker's speed toward the target added to its blow (10 whole units per m/s for the sword). Worked out from that rule, not measured in play, for the sword's light (88 at roll 1000): thrown in the dash, 88 + 125 = 213 now against 88 + 400 = 488 before (12.5 against 40 m/s); thrown just after it, 88 + 60 = 148 against 88 + 130 = 218 (out at 6 against 13 m/s). How much weaker it should be is the owner's to judge (`move.BOOST_EXIT`, `strike.speed_gain`).
+- **`dash.drop_mm` above 400 mm** (above 240 sideways) is silently held to what the legs reach, though the knob's range is 0-600. **`move.BOOST_COOLDOWN`** is still a live knob, 0 by default; above 0 it brings the cooldown back.
+- **The gasp after swings and running recovers nothing:** recovery waits 1 s after any spending and the gasp lasts 1 s, so only a dash's gasp (it starts 0.2 s after its spend) gets a little back (31 wind measured).
+- **The gasp does not brake the dash before it:** the body slides out of the sixth dash at its exit speed for about 0.6 s, so the slow walk is felt only in the gasp's second half.
+- **Running drains while `Shift` and a direction are held, even against a wall**; a dash into a wall still costs its 180.
+- **A gasp from a swing is hidden by the swing:** the swing's own waist pose rules while its recovery runs, so the forward bend shows only once the swing is over (the weapon drops as soon as no swing runs).
+- **The gasp's head** goes down 25° from where the body looks; the clone looks at your head, so its gasping head stays fairly level while its back bends.
+- **The breath reaches the server in the pose.** A strike's carried pose includes the breath (at most about 0.15° at a whole store, up to 25 mm lower and the waist bent in a gasp). Nothing about wind is in the strike line at full wind, and the recorded fixtures are untouched.
+- Not played this time: the longer counts (running to a walk, the refill time, dashing back from the clone's swings), death or going down mid-dash, the overhead view's bars, the breath in first person (only its numbers).
+
+### For the owner to judge by eye
+
+- **Dash until you gasp.** Press `V` for third person and double-tap `A`/`D` six times, about half a second apart: the sixth leaves you gasping for a second, unable to dash or jump, walking slowly. Turn so you see your body from the side (the look turns the camera before the body follows) to see it bent forward, heaving, weapon low; from straight behind it is harder to see.
+- **Fresh and tired.** Fresh, the body is nearly still. As wind falls it breathes faster and deeper and the shoulders and weapon sag. In first person the view rises and falls a little when you are out of breath.
+- **The clone.** Press `P` (passive), stand to its side about two sword lengths off, and press `K` fifteen times about 0.75 s apart: it breathes harder as it swings, and the fifteenth leaves it gasping, bent over with its sword low (`t5-gasping.jpg`). Its swings cost it wind; nothing weakens yet.
+- **The bars.** Open the panel (`` ` ``), set `wind.show` to 1: two bars at the bottom left, yours lowest, the clone's above, each with a mark at its capacity. Do they agree with what the bodies show?
+- **Is the gasp readable from in front?** From the front the bend foreshortens; if it should read there too, the head going down further or the knees bending more is the place to change.
+- **The lunge.** A click just after a dash still lunges, weaker than before (above). Is it weak enough, or too weak?
+- **Recovery and the gasp** (Task 4's open points): should a gasp refill some wind while it lasts, and should it brake the dash that caused it?
