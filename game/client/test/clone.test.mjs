@@ -805,6 +805,28 @@ test("the_test_dash_goes_straight_back_about_two_and_a_half_metres", () => {
   for (let i = 1; i < seen.length; i++) if (seen[i].dash) assert.ok(seen[i].dash.elapsed > seen[i - 1].dash.elapsed);
 });
 
+test("the_test_dash_uses_the_players_dash_rule", () => {
+  // one rule for both bodies: the clone's test dash asks Move for its
+  // speed, its length and its exit (Move.dashSpeed / dashLeft / dashOver /
+  // dashExit), so a change to the player's dash reaches it
+  const M = window.Move, kept = { dashSpeed: M.dashSpeed, dashLeft: M.dashLeft, dashOver: M.dashOver, dashExit: M.dashExit };
+  const asked = { dashSpeed: 0, dashLeft: 0, dashOver: 0, dashExit: 0 };
+  for (const k of Object.keys(kept)) M[k] = (...a) => { asked[k]++; return kept[k](...a); };
+  try {
+    const s = known();
+    dashRun(s, Math.ceil(M.C.BOOST_MS / (1000 * DT)) + 1, [0, 0, 0], PASSIVE_STILL);
+    for (const [k, n] of Object.entries(asked)) assert.ok(n > 0, `${k} asked ${n} times`);
+  } finally {
+    Object.assign(M, kept);
+  }
+  // and the player's own dash keeps its figures through them
+  assert.equal(M.dashSpeed(0.5), M.C.BOOST_SPEED * 0.5);
+  assert.equal(M.dashSpeed(undefined), M.C.BOOST_SPEED);
+  assert.equal(M.dashExit(12.5, 0), M.C.BOOST_EXIT);
+  assert.equal(M.dashExit(12.5, 8), 8);
+  assert.equal(M.dashOver(M.C.BOOST_MS), true);
+});
+
 test("the_test_dash_stops_at_the_wall", () => {
   const s = Clone.create();
   Clone.restore(s, { pos: [0, 0, 10500], yaw: 0, posture: 0 });

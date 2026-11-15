@@ -58,6 +58,17 @@
 //   Wind.windup(def, t, knobs) → attack row `def` with its windup_ms
 //     stretched by strength `t` (up to `windup` at 0); at 1 `def` itself
 //     (R6: the tired swing's slower start)
+//   Wind.tired(held, t, knobs) → the `held` (Weapons.swingFor's) a swing
+//     begins from at strength `t`: its `def` stretched by Wind.windup; at
+//     1 `held` itself
+//   Wind.raise(raiseMs, t, knobs) → how long a guard takes to rise at
+//     strength `t` (guard.raise_ms stretched up to `raise` at 0, as the
+//     server credits it)
+//   Wind.blocked(w, taken, now, knobs): a blow the body's guard stopped
+//     (blocked or parried) and took `taken` (whole momentum units, the
+//     clash frame's) off, paid for
+//   Wind.refill(w, lungPm, knobs): full again, but no more than lungs of
+//     `lungPm` hold (a locked body's store)
 window.Wind = (() => {
   // call 2's figures (stage 3C plan)
   const DEFAULTS = Object.freeze({
@@ -296,5 +307,14 @@ window.Wind = (() => {
     return { ...def, windup_ms: num(def.windup_ms) * f };
   }
 
-  return { DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
+  function tired(held, t, knobs) {
+    if (!held) return held;
+    const def = windup(held.def, t, knobs);
+    return def === held.def ? held : { ...held, def };
+  }
+  const raise = (raiseMs, t, knobs) => num(raiseMs) * stretch(t, k(knobs, "raise"));
+  const blocked = (w, taken, now, knobs) => spend(w, cost("block", { taken }, knobs), now, knobs);
+  const refill = (w, lungPm, knobs) => setLungs(reset(w), lungPm, knobs);
+
+  return { tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
 })();

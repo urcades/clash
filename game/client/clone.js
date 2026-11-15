@@ -294,13 +294,14 @@ window.Clone = (() => {
   }
 
   // ---- the test dash (see the header) ----
-  const dashScale = (k) => (k === undefined || !(Number(k) >= 0) ? 1 : Number(k)); // (as Move's boostScale)
+  // (its speed, length and exit are the player's dash's: Move.dashSpeed,
+  // dashLeft, dashOver, dashExit)
   const SLID = 0.01; // m/s: slower, its slide is over
   function startDash(s, player, boostScale) {
     const px = player ? s.pos[0] - player[0] : 0, pz = player ? s.pos[2] - player[2] : 0, d = Math.hypot(px, pz);
     // away from the player; none (or on it): straight back from its facing
     const dir = d > 1e-6 ? [px / d, pz / d] : [Math.sin(s.yaw), Math.cos(s.yaw)];
-    s.dash = { elapsed: 0, dir, speed: window.Move.C.BOOST_SPEED * dashScale(boostScale), prior: Number.isFinite(s.speed) ? s.speed : 0 };
+    s.dash = { elapsed: 0, dir, speed: window.Move.dashSpeed(boostScale), prior: Number.isFinite(s.speed) ? s.speed : 0 };
     s.dashes++;
     s.v = 0;
     s.backing = false;
@@ -311,7 +312,7 @@ window.Clone = (() => {
   function endDash(s, whole) {
     const d = s.dash;
     s.dash = null;
-    const out = whole ? Math.min(d.speed, Math.max(d.prior, window.Move.C.BOOST_EXIT)) : 0;
+    const out = whole ? window.Move.dashExit(d.speed, d.prior) : 0;
     s.coast = out > SLID ? { v: [d.dir[0] * out, 0, d.dir[1] * out] } : null;
   }
   // A frame of its slide: Move's friction, then on along it, held off the
@@ -338,15 +339,15 @@ window.Clone = (() => {
     if ("goal" in knobs) want = Number.isFinite(knobs.face) ? knobs.face : null;
     else if (knobs.evade && player && Math.hypot(s.pos[0] - player[0], s.pos[2] - player[2]) > 1e-6) want = Math.atan2(s.pos[0] - player[0], s.pos[2] - player[2]);
     if (want !== null) s.yaw = wrap(s.yaw + clamp(wrap(want - s.yaw), -most, most));
-    const d = s.dash, C = window.Move.C;
-    const travel = Math.min(Math.max(0, dt), Math.max(0, (C.BOOST_MS - d.elapsed) / 1000));
+    const d = s.dash, M = window.Move;
+    const travel = M.dashLeft(d.elapsed, dt);
     const nx = clamp(s.pos[0] + d.dir[0] * d.speed * travel, -limit, limit);
     const nz = clamp(s.pos[2] + d.dir[1] * d.speed * travel, -limit, limit);
     const mx = nx - s.pos[0], mz = nz - s.pos[2];
     s.pos[0] = nx;
     s.pos[2] = nz;
     d.elapsed += travel * 1000;
-    if (d.elapsed >= C.BOOST_MS - 1e-6) endDash(s, true);
+    if (M.dashOver(d.elapsed)) endDash(s, true);
     const moved = Math.hypot(mx, mz);
     s.speed = dt > 0 ? moved / dt : 0;
     s.stride += moved;

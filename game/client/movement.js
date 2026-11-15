@@ -17,7 +17,9 @@
 //     meets something and you're not rising faster than 140 u/s.
 //   Friction: speed loses max(speed, sv_stopspeed) × sv_friction × dt.
 //     (Exported as Move.friction(s, dt) for anything with a velocity
-//     `s.v`: the clone's slide after its test dash, stage 3C.)
+//     `s.v`: the clone's slide after its test dash, stage 3C; the dash's
+//     speed, length and exit likewise, Move.dashSpeed / dashLeft /
+//     dashOver / dashExit, so the clone's test dash follows the player's.)
 //   Accelerate: addspeed = wishspeed − v·wishdir; accelspeed =
 //     sv_accelerate × dt × wishspeed, at most addspeed.
 //   AirAccelerate: the same, with wishspeed capped at 30 units for
@@ -107,6 +109,14 @@ window.Move = (() => {
 
   // an optional scale (boostScale, jumpScale): a number at or above 0, else 1
   const scale = (k) => (k === undefined || !(Number(k) >= 0) ? 1 : Number(k));
+  // The dash's rule, one for every body (the player's here, the clone's
+  // test dash in clone.js): its speed for a `boostScale`; how much of `dt`
+  // (s) it still moves with `elapsed` ms of it gone; whether it is over;
+  // and the speed it leaves at, from `speed` with `prior` going in.
+  const dashSpeed = (boostScale) => C.BOOST_SPEED * scale(boostScale);
+  const dashLeft = (elapsed, dt) => Math.min(Math.max(0, dt), Math.max(0, (C.BOOST_MS - elapsed) / 1000));
+  const dashOver = (elapsed) => elapsed >= C.BOOST_MS - 1e-6;
+  const dashExit = (speed, prior) => Math.min(speed, Math.max(prior, C.BOOST_EXIT));
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const hlen = (v) => Math.hypot(v[0], v[2]);
 
@@ -296,7 +306,7 @@ window.Move = (() => {
     s.boostAt = s.t;
     s.boostReady = s.t + C.BOOST_COOLDOWN;
     s.dashes++;
-    const sp = C.BOOST_SPEED * scale(input.boostScale);
+    const sp = dashSpeed(input.boostScale);
     s.v = [dx * sp, 0, dz * sp];
   }
   // a tick of it: along at its speed, no gravity, against the world as
@@ -304,15 +314,15 @@ window.Move = (() => {
   function boosting(s, input, env, dt) {
     s.oldJump = input.jump;
     s.v[1] = 0;
-    const travel = Math.min(dt, Math.max(0, (C.BOOST_MS - s.boost.elapsed) / 1000));
+    const travel = dashLeft(s.boost.elapsed, dt);
     if (s.ground) stepMove(s, travel, env); else tryMove(s, travel, env);
     s.boost.elapsed += travel * 1000;
     s.v[1] = 0;
     categorize(s, env);
     if (s.ground) s.v[1] = 0;
     checkVelocity(s);
-    if (s.boost.elapsed >= C.BOOST_MS - 1e-6) {
-      const sp = hlen(s.v), out = Math.min(sp, Math.max(s.boost.prior, C.BOOST_EXIT));
+    if (dashOver(s.boost.elapsed)) {
+      const sp = hlen(s.v), out = dashExit(sp, s.boost.prior);
       if (sp > 1e-6) { s.v[0] *= out / sp; s.v[2] *= out / sp; }
       s.boost = null;
     }
@@ -367,5 +377,5 @@ window.Move = (() => {
     if (dx * dx + dz * dz >= r * r) return false;
     return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
   }
-  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, BODY_RADIUS };
+  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
 })();

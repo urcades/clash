@@ -22,8 +22,8 @@
 // almost no lungs neither rests for ever nor flickers). Resting, it walks
 // back from the player to REST_OFF of its reach (never nearer than the
 // stand-off it would use anyway, the downed head's clearance included),
-// faces them, and neither attacks, crouches nor takes up a weapon. Passive,
-// it never rests (R5). Nothing cleverer: this is the plain clone.
+// faces them, and neither attacks, crouches nor takes up a weapon. A foe
+// dead or unconscious ends the rest at once. Passive, it never rests (R5). Nothing cleverer: this is the plain clone.
 //
 // Over a downed foe it goes by the middle of the body (`other.centre`),
 // stands nearer and aims into the body (DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN
@@ -90,7 +90,9 @@ window.Mind = (() => {
     let off = Math.max((downed ? DOWN_STAND_OFF : 1) * STAND_OFF * me.reach, me.radius + you.radius);
     const ux = dist > 1e-9 ? dx / dist : Math.sin(me.yaw), uz = dist > 1e-9 ? dz / dist : Math.cos(me.yaw);
     if (downed && Array.isArray(you.head)) off = Math.max(off, headClearOff(at, [ux, uz], you.head, me.radius + window.Mortal.HEAD_MARGIN + HEAD_SLACK));
-    if (rests(m, me, knobs)) {
+    // (a dead or unconscious foe ends any rest: nothing to back away from)
+    if (!you.alive || !you.awake) m.resting = false;
+    else if (rests(m, me, knobs)) {
       const back = Math.max(REST_OFF * me.reach, off);
       return { goal: [at[0] + ux * back, at[2] + uz * back], face: dist > 1e-9 ? wrap(Math.atan2(dx, dz)) : me.yaw, attack: null, take: null, crouch: false, resting: true };
     }

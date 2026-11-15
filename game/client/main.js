@@ -433,7 +433,7 @@
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
   const windClaim = (id, now) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; };
   // (a tired body's guard rises slower: guard.raise_ms stretched, as the server credits it)
-  const raiseFor = (id, now) => raiseMs * Wind.stretch(windStrength(id, now), windKnobs.raise);
+  const raiseFor = (id, now) => Wind.raise(raiseMs, windStrength(id, now), windKnobs);
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
   // server sends it), and the player's and the clone's records
   let raiseMs = Guard.RAISE_MS;
@@ -954,9 +954,9 @@
       // opened, its weapon arm thrown wide to its weapon hand's side)
       if (out.guard && !out.parry) Guard.hit(out.guard.id === PLAYER ? playerGuard : cloneGuard, out.guard, out.guard.away, out.guard.at, out.guard.dir);
       // (a stopped blow, blocked or parried, costs the guard's body wind by
-      // what its guard took: Wind.cost "block")
+      // what its guard took: Wind.blocked)
       const gw = out.guard && windOf(out.guard.id);
-      if (gw) Wind.spend(gw, Wind.cost("block", { taken: out.guard.taken }, windKnobs), now, windKnobs);
+      if (gw) Wind.blocked(gw, out.guard.taken, now, windKnobs);
       if (out.parry) {
         const pf = fighters.find((f) => f.id === out.parry.id), yaw = pf && pf.root ? pf.root.yaw : NaN;
         const wide = Number.isFinite(yaw) ? Guard.wide([-Math.sin(yaw), 0, -Math.cos(yaw)], Bout.weaponHand(arms, holds, out.parry.id)) : null;
@@ -1373,8 +1373,8 @@
     // the one left; a crumpled body swings nothing)
     // (checked before the variant is read, which keeps overhead's snapped axes)
     if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
-    // (tired, its windup is slower: Wind.windup, R6)
-    const s = Bout.begin(f, { ...held, def: Wind.windup(held.def, windStrength(f.id, now), windKnobs) }, kind, currentVariant(kind), now, charging, aimState(), rig);
+    // (tired, its windup is slower: Wind.tired, R6)
+    const s = Bout.begin(f, Wind.tired(held, windStrength(f.id, now), windKnobs), kind, currentVariant(kind), now, charging, aimState(), rig);
     const c = carriedBy(f.id);
     s.model = c ? c.model : held.weapon; // (the model it stains: Paint)
     return s;
@@ -1387,7 +1387,7 @@
     const order = fc.order, held = order && Weapons.swingFor(arms, holds, CLONE, kind);
     if (!held) return null;
     const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
-    const s = Bout.begin(fc, { ...held, def: Wind.windup(held.def, windStrength(CLONE, now), windKnobs) }, kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop), feet: clonePose.pos[1] }, rig);
+    const s = Bout.begin(fc, Wind.tired(held, windStrength(CLONE, now), windKnobs), kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop), feet: clonePose.pos[1] }, rig);
     if (s) {
       const c = carriedBy(CLONE);
       s.model = c ? c.model : held.weapon;
@@ -2539,7 +2539,7 @@
     const pw = Wind.swung(playerWind, fp.swing, fp.swing ? Attack.phase(fp.swing, now).stage : "done", playerSwingPaid, now, windKnobs);
     playerSwingPaid = pw.paid;
     const playerRuns = !!playerMoved && !playerMoved.walk && (playerMoved.fwd !== 0 || playerMoved.side !== 0) && player.ground && !player.boost;
-    if (fp.locked) Wind.setLungs(Wind.reset(playerWind), lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
+    if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
     else Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging, guarding: !!playerGuard.up }, now, windKnobs);
     // and how it breathes, shown on the body (Motion.angles, the carried
     // weapon's sag, the first-person eye: Wind.breath); locked, not at all
@@ -2584,8 +2584,8 @@
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
-    // T: the clone's test dash, asked as a double tap back through the
-    // player's own refusals (crouched, guarding, opened, off its feet or
+    // T (one press): the clone's test dash, asked as a backward dash (the
+    // boost a double tap of S would ask) through the player's own refusals (crouched, guarding, opened, off its feet or
     // locked, gasping: none; tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
     const cloneDashAsk = Wind.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
@@ -2617,7 +2617,7 @@
     // locked, whole
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
-    if (fc.locked) Wind.setLungs(Wind.reset(cloneWind), lungsOf.get(CLONE), windKnobs);
+    if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
     else Wind.step(cloneWind, frameMs, { running: false, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs);
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause

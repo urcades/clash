@@ -520,3 +520,50 @@ test("a_fresh_windup_is_the_same_row", () => {
   assert.equal(Wind.windup(def, 0, knobs({ windup: 1 })).windup_ms, 180);
   assert.equal(Wind.windup(null, 0, k), null);
 });
+
+// --- the wiring main.js hands to Wind (3C Task 9) ---
+
+test("a_tired_held_carries_the_stretched_windup", () => {
+  const held = { weapon: "broadsword", hand: "right", grip: 1, def: { windup_ms: 180, active_ms: 160, recover_ms: 260 } };
+  assert.equal(Wind.tired(held, 1, knobs()), held, "fresh: the same held");
+  const t = Wind.tired(held, 0, knobs());
+  assert.notEqual(t, held);
+  near(t.def.windup_ms, 180 * 1.4, "empty: 1.4 times");
+  assert.equal(t.weapon, "broadsword");
+  assert.equal(held.def.windup_ms, 180, "the row itself untouched");
+  near(Wind.tired(held, 0.5, knobs()).def.windup_ms, 180 * 1.2, "halfway");
+  assert.equal(Wind.tired(null, 0, knobs()), null);
+});
+
+test("a_tired_guard_rises_over_a_stretched_raise", () => {
+  near(Wind.raise(120, 1, knobs()), 120, "fresh");
+  near(Wind.raise(120, 0, knobs()), 168, "empty: 1.4 times");
+  near(Wind.raise(120, 0.5, knobs({ raise: 2 })), 180, "the knob");
+});
+
+test("a_stopped_blow_is_paid_by_what_the_guard_took", () => {
+  const w = Wind.create();
+  Wind.blocked(w, 500, 1000, knobs());
+  near(w.wind, 1000 - 160 * 500 / 1000, "a sword heavy stopped whole: 80");
+  assert.ok(w.restUntil > 1000, "recovery put off");
+  Wind.blocked(w, 0, 1000, knobs());
+  near(w.wind, 920, "nothing taken, nothing paid");
+  // more than is left: the gasp
+  const e = Wind.create();
+  e.wind = 10;
+  Wind.blocked(e, 500, 2000, knobs());
+  assert.equal(e.wind, 0);
+  assert.ok(Wind.gasping(e, 2001));
+});
+
+test("a_locked_body_is_refilled_to_what_its_lungs_hold", () => {
+  const w = Wind.create();
+  w.wind = 20;
+  w.gaspUntil = 5000;
+  Wind.refill(w, 990, knobs());
+  near(w.capacity, Wind.capacity(990, knobs()), "the lungs' capacity");
+  near(w.wind, w.capacity, "full to it");
+  assert.equal(Wind.gasping(w, 1000), false);
+  Wind.refill(w, 1000, knobs());
+  assert.equal(w.wind, 1000);
+});

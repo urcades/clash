@@ -366,15 +366,36 @@ test("a_passive_clone_never_rests", () => {
 
 test("an_order_in_hand_is_finished_before_resting", () => {
   const m = Mind.create();
-  // swinging (or an order waiting: Bout.view's `swinging`) as its wind runs low
+  // above the rest mark, in reach and facing: it gives an order (the swing it will throw)
+  const order = decide(winded(300), REST, 0, () => 0.5, m);
+  assert.ok(order.attack, "an order given");
+  assert.equal(order.resting, false);
+  // the order taken and its swing running (Bout.view's `swinging`: a swing
+  // runs or an order waits), its cost paid, the wind now under the mark: it
+  // carries the order out where it stands, facing its foe, and does not back off
   const busy = decide(winded(100, 1000, { self: { swinging: true } }), REST, 0, () => 0.5, m);
   assert.equal(busy.resting, false);
   assert.equal(m.resting, false);
   assert.ok(Math.abs(distTo(busy.goal, [0, 0, -1.2]) - 0.85 * 1.4) < 1e-9, "it stays at its stand-off while it swings");
-  // the swing over: it rests
+  assert.ok(Math.abs(busy.face - order.face) < 1e-9, "still facing its foe");
+  // the swing over: it rests, and gives no new order
   const after = decide(winded(100), REST, 0, () => 0.5, m);
   assert.equal(after.resting, true);
   assert.equal(after.attack, null);
+});
+
+test("the_foes_death_ends_the_rest", () => {
+  const m = Mind.create();
+  assert.equal(decide(winded(100), REST, 0, () => 0.5, m).resting, true);
+  // the player dies (or is knocked out) while the clone rests: the rest is over
+  for (const other of [{ alive: false }, { awake: false }]) {
+    m.resting = true;
+    const d = decide(winded(100, 1000, { other }), REST, 0, () => 0.5, m);
+    assert.equal(d.resting, false, JSON.stringify(other));
+    assert.equal(m.resting, false, JSON.stringify(other));
+    assert.equal(d.attack, null);
+    assert.ok(Math.abs(distTo(d.goal, [0, 0, -1.2]) - 0.85 * 1.4) < 1e-9, "back at its stand-off, not backing away");
+  }
 });
 
 test("a_tired_clones_hold_uses_the_stretched_windup", () => {
