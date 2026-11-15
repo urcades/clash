@@ -89,10 +89,11 @@ test("a_charge_holds_between_40_and_100_percent", () => {
   assert.equal(decide(view(), only, 0, seq(0.5, 0.7, 0.5)).attack.kind, "heavy");
 });
 
-test("it_aims_at_the_chest_of_a_standing_player_and_the_top_of_a_downed_one", () => {
+test("it_aims_at_the_chest_of_a_standing_player_and_into_a_downed_one", () => {
   assert.ok(Math.abs(decide(view({ self: { pos: [0, 0.1, 0] } })).attack.height - 1.2) < 1e-9);
+  // down: half way up its body (its top 0.5 m), not its top
   const down = view({ self: { pos: [0, 0.1, 0] }, other: { down: true, top: 0.5 } });
-  assert.ok(Math.abs(decide(down).attack.height - 0.4) < 1e-9);
+  assert.ok(Math.abs(decide(down).attack.height - (0.25 - 0.1)) < 1e-9);
 });
 
 test("it_stands_over_a_dead_or_unconscious_player", () => {
@@ -214,4 +215,42 @@ test("no_crouch_against_a_standing_player", () => {
 test("no_crouch_when_passive", () => {
   assert.equal(decide(view({ top: { fighting: false }, other: { down: true } })).crouch, false, "passive");
   for (const s of [{ alive: false }, { awake: false }]) assert.equal(decide(view({ self: s, other: { down: true } })).crouch, false, `itself ${JSON.stringify(s)}`);
+});
+
+test("the_clone_aims_into_a_downed_body_not_over_it", () => {
+  assert.equal(Mind.DOWN_AIM, 0.5);
+  assert.equal(Mind.DOWN_STAND_OFF, 0.8);
+  assert.equal(Mind.DOWN_TURN, 0.45);
+  // DOWN_AIM: half way up the downed body (feet to top), or its chest when lower
+  const sitting = { down: true, top: 0.86, chest: 0.7 };
+  assert.ok(Math.abs(decide(view({ other: sitting })).attack.height - 0.43) < 1e-9, "half of its top");
+  assert.ok(Math.abs(decide(view({ other: { ...sitting, chest: 0.3 } })).attack.height - 0.3) < 1e-9, "its chest, lower");
+  assert.ok(Math.abs(decide(view({ other: { ...sitting, pos: [0, 0.2, -1.2], top: 1.06 } })).attack.height - 0.63) < 1e-9, "from its feet");
+  assert.ok(Math.abs(decide(view({ other: { down: false, chest: 1.3, top: 1.8 } })).attack.height - 1.3) < 1e-9, "standing: the chest, as before");
+  // DOWN_STAND_OFF: nearer, and by the middle of its placed body, not its feet
+  const centre = [0.4, 0.2, -2.5];
+  const near = decide(view({ other: { pos: [0, 0, -3], down: true, top: 0.4, centre } }));
+  const off = Math.hypot(near.goal[0] - centre[0], near.goal[1] - centre[2]);
+  assert.ok(Math.abs(off - 0.8 * 0.85 * 1.4) < 1e-9, `downed: ${off} from its middle`);
+  const up = decide(view({ other: { pos: [0, 0, -3], centre } }));
+  assert.ok(Math.abs(Math.hypot(up.goal[0], up.goal[1] + 3) - 0.85 * 1.4) < 1e-9, "standing: from its feet, as before");
+  // never nearer than the two radii
+  const tight = decide(view({ self: { reach: 0.5 }, other: { pos: [0, 0, -3], down: true, centre } }));
+  assert.ok(Math.abs(Math.hypot(tight.goal[0] - centre[0], tight.goal[1] - centre[2]) - 0.6) < 1e-9);
+  // DOWN_TURN: a slash faces toward its hand's side (right: −, left: +); a thrust, a punch, or standing: straight
+  const straight = Math.atan2(0 - centre[0], 0 - centre[2]);
+  const faceOf = (self, other = { down: true, centre }) => decide(view({ self, other: { pos: [0, 0, -3], ...other } })).face;
+  assert.ok(Math.abs(faceOf({ style: "blade", hand: "right" }) - (straight - Mind.DOWN_TURN)) < 1e-9, "right-handed slash");
+  assert.ok(Math.abs(faceOf({ style: "blade2", hand: "right" }) - (straight - Mind.DOWN_TURN)) < 1e-9, "two-handed slash");
+  assert.ok(Math.abs(faceOf({ style: "blade", hand: "left" }) - (straight + Mind.DOWN_TURN)) < 1e-9, "left-handed slash");
+  for (const style of ["spear", "spear1", "dagger", "fists", null]) assert.ok(Math.abs(faceOf({ style, hand: "right" }) - straight) < 1e-9, `${style}: straight at it`);
+  assert.ok(Math.abs(faceOf({ style: "blade", hand: "right" }, { centre }) - Math.atan2(0, 3)) < 1e-9, "standing: at its feet, unturned");
+  // dead or unconscious on the floor: it stands over it as before (by its feet)
+  const over = decide(view({ self: { style: "blade" }, other: { pos: [0, 0, -3], down: true, awake: false, centre } }));
+  assert.ok(Math.abs(Math.hypot(over.goal[0], over.goal[1] + 3) - 0.85 * 1.4) < 1e-9);
+  // facing the turned way, within reach of the middle, it strikes, crouched
+  const turned = view({ self: { style: "blade", hand: "right" }, other: { pos: [0, 0, -1.4], down: true, top: 0.86, centre: [0, 0.3, -1.0] } });
+  turned.self.yaw = decide(turned).face;
+  const r = decide(turned);
+  assert.ok(r.attack && r.crouch, "attacks and crouches");
 });

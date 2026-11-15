@@ -1746,6 +1746,7 @@
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
+      centre: playerBody && playerBody.placed ? playerBody.centre : null,
     };
     // (a weapon it can take up lies on the floor: not one still falling)
     const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null }));

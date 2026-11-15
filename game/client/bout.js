@@ -399,12 +399,15 @@ window.Bout = (() => {
   //     holding nothing, the bare fist's; null: unknown), radius (m) }
   //   you = { pos (feet, world), posture (0 standing), caps, radius, chest
   //     (world y of the middle of its chest, or null), top (world y of its
-  //     highest point, or null) }
+  //     highest point, or null), centre (world, the middle of its placed
+  //     body, or null: unknown) }
   //   items = [{ id, pos, row (its weapon's row, or null) }]: what lies on
   //     the floor; the gloves (a "fists" row) are not a weapon to take up.
   // `rig` measures the reach (reach). Unknown chest and top heights are
   // AIM_CHEST above the foe's feet. Other is `down` when its posture is not
-  // standing. Self is `swinging` while its swing runs or an order waits.
+  // standing. Self is `swinging` while its swing runs or an order waits;
+  // its `style` and `hand` are what it swings (Attack.style; null and the
+  // right hand when unknown).
   const AIM_CHEST = 1.3;
   // The line asking the server that body `f.id` take up floor item `take`
   // (the mind's; null: none), or null when it asks nothing: none asked, one
@@ -428,12 +431,14 @@ window.Bout = (() => {
         pos: me.pos, yaw: me.yaw, posture: me.posture || 0, alive: st(me.caps) !== "dead", awake: st(me.caps) === "alive",
         grasp: { left: !!f.grasp.left, right: !!f.grasp.right }, armed: !!held && !held.bare,
         reach: held ? reach(held.row, Attack.style(held.row, held.grip), rig, held.grip, held.hand) : 0,
+        style: held ? Attack.style(held.row, held.grip) : null, hand: held && held.hand === "left" ? "left" : "right",
         radius: me.radius, swinging: !!swing || !!f.order,
         readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
       },
       other: {
         pos: you.pos, radius: you.radius, alive: st(you.caps) !== "dead", awake: st(you.caps) === "alive",
         down: (you.posture || 0) !== 0, chest, top: Number.isFinite(you.top) ? you.top : chest,
+        centre: Array.isArray(you.centre) && you.centre.every(Number.isFinite) ? you.centre : null,
       },
       items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" })),
     };

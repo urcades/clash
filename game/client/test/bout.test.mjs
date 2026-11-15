@@ -749,7 +749,8 @@ test("the_view_reports_a_downed_player", () => {
   // kneeling: down, aimed at its top
   const down = viewOf("broadsword", ["right"], Clone.HOME.slice(), at, { posture: Clone.KNEELING, top: 0.9 });
   assert.equal(down.other.down, true);
-  assert.ok(Math.abs(Mind.decide(Mind.create(), down, knobs, 0, () => 0.5).attack.height - 0.9) < 1e-9, "its top down");
+  down.self.yaw = Mind.decide(Mind.create(), down, knobs, 0, () => 0.5).face; // (a slash over a downed body: turned, Mind.DOWN_TURN)
+  assert.ok(Math.abs(Mind.decide(Mind.create(), down, knobs, 0, () => 0.5).attack.height - 0.45) < 1e-9, "into its body down (Mind.DOWN_AIM)");
   // unconscious: not awake (it stands over them); dead: not alive
   const CONSCIOUS = 1 << 4, ALIVE = 1 << 5;
   assert.equal(viewOf("broadsword", ["right"], Clone.HOME.slice(), at, { caps: ALIVE }).other.awake, false);
@@ -1214,4 +1215,98 @@ test("a_crouched_players_chest_is_aimed_lower", () => {
   assert.equal(Bout.chestOf(null, torso, neck), null);
   assert.equal(Bout.chestOf(new Float32Array(16 * rig.bones.length), -1, neck), null);
   assert.equal(Bout.chestOf(new Float32Array(16 * rig.bones.length), torso, -1), null);
+});
+
+// ---- the crouching clone over a downed player (3B-2 Task 2, fix round 1) ----
+load(["crouch.js"]);
+const { Crouch } = window;
+// The player's body (fixtures/clone.bin) with a leg cut as its posture
+// needs (kneeling: the right shin; sitting: the right thigh; dragging:
+// both shins), settled in that posture at `pos` facing `yaw`, posed and
+// placed as main.js places it: { body (placed: centre, top), chest, pos }.
+function downedPlayer(which, pos, yaw) {
+  const ids = rig.parts.map((p) => p.id), legPart = (side) => ids.indexOf(`${side}-leg`), footPart = (side) => ids.indexOf(`${side}-foot`);
+  const knee = SKIN.splits.find((sp) => sp.part === legPart("left")).below;
+  const shin = (side) => (v) => v.part === footPart(side) || (v.part === legPart(side) && v.y < knee - 8);
+  const thigh = (side) => (v) => v.part === footPart(side) || (v.part === legPart(side) && v.y < knee + 6);
+  const cut = { [Clone.KNEELING]: shin("right"), [Clone.SITTING]: thigh("right"), [Clone.DRAGGING]: (v) => shin("right")(v) || shin("left")(v) }[which];
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const msg = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const set = Voxels.create();
+  for (const v of msg.voxels) if (!cut(v)) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+  const rigid = Cut.rigid(set, SKIN, VOXEL_MM / 1000);
+  const s = {
+    pos, yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 1, vy: 0, look: { yaw: 0, pitch: 0 }, travel: [0, 1], lame: 1, hands: [true, true],
+    hull: Motion.hull(rig, rigid, VOXEL_MM / 2000), down: true, downFor: 3, stand: which === Clone.DRAGGING ? [false, false] : [true, false],
+  };
+  Motion.settle(s, which, "forward");
+  const a = Motion.angles(rig, s, Rig.zero(rig));
+  Motion.floor(rig, s, a);
+  const root = Motion.root(s, a), bones = Rig.matrices(rig, root, a);
+  const w = Cut.place(rigid, bones), half = VOXEL_MM / 2000, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < rigid.count; i++) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], w[3 * i + k]); hi[k] = Math.max(hi[k], w[3 * i + k]); }
+  const body = { id: PLAYER, rigid, placed: true, centre: [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), radius: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 + half * Math.sqrt(3), top: hi[1] + half };
+  const torso = rig.parts.findIndex((p) => p.id === "torso"), neck = rig.parts.findIndex((p) => p.id === "neck");
+  return { body, chest: Bout.chestOf(bones, torso, neck), pos };
+}
+// The fighting clone over that downed player, as its mind places and aims
+// it: walked from `from` to its goal, facing where it says; its light swing
+// of `weapon` begun crouched (the crouch's drop, aimed Crouch.aimHeight) and
+// let go at once; whether it touches the body by the game's contact test
+// (frameContact) at each frame phase in `offsets` (ms).
+function downedStrike(weapon, hands, which, yaw, offsets = [0, 4, 8, 12]) {
+  const knobs = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
+  const p = downedPlayer(which, [0, 0, 0], yaw), holds = weapon ? holdsOf(CLONE, weapon, hands) : new Map();
+  const held = Weapons.swingFor(REAL, holds, CLONE, "light");
+  const you = { pos: p.pos, posture: which, caps: null, radius: Move.BODY_RADIUS, chest: p.chest, top: p.body.top, centre: p.body.centre };
+  const f = Bout.fighter(CLONE, PLAYER);
+  const seen = (pos, yawNow) => Bout.view(f, true, { pos, yaw: yawNow, posture: 0, caps: null, held, radius: Move.BODY_RADIUS }, you, [], rig);
+  const walk = Mind.decide(Mind.create(), seen([0, 0, 3], 0), knobs, 0, () => 0.5);
+  const at = [walk.goal[0], 0, walk.goal[1]], view = seen(at, walk.face), d = Mind.decide(Mind.create(), view, knobs, 0, () => 0.5);
+  const drop = Crouch.DEFAULTS.drop, root = { pos: at, yaw: d.face, pitch: 0, roll: 0, lift: 0 };
+  const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), "light");
+  const swing = d.attack && Bout.begin(f, held, "light", variant, 1000, CHARGING, { height: Crouch.aimHeight(d.attack.height, drop), feet: 0 }, rig);
+  const result = { attack: !!d.attack, crouch: d.crouch, top: p.body.top, aim: d.attack ? d.attack.height : NaN, off: Math.hypot(at[0] - p.body.centre[0], at[2] - p.body.centre[2]), touches: [] };
+  if (!swing) return result;
+  Attack.release(swing, 1001);
+  f.swing = swing;
+  f.root = root;
+  const s = { ...standingPose(root), crouch: drop };
+  const pose = (t) => Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, null, t, held.bare ? null : held.row, held.grip === 2, held.grip, swing);
+  const c = { f, swing, pose, env: { bodies: Bout.placed([p.body], f, () => undefined) } };
+  result.touches = offsets.map((o) => frameContact(c, o));
+  return result;
+}
+
+test("a_crouched_clones_light_swing_passes_through_a_downed_body", () => {
+  // kneeling, sitting and dragging itself (lying), turned four ways to the
+  // clone: the sword's light slash, at the mind's stand-off for a downed
+  // player and aimed into the body, touches a kneeling or sitting body at
+  // every frame phase, and a lying one at most of them. The mace,
+  // the spear and the dagger are reported.
+  const NAMES = { [Clone.KNEELING]: "kneeling", [Clone.SITTING]: "sitting", [Clone.DRAGGING]: "lying" };
+  const report = [];
+  for (const [name, weapon, hands] of [["sword", "broadsword", ["right"]], ["mace", "mace", ["right"]], ["spear", "spear", ["right", "left"]], ["dagger", "dagger", ["right"]]]) {
+    const by = [];
+    for (const which of [Clone.KNEELING, Clone.SITTING, Clone.DRAGGING]) {
+      let hit = 0, all = 0;
+      for (const yaw of [Math.PI, Math.PI / 2, 0, -Math.PI / 2]) {
+        const r = downedStrike(weapon, hands, which, yaw);
+        assert.ok(r.attack && r.crouch, `${name} ${NAMES[which]} facing ${yaw.toFixed(2)}: it attacks, crouched`);
+        assert.ok(r.aim <= Mind.DOWN_AIM * r.top + 1e-9, `${name} ${NAMES[which]}: aimed into the body (${r.aim.toFixed(2)} m, top ${r.top.toFixed(2)})`);
+        all += r.touches.length;
+        hit += r.touches.filter((u) => u >= 0).length;
+        // (the sword on a lying body touches only near the end of its
+        // slash, u 0.92-0.95, where the chord between two frames can pass
+        // over the curve: at some frame phases it misses, as the game's own
+        // test would; at least half of them touch, and 14 of the 16 in all)
+        const touched = r.touches.filter((u) => u >= 0).length, need = which === Clone.DRAGGING ? 2 : 4;
+        if (weapon === "broadsword") assert.ok(touched >= need, `sword ${NAMES[which]} facing ${yaw.toFixed(2)}: ${touched} of 4 frame phases touch, ${r.off.toFixed(2)} m from the body's middle (${r.touches.map((u) => u.toFixed(2))})`);
+      }
+      if (weapon === "broadsword" && which === Clone.DRAGGING) assert.ok(hit >= 14, `sword lying: ${hit} of ${all}`);
+      by.push(`${NAMES[which]} ${hit}/${all}`);
+    }
+    report.push(`${name}: ${by.join(", ")}`);
+  }
+  console.log(`# the crouched clone's light swing on a downed player (touches / frame phases × 4 facings): ${report.join("; ")}`);
 });
