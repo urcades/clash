@@ -1224,7 +1224,10 @@ const { Crouch } = window;
 // needs (kneeling: the right shin; sitting: the right thigh; dragging:
 // both shins), settled in that posture at `pos` facing `yaw`, posed and
 // placed as main.js places it: { body (placed: centre, top), chest, pos }.
-function downedPlayer(which, pos, yaw) {
+// With `wounded` nothing is cut: the legs are whole and only unusable (a
+// wound took the leg's stand from the caps, as the clone's own blows did in
+// every downed player of Task 6's play: 4 lying, 0 kneeling, in 7 runs).
+function downedPlayer(which, pos, yaw, wounded = false) {
   const ids = rig.parts.map((p) => p.id), legPart = (side) => ids.indexOf(`${side}-leg`), footPart = (side) => ids.indexOf(`${side}-foot`);
   const knee = SKIN.splits.find((sp) => sp.part === legPart("left")).below;
   const shin = (side) => (v) => v.part === footPart(side) || (v.part === legPart(side) && v.y < knee - 8);
@@ -1233,7 +1236,7 @@ function downedPlayer(which, pos, yaw) {
   const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
   const msg = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   const set = Voxels.create();
-  for (const v of msg.voxels) if (!cut(v)) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+  for (const v of msg.voxels) if (wounded || !cut(v)) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
   const rigid = Cut.rigid(set, SKIN, VOXEL_MM / 1000);
   const s = {
     pos, yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 1, vy: 0, look: { yaw: 0, pitch: 0 }, travel: [0, 1], lame: 1, hands: [true, true],
@@ -1254,9 +1257,9 @@ function downedPlayer(which, pos, yaw) {
 // of `weapon` begun crouched (the crouch's drop, aimed Crouch.aimHeight) and
 // let go at once; whether it touches the body by the game's contact test
 // (frameContact) at each frame phase in `offsets` (ms).
-function downedStrike(weapon, hands, which, yaw, offsets = [0, 4, 8, 12]) {
+function downedStrike(weapon, hands, which, yaw, offsets = [0, 4, 8, 12], wounded = false) {
   const knobs = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
-  const p = downedPlayer(which, [0, 0, 0], yaw), holds = weapon ? holdsOf(CLONE, weapon, hands) : new Map();
+  const p = downedPlayer(which, [0, 0, 0], yaw, wounded), holds = weapon ? holdsOf(CLONE, weapon, hands) : new Map();
   const held = Weapons.swingFor(REAL, holds, CLONE, "light");
   const you = { pos: p.pos, posture: which, caps: null, radius: Move.BODY_RADIUS, chest: p.chest, top: p.body.top, centre: p.body.centre };
   const f = Bout.fighter(CLONE, PLAYER);
@@ -1309,6 +1312,36 @@ test("a_crouched_clones_light_swing_passes_through_a_downed_body", () => {
     report.push(`${name}: ${by.join(", ")}`);
   }
   console.log(`# the crouched clone's light swing on a downed player (touches / frame phases × 4 facings): ${report.join("; ")}`);
+});
+
+test("a_crouched_clones_light_swing_on_a_downed_body_with_whole_legs", () => {
+  // the downed body as play made it (Task 6): legs whole, only unusable
+  // (kneeling: one; lying: both), turned four ways. Its top: kneeling
+  // 1.345 m as with the shin cut; lying 0.390 m (0.383 with the shins cut;
+  // 0.486 with one hand that no longer works). The lying players of Task
+  // 6's play measured 0.557-0.572 m (one hand working, the held weapon's
+  // carried arm, not posed here); none knelt in 7 runs, and Task 2's
+  // kneeling top of 0.861 m came from a shin cut by a forced low aim. The
+  // sword touches a kneeling body at every frame phase and a lying one at
+  // 12 or more of 16.
+  const NAMES = { [Clone.KNEELING]: "kneeling", [Clone.DRAGGING]: "lying" };
+  const report = [];
+  for (const [name, weapon, hands] of [["sword", "broadsword", ["right"]], ["mace", "mace", ["right"]], ["spear", "spear", ["right", "left"]], ["dagger", "dagger", ["right"]]]) {
+    const by = [];
+    for (const which of [Clone.KNEELING, Clone.DRAGGING]) {
+      let hit = 0, all = 0, top = 0;
+      for (const yaw of [Math.PI, Math.PI / 2, 0, -Math.PI / 2]) {
+        const r = downedStrike(weapon, hands, which, yaw, [0, 4, 8, 12], true);
+        top = r.top;
+        all += r.touches.length;
+        hit += r.touches.filter((u) => u >= 0).length;
+      }
+      by.push(`${NAMES[which]} (top ${top.toFixed(3)} m) ${hit}/${all}`);
+      if (weapon === "broadsword") assert.ok(hit >= (which === Clone.KNEELING ? 16 : 12), `sword ${NAMES[which]}, legs whole: ${hit} of ${all}`);
+    }
+    report.push(`${name}: ${by.join(", ")}`);
+  }
+  console.log(`# whole legs: ${report.join("; ")}`);
 });
 
 // --- the guard in play (3B-2 Task 5) ---
