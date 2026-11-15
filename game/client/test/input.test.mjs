@@ -134,22 +134,105 @@ test("mouse_buttons_make_attacks", () => {
   assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
 });
 
-test("f_and_g_attack_without_the_pointer_lock", () => {
+test("x_is_the_unlocked_light_attack", () => {
   const i = Input.create();
-  Input.keyDown(i, "KeyF", 0, false);
+  Input.keyDown(i, "KeyX", 0, false);
   assert.equal(Input.takeAttack(i), "light");
   Input.keyDown(i, "KeyG", 10, false);
   assert.equal(Input.takeAttack(i), "heavy");
   Input.keyDown(i, "KeyG", 20, true);
   assert.equal(Input.takeAttack(i), null, "a held key does not repeat");
   i.panel = true;
-  Input.keyDown(i, "KeyF", 30, false);
+  Input.keyDown(i, "KeyX", 30, false);
   assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
   // opening the panel drops an attack not yet taken
   i.panel = false;
-  Input.keyDown(i, "KeyF", 40, false);
+  Input.keyDown(i, "KeyX", 40, false);
   Input.keyDown(i, "Backquote", 50, false);
   assert.equal(Input.takeAttack(i), null);
+});
+
+// -- block, crouch and the clone's test guard (held keys) -----------------
+
+test("f_blocks_and_no_longer_attacks", () => {
+  const i = Input.create();
+  assert.equal(Input.blockHeld(i), false);
+  Input.keyDown(i, "KeyF", 0, false);
+  assert.equal(Input.takeAttack(i), null, "F asks for no attack");
+  assert.equal(Input.attackHeld(i, "light"), false, "F holds no attack");
+  assert.equal(Input.blockHeld(i), true, "F is held: the block");
+  Input.keyDown(i, "KeyF", 40, true); // the key's repeats change nothing
+  assert.equal(Input.blockHeld(i), true);
+  assert.equal(Input.crouchHeld(i), false);
+  assert.equal(Input.cloneGuardHeld(i), false);
+  assert.deepEqual([Input.sample(i).fwd, Input.sample(i).side, Input.sample(i).jump], [0, 0, false], "it moves nothing");
+  Input.keyUp(i, "KeyF", 500);
+  assert.equal(Input.blockHeld(i), false);
+  // locked, with the left button down too: F is still only the block
+  i.locked = true;
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), "light");
+  Input.keyDown(i, "KeyF", 600, false);
+  assert.equal(Input.takeAttack(i), null);
+  assert.equal(Input.blockHeld(i), true);
+  assert.equal(Input.attackHeld(i, "light"), true, "the button's attack, not F's");
+});
+
+test("c_and_b_are_held_keys", () => {
+  const i = Input.create();
+  for (const [code, held, others] of [
+    ["KeyC", Input.crouchHeld, [Input.blockHeld, Input.cloneGuardHeld]],
+    ["KeyB", Input.cloneGuardHeld, [Input.blockHeld, Input.crouchHeld]],
+  ]) {
+    assert.equal(held(i), false, code);
+    Input.keyDown(i, code, 0, false);
+    assert.equal(held(i), true, `${code} down`);
+    for (const o of others) assert.equal(o(i), false, `${code} holds only itself`);
+    assert.equal(Input.takeAttack(i), null, `${code} asks for no attack`);
+    assert.equal(Input.takeTest(i), null, `${code} asks for no test swing`);
+    const s = Input.sample(i);
+    assert.deepEqual([s.fwd, s.side, s.jump, s.boost, s.walk], [0, 0, false, null, true], `${code} moves nothing`);
+    Input.keyDown(i, code, 40, true);
+    assert.equal(held(i), true, `${code} repeating`);
+    Input.keyUp(i, code, 100);
+    assert.equal(held(i), false, `${code} up`);
+  }
+  // all three at once, each let go on its own
+  for (const code of ["KeyF", "KeyC", "KeyB"]) Input.keyDown(i, code, 200, false);
+  assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [true, true, true]);
+  Input.keyUp(i, "KeyC", 300);
+  assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [true, false, true]);
+});
+
+test("block_crouch_and_clone_guard_are_let_go_with_everything_else", () => {
+  for (const [what, letGo] of [
+    ["focus or pointer lock lost", (i) => Input.releaseAll(i)],
+    ["the panel opened", (i) => Input.keyDown(i, "Backquote", 300, false)],
+  ]) {
+    const i = Input.create();
+    for (const code of ["KeyF", "KeyC", "KeyB", "KeyW"]) Input.keyDown(i, code, 0, false);
+    letGo(i);
+    assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [false, false, false], what);
+    assert.equal(Input.sample(i).fwd, 0, what);
+    // their own releases, arriving later, are harmless
+    for (const code of ["KeyF", "KeyC", "KeyB"]) Input.keyUp(i, code, 400);
+    assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [false, false, false], what);
+  }
+});
+
+test("held_keys_ignore_the_panel_and_modifiers", () => {
+  const i = Input.create();
+  // Ctrl/Meta/Alt + F (find), C (copy), B: the browser's
+  for (const code of ["KeyF", "KeyC", "KeyB"]) Input.keyDown(i, code, 0, false, true);
+  assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [false, false, false], "modified");
+  // with the panel open, keys belong to its fields
+  i.panel = true;
+  for (const code of ["KeyF", "KeyC", "KeyB"]) Input.keyDown(i, code, 10, false);
+  assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [false, false, false], "the panel open");
+  // closed again and plain: held (no modifiers given counts as none)
+  i.panel = false;
+  for (const code of ["KeyF", "KeyC", "KeyB"]) Input.keyDown(i, code, 20, false);
+  assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [true, true, true], "plain");
 });
 
 test("r_requests_a_reset_once", () => {
@@ -167,11 +250,11 @@ test("r_requests_a_reset_once", () => {
 
 test("shortcuts_with_ctrl_meta_or_alt_are_not_game_keys", () => {
   const i = Input.create();
-  for (const code of ["KeyF", "KeyG", "KeyR"]) Input.keyDown(i, code, 0, false, true);
-  assert.equal(Input.takeAttack(i), null, "Ctrl+F (find), Ctrl+G, Cmd+R (reload) do not attack");
+  for (const code of ["KeyX", "KeyG", "KeyR"]) Input.keyDown(i, code, 0, false, true);
+  assert.equal(Input.takeAttack(i), null, "Ctrl+X (cut), Ctrl+G, Cmd+R (reload) do not attack");
   assert.equal(Input.takeReset(i), false);
-  Input.keyDown(i, "KeyF", 0, false, false);
-  assert.equal(Input.takeAttack(i), "light", "plain F still attacks");
+  Input.keyDown(i, "KeyX", 0, false, false);
+  assert.equal(Input.takeAttack(i), "light", "plain X still attacks");
   Input.keyDown(i, "KeyR", 0, false);
   assert.equal(Input.takeReset(i), true, "no modifiers given counts as none");
 });
@@ -202,31 +285,31 @@ test("attack_buttons_are_held_until_released", () => {
   assert.equal(Input.attackHeld(i, "light"), false, "unlocked");
 });
 
-test("f_and_g_hold_and_release_like_the_mouse_buttons", () => {
+test("x_and_g_hold_and_release_like_the_mouse_buttons", () => {
   const i = Input.create();
-  Input.keyDown(i, "KeyF", 0, false);
+  Input.keyDown(i, "KeyX", 0, false);
   assert.equal(Input.takeAttack(i), "light");
   assert.equal(Input.attackHeld(i, "light"), true);
-  Input.keyDown(i, "KeyF", 40, true); // the key's repeats change nothing
+  Input.keyDown(i, "KeyX", 40, true); // the key's repeats change nothing
   assert.equal(Input.attackHeld(i, "light"), true);
   assert.equal(Input.takeAttack(i), null);
-  Input.keyUp(i, "KeyF", 500);
+  Input.keyUp(i, "KeyX", 500);
   assert.equal(Input.attackHeld(i, "light"), false);
   Input.keyDown(i, "KeyG", 600, false);
   assert.equal(Input.takeAttack(i), "heavy");
   assert.equal(Input.attackHeld(i, "heavy"), true);
   Input.keyUp(i, "KeyG", 900);
   assert.equal(Input.attackHeld(i, "heavy"), false);
-  // F and the left button both hold the light attack: it is held while either is
+  // X and the left button both hold the light attack: it is held while either is
   i.locked = true;
-  Input.keyDown(i, "KeyF", 1000, false);
+  Input.keyDown(i, "KeyX", 1000, false);
   Input.mouseDown(i, 0);
-  Input.keyUp(i, "KeyF", 1100);
+  Input.keyUp(i, "KeyX", 1100);
   assert.equal(Input.attackHeld(i, "light"), true, "the button is still down");
   Input.mouseUp(i, 0);
   assert.equal(Input.attackHeld(i, "light"), false);
   // a modified key holds nothing
-  Input.keyDown(i, "KeyF", 1200, false, true);
+  Input.keyDown(i, "KeyX", 1200, false, true);
   assert.equal(Input.attackHeld(i, "light"), false);
 });
 
@@ -239,7 +322,7 @@ test("losing_focus_or_the_lock_and_opening_the_panel_cancel_a_hold", () => {
     i.locked = true;
     assert.equal(Input.takeCancel(i), false, what);
     Input.mouseDown(i, 2);
-    Input.keyDown(i, "KeyF", 0, false);
+    Input.keyDown(i, "KeyX", 0, false);
     cancel(i);
     assert.equal(Input.attackHeld(i, "heavy"), false, what);
     assert.equal(Input.attackHeld(i, "light"), false, what);
@@ -247,7 +330,7 @@ test("losing_focus_or_the_lock_and_opening_the_panel_cancel_a_hold", () => {
     assert.equal(Input.takeCancel(i), false, `${what}: taken once`);
     // the button's own release, arriving later, is harmless
     Input.mouseUp(i, 2);
-    Input.keyUp(i, "KeyF", 400);
+    Input.keyUp(i, "KeyX", 400);
     assert.equal(Input.takeCancel(i), false, what);
   }
 });
@@ -343,13 +426,13 @@ test("V while an attack button is held keeps it held", () => {
   assert.equal(Input.takeCancel(i), true);
 });
 
-test("F and G attack in every view", () => {
+test("X and G attack in every view", () => {
   const i = Input.create();
   for (const view of ["first", "third", "over"]) {
     assert.equal(i.view, view);
-    Input.keyDown(i, "KeyF", 0, false);
+    Input.keyDown(i, "KeyX", 0, false);
     assert.equal(Input.takeAttack(i), "light");
-    Input.keyUp(i, "KeyF", 1);
+    Input.keyUp(i, "KeyX", 1);
     Input.keyDown(i, "KeyG", 2, false);
     assert.equal(Input.takeAttack(i), "heavy");
     Input.keyUp(i, "KeyG", 3);

@@ -322,3 +322,14 @@ test("two_handed_spear_strokes_are_untouched", () => {
   assert.ok(count > 0);
   assert.ok(worst < 1e-9, `a two-handed spear pose moved by ${worst}°`);
 });
+
+test("the_spear_fixture_has_no_dip", () => {
+  // a low aim no longer dips the body (re-recorded at its 20 low-aim
+  // entries, owner-approved): every pose's root lift, in every entry, is
+  // the carried pose's
+  const recorded = JSON.parse(fs.readFileSync(new URL("./fixtures/two-handed-spear-poses.json", import.meta.url), "utf8"));
+  const lift = recorded.guard[0].lift;
+  let count = 0;
+  for (const [key, poses] of Object.entries(recorded)) poses.forEach((p, i) => { assert.equal(p.lift, lift, `${key} pose ${i}`); count++; });
+  assert.equal(count, 1 + 72 * 12);
+});

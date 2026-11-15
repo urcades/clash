@@ -75,11 +75,12 @@ test("a_charge_draws_the_stab_further_back", () => {
   }
 });
 
-test("the_aimed_spot_runs_from_the_knee_to_the_face", () => {
+test("the_aimed_spot_runs_from_the_thigh_to_the_face", () => {
   // the stab's spot (Attack.daggerSpot) as the camera pitches: from at or
-  // under 0.55 m (the knee) up to at least 1.5 m (the face), rising with
-  // the pitch, about 0.6 m ahead, and the stab passes within 0.05 m of it
-  // all the way
+  // under 0.85 m (the thigh: a low aim no longer dips the body, so standing
+  // the stab reaches no lower; it reached the knee, 0.55 m, with the dip)
+  // up to at least 1.5 m (the face), rising with the pitch, about 0.6 m
+  // ahead, and the stab passes within 0.05 m of it all the way
   let lo = Infinity, hi = -Infinity, last = -Infinity;
   for (let pitch = -1.2; pitch <= 0.9 + 1e-9; pitch += 0.1) {
     const run = daggerRun(ENV, "light", "stab", { pitch }), f = stabFiguresOf("stab", run);
@@ -87,7 +88,7 @@ test("the_aimed_spot_runs_from_the_knee_to_the_face", () => {
     last = run.spot[1];
     if (f.near <= DAGGER_LIMITS.near) { lo = Math.min(lo, run.spot[1]); hi = Math.max(hi, run.spot[1]); }
   }
-  assert.ok(lo <= 0.55 && hi >= 1.5, `the spot reached runs ${lo.toFixed(2)}..${hi.toFixed(2)} m`);
+  assert.ok(lo <= 0.85 && hi >= 1.5, `the spot reached runs ${lo.toFixed(2)}..${hi.toFixed(2)} m`);
   console.log(`# dagger: the aimed spot runs ${lo.toFixed(2)}..${hi.toFixed(2)} m high`);
 });
 

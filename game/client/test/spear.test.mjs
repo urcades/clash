@@ -251,10 +251,9 @@ test("the_left_hand_holds_the_shaft_and_lets_it_run", () => {
   // the rear hand comes up to it); by the end of the recovery it holds
   // again. Throughout: the left arm inside its limits, no left-arm joint
   // turning more than 12° in 5 ms, and while it holds the palm moving at
-  // most 30 mm in 5 ms in the body's frame (aimed low the body crouches
-  // into the windup; the shaft slides through the hand;
-  // the hand does not jump; in the active stage, the chest lunging in and
-  // letting go included, 45 mm).
+  // most 30 mm in 5 ms in the body's frame (the shaft slides through the
+  // hand; the hand does not jump; in the active stage, the chest lunging
+  // in and letting go included, 45 mm).
   const PALM_L = Attack._internals.PALM_L;
   let lo = Infinity, hi = -Infinity, worst = 0, worstStep = 0, worstTurn = 0, worstActive = 0;
   const report = [];

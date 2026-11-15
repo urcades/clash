@@ -30,10 +30,10 @@
 //   high on the right (the blade up and back over the right shoulder) down
 //   across the front to low on the left; the sweep runs level from right to
 //   left; the backhand from left to right. Aimed off level, the path turns
-//   about the shoulder's left-right axis to keep the spot; aimed low, the
-//   body crouches into it (the root lowered, hips and knees bent over the
-//   feet where they stand, the waist leaning in: CROUCH_*; at a run only a
-//   shallow dip), so the blade reaches down to the shins.
+//   about the shoulder's left-right axis to keep the spot (down as far as
+//   SLASH_TILT[0], up as far as SLASH_TILT[1]). A low aim never moves the
+//   body: the arm and the blade reach as low as they reach standing (to
+//   reach lower, the fighter crouches).
 // - A stab drives the point straight out along the aim line, the grip from
 //   beside the right hip, turning as a slash does to keep the aimed spot
 //   (up to STAB_AIM either way). A lunge is a stab made leaning in.
@@ -43,8 +43,7 @@
 // (ARM_KEYS): a blade held at a right angle out of the fist, on an arm
 // with no forearm roll, cuts cleanly only along the ways the arm can take
 // it, so for them the arm leads: their sword poses are where those keyed
-// joints put the sword, the shoulder's flex turned for the aim (and back
-// for a crouch's lean).
+// joints put the sword, the shoulder's flex turned for the aim.
 // A held attack (its button still down) holds the pose at the end of its
 // windup until it is let go, its charge rising from 0 to 1 over `chargeMs`
 // as it holds (the waist winding on a little and trembling, the more the
@@ -68,8 +67,8 @@
 // The waist turns with the swing: its twist and lean take over from
 // motion's by a weight that rises with the windup's ease, holds at 1
 // through the active stage and falls with the recovery's (0 with no swing),
-// so twist = motion + (swing − motion) × weight; a low slash's crouch comes
-// and goes by the same weight.
+// so twist = motion + (swing − motion) × weight. The legs and the root's
+// lift are always motion's.
 window.Attack = (() => {
   const DEG = Math.PI / 180;
   const GRIP = [0, Math.sin(15 * DEG), Math.cos(15 * DEG)];
@@ -88,19 +87,8 @@ window.Attack = (() => {
   const FINGERS = "right-fingers";
   const SLASH_LEVEL = 1.3, SLASH_LOW = 0.25, SLASH_HIGH = 2.0, AIM_AHEAD = 1.5, AIM_DIST = 1.0; // metres
   const STAB_AIM = 35, CHOP_AIM = 20; // degrees
-  // a slash's path turns down and up this far at most for the aim (degrees,
-  // beyond the crouch's lean)
+  // a slash's path turns down and up this far at most for the aim (degrees)
   const SLASH_TILT = [25, 40];
-  // Aimed low, a slash crouches: from an aimed height of CROUCH_FROM down to
-  // CROUCH_FULL the body lowers (the root's `lift`) by up to CROUCH_DROP,
-  // the knees and hips bending with the feet kept where they are, and the
-  // waist leans in by up to CROUCH_LEAN, which takes that much of the path's
-  // turn down off the arm.
-  const CROUCH_FROM = 1.0, CROUCH_FULL = 0.35, CROUCH_DROP = 0.3, CROUCH_LEAN = 25; // metres, degrees
-  // Moving, the legs are busy: the crouch's drop is full walking (up to
-  // CROUCH_RUN[0] m/s), fading to a shallow dip, CROUCH_DIP of it, at a run
-  // (from CROUCH_RUN[1]), so the running legs stay inside their limits.
-  const CROUCH_RUN = [2.5, 4.5], CROUCH_DIP = 0.3;
   // the elbow's pole, body frame: down, out (the body's right) and back
   const ELBOW_POLE = (() => { const v = [-0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
 
@@ -197,7 +185,7 @@ window.Attack = (() => {
     o.y = [0, S(blade), C(blade)];
     o.z = [0, -C(blade), S(blade)];
   }
-  const SLASHES = new Set(["slash", "sweep", "backhand"]), STABS = new Set(["stab", "lunge"]);
+  const STABS = new Set(["stab", "lunge"]);
   // When no swing runs, by the weapon's carried pose (`carryOf`): "blade",
   // the grip in front of the right hip, the elbow bent, the blade forward
   // and up, the point toward the centre line (a low guard); "short" (a
@@ -373,13 +361,13 @@ window.Attack = (() => {
   // by `spearArm` (from the reference arm SPEAR_REF, found along each path
   // by tools/swing-keys.mjs `spear-refs`); aimed off level, the path is
   // the blend of the two either side of the aim (`strokePath`), turned a
-  // little about its middle for what is left (`strokeAimOf`), and aimed low
-  // the body crouches into it as a low slash does. The lead (left) hand
+  // little about its middle for what is left (`strokeAimOf`); a low aim
+  // never moves the body. The lead (left) hand
   // holds the shaft and lets it slide through (`twoHands`).
   // `thrust` standing and moving forward, `lunge` after a dash, `jab-left`
   // and `jab-right` strafing (a shorter draw), `draw-thrust` backing off
   // (drawn back further first), `plunge` in the air (aimed lower, a
-  // shorter draw, no crouch).
+  // shorter draw).
   // Three paths, each reachable by this rig's arm from end to end, for a
   // point aimed low (shins), level (the chest) and high (the head): the
   // rear palm `from` (full draw) and `to` (full extension), body frame,
@@ -470,7 +458,7 @@ window.Attack = (() => {
   // straight in along the shaft, and is SPEAR1_REACH of the two-handed
   // path's length (the palm travels that much less: one arm reaches less
   // far than two). The rest as the two-handed spear's: blended for the aim
-  // (`strokePath`, `strokeAimOf`), crouching for a low aim, the arm solved
+  // (`strokePath`, `strokeAimOf`), the arm solved
   // for each pose (`strokeArm`, from SPEAR1_REF; tools/swing-keys.mjs
   // `spear1-path` and `spear1-refs`). Aimed low its deepest draw is held
   // back as the two-handed spear's is (SPEAR_LOW_DRAW), though no lead hand
@@ -550,8 +538,8 @@ window.Attack = (() => {
   // `draw-stab` backing off (a short quick stab), `plunge` in the air.
   // Light is fast and short, heavy draws back further and drives longer,
   // and holding deepens the draw as the spear's does. Aimed at the height
-  // of the aim line DAGGER_AHEAD ahead (the dagger works close), the body
-  // crouching for a low aim. Its carried pose is the short weapon's guard
+  // of the aim line DAGGER_AHEAD ahead (the dagger works close). Its
+  // carried pose is the short weapon's guard
   // (CARRIES.short).
   const DAGGER_PATHS = {
     stab: {
@@ -1144,11 +1132,6 @@ window.Attack = (() => {
     return (c.carries[kind] = { phi, ref: [...t.s, ...t.w] });
   }
   const UPRIGHT = { torso: [0, 0, 0], lift: 0 };
-  // Where the shoulder is in a swing's crouch, the body otherwise upright.
-  function crouchedAt(c, swing) {
-    const k = crouchOf(swing);
-    return k === NO_CROUCH ? c.restAt : shoulderOf(c, { torso: [0, k.lean, 0], lift: -k.drop }).at;
-  }
 
   // The right shoulder (the upper arm's pivot) in the body frame for the
   // angle set `a`, the torso's rotation, and the waist's twist and lean.
@@ -1170,33 +1153,16 @@ window.Attack = (() => {
     return along(span.waist, clamp01((sig - w[0]) / (w[1] - w[0])), out);
   }
 
-  // A swing's crouch: { lean (degrees), drop (metres) } at its full weight
-  // (none but for a slash aimed low).
-  const NO_CROUCH = { lean: 0, drop: 0 };
-  // (the fists' spot is on the same aim line, nearer: FIST_SPOT ahead)
+  // The height a swing is aimed at, metres above the feet (the fists' spot
+  // is on the same aim line, nearer: FIST_SPOT ahead).
   const aimedHeight = (swing) => clamp(SLASH_LEVEL + (swing.style === "fists" ? FIST_SPOT : AIM_AHEAD) * Math.tan(pitchOf(swing)), SLASH_LOW, SLASH_HIGH);
-  // A two-handed cut leans more into its keys, so its crouch leans in only
-  // as far as keeps the waist inside its bend (WAIST_BEND_MOST: rig.js's
-  // torso bend limit) at its keys' deepest lean.
-  const WAIST_BEND_MOST = 30;
-  function crouchOf(swing) {
-    if (!SLASHES.has(swing.variant)) return NO_CROUCH;
-    const height = aimedHeight(swing);
-    const k = smoothstep(clamp01((CROUCH_FROM - height) / (CROUCH_FROM - CROUCH_FULL)));
-    if (!(k > 0)) return NO_CROUCH;
-    let lean = CROUCH_LEAN * k;
-    if (swing.style === "blade2") {
-      const span = spanOf(swing), most = span ? Math.max(...span.waist.map((w) => w[1])) : 0;
-      lean = Math.max(0, Math.min(lean, WAIST_BEND_MOST - most));
-    }
-    return { lean, drop: CROUCH_DROP * k };
-  }
 
   // The aim's turn (degrees, + up, about the shoulder's left-right axis)
   // for a swing at σ. A slash's or stab's path passes the aimed spot
   // looking level from the shoulder standing; it turns by as much as the
-  // spot it is aimed at, as seen from the shoulder where the swing's crouch
-  // puts it, is above that one (a stab's up to STAB_AIM either way).
+  // spot it is aimed at, as seen from that shoulder, is above that one (a
+  // slash's down to SLASH_TILT[0] and up to SLASH_TILT[1], a stab's up to
+  // STAB_AIM either way).
   function aimTurn(c, swing, span, sig) {
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
     if ((v === "chop" || v === "cleave") && !isStab(swing)) return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
@@ -1212,10 +1178,10 @@ window.Attack = (() => {
       const dy = height - at[1], dz = dist - at[2], below = SLASH_LEVEL - at[1];
       return clamp((Math.atan2(dy, dz) - Math.asin(clamp(below / Math.hypot(dy, dz), -1, 1))) / DEG, -STAB_AIM, STAB_AIM);
     }
-    const at = crouchedAt(c, swing), rest = c.restAt, dy = aimedHeight(swing) - at[1], dz = AIM_DIST - at[2];
+    const rest = c.restAt, dy = aimedHeight(swing) - rest[1], dz = AIM_DIST - rest[2];
     const level = SLASH_LEVEL - rest[1], spot = Math.atan2(dy, dz);
     const turn = (spot - Math.atan2(level, AIM_DIST - rest[2])) / DEG;
-    return clamp(turn, -SLASH_TILT[0] - crouchOf(swing).lean, SLASH_TILT[1]);
+    return clamp(turn, -SLASH_TILT[0], SLASH_TILT[1]);
   }
 
   // A punch's aim: its keys pass the spot FIST_SPOT ahead at SLASH_LEVEL,
@@ -1259,10 +1225,8 @@ window.Attack = (() => {
     return o;
   }
   // A keyed swing's arm at σ (into q, degrees): its keys, the shoulder's
-  // flex turned by the aim and by the crouch's lean (both turn the path
-  // about the chest's left-right axis at the shoulder, which is the flex's
-  // axis: the waist leaning in turns it down, the flex takes that back and
-  // turns it on to the aim), held to its limits.
+  // flex turned by the aim (it turns the path about the chest's left-right
+  // axis at the shoulder, which is the flex's axis), held to its limits.
   // A stab's turn is about the body's left-right axis instead (the chest's
   // is turned with its twist, and would swing the point off the aim line):
   // the shoulder's whole rotation is turned, its three dofs found again.
@@ -1277,7 +1241,7 @@ window.Attack = (() => {
       for (let k = 0; k < 3; k++) q[k] = clamp(STAB_Q[k], J.dofs[k].lo, J.dofs[k].hi);
       return q;
     }
-    q[0] = clamp(q[0] + turn + crouchOf(swing).lean, J.dofs[0].lo, J.dofs[0].hi);
+    q[0] = clamp(q[0] + turn, J.dofs[0].lo, J.dofs[0].hi);
     return q;
   }
 
@@ -1496,11 +1460,11 @@ window.Attack = (() => {
     const lo = span.via === undefined ? span.a[0] : Math.min(span.via, span.a[0]), hi = span.a[1] + (span.follow || 0);
     const ring = Array.from({ length: PLAN_RING }, (_, j) => -Math.PI + (2 * Math.PI * j) / PLAN_RING);
     const reaches = [], cost = [], total = [], from = [];
-    const T = c.trials[0], w = [0, 0], low = crouchOf(swing);
+    const T = c.trials[0], w = [0, 0];
     for (let i = 0; i < PLAN_N; i++) {
       const sig = lo + ((hi - lo) * i) / (PLAN_N - 1);
       waistAt(span, sig, w);
-      const sh = shoulderOf(c, { torso: [w[0], w[1] + low.lean, 0], lift: -low.drop });
+      const sh = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 });
       const o = swordAt(c, swing, span, sig, w[0], {});
       o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]); o.sh = sh;
       const r = reach(c, o);
@@ -1597,7 +1561,6 @@ window.Attack = (() => {
       keysAt(span, lerp(a0, a1, s === null ? 1 : s), out);
       out[2] = stage === "done" ? 0 : 1 - smoothstep(follow ? clamp01((u - FOLLOW_FOR) / (1 - FOLLOW_FOR)) : u);
     }
-    out[1] += crouchOf(swing).lean;
     return out;
   }
 
@@ -1695,11 +1658,10 @@ window.Attack = (() => {
 
   // The swing's pose at `t` on top of the angles `angles` (from
   // Motion.angles, clamped), in place; returns `angles`. It writes the
-  // right arm and fingers and the waist's twist and lean, and for a slash
-  // aimed low (crouching) also the legs and the root's `lift`. With `swing`
-  // null (or a finished swing) this is the carried pose, so the sword arm
-  // never swings like an empty hand, and the waist and legs are left to
-  // motion. Every pose is within the joint limits as made, and continuous
+  // right arm and fingers and the waist's twist and lean, never the legs
+  // or the root's `lift` (however low the aim). With `swing` null (or a
+  // finished swing) this is the carried pose, so the sword arm never swings
+  // like an empty hand, and the waist is left to motion. Every pose is within the joint limits as made, and continuous
   // in `t`; at the active stage (full weight) applying it again to its own
   // result changes nothing, so `path` may start from a posed frame.
   // `hand` ("left" or "right", the right when not given) is the hand that
@@ -1790,12 +1752,6 @@ window.Attack = (() => {
         tw[0] = clamp(tw[0] + life[0], d[0].lo, d[0].hi);
         tw[1] = clamp(tw[1] + life[1], d[1].lo, d[1].hi);
       }
-      // a low slash crouches by the same weight: the root down to its
-      // crouch (never up), the legs bent over the feet where they are
-      const low = crouchOf(swing), lift = angles.lift || 0;
-      const run = smoothstep(clamp01(((angles.speed || 0) - CROUCH_RUN[0]) / (CROUCH_RUN[1] - CROUCH_RUN[0])));
-      const drop = low.drop * lerp(1, CROUCH_DIP, run);
-      if (drop > 0 && w[2] > 0) window.Motion.crouch(rig, angles, lift + (Math.min(lift, -drop) - lift) * w[2]);
     }
     const o = posedIn(c, angles, swing, t, carried);
     if (!o.between) return solveArm(c, angles, o);
@@ -1817,14 +1773,14 @@ window.Attack = (() => {
   // direction along it (or turning, then held: the hook), the arm solved
   // for each pose (`strokeArm`); each style's paths, reference arms and
   // variants (STROKES), its lever (palm to point, metres, from the row) and
-  // how it aims and crouches.
+  // how it aims.
   const strokeDir = (pitch, yaw) => [S(yaw) * C(pitch), S(pitch), C(yaw) * C(pitch)];
   // the spear row's length ahead of the rear hand (metres)
   const spearLength = (weapon) => { const l = Number(weapon && (weapon.length_mm ?? weapon.blade_mm)); return l > 0 ? l / 1000 : SPEAR_LENGTH; };
   const STROKES = {
-    spear: { families: { thrust: SPEAR_PATHS }, refs: { thrust: SPEAR_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, crouch: 0.35, lowDraw: SPEAR_LOW_DRAW },
-    spear1: { families: { thrust: SPEAR1_PATHS }, refs: { thrust: SPEAR1_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, crouch: 0.35, lowDraw: SPEAR_LOW_DRAW },
-    dagger: { families: DAGGER_PATHS, refs: DAGGER_REF, variants: DAGGER_VARIANTS, fallback: "stab", lever: (w) => daggerLever(w), aim: 6, crouch: 0.35, ahead: DAGGER_AHEAD },
+    spear: { families: { thrust: SPEAR_PATHS }, refs: { thrust: SPEAR_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
+    spear1: { families: { thrust: SPEAR1_PATHS }, refs: { thrust: SPEAR1_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
+    dagger: { families: DAGGER_PATHS, refs: DAGGER_REF, variants: DAGGER_VARIANTS, fallback: "stab", lever: (w) => daggerLever(w), aim: 6, ahead: DAGGER_AHEAD },
   };
   // the dagger row's point ahead of the palm (metres): its grip and length
   function daggerLever(weapon) {
@@ -1895,24 +1851,21 @@ window.Attack = (() => {
   // The swing's path (its aim: the aimed height, less the variant's drop),
   // and the turn (degrees, + up) about its palm at `mid` that takes the
   // point there to that height at the same distance (beyond the lowest or
-  // highest path; up to the style's `aim` either way). Aimed low, the body
-  // crouches as a low slash does (the root lowered by `drop`, up to the
-  // style's `crouch`, the legs bent): the path is then the one for that
-  // much higher (not for a variant with a drop of its own: the plunge, in
-  // the air). Made once per swing and aim (kept on the swing, `strokeAim`):
+  // highest path; up to the style's `aim` either way). The path is solved
+  // for the aimed height itself: a low aim never moves the body. Made once
+  // per swing and aim (kept on the swing, `strokeAim`):
   // the same for every charge, so the weapon's axis does not move as the
   // draw deepens.
   function strokeAimOf(swing, lever) {
     const stroke = strokeOf(swing), v = strokeVariant(swing);
     const aimed = Math.max(SLASH_LOW, strokeAimed(swing, stroke) - v.drop), mid = strokeMid(swing), key = `${aimed}|${mid}|${lever}|${swing.variant}`;
     if (swing.strokeAim && swing.strokeAim.key === key) return swing.strokeAim;
-    const drop = v.drop > 0 ? 0 : stroke.crouch * smoothstep(clamp01((CROUCH_FROM - aimed) / (CROUCH_FROM - CROUCH_FULL))), height = aimed + drop;
     const fam = v.family || stroke.fallback;
-    const path = strokePath(stroke.families[fam], stroke.refs[fam], height, mid, lever), pv = pathPalm(path, mid), spot = pathPoint(path, mid, lever);
+    const path = strokePath(stroke.families[fam], stroke.refs[fam], aimed, mid, lever), pv = pathPalm(path, mid), spot = pathPoint(path, mid, lever);
     const dy = spot[1] - pv[1], dz = spot[2] - pv[2], r = Math.hypot(dy, dz);
-    const want = clamp(height - pv[1], -0.95 * r, 0.95 * r), most = v.aim ?? stroke.aim;
+    const want = clamp(aimed - pv[1], -0.95 * r, 0.95 * r), most = v.aim ?? stroke.aim;
     const turn = clamp((Math.atan2(want, Math.sqrt(r * r - want * want)) - Math.atan2(dy, dz)) / DEG, -most, most);
-    const aim = { key, path, pv, turn, drop, X: Ik.axisTurn(0, -turn * DEG), floor: (stroke.lowDraw || 0) * clamp01((path.low - LOW_FROM) / (1 - LOW_FROM - 0.1)) };
+    const aim = { key, path, pv, turn, X: Ik.axisTurn(0, -turn * DEG), floor: (stroke.lowDraw || 0) * clamp01((path.low - LOW_FROM) / (1 - LOW_FROM - 0.1)) };
     swing.strokeAim = aim;
     return aim;
   }
@@ -1934,7 +1887,7 @@ window.Attack = (() => {
     const swing = { style, kind, variant: variant || STROKES[style].fallback, aim: { pitch } }, lever = STROKES[style].lever(weapon), aim = strokeAimOf(swing, lever);
     const s = (strokeStart(swing, charge) + 1) / 2, p = pathPoint(aim.path, s, lever), pv = aim.pv; // (the aim known: its floor)
     const r = Ik.apply(aim.X, [p[0] - pv[0], p[1] - pv[1], p[2] - pv[2]]);
-    return [r[0] + pv[0], r[1] + pv[1] - aim.drop, r[2] + pv[2]];
+    return [r[0] + pv[0], r[1] + pv[1], r[2] + pv[2]];
   }
   const spearSpot = (weapon, kind, charge, variant = "thrust", pitch) => strokeSpot("spear", weapon, kind, charge, variant, pitch);
   // The right arm's joints (into q, degrees: shoulder 3, elbow, wrist 2)
@@ -2037,9 +1990,8 @@ window.Attack = (() => {
   // the windup eases (in the joints) from the guard to its start, the waist
   // from motion's to the path's; held, the draw deepens with the charge;
   // the active stage drives on to full extension at an even pace; the
-  // recovery eases back to the guard. Aimed low, crouched by the same
-  // weight (the root down, never up; at a run only a shallow dip, as a low
-  // slash's).
+  // recovery eases back to the guard. The legs and the root's lift are
+  // motion's, however low the aim.
   const SG = new Array(6);
   function strokePose(rig, angles, swing, t, weapon, kind) {
     const c = cache(rig), tw = angles.torso;
@@ -2062,10 +2014,6 @@ window.Attack = (() => {
       const target = strokeTarget(c, swing, s, lever, tw[2]);
       tw[0] = lerp(tw[0], target.w[0], ease);
       tw[1] = lerp(tw[1], target.w[1], ease);
-      const drop = strokeAimOf(swing, lever).drop, lift = angles.lift || 0;
-      const run = smoothstep(clamp01(((angles.speed || 0) - CROUCH_RUN[0]) / (CROUCH_RUN[1] - CROUCH_RUN[0])));
-      const d = drop * lerp(1, CROUCH_DIP, run);
-      if (d > 0 && ease > 0) window.Motion.crouch(rig, angles, lift + (Math.min(lift, -d) - lift) * ease);
       const q = strokeQ(c, lever, target);
       putArm(angles, ARM, ease < 1 ? mixQ(guard, q, ease, SG) : q);
     }

@@ -142,21 +142,18 @@ test("a_stopped_swing_freezes", () => {
 });
 
 test("apply_only_touches_the_right_arm_and_waist", () => {
-  // apply writes the right arm and fingers and the waist's twist and lean;
-  // a slash aimed low (it crouches) also the legs (hips, knees, ankles) and
-  // the root's lift. Nothing else, ever.
-  const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
+  // apply writes the right arm and fingers and the waist's twist and lean.
+  // Nothing else, ever: not the legs, not the root's lift, however low the
+  // aim (a low aim no longer dips the body).
   for (const kind of KINDS) for (const variant of [...VARIANTS, null]) for (const pitch of [0, 0.4, -0.6]) {
     const base = Motion.angles(rig, walking);
     const swing = variant && swingOf(kind, variant, pitch);
-    const crouches = pitch < 0 && SLASHES.includes(variant);
     for (const dt of [0, 100, 300, 500, 2000]) {
       const a = Attack.apply(rig, copy(base), swing, 1000 + dt);
       const done = !swing || Attack.phase(swing, 1000 + dt).stage === "done";
-      if (!crouches || done || dt === 0) assert.equal(a.lift, base.lift, `${kind} ${variant} ${pitch} lift at ${dt}`);
+      assert.equal(a.lift, base.lift, `${kind} ${variant} ${pitch} lift at ${dt}`);
       for (const key in rig.joints) {
         if (ARM_JOINTS.includes(key)) continue;
-        if (crouches && LEGS.includes(key)) continue;
         if (key === "torso") {
           assert.equal(a.torso[2], base.torso[2], "the waist does not bend sideways");
           if (done) assert.deepEqual(Array.from(a.torso), Array.from(base.torso), `${kind} ${variant}: no swing, the waist is motion's`);
@@ -164,7 +161,6 @@ test("apply_only_touches_the_right_arm_and_waist", () => {
         }
         assert.deepEqual(Array.from(a[key]), Array.from(base[key]), `${kind} ${variant} ${key} at ${dt}`);
       }
-      if (crouches && done) for (const key of LEGS) assert.deepEqual(Array.from(a[key]), Array.from(base[key]), `${kind} ${variant}: no swing, the legs are motion's`);
     }
   }
   // through the active stage the waist's twist and lean are the swing's own,
@@ -325,14 +321,18 @@ function passes(kind, variant, pitch, spot, n = 100) {
 
 test("slashes_follow_the_pitch", () => {
   // every slash cuts where the player looks: the blade passes the aimed spot
-  // (looking from well down, the spot near the shins, to well up), around
-  // the middle of the active stage
+  // (looking from a little down, -0.2, to well up), around the middle of
+  // the active stage. Further down (-0.4, -0.6: the spot 0.67 m and 0.27 m
+  // up) it is below what a standing slash reaches by the arm and the blade
+  // (a low aim no longer dips the body; to reach lower, crouch): those
+  // passes are only reported.
   const report = [];
   for (const kind of KINDS) for (const variant of SLASHES) {
     const figures = [];
     for (const pitch of [-0.6, -0.4, -0.2, 0, 0.2, 0.4]) {
       const spot = spotOf(pitch), { near, at } = passes(kind, variant, pitch, spot);
       figures.push(`${near.toFixed(3)}@${at.toFixed(2)}`);
+      if (pitch < -0.2) continue;
       assert.ok(near <= 0.13, `${kind} ${variant} pitch ${pitch}: the blade passes ${near.toFixed(3)} m from the spot ${spot[1].toFixed(2)} m up`);
       assert.ok(Math.abs(at - 0.5) <= 0.25, `${kind} ${variant} pitch ${pitch}: it passes the spot at ${at.toFixed(2)} of the stage`);
     }
@@ -345,96 +345,49 @@ test("slashes_follow_the_pitch", () => {
   }
 });
 
-test("low_slashes_crouch_to_reach_the_legs", () => {
-  // aimed down at the shins, a slash crouches into it (the root lowered,
-  // hips and knees bent, feet where they were, the waist leaning in): the
-  // blade reaches below 0.5 m, where it passes the aimed spot
+const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
+// Whether a swing, over its whole length in 10 ms steps from the angles of
+// the movement state `state`, leaves the root's lift and every leg joint as
+// motion made them (the first difference, or null).
+function dipOf(swing, state, weapon, hand, grip) {
+  const base = Motion.angles(rig, state);
+  for (let t = swing.t0 - 10; t <= swing.t0 + length(swing) + 10; t += 10) {
+    const a = Attack.apply(rig, copy(base), swing, t, weapon, hand, grip);
+    if (a.lift !== base.lift) return `lift ${a.lift} (motion's ${base.lift}) at ${t - swing.t0} ms`;
+    for (const key of LEGS) if (Array.from(a[key]).some((v, k) => v !== base[key][k])) return `${key} at ${t - swing.t0} ms`;
+  }
+  return null;
+}
+
+test("a_low_aim_does_not_dip_the_body", () => {
+  // aimed down at the shins, a slash reaches low by the arm and the blade
+  // alone: the root's lift and every leg joint stay motion's, standing,
+  // walking and dashing, through the whole swing
   const heights = [];
   for (const kind of KINDS) for (const variant of SLASHES) {
+    for (const state of [standing, walking, ...boosting]) {
+      const swing = swingOf(kind, variant, -0.6, 1000), dip = dipOf(swing, state);
+      assert.equal(dip, null, `${kind} ${variant} at pitch -0.6, ${JSON.stringify(state)}: ${dip}`);
+    }
     const swing = swingOf(kind, variant, -0.6), { at } = passes(kind, variant, -0.6, spotOf(-0.6));
-    const low = tipAt(swing, swing.t0 + swing.windup + at * swing.active).up;
-    heights.push(`${kind} ${variant} ${low.toFixed(2)}`);
-    assert.ok(low <= 0.5, `${kind} ${variant} at pitch -0.6: the tip at ${low.toFixed(2)} m`);
-    assert.ok(Attack.apply(rig, Motion.angles(rig, standing), swing, midStrike(swing)).lift < -0.2, `${kind} ${variant}: no crouch`);
+    heights.push(`${kind} ${variant} ${tipAt(swing, swing.t0 + swing.windup + at * swing.active).up.toFixed(2)}`);
   }
-  console.log(`# tip height passing the aimed spot at pitch -0.6 (m): ${heights.join(", ")}`);
-  // through a low sweep, standing and walking: the legs and the root move
-  // continuously, the soles stay on (never under) the floor, and a foot
-  // standing still stays where it is
-  const fixed = { pos: [0, 0, 0], yaw: 0 }, bones = new Float32Array(16 * rig.bones.length);
-  const FOOT = ["left-foot", "right-foot"].map((id) => rig.parts.findIndex((p) => p.id === id));
-  const SOLE = Rig.rest(rig)[3 * FOOT[0] + 1];
-  const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
-  let lowest = Infinity, worstLeg = 0, worstLift = 0, worstFoot = 0;
-  for (const speed of [0, 2]) for (const kind of KINDS) {
-    const swing = swingOf(kind, "slash", -0.6, 30), next = walkStates(speed), a = Rig.zero(rig);
-    let prev = null, first = null;
-    for (let t = 0; t <= 30 + length(swing) + 30; t++) {
-      Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, next(), a), swing, t));
-      const m = Rig.matrices(rig, fixed, a, bones);
-      const soles = FOOT.flatMap((f) => [-0.07, 0.17].map((z) => {
-        const o = 16 * f;
-        return [0, 1, 2].map((r) => m[o + r] * 0 + m[o + 4 + r] * -SOLE + m[o + 8 + r] * z + m[o + 12 + r]);
-      }));
-      lowest = Math.min(lowest, ...soles.map((p) => p[1]));
-      if (speed === 0) {
-        // standing, each foot's toe tip stays put (the heel may rise)
-        if (!first) first = soles;
-        worstFoot = Math.max(worstFoot, dist(soles[1], first[1]), dist(soles[3], first[3]));
-      }
-      const legs = LEGS.flatMap((k) => Array.from(a[k]));
-      if (prev) {
-        worstLeg = Math.max(worstLeg, ...legs.map((v, k) => Math.abs(v - prev.legs[k])));
-        worstLift = Math.max(worstLift, Math.abs(a.lift - prev.lift));
-      }
-      prev = { legs, lift: a.lift };
+  console.log(`# tip height passing nearest the aimed spot at pitch -0.6, standing, no dip (m): ${heights.join(", ")}`);
+});
+
+test("thrusts_aimed_low_do_not_dip", () => {
+  // the spear (two hands and one) and the dagger, every variant, light and
+  // heavy, aimed low: the root's lift and the legs stay motion's
+  const SPEAR_1H = AIM_ROW(1200, 1200, 1, [AIM_ZONE(0, 900, "blunt", 15, 20), AIM_ZONE(900, 1200, "piercing", 6, 4, { pointed: true })]);
+  const styles = [["spear", AIM_ROWS.spear, undefined], ["spear1", SPEAR_1H, 1], ["dagger", AIM_ROWS.dagger, undefined]];
+  for (const [st, row, grip] of styles) {
+    const variants = st === "dagger" ? ["stab", "lunge", "draw-stab", "hook-stab-right", "hook-stab-left", "plunge"] : ["thrust", "lunge", "jab-left", "jab-right", "draw-thrust", "plunge"];
+    for (const kind of KINDS) for (const variant of variants) for (const pitch of [-0.4, -0.8]) for (const state of [standing, walking]) {
+      const swing = Attack.wield(Attack.start(AIM_DEF, kind, variant, 1000, { pitch }), row, grip ? { grip } : undefined);
+      assert.equal(swing.style, st, `${st} ${variant}`);
+      const dip = dipOf(swing, state, row, "right", grip);
+      assert.equal(dip, null, `${st} ${kind} ${variant} at pitch ${pitch}, ${state === standing ? "standing" : "walking"}: ${dip}`);
     }
-  }
-  console.log(`# low slash: lowest sole ${(lowest * 1000).toFixed(1)} mm, standing toe drift ${(worstFoot * 1000).toFixed(1)} mm, largest 1 ms step: leg ${worstLeg.toFixed(2)}°, root ${(worstLift * 1000).toFixed(2)} mm`);
-  assert.ok(lowest >= -0.01, `a sole at ${lowest}`);
-  assert.ok(worstFoot < 0.005, `a standing foot moves ${worstFoot}`);
-  assert.ok(worstLeg <= 12 && worstLift <= 0.01, `legs ${worstLeg}°, root ${worstLift} m in 1 ms`);
-  // at a run the crouch is a shallow dip: the legs stay inside their
-  // limits without Motion.crouch's clamp binding (it changes nothing), and
-  // no leg joint turns more than 8° in 1 ms (swings begun at three points
-  // of a stride)
-  const crouch = Motion.crouch, figures = [];
-  for (const speed of [0, 2, 5, 8]) {
-    let bind = 0, leg = 0, where = "";
-    Motion.crouch = (r, a, lift) => {
-      const free = copy(a);
-      crouch(r, free, lift, true);
-      crouch(r, a, lift);
-      for (const k of LEGS) a[k].forEach((v, i) => { bind = Math.max(bind, Math.abs(v - free[k][i])); });
-      return a;
-    };
-    const heights = [];
-    try {
-      const offsets = speed > 0 ? [0, 1, 2].map((i) => Math.round((1000 * Motion.cycle(speed) * i) / 3 / speed)) : [0];
-      for (const kind of KINDS) for (const variant of SLASHES) for (const offset of offsets) {
-        const swing = swingOf(kind, variant, -0.6, 30 + offset), next = walkStates(speed), a = Rig.zero(rig);
-        let prev = null;
-        for (let t = 0; t <= swing.t0 + length(swing) + 30; t++) {
-          Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, next(), a), swing, t));
-          const legs = LEGS.flatMap((k) => Array.from(a[k]));
-          if (prev) legs.forEach((v, k) => {
-            const d = Math.abs(v - prev[k]);
-            if (d > leg) { leg = d; where = `${kind} ${variant} ${LEGS[Math.floor(k / 3)]} at ${t - swing.t0} ms`; }
-          });
-          prev = legs;
-          if (t === Math.round(midStrike(swing))) heights.push(Attack.blade(rig, Rig.matrices(rig, fixed, a, bones), SWORD).tip[1]);
-        }
-      }
-    } finally {
-      Motion.crouch = crouch;
-    }
-    figures.push({ speed, bind, leg, where, text: `${speed} m/s: clamp moves ${bind.toFixed(2)}°, 1 ms leg step ${leg.toFixed(2)}° (${where}), mid-slash tip ${Math.min(...heights).toFixed(2)}-${Math.max(...heights).toFixed(2)} m` });
-  }
-  console.log(`# low slash (pitch -0.6) by speed: ${figures.map((f) => f.text).join("; ")}`);
-  for (const { speed, bind, leg, where } of figures) {
-    if (speed < 5) continue;
-    assert.ok(bind < 1e-6, `${speed} m/s: the crouch's clamp moves a leg ${bind.toFixed(2)}°`);
-    assert.ok(leg < 8, `${speed} m/s: a leg turns ${leg.toFixed(2)}° in 1 ms (${where})`);
   }
 });
 

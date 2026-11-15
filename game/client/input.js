@@ -25,24 +25,30 @@
 // Attacks and resets are one-shot requests, kept until taken (`takeAttack`,
 // `takeReset`). An attack's button is also held until it is released
 // (`attackHeld`): holding it charges the attack. R asks for a reset, locked
-// or not. F and G also ask for a light and a heavy attack, locked or not,
-// and hold and release exactly as the buttons do: testing aids for
-// browsers (such as automated ones) that cannot lock the pointer. `[` and
+// or not. X and G also ask for a light and a heavy attack, locked or not,
+// and hold and release exactly as the buttons do: X is the light attack
+// for browsers (such as automated ones) that cannot lock the pointer, G the
+// heavy one. F, C and B are held keys, locked or not, tracked while down:
+// F the block (`blockHeld`), C the crouch (`crouchHeld`), B the clone's
+// test guard (`cloneGuardHeld`); none asks for an attack. `[` and
 // `]`, another testing aid, ask for the player's own left or right eye to
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
 // "left" or "right". K and L, testing aids too, ask the clone to swing at
 // the player once, light or heavy (what it holds, else its fist), and H for
-// its weapon's blow at the hand (`takeTest`: "light", "heavy" or "hand"). None of these counts with
-// Ctrl, Meta or Alt held (the browser's find, reload and the like) or with
-// the panel open. Losing
-// focus or the pointer lock, or opening the panel, lets go of everything
-// and asks for the held attack to be cancelled (`takeCancel`).
+// its weapon's blow at the hand (`takeTest`: "light", "heavy" or "hand").
+// None of these (F, C and B included) counts with Ctrl, Meta or Alt held
+// (the browser's find, copy, reload and the like) or with the panel open.
+// Losing focus or the pointer lock, or opening the panel, lets go of
+// everything (the block, the crouch and the clone's guard too) and asks for
+// the held attack to be cancelled (`takeCancel`).
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
   const SENSITIVITY = 2.2; // milliradians per pixel
   const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
-  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack; Shift: run)
+  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack; Shift: run; F: block; C: crouch; B: the clone's test guard)
+  // the held keys taken only plainly and with the panel closed
+  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB"]);
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
@@ -50,7 +56,7 @@ window.Input = (() => {
     attack: null, reset: false, eye: null, test: null, grip: false, mode: false,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
-  const ATTACK_KEYS = { KeyF: "light", KeyG: "heavy" };
+  const ATTACK_KEYS = { KeyX: "light", KeyG: "heavy" };
   const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
   const EYE_KEYS = { BracketLeft: "left", BracketRight: "right" };
   const TEST_KEYS = { KeyK: "light", KeyL: "heavy", KeyH: "hand" };
@@ -94,6 +100,8 @@ window.Input = (() => {
       if (i.panel) releaseAll(i);
     } else if (code === "KeyE" && modified) {
       // (Ctrl/Meta/Alt+E: the browser's, not a swap)
+    } else if (GAME_HELD.has(code)) {
+      if (!i.panel && !modified) i.held.add(code);
     } else if (MOVE_KEYS.has(code) || HELD_KEYS.has(code)) {
       i.held.add(code);
       if (MOVE_KEYS.has(code) && tapDown(i.taps, code, t)) i.boost = code;
@@ -124,6 +132,12 @@ window.Input = (() => {
     for (const d of i.down) if ((ATTACK_KEYS[d] || ATTACK_BUTTONS[d.slice(5)]) === kind) return true;
     return false;
   }
+
+  // Whether F (the block), C (the crouch) or B (the clone's test guard) is
+  // held down.
+  const blockHeld = (i) => i.held.has("KeyF");
+  const crouchHeld = (i) => i.held.has("KeyC");
+  const cloneGuardHeld = (i) => i.held.has("KeyB");
 
   // Whether the held attack was cancelled since the last call.
   function takeCancel(i) {
@@ -255,5 +269,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, takeAttack, takeReset, takeEye, takeTest, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeReset, takeEye, takeTest, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

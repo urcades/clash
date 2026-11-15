@@ -344,7 +344,10 @@ test("a_mace_low_sweep_the_server_would_miss_neither_triggers_nor_glows", () => 
   const serverMeetsPath = (samples) => instants(samples, VOXEL_MM / 2).some(({ a, b }) => within(a, b, 120).some((i) => serverMeets(mace, a, b, centres[i], frames[i]) >= 0));
   const oldMeetsPath = (samples) => instants(samples, VOXEL_MM / 2).some(({ a, b }) => within(a, b, 120).some((i) => oldSphereMeets(mace, a, b, centres[i])));
   let phantoms = 0, fired = 0;
-  for (const [variant, pitch] of [["sweep", -0.5], ["backhand", -0.5], ["sweep", -0.1], ["sweep", 0], ["backhand", 0], ["slash", -0.4]]) {
+  // (the low sweeps pass just by the clone's shins: with no low-aim dip
+  // that band is at about -0.11..-0.14 for the sweep and -0.13..-0.16 for
+  // the backhand; it was at -0.5 while a low aim dipped the body)
+  for (const [variant, pitch] of [["sweep", -0.13], ["backhand", -0.14], ["sweep", -0.1], ["sweep", 0], ["backhand", 0], ["slash", -0.4]]) {
     const swing = Attack.wield(Attack.start(def, "light", variant, 0, { pitch }), mace);
     const samples = Attack.path(rig, root, base, mace, swing, 0, 16);
     // the trigger, frame by frame (60 Hz), as cutFrame runs it
