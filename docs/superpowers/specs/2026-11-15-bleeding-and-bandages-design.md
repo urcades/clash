@@ -217,7 +217,7 @@ thousandths of full):
 
 ## 6. Wrapping a wound
 
-- **(call)** Hold `Z`. The body takes a roll from the belt and wraps the
+- **(call)** Hold the wrap key (section 14). The body takes a roll from the belt and wraps the
   **worst open wound it can reach**: highest bleed level, then largest.
   **(call)** A wound can be reached by any working hand except a hand on
   the same arm as the wound: with one hand left you cannot wrap that arm.
@@ -229,13 +229,13 @@ thousandths of full):
 - **(call)** While wrapping: no attack, no block, no run, dash or jump;
   walking at `bandage.walk_pm` 400 of normal. Pressing attack or block
   abandons the wrap.
-- **(call)** Letting go of `Z` early wastes nothing: the roll is used only
+- **(call)** Letting go of the key early wastes nothing: the roll is used only
   when the wrap completes. Any blow that lands on the wrapping body (it
   bruises, crushes or removes anything, or is stopped by its weapon)
   interrupts the wrap the same way.
 - **(owner)** On completing, the wound's bleed level falls by one step: a
   seep is closed; a grave wound becomes a seep; a neck slice becomes a
-  grave wound (30 s to 1 min). Holding `Z` again wraps the worst wound
+  grave wound (30 s to 1 min). Holding it again wraps the worst wound
   again, which may be the same one. A stump takes two rolls to close, a
   neck three.
 - **(call)** An inner wound is wrapped the same way (a tight binding).
@@ -405,7 +405,7 @@ Consequences of the pick
 - Three rolls hang on each fighter's hips. A mace across the hip knocks one
   to the floor; a sword across it ruins one; a roll on the floor can be
   picked up.
-- Holding `Z` wraps the worst wound in a few seconds, with a band left on
+- Holding the wrap key wraps the worst wound in a few seconds, with a band left on
   the body; it cannot be done while attacking or blocking; a blow
   interrupts it; one hand is slower than two; no hand cannot.
 - A wrapped stump still seeps and a second roll closes it; a cut through a
@@ -423,8 +423,11 @@ file:line). Its corrections are folded in above. The calls made on it
 **(call)**:
 
 - **The key.** `B` is the clone's test guard since 3B-2, `T` is wanted by 3C
-  (the clone's test dash) and `X` by 3D (the heavy modifier). Wrapping is on
-  `Z`.
+  (the clone's test dash), and 3D wants `X` (the heavy modifier) and `Z`
+  (the left hand, for browsers that cannot lock the pointer). The wrap key
+  is therefore fixed when the bandages build is planned, from what is free
+  then; a number key under the left hand is the first candidate (the rack
+  replaced the number keys the first design gave to weapons).
 - **Waking** from a blood-loss faint was unreachable by this design's own
   rules and is dropped (section 4).
 - **Crushed organs** bleed as crushed muscle does (section 3).
