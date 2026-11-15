@@ -12,7 +12,10 @@
 //
 // Over a downed foe it goes by the middle of the body (`other.centre`),
 // stands nearer and aims into the body (DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN
-// below).
+// below), but never so near that its hull comes within Mortal.HEAD_MARGIN
+// (+ HEAD_SLACK) of the downed head (`other.head`): main.js pushes a downed
+// body back until its head clears the clone by that margin, and a goal
+// inside it would push the body and follow it across the arena.
 //
 // Yaw is Clone.step's: the yaw toward a body is atan2(self.x − other.x,
 // self.z − other.z). A fighting clone stands off at 0.85 of its reach (never
@@ -35,6 +38,9 @@ window.Mind = (() => {
   // the swinging hand's side, so the slash's low end (which comes down on
   // the other side) falls on the body rather than beside it.
   const DOWN_STAND_OFF = 0.8, DOWN_AIM = 0.5, DOWN_TURN = 0.45;
+  // metres beyond the head push's radius the downed stand-off keeps (the
+  // clone walks to about its goal, not exactly onto it)
+  const HEAD_SLACK = 0.1;
   const SLASHING = new Set(["blade", "blade2"]);
   const NOTHING = () => ({ goal: null, face: null, attack: null, take: null, crouch: false });
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
@@ -62,8 +68,9 @@ window.Mind = (() => {
     const dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dist = Math.hypot(dx, dz);
     const turn = downed && SLASHING.has(me.style) ? (me.hand === "left" ? DOWN_TURN : -DOWN_TURN) : 0;
     const face = dist > 1e-9 ? wrap(Math.atan2(dx, dz) + turn) : me.yaw;
-    const off = Math.max((downed ? DOWN_STAND_OFF : 1) * STAND_OFF * me.reach, me.radius + you.radius);
+    let off = Math.max((downed ? DOWN_STAND_OFF : 1) * STAND_OFF * me.reach, me.radius + you.radius);
     const ux = dist > 1e-9 ? dx / dist : Math.sin(me.yaw), uz = dist > 1e-9 ? dz / dist : Math.cos(me.yaw);
+    if (downed && Array.isArray(you.head)) off = Math.max(off, headClearOff(at, [ux, uz], you.head, me.radius + window.Mortal.HEAD_MARGIN + HEAD_SLACK));
     const goal = [at[0] + ux * off, at[2] + uz * off];
     const out = { goal, face, attack: null, take: null, crouch: false };
     if (!you.alive || !you.awake) return out;
@@ -94,6 +101,15 @@ window.Mind = (() => {
     return out;
   }
 
+  // The least distance along `u` ([x, z], unit) from `at` that keeps a
+  // point `radius` (metres) from the head `head` (world [x, y, z]): 0 when
+  // nowhere on that line comes within it.
+  function headClearOff(at, u, head, radius) {
+    const hx = head[0] - at[0], hz = head[2] - at[2];
+    const along = hx * u[0] + hz * u[1], disc = along * along - (hx * hx + hz * hz) + radius * radius;
+    return disc > 0 ? along + Math.sqrt(disc) : 0;
+  }
+
   // The world height the clone aims at: a standing foe's chest; a downed
   // one's DOWN_AIM of the way from its feet to its top, or its chest when
   // that is lower (into the body, not over it).
@@ -112,5 +128,5 @@ window.Mind = (() => {
   // swing, so it does not strike the moment it starts.
   const rested = (now, knobs, rng) => swung(create(), now, knobs, rng);
 
-  return { create, decide, swung, rested, aimAt, STAND_OFF, ATTACK_SLACK, FACING, DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN };
+  return { create, decide, swung, rested, aimAt, headClearOff, HEAD_SLACK, STAND_OFF, ATTACK_SLACK, FACING, DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN };
 })();

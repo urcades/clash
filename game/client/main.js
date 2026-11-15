@@ -276,7 +276,7 @@
   const CAMERA_LIMIT = 11.8, CAMERA_FLOOR = 0.2;
   // metres beyond the clone's hull a downed player's head is kept, and how
   // fast (m/s) its body is eased back to keep it there
-  const HEAD_MARGIN = 0.15, HEAD_PUSH = 1.5;
+  const HEAD_MARGIN = Mortal.HEAD_MARGIN, HEAD_PUSH = 1.5; // (the margin is shared with the clone's mind)
   const EYE_ABOVE_HEAD = 0.08;
   const TURN_MAX = 2 * Math.PI, TURN_EASE = 6; // body turn: up to 360°/s, slowing as it closes in
   const AIR_RAMP = 6, BOOST_RAMP = 8; // per second, the pose's air and boost factors
@@ -1788,6 +1788,7 @@
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
+      head: playerHeadAt(null),
     };
     // (a weapon it can take up lies on the floor: not one still falling)
     const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null }));

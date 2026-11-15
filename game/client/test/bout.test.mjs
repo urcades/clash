@@ -1250,7 +1250,7 @@ function downedPlayer(which, pos, yaw, wounded = false) {
   for (let i = 0; i < rigid.count; i++) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], w[3 * i + k]); hi[k] = Math.max(hi[k], w[3 * i + k]); }
   const body = { id: PLAYER, rigid, placed: true, centre: [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), radius: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 + half * Math.sqrt(3), top: hi[1] + half };
   const torso = rig.parts.findIndex((p) => p.id === "torso"), neck = rig.parts.findIndex((p) => p.id === "neck");
-  return { body, chest: Bout.chestOf(bones, torso, neck), pos };
+  return { body, chest: Bout.chestOf(bones, torso, neck), pos, head: boneAt(bones, "head") };
 }
 // The fighting clone over that downed player, as its mind places and aims
 // it: walked from `from` to its goal, facing where it says; its light swing
@@ -1261,7 +1261,7 @@ function downedStrike(weapon, hands, which, yaw, offsets = [0, 4, 8, 12], wounde
   const knobs = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
   const p = downedPlayer(which, [0, 0, 0], yaw, wounded), holds = weapon ? holdsOf(CLONE, weapon, hands) : new Map();
   const held = Weapons.swingFor(REAL, holds, CLONE, "light");
-  const you = { pos: p.pos, posture: which, caps: null, radius: Move.BODY_RADIUS, chest: p.chest, top: p.body.top, centre: p.body.centre };
+  const you = { pos: p.pos, posture: which, caps: null, radius: Move.BODY_RADIUS, chest: p.chest, top: p.body.top, centre: p.body.centre, head: p.head };
   const f = Bout.fighter(CLONE, PLAYER);
   const seen = (pos, yawNow) => Bout.view(f, true, { pos, yaw: yawNow, posture: 0, caps: null, held, radius: Move.BODY_RADIUS }, you, [], rig);
   const walk = Mind.decide(Mind.create(), seen([0, 0, 3], 0), knobs, 0, () => 0.5);
@@ -1302,11 +1302,15 @@ test("a_crouched_clones_light_swing_passes_through_a_downed_body", () => {
         // (the sword on a lying body touches only near the end of its
         // slash, u 0.92-0.95, where the chord between two frames can pass
         // over the curve: at some frame phases it misses, as the game's own
-        // test would; at least half of them touch, and 14 of the 16 in all)
+        // test would; at least half of them touch, and 13 of the 16 in all
+        // since the clone keeps its hull clear of the downed head (the
+        // final review's Important 1; 14 before). The table then: sword
+        // kneeling 16, sitting 16, lying 13; mace 16, 16, 16; spear 12, 16,
+        // 0; dagger 12, 12 (16 before), 0)
         const touched = r.touches.filter((u) => u >= 0).length, need = which === Clone.DRAGGING ? 2 : 4;
         if (weapon === "broadsword") assert.ok(touched >= need, `sword ${NAMES[which]} facing ${yaw.toFixed(2)}: ${touched} of 4 frame phases touch, ${r.off.toFixed(2)} m from the body's middle (${r.touches.map((u) => u.toFixed(2))})`);
       }
-      if (weapon === "broadsword" && which === Clone.DRAGGING) assert.ok(hit >= 14, `sword lying: ${hit} of ${all}`);
+      if (weapon === "broadsword" && which === Clone.DRAGGING) assert.ok(hit >= 13, `sword lying: ${hit} of ${all}`);
       by.push(`${NAMES[which]} ${hit}/${all}`);
     }
     report.push(`${name}: ${by.join(", ")}`);
@@ -1342,6 +1346,71 @@ test("a_crouched_clones_light_swing_on_a_downed_body_with_whole_legs", () => {
     report.push(`${name}: ${by.join(", ")}`);
   }
   console.log(`# whole legs: ${report.join("; ")}`);
+});
+
+// The clone's stand-off over a downed player against main.js's head push
+// (final review, Important 1): the mind's goal keeps the clone's hull
+// clear of the downed head by Mortal.HEAD_MARGIN (+ Mind.HEAD_SLACK), so
+// the push never runs and the two never chase each other.
+const DOWNED = [[Clone.KNEELING, "kneeling"], [Clone.SITTING, "sitting"], [Clone.DRAGGING, "lying"]];
+const FACINGS = [Math.PI, Math.PI / 2, 0, -Math.PI / 2];
+const pushRadius = () => Move.BODY_RADIUS + Mortal.HEAD_MARGIN;
+// The mind's view of a downed player `p` (downedPlayer's, moved by `shift`
+// [x, z]) from a clone holding `weapon` at `at` facing `yaw`; `head`
+// false leaves the head out (the mind before the fix).
+function downedView(p, which, shift, weapon, hands, at, yaw, head = true) {
+  const holds = holdsOf(CLONE, weapon, hands), held = Weapons.swingFor(REAL, holds, CLONE, "light");
+  const mv = (q) => [q[0] + shift[0], q[1], q[2] + shift[1]];
+  const you = { pos: mv(p.pos), posture: which, caps: null, radius: Move.BODY_RADIUS, chest: p.chest, top: p.body.top, centre: mv(p.body.centre), head: head ? mv(p.head) : null };
+  return Bout.view(Bout.fighter(CLONE, PLAYER), true, { pos: at, yaw, posture: 0, caps: null, held, radius: Move.BODY_RADIUS }, you, [], rig);
+}
+const KNOBS_DOWN = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
+
+test("the_clones_stand_off_over_a_downed_player_clears_the_head_push", () => {
+  // every downed posture, turned four ways, the clone coming from four
+  // sides 3 m off, with each weapon: its goal is outside the push's radius
+  for (const [which, name] of DOWNED) for (const yaw of FACINGS) {
+    const p = downedPlayer(which, [0, 0, 0], yaw, true);
+    for (const [weapon, hands] of [["broadsword", ["right"]], ["mace", ["right"]], ["spear", ["right", "left"]], ["dagger", ["right"]]]) for (const from of FACINGS) {
+      const at = [3 * Math.sin(from), 0, 3 * Math.cos(from)];
+      const d = Mind.decide(Mind.create(), downedView(p, which, [0, 0], weapon, hands, at, 0), KNOBS_DOWN, 0, () => 0.5);
+      const clear = Math.hypot(d.goal[0] - p.head[0], d.goal[1] - p.head[2]);
+      assert.ok(clear >= pushRadius() + Mind.HEAD_SLACK - 1e-9, `${name} facing ${yaw.toFixed(2)}, ${weapon} from ${from.toFixed(2)}: the goal is ${clear.toFixed(3)} m from the head (push radius ${pushRadius().toFixed(2)})`);
+    }
+  }
+});
+
+// The mind and main.js's head push driven together for `seconds` of 60 Hz
+// frames with no key held: the clone walks to its goal (clone.walk_mm_s,
+// 1.6 m/s, straight), the downed body is eased back along its facing
+// while its head is inside the push's radius (Mortal.headClear, HEAD_PUSH
+// 1.5 m/s). How far the downed body moved (m).
+function downedDrift(which, yaw, from, seconds, head = true) {
+  const p = downedPlayer(which, [0, 0, 0], yaw, true), dt = 1 / 60, back = [Math.sin(yaw), Math.cos(yaw)];
+  const shift = [0, 0], clone = [3 * Math.sin(from), 0, 3 * Math.cos(from)];
+  for (let t = 0; t < seconds; t += dt) {
+    const d = Mind.decide(Mind.create(), downedView(p, which, shift, "broadsword", ["right"], clone, 0, head), KNOBS_DOWN, 0, () => 0.5);
+    const gx = d.goal[0] - clone[0], gz = d.goal[1] - clone[2], gl = Math.hypot(gx, gz), step = Math.min(gl, 1.6 * dt);
+    if (gl > 1e-9) { clone[0] += (gx / gl) * step; clone[2] += (gz / gl) * step; }
+    const hd = [p.head[0] + shift[0], p.head[2] + shift[1]];
+    const push = Math.min(Mortal.headClear(hd, [clone[0], clone[2]], back, pushRadius()), 1.5 * dt);
+    shift[0] += back[0] * push;
+    shift[1] += back[1] * push;
+  }
+  return Math.hypot(shift[0], shift[1]);
+}
+
+test("a_downed_player_is_not_pushed_by_the_clone_over_it", () => {
+  // 6 s of frames, every downed posture turned four ways, the clone coming
+  // from in front of the body and from its head's side: the body stays put
+  // (the mind before the fix, with no head in its view, pushed it: reported)
+  const before = [];
+  for (const [which, name] of DOWNED) for (const yaw of FACINGS) for (const from of [0, yaw]) {
+    const moved = downedDrift(which, yaw, from, 6);
+    assert.ok(moved < 0.005, `${name} facing ${yaw.toFixed(2)}, the clone from ${from.toFixed(2)}: pushed ${moved.toFixed(3)} m`);
+    before.push(downedDrift(which, yaw, from, 6, false));
+  }
+  console.log(`# without the head in the mind's view the downed body moved up to ${Math.max(...before).toFixed(2)} m in 6 s (${before.filter((m) => m > 0.05).length} of ${before.length} cases over 5 cm)`);
 });
 
 // --- the guard in play (3B-2 Task 5) ---

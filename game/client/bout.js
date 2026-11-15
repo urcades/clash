@@ -440,6 +440,7 @@ window.Bout = (() => {
         pos: you.pos, radius: you.radius, alive: st(you.caps) !== "dead", awake: st(you.caps) === "alive",
         down: (you.posture || 0) !== 0, chest, top: Number.isFinite(you.top) ? you.top : chest,
         centre: Array.isArray(you.centre) && you.centre.every(Number.isFinite) ? you.centre : null,
+        head: Array.isArray(you.head) && you.head.every(Number.isFinite) ? you.head : null,
       },
       items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" })),
     };

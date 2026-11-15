@@ -98,6 +98,12 @@ window.Mortal = (() => {
     return u * u * (3 - 2 * u);
   }
 
+  // A downed body's head is kept HEAD_MARGIN metres beyond the clone's hull
+  // (its blocker radius): main.js eases the body back until it is
+  // (headClear), and the clone's mind keeps its stand-off over a downed
+  // body outside that same radius (Mind.decide), so the two never push and
+  // follow each other across the arena.
+  const HEAD_MARGIN = 0.15;
   // How far (metres, 0 or more) a head at `head` ([x, z]) must move along
   // the unit direction `back` ([x, z]) to be `radius` from `centre`
   // ([x, z]): 0 when it already is.
@@ -148,5 +154,5 @@ window.Mortal = (() => {
   // A new item of the player's was dropped by a hand, not put down by a swap.
   const fromHand = (swapSentAt, now) => now - swapSentAt > SWAP_MS;
 
-  return { state, locks, dropsSwing, losesSwing, quietRefusal, died, flags, showCaps, up, eyeDown, eyeShare, headClear, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
+  return { state, locks, dropsSwing, losesSwing, quietRefusal, died, flags, showCaps, up, eyeDown, eyeShare, headClear, HEAD_MARGIN, cause, screen, moveInput, fromHand, SWAP_MS, TEST };
 })();
