@@ -58,7 +58,7 @@ test("costs_are_the_knobs", () => {
     "wind.dash": 180, "wind.light": 70, "wind.heavy": 140, "wind.charge": 100, "wind.jump": 60, "wind.hold_per_s": 40000, "wind.run_per_s": 35000,
     "wind.block": 160, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1000000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
     "wind.dash_floor_pm": 500, "wind.force_floor_pm": 600, "wind.windup_pm": 1400, "wind.guard_floor_pm": 600, "wind.raise_pm": 1400, "wind.jump_floor_pm": 600,
-    "wind.lung_gain": 35, "wind.lungs_floor_pm": 150, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
+    "wind.lung_gain": 25, "wind.lungs_floor_pm": 150, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
   };
   const back = {};
   for (const [key, value] of Object.entries(stored)) assert.equal(Wind.knob(back, key, value), true, key);
@@ -459,7 +459,7 @@ test("a_gasping_body_claims_zero", () => {
 
 test("capacity_follows_the_lungs_steeply", () => {
   const k = knobs();
-  for (const [lungs, want] of [[1000, 1000], [980, 300], [960, 150], [997, 895], [0, 150]]) {
+  for (const [lungs, want] of [[1000, 1000], [972, 300], [980, 500], [960, 150], [996, 900], [0, 150]]) {
     near(Wind.capacity(lungs, k), want, `lungs ${lungs}`, 1e-9);
   }
   // the knobs, and nonsense held
@@ -472,7 +472,7 @@ test("capacity_follows_the_lungs_steeply", () => {
 test("capacity_falling_takes_the_wind_with_it_and_does_not_gasp", () => {
   const k = knobs(), w = Wind.create();
   w.restUntil = 777;
-  Wind.setLungs(w, 980, k);
+  Wind.setLungs(w, 972, k);
   near(w.capacity, 300, "capacity");
   near(w.wind, 300, "the wind falls to it");
   assert.equal(w.restUntil, 777, "the wait untouched");
@@ -486,14 +486,14 @@ test("capacity_falling_takes_the_wind_with_it_and_does_not_gasp", () => {
   assert.equal(w.capacity, 1000);
   near(w.wind, 120, "refills by recovery, not at once");
   // recovery stops at the capacity
-  Wind.setLungs(w, 980, k);
+  Wind.setLungs(w, 972, k);
   frames(w, 1000, 10000, STILL, k);
   near(w.wind, 300, "full is the capacity");
 });
 
 test("recovery_is_scaled_by_capacity", () => {
   const k = knobs(), whole = Wind.create(), hurt = Wind.create();
-  Wind.setLungs(hurt, 990, k); // capacity 650
+  Wind.setLungs(hurt, 986, k); // capacity 650
   whole.wind = hurt.wind = 0;
   frames(whole, 0, 1000, STILL, k);
   frames(hurt, 0, 1000, STILL, k);

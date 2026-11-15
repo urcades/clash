@@ -19794,6 +19794,23 @@ mod apply_tests {
         assert_eq!(s.clash.unwrap().guard.unwrap().taken, 375);
     }
 
+    /// E3: the recorded fully charged spear thrust into the clone's left
+    /// lung leaves it a lung share whose capacity (Wind.capacity's rule,
+    /// restated in `capacity_of`) is 200 to 450 at every roll.
+    #[test]
+    fn a_deep_spear_wound_in_a_lung_leaves_a_capacity_near_300() {
+        for roll in ROLLS {
+            let (s, lungs) = wind_attack("spear-charged", 1000, roll);
+            let cap = capacity_of(lungs, &arena());
+            println!(
+                "roll {roll}: removed {}, lung share {lungs}, capacity {cap}",
+                s.removed + s.crushed
+            );
+            assert!(lungs < 1000, "roll {roll}: the thrust reaches the lung");
+            assert!((200..=450).contains(&cap), "roll {roll}: capacity {cap}");
+        }
+    }
+
     /// E4: the level sweep at the standing player's head height passes
     /// over the player posed mid-dash (the browser's contact test does not
     /// meet it, and the server, sent the line anyway, removes nothing);

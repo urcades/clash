@@ -241,7 +241,7 @@ pub const KNOBS: &[Knob] = &[
     // and at which it is ready again; whether the testing bars show (0 off,
     // 1000 on, as clone.evade); and the dash's drop (mm, as crouch.drop_mm)
     knob("wind.jump_floor_pm", 600, 0, 1000),
-    knob("wind.lung_gain", 35, 0, 200),
+    knob("wind.lung_gain", 25, 0, 200),
     knob("wind.lungs_floor_pm", 150, 0, 1000),
     knob("wind.clone_rest", 250, 0, 1000),
     knob("wind.clone_ready", 700, 0, 1000),
@@ -430,7 +430,7 @@ mod tests {
             ("wind.guard_floor_pm", 600, 0, 1000),
             ("wind.raise_pm", 1400, 1000, 3000),
             ("wind.jump_floor_pm", 600, 0, 1000),
-            ("wind.lung_gain", 35, 0, 200),
+            ("wind.lung_gain", 25, 0, 200),
             ("wind.lungs_floor_pm", 150, 0, 1000),
             ("wind.clone_rest", 250, 0, 1000),
             ("wind.clone_ready", 700, 0, 1000),

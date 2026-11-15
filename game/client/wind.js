@@ -76,7 +76,7 @@ window.Wind = (() => {
     hold_per_s: 40, run_per_s: 35, block: 160, regen_per_s: 160, guard_regen: 0.4,
     rest_ms: 1000, fresh: 500, gasp_ms: 1000,
     dash_floor: 0.5, force_floor: 0.6, windup: 1.4, guard_floor: 0.6, raise: 1.4, jump_floor: 0.6,
-    lung_gain: 35, lungs_floor: 0.15, clone_rest: 250, clone_ready: 700, show: false,
+    lung_gain: 25, lungs_floor: 0.15, clone_rest: 250, clone_ready: 700, show: false,
   });
   // How each knob's tuning value is read (the stored units of the stage's
   // rulings): wind amounts plain, per-second rates in thousandths a second,
