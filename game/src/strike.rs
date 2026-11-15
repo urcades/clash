@@ -17187,4 +17187,205 @@ mod apply_tests {
             );
         }
     }
+
+    // --- the guard against the owner's examples (stage 3B-2, Task 6) ---
+
+    /// The recorded line of entry `key` (`guard|level|blow|charge|aim`) in
+    /// `guard-lines.json` (`record-guard-lines.mjs`: the clone's strike
+    /// into the player's held guard as the browser builds it, both bodies
+    /// standing still), and whether the browser's contact test met the
+    /// guarding weapon first.
+    fn guard_line(key: &str) -> (Request, bool) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/guard-lines.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let entry = text
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
+            .unwrap_or_else(|| panic!("{key}"));
+        let from = entry.find("\"line\":\"").expect(key) + "\"line\":\"".len();
+        let line = &entry[from..from + entry[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+            panic!("{key}")
+        };
+        (*req, entry.contains("\"weapon_first\":true"))
+    }
+
+    /// Every key in `guard-lines.json`, in its order.
+    fn guard_keys() -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/guard-lines.json");
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let q: Vec<&str> = l.split('"').collect();
+                (q.len() >= 3 && q[1].contains('|')).then(|| q[1].to_string())
+            })
+            .collect()
+    }
+
+    /// The arena for a recorded guard line: the player holds the guard's
+    /// weapon (`guard`: sword, sword-2h, dagger, spear, gloves, mace) and,
+    /// with `up`, holds its guard raised long before (fully risen); the
+    /// clone holds the line's weapon in its right hand.
+    fn guard_arena(guard: &str, req: &Request, up: bool) -> Db<Arena> {
+        let db = arena();
+        match guard {
+            "sword" => {}
+            "sword-2h" => gripped(&db, PLAYER, 1, 2),
+            other => holding(&db, other),
+        }
+        match req.weapon.as_str() {
+            "broadsword" => {}
+            "mace" => clone_holding(&db, Some(3)),
+            other => panic!("{other}"),
+        }
+        if up {
+            raised(&db, PLAYER, UP);
+        }
+        db
+    }
+
+    /// What a recorded guard line comes to at roll `roll_pm`, the guard
+    /// raised (`up`) or not: the reply, the meeting's place along the
+    /// struck weapon (thousandths from its grip), and the arena after.
+    fn guard_blow(key: &str, up: bool, roll_pm: i32) -> (Struck, Option<i32>, Db<Arena>) {
+        let (req, _) = guard_line(key);
+        assert_eq!(req.speed_mm_s, 0, "{key}: recorded standing still");
+        let guard = key.split('|').next().unwrap();
+        let db = guard_arena(guard, &req, up);
+        let along = db
+            .write(|tx| {
+                let r = tx.read();
+                let weapon = r.weapons.get(&req.weapon)?.unwrap();
+                let posed: Vec<(BodyId, Pose)> = req
+                    .targets
+                    .iter()
+                    .filter_map(|t| match &t.at {
+                        Placement::Posed(p) => Some((t.body, p.clamped())),
+                        Placement::Rigid(_) => None,
+                    })
+                    .collect();
+                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, _, _, m)| m.along_pm))
+            })
+            .unwrap();
+        let s = apply(&db, &req, T0, roll_pm).unwrap_or_else(|e| panic!("{key}: {e}"));
+        (s, along, db)
+    }
+
+    /// A calibration aid, not a check: every recorded guard line at rolls
+    /// 850, 1000 and 1150 with the knobs `GUARD_SET` names (`key=value,...`
+    /// set on each arena): the clash's outcome, where it met the guard,
+    /// what was left, the push and any opening, and what it carved against
+    /// what it carves with the guard down (`cargo test -p duel
+    /// measure_guard_lines -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn measure_guard_lines() {
+        let set = std::env::var("GUARD_SET").unwrap_or_default();
+        let only = std::env::var("GUARD_ONLY").unwrap_or_default();
+        for key in guard_keys() {
+            if !only.is_empty() && !key.contains(&only) {
+                continue;
+            }
+            let along = guard_blow(&key, true, 1000).1;
+            let mut cells = vec![along.map_or("along -".to_string(), |a| format!("along {a}"))];
+            for roll in [850, 1000, 1150] {
+                let (req, first) = guard_line(&key);
+                let guard = key.split('|').next().unwrap();
+                let db = guard_arena(guard, &req, true);
+                let down = guard_arena(guard, &req, false);
+                for kv in set.split(',').filter(|kv| !kv.is_empty()) {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    tuning::set(&db, k, v.parse().unwrap()).unwrap();
+                    tuning::set(&down, k, v.parse().unwrap()).unwrap();
+                }
+                let s = apply(&db, &req, T0, roll).unwrap();
+                let u = apply(&down, &req, T0, roll).unwrap();
+                let c = s.clash.map_or("-".to_string(), |c| {
+                    let g = c
+                        .guard
+                        .map_or(String::new(), |g| format!(" g{}/{}", g.push_mm, g.open_ms));
+                    format!(
+                        "{}{} @{}{}",
+                        c.outcome.letter(),
+                        if c.left_pm > 0 {
+                            format!("{}", c.left_pm)
+                        } else {
+                            String::new()
+                        },
+                        c.at_pm,
+                        g
+                    )
+                });
+                cells.push(format!(
+                    "{c} {}|{}{}",
+                    s.removed + s.crushed,
+                    u.removed + u.crushed,
+                    if first { " W" } else { "" }
+                ));
+            }
+            println!("{key}\t{}", cells.join("\t"));
+        }
+    }
+
+    /// The knobs `GUARD_SET` names (`key=value,...`), set on `db`.
+    fn guard_set(db: &Db<Arena>) {
+        let set = std::env::var("GUARD_SET").unwrap_or_default();
+        for kv in set.split(',').filter(|kv| !kv.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap();
+            tuning::set(db, k, v.parse().unwrap()).unwrap();
+        }
+    }
+
+    /// The line `key` struck again every `every_ms` on a guard raised once,
+    /// at `roll_pm`, `db` as given: each blow's reply (an `Err` once the
+    /// guard is down: the blow after it is not counted).
+    fn guard_repeat(
+        db: &Db<Arena>,
+        key: &str,
+        every_ms: u64,
+        blows: usize,
+        roll_pm: i32,
+    ) -> Vec<Struck> {
+        let (req, _) = guard_line(key);
+        (0..blows)
+            .map(|n| {
+                let at = T0 + every_ms * n as u64;
+                apply(db, &req, at, roll_pm).unwrap_or_else(|e| panic!("{key} blow {}: {e}", n + 1))
+            })
+            .collect()
+    }
+
+    /// A calibration aid: the line `GUARD_KEY` repeated every `GUARD_EVERY`
+    /// ms (2500) on the raised guard at each roll, `GUARD_SET` set: each
+    /// blow's outcome, push and opening.
+    #[test]
+    #[ignore]
+    fn measure_guard_repeat() {
+        let Ok(key) = std::env::var("GUARD_KEY") else {
+            return;
+        };
+        let every: u64 = std::env::var("GUARD_EVERY").map_or(2500, |v| v.parse().unwrap());
+        for roll in [850, 1000, 1150] {
+            let (req, _) = guard_line(&key);
+            let db = guard_arena(key.split('|').next().unwrap(), &req, true);
+            guard_set(&db);
+            let out: Vec<String> = guard_repeat(&db, &key, every, 8, roll)
+                .iter()
+                .map(|s| {
+                    s.clash.map_or("-".into(), |c| {
+                        format!(
+                            "{}{}",
+                            c.outcome.letter(),
+                            c.guard
+                                .map_or(String::new(), |g| format!(" {}/{}", g.push_mm, g.open_ms))
+                        )
+                    })
+                })
+                .collect();
+            println!("{key} roll {roll} every {every}: {}", out.join(", "));
+        }
+    }
 }
