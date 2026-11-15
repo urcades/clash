@@ -1075,7 +1075,7 @@ None of these is settled. Each waits for the owner.
 
 ## 25. Block and crouch (stage 3B-2, 2026-11-15)
 
-3B-2 is the second plan of the 3B design (`docs/superpowers/specs/2026-11-14-stage-3b-clash-block-parry-design.md`, sections 4, 6, 7, 8 and 11; the plan is `docs/superpowers/plans/2026-11-14-stage-3b2-block-and-crouch.md`). Holding `F` raises what you hold into a guard that follows your look. A blow that physically meets it goes through 3B-1's clash rule, pushes you back and loads the guard until it is knocked open. Holding `C` crouches. A low aim no longer dips the body. The light attack moved from `F` to `X`. There is no parry and no stronger blow on an opened body yet; those are 3B-3. The plan was built without the owner's approval, on the owner's "keep going" (its ruling R-D), so everything below that is a choice is the controller's, not the owner's, and is open.
+3B-2 is the second plan of the 3B design (`docs/superpowers/specs/2026-11-14-stage-3b-clash-block-parry-design.md`, sections 4, 6, 7, 8 and 11; the plan is `docs/superpowers/plans/2026-11-14-stage-3b2-block-and-crouch.md`). Holding `F` raises what you hold into a guard that follows your look. A blow that physically meets it goes through 3B-1's clash rule, pushes you back and loads the guard until it is knocked open. Holding `C` crouches. A low aim no longer dips the body. The light attack moved from `F` to `X`. There is no parry and no stronger blow on an opened body yet; those are 3B-3 (section 26). The plan was built without the owner's approval, on the owner's "keep going" (its ruling R-D), so everything below that is a choice is the controller's, not the owner's, and is open.
 
 ### What was built
 
@@ -1339,8 +1339,8 @@ None of these is settled.
 4. **"Gloves stop light blows" is shown only for a mace light.** A sword light was never seen meeting a glove the server agrees with.
 5. **The opening's length and what lands in it.**
    - At 1.05 s, after a sword heavy knocks a guard open a light pressed at once lands, but a heavy does not, and with the mace (slower recovery) nothing lands.
-   - Per weapon and grip openings are 3B-3's.
-   - The stronger blow on an opened body (× 1.5) is not built.
+   - Per weapon and grip openings are 3B-3's: built, see section 26 (the parry's opening; knocked open stays 1.05 s).
+   - The stronger blow on an opened body (× 1.5) is not built: built in 3B-3, see section 26 (it applies to a body knocked open too).
 6. **A guard held on the ground stops nothing.** The guard poses are laid out for a standing body, and a downed body poses the same standing guard. In the final reviewer's play, 0 of 35 of the clone's blows met a lying player's raised guard and all 35 wounded. The spec's call is that a downed body can block from the ground with what it holds. A ground guard is a later pose task.
 7. **The push's direction.** It is now straight back from the attacker (the owner's "pushed back slightly"), overruling the plan's call 9 (along the blow, which in play was mostly sideways). Is back, and this much (14 mm for a light, 70 to 100 mm for a heavy), right?
 8. **3B-1's four open decisions are unchanged and still open** (section 24): the carried sword in the way, swing against swing at the clone's distance, the thrust factor, and the two mace examples. The guard's weight now exists beside the thrust factor; it does not replace it (the plan's ruling R-C).
@@ -1393,3 +1393,157 @@ Each of these was tried as written in Task 6's play or the final fix wave's. Whe
 - **The clone's swinging arm** passes right in front of your eyes while you stand and block.
 - **A crouched low swing** takes the clone's hand or forearm, not its legs.
 - **Everything about motion,** the guard poses in third person included. The builders and the reviewer judged from logs and stills only, and the reviewer's third-person stills were too small to judge the poses.
+
+## 26. Parry (stage 3B-3, 2026-11-15)
+
+3B-3 is the third plan of the 3B design (`docs/superpowers/specs/2026-11-14-stage-3b-clash-block-parry-design.md`, section 5 and the parts of 2, 3, 4, 7, 8, 9, 10 and 11 about the timed block, the opened-up state and the deeper cut; the plan is `docs/superpowers/plans/2026-11-15-stage-3b3-parry.md`). A fresh press of `F` that raises the guard shortly before a blow physically meets it parries the blow: the blow stops there, the attacker is knocked back about a long step and "opened up" for a time its weapon and grip give, and any blow on an opened body (parried, or with its guard knocked open as in section 25) is resolved with half as much force again, so it cuts deeper. `B` tapped makes the clone parry in the same way. The plan was built without the owner's approval, on the owner's "keep going" (its ruling R-A), so everything below that is a choice is the controller's, not the owner's, and is open.
+
+### What was built
+
+- **Keys.** No new key.
+  - `F` pressed (not held from before) parries a blow that meets the guard soon after. Against the clone's light (`K`, or its own lights when fighting): press `F` as the clone's sword arm starts to come down, between about 30 and 150 ms after its swing starts (2 to 9 frames at 60 a second; the blow lands about 270 ms after the swing starts). Press too early (with the swing, or before it) and the guard has been up longer than the window by the time the blade arrives: it only blocks (a small push back). Press too late (from about 170 ms into the swing) and the guard has not yet risen into the blade's way: nothing meets it and the blow cuts you. Against a heavy held to half charge (`L`) the band is wider in time, about 730 to 910 ms after the press of `L`, because the blade comes down later.
+  - `B` tapped (a fresh press) makes the clone parry the same way, if you stand in front of it: tap it about 90 ms after you press `X`. Held from before your swing it only blocks.
+- **Only a pressed raise can parry.** The guard line gains a third value, `guard <body> 2`: "raised by a fresh press". The browser sends it for the first raise within 250 ms of the key going down (`Guard.PRESS_MS`); every other raise (the guard back after your own swing, a refused raise sent again, the lower-and-raise under a changed weapon, a reconnect) is `guard <body> 1`. The server marks the raise `fresh` only if the guard had been down for `parry.rest_ms` (300 ms) or was never raised. So holding `F` never parries, re-pressing it within 300 ms of letting go only blocks, and tapping it fast leaves the body unguarded most of the time.
+- **The window.** A fresh guard met by a blow no more than `parry.window_ms` (240 ms; the plan started at 150) after the press reached the server parries it. Both times are the server's: the press's arrival, and the meeting (the strike's arrival plus the meeting's share of the line's span). The meeting must be physical: `clash::meeting` on the pose the strike line carries, exactly as for a block. A blade that reaches flesh before the guard cuts that flesh as ever.
+- **What a parry does** (the server):
+  - the blow is stopped at the meeting, outcome `S`, whatever the clash sum would have said (a charged heavy that would beat a held guard is parried all the same);
+  - the parrying guard takes no load and no push, stays up, and is no longer fresh (one parry per press);
+  - the attacker gets its clash record as on any `S` (it recovers from the stopped swing), and its guard row is opened until the meeting plus its opening: its strikes are refused (`strike: clashed`, then `strike: opened`, both quiet in the browser) and its guard lines refused (`guard: body N is opened`); its weapon counts as carried.
+- **The opening's length** is worked out, not stored: the attacker's weapon's guard weight (section 25) × 1.365 ms per unit (`parry.open_pm`), × 0.7 in two hands (`parry.open_two_hands_pm`), held between 900 and 1900 ms (`parry.open_min_ms`, `parry.open_max_ms`). The owner asked for "like half a second" more after playing it; the figures before that are beside the new ones:
+
+  | weapon | one hand | two hands | before (one / two) |
+  |---|---|---|---|
+  | broadsword | 1460 ms | 1022 ms | 963 / 674 |
+  | mace | 1757 ms | 1230 ms | 1158 / 811 |
+  | morning star | 1862 ms | 1303 ms | 1200 (held at the old maximum) / 859 |
+  | spear | 1042 ms | 939 ms | 687 / 619 |
+  | dagger, gloves, bare fist | 900 ms (the minimum) | — | 600 |
+
+- **What the browser does** with a parry (the `clash` frame's ` p <back_mm> <open_ms>` tail): the attacker is knocked back 0.7 m (`parry.back_mm`) along the line from the parrier to it, over 0.4 s (`parry.back_ms`), quick at first, inside the walls; its weapon arm is thrown out wide to its weapon hand's side and a little back (`Guard.PARRIED_M` 0.8 m), easing out as the knocked-open arm does; for the opening it cannot attack or guard and moves at the crouch's pace. The parrier is not moved and its guard stays up.
+- **The deeper cut.** A strike any of whose posed targets is opened (parried, or with its guard knocked open by repeated heavies as in section 25) starts with its momentum × 1.5 (`parry.force_pm`), in the one place the starting momentum is worked out, so both the clash sum and the carving see it. It goes only by the server's clock. A body that is not opened is resolved exactly as before (at 1.5 nothing else changes; at the knob's 1.0 the old expression is used, not a multiply).
+- **The clone** parries only on `B`. Its own mind neither blocks nor parries (the spec leaves that to 3E). While it guards or is opened its mind does not attack.
+
+### Stored data and wire
+
+- **`guards` gains two fields:** `down_ms` (when the guard last went down: by a line, by its body's own strike, or by being knocked open; 0 never or unknown) and `fresh` (this raise was a rested press and has not parried). A new connection (`guard::lower_all`) clears `fresh` and leaves `down_ms`, so the first press after a reload may parry.
+- **Versions.** `FORMAT_VERSION` 38 → 39 (the stored arena is moved aside), `SCHEMA_VERSION` 13 (no derived view changed).
+- **Knobs.** 93 → 102: `parry.window_ms` 240 ms, `parry.rest_ms` 300 ms, `parry.open_pm` 1.365, `parry.open_two_hands_pm` 0.7, `parry.open_min_ms` 900 ms, `parry.open_max_ms` 1900 ms, `parry.force_pm` 1.5, `parry.back_mm` 700 mm, `parry.back_ms` 400 ms (the browser's).
+- **The guard line:** `guard <body> <0|1|2>`; `2` is accepted silently under the same rate and refusals as `1`.
+- **The `clash` frame on a parry:** `clash\n<a> <d> S <at_pm> 0 <dx> <dy> <dz> g 0 0 p <back_mm> <open_ms>`; the guard tail is kept, empty. From play: `clash\n2 1 S 0 0 -442 -526 -726 g 0 0 p 700 1460`. Without a parry the frame is byte for byte 3B-2's.
+
+### Calls made while planning (the plan's 1-15, in short; all the controller's)
+
+1. A parry is a fresh guard met inside `parry.window_ms` of its raise, at a meeting the blade reached; no weapon is excluded, and a guard the path does not meet is no parry.
+2. Only a pressed raise can parry (`guard <body> 2`, fresh only after `parry.rest_ms` down); a `1` is never fresh, and a second press on a raised guard does not refresh it.
+3. A parry's outcome is `S` by rule, not by the clash sum; the parrying guard takes no load and no push, stays up and loses `fresh`.
+4. The parried attacker is opened by 3B-2's own state (strikes and guard lines refused, weapon carried, slow in the browser).
+5. The opening's length per weapon and grip is worked out from the guard weight, not stored.
+6. Knocked open (`guard.open_ms`, 1050 ms) stays one knob.
+7. The deeper cut is the strike's starting momentum × `parry.force_pm`, for a body opened either way.
+8. The knock-back is the browser's, told in the `clash` frame's tail; the server moves no body.
+9. The opened-up pose is 3B-2's thrown arm, thrown wide (`Guard.PARRIED_M` 0.8 m).
+10. The parry frame keeps an empty guard tail and adds ` p <back_mm> <open_ms>`; without a parry the frame is 3B-2's byte for byte.
+11. `B` is a press for the clone as `F` is for the player; held, it guards at least 0.4 s.
+12. `FORMAT_VERSION` 39, `SCHEMA_VERSION` 13.
+13. A new connection does not stamp `down_ms`: the first press after a reload may parry.
+14. "Reachable by a person": against the clone's `K` on a one-handed sword guard, the presses that parry at least 4 times in 5 make a band at least 100 ms (6 frames) wide, and 30 presses scattered ± 50 ms about its middle parry at least 20 times; `parry.window_ms` buys it.
+15. Bare forearms cannot parry (no solid); a body on the ground parries as it blocks: not at all.
+
+### Calls made while building and calibrating
+
+- **A `guard <b> 1` on a raised fresh guard keeps it fresh** (Task 1; the controller's ruling): the window runs from the press either way.
+- **A press is spent when its raise is sent, and stays `2` within 250 ms of the key going down** (Task 2), so a line held back by the 125 ms pacing is still a press, and never one older than 250 ms.
+- **The window was widened from 150 to 240 ms** (Task 4, once, with its reason). At 150 ms, Task 3's play found the presses that parry 4 in 5 only about 50-70 ms wide: a press must come late enough to be inside the window, yet early enough that the guard has risen into the blade's way. The recorded rising guards show where the second limit lies: the clone's light at the chest meets the one-handed sword guard 6 frames (100 ms) into its rise but not 4 frames (67 ms) in. So the band is the window less about 100 ms; at 240 ms it measured 127 ms (below).
+- **Where the meeting falls on the sent path** (addendum to the Task 1 review): in the recorded lines almost every meeting is at the very start of the strike line's path (the latest 52 ms into it), and in play the clone's `K` met the guard at 0-2 per mille, `L` at 0-77. So judging the window to the meeting, not to the strike's arrival, costs nothing a press could have had; the rule stands.
+- **The opening was lengthened on the owner's word** (after the owner played 2e939d7): `parry.open_pm` 900 → 1365, `parry.open_min_ms` 600 → 900 ms, `parry.open_max_ms` 1200 → 1900 ms, so every opening is about 1.52 times as long and nothing but the lightest weapons is held at a limit. Knocked open (`guard.open_ms`) is unchanged.
+- **The examples are recorded as the browser builds them** (`game/client/tools/record-parry-lines.mjs`, pinned `game/client/test/fixtures/parry-lines.json`, checked current by `test/parry-lines.test.mjs`): the clone's sword light, sword heavy and mace heavy, uncharged and at 510 per mille, at the chest and the head, from its stand-off, into the middle and the high guard of the one-handed sword, two-handed sword, dagger, spear across, gloves and one-handed mace, the guard posed as it is 33, 67, 100 and 133 ms into its rise (2, 4, 6 and 8 frames): 576 lines. Each is replayed with the guard a rested press raised that long before the strike's arrival (`parry_lines_table` prints them all).
+
+### The owner's examples, at the knobs as built
+
+Rolls 850, 1000 and 1150 each. The rise is how long before the strike's arrival the press was.
+
+| Example | Lines, charge and rise | Figures | Holds |
+|---|---|---|---|
+| A well-timed block throws the blow aside (`owner_example_a_well_timed_block_throws_the_blow_aside`) | every sword and mace line on the middle one-handed sword guard that the server meets the guard in (uncharged and 510; rises 33-133 ms, all within the window) | `S` with ` p 700 1460` (sword) / ` p 700 1757` (mace); the blade stopped at the meeting; nothing cut where the browser met the weapon first (flesh before the meeting is cut as ever); the clone opened until the meeting + its opening. 10 line groups parried | yes |
+| A block raised too early is only a block (`a_block_raised_too_early_is_only_a_block`) | the 50 fully risen lines (133 ms) that meet a guard, the press 1 ms more than the window before the meeting | the same reply as 3B-2's guard raised a second before | yes |
+| A parry that is not in the way is no parry (`a_parry_that_is_not_in_the_way_is_no_parry`) | every line the server meets no weapon in (1264 replays: the early rises, the dagger's) | the same wound as with the guard down, the press still fresh, nobody opened; dagger lines parried: 12 of 288 (4 %) | yes |
+| The opening is longer for a heavy weapon in one hand (`the_opening_is_longer_for_a_heavy_weapon_in_one_hand`) | the clone's parried sword light, sword heavy and mace heavy, one hand and two | 1460 / 1022, 1460 / 1022, 1757 / 1230 ms | yes, inside 0.9-1.9 s (the spec's 0.6-1.2 s before the owner lengthened it) |
+| A blow on an opened body cuts deeper (`owner_example_a_blow_on_an_opened_body_cuts_deeper`) | the player's 14 recorded strike lines on the standing clone, opened and not | wherever the plain blow removes and crushes 10 or more, the opened one does at least 1.2 times as much (sword light 9-11 → 12-18; sword heavy 54-72 → 75-100; dagger 12 → 15-26) | yes |
+| 3B-1's four and 3B-2's seven examples | | untouched, green | yes |
+
+### What play showed
+
+In the browser at 60 frames a second (62.5 measured) on the real clock, through a real socket, by the Task 4 builder, keys sent by script through the page's own key handlers. Forced: the look (turned to face the clone; there is no pointer lock in the test browser) and `clone.evade` 0 (as the tuning panel sets it, so the passive clone stands for its own `K`). Not forced: positions (walked with `W`/`S`), weapons, every other knob. Everything below was reached by play unless it says forced. The band and counts (a)-(g) were measured at the 963 ms opening; the opening does not bear on them.
+
+- **The band against `K`** (100 presses, 5 at each frame from 0 to about 335 ms after `K`; the clone's blow meets the guard 255-289 ms after `K`):
+
+  | `F` after `K` | parried | only blocked | met nothing (cut) |
+  |---|---|---|---|
+  | 2-22 ms | 1 of 9 | 8 | 0 |
+  | **27-154 ms** | **41 of 41** | 0 | 0 |
+  | 167-187 ms | 3 of 10 | 0 | 7 |
+  | 200-336 ms | 0 of 40 | 0 | 40 |
+
+  **The band: 27 to 154 ms after `K`, 127 ms (about 7.5 frames) wide**, presses 119 to 237 ms before the meeting. At the plan's 150 ms window (Task 3's play) it was about 50-70 ms.
+- **A person's hand:** 30 presses at the band's middle (90 ms after `K`) ± up to 50 ms, the offsets drawn once at random: **30 of 30 parried**. The same against `L` (817 ms ± 50): 30 of 30.
+- **Against `L`:** the band runs from 727 ms after `L` to past 907 ms (the sweep stopped there), at least 180 ms wide.
+- **The fighting clone**, `F` pressed 178 ms before each of its next 20 blows (timing forced from its swing): 16 parried; the 4 others cut the player, 3 of them because the script pressed `F` late and 1 a charged swing. The mind began no swing inside any of the 16 openings.
+- **The counter** (opening 963 ms; 10 each): `W` held and `X` at once lands 286-307 ms after the meeting, 10 of 10, removing and crushing 20.8 on average against 10.2 for the same light on a clone not opened from where the parried one ends up; `G` clicked at once lands 446-451 ms after, 10 of 10, 102.3 against 52.2. **With the 1460 ms opening** (5 each): a light, an uncharged heavy and a fully charged heavy (sent 910-928 ms after the meeting) pressed at once all land inside it, and so do two lights in a row (the second sent 880-898 ms after).
+- **The player parried** (`X`, `B` tapped about 90 ms after; 10 tries at the 963 ms opening, 5 at 1460): parried every time; knocked back 0.700 m; presses dropped until the opening ends (the first swing began 970-988 ms after the frame at 963). The clone's `K` pressed at once falls short (the player is 1.8 m off), 0 of 5; walking back in first, its light landed only after the opening had ended. `B` held from before: 10 `X`, 0 parried, 10 blocked.
+- **What must not parry:** `F` held two minutes against the fighting clone, 52 blows met the guard: 0 parried (knocked open twice). `F` toggled every 100 ms for 30 s: 0 parried. (Task 3: `F` let go and pressed again inside 300 ms: 6 of 6 only blocked.)
+- **A wall:** the player as the attacker, its back 0.31 m from where the wall stops it: parried, moved 0.31 m and stopped at the wall, nothing through it, and walked away freely after. (Task 3: the clone knocked back against a wall at 0.4 m and flat against it, held inside.)
+- **No well-timed press became a plain block** through the line pacing: of 80 presses inside the band, every raise went as `guard 1 2` within 17 ms and parried.
+- **Screenshots** (`.superpowers/sdd/2026-11-15-stage-3b3-parry/t4-*.jpg`): the parried clone in first and third person, the parried player in first person.
+
+### Where the spec and the build differ
+
+- **The window is 240 ms**, against the spec's 150 ms start: at 150 the band a person can hit was 50-70 ms. The owner, having played it at 240: "it's actually quite hard to get the timing right, but doable".
+- **The opening is 0.9 to 1.9 s**, against the spec's 0.6 to 1.2 s, on the owner's word ("extend the opening a little more, like half a second").
+- **Knocked open is not shorter than every parry opening** (call 6): the spec calls a knocked-open guard "section 5's state, shorter"; it stays 1050 ms, shorter than every opening now but the dagger's, gloves' and fist's (900 ms) and the two-handed spear's (939 ms).
+- **The opening is derived from the weapon's guard weight**, not set per weapon and grip as the spec's "tuning values per weapon and grip, in data" might suggest: one knob scales them all.
+
+### Open owner decisions
+
+None of these is settled.
+
+1. **The window and the rest.** The window is one number (240 ms, "hard but doable") and the rest before a fresh press 300 ms.
+2. **A parry stops any blow whatever the weapons**: a dagger guard that a charged mace heavy does meet, pressed in time, parries it. Only the meeting (shape) and the timing decide.
+3. **The knock-back against the counter's reach.** 0.7 m puts the parried clone about 1.8 m off; a light pressed at once still lands (`W` held), but the parried player cannot be reached by the clone's `K` at once.
+4. **The opening per weapon is derived**, one knob for all; if a weapon should open differently, it needs a data value.
+5. **The clone does not parry by its own mind** until the clever clone (3E, designed); only `B` makes it.
+6. Sections 24 and 25's open owner decisions are unchanged and still open.
+
+### Owner feedback and what comes next
+
+After playing 2e939d7 the owner said: "Parrying works as expected, it's actually quite hard to get the timing right, but doable — it might be good to increase the window to ~400ms with smaller shields (bucklers), when they exist. I also think we should extend the opening a little more, like half a second".
+- The opening was lengthened (above).
+- **For later:** smaller shields (bucklers), when they exist in 3D, should parry on a wider window of about 400 ms; so the window will need to be a property of what is held, not one global knob. The window stays 240 ms for weapons.
+
+### Known and left
+
+- **What cannot parry:**
+  - holding `F` (or `B`) from before the blow: only a block;
+  - pressing it again within 0.3 s of letting go: only a block;
+  - bare forearms (no solid: no block, no parry);
+  - a body on the ground (its guard poses are a standing body's: no block, no parry);
+  - the dagger and the gloves against the clone's slash: their guards barely meet it at all (section 25), so they rarely parry; dagger lines parried 12 of 288 in the recorded replays, and in play neither was tried this time;
+  - a guard the blow does not meet (wrong height, not facing the attacker).
+- **The clone's `B` guard faces its front.** The passive clone turns to you for `K`, not for `B`: from 0.87 m to one side of its front, 5 of 5 of the player's lights met no guard. Stand in front of it.
+- **The opened-up arm in a still.** In first-person stills some 0.3 s after a parry the parried clone's sword hand reads low at its side rather than clearly thrown out wide; it eases out as the knocked-open arm does.
+- **The server's opening and the browser's** are timed on two clocks, as in 3B-2; after a reload the server's runs on while the browser shows none (strikes refused quietly).
+- Not reached in this build's play: each weapon parrying `K` and each weapon parried (cut by the controller; the server tests and the openings table cover the figures), death, a reload and a dropped socket while opened (Task 3 reached reload and socket, clean), a corner.
+
+### For the owner to judge by eye
+
+Each was tried as written in Task 4's play at the knobs as built (1460 ms sword opening), unless it says otherwise.
+
+- **Parry the clone's light.** Open the panel (`` ` ``), set `clone.evade` to 0, close it, and press `P` so the clone stands. Walk up in front of it to about a sword's length. Press `K`, and press `F` as its sword arm starts to come down: about 30 to 150 ms after `K` (2 to 9 frames; the middle, about 90 ms, is safest). Tried 3 of 3 (and 30 of 30 scattered ± 50 ms about the middle, 41 of 41 inside the band).
+  - Its blow stops dead on your sword and you are not pushed; the clone is thrown back about 0.7 m (it stood 1.78 m off afterwards), its sword arm out to its right, and for its opening (1.46 s with the sword) it cannot swing.
+  - Press `F` together with `K` or before it and you only block (a small push back); press it later than about 170 ms and the blade cuts you before your guard is in the way.
+  - Is the timing right? The owner found it "quite hard … but doable".
+- **Counter it.** On the parry, hold `W` and press `X` at once: it lands and cuts about twice as deep as the same light on a clone not opened. A heavy (`G`), even one held to full charge, pressed at once also lands; so do two lights in a row. Tried 2 of 2 (light), and 5 of 5 each for the heavies.
+- **The fighting clone.** Leave the clone fighting (`P`), face it, and press `F` as each of its swings starts down. Tried 5 of 5 (the press timed by script from the swing: forced).
+- **Holding `F` does not parry.** Hold `F` before `K`: only a block. Tried 2 of 2.
+- **Be parried.** Stand in front of the clone, press `X` and tap `B` about 90 ms later: your sword is flung out to the right, you are thrown back about 0.7 m and for about 1.5 s your presses do nothing and you move slowly. Tried 3 of 3 (thrown back 0.61 m at 250 ms, 0.70 m at 700 ms; an `X` 0.7 s in began no swing; the slow walk was measured in Task 3's play, not this time). Hold `B` from before `X` and it only blocks (10 of 10 at the old opening).
+- **A heavier weapon stays open longer** (not tried in play this time): take the mace from the rack and be parried with it (`X`, `B` tapped): about 1.76 s.
+- **Does the opened-up state read?** Watch the parried clone's arm in third person (`V`): it should look thrown wide, not just lowered. Tried once, in a still only (`t4-parried-third.jpg`): too small to judge the arm.

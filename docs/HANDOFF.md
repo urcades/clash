@@ -61,10 +61,11 @@ Design principles that have held throughout:
   early. Attack feel matters more than motion polish.
 
 Keys today: WASD, Shift run, Space, mouse left/right light/heavy (also X/G),
-F hold = block (guard), C hold = crouch, E hold = rack / pick up, Q grip,
-V view, R reset, P clone fighting/passive, K/L clone swings on demand (L a
-half-charged heavy), B hold = the clone guards, H clone takes your hand,
-[ ] eyes, J joint demo, `` ` `` tuning.
+F hold = block (guard), F pressed just before a blow lands = parry, C hold =
+crouch, E hold = rack / pick up, Q grip, V view, R reset, P clone
+fighting/passive, K/L clone swings on demand (L a half-charged heavy), B
+hold = the clone guards (B tapped just after your swing = it parries), H
+clone takes your hand, [ ] eyes, J joint demo, `` ` `` tuning.
 
 ## 3. The development method
 
@@ -223,3 +224,27 @@ Standing constraints from the owner:
      drop the factor and the spear example.
 - Next: the owner plays 3B-1 and answers those; then plan 3B-2 (block +
   crouch, where F becomes block, X the unlocked light attack, C crouch).
+
+## 8. Update: 3B-3 (parry) built, 2026-11-15
+
+- Built on `stage-3b` (3B-2 before it): 4afe543 (server), d2dfe43 and
+  853297d (browser), then Task 4's calibration, play and docs. A fresh
+  press of `F` that raises the guard shortly before a blow meets it parries:
+  the blow stops, the attacker is knocked back 0.7 m and opened (1.46 s for
+  a one-handed sword, by weapon and grip), and any blow on an opened body
+  starts with 1.5 times the momentum. `B` tapped makes the clone parry.
+- The owner played it at 2e939d7: "Parrying works as expected, it's
+  actually quite hard to get the timing right, but doable — it might be
+  good to increase the window to ~400ms with smaller shields (bucklers),
+  when they exist. I also think we should extend the opening a little more,
+  like half a second". The opening was lengthened (a85371a); the window
+  stays 240 ms; bucklers with a ~400 ms window are recorded for 3D.
+- Counts now: `cargo test -p duel` lib 568 + 18 ignored, server 65; client
+  854; `FORMAT_VERSION` 39, `SCHEMA_VERSION` 13; 102 tuning knobs (`parry.*`:
+  window_ms 240 ms, rest_ms 300 ms, open_pm 1.365, open_two_hands_pm 0.7,
+  open_min_ms 900 ms, open_max_ms 1900 ms, force_pm 1.5, back_mm 700,
+  back_ms 400 ms).
+- What was built, the calls, play, open decisions and the judge-by-eye list
+  are section 26 of the master design. The ledger with every ruling is
+  `.superpowers/sdd/2026-11-15-stage-3b3-parry/progress.md`, with each
+  task's report and review beside it.
