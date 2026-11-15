@@ -44,7 +44,8 @@ with "Known and left" and a judge-by-eye list for the owner. Piece designs:
 
 Later ideas the owner has mentioned: bleeding consequences and bandages,
 armour that dents, weapons taking damage, projectile weapons (bow, thrown
-knives).
+knives). Newer ideas and feedback from play sessions are logged in
+`docs/FEEDBACK.md`.
 
 Design principles that have held throughout:
 - Physical, not abstract. Damage is voxels and tissues; capabilities
@@ -248,3 +249,60 @@ Standing constraints from the owner:
   are section 26 of the master design. The ledger with every ruling is
   `.superpowers/sdd/2026-11-15-stage-3b3-parry/progress.md`, with each
   task's report and review beside it.
+
+## 9. Update: 3B merged, 3C built, and how the work is run now (2026-11-15)
+
+- **All of 3B is merged.** The owner said "Merge 3B"; `main` was
+  fast-forwarded to 1275f5f (3B-1 clash, 3B-2 block and crouch, 3B-3 parry;
+  master design sections 24-26).
+- **3C (dash and wind) is built end to end on `stage-3c`** (tip aa312ba,
+  from main plus the 3C design branch): 3C-1 is design section 27, 3C-2
+  (wind in the fight) section 28. **Not merged**: it waits for the owner's
+  word. The owner has played the dash ("it feels good") and the first wind
+  build ("it feels right so far"), not yet the calibrated numbers or the
+  tiring clone. The try-out copy on 8095 is at d1704b8 (same code).
+- Counts: `cargo test -p duel` lib 594 + 20 ignored, server 69; client 949;
+  `swing-keys.mjs check` passes. `FORMAT_VERSION` 39, `SCHEMA_VERSION` 13,
+  127 tuning knobs.
+- Keys new in 3C: double tap = the short low dash (no cooldown); `T` = the
+  clone dashes back (a testing aid); `wind.show` 1 in the panel draws the
+  two wind bars. From 3B: `F` hold = block and a fresh press = parry, `X`
+  light, `G` heavy, `C` crouch, `B` hold = the clone guards, tap = it
+  parries.
+- Wire added in 3C: a strike line may end
+  ` b <attacker_wind> <m> {<body> <wind>}` (only when someone is below half
+  wind or gasping); the clash guard tail is `g <push_mm> <open_ms> <taken>`;
+  each caps line ends with the lung share per mille.
+- Calibrated in 3C's last task: `wind.lung_gain` 35 → 25, `wind.rest_ms`
+  1000 → 1400 (a change to what the owner had played: recovery starts 0.4 s
+  later), `wind.block` 160 → 320. New pinned fixture `wind-lines.json`.
+- Open for the owner on 3C (section 28): whether the 1.4 s wait spoils the
+  wind they liked; the price of blocking; heavies coming through a held
+  guard into the lungs (a few such wounds take the wind store to its 15 %
+  floor until `R`); whether a winded clone can be read from the front; the
+  spread in how many swings the clone throws before it rests (7-11).
+
+**How the work is run now** (the owner's instructions, 2026-11-15; these
+replace steps 5-8 of section 3 where they differ):
+- No per-plan approval stop: "want to finish ... end to end". Plans are
+  refreshed against the current `main` before a piece is built.
+- **The owner reviews by playing.** As soon as a task is playable the
+  try-out copy on 8095 is refreshed and the owner is told what changed and
+  what to try with the real keys; fixes come from the owner's feedback.
+- **One automated pass per task, code only, on Haiku**: it reads the diff
+  against the brief and runs focused tests; no browser, no played review by
+  agents, no big final review. Builders run on Opus, planners on Fable.
+- Every dispatched agent gets a ten-minute check-in; a builder never ends
+  its turn with a server or build of its own still running.
+- **A piece merges into `main` on the owner's word**, fast-forward, never
+  pushed. Order: 3B (done) → 3C → 3D → 3E → the later ideas.
+- Owner-approved designs and first-build plans, docs only, each on its own
+  branch until its build starts: `cc/design-3c-301350` (in `stage-3c`),
+  `cc/design-3d-082db2` (3D per-hand wielding and shields),
+  `cc/pensive-mclean-d9b1ef` (3E the clever clone),
+  `cc/design-later-ideas-500ea6` (bleeding and bandages, armour and weapon
+  damage, projectiles). For 3D: the owner wants a smaller shield (a buckler)
+  to parry on a wider window of about 400 ms, so the parry window must
+  become a property of what is held.
+- Ledgers for these builds: `.superpowers/sdd/2026-11-14-stage-3b2-block-and-crouch/`,
+  `…/2026-11-15-stage-3b3-parry/`, `…/2026-11-15-stage-3c-dash-and-stamina/`.
