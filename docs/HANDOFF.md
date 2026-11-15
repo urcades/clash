@@ -191,3 +191,34 @@ Standing constraints from the owner:
   captures what they want (its calls 1-10 and the carried-sword risk in its
   Review Focus), then build. No agents are running and no servers were left
   up by this session except the owner's try-out copy on 8095 (at 1f2ee4c).
+
+## 7. Update: 3B-1 (weapons clash) built, 2026-11-14
+
+- The owner approved the 3B-1 plan ("Yes, build it"). It is built on
+  `stage-3b`, fa305d2..5b48d44 (11 commits), reviewed task by task and as a
+  whole branch played in a browser. **Not merged**: it waits for the owner
+  to play it and say so.
+- Counts now: `cargo test -p duel` lib 483 + 15 ignored, server 59; client
+  754; `FORMAT_VERSION` 37, `SCHEMA_VERSION` 12; 82 tuning knobs
+  (`clash.*`: carried_pm 150, two_hands_pm 1300, tip_pm 500, even_pm 250,
+  give_ms 250, give_mm 300, thrust_pm 3500).
+- What was built, the calls, known-and-left and the judge-by-eye list are
+  section 24 of the master design. The ledger with every ruling is
+  `.superpowers/sdd/2026-11-14-stage-3b1-weapons-clash/progress.md`; the
+  final review is `final-review.md` beside it.
+- The try-out copy on 8095 is at 5b48d44 (the format bump moved the old
+  arena aside to `data/arena.v36-*` in that copy).
+- **Four open owner decisions** (section 24, "Open owner decisions"):
+  1. The clone's carried sword is met by swings from the front at 1.35 to
+     1.6 m: near-misses that now ring and pause both swings. Options: accept,
+     a different carried pose, carried weapons not solid, `clash.carried_pm` 0.
+  2. Swings rarely meet swings in ordinary fighting because the clone closes
+     to about 1.17 m (ties to the open 3A-3 decision on how close it stands).
+  3. The thrust factor of 3.5 is large, and a struck dagger or spear brings
+     it in its windup too.
+  4. The spear-stops-mace example holds only against an uncharged mace heavy,
+     and only an uncharged dagger light is stopped by the mace. Options:
+     accept, give weapons a weight in 3B-2 in place of the thrust factor, or
+     drop the factor and the spear example.
+- Next: the owner plays 3B-1 and answers those; then plan 3B-2 (block +
+  crouch, where F becomes block, X the unlocked light attack, C crouch).
