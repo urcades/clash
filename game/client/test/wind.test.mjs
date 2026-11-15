@@ -56,7 +56,7 @@ test("costs_are_the_knobs", () => {
   // every stored default read back gives the module's own
   const stored = {
     "wind.dash": 180, "wind.light": 70, "wind.heavy": 140, "wind.charge": 100, "wind.jump": 60, "wind.hold_per_s": 40000, "wind.run_per_s": 35000,
-    "wind.block": 160, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1000000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
+    "wind.block": 160, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1400000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
     "wind.dash_floor_pm": 500, "wind.force_floor_pm": 600, "wind.windup_pm": 1400, "wind.guard_floor_pm": 600, "wind.raise_pm": 1400, "wind.jump_floor_pm": 600,
     "wind.lung_gain": 25, "wind.lungs_floor_pm": 150, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
   };
@@ -65,15 +65,16 @@ test("costs_are_the_knobs", () => {
   assert.deepEqual(back, { ...Wind.DEFAULTS });
 });
 
-test("spending_takes_wind_and_delays_recovery_a_second", () => {
+test("spending_takes_wind_and_delays_recovery_by_the_wait", () => {
   const k = knobs(), w = Wind.create();
+  assert.equal(k.rest_ms, 1400, "the wait (1 s until stage 3C Task 9)");
   w.wind = 900;
   Wind.spend(w, 180, 0, k);
   assert.equal(w.wind, 720);
-  assert.equal(w.restUntil, 1000);
-  frames(w, 0, 990, STILL, k);
-  assert.equal(w.wind, 720, "nothing back within the second");
-  frames(w, 990, 110, STILL, k);
+  assert.equal(w.restUntil, 1400);
+  frames(w, 0, 1380, STILL, k);
+  assert.equal(w.wind, 720, "nothing back within the wait");
+  frames(w, 1380, 130, STILL, k);
   assert.ok(w.wind > 720, `back after it: ${w.wind}`);
   // a cost of nothing spends nothing and does not delay recovery
   const z = Wind.create();
@@ -187,9 +188,10 @@ test("a_dash_that_empties_the_wind_gasps_when_it_ends", () => {
   assert.equal(Wind.gasping(f, 100), false);
 });
 
-test("a_dashs_gasp_lasts_its_time_and_wind_recovers_during_it", () => {
-  // a dash's gasp starts 200 ms after its spending: the wait is over 200 ms
-  // before the gasp is, and the wind comes back in it
+test("a_dashs_gasp_lasts_its_time_and_wind_returns_after_the_wait", () => {
+  // a dash's gasp starts 200 ms after its spending and lasts gasp_ms; the
+  // 1.4 s wait outlasts it by 200 ms, so nothing comes back during it
+  // (with the 1 s wait before stage 3C Task 9, its last 200 ms did)
   const k = knobs(), w = Wind.create();
   w.wind = 100;
   Wind.spend(w, 180, 0, k, { defer: true });
@@ -197,8 +199,18 @@ test("a_dashs_gasp_lasts_its_time_and_wind_recovers_during_it", () => {
   Wind.dashEnded(w, 200, k);
   frames(w, 200, 1150 - 200, STILL, k);
   assert.equal(Wind.gasping(w, 1150), true);
-  assert.ok(w.wind > 0, `back during the gasp: ${w.wind}`);
+  assert.equal(w.wind, 0, "nothing back during the gasp");
   assert.equal(Wind.gasping(w, 1200), false, "over after gasp_ms");
+  frames(w, 1150, 1600 - 1150, STILL, k);
+  assert.ok(w.wind > 0, `back after the wait: ${w.wind}`);
+  // with a shorter wait the wind comes back in the gasp
+  const k1 = knobs({ rest_ms: 1000 }), v = Wind.create();
+  v.wind = 100;
+  Wind.spend(v, 180, 0, k1, { defer: true });
+  frames(v, 0, 200, doing({ dashing: true }), k1);
+  Wind.dashEnded(v, 200, k1);
+  frames(v, 200, 1150 - 200, STILL, k1);
+  assert.ok(Wind.gasping(v, 1150) && v.wind > 0, `back during the gasp: ${v.wind}`);
   // with no wait the wind comes back through the whole gasp
   const k0 = knobs({ rest_ms: 0 }), z = Wind.create();
   z.wind = 50;

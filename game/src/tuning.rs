@@ -216,7 +216,7 @@ pub const KNOBS: &[Knob] = &[
     knob("wind.block", 160, 0, 2000),
     knob("wind.regen_per_s", 160000, 0, 2000000),
     knob("wind.guard_regen_pm", 400, 0, 1000),
-    knob("wind.rest_ms", 1000000, 0, 10000000),
+    knob("wind.rest_ms", 1400000, 0, 10000000),
     // read by the server too: wind at or above this is full strength
     // (per mille of a whole body's 1000)
     knob("wind.fresh_pm", 500, 0, 1000),
@@ -420,7 +420,7 @@ mod tests {
             ("wind.regen_per_s", 160000, 0, 2000000),
             ("wind.guard_regen_pm", 400, 0, 1000),
             // thousandths of a ms (ruling R1): 1000 ms
-            ("wind.rest_ms", 1000000, 0, 10000000),
+            ("wind.rest_ms", 1400000, 0, 10000000),
             ("wind.fresh_pm", 500, 0, 1000),
             // 1000 ms
             ("wind.gasp_ms", 1000000, 0, 10000000),
