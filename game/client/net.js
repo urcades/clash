@@ -4,7 +4,7 @@
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
 // <momentum> <absorbed> <p> <p piece ids>`, the ids of the pieces it freed;
 // the older 6 ints alone mean none), `caps` (one `<body> <part_works bits> <caps
-// bits>` line per body), `pieces` (one line per loose body: `<id> <kind> <origin>
+// bits> <lungs_pm>` line per body, decoded { parts, caps, lungsPm }), `pieces` (one line per loose body: `<id> <kind> <origin>
 // <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
 // 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
 // 1/10000; `vel` mm/s then mrad/s; `frozen` the source's pose ints, any
@@ -85,34 +85,38 @@ window.Net = (() => {
       // the strike's blade met the defender's weapon and went through (T),
       // was stopped (S), or both stopped (B); where along the sent path and
       // the momentum it kept (thousandths), its travel there (× 1000); a
-      // guarding weapon adds ` g <push_mm> <open_ms>` (stage 3B-2: how far
-      // the blocker is pushed, how long it is knocked open from the
-      // meeting, 0: not), decoded as `guard` (no key without it); a parry
-      // (stage 3B-3) adds after it ` p <back_mm> <open_ms>` (how far the
-      // attacker is knocked back, how long it is opened from the meeting),
-      // decoded as `parry` (no key without it). So: 8, 11 or 14 words; a
-      // `p` tail only after a `g` tail; tail figures whole, none negative.
+      // guarding weapon adds ` g <push_mm> <open_ms> <taken>` (stage 3B-2:
+      // how far the blocker is pushed, how long it is knocked open from the
+      // meeting, 0: not; stage 3C: the whole units of momentum the guard
+      // took, a parry's too), decoded as `guard` (no key without it); a
+      // parry (stage 3B-3) adds after it ` p <back_mm> <open_ms>` (how far
+      // the attacker is knocked back, how long it is opened from the
+      // meeting), decoded as `parry` (no key without it). So: 8, 12 or 15
+      // words; a `p` tail only after a `g` tail; tail figures whole, none
+      // negative.
       const w = rest.trim().split(/\s+/);
-      if (w.length !== 8 && w.length !== 11 && w.length !== 14) return null;
-      const pair = (at, mark) => {
+      if (w.length !== 8 && w.length !== 12 && w.length !== 15) return null;
+      const tailAt = (at, mark, count) => {
         if (w[at] !== mark) return null;
-        const t = ints(w.slice(at + 1, at + 3).join(" "));
-        return t && t.length === 2 && t[0] >= 0 && t[1] >= 0 ? t : null;
+        const t = ints(w.slice(at + 1, at + 1 + count).join(" "));
+        return t && t.length === count && t.every((v) => v >= 0) ? t : null;
       };
-      const tail = w.length >= 11 ? pair(8, "g") : null, parry = w.length === 14 ? pair(11, "p") : null;
-      if ((w.length >= 11 && !tail) || (w.length === 14 && !parry)) return null;
+      const tail = w.length >= 12 ? tailAt(8, "g", 3) : null, parry = w.length === 15 ? tailAt(12, "p", 2) : null;
+      if ((w.length >= 12 && !tail) || (w.length === 15 && !parry)) return null;
       const n = /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3, 8)].join(" ")) : null;
       if (!n) return null;
       const clash = { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
-      if (tail) clash.guard = { pushMm: tail[0], openMs: tail[1] };
+      if (tail) clash.guard = { pushMm: tail[0], openMs: tail[1], taken: tail[2] };
       if (parry) clash.parry = { backMm: parry[0], openMs: parry[1] };
       return clash;
     }
     if (kind === "caps") {
+      // one `<body> <parts> <caps> <lungs_pm>` line per body (stage 3C: the
+      // per mille of the torso's lung voxels still intact)
       const bodies = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
-        if (n && n.length === 3) bodies.set(n[0], { parts: n[1], caps: n[2] });
+        if (n && n.length === 4 && n[3] >= 0) bodies.set(n[0], { parts: n[1], caps: n[2], lungsPm: n[3] });
       }
       return { type: "caps", bodies };
     }
