@@ -2119,8 +2119,9 @@ window.Attack = (() => {
   //   legs comes down past the left arm).
   // - "blade2" (the same in two hands, the right hand upper): the hands left
   //   of the centre line, where the left hand reaches the handle below the
-  //   right (`offHand`), the blade as the one-handed one's (low, the right
-  //   arm at its limits: the look does not move it).
+  //   right (`offHand`), the blade as the one-handed one's (low: the right
+  //   arm is at its limits there, so the look's side barely moves it, 2-28
+  //   mm: test/guard-pose.test.mjs exempts it by name).
   // - "spear" (in two hands, the right hand rear): the right hand out at the
   //   shoulder, the shaft across the body sloping a little down to the left
   //   (where the left hand, `twoHands`, can hold it), from before the belly
@@ -2129,8 +2130,9 @@ window.Attack = (() => {
   //   hand by the right hip, from the hips to the chest.
   // - "short" (the dagger): held out in front, the point up and toward the
   //   foe (it covers almost nothing, as a dagger does).
-  // - "fists": a boxing guard, both forearms up, the fists before the face
-  //   (high: before the brow; low: before the belly); the left arm the
+  // - "fists": a boxing guard, both forearms up, the fists before the chin
+  //   (high: before the brow; low: before the chest, about 1.3 m: the
+  //   joints take them no lower with the forearms up); the left arm the
   //   right's mirrored.
   const GUARDS = {
     blade: {
@@ -2178,15 +2180,16 @@ window.Attack = (() => {
   }
   // The guard's grip centre `P` and weapon way `D` for the aim, body frame,
   // standing (from the right shoulder for the waist `w`, the lift left out:
-  // strokeArm's frame), into o.
-  const quad = (l, lo, mi, hi) => (l < 0 ? mi + (mi - lo) * l : mi + (hi - mi) * l);
+  // strokeArm's frame), into o. `byLevel`: straight from the middle key to
+  // the low one (level < 0) or the high one (level > 0).
+  const byLevel = (l, lo, mi, hi) => (l < 0 ? mi + (mi - lo) * l : mi + (hi - mi) * l);
   function guardAt(c, family, level, side, w, o) {
     const g = GUARDS[family], l = clamp(level, -1, 1), s = clamp(side, -1, 1), th = s * g.side.turn * DEG;
     const cs = Math.cos(th), sn = Math.sin(th), at = shoulderOf(c, { torso: w, lift: 0 }).at;
     const y = [0, 0, 0];
-    for (let k = 0; k < 3; k++) y[k] = quad(l, g.low.y[k], g.mid.y[k], g.high.y[k]);
+    for (let k = 0; k < 3; k++) y[k] = byLevel(l, g.low.y[k], g.mid.y[k], g.high.y[k]);
     const d = norm(y);
-    o.P = [0, 1, 2].map((k) => at[k] + quad(l, g.low.p[k], g.mid.p[k], g.high.p[k]));
+    o.P = [0, 1, 2].map((k) => at[k] + byLevel(l, g.low.p[k], g.mid.p[k], g.high.p[k]));
     o.P[0] += s * g.side.m;
     o.D = [d[0] * cs + d[2] * sn, d[1], d[2] * cs - d[0] * sn];
     return o;

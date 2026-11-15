@@ -233,7 +233,10 @@ window.Overhead = (() => {
   // its `centre` world) above the feet (`state.feet`, their world height),
   // or at CHEST height with nothing hovered. A crouched attacker
   // (`state.drop`, metres; absent or 0: standing) aims as a standing one
-  // that much lower: it asks for the height plus the drop (call 18).
+  // that much lower: it asks for the height plus the drop (call 18). The
+  // sum is written here rather than by `Crouch.aimHeight` (which it must
+  // match) only because test/overhead-aim.test.mjs loads this file without
+  // crouch.js; at play time every file has loaded before this runs.
   function swingPitch(state, swing, row, rig) {
     if (!state.over) return state.pitch;
     const h = state.hover && finite(state.hover.centre) ? state.hover.centre[1] - state.feet : CHEST;

@@ -60,10 +60,11 @@ Design principles that have held throughout:
 - The owner judges by look and feel: show screenshots or a playable build
   early. Attack feel matters more than motion polish.
 
-Keys today: WASD, Shift run, Space, mouse left/right light/heavy (also F/G),
-E hold = rack / pick up, Q grip, V view, R reset, P clone fighting/passive,
-K/L clone swings on demand, H clone takes your hand, [ ] eyes, J joint demo,
-`` ` `` tuning. 3B will make F block and C crouch.
+Keys today: WASD, Shift run, Space, mouse left/right light/heavy (also X/G),
+F hold = block (guard), C hold = crouch, E hold = rack / pick up, Q grip,
+V view, R reset, P clone fighting/passive, K/L clone swings on demand (L a
+half-charged heavy), B hold = the clone guards, H clone takes your hand,
+[ ] eyes, J joint demo, `` ` `` tuning.
 
 ## 3. The development method
 

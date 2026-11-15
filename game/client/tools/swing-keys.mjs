@@ -67,9 +67,10 @@
 //     -35°), scored by the arm's miss along it, the lead hand's reach
 //     through the draw (to s 0.75), the point's travel (at least 0.86 m)
 //     and its line along the shaft (cos 0.93), and the spot's height (low
-//     0.98 m, level 1.3 m, high 1.75 m, standing; aimed low the body also
-//     crouches) and its place on the centre line; prints each better path
-//     to paste into SPEAR_PATHS (then run spear-refs).
+//     0.98 m, level 1.3 m, high 1.75 m, standing; a low aim no longer
+//     lowers the body, stage 3B-2) and its place on the centre line;
+//     prints each better path to paste into SPEAR_PATHS (then run
+//     spear-refs).
 //
 // A blade in two hands (style "blade2": attack.js ARM_KEYS_2H, WAIST_KEYS_2H;
 // the sword, the mace and the morning star with grip 2, the left hand put
