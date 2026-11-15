@@ -2081,6 +2081,195 @@ window.Attack = (() => {
     angles[arm[1]][0] = q[3]; angles[arm[2]][0] = q[4]; angles[arm[2]][1] = q[5];
   }
 
+  // ---- the guard (stage 3B-2): what is held raised across the blows' way ----
+  // One family of guard poses per carried style (`guardFamily`: "blade",
+  // "blade2", "spear", "spear1", "short" the dagger's, "fists" the gloves'
+  // and bare hands'), each three keys (GUARDS: `low`, `mid`, `high`), as
+  // CARRIES has them: `p` the grip centre (the palm; the spear's rear palm)
+  // from the right shoulder and `y` the weapon's way (the hand's GRIP), in
+  // the body's frame, level (they do not turn or lean with the chest);
+  // the edge left free. The look sweeps them: `level` −1..1 from low through
+  // middle to high (straight between neighbouring keys), and `side` −1..1
+  // shifts the guard to that side: the grip centre `side` × the family's
+  // `side.m` (metres) along the body's x, the weapon's way turned `side` ×
+  // `side.turn` (degrees) about the vertical (+ toward the body's left, +x:
+  // a look turned to a greater yaw than the body's). Each pose is solved by
+  // the stroke solver the spear's and the dagger's carried arms are
+  // (`strokeArm`), from reference arms on a grid of aims made once per rig
+  // from the family's carried arm (`guardKeys`), so it is continuous in the
+  // aim and inside the joints' limits; blended in the joints from the pose
+  // as carried by the guard's weight (`guard`). Found against the figures
+  // test/guard-pose.test.mjs checks (the solid across the blows' way and
+  // ahead of the body, the left hand on a two-handed weapon, a weight step
+  // under 0.08 m at the tip); where the joints' limits leave no room the
+  // pose is the nearest they allow (task-4-report.md has the figures). The
+  // shapes:
+  // - "blade" (a sword, mace or morning star in one hand): held across in
+  //   front of the chest, the point up and over to the off side; high, the
+  //   blade across in front of the head; low, across in front of the thighs,
+  //   the point down and over.
+  // - "blade2" (the same in two hands, the right hand upper): the hands left
+  //   of the centre line, where the left hand reaches the handle below the
+  //   right (`offHand`): low, the blade across in front of the hips (the
+  //   right arm at its limits there: the look does not move it); middle, up
+  //   and over to the left before the chest; high, across before the face.
+  // - "spear" (in two hands, the right hand rear): the right hand out at the
+  //   shoulder, the shaft across the body sloping a little down to the left
+  //   (where the left hand, `twoHands`, can hold it), from before the belly
+  //   to before the chest: higher, the left hand cannot hold it.
+  // - "spear1" (in one hand): the shaft across, rising a little to the
+  //   left, from the hips to the chest.
+  // - "short" (the dagger): held out in front, the point up and toward the
+  //   foe (it covers almost nothing, as a dagger does).
+  // - "fists": a boxing guard, both forearms up, the fists before the face
+  //   (high: before the brow; low: before the belly); the left arm the
+  //   right's mirrored.
+  const GUARDS = {
+    blade: {
+      low: { p: [-0.042, -0.391, 0.177], y: [0.855, -0.307, 0.417] },
+      mid: { p: [0.005, -0.402, 0.293], y: [0.627, 0.746, 0.223] },
+      high: { p: [-0.296, 0.047, 0.207], y: [0.847, 0.416, 0.332] },
+      side: { m: 0.1, turn: 0 },
+    },
+    blade2: {
+      low: { p: [0.4, -0.5, 0.0], y: [0.87, -0.15, 0.47] },
+      mid: { p: [0.265, -0.311, 0.342], y: [0.476, 0.853, 0.216] },
+      high: { p: [0.233, -0.183, 0.416], y: [0.681, 0.725, 0.103] },
+      side: { m: 0.06, turn: 5 },
+    },
+    spear: {
+      low: { p: [-0.32, -0.072, 0.175], y: [0.905, -0.331, 0.265] },
+      mid: { p: [-0.398, -0.067, 0.291], y: [0.916, -0.203, 0.22] },
+      high: { p: [-0.408, 0.067, 0.187], y: [0.961, -0.355, 0.309] },
+      side: { m: 0.06, turn: 0 },
+    },
+    spear1: {
+      low: { p: [-0.084, -0.466, 0.18], y: [0.914, 0.143, 0.379] },
+      mid: { p: [-0.099, -0.336, 0.318], y: [0.923, 0.294, 0.247] },
+      high: { p: [-0.203, -0.238, 0.315], y: [0.893, 0.38, 0.24] },
+      side: { m: 0.1, turn: 0 },
+    },
+    short: {
+      low: { p: [0.06, -0.45, 0.289], y: [0.132, 0.476, 0.87] },
+      mid: { p: [0.06, -0.226, 0.34], y: [0.102, 0.672, 0.734] },
+      high: { p: [0.07, -0.06, 0.46], y: [0.047, 0.935, 0.351] },
+      side: { m: 0.1, turn: 0 },
+    },
+    fists: {
+      low: { p: [0.099, -0.06, 0.33], y: [-0.372, 0.586, -0.72] },
+      mid: { p: [0.11, 0.093, 0.326], y: [-0.505, 0.224, -0.834] },
+      high: { p: [0.119, 0.278, 0.275], y: [-0.372, 0.034, -0.928] },
+      side: { m: 0.1, turn: 0 },
+    },
+  };
+  // The guard family of the weapon row `weapon` held with `grip` hands (see
+  // GUARDS): its carried style (`carryOf`); holding nothing (null), the
+  // fists'.
+  function guardFamily(weapon, grip) {
+    return weapon ? carryOf(weapon, grip) : "fists";
+  }
+  // The guard's grip centre `P` and weapon way `D` for the aim, body frame,
+  // standing (from the right shoulder for the waist `w`, the lift left out:
+  // strokeArm's frame), into o.
+  const quad = (l, lo, mi, hi) => (l < 0 ? mi + (mi - lo) * l : mi + (hi - mi) * l);
+  function guardAt(c, family, level, side, w, o) {
+    const g = GUARDS[family], l = clamp(level, -1, 1), s = clamp(side, -1, 1), th = s * g.side.turn * DEG;
+    const cs = Math.cos(th), sn = Math.sin(th), at = shoulderOf(c, { torso: w, lift: 0 }).at;
+    const y = [0, 0, 0];
+    for (let k = 0; k < 3; k++) y[k] = quad(l, g.low.y[k], g.mid.y[k], g.high.y[k]);
+    const d = norm(y);
+    o.P = [0, 1, 2].map((k) => at[k] + quad(l, g.low.p[k], g.mid.p[k], g.high.p[k]));
+    o.P[0] += s * g.side.m;
+    o.D = [d[0] * cs + d[2] * sn, d[1], d[2] * cs - d[0] * sn];
+    return o;
+  }
+  // Each family's guard arms on a grid of aims (GUARD_LEVELS × GUARD_SIDES),
+  // the body upright, made once per rig by the stroke solver (`strokeArm`,
+  // as the spear's and the dagger's carried arms are, GUARD_KEY_ITER
+  // steps): the middle from the family's carried arm (`carriedArm`), then
+  // outward, each from the key it grows from, so the keys keep the carried
+  // arm's elbow and turn and neighbouring keys stay close. The weapon's way
+  // weighs as a lever of GUARD_LEVER (strokeArm's, a weapon of any length).
+  const GUARD_LEVELS = [-1, -0.5, 0, 0.5, 1], GUARD_SIDES = [-1, 0, 1], GUARD_KEY_ITER = 60, GUARD_ITER = 8, GUARD_LEVER = 1.2;
+  function guardKeys(c, family) {
+    const kept = c.guards || (c.guards = {});
+    if (kept[family]) return kept[family];
+    const nl = GUARD_LEVELS.length, ns = GUARD_SIDES.length, q = new Float64Array(6 * nl * ns), upright = [0, 0, 0];
+    const ci = (nl - 1) / 2, cj = (ns - 1) / 2, order = [], done = new Uint8Array(nl * ns);
+    for (let i = 0; i < nl; i++) for (let j = 0; j < ns; j++) order.push([i, j]);
+    order.sort((a, b) => Math.abs(a[0] - ci) + Math.abs(a[1] - cj) - Math.abs(b[0] - ci) - Math.abs(b[1] - cj));
+    for (const [i, j] of order) {
+      // (from a done neighbour nearer the middle; the middle from the carried arm)
+      let from = carriedArm(c, family);
+      for (const [ii, jj] of [[i + Math.sign(ci - i), j], [i, j + Math.sign(cj - j)]]) {
+        const k = ii * ns + jj;
+        if ((ii !== i || jj !== j) && done[k]) { from = Array.from(q.subarray(6 * k, 6 * k + 6)); break; }
+      }
+      const o = guardAt(c, family, GUARD_LEVELS[i], GUARD_SIDES[j], upright, {});
+      q.set(strokeArm(c, upright, o.P, o.D, GUARD_LEVER, from, new Array(6), GUARD_KEY_ITER), 6 * (i * ns + j));
+      done[i * ns + j] = 1;
+    }
+    return (kept[family] = q);
+  }
+  // The family's carried arm, standing (shoulder, elbow, wrist, degrees).
+  function carriedArm(c, family) {
+    if (family === "spear") return spearGuard(c);
+    if (family === "spear1") return spear1Guard(c);
+    if (family === "fists") return FIST_GUARD;
+    return carriedQ(c, { torso: [0, 0, 0], lift: 0 }, family, new Array(6));
+  }
+  // The family's guard arm (shoulder, elbow, wrist: q, degrees) for the aim
+  // and the waist `angles` has (the right arm's; mirror the waist first for
+  // the left): strokeArm from the keys' arm, blended for the aim.
+  const GO = {}, GREF = new Array(6);
+  function guardArm(c, angles, family, level, side, q) {
+    const keys = guardKeys(c, family), o = guardAt(c, family, level, side, angles.torso, GO);
+    const nl = GUARD_LEVELS.length, ns = GUARD_SIDES.length;
+    const li = (clamp(level, -1, 1) + 1) * ((nl - 1) / 2), i = Math.min(nl - 2, Math.floor(li)), u = li - i;
+    const sj = (clamp(side, -1, 1) + 1) * ((ns - 1) / 2), j = Math.min(ns - 2, Math.floor(sj)), v = sj - j;
+    const a = 6 * (i * ns + j), b = a + 6, e = a + 6 * ns, f = e + 6;
+    for (let k = 0; k < 6; k++) GREF[k] = (1 - u) * ((1 - v) * keys[a + k] + v * keys[b + k]) + u * ((1 - v) * keys[e + k] + v * keys[f + k]);
+    return strokeArm(c, angles.torso, o.P, o.D, GUARD_LEVER, GREF, q, GUARD_ITER);
+  }
+  // Arm `arm` of `angles` moved from where it is toward `q` by `w`, each
+  // joint held to its limits.
+  function blendArm(rig, angles, arm, q, w) {
+    if (!angles[arm[0]] || !angles[arm[1]] || !angles[arm[2]]) return;
+    let n = 0;
+    for (const id of arm) {
+      const a = angles[id], d = rig.joints[id].dofs;
+      for (let i = 0; i < a.length; i++, n++) a[i] = clamp(a[i] + (q[n] - a[i]) * w, d[i].lo, d[i].hi);
+    }
+  }
+  // The guard on the pose `angles` (as posed: the carried pose, `apply`'s,
+  // or for bare hands the arms as motion has them), in place, toward the
+  // guard of `weapon` (a row; null: bare hands) held in `hand` ("left" or
+  // "right") with `grip` hands, for `aim` ({ level, side }, −1..1: see
+  // GUARDS), by `weight` (0..1: how far it has risen), blended in the
+  // joints. Weight 0 (or none) changes nothing, not a bit. It poses the
+  // weapon arm only (never the waist, the legs or the lift); both arms for
+  // the fists; in the left hand (a one-handed weapon) the right-handed
+  // guard mirrored, as `apply` mirrors (the waist mirrored to solve it, the
+  // aim's side swapped). The second hand of a two-handed grip is not posed
+  // here: `twoHands` / `offHand` follow the weapon afterwards. Returns
+  // `angles`.
+  const GQ = new Array(6);
+  function guard(rig, angles, weapon, hand, grip, aim, weight) {
+    if (!(weight > 0) || !angles.torso) return angles;
+    const w = Math.min(1, weight), c = cache(rig), family = guardFamily(weapon, grip), tw = angles.torso;
+    const level = aim && Number.isFinite(aim.level) ? aim.level : 0, side = aim && Number.isFinite(aim.side) ? aim.side : 0;
+    const mirrored = (s) => { tw[0] = -tw[0]; tw[2] = -tw[2]; guardArm(c, angles, family, level, s, GQ); tw[0] = -tw[0]; tw[2] = -tw[2]; return GQ; };
+    if (family === "fists") {
+      blendArm(rig, angles, ARM, guardArm(c, angles, family, level, side, GQ), w);
+      blendArm(rig, angles, LEFT, mirrored(-side), w);
+      for (const f of [FINGERS, LEFT_FINGERS]) if (angles[f]) angles[f][0] += (FIST_CURL - angles[f][0]) * w;
+      return angles;
+    }
+    if (hand === "left" && family !== "spear" && family !== "blade2") blendArm(rig, angles, LEFT, mirrored(-side), w);
+    else blendArm(rig, angles, ARM, guardArm(c, angles, family, level, side, GQ), w);
+    return angles;
+  }
+
   // The sword as posed for the angle set `a` (after `apply`) and the swing
   // at `t`, in the body frame: { p, y, z, origin, normal } (see posedIn).
   // Right-handed only: it reads the right arm's frame and ignores
@@ -2783,6 +2972,7 @@ window.Attack = (() => {
     slashCrossing, MEASURED, measuredTable, stabPitches,
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
+    guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES,
   };
-  return { CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { guard, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, _internals };
 })();

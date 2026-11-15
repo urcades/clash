@@ -1,0 +1,329 @@
+// The guard poses (stage 3B-2, Task 4): `Attack.guard` raises what is held
+// into its style's guard (`Attack.GUARDS`, `Attack.guardFamily`), swept by
+// the look between low, middle and high and turned a little to the look's
+// side, blended in the joints by the guard's weight. Measured with the
+// browser's own solids (`Bout.solids`: what the server places from the pose
+// a strike carries), not judged by feel. With no guard asked for (weight 0)
+// not a bit of the pose changes.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { ARMS } from "../tools/record-clash-lines.mjs"; // (loads the browser modules too)
+
+const { Rig, Motion, Attack, Bout, Cut, Net, Voxels } = window;
+
+const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
+const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);
+const VOXEL_M = fixture.voxel_mm / 1000;
+const W = ARMS.weapons;
+
+const standing = { speed: 0, stride: 0, air: 0, boost: 0, t: 3 };
+const walking = { speed: 5, stride: 2.3, air: 0, boost: 0, t: 3 };
+const BODY = { pos: [0, 0, 0], yaw: Math.PI }; // the body frame is the world's: x the body's left, z ahead
+const LEVELS = [-1, -0.5, 0, 0.5, 1], SIDES = [-1, 0, 1];
+const ARM_R = ["upper-right-arm", "lower-right-arm", "right-hand"], ARM_L = ["upper-left-arm", "lower-left-arm", "left-hand"];
+const PALM_L = Attack._internals.PALM_L;
+
+// Every style's guard, as a body holds it: the weapon row (the shape row of
+// its grip), the hands it may be in, its grip. The gloves are a solid per
+// hand; bare hands (no row) none.
+const CASES = [
+  { name: "broadsword", family: "blade", row: W.broadsword, hands: ["right", "left"], grip: 1 },
+  { name: "mace", family: "blade", row: W.mace, hands: ["right", "left"], grip: 1 },
+  { name: "morning-star", family: "blade", row: W["morning-star"], hands: ["right", "left"], grip: 1 },
+  { name: "broadsword-2h", family: "blade2", row: W.broadsword, hands: ["right"], grip: 2 },
+  { name: "mace-2h", family: "blade2", row: W.mace, hands: ["right"], grip: 2 },
+  { name: "morning-star-2h", family: "blade2", row: W["morning-star"], hands: ["right"], grip: 2 },
+  { name: "dagger", family: "short", row: W.dagger, hands: ["right", "left"], grip: 1 },
+  { name: "spear", family: "spear", row: W.spear, hands: ["right"], grip: 2 },
+  { name: "spear-1h", family: "spear1", row: W["spear-1h"], hands: ["right", "left"], grip: 1 },
+  { name: "gloves", family: "fists", row: W.gloves, hands: ["right"], grip: 1 },
+  { name: "bare", family: "fists", row: null, hands: ["right"], grip: undefined },
+];
+const ACROSS = ["blade", "blade2", "spear", "spear1"];
+
+const copy = (a) => { const o = {}; for (const k in a) o[k] = a[k] instanceof Float64Array ? Float64Array.from(a[k]) : a[k]; return o; };
+// The carried pose (as Hands.poseFists makes it: holding nothing, the arms
+// as motion has them), for `state` and the root's `lift`.
+function carried(cs, hand, state = standing, lift) {
+  const a = Motion.angles(rig, state);
+  const b = copy(a);
+  if (lift !== undefined) b.lift = lift;
+  if (cs.row) Attack.apply(rig, b, null, 0, cs.row, hand, cs.grip);
+  return b;
+}
+// The guard on it, and with `second` the left hand on the weapon after it
+// (Attack.offHand / Attack.twoHands, as the frame follows a swing).
+function guarded(cs, hand, aim, weight = 1, state = standing, lift, second = false) {
+  const a = Attack.guard(rig, carried(cs, hand, state, lift), cs.row, hand, cs.grip, aim, weight);
+  if (second && cs.family === "blade2") Attack.offHand(rig, a, cs.row);
+  if (second && cs.family === "spear") Attack.twoHands(rig, a, cs.row);
+  return a;
+}
+const weaponsOf = (cs, hand) =>
+  !cs.row ? [] : cs.family === "fists" ? ["left", "right"].map((h) => ({ row: cs.row, hand: h, grip: 1 })) : [{ row: cs.row, hand: cs.family === "spear" || cs.family === "blade2" ? "right" : hand, grip: cs.grip }];
+const solidsOf = (cs, hand, a) => Bout.solids(null, rig, Rig.matrices(rig, BODY, a), weaponsOf(cs, hand));
+const mid3 = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
+const middle = (ss) => { const m = [0, 0, 0]; for (const s of ss) { const c = mid3(s); for (let k = 0; k < 3; k++) m[k] += c[k] / ss.length; } return m; };
+const axis = (s) => { const d = [0, 1, 2].map((k) => s.tip[k] - s.base[k]), l = Math.hypot(...d); return d.map((v) => v / l); };
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const pos = (m, i) => [m[16 * i + 12], m[16 * i + 13], m[16 * i + 14]];
+const part = (id) => rig.parts.findIndex((p) => p.id === id);
+
+test("every_guard_stays_inside_the_joint_limits", () => {
+  let checked = 0;
+  for (const cs of CASES) for (const hand of cs.hands) for (const [sname, state, lift] of [["standing", standing], ["walking", walking], ["lift -0.3", standing, -0.3]])
+    for (const level of LEVELS) for (const side of SIDES) for (const weight of [0.5, 1]) {
+      const a = guarded(cs, hand, { level, side }, weight, state, lift), b = Rig.clamp(rig, copy(a));
+      for (const k in rig.joints) for (let i = 0; i < a[k].length; i++)
+        assert.ok(Math.abs(a[k][i] - b[k][i]) <= 1e-6, `${cs.name} ${hand} ${sname} level ${level} side ${side} weight ${weight}: ${k}[${i}] ${a[k][i]} is past its limit`);
+      checked++;
+    }
+  assert.ok(checked > 1000);
+});
+
+test("a_two_handed_guard_keeps_both_hands_on_the_weapon", () => {
+  let worst = 0, where = "";
+  for (const cs of CASES.filter((c) => c.family === "blade2" || c.family === "spear")) for (const [sname, state, lift] of [["standing", standing], ["walking", walking], ["lift -0.3", standing, -0.3]])
+    for (const level of LEVELS) for (const side of SIDES) {
+      const a = guarded(cs, "right", { level, side }, 1, state, lift, true), m = Rig.matrices(rig, BODY, a);
+      let gap;
+      if (cs.family === "blade2") gap = Attack.offHandGap(rig, m, cs.row);
+      else {
+        // the left palm to the shaft's line (rear palm → point)
+        const h = part("left-hand"), R = [0, 1, 2].map((c) => [0, 1, 2].map((r) => m[16 * h + 4 * c + r]));
+        const palm = [0, 1, 2].map((r) => m[16 * h + 12 + r] + R[0][r] * PALM_L[0] + R[1][r] * PALM_L[1] + R[2][r] * PALM_L[2]);
+        const { base, tip } = Attack.blade(rig, m, cs.row, "right"), d = axis({ base, tip }), t = [0, 1, 2].reduce((s, k) => s + (palm[k] - base[k]) * d[k], 0);
+        gap = t < 0 ? dist(palm, base) : dist(palm, base.map((v, k) => v + d[k] * t));
+      }
+      if (gap > worst) { worst = gap; where = `${cs.name} ${sname} level ${level} side ${side}`; }
+      assert.ok(gap <= 0.03, `${cs.name} ${sname} level ${level} side ${side}: the left palm ${gap.toFixed(3)} m off the weapon`);
+    }
+  console.log(`# the left palm at most ${(1000 * worst).toFixed(1)} mm off the weapon (${where})`);
+});
+
+test("the_guard_follows_the_look", () => {
+  for (const cs of CASES.filter((c) => c.row)) {
+    const heights = LEVELS.map((level) => middle(solidsOf(cs, "right", guarded(cs, "right", { level, side: 0 })))[1]);
+    console.log(`# ${cs.name}: the solid's middle at ${heights.map((h) => h.toFixed(2)).join(", ")} m for level ${LEVELS.join(", ")}`);
+    for (let i = 1; i < heights.length; i++) assert.ok(heights[i] > heights[i - 1] + 0.005, `${cs.name}: the middle does not rise from level ${LEVELS[i - 1]} to ${LEVELS[i]} (${heights[i - 1].toFixed(3)} → ${heights[i].toFixed(3)})`);
+  }
+  for (const cs of CASES.filter((c) => c.family === "blade")) {
+    const [hi] = solidsOf(cs, "right", guarded(cs, "right", { level: 1, side: 0 })), [lo] = solidsOf(cs, "right", guarded(cs, "right", { level: -1, side: 0 }));
+    const top = Math.max(hi.base[1], hi.tip[1]), bottom = Math.min(lo.base[1], lo.tip[1]);
+    assert.ok(top > 1.6, `${cs.name}: the high guard's highest point ${top.toFixed(3)} m`);
+    assert.ok(bottom < 0.75, `${cs.name}: the low guard's lowest point ${bottom.toFixed(3)} m`);
+  }
+});
+
+test("a_guard_lies_across_the_blows_way", () => {
+  let worst = 0, where = "";
+  for (const cs of CASES.filter((c) => ACROSS.includes(c.family))) for (const level of LEVELS) for (const side of SIDES) {
+    const [s] = solidsOf(cs, "right", guarded(cs, "right", { level, side })), along = Math.abs(axis(s)[2]);
+    if (along > worst) { worst = along; where = `${cs.name} level ${level} side ${side}`; }
+    assert.ok(along <= 0.6, `${cs.name} level ${level} side ${side}: |axis · forward| ${along.toFixed(3)}`);
+  }
+  console.log(`# |axis · forward| at most ${worst.toFixed(3)} (${where})`);
+});
+
+test("the_guard_is_ahead_of_the_body", () => {
+  let lo = Infinity, hi = -Infinity;
+  for (const cs of CASES.filter((c) => c.row)) for (const level of LEVELS) for (const side of SIDES) {
+    // (each zone's stretch of the centre line, widened by its half thickness)
+    for (const s of solidsOf(cs, "right", guarded(cs, "right", { level, side }))) for (const z of s.zones) {
+      const at = (f) => s.base[2] + (s.tip[2] - s.base[2]) * f, near = Math.min(at(z.from), at(z.to)) - z.half, far = Math.max(at(z.from), at(z.to)) + z.half;
+      lo = Math.min(lo, near); hi = Math.max(hi, far);
+      assert.ok(near >= 0.15 && far <= 0.7, `${cs.name} level ${level} side ${side}: the solid runs ${near.toFixed(3)} to ${far.toFixed(3)} m ahead`);
+    }
+  }
+  console.log(`# every solid between ${lo.toFixed(3)} and ${hi.toFixed(3)} m ahead of the root`);
+});
+
+// Where the look cannot move the guard: the two-handed blade's low guard
+// (level −1, and −0.5 on the way to it). Held across low in two hands, the
+// right (upper) hand's arm is at its limits (adduction −30°, twist −60°, the
+// wrist −50° and ±20°) and the left hand reaches no further right, so
+// neither side has room; there it is asserted only not to move the wrong
+// way, and the figure is printed (reported in task-4-report.md).
+const STILL = (cs, level) => cs.family === "blade2" && level <= -0.5;
+test("the_look_turns_the_guard_a_little", () => {
+  // (side +1: the look turned to the body's left, +x; −1 to its right)
+  for (const cs of CASES.filter((c) => c.row)) for (const level of LEVELS) {
+    const at = (side) => middle(solidsOf(cs, "right", guarded(cs, "right", { level, side })));
+    const m0 = at(0), left = at(1)[0] - m0[0], right = m0[0] - at(-1)[0];
+    if (STILL(cs, level)) {
+      console.log(`# ${cs.name} level ${level}: side ±1 moves the middle ${left.toFixed(3)} m left, ${right.toFixed(3)} m right (held at the arm's limits)`);
+      assert.ok(left >= -0.03 && right >= -0.03, `${cs.name} level ${level}: the look moves the guard the wrong way (${left.toFixed(3)}, ${right.toFixed(3)})`);
+      continue;
+    }
+    assert.ok(left >= 0.05 && left <= 0.3, `${cs.name} level ${level}: side +1 moves the middle ${left.toFixed(3)} m left`);
+    assert.ok(right >= 0.05 && right <= 0.3, `${cs.name} level ${level}: side -1 moves the middle ${right.toFixed(3)} m right`);
+  }
+});
+
+test("weight_zero_changes_nothing_and_the_rise_is_continuous", () => {
+  for (const cs of CASES) for (const hand of cs.hands) for (const state of [standing, walking]) {
+    const a = carried(cs, hand, state), before = copy(a);
+    const out = Attack.guard(rig, a, cs.row, hand, cs.grip, { level: 0.7, side: -0.4 }, 0);
+    assert.equal(out, a);
+    for (const k in before) {
+      if (before[k] instanceof Float64Array) assert.deepEqual(Array.from(a[k]), Array.from(before[k]), `${cs.name} ${hand}: ${k} changed at weight 0`);
+      else assert.ok(Object.is(a[k], before[k]), `${cs.name} ${hand}: ${k} changed at weight 0`);
+    }
+  }
+  // the tip (each glove's knuckles; bare: each wrist) moves under 0.08 m a
+  // weight step raising the guard; sweeping it by level or side, a 0.05
+  // step moves it under SWEEP_STEP (no jump: the look's own pace sets how
+  // fast it sweeps)
+  const tips = (cs, a) => {
+    const m = Rig.matrices(rig, BODY, a);
+    return cs.row ? solidsOf(cs, "right", a).map((s) => s.tip) : [pos(m, part("left-hand")), pos(m, part("right-hand"))];
+  };
+  let worst = 0, where = "";
+  const SWEEP_STEP = 0.15;
+  let sweep = 0, sweepAt = "";
+  const step = (cs, hand, what, A, B, most = 0.08) => {
+    const ta = tips(cs, A), tb = tips(cs, B);
+    for (let i = 0; i < ta.length; i++) {
+      const d = dist(ta[i], tb[i]);
+      if (most === 0.08 && d > worst) { worst = d; where = `${cs.name} ${hand} ${what}`; }
+      if (most !== 0.08 && d > sweep) { sweep = d; sweepAt = `${cs.name} ${hand} ${what}`; }
+      assert.ok(d < most, `${cs.name} ${hand} ${what}: the tip moves ${d.toFixed(3)} m`);
+    }
+  };
+  for (const cs of CASES) for (const hand of cs.hands) {
+    for (const level of [-1, 0, 1]) for (const side of SIDES) {
+      let prev = guarded(cs, hand, { level, side }, 0);
+      for (let w = 0.05; w <= 1 + 1e-9; w += 0.05) { const a = guarded(cs, hand, { level, side }, w); step(cs, hand, `level ${level} side ${side} weight ${w.toFixed(2)}`, prev, a); prev = a; }
+    }
+    for (const side of SIDES) {
+      let prev = guarded(cs, hand, { level: -1, side });
+      for (let l = -0.95; l <= 1 + 1e-9; l += 0.05) { const a = guarded(cs, hand, { level: l, side }); step(cs, hand, `side ${side} level ${l.toFixed(2)}`, prev, a, SWEEP_STEP); prev = a; }
+    }
+    for (const level of [-1, 0, 1]) {
+      let prev = guarded(cs, hand, { level, side: -1 });
+      for (let sd = -0.95; sd <= 1 + 1e-9; sd += 0.05) { const a = guarded(cs, hand, { level, side: sd }); step(cs, hand, `level ${level} side ${sd.toFixed(2)}`, prev, a, SWEEP_STEP); prev = a; }
+    }
+  }
+  console.log(`# a 0.05 weight step moves the tip at most ${(1000 * worst).toFixed(1)} mm (${where}); a 0.05 sweep step at most ${(1000 * sweep).toFixed(1)} mm (${sweepAt})`);
+});
+
+test("a_left_handed_guard_is_the_mirror", () => {
+  for (const cs of CASES.filter((c) => c.hands.includes("left"))) for (const level of LEVELS) for (const side of SIDES) {
+    const r = guarded(cs, "right", { level, side }), l = guarded(cs, "left", { level, side: -side }), kept = carried(cs, "left");
+    for (let j = 0; j < 3; j++) {
+      for (let i = 0; i < r[ARM_R[j]].length; i++) assert.ok(Math.abs(l[ARM_L[j]][i] - r[ARM_R[j]][i]) < 1e-9, `${cs.name} level ${level} side ${side}: ${ARM_L[j]}[${i}] is not the right's`);
+      assert.deepEqual(Array.from(l[ARM_R[j]]), Array.from(kept[ARM_R[j]]), `${cs.name}: the free right arm moved`);
+    }
+    const [sr] = solidsOf(cs, "right", r), [sl] = solidsOf(cs, "left", l);
+    for (const key of ["base", "tip"]) {
+      const mirrored = [-sr[key][0], sr[key][1], sr[key][2]];
+      assert.ok(dist(sl[key], mirrored) < 1e-5, `${cs.name} level ${level} side ${side}: the left ${key} is not the right's mirrored (${dist(sl[key], mirrored)})`);
+    }
+  }
+});
+
+test("gloves_and_bare_hands_raise_both_forearms", () => {
+  const hang = Rig.matrices(rig, BODY, Motion.angles(rig, standing));
+  for (const cs of CASES.filter((c) => c.family === "fists")) for (const level of LEVELS) for (const side of SIDES) {
+    const m = Rig.matrices(rig, BODY, guarded(cs, "right", { level, side }));
+    for (const s of ["left", "right"]) {
+      const elbow = pos(m, part(`lower-${s}-arm`)), wrist = pos(m, part(`${s}-hand`)), rest = pos(hang, part(`${s}-hand`));
+      const up = (wrist[1] - elbow[1]) / dist(wrist, elbow);
+      assert.ok(up > 0.3, `${cs.name} level ${level} side ${side}: the ${s} forearm is not up (${up.toFixed(2)})`);
+      assert.ok(wrist[1] > rest[1] + 0.25, `${cs.name} level ${level} side ${side}: the ${s} wrist only ${(wrist[1] - rest[1]).toFixed(2)} m above its hang`);
+      assert.ok(wrist[2] > 0.15, `${cs.name} level ${level} side ${side}: the ${s} wrist is not in front (${wrist[2].toFixed(2)})`);
+    }
+    // (the higher the guard, the higher the fists)
+  }
+  for (const cs of CASES.filter((c) => c.family === "fists")) {
+    const y = LEVELS.map((level) => { const m = Rig.matrices(rig, BODY, guarded(cs, "right", { level, side: 0 })); return (pos(m, part("left-hand"))[1] + pos(m, part("right-hand"))[1]) / 2; });
+    for (let i = 1; i < y.length; i++) assert.ok(y[i] > y[i - 1], `${cs.name}: the fists do not rise from level ${LEVELS[i - 1]} to ${LEVELS[i]}`);
+  }
+});
+
+// The solid's silhouette on the body's frontal plane (x, y): the union of
+// its zones, each a capsule of its half thickness about its stretch of the
+// centre line, counted on a 1 mm grid (m²). And which of the body's parts
+// lie behind it, seen from the front: the share of each part's voxels
+// (the clone's body, test/fixtures/clone.bin) whose centre the silhouette
+// covers, widened by half a voxel, and that lie behind the solid there.
+function silhouette(ss) {
+  const caps = [];
+  for (const s of ss) for (const z of s.zones) {
+    const a = [0, 1, 2].map((k) => s.base[k] + (s.tip[k] - s.base[k]) * z.from), b = [0, 1, 2].map((k) => s.base[k] + (s.tip[k] - s.base[k]) * z.to);
+    caps.push({ a, b, r: z.half });
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const c of caps) { x0 = Math.min(x0, c.a[0] - c.r, c.b[0] - c.r); x1 = Math.max(x1, c.a[0] + c.r, c.b[0] + c.r); y0 = Math.min(y0, c.a[1] - c.r, c.b[1] - c.r); y1 = Math.max(y1, c.a[1] + c.r, c.b[1] + c.r); }
+  const near = (x, y, grow) => {
+    let best = null;
+    for (const c of caps) {
+      const dx = c.b[0] - c.a[0], dy = c.b[1] - c.a[1], l2 = dx * dx + dy * dy;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - c.a[0]) * dx + (y - c.a[1]) * dy) / l2)) : 0;
+      const d = Math.hypot(x - c.a[0] - dx * t, y - c.a[1] - dy * t);
+      if (d <= c.r + grow) { const z = c.a[2] + (c.b[2] - c.a[2]) * t; if (!best || z > best.z) best = { z }; }
+    }
+    return best;
+  };
+  const step = 0.001;
+  let n = 0;
+  for (let x = x0 + step / 2; x < x1; x += step) for (let y = y0 + step / 2; y < y1; y += step) if (near(x, y, 0)) n++;
+  return { area: n * step * step, near };
+}
+const cloneBody = (() => {
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const msg = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  const set = Voxels.create();
+  for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state);
+  return Cut.rigid(set, Rig.skin(rig, fixture.voxel_mm), VOXEL_M);
+})();
+function covers(cs, a, sil) {
+  const m = Rig.matrices(rig, BODY, a), world = Cut.place(cloneBody, m), total = {}, hidden = {};
+  for (let i = 0; i < cloneBody.count; i++) {
+    const b = rig.bones[cloneBody.bone[i]], name = b ? rig.parts[b.part].id : "?";
+    total[name] = (total[name] || 0) + 1;
+    const x = world[3 * i], y = world[3 * i + 1], z = world[3 * i + 2], hit = sil.near(x, y, VOXEL_M / 2);
+    if (hit && hit.z > z) hidden[name] = (hidden[name] || 0) + 1;
+  }
+  return Object.keys(hidden).map((k) => [k, hidden[k] / total[k]]).filter(([, f]) => f >= 0.05).sort((p, q) => q[1] - p[1]);
+}
+test("what_each_guard_covers", () => {
+  const area = {};
+  for (const cs of CASES.filter((c) => c.row)) {
+    const lines = [];
+    for (const level of [-1, 0, 1]) {
+      const a = guarded(cs, "right", { level, side: 0 }), sil = silhouette(solidsOf(cs, "right", a));
+      if (level === 0) area[cs.name] = sil.area;
+      const parts = covers(cs, a, sil).map(([k, f]) => `${k} ${Math.round(100 * f)}%`).join(", ") || "nothing";
+      lines.push(`level ${level}: ${(1e4 * sil.area).toFixed(0)} cm², hides ${parts}`);
+    }
+    console.log(`# ${cs.name}: ${lines.join("; ")}`);
+  }
+  assert.ok(area.dagger < area.broadsword / 4, `the dagger covers ${(1e4 * area.dagger).toFixed(1)} cm², the sword ${(1e4 * area.broadsword).toFixed(1)} cm²`);
+  for (const k in area) if (k !== "spear") assert.ok(area.spear > area[k], `the spear across (${(1e4 * area.spear).toFixed(0)} cm²) covers less than ${k} (${(1e4 * area[k]).toFixed(0)} cm²)`);
+});
+
+test("the_guard_pose_is_fast", () => {
+  const inputs = CASES.flatMap((cs) => cs.hands.map((hand) => ({ cs, hand, a: carried(cs, hand) })));
+  const run = (n) => {
+    for (let i = 0; i < n; i++) {
+      const { cs, hand, a } = inputs[i % inputs.length];
+      Attack.guard(rig, copy(a), cs.row, hand, cs.grip, { level: Math.sin(i * 0.37), side: Math.cos(i * 0.21) }, 0.5 + 0.5 * Math.sin(i));
+    }
+  };
+  run(400); // (warm: every family's keys made)
+  const n = 4000, t0 = process.hrtime.bigint();
+  run(n);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6 / n;
+  console.log(`# Attack.guard: ${(1000 * ms).toFixed(1)} µs a call`);
+  assert.ok(ms < 0.2, `${ms.toFixed(3)} ms a call`);
+});
+
+test("guard_family_names_every_style", () => {
+  for (const cs of CASES) assert.equal(Attack.guardFamily(cs.row, cs.grip), cs.family, cs.name);
+  for (const f of ["blade", "blade2", "spear", "spear1", "short", "fists"]) for (const k of ["low", "mid", "high"]) {
+    const g = Attack.GUARDS[f][k];
+    assert.ok(g && g.p.length === 3 && g.y.length === 3, `${f}.${k}`);
+  }
+});
