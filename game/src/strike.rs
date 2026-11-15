@@ -19583,4 +19583,318 @@ mod apply_tests {
             assert!(struck_a.momentum < full.momentum, "{attack} at {roll}");
         }
     }
+
+    // --- wind in the fight, calibrated (stage 3C, Task 9) ---
+    //
+    // The recorded lines (`wind-lines.json`, `record-wind-lines.mjs`): the
+    // player's sword light, sword heavy and charged spear thrust into the
+    // standing clone holding nothing, at the player's wind 1000, 400, 250
+    // and 0; the clone's sword heavy into the player's middle sword guard at
+    // the guarding player's wind 1000, 250 and 0; a level sweep at head
+    // height and at the shins against the player posed mid-dash. Each line
+    // carries its wind as the browser writes it (the `b` tail, none when
+    // fresh) and is applied with it.
+
+    /// The recorded wind line `key` and the winds it carries, with the
+    /// browser's contact flag (`met`: the dash scene; `weapon_first`: the
+    /// guard scene; absent: true).
+    fn wind_line(key: &str) -> (Request, Winds, bool) {
+        let path = std::env::var("WIND_LINES").map_or_else(
+            |_| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("client/test/fixtures/wind-lines.json")
+            },
+            std::path::PathBuf::from,
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        let entry = text
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
+            .unwrap_or_else(|| panic!("{key}"));
+        let from = entry.find("\"line\":\"").expect(key) + "\"line\":\"".len();
+        let line = &entry[from..from + entry[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(req, winds) = crate::wire::parse(line).unwrap() else {
+            panic!("{key}")
+        };
+        let flag = !(entry.contains("\"met\":false") || entry.contains("\"weapon_first\":false"));
+        (*req, winds, flag)
+    }
+
+    /// The arena for an `attack|…` line: the clone holding nothing, the
+    /// player holding the line's weapon.
+    fn wind_attack_arena(req: &Request) -> Db<Arena> {
+        let db = arena();
+        if req.weapon != "broadsword" {
+            holding(&db, &req.weapon);
+        }
+        // (its sword to a free rack place: the player's may be at place 0)
+        db.write(|tx| {
+            let free = (0..16u8)
+                .find(|&p| {
+                    tx.read()
+                        .items
+                        .iter()
+                        .filter_map(|row| row.ok())
+                        .all(|(_, i)| i.at != schema::Place::Rack(p))
+                })
+                .expect("a free rack place");
+            bodies::move_item(tx, 2, schema::Place::Rack(free))
+        })
+        .unwrap();
+        db
+    }
+
+    /// An `attack|<case>|<wind>` line applied with its winds at `roll`:
+    /// the reply and the clone's lung share after it.
+    fn wind_attack(case: &str, wind: i32, roll: i32) -> (Struck, i64) {
+        let (req, winds, _) = wind_line(&format!("attack|{case}|{wind}"));
+        assert_eq!(req.speed_mm_s, 0);
+        let db = wind_attack_arena(&req);
+        let s = apply_winded(&db, &req, &winds, T0, roll)
+            .unwrap_or_else(|e| panic!("{case} {wind}: {e}"));
+        let lungs = db.read(|r| crate::session::lungs_pm(&r, CLONE)).unwrap();
+        (s, lungs)
+    }
+
+    /// `Wind.capacity`'s rule (game/client/wind.js), restated: 1000 less
+    /// `wind.lung_gain` for each thousandth of lung lost, never under
+    /// `wind.lungs_floor_pm` of 1000.
+    fn capacity_of(lungs_pm: i64, db: &Db<Arena>) -> i64 {
+        let (gain, floor) = db
+            .read(|r| -> fold3::Result<(i64, i64)> {
+                Ok((
+                    tuning::value_in(&r, "wind.lung_gain")?,
+                    tuning::value_in(&r, "wind.lungs_floor_pm")?,
+                ))
+            })
+            .unwrap();
+        (1000 - gain * (1000 - lungs_pm.clamp(0, 1000))).clamp(floor, 1000)
+    }
+
+    /// The `guard|sword-<kind>|<wind>` line repeated every `every_ms` on
+    /// the player's middle sword guard raised once (the guard's drain off
+    /// with `no_drain`): how many blows until it is knocked open (None
+    /// within `most`), and the first blow's reply.
+    fn wind_guard_blows(
+        kind: &str,
+        wind: i32,
+        every_ms: u64,
+        most: u64,
+        roll: i32,
+        no_drain: bool,
+    ) -> (Option<u64>, Struck) {
+        let (req, winds, first_met) = wind_line(&format!("guard|sword-{kind}|{wind}"));
+        assert!(first_met, "{kind} {wind}: the browser met the guard first");
+        let db = guard_arena("sword", &req, true);
+        if no_drain {
+            tuning::set(&db, "guard.drain_per_s", 0).unwrap();
+        }
+        guard_set(&db);
+        let mut first = None;
+        for n in 0..most {
+            let s = apply_winded(&db, &req, &winds, T0 + n * every_ms, roll)
+                .unwrap_or_else(|e| panic!("blow {}: {e}", n + 1));
+            let opened = s.clash.and_then(|c| c.guard).is_some_and(|g| g.open_ms > 0);
+            first.get_or_insert(s);
+            if opened {
+                return (Some(n + 1), first.unwrap());
+            }
+        }
+        (None, first.unwrap())
+    }
+
+    /// A `dash|<at>|<pose>` line from the clone on the player: the reply
+    /// (an error when refused) and the browser's contact flag.
+    fn wind_dash(key: &str, roll: i32) -> (Result<Struck, String>, bool) {
+        let (req, winds, met) = wind_line(key);
+        let db = arena();
+        (
+            apply_winded(&db, &req, &winds, T0, roll).map_err(|e| e.to_string()),
+            met,
+        )
+    }
+
+    /// E1: the recorded sword heavy thrown out of wind (0) removes fewer
+    /// voxels than the same heavy fresh, and no fewer than the fresh
+    /// light.
+    #[test]
+    fn a_spent_fighters_heavy_cuts_about_as_a_fresh_light() {
+        for roll in ROLLS {
+            let cut = |case: &str, wind: i32| {
+                let (s, _) = wind_attack(case, wind, roll);
+                s.removed + s.crushed
+            };
+            let (fresh, spent, light) = (
+                cut("sword-heavy", 1000),
+                cut("sword-heavy", 0),
+                cut("sword-light", 1000),
+            );
+            println!("roll {roll}: heavy fresh {fresh}, heavy spent {spent}, light fresh {light}");
+            assert!(spent < fresh, "roll {roll}: {spent} against {fresh}");
+            assert!(
+                spent >= light,
+                "roll {roll}: {spent} against the light's {light}"
+            );
+        }
+    }
+
+    /// E2 (judged on the light, the controller's ruling of stage 3C Task
+    /// 9): the clone's recorded sword light on the player's middle sword
+    /// guard, every 2.5 s with the guard's drain off (lights alone never
+    /// open a draining guard: `lights_alone_never_open_a_guard`), knocks
+    /// it open with about two-thirds as many blows when the player is
+    /// spent (0) as when fresh, and with fewer at 250 than fresh.
+    #[test]
+    fn a_spent_guard_is_knocked_open_by_about_two_thirds_as_many_blows() {
+        for roll in ROLLS {
+            let blows = |wind: i32| {
+                wind_guard_blows("light", wind, 2500, 60, roll, true)
+                    .0
+                    .unwrap_or_else(|| panic!("roll {roll} wind {wind}: never opened"))
+            };
+            let (fresh, tired, spent) = (blows(1000), blows(250), blows(0));
+            println!("roll {roll}: lights to open fresh {fresh}, at 250 {tired}, spent {spent}");
+            assert!(
+                spent < tired && tired < fresh,
+                "roll {roll}: {fresh} {tired} {spent}"
+            );
+            let ratio = spent as f64 / fresh as f64;
+            assert!(
+                (0.55..=0.75).contains(&ratio),
+                "roll {roll}: {spent}/{fresh} = {ratio:.2}"
+            );
+        }
+    }
+
+    /// Today's truth for the heavy (stage 3C Task 9, not tuned): the
+    /// clone's sword heavy opens a fresh middle sword guard in 6/5/4 blows
+    /// (rolls 850/1000/1150, every 2.5 s) and a spent one in 5/5/5. What a
+    /// guard takes is the lesser of the blow and what it brings, and a
+    /// tired guard brings and holds less in the same proportion, so a
+    /// heavy (more than the guard brings) loads it no faster against a
+    /// lower limit; below a floor of about 0.8 the heavy goes through it
+    /// instead. Against heavies a tired guard is not knocked open sooner.
+    #[test]
+    fn a_heavy_opens_a_spent_guard_no_sooner() {
+        let blows = |wind: i32| -> Vec<u64> {
+            ROLLS
+                .iter()
+                .map(|&roll| {
+                    wind_guard_blows("heavy", wind, 2500, 40, roll, false)
+                        .0
+                        .expect("opened")
+                })
+                .collect()
+        };
+        assert_eq!(blows(1000), vec![6, 5, 4]);
+        assert_eq!(blows(0), vec![5, 5, 5]);
+        // what the spent guard took off the heavy: × wind.guard_floor_pm of
+        // the 625 it brings fresh
+        let (_, s) = wind_guard_blows("heavy", 0, 2500, 1, 1000, false);
+        assert_eq!(s.clash.unwrap().guard.unwrap().taken, 375);
+    }
+
+    /// E4: the level sweep at the standing player's head height passes
+    /// over the player posed mid-dash (the browser's contact test does not
+    /// meet it, and the server, sent the line anyway, removes nothing);
+    /// the sweep at the shins cuts the same pose; the head-height sweep
+    /// does meet the player standing.
+    #[test]
+    fn the_duck_is_real_on_the_server() {
+        for roll in ROLLS {
+            let (head, met) = wind_dash("dash|head|dashing", roll);
+            assert!(!met, "the browser met the ducked head");
+            if let Ok(s) = head {
+                assert_eq!(s.removed + s.crushed, 0, "roll {roll}: {s:?}");
+            }
+            let (shins, met) = wind_dash("dash|shins|dashing", roll);
+            let shins = shins.unwrap();
+            assert!(met && shins.removed > 0, "roll {roll}: {shins:?}");
+            let (standing, met) = wind_dash("dash|head|standing", roll);
+            assert!(
+                met && standing.unwrap().removed > 0,
+                "roll {roll}: the head standing"
+            );
+        }
+    }
+
+    /// A calibration aid: the `attack|<case>|1000` lines of the file
+    /// `WIND_LINES` names, cases `WIND_CASES` (comma-separated): what each
+    /// removes and the clone's lung share after, at each roll.
+    #[test]
+    #[ignore]
+    fn measure_wind_aims() {
+        let Ok(cases) = std::env::var("WIND_CASES") else {
+            return;
+        };
+        for case in cases.split(',') {
+            let cells: Vec<String> = ROLLS
+                .iter()
+                .map(|&roll| {
+                    let (s, lungs) = wind_attack(case, 1000, roll);
+                    format!("removed {} lungs {lungs}", s.removed + s.crushed)
+                })
+                .collect();
+            println!("{case}\t{}", cells.join("\t"));
+        }
+    }
+
+    /// A calibration aid: every wind line at rolls 850, 1000, 1150 (`cargo
+    /// test -p duel measure_wind_lines -- --ignored --nocapture`), with the
+    /// knobs `GUARD_SET` names set where an arena is made here.
+    #[test]
+    #[ignore]
+    fn measure_wind_lines() {
+        for case in ["sword-light", "sword-heavy", "spear-charged"] {
+            for wind in [1000, 400, 250, 0] {
+                let cells: Vec<String> = ROLLS
+                    .iter()
+                    .map(|&roll| {
+                        let (s, lungs) = wind_attack(case, wind, roll);
+                        format!(
+                            "m{} removed {} crushed {} lungs {lungs}",
+                            s.momentum, s.removed, s.crushed
+                        )
+                    })
+                    .collect();
+                println!("attack|{case}|{wind}\t{}", cells.join("\t"));
+            }
+        }
+        for (kind, no_drain) in [("heavy", false), ("light", true)] {
+            for wind in [1000, 250, 0] {
+                for every in [2500, 1800, 1000] {
+                    let cells: Vec<String> = ROLLS
+                        .iter()
+                        .map(|&roll| {
+                            let (n, s) = wind_guard_blows(kind, wind, every, 60, roll, no_drain);
+                            let c = s.clash.expect("met the guard");
+                            format!(
+                                "{} taken {} push {} opens on {n:?}",
+                                c.outcome.letter(),
+                                c.guard.map_or(-1, |g| g.taken),
+                                c.guard.map_or(-1, |g| i64::from(g.push_mm))
+                            )
+                        })
+                        .collect();
+                    println!("guard|{kind}|{wind} every {every}\t{}", cells.join("\t"));
+                }
+            }
+        }
+        for key in [
+            "dash|head|dashing",
+            "dash|shins|dashing",
+            "dash|head|standing",
+        ] {
+            for roll in ROLLS {
+                let (s, met) = wind_dash(key, roll);
+                println!(
+                    "{key} roll {roll} met {met}: {}",
+                    s.map_or_else(
+                        |e| format!("refused {e}"),
+                        |s| format!("removed {} crushed {}", s.removed, s.crushed)
+                    )
+                );
+            }
+        }
+    }
 }
