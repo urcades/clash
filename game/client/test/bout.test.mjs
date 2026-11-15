@@ -1618,3 +1618,88 @@ test("a_clash_without_a_parry_answers_as_before", () => {
   const out = Bout.clashed(fighters, clashMsg("S", 400), now, Bout.tag(fp));
   assert.deepEqual(out.gives.map((g) => g.id), [CLONE], "an S still gives the defender a little");
 });
+
+// --- the dash's duck (3C Task 3) ---
+
+// A body (fixtures/clone.bin) as `id`, its feet at `pos` facing `yaw`, posed
+// mid-dash along `travel` (body frame) dropped `drop` m (Motion.angles'
+// crouch: the dash's drop rides the crouch layer), or standing with
+// `travel` null; placed as main.js places it.
+function dashingBody(id, pos, yaw, travel, drop) {
+  const s = travel ? { ...standingPose({ pos, yaw }), boost: 1, speed: 12.5, stride: 1, travel, crouch: drop } : standingPose({ pos, yaw });
+  const angles = Rig.clamp(rig, Motion.angles(rig, s, Rig.zero(rig)));
+  const root = Motion.root(s, angles), bones = Rig.matrices(rig, root, angles);
+  return { angles, root, bones, body: bodyOf(id, bones), target: () => Clone.target(null, angles, root, id) };
+}
+const DASH_WAYS = { forward: [0, 1], back: [0, -1], left: [1, 0], right: [-1, 0] };
+const dashDepth = (travel) => Crouch.dashDepth(Crouch.DASH_DROP, travel);
+
+test("the_dash_drop_is_in_the_strike_target", () => {
+  // the clone of the recorded scene posed mid-dash, each way: the strike
+  // line's target entry (lift and leg joints), decoded as the server reads
+  // it and posed again, puts the head where it was drawn
+  const head = rig.parts.findIndex((p) => p.id === "head");
+  let n = 0;
+  for (const [way, travel] of Object.entries(DASH_WAYS)) {
+    const d = dashingBody(CLONE, Clone.HOME.slice(), 0, travel, dashDepth(travel));
+    const standing = dashingBody(CLONE, Clone.HOME.slice(), 0, null, 0);
+    assert.ok(standing.bones[16 * head + 13] - d.bones[16 * head + 13] > dashDepth(travel) - 0.01, `${way}: the drawn head is low`);
+    let out = null;
+    for (const u of [0, 0.1, 0.2, 0.3, 0.4, 0.5]) {
+      const { f, env, now, weapon } = player(CASES[0], u, { body: d.body, target: d.target });
+      out = Bout.strikeLine(f, env, now, weapon, u, u === 0);
+      if (out) break;
+    }
+    assert.ok(out, `${way}: a strike line`);
+    const back = decodedTarget(out.line, CLONE), again = Rig.matrices(rig, back.root, back.angles);
+    const off = Math.hypot(...[12, 13, 14].map((k) => again[16 * head + k] - d.bones[16 * head + k]));
+    assert.ok(off < 0.005, `${way}: the head ${(off * 1000).toFixed(2)} mm from the drawn one`);
+    assert.ok(Math.abs(back.angles.lift - d.angles.lift) < 0.0011, `${way}: lift ${back.angles.lift} vs ${d.angles.lift}`);
+    n++;
+  }
+  assert.equal(n, 4);
+});
+
+// A level sword slash at `height`: the blade (base 0.3 m, tip 1.5 m out
+// from the attacker at the origin) swept across the front (−z) from its
+// right to its left in 24 steps, judged by the game's contact test
+// (Bout.firstTouch: Cut.nearby, then the voxels) against `body`.
+function levelSlashMeets(body, height) {
+  const reach = Cut.reach(ARMS.weapons.broadsword, VOXEL_MM, false), blade = [];
+  for (let k = 0; k <= 24; k++) {
+    const a = -Math.PI / 2 + Math.PI * k / 24, dir = [Math.sin(a), 0, -Math.cos(a)];
+    blade.push({ base: [0.3 * dir[0], height, 0.3 * dir[2]], tip: [1.5 * dir[0], height, 1.5 * dir[2]] });
+  }
+  for (let k = 1; k < blade.length; k++) if (Bout.firstTouch(blade[k - 1], blade[k], [body], reach) >= 0) return true;
+  return false;
+}
+// the middle of the standing body's head (its voxels' heights)
+function headMiddle(b) {
+  const head = rig.parts.findIndex((p) => p.id === "head"), w = Cut.place(b.body.rigid, b.bones);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < b.body.rigid.count; i++) if (b.body.rigid.bone[i] === head) { lo = Math.min(lo, w[3 * i + 1]); hi = Math.max(hi, w[3 * i + 1]); }
+  return (lo + hi) / 2;
+}
+
+test("a_level_slash_at_head_height_passes_over_a_dashing_body", () => {
+  // the body 1 m in front of the attacker, facing it (yaw π faces +z)
+  const at = [0, 0, -1], standing = dashingBody(PLAYER, at, Math.PI, null, 0), h = headMiddle(standing);
+  assert.ok(levelSlashMeets(standing.body, h), `standing, the slash at ${h.toFixed(3)} m meets the head`);
+  const report = [];
+  for (const [way, travel] of Object.entries(DASH_WAYS)) {
+    // (the lean alone does not clear it: the drop does)
+    assert.ok(levelSlashMeets(dashingBody(PLAYER, at, Math.PI, travel, 0).body, h), `${way}: leaning, not dropped, the slash meets it`);
+    const low = dashingBody(PLAYER, at, Math.PI, travel, dashDepth(travel));
+    assert.equal(levelSlashMeets(low.body, h), false, `${way}: mid-dash, the slash at ${h.toFixed(3)} m passes over (top ${low.body.top.toFixed(3)} m)`);
+    report.push(`${way} top ${low.body.top.toFixed(3)} m`);
+  }
+  console.log(`# a level slash at ${h.toFixed(3)} m (standing top ${standing.body.top.toFixed(3)} m) passes over: ${report.join(", ")}`);
+});
+
+test("a_slash_at_the_shins_meets_a_dashing_body", () => {
+  const at = [0, 0, -1];
+  for (const height of [0.25, 0.35]) for (const [way, travel] of Object.entries(DASH_WAYS)) {
+    const low = dashingBody(PLAYER, at, Math.PI, travel, dashDepth(travel));
+    assert.ok(levelSlashMeets(low.body, height), `${way}: a slash at ${height} m meets the legs`);
+  }
+});

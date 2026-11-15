@@ -236,6 +236,13 @@
 // faster than the crouch's pace while down. R and a lock stand both up at
 // once. Nothing about the crouch is sent.
 //
+// The dash's duck (stage 3C): while the player's dash runs, the body is
+// lowered through the same layer by Crouch.dashDrop (`dash.drop_mm`, eased
+// in and out over the dash; less sideways, Crouch.dashDepth), the larger of
+// it and the crouch's (Crouch.lower: `playerLow`). The drawn pose, the eye,
+// the aim, the guard's aim and the pose a strike carries all go by it, so
+// a blade over where the head was meets nothing.
+//
 // The guard (Guard): while F is held (Input.blockHeld) and the player is
 // not swinging or recovering, not asking for an attack, not locked,
 // crumpled or knocked open, what it holds rises into its guard over
@@ -361,8 +368,9 @@
   // The pitch the swing `s` (wielded, with its row) is aimed with: the
   // camera's in first and third person; in overhead the one that aims it at
   // the hovered part's middle, or at chest height (Overhead.swingPitch).
-  // (crouched, `drop`: the overhead aim asks for the hovered height plus it)
-  const aimState = () => ({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1], drop: playerCrouch.drop });
+  // (crouched or dashing, `drop`: the overhead aim asks for the hovered
+  // height plus it)
+  const aimState = () => ({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1], drop: playerLow });
   const aimPitch = (s) => Overhead.swingPitch(aimState(), s, s && s.row, rig);
   // The clone's place (Clone: it faces the player and edges away; its
   // stance is kept by the server), and whether this connection's `stance`
@@ -385,6 +393,12 @@
   // and the drop the clone's swings aim from (the one it crouches to)
   const crouchKnobs = { ...Crouch.DEFAULTS };
   let playerCrouch = Crouch.create(), cloneCrouch = Crouch.create(), cloneAimDrop = 0;
+  // The dash's duck: dash.drop_mm in metres (the default stands until the
+  // server sends it), the player's dash drop this frame (Crouch.dashDrop)
+  // and the drop the player is posed with, the larger of it and the
+  // crouch's (Crouch.lower): the drawn body, the eye, the aim and the guard
+  // all go by `playerLow`
+  let dashDropM = Crouch.DASH_DROP, playerDashDrop = 0, playerLow = 0;
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
   // server sends it), and the player's and the clone's records
   let raiseMs = Guard.RAISE_MS;
@@ -971,6 +985,7 @@
         else if (key === "clone.pause_max_ms") mindKnobs.pauseMax = Math.max(0, value / 1000);
         else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
+        else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
       }
@@ -2284,7 +2299,7 @@
     // and both stand up at once
     playerCrouch = Crouch.create();
     cloneCrouch = Crouch.create();
-    cloneAimDrop = playerPose.crouch = clonePose.crouch = 0;
+    cloneAimDrop = playerPose.crouch = clonePose.crouch = playerDashDrop = playerLow = 0;
     // and neither guards (the server cleared them), nor is pushed or opened
     for (const g of guards) Guard.reset(g);
     clonePose.guard = null;
@@ -2339,6 +2354,15 @@
     // slowly; under what a posture allows)
     const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened }, crouchKnobs.speed);
     const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), env);
+    // the dash's duck, at the time the drawn place is (a tick behind the
+    // last tick's end, `alpha` of the way), as deep as the dash's way allows
+    // (Crouch.dashDepth); a dash cut short (knocked open) rises at the
+    // curve's own pace, not at once
+    if (player.boost) {
+      const tickMs = Move.C.TICK * 1000, at = Math.max(0, player.boost.elapsed - (1 - alpha) * tickMs);
+      playerDashDrop = Crouch.dashDrop(at, Move.C.BOOST_MS, Crouch.dashDepth(dashDropM, playerPose.travel));
+    } else playerDashDrop = Math.max(0, playerDashDrop - dashDropM * frameMs / Math.max(1, Move.C.BOOST_MS / 4));
+    playerLow = Crouch.lower(playerCrouch.drop, playerDashDrop);
     // a blow stopped on its guard pushes it back along the line from the
     // attacker to it (over clash.give_ms from the meeting); parried, it is
     // knocked back from the parrier (over parry.back_ms); held inside
@@ -2562,7 +2586,7 @@
       // the sword arm's pose on top (the carried pose when no swing runs),
       // then the limits, the root kept off the floor (a swing from the
       // knees or the ground)
-      playerPose.crouch = playerCrouch.drop; // (Motion.angles: the root lowered, the feet kept)
+      playerPose.crouch = playerLow; // (Motion.angles: the root lowered, the feet kept; the crouch's or the dash's)
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       downAndLimp(playerRec, now);
       Motion.posture(rig, playerPose, playerGoal, dt, playerAngles);
@@ -2588,7 +2612,7 @@
       if (playerGuardW > 0 && !fp.swing && !crumpled()) {
         const fists = Attack.guardFamily(row || null, carried ? carried.grip : undefined) === "fists";
         if (fists && !row) Hands.keep(angles, bareKept); // (bare: the arms as motion has them; the gloves': kept by poseFists)
-        const aim = Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look.yaw, hover, feet: player.p[1] - playerCrouch.drop });
+        const aim = Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look.yaw, hover, feet: player.p[1] - playerLow });
         Attack.guard(rig, angles, row || null, held ? held.hand : "right", carried ? carried.grip : undefined, aim, playerGuardW);
         if (fists) Hands.hang(angles, bareKept, playerWorks);
       }
@@ -2645,7 +2669,7 @@
         const at = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
-          eye[1] += Motion.eyeBob(playerPose) - playerCrouch.drop; // (going down from a crouch: from the crouched eye)
+          eye[1] += Motion.eyeBob(playerPose) - playerLow; // (going down from a crouch: from the crouched eye)
           const stand = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
@@ -2654,8 +2678,8 @@
           viewUp = up;
         }
       } else if (!input.third) {
-        // (crouched, the eye as far down as the body)
-        eye[1] += Motion.eyeBob(playerPose) - playerCrouch.drop;
+        // (crouched or dashing, the eye as far down as the body)
+        eye[1] += Motion.eyeBob(playerPose) - playerLow;
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {

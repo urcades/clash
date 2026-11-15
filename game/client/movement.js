@@ -35,10 +35,12 @@
 //     lifted 18 units and set back down; the one that gets further wins.
 //   CheckVelocity: each axis clamped to sv_maxvelocity (3500 u/s).
 //
-// Layered on: a move key tapped twice is a boost dash that way (Apex's and
-// Halo Infinite's, more or less): nine blocks in a quarter second, no
-// gravity, the world collided with as any move, then out at a run and a
-// half, so it carries into a hop; once every 2.6 s.
+// Layered on: a move key tapped twice is a boost dash that way: a short,
+// quick step (two and a half blocks in a fifth of a second), on the ground
+// only, the world collided with as any move, then out at 6 blocks a second
+// unless you were going faster; another may follow at once (what limits it
+// is the wind, stage 3C). The body ducks through it (Crouch.dashDrop,
+// posed by the page).
 //
 // Everything here is pure: `step(state, input, env)` advances one tick;
 // `advance` runs as many ticks as a frame's time holds and says how far
@@ -74,17 +76,19 @@ window.Move = (() => {
     NON_GROUND_VY: u(140),
     // the boost dash: a move key tapped twice (the second press within
     // TAP_MS of the first, the first let go within TAP_HOLD, no other move
-    // key between), on the ground or in the air: BOOST_SPEED along that
-    // key's way for BOOST_MS (9 blocks), no gravity and no friction, the
-    // world collided with as ever; then the speed down to the most of what
-    // you had going in and BOOST_EXIT, so it carries into a hop. Once each
-    // BOOST_COOLDOWN.
+    // key between), on the ground only (a double tap in the air is
+    // dropped): BOOST_SPEED along that key's way for BOOST_MS (2.5 blocks),
+    // no gravity and no friction, the world collided with as ever; then the
+    // speed down to the most of what you had going in and BOOST_EXIT (a tap
+    // alone slides to rest about 4 blocks from where it began; a runner
+    // keeps the run). Another may start BOOST_COOLDOWN after the last began
+    // (0: as soon as it has ended).
     TAP_MS: 250,
     TAP_HOLD: 220,
-    BOOST_SPEED: 40, // blocks a second (1600 u/s)
-    BOOST_MS: 225,
-    BOOST_EXIT: 13,
-    BOOST_COOLDOWN: 2600,
+    BOOST_SPEED: 12.5, // blocks a second (500 u/s)
+    BOOST_MS: 200,
+    BOOST_EXIT: 6,
+    BOOST_COOLDOWN: 0,
   };
   C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
 
@@ -97,11 +101,13 @@ window.Move = (() => {
     C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
   }
 
+  // an optional scale (boostScale, jumpScale): a number at or above 0, else 1
+  const scale = (k) => (k === undefined || !(Number(k) >= 0) ? 1 : Number(k));
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const hlen = (v) => Math.hypot(v[0], v[2]);
 
   function make(p) {
-    return { p: p.slice(), v: [0, 0, 0], ground: false, oldJump: false, t: 0, landed: 0, hopped: false, boost: null, boostAt: -1e9, boostReady: -1e9 };
+    return { p: p.slice(), v: [0, 0, 0], ground: false, oldJump: false, t: 0, landed: 0, hopped: false, boost: null, boostAt: -1e9, boostReady: -1e9, dashes: 0, hops: 0 };
   }
   const eye = () => C.EYE;
 
@@ -212,16 +218,21 @@ window.Move = (() => {
   // input: { yaw, fwd, side (−1 to 1), jump, boost ("KeyW", "KeyA", "KeyS"
   // or "KeyD" on the tick a double tap fires, else null), cap (optional, m/s:
   // the most the wish speed can be), down (optional: jump and boost are
-  // ignored, and a boost running ends) }
+  // ignored, and a boost running ends), boostScale (optional, default 1:
+  // the dash's speed times it, its time the same), jumpScale (optional,
+  // default 1: the jump's height times it) }
   // env: { hits(p, height), autohop }
+  // `s.dashes` and `s.hops` count the dashes and jumps that start (several
+  // ticks run a frame; `s.hopped` is this tick's alone).
   function step(s, input, env) {
     const dt = C.TICK;
     s.t += dt * 1000;
     s.landed = 0;
     s.hopped = false;
-    // a boost dash asked for (a double tap), off its cooldown; while one
-    // runs, it takes the tick
-    if (input.boost && !input.down && !s.boost && s.t >= s.boostReady) startBoost(s, input);
+    // a boost dash asked for (a double tap), on the ground, off its
+    // cooldown (a tap in the air is dropped); while one runs, it takes the
+    // tick
+    if (input.boost && !input.down && !s.boost && s.ground && s.t >= s.boostReady) startBoost(s, input);
     // (one running when the body goes down ends at once, no faster than its cap)
     if (s.boost && input.down) endBoost(s, input.cap);
     if (s.boost) { boosting(s, input, env, dt); return s; }
@@ -233,9 +244,10 @@ window.Move = (() => {
     const press = input.jump && !input.down && (!s.oldJump || env.autohop !== false);
     if (s.ground && press) {
       // Source's CheckJumpButton finishes this tick's gravity itself
-      s.v[1] = C.JUMP_SPEED - g * 0.5 * dt;
+      s.v[1] = C.JUMP_SPEED * Math.sqrt(scale(input.jumpScale)) - g * 0.5 * dt;
       s.ground = false;
       s.hopped = true;
+      s.hops++;
     }
     s.oldJump = input.jump;
     if (s.ground) {
@@ -279,7 +291,9 @@ window.Move = (() => {
     s.boost = { since: s.t, prior: hlen(s.v), elapsed: 0 };
     s.boostAt = s.t;
     s.boostReady = s.t + C.BOOST_COOLDOWN;
-    s.v = [dx * C.BOOST_SPEED, 0, dz * C.BOOST_SPEED];
+    s.dashes++;
+    const sp = C.BOOST_SPEED * scale(input.boostScale);
+    s.v = [dx * sp, 0, dz * sp];
   }
   // a tick of it: along at its speed, no gravity, against the world as
   // any move (a wall stops it; on the ground it still steps up); then out

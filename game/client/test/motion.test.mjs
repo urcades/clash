@@ -453,3 +453,59 @@ test("an_injury_posture_ignores_the_crouch", () => {
     assert.deepEqual(c, a, `posture ${which} at ${u}`);
   }
 });
+
+// ---- the dash's drop (3C Task 3): the crouch layer on a dashing pose ----
+load(["crouch.js"]);
+const { Crouch } = window;
+const DASH_DROP = 0.35;
+const DASH_WAYS = { forward: [0, 1], back: [0, -1], left: [1, 0], right: [-1, 0] };
+// a body mid-dash: boost 1 at the dash's speed along `travel`, `stride`
+// metres into it
+const dashing = (travel, stride = 0, crouch = 0) => ({ ...idle, boost: 1, speed: 12.5, stride, travel, crouch });
+
+test("a_dash_pose_stays_inside_the_joint_limits", () => {
+  // (forward and back the whole 0.35 m; sideways the trailing leg, swung
+  // out, reaches less: Crouch.dashDepth holds that way to what it reaches)
+  const worst = {}, depth = {};
+  for (const [way, travel] of Object.entries(DASH_WAYS)) {
+    worst[way] = 0;
+    depth[way] = Crouch.dashDepth(DASH_DROP, travel);
+    const drops = [];
+    for (let d = 0; d < depth[way] - 1e-9; d += 0.05) drops.push(d);
+    drops.push(depth[way]);
+    // every 20 ms of the dash (12.5 m/s: a quarter metre of stride apart)
+    for (let ms = 0; ms <= 200; ms += 20) {
+      const stride = 12.5 * ms / 1000, base = toes(Motion.angles(rig, dashing(travel, stride)));
+      for (const d of drops) {
+        const a = Motion.angles(rig, dashing(travel, stride, d)), before = plain(a), after = plain(Rig.clamp(rig, a));
+        for (const key in before) {
+          if (!Array.isArray(before[key])) continue;
+          before[key].forEach((v, k) => assert.ok(Math.abs(v - after[key][k]) <= 1e-6, `${way} ${ms} ms, drop ${d.toFixed(2)}: Rig.clamp moved ${key}[${k}] ${v} → ${after[key][k]}`));
+        }
+        const now = toes(a);
+        for (let n = 0; n < 2; n++) {
+          const off = Math.hypot(...now[n].map((v, k) => v - base[n][k]));
+          worst[way] = Math.max(worst[way], off);
+          assert.ok(off <= 0.010, `${way} ${ms} ms, drop ${d.toFixed(2)}: toe ${n} moved ${(off * 1000).toFixed(1)} mm`);
+        }
+      }
+    }
+  }
+  assert.equal(depth.forward, DASH_DROP);
+  assert.equal(depth.back, DASH_DROP);
+  console.log(`# dash poses: ${Object.keys(DASH_WAYS).map((w) => `${w} to ${depth[w].toFixed(3)} m, toes within ${(worst[w] * 1000).toFixed(2)} mm`).join("; ")}`);
+});
+
+test("a_dashing_head_is_lower_by_the_drop", () => {
+  // (the head bone's origin, where the neck meets it, the root at the origin)
+  const headAt = (a) => Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, a)[16 * ix("head") + 13];
+  const out = [];
+  for (const [way, travel] of Object.entries(DASH_WAYS)) {
+    const drop = Crouch.dashDepth(DASH_DROP, travel);
+    const up = headAt(Motion.angles(rig, dashing(travel, 1))), down = headAt(Motion.angles(rig, dashing(travel, 1, drop)));
+    assert.ok(Math.abs(up - down - drop) <= 0.020, `${way}: head ${up.toFixed(3)} → ${down.toFixed(3)}, drop ${drop}`);
+    if (way === "forward" || way === "back") assert.ok(Math.abs(up - down - DASH_DROP) <= 0.020, `${way}: the whole drop`);
+    out.push(`${way} ${(up - down).toFixed(3)}`);
+  }
+  console.log(`# a dashing head lowered by ${out.join(", ")} m`);
+});

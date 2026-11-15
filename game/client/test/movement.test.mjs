@@ -63,32 +63,171 @@ test("autohop_keeps_jumping", () => {
   assert.ok(landings >= 4, `landings ${landings}`);
 });
 
-test("double_tap_boosts", () => {
+// a double tap's dash on the tick `at` (then none)
+const dashOnce = (key = "KeyW", o = {}) => { let b = key; return () => { const k = b; b = null; return { yaw: 0, fwd: 0, side: 0, jump: false, boost: k, ...o }; }; };
+// ticks until the running dash ends (at most 40), the ms they took
+const untilDashEnds = (s, input, env = floor) => {
+  let ms = 0;
+  do { Move.advance(s, TICK_MS, input, env); ms += TICK_MS; } while (s.boost && ms < 600);
+  return ms;
+};
+
+test("double_tap_steps_about_two_and_a_half_metres", () => {
   const T = Move.taps();
   assert.equal(Move.tapDown(T, "KeyW", 0), false);
   Move.tapUp(T, "KeyW", 60);
   assert.equal(Move.tapDown(T, "KeyW", 120), true);
+  assert.deepEqual([Move.C.BOOST_SPEED, Move.C.BOOST_MS, Move.C.BOOST_EXIT, Move.C.BOOST_COOLDOWN], [12.5, 200, 6, 0]);
   const s = fresh();
-  let boost = "KeyW";
-  run(s, 300, () => { const b = boost; boost = null; return { yaw: 0, fwd: 0, side: 0, jump: false, boost: b }; });
-  const along = -s.p[2];
-  assert.ok(along > 8 && along < 10, `along ${along}`);
+  run(s, 200, keys({}));
+  assert.ok(s.ground, "settled on the ground");
+  const z0 = s.p[2];
+  const ms = untilDashEnds(s, dashOnce("KeyW"));
+  const along = z0 - s.p[2];
+  assert.ok(along > 2.3 && along < 2.7, `along ${along}`);
+  assert.ok(ms <= 210, `ended after ${ms} ms`);
   assert.ok(Math.abs(s.p[0]) < 1e-9);
+  console.log(`# the dash: ${along.toFixed(3)} m in ${ms} ms of ticks`);
 });
 
-test("boost_has_cooldown", () => {
+test("a_tap_alone_ends_about_four_metres_away", () => {
   const s = fresh();
-  const dash = (at) => { let b = at; return () => { const k = b; b = null; return { yaw: 0, fwd: 0, side: 0, jump: false, boost: k }; }; };
-  run(s, 300, dash("KeyW"));
-  run(s, 700, keys({}));
-  const z = s.p[2];
-  run(s, 300, dash("KeyW"));
-  const second = Math.abs(s.p[2] - z);
-  assert.ok(second < 1, `second boost moved ${second}`);
-  run(s, 1700, keys({}));
-  const z2 = s.p[2];
-  run(s, 300, dash("KeyW"));
-  assert.ok(Math.abs(s.p[2] - z2) > 8, `third boost moved ${Math.abs(s.p[2] - z2)}`);
+  run(s, 200, keys({}));
+  const z0 = s.p[2];
+  untilDashEnds(s, dashOnce("KeyW"));
+  run(s, 2000, keys({}));
+  const along = z0 - s.p[2];
+  assert.ok(speed(s) < 1e-6, `at rest: ${speed(s)}`);
+  assert.ok(along > 3.4 && along < 4.4, `along ${along}`);
+  console.log(`# a tap alone comes to rest ${along.toFixed(3)} m away`);
+});
+
+test("a_dash_can_follow_a_dash_at_once", () => {
+  const s = fresh();
+  run(s, 200, keys({}));
+  const z0 = s.p[2];
+  untilDashEnds(s, dashOnce("KeyW"));
+  const z1 = s.p[2];
+  // the next tick: a second double tap starts a second dash
+  Move.advance(s, TICK_MS, dashOnce("KeyW"), floor);
+  assert.ok(s.boost, "a second dash runs");
+  untilDashEnds(s, keys({}));
+  assert.ok(z0 - z1 > 2.3 && z1 - s.p[2] > 2.3, `first ${z0 - z1}, second ${z1 - s.p[2]}`);
+});
+
+test("no_dash_in_the_air", () => {
+  const tapped = fresh([0, 3, 0]), plainFall = fresh([0, 3, 0]);
+  run(tapped, 5 * TICK_MS, keys({}));
+  run(plainFall, 5 * TICK_MS, keys({}));
+  assert.equal(tapped.ground, false, "in the air");
+  Move.advance(tapped, TICK_MS, dashOnce("KeyW"), floor);
+  Move.advance(plainFall, TICK_MS, keys({}), floor);
+  assert.equal(tapped.boost, null);
+  assert.equal(tapped.dashes, 0);
+  run(tapped, 30 * TICK_MS, keys({}));
+  run(plainFall, 30 * TICK_MS, keys({}));
+  assert.deepEqual(tapped.p, plainFall.p);
+  assert.deepEqual(tapped.v, plainFall.v);
+  // a tap is dropped, not kept: landed, nothing starts
+  assert.ok(tapped.ground);
+  assert.equal(tapped.boost, null);
+  assert.equal(tapped.dashes, 0);
+  // and off a jump's top
+  const j = fresh();
+  run(j, 200, keys({}));
+  Move.advance(j, TICK_MS, keys({ jump: true }), floor);
+  run(j, 10 * TICK_MS, keys({}));
+  assert.equal(j.ground, false);
+  Move.advance(j, TICK_MS, dashOnce("KeyD"), floor);
+  assert.equal(j.boost, null);
+  assert.equal(j.dashes, 0);
+});
+
+test("a_runner_keeps_their_run_after_a_dash", () => {
+  const s = fresh();
+  run(s, 2000, keys({ fwd: 1 }));
+  assert.ok(Math.abs(speed(s) - 8) < 0.05);
+  untilDashEnds(s, dashOnce("KeyW", { fwd: 1 }));
+  assert.ok(Math.abs(speed(s) - 8) < 0.05, `out at ${speed(s)}`);
+  // standing still, out at BOOST_EXIT
+  const t = fresh();
+  run(t, 200, keys({}));
+  untilDashEnds(t, dashOnce("KeyA"));
+  assert.ok(Math.abs(speed(t) - 6) < 1e-9, `out at ${speed(t)}`);
+});
+
+test("boost_scale_shortens_the_dash_not_its_time", () => {
+  const full = fresh(), half = fresh();
+  run(full, 200, keys({}));
+  run(half, 200, keys({}));
+  const msFull = untilDashEnds(full, dashOnce("KeyW"));
+  Move.advance(half, TICK_MS, dashOnce("KeyW", { boostScale: 0.5 }), floor);
+  const rec = half.boost;
+  const msHalf = TICK_MS + untilDashEnds(half, keys({ boostScale: 0.5 }));
+  const df = -full.p[2], dh = -half.p[2];
+  assert.ok(Math.abs(dh / df - 0.5) <= 0.025, `half ${dh} of ${df}`);
+  assert.equal(msHalf, msFull, "the dash's time");
+  assert.ok(Math.abs(rec.elapsed - 200) < 1e-6, `ended at ${rec.elapsed} ms`);
+});
+
+test("jump_scale_lowers_the_jump", () => {
+  const peak = (scale) => {
+    const s = fresh();
+    run(s, 200, keys({}));
+    let top = 0, left = false;
+    run(s, 2000, () => ({ ...keys({ jump: !left })(), jumpScale: scale }), floor, (q) => { if (!q.ground) { left = true; top = Math.max(top, q.p[1]); } });
+    return top;
+  };
+  const whole = peak(undefined), low = peak(0.6);
+  assert.ok(Math.abs(low / whole - 0.6) <= 0.6 * 0.03, `apex ${low} of ${whole}`);
+});
+
+test("dashes_and_hops_are_counted_when_they_start", () => {
+  const s = fresh();
+  assert.equal(s.dashes, 0);
+  assert.equal(s.hops, 0);
+  run(s, 200, keys({}));
+  // several ticks in a frame: the counters still see each start
+  Move.advance(s, 3 * TICK_MS, dashOnce("KeyW"), floor);
+  assert.equal(s.dashes, 1);
+  // a tap while one runs starts nothing
+  Move.advance(s, TICK_MS, dashOnce("KeyW"), floor);
+  assert.equal(s.dashes, 1);
+  untilDashEnds(s, keys({}));
+  Move.advance(s, TICK_MS, dashOnce("KeyS"), floor);
+  assert.equal(s.dashes, 2);
+  untilDashEnds(s, keys({}));
+  // a held jump hops on every landing (autohop): each counted
+  let landings = 0, was = s.ground;
+  run(s, 3000, keys({ jump: true }), floor, (q) => { if (q.ground && !was) landings++; was = q.ground; });
+  assert.ok(s.hops >= 4 && Math.abs(s.hops - landings) <= 1, `hops ${s.hops}, landings ${landings}`);
+  // down: neither
+  const d = fresh();
+  run(d, 200, keys({}));
+  run(d, 300, keys({ jump: true, boost: "KeyW", down: true }));
+  assert.deepEqual([d.dashes, d.hops], [0, 0]);
+});
+
+test("no_scales_is_todays_step", () => {
+  // literal values from the file at c5b4cb3 (before the dash changed), with
+  // its constants put back: settle, run aslant, a dash on the ground, then
+  // hops; with no scales and with both at 1
+  const OLD = { BOOST_SPEED: 40, BOOST_MS: 225, BOOST_EXIT: 13, BOOST_COOLDOWN: 2600 };
+  for (const scales of [{}, { boostScale: 1, jumpScale: 1 }]) {
+    const s = fresh();
+    Object.assign(Move.C, OLD);
+    let n = 0;
+    const input = (extra) => () => { n++; return { yaw: 0.3, fwd: 1, side: 0.5, jump: false, boost: null, ...scales, ...extra(n) }; };
+    const ticks = (k, f) => { for (let i = 0; i < k; i++) Move.advance(s, TICK_MS, f, floor); };
+    ticks(20, input(() => ({ fwd: 0, side: 0 })));
+    ticks(20, input(() => ({})));
+    ticks(1, input(() => ({ boost: "KeyD" })));
+    ticks(30, input(() => ({})));
+    ticks(60, input(() => ({ jump: true })));
+    assert.deepEqual(s.p, [15.935326897677825, 1.1947366149536183, -12.687180618957003], JSON.stringify(scales));
+    assert.deepEqual(s.v, [5.566121537350739, -0.5384615953640343, -7.18922880143335], JSON.stringify(scales));
+  }
+  Object.assign(Move.C, DEFAULTS);
 });
 
 test("walls_stop_the_player", () => {

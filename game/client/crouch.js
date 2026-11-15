@@ -15,6 +15,16 @@
 //   Crouch.moveInput(sample, crouching, knobs) → the movement input
 //   Crouch.cloneWants(decision, f, playerDown) → boolean
 //   Crouch.aimHeight(height, drop) → the height a crouched attacker asks
+//   Crouch.DASH_DROP: the `dash.drop_mm` knob's start value (m)
+//   Crouch.dashDrop(elapsedMs, totalMs, depth) → the dash's drop (m) then
+//   Crouch.dashDepth(depth, travel) → the most a dash along `travel` drops
+//   Crouch.lower(crouchDrop, dashDrop) → the drop the body is posed with
+//
+// The dash (stage 3C) lowers the body through this same layer: its drop
+// eases in over the dash's first quarter, holds, and eases out over its
+// last, and the body is posed with the larger of it and the crouch's (they
+// do not add). So it is in the drawn pose, the contact test and the pose a
+// strike line carries, as the crouch is.
 window.Crouch = (() => {
   // crouch.drop_mm 300 (the old low-aim dip's depth), crouch.speed_mm_s
   // 800 (walking pace capped), crouch.ms 150 (down and up)
@@ -69,5 +79,32 @@ window.Crouch = (() => {
   // above its feet it asks for `height + drop`.
   const aimHeight = (height, drop) => height + (Number(drop) || 0);
 
-  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight };
+  // dash.drop_mm 350
+  const DASH_DROP = 0.35;
+  const smooth = (u) => u * u * (3 - 2 * u);
+  // `elapsedMs` into a dash of `totalMs`: 0 at both ends, `depth` through the
+  // middle half, eased (smoothstep) over the first and last quarter; 0
+  // outside the dash
+  function dashDrop(elapsedMs, totalMs, depth) {
+    const t = Number(elapsedMs), T = Number(totalMs), d = Math.max(0, Number(depth) || 0);
+    if (!(T > 0) || !(t >= 0 && t <= T)) return 0;
+    const q = T / 4, u = t < q ? t / q : t > T - q ? (T - t) / q : 1;
+    return d * smooth(Math.min(1, Math.max(0, u)));
+  }
+  // A dash along `travel` ([x, z], body frame: +x left, +z front) drops at
+  // most `depth`, and sideways less: the leg away from the dash is swung out
+  // (Motion's boost) and reaches the floor only to so low a root (measured
+  // on the sculpted rig, every 20 ms of a dash, toes kept within 10 mm and
+  // every joint in its limits: 0.40 m straight ahead or back, 0.26 m at the
+  // worst sideways; 0.24 kept there, a margin), by the share of the travel
+  // that is sideways
+  const REACH_AHEAD = 0.4, REACH_SIDE = 0.24;
+  function dashDepth(depth, travel) {
+    const d = Math.max(0, Number(depth) || 0), x = travel ? Math.min(1, Math.abs(Number(travel[0]) || 0)) : 0;
+    return Math.min(d, REACH_SIDE + (REACH_AHEAD - REACH_SIDE) * (1 - x));
+  }
+  // the drop a body is posed with: the larger of the crouch's and the dash's
+  const lower = (crouchDrop, dashDropM) => Math.max(Number(crouchDrop) || 0, Number(dashDropM) || 0);
+
+  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight, DASH_DROP, dashDrop, dashDepth, lower };
 })();

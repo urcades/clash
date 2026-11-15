@@ -83,3 +83,49 @@ test("a_crouched_attacker_aims_drop_higher", () => {
   assert.equal(Crouch.aimHeight(1.3, 0), 1.3, "standing: the height itself");
   assert.equal(Crouch.aimHeight(1.3, undefined), 1.3);
 });
+
+// ---- the dash's drop (3C Task 3) ----
+
+test("the_dash_drop_eases_in_and_out", () => {
+  const D = 0.35, T = 200;
+  assert.equal(Crouch.DASH_DROP, 0.35, "dash.drop_mm's start value");
+  assert.equal(Crouch.dashDrop(0, T, D), 0, "none at the start");
+  assert.equal(Crouch.dashDrop(T, T, D), 0, "none at the end");
+  for (const t of [-5, -1e-9, T + 1e-9, T + 50, NaN]) assert.equal(Crouch.dashDrop(t, T, D), 0, `outside: ${t}`);
+  // the middle half: all of it
+  for (let t = 50; t <= 150; t += 10) near(Crouch.dashDrop(t, T, D), D, `middle at ${t}`);
+  // a quarter's middle: half of it (smoothstep), eased (slow at both ends)
+  near(Crouch.dashDrop(25, T, D), D / 2, "in, halfway");
+  near(Crouch.dashDrop(175, T, D), D / 2, "out, halfway");
+  assert.ok(Crouch.dashDrop(2, T, D) < D * 0.01, "slow in");
+  assert.ok(Crouch.dashDrop(198, T, D) < D * 0.01, "slow out");
+  let last = 0;
+  for (let t = 0; t <= 50; t += 1) { const d = Crouch.dashDrop(t, T, D); assert.ok(d >= last - 1e-12, `in is monotonic at ${t}`); last = d; }
+  for (let t = 150; t <= 200; t += 1) { const d = Crouch.dashDrop(t, T, D); assert.ok(d <= last + 1e-12, `out is monotonic at ${t}`); last = d; }
+  // symmetric; scales with the depth and the time; nothing with no time or depth
+  for (let t = 0; t <= 50; t += 5) near(Crouch.dashDrop(t, T, D), Crouch.dashDrop(T - t, T, D), `symmetric at ${t}`, 1e-12);
+  near(Crouch.dashDrop(50, 400, 0.2), Crouch.dashDrop(25, 200, 0.2), "by its time");
+  assert.equal(Crouch.dashDrop(100, 0, D), 0);
+  assert.equal(Crouch.dashDrop(100, T, 0), 0);
+});
+
+test("crouch_and_dash_drops_do_not_add", () => {
+  assert.equal(Crouch.lower(0.3, 0.35), 0.35);
+  assert.equal(Crouch.lower(0.3, 0.1), 0.3);
+  assert.equal(Crouch.lower(0, 0.2), 0.2);
+  assert.equal(Crouch.lower(0.15, 0), 0.15);
+  assert.equal(Crouch.lower(0, 0), 0);
+  assert.equal(Crouch.lower(undefined, 0.2), 0.2, "no record yet");
+});
+
+test("a_sideways_dash_drops_only_as_far_as_the_trailing_leg_reaches", () => {
+  // straight ahead or back the whole drop; sideways the leg swung out
+  // reaches less (motion.test.mjs a_dash_pose_stays_inside_the_joint_limits)
+  assert.equal(Crouch.dashDepth(0.35, [0, 1]), 0.35);
+  assert.equal(Crouch.dashDepth(0.35, [0, -1]), 0.35);
+  near(Crouch.dashDepth(0.35, [1, 0]), 0.24, "left");
+  near(Crouch.dashDepth(0.35, [-1, 0]), 0.24, "right");
+  assert.ok(Crouch.dashDepth(0.35, [Math.SQRT1_2, Math.SQRT1_2]) < 0.35);
+  assert.equal(Crouch.dashDepth(0.2, [1, 0]), 0.2, "a shallower knob stands");
+  assert.equal(Crouch.dashDepth(0.35, null), 0.35);
+});
