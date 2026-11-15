@@ -131,7 +131,7 @@ mod tests {
     const T0: u64 = 1_000_000;
 
     const SEEDED: Knobs = Knobs {
-        window_ms: 150_000,
+        window_ms: 240_000,
         rest_ms: 300_000,
         open_pm: 900,
         open_two_hands_pm: 700,
@@ -184,8 +184,8 @@ mod tests {
     fn a_fresh_raise_inside_the_window_is_timed() {
         let g = fresh(T0);
         assert!(timed(&g, T0, &SEEDED));
-        assert!(timed(&g, T0 + 150, &SEEDED));
-        assert!(!timed(&g, T0 + 151, &SEEDED));
+        assert!(timed(&g, T0 + 240, &SEEDED));
+        assert!(!timed(&g, T0 + 241, &SEEDED));
         // raised after the meeting: not timed
         assert!(!timed(&g, T0 - 1, &SEEDED));
     }

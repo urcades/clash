@@ -17272,17 +17272,17 @@ mod apply_tests {
         assert_eq!(guard_row(&db, PLAYER), guard_row(&block, PLAYER));
     }
 
-    /// Fresh but raised 151 ms before the meeting: the window has passed,
+    /// Fresh but raised 241 ms before the meeting: the window (240 ms) has passed,
     /// and the blow comes out as on the same guard not fresh.
     #[test]
     fn a_guard_held_long_does_not_parry() {
         let req = light_into_the_sword();
         let met = met_at_of(&req);
         let fresh = arena();
-        pressed(&fresh, CLONE, met - 151);
+        pressed(&fresh, CLONE, met - 241);
         let a = apply(&fresh, &req, T0, 1000).unwrap();
         let plain = arena();
-        raised(&plain, CLONE, met - 151);
+        raised(&plain, CLONE, met - 241);
         let b = apply(&plain, &req, T0, 1000).unwrap();
         assert_eq!(a.clash.unwrap().parry, None);
         assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
@@ -17292,9 +17292,9 @@ mod apply_tests {
         );
         assert!(guard_row(&fresh, CLONE).unwrap().fresh);
         assert_eq!(guard_row(&fresh, PLAYER), None);
-        // and 150 ms before, it parries
+        // and 240 ms before, it parries
         let db = arena();
-        pressed(&db, CLONE, met - 150);
+        pressed(&db, CLONE, met - 240);
         assert!(
             apply(&db, &req, T0, 1000)
                 .unwrap()
@@ -18484,5 +18484,424 @@ mod apply_tests {
                 "roll {roll}: still up"
             );
         }
+    }
+
+    // --- the parry against the owner's words (stage 3B-3, Task 4) ---
+    //
+    // The recorded lines (`parry-lines.json`, `record-parry-lines.mjs`):
+    // the clone's sword light and heavy and mace heavy, uncharged and at
+    // 510, at the chest and the head, from its stand-off, into the
+    // player's middle and high guard of six weapons posed as it is 33, 67,
+    // 100 and 133 ms into its rise (2, 4, 6, 8 frames). Each is replayed
+    // with the player's guard a rested press (`fresh`) raised its rise
+    // before the strike's arrival (`T0`): the press `rise` ms before the
+    // line goes, as in play.
+
+    /// `parry-lines.json` (read once).
+    fn parry_fixture() -> &'static str {
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        TEXT.get_or_init(|| {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("client/test/fixtures");
+            std::fs::read_to_string(dir.join("parry-lines.json")).unwrap()
+        })
+    }
+
+    /// `f` of each of `keys`, in order, spread over the machine's threads
+    /// (the parry examples replay hundreds of lines).
+    fn on_threads<T: Send>(keys: &[String], f: impl Fn(&str) -> T + Sync) -> Vec<T> {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let chunk = keys.len().div_ceil(threads).max(1);
+        let f = &f;
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = keys
+                .chunks(chunk)
+                .map(|part| scope.spawn(move || part.iter().map(|k| f(k)).collect::<Vec<T>>()))
+                .collect();
+            parts.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        })
+    }
+
+    /// Every key of `parry-lines.json` whose entry has a line, in order
+    /// (`guard|level|blow|charge|aim|rise`).
+    fn parry_keys() -> Vec<String> {
+        parry_fixture()
+            .lines()
+            .filter(|l| l.contains("\"line\":\"strike"))
+            .filter_map(|l| {
+                let q: Vec<&str> = l.split('"').collect();
+                (q.len() >= 3 && q[1].contains('|')).then(|| q[1].to_string())
+            })
+            .collect()
+    }
+
+    /// The recorded line of `key`, whether the browser's contact test met
+    /// the guarding weapon first, and the guard's rise (ms).
+    fn parry_line(key: &str) -> (Request, bool, u64) {
+        let entry = parry_fixture()
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
+            .unwrap_or_else(|| panic!("{key}"));
+        let from = entry.find("\"line\":\"").expect(key) + "\"line\":\"".len();
+        let line = &entry[from..from + entry[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+            panic!("{key}")
+        };
+        let rise = key.rsplit('|').next().unwrap().parse().unwrap();
+        (*req, entry.contains("\"weapon_first\":true"), rise)
+    }
+
+    /// The knobs `PARRY_SET` names (`key=value,...`), set on `db`: a
+    /// calibration aid for the ignored table below; unset in the checks.
+    fn parry_set(db: &Db<Arena>) {
+        let set = std::env::var("PARRY_SET").unwrap_or_default();
+        for kv in set.split(',').filter(|kv| !kv.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap();
+            tuning::set(db, k, v.parse().unwrap()).unwrap();
+        }
+    }
+
+    /// What `parry_line(key)` comes to at `roll` with the player's guard a
+    /// rested press raised at `since` (`fresh`; not fresh with `fresh`
+    /// false), the clone in `grip` hands: the reply and the arena. (In two
+    /// hands the one-handed line stands in for the two-handed swing, its
+    /// attack named for the grip: an opening depends only on the weapon and
+    /// the grip.)
+    fn parry_blow(key: &str, since: u64, fresh: bool, grip: u8, roll: i32) -> (Struck, Db<Arena>) {
+        let (mut req, _, _) = parry_line(key);
+        if grip == 2 {
+            req.attack = format!("{}-2h", req.attack);
+        }
+        assert_eq!(req.speed_mm_s, 0, "{key}: recorded standing still");
+        let guard = key.split('|').next().unwrap();
+        let db = guard_arena(guard, &req, false);
+        parry_set(&db);
+        if grip == 2 {
+            let item = if req.weapon == "mace" { 3 } else { 2 };
+            db.write(|tx| bodies::set_grip(tx, CLONE, item, 2, bodies::RIGHT))
+                .unwrap();
+        }
+        let g = pressed(&db, PLAYER, since);
+        if !fresh {
+            db.write(|tx| tx.guards.upsert(PLAYER, Guard { fresh: false, ..g }))
+                .unwrap();
+        }
+        let s = apply(&db, &req, T0, roll).unwrap_or_else(|e| panic!("{key}: {e}"));
+        (s, db)
+    }
+
+    /// When `key`'s blade meets the guarding weapon, server time, struck at
+    /// `T0` with the guard fully risen and not fresh; None when it meets no
+    /// weapon there.
+    fn parry_met(key: &str, rise: u64) -> Option<u64> {
+        let (req, _, _) = parry_line(key);
+        let (s, _) = parry_blow(key, T0 - rise, false, 1, 1000);
+        s.clash
+            .filter(|c| c.guard.is_some())
+            .map(|c| meeting_at(T0, c.at_pm, req.span_ms))
+    }
+
+    /// The window as `db` has it, whole ms.
+    fn window_of(db: &Db<Arena>) -> u64 {
+        db.read(|r| parry::Knobs::read(r)).unwrap().window_ms as u64 / 1000
+    }
+
+    /// The key without its rise: the line's group.
+    fn group_of(key: &str) -> &str {
+        &key[..key.rfind('|').unwrap()]
+    }
+
+    /// A calibration aid, not a check: every recorded parry line at rolls
+    /// 850, 1000 and 1150, the guard pressed its rise before the strike:
+    /// per line group, per rise, what the browser met first (W the weapon,
+    /// f flesh), what the server met (the outcome, `P` a parry), the meeting
+    /// (ms after the strike's arrival); per guard the earliest rise at which
+    /// the server meets the weapon; and the dagger's share of parries
+    /// (`PARRY_SET=parry.window_ms=200000 cargo test -p duel
+    /// parry_lines_table -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn parry_lines_table() {
+        let keys = parry_keys();
+        let cells = on_threads(&keys, |key| {
+            let (req, _, rise) = parry_line(key);
+            ROLLS.map(|roll| {
+                let (s, _) = parry_blow(key, T0 - rise, true, 1, roll);
+                let at = |c: &clash::Clash| meeting_at(T0, c.at_pm, req.span_ms) - T0;
+                let cell = match s.clash {
+                    Some(c) if c.parry.is_some() => format!("P+{}", at(&c)),
+                    Some(c) if c.guard.is_some() => format!("{}+{}", c.outcome.letter(), at(&c)),
+                    Some(c) => format!("{}?", c.outcome.letter()),
+                    None => format!("-{}", s.removed + s.crushed),
+                };
+                (cell, s.clash.is_some_and(|c| c.parry.is_some()), s.clash.is_some_and(|c| c.guard.is_some() || c.parry.is_some()))
+            })
+        });
+        let mut earliest: BTreeMap<String, u64> = BTreeMap::new();
+        let mut rows: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut dagger = (0, 0);
+        for (key, c) in keys.iter().zip(&cells) {
+            let (_, first, rise) = parry_line(key);
+            let guard = key.split('|').next().unwrap().to_string();
+            for (_, parried, met) in c {
+                if guard == "dagger" {
+                    dagger.1 += 1;
+                    dagger.0 += usize::from(*parried);
+                }
+                if *met {
+                    let e = earliest.entry(guard.clone()).or_insert(u64::MAX);
+                    *e = (*e).min(rise);
+                }
+            }
+            let text: Vec<&str> = c.iter().map(|(t, _, _)| t.as_str()).collect();
+            rows.entry(group_of(key).to_string()).or_default().push(format!(
+                "{rise}:{}{}",
+                if first { "W" } else { "f" },
+                text.join("/")
+            ));
+        }
+        let db = arena();
+        parry_set(&db);
+        println!("window {} ms", window_of(&db));
+        for (g, r) in &rows {
+            println!("{g:<40} {}", r.join("  "));
+        }
+        for (g, e) in &earliest {
+            println!("earliest rise the server meets the {g} guard: {e} ms");
+        }
+        println!("dagger lines parried: {} of {}", dagger.0, dagger.1);
+    }
+
+    /// The owner's example (spec section 5): a well-timed block throws the
+    /// blow aside. On the one-handed sword guard at the middle, every
+    /// recorded sword and mace line whose blade the server meets the guard
+    /// in, from the earliest rise it meets it at, is parried when the press
+    /// came within the window of the meeting: stopped (`S`) with the parry
+    /// tail, the blade stopped at the meeting (nothing past it cut; flesh
+    /// before it is carved as ever, and where the browser met the weapon
+    /// first nothing is cut at all), and the clone
+    /// opened for its weapon's time (the sword's about 0.96 s, the mace's
+    /// about 1.16 s), at every roll.
+    #[test]
+    fn owner_example_a_well_timed_block_throws_the_blow_aside() {
+        let sword = db_opening(&arena(), "broadsword", 1);
+        let mace = db_opening(&arena(), "mace", 1);
+        assert!((900..=1000).contains(&sword), "{sword}");
+        assert!((1100..=1200).contains(&mace), "{mace}");
+        let window = window_of(&arena());
+        let keys: Vec<String> = parry_keys().into_iter().filter(|k| k.starts_with("sword|middle|")).collect();
+        let parried = on_threads(&keys, |key| {
+            let (req, first, rise) = parry_line(key);
+            let met = parry_met(key, rise)?;
+            if met - (T0 - rise) > window {
+                return None;
+            }
+            let want = if req.weapon == "mace" { mace } else { sword };
+            for roll in ROLLS {
+                let (s, db) = parry_blow(key, T0 - rise, true, 1, roll);
+                let c = s.clash.expect("met the guard");
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "{key} roll {roll}");
+                assert_eq!(
+                    c.parry,
+                    Some(clash::ParryHit {
+                        back_mm: 700,
+                        open_ms: want as i32
+                    }),
+                    "{key} roll {roll}"
+                );
+                assert_eq!(s.stopped_pm, c.at_pm, "{key} roll {roll}");
+                if first {
+                    assert_eq!((s.removed, s.crushed), (0, 0), "{key} roll {roll}");
+                }
+                let clone = guard_row(&db, CLONE).unwrap();
+                assert_eq!(clone.open_until_ms, met + want as u64, "{key} roll {roll}");
+                assert!(!guard_row(&db, PLAYER).unwrap().fresh, "{key}");
+            }
+            Some(group_of(key).to_string())
+        });
+        let parried: BTreeSet<String> = parried.into_iter().flatten().collect();
+        println!("parried line groups: {parried:?}");
+        for g in [
+            "sword|middle|sword-light|0|chest",
+            "sword|middle|sword-light|510|chest",
+            "sword|middle|sword-heavy|0|chest",
+            "sword|middle|sword-heavy|510|chest",
+            "sword|middle|mace-heavy|0|head",
+            "sword|middle|mace-heavy|510|head",
+        ] {
+            assert!(parried.contains(g), "{g} never parried: {parried:?}");
+        }
+    }
+
+    /// A block raised too early is only a block: every fully risen line
+    /// (133 ms) whose blade meets the guard, with the press 1 ms more than
+    /// the window before the meeting, gives 3B-2's reply (the same as a
+    /// guard raised a second before, not fresh): no parry, nobody opened by
+    /// it.
+    #[test]
+    fn a_block_raised_too_early_is_only_a_block() {
+        let window = window_of(&arena());
+        let keys: Vec<String> = parry_keys().into_iter().filter(|k| k.ends_with("|133")).collect();
+        let met = on_threads(&keys, |key| {
+            let met = parry_met(key, 133)?;
+            for roll in ROLLS {
+                let since = met - window - 1;
+                let (a, _) = parry_blow(key, since, true, 1, roll);
+                let (b, _) = parry_blow(key, since, false, 1, roll);
+                let (c, _) = parry_blow(key, UP, false, 1, roll);
+                assert_eq!(a.clash.and_then(|c| c.parry), None, "{key}");
+                let a = Struck { id: 0, ..a };
+                assert_eq!(a, Struck { id: 0, ..b }, "{key} roll {roll}");
+                assert_eq!(a, Struck { id: 0, ..c }, "{key} roll {roll}");
+            }
+            Some(())
+        });
+        let n = met.iter().flatten().count();
+        println!("{n} fully risen lines meet the guard");
+        assert!(n >= 20, "{n}");
+    }
+
+    /// A parry that is not in the way is no parry: every recorded line the
+    /// server meets no weapon in (the early rises, the dagger's) wounds as
+    /// with the guard down, the press still fresh, nobody opened; the
+    /// dagger's share of lines parried is at most a third.
+    #[test]
+    fn a_parry_that_is_not_in_the_way_is_no_parry() {
+        let keys = parry_keys();
+        let counts = on_threads(&keys, |key| {
+            let (req, _, rise) = parry_line(key);
+            let guard = key.split('|').next().unwrap();
+            let (mut missed, mut parried) = (0, 0);
+            for roll in ROLLS {
+                let (s, db) = parry_blow(key, T0 - rise, true, 1, roll);
+                parried += usize::from(s.clash.is_some_and(|c| c.parry.is_some()));
+                if s.clash.is_some() {
+                    continue;
+                }
+                let plain = guard_arena(guard, &req, false);
+                let d = apply(&plain, &req, T0, roll).unwrap();
+                assert_eq!(Struck { id: 0, ..s }, Struck { id: 0, ..d }, "{key} roll {roll}");
+                assert_eq!(voxels_of(&plain, PLAYER), voxels_of(&db, PLAYER), "{key}");
+                assert!(guard_row(&db, PLAYER).unwrap().fresh, "{key}");
+                assert!(
+                    guard_row(&db, CLONE).is_none_or(|g| g.open_until_ms == 0),
+                    "{key}"
+                );
+                missed += 1;
+            }
+            (missed, parried)
+        });
+        let missed: usize = counts.iter().map(|c| c.0).sum();
+        let dagger = keys
+            .iter()
+            .zip(&counts)
+            .filter(|(k, _)| k.starts_with("dagger|"))
+            .fold((0, 0), |(p, n), (_, c)| (p + c.1, n + ROLLS.len()));
+        println!(
+            "{missed} replays met no weapon; dagger lines parried: {} of {}",
+            dagger.0, dagger.1
+        );
+        assert!(missed > 0);
+        assert!(3 * dagger.0 <= dagger.1, "{dagger:?}");
+    }
+
+    /// The opening is longer for a heavy weapon in one hand: the clone's
+    /// parried sword light, sword heavy and mace heavy, in one hand and in
+    /// two, open it 0.6 to 1.2 s, the sword's light no longer than its
+    /// heavy, the sword no longer than the mace, and two hands shorter than
+    /// one.
+    #[test]
+    fn the_opening_is_longer_for_a_heavy_weapon_in_one_hand() {
+        let mut by = BTreeMap::new();
+        for blow in ["sword-light", "sword-heavy", "mace-heavy"] {
+            let key = parry_keys()
+                .into_iter()
+                .find(|k| {
+                    k.starts_with(&format!("sword|middle|{blow}|0|"))
+                        && parry_blow(k, T0 - parry_line(k).2, true, 1, 1000)
+                            .0
+                            .clash
+                            .is_some_and(|c| c.parry.is_some())
+                })
+                .unwrap_or_else(|| panic!("{blow} never parried"));
+            let rise = parry_line(&key).2;
+            for grip in [1u8, 2] {
+                let (s, _) = parry_blow(&key, T0 - rise, true, grip, 1000);
+                let open = s.clash.and_then(|c| c.parry).expect("parried").open_ms;
+                println!("{blow} in {grip} hand(s): opened {open} ms");
+                assert!((600..=1200).contains(&open), "{blow} {grip}: {open}");
+                by.insert((blow, grip), open);
+            }
+        }
+        for grip in [1u8, 2] {
+            assert!(by[&("sword-light", grip)] <= by[&("sword-heavy", grip)]);
+            assert!(by[&("sword-heavy", grip)] <= by[&("mace-heavy", grip)]);
+        }
+        for blow in ["sword-light", "sword-heavy", "mace-heavy"] {
+            assert!(by[&(blow, 2)] < by[&(blow, 1)], "{blow}");
+        }
+    }
+
+    /// The owner's example (spec section 5): a blow on an opened body cuts
+    /// deeper. Each of the player's recorded strike lines
+    /// (`player-strike-lines.json`) on the standing clone opened and not:
+    /// at every roll, `removed + crushed` on the opened clone is at least
+    /// 1.2 times the other's wherever the other's is 10 or more.
+    #[test]
+    fn owner_example_a_blow_on_an_opened_body_cuts_deeper() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/player-strike-lines.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<(String, String)> = text
+            .lines()
+            .filter_map(|l| {
+                let q: Vec<&str> = l.split('"').collect();
+                (q.len() >= 4).then(|| (q[1].to_string(), q[3].to_string()))
+            })
+            .collect();
+        assert_eq!(lines.len(), 14);
+        let arm = |db: &Db<Arena>, key: &str| match key.split('|').next().unwrap() {
+            "spear-light" => holding(db, "spear"),
+            "dagger-light" => holding(db, "dagger"),
+            "mace-light-2h" => {
+                holding(db, "mace");
+                gripped(db, PLAYER, 3, 2);
+            }
+            "sword-light-left" => holding_item_in(db, PLAYER, 1, bodies::LEFT),
+            "fist-light" => db
+                .write(|tx| bodies::move_item(tx, 1, schema::Place::Rack(0)))
+                .unwrap(),
+            _ => {}
+        };
+        println!("| line | roll | not opened | opened | ratio |");
+        println!("|---|---|---|---|---|");
+        let mut compared = 0;
+        for (key, line) in &lines {
+            let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+                panic!("{key}")
+            };
+            for roll in ROLLS {
+                let plain = arena();
+                arm(&plain, key);
+                let a = apply(&plain, &req, T0, roll).unwrap_or_else(|e| panic!("{key}: {e}"));
+                let db = arena();
+                arm(&db, key);
+                open_clone(&db, T0);
+                let b = apply(&db, &req, T0, roll).unwrap_or_else(|e| panic!("{key}: {e}"));
+                let (x, y) = (a.removed + a.crushed, b.removed + b.crushed);
+                println!(
+                    "| {key} | {roll} | {x} | {y} | {} |",
+                    if x > 0 {
+                        format!("{:.2}", f64::from(y) / f64::from(x))
+                    } else {
+                        "-".into()
+                    }
+                );
+                if x >= 10 {
+                    assert!(5 * y >= 6 * x, "{key} roll {roll}: {x} -> {y}");
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared >= 20, "{compared}");
     }
 }

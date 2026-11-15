@@ -71,14 +71,16 @@ export const GUARDS = {
 // −z), facing it, holding guard `g` at `aim` (fully risen) and posed as
 // main.js poses it (the carried pose, the guard, the limits, the second
 // hand): its placed body, the solids of what it holds, its chest and head.
-export function guardingPlayer(g, aim, dist) {
+// (`weight`: how far the guard has risen, Guard.weight's 0..1; fully
+// risen when left out)
+export function guardingPlayer(g, aim, dist, weight = 1) {
   const root = { pos: [0, 0, Clone.HOME[2] - dist], yaw: Math.PI, pitch: 0, roll: 0, lift: 0 };
   const holds = holdsOf(PLAYER, g.weapon, g.hands), held = Weapons.swingFor(ARMS, holds, PLAYER, "light");
   const row = held.row, hand = g.hand || "right";
   const angles = Rig.zero(rig);
   Motion.angles(rig, standingPose(root), angles);
   Attack.apply(rig, angles, null, 1000, row, hand, g.grip);
-  if (aim) Attack.guard(rig, angles, row, hand, g.grip, aim, 1);
+  if (aim) Attack.guard(rig, angles, row, hand, g.grip, aim, weight);
   Rig.clamp(rig, angles);
   if (g.grip === 2 && Attack.style(row, 2) === "blade2") Attack.offHand(rig, angles, row);
   else if (g.grip === 2) Attack.twoHands(rig, angles, row);

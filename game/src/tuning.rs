@@ -183,7 +183,7 @@ pub const KNOBS: &[Knob] = &[
     // starting momentum is multiplied by on an opened body (thousandths);
     // how far the parried attacker is knocked back (mm) and, read by the
     // browser only, over how long (thousandths of a ms)
-    knob("parry.window_ms", 150000, 0, 1000000),
+    knob("parry.window_ms", 240000, 0, 1000000),
     knob("parry.rest_ms", 300000, 0, 5000000),
     knob("parry.open_pm", 900, 0, 10000),
     knob("parry.open_two_hands_pm", 700, 100, 2000),
@@ -325,8 +325,9 @@ mod tests {
     #[test]
     fn parry_knobs_are_seeded() {
         let want = [
-            // thousandths of a ms (ruling R1): 150 ms
-            ("parry.window_ms", 150000, 0, 1000000),
+            // thousandths of a ms (ruling R1): 240 ms (Task 4's
+            // calibration; 150 at the start)
+            ("parry.window_ms", 240000, 0, 1000000),
             // 300 ms
             ("parry.rest_ms", 300000, 0, 5000000),
             // 0.9 ms per whole unit of guard weight
