@@ -29,10 +29,11 @@ pub const KNOBS: &[Knob] = &[
     knob("move.sv_friction", 4000, 0, 50000),
     knob("move.sv_stopspeed", 2500, 0, 20000),
     knob("move.JUMP_HEIGHT", 1200, 100, 10000),
-    knob("move.BOOST_SPEED", 40000, 1000, 200000),
-    knob("move.BOOST_MS", 225000, 20000, 2000000),
-    knob("move.BOOST_EXIT", 13000, 0, 100000),
-    knob("move.BOOST_COOLDOWN", 2600000, 0, 30000000),
+    // the dash (stage 3C): a short, low step with no cooldown
+    knob("move.BOOST_SPEED", 12500, 1000, 200000),
+    knob("move.BOOST_MS", 200000, 20000, 2000000),
+    knob("move.BOOST_EXIT", 6000, 0, 100000),
+    knob("move.BOOST_COOLDOWN", 0, 0, 30000000),
     knob("move.TAP_MS", 250000, 50000, 1000000),
     knob("cam.fov_deg", 90000, 40000, 130000),
     knob("cam.third_back", 3000, 500, 10000),
@@ -198,6 +199,54 @@ pub const KNOBS: &[Knob] = &[
     knob("crouch.drop_mm", 300, 0, 600),
     knob("crouch.speed_mm_s", 800000, 0, 8000000),
     knob("crouch.ms", 150000, 0, 2000000),
+    // wind (stage 3C), one store per body against a whole body's 1000.
+    // Read by the browser only: what a dash, a light, a heavy, a full
+    // charge and a jump spend (plain units), what holding a charge and
+    // running spend (thousandths a second), what a stopped blow spends per
+    // 1000 whole units of momentum the guard took, the refill (thousandths
+    // a second), the share of it while guarding (per mille), the pause
+    // after spending before it refills and the gasp (thousandths of a ms)
+    knob("wind.dash", 180, 0, 2000),
+    knob("wind.light", 70, 0, 2000),
+    knob("wind.heavy", 140, 0, 2000),
+    knob("wind.charge", 100, 0, 2000),
+    knob("wind.jump", 60, 0, 2000),
+    knob("wind.hold_per_s", 40000, 0, 2000000),
+    knob("wind.run_per_s", 35000, 0, 2000000),
+    knob("wind.block", 160, 0, 2000),
+    knob("wind.regen_per_s", 160000, 0, 2000000),
+    knob("wind.guard_regen_pm", 400, 0, 1000),
+    knob("wind.rest_ms", 1000000, 0, 10000000),
+    // read by the server too: wind at or above this is full strength
+    // (per mille of a whole body's 1000)
+    knob("wind.fresh_pm", 500, 0, 1000),
+    // read by the browser only: the gasp (thousandths of a ms) and the
+    // least share of a dash's distance at no wind (per mille)
+    knob("wind.gasp_ms", 1000000, 0, 10000000),
+    knob("wind.dash_floor_pm", 500, 0, 1000),
+    // read by the server too: the least share of a swing's force at no
+    // wind (per mille)
+    knob("wind.force_floor_pm", 600, 0, 1000),
+    // read by the browser only: how much longer a windup is at no wind
+    // (thousandths)
+    knob("wind.windup_pm", 1400, 1000, 3000),
+    // read by the server too: the least share of what a guard brings and
+    // holds at no wind (per mille), and how much more slowly it rises then
+    // (thousandths)
+    knob("wind.guard_floor_pm", 600, 0, 1000),
+    knob("wind.raise_pm", 1400, 1000, 3000),
+    // read by the browser only: the least share of a jump's height at no
+    // wind (per mille); the capacity lost per thousandth of lung lost and
+    // the least capacity (per mille); the wind under which the clone rests
+    // and at which it is ready again; whether the testing bars show (0 off,
+    // 1000 on, as clone.evade); and the dash's drop (mm, as crouch.drop_mm)
+    knob("wind.jump_floor_pm", 600, 0, 1000),
+    knob("wind.lung_gain", 35, 0, 200),
+    knob("wind.lungs_floor_pm", 150, 0, 1000),
+    knob("wind.clone_rest", 250, 0, 1000),
+    knob("wind.clone_ready", 700, 0, 1000),
+    knob("wind.show", 0, 0, 1000),
+    knob("dash.drop_mm", 350, 0, 600),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -289,7 +338,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 102);
+        assert_eq!(KNOBS.len(), 127);
     }
 
     #[test]
@@ -353,6 +402,76 @@ mod tests {
     }
 
     #[test]
+    fn wind_and_dash_knobs_are_seeded() {
+        let want = [
+            // wind spent per dash, light, heavy, full charge, jump (plain
+            // units against a whole body's 1000)
+            ("wind.dash", 180, 0, 2000),
+            ("wind.light", 70, 0, 2000),
+            ("wind.heavy", 140, 0, 2000),
+            ("wind.charge", 100, 0, 2000),
+            ("wind.jump", 60, 0, 2000),
+            // thousandths a second (as guard.drain_per_s): 40 and 35 a second
+            ("wind.hold_per_s", 40000, 0, 2000000),
+            ("wind.run_per_s", 35000, 0, 2000000),
+            // per 1000 whole units of momentum the guard took
+            ("wind.block", 160, 0, 2000),
+            // 160 a second
+            ("wind.regen_per_s", 160000, 0, 2000000),
+            ("wind.guard_regen_pm", 400, 0, 1000),
+            // thousandths of a ms (ruling R1): 1000 ms
+            ("wind.rest_ms", 1000000, 0, 10000000),
+            ("wind.fresh_pm", 500, 0, 1000),
+            // 1000 ms
+            ("wind.gasp_ms", 1000000, 0, 10000000),
+            ("wind.dash_floor_pm", 500, 0, 1000),
+            ("wind.force_floor_pm", 600, 0, 1000),
+            ("wind.windup_pm", 1400, 1000, 3000),
+            ("wind.guard_floor_pm", 600, 0, 1000),
+            ("wind.raise_pm", 1400, 1000, 3000),
+            ("wind.jump_floor_pm", 600, 0, 1000),
+            ("wind.lung_gain", 35, 0, 200),
+            ("wind.lungs_floor_pm", 150, 0, 1000),
+            ("wind.clone_rest", 250, 0, 1000),
+            ("wind.clone_ready", 700, 0, 1000),
+            // a switch, as clone.evade: 0 off, 1000 on
+            ("wind.show", 0, 0, 1000),
+            // mm, as crouch.drop_mm
+            ("dash.drop_mm", 350, 0, 600),
+        ];
+        assert_eq!(want.len(), 25);
+        for (key, default, min, max) in want {
+            let k = KNOBS
+                .iter()
+                .find(|k| k.key == key)
+                .unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
+        }
+    }
+
+    /// Stage 3C: the dash is a short, low step with no cooldown.
+    #[test]
+    fn the_dash_is_a_short_step_with_no_cooldown() {
+        let want = [
+            // 12.5 m/s
+            ("move.BOOST_SPEED", 12500),
+            // thousandths of a ms: 200 ms
+            ("move.BOOST_MS", 200000),
+            // 6 m/s
+            ("move.BOOST_EXIT", 6000),
+            ("move.BOOST_COOLDOWN", 0),
+        ];
+        for (key, default) in want {
+            let k = KNOBS
+                .iter()
+                .find(|k| k.key == key)
+                .unwrap_or_else(|| panic!("{key}"));
+            assert_eq!(k.default, default, "{key}");
+            assert!((k.min..=k.max).contains(&k.default), "{key}");
+        }
+    }
+
+    #[test]
     fn clash_knobs_are_seeded() {
         let want = [
             ("clash.carried_pm", 150, 0, 1000),
@@ -397,7 +516,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 102);
+        assert_eq!(effective(&db).unwrap().len(), 127);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -416,7 +535,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 102);
+        assert_eq!(all.len(), 127);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
