@@ -415,7 +415,9 @@ window.Bout = (() => {
   // order) fighting its foe, `fighting` whether the mind is on:
   //   me = { pos, yaw, posture (its place: Clone.create's), caps (its caps
   //     bits, null: whole), held (Weapons.swingFor's light row for it;
-  //     holding nothing, the bare fist's; null: unknown), radius (m) }
+  //     holding nothing, the bare fist's; null: unknown), radius (m), wind
+  //     and capacity (its Wind store's; not told: a whole body's 1000,
+  //     full) }
   //   you = { pos (feet, world), posture (0 standing), caps, radius, chest
   //     (world y of the middle of its chest, or null), top (world y of its
   //     highest point, or null), centre (world, the middle of its placed
@@ -453,6 +455,7 @@ window.Bout = (() => {
         style: held ? Attack.style(held.row, held.grip) : null, hand: held && held.hand === "left" ? "left" : "right",
         radius: me.radius, swinging: !!swing || !!f.order,
         readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
+        wind: Number.isFinite(me.wind) ? me.wind : 1000, capacity: Number.isFinite(me.capacity) ? me.capacity : 1000,
       },
       other: {
         pos: you.pos, radius: you.radius, alive: st(you.caps) !== "dead", awake: st(you.caps) === "alive",

@@ -15,6 +15,19 @@
 // the boundary. It stays `limit` from the arena's centre lines (0.6 m from
 // the walls), sliding along a wall. It never meets pieces, and moving away
 // it never pushes the player. Knob `evade` off: it neither moves nor turns.
+//
+// Its test dash (T, stage 3C, R4: `step`'s `order`): the player's dash, by
+// Move's figures, straight away from the player (or straight back, with no
+// player): Move.C.BOOST_SPEED × the order's `boostScale` (a tired body's,
+// Wind.moveInput's) for BOOST_MS, held off the walls as its walk is; then it
+// slides on at no more than BOOST_EXIT (or what it had going in), slowed
+// by Move's friction (Move.friction), as the player does after a tap, while
+// its walk goes on as before. Only standing, on its feet and not already
+// dashing; `order.down` (crouched, opened: Move's `down`) refuses one and
+// ends one running, as does a posture that is not standing. `s.dash` is
+// { elapsed (ms), dir, speed, prior } while it runs (the pose's boost, the
+// drop through Crouch.dashDrop, the smears read it); `s.dashes` counts them
+// (Wind.paid pays for each).
 // Yaw is Move's: yaw 0 faces −z, forward is [−sin yaw, 0, −cos yaw].
 //
 // Its posture (`posture`): 0 standing, 1 kneeling, 2 sitting, 3 dragging, 4
@@ -172,6 +185,7 @@ window.Clone = (() => {
   function create() {
     const s = {
       pos: HOME.slice(), yaw: 0, pitch: 0, roll: 0, posture: STANDING, v: 0, speed: 0, travel: [0, 1], stride: 0, backing: false,
+      dash: null, dashes: 0, coast: null,
       still: 0, known: false, sent: null, sentPosture: STANDING, sentAt: -Infinity,
     };
     return s;
@@ -186,9 +200,14 @@ window.Clone = (() => {
   // m/s standing }; the mind's) it does not evade: it turns toward `face` at
   // its posture's turn rate and walks to `goal` (at `walk` standing, its
   // posture's SPEEDS down), easing in and out, stopping within GOAL_NEAR.
-  function step(s, dt, player, posture, knobs, env) {
+  // `order` (optional; T's): { dash (start the test dash), boostScale, down }
+  // (see the header); absent, or asking nothing, the step is as before.
+  function step(s, dt, player, posture, knobs, env, order) {
     const limit = env && Number.isFinite(env.limit) ? env.limit : LIMIT;
     s.posture = posture;
+    if (s.dash && (posture !== STANDING || (order && order.down))) endDash(s, false);
+    if (order && order.dash && !order.down && !s.dash && posture === STANDING) startDash(s, player, order.boostScale);
+    if (s.dash) return dashing(s, dt, player, posture, knobs, limit);
     if ("goal" in knobs) return approach(s, dt, posture, knobs, limit);
     const on = !!knobs.evade && !!player;
     let dx = 0, dz = 0, dist = Infinity;
@@ -219,11 +238,12 @@ window.Clone = (() => {
       s.pos[0] = nx;
       s.pos[2] = nz;
     }
-    const moved = Math.hypot(mx, mz);
-    s.speed = dt > 0 ? moved / dt : 0;
     // held fast (in a corner) it banks no speed: it eases away once free,
     // not off at full speed (sliding along a wall it keeps its pace)
-    if (v0 > 0 && dt > 0 && moved < 1e-4 * v0 * dt) s.v = 0;
+    if (v0 > 0 && dt > 0 && Math.hypot(mx, mz) < 1e-4 * v0 * dt) s.v = 0;
+    if (s.coast) { const c = slide(s, dt, limit); mx += c[0]; mz += c[1]; } // (after a dash)
+    const moved = Math.hypot(mx, mz);
+    s.speed = dt > 0 ? moved / dt : 0;
     s.stride += moved;
     if (moved > 1e-9) {
       const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
@@ -259,9 +279,76 @@ window.Clone = (() => {
       s.pos[0] = nx;
       s.pos[2] = nz;
     }
+    if (v0 > 0 && dt > 0 && Math.hypot(mx, mz) < 1e-4 * v0 * dt) s.v = 0; // held fast (a goal past the wall)
+    if (s.coast) { const c = slide(s, dt, limit); mx += c[0]; mz += c[1]; } // (after a dash)
     const moved = Math.hypot(mx, mz);
     s.speed = dt > 0 ? moved / dt : 0;
-    if (v0 > 0 && dt > 0 && moved < 1e-4 * v0 * dt) s.v = 0; // held fast (a goal past the wall)
+    s.stride += moved;
+    if (moved > 1e-9) {
+      const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
+      s.travel = [(-cy * mx + sy * mz) / moved, (-sy * mx - cy * mz) / moved];
+    }
+    if (moved > 1e-5 || Math.abs(wrap(s.yaw - yaw0)) > 1e-5) s.still = 0;
+    else s.still += dt;
+    return { pos: s.pos, yaw: s.yaw, speed: s.speed, travel: s.travel };
+  }
+
+  // ---- the test dash (see the header) ----
+  const dashScale = (k) => (k === undefined || !(Number(k) >= 0) ? 1 : Number(k)); // (as Move's boostScale)
+  const SLID = 0.01; // m/s: slower, its slide is over
+  function startDash(s, player, boostScale) {
+    const px = player ? s.pos[0] - player[0] : 0, pz = player ? s.pos[2] - player[2] : 0, d = Math.hypot(px, pz);
+    // away from the player; none (or on it): straight back from its facing
+    const dir = d > 1e-6 ? [px / d, pz / d] : [Math.sin(s.yaw), Math.cos(s.yaw)];
+    s.dash = { elapsed: 0, dir, speed: window.Move.C.BOOST_SPEED * dashScale(boostScale), prior: Number.isFinite(s.speed) ? s.speed : 0 };
+    s.dashes++;
+    s.v = 0;
+    s.backing = false;
+    s.coast = null;
+  }
+  // Over: run out (`whole`), it slides on at the most of BOOST_EXIT and what
+  // it had going in (Move's exit); cut short, it stops.
+  function endDash(s, whole) {
+    const d = s.dash;
+    s.dash = null;
+    const out = whole ? Math.min(d.speed, Math.max(d.prior, window.Move.C.BOOST_EXIT)) : 0;
+    s.coast = out > SLID ? { v: [d.dir[0] * out, 0, d.dir[1] * out] } : null;
+  }
+  // A frame of its slide: Move's friction, then on along it, held off the
+  // walls (a wall met takes that way's speed). Returns the move [x, z].
+  function slide(s, dt, limit) {
+    const c = s.coast;
+    window.Move.friction(c, dt);
+    if (!(Math.hypot(c.v[0], c.v[2]) > SLID)) { s.coast = null; return [0, 0]; }
+    const wx = s.pos[0] + c.v[0] * dt, wz = s.pos[2] + c.v[2] * dt;
+    const nx = clamp(wx, -limit, limit), nz = clamp(wz, -limit, limit);
+    if (nx !== wx) c.v[0] = 0;
+    if (nz !== wz) c.v[2] = 0;
+    const m = [nx - s.pos[0], nz - s.pos[2]];
+    s.pos[0] = nx;
+    s.pos[2] = nz;
+    return m;
+  }
+  // `step` while a dash runs: turned as its mode turns it (to `face` with a
+  // goal; to the player evading), moved along the dash for what is left of
+  // BOOST_MS in this frame, held off the walls.
+  function dashing(s, dt, player, posture, knobs, limit) {
+    const yaw0 = s.yaw, most = TURNS[posture] * dt;
+    let want = null;
+    if ("goal" in knobs) want = Number.isFinite(knobs.face) ? knobs.face : null;
+    else if (knobs.evade && player && Math.hypot(s.pos[0] - player[0], s.pos[2] - player[2]) > 1e-6) want = Math.atan2(s.pos[0] - player[0], s.pos[2] - player[2]);
+    if (want !== null) s.yaw = wrap(s.yaw + clamp(wrap(want - s.yaw), -most, most));
+    const d = s.dash, C = window.Move.C;
+    const travel = Math.min(Math.max(0, dt), Math.max(0, (C.BOOST_MS - d.elapsed) / 1000));
+    const nx = clamp(s.pos[0] + d.dir[0] * d.speed * travel, -limit, limit);
+    const nz = clamp(s.pos[2] + d.dir[1] * d.speed * travel, -limit, limit);
+    const mx = nx - s.pos[0], mz = nz - s.pos[2];
+    s.pos[0] = nx;
+    s.pos[2] = nz;
+    d.elapsed += travel * 1000;
+    if (d.elapsed >= C.BOOST_MS - 1e-6) endDash(s, true);
+    const moved = Math.hypot(mx, mz);
+    s.speed = dt > 0 ? moved / dt : 0;
     s.stride += moved;
     if (moved > 1e-9) {
       const sy = Math.sin(s.yaw), cy = Math.cos(s.yaw);
@@ -316,6 +403,7 @@ window.Clone = (() => {
     }
     s.v = s.speed = 0;
     s.backing = false;
+    s.dash = s.coast = null; // (a dash or slide running is forgotten; the count stands)
     s.still = 0;
     s.known = true;
     s.sent = line(s);

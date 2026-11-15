@@ -211,6 +211,20 @@
 // Bout.takeLine). When its swing is over the mind waits its pause
 // (Mind.swung). Fighting, `clone.evade` is not read, J does nothing, and
 // its head looks at the player's head. Passive, it is the clone of before.
+// Its wind (stage 3C) is kept by the player's rules (one Wind record each):
+// its swings, its test dashes and the blows its guard stops cost it, K, L
+// and T in either mode (R5); fighting, its mind rests it when low
+// (`wind.clone_rest`, back at `wind.clone_ready`: Mind.decide's
+// `resting`). A charge it holds is timed from its stretched windup
+// (Mind.chargeHold of Wind.windup, R6).
+// T (Input.takeCloneDash; a testing aid): the clone dashes straight back
+// from the player (Clone.step's `order`, R4), by Move's figures, asked
+// through the player's own refusals (Crouch.moveInput, Guard.moveInput,
+// Mortal.moveInput, Wind.moveInput: no dash crouched, guarding, opened, off
+// its feet or gasping; tired, slower), paid as the player's (Wind.paid),
+// ducking (Crouch.dashFrame into its pose's crouch), leaning (its pose's
+// boost) and smearing as the player's dash does. Not while the player is
+// locked.
 // H: a heavy blow of the clone's weapon, level, through the player's right
 // wrist as it is posed now (the left once the right hand is taken: its
 // part limp, as a lost part is; Hands.target, Hands.blow), so a hand can
@@ -383,7 +397,8 @@
   // clone.pause_max_ms in ms; clone.walk_mm_s as `walk`, m/s standing; the
   // full charge time is strike.charge_ms, `charging`'s). Passive, the clone
   // is today's: Clone.step with `cloneKnobs`.
-  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6 };
+  // (wind.clone_rest and wind.clone_ready as cloneRest and cloneReady: when it rests)
+  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
   let fighting = true, mind = Mind.rested(performance.now(), mindKnobs, Math.random), modeNote = null;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
@@ -399,6 +414,9 @@
   // crouch's (Crouch.lower): the drawn body, the eye, the aim and the guard
   // all go by `playerLow`
   let dashDropM = Crouch.DASH_DROP, playerDashDrop = 0, playerLow = 0;
+  // (the clone's test dash drop this frame, T: Crouch.dashFrame of its
+  // `cloneState.dash`; and the dash order T gave this frame, Clone.step's)
+  let cloneDashDrop = 0, cloneDashOrder;
   // Wind (Wind): the `wind.*` knobs (the defaults stand until the server
   // sends them), each body's store, the player's dashes and hops already
   // paid for (Wind.paid), the swing each fighter last paid for (Wind.swung)
@@ -406,12 +424,14 @@
   const windKnobs = { ...Wind.DEFAULTS };
   const playerWind = Wind.create(), cloneWind = Wind.create();
   let playerPaid = { dashes: player.dashes, hops: player.hops }, playerSwingPaid = null, cloneSwingPaid = null, playerMoved = null;
+  let clonePaid = { dashes: cloneState.dashes, hops: 0 }; // (its test dashes paid for: Wind.paid)
   // (3C Task 7) each body's lung share as its caps last said (Wind.setLungs;
   // put back after a locked body's store is refilled), and body `id`'s
   // store, its strength now and what a strike line says of it (Wind.claim)
   const lungsOf = new Map([[PLAYER, 1000], [CLONE, 1000]]);
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
+  const windClaim = (id, now) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; };
   // (a tired body's guard rises slower: guard.raise_ms stretched, as the server credits it)
   const raiseFor = (id, now) => raiseMs * Wind.stretch(windStrength(id, now), windKnobs.raise);
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
@@ -1005,7 +1025,11 @@
         else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
-        else if (key.startsWith("wind.")) Wind.knob(windKnobs, key, value);
+        else if (key.startsWith("wind.")) {
+          Wind.knob(windKnobs, key, value);
+          mindKnobs.cloneRest = windKnobs.clone_rest; // (when the clone rests: Mind.decide)
+          mindKnobs.cloneReady = windKnobs.clone_ready;
+        }
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
       }
@@ -1664,7 +1688,7 @@
       const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
       if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
       r.prev = p.slice();
-      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, false, hasFootOf(cloneRec));
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, !!cloneState.dash, hasFootOf(cloneRec));
       smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
       // lying: where it lies on the floor, as it slides or rolls
       const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < 0.4);
@@ -1768,7 +1792,7 @@
     try {
       out = Bout.strikeLine(f, {
         rig, bodies: placedBodies(f), target: strikeTarget, voxelMm: voxelMm || 25, thrustCos, pathSamples: PATH_SAMPLES, foe: foeOfStrike(f, now),
-        winds: (id) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; }, // (none written while both are fresh)
+        winds: (id) => windClaim(id, now), // (none written while both are fresh)
       }, now, weapon, u, first);
     } catch (e) {
       logOnce("strike", e);
@@ -1819,8 +1843,9 @@
     const held = Weapons.swingFor(arms, holds, CLONE, kind); // (holding nothing, the bare fist's)
     if (!held) return console.warn(`test swing: no ${kind} attack for what the clone holds`);
     const p = playerPose.pos, dx = p[0] - cloneState.pos[0], dz = p[2] - cloneState.pos[2];
-    // (a heavy held through its windup and half the charge time: charge 0.5)
-    const holdMs = kind === "heavy" ? Math.max(1, held.def.windup_ms) + charging.chargeMs / 2 : 0;
+    // (a heavy held through its windup, stretched when tired (R6), and half
+    // the charge time: charge 0.5)
+    const holdMs = kind === "heavy" ? Mind.chargeHold(Wind.windup(held.def, windStrength(CLONE, now), windKnobs), charging.chargeMs / 2) : 0;
     // (not while its swing runs or an order waits: Bout.give)
     if (!Bout.give(fc, { kind, holdUntil: now + holdMs, height: playerAim() })) return;
     // (passive only: fighting, the mind's `face` turns it, at its turn rate)
@@ -1848,7 +1873,7 @@
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
-    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, held: Weapons.swingFor(arms, holds, CLONE, "light"), radius: Move.BODY_RADIUS };
+    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, held: Weapons.swingFor(arms, holds, CLONE, "light"), radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity };
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
@@ -1898,7 +1923,8 @@
     let line;
     try {
       const spanMs = Math.max(1, Math.max(1, active) * (samples.length - 1) / (stroke.length - 1));
-      line = Cut.request(CLONE, held.weapon, held.attack, variant, 0, 0, spanMs, samples, [playerTarget()]);
+      // (both bodies' wind, as any strike says it: none written while both are fresh)
+      line = Cut.request(CLONE, held.weapon, held.attack, variant, 0, 0, spanMs, samples, [playerTarget()], undefined, { attacker: windClaim(CLONE, now), bodies: [[PLAYER, windClaim(PLAYER, now)]] });
     } catch (e) {
       logOnce("test strike", e);
       return;
@@ -2339,13 +2365,15 @@
     // and both stand up at once
     playerCrouch = Crouch.create();
     cloneCrouch = Crouch.create();
-    cloneAimDrop = playerPose.crouch = clonePose.crouch = playerDashDrop = playerLow = 0;
+    cloneAimDrop = playerPose.crouch = clonePose.crouch = playerDashDrop = playerLow = cloneDashDrop = 0;
+    cloneDashOrder = undefined;
     // and both have their wind back, nothing owed or due (and whole lungs:
     // the reset heals them, its caps say so)
     Wind.reset(playerWind);
     Wind.reset(cloneWind);
     for (const id of lungsOf.keys()) lungsOf.set(id, 1000);
     playerPaid = { dashes: player.dashes, hops: player.hops };
+    clonePaid = { dashes: cloneState.dashes, hops: 0 };
     playerSwingPaid = cloneSwingPaid = null;
     // and neither guards (the server cleared them), nor is pushed or opened
     for (const g of guards) Guard.reset(g);
@@ -2466,6 +2494,7 @@
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
     if ((testAsked === "light" || testAsked === "heavy") && !fp.locked) cloneOrder(testAsked, now);
     else if (testAsked === "hand" && !fp.locked) testStrike(now);
+    const cloneDashAsked = Input.takeCloneDash(input) && !fp.locked; // (a testing aid: the clone's dash, below)
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
     // it), or why not on the HUD (Hands.gripPress)
     if (Input.takeGrip(input)) {
@@ -2543,8 +2572,8 @@
     const cloneWantsGuard = () => Guard.wants(cloneGuard, { held: cloneGuardKey, swinging: !!fc.swing, pressed: !!fc.order, locked: fc.locked, crumpled: fc.crumpled }, now);
     if (decision.attack && !cloneOpened && !cloneWantsGuard() && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
       const a = decision.attack, held = Weapons.swingFor(arms, holds, CLONE, a.kind);
-      // (a charge is held past the windup: its holdMs is the swing's)
-      const holdMs = a.holdMs > 0 && held ? Math.max(1, held.def.windup_ms) + a.holdMs : 0;
+      // (a charge is held past the windup, stretched when tired (R6): its holdMs is the swing's)
+      const holdMs = held ? Mind.chargeHold(Wind.windup(held.def, windStrength(CLONE, now), windKnobs), a.holdMs) : 0;
       if (held) Bout.give(fc, { kind: a.kind, holdUntil: now + holdMs, height: a.height });
     }
     // its crouch: only to strike a downed player (Crouch.cloneWants), while
@@ -2555,6 +2584,15 @@
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
+    // T: the clone's test dash, asked as a double tap back through the
+    // player's own refusals (crouched, guarding, opened, off its feet or
+    // locked, gasping: none; tired, slower: Wind.moveInput's boostScale);
+    // their `down` also ends one running (as Move's), for Clone.step below
+    const cloneDashAsk = Wind.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
+      { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
+      { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
+    cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: cloneDashAsk.boostScale, down: !!cloneDashAsk.down };
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
     const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running());
@@ -2574,12 +2612,13 @@
     Guard.holding(cloneGuard, heldKey(CLONE), now);
     tellGuard(cloneGuard, cloneWantsGuard(), now);
     // the clone's wind, by the same rule: its swings (K, L or its mind's)
-    // paid for when let go, a held charge trickling; it neither runs, jumps
-    // nor dashes yet; locked, whole
+    // paid for when let go, a held charge trickling; it neither runs nor
+    // jumps, and dashes only on T (paid where Clone.step starts it, below);
+    // locked, whole
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.setLungs(Wind.reset(cloneWind), lungsOf.get(CLONE), windKnobs);
-    else Wind.step(cloneWind, frameMs, { running: false, air: false, dashing: false, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs);
+    else Wind.step(cloneWind, frameMs, { running: false, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs);
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
@@ -2798,7 +2837,15 @@
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
         Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
-        const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs);
+        // (T's dash order, either mode: R4, R5)
+        const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs, undefined, cloneDashOrder);
+        cloneDashOrder = undefined;
+        // its test dashes paid for as the player's (a gasp one leaves due
+        // starts once it is over), its duck and lean as the player's
+        clonePaid = Wind.paid(cloneWind, { dashes: cloneState.dashes, hops: 0 }, clonePaid, now, windKnobs);
+        if (!cloneState.dash) Wind.dashEnded(cloneWind, now, windKnobs);
+        cloneDashDrop = Crouch.dashFrame(cloneDashDrop, { boost: cloneState.dash, alpha: 1, tickMs: 0, totalMs: Move.C.BOOST_MS, depth: dashDropM, travel: clonePose.travel, frameMs: dt * 1000 });
+        clonePose.boost = toward(clonePose.boost, cloneState.dash ? 1 : 0, BOOST_RAMP * dt);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;
         clonePose.stride = cloneState.stride;
@@ -2824,7 +2871,7 @@
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? playerHeadAt(eye) : eye); // (fighting: at the player's head, not the camera)
-          clonePose.crouch = cloneCrouch.drop; // (Motion.angles, as the player's)
+          clonePose.crouch = Crouch.lower(cloneCrouch.drop, cloneDashDrop); // (Motion.angles, as the player's: its crouch or its dash's duck)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
           Motion.posture(rig, clonePose, posture, dt, cloneAngles);

@@ -36,6 +36,8 @@
 // "left" or "right". K and L, testing aids too, ask the clone to swing at
 // the player once, light or heavy (what it holds, else its fist), and H for
 // its weapon's blow at the hand (`takeTest`: "light", "heavy" or "hand").
+// T, another (stage 3C), asks the clone to dash straight back from the
+// player once (`takeCloneDash`), a flag of its own beside K/L/H's.
 // None of these (F, C and B included) counts with Ctrl, Meta or Alt held
 // (the browser's find, copy, reload and the like) or with the panel open.
 // Losing focus or the pointer lock, or opening the panel, lets go of
@@ -53,7 +55,7 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, reset: false, eye: null, test: null, grip: false, mode: false,
+    attack: null, reset: false, eye: null, test: null, cloneDash: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
   });
   const ATTACK_KEYS = { KeyX: "light", KeyG: "heavy" };
@@ -95,6 +97,7 @@ window.Input = (() => {
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
+    else if (code === "KeyT") { if (!i.panel && !modified) i.cloneDash = true; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
@@ -173,6 +176,13 @@ window.Input = (() => {
     const k = i.test;
     i.test = null;
     return k;
+  }
+
+  // Whether T asked for the clone's test dash since the last call (one-shot).
+  function takeCloneDash(i) {
+    const d = i.cloneDash;
+    i.cloneDash = false;
+    return d;
   }
 
   // Whether Q asked for a grip change since the last call (one-shot).
@@ -269,5 +279,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeReset, takeEye, takeTest, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeReset, takeEye, takeTest, takeCloneDash, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

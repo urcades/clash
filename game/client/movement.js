@@ -16,6 +16,8 @@
 //   CategorizePosition: on the ground if a probe 2 units under the hull
 //     meets something and you're not rising faster than 140 u/s.
 //   Friction: speed loses max(speed, sv_stopspeed) × sv_friction × dt.
+//     (Exported as Move.friction(s, dt) for anything with a velocity
+//     `s.v`: the clone's slide after its test dash, stage 3C.)
 //   Accelerate: addspeed = wishspeed − v·wishdir; accelspeed =
 //     sv_accelerate × dt × wishspeed, at most addspeed.
 //   AirAccelerate: the same, with wishspeed capped at 30 units for
@@ -365,5 +367,5 @@ window.Move = (() => {
     if (dx * dx + dz * dz >= r * r) return false;
     return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
   }
-  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, BODY_RADIUS };
+  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, BODY_RADIUS };
 })();

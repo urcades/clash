@@ -2,13 +2,28 @@
 // way it faces and when and how it attacks. Pure: it reads `view` (never
 // changes it), keeps its own small memory `m`, and asks `rng` for chance.
 //
-//   Mind.create() → m { nextAt: 0, order: null, tookAt }
+//   Mind.create() → m { nextAt: 0, order: null, tookAt, resting: false }
 //   Mind.decide(m, view, knobs, now, rng) → { goal [x, z] | null, face yaw |
 //     null, attack { kind "light"|"heavy", holdMs, height } | null, take
-//     itemId | null, crouch boolean }
+//     itemId | null, crouch boolean, resting boolean }
 //   Mind.swung(m, recoveredAt, knobs, rng): a swing is over at `recoveredAt`
 //     (ms); the next waits a pause drawn from the knobs.
 //   Mind.rested(now, knobs, rng): a new mind that first waits such a pause.
+//   Mind.chargeHold(def, holdMs) → how long an order holds its swing (ms)
+//     for a charge of `holdMs` past the windup of `def`, the row the swing
+//     will start from (a tired body's stretched windup, Wind.windup: R6);
+//     0 for no charge.
+//
+// Its wind (stage 3C, call 13): the view's `self.wind` and `self.capacity`
+// (Wind's). Fighting, it rests once its wind is under `knobs.cloneRest`
+// (not while a swing runs or an order waits: that is finished first) and
+// comes back at `knobs.cloneReady`, or its capacity less 50 when that is
+// lower (and it rests only below where it comes back, so a body with
+// almost no lungs neither rests for ever nor flickers). Resting, it walks
+// back from the player to REST_OFF of its reach (never nearer than the
+// stand-off it would use anyway, the downed head's clearance included),
+// faces them, and neither attacks, crouches nor takes up a weapon. Passive,
+// it never rests (R5). Nothing cleverer: this is the plain clone.
 //
 // Over a downed foe it goes by the middle of the body (`other.centre`),
 // stands nearer and aims into the body (DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN
@@ -38,14 +53,18 @@ window.Mind = (() => {
   // the swinging hand's side, so the slash's low end (which comes down on
   // the other side) falls on the body rather than beside it.
   const DOWN_STAND_OFF = 0.8, DOWN_AIM = 0.5, DOWN_TURN = 0.45;
+  // resting, how far from the player it backs off, in reaches
+  const REST_OFF = 1.8;
+  // its capacity less this is "most of it back" when lower than cloneReady
+  const READY_SLACK = 50;
   // metres beyond the head push's radius the downed stand-off keeps (the
   // clone walks to about its goal, not exactly onto it)
   const HEAD_SLACK = 0.1;
   const SLASHING = new Set(["blade", "blade2"]);
-  const NOTHING = () => ({ goal: null, face: null, attack: null, take: null, crouch: false });
+  const NOTHING = () => ({ goal: null, face: null, attack: null, take: null, crouch: false, resting: false });
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
-  const create = () => ({ nextAt: 0, order: null, tookAt: null });
+  const create = () => ({ nextAt: 0, order: null, tookAt: null, resting: false });
 
   // what to do with a chance `u` in [0, 1): { kind, holdMs }
   function choose(knobs, rng) {
@@ -71,8 +90,12 @@ window.Mind = (() => {
     let off = Math.max((downed ? DOWN_STAND_OFF : 1) * STAND_OFF * me.reach, me.radius + you.radius);
     const ux = dist > 1e-9 ? dx / dist : Math.sin(me.yaw), uz = dist > 1e-9 ? dz / dist : Math.cos(me.yaw);
     if (downed && Array.isArray(you.head)) off = Math.max(off, headClearOff(at, [ux, uz], you.head, me.radius + window.Mortal.HEAD_MARGIN + HEAD_SLACK));
+    if (rests(m, me, knobs)) {
+      const back = Math.max(REST_OFF * me.reach, off);
+      return { goal: [at[0] + ux * back, at[2] + uz * back], face: dist > 1e-9 ? wrap(Math.atan2(dx, dz)) : me.yaw, attack: null, take: null, crouch: false, resting: true };
+    }
     const goal = [at[0] + ux * off, at[2] + uz * off];
-    const out = { goal, face, attack: null, take: null, crouch: false };
+    const out = { goal, face, attack: null, take: null, crouch: false, resting: false };
     if (!you.alive || !you.awake) return out;
     const within = dist <= Math.max(me.reach, off + ATTACK_SLACK);
     const grasping = !!(me.grasp && (me.grasp.left || me.grasp.right));
@@ -101,6 +124,21 @@ window.Mind = (() => {
     return out;
   }
 
+  // Whether it rests this frame (and `m.resting` kept): see the header. No
+  // wind in the view, it never rests.
+  function rests(m, me, knobs) {
+    const wind = Number(me.wind);
+    if (!Number.isFinite(wind)) return (m.resting = false);
+    const capacity = Number.isFinite(Number(me.capacity)) ? Number(me.capacity) : 1000;
+    const ready = Math.min(Number(knobs.cloneReady), capacity - READY_SLACK), low = Math.min(Number(knobs.cloneRest), ready);
+    if (m.resting) {
+      if (wind >= ready) m.resting = false;
+    } else if (wind < low && !me.swinging) m.resting = true;
+    return m.resting;
+  }
+
+  const chargeHold = (def, holdMs) => (holdMs > 0 && def ? Math.max(1, Number(def.windup_ms) || 0) + holdMs : 0);
+
   // The least distance along `u` ([x, z], unit) from `at` that keeps a
   // point `radius` (metres) from the head `head` (world [x, y, z]): 0 when
   // nowhere on that line comes within it.
@@ -128,5 +166,5 @@ window.Mind = (() => {
   // swing, so it does not strike the moment it starts.
   const rested = (now, knobs, rng) => swung(create(), now, knobs, rng);
 
-  return { create, decide, swung, rested, aimAt, headClearOff, HEAD_SLACK, STAND_OFF, ATTACK_SLACK, FACING, DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN };
+  return { create, decide, swung, rested, chargeHold, aimAt, REST_OFF, headClearOff, HEAD_SLACK, STAND_OFF, ATTACK_SLACK, FACING, DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN };
 })();

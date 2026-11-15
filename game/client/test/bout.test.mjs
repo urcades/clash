@@ -1746,3 +1746,16 @@ test("a_slash_at_the_shins_meets_a_dashing_body", () => {
     assert.ok(levelSlashMeets(low.body, height), `${way}: a slash at ${height} m meets the legs`);
   }
 });
+
+test("the_view_carries_wind", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  const held = Weapons.swingFor(REAL, holdsOf(CLONE, "broadsword", ["right"]), CLONE, "light");
+  const you = { pos: [0, 0, 2], posture: 0, caps: null, radius: Move.BODY_RADIUS, chest: 1.3, top: 1.8 };
+  const v = Bout.view(f, true, { pos: [0, 0, 4], yaw: 0, posture: 0, caps: null, held, radius: Move.BODY_RADIUS, wind: 312.5, capacity: 600 }, you, [], rig);
+  assert.equal(v.self.wind, 312.5);
+  assert.equal(v.self.capacity, 600);
+  // not told: full, a whole body's store
+  const w = Bout.view(f, true, { pos: [0, 0, 4], yaw: 0, posture: 0, caps: null, held, radius: Move.BODY_RADIUS }, you, [], rig);
+  assert.equal(w.self.wind, 1000);
+  assert.equal(w.self.capacity, 1000);
+});

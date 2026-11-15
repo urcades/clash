@@ -762,3 +762,115 @@ test("no_guard_leaves_finish_unchanged", () => {
     }
   }
 });
+
+// ---- 3C: the clone's test dash (T; R4) ----
+const DT = 1 / 60;
+const PASSIVE_STILL = { evade: false, range: 1.8 };
+// `s` stepped `n` frames of 1/60 against the player at `player`, the dash
+// order given on the first frame only (`order`), with `knobs`.
+function dashRun(s, n, player, knobs, order = { dash: true }, posture = 0) {
+  const seen = [];
+  for (let i = 0; i < n; i++) {
+    Clone.step(s, DT, player, posture, knobs, undefined, i === 0 ? order : undefined);
+    seen.push({ pos: s.pos.slice(), dash: s.dash ? { ...s.dash } : null });
+  }
+  return seen;
+}
+
+test("the_test_dash_goes_straight_back_about_two_and_a_half_metres", () => {
+  const frames = Math.ceil(window.Move.C.BOOST_MS / (1000 * DT)); // the dash's own frames
+  for (const [name, knobs] of [["passive", PASSIVE_STILL], ["passive evading", KNOBS], ["fighting", { goal: null, face: 0, walk: 1.6 }]]) {
+    const s = known(); // at [0, 0, 4], facing the player at the centre
+    const seen = dashRun(s, frames, [0, 0, 0], knobs);
+    assert.ok(seen[0].dash && seen[0].dash.elapsed > 0, `${name}: dashing on the first frame`);
+    assert.equal(s.dashes, 1, `${name}: counted`);
+    assert.equal(s.dash, null, `${name}: over after BOOST_MS`);
+    assert.ok(Math.abs(s.pos[0]) < 1e-9, `${name}: straight back (${s.pos})`);
+    const back = s.pos[2] - 4;
+    assert.ok(Math.abs(back - window.Move.C.BOOST_SPEED * window.Move.C.BOOST_MS / 1000) < 0.05, `${name}: ${back.toFixed(3)} m in the dash`);
+    // then it slides to a stop as the player does after a tap (speed at
+    // most BOOST_EXIT, Move's friction): about 4 m in all, not much more
+    for (let i = 0; i < 180; i++) Clone.step(s, DT, [0, 0, 0], 0, knobs);
+    const all = s.pos[2] - 4;
+    assert.ok(all > back + 0.5 && all < 4.3, `${name}: ${all.toFixed(3)} m in all`);
+    assert.ok(Math.abs(s.yaw) < 1e-9, `${name}: still facing the player`);
+  }
+  // tired, slower (boostScale): shorter in the same time
+  const t = known();
+  dashRun(t, frames, [0, 0, 0], PASSIVE_STILL, { dash: true, boostScale: 0.5 });
+  assert.ok(Math.abs(t.pos[2] - 4 - 1.25) < 0.05, `tired: ${t.pos[2] - 4}`);
+  // the pose's drop follows the dash's time (Crouch.dashDrop reads `elapsed`)
+  const d = known();
+  const seen = dashRun(d, frames, [0, 0, 0], PASSIVE_STILL);
+  for (let i = 1; i < seen.length; i++) if (seen[i].dash) assert.ok(seen[i].dash.elapsed > seen[i - 1].dash.elapsed);
+});
+
+test("the_test_dash_stops_at_the_wall", () => {
+  const s = Clone.create();
+  Clone.restore(s, { pos: [0, 0, 10500], yaw: 0, posture: 0 });
+  dashRun(s, 60, [0, 0, 8], PASSIVE_STILL);
+  assert.ok(Math.abs(s.pos[2] - Clone.LIMIT) < 1e-9, `held at the wall's limit (${s.pos})`);
+  assert.ok(Math.abs(s.pos[0]) < 1e-9);
+  // along a wall: it slides, held inside
+  const a = Clone.create();
+  Clone.restore(a, { pos: [11000, 0, 0], yaw: 0, posture: 0 });
+  dashRun(a, 60, [9, 0, -1], PASSIVE_STILL);
+  assert.ok(a.pos[0] <= Clone.LIMIT + 1e-9 && a.pos[2] > 0.3, `${a.pos}`);
+});
+
+test("no_dash_when_down_or_already_dashing", () => {
+  for (const posture of [1, 2, 3, 4]) {
+    const s = known();
+    dashRun(s, 30, [0, 0, 0], PASSIVE_STILL, { dash: true }, posture);
+    assert.equal(s.dashes, 0, `posture ${posture}`);
+    assert.deepEqual(s.pos, [0, 0, 4]);
+  }
+  // asked while down (crouched, opened: Move's `down`): refused
+  const c = known();
+  dashRun(c, 30, [0, 0, 0], PASSIVE_STILL, { dash: true, down: true });
+  assert.equal(c.dashes, 0);
+  // asked again while dashing: the one running goes on, not counted twice
+  const r = known();
+  Clone.step(r, DT, [0, 0, 0], 0, PASSIVE_STILL, undefined, { dash: true });
+  const at = r.dash.elapsed;
+  Clone.step(r, DT, [0, 0, 0], 0, PASSIVE_STILL, undefined, { dash: true });
+  assert.equal(r.dashes, 1);
+  assert.ok(r.dash.elapsed > at);
+  // a body going down mid-dash ends it (as Move's `down`)
+  const g = known();
+  Clone.step(g, DT, [0, 0, 0], 0, PASSIVE_STILL, undefined, { dash: true });
+  Clone.step(g, DT, [0, 0, 0], 0, PASSIVE_STILL, undefined, { down: true });
+  assert.equal(g.dash, null);
+  const k = known();
+  Clone.step(k, DT, [0, 0, 0], 0, PASSIVE_STILL, undefined, { dash: true });
+  Clone.step(k, DT, [0, 0, 0], 1, PASSIVE_STILL);
+  assert.equal(k.dash, null);
+  // the R key (restore) forgets a running dash
+  const h = known();
+  Clone.step(h, DT, [0, 0, 0], 0, PASSIVE_STILL, undefined, { dash: true });
+  Clone.reset(h);
+  assert.equal(h.dash, null);
+  assert.deepEqual(h.pos, Clone.HOME);
+});
+
+test("no_order_is_todays_step", () => {
+  // bit-identical with no order, an undefined one or one asking nothing,
+  // both paths (evading, and walking to a goal)
+  const paths = [
+    [KNOBS, (i) => [0.4 + 0.01 * i, 0, 3]],
+    [{ goal: [3, 2], face: 1, walk: 1.6 }, () => [0, 0, 0]],
+    [{ goal: [-2, 6], face: -0.5, walk: 1.2 }, () => [0, 0, 0]],
+  ];
+  for (const [knobs, playerAt] of paths) {
+    const a = known(), b = known(), c = known();
+    for (let i = 0; i < 240; i++) {
+      const ra = Clone.step(a, DT, playerAt(i), 0, knobs);
+      const rb = Clone.step(b, DT, playerAt(i), 0, knobs, undefined, undefined);
+      const rc = Clone.step(c, DT, playerAt(i), 0, knobs, undefined, { dash: false });
+      assert.deepEqual(rb, ra);
+      assert.deepEqual(rc, ra);
+    }
+    assert.deepEqual(b, a);
+    assert.deepEqual(c, a);
+  }
+});

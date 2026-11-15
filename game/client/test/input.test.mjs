@@ -531,3 +531,30 @@ test("p_toggles_the_clone_once_per_press", () => {
   assert.equal(Input.takeMode(i), false, "not with the panel open");
   assert.equal(i.held.has("KeyP"), false, "P is not a held key");
 });
+
+test("t_asks_for_the_clones_dash_once", () => {
+  const i = Input.create();
+  assert.equal(Input.takeCloneDash(i), false);
+  Input.keyDown(i, "KeyT", 0, false);
+  assert.equal(Input.takeCloneDash(i), true);
+  assert.equal(Input.takeCloneDash(i), false, "taken once");
+  // its own flag: not K/L's slot, not a held key, not the player's attack or move
+  Input.keyDown(i, "KeyT", 10, false);
+  Input.keyDown(i, "KeyK", 12, false);
+  assert.equal(Input.takeTest(i), "light", "K is not overwritten");
+  assert.equal(Input.takeCloneDash(i), true, "nor T by K");
+  assert.equal(i.held.has("KeyT"), false, "not held");
+  assert.equal(Input.takeAttack(i), null);
+  const s = Input.sample(i);
+  assert.deepEqual([s.fwd, s.side, s.jump, s.boost], [0, 0, false, null]);
+  Input.keyDown(i, "KeyT", 20, true);
+  assert.equal(Input.takeCloneDash(i), false, "a key repeat asks nothing");
+  Input.keyDown(i, "KeyT", 30, false, true);
+  assert.equal(Input.takeCloneDash(i), false, "not with Ctrl, Meta or Alt");
+  Input.keyDown(i, "Backquote", 40, false);
+  Input.keyDown(i, "KeyT", 50, false);
+  assert.equal(Input.takeCloneDash(i), false, "not with the panel open");
+  Input.keyDown(i, "Backquote", 60, false);
+  Input.keyDown(i, "KeyT", 70, false);
+  assert.equal(Input.takeCloneDash(i), true);
+});

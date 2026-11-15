@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js", "rack.js", "input.js", "net.js", "pieces.js", "paint.js", "mind.js"]);
-const { Mind, Rack } = window;
+load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js", "rack.js", "input.js", "net.js", "pieces.js", "paint.js", "mortal.js", "wind.js", "mind.js"]);
+const { Mind, Rack, Wind } = window;
 
 const KNOBS = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 400, pauseMax: 900, chargeMs: 800 };
 // yaw toward a body, Clone.step's convention
@@ -23,7 +23,7 @@ const lcg = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294
 const decide = (v, knobs = KNOBS, now = 0, rng = () => 0.5, m = Mind.create()) => Mind.decide(m, v, knobs, now, rng);
 
 test("passive_decides_nothing", () => {
-  assert.deepEqual(decide(view({ top: { fighting: false } })), { goal: null, face: null, attack: null, take: null, crouch: false });
+  assert.deepEqual(decide(view({ top: { fighting: false } })), { goal: null, face: null, attack: null, take: null, crouch: false, resting: false });
 });
 
 test("it_walks_to_the_stand_off_and_faces_the_player", () => {
@@ -106,7 +106,7 @@ test("it_stands_over_a_dead_or_unconscious_player", () => {
 
 test("dead_or_unconscious_it_does_nothing", () => {
   for (const s of [{ alive: false }, { awake: false }]) {
-    assert.deepEqual(decide(view({ self: s })), { goal: null, face: null, attack: null, take: null, crouch: false });
+    assert.deepEqual(decide(view({ self: s })), { goal: null, face: null, attack: null, take: null, crouch: false, resting: false });
   }
 });
 
@@ -253,4 +253,139 @@ test("the_clone_aims_into_a_downed_body_not_over_it", () => {
   turned.self.yaw = decide(turned).face;
   const r = decide(turned);
   assert.ok(r.attack && r.crouch, "attacks and crouches");
+});
+
+// ---- 3C: the clone tires and rests (call 13, R5, R6) ----
+const REST = { ...KNOBS, cloneRest: 250, cloneReady: 700 };
+const winded = (wind, capacity = 1000, over = {}) => view({ ...over, self: { wind, capacity, ...(over.self || {}) } });
+const distTo = (g, p) => Math.hypot(g[0] - p[0], g[1] - p[2]);
+
+test("the_clone_rests_when_its_wind_is_low", () => {
+  const m = Mind.create();
+  assert.equal(m.resting, false);
+  const fresh = decide(winded(260), REST, 0, () => 0.5, m);
+  assert.equal(fresh.resting, false);
+  assert.equal(m.resting, false);
+  assert.ok(fresh.attack, "not low: it fights");
+  const low = decide(winded(249), REST, 0, () => 0.5, m);
+  assert.equal(low.resting, true);
+  assert.equal(m.resting, true);
+  // no wind in the view (an older caller): it never rests
+  const none = Mind.create();
+  assert.equal(decide(view(), REST, 0, () => 0.5, none).resting, false);
+  assert.equal(none.resting, false);
+});
+
+test("a_resting_clone_backs_off_to_1_8_reach_and_does_not_attack", () => {
+  const m = Mind.create();
+  const v = winded(100); // in reach, facing, its pause over
+  const r = decide(v, REST, 0, () => 0.5, m);
+  assert.equal(r.attack, null);
+  assert.equal(r.crouch, false);
+  assert.equal(r.take, null);
+  assert.equal(r.resting, true);
+  assert.equal(Mind.REST_OFF, 1.8);
+  // on the line from the player through the clone, 1.8 × reach from the player
+  assert.ok(Math.abs(distTo(r.goal, v.other.pos) - 1.8 * 1.4) < 1e-9, `${r.goal}`);
+  assert.ok(Math.abs(r.goal[0]) < 1e-9 && r.goal[1] > 0, `behind the clone (${r.goal})`);
+  // facing the player
+  assert.ok(Math.abs(wrapd(r.face - toward(v.self.pos, v.other.pos))) < 1e-9);
+  // never nearer than the stand-off it would use anyway (a short reach: the two radii)
+  const short = decide(winded(100, 1000, { self: { reach: 0.2 } }), REST, 0, () => 0.5, Mind.create());
+  assert.ok(Math.abs(distTo(short.goal, v.other.pos) - 0.6) < 1e-9, `${short.goal}`);
+});
+
+test("it_comes_back_when_most_of_its_wind_is_back", () => {
+  const m = Mind.create();
+  decide(winded(200), REST, 0, () => 0.5, m);
+  for (const w of [260, 500, 699]) {
+    const r = decide(winded(w), REST, 0, () => 0.5, m);
+    assert.equal(r.resting, true, `still resting at ${w}`);
+    assert.equal(r.attack, null);
+  }
+  const back = decide(winded(700), REST, 0, () => 0.5, m);
+  assert.equal(back.resting, false);
+  assert.equal(m.resting, false);
+  assert.ok(back.attack, "back in: it attacks again");
+  assert.ok(Math.abs(distTo(back.goal, [0, 0, -1.2]) - 0.85 * 1.4) < 1e-9, "at its stand-off again");
+  // and it does not rest again until it is low
+  assert.equal(decide(winded(400), REST, 0, () => 0.5, m).resting, false);
+});
+
+test("a_clone_with_small_lungs_comes_back_at_its_capacity", () => {
+  const m = Mind.create();
+  decide(winded(200, 600), REST, 0, () => 0.5, m);
+  assert.equal(decide(winded(549, 600), REST, 0, () => 0.5, m).resting, true);
+  assert.equal(decide(winded(550, 600), REST, 0, () => 0.5, m).resting, false, "capacity − 50");
+  // lungs at the floor (capacity 150): it comes back at 100 and rests below it
+  // (never resting for ever, never flickering)
+  const f = Mind.create();
+  assert.equal(decide(winded(120, 150), REST, 0, () => 0.5, f).resting, false);
+  assert.equal(decide(winded(90, 150), REST, 0, () => 0.5, f).resting, true);
+  assert.equal(decide(winded(99, 150), REST, 0, () => 0.5, f).resting, true);
+  assert.equal(decide(winded(100, 150), REST, 0, () => 0.5, f).resting, false);
+  assert.equal(decide(winded(100, 150), REST, 0, () => 0.5, f).resting, false);
+});
+
+test("a_followed_resting_clone_keeps_backing_and_does_not_attack", () => {
+  const m = Mind.create();
+  // the player walks in on a resting clone: each goal is 1.8 × reach from
+  // the player and further from it than the clone is (it backs away)
+  for (const z of [-2, -1.5, -1, -0.6, -0.4]) {
+    const v = winded(150, 1000, { other: { pos: [0, 0, z] } });
+    const r = decide(v, REST, 0, () => 0.5, m);
+    assert.equal(r.attack, null, `player at ${z}`);
+    assert.equal(r.resting, true);
+    assert.ok(Math.abs(distTo(r.goal, v.other.pos) - 2.52) < 1e-9);
+    assert.ok(distTo(r.goal, v.other.pos) > Math.hypot(v.self.pos[0] - v.other.pos[0], v.self.pos[2] - v.other.pos[2]), "further away than it is");
+  }
+});
+
+test("a_resting_clone_over_a_downed_player_keeps_clear_of_its_head", () => {
+  // a short reach (1.8 × 0.5 = 0.9 from its middle) and the head lying
+  // toward the clone: the goal still keeps the head push clear
+  const centre = [0, 0.3, -2], head = [0, 0.2, -1.2];
+  const v = winded(100, 1000, { self: { reach: 0.5 }, other: { pos: [0, 0, -2.6], down: true, top: 0.5, centre, head } });
+  const r = decide(v, REST, 0, () => 0.5, Mind.create());
+  assert.equal(r.resting, true);
+  const clear = Math.hypot(r.goal[0] - head[0], r.goal[1] - head[2]);
+  assert.ok(clear >= v.self.radius + window.Mortal.HEAD_MARGIN + Mind.HEAD_SLACK - 1e-9, `${clear} from the head`);
+  assert.ok(Math.hypot(r.goal[0] - centre[0], r.goal[1] - centre[2]) >= 0.9 - 1e-9);
+  assert.equal(r.crouch, false);
+  assert.equal(r.attack, null);
+});
+
+test("a_passive_clone_never_rests", () => {
+  const m = Mind.create();
+  const r = decide(winded(0, 1000, { top: { fighting: false } }), REST, 0, () => 0.5, m);
+  assert.deepEqual(r, { goal: null, face: null, attack: null, take: null, crouch: false, resting: false });
+  assert.equal(m.resting, false);
+  // fighting again at a middling wind: not resting (passive set nothing)
+  assert.equal(decide(winded(400), REST, 0, () => 0.5, m).resting, false);
+});
+
+test("an_order_in_hand_is_finished_before_resting", () => {
+  const m = Mind.create();
+  // swinging (or an order waiting: Bout.view's `swinging`) as its wind runs low
+  const busy = decide(winded(100, 1000, { self: { swinging: true } }), REST, 0, () => 0.5, m);
+  assert.equal(busy.resting, false);
+  assert.equal(m.resting, false);
+  assert.ok(Math.abs(distTo(busy.goal, [0, 0, -1.2]) - 0.85 * 1.4) < 1e-9, "it stays at its stand-off while it swings");
+  // the swing over: it rests
+  const after = decide(winded(100), REST, 0, () => 0.5, m);
+  assert.equal(after.resting, true);
+  assert.equal(after.attack, null);
+});
+
+test("a_tired_clones_hold_uses_the_stretched_windup", () => {
+  const def = { windup_ms: 300, active_ms: 150, recover_ms: 400 };
+  // fresh: the row's own windup and the charge
+  assert.equal(Mind.chargeHold(Wind.windup(def, 1, Wind.DEFAULTS), 450), 300 + 450);
+  // empty (strength 0): the windup 1.4 times as long, so the charge is not cut short
+  assert.ok(Math.abs(Mind.chargeHold(Wind.windup(def, 0, Wind.DEFAULTS), 450) - (300 * 1.4 + 450)) < 1e-9);
+  // halfway
+  assert.ok(Math.abs(Mind.chargeHold(Wind.windup(def, 0.5, Wind.DEFAULTS), 450) - (300 * 1.2 + 450)) < 1e-9);
+  // no charge: no hold
+  assert.equal(Mind.chargeHold(Wind.windup(def, 0, Wind.DEFAULTS), 0), 0);
+  assert.equal(Mind.chargeHold(null, 300), 0);
 });
