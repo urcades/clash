@@ -157,6 +157,29 @@ pub const KNOBS: &[Knob] = &[
     knob("clash.thrust_pm", 3500, 1000, 10000),
     knob("clash.give_ms", 250000, 0, 2000000),
     knob("clash.give_mm", 300, 0, 1000),
+    // the guard (stage 3B-2): how long raising it takes (thousandths of a
+    // ms); its weight, from its default-grip heavy attack's base momentum
+    // and its length (thousandths of momentum per unit and per mm); the
+    // share of it a blow travelling along the guarding weapon meets (one
+    // across it meets all); the load it holds before it is knocked open
+    // (thousandths of its weight with hands), how fast that load drains
+    // (thousandths of momentum a second), how long it is knocked open
+    // (thousandths of a ms), and how far a stopped blow pushes the blocker
+    // at most (mm, read by the browser)
+    knob("guard.raise_ms", 120000, 0, 2000000),
+    knob("guard.momentum_pm", 1000, 0, 10000),
+    knob("guard.length_pm", 550, 0, 10000),
+    knob("guard.glance_pm", 500, 0, 1000),
+    knob("guard.hold_pm", 2000, 100, 20000),
+    knob("guard.drain_per_s", 150000, 0, 10000000),
+    knob("guard.open_ms", 500000, 0, 5000000),
+    knob("guard.push_mm", 250, 0, 1000),
+    // read by the browser only: the crouch's drop (mm), its pace (mm/s,
+    // stored as clone.walk_mm_s) and how long going down or up takes
+    // (thousandths of a ms)
+    knob("crouch.drop_mm", 300, 0, 600),
+    knob("crouch.speed_mm_s", 800000, 0, 8000000),
+    knob("crouch.ms", 150000, 0, 2000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -248,7 +271,37 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 82);
+        assert_eq!(KNOBS.len(), 93);
+    }
+
+    #[test]
+    fn guard_and_crouch_knobs_are_seeded() {
+        let want = [
+            // thousandths of a ms (ruling R1): 120 ms
+            ("guard.raise_ms", 120000, 0, 2000000),
+            ("guard.momentum_pm", 1000, 0, 10000),
+            ("guard.length_pm", 550, 0, 10000),
+            ("guard.glance_pm", 500, 0, 1000),
+            ("guard.hold_pm", 2000, 100, 20000),
+            // thousandths of momentum a second: 150 a second
+            ("guard.drain_per_s", 150000, 0, 10000000),
+            // 500 ms
+            ("guard.open_ms", 500000, 0, 5000000),
+            // mm, as clash.give_mm
+            ("guard.push_mm", 250, 0, 1000),
+            ("crouch.drop_mm", 300, 0, 600),
+            // as clone.walk_mm_s: 800 mm/s
+            ("crouch.speed_mm_s", 800000, 0, 8000000),
+            // 150 ms
+            ("crouch.ms", 150000, 0, 2000000),
+        ];
+        for (key, default, min, max) in want {
+            let k = KNOBS
+                .iter()
+                .find(|k| k.key == key)
+                .unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
+        }
     }
 
     #[test]
@@ -296,7 +349,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 82);
+        assert_eq!(effective(&db).unwrap().len(), 93);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -315,7 +368,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 82);
+        assert_eq!(all.len(), 93);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);

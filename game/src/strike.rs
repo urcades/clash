@@ -10,13 +10,13 @@ use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
 use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
-    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, ItemId, Kind,
-    Material, PartIx, PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon,
-    Wound, eye_of,
+    Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, Guard, ItemId,
+    Kind, Material, PartIx, PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState,
+    Weapon, Wound, eye_of,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
-use crate::{bodies, breaks, caps, paint, rig, tuning, wield, wounds};
+use crate::{bodies, breaks, caps, guard, paint, rig, tuning, wield, wounds};
 
 /// The six face neighbours of a cell, as steps.
 const FACE_STEPS: [(i16, i16, i16); 6] = [
@@ -1515,6 +1515,17 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// another strike meets it, whatever the line's tail says (ruling R2). The
 /// attacker's expired row goes when it strikes. `weapons` naming a body
 /// that is not a posed target, or naming one twice, is refused.
+///
+/// Guards ([`crate::guard`]): a struck weapon is guarding when its body's
+/// `guards` row is raised, the body is not knocked open, is alive and
+/// conscious, has no live `clashes` row, and the tail does not name it
+/// swinging; it then brings [`guard::own`] (risen as far as it has by the
+/// meeting, `now_ms` plus the path's share of `span_ms`), with hands and
+/// leverage. A guard the blow reached takes load ([`guard::take`]), the
+/// clash reports the push and any opening, and the guarding body gets no
+/// `clashes` row. An attacker knocked open is refused `opened`, beside
+/// `clashed`. A strike that is accepted lowers its attacker's guard. With
+/// no raised guard among the targets every path is as before.
 pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result<Struck, String> {
     check(req)?;
     let roll_pm = roll_pm.clamp(850, 1150);
@@ -1532,6 +1543,13 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             .is_some_and(|until| now_ms < until)
         {
             return refuse("clashed".into());
+        }
+        // a body knocked open cannot strike until it ends
+        if r.guards
+            .get(&req.attacker)?
+            .is_some_and(|g| now_ms < g.open_until_ms)
+        {
+            return refuse("opened".into());
         }
         // each target's voxels and bones, and how a piece cut from it starts
         let mut placed_bodies: Vec<(BodyId, Vec<Placed>, Bones, Origin)> = Vec::new();
@@ -1670,40 +1688,18 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             None => (carve(None).0, None),
             Some((defender, holding, hands, m)) => {
                 let ck = clash::Knobs::read(&r)?;
+                let gk = guard::Knobs::read(&r)?;
                 let blow =
                     start_momentum(&weapon, &attack, req.speed_mm_s, roll_pm, charge_pm, &knobs);
-                let row = |name: &str| r.attacks.get(&(holding.name.clone(), name.to_string()));
-                let light = row("light")?.unwrap_or(Attack {
-                    base_momentum: 0,
-                    windup_ms: 0,
-                    active_ms: 0,
-                    recover_ms: 0,
-                });
-                // a swing the line names; an attack the weapon lacks counts
-                // as carried, and so does a swing a clash has stopped (a
-                // live `clashes` row: ruling R2), whatever the line says
-                let stopped = r
-                    .clashes
-                    .get(&defender)?
-                    .is_some_and(|until| now_ms < until);
-                let swing = match req.weapons.iter().find(|(b, _)| *b == defender) {
-                    Some((_, WeaponState::Swinging { attack, charge_pm })) if !stopped => {
-                        row(attack)?.map(|a| (a, *charge_pm))
-                    }
-                    _ => None,
-                };
-                let state = match &swing {
-                    Some((attack, charge_pm)) => State::Swinging {
-                        attack,
-                        charge_pm: *charge_pm,
-                        pointed: holding.weapon.zones.iter().any(|z| z.pointed),
-                    },
-                    None => State::Carried,
-                };
-                let brought = clash::brings(state, &light, hands, m.along_pm, &ck);
-                // (a thrust brings more against a weapon: `clash.thrust_pm`)
-                let pointed = weapon.zones.iter().any(|z| z.pointed);
-                let blow = clash::blow(blow.max(0), pointed, &m, &ck);
+                let Defence {
+                    light,
+                    swing,
+                    guard: guarding,
+                    brought,
+                    blow,
+                } = defence(
+                    &r, req, defender, &holding, hands, &m, blow, &weapon, now_ms, &ck, &gk,
+                )?;
                 let result = clash::resolve(blow, brought, &ck);
                 let left_pm = match result {
                     clash::Outcome::Through { left_pm } => Some(left_pm),
@@ -1717,17 +1713,14 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                 if reached {
                     // a swing stopped or knocked aside, and a weapon in a
                     // near-even meeting, go to recovery from the meeting:
-                    // the defender's on `B` and on `T` against its swing,
-                    // the attacker's on `S` and `B`
-                    let into_path = u64::from(m.sample_pm.max(0).unsigned_abs())
-                        * u64::from(req.span_ms.max(1).unsigned_abs())
-                        / 1000;
+                    // the defender's on `B` and on `T` against its swing
+                    // (never a guard's), the attacker's on `S` and `B`
+                    let met_at = meeting_at(now_ms, m.sample_pm, req.span_ms);
                     let after = |recover: i32| {
-                        now_ms
-                            .saturating_add(into_path)
-                            .saturating_add(u64::from(recover.max(0).unsigned_abs()))
+                        met_at.saturating_add(u64::from(recover.max(0).unsigned_abs()))
                     };
                     let records = match result {
+                        _ if guarding.is_some() => false,
                         clash::Outcome::Both => true,
                         clash::Outcome::Through { .. } => swing.is_some(),
                         clash::Outcome::Stopped => false,
@@ -1741,6 +1734,11 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     });
                     let mine = matches!(result, clash::Outcome::Stopped | clash::Outcome::Both)
                         .then(|| after(attack.recover_ms));
+                    // a guard takes what it took off the blow as load
+                    let guarded = guarding.map(|(row, holds)| {
+                        let taken = blow.max(0).min(brought);
+                        guard::take(&row, taken, holds, met_at, &gk)
+                    });
                     let clash = Clash {
                         attacker: req.attacker,
                         defender,
@@ -1748,8 +1746,10 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                         at_pm: m.sample_pm,
                         left_pm: left_pm.unwrap_or(0),
                         dir: m.dir,
+                        guard: guarded.map(|(_, hit)| hit),
                     };
-                    (outcome, Some((clash, until, mine)))
+                    let guard_row = guarded.map(|(row, _)| row);
+                    (outcome, Some((clash, until, mine, guard_row)))
                 } else {
                     // the blade never got there: no clash
                     (carve(None).0, None)
@@ -2018,13 +2018,22 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         if tx.read().clashes.get(&req.attacker)?.is_some() {
             tx.clashes.remove(&req.attacker)?;
         }
-        if let Some((c, until, mine)) = &clash {
+        if let Some((c, until, mine, guard_row)) = &clash {
             for (body, until) in [(c.defender, until), (c.attacker, mine)] {
                 if let Some(until) = until {
                     let had = tx.read().clashes.get(&body)?.unwrap_or(0);
                     tx.clashes.upsert(body, had.max(*until))?;
                 }
             }
+            if let Some(row) = guard_row {
+                tx.guards.upsert(c.defender, *row)?;
+            }
+        }
+        // striking lowers the striker's guard
+        if let Some(g) = tx.read().guards.get(&req.attacker)?
+            && g.since_ms != 0
+        {
+            tx.guards.upsert(req.attacker, Guard { since_ms: 0, ..g })?;
         }
         Ok(Struck {
             id: id.raw(),
@@ -2034,12 +2043,133 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             momentum: outcome.momentum,
             absorbed: outcome.momentum.saturating_sub(outcome.left).max(0),
             pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
-            clash: clash.map(|(c, _, _)| c),
+            clash: clash.map(|(c, _, _, _)| c),
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
+    })
+}
+
+/// The server time of a meeting at `sample_pm` of a path covering
+/// `span_ms`, the strike resolved at `now_ms`.
+fn meeting_at(now_ms: u64, sample_pm: i32, span_ms: i32) -> u64 {
+    let into_path = u64::from(sample_pm.max(0).unsigned_abs())
+        * u64::from(span_ms.max(1).unsigned_abs())
+        / 1000;
+    now_ms.saturating_add(into_path)
+}
+
+/// What a struck weapon puts against a blow at a meeting, as [`apply`]
+/// judges it: its default light attack row (`light`), the swing the line
+/// credits it with, the guard that counts (its row and its weight with
+/// hands), what it brings there and what the blow brings there.
+struct Defence {
+    light: Attack,
+    swing: Option<(Attack, i32)>,
+    guard: Option<(Guard, i64)>,
+    brought: i64,
+    blow: i64,
+}
+
+/// [`Defence`] for `defender`'s weapon `holding` (in `hands` hands) met at
+/// `m` by `req`'s blade (shape `weapon`) starting with `momentum`, the
+/// strike resolved at `now_ms`; `r` as committed before the strike.
+///
+/// Its state: swinging when the line's tail names an attack its weapon has
+/// and no live `clashes` row stopped it (ruling R2); else guarding when
+/// its `guards` row is raised, it is not knocked open, it is alive and
+/// conscious, it has no live `clashes` row and the tail does not name it
+/// swinging (call 3); else carried.
+#[allow(clippy::too_many_arguments)]
+fn defence(
+    r: &ArenaRead<'_>,
+    req: &Request,
+    defender: BodyId,
+    holding: &wield::Holding,
+    hands: u8,
+    m: &clash::Meeting,
+    momentum: i64,
+    weapon: &Weapon,
+    now_ms: u64,
+    ck: &clash::Knobs,
+    gk: &guard::Knobs,
+) -> fold3::Result<Defence> {
+    let row = |name: &str| r.attacks.get(&(holding.name.clone(), name.to_string()));
+    let light = row("light")?.unwrap_or(Attack {
+        base_momentum: 0,
+        windup_ms: 0,
+        active_ms: 0,
+        recover_ms: 0,
+    });
+    // a swing the line names; an attack the weapon lacks counts as
+    // carried, and so does a swing a clash has stopped (a live `clashes`
+    // row: ruling R2), whatever the line says
+    let stopped = r
+        .clashes
+        .get(&defender)?
+        .is_some_and(|until| now_ms < until);
+    let tail = req.weapons.iter().find(|(b, _)| *b == defender);
+    let swing = match tail {
+        Some((_, WeaponState::Swinging { attack, charge_pm })) if !stopped => {
+            row(attack)?.map(|a| (a, *charge_pm))
+        }
+        _ => None,
+    };
+    let named_swinging = matches!(tail, Some((_, WeaponState::Swinging { .. })));
+    let guard = match r.guards.get(&defender)? {
+        Some(g) if g.since_ms != 0 && now_ms >= g.open_until_ms && !stopped && !named_swinging => {
+            let (_, held) = caps::read(r, defender)?;
+            let able = held & (1 << caps::ALIVE) != 0 && held & (1 << caps::CONSCIOUS) != 0;
+            able.then_some(g)
+        }
+        _ => None,
+    };
+    let (state, guard) = match (&swing, guard) {
+        (Some((attack, charge_pm)), _) => (
+            State::Swinging {
+                attack,
+                charge_pm: *charge_pm,
+                pointed: holding.weapon.zones.iter().any(|z| z.pointed),
+            },
+            None,
+        ),
+        (None, Some(g)) => {
+            let heavy = row("heavy")?.unwrap_or(Attack {
+                base_momentum: 0,
+                windup_ms: 0,
+                active_ms: 0,
+                recover_ms: 0,
+            });
+            let weight = guard::weight(&heavy, &holding.weapon, gk);
+            let at = meeting_at(now_ms, m.sample_pm, req.span_ms);
+            let own = guard::own(
+                weight,
+                clash::carried(&light, ck),
+                guard::risen_pm(g.since_ms, at, gk),
+                m.across_pm,
+                gk,
+            );
+            let holds = if hands >= 2 {
+                (i128::from(weight) * i128::from(ck.two_hands_pm) / 1000) as i64
+            } else {
+                weight
+            };
+            (State::Guarding { own }, Some((g, holds)))
+        }
+        (None, None) => (State::Carried, None),
+    };
+    let brought = clash::brings(state, &light, hands, m.along_pm, ck);
+    // (a thrust brings more against a weapon: `clash.thrust_pm`)
+    let pointed = weapon.zones.iter().any(|z| z.pointed);
+    let blow = clash::blow(momentum.max(0), pointed, m, ck);
+    Ok(Defence {
+        light,
+        swing,
+        guard,
+        brought,
+        blow,
     })
 }
 
@@ -16233,6 +16363,445 @@ mod apply_tests {
         assert_eq!(clash_row(&db, CLONE), None);
     }
 
+    // --- the guard (stage 3B-2) ---
+
+    fn guard_row(db: &Db<Arena>, body: BodyId) -> Option<Guard> {
+        db.read(|r| r.guards.get(&body)).unwrap()
+    }
+
+    /// `body`'s guard written directly: raised at `since_ms`, no load.
+    fn raised(db: &Db<Arena>, body: BodyId, since_ms: u64) -> Guard {
+        let g = Guard {
+            since_ms,
+            load: 0,
+            load_at_ms: since_ms,
+            open_until_ms: 0,
+        };
+        db.write(|tx| tx.guards.upsert(body, g)).unwrap();
+        g
+    }
+
+    /// A guard raised a second before `T0`: fully risen.
+    const UP: u64 = T0 - 1000;
+
+    /// The player's light into the clone's sword, then its right forearm.
+    fn light_into_the_sword() -> Request {
+        Request {
+            attack: "light".into(),
+            ..heavy(into_the_sword(190.0))
+        }
+    }
+
+    /// `req` at a fresh arena with nothing guarding, and with the clone's
+    /// guard raised (fully risen): each one's reply, row ids left out, and
+    /// the arena.
+    fn guarded_and_not(req: &Request) -> ((Struck, Db<Arena>), (Struck, Db<Arena>)) {
+        let plain = arena();
+        let a = apply(&plain, req, T0, 1000).unwrap();
+        let guarded = arena();
+        raised(&guarded, CLONE, UP);
+        let b = apply(&guarded, req, T0, 1000).unwrap();
+        (
+            (Struck { id: 0, ..a }, plain),
+            (Struck { id: 0, ..b }, guarded),
+        )
+    }
+
+    /// A light blow into the clone's raised guard is stopped where it
+    /// meets the sword: nothing past it is cut, and the clash reports the
+    /// push. The same blow at the sword merely carried goes through and
+    /// cuts the forearm behind it.
+    #[test]
+    fn a_blow_on_a_guard_is_stopped_and_cuts_nothing_past_it() {
+        let req = light_into_the_sword();
+        let ((carried, _), (s, db)) = guarded_and_not(&req);
+        let open = carried.clash.expect("met the carried sword");
+        assert!(
+            matches!(open.outcome, clash::Outcome::Through { .. }),
+            "{open:?}"
+        );
+        assert_eq!(open.guard, None);
+        assert!(carried.removed > 0, "{carried:?}");
+        let c = s.clash.expect("met the guard");
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert_eq!((s.removed, s.crushed, s.absorbed), (0, 0, 0));
+        assert_eq!(s.stopped_pm, c.at_pm);
+        assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
+        let hit = c.guard.expect("a guard");
+        // the light's 88 taken against the sword's 995: 22 mm
+        assert_eq!(
+            hit,
+            clash::GuardHit {
+                push_mm: 22,
+                open_ms: 0
+            }
+        );
+        // the figures say the same, by the same code
+        let figures = arena();
+        raised(&figures, CLONE, UP);
+        let (a, met, fc) = clash_figures(&figures, &req);
+        let (_, blow, brought) = met.unwrap();
+        assert_eq!(a, 88_000);
+        assert_eq!(blow, 88_000);
+        assert!(brought > blow, "{brought}");
+        assert_eq!(
+            clash::resolve(blow, brought, &db.read(clash::Knobs::read).unwrap()),
+            c.outcome
+        );
+        assert_eq!(fc, s.clash);
+    }
+
+    /// A charged heavy beats the guard and goes through it, but keeps less
+    /// than it keeps through the same sword merely carried, and cuts no
+    /// more.
+    #[test]
+    fn a_guard_beaten_lets_the_blow_through_weaker() {
+        let req = charged(heavy(into_the_sword(190.0)), 1000);
+        let ((carried, _), (s, _)) = guarded_and_not(&req);
+        let clash::Outcome::Through { left_pm: open } = carried.clash.unwrap().outcome else {
+            panic!("{carried:?}")
+        };
+        let c = s.clash.expect("met the guard");
+        let clash::Outcome::Through { left_pm } = c.outcome else {
+            panic!("{c:?}")
+        };
+        assert!(left_pm < open - 200, "{left_pm} against {open}");
+        assert!(
+            s.removed + s.crushed <= carried.removed + carried.crushed,
+            "{s:?} {carried:?}"
+        );
+        assert!(s.absorbed > carried.absorbed, "{s:?} {carried:?}");
+        let hit = c.guard.unwrap();
+        assert!((1..=250).contains(&hit.push_mm), "{hit:?}");
+    }
+
+    /// Blows that never meet the sword (the left forearm, the thigh under
+    /// it) wound exactly as with no guard, and leave the guard alone.
+    #[test]
+    fn a_blow_that_misses_the_guard_wounds_as_with_no_guard() {
+        for (part, y) in [(LOWER_LEFT_ARM, forearm_mid()), (LEFT_LEG, THIGH_MM)] {
+            let (_, path) = row_sweep(&arena(), &clone_pose(), part, y);
+            let req = heavy(path);
+            let ((a, plain), (b, guarded)) = guarded_and_not(&req);
+            assert_eq!(a.clash, None);
+            assert!(a.removed + a.crushed > 0, "{part}: {a:?}");
+            assert_eq!(a, b, "{part}");
+            assert_eq!(voxels_of(&plain, CLONE), voxels_of(&guarded, CLONE));
+            assert_eq!(
+                guard_row(&guarded, CLONE),
+                Some(raised(&arena(), CLONE, UP))
+            );
+        }
+    }
+
+    /// The fingers on a guarding grip are flesh, struck as ever: the
+    /// handle between the palm and the blade's base is not solid.
+    #[test]
+    fn a_blow_on_the_fingers_of_a_guarding_hand_cuts_them() {
+        use crate::anatomy::RIGHT_FINGERS;
+        let mid = (body_pivot(RIGHT_FINGERS)[1] + body_pivot(RIGHT_HAND)[1]) / 2;
+        let (_, path) = row_sweep(&arena(), &clone_pose(), RIGHT_FINGERS, mid);
+        let req = charged(heavy(path), 1000);
+        let ((a, plain), (b, guarded)) = guarded_and_not(&req);
+        assert_eq!(b.clash, None);
+        assert_eq!(a, b);
+        let fingers = |db: &Db<Arena>| {
+            voxels_of(db, CLONE)
+                .keys()
+                .filter(|k| k.part == RIGHT_FINGERS)
+                .count()
+        };
+        assert!(
+            fingers(&guarded) < fingers(&arena()),
+            "the fingers were not cut"
+        );
+        assert_eq!(voxels_of(&plain, CLONE), voxels_of(&guarded, CLONE));
+    }
+
+    /// Each blow the guard stops loads it with what it took, drained from
+    /// the last; past what it holds (its weight × `guard.hold_pm`) it is
+    /// knocked open: down, its load back to 0, open for `guard.open_ms`
+    /// from the meeting, and the frame says so. The blow that opens it is
+    /// still the clash it was (here, stopped).
+    #[test]
+    fn a_guard_takes_load_and_is_knocked_open() {
+        let db = arena();
+        raised(&db, CLONE, UP);
+        let req = light_into_the_sword();
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.unwrap();
+        let met_at = T0 + u64::try_from(c.at_pm).unwrap() * 400 / 1000;
+        assert_eq!(
+            guard_row(&db, CLONE),
+            Some(Guard {
+                since_ms: UP,
+                load: 88_000,
+                load_at_ms: met_at,
+                open_until_ms: 0,
+            })
+        );
+        // loaded near its limit (995 000 × 2), the next stopped light
+        // knocks it open
+        let later = T0 + 5000;
+        db.write(|tx| {
+            tx.guards.upsert(
+                CLONE,
+                Guard {
+                    since_ms: UP,
+                    load: 1_950_000,
+                    load_at_ms: later,
+                    open_until_ms: 0,
+                },
+            )
+        })
+        .unwrap();
+        let s = apply(&db, &req, later, 1000).unwrap();
+        let c = s.clash.unwrap();
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert_eq!((s.removed, s.crushed), (0, 0));
+        assert_eq!(
+            c.guard,
+            Some(clash::GuardHit {
+                push_mm: 22,
+                open_ms: 500
+            })
+        );
+        let met_at = later + u64::try_from(c.at_pm).unwrap() * 400 / 1000;
+        assert_eq!(
+            guard_row(&db, CLONE),
+            Some(Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: met_at,
+                open_until_ms: met_at + 500,
+            })
+        );
+        // and the clone cannot raise it again until that ends
+        assert_eq!(
+            guard::set(&db, CLONE, true, met_at + 499),
+            Err("body 2 is opened".to_string())
+        );
+        guard::set(&db, CLONE, true, met_at + 500).unwrap();
+    }
+
+    /// A knocked-open body's strikes are refused `opened` until it ends,
+    /// before any other check but its own existence; then it strikes.
+    #[test]
+    fn a_knocked_open_body_cannot_strike_until_it_ends() {
+        let db = arena();
+        db.write(|tx| {
+            tx.guards.upsert(
+                CLONE,
+                Guard {
+                    since_ms: 0,
+                    load: 0,
+                    load_at_ms: T0,
+                    open_until_ms: T0 + 500,
+                },
+            )
+        })
+        .unwrap();
+        let blow = clone_strikes(miss().path);
+        let before = state(&db);
+        assert_eq!(apply(&db, &blow, T0 + 499, 1000), Err("opened".to_string()));
+        // even a strike that would be refused for something else
+        let bad = Request {
+            weapon: "mace".into(),
+            ..blow.clone()
+        };
+        assert_eq!(apply(&db, &bad, T0, 1000), Err("opened".to_string()));
+        assert_eq!(state(&db), before);
+        assert!(apply(&db, &blow, T0 + 500, 1000).is_ok());
+    }
+
+    /// A raised row whose body is knocked open (written directly: `set`
+    /// never leaves one) counts as carried.
+    #[test]
+    fn a_knocked_open_weapon_counts_as_carried() {
+        let req = light_into_the_sword();
+        let plain = arena();
+        let a = apply(&plain, &req, T0, 1000).unwrap();
+        let db = arena();
+        db.write(|tx| {
+            tx.guards.upsert(
+                CLONE,
+                Guard {
+                    since_ms: UP,
+                    load: 0,
+                    load_at_ms: UP,
+                    open_until_ms: T0 + 1,
+                },
+            )
+        })
+        .unwrap();
+        let b = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert!(matches!(
+            b.clash.unwrap().outcome,
+            clash::Outcome::Through { .. }
+        ));
+    }
+
+    /// A strike that is accepted lowers its attacker's guard (its load
+    /// kept); a refused one does not.
+    #[test]
+    fn striking_lowers_the_strikers_guard() {
+        let db = arena();
+        let mine = Guard {
+            load: 300_000,
+            ..raised(&db, PLAYER, UP)
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, mine)).unwrap();
+        apply(&db, &miss(), T0, 1000).unwrap();
+        assert_eq!(
+            guard_row(&db, PLAYER),
+            Some(Guard {
+                since_ms: 0,
+                ..mine
+            })
+        );
+        // refused (too soon): the guard raised again stays up
+        db.write(|tx| tx.guards.upsert(PLAYER, mine)).unwrap();
+        assert!(apply(&db, &miss(), T0 + 1, 1000).is_err());
+        assert_eq!(guard_row(&db, PLAYER), Some(mine));
+    }
+
+    /// A near-even meeting with a guard gives the guarding body no
+    /// `clashes` row (it was not swinging, its guard stays up); the
+    /// attacker gets its row as ever.
+    #[test]
+    fn a_guarding_defender_gets_no_clashes_row() {
+        let db = arena();
+        raised(&db, CLONE, UP);
+        let s = apply(&db, &heavy(into_the_sword(190.0)), T0, 1000).unwrap();
+        let c = s.clash.unwrap();
+        assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
+        assert_eq!(clash_row(&db, CLONE), None);
+        assert!(clash_row(&db, PLAYER).is_some());
+        assert!(guard_row(&db, CLONE).unwrap().since_ms != 0);
+        // and the clone may still strike
+        assert!(apply(&db, &clone_strikes(miss().path), T0 + 1, 1000).is_ok());
+    }
+
+    /// A line's tail naming the clone's weapon swinging overrules its
+    /// raised guard: the clash is the swing's, and the guard takes nothing.
+    #[test]
+    fn a_tail_that_says_swinging_overrules_the_guard() {
+        let req = swinging(heavy(into_the_sword(190.0)), "heavy", 1000);
+        let ((a, _), (b, db)) = guarded_and_not(&req);
+        assert_eq!(a, b);
+        assert_eq!(b.clash.unwrap().guard, None);
+        assert_eq!(guard_row(&db, CLONE), Some(raised(&arena(), CLONE, UP)));
+    }
+
+    /// A dead or unconscious body's raised guard counts for nothing: its
+    /// sword is carried.
+    #[test]
+    fn a_dead_bodys_guard_does_not_count() {
+        for pm in [1000, 600] {
+            let req = light_into_the_sword();
+            let plain = arena();
+            crush_clone_brain(&plain, pm);
+            let a = apply(&plain, &req, T0, 1000).unwrap();
+            let db = arena();
+            crush_clone_brain(&db, pm);
+            raised(&db, CLONE, UP);
+            let b = apply(&db, &req, T0, 1000).unwrap();
+            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{pm}");
+            assert_eq!(b.clash.unwrap().guard, None);
+            assert_eq!(guard_row(&db, CLONE), Some(raised(&arena(), CLONE, UP)));
+        }
+    }
+
+    /// A body guarding with nothing in its hands raises flesh: no solid,
+    /// no clash, no load; the blow cuts as with no guard.
+    #[test]
+    fn a_bare_handed_guard_is_flesh() {
+        let req = light_into_the_sword();
+        let plain = arena();
+        clone_holding(&plain, None);
+        let a = apply(&plain, &req, T0, 1000).unwrap();
+        let db = arena();
+        clone_holding(&db, None);
+        raised(&db, CLONE, UP);
+        let b = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(b.clash, None);
+        assert!(b.removed > 0, "{b:?}");
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(voxels_of(&plain, CLONE), voxels_of(&db, CLONE));
+        assert_eq!(guard_row(&db, CLONE), Some(raised(&arena(), CLONE, UP)));
+    }
+
+    /// With no guard raised, each recorded clash line gives the same reply
+    /// and the same bodies with no `guards` row at all and with rows that
+    /// are down (load kept, any opening run out) for both bodies.
+    #[test]
+    fn with_no_guard_up_every_clash_example_is_unchanged() {
+        let down = Guard {
+            since_ms: 0,
+            load: 900_000,
+            load_at_ms: T0 - 100,
+            open_until_ms: T0 - 1,
+        };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/clash-lines-clone.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
+        let line = &text[from..from + text[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(mace) = crate::wire::parse(line).unwrap() else {
+            panic!()
+        };
+        // (name, line, the clone's weapon); the clone's own line is struck
+        // at the player holding the spear, as recorded
+        let mut cases: Vec<(String, Request, &str)> = [
+            ("spear-charged-into-mace-heavy", "mace"),
+            ("dagger-into-mace-heavy", "mace"),
+            ("sword-light-into-carried-sword", "broadsword"),
+            ("sword-light-into-sword-light", "broadsword"),
+        ]
+        .into_iter()
+        .map(|(name, clone_weapon)| (name.to_string(), clash_line(name), clone_weapon))
+        .collect();
+        cases.push(("the mace's own line".into(), *mace, "mace"));
+        for (name, req, clone_weapon) in &cases {
+            let fresh = || {
+                if req.attacker == CLONE {
+                    clash_arena_holding("spear", clone_weapon, 1)
+                } else {
+                    clash_arena(req, clone_weapon, 1)
+                }
+            };
+            let plain = fresh();
+            let a = apply(&plain, req, T0, 1000).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let rows = fresh();
+            rows.write(|tx| {
+                tx.guards.upsert(PLAYER, down)?;
+                tx.guards.upsert(CLONE, down)
+            })
+            .unwrap();
+            let b = apply(&rows, req, T0, 1000).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(a.clash.is_some(), "{name}: {a:?}");
+            assert_eq!(a.clash.unwrap().guard, None, "{name}");
+            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{name}");
+            for body in [PLAYER, CLONE] {
+                assert_eq!(voxels_of(&plain, body), voxels_of(&rows, body), "{name}");
+                assert_eq!(clash_row(&plain, body), clash_row(&rows, body), "{name}");
+            }
+            // the rows are left as they were
+            assert_eq!(guard_row(&rows, CLONE), Some(down), "{name}");
+            assert_eq!(guard_row(&plain, CLONE), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn reset_clears_guards() {
+        let db = arena();
+        raised(&db, PLAYER, UP);
+        raised(&db, CLONE, UP);
+        bodies::reset(&db).unwrap();
+        db.read(|r| assert_eq!(r.guards.len().unwrap(), 0));
+    }
+
     /// Step 4 of task 3B-1/2, a measurement, not a check: each of the
     /// player's recorded strike lines (`player-strike-lines.json`, the
     /// clone carrying its sword as the recording placed it) replayed at a
@@ -16557,32 +17126,15 @@ mod apply_tests {
                     })
                     .collect();
                 let met = first_weapon_met(tx, req, &posed, &weapon)?;
+                // what `apply` puts against the blow, by the same code
                 let d = match met {
                     None => None,
                     Some((body, holding, hands, m)) => {
                         let ck = clash::Knobs::read(&r)?;
-                        let row = |n: &str| r.attacks.get(&(holding.name.clone(), n.to_string()));
-                        let light = row("light")?.unwrap();
-                        let swing = match req.weapons.iter().find(|(b, _)| *b == body) {
-                            Some((_, WeaponState::Swinging { attack, charge_pm })) => {
-                                row(attack)?.map(|a| (a, *charge_pm))
-                            }
-                            _ => None,
-                        };
-                        let state = match &swing {
-                            Some((attack, charge_pm)) => clash::State::Swinging {
-                                attack,
-                                charge_pm: *charge_pm,
-                                pointed: holding.weapon.zones.iter().any(|z| z.pointed),
-                            },
-                            None => clash::State::Carried,
-                        };
-                        let pointed = weapon.zones.iter().any(|z| z.pointed);
-                        Some((
-                            m.along_pm,
-                            clash::blow(a, pointed, &m, &ck),
-                            clash::brings(state, &light, hands, m.along_pm, &ck),
-                        ))
+                        let gk = guard::Knobs::read(&r)?;
+                        let d =
+                            defence(&r, req, body, &holding, hands, &m, a, &weapon, T0, &ck, &gk)?;
+                        Some((m.along_pm, d.blow, d.brought))
                     }
                 };
                 Ok((a, d))

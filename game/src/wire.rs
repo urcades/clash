@@ -114,8 +114,12 @@ pub fn struck(s: &Struck) -> String {
 /// <dz>`: through, stopped or both; the meeting's place in the path's
 /// time, per mille; the thousandths of the attacker's momentum left (0
 /// unless through); the attacker's travel there, a unit vector × 1000.
+/// When the struck weapon was guarding, a tail ` g <push_mm> <open_ms>`:
+/// how far the blocker is pushed along the travel (mm) and how long it is
+/// knocked open from the meeting (ms, 0 when it was not); with no guard
+/// the frame is exactly as before.
 pub fn clash(c: &Clash) -> String {
-    format!(
+    let mut out = format!(
         "clash\n{} {} {} {} {} {} {} {}",
         c.attacker,
         c.defender,
@@ -125,7 +129,11 @@ pub fn clash(c: &Clash) -> String {
         c.dir[0],
         c.dir[1],
         c.dir[2]
-    )
+    );
+    if let Some(g) = &c.guard {
+        out.push_str(&format!(" g {} {}", g.push_mm, g.open_ms));
+    }
+    out
 }
 
 /// The `caps` text frame: one `<body> <part_works bits> <caps bits>\n`
@@ -557,6 +565,24 @@ pub enum ClientMsg {
     /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
     /// on to its next state, seeing -> shut -> gone -> seeing.
     Eye(u8),
+    /// A body raises (`true`) or lowers its guard, not yet checked.
+    Guard(BodyId, bool),
+}
+
+/// `guard <body> <0|1>`: the body a `BodyId` (whether it may guard is
+/// `guard::set`'s to say), then 1 to raise or 0 to lower.
+fn parse_guard(words: &[&str]) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a guard line is `guard <body> <0|1>`";
+    let ["guard", body, up] = words else {
+        return Err(USAGE.into());
+    };
+    let body: BodyId = body.parse().map_err(|_| USAGE.to_string())?;
+    let up = match *up {
+        "1" => true,
+        "0" => false,
+        _ => return Err(USAGE.into()),
+    };
+    Ok(ClientMsg::Guard(body, up))
 }
 
 /// `swap [<body>] rack <place>` or `swap [<body>] floor <item body id>`:
@@ -659,6 +685,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
         ["swap", ..] => parse_swap(&words),
+        ["guard", ..] => parse_guard(&words),
         ["grip", "1"] => Ok(ClientMsg::Grip(1)),
         ["grip", "2"] => Ok(ClientMsg::Grip(2)),
         ["grip", ..] => Err("a grip line is `grip 1` or `grip 2`".into()),
@@ -959,6 +986,7 @@ mod tests {
             at_pm: 412,
             left_pm: 640,
             dir: [0, -6, 1000],
+            guard: None,
         };
         assert_eq!(clash(&c), "clash\n1 2 T 412 640 0 -6 1000");
         let c = Clash {
@@ -974,6 +1002,65 @@ mod tests {
             ..c
         };
         assert_eq!(clash(&c), "clash\n2 1 B 412 0 0 -6 1000");
+    }
+
+    /// A guarding struck weapon: the frame gains ` g <push_mm> <open_ms>`.
+    #[test]
+    fn writes_a_clash_frame_with_a_guard() {
+        use crate::clash::{GuardHit, Outcome};
+        let c = Clash {
+            attacker: 2,
+            defender: 1,
+            outcome: Outcome::Stopped,
+            at_pm: 412,
+            left_pm: 0,
+            dir: [0, -6, 1000],
+            guard: Some(GuardHit {
+                push_mm: 22,
+                open_ms: 0,
+            }),
+        };
+        assert_eq!(clash(&c), "clash\n2 1 S 412 0 0 -6 1000 g 22 0");
+        let c = Clash {
+            outcome: Outcome::Through { left_pm: 310 },
+            left_pm: 310,
+            guard: Some(GuardHit {
+                push_mm: 250,
+                open_ms: 500,
+            }),
+            ..c
+        };
+        assert_eq!(clash(&c), "clash\n2 1 T 412 310 0 -6 1000 g 250 500");
+    }
+
+    #[test]
+    fn parses_a_guard_line() {
+        assert_eq!(parse("guard 1 1").unwrap(), ClientMsg::Guard(1, true));
+        assert_eq!(parse("guard 2 0").unwrap(), ClientMsg::Guard(2, false));
+        assert_eq!(parse("  guard  2   1 ").unwrap(), ClientMsg::Guard(2, true));
+        // any id parses: whether it may guard is `guard::set`'s to say
+        assert_eq!(parse("guard 9 1").unwrap(), ClientMsg::Guard(9, true));
+    }
+
+    #[test]
+    fn rejects_malformed_guard_lines() {
+        for bad in [
+            "guard",
+            "guard 1",
+            "guard 1 2",
+            "guard 1 yes",
+            "guard x 1",
+            "guard -1 1",
+            "guard 1.0 1",
+            "guard 1 1 1",
+            "guard 99999999999 1",
+        ] {
+            assert_eq!(
+                parse(bad),
+                Err("a guard line is `guard <body> <0|1>`".to_string()),
+                "{bad:?}"
+            );
+        }
     }
 
     /// The span is the time the samples cover, held to 1..=2000 ms.

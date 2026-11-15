@@ -6,7 +6,8 @@
 //! palm and the base is not part of it). The attacker's blade is the sent
 //! path's base–tip segment at every instant, inflated the same way by the
 //! attacker's own zones. [`meeting`] finds the first instant the two touch;
-//! [`brings`] says what the struck weapon puts against the blow there;
+//! [`brings`] says what the struck weapon puts against the blow there
+//! (carried, swinging, or held in a guard: [`crate::guard`]);
 //! [`blow`] what the blow brings (a pointed weapon's thrust brings more);
 //! [`resolve`] compares the two.
 //!
@@ -74,7 +75,8 @@ pub enum WeaponState {
 
 /// [`WeaponState`] with its attack row looked up; `pointed`, the struck
 /// weapon has a pointed zone (the dagger, the spear: every attack of theirs
-/// is a thrust).
+/// is a thrust). `Guarding`: held in a guard that counts, bringing `own`
+/// (thousandths of momentum, before hands and leverage: [`crate::guard::own`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State<'a> {
     Carried,
@@ -82,6 +84,9 @@ pub enum State<'a> {
         attack: &'a Attack,
         charge_pm: i32,
         pointed: bool,
+    },
+    Guarding {
+        own: i64,
     },
 }
 
@@ -93,7 +98,10 @@ pub enum State<'a> {
 /// base and 1000 its tip; `dir`, the attacker's travel there, a unit
 /// vector × 1000 (0 when it did not move); `axis_cos_pm`, how nearly that
 /// travel runs along the attacker's own blade (|cos| × 1000: 1000 a pure
-/// thrust, 0 a pure cut or no travel).
+/// thrust, 0 a pure cut or no travel); `across_pm`, how squarely that
+/// travel meets the struck solid (|sin| × 1000 of the angle between it and
+/// the solid's axis: 1000 straight across it, 0 along it; 1000 when the
+/// blade did not move).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meeting {
     pub instant: usize,
@@ -101,13 +109,15 @@ pub struct Meeting {
     pub along_pm: i32,
     pub dir: [i32; 3],
     pub axis_cos_pm: i32,
+    pub across_pm: i32,
 }
 
 /// A clash a strike resolved, as the `clash` frame tells its sender: who
 /// struck whose weapon, the outcome, the meeting's place in the path's
 /// time (per mille), the momentum the blow kept (thousandths of it; 0 when
-/// it did not go through) and the attacker's travel there (a unit vector ×
-/// 1000).
+/// it did not go through), the attacker's travel there (a unit vector ×
+/// 1000), and, when the struck weapon was guarding, what the guard did
+/// (`guard`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clash {
     pub attacker: BodyId,
@@ -116,6 +126,16 @@ pub struct Clash {
     pub at_pm: i32,
     pub left_pm: i64,
     pub dir: [i32; 3],
+    pub guard: Option<GuardHit>,
+}
+
+/// What a blow did to the guard it met ([`crate::guard::take`]): how far
+/// the blocker is pushed along the blow's travel (mm), and how long it is
+/// knocked open from the meeting (ms; 0 when it was not knocked open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardHit {
+    pub push_mm: i32,
+    pub open_ms: i32,
 }
 
 /// What a clash does: the blow goes through with `left_pm` thousandths of
@@ -150,6 +170,14 @@ fn sub(a: V3, b: V3) -> V3 {
 
 fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn lerp(a: V3, b: V3, t: f64) -> V3 {
@@ -303,6 +331,16 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
             };
             let axis = sub(tip, base);
             let alen = dot(axis, axis).sqrt();
+            let held_axis = sub(b1, b0);
+            let hlen = dot(held_axis, held_axis).sqrt();
+            let across_pm = if len > 0.0 && hlen > 0.0 {
+                let c = cross(d, held_axis);
+                (dot(c, c).sqrt() / (len * hlen) * 1000.0)
+                    .round()
+                    .min(1000.0) as i32
+            } else {
+                1000
+            };
             let axis_cos_pm = if len > 0.0 && alen > 0.0 {
                 (dot(d, axis).abs() / (len * alen) * 1000.0)
                     .round()
@@ -319,6 +357,7 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
                 along_pm: (u * 1000.0).round().clamp(0.0, 1000.0) as i32,
                 dir,
                 axis_cos_pm,
+                across_pm,
             });
         }
         before += coarse;
@@ -331,12 +370,14 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
 /// strike's is (no roll, no body speed), and a pointed weapon's swing (a
 /// thrust) `thrust_pm` of that, as a thrusting blow brings ([`blow`]);
 /// carried, `carried_pm` of its
-/// default light attack's (`light`) base momentum. Two hands (or more)
+/// default light attack's (`light`) base momentum ([`carried`]); guarding,
+/// the guard's own share as given. Two hands (or more)
 /// multiply that by `two_hands_pm`; then it falls linearly from all of it
 /// at the weapon's base to `tip_pm` of it at its tip, by `along_pm`.
 pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs: &Knobs) -> i64 {
     let own = match state {
-        State::Carried => i128::from(light.base_momentum.max(0)) * i128::from(knobs.carried_pm),
+        State::Carried => i128::from(carried(light, knobs)),
+        State::Guarding { own } => i128::from(own.max(0)),
         State::Swinging {
             attack,
             charge_pm,
@@ -362,6 +403,13 @@ pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs:
     let along = i128::from(along_pm.clamp(0, 1000));
     let lever = 1000 - (1000 - i128::from(knobs.tip_pm)) * along / 1000;
     (own * lever / 1000).clamp(0, i128::from(i64::MAX)) as i64
+}
+
+/// What a merely carried weapon brings before its hands and leverage,
+/// thousandths of momentum: `carried_pm` of its default light attack's
+/// (`light`) base momentum.
+pub fn carried(light: &Attack, knobs: &Knobs) -> i64 {
+    i64::from(light.base_momentum.max(0)) * knobs.carried_pm
 }
 
 /// What a blow of `momentum` (thousandths) brings to a clash at meeting
@@ -618,6 +666,70 @@ mod tests {
         let cut = meeting(&sweep(450.0, 300.0, -300.0, 9), &BLADE, &sword()).expect("met");
         assert_eq!(cut.axis_cos_pm, 0);
         assert_eq!(blow(80_000, true, &cut, &KNOBS), 80_000);
+    }
+
+    /// A guard brings its own share, then two hands and leverage as every
+    /// struck weapon does.
+    #[test]
+    fn a_guard_brings_its_weight_with_hands_and_leverage() {
+        let light = attack(100);
+        let guard = State::Guarding { own: 400_000 };
+        assert_eq!(brings(guard, &light, 1, 0, &KNOBS), 400_000);
+        assert_eq!(brings(guard, &light, 2, 0, &KNOBS), 520_000);
+        assert_eq!(brings(guard, &light, 1, 1000, &KNOBS), 200_000);
+        assert_eq!(brings(guard, &light, 2, 500, &KNOBS), 390_000);
+        // what a carried weapon brings is the guard's floor
+        assert_eq!(carried(&light, &KNOBS), 15_000);
+        assert_eq!(
+            brings(State::Guarding { own: 15_000 }, &light, 1, 300, &KNOBS),
+            brings(State::Carried, &light, 1, 300, &KNOBS)
+        );
+    }
+
+    /// How squarely a blow meets the struck solid: straight across it
+    /// 1000, along it 0, at 45° about 707, and a blade that did not move
+    /// 1000.
+    #[test]
+    fn meeting_reports_how_squarely() {
+        // swept across the sword (travel −z, the sword along x)
+        let across = meeting(&sweep(450.0, 300.0, -300.0, 9), &BLADE, &sword()).unwrap();
+        assert_eq!(across.across_pm, 1000);
+        // a blade standing along y driven along x into the sword's base:
+        // travelling along the solid
+        let along: Vec<Sample> = (0..9)
+            .map(|i| {
+                let x = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [x, -450.0, 0.0],
+                    tip: [x, 450.0, 0.0],
+                }
+            })
+            .collect();
+        let m = meeting(&along, &BLADE, &sword()).unwrap();
+        assert_eq!(m.dir, [1000, 0, 0]);
+        assert_eq!(m.across_pm, 0);
+        // at 45°: driven along x and −z together
+        let slant: Vec<Sample> = (0..9)
+            .map(|i| {
+                let t = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [450.0 + t, -450.0, -t],
+                    tip: [450.0 + t, 450.0, -t],
+                }
+            })
+            .collect();
+        let m = meeting(&slant, &BLADE, &sword()).unwrap();
+        assert!((705..=709).contains(&m.across_pm), "{m:?}");
+        // standing still on the sword
+        let still = vec![
+            Sample {
+                base: [450.0, -450.0, 0.0],
+                tip: [450.0, 450.0, 0.0],
+            };
+            2
+        ];
+        let m = meeting(&still, &BLADE, &sword()).unwrap();
+        assert_eq!(m.across_pm, 1000);
     }
 
     /// A pointed weapon swinging (every dagger and spear attack is a

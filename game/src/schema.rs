@@ -319,6 +319,19 @@ pub struct Death {
     pub at_ms: u64,
 }
 
+/// A body's guard (stage 3B-2): since when it has been raised (server
+/// `now_ms`; 0 while it is down), the load it has taken (thousandths of
+/// momentum) as it stood at `load_at_ms` (it drains from then on, worked
+/// out when next read: `guard::drained`), and until when the body is
+/// knocked open (server `now_ms`; an earlier deadline is simply not open).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Guard {
+    pub since_ms: u64,
+    pub load: i64,
+    pub load_at_ms: u64,
+    pub open_until_ms: u64,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -377,6 +390,12 @@ pub struct Arena {
     /// the meeting plus its attack's recovery. An expired row is simply
     /// no clash; cleared by `reset`.
     pub clashes: Table<BodyId, u64>,
+    /// A body that has raised its guard at least once -> its guard
+    /// ([`Guard`]): set by its `guard` lines (`guard::set`), loaded and
+    /// knocked open by the blows it stops (`strike::apply`), lowered by its
+    /// own strike and by a new connection; cleared by `reset`. No row is a
+    /// guard that is down with no load.
+    pub guards: Table<BodyId, Guard>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -669,13 +688,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 12;
+pub const SCHEMA_VERSION: u64 = 13;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 37;
+pub const FORMAT_VERSION: u64 = 38;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

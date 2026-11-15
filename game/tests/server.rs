@@ -907,7 +907,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 82);
+    assert_eq!(s.tuning.len() - 1, 93);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1322,6 +1322,127 @@ fn a_clash_is_reported_before_struck() {
         ),
         "{other:?}"
     );
+}
+
+/// The light sweep of `a_clash_is_reported_before_struck`: into the
+/// clone's sword, then its right forearm.
+fn light_into_the_sword() -> String {
+    let n = 33;
+    let mut words = vec![
+        "strike 1 broadsword light slash 0 0 200".to_string(),
+        n.to_string(),
+    ];
+    for i in 0..n {
+        let z = -2600 + 1300 * i / (n - 1);
+        for v in [420, 1000, z, 190, 1000, z] {
+            words.push(v.to_string());
+        }
+    }
+    words.push(clone_target());
+    words.join(" ")
+}
+
+/// The clone raises its guard (`guard 2 1`, answered by nothing) and,
+/// once it is up, the player's light into its sword is stopped there: the
+/// `clash` frame carries the guard's tail, ` g <push_mm> 0` (the light's
+/// 88 taken against the sword's 995: about 22 mm of push, not knocked
+/// open).
+#[test]
+fn a_blow_on_a_raised_guard_reports_the_push() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("guard 2 1");
+    assert!(a.quiet());
+    let since = db.read(|r| r.guards.get(&2)).unwrap().unwrap().since_ms;
+    assert!(since > 0);
+    // fully risen (120 ms) well before the blow
+    std::thread::sleep(Duration::from_millis(200));
+    a.send(&light_into_the_sword());
+    let mut texts = Vec::new();
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            texts.push(t.clone());
+        }
+        texts.iter().any(|t| t.starts_with("struck\n"))
+    });
+    let clash = texts
+        .iter()
+        .find(|t| t.starts_with("clash\n"))
+        .expect("a clash frame");
+    let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
+    assert_eq!(fields.len(), 11, "{fields:?}");
+    assert_eq!(&fields[..3], ["1", "2", "S"], "{fields:?}");
+    assert_eq!(&fields[5..8], ["0", "0", "1000"], "{fields:?}");
+    assert_eq!(fields[8], "g", "{fields:?}");
+    assert_eq!(fields[10], "0", "{fields:?}");
+    // the light's 88 at the server's roll (850..=1150 per mille) is what
+    // the guard took; the push is that share of 250 mm
+    let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
+    assert_eq!(g.since_ms, since);
+    assert!((74_800..=101_200).contains(&g.load), "{g:?}");
+    let push: i64 = fields[9].parse().unwrap();
+    assert_eq!(push, 250 * g.load / 995_000, "{fields:?}");
+}
+
+/// A browser that has just connected holds no guard: connecting lowers
+/// every raised guard, keeping its load.
+#[test]
+fn a_new_connection_lowers_every_guard() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let up = schema::Guard {
+        since_ms: wall_ms(),
+        load: 400_000,
+        load_at_ms: wall_ms(),
+        open_until_ms: 0,
+    };
+    db.write(|tx| {
+        tx.guards.upsert(1, up)?;
+        tx.guards.upsert(2, up)
+    })
+    .unwrap();
+    initial(&mut Client::connect(addr));
+    for body in [1, 2] {
+        let g = db.read(|r| r.guards.get(&body)).unwrap().unwrap();
+        assert_eq!(g, schema::Guard { since_ms: 0, ..up }, "{body}");
+    }
+}
+
+/// A guard's refusal arrives as `error\nguard: <why>`; a raise and a
+/// lower that are allowed answer nothing.
+#[test]
+fn a_refused_guard_is_labelled() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("guard 1 1");
+    a.send("guard 1 0");
+    assert!(a.quiet());
+    db.write(|tx| {
+        tx.guards.upsert(
+            2,
+            schema::Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: 0,
+                open_until_ms: wall_ms() + 60_000,
+            },
+        )
+    })
+    .unwrap();
+    for (line, why) in [
+        ("guard 9 1", "only body 1 or 2 guards, not 9"),
+        ("guard 1", "a guard line is `guard <body> <0|1>`"),
+        ("guard 1 up", "a guard line is `guard <body> <0|1>`"),
+        ("guard 2 1", "body 2 is opened"),
+    ] {
+        a.send(line);
+        assert_eq!(a.text(), format!("error\nguard: {why}"), "{line}");
+    }
+    assert!(a.quiet());
 }
 
 /// With its sword put away the player holds nothing, and a bare light

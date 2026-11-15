@@ -1,0 +1,589 @@
+//! The guard (stage 3B-2): a body holds what it carries up into the way of
+//! blows. Where the guard is, is the pose the other fighter's strike line
+//! already carries ([`crate::wield::solids`]); what this module keeps is
+//! when it was raised, the load it has taken and until when it is knocked
+//! open (`schema::Guard`, one row per body in `guards`).
+//!
+//! A guard counts against a blow (`strike::apply`) when its row is raised
+//! (`since_ms > 0`), the body is not knocked open, is alive and conscious,
+//! has no live `clashes` row, and the strike's tail does not say its
+//! weapon is swinging. It then brings [`own`] (its [`weight`] met as
+//! squarely as the blow crosses it, as far as it has risen), which the
+//! clash scales by hands and leverage as any struck weapon
+//! ([`crate::clash::brings`]). What it takes off the blow loads it
+//! ([`take`]); past what it holds it is knocked open.
+//!
+//! The pure parts are integers in thousandths (momentum) and server
+//! milliseconds; [`set`] and [`lower_all`] are one transaction each.
+
+use fold3::schema::Db;
+
+use crate::caps;
+use crate::clash::GuardHit;
+use crate::schema::{Arena, ArenaRead, Attack, BodyId, Guard, Weapon};
+use crate::tuning;
+
+/// The most `guard` lines one connection may send in a second.
+pub const PER_SECOND: u32 = 20;
+
+/// The `guard.*` tuning values, as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Knobs {
+    /// How long a guard takes to rise fully, thousandths of a ms.
+    pub raise_ms: i64,
+    /// What a unit of the weapon's default-grip heavy base momentum adds
+    /// to its weight, thousandths of momentum.
+    pub momentum_pm: i64,
+    /// What a mm of the held shape's length adds to its weight,
+    /// thousandths of momentum.
+    pub length_pm: i64,
+    /// The share of its weight a guard meets a blow travelling along it
+    /// with, thousandths (one straight across it meets all of it).
+    pub glance_pm: i64,
+    /// The load a guard holds before it is knocked open, thousandths of
+    /// its weight with hands.
+    pub hold_pm: i64,
+    /// How fast the load drains, thousandths of momentum a second.
+    pub drain_per_s: i64,
+    /// How long a knocked guard leaves the body open, thousandths of a ms.
+    pub open_ms: i64,
+    /// How far a stopped blow pushes the blocker at most, mm.
+    pub push_mm: i64,
+}
+
+impl Knobs {
+    /// The values as committed in `r`.
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
+        let get = |key: &str| tuning::value_in(r, key);
+        Ok(Knobs {
+            raise_ms: get("guard.raise_ms")?,
+            momentum_pm: get("guard.momentum_pm")?,
+            length_pm: get("guard.length_pm")?,
+            glance_pm: get("guard.glance_pm")?,
+            hold_pm: get("guard.hold_pm")?,
+            drain_per_s: get("guard.drain_per_s")?,
+            open_ms: get("guard.open_ms")?,
+            push_mm: get("guard.push_mm")?,
+        })
+    }
+}
+
+/// A guard's weight, thousandths of momentum: its weapon's default-grip
+/// `heavy` row's base momentum × `momentum_pm` + the held shape's
+/// `length_mm` × `length_pm`.
+pub fn weight(heavy: &Attack, shape: &Weapon, k: &Knobs) -> i64 {
+    i64::from(heavy.base_momentum.max(0)) * k.momentum_pm
+        + i64::from(shape.length_mm.max(0)) * k.length_pm
+}
+
+/// How far a guard raised at `since_ms` has risen at `at_ms`, per mille:
+/// 0 at `since_ms`, all of it `raise_ms` later (at once when `raise_ms`
+/// is 0).
+pub fn risen_pm(since_ms: u64, at_ms: u64, k: &Knobs) -> i64 {
+    if k.raise_ms <= 0 {
+        return 1000;
+    }
+    let up = i128::from(at_ms.saturating_sub(since_ms));
+    (up * 1_000_000 / i128::from(k.raise_ms)).clamp(0, 1000) as i64
+}
+
+/// What a guard brings before its hands and leverage, thousandths of
+/// momentum: what the weapon brings carried (`carried`), plus, as far as
+/// the guard has risen (`risen_pm`), the rest of its `weight` met as
+/// squarely as the blow crosses it (from `glance_pm` along it to all of it
+/// straight across: `across_pm`).
+pub fn own(weight: i64, carried: i64, risen_pm: i64, across_pm: i32, k: &Knobs) -> i64 {
+    let across = i128::from(across_pm.clamp(0, 1000));
+    let glance = i128::from(k.glance_pm.clamp(0, 1000));
+    let square = glance + (1000 - glance) * across / 1000;
+    let met = i128::from(weight.max(0)) * square / 1000;
+    let carried = i128::from(carried.max(0));
+    let risen = i128::from(risen_pm.clamp(0, 1000));
+    (carried + (met - carried) * risen / 1000).clamp(0, i128::from(i64::MAX)) as i64
+}
+
+/// A guard's `load` as it stood at `load_at_ms`, drained at `drain_per_s`
+/// until `at_ms` (never below 0).
+pub fn drained(load: i64, load_at_ms: u64, at_ms: u64, k: &Knobs) -> i64 {
+    let gone =
+        i128::from(at_ms.saturating_sub(load_at_ms)) * i128::from(k.drain_per_s.max(0)) / 1000;
+    (i128::from(load.max(0)) - gone).max(0) as i64
+}
+
+/// A blow met the guard `row` at `at_ms` and the guard took `taken` off it
+/// (thousandths of momentum: the lesser of the blow and what the guard
+/// brought); `holds` is the guard's weight with its hands. The load,
+/// drained to `at_ms`, grows by `taken`. Past `holds` × `hold_pm` the
+/// guard is knocked open: open until `at_ms` + `open_ms`, its load back to
+/// 0, and down. The blocker is pushed `push_mm` × `taken` ÷ `holds`, at
+/// most `push_mm`.
+pub fn take(row: &Guard, taken: i64, holds: i64, at_ms: u64, k: &Knobs) -> (Guard, GuardHit) {
+    let taken = taken.max(0);
+    let load = drained(row.load, row.load_at_ms, at_ms, k).saturating_add(taken);
+    let push_max = k.push_mm.max(0);
+    let push = if holds > 0 {
+        (i128::from(push_max) * i128::from(taken) / i128::from(holds)).min(i128::from(push_max))
+            as i64
+    } else {
+        push_max
+    };
+    let limit = i128::from(holds.max(0)) * i128::from(k.hold_pm) / 1000;
+    let open_ms = k.open_ms.max(0);
+    let (after, opened) = if i128::from(load) > limit {
+        let open = u64::try_from(open_ms / 1000).unwrap_or(0);
+        (
+            Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: at_ms,
+                open_until_ms: at_ms.saturating_add(open),
+            },
+            open_ms / 1000,
+        )
+    } else {
+        (
+            Guard {
+                load,
+                load_at_ms: at_ms,
+                ..*row
+            },
+            0,
+        )
+    };
+    let hit = GuardHit {
+        push_mm: i32::try_from(push).unwrap_or(i32::MAX),
+        open_ms: i32::try_from(opened).unwrap_or(i32::MAX),
+    };
+    (after, hit)
+}
+
+/// Why [`set`] refused; carried out of the transaction so nothing is
+/// written.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(Refused(why)))
+}
+
+/// Raise (`up`) or lower `body`'s guard at `now_ms`, in one transaction.
+///
+/// Refused, with nothing written: a body that is not 1 or 2 (`only body 1
+/// or 2 guards, not N`), does not exist or is loose; raising while dead or
+/// unconscious (`body N is dead` / `is unconscious`), while knocked open
+/// (`body N is opened`), or with a live `clashes` row (`body N is
+/// recovering`). Raising a raised guard keeps its `since_ms`; lowering
+/// sets it to 0 and keeps the load (lowering a guard with no row writes
+/// none).
+pub fn set(db: &Db<Arena>, body: BodyId, up: bool, now_ms: u64) -> Result<(), String> {
+    if body != crate::bodies::PLAYER && body != crate::bodies::CLONE {
+        return Err(format!("only body 1 or 2 guards, not {body}"));
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        if !r.bodies.contains(&body)? {
+            return refuse(format!("there is no body {body}"));
+        }
+        if r.pieces.get(&body)?.is_some() {
+            return refuse(format!("body {body} is loose and cannot guard"));
+        }
+        let row = r.guards.get(&body)?;
+        if !up {
+            if let Some(g) = row
+                && g.since_ms != 0
+            {
+                tx.guards.upsert(body, Guard { since_ms: 0, ..g })?;
+            }
+            return Ok(());
+        }
+        let (_, held) = caps::read(&r, body)?;
+        if held & (1 << caps::ALIVE) == 0 {
+            return refuse(format!("body {body} is dead"));
+        }
+        if held & (1 << caps::CONSCIOUS) == 0 {
+            return refuse(format!("body {body} is unconscious"));
+        }
+        if row.is_some_and(|g| now_ms < g.open_until_ms) {
+            return refuse(format!("body {body} is opened"));
+        }
+        if r.clashes.get(&body)?.is_some_and(|until| now_ms < until) {
+            return refuse(format!("body {body} is recovering"));
+        }
+        match row {
+            Some(g) if g.since_ms != 0 => Ok(()),
+            Some(g) => tx.guards.upsert(
+                body,
+                Guard {
+                    since_ms: now_ms.max(1),
+                    ..g
+                },
+            ),
+            None => tx.guards.upsert(
+                body,
+                Guard {
+                    since_ms: now_ms.max(1),
+                    load: 0,
+                    load_at_ms: now_ms,
+                    open_until_ms: 0,
+                },
+            ),
+        }
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not set the guard: {e}"),
+    })
+}
+
+/// Lower every guard (every row's `since_ms` to 0, loads kept), in one
+/// transaction: a browser that has just connected holds none.
+pub fn lower_all(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| {
+        let raised: Vec<(BodyId, Guard)> = tx
+            .read()
+            .guards
+            .iter()
+            .filter(|row| row.as_ref().map_or(true, |(_, g)| g.since_ms != 0))
+            .collect::<fold3::Result<_>>()?;
+        for (body, g) in raised {
+            tx.guards.upsert(body, Guard { since_ms: 0, ..g })?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{self, CLONE, PLAYER};
+    use crate::schema::{self, Tissue, VoxelKey, VoxelRow, VoxelState};
+
+    const T0: u64 = 1_000_000;
+
+    const K: Knobs = Knobs {
+        raise_ms: 120_000,
+        momentum_pm: 1000,
+        length_pm: 550,
+        glance_pm: 500,
+        hold_pm: 2000,
+        drain_per_s: 150_000,
+        open_ms: 500_000,
+        push_mm: 250,
+    };
+
+    fn arena() -> Db<Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db
+    }
+
+    fn row(db: &Db<Arena>, body: BodyId) -> Option<Guard> {
+        db.read(|r| r.guards.get(&body)).unwrap()
+    }
+
+    fn up(since_ms: u64) -> Guard {
+        Guard {
+            since_ms,
+            load: 0,
+            load_at_ms: since_ms,
+            open_until_ms: 0,
+        }
+    }
+
+    #[test]
+    fn the_knobs_are_the_seeded_ones() {
+        assert_eq!(arena().read(Knobs::read).unwrap(), K);
+    }
+
+    /// Call 4's start figures, as the knobs make them exactly: sword
+    /// 995, dagger 374, mace 1170, morning star 1247.5, spear 970 (its
+    /// two hands come later), a glove 290.5 (the plan rounds them to 998,
+    /// 375, 1172, 1250, 975, 291).
+    #[test]
+    fn weight_comes_from_the_heavy_row_and_the_length() {
+        let db = arena();
+        db.read(|r| {
+            for (weapon, want) in [
+                ("broadsword", 995_000),
+                ("dagger", 374_000),
+                ("mace", 1_170_000),
+                ("morning-star", 1_247_500),
+                ("spear", 970_000),
+                ("gloves", 290_500),
+            ] {
+                let heavy = r
+                    .attacks
+                    .get(&(weapon.to_string(), "heavy".to_string()))
+                    .unwrap()
+                    .unwrap();
+                let shape = r.weapons.get(&weapon.to_string()).unwrap().unwrap();
+                assert_eq!(weight(&heavy, &shape, &K), want, "{weapon}");
+            }
+        });
+    }
+
+    /// A guard still rising brings what the weapon brings carried, and
+    /// more of its weight the further it has risen.
+    #[test]
+    fn a_rising_guard_brings_part_of_its_weight() {
+        assert_eq!(risen_pm(T0, T0, &K), 0);
+        assert_eq!(risen_pm(T0, T0 + 60, &K), 500);
+        assert_eq!(risen_pm(T0, T0 + 120, &K), 1000);
+        assert_eq!(risen_pm(T0, T0 + 5000, &K), 1000);
+        // a meeting before the guard was raised: not risen at all
+        assert_eq!(risen_pm(T0, T0 - 10, &K), 0);
+        // no rise time: up at once
+        let quick = Knobs { raise_ms: 0, ..K };
+        assert_eq!(risen_pm(T0, T0, &quick), 1000);
+        // the sword (995 000, carried 13 200), straight across
+        assert_eq!(own(995_000, 13_200, 0, 1000, &K), 13_200);
+        assert_eq!(own(995_000, 13_200, 500, 1000, &K), 504_100);
+        assert_eq!(own(995_000, 13_200, 1000, 1000, &K), 995_000);
+    }
+
+    /// A blow travelling along the guarding weapon meets `glance_pm` of
+    /// its weight; one straight across it meets all of it.
+    #[test]
+    fn a_glancing_blow_meets_less_of_the_guard() {
+        assert_eq!(own(1_000_000, 0, 1000, 1000, &K), 1_000_000);
+        assert_eq!(own(1_000_000, 0, 1000, 0, &K), 500_000);
+        assert_eq!(own(1_000_000, 0, 1000, 500, &K), 750_000);
+        assert!(own(1_000_000, 0, 1000, 300, &K) < own(1_000_000, 0, 1000, 700, &K));
+    }
+
+    /// The load drains at `drain_per_s` from when it was last written,
+    /// never below 0.
+    #[test]
+    fn load_drains_with_time() {
+        assert_eq!(drained(600_000, T0, T0, &K), 600_000);
+        assert_eq!(drained(600_000, T0, T0 + 1000, &K), 450_000);
+        assert_eq!(drained(600_000, T0, T0 + 2000, &K), 300_000);
+        assert_eq!(drained(600_000, T0, T0 + 10_000, &K), 0);
+        // read before it was written: as it was
+        assert_eq!(drained(600_000, T0, T0 - 5, &K), 600_000);
+    }
+
+    /// A blow adds what the guard took to its drained load; past what it
+    /// holds (weight with hands × `hold_pm`) the guard is knocked open:
+    /// down, its load back to 0, open for `open_ms` from the meeting.
+    #[test]
+    fn enough_load_knocks_the_guard_open() {
+        let holds = 995_000;
+        let (after, hit) = take(&up(T0), 500_000, holds, T0 + 200, &K);
+        assert_eq!(
+            after,
+            Guard {
+                since_ms: T0,
+                load: 500_000,
+                load_at_ms: T0 + 200,
+                open_until_ms: 0,
+            }
+        );
+        assert_eq!(hit.open_ms, 0);
+        // a second second later: 500 000 drained by 150 000, plus 500 000
+        let (after, hit) = take(&after, 500_000, holds, T0 + 1200, &K);
+        assert_eq!(after.load, 850_000);
+        assert_eq!(hit.open_ms, 0);
+        // up to the limit (1 990 000) it holds; past it, it opens
+        let full = Guard {
+            load: 1_490_000,
+            ..after
+        };
+        let (held, hit) = take(&full, 500_000, holds, T0 + 1200, &K);
+        assert_eq!((held.load, held.since_ms, hit.open_ms), (1_990_000, T0, 0));
+        let (opened, hit) = take(&full, 500_001, holds, T0 + 1200, &K);
+        assert_eq!(
+            opened,
+            Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: T0 + 1200,
+                open_until_ms: T0 + 1700,
+            }
+        );
+        assert_eq!(hit.open_ms, 500);
+    }
+
+    /// Two hands hold more: the same blows open a one-handed guard and not
+    /// the same weapon held in two (its weight × `clash.two_hands_pm`).
+    #[test]
+    fn two_hands_hold_more() {
+        let weight = 995_000;
+        let two = weight * 1300 / 1000;
+        let loaded = Guard {
+            load: 1_800_000,
+            ..up(T0)
+        };
+        let (one_hand, hit1) = take(&loaded, 300_000, weight, T0, &K);
+        let (two_hands, hit2) = take(&loaded, 300_000, two, T0, &K);
+        assert_eq!((one_hand.since_ms, hit1.open_ms), (0, 500));
+        assert_eq!((two_hands.since_ms, hit2.open_ms), (T0, 0));
+        assert_eq!(two_hands.load, 2_100_000);
+        // and pushed less
+        assert!(hit2.push_mm < hit1.push_mm, "{hit1:?} {hit2:?}");
+    }
+
+    /// The push is `push_mm` × what the guard took ÷ its weight with hands,
+    /// at most `push_mm`.
+    #[test]
+    fn the_push_grows_with_what_was_taken_up_to_the_knob() {
+        let push = |taken| take(&up(T0), taken, 1_000_000, T0, &K).1.push_mm;
+        assert_eq!(push(0), 0);
+        assert_eq!(push(88_000), 22);
+        assert_eq!(push(400_000), 100);
+        assert_eq!(push(1_000_000), 250);
+        assert_eq!(push(3_000_000), 250);
+        assert!(push(200_000) < push(300_000));
+    }
+
+    #[test]
+    fn raising_twice_keeps_since() {
+        let db = arena();
+        set(&db, CLONE, true, T0).unwrap();
+        assert_eq!(row(&db, CLONE), Some(up(T0)));
+        set(&db, CLONE, true, T0 + 300).unwrap();
+        assert_eq!(row(&db, CLONE), Some(up(T0)));
+        // the other body is its own
+        assert_eq!(row(&db, PLAYER), None);
+    }
+
+    #[test]
+    fn lowering_keeps_the_load() {
+        let db = arena();
+        // lowering a guard never raised writes nothing
+        set(&db, PLAYER, false, T0).unwrap();
+        assert_eq!(row(&db, PLAYER), None);
+        let loaded = Guard {
+            load: 700_000,
+            load_at_ms: T0 + 50,
+            ..up(T0)
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, loaded)).unwrap();
+        set(&db, PLAYER, false, T0 + 100).unwrap();
+        assert_eq!(
+            row(&db, PLAYER),
+            Some(Guard {
+                since_ms: 0,
+                ..loaded
+            })
+        );
+        // raised again: a new since, the load as it was
+        set(&db, PLAYER, true, T0 + 400).unwrap();
+        assert_eq!(
+            row(&db, PLAYER),
+            Some(Guard {
+                since_ms: T0 + 400,
+                ..loaded
+            })
+        );
+        // a new connection lowers it, load kept
+        lower_all(&db).unwrap();
+        assert_eq!(
+            row(&db, PLAYER),
+            Some(Guard {
+                since_ms: 0,
+                ..loaded
+            })
+        );
+    }
+
+    #[test]
+    fn an_opened_body_cannot_raise() {
+        let db = arena();
+        let opened = Guard {
+            since_ms: 0,
+            load: 0,
+            load_at_ms: T0,
+            open_until_ms: T0 + 500,
+        };
+        db.write(|tx| tx.guards.upsert(CLONE, opened)).unwrap();
+        assert_eq!(
+            set(&db, CLONE, true, T0 + 499),
+            Err("body 2 is opened".to_string())
+        );
+        assert_eq!(row(&db, CLONE), Some(opened));
+        // lowering is never refused
+        set(&db, CLONE, false, T0 + 499).unwrap();
+        // and once it has run out
+        set(&db, CLONE, true, T0 + 500).unwrap();
+        assert_eq!(row(&db, CLONE).unwrap().since_ms, T0 + 500);
+    }
+
+    /// The clone's brain crushed directly: `crushed_pm` per mille of it.
+    fn crush_clone_brain(db: &Db<Arena>, crushed_pm: usize) {
+        let brain: Vec<(VoxelKey, VoxelRow)> = db
+            .read(|r| {
+                r.voxels
+                    .iter()
+                    .filter(|v| {
+                        v.as_ref()
+                            .map_or(true, |(k, v)| k.body == CLONE && v.tissue == Tissue::Brain)
+                    })
+                    .collect::<fold3::Result<Vec<_>>>()
+            })
+            .unwrap();
+        assert!(!brain.is_empty());
+        let n = brain.len() * crushed_pm / 1000;
+        db.write(|tx| {
+            for (k, v) in &brain[..n] {
+                tx.voxels.upsert(
+                    k.clone(),
+                    VoxelRow {
+                        state: VoxelState::Crushed,
+                        mark: 1,
+                        ..v.clone()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_dead_or_unconscious_body_cannot_raise() {
+        for (pm, why) in [(1000, "body 2 is dead"), (600, "body 2 is unconscious")] {
+            let db = arena();
+            crush_clone_brain(&db, pm);
+            assert_eq!(set(&db, CLONE, true, T0), Err(why.to_string()));
+            assert_eq!(row(&db, CLONE), None);
+            set(&db, CLONE, false, T0).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_body_with_a_live_clash_cannot_raise() {
+        let db = arena();
+        db.write(|tx| tx.clashes.upsert(PLAYER, T0 + 300)).unwrap();
+        assert_eq!(
+            set(&db, PLAYER, true, T0 + 299),
+            Err("body 1 is recovering".to_string())
+        );
+        assert_eq!(row(&db, PLAYER), None);
+        set(&db, PLAYER, true, T0 + 300).unwrap();
+        assert_eq!(row(&db, PLAYER), Some(up(T0 + 300)));
+    }
+
+    #[test]
+    fn only_the_two_bodies_guard() {
+        let db = arena();
+        assert_eq!(
+            set(&db, 9, true, T0),
+            Err("only body 1 or 2 guards, not 9".to_string())
+        );
+        assert_eq!(
+            set(&db, 1000, false, T0),
+            Err("only body 1 or 2 guards, not 1000".to_string())
+        );
+        db.read(|r| assert_eq!(r.guards.len().unwrap(), 0));
+    }
+}

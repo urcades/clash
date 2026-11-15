@@ -603,7 +603,7 @@ impl std::error::Error for NotLoose {}
 /// (`SPAWN_HOLDS`), every item back where it started (`SPAWN_ITEMS`).
 /// Every piece and item body is removed, and all paint on
 /// bodies and on the arena, and every stance (the clone goes back to its
-/// spawn place). Strikes are kept.
+/// spawn place), clash record and guard. Strikes are kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let r = tx.read();
@@ -631,6 +631,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.paint_arena.clear()?;
         tx.stance.clear()?;
         tx.clashes.clear()?;
+        tx.guards.clear()?;
         seed_holds(tx)
     })
 }

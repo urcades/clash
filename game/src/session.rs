@@ -14,7 +14,7 @@ use crate::schema::{
     Arena, ArenaRead, BodyId, Death, ItemId, Place, RACK_PLACES, VoxelKey, VoxelRow, is_loose,
 };
 use crate::wire::{self, ClientMsg};
-use crate::{anatomy, arms, bodies, caps, paint, rack, strike, tuning};
+use crate::{anatomy, arms, bodies, caps, guard, paint, rack, strike, tuning};
 
 /// How often a forwarding thread looks up from its subscription to see
 /// whether the socket has closed.
@@ -237,6 +237,11 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         return;
     };
     let out = sock.outbox();
+
+    // a browser that has just loaded holds no guard: every guard goes down
+    if let Err(e) = guard::lower_all(&db) {
+        error(&out, &format!("could not lower the guards: {e}"));
+    }
 
     // Subscriptions and snapshot come from one read, so a commit lands in
     // exactly one of them (a subscription starts after the snapshot's epoch).
@@ -513,15 +518,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
+    let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's, a rest's, a paint's, a stance's, a swap's, a grip's
-        // or an eye's refusal is labelled, so the client can tell it apart
-        // as the answer to what it sent
+        // a strike's, a rest's, a paint's, a stance's, a swap's, a grip's,
+        // an eye's or a guard's refusal is labelled, so the client can tell
+        // it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
-            Some(word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "grip" | "eye")) => {
-                Some(word)
-            }
+            Some(
+                word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "grip" | "eye" | "guard"),
+            ) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
@@ -574,6 +580,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Grip(n)) => {
                 if grip_rate.allow(Instant::now()) {
                     rack::grip(&db, bodies::PLAYER, n, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // either body's guard, stamped with the server's clock on arrival
+            Ok(ClientMsg::Guard(body, up)) => {
+                if guard_rate.allow(Instant::now()) {
+                    guard::set(&db, body, up, now_ms())
                 } else {
                     Err("slow down".into())
                 }
