@@ -16,7 +16,7 @@ use crate::schema::{
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
-use crate::{bodies, breaks, caps, guard, paint, rig, tuning, wield, wounds};
+use crate::{bodies, breaks, caps, guard, paint, parry, rig, tuning, wield, wounds};
 
 /// The six face neighbours of a cell, as steps.
 const FACE_STEPS: [(i16, i16, i16); 6] = [
@@ -192,6 +192,9 @@ pub struct Knobs {
     /// The momentum (thousandths) reaching skin or fat that bruises it to
     /// level 1, 2 and 3.
     pub bruise: [i64; 3],
+    /// What a strike's starting momentum is multiplied by, thousandths;
+    /// 1000 except on an opened body (`parry.force_pm`, stage 3B-3).
+    pub force_pm: i64,
 }
 
 /// What the weapon did to one voxel. `Crushed` is a stopped blade's crush
@@ -457,7 +460,15 @@ pub(crate) fn start_momentum(
     // here or in the arithmetic on it below
     let gain = 1_000_000 + i128::from(knobs.charge_gain) * i128::from(charge_pm);
     let most = i128::from(i32::MAX) * 1000 + 999;
-    (i128::from(swung) * gain / 1_000_000).clamp(-most, most) as i64
+    let charged = i128::from(swung) * gain / 1_000_000;
+    // a blow on an opened body starts with more (stage 3B-3); at 1000 the
+    // momentum is the charged one, untouched
+    let forced = if knobs.force_pm == 1000 {
+        charged
+    } else {
+        charged.saturating_mul(i128::from(knobs.force_pm)) / 1000
+    };
+    forced.clamp(-most, most) as i64
 }
 
 /// Where a clash cuts a blow's path ([`resolve_halted`]): at carving
@@ -1524,8 +1535,21 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// leverage. A guard the blow reached takes load ([`guard::take`]), the
 /// clash reports the push and any opening, and the guarding body gets no
 /// `clashes` row. An attacker knocked open is refused `opened`, beside
-/// `clashed`. A strike that is accepted lowers its attacker's guard. With
-/// no raised guard among the targets every path is as before.
+/// `clashed`. A strike that is accepted lowers its attacker's guard
+/// (stamping `down_ms`, clearing `fresh`). With no raised guard among the
+/// targets every path is as before.
+///
+/// Parries ([`crate::parry`], stage 3B-3): a guard that counts and is
+/// [`parry::timed`] at the meeting parries. The blow is `S` by rule (the
+/// clash sum is not consulted) and, when the blade reached the meeting,
+/// the guard takes no load and no push (`g 0 0`) and is written back no
+/// longer fresh; the attacker gets its `clashes` row as on any `S`, and its
+/// `guards` row is opened ([`parry::opened`]) until the meeting plus its
+/// weapon's opening ([`parry::open_ms`]), which the clash reports with the
+/// knock-back (`parry.back_mm`). A strike any of whose posed targets is
+/// opened (parried or knocked open) starts with its momentum ×
+/// `parry.force_pm`, in the clash and in the carving alike. With no fresh
+/// row among the targets and no opened target every path is as before.
 pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result<Struck, String> {
     check(req)?;
     let roll_pm = roll_pm.clamp(850, 1150);
@@ -1621,7 +1645,8 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         }
         // the grip the weapon is held in names its attacks and its shape;
         // the bare fist and the worn gloves have none
-        let weapon = match held_item(&r, req.attacker, &req.weapon)? {
+        // (and how many hands hold it: a parried attacker's opening)
+        let (weapon, grip) = match held_item(&r, req.attacker, &req.weapon)? {
             Some(item) if !crate::rack::is_worn(&weapon) => {
                 let default = bodies::default_grip(Some(&weapon));
                 let grip = bodies::grip_of(tx, req.attacker, item)?;
@@ -1631,13 +1656,13 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     return refuse(format!("the {} is held in {hands}", req.weapon));
                 }
                 if grip == default {
-                    weapon
+                    (weapon, grip)
                 } else {
                     let shape = crate::arms::grip_shape(&req.weapon, grip, default);
-                    r.weapons.get(&shape)?.unwrap_or(weapon)
+                    (r.weapons.get(&shape)?.unwrap_or(weapon), grip)
                 }
             }
-            _ => weapon,
+            _ => (weapon, 1),
         };
         let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
             return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
@@ -1654,7 +1679,10 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let materials: HashMap<Tissue, Material> =
             r.materials.iter().collect::<fold3::Result<_>>()?;
         let lives = lives_before(&r, req)?;
-        let knobs = knobs_in(&r)?;
+        // a blow on an opened body starts with more (stage 3B-3)
+        let pk = parry::Knobs::read(&r)?;
+        let mut knobs = knobs_in(&r)?;
+        knobs.force_pm = opened_force(&r, &posed, now_ms, &pk)?;
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
             .iter()
@@ -1697,10 +1725,16 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     guard: guarding,
                     brought,
                     blow,
+                    parry: parried,
                 } = defence(
-                    &r, req, defender, &holding, hands, &m, blow, &weapon, now_ms, &ck, &gk,
+                    &r, req, defender, &holding, hands, &m, blow, &weapon, now_ms, &ck, &gk, &pk,
                 )?;
-                let result = clash::resolve(blow, brought, &ck);
+                // a parry stops the blow by rule: the sum is not consulted
+                let result = if parried {
+                    clash::Outcome::Stopped
+                } else {
+                    clash::resolve(blow, brought, &ck)
+                };
                 let left_pm = match result {
                     clash::Outcome::Through { left_pm } => Some(left_pm),
                     _ => None,
@@ -1734,11 +1768,33 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     });
                     let mine = matches!(result, clash::Outcome::Stopped | clash::Outcome::Both)
                         .then(|| after(attack.recover_ms));
-                    // a guard takes what it took off the blow as load
+                    // a guard takes what it took off the blow as load; a
+                    // parrying one takes nothing, pushes nobody, stays up
+                    // and is no longer fresh
                     let guarded = guarding.map(|(row, holds)| {
-                        let taken = blow.max(0).min(brought);
-                        guard::take(&row, taken, holds, met_at, &gk)
+                        if parried {
+                            let nothing = clash::GuardHit {
+                                push_mm: 0,
+                                open_ms: 0,
+                            };
+                            (
+                                Guard {
+                                    fresh: false,
+                                    ..row
+                                },
+                                nothing,
+                            )
+                        } else {
+                            let taken = blow.max(0).min(brought);
+                            guard::take(&row, taken, holds, met_at, &gk)
+                        }
                     });
+                    // the parried attacker is opened from the meeting
+                    let opening = if parried {
+                        Some(parried_opening(&r, req, &weapon, grip, &gk, &pk)?)
+                    } else {
+                        None
+                    };
                     let clash = Clash {
                         attacker: req.attacker,
                         defender,
@@ -1747,9 +1803,15 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                         left_pm: left_pm.unwrap_or(0),
                         dir: m.dir,
                         guard: guarded.map(|(_, hit)| hit),
+                        parry: opening.map(|ms| clash::ParryHit {
+                            back_mm: i32::try_from(pk.back_mm.max(0)).unwrap_or(i32::MAX),
+                            open_ms: i32::try_from(ms).unwrap_or(i32::MAX),
+                        }),
                     };
                     let guard_row = guarded.map(|(row, _)| row);
-                    (outcome, Some((clash, until, mine, guard_row)))
+                    let opened_until = opening
+                        .map(|ms| met_at.saturating_add(u64::try_from(ms.max(0)).unwrap_or(0)));
+                    (outcome, Some((clash, until, mine, guard_row, opened_until)))
                 } else {
                     // the blade never got there: no clash
                     (carve(None).0, None)
@@ -2018,7 +2080,8 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         if tx.read().clashes.get(&req.attacker)?.is_some() {
             tx.clashes.remove(&req.attacker)?;
         }
-        if let Some((c, until, mine, guard_row)) = &clash {
+        let mut opened_until = None;
+        if let Some((c, until, mine, guard_row, opened)) = &clash {
             for (body, until) in [(c.defender, until), (c.attacker, mine)] {
                 if let Some(until) = until {
                     let had = tx.read().clashes.get(&body)?.unwrap_or(0);
@@ -2028,12 +2091,27 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             if let Some(row) = guard_row {
                 tx.guards.upsert(c.defender, *row)?;
             }
+            opened_until = *opened;
         }
-        // striking lowers the striker's guard
-        if let Some(g) = tx.read().guards.get(&req.attacker)?
-            && g.since_ms != 0
+        // a parried striker is opened, and striking lowers the striker's
+        // guard (stamping when, no longer fresh): one row, one write
+        let before = tx.read().guards.get(&req.attacker)?;
+        let mut striker = before;
+        if let Some(until) = opened_until {
+            striker = Some(parry::opened(striker, until));
+        }
+        if before.is_some_and(|g| g.since_ms != 0) {
+            striker = striker.map(|g| Guard {
+                since_ms: 0,
+                down_ms: now_ms,
+                fresh: false,
+                ..g
+            });
+        }
+        if let Some(g) = striker
+            && striker != before
         {
-            tx.guards.upsert(req.attacker, Guard { since_ms: 0, ..g })?;
+            tx.guards.upsert(req.attacker, g)?;
         }
         Ok(Struck {
             id: id.raw(),
@@ -2043,7 +2121,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
             momentum: outcome.momentum,
             absorbed: outcome.momentum.saturating_sub(outcome.left).max(0),
             pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
-            clash: clash.map(|(c, _, _, _)| c),
+            clash: clash.map(|(c, _, _, _, _)| c),
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
@@ -2064,13 +2142,15 @@ fn meeting_at(now_ms: u64, sample_pm: i32, span_ms: i32) -> u64 {
 /// What a struck weapon puts against a blow at a meeting, as [`apply`]
 /// judges it: its default light attack row (`light`), the swing the line
 /// credits it with, the guard that counts (its row and its weight with
-/// hands), what it brings there and what the blow brings there.
+/// hands), what it brings there, what the blow brings there, and whether
+/// that guard parries (stage 3B-3: `parry::timed` at the meeting).
 struct Defence {
     light: Attack,
     swing: Option<(Attack, i32)>,
     guard: Option<(Guard, i64)>,
     brought: i64,
     blow: i64,
+    parry: bool,
 }
 
 /// [`Defence`] for `defender`'s weapon `holding` (in `hands` hands) met at
@@ -2081,7 +2161,8 @@ struct Defence {
 /// and no live `clashes` row stopped it (ruling R2); else guarding when
 /// its `guards` row is raised, it is not knocked open, it is alive and
 /// conscious, it has no live `clashes` row and the tail does not name it
-/// swinging (call 3); else carried.
+/// swinging (call 3); else carried. A guard that counts parries when its
+/// row is [`parry::timed`] at the meeting.
 #[allow(clippy::too_many_arguments)]
 fn defence(
     r: &ArenaRead<'_>,
@@ -2095,6 +2176,7 @@ fn defence(
     now_ms: u64,
     ck: &clash::Knobs,
     gk: &guard::Knobs,
+    pk: &parry::Knobs,
 ) -> fold3::Result<Defence> {
     let row = |name: &str| r.attacks.get(&(holding.name.clone(), name.to_string()));
     let light = row("light")?.unwrap_or(Attack {
@@ -2164,13 +2246,61 @@ fn defence(
     // (a thrust brings more against a weapon: `clash.thrust_pm`)
     let pointed = weapon.zones.iter().any(|z| z.pointed);
     let blow = clash::blow(momentum.max(0), pointed, m, ck);
+    let at = meeting_at(now_ms, m.sample_pm, req.span_ms);
+    let parry = guard.is_some_and(|(g, _)| parry::timed(&g, at, pk));
     Ok(Defence {
         light,
         swing,
         guard,
         brought,
         blow,
+        parry,
     })
+}
+
+/// What a strike's starting momentum is multiplied by (`Knobs::force_pm`,
+/// thousandths): `parry.force_pm` when any of its posed targets is opened
+/// at `now_ms` (its `guards` row's `open_until_ms` is later: parried or
+/// knocked open), else 1000.
+fn opened_force(
+    r: &ArenaRead<'_>,
+    posed: &[(BodyId, Pose)],
+    now_ms: u64,
+    pk: &parry::Knobs,
+) -> fold3::Result<i64> {
+    for (body, _) in posed {
+        if r.guards
+            .get(body)?
+            .is_some_and(|g| now_ms < g.open_until_ms)
+        {
+            return Ok(pk.force_pm);
+        }
+    }
+    Ok(1000)
+}
+
+/// How long `req`'s attacker is opened when parried, whole ms
+/// ([`parry::open_ms`]): the guard weight of its weapon (its default-grip
+/// `heavy` row and `weapon`, the shape of the grip it strikes in) in
+/// `grip` hands.
+fn parried_opening(
+    r: &ArenaRead<'_>,
+    req: &Request,
+    weapon: &Weapon,
+    grip: u8,
+    gk: &guard::Knobs,
+    pk: &parry::Knobs,
+) -> fold3::Result<i64> {
+    let heavy = r
+        .attacks
+        .get(&(req.weapon.clone(), "heavy".to_string()))?
+        .unwrap_or(Attack {
+            base_momentum: 0,
+            windup_ms: 0,
+            active_ms: 0,
+            recover_ms: 0,
+        });
+    Ok(parry::open_ms(guard::weight(&heavy, weapon, gk), grip, pk))
 }
 
 /// The first weapon held by a posed target that the blade meets along the
@@ -3200,6 +3330,8 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
             get("blunt.bruise_2"),
             get("blunt.bruise_3"),
         ],
+        // `apply` raises it on a strike at an opened body
+        force_pm: 1000,
     })
 }
 
@@ -3469,6 +3601,7 @@ mod carve_tests {
                 get("blunt.bruise_2"),
                 get("blunt.bruise_3"),
             ],
+            force_pm: 1000,
         }
     }
 
@@ -4194,6 +4327,7 @@ mod carve_tests {
                     bound("blunt.bruise_2", max),
                     bound("blunt.bruise_3", max),
                 ],
+                force_pm: 1000,
             };
             let a = Attack {
                 base_momentum: i32::MAX,
@@ -16376,6 +16510,8 @@ mod apply_tests {
             load: 0,
             load_at_ms: since_ms,
             open_until_ms: 0,
+            down_ms: 0,
+            fresh: false,
         };
         db.write(|tx| tx.guards.upsert(body, g)).unwrap();
         g
@@ -16539,6 +16675,8 @@ mod apply_tests {
                 load: 88_000,
                 load_at_ms: met_at,
                 open_until_ms: 0,
+                down_ms: 0,
+                fresh: false,
             })
         );
         // loaded near its limit (1 070 000 × 1.2 = 1 284 000), the next
@@ -16552,6 +16690,8 @@ mod apply_tests {
                     load: 1_250_000,
                     load_at_ms: later,
                     open_until_ms: 0,
+                    down_ms: 0,
+                    fresh: false,
                 },
             )
         })
@@ -16575,6 +16715,8 @@ mod apply_tests {
                 load: 0,
                 load_at_ms: met_at,
                 open_until_ms: met_at + 1050,
+                down_ms: met_at,
+                fresh: false,
             })
         );
         // and the clone cannot raise it again until that ends
@@ -16598,6 +16740,8 @@ mod apply_tests {
                     load: 0,
                     load_at_ms: T0,
                     open_until_ms: T0 + 500,
+                    down_ms: T0,
+                    fresh: false,
                 },
             )
         })
@@ -16616,25 +16760,34 @@ mod apply_tests {
     }
 
     /// A raised row whose body is knocked open (written directly: `set`
-    /// never leaves one) counts as carried.
+    /// never leaves one) counts as carried: the same as a row that is down
+    /// and opened alike (both opened, so both blows start with
+    /// `parry.force_pm`: stage 3B-3 re-based this test on two opened
+    /// arenas).
     #[test]
     fn a_knocked_open_weapon_counts_as_carried() {
         let req = light_into_the_sword();
-        let plain = arena();
+        let opened = |since_ms: u64| {
+            let db = arena();
+            db.write(|tx| {
+                tx.guards.upsert(
+                    CLONE,
+                    Guard {
+                        since_ms,
+                        load: 0,
+                        load_at_ms: UP,
+                        open_until_ms: T0 + 1,
+                        down_ms: 0,
+                        fresh: false,
+                    },
+                )
+            })
+            .unwrap();
+            db
+        };
+        let plain = opened(0);
         let a = apply(&plain, &req, T0, 1000).unwrap();
-        let db = arena();
-        db.write(|tx| {
-            tx.guards.upsert(
-                CLONE,
-                Guard {
-                    since_ms: UP,
-                    load: 0,
-                    load_at_ms: UP,
-                    open_until_ms: T0 + 1,
-                },
-            )
-        })
-        .unwrap();
+        let db = opened(UP);
         let b = apply(&db, &req, T0, 1000).unwrap();
         assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
         assert!(matches!(
@@ -16658,6 +16811,7 @@ mod apply_tests {
             guard_row(&db, PLAYER),
             Some(Guard {
                 since_ms: 0,
+                down_ms: T0,
                 ..mine
             })
         );
@@ -16743,6 +16897,8 @@ mod apply_tests {
             load: 900_000,
             load_at_ms: T0 - 100,
             open_until_ms: T0 - 1,
+            down_ms: T0 - 100,
+            fresh: false,
         };
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("client/test/fixtures/clash-lines-clone.json");
@@ -16801,6 +16957,675 @@ mod apply_tests {
         raised(&db, CLONE, UP);
         bodies::reset(&db).unwrap();
         db.read(|r| assert_eq!(r.guards.len().unwrap(), 0));
+    }
+
+    // --- the parry (stage 3B-3) ---
+
+    /// `body`'s guard written directly as a rested press raised at
+    /// `since_ms`: fresh, no load, never lowered.
+    fn pressed(db: &Db<Arena>, body: BodyId, since_ms: u64) -> Guard {
+        let g = Guard {
+            since_ms,
+            load: 0,
+            load_at_ms: since_ms,
+            open_until_ms: 0,
+            down_ms: 0,
+            fresh: true,
+        };
+        db.write(|tx| tx.guards.upsert(body, g)).unwrap();
+        g
+    }
+
+    /// When `req`'s blade meets the first weapon it meets at a fresh
+    /// arena, struck at `T0` (the meeting's server time, `meeting_at`).
+    fn met_at_of(req: &Request) -> u64 {
+        let s = apply(&arena(), req, T0, 1000).unwrap();
+        meeting_at(T0, s.clash.expect("meets a weapon").at_pm, req.span_ms)
+    }
+
+    /// The broadsword's opening in one hand, as `apply` works it out: its
+    /// guard weight (1 070 000) × `parry.open_pm` 900.
+    const SWORD_OPENING: i32 = 963;
+
+    /// A blow is opened when it meets the clone's raised sword 100 ms
+    /// after a rested press raised it: stopped outright at the meeting
+    /// whatever the roll, the guard's tail empty, the parry's tail the
+    /// knock-back and the broadsword's one-handed opening, nothing cut.
+    #[test]
+    fn a_well_timed_block_parries() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let want = db_opening(&arena(), "broadsword", 1);
+        assert_eq!(want, i64::from(SWORD_OPENING));
+        for roll in ROLLS {
+            let db = arena();
+            pressed(&db, CLONE, met - 100);
+            let s = apply(&db, &req, T0, roll).unwrap();
+            let c = s.clash.expect("met the guard");
+            assert_eq!(c.outcome, clash::Outcome::Stopped, "roll {roll}: {c:?}");
+            assert_eq!(
+                c.guard,
+                Some(clash::GuardHit {
+                    push_mm: 0,
+                    open_ms: 0
+                }),
+                "roll {roll}"
+            );
+            assert_eq!(
+                c.parry,
+                Some(clash::ParryHit {
+                    back_mm: 700,
+                    open_ms: SWORD_OPENING
+                }),
+                "roll {roll}"
+            );
+            assert_eq!(c.left_pm, 0);
+            assert_eq!((s.removed, s.crushed, s.absorbed), (0, 0, 0), "roll {roll}");
+            assert_eq!(s.stopped_pm, c.at_pm);
+            assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
+        }
+    }
+
+    /// `weapon`'s opening in `grip` hands at `db`, by `parry::open_ms` of
+    /// its default-grip heavy row and its grip's shape row.
+    fn db_opening(db: &Db<Arena>, weapon: &str, grip: u8) -> i64 {
+        db.read(|r| -> fold3::Result<i64> {
+            let heavy = r
+                .attacks
+                .get(&(weapon.to_string(), "heavy".to_string()))?
+                .unwrap();
+            let base = r.weapons.get(&weapon.to_string())?.unwrap();
+            let default = bodies::default_grip(Some(&base));
+            let shape = r
+                .weapons
+                .get(&crate::arms::grip_shape(weapon, grip, default))?
+                .unwrap_or(base);
+            let gk = guard::Knobs::read(r)?;
+            Ok(parry::open_ms(
+                guard::weight(&heavy, &shape, &gk),
+                grip,
+                &parry::Knobs::read(r)?,
+            ))
+        })
+        .unwrap()
+    }
+
+    /// The charged heavy that beats a held guard and goes through it
+    /// (`a_guard_beaten_lets_the_blow_through_weaker`) is stopped by a
+    /// parry all the same: the sum is not consulted.
+    #[test]
+    fn a_heavy_that_would_go_through_is_parried_too() {
+        let req = charged(heavy(into_the_sword(190.0)), 1000);
+        let met = met_at_of(&req);
+        let held = arena();
+        raised(&held, CLONE, met - 100);
+        let through = apply(&held, &req, T0, 1000).unwrap().clash.unwrap();
+        assert!(
+            matches!(through.outcome, clash::Outcome::Through { .. }),
+            "{through:?}"
+        );
+        assert_eq!(through.parry, None);
+        let db = arena();
+        pressed(&db, CLONE, met - 100);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.unwrap();
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert!(c.parry.is_some(), "{c:?}");
+        assert_eq!((s.removed, s.crushed), (0, 0));
+        assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
+    }
+
+    /// The parried attacker's own guard row: down (its strike lowered it,
+    /// `down_ms` the strike's clock), opened until the meeting plus its
+    /// opening, its load and its time kept; it gets its `clashes` row as on
+    /// any stopped blow.
+    #[test]
+    fn a_parry_opens_the_attacker_and_keeps_its_load() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let db = arena();
+        let mine = Guard {
+            load: 400_000,
+            ..raised(&db, PLAYER, UP)
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, mine)).unwrap();
+        pressed(&db, CLONE, met - 100);
+        apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(
+            guard_row(&db, PLAYER),
+            Some(Guard {
+                since_ms: 0,
+                load: 400_000,
+                load_at_ms: UP,
+                open_until_ms: met + 963,
+                down_ms: T0,
+                fresh: false,
+            })
+        );
+        assert_eq!(clash_row(&db, PLAYER), Some(met + 260));
+        // an attacker with no row gets one: down, no load, opened
+        let db = arena();
+        pressed(&db, CLONE, met - 100);
+        apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(guard_row(&db, PLAYER), Some(parry::opened(None, met + 963)));
+    }
+
+    /// The opened attacker's end is the later of what it was and the
+    /// parry's. An attacker still opened cannot strike (`opened`), so at
+    /// `apply` the earlier end has always run out by the strike: here one
+    /// that ran out at the strike's own clock is replaced by the parry's,
+    /// and `parry::opened` keeps a later end
+    /// (`opening_an_opened_row_keeps_the_later_end_and_the_load`).
+    #[test]
+    fn a_parry_never_shortens_an_opening() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let db = arena();
+        let ran_out = Guard {
+            since_ms: 0,
+            load: 0,
+            load_at_ms: T0 - 1050,
+            open_until_ms: T0,
+            down_ms: T0 - 1050,
+            fresh: false,
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, ran_out)).unwrap();
+        pressed(&db, CLONE, met - 100);
+        apply(&db, &req, T0, 1000).unwrap();
+        let g = guard_row(&db, PLAYER).unwrap();
+        assert_eq!(g.open_until_ms, met + 963);
+        assert_eq!(g.down_ms, T0 - 1050);
+        let later = Guard {
+            open_until_ms: met + 5000,
+            ..g
+        };
+        assert_eq!(parry::opened(Some(later), met + 963), later);
+    }
+
+    /// The parrying guard takes no load and no push and stays up: its row
+    /// after is its row before, no longer fresh. One loaded to its limit
+    /// (1 070 000 × 1.2: any more opens it), which the same heavy held
+    /// plainly knocks open, is not knocked open parried.
+    #[test]
+    fn a_parry_loads_and_pushes_nobody() {
+        let req = heavy(into_the_sword(190.0));
+        let met = met_at_of(&req);
+        let loaded = |db: &Db<Arena>, fresh: bool| {
+            let g = Guard {
+                since_ms: met - 100,
+                load: 1_284_000,
+                load_at_ms: met,
+                open_until_ms: 0,
+                down_ms: 0,
+                fresh,
+            };
+            db.write(|tx| tx.guards.upsert(CLONE, g)).unwrap();
+            g
+        };
+        let held = arena();
+        loaded(&held, false);
+        let c = apply(&held, &req, T0, 1000).unwrap().clash.unwrap();
+        assert!(c.guard.unwrap().open_ms > 0, "{c:?}");
+        let db = arena();
+        let before = loaded(&db, true);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.unwrap();
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert_eq!(
+            c.guard,
+            Some(clash::GuardHit {
+                push_mm: 0,
+                open_ms: 0
+            })
+        );
+        assert_eq!(
+            guard_row(&db, CLONE),
+            Some(Guard {
+                fresh: false,
+                ..before
+            })
+        );
+        assert_eq!(clash_row(&db, CLONE), None);
+    }
+
+    /// One parry per press: a second blow on the same raise, inside the
+    /// window, is only blocked, exactly as 3B-2 blocks it. (The parried
+    /// player's `clashes` and `guards` rows are cleared directly and the
+    /// second strike is sent a ms before the first, which the cadence
+    /// allows, so that it can strike inside the window at all.)
+    #[test]
+    fn a_second_blow_on_the_same_press_is_only_blocked() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let db = arena();
+        pressed(&db, CLONE, met - 100);
+        assert!(
+            apply(&db, &req, T0, 1000)
+                .unwrap()
+                .clash
+                .unwrap()
+                .parry
+                .is_some()
+        );
+        db.write(|tx| {
+            tx.clashes.remove(&PLAYER)?;
+            tx.guards.remove(&PLAYER).map(|_| ())
+        })
+        .unwrap();
+        let after_parry = guard_row(&db, CLONE).unwrap();
+        assert!(!after_parry.fresh);
+        let second = apply(&db, &req, T0 - 1, 1000).unwrap();
+        let block = arena();
+        block
+            .write(|tx| tx.guards.upsert(CLONE, after_parry))
+            .unwrap();
+        let blocked = apply(&block, &req, T0 - 1, 1000).unwrap();
+        assert_eq!(second.clash.unwrap().parry, None);
+        assert_eq!(Struck { id: 0, ..second }, Struck { id: 0, ..blocked });
+        assert_eq!(guard_row(&db, CLONE), guard_row(&block, CLONE));
+        assert_eq!(guard_row(&db, PLAYER), guard_row(&block, PLAYER));
+    }
+
+    /// Fresh but raised 151 ms before the meeting: the window has passed,
+    /// and the blow comes out as on the same guard not fresh.
+    #[test]
+    fn a_guard_held_long_does_not_parry() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let fresh = arena();
+        pressed(&fresh, CLONE, met - 151);
+        let a = apply(&fresh, &req, T0, 1000).unwrap();
+        let plain = arena();
+        raised(&plain, CLONE, met - 151);
+        let b = apply(&plain, &req, T0, 1000).unwrap();
+        assert_eq!(a.clash.unwrap().parry, None);
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(
+            guard_row(&fresh, CLONE).map(|g| Guard { fresh: false, ..g }),
+            guard_row(&plain, CLONE)
+        );
+        assert!(guard_row(&fresh, CLONE).unwrap().fresh);
+        assert_eq!(guard_row(&fresh, PLAYER), None);
+        // and 150 ms before, it parries
+        let db = arena();
+        pressed(&db, CLONE, met - 150);
+        assert!(
+            apply(&db, &req, T0, 1000)
+                .unwrap()
+                .clash
+                .unwrap()
+                .parry
+                .is_some()
+        );
+    }
+
+    /// Every recorded guard line (`guard-lines.json`,
+    /// `guard-lines-gloves.json`) on the player's guard raised a second
+    /// before, fresh and not: the same reply and the same rows, bar
+    /// `fresh`.
+    #[test]
+    fn a_block_that_is_not_well_timed_is_3b2s() {
+        let keys = guard_keys();
+        assert!(keys.len() > 10, "{keys:?}");
+        // (438 lines, two strikes each: spread over the machine's threads)
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let chunk = keys.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            for part in keys.chunks(chunk) {
+                scope.spawn(move || {
+                    for key in part {
+                        not_well_timed_is_3b2s(key);
+                    }
+                });
+            }
+        });
+    }
+
+    /// [`a_block_that_is_not_well_timed_is_3b2s`] for one line.
+    fn not_well_timed_is_3b2s(key: &str) {
+        let (req, _) = guard_line(key);
+        let guard = key.split('|').next().unwrap();
+        let plain = guard_arena(guard, &req, true);
+        let fresh = guard_arena(guard, &req, true);
+        let up = guard_row(&fresh, PLAYER).unwrap();
+        fresh
+            .write(|tx| tx.guards.upsert(PLAYER, Guard { fresh: true, ..up }))
+            .unwrap();
+        let a = apply(&plain, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+        let b = apply(&fresh, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{key}");
+        assert_eq!(b.clash.and_then(|c| c.parry), None, "{key}");
+        for body in [PLAYER, CLONE] {
+            assert_eq!(
+                guard_row(&plain, body),
+                guard_row(&fresh, body).map(|g| Guard { fresh: false, ..g }),
+                "{key} {body}"
+            );
+            assert_eq!(clash_row(&plain, body), clash_row(&fresh, body), "{key}");
+            assert_eq!(voxels_of(&plain, body), voxels_of(&fresh, body), "{key}");
+        }
+    }
+
+    /// A parry needs the blade to reach the guard: a blow that misses it
+    /// (the left forearm) and one that meets the fingers first and stops
+    /// in them wound as with no guard; nothing is parried, the attacker is
+    /// not opened and the guard is still fresh.
+    #[test]
+    fn a_parry_must_be_physical() {
+        use crate::anatomy::RIGHT_FINGERS;
+        let (_, misses) = row_sweep(&arena(), &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        let mid = (body_pivot(RIGHT_FINGERS)[1] + body_pivot(RIGHT_HAND)[1]) / 2;
+        let (_, fingers) = row_sweep(&arena(), &clone_pose(), RIGHT_FINGERS, mid);
+        for (name, req) in [
+            ("misses", heavy(misses)),
+            ("fingers", charged(heavy(fingers), 1000)),
+        ] {
+            let plain = arena();
+            let a = apply(&plain, &req, T0, 1000).unwrap();
+            let db = arena();
+            let g = pressed(&db, CLONE, T0);
+            let b = apply(&db, &req, T0, 1000).unwrap();
+            assert_eq!(b.clash, None, "{name}");
+            assert!(b.removed + b.crushed > 0, "{name}: {b:?}");
+            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{name}");
+            assert_eq!(voxels_of(&plain, CLONE), voxels_of(&db, CLONE), "{name}");
+            assert_eq!(guard_row(&db, CLONE), Some(g), "{name}");
+            assert_eq!(guard_row(&db, PLAYER), None, "{name}");
+            assert_eq!(clash_row(&db, PLAYER), None, "{name}");
+        }
+    }
+
+    /// The parried player: its strikes refused `clashed` until its stopped
+    /// light's recovery ends (the meeting + 260 ms), then `opened` to the
+    /// last ms of its opening, then accepted; its guard lines refused
+    /// `body 1 is opened` throughout.
+    #[test]
+    fn a_parried_attacker_cannot_strike_or_guard_until_it_ends() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let db = arena();
+        pressed(&db, CLONE, met - 100);
+        apply(&db, &req, T0, 1000).unwrap();
+        let opened = Err("body 1 is opened".to_string());
+        for at in [met, met + 259, met + 260, met + 962] {
+            assert_eq!(guard::set(&db, PLAYER, true, at), opened, "{at}");
+            assert_eq!(guard::press(&db, PLAYER, at), opened, "{at}");
+        }
+        let before = state(&db);
+        assert_eq!(
+            apply(&db, &miss(), met + 259, 1000),
+            Err("clashed".to_string())
+        );
+        assert_eq!(
+            apply(&db, &miss(), met + 260, 1000),
+            Err("opened".to_string())
+        );
+        assert_eq!(
+            apply(&db, &miss(), met + 962, 1000),
+            Err("opened".to_string())
+        );
+        assert_eq!(state(&db), before);
+        assert!(apply(&db, &miss(), met + 963, 1000).is_ok());
+        guard::press(&db, PLAYER, met + 963).unwrap();
+    }
+
+    /// The parried player's sword counts as carried when the clone's blow
+    /// meets it (its row is opened and it has a live `clashes` row): the
+    /// same as on a player opened by a written row with the same
+    /// `clashes` row; a raised guard there would have counted.
+    #[test]
+    fn a_parried_attackers_weapon_counts_as_carried() {
+        let key = guard_keys()
+            .into_iter()
+            .find(|k| {
+                let (req, first) = guard_line(k);
+                k.starts_with("sword|") && req.weapon == "broadsword" && first
+            })
+            .expect("a sword line into the sword guard");
+        let (line, _) = guard_line(&key);
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let parried = guard_arena("sword", &line, false);
+        pressed(&parried, CLONE, met - 100);
+        apply(&parried, &req, T0, 1000).unwrap();
+        let row = guard_row(&parried, PLAYER).unwrap();
+        let until = clash_row(&parried, PLAYER).unwrap();
+        let written = guard_arena("sword", &line, false);
+        written
+            .write(|tx| {
+                tx.guards.upsert(PLAYER, row)?;
+                tx.clashes.upsert(PLAYER, until)
+            })
+            .unwrap();
+        let a = apply(&parried, &line, T0 + 10, 1000).unwrap();
+        let b = apply(&written, &line, T0 + 10, 1000).unwrap();
+        let c = a.clash.expect("met the player's sword");
+        assert_eq!(c.guard, None);
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        let guarding = guard_arena("sword", &line, true);
+        let g = apply(&guarding, &line, T0 + 10, 1000).unwrap();
+        assert!(g.clash.unwrap().guard.is_some());
+    }
+
+    /// A line's tail naming the clone's weapon swinging: its fresh guard
+    /// does not count, so it does not parry; the blow is the one on the
+    /// same row not fresh.
+    #[test]
+    fn a_tail_that_says_swinging_cannot_parry() {
+        let req = swinging(light_into_the_sword(), "light", 0);
+        let met = met_at_of(&req);
+        let db = arena();
+        let g = pressed(&db, CLONE, met - 100);
+        let a = apply(&db, &req, T0, 1000).unwrap();
+        let plain = arena();
+        raised(&plain, CLONE, met - 100);
+        let b = apply(&plain, &req, T0, 1000).unwrap();
+        let c = a.clash.unwrap();
+        assert_eq!((c.guard, c.parry), (None, None));
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(guard_row(&db, CLONE), Some(g));
+        assert!(
+            guard_row(&db, PLAYER).is_none_or(|p| p.open_until_ms == 0),
+            "{:?}",
+            guard_row(&db, PLAYER)
+        );
+    }
+
+    /// A dead or unconscious body's fresh guard counts for nothing: its
+    /// sword is carried, nothing is parried.
+    #[test]
+    fn a_dead_bodys_fresh_guard_does_not_parry() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        for pm in [1000, 600] {
+            let plain = arena();
+            crush_clone_brain(&plain, pm);
+            let a = apply(&plain, &req, T0, 1000).unwrap();
+            let db = arena();
+            crush_clone_brain(&db, pm);
+            let g = pressed(&db, CLONE, met - 100);
+            let b = apply(&db, &req, T0, 1000).unwrap();
+            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{pm}");
+            let c = b.clash.unwrap();
+            assert_eq!((c.guard, c.parry), (None, None), "{pm}");
+            assert_eq!(guard_row(&db, CLONE), Some(g), "{pm}");
+            assert_eq!(guard_row(&db, PLAYER), None, "{pm}");
+        }
+    }
+
+    /// The player's light across the clone's chest.
+    fn light_on_the_chest(db: &Db<Arena>) -> Request {
+        Request {
+            attack: "light".into(),
+            ..chest(db)
+        }
+    }
+
+    /// The clone opened (by a written row) until well after `at_ms`.
+    fn open_clone(db: &Db<Arena>, at_ms: u64) {
+        db.write(|tx| {
+            tx.guards.upsert(
+                CLONE,
+                Guard {
+                    since_ms: 0,
+                    load: 0,
+                    load_at_ms: at_ms,
+                    open_until_ms: at_ms + 1000,
+                    down_ms: at_ms,
+                    fresh: false,
+                },
+            )
+        })
+        .unwrap();
+    }
+
+    /// The same light on the clone's chest, the clone opened and not: it
+    /// starts with half as much again (`parry.force_pm` 1500) and cuts
+    /// more, at every roll.
+    #[test]
+    fn a_blow_on_an_opened_body_starts_with_half_as_much_again() {
+        for roll in ROLLS {
+            let plain = arena();
+            let req = light_on_the_chest(&plain);
+            let a = apply(&plain, &req, T0, roll).unwrap();
+            let db = arena();
+            open_clone(&db, T0);
+            let b = apply(&db, &req, T0, roll).unwrap();
+            println!(
+                "roll {roll}: momentum {} -> {}, removed {} -> {}, crushed {} -> {}",
+                a.momentum, b.momentum, a.removed, b.removed, a.crushed, b.crushed
+            );
+            assert_eq!((a.clash, b.clash), (None, None));
+            let want = i64::from(a.momentum) * 1500 / 1000;
+            assert!(
+                (i64::from(b.momentum) - want).abs() <= 1,
+                "roll {roll}: {} against {want}",
+                b.momentum
+            );
+            assert!(b.removed > a.removed, "roll {roll}: {a:?} {b:?}");
+        }
+    }
+
+    /// A body knocked open by 3B-2's guard load is opened as a parried one
+    /// is: the next blow on it cuts deeper.
+    #[test]
+    fn a_blow_on_a_knocked_open_body_is_deeper_too() {
+        let db = arena();
+        db.write(|tx| {
+            tx.guards.upsert(
+                CLONE,
+                Guard {
+                    load: 1_284_000,
+                    load_at_ms: T0 + 500,
+                    ..raised(&arena(), CLONE, UP)
+                },
+            )
+        })
+        .unwrap();
+        let s = apply(&db, &light_into_the_sword(), T0, 1000).unwrap();
+        assert!(s.clash.unwrap().guard.unwrap().open_ms > 0);
+        let open = guard_row(&db, CLONE).unwrap();
+        // after the stopped light's recovery and the cadence
+        let at = T0 + 600;
+        assert!(at < open.open_until_ms, "{open:?}");
+        let req = light_on_the_chest(&db);
+        let b = apply(&db, &req, at, 1000).unwrap();
+        let plain = arena();
+        let a = apply(&plain, &req, at, 1000).unwrap();
+        assert!(
+            (i64::from(b.momentum) - i64::from(a.momentum) * 3 / 2).abs() <= 1,
+            "{a:?} {b:?}"
+        );
+        assert!(b.removed > a.removed, "{a:?} {b:?}");
+    }
+
+    /// An opening that has run out (its end at the strike's clock), and
+    /// one on a body that is not among the strike's targets, change
+    /// nothing.
+    #[test]
+    fn a_blow_on_a_body_not_opened_is_unchanged() {
+        let plain = arena();
+        let req = light_on_the_chest(&plain);
+        let a = apply(&plain, &req, T0, 1000).unwrap();
+        let ran_out = arena();
+        open_clone(&ran_out, T0 - 1000);
+        let b = apply(&ran_out, &req, T0, 1000).unwrap();
+        assert_eq!(Struck { id: 0, ..a.clone() }, Struck { id: 0, ..b });
+        assert_eq!(voxels_of(&plain, CLONE), voxels_of(&ran_out, CLONE));
+        let elsewhere = arena();
+        elsewhere
+            .write(|tx| {
+                tx.guards.upsert(
+                    9,
+                    Guard {
+                        since_ms: 0,
+                        load: 0,
+                        load_at_ms: T0,
+                        open_until_ms: T0 + 1000,
+                        down_ms: T0,
+                        fresh: false,
+                    },
+                )
+            })
+            .unwrap();
+        let c = apply(&elsewhere, &req, T0, 1000).unwrap();
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..c });
+        assert_eq!(voxels_of(&plain, CLONE), voxels_of(&elsewhere, CLONE));
+    }
+
+    /// An opened body's carried sword met: the blow the clash weighs is
+    /// half as much again too (`clash_figures`, by `apply`'s code).
+    #[test]
+    fn the_opened_force_reaches_the_clash_sum() {
+        let req = light_into_the_sword();
+        let plain = arena();
+        let (a, met, c) = clash_figures(&plain, &req);
+        let (_, blow, brought) = met.unwrap();
+        let db = arena();
+        open_clone(&db, T0);
+        let (a2, met2, c2) = clash_figures(&db, &req);
+        let (_, blow2, brought2) = met2.unwrap();
+        println!(
+            "blow {a} -> {a2}, at the sword {blow} -> {blow2}, brought {brought} -> {brought2}"
+        );
+        assert_eq!(a2, a * 3 / 2);
+        assert!((blow2 - blow * 3 / 2).abs() <= 1, "{blow} {blow2}");
+        // the sword is carried in both
+        assert_eq!(brought, brought2);
+        assert_eq!(c.unwrap().guard, None);
+        assert_eq!(c2.unwrap().guard, None);
+    }
+
+    /// A strike that is accepted lowers its attacker's guard and stamps
+    /// when: `down_ms` the strike's clock, no longer fresh, its load kept.
+    #[test]
+    fn striking_stamps_the_strikers_guard_down() {
+        let db = arena();
+        let mine = Guard {
+            load: 250_000,
+            ..pressed(&db, PLAYER, UP)
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, mine)).unwrap();
+        apply(&db, &miss(), T0, 1000).unwrap();
+        assert_eq!(
+            guard_row(&db, PLAYER),
+            Some(Guard {
+                since_ms: 0,
+                down_ms: T0,
+                fresh: false,
+                ..mine
+            })
+        );
+        // a guard already down is left as it was
+        let db = arena();
+        let down = Guard {
+            since_ms: 0,
+            down_ms: T0 - 700,
+            ..mine
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, down)).unwrap();
+        apply(&db, &miss(), T0, 1000).unwrap();
+        assert_eq!(guard_row(&db, PLAYER), Some(down));
     }
 
     /// Step 4 of task 3B-1/2, a measurement, not a check: each of the
@@ -17110,14 +17935,6 @@ mod apply_tests {
                     .attacks
                     .get(&(req.weapon.clone(), req.attack.clone()))?
                     .unwrap();
-                let a = start_momentum(
-                    &weapon,
-                    &attack,
-                    req.speed_mm_s,
-                    1000,
-                    req.charge_pm.clamp(0, 1000),
-                    &knobs_in(&r)?,
-                );
                 let posed: Vec<(BodyId, Pose)> = req
                     .targets
                     .iter()
@@ -17126,6 +17943,18 @@ mod apply_tests {
                         Placement::Rigid(_) => None,
                     })
                     .collect();
+                // a blow on an opened body starts with more, as in `apply`
+                let pk = parry::Knobs::read(&r)?;
+                let mut knobs = knobs_in(&r)?;
+                knobs.force_pm = opened_force(&r, &posed, T0, &pk)?;
+                let a = start_momentum(
+                    &weapon,
+                    &attack,
+                    req.speed_mm_s,
+                    1000,
+                    req.charge_pm.clamp(0, 1000),
+                    &knobs,
+                );
                 let met = first_weapon_met(tx, req, &posed, &weapon)?;
                 // what `apply` puts against the blow, by the same code
                 let d = match met {
@@ -17133,8 +17962,9 @@ mod apply_tests {
                     Some((body, holding, hands, m)) => {
                         let ck = clash::Knobs::read(&r)?;
                         let gk = guard::Knobs::read(&r)?;
-                        let d =
-                            defence(&r, req, body, &holding, hands, &m, a, &weapon, T0, &ck, &gk)?;
+                        let d = defence(
+                            &r, req, body, &holding, hands, &m, a, &weapon, T0, &ck, &gk, &pk,
+                        )?;
                         Some((m.along_pm, d.blow, d.brought))
                     }
                 };

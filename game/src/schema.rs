@@ -324,12 +324,17 @@ pub struct Death {
 /// momentum) as it stood at `load_at_ms` (it drains from then on, worked
 /// out when next read: `guard::drained`), and until when the body is
 /// knocked open (server `now_ms`; an earlier deadline is simply not open).
+/// Stage 3B-3: when it last went down (`down_ms`, server `now_ms`; 0 when
+/// it never has, or that is not known), and whether this raise was a
+/// rested press that has not yet parried (`fresh`, `crate::parry`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Guard {
     pub since_ms: u64,
     pub load: i64,
     pub load_at_ms: u64,
     pub open_until_ms: u64,
+    pub down_ms: u64,
+    pub fresh: bool,
 }
 
 #[derive(Schema)]
@@ -694,7 +699,7 @@ pub const SCHEMA_VERSION: u64 = 13;
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 38;
+pub const FORMAT_VERSION: u64 = 39;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -116,8 +116,9 @@ pub struct Meeting {
 /// struck whose weapon, the outcome, the meeting's place in the path's
 /// time (per mille), the momentum the blow kept (thousandths of it; 0 when
 /// it did not go through), the attacker's travel there (a unit vector ×
-/// 1000), and, when the struck weapon was guarding, what the guard did
-/// (`guard`).
+/// 1000), when the struck weapon was guarding, what the guard did
+/// (`guard`), and when that guard parried (stage 3B-3), what the parry did
+/// to the attacker (`parry`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clash {
     pub attacker: BodyId,
@@ -127,6 +128,16 @@ pub struct Clash {
     pub left_pm: i64,
     pub dir: [i32; 3],
     pub guard: Option<GuardHit>,
+    pub parry: Option<ParryHit>,
+}
+
+/// What a parry did to the attacker ([`crate::parry`]): how far it is
+/// knocked back along the line from the parrier to it (mm; the browser
+/// moves it), and how long it is opened from the meeting (ms).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParryHit {
+    pub back_mm: i32,
+    pub open_ms: i32,
 }
 
 /// What a blow did to the guard it met ([`crate::guard::take`]): how far

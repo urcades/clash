@@ -117,7 +117,10 @@ pub fn struck(s: &Struck) -> String {
 /// When the struck weapon was guarding, a tail ` g <push_mm> <open_ms>`:
 /// how far the blocker is pushed along the travel (mm) and how long it is
 /// knocked open from the meeting (ms, 0 when it was not); with no guard
-/// the frame is exactly as before.
+/// the frame is exactly as before. When that guard parried (stage 3B-3),
+/// after the guard's tail a second, ` p <back_mm> <open_ms>`: how far the
+/// attacker is knocked back (mm) and how long it is opened from the
+/// meeting (ms); without a parry the frame is exactly as before.
 pub fn clash(c: &Clash) -> String {
     let mut out = format!(
         "clash\n{} {} {} {} {} {} {} {}",
@@ -132,6 +135,9 @@ pub fn clash(c: &Clash) -> String {
     );
     if let Some(g) = &c.guard {
         out.push_str(&format!(" g {} {}", g.push_mm, g.open_ms));
+    }
+    if let Some(p) = &c.parry {
+        out.push_str(&format!(" p {} {}", p.back_mm, p.open_ms));
     }
     out
 }
@@ -567,22 +573,26 @@ pub enum ClientMsg {
     Eye(u8),
     /// A body raises (`true`) or lowers its guard, not yet checked.
     Guard(BodyId, bool),
+    /// A body raises its guard by a fresh press of its key (stage 3B-3),
+    /// not yet checked.
+    GuardPress(BodyId),
 }
 
-/// `guard <body> <0|1>`: the body a `BodyId` (whether it may guard is
-/// `guard::set`'s to say), then 1 to raise or 0 to lower.
+/// `guard <body> <0|1|2>`: the body a `BodyId` (whether it may guard is
+/// `guard::set`'s to say), then 1 to raise, 0 to lower, or 2 to raise by
+/// a fresh press (`guard::press`).
 fn parse_guard(words: &[&str]) -> Result<ClientMsg, String> {
-    const USAGE: &str = "a guard line is `guard <body> <0|1>`";
+    const USAGE: &str = "a guard line is `guard <body> <0|1|2>`";
     let ["guard", body, up] = words else {
         return Err(USAGE.into());
     };
     let body: BodyId = body.parse().map_err(|_| USAGE.to_string())?;
-    let up = match *up {
-        "1" => true,
-        "0" => false,
-        _ => return Err(USAGE.into()),
-    };
-    Ok(ClientMsg::Guard(body, up))
+    match *up {
+        "1" => Ok(ClientMsg::Guard(body, true)),
+        "0" => Ok(ClientMsg::Guard(body, false)),
+        "2" => Ok(ClientMsg::GuardPress(body)),
+        _ => Err(USAGE.into()),
+    }
 }
 
 /// `swap [<body>] rack <place>` or `swap [<body>] floor <item body id>`:
@@ -987,6 +997,7 @@ mod tests {
             left_pm: 640,
             dir: [0, -6, 1000],
             guard: None,
+            parry: None,
         };
         assert_eq!(clash(&c), "clash\n1 2 T 412 640 0 -6 1000");
         let c = Clash {
@@ -1019,6 +1030,7 @@ mod tests {
                 push_mm: 22,
                 open_ms: 0,
             }),
+            parry: None,
         };
         assert_eq!(clash(&c), "clash\n2 1 S 412 0 0 -6 1000 g 22 0");
         let c = Clash {
@@ -1031,6 +1043,41 @@ mod tests {
             ..c
         };
         assert_eq!(clash(&c), "clash\n2 1 T 412 310 0 -6 1000 g 250 500");
+    }
+
+    /// A parried blow: the guard's tail with nothing in it, then ` p
+    /// <back_mm> <open_ms>`.
+    #[test]
+    fn writes_a_clash_frame_with_a_parry() {
+        use crate::clash::{GuardHit, Outcome, ParryHit};
+        let c = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: Outcome::Stopped,
+            at_pm: 400,
+            left_pm: 0,
+            dir: [-835, -533, -136],
+            guard: Some(GuardHit {
+                push_mm: 0,
+                open_ms: 0,
+            }),
+            parry: Some(ParryHit {
+                back_mm: 700,
+                open_ms: 963,
+            }),
+        };
+        assert_eq!(
+            clash(&c),
+            "clash\n1 2 S 400 0 -835 -533 -136 g 0 0 p 700 963"
+        );
+    }
+
+    #[test]
+    fn parses_a_pressed_guard_line() {
+        assert_eq!(parse("guard 1 2").unwrap(), ClientMsg::GuardPress(1));
+        assert_eq!(parse(" guard  2  2 ").unwrap(), ClientMsg::GuardPress(2));
+        // any id parses: whether it may guard is `guard::press`'s to say
+        assert_eq!(parse("guard 9 2").unwrap(), ClientMsg::GuardPress(9));
     }
 
     #[test]
@@ -1047,7 +1094,7 @@ mod tests {
         for bad in [
             "guard",
             "guard 1",
-            "guard 1 2",
+            "guard 1 3",
             "guard 1 yes",
             "guard x 1",
             "guard -1 1",
@@ -1057,7 +1104,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse(bad),
-                Err("a guard line is `guard <body> <0|1>`".to_string()),
+                Err("a guard line is `guard <body> <0|1|2>`".to_string()),
                 "{bad:?}"
             );
         }

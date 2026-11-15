@@ -907,7 +907,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 93);
+    assert_eq!(s.tuning.len() - 1, 102);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1398,6 +1398,8 @@ fn a_new_connection_lowers_every_guard() {
         load: 400_000,
         load_at_ms: wall_ms(),
         open_until_ms: 0,
+        down_ms: 0,
+        fresh: false,
     };
     db.write(|tx| {
         tx.guards.upsert(1, up)?;
@@ -1430,15 +1432,141 @@ fn a_refused_guard_is_labelled() {
                 load: 0,
                 load_at_ms: 0,
                 open_until_ms: wall_ms() + 60_000,
+                down_ms: 0,
+                fresh: false,
             },
         )
     })
     .unwrap();
     for (line, why) in [
         ("guard 9 1", "only body 1 or 2 guards, not 9"),
-        ("guard 1", "a guard line is `guard <body> <0|1>`"),
-        ("guard 1 up", "a guard line is `guard <body> <0|1>`"),
+        ("guard 1", "a guard line is `guard <body> <0|1|2>`"),
+        ("guard 1 up", "a guard line is `guard <body> <0|1|2>`"),
         ("guard 2 1", "body 2 is opened"),
+    ] {
+        a.send(line);
+        assert_eq!(a.text(), format!("error\nguard: {why}"), "{line}");
+    }
+    assert!(a.quiet());
+}
+
+/// The clone's guard raised by a fresh press (`guard 2 2`, answered by
+/// nothing) and the player's light sent at once: it meets the sword
+/// inside the window (the light's path covers 200 ms and meets the sword
+/// about 0.41 of the way), so it is parried: the `clash` frame ends with an
+/// empty guard tail and ` p 700 <open>`, `struck` follows with nothing
+/// removed, and the player's next strike is refused (`clashed` while its
+/// stopped light recovers, then `opened`).
+#[test]
+fn a_pressed_guard_then_a_blow_reports_the_parry() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("guard 2 2");
+    a.send(&light_into_the_sword());
+    let mut texts = Vec::new();
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            texts.push(t.clone());
+        }
+        texts.iter().any(|t| t.starts_with("struck\n"))
+    });
+    let clash = texts
+        .iter()
+        .find(|t| t.starts_with("clash\n"))
+        .expect("a clash frame");
+    let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
+    assert_eq!(fields.len(), 14, "{fields:?}");
+    assert_eq!(&fields[..3], ["1", "2", "S"], "{fields:?}");
+    assert_eq!(fields[4], "0", "{fields:?}");
+    assert_eq!(&fields[8..12], ["g", "0", "0", "p"], "{fields:?}");
+    assert_eq!(fields[12], "700", "{fields:?}");
+    // the broadsword's one-handed opening: its guard weight 1070 × 0.9
+    assert_eq!(fields[13], "963", "{fields:?}");
+    let struck = texts.iter().find(|t| t.starts_with("struck\n")).unwrap();
+    let words: Vec<&str> = struck["struck\n".len()..].split(' ').collect();
+    assert_eq!(words[1], "0", "nothing removed: {struck:?}");
+    let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
+    assert!(g.since_ms > 0 && !g.fresh, "{g:?}");
+    let p = db.read(|r| r.guards.get(&1)).unwrap().unwrap();
+    assert!(p.open_until_ms > wall_ms(), "{p:?}");
+    a.send(&light_into_the_sword());
+    let mut refused = String::new();
+    frames_until(&mut a, |f| match f {
+        Frame::Text(t) if t.starts_with("error\n") => {
+            refused = t.clone();
+            true
+        }
+        _ => false,
+    });
+    assert!(
+        refused == "error\nstrike: clashed" || refused == "error\nstrike: opened",
+        "{refused:?}"
+    );
+}
+
+/// A plain raise (`guard 2 1`) and the same blow at once: no parry tail,
+/// the frame as 3B-2 sends it (eleven words, the guard's tail with its
+/// push).
+#[test]
+fn a_plain_guard_then_a_blow_is_3b2s_frame() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("guard 2 1");
+    a.send(&light_into_the_sword());
+    let mut texts = Vec::new();
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            texts.push(t.clone());
+        }
+        texts.iter().any(|t| t.starts_with("struck\n"))
+    });
+    let clash = texts
+        .iter()
+        .find(|t| t.starts_with("clash\n"))
+        .expect("a clash frame");
+    let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
+    assert_eq!(fields.len(), 11, "{fields:?}");
+    assert_eq!(fields[8], "g", "{fields:?}");
+    assert!(!clash.contains(" p "), "{clash:?}");
+    let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
+    assert!(!g.fresh, "{g:?}");
+    assert!(db.read(|r| r.guards.get(&1)).unwrap().is_none());
+}
+
+/// A pressed guard's refusal is labelled as a raise's is; a press that is
+/// allowed answers nothing.
+#[test]
+fn a_refused_pressed_guard_is_labelled() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("guard 1 2");
+    a.send("guard 1 2");
+    a.send("guard 1 0");
+    assert!(a.quiet());
+    db.write(|tx| {
+        tx.guards.upsert(
+            2,
+            schema::Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: 0,
+                open_until_ms: wall_ms() + 60_000,
+                down_ms: 0,
+                fresh: false,
+            },
+        )
+    })
+    .unwrap();
+    for (line, why) in [
+        ("guard 9 2", "only body 1 or 2 guards, not 9"),
+        ("guard 2 2", "body 2 is opened"),
+        ("guard 1 3", "a guard line is `guard <body> <0|1|2>`"),
     ] {
         a.send(line);
         assert_eq!(a.text(), format!("error\nguard: {why}"), "{line}");

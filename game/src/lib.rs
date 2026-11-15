@@ -10,6 +10,7 @@ pub mod clash;
 pub mod guard;
 pub mod page;
 pub mod paint;
+pub mod parry;
 pub mod pose;
 pub mod rack;
 pub mod rate;

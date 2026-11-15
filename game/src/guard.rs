@@ -13,13 +13,19 @@
 //! ([`crate::clash::brings`]). What it takes off the blow loads it
 //! ([`take`]); past what it holds it is knocked open.
 //!
+//! A raise by a fresh press ([`press`], stage 3B-3) is `fresh` when the
+//! guard had rested down ([`crate::parry::rested`]); a fresh guard met
+//! inside the window parries ([`crate::parry`]).
+//!
 //! The pure parts are integers in thousandths (momentum) and server
-//! milliseconds; [`set`] and [`lower_all`] are one transaction each.
+//! milliseconds; [`set`], [`press`] and [`lower_all`] are one transaction
+//! each.
 
 use fold3::schema::Db;
 
 use crate::caps;
 use crate::clash::GuardHit;
+use crate::parry;
 use crate::schema::{Arena, ArenaRead, Attack, BodyId, Guard, Weapon};
 use crate::tuning;
 
@@ -115,8 +121,8 @@ pub fn drained(load: i64, load_at_ms: u64, at_ms: u64, k: &Knobs) -> i64 {
 /// brought); `holds` is the guard's weight with its hands. The load,
 /// drained to `at_ms`, grows by `taken`. Past `holds` × `hold_pm` the
 /// guard is knocked open: open until `at_ms` + `open_ms`, its load back to
-/// 0, and down. The blocker is pushed `push_mm` × `taken` ÷ `holds`, at
-/// most `push_mm`.
+/// 0, down (`down_ms` the meeting) and no longer fresh. The blocker is
+/// pushed `push_mm` × `taken` ÷ `holds`, at most `push_mm`.
 pub fn take(row: &Guard, taken: i64, holds: i64, at_ms: u64, k: &Knobs) -> (Guard, GuardHit) {
     let taken = taken.max(0);
     let load = drained(row.load, row.load_at_ms, at_ms, k).saturating_add(taken);
@@ -137,6 +143,8 @@ pub fn take(row: &Guard, taken: i64, holds: i64, at_ms: u64, k: &Knobs) -> (Guar
                 load: 0,
                 load_at_ms: at_ms,
                 open_until_ms: at_ms.saturating_add(open),
+                down_ms: at_ms,
+                fresh: false,
             },
             open_ms / 1000,
         )
@@ -180,10 +188,32 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// or 2 guards, not N`), does not exist or is loose; raising while dead or
 /// unconscious (`body N is dead` / `is unconscious`), while knocked open
 /// (`body N is opened`), or with a live `clashes` row (`body N is
-/// recovering`). Raising a raised guard keeps its `since_ms`; lowering
-/// sets it to 0 and keeps the load (lowering a guard with no row writes
-/// none).
+/// recovering`). Raising a raised guard changes nothing; raising one that
+/// is down stamps `since_ms` and is never fresh. Lowering a raised guard
+/// sets `since_ms` to 0, `down_ms` to `now_ms` and clears `fresh`, keeping
+/// the load (lowering a guard that is down, or has no row, writes nothing).
 pub fn set(db: &Db<Arena>, body: BodyId, up: bool, now_ms: u64) -> Result<(), String> {
+    change(db, body, up, false, now_ms)
+}
+
+/// Raise `body`'s guard at `now_ms` by a fresh press of its key (the guard
+/// line `guard <body> 2`), in one transaction: [`set`] raising, with the
+/// same refusals, except that a guard it raises from down (or that had no
+/// row) is `fresh` when it has rested (`parry::rested`). A guard already
+/// raised is left as it is (a second press does not refresh it).
+pub fn press(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+    change(db, body, true, true, now_ms)
+}
+
+/// [`set`] and [`press`]: `pressed` marks a raise from down fresh when it
+/// has rested.
+fn change(
+    db: &Db<Arena>,
+    body: BodyId,
+    up: bool,
+    pressed: bool,
+    now_ms: u64,
+) -> Result<(), String> {
     if body != crate::bodies::PLAYER && body != crate::bodies::CLONE {
         return Err(format!("only body 1 or 2 guards, not {body}"));
     }
@@ -200,7 +230,15 @@ pub fn set(db: &Db<Arena>, body: BodyId, up: bool, now_ms: u64) -> Result<(), St
             if let Some(g) = row
                 && g.since_ms != 0
             {
-                tx.guards.upsert(body, Guard { since_ms: 0, ..g })?;
+                tx.guards.upsert(
+                    body,
+                    Guard {
+                        since_ms: 0,
+                        down_ms: now_ms,
+                        fresh: false,
+                        ..g
+                    },
+                )?;
             }
             return Ok(());
         }
@@ -217,12 +255,16 @@ pub fn set(db: &Db<Arena>, body: BodyId, up: bool, now_ms: u64) -> Result<(), St
         if r.clashes.get(&body)?.is_some_and(|until| now_ms < until) {
             return refuse(format!("body {body} is recovering"));
         }
+        let fresh = |down_ms: u64| -> fold3::Result<bool> {
+            Ok(pressed && parry::rested(down_ms, now_ms, &parry::Knobs::read(&r)?))
+        };
         match row {
             Some(g) if g.since_ms != 0 => Ok(()),
             Some(g) => tx.guards.upsert(
                 body,
                 Guard {
                     since_ms: now_ms.max(1),
+                    fresh: fresh(g.down_ms)?,
                     ..g
                 },
             ),
@@ -233,6 +275,8 @@ pub fn set(db: &Db<Arena>, body: BodyId, up: bool, now_ms: u64) -> Result<(), St
                     load: 0,
                     load_at_ms: now_ms,
                     open_until_ms: 0,
+                    down_ms: 0,
+                    fresh: fresh(0)?,
                 },
             ),
         }
@@ -243,8 +287,10 @@ pub fn set(db: &Db<Arena>, body: BodyId, up: bool, now_ms: u64) -> Result<(), St
     })
 }
 
-/// Lower every guard (every row's `since_ms` to 0, loads kept), in one
-/// transaction: a browser that has just connected holds none.
+/// Lower every guard (every row's `since_ms` to 0 and `fresh` cleared,
+/// loads and `down_ms` kept: it has no clock, so the first press after a
+/// reconnect may parry), in one transaction: a browser that has just
+/// connected holds none.
 pub fn lower_all(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let raised: Vec<(BodyId, Guard)> = tx
@@ -254,7 +300,14 @@ pub fn lower_all(db: &Db<Arena>) -> fold3::Result<()> {
             .filter(|row| row.as_ref().map_or(true, |(_, g)| g.since_ms != 0))
             .collect::<fold3::Result<_>>()?;
         for (body, g) in raised {
-            tx.guards.upsert(body, Guard { since_ms: 0, ..g })?;
+            tx.guards.upsert(
+                body,
+                Guard {
+                    since_ms: 0,
+                    fresh: false,
+                    ..g
+                },
+            )?;
         }
         Ok(())
     })
@@ -311,6 +364,8 @@ mod tests {
             load: 0,
             load_at_ms: since_ms,
             open_until_ms: 0,
+            down_ms: 0,
+            fresh: false,
         }
     }
 
@@ -401,6 +456,8 @@ mod tests {
                 load: 500_000,
                 load_at_ms: T0 + 200,
                 open_until_ms: 0,
+                down_ms: 0,
+                fresh: false,
             }
         );
         assert_eq!(hit.open_ms, 0);
@@ -423,6 +480,8 @@ mod tests {
                 load: 0,
                 load_at_ms: T0 + 1200,
                 open_until_ms: T0 + 1700,
+                down_ms: T0 + 1200,
+                fresh: false,
             }
         );
         assert_eq!(hit.open_ms, 500);
@@ -488,6 +547,7 @@ mod tests {
             row(&db, PLAYER),
             Some(Guard {
                 since_ms: 0,
+                down_ms: T0 + 100,
                 ..loaded
             })
         );
@@ -497,6 +557,7 @@ mod tests {
             row(&db, PLAYER),
             Some(Guard {
                 since_ms: T0 + 400,
+                down_ms: T0 + 100,
                 ..loaded
             })
         );
@@ -506,6 +567,7 @@ mod tests {
             row(&db, PLAYER),
             Some(Guard {
                 since_ms: 0,
+                down_ms: T0 + 100,
                 ..loaded
             })
         );
@@ -519,6 +581,8 @@ mod tests {
             load: 0,
             load_at_ms: T0,
             open_until_ms: T0 + 500,
+            down_ms: T0,
+            fresh: false,
         };
         db.write(|tx| tx.guards.upsert(CLONE, opened)).unwrap();
         assert_eq!(
@@ -600,5 +664,249 @@ mod tests {
             Err("only body 1 or 2 guards, not 1000".to_string())
         );
         db.read(|r| assert_eq!(r.guards.len().unwrap(), 0));
+    }
+
+    // --- the press (stage 3B-3) ---
+
+    /// A raised guard whose press was rested: `up`, fresh.
+    fn pressed(since_ms: u64, down_ms: u64) -> Guard {
+        Guard {
+            down_ms,
+            fresh: true,
+            ..up(since_ms)
+        }
+    }
+
+    #[test]
+    fn a_press_raises_fresh_when_rested() {
+        // never raised: rested
+        let db = arena();
+        press(&db, CLONE, T0).unwrap();
+        assert_eq!(row(&db, CLONE), Some(pressed(T0, 0)));
+        // down for the rest: fresh, the load and its time kept
+        let db = arena();
+        let loaded = Guard {
+            load: 300_000,
+            load_at_ms: T0 - 900,
+            ..up(T0 - 1000)
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, loaded)).unwrap();
+        set(&db, PLAYER, false, T0).unwrap();
+        press(&db, PLAYER, T0 + 300).unwrap();
+        assert_eq!(
+            row(&db, PLAYER),
+            Some(Guard {
+                since_ms: T0 + 300,
+                down_ms: T0,
+                fresh: true,
+                ..loaded
+            })
+        );
+    }
+
+    #[test]
+    fn a_plain_raise_is_never_fresh() {
+        let db = arena();
+        set(&db, CLONE, true, T0).unwrap();
+        assert_eq!(row(&db, CLONE), Some(up(T0)));
+        set(&db, CLONE, false, T0 + 100).unwrap();
+        set(&db, CLONE, true, T0 + 5000).unwrap();
+        assert_eq!(
+            row(&db, CLONE),
+            Some(Guard {
+                since_ms: T0 + 5000,
+                down_ms: T0 + 100,
+                ..up(T0)
+            })
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_raised_guard_changes_nothing() {
+        // raised plainly: a press does not make it fresh
+        let db = arena();
+        set(&db, CLONE, true, T0).unwrap();
+        press(&db, CLONE, T0 + 500).unwrap();
+        assert_eq!(row(&db, CLONE), Some(up(T0)));
+        // raised by a press: a second press does not refresh it
+        let db = arena();
+        press(&db, CLONE, T0).unwrap();
+        press(&db, CLONE, T0 + 500).unwrap();
+        assert_eq!(row(&db, CLONE), Some(pressed(T0, 0)));
+        // nor does a plain raise clear it
+        set(&db, CLONE, true, T0 + 600).unwrap();
+        assert_eq!(row(&db, CLONE), Some(pressed(T0, 0)));
+    }
+
+    #[test]
+    fn a_re_press_inside_the_rest_is_only_a_block() {
+        let lowered = || {
+            let db = arena();
+            press(&db, PLAYER, T0 - 1000).unwrap();
+            set(&db, PLAYER, false, T0).unwrap();
+            db
+        };
+        let db = lowered();
+        press(&db, PLAYER, T0 + 299).unwrap();
+        assert_eq!(
+            row(&db, PLAYER),
+            Some(Guard {
+                since_ms: T0 + 299,
+                down_ms: T0,
+                ..up(T0 - 1000)
+            })
+        );
+        let db = lowered();
+        press(&db, PLAYER, T0 + 300).unwrap();
+        assert_eq!(
+            row(&db, PLAYER),
+            Some(Guard {
+                since_ms: T0 + 300,
+                ..pressed(T0 - 1000, T0)
+            })
+        );
+    }
+
+    #[test]
+    fn tapping_never_parries() {
+        let db = arena();
+        let mut fresh = Vec::new();
+        let mut t = T0;
+        while t < T0 + 3000 {
+            press(&db, PLAYER, t).unwrap();
+            let g = row(&db, PLAYER).unwrap();
+            assert_eq!(g.since_ms, t);
+            fresh.push(g.fresh);
+            set(&db, PLAYER, false, t + 100).unwrap();
+            t += 200;
+        }
+        assert_eq!(fresh.len(), 15);
+        assert!(fresh[0]);
+        assert!(fresh[1..].iter().all(|f| !f), "{fresh:?}");
+    }
+
+    #[test]
+    fn lowering_stamps_down_and_clears_fresh() {
+        let db = arena();
+        press(&db, CLONE, T0).unwrap();
+        set(&db, CLONE, false, T0 + 40).unwrap();
+        assert_eq!(
+            row(&db, CLONE),
+            Some(Guard {
+                since_ms: 0,
+                down_ms: T0 + 40,
+                ..up(T0)
+            })
+        );
+        // lowering it again (already down) writes nothing
+        set(&db, CLONE, false, T0 + 900).unwrap();
+        assert_eq!(row(&db, CLONE).unwrap().down_ms, T0 + 40);
+        // a new connection clears `fresh` and leaves `down_ms`
+        let db = arena();
+        let raised = Guard {
+            down_ms: T0 - 2000,
+            ..pressed(T0, T0 - 2000)
+        };
+        db.write(|tx| tx.guards.upsert(CLONE, raised)).unwrap();
+        lower_all(&db).unwrap();
+        assert_eq!(
+            row(&db, CLONE),
+            Some(Guard {
+                since_ms: 0,
+                fresh: false,
+                ..raised
+            })
+        );
+    }
+
+    #[test]
+    fn a_press_is_refused_as_a_raise_is() {
+        let refusals = |prepare: &dyn Fn(&Db<Arena>), body: BodyId, at: u64| {
+            let db = arena();
+            prepare(&db);
+            let before = row(&db, body);
+            let a = set(&db, body, true, at);
+            let b = press(&db, body, at);
+            assert_eq!(row(&db, body), before);
+            assert!(a.is_err(), "{a:?}");
+            assert_eq!(a, b);
+            a.unwrap_err()
+        };
+        // opened
+        let opened = |db: &Db<Arena>| {
+            db.write(|tx| {
+                tx.guards.upsert(
+                    CLONE,
+                    Guard {
+                        since_ms: 0,
+                        open_until_ms: T0 + 500,
+                        ..up(T0)
+                    },
+                )
+            })
+            .unwrap()
+        };
+        assert_eq!(refusals(&opened, CLONE, T0 + 499), "body 2 is opened");
+        // dead, unconscious
+        let dead = |db: &Db<Arena>| crush_clone_brain(db, 1000);
+        assert_eq!(refusals(&dead, CLONE, T0), "body 2 is dead");
+        let out = |db: &Db<Arena>| crush_clone_brain(db, 600);
+        assert_eq!(refusals(&out, CLONE, T0), "body 2 is unconscious");
+        // recovering
+        let clashed = |db: &Db<Arena>| db.write(|tx| tx.clashes.upsert(PLAYER, T0 + 300)).unwrap();
+        assert_eq!(refusals(&clashed, PLAYER, T0), "body 1 is recovering");
+        // body 9
+        assert_eq!(
+            refusals(&|_: &Db<Arena>| {}, 9, T0),
+            "only body 1 or 2 guards, not 9"
+        );
+        // loose: a `pieces` row under the body's id, written directly
+        let loose = |db: &Db<Arena>| {
+            db.write(|tx| {
+                tx.pieces.upsert(
+                    CLONE,
+                    schema::PieceRow {
+                        kind: schema::Kind::Piece,
+                        origin: CLONE,
+                        born_ms: 0,
+                        item: String::new(),
+                        frozen: vec![],
+                        vel: [0; 6],
+                        at: [0, 0, 0, 0, 0, 0, 10000],
+                        rested: true,
+                    },
+                )
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            refusals(&loose, CLONE, T0),
+            "body 2 is loose and cannot guard"
+        );
+    }
+
+    #[test]
+    fn a_knocked_open_guard_is_stamped_down() {
+        let loaded = Guard {
+            load: 1_900_000,
+            ..pressed(T0, 0)
+        };
+        let (after, hit) = take(&loaded, 500_000, 995_000, T0 + 120, &K);
+        assert_eq!(hit.open_ms, 500);
+        assert_eq!(
+            after,
+            Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: T0 + 120,
+                open_until_ms: T0 + 620,
+                down_ms: T0 + 120,
+                fresh: false,
+            }
+        );
+        // a blow it holds keeps both
+        let (held, hit) = take(&pressed(T0, T0 - 400), 100_000, 995_000, T0 + 120, &K);
+        assert_eq!(hit.open_ms, 0);
+        assert_eq!((held.down_ms, held.fresh), (T0 - 400, true));
     }
 }

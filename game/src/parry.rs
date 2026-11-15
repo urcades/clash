@@ -1,0 +1,342 @@
+//! The parry (stage 3B-3): a guard raised by a fresh press of its key very
+//! close to the moment a blow physically meets it stops the blow outright
+//! and opens the attacker up (`strike::apply`).
+//!
+//! Only a pressed raise can parry: the guard line `guard <body> 2`
+//! ([`crate::guard::press`]) marks the raise `fresh` when the guard had been
+//! down for `rest_ms` ([`rested`]); a raise by `guard <body> 1` never is.
+//! A fresh raise met by a blow at most `window_ms` after it went up is
+//! [`timed`]; the blow is stopped (the clash sum is not consulted), the
+//! guard takes no load and no push and stays up, no longer fresh. The
+//! attacker is opened ([`opened`]) for a time its weapon and grip give
+//! ([`open_ms`]), and a blow on any opened body starts with its momentum ×
+//! `force_pm` (`strike::Knobs::force_pm`).
+//!
+//! The pure parts are integers: server milliseconds, thousandths.
+
+use crate::schema::{ArenaRead, Guard};
+use crate::tuning;
+
+/// The `parry.*` tuning values the server reads, as stored (`parry.back_ms`
+/// is the browser's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Knobs {
+    /// How long after a fresh raise a meeting is still a parry,
+    /// thousandths of a ms.
+    pub window_ms: i64,
+    /// How long a guard must have been down for a press to raise it fresh,
+    /// thousandths of a ms.
+    pub rest_ms: i64,
+    /// How long a parried attacker is opened per whole unit of its
+    /// weapon's guard weight, thousandths of a ms.
+    pub open_pm: i64,
+    /// What that opening is multiplied by in two hands, thousandths.
+    pub open_two_hands_pm: i64,
+    /// The shortest opening, thousandths of a ms.
+    pub open_min_ms: i64,
+    /// The longest opening, thousandths of a ms.
+    pub open_max_ms: i64,
+    /// What a strike's starting momentum is multiplied by when any of its
+    /// posed targets is opened, thousandths.
+    pub force_pm: i64,
+    /// How far a parried attacker is knocked back, mm (the browser moves
+    /// it).
+    pub back_mm: i64,
+}
+
+impl Knobs {
+    /// The values as committed in `r`.
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
+        let get = |key: &str| tuning::value_in(r, key);
+        Ok(Knobs {
+            window_ms: get("parry.window_ms")?,
+            rest_ms: get("parry.rest_ms")?,
+            open_pm: get("parry.open_pm")?,
+            open_two_hands_pm: get("parry.open_two_hands_pm")?,
+            open_min_ms: get("parry.open_min_ms")?,
+            open_max_ms: get("parry.open_max_ms")?,
+            force_pm: get("parry.force_pm")?,
+            back_mm: get("parry.back_mm")?,
+        })
+    }
+}
+
+/// Whole milliseconds from a knob stored in thousandths of a ms (never
+/// below 0).
+fn whole_ms(thousandths: i64) -> u64 {
+    u64::try_from(thousandths.max(0) / 1000).unwrap_or(0)
+}
+
+/// Has a guard that went down at `down_ms` rested by `now_ms`: it never
+/// went down (`down_ms` 0), or it has been down for `rest_ms`.
+pub fn rested(down_ms: u64, now_ms: u64, k: &Knobs) -> bool {
+    down_ms == 0 || now_ms.saturating_sub(down_ms) >= whole_ms(k.rest_ms)
+}
+
+/// Is the guard `row`, met by a blow at `met_at_ms`, a parry's: `fresh`,
+/// raised, raised no later than the meeting and no more than `window_ms`
+/// before it.
+pub fn timed(row: &Guard, met_at_ms: u64, k: &Knobs) -> bool {
+    row.fresh
+        && row.since_ms != 0
+        && row.since_ms <= met_at_ms
+        && met_at_ms - row.since_ms <= whole_ms(k.window_ms)
+}
+
+/// How long a parried attacker is opened, whole ms: its weapon's guard
+/// `weight` (thousandths of momentum, `guard::weight`) × `open_pm`, ×
+/// `open_two_hands_pm` in two hands, held between `open_min_ms` and
+/// `open_max_ms` (a minimum above the maximum gives the maximum).
+pub fn open_ms(weight: i64, hands: u8, k: &Knobs) -> i64 {
+    let hands_pm = if hands >= 2 {
+        i128::from(k.open_two_hands_pm.max(0))
+    } else {
+        1000
+    };
+    let raw = i128::from(weight.max(0)) * i128::from(k.open_pm.max(0)) * hands_pm / 1_000_000_000;
+    let min = i128::from(k.open_min_ms.max(0) / 1000);
+    let max = i128::from(k.open_max_ms.max(0) / 1000);
+    raw.max(min).min(max) as i64
+}
+
+/// The parried attacker's `guards` row: opened until the later of what it
+/// was and `until_ms`, down (`since_ms` 0), not fresh, its load, its
+/// `down_ms` and the rest kept. With no row, a new one: down, no load.
+pub fn opened(row: Option<Guard>, until_ms: u64) -> Guard {
+    match row {
+        Some(g) => Guard {
+            since_ms: 0,
+            open_until_ms: g.open_until_ms.max(until_ms),
+            fresh: false,
+            ..g
+        },
+        None => Guard {
+            since_ms: 0,
+            load: 0,
+            load_at_ms: 0,
+            open_until_ms: until_ms,
+            down_ms: 0,
+            fresh: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies;
+    use crate::schema::{self, Arena};
+    use fold3::schema::Db;
+
+    const T0: u64 = 1_000_000;
+
+    const SEEDED: Knobs = Knobs {
+        window_ms: 150_000,
+        rest_ms: 300_000,
+        open_pm: 900,
+        open_two_hands_pm: 700,
+        open_min_ms: 600_000,
+        open_max_ms: 1_200_000,
+        force_pm: 1500,
+        back_mm: 700,
+    };
+
+    fn arena() -> Db<Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db
+    }
+
+    fn fresh(since_ms: u64) -> Guard {
+        Guard {
+            since_ms,
+            load: 0,
+            load_at_ms: since_ms,
+            open_until_ms: 0,
+            down_ms: 0,
+            fresh: true,
+        }
+    }
+
+    #[test]
+    fn the_knobs_are_the_seeded_ones() {
+        assert_eq!(arena().read(Knobs::read).unwrap(), SEEDED);
+    }
+
+    #[test]
+    fn a_guard_never_lowered_is_rested() {
+        assert!(rested(0, T0, &SEEDED));
+        assert!(rested(0, 0, &SEEDED));
+    }
+
+    #[test]
+    fn a_guard_down_for_the_rest_is_rested_and_one_ms_less_is_not() {
+        assert!(rested(T0, T0 + 300, &SEEDED));
+        assert!(rested(T0, T0 + 5000, &SEEDED));
+        assert!(!rested(T0, T0 + 299, &SEEDED));
+        assert!(!rested(T0, T0, &SEEDED));
+        // a clock read before the guard went down: not rested
+        assert!(!rested(T0, T0 - 10, &SEEDED));
+    }
+
+    #[test]
+    fn a_fresh_raise_inside_the_window_is_timed() {
+        let g = fresh(T0);
+        assert!(timed(&g, T0, &SEEDED));
+        assert!(timed(&g, T0 + 150, &SEEDED));
+        assert!(!timed(&g, T0 + 151, &SEEDED));
+        // raised after the meeting: not timed
+        assert!(!timed(&g, T0 - 1, &SEEDED));
+    }
+
+    #[test]
+    fn a_raise_that_is_not_fresh_is_never_timed() {
+        let g = Guard {
+            fresh: false,
+            ..fresh(T0)
+        };
+        for at in [T0, T0 + 1, T0 + 150] {
+            assert!(!timed(&g, at, &SEEDED), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_lowered_guard_is_never_timed() {
+        let g = Guard {
+            since_ms: 0,
+            ..fresh(T0)
+        };
+        for at in [0, 1, T0, T0 + 150] {
+            assert!(!timed(&g, at, &SEEDED), "{at}");
+        }
+    }
+
+    /// Every weapon in each grip it has, from the seeded arena: its guard
+    /// weight (`guard::weight` of its default-grip heavy row and its grip's
+    /// shape row) turned into an opening.
+    #[test]
+    fn opened_length_follows_the_weapon_and_the_grip() {
+        let db = arena();
+        let figures: Vec<(String, u8, i64)> = db
+            .read(|r| -> fold3::Result<_> {
+                let gk = crate::guard::Knobs::read(r)?;
+                let k = Knobs::read(r)?;
+                let mut out = Vec::new();
+                for row in r.weapons.iter() {
+                    let (name, base) = row?;
+                    if name.ends_with("-1h") || name.ends_with("-2h") {
+                        continue;
+                    }
+                    let heavy = r
+                        .attacks
+                        .get(&(name.clone(), "heavy".to_string()))?
+                        .expect("a heavy row");
+                    // worn (the gloves) and the bare fist strike in one
+                    // hand, as `strike::apply` counts them
+                    let worn = crate::rack::is_worn(&base);
+                    let default = if worn {
+                        1
+                    } else {
+                        bodies::default_grip(Some(&base))
+                    };
+                    for grip in [1u8, 2] {
+                        let has = grip == default
+                            || (!worn
+                                && r.attacks
+                                    .get(&(name.clone(), format!("light-{grip}h")))?
+                                    .is_some());
+                        if !has {
+                            continue;
+                        }
+                        let shape = crate::arms::grip_shape(&name, grip, default);
+                        let shape = r.weapons.get(&shape)?.unwrap_or_else(|| base.clone());
+                        let weight = crate::guard::weight(&heavy, &shape, &gk);
+                        out.push((name.clone(), grip, open_ms(weight, grip, &k)));
+                    }
+                }
+                Ok(out)
+            })
+            .unwrap();
+        for (name, grip, ms) in &figures {
+            println!("{name} in {grip} hand(s): opened {ms} ms");
+        }
+        let get = |name: &str, grip: u8| {
+            figures
+                .iter()
+                .find(|(n, g, _)| n == name && *g == grip)
+                .map(|(_, _, ms)| *ms)
+        };
+        for (_, _, ms) in &figures {
+            assert!((600..=1200).contains(ms), "{figures:?}");
+        }
+        let mut both = 0;
+        for (name, _, _) in &figures {
+            if let (Some(one), Some(two)) = (get(name, 1), get(name, 2)) {
+                assert!(two < one, "{name}: {figures:?}");
+                both += 1;
+            }
+        }
+        assert!(both >= 4, "{figures:?}");
+        let one = |n| get(n, 1).unwrap();
+        assert!(one("dagger") <= one("broadsword"), "{figures:?}");
+        assert!(one("broadsword") <= one("mace"), "{figures:?}");
+        assert!(one("mace") <= one("morning-star"), "{figures:?}");
+        // the plan's start figure for the sword in one hand: its weight
+        // 1 070 000 × 900 = 963 ms
+        assert_eq!(one("broadsword"), 963);
+    }
+
+    #[test]
+    fn open_ms_is_held_between_the_knobs() {
+        assert_eq!(open_ms(0, 1, &SEEDED), 600);
+        assert_eq!(open_ms(10_000_000, 1, &SEEDED), 1200);
+        assert_eq!(open_ms(1_070_000, 2, &SEEDED), 674);
+        // a minimum above the maximum gives the maximum
+        let odd = Knobs {
+            open_min_ms: 2_000_000,
+            open_max_ms: 1_000_000,
+            ..SEEDED
+        };
+        assert_eq!(open_ms(0, 1, &odd), 1000);
+        assert_eq!(open_ms(10_000_000, 1, &odd), 1000);
+    }
+
+    #[test]
+    fn opening_an_opened_row_keeps_the_later_end_and_the_load() {
+        let row = Guard {
+            since_ms: T0,
+            load: 400_000,
+            load_at_ms: T0 + 5,
+            open_until_ms: T0 + 2000,
+            down_ms: T0 - 700,
+            fresh: true,
+        };
+        let later = opened(Some(row), T0 + 2500);
+        assert_eq!(
+            later,
+            Guard {
+                since_ms: 0,
+                open_until_ms: T0 + 2500,
+                fresh: false,
+                ..row
+            }
+        );
+        // an earlier end never shortens it
+        let kept = opened(Some(row), T0 + 1000);
+        assert_eq!(kept.open_until_ms, T0 + 2000);
+        assert_eq!((kept.load, kept.load_at_ms), (400_000, T0 + 5));
+        // no row: a new one, down, with no load
+        assert_eq!(
+            opened(None, T0 + 963),
+            Guard {
+                since_ms: 0,
+                load: 0,
+                load_at_ms: 0,
+                open_until_ms: T0 + 963,
+                down_ms: 0,
+                fresh: false,
+            }
+        );
+    }
+}

@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 38);
+        assert_eq!(FORMAT_VERSION, 39);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

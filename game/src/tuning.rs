@@ -174,6 +174,24 @@ pub const KNOBS: &[Knob] = &[
     knob("guard.drain_per_s", 100000, 0, 10000000),
     knob("guard.open_ms", 1050000, 0, 5000000),
     knob("guard.push_mm", 170, 0, 1000),
+    // the parry (stage 3B-3): how long after a fresh press's raise a
+    // meeting still parries, and how long a guard must have been down for
+    // a press to be fresh (thousandths of a ms); how long a parried
+    // attacker is opened per whole unit of its weapon's guard weight
+    // (thousandths of a ms), what two hands multiply that by (thousandths),
+    // and its shortest and longest (thousandths of a ms); what a strike's
+    // starting momentum is multiplied by on an opened body (thousandths);
+    // how far the parried attacker is knocked back (mm) and, read by the
+    // browser only, over how long (thousandths of a ms)
+    knob("parry.window_ms", 150000, 0, 1000000),
+    knob("parry.rest_ms", 300000, 0, 5000000),
+    knob("parry.open_pm", 900, 0, 10000),
+    knob("parry.open_two_hands_pm", 700, 100, 2000),
+    knob("parry.open_min_ms", 600000, 0, 5000000),
+    knob("parry.open_max_ms", 1200000, 0, 5000000),
+    knob("parry.force_pm", 1500, 1000, 5000),
+    knob("parry.back_mm", 700, 0, 3000),
+    knob("parry.back_ms", 400000, 0, 2000000),
     // read by the browser only: the crouch's drop (mm), its pace (mm/s,
     // stored as clone.walk_mm_s) and how long going down or up takes
     // (thousandths of a ms)
@@ -271,7 +289,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 93);
+        assert_eq!(KNOBS.len(), 102);
     }
 
     #[test]
@@ -294,6 +312,35 @@ mod tests {
             ("crouch.speed_mm_s", 800000, 0, 8000000),
             // 150 ms
             ("crouch.ms", 150000, 0, 2000000),
+        ];
+        for (key, default, min, max) in want {
+            let k = KNOBS
+                .iter()
+                .find(|k| k.key == key)
+                .unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
+        }
+    }
+
+    #[test]
+    fn parry_knobs_are_seeded() {
+        let want = [
+            // thousandths of a ms (ruling R1): 150 ms
+            ("parry.window_ms", 150000, 0, 1000000),
+            // 300 ms
+            ("parry.rest_ms", 300000, 0, 5000000),
+            // 0.9 ms per whole unit of guard weight
+            ("parry.open_pm", 900, 0, 10000),
+            ("parry.open_two_hands_pm", 700, 100, 2000),
+            // 600 ms and 1200 ms
+            ("parry.open_min_ms", 600000, 0, 5000000),
+            ("parry.open_max_ms", 1200000, 0, 5000000),
+            // half as much again; never less than as struck
+            ("parry.force_pm", 1500, 1000, 5000),
+            // mm, as guard.push_mm
+            ("parry.back_mm", 700, 0, 3000),
+            // read by the browser only: 400 ms
+            ("parry.back_ms", 400000, 0, 2000000),
         ];
         for (key, default, min, max) in want {
             let k = KNOBS
@@ -349,7 +396,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 93);
+        assert_eq!(effective(&db).unwrap().len(), 102);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -368,7 +415,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 93);
+        assert_eq!(all.len(), 102);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);

@@ -592,6 +592,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // a guard raised by a fresh press: the same rate, the same label
+            Ok(ClientMsg::GuardPress(body)) => {
+                if guard_rate.allow(Instant::now()) {
+                    guard::press(&db, body, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Err(e) => Err(e),
         };
         match (result, label) {
