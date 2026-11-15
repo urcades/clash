@@ -207,6 +207,71 @@ export function run(c) {
   return null;
 }
 
+// The clone's own line for the same meeting (Task 5 fix round 1): in a
+// case's scene, the first contact of the clone's swing, its line built as
+// main.js builds the clone's (Bout.strikeLine for the clone's fighter, the
+// player as its foe: its body, its held weapons, its swing's state as the
+// tail). Recorded by `--clone` into fixtures/clash-lines-clone.json:
+//
+//   node game/client/tools/record-clash-lines.mjs --clone > game/client/test/fixtures/clash-lines-clone.json
+//
+// (the player's body is placed with the clone's voxels: both bodies spawn
+// the same.)
+export const CLONE_CASES = ["spear-charged-into-mace-heavy"];
+export function runClone(c) {
+  const z = Clone.HOME[2] - c.dist;
+  const proot = { pos: [0, 0, z], yaw: Math.PI, pitch: 0, roll: 0, lift: 0 };
+  const croot = { pos: Clone.HOME.slice(), yaw: 0, pitch: 0, roll: 0, lift: 0 };
+  const holds = new Map([...holdsOf(PLAYER, c.player.weapon, c.player.hands, 7), ...holdsOf(CLONE, c.clone.weapon, c.clone.hands, 8)]);
+  const fp = Bout.fighter(PLAYER, CLONE), fc = Bout.fighter(CLONE, PLAYER);
+  const p = swingOf(fp, holds, PLAYER, c.player, T0, { over: false, pitch: 0, hover: null, feet: 0 });
+  fp.swing = p.s;
+  const pangles0 = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing()), null, T0, p.held.row, p.held.hand, p.held.grip));
+  const pb = Rig.matrices(rig, proot, pangles0);
+  const ti = rig.parts.findIndex((q) => q.id === "torso"), ni = rig.parts.findIndex((q) => q.id === "neck");
+  const chest = (pb[16 * ti + 13] + pb[16 * ni + 13]) / 2;
+  const cheld = Weapons.swingFor(ARMS, holds, CLONE, c.clone.kind);
+  const cs = swingOf(fc, holds, CLONE, c.clone, T0 + c.clone.at, { height: chest, feet: 0 }).s;
+  fc.swing = cs; fc.position = croot.pos.slice();
+  const pbody = { id: PLAYER, rigid: CLONE_RIGID, placed: false, centre: [0, 0, 0], radius: 0, top: 0 };
+  const cstate = { ...croot, ...standing(), t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1], posture: null, hands: [true, true] };
+  const weapon = cheld.row, reach = Cut.reach(weapon, VOXEL_MM, Attack.drivesIn(cs, weapon));
+  let prev = null, prevU = 0;
+  for (let t = T0; t < T0 + 4000; t += FRAME_MS) {
+    const pa = Rig.clamp(rig, Attack.apply(rig, Motion.angles(rig, standing()), Attack.phase(p.s, t).stage === "done" ? null : p.s, t, p.held.row, p.held.hand, p.held.grip));
+    const pbones = Rig.matrices(rig, proot, pa);
+    placeBody(pbody, pbones);
+    const solids = Bout.solids(fp, rig, pbones, Bout.wielded(ARMS, holds, PLAYER));
+    const ph = Attack.phase(cs, t);
+    if (ph.stage === "recover" || ph.stage === "done") return null;
+    const ca = Clone.finish(rig, cstate, Motion.angles(rig, cstate, Rig.zero(rig)), holds, null, t, cheld.row, cheld.grip >= 2, cheld.grip, cs);
+    if (ph.stage !== "active") continue;
+    const cr = { ...croot, lift: ca.lift || 0 };
+    fc.root = cr; fc.angles = ca;
+    const blade = Attack.blade(rig, Rig.matrices(rig, cr, ca), weapon, cheld.hand);
+    const g0 = Bout.firstTouch(prev, blade, [pbody], reach, solids, weapon);
+    if (g0 >= 0) {
+      const u = prev ? prevU + (ph.u - prevU) * g0 : ph.u;
+      const state = Bout.weaponState(fp, t);
+      const env = { rig, bodies: [pbody], target: (v) => (v.id === PLAYER ? Clone.target(cstate, pa, proot, PLAYER) : null), voxelMm: VOXEL_MM, thrustCos: Cut.THRUST_COS, pathSamples: PATH_SAMPLES, foe: { body: pbody, solids, state } };
+      const out = Bout.strikeLine(fc, env, t, weapon, u, !prev);
+      return out && { line: out.line, ms: Math.round(t - T0), weapon_first: !!Bout.weaponTouch(prev, blade, solids, weapon), player: state === "C" ? "C" : `S ${state.attack} ${state.chargePm}` };
+    }
+    prev = blade; prevU = ph.u;
+  }
+  return null;
+}
+
+export function recordClone() {
+  const out = {};
+  for (const name of CLONE_CASES) {
+    const r = runClone(CASES.find((c) => c.name === name));
+    if (!r) throw new Error(`${name}: no contact of the clone's`);
+    out[name] = r;
+  }
+  return out;
+}
+
 export function record() {
   const out = {};
   for (const c of CASES) {
@@ -217,4 +282,4 @@ export function record() {
   return out;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) process.stdout.write(JSON.stringify(record(), null, 1) + "\n");
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) process.stdout.write(JSON.stringify(process.argv.includes("--clone") ? recordClone() : record(), null, 1) + "\n");

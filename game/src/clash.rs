@@ -72,11 +72,17 @@ pub enum WeaponState {
     Swinging { attack: String, charge_pm: i32 },
 }
 
-/// [`WeaponState`] with its attack row looked up.
+/// [`WeaponState`] with its attack row looked up; `pointed`, the struck
+/// weapon has a pointed zone (the dagger, the spear: every attack of theirs
+/// is a thrust).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State<'a> {
     Carried,
-    Swinging { attack: &'a Attack, charge_pm: i32 },
+    Swinging {
+        attack: &'a Attack,
+        charge_pm: i32,
+        pointed: bool,
+    },
 }
 
 /// Where a blade path first meets a solid: `instant`, the index of the
@@ -322,19 +328,30 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
 
 /// What the struck weapon brings against a blow, thousandths of momentum:
 /// swinging, its own attack's base momentum scaled by its charge as a
-/// strike's is (no roll, no body speed); carried, `carried_pm` of its
+/// strike's is (no roll, no body speed), and a pointed weapon's swing (a
+/// thrust) `thrust_pm` of that, as a thrusting blow brings ([`blow`]);
+/// carried, `carried_pm` of its
 /// default light attack's (`light`) base momentum. Two hands (or more)
 /// multiply that by `two_hands_pm`; then it falls linearly from all of it
 /// at the weapon's base to `tip_pm` of it at its tip, by `along_pm`.
 pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs: &Knobs) -> i64 {
     let own = match state {
         State::Carried => i128::from(light.base_momentum.max(0)) * i128::from(knobs.carried_pm),
-        State::Swinging { attack, charge_pm } => {
+        State::Swinging {
+            attack,
+            charge_pm,
+            pointed,
+        } => {
             let charge = i128::from(charge_pm.clamp(0, 1000));
-            i128::from(attack.base_momentum.max(0))
+            let swung = i128::from(attack.base_momentum.max(0))
                 * 1000
                 * (1_000_000 + i128::from(knobs.charge_gain) * charge)
-                / 1_000_000
+                / 1_000_000;
+            if pointed {
+                swung * i128::from(knobs.thrust_pm) / 1000
+            } else {
+                swung
+            }
         }
     };
     let own = if hands >= 2 {
@@ -463,6 +480,7 @@ mod tests {
         let swing = State::Swinging {
             attack: &light,
             charge_pm: 0,
+            pointed: false,
         };
         let at = |along| brings(swing, &light, 1, along, &KNOBS);
         assert_eq!(at(0), 100_000);
@@ -488,6 +506,7 @@ mod tests {
             State::Swinging {
                 attack: &light,
                 charge_pm: 0,
+                pointed: false,
             },
             &light,
             1,
@@ -501,6 +520,7 @@ mod tests {
             State::Swinging {
                 attack: &light,
                 charge_pm: 1000,
+                pointed: false,
             },
             &light,
             1,
@@ -598,5 +618,23 @@ mod tests {
         let cut = meeting(&sweep(450.0, 300.0, -300.0, 9), &BLADE, &sword()).expect("met");
         assert_eq!(cut.axis_cos_pm, 0);
         assert_eq!(blow(80_000, true, &cut, &KNOBS), 80_000);
+    }
+
+    /// A pointed weapon swinging (every dagger and spear attack is a
+    /// thrust) brings `thrust_pm` of what it would, as a thrusting blow
+    /// does; carried, or with no point, it does not.
+    #[test]
+    fn a_swinging_pointed_weapon_brings_its_thrust() {
+        let light = attack(100);
+        let swing = |pointed| State::Swinging {
+            attack: &light,
+            charge_pm: 0,
+            pointed,
+        };
+        assert_eq!(brings(swing(false), &light, 1, 0, &KNOBS), 100_000);
+        assert_eq!(brings(swing(true), &light, 1, 0, &KNOBS), 350_000);
+        // with its leverage and two hands as before
+        assert_eq!(brings(swing(true), &light, 2, 1000, &KNOBS), 227_500);
+        assert_eq!(brings(State::Carried, &light, 1, 0, &KNOBS), 15_000);
     }
 }
