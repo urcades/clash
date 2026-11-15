@@ -897,3 +897,156 @@ None changed. `FORMAT_VERSION` stays 36 and `SCHEMA_VERSION` 11; the knobs store
 - Losing its sword hand: the sword falling, the clone punching while it falls, then taking it up left-handed and fighting on; with both hands gone, only following.
 - On its knees after losing a foot: shuffling after you and swinging low.
 - `P`: the notice, the passive clone backing away as before, and fighting again.
+
+## 24. Weapons clash (stage 3B-1, 2026-11-14)
+
+3B-1 is the first plan of the 3B design (`docs/superpowers/specs/2026-11-14-stage-3b-clash-block-parry-design.md`, sections 2, 3, 7, 8 and 11; the plan is `docs/superpowers/plans/2026-11-14-stage-3b1-weapons-clash.md`). Weapons are now solid. A blow whose path meets the other body's weapon, carried or swinging, can go through it weaker, be stopped there, or stop both swings. The server decides this with one rule for both bodies. There is no guard, crouch or parry yet; those are 3B-2 and 3B-3. This section records what was built, the calls made, what play showed, the decisions left open for the owner, and what to judge by eye.
+
+### What was built
+
+- **The server places the struck body's weapon.** A strike already carries the pose of each body it passes. From that pose the server now works out where each held weapon is, as the browser draws it: a sword in either hand, one weapon held in two hands, a glove on each hand.
+  - The weapon is solid from where its blade starts to its tip, as thick as the weapon is.
+  - The handle between the palm and the blade is not solid, so fingers on the grip can still be cut.
+- **The first meeting decides.** The server sweeps the blow's blade along its path and finds the first moment it touches a held weapon.
+  - Flesh the blade reaches before that moment is cut at full force.
+  - What happens after it depends on the clash.
+- **The clash sum.** Two numbers are compared, in the same units as a blow's momentum.
+  - **The blow brings** its momentum as the strike already works it out: the attack's base momentum, the roll, the attacker's running speed and the charge. A pointed weapon thrusting along its own length brings 3.5 times that (`clash.thrust_pm`, see the calls below).
+  - **A swinging weapon brings** its own attack's base momentum scaled by its charge, with no roll and no running speed. A swinging dagger or spear brings 3.5 times that, since every attack of theirs is a thrust (`clash.thrust_pm`).
+  - **A carried weapon brings** 15 % of its light attack's base momentum (`clash.carried_pm`); a carried sword brings about 13.
+  - **Two hands** on the struck weapon multiply what it brings by 1.3 (`clash.two_hands_pm`).
+  - **Leverage:** what the struck weapon brings falls in a straight line from all of it at the start of its blade to half of it at its tip (`clash.tip_pm` 500), by where along it the blow meets it.
+- **Three outcomes.**
+  - **Both stop:** the two numbers are within 25 % of the larger (`clash.even_pm`).
+  - **Goes through:** the blow is larger. It carries on with the weapon's number taken off and cuts what lies behind at that weaker strength; the struck weapon is knocked aside.
+  - **Stopped:** the weapon is larger. The blow ends at the weapon and cuts nothing past it.
+- **A swing a clash stopped stays stopped.** The server keeps a short record (`clashes`) for each body whose swing a clash stopped: the defender on both-stop and on a swing gone through, the attacker on stopped and both-stop. It lasts until the meeting plus that attack's recovery time (about 0.2 to 1 s).
+  - Until it runs out, that body's own strike for the stopped swing is refused quietly (`strike: clashed`).
+  - Any other blow that meets its weapon counts it as carried, whatever the browser said it was doing.
+- **Wire.**
+  - The strike line may end with what the struck body's weapon is doing (`w 1 2 S heavy 0`: body 2 is swinging its heavy, uncharged). The browser leaves it off when the weapon is carried, so the old lines are unchanged byte for byte.
+  - The server answers a clash with a `clash` frame just before `struck`: who struck whose weapon, the outcome (`T` through, `S` stopped, `B` both), where along the path, how much of the blow was kept, and which way the blade was travelling.
+- **The browser.**
+  - Its contact test now also checks the other fighter's held weapons, so a blade that meets only a weapon still sends a strike.
+  - On a `clash` frame the losing swing halts and both running swings pause for the hit pause (60 ms).
+  - The knocked or stopped weapon's arm gives: it is pushed along the blow's way by up to 0.3 m at the tip (`clash.give_mm`), fading out over 0.25 s (`clash.give_ms`).
+  - The clash sounds like a blow.
+  - A halted swing sends no strike of its own, and the strike reply that follows does not stop it a second time.
+- **The clone's mind** treats a swing a clash stopped as a finished swing: it pauses as after any attack.
+
+### Stored data
+
+- One new table, `clashes`: a body and the time its clash record runs out.
+- `FORMAT_VERSION` 36 → 37, `SCHEMA_VERSION` 11 → 12. Knob defaults are not stored, so the two knobs added at the end needed no further bump.
+
+### Calls made while planning
+
+1. A weapon's solid is its blade, from where the blade starts to its tip, as thick as each part of the weapon is. The attacking blade is treated the same way.
+2. In 3B-1 a struck weapon is either carried or swinging. Guarding comes in 3B-2.
+3. What each side brings is as above: the blow its own momentum, a swinging weapon its attack's base momentum scaled by its charge, a carried weapon 15 % of its light attack's, two hands × 1.3.
+4. Leverage falls in a straight line from the start of the struck weapon's blade to half at its tip.
+5. Near-even meetings (within `clash.even_pm`) stop both. Otherwise the larger wins: a winning blow goes through weakened, a losing blow is stopped and touches no flesh.
+6. A body whose swing was stopped is recorded until the meeting plus its recovery; its own strike before then is refused quietly.
+7. The strike line's tail is optional and is sent only when the struck weapon is swinging.
+8. The `clash` frame goes to the sender, before `struck`.
+9. The give is drawn by the browser only and lasts `clash.give_ms`, 250 ms. The hit pause applies to both fighters' swings.
+10. The clone's mind treats a clash-stopped swing as a finished one.
+
+### Calls made while building and calibrating
+
+- **A swing halted by a clash counts as carried from then on.** The browser does this from the clash frame. The server now does it too, from its `clashes` record, so the winner's own strike for the same meeting (often sent in the same frame) does not count the loser's weapon as still swinging.
+- **The give's size is a knob,** `clash.give_mm`, 300 mm. How much of that each outcome uses stays fixed in the browser: all of it for the knocked-aside weapon, 0.35 for the weapon that stopped a blow, 0.5 for each weapon in both-stop. So does the largest turn of any one joint, 45°.
+- **`clash.even_pm` 150 → 250.** At 150 two equal sword lights stopped each other only when they met near the start of the struck blade. At 250 they do whenever they meet in its first half.
+- **A new knob, `clash.thrust_pm`, 3500.** A pointed weapon (the dagger, the spear) whose blade travels along its own length at the meeting brings 3.5 times its blow against a weapon; its force goes down its length. "Along its own length" uses the same test as piercing, `strike.thrust_cos` 0.82.
+  - **It works both ways.** A swinging dagger or spear that is struck brings 3.5 times its swing too, while a carried one does not. Without that, the result of a spear meeting a mace would depend on whose strike reached the server first. In the spear example's scene, the mace's own strike, if it arrives first, meets the spear 65 % of the way along it, where the spear brings 616 against the mace's 785. That is within a quarter, so both stop and the spear's own strike is then refused. Before this, the mace went through keeping 78 % of its blow.
+  - **Why it was needed:** the owner's example is that a charged spear thrust stops a mace's heavy swing, while a dagger is still stopped by the same mace.
+  - The charged spear thrust brings 200. The mace's heavy at its head brings 392 to 485.
+  - No setting of the existing knobs gives both. Even with no leverage at the tip, the near end of the mace head still brings 187, which is a both-stop at best, and the dagger (80) must still lose to that same head.
+- **The four examples were recorded as the browser builds them.**
+  - Both bodies stood still. Each frame was posed at 60 frames a second, as in play, and the strike line was built by the game's own code (`game/client/tools/record-clash-lines.mjs`).
+  - The recordings are a new pinned fixture, `game/client/test/fixtures/clash-lines.json`, and the server tests replay them. The mace's own strike in the spear example's scene is a second one, `clash-lines-clone.json`.
+- **Each example, at the default knobs and a middle roll:**
+
+  | Owner example | The blow brings | Where it meets the weapon | The weapon brings | Outcome |
+  |---|---|---|---|---|
+  | A fully charged spear thrust into the clone's mace swinging its heavy, 1.8 m apart | 200 × 3.5 = 700 | 87 % of the way along the mace (its head) | 445 | goes through, keeping 36 % of its blow; the mace's swing is stopped |
+  | A dagger's light stab, uncharged, into the mace's heavy, 1.25 m apart | 80 × 3.5 = 280 | 74 % along (the head's start) | 493 | the dagger is stopped; it cuts nothing |
+  | A sword light into the clone's carried sword, 1.6 m apart | 88 | 36 % along | 10 | goes through, keeping 88 % of its blow |
+  | Two sword lights meeting, 1.9 m apart | 88 | 31 % along | 74 | both stop |
+
+- **How firm the examples are.** Over the other recorded distances and timings:
+  - the spear went through at every point of the mace head (from 76 % to 100 % along);
+  - the dagger was stopped at every point from 56 % to 77 % along;
+  - two sword lights both stopped when they met in the first half of the struck sword (6 of 11 recorded meetings), and the blow went through keeping 27 % to 43 % when they met further out.
+
+### What play showed
+
+All play was in the browser at real speed: 60 frames a second, the real clock, keys sent by script.
+
+- **Against the fighting clone, sword against sword, light blows, three sessions of about two minutes each:**
+  - 30 clashes in all, every one the player's light going through the clone's carried sword, keeping 85 % to 92 % of its blow.
+  - No swing ever met a swing, even when the player answered each of the clone's swings within 0.12 s.
+  - The fighting clone walks in to about 1.17 m before it swings, and at that range blades cut flesh before they can cross.
+- **Both swings meeting, forced.** The clone was passive and swung on demand (`K` light, `L` heavy), with the player 1.6 to 2.2 m away.
+
+  | Trial | Tries | Both stop | Player went through | Player stopped | No meeting |
+  |---|---|---|---|---|---|
+  | Sword light against the clone's light | 30 | 8 | 4 | 0 | 18 |
+  | Sword light timed into the clone's half-charged heavy | 30 | 0 | 0 | 5 | 22 (and 3 where only the clone's heavy met the player's sword) |
+  | Dagger light (a stab) into the clone's half-charged mace heavy, 1.0 to 1.4 m apart | 20 | 0 | 0 | 2 | 16 (and 2 where only the mace met the dagger) |
+
+  - In the sword-against-heavy trials, the clone's own heavy went through the player's sword 6 times. Three came right after the player's light was stopped, counting the halted sword as carried, as ruled. In the other three the player's light had met nothing, and those trials are not counted as "no meeting".
+  - In the dagger trials, the clone's mace went through the player's dagger in 2 further trials.
+  - **Every halted swing stopped inside its active stage.**
+  - **The dagger stopped by the mace** stopped 40 % of the way through its active stage, and the mace's arm gave. In first person the short dagger is mostly below the view, so the stop is hard to see. Screenshot: `.superpowers/sdd/2026-11-14-stage-3b1-weapons-clash/t5-dagger-stopped-by-mace.jpg`.
+  - So both-stop and stopped happen at the default knobs when swings meet, but in this session they were reached only by setting up the distance and the timing.
+
+### Open owner decisions
+
+None of these is settled. Each waits for the owner.
+
+1. **The clone's carried sword gets in the way of frontal cuts.** The clone was passive and stood still; each cut was made 1.0 to 1.6 m in front of it, or from its sides or behind.
+   - **How often:** 22 of 60 frontal cuts clip it (37 %), all of them from 1.35 to 1.6 m away (21 of 24 cuts there). None of 27 cuts from 1.0 to 1.2 m clipped it, and none of 60 from the sides or behind.
+   - **What a clip costs:** every clip goes through; a light keeps 85 % to 89 % of its blow, a heavy 97 % to 98 %.
+   - **Why:** the carried sword sticks out about 1 m in front of the clone at waist-to-chest height.
+   - **The options:**
+     - a different carried pose, the blade raised or turned away;
+     - carried weapons not solid, so only a swinging weapon clashes;
+     - `clash.carried_pm` 0, so that a clip costs nothing but still counts as a clash;
+     - or accept it as the sword being in the way.
+2. **Swing against swing does not come up in ordinary fighting.** The fighting clone closes to about 1.17 m before it swings, so the two blades cut flesh before they can meet. This ties to the open 3A-3 decision on how close the clone stands (section 23, Known and left). Both-stop and stopped were seen only with the distance and timing set up by hand.
+3. **The thrust bonus of 3.5 is large.** Dagger and spear thrusts now beat most swings they meet: a dagger stab brings 280 and a charged spear thrust 700, against 88 for a sword light and 500 for its heavy.
+   - Beyond the four examples, any dagger or spear stab now goes through a swinging sword light and knocks it aside.
+   - An uncharged dagger stab can beat a sword heavy near the sword's tip.
+   - A sword swing that meets a swinging dagger now meets 3.5 times what the dagger brought before. A sword light is stopped by it (210 against 88 at the dagger's middle; before, the sword went through). A sword heavy against a dagger heavy comes out even, so both stop (578 against 500; before, the sword went through).
+4. **Only the uncharged dagger stab is stopped by the mace.** An uncharged dagger light is stopped by the mace's heavy swing (280 against 493). A dagger heavy goes through it keeping about 36 % of its blow (770 against 493), and a fully charged dagger light keeps about 29 % (700 against 493). Before the thrust knob, all three were stopped.
+   - By the attack rows, a dagger heavy brings more than a fully charged spear light (220 against 200), so no single thrust factor lets the spear through and stops every dagger stab. Doing both needs the weapons to have a weight, which the rows do not have yet.
+   - **The options:**
+     - accept it;
+     - give the weapons a weight in 3B-2, where the guard needs one anyway, and replace the thrust factor with it;
+     - or drop the thrust factor, and with it the spear example.
+   - A test pins today's result so that any change to it is deliberate.
+
+### Known and left
+
+- **Where a stopped blade rests.** Its tip rests 0.26 to 0.37 m past the meeting point: one frame to find the meeting plus the round trip to the server, and a blade is never moved back. It reads as crossed blades.
+- **Late meetings.** A meeting in about the last frame of the active stage comes back too late to halt the swing: at most 10 % to 14 % of meetings, and none was seen in 12. The swing then passes through the other weapon on screen, though the server cuts nothing past the meeting.
+- **The clash compares each blow's starting strength,** not what is left of it after flesh it cut first.
+- **Clash records survive a reload.** They are not cleared by a reload or a closed connection; they run out in 1 to 3 s. One swing right after a reload may be swallowed quietly.
+- **Two places for a broken arm's weapon.** The browser places weapons from the bones as drawn, with a broken limb hanging; the server places them from the pose sent, without the hang. A weapon in a fully broken arm can sit a little differently on each side.
+- **The meeting can be found one fine step late:** at most the two blades' half thicknesses together, a few millimetres.
+- **The recorded cuts of earlier stages** (`player-strike-lines.json`, made at 1.2 m) clip the carried sword 0 times in 14. Play at greater distances does, see the open decisions.
+- **Gloves clash.** A blow to a gloved hand meets the glove first; a carried glove takes about 17 % off a light sword cut.
+- **Fixed in the browser, not knobs:** how much of the give each outcome uses (all of it for the knocked weapon, 0.35 for a stopping one, 0.5 each in both-stop) and the largest turn of one joint in the give, 45°.
+- **A swing halted in its windup** plays out its windup, then holds at the start of its active stage.
+
+### For the owner to judge by eye
+
+- Two sword lights meeting at sword's length (about 2 m): do the blades read as stopping each other? Is the 60 ms pause and the arms' give enough to see it?
+- A light into the clone's carried sword: is a cut that clips the sword (and lands about 13 % weaker) noticeable, and does the knocked sword look right? See the first open decision.
+- A charged spear thrust into the clone's mace swing (stand about 1.8 m off; `L` makes the clone swing a heavy): the thrust carrying on and the mace knocked back.
+- A dagger stab into the mace's heavy: the uncharged stab stopped at the mace, a heavy stab going through it (see the open decisions). In first person it is hard to see; third person or a side view may show it better.
+- A sword light against a swinging dagger or spear: the sword is now stopped by it.
+- The give: 0.3 m at the tip over a quarter second. Too much, too little, too slow?
+- Halts that land late: a blade that should have stopped but sails through the other weapon.
+- Gloves: a blow to a gloved hand meeting the glove first.
