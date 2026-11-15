@@ -1310,3 +1310,98 @@ test("a_crouched_clones_light_swing_passes_through_a_downed_body", () => {
   }
   console.log(`# the crouched clone's light swing on a downed player (touches / frame phases × 4 facings): ${report.join("; ")}`);
 });
+
+// --- the guard in play (3B-2 Task 5) ---
+
+test("a_clash_on_a_guard_reports_the_push", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  fc.swing = null; // (a guarding weapon is not swinging)
+  fp.cut.spanMs = 150;
+  const plain = clashMsg("S", 400), msg = { ...plain, guard: { pushMm: 21, openMs: 500 } };
+  const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
+  // the blocker, the push and the opening, along the blow's travel (unit),
+  // timed from the meeting: the strike sent at 950, 400‰ of its 150 ms span
+  assert.deepEqual(out.guard, { id: CLONE, pushMm: 21, openMs: 500, dir: [0, 0, -1], at: 950 + 60 });
+  // halts, pauses and gives as without the tail
+  const without = Bout.clashed(fighters, plain, now, Bout.tag(fp));
+  assert.equal(without.guard, null);
+  const drop = ({ guard: _g, ...r }) => r;
+  assert.deepEqual(drop(out), drop(without));
+  // a strike with no span known (the test key's): from now
+  delete fp.cut.spanMs;
+  assert.equal(Bout.clashed(fighters, msg, now, Bout.tag(fp)).guard.at, now);
+  // and the strike line says its span
+  const clone = cloneScene(), { f, env, now: t, weapon } = player(CASES[0], 0, clone);
+  const line = Bout.strikeLine(f, env, t, weapon, 0, true);
+  assert.equal(Number(line.line.split(" ")[7]), Math.round(line.spanMs), "the span the line sends");
+});
+
+// The clone of the recorded scene guarding with its sword at `aim` (fully
+// risen): its angles, bones, target and solids.
+function guardingClone(aim, weight = 1) {
+  const clone = cloneScene(), holds = holdsOf(CLONE, "broadsword", ["right"]), row = ARMS.weapons.broadsword;
+  const angles = Rig.zero(rig);
+  Motion.angles(rig, standingPose(clone.root), angles);
+  Clone.arm(rig, angles, holds, 1000, 0, row, 1);
+  Attack.guard(rig, angles, row, "right", 1, aim, weight);
+  Rig.clamp(rig, angles);
+  const bones = Rig.matrices(rig, clone.root, angles), f = Bout.fighter(CLONE, PLAYER);
+  const solids = Bout.solids(f, rig, bones, Bout.wielded(ARMS, holds, CLONE));
+  return { clone, angles, bones, solids, row, target: () => Clone.target(clone.state, angles, clone.root) };
+}
+// The posed target `body` in strike line `line`, decoded as the server
+// reads it (the root, the lift and the joints) and held to the limits.
+function decodedTarget(line, body) {
+  const w = line.split(" ");
+  let i = w.findIndex((x, k) => x === "A" && Number(w[k - 1]) === body);
+  assert.ok(i > 0, "a posed target");
+  const n = (k) => Number(w[i + k]);
+  const root = { pos: [n(1) / 1000, n(2) / 1000, n(3) / 1000], yaw: n(4) / 1000, lift: n(5) / 1000, pitch: n(6) / 1000, roll: n(7) / 1000 };
+  const angles = Rig.zero(rig);
+  i += 8;
+  for (const [key, count] of Cut.JOINT_ORDER) for (let d = 0; d < count; d++, i++) if (angles[key] && d < angles[key].length) angles[key][d] = Number(w[i]) / 100;
+  angles.lift = root.lift;
+  return { root, angles: Rig.clamp(rig, angles) };
+}
+
+test("the_guard_pose_is_in_the_strike_line", () => {
+  let n = 0;
+  for (const aim of [{ level: -1, side: 0 }, { level: 0, side: 0.5 }, { level: 1, side: -1 }, { level: 0.5, side: 1 }]) {
+    const g = guardingClone(aim);
+    const { f, env, now, weapon } = player(CASES[0], 0, g.clone);
+    const out = Bout.strikeLine(f, { ...env, target: (v) => (v.id === CLONE ? g.target() : null), foe: { body: g.clone.body, solids: g.solids, state: "C" } }, now, weapon, 0, true);
+    if (!out) continue;
+    n++;
+    const d = decodedTarget(out.line, CLONE);
+    const b = Attack.blade(rig, Rig.matrices(rig, d.root, d.angles), g.row, "right");
+    const off = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    assert.ok(off(b.base, g.solids[0].base) < 0.003, `${JSON.stringify(aim)}: base ${off(b.base, g.solids[0].base)}`);
+    assert.ok(off(b.tip, g.solids[0].tip) < 0.003, `${JSON.stringify(aim)}: tip ${off(b.tip, g.solids[0].tip)}`);
+  }
+  assert.ok(n >= 3, `${n} guards checked`);
+});
+
+test("a_blade_that_meets_only_the_guard_sends_a_strike", () => {
+  // the middle guard: at some distances the player's light, frame by frame
+  // (cutFrame's contact test), never touches the clone's body but meets its
+  // guarding sword; the strike names the clone posed in its guard (the
+  // server finds the meeting)
+  const g = guardingClone({ level: 0, side: 0 });
+  const found = [];
+  for (let dist = 1.3; dist <= 1.8; dist += 0.05) {
+    const { f, env, now, weapon } = player({ ...CASES[0], dist }, 0, g.clone);
+    const samples = Attack.path(rig, f.root, f.angles, weapon, f.swing, 0, 24), reach = Cut.reach(weapon, VOXEL_MM, false);
+    let body = false, guard = false;
+    for (let k = 1; k < samples.length; k++) {
+      if (Bout.firstTouch(samples[k - 1], samples[k], [g.clone.body], reach) >= 0) body = true;
+      if (Bout.firstTouch(samples[k - 1], samples[k], [g.clone.body], reach, g.solids, weapon) >= 0) guard = true;
+    }
+    if (body || !guard) continue;
+    const out = Bout.strikeLine(f, { ...env, target: (v) => (v.id === CLONE ? g.target() : null), foe: { body: g.clone.body, solids: g.solids, state: "C" } }, now, weapon, 0, true);
+    assert.ok(out, `${dist}: sent`);
+    assert.deepEqual(out.targets.map((t) => t.body), [CLONE]);
+    assert.ok(!out.line.includes(" w "), "a guard is not swinging: no tail");
+    found.push(+dist.toFixed(2));
+  }
+  assert.ok(found.length >= 3, `only the guard is met at ${found.join(", ")} m`);
+});

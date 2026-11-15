@@ -89,12 +89,29 @@ window.Clone = (() => {
   // work, `s.armsWork` [left, right], both when not given), unless it is
   // crumpled (its arms are its posture's), as the player's are. `body`:
   // whose holds (the clone's when not given).
+  // With `s.guard` = { aim (Guard.aim's), weight (Guard.weight's) }, weight
+  // above 0, no swing and not crumpled: its guard (Attack.guard) in the
+  // holding hand on the carried pose, before the give and the second hand
+  // (bare-handed or gloved, both forearms, an arm that does not work left
+  // hanging: Hands.hang); absent, not a bit changes.
   function finish(rig, s, angles, holds, flinch, t, row, both, grip, swing = null, body = CLONE) {
     const to = s.posture ? s.posture.to : STANDING;
+    const guarding = !swing && to !== CRUMPLED && !!s.guard && s.guard.weight > 0;
     if (swing && to !== CRUMPLED) {
       const w = weapon(holds, body);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
-    } else arm(rig, angles, holds, t, to, row, grip, body);
+    } else {
+      // (the arms as motion has them, kept: a guard of the fists leaves an
+      // arm that does not work hanging there)
+      const fists = guarding && window.Attack.guardFamily(row || null, grip) === "fists";
+      if (fists) window.Hands.keep(angles, s.guardKept || (s.guardKept = {}));
+      arm(rig, angles, holds, t, to, row, grip, body);
+      if (guarding) {
+        const w = weapon(holds, body);
+        window.Attack.guard(rig, angles, row || null, w ? w.hand : "right", grip, s.guard.aim, s.guard.weight);
+        if (fists) window.Hands.hang(angles, s.guardKept, s.armsWork || [true, true]);
+      }
+    }
     // (a clash's give, `s.give` = { dir, amount (Bout.giving's), metres
     // (clash.give_mm) }: the weapon arm pushed along the knock, before a
     // second hand follows it; none, not a bit changed: Attack.give; not

@@ -1,0 +1,265 @@
+// The guard in play (guard.js): raised and lowered with its line, placed by
+// the look, pushed by a stopped blow, knocked open, and the clone's test
+// guard (B).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["guard.js"]);
+const { Guard } = window;
+
+const FRAME = 1000 / 60;
+const near = (a, b, what, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
+const ok = { held: true, swinging: false, pressed: false, locked: false, crumpled: false };
+// `g` stepped and told each frame from `t` for `ms` with `wants`; the lines
+// that went out.
+function run(g, wants, t, ms) {
+  const lines = [];
+  for (let at = t; at <= t + ms + 1e-9; at += FRAME) {
+    const line = Guard.step(g, wants, at);
+    if (line) { lines.push(line); Guard.sent(g); }
+  }
+  return lines;
+}
+
+test("the_guard_rises_over_its_time_and_falls_back", () => {
+  const g = Guard.create(1);
+  assert.equal(Guard.weight(g, 0, 120), 0);
+  Guard.step(g, true, 1000);
+  assert.equal(Guard.weight(g, 1000, 120), 0, "it starts from nothing");
+  near(Guard.weight(g, 1060, 120), 0.5, "halfway at half the time (eased: smoothstep's middle)");
+  assert.ok(Guard.weight(g, 1010, 120) < 10 / 120, "eased in");
+  assert.equal(Guard.weight(g, 1120, 120), 1, "risen after raise_ms");
+  assert.equal(Guard.weight(g, 5000, 120), 1);
+  // monotonic on the way up
+  let last = -1;
+  for (let t = 1000; t <= 1130; t += 5) { const w = Guard.weight(g, t, 120); assert.ok(w >= last, `${t}`); last = w; }
+  // let go: down over the same time
+  Guard.step(g, false, 2000);
+  assert.equal(Guard.weight(g, 2000, 120), 1);
+  near(Guard.weight(g, 2060, 120), 0.5, "half down");
+  assert.equal(Guard.weight(g, 2120, 120), 0);
+  // a reversal halfway goes back from where it is: no jump
+  const r = Guard.create(1);
+  Guard.step(r, true, 0);
+  Guard.weight(r, 30, 120);
+  const at = Guard.weight(r, 30, 120);
+  Guard.step(r, false, 30);
+  near(Guard.weight(r, 30, 120), at, "no jump at the reversal");
+  assert.equal(Guard.weight(r, 60, 120), 0, "and down in the time it rose");
+  // raise_ms 0: at once
+  const z = Guard.create(2);
+  Guard.step(z, true, 0);
+  assert.equal(Guard.weight(z, 0, 0), 1);
+});
+
+test("pressing_attack_drops_the_guard_and_it_returns_after_the_swing", () => {
+  const g = Guard.create(1);
+  assert.deepEqual(run(g, Guard.wants(g, ok, 0), 0, 0), ["guard 1 1"]);
+  // the press: the guard goes down (and the server is told), the swing runs
+  assert.equal(Guard.wants(g, { ...ok, pressed: true }, 500), false);
+  assert.deepEqual(run(g, false, 500, 0), ["guard 1 0"]);
+  assert.equal(Guard.wants(g, { ...ok, swinging: true }, 520), false, "windup to the end of recovery");
+  assert.deepEqual(run(g, false, 520, 600), []);
+  // F still down when the swing is done: up again (a new since on the server)
+  assert.equal(Guard.wants(g, ok, 1200), true);
+  assert.deepEqual(run(g, true, 1200, 200), ["guard 1 1"]);
+  assert.equal(Guard.weight(g, 1200 + 130, 120), 1);
+  // let go of F during the swing: it stays down
+  const h = Guard.create(1);
+  assert.equal(Guard.wants(h, { ...ok, held: false, swinging: true }, 0), false);
+});
+
+test("no_guard_while_swinging_recovering_locked_crumpled_or_opened", () => {
+  const g = Guard.create(1);
+  assert.equal(Guard.wants(g, ok, 0), true);
+  assert.equal(Guard.wants(g, { ...ok, held: false }, 0), false, "F up");
+  assert.equal(Guard.wants(g, { ...ok, swinging: true }, 0), false, "swinging or recovering");
+  assert.equal(Guard.wants(g, { ...ok, pressed: true }, 0), false, "an attack asked this frame");
+  assert.equal(Guard.wants(g, { ...ok, locked: true }, 0), false, "dead or unconscious");
+  assert.equal(Guard.wants(g, { ...ok, crumpled: true }, 0), false, "crumpled");
+  Guard.hit(g, { pushMm: 20, openMs: 500 }, [0, 0, 1], 100);
+  assert.equal(Guard.wants(g, ok, 300), false, "knocked open");
+  assert.equal(Guard.wants(g, ok, 600), true, "the opening over");
+  // locked: the line lowers it (a dead or unconscious body's guard is told down)
+  const l = Guard.create(2);
+  run(l, true, 0, 0);
+  assert.deepEqual(run(l, Guard.wants(l, { ...ok, locked: true }, 200), 200, 0), ["guard 2 0"]);
+});
+
+test("a_line_goes_out_once_per_change_and_again_if_unsent", () => {
+  const g = Guard.create(2);
+  assert.equal(Guard.step(g, false, 0), null, "down, and the server thinks so");
+  assert.equal(Guard.step(g, true, 100), "guard 2 1");
+  // not sent (no socket): offered again next frame
+  assert.equal(Guard.step(g, true, 100 + FRAME), "guard 2 1");
+  Guard.sent(g);
+  assert.equal(Guard.step(g, true, 100 + 2 * FRAME), null, "told once");
+  assert.equal(Guard.step(g, true, 900), null);
+  assert.equal(Guard.step(g, false, 1000), "guard 2 0");
+  Guard.sent(g);
+  assert.equal(Guard.step(g, false, 1000 + FRAME), null);
+  // a change back before the line went: nothing to tell
+  assert.equal(Guard.step(g, true, 2000), "guard 2 1");
+  assert.equal(Guard.step(g, false, 2000 + FRAME), null, "the server was never told up");
+  // flapping is held to one line per GAP_MS a body (the server's 20 a second)
+  const f = Guard.create(1), lines = [];
+  for (let i = 0; i < 60; i++) { const l = Guard.step(f, i % 2 === 0, i * FRAME); if (l) { lines.push(l); Guard.sent(f); } }
+  assert.ok(lines.length <= Math.ceil(1000 / Guard.GAP_MS) + 1, `${lines.length} lines in a second`);
+  assert.ok(2 * (1000 / Guard.GAP_MS) <= 20, "two bodies stay within the server's 20 a second");
+  // the weapon held changes under a raised guard (a swap, a grip, a hand
+  // lost, one picked up): told down, then up again, rising afresh
+  const w = Guard.create(1);
+  assert.equal(Guard.holding(w, "7:broadsword:right:1", 0), false, "the first is no change");
+  run(w, true, 0, 200);
+  assert.equal(Guard.weight(w, 200, 120), 1);
+  assert.equal(Guard.holding(w, "8:mace:right:1", 300), true);
+  assert.equal(Guard.weight(w, 300, 120), 0, "the new weapon rises from nothing");
+  assert.deepEqual(run(w, true, 300, 300), ["guard 1 0", "guard 1 1"]);
+  assert.equal(Guard.holding(w, "8:mace:right:1", 700), false);
+  // a change while down says nothing
+  const d = Guard.create(1);
+  Guard.holding(d, "a", 0);
+  assert.equal(Guard.holding(d, "b", 10), true);
+  assert.deepEqual(run(d, false, 10, 100), []);
+});
+
+test("the_look_places_the_guard", () => {
+  const at = (pitch, lookYaw) => Guard.aim({ over: false, pitch, lookYaw, hover: null, feet: 0 });
+  assert.deepEqual(at(0, 0), { level: 0, side: 0 });
+  near(at(0.3, 0).level, 0.5, "up");
+  near(at(-0.3, 0).level, -0.5, "down");
+  assert.equal(at(0.6, 0).level, 1);
+  assert.equal(at(1.4, 0).level, 1, "held to 1");
+  assert.equal(at(-1.4, 0).level, -1);
+  // side: + is the body's left (a look turned to a greater yaw than the body's)
+  near(at(0, 0.3).side, 0.5, "left");
+  assert.equal(at(0, -2).side, -1);
+});
+
+test("the_hovered_part_places_the_guard_in_the_overhead_view", () => {
+  const at = (hover, feet = 0, pitch = 0.5) => Guard.aim({ over: true, pitch, lookYaw: 0, hover, feet });
+  assert.equal(at(null).level, 0, "nothing hovered: middle (the pitch plays no part)");
+  near(at({ centre: [0, 1.1, 0] }).level, 0, "1.1 m: middle");
+  near(at({ centre: [0, 1.65, 0] }).level, 1, "high");
+  near(at({ centre: [0, 0.55, 0] }).level, -1, "low");
+  near(at({ centre: [0, 1.375, 0] }).level, 0.5, "between");
+  assert.equal(at({ centre: [0, 0.1, 0] }).level, -1, "held");
+  near(at({ centre: [0, 1.5, 0] }, 0.4).level, 0, "from the feet");
+});
+
+test("a_stopped_blow_pushes_back_along_its_travel", () => {
+  const g = Guard.create(1), ms = 250;
+  Guard.hit(g, { pushMm: 21, openMs: 0 }, [600, -500, 800], 1000);
+  assert.equal(Guard.opened(g, 1000), false, "not opened: the guard stays");
+  let x = 0, z = 0, prev = 900;
+  for (let t = 900; t <= 1400; t += FRAME) {
+    const [dx, dz] = Guard.pushStep(g, prev, t, ms);
+    if (t < 1000) assert.deepEqual([dx, dz], [0, 0], "nothing before the meeting");
+    x += dx; z += dz; prev = t;
+  }
+  near(Math.hypot(x, z), 0.021, "the whole push", 0.001);
+  near(x / z, 600 / 800, "along the horizontal travel", 1e-9);
+  assert.ok(z > 0, "the way the blow went");
+  assert.deepEqual(Guard.pushStep(g, 1400, 1500, ms), [0, 0], "over");
+  // most of it early (it starts quick)
+  const h = Guard.create(1);
+  Guard.hit(h, { pushMm: 100, openMs: 0 }, [1, 0, 0], 0);
+  assert.ok(Guard.pushStep(h, 0, ms / 2, ms)[0] > 0.06);
+  // a straight-down blow pushes nowhere; none pushes nothing
+  const v = Guard.create(1);
+  Guard.hit(v, { pushMm: 100, openMs: 0 }, [0, -1, 0], 0);
+  assert.deepEqual(Guard.pushStep(v, 0, 100, ms), [0, 0]);
+  assert.deepEqual(Guard.pushStep(Guard.create(1), 0, 100, ms), [0, 0]);
+});
+
+test("a_knocked_open_guard_cannot_guard_or_attack_until_it_ends", () => {
+  const g = Guard.create(2);
+  run(g, true, 0, 200);
+  assert.equal(Guard.weight(g, 200, 120), 1);
+  // the frame comes at 300 for a meeting at 340
+  Guard.hit(g, { pushMm: 22, openMs: 500 }, [0, 0, -1000], 340);
+  assert.equal(Guard.opened(g, 300), true, "opened from when it is heard");
+  assert.equal(Guard.opened(g, 839), true);
+  assert.equal(Guard.opened(g, 840), false, "open_ms from the meeting");
+  // the guard is down without a line: the server lowered it
+  assert.deepEqual(run(g, Guard.wants(g, ok, 300), 300, 400), []);
+  assert.equal(Guard.weight(g, 340, 120), 1, "drawn up until the meeting");
+  assert.equal(Guard.weight(g, 340 + 130, 120), 0, "and down from it");
+  // the weapon arm is thrown along the blow, held, easing out over the last 150 ms
+  assert.equal(Guard.openGive(g, 320), null, "not before the meeting");
+  const full = Guard.openGive(g, 340);
+  assert.deepEqual(full.dir, [0, 0, -1]);
+  assert.equal(full.amount, 1);
+  assert.equal(Guard.openGive(g, 690).amount, 1);
+  const easing = Guard.openGive(g, 765).amount;
+  assert.ok(easing > 0 && easing < 1, `${easing}`);
+  assert.ok(Guard.openGive(g, 830).amount < easing);
+  assert.equal(Guard.openGive(g, 840), null);
+  assert.equal(Guard.OPEN_M, 0.6);
+  // over: it may guard again (a new line)
+  assert.deepEqual(run(g, Guard.wants(g, ok, 850), 850, 0), ["guard 2 1"]);
+  // what an opened body's attacks become is main.js's: `opened` says so
+  assert.equal(Guard.opened(Guard.create(1), 0), false);
+});
+
+test("guarding_walks_and_cannot_run_or_dash", () => {
+  const sample = { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: "KeyW", walk: false };
+  const out = Guard.moveInput(sample, { guarding: true, opened: false }, 0.8);
+  assert.deepEqual(out, { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: null, walk: true });
+  assert.equal(sample.walk, false, "the sample itself is left alone");
+  assert.equal(Guard.moveInput(sample, { guarding: false, opened: false }, 0.8), sample, "not guarding: the sample itself");
+});
+
+test("an_opened_body_moves_slowly", () => {
+  const sample = { yaw: 1, fwd: 1, side: 0, jump: true, boost: "KeyW", walk: false };
+  assert.deepEqual(Guard.moveInput(sample, { guarding: false, opened: true }, 0.8),
+    { yaw: 1, fwd: 1, side: 0, jump: false, boost: null, walk: true, down: true, cap: 0.8 });
+});
+
+test("the_clones_test_guard_holds_while_b_is_down_and_a_tap_lasts_400_ms", () => {
+  const g = Guard.create(2);
+  assert.equal(Guard.TAP_MS, 400);
+  assert.equal(Guard.testKey(g, false, 0), false);
+  // a tap: down for one frame at 1000
+  assert.equal(Guard.testKey(g, true, 1000), true);
+  assert.equal(Guard.testKey(g, false, 1017), true);
+  assert.equal(Guard.testKey(g, false, 1399), true);
+  assert.equal(Guard.testKey(g, false, 1400), false);
+  // held: as long as it is down, and 400 ms from when it went down at least
+  assert.equal(Guard.testKey(g, true, 2000), true);
+  assert.equal(Guard.testKey(g, true, 3000), true);
+  assert.equal(Guard.testKey(g, false, 3001), false, "held past 400 ms: down when let go");
+});
+
+test("a_refused_guard_goes_down", () => {
+  const g1 = Guard.create(1), g2 = Guard.create(2);
+  run(g2, true, 0, 200);
+  assert.equal(Guard.refused([g1, g2], "guard: body 2 is recovering"), g2);
+  assert.equal(Guard.weight(g2, 200 + 130, 120), 0, "drawn down");
+  // held down a moment (no line: the server has it down), then tried again
+  assert.deepEqual(run(g2, true, 217, Guard.RETRY_MS - 50), []);
+  assert.deepEqual(run(g2, true, 217 + Guard.RETRY_MS, 0), ["guard 2 1"]);
+  // the other body's, and lines that name no body, change nothing
+  assert.equal(g1.told, false);
+  assert.equal(Guard.refused([g1, g2], "guard: slow down"), null);
+  assert.equal(Guard.refused([g1, g2], "guard: only body 1 or 2 guards, not 9"), null);
+  assert.equal(Guard.refused([g1, g2], "swap: no"), null);
+  assert.equal(Guard.refused([g1, g2], "guard: body 1 is opened"), g1);
+});
+
+test("reset_forgets_everything", () => {
+  const g = Guard.create(1);
+  Guard.holding(g, "x", 0);
+  run(g, true, 0, 200);
+  Guard.hit(g, { pushMm: 50, openMs: 500 }, [1, 0, 0], 300);
+  Guard.testKey(g, true, 300);
+  Guard.reset(g);
+  const fresh = Guard.create(1);
+  assert.deepEqual(g, fresh);
+  assert.equal(Guard.weight(g, 400, 120), 0);
+  assert.equal(Guard.opened(g, 400), false);
+  assert.deepEqual(Guard.pushStep(g, 300, 400, 250), [0, 0]);
+  // the server forgot it too (R, a new connection): nothing is told down
+  assert.equal(Guard.step(g, false, 400), null);
+});

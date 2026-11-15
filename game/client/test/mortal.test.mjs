@@ -204,6 +204,13 @@ test("quietRefusal: the player's own strike refused for a body that cannot strik
   for (const m of ["strike: body 1 cannot strike again for 120 ms", "strike: bad line", "swap: no", "not holding broadsword"]) assert.equal(Mortal.quietRefusal(m), false, m);
 });
 
+test("an_opened_refusal_is_quiet", () => {
+  // knocked open, the server refuses the body's strikes on its own clock: a
+  // browser that ends the state a frame early is not told on the panel
+  assert.equal(Mortal.quietRefusal("strike: opened"), true);
+  assert.equal(Mortal.quietRefusal("strike: opened up"), false);
+});
+
 test("headClear: how far back along `back` the head must go to leave a circle", () => {
   // head at the circle's centre, going back along +z: the whole radius
   assert.ok(Math.abs(Mortal.headClear([0, 4], [0, 4], [0, -1], 0.4) - 0.4) < 1e-12);

@@ -236,11 +236,35 @@
 // faster than the crouch's pace while down. R and a lock stand both up at
 // once. Nothing about the crouch is sent.
 //
+// The guard (Guard): while F is held (Input.blockHeld) and the player is
+// not swinging or recovering, not asking for an attack, not locked,
+// crumpled or knocked open, what it holds rises into its guard over
+// `guard.raise_ms` (Attack.guard, after the carried pose; bare-handed or
+// gloved, both forearms) where the look puts it (Guard.aim: the pitch, in
+// overhead the hovered part, and the look's turn from the body), and the
+// server is told (`guard 1 1`, `guard 1 0` when it goes down: Guard.step,
+// once a change, again until sent). A pressed attack lowers it and swings;
+// with F still down it comes back after the swing. Guarding, the body
+// walks (no run or dash: Guard.moveInput). A held weapon that changes
+// under a raised guard (a swap, a grip, a hand lost, one taken up) is told
+// down and up again (Guard.holding). A `clash` frame with a guard tail
+// pushes the blocker back along the blow over `clash.give_ms`
+// (Guard.pushStep, kept inside the arena) and, knocked open, throws its
+// weapon arm along the blow (Guard.openGive through Attack.give) and, from
+// the meeting for the frame's `open_ms`, it cannot attack (presses and
+// orders dropped) or guard, and moves at the crouch's pace. B is the
+// clone's test guard (Guard.testKey: held, and at least 400 ms from a
+// press): it guards the same way toward its own look (at the player's
+// head), its mind's attacks not given meanwhile. A refused guard line goes
+// to the console and puts that record down a moment (Guard.refused); R,
+// a closed socket (the server lowers every guard on a connection) and a
+// reload start both afresh.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands, Crouch } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands, Crouch, Guard } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
   // PLAYER_GLOVES and CLONE_GLOVES: the boxing gloves drawn on a wearer's
@@ -354,6 +378,10 @@
   // and the drop the clone's swings aim from (the one it crouches to)
   const crouchKnobs = { ...Crouch.DEFAULTS };
   let playerCrouch = Crouch.create(), cloneCrouch = Crouch.create(), cloneAimDrop = 0;
+  // The guard (Guard): guard.raise_ms in ms (the default stands until the
+  // server sends it), and the player's and the clone's records
+  let raiseMs = Guard.RAISE_MS;
+  const playerGuard = Guard.create(PLAYER), cloneGuard = Guard.create(CLONE), guards = [playerGuard, cloneGuard];
   // the swaps this socket sent and not yet answered, the player's and the
   // clone's, oldest first (Rack.swaps: a `swap:` error is the oldest's, a
   // `holds` frame showing a swap's item held answers it)
@@ -861,6 +889,8 @@
       // swing halts at the other weapon, the knocked or stopped weapon's arm
       // gives, both swings pause (Bout.showClash); heard as loud as a blow
       const now = performance.now(), out = Bout.showClash(fighters, msg, now, hitPauseMs, replies.ids[0] || null);
+      // (on a guard: the blocker pushed back and, knocked open, opened, from the meeting)
+      if (out.guard) Guard.hit(out.guard.id === PLAYER ? playerGuard : cloneGuard, out.guard, out.guard.dir, out.guard.at);
       // (else at the hand that holds the struck weapon)
       const d = fighters.find((f) => f.id === msg.defender), hb = Bout.weaponHand(arms, holds, msg.defender) === "left" ? leftHandBone : handBone;
       const hand = d && d.bones && hb >= 0 ? [d.bones[16 * hb + 12], d.bones[16 * hb + 13], d.bones[16 * hb + 14]] : null;
@@ -923,6 +953,7 @@
         else if (key === "clone.pause_max_ms") mindKnobs.pauseMax = Math.max(0, value / 1000);
         else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
+        else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
       }
       Panel.update(panel, msg.values);
     },
@@ -953,6 +984,11 @@
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(swap|grip):/.test(msg.message)) return;
+      // (a refused guard line: that body's record down a moment; the console only)
+      if (/^guard:/.test(msg.message)) {
+        Guard.refused(guards, msg.message, performance.now());
+        return console.warn("guard refused:", msg.message);
+      }
       const rid = Cut.refused(replies, msg.message), owner = Bout.ownerOf(fighters, rid);
       // (the clone's test strike, or another fighter's, refused: nothing of
       // the player's swing)
@@ -985,6 +1021,8 @@
       stanceSeen = false;
       cloneState.known = false;
       reopened = true; // the next clone snapshot is the reconnect's
+      // (the server lowers every guard on a connection: both told afresh)
+      for (const g of guards) Guard.reset(g);
     },
   };
   // The running cut that holds body `id`'s changes for the blade, or null
@@ -1681,6 +1719,7 @@
     cut.sentAt = now;
     cut.uAt = out.uAt;
     cut.uEnd = out.uEnd;
+    cut.spanMs = out.spanMs; // (a clash's meeting: Bout.clashed)
     cut.targets = new Set(out.targets.map((t) => t.body));
     const t = Bout.tag(f), struck = mortals.get(f.other);
     if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
@@ -1990,6 +2029,29 @@
     if (w && n === (w.hand === "left" ? 0 : 1)) return false;
     return armWorks(rec, n);
   }
+  // What body `body` holds, as a key (Guard.holding: a change under a
+  // raised guard is told down and up again), null holding nothing.
+  function heldKey(body) {
+    const h = Weapons.held(holds, body);
+    return h ? `${h.id}:${h.weapon}:${h.hand}:${h.hands}` : null;
+  }
+  // Guard record `g`'s line for this frame's wish `wants` (Guard.step),
+  // sent when there is one; unsent, offered again next frame.
+  function tellGuard(g, wants, now) {
+    const line = Guard.step(g, wants, now);
+    if (line && net && net.send(line)) Guard.sent(g);
+  }
+  // A body's place `p` (and its last frame's, `prev`, when kept) moved by
+  // [dx, dz] metres, held inside the arena (as the downed head's push).
+  function shove(p, prev, [dx, dz]) {
+    if (!dx && !dz) return;
+    const lim = Render.ARENA_HALF - Move.BODY_RADIUS;
+    for (const [k, d] of [[0, dx], [2, dz]]) {
+      const to = clamp(p[k] + d, -lim, lim), by = to - p[k];
+      p[k] = to;
+      if (prev) prev[k] += by;
+    }
+  }
   // Whether a body's arm n (0 left, 1 right) and its hand work: none of them
   // is limp (by its caps; a lost part is limp).
   function armWorks(rec, n) {
@@ -2211,6 +2273,9 @@
     playerCrouch = Crouch.create();
     cloneCrouch = Crouch.create();
     cloneAimDrop = playerPose.crouch = clonePose.crouch = 0;
+    // and neither guards (the server cleared them), nor is pushed or opened
+    for (const g of guards) Guard.reset(g);
+    clonePose.guard = null;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -2252,12 +2317,19 @@
     const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerGoal);
     // C: the crouch, held, on the ground and standing (its posture settled
     // there); locked, stood up at once
+    // (knocked open: no crouch, no attack, no guard, at the crouch's pace)
+    const playerOpened = Guard.opened(playerGuard, now);
     const pp0 = playerPose.posture, playerStands = playerGoal === Clone.STANDING && (!pp0 || (pp0.to === Clone.STANDING && pp0.u >= 1));
     if (fp.locked) playerCrouch = Crouch.create();
-    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input), ground: player.ground, standing: playerStands, locked: fp.locked, opened: false }), frameMs, crouchKnobs);
+    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input), ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
     // (overhead moves in screen directions: yaw 0 is up the screen; crouched,
-    // slowly with no run, dash or jump, under what a posture allows)
-    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), moveAs(), Clone.SPEEDS), env);
+    // slowly with no run, dash or jump; guarding, walking; knocked open,
+    // slowly; under what a posture allows)
+    const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened }, crouchKnobs.speed);
+    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), env);
+    // a blow stopped on its guard pushes it back along the blow (over
+    // clash.give_ms from the meeting), kept inside the arena
+    shove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs));
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows, and the walls between
     // it and the camera are not drawn (nor the rack on one)
@@ -2318,14 +2390,29 @@
     if (Hands.gripSettled(gripPending, Weapons.held(holds, PLAYER), now)) gripPending = null; // (at most GRIP_WAIT_MS)
     fp.crumpled = crumpled(); // (as makeSwing reads it, before this frame's posture)
     if (fp.swing) holdClock(fp.swing, prev, now);
+    let playerPressed = false; // (an attack asked this frame: the guard goes down)
     if (fp.locked) {
       Input.takeAttack(input);
       Input.takeCancel(input);
       lockSwing(fp, now);
+    } else if (Guard.opened(playerGuard, now)) {
+      // knocked open: presses dropped, as under the lock (a swing running goes on)
+      const inp = playerInput(fp);
+      inp.pressed = null;
+      inp.cancel = false;
+      fp.early = null;
+      loseSwing(fp, now);
+      stepSwing(fp, now, inp, (kind) => makeSwing(fp, kind, now));
     } else {
       loseSwing(fp, now);
-      stepSwing(fp, now, playerInput(fp), (kind) => makeSwing(fp, kind, now)); // a press let go within the frame is a click
+      const inp = playerInput(fp);
+      playerPressed = !!inp.pressed;
+      stepSwing(fp, now, inp, (kind) => makeSwing(fp, kind, now)); // a press let go within the frame is a click
     }
+    // F: the guard, wanted (and the server told) as Guard.wants says; a
+    // weapon changed under it told down and up again
+    Guard.holding(playerGuard, heldKey(PLAYER), now);
+    tellGuard(playerGuard, Guard.wants(playerGuard, { held: Input.blockHeld(input), swinging: !!fp.swing, pressed: playerPressed || !!fp.early, locked: fp.locked, crumpled: fp.crumpled }, now), now);
     // P: the clone fights or is passive (today's clone), said a moment on the HUD
     if (Input.takeMode(input)) {
       fighting = !fighting;
@@ -2344,7 +2431,13 @@
     // fighter, unless one is already given or a swing runs), a weapon on
     // the floor to take up (a swap for body 2: Bout.takeLine)
     const seen = mindView(cloneCaps), decision = Mind.decide(mind, seen, mindKnobs, now, Math.random);
-    if (decision.attack && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
+    // B: the clone's test guard (held, and at least Guard.TAP_MS from a
+    // press); knocked open, its orders are dropped; while it guards its
+    // mind's attacks are not given
+    const cloneOpened = Guard.opened(cloneGuard, now), cloneGuardKey = Guard.testKey(cloneGuard, Input.cloneGuardHeld(input), now);
+    if (cloneOpened) fc.order = null;
+    const cloneWantsGuard = () => Guard.wants(cloneGuard, { held: cloneGuardKey, swinging: !!fc.swing, pressed: !!fc.order, locked: fc.locked, crumpled: fc.crumpled }, now);
+    if (decision.attack && !cloneOpened && !cloneWantsGuard() && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
       const a = decision.attack, held = Weapons.swingFor(arms, holds, CLONE, a.kind);
       // (a charge is held past the windup: its holdMs is the swing's)
       const holdMs = a.holdMs > 0 && held ? Math.max(1, held.def.windup_ms) + a.holdMs : 0;
@@ -2354,7 +2447,7 @@
     // it stands (its posture settled there); its swings aim from the drop it
     // crouches to (down before their windup is over: crouch.ms is shorter)
     const cp0 = clonePose.posture, cloneStands = cloneState.posture === Clone.STANDING && (!cp0 || (cp0.to === Clone.STANDING && cp0.u >= 1));
-    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down), ground: true, standing: cloneStands, locked: fc.locked, opened: false });
+    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down), ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
@@ -2374,6 +2467,8 @@
       stepSwing(fc, now, Bout.input(fc.order, now), (kind) => cloneSwing(kind, now));
     }
     if (fc.order && fc.order.pressed && now >= fc.order.holdUntil) fc.order = null; // (taken and let go)
+    Guard.holding(cloneGuard, heldKey(CLONE), now);
+    tellGuard(cloneGuard, cloneWantsGuard(), now);
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
     if (mindSwing && fc.swing !== mindSwing) Mind.swung(mind, Math.min(now, Attack.activeEnd(mindSwing) + mindSwing.recover), mindKnobs, Math.random);
@@ -2465,12 +2560,27 @@
       // across a change of grip or hand: Hands.carryBlend)
       // (a running swing keeps its own grip: Hands.swingCarried)
       const carried = Hands.swingCarried(carriedBy(PLAYER), fp.swing), held = carried && carried.held, row = carried && carried.row;
-      Hands.poseFists(rig, angles, fp.swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined, bareKept, [armWorks(playerRec, 0), armWorks(playerRec, 1)], crumpled());
+      const playerWorks = [armWorks(playerRec, 0), armWorks(playerRec, 1)];
+      Hands.poseFists(rig, angles, fp.swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined, bareKept, playerWorks, crumpled());
+      // (F: the guard as far as it has risen, where the look puts it, on the
+      // carried pose; none while a swing runs or crumpled; bare-handed or
+      // gloved both forearms, an arm that does not work left hanging)
+      const playerGuardW = Guard.weight(playerGuard, now, raiseMs);
+      if (playerGuardW > 0 && !fp.swing && !crumpled()) {
+        const fists = Attack.guardFamily(row || null, carried ? carried.grip : undefined) === "fists";
+        if (fists && !row) Hands.keep(angles, bareKept); // (bare: the arms as motion has them; the gloves': kept by poseFists)
+        const aim = Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look.yaw, hover, feet: player.p[1] - playerCrouch.drop });
+        Attack.guard(rig, angles, row || null, held ? held.hand : "right", carried ? carried.grip : undefined, aim, playerGuardW);
+        if (fists) Hands.hang(angles, bareKept, playerWorks);
+      }
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       // (a clash's give: the weapon arm pushed along the knock, before the
-      // left hand follows it; none, not a bit changed: Attack.give)
-      const playerGive = Bout.giving(fp.give, now, giveMs);
-      if (playerGive > 0 && row && !crumpled()) Attack.give(rig, angles, row, fp.swing ? fp.swing.hand : held.hand, { yaw: playerPose.yaw, pitch: angles.pitch, roll: angles.roll }, fp.give.dir, playerGive, giveM);
+      // left hand follows it; none, not a bit changed: Attack.give; knocked
+      // open, thrown wide along the blow instead: Guard.openGive)
+      const playerGive = Bout.giving(fp.give, now, giveMs), playerOpen = Guard.openGive(playerGuard, now);
+      const playerRoot0 = { yaw: playerPose.yaw, pitch: angles.pitch, roll: angles.roll };
+      if (playerOpen && row && !crumpled()) Attack.give(rig, angles, row, fp.swing ? fp.swing.hand : held.hand, playerRoot0, playerOpen.dir, playerOpen.amount, Guard.OPEN_M);
+      else if (playerGive > 0 && row && !crumpled()) Attack.give(rig, angles, row, fp.swing ? fp.swing.hand : held.hand, playerRoot0, fp.give.dir, playerGive, giveM);
       const second = !crumpled() && row && playerLeftHand() ? carried.second : null;
       if (second === "twoHands") Attack.twoHands(rig, angles, row, playerLeftHold, now);
       else playerLeftHold.w = playerLeftHold.t = undefined; // (taken up again at once)
@@ -2568,7 +2678,9 @@
         // (fighting: walking to its mind's goal, facing where it says, at
         // clone.walk_mm_s standing; passive: today's knobs, evading)
         // (crouched, at most the crouch's pace)
-        const walk = cloneCrouch.drop > 0 ? Math.min(mindKnobs.walk, crouchKnobs.speed) : mindKnobs.walk;
+        const walk = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(mindKnobs.walk, crouchKnobs.speed) : mindKnobs.walk;
+        // (a blow stopped on its guard pushes it back, as the player's)
+        shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs));
         const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;
@@ -2609,8 +2721,11 @@
           const cc = carriedBy(CLONE), lies = clonePose.posture && clonePose.posture.to >= Clone.DRAGGING;
           const sc = Hands.swingCarried(cc, fc.swing);
           clonePose.armsWork = [armWorks(cloneRec, 0), armWorks(cloneRec, 1)];
-          const cloneGive = Bout.giving(fc.give, now, giveMs); // (a clash's: Clone.finish)
-          clonePose.give = cloneGive > 0 ? { dir: fc.give.dir, amount: cloneGive, metres: giveM } : null;
+          const cloneGive = Bout.giving(fc.give, now, giveMs), cloneOpen = Guard.openGive(cloneGuard, now); // (a clash's: Clone.finish; knocked open, thrown wide instead)
+          clonePose.give = cloneOpen ? { dir: cloneOpen.dir, amount: cloneOpen.amount, metres: Guard.OPEN_M } : cloneGive > 0 ? { dir: fc.give.dir, amount: cloneGive, metres: giveM } : null;
+          // (B: its guard as far as it has risen, toward its own look: Clone.finish)
+          const cloneGuardW = Guard.weight(cloneGuard, now, raiseMs);
+          clonePose.guard = cloneGuardW > 0 ? { aim: Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing);
           Hands.carryBlend(cloneCarry, cc && !lies ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
         }

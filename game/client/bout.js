@@ -54,8 +54,9 @@ window.Bout = (() => {
   // while it is carried). Returns { line, targets, samples, travel (the
   // blade's direction at the contact), at (where its blow sounds: the
   // weapon's head at the first sample), charge, blunt, uAt, uEnd (u where
-  // the sent path starts and ends) }, or null when nothing it may strike is
-  // in reach. Cut.request's throw is not caught. Sends and changes nothing.
+  // the sent path starts and ends), spanMs (the time the line says its
+  // samples cover, before the wire's rounding) }, or null when nothing it
+  // may strike is in reach. Cut.request's throw is not caught. Sends and changes nothing.
   function strikeLine(f, env, now, weapon, u, first) {
     const { Attack, Cut, Weapons } = window;
     const swing = f.swing, rig = env.rig, voxelMm = env.voxelMm;
@@ -98,7 +99,7 @@ window.Bout = (() => {
     // (the grip's attack: `heavy-2h`, `light-1h`, or the plain kind)
     const line = Cut.request(f.id, swing.weapon, swing.attack || swing.kind, swing.variant, speedToward(f, near[0].centre),
       Attack.charge(swing, now), spanMs, samples, targets, weapons);
-    return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd };
+    return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd, spanMs };
   }
 
   // --- Held weapons as solids (the server's wield::solids, clash::meeting) ---
@@ -544,12 +545,16 @@ window.Bout = (() => {
   // fighter ids whose swings halt), pauses (whose swings pause), gives
   // ([{ id, dir (unit, world), since, share (GIVE_SHARE's) }]), at (where
   // it sounds: the attacker's blow's place, Bout.strikeLine's `at`; null
-  // when not known) }. `t` (optional) is the tag of the strike it answers
+  // when not known), guard (the struck weapon was guarding, `msg.guard`:
+  // { id (the blocker), pushMm, openMs, dir (the blow's travel, unit,
+  // world), at (the meeting: the attacker's cut sent at `sentAt`, `atPm`
+  // of its line's `spanMs` on; `now` when that is not known) }; null
+  // otherwise) }. `t` (optional) is the tag of the strike it answers
   // (the oldest awaiting a reply): when that is not the attacker's running
   // swing (the clone's test strike), no swing of the attacker's halts or
   // pauses.
   function clashed(fighters, msg, now, t) {
-    const out = { halts: [], pauses: [], gives: [], at: null };
+    const out = { halts: [], pauses: [], gives: [], at: null, guard: null };
     const byId = (id) => fighters.find((f) => f.id === id) || null;
     const a = byId(msg.attacker), d = byId(msg.defender);
     const n = Math.hypot(msg.dir[0], msg.dir[1], msg.dir[2]);
@@ -569,6 +574,10 @@ window.Bout = (() => {
       for (const f of [att, def]) if (f) out.halts.push(f.id);
       give(d, dir);
       if (own) give(a, back);
+    }
+    if (msg.guard) {
+      const c = own ? a.cut : null, at = c && Number.isFinite(c.sentAt) && Number.isFinite(c.spanMs) ? c.sentAt + (msg.atPm * c.spanMs) / 1000 : now;
+      out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, dir, at };
     }
     return out;
   }

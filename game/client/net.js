@@ -84,11 +84,18 @@ window.Net = (() => {
       // `<attacker> <defender> <T|S|B> <at_pm> <left_pm> <dx> <dy> <dz>`:
       // the strike's blade met the defender's weapon and went through (T),
       // was stopped (S), or both stopped (B); where along the sent path and
-      // the momentum it kept (thousandths), its travel there (× 1000)
+      // the momentum it kept (thousandths), its travel there (× 1000); a
+      // guarding weapon adds ` g <push_mm> <open_ms>` (stage 3B-2: how far
+      // the blocker is pushed, how long it is knocked open from the
+      // meeting, 0: not), decoded as `guard` (no key without it)
       const w = rest.trim().split(/\s+/);
-      const n = w.length === 8 && /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3)].join(" ")) : null;
+      const tail = w.length === 11 && w[8] === "g" ? ints(w.slice(9).join(" ")) : null;
+      if (w.length === 11 && !(tail && tail.length === 2 && tail[0] >= 0 && tail[1] >= 0)) return null;
+      const n = (w.length === 8 || tail) && /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3, 8)].join(" ")) : null;
       if (!n) return null;
-      return { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
+      const clash = { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
+      if (tail) clash.guard = { pushMm: tail[0], openMs: tail[1] };
+      return clash;
     }
     if (kind === "caps") {
       const bodies = new Map();

@@ -82,6 +82,28 @@ test("decodes_clash", () => {
   }
 });
 
+test("decodes_a_clash_with_a_guard", () => {
+  // the struck weapon was guarding: ` g <push_mm> <open_ms>` (open_ms 0:
+  // not knocked open)
+  assert.deepEqual(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 0 },
+  });
+  assert.deepEqual(Net.decode("clash\n2 1 B 500 0 -707 0 707 g 22 500").guard, { pushMm: 22, openMs: 500 });
+  for (const bad of ["clash\n1 2 S 397 0 0 0 1000 g 21", "clash\n1 2 S 397 0 0 0 1000 x 21 0", "clash\n1 2 S 397 0 0 0 1000 g 2.5 0",
+    "clash\n1 2 S 397 0 0 0 1000 g -1 0", "clash\n1 2 S 397 0 0 0 1000 g 21 0 4"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
+test("a_clash_without_a_guard_decodes_as_before", () => {
+  // byte for byte the 3B-1 frame, decoded to exactly the 3B-1 object (no
+  // `guard` key: reading it gives nothing)
+  const msg = Net.decode("clash\n1 2 T 400 890 0 0 1000");
+  assert.deepEqual(msg, { type: "clash", attacker: 1, defender: 2, outcome: "T", atPm: 400, leftPm: 890, dir: [0, 0, 1000] });
+  assert.equal(Object.hasOwn(msg, "guard"), false);
+  assert.equal(msg.guard ?? null, null);
+});
+
 test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("struck\n7 120 14 430 172 160"), {
     type: "struck", id: 7, removed: 120, crushed: 14, stoppedPm: 430, momentum: 172, absorbed: 160, pieces: [],

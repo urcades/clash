@@ -712,3 +712,53 @@ test("the_give_is_as_far_as_its_knob_says", () => {
   assert.ok(far[0] - still[0] > near[0] - still[0] + 0.03, `0.15 m: ${near[0] - still[0]}, 0.3 m: ${far[0] - still[0]}`);
   assert.deepEqual(tipAt(0), still);
 });
+
+// --- the clone's test guard (stage 3B-2 Task 5) ---
+
+const allJoints = (a) => Object.keys(rig.joints).map((k) => [k, Array.from(a[k])]);
+
+test("finish_poses_the_guard_when_asked", () => {
+  const holds = Net.decode("holds\n2 1 2 broadsword").holds, aim = { level: 0.5, side: -0.3 };
+  const posed = (s, swing = null) => Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, null, 1000, SWORD, false, 1, swing);
+  // after the carried pose (Clone.arm), before the give and the second
+  // hand: Attack.guard in the holding hand, then the limits and the floor
+  const s = { ...standing4(), guard: { aim, weight: 1 } }, got = posed(s);
+  const e = standing4(), want = Motion.angles(rig, e, Rig.zero(rig));
+  Clone.arm(rig, want, holds, 1000, 0, SWORD, 1);
+  Attack.guard(rig, want, SWORD, "right", 1, aim, 1);
+  Motion.floor(rig, e, Rig.clamp(rig, want));
+  assert.deepEqual(allJoints(got), allJoints(want));
+  assert.equal(got.lift, want.lift);
+  // it is not the carry's, and half risen lies between
+  const carry = posed(standing4()), half = posed({ ...standing4(), guard: { aim, weight: 0.5 } });
+  const d = (a, b) => Math.hypot(...a["upper-right-arm"].map((v, i) => v - b["upper-right-arm"][i]));
+  assert.ok(d(got, carry) > 0.1, `the guard moved the arm ${d(got, carry)}`);
+  assert.ok(d(half, carry) > 0.01 && d(half, got) > 0.01, "half risen is neither");
+  // a swing running, or crumpled: no guard (the swing's arm, the posture's)
+  const { s: swing, mid } = swingOf(holds);
+  const swinging = (g) => Clone.finish(rig, { ...standing4(), guard: g }, Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, mid, SWORD, false, 1, swing);
+  assert.deepEqual(allJoints(swinging({ aim, weight: 1 })), allJoints(swinging(undefined)));
+  const crumpled = (g) => ({ ...standing4(), guard: g, posture: { from: Clone.CRUMPLED, to: Clone.CRUMPLED, u: 1, snap: null, fall: 0, go: 0 } });
+  assert.deepEqual(allJoints(posed(crumpled({ aim, weight: 1 }))), allJoints(posed(crumpled(undefined))));
+  // unarmed: both forearms up; an arm that does not work keeps hanging
+  const bare = (s) => Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), new Map(), null, 1000, null, false, undefined);
+  const hanging = bare(standing4()), up = bare({ ...standing4(), guard: { aim, weight: 1 } });
+  for (const k of ["upper-left-arm", "upper-right-arm"]) assert.ok(Math.hypot(...up[k].map((v, i) => v - hanging[k][i])) > 0.2, k);
+  const lame = bare({ ...standing4(), armsWork: [false, true], guard: { aim, weight: 1 } });
+  assert.deepEqual(Array.from(lame["upper-left-arm"]), Array.from(hanging["upper-left-arm"]));
+  assert.deepEqual(Array.from(lame["upper-right-arm"]), Array.from(up["upper-right-arm"]));
+});
+
+test("no_guard_leaves_finish_unchanged", () => {
+  for (const holds of [HOLDING, new Map()]) {
+    const row = holds.size ? SWORD : null;
+    const flinch = { at: 900, side: 1, push: 0.6 };
+    const base = (extra) => { const s = { ...standing4(), ...extra }; return Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, flinch, 1000, row, false, 1); };
+    const plain = base({});
+    for (const extra of [{ guard: null }, { guard: undefined }, { guard: { aim: { level: 1, side: 1 }, weight: 0 } }, { guard: { aim: { level: 1, side: 1 }, weight: -0.1 } }]) {
+      const got = base(extra);
+      assert.deepEqual(allJoints(got), allJoints(plain), JSON.stringify(extra));
+      assert.equal(got.lift, plain.lift);
+    }
+  }
+});
