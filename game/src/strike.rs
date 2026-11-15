@@ -17026,6 +17026,52 @@ mod apply_tests {
         }
     }
 
+    /// A press that reaches the server before the strike line (its raise
+    /// stamped at or before the strike's arrival, `T0`) parries when the
+    /// meeting falls inside the window: the light's path over 200 ms meets
+    /// the sword some 80 ms after `T0`, so a raise at `T0` and one the
+    /// whole window before the meeting (both at or before `T0`) parry; one
+    /// a millisecond earlier is only a block.
+    #[test]
+    fn a_press_that_arrives_before_the_strike_parries() {
+        let req = Request {
+            span_ms: 200,
+            ..light_into_the_sword()
+        };
+        let met = met_at_of(&req);
+        let window = arena()
+            .read(|r| parry::Knobs::read(r))
+            .unwrap()
+            .window_ms as u64
+            / 1000;
+        assert!(met - window <= T0, "met {met} window {window}");
+        for since in [T0, met - window] {
+            for roll in ROLLS {
+                let db = arena();
+                pressed(&db, CLONE, since);
+                let s = apply(&db, &req, T0, roll).unwrap();
+                let c = s.clash.expect("met the guard");
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "{since} {roll}");
+                assert_eq!(
+                    c.parry,
+                    Some(clash::ParryHit {
+                        back_mm: 700,
+                        open_ms: SWORD_OPENING
+                    }),
+                    "{since} {roll}"
+                );
+                assert!(!guard_row(&db, CLONE).unwrap().fresh);
+                assert!(guard_row(&db, PLAYER).unwrap().open_until_ms > met);
+            }
+        }
+        let db = arena();
+        pressed(&db, CLONE, met - window - 1);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the guard");
+        assert_eq!(c.parry, None);
+        assert!(c.guard.is_some(), "{c:?}");
+    }
+
     /// `weapon`'s opening in `grip` hands at `db`, by `parry::open_ms` of
     /// its default-grip heavy row and its grip's shape row.
     fn db_opening(db: &Db<Arena>, weapon: &str, grip: u8) -> i64 {
@@ -17307,18 +17353,25 @@ mod apply_tests {
     }
 
     /// A parry needs the blade to reach the guard: a blow that misses it
-    /// (the left forearm) and one that meets the fingers first and stops
-    /// in them wound as with no guard; nothing is parried, the attacker is
-    /// not opened and the guard is still fresh.
+    /// (the left forearm), one that meets the fingers first and stops in
+    /// them, and a light that comes from behind through the right forearm
+    /// (the path reaches flesh with no weapon in it and stops there before
+    /// the sword) wound as with no guard; nothing is parried, the attacker
+    /// is not opened and the guard is still fresh.
     #[test]
     fn a_parry_must_be_physical() {
         use crate::anatomy::RIGHT_FINGERS;
         let (_, misses) = row_sweep(&arena(), &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
         let mid = (body_pivot(RIGHT_FINGERS)[1] + body_pivot(RIGHT_HAND)[1]) / 2;
         let (_, fingers) = row_sweep(&arena(), &clone_pose(), RIGHT_FINGERS, mid);
+        let forearm_first = Request {
+            attack: "light".into(),
+            ..heavy(out_through_the_sword())
+        };
         for (name, req) in [
             ("misses", heavy(misses)),
             ("fingers", charged(heavy(fingers), 1000)),
+            ("forearm first", forearm_first),
         ] {
             let plain = arena();
             let a = apply(&plain, &req, T0, 1000).unwrap();

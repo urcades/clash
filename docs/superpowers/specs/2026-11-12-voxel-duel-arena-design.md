@@ -1134,7 +1134,7 @@ None of these is settled. Each waits for the owner.
   - A body in an injury posture (kneeling, sitting, lying, crumpled) ignores the crouch.
   - Nothing about the crouch is stored or sent.
 - **The clone crouches** only to strike a downed player:
-  - it stands closer over one: 0.8 of its usual distance from the body's middle, but never so close that its body comes within 0.25 m (`Mortal.HEAD_MARGIN` 0.15 + 0.1) of the downed head's push radius (see the next point);
+  - it stands closer over one: 0.8 of its usual distance from the body's middle, but its goal is never nearer the downed head than its own radius plus 0.25 m (`Mortal.HEAD_MARGIN` 0.15 + `Mind.HEAD_SLACK` 0.1; see the next point);
   - it aims half way up the downed body;
   - it never crouches against a standing player and never guards by its own mind.
 - **A downed head is kept clear of the clone** (from 3A, `main.js`): while the player is off its feet, its body is eased back along its facing until its head is 0.15 m beyond the clone's body (`Mortal.HEAD_MARGIN`, now shared with the clone's mind).

@@ -219,8 +219,10 @@ window.Guard = (() => {
   }
 
   // Out to the weapon `hand`'s side ("left", else right) of a body facing
-  // `forward` (horizontal) and a little back, level, unit.
+  // `forward` (horizontal) and a little back, level, unit; null when there
+  // is no horizontal facing (none known, zero or straight up).
   function wide(forward, hand) {
+    if (!forward) return null;
     const fl = Math.hypot(forward[0], forward[2]);
     if (!(fl > 0)) return null;
     const fx = forward[0] / fl, fz = forward[2] / fl;

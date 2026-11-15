@@ -1327,9 +1327,14 @@ fn a_clash_is_reported_before_struck() {
 /// The light sweep of `a_clash_is_reported_before_struck`: into the
 /// clone's sword, then its right forearm.
 fn light_into_the_sword() -> String {
+    light_into_the_sword_over(200)
+}
+
+/// The same light with its path covering `span_ms`.
+fn light_into_the_sword_over(span_ms: u32) -> String {
     let n = 33;
     let mut words = vec![
-        "strike 1 broadsword light slash 0 0 200".to_string(),
+        format!("strike 1 broadsword light slash 0 0 {span_ms}"),
         n.to_string(),
     ];
     for i in 0..n {
@@ -1452,8 +1457,10 @@ fn a_refused_guard_is_labelled() {
 
 /// The clone's guard raised by a fresh press (`guard 2 2`, answered by
 /// nothing) and the player's light sent at once: it meets the sword
-/// inside the window (the light's path covers 200 ms and meets the sword
-/// about 0.41 of the way), so it is parried: the `clash` frame ends with an
+/// inside the window (the light's path covers 60 ms and meets the sword
+/// about 0.41 of the way, some 25 ms after the strike arrives, leaving the
+/// rest of the window for the two lines' passage and the machine's
+/// load), so it is parried: the `clash` frame ends with an
 /// empty guard tail and ` p 700 <open>`, `struck` follows with nothing
 /// removed, and the player's next strike is refused (`clashed` while its
 /// stopped light recovers, then `opened`).
@@ -1464,7 +1471,7 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     let mut a = Client::connect(addr);
     initial(&mut a);
     a.send("guard 2 2");
-    a.send(&light_into_the_sword());
+    a.send(&light_into_the_sword_over(60));
     let mut texts = Vec::new();
     frames_until(&mut a, |f| {
         if let Frame::Text(t) = f {

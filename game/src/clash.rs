@@ -141,7 +141,8 @@ pub struct ParryHit {
 }
 
 /// What a blow did to the guard it met ([`crate::guard::take`]): how far
-/// the blocker is pushed along the blow's travel (mm), and how long it is
+/// the blocker is pushed along the line from the attacker to it (mm; the
+/// browser moves it), and how long it is
 /// knocked open from the meeting (ms; 0 when it was not knocked open).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuardHit {

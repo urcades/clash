@@ -631,6 +631,11 @@ test("wide_is_to_the_weapon_hands_side", () => {
   }
 });
 
+test("wide_of_no_forward_is_null", () => {
+  // no facing known (null, undefined, a zero or vertical vector): no arm thrown
+  for (const f of [null, undefined, [0, 0, 0], [0, 1, 0]]) assert.equal(Guard.wide(f, "right"), null, String(f));
+});
+
 test("a_guard_push_still_takes_the_gives_time", () => {
   const g = Guard.create(1);
   Guard.hit(g, { pushMm: 100, openMs: 0 }, [1, 0, 0], 0);
