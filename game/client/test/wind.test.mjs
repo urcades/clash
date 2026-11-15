@@ -32,7 +32,7 @@ test("costs_are_the_knobs", () => {
   assert.equal(Wind.cost("heavy", { charge: 1 }, k), 240);
   assert.equal(Wind.cost("heavy", { charge: 0.5 }, k), 190);
   assert.equal(Wind.cost("jump", {}, k), 60);
-  assert.equal(Wind.cost("block", { taken: 500 }, k), 80);
+  assert.equal(Wind.cost("block", { taken: 500 }, k), 160);
   // the knobs as the tuning frame has them (stored units)
   const t = knobs();
   assert.equal(Wind.knob(t, "wind.dash", 200), true);
@@ -56,7 +56,7 @@ test("costs_are_the_knobs", () => {
   // every stored default read back gives the module's own
   const stored = {
     "wind.dash": 180, "wind.light": 70, "wind.heavy": 140, "wind.charge": 100, "wind.jump": 60, "wind.hold_per_s": 40000, "wind.run_per_s": 35000,
-    "wind.block": 160, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1400000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
+    "wind.block": 320, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1400000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
     "wind.dash_floor_pm": 500, "wind.force_floor_pm": 600, "wind.windup_pm": 1400, "wind.guard_floor_pm": 600, "wind.raise_pm": 1400, "wind.jump_floor_pm": 600,
     "wind.lung_gain": 25, "wind.lungs_floor_pm": 150, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
   };
@@ -556,10 +556,10 @@ test("a_tired_guard_rises_over_a_stretched_raise", () => {
 test("a_stopped_blow_is_paid_by_what_the_guard_took", () => {
   const w = Wind.create();
   Wind.blocked(w, 500, 1000, knobs());
-  near(w.wind, 1000 - 160 * 500 / 1000, "a sword heavy stopped whole: 80");
+  near(w.wind, 1000 - 320 * 500 / 1000, "a sword heavy stopped whole: 160");
   assert.ok(w.restUntil > 1000, "recovery put off");
   Wind.blocked(w, 0, 1000, knobs());
-  near(w.wind, 920, "nothing taken, nothing paid");
+  near(w.wind, 840, "nothing taken, nothing paid");
   // more than is left: the gasp
   const e = Wind.create();
   e.wind = 10;

@@ -213,7 +213,7 @@ pub const KNOBS: &[Knob] = &[
     knob("wind.jump", 60, 0, 2000),
     knob("wind.hold_per_s", 40000, 0, 2000000),
     knob("wind.run_per_s", 35000, 0, 2000000),
-    knob("wind.block", 160, 0, 2000),
+    knob("wind.block", 320, 0, 2000),
     knob("wind.regen_per_s", 160000, 0, 2000000),
     knob("wind.guard_regen_pm", 400, 0, 1000),
     knob("wind.rest_ms", 1400000, 0, 10000000),
@@ -415,7 +415,7 @@ mod tests {
             ("wind.hold_per_s", 40000, 0, 2000000),
             ("wind.run_per_s", 35000, 0, 2000000),
             // per 1000 whole units of momentum the guard took
-            ("wind.block", 160, 0, 2000),
+            ("wind.block", 320, 0, 2000),
             // 160 a second
             ("wind.regen_per_s", 160000, 0, 2000000),
             ("wind.guard_regen_pm", 400, 0, 1000),
