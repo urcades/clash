@@ -548,7 +548,10 @@ window.Bout = (() => {
   // it sounds: the attacker's blow's place, Bout.strikeLine's `at`; null
   // when not known), guard (the struck weapon was guarding, `msg.guard`:
   // { id (the blocker), pushMm, openMs, dir (the blow's travel, unit,
-  // world), at (the meeting: the attacker's cut sent at `sentAt`, `atPm`
+  // world: where a knocked-open arm is thrown), away (the way the blocker
+  // is pushed: unit, on the floor, from the attacker's place to the
+  // blocker's, `position`; the blow's travel on the floor when that is not
+  // known), at (the meeting: the attacker's cut sent at `sentAt`, `atPm`
   // of its line's `spanMs` on; `now` when that is not known) }; null
   // otherwise) }. `t` (optional) is the tag of the strike it answers
   // (the oldest awaiting a reply): when that is not the attacker's running
@@ -578,7 +581,14 @@ window.Bout = (() => {
     }
     if (msg.guard) {
       const c = own ? a.cut : null, at = c && Number.isFinite(c.sentAt) && Number.isFinite(c.spanMs) ? c.sentAt + (msg.atPm * c.spanMs) / 1000 : now;
-      out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, dir, at };
+      // the way the blocker is pushed: back, along the floor from the
+      // attacker to the blocker (the blow's own travel when either place is
+      // unknown or they stand on one spot)
+      const pa = a && a.position, pd = d && d.position;
+      const ax = pa && pd ? pd[0] - pa[0] : 0, az = pa && pd ? pd[2] - pa[2] : 0, al = Math.hypot(ax, az);
+      const hl = Math.hypot(dir[0], dir[2]);
+      const away = al > 1e-6 ? [ax / al, 0, az / al] : hl > 0 ? [dir[0] / hl, 0, dir[2] / hl] : [0, 0, 0];
+      out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, dir, away, at };
     }
     return out;
   }

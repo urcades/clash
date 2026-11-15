@@ -133,16 +133,19 @@ window.Guard = (() => {
   }
 
   // A blow stopped on this guard (the `clash` frame's tail): pushed
-  // `pushMm` along the horizontal of its travel `dir`, from the meeting
-  // `now`; with `openMs`, knocked open until then + openMs (the server
-  // lowered the guard: down here too, without a line).
-  function hit(g, { pushMm, openMs }, dir, now) {
+  // `pushMm` along the horizontal of `dir` (main.js passes the way from the
+  // attacker to the blocker: Bout.clashed's `away`, so the blocker is
+  // pushed back, as the owner asked), from the meeting `now`; with
+  // `openMs`, knocked open until then + openMs, its arm thrown along
+  // `openDir` (the blow's travel; `dir` when not given) (the server lowered
+  // the guard: down here too, without a line).
+  function hit(g, { pushMm, openMs }, dir, now, openDir = dir) {
     const h = Math.hypot(dir[0], dir[2]), m = (Number(pushMm) || 0) / 1000;
     g.push = h > 0 && m > 0 ? { x: (dir[0] / h) * m, z: (dir[2] / h) * m, at: now } : null;
     if (Number(openMs) > 0) {
       g.openAt = now;
       g.openUntil = now + Number(openMs);
-      g.openDir = unit(dir);
+      g.openDir = unit(openDir);
       turn(g, false, now);
       g.told = false;
       g.offer = null;

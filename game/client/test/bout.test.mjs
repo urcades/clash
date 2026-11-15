@@ -1415,6 +1415,38 @@ test("a_downed_player_is_not_pushed_by_the_clone_over_it", () => {
 
 // --- the guard in play (3B-2 Task 5) ---
 
+load(["guard.js"]);
+const { Guard } = window;
+// The way from `from` to `to` on the floor, unit ([x, 0, z]).
+const unitAway = (from, to) => { const x = to[0] - from[0], z = to[2] - from[2], l = Math.hypot(x, z); return [x / l, 0, z / l]; };
+
+test("a_blocked_blow_pushes_the_blocker_away_from_the_attacker", () => {
+  // the owner: "I'd expect to be pushed back slightly". The clone's slash
+  // travels across the blocker (the frame's direction mostly sideways),
+  // and the push goes straight back from the attacker, none of it sideways
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  fc.swing = null;
+  fp.position = [0, 0, -1.2];
+  fc.position = [0.3, 0, 0];
+  const msg = { ...clashMsg("S", 400), dir: [-835, -533, -136], guard: { pushMm: 87, openMs: 0 } };
+  const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
+  const away = unitAway(fp.position, fc.position);
+  assert.deepEqual(out.guard.away, away);
+  const g = Guard.create(CLONE);
+  Guard.hit(g, out.guard, out.guard.away, out.guard.at, out.guard.dir);
+  const step = Guard.pushStep(g, out.guard.at, out.guard.at + 10000, 250);
+  const along = step[0] * away[0] + step[1] * away[2], side = step[0] * -away[2] + step[1] * away[0];
+  assert.ok(Math.abs(along - 0.087) < 1e-9, `pushed ${along} m back`);
+  assert.ok(Math.abs(side) < 1e-9, `pushed ${side} m sideways`);
+  // the blow's own travel was 98 % sideways to that line
+  const h = Math.hypot(-835, -136), cross = Math.abs((-835 / h) * -away[2] + (-136 / h) * away[0]);
+  assert.ok(cross > 0.9, `the blow ran across: ${cross}`);
+  // with no place known for either, the push falls back to the blow's way on the floor
+  fp.position = fc.position = null;
+  const plain = Bout.clashed(fighters, msg, now, Bout.tag(fp)).guard.away;
+  assert.ok(Math.abs(plain[0] - -835 / h) < 1e-9 && plain[1] === 0 && Math.abs(plain[2] - -136 / h) < 1e-9, `${plain}`);
+});
+
 test("a_clash_on_a_guard_reports_the_push", () => {
   const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
   fc.swing = null; // (a guarding weapon is not swinging)
@@ -1423,7 +1455,7 @@ test("a_clash_on_a_guard_reports_the_push", () => {
   const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
   // the blocker, the push and the opening, along the blow's travel (unit),
   // timed from the meeting: the strike sent at 950, 400‰ of its 150 ms span
-  assert.deepEqual(out.guard, { id: CLONE, pushMm: 21, openMs: 500, dir: [0, 0, -1], at: 950 + 60 });
+  assert.deepEqual(out.guard, { id: CLONE, pushMm: 21, openMs: 500, dir: [0, 0, -1], away: [0, 0, -1], at: 950 + 60 }); // (both on one spot: the blow's way on the floor)
   // halts, pauses and gives as without the tail
   const without = Bout.clashed(fighters, plain, now, Bout.tag(fp));
   assert.equal(without.guard, null);

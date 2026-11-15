@@ -248,7 +248,7 @@
 // walks (no run or dash: Guard.moveInput). A held weapon that changes
 // under a raised guard (a swap, a grip, a hand lost, one taken up) is told
 // down and up again (Guard.holding). A `clash` frame with a guard tail
-// pushes the blocker back along the blow over `clash.give_ms`
+// pushes the blocker back, away from the attacker, over `clash.give_ms`
 // (Guard.pushStep, kept inside the arena) and, knocked open, throws its
 // weapon arm along the blow (Guard.openGive through Attack.give) and, from
 // the meeting for the frame's `open_ms`, it cannot attack (presses and
@@ -890,7 +890,7 @@
       // gives, both swings pause (Bout.showClash); heard as loud as a blow
       const now = performance.now(), out = Bout.showClash(fighters, msg, now, hitPauseMs, replies.ids[0] || null);
       // (on a guard: the blocker pushed back and, knocked open, opened, from the meeting)
-      if (out.guard) Guard.hit(out.guard.id === PLAYER ? playerGuard : cloneGuard, out.guard, out.guard.dir, out.guard.at);
+      if (out.guard) Guard.hit(out.guard.id === PLAYER ? playerGuard : cloneGuard, out.guard, out.guard.away, out.guard.at, out.guard.dir);
       // (else at the hand that holds the struck weapon)
       const d = fighters.find((f) => f.id === msg.defender), hb = Bout.weaponHand(arms, holds, msg.defender) === "left" ? leftHandBone : handBone;
       const hand = d && d.bones && hb >= 0 ? [d.bones[16 * hb + 12], d.bones[16 * hb + 13], d.bones[16 * hb + 14]] : null;
@@ -2829,11 +2829,11 @@
       if (stale && stale.breaks) showBreaks(stale.breaks);
       if (stale && stale.wounds) Blood.wounds(blood, stale.wounds, performance.now());
     }
-    if (fp.cut) {
-      fp.position = player.p; // (as the frame left them)
-      fp.velocity = player.v;
-      cutFrame(fp, now);
-    }
+    // (as the frame left them; every frame, not only while a cut runs: a
+    // guard's push is worked out from where both fighters stand, Bout.clashed)
+    fp.position = player.p;
+    fp.velocity = player.v;
+    if (fp.cut) cutFrame(fp, now);
     {
       // the clone's: its velocity from how far it moved this frame, no
       // faster than it walks now (a jump, a stance or R, is none: Bout.velocity)
