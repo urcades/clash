@@ -277,7 +277,7 @@ mod tests {
         glance_pm: 500,
         hold_pm: 1200,
         drain_per_s: 100_000,
-        open_ms: 900_000,
+        open_ms: 1_050_000,
         push_mm: 170,
     };
 

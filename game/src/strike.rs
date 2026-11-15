@@ -16564,7 +16564,7 @@ mod apply_tests {
             c.guard,
             Some(clash::GuardHit {
                 push_mm: 13,
-                open_ms: 900
+                open_ms: 1050
             })
         );
         let met_at = later + u64::try_from(c.at_pm).unwrap() * 400 / 1000;
@@ -16574,15 +16574,15 @@ mod apply_tests {
                 since_ms: 0,
                 load: 0,
                 load_at_ms: met_at,
-                open_until_ms: met_at + 900,
+                open_until_ms: met_at + 1050,
             })
         );
         // and the clone cannot raise it again until that ends
         assert_eq!(
-            guard::set(&db, CLONE, true, met_at + 899),
+            guard::set(&db, CLONE, true, met_at + 1049),
             Err("body 2 is opened".to_string())
         );
-        guard::set(&db, CLONE, true, met_at + 900).unwrap();
+        guard::set(&db, CLONE, true, met_at + 1050).unwrap();
     }
 
     /// A knocked-open body's strikes are refused `opened` until it ends,

@@ -172,7 +172,7 @@ pub const KNOBS: &[Knob] = &[
     knob("guard.glance_pm", 500, 0, 1000),
     knob("guard.hold_pm", 1200, 100, 20000),
     knob("guard.drain_per_s", 100000, 0, 10000000),
-    knob("guard.open_ms", 900000, 0, 5000000),
+    knob("guard.open_ms", 1050000, 0, 5000000),
     knob("guard.push_mm", 170, 0, 1000),
     // read by the browser only: the crouch's drop (mm), its pace (mm/s,
     // stored as clone.walk_mm_s) and how long going down or up takes
@@ -286,7 +286,7 @@ mod tests {
             // thousandths of momentum a second: 150 a second
             ("guard.drain_per_s", 100000, 0, 10000000),
             // 500 ms
-            ("guard.open_ms", 900000, 0, 5000000),
+            ("guard.open_ms", 1050000, 0, 5000000),
             // mm, as clash.give_mm
             ("guard.push_mm", 170, 0, 1000),
             ("crouch.drop_mm", 300, 0, 600),
