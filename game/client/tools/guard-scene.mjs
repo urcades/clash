@@ -1,16 +1,19 @@
 // The guard in the clone's blow's way (stage 3B-2, Task 5b; the scene
-// test/guard-meets.test.mjs judges): a standing
-// player holding a guard, the clone at its mind's stand-off for its sword
-// (Mind.STAND_OFF of its reach, as Mind.decide places it), throwing its
-// sword's light and heavy as main.js's cloneSwing begins them (the plain
-// standing variant of its style, the mind's aim). Frame by frame over the
-// active stage as main.js's cutFrame judges contact (Bout.firstTouch's two
-// halves: the body, Cut.firstTouch; the guarding weapon, Bout.weaponTouch;
-// then the last stretch), at the frame phases a 60 Hz game can produce:
-// what the blade path meets first, the guarding weapon or flesh (and
-// which part of it).
+// test/guard-meets.test.mjs judges): a standing player holding a guard, the
+// clone at its mind's stand-off for its sword (Mind.STAND_OFF of its reach,
+// as Mind.decide places it), throwing its sword's light and heavy as
+// main.js's cloneSwing begins them (the plain standing variant of its
+// style). The middle guard is tried against the mind's own aim (the chest,
+// Mind.aimAt); the high and low guards against aims this scene chooses (the
+// head; 0.6 m). Frame by frame over the active stage, at the frame phases a
+// 60 Hz game can produce, what the blade path meets first, the guarding
+// weapon or flesh (and which part of it). `blowOn` rebuilds main.js's
+// cutFrame loop (each active frame's Bout.firstTouch, here split into its
+// two halves, the body's Cut.firstTouch and the weapon's Bout.weaponTouch,
+// then the last stretch) from the same game functions; there is no shared
+// function, so a change to cutFrame must be made here too.
 import fs from "node:fs";
-import { ARMS } from "../tools/record-clash-lines.mjs"; // (loads the browser modules too)
+import { ARMS } from "./record-clash-lines.mjs"; // (loads the browser modules too)
 import { load } from "../test/load.mjs";
 
 load(["rack.js", "mind.js"]);

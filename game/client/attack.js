@@ -2116,7 +2116,11 @@ window.Attack = (() => {
   //   past the left shoulder; high, the hand at the chin, the blade standing
   //   up beside the head on the left; low, the hand low on the left, the
   //   blade out across the left side, rising a little (where a slash at the
-  //   legs comes down past the left arm).
+  //   legs comes down past the left arm). In the left hand it has its own
+  //   keys (`left`, given as the right arm's and mirrored into the left):
+  //   the weapon still stands out on the body's left, where the slash comes
+  //   in, so it meets that slash first at all three levels (tuned against
+  //   the right-handed clone's slash only).
   // - "blade2" (the same in two hands, the right hand upper): the hands left
   //   of the centre line, where the left hand reaches the handle below the
   //   right (`offHand`), the blade as the one-handed one's (low: the right
@@ -2130,6 +2134,9 @@ window.Attack = (() => {
   //   hand by the right hip, from the hips to the chest.
   // - "short" (the dagger): held out in front, the point up and toward the
   //   foe (it covers almost nothing, as a dagger does).
+  // The dagger and the one-handed spear in the left hand are the right
+  // hand's guard mirrored, on the body's right: the wrong side for the
+  // clone's slash.
   // - "fists": a boxing guard, both forearms up, the fists before the chin
   //   (high: before the brow; low: before the chest, about 1.3 m: the
   //   joints take them no lower with the forearms up); the left arm the
@@ -2139,6 +2146,11 @@ window.Attack = (() => {
       low: { p: [0.271, -0.533, 0.328], y: [0.82, 0.559, 0.126] },
       mid: { p: [0.255, -0.433, 0.272], y: [0.527, 0.816, 0.236] },
       high: { p: [0.179, -0.12, 0.228], y: [0.413, 0.856, 0.312] },
+      left: {
+        low: { p: [0.15, -0.654, 0.32], y: [0.503, 0.821, 0.271] },
+        mid: { p: [0.081, -0.477, 0.322], y: [0.346, 0.923, 0.17] },
+        high: { p: [0.377, 0.052, 0.291], y: [-0.381, 0.879, 0.288] },
+      },
       side: { m: 0.11, turn: 0 },
     },
     blade2: {
@@ -2183,13 +2195,17 @@ window.Attack = (() => {
   // strokeArm's frame), into o. `byLevel`: straight from the middle key to
   // the low one (level < 0) or the high one (level > 0).
   const byLevel = (l, lo, mi, hi) => (l < 0 ? mi + (mi - lo) * l : mi + (hi - mi) * l);
-  function guardAt(c, family, level, side, w, o) {
-    const g = GUARDS[family], l = clamp(level, -1, 1), s = clamp(side, -1, 1), th = s * g.side.turn * DEG;
+  // With `left` and a family that has `left` keys (a one-handed weapon in
+  // the left hand): those keys, mirrored into the right arm's problem (the
+  // waist mirrored by the caller, as `apply`'s left hand is solved).
+  function guardAt(c, family, level, side, w, o, left) {
+    const g = GUARDS[family], keys = left && g.left ? g.left : g, f = keys === g ? 1 : -1;
+    const l = clamp(level, -1, 1), s = clamp(side, -1, 1), th = s * g.side.turn * DEG;
     const cs = Math.cos(th), sn = Math.sin(th), at = shoulderOf(c, { torso: w, lift: 0 }).at;
     const y = [0, 0, 0];
-    for (let k = 0; k < 3; k++) y[k] = byLevel(l, g.low.y[k], g.mid.y[k], g.high.y[k]);
+    for (let k = 0; k < 3; k++) y[k] = byLevel(l, keys.low.y[k], keys.mid.y[k], keys.high.y[k]) * (k === 0 ? f : 1);
     const d = norm(y);
-    o.P = [0, 1, 2].map((k) => at[k] + byLevel(l, g.low.p[k], g.mid.p[k], g.high.p[k]));
+    o.P = [0, 1, 2].map((k) => at[k] + byLevel(l, keys.low.p[k], keys.mid.p[k], keys.high.p[k]) * (k === 0 ? f : 1));
     o.P[0] += s * g.side.m;
     o.D = [d[0] * cs + d[2] * sn, d[1], d[2] * cs - d[0] * sn];
     return o;
@@ -2202,9 +2218,9 @@ window.Attack = (() => {
   // arm's elbow and turn and neighbouring keys stay close. The weapon's way
   // weighs as a lever of GUARD_LEVER (strokeArm's, a weapon of any length).
   const GUARD_LEVELS = [-1, -0.5, 0, 0.5, 1], GUARD_SIDES = [-1, 0, 1], GUARD_KEY_ITER = 60, GUARD_ITER = 8, GUARD_LEVER = 1.2;
-  function guardKeys(c, family) {
-    const kept = c.guards || (c.guards = {});
-    if (kept[family]) return kept[family];
+  function guardKeys(c, family, left) {
+    const kept = c.guards || (c.guards = {}), name = left && GUARDS[family].left ? `${family}|left` : family;
+    if (kept[name]) return kept[name];
     const nl = GUARD_LEVELS.length, ns = GUARD_SIDES.length, q = new Float64Array(6 * nl * ns), upright = [0, 0, 0];
     const ci = (nl - 1) / 2, cj = (ns - 1) / 2, order = [], done = new Uint8Array(nl * ns);
     for (let i = 0; i < nl; i++) for (let j = 0; j < ns; j++) order.push([i, j]);
@@ -2216,11 +2232,11 @@ window.Attack = (() => {
         const k = ii * ns + jj;
         if ((ii !== i || jj !== j) && done[k]) { from = Array.from(q.subarray(6 * k, 6 * k + 6)); break; }
       }
-      const o = guardAt(c, family, GUARD_LEVELS[i], GUARD_SIDES[j], upright, {});
+      const o = guardAt(c, family, GUARD_LEVELS[i], GUARD_SIDES[j], upright, {}, left);
       q.set(strokeArm(c, upright, o.P, o.D, GUARD_LEVER, from, new Array(6), GUARD_KEY_ITER), 6 * (i * ns + j));
       done[i * ns + j] = 1;
     }
-    return (kept[family] = q);
+    return (kept[name] = q);
   }
   // The family's carried arm, standing (shoulder, elbow, wrist, degrees).
   function carriedArm(c, family) {
@@ -2233,8 +2249,8 @@ window.Attack = (() => {
   // and the waist `angles` has (the right arm's; mirror the waist first for
   // the left): strokeArm from the keys' arm, blended for the aim.
   const GO = {}, GREF = new Array(6);
-  function guardArm(c, angles, family, level, side, q) {
-    const keys = guardKeys(c, family), o = guardAt(c, family, level, side, angles.torso, GO);
+  function guardArm(c, angles, family, level, side, q, left) {
+    const keys = guardKeys(c, family, left), o = guardAt(c, family, level, side, angles.torso, GO, left);
     const nl = GUARD_LEVELS.length, ns = GUARD_SIDES.length;
     const li = (clamp(level, -1, 1) + 1) * ((nl - 1) / 2), i = Math.min(nl - 2, Math.floor(li)), u = li - i;
     const sj = (clamp(side, -1, 1) + 1) * ((ns - 1) / 2), j = Math.min(ns - 2, Math.floor(sj)), v = sj - j;
@@ -2269,14 +2285,14 @@ window.Attack = (() => {
     if (!(weight > 0) || !angles.torso) return angles;
     const w = Math.min(1, weight), c = cache(rig), family = guardFamily(weapon, grip), tw = angles.torso;
     const level = aim && Number.isFinite(aim.level) ? aim.level : 0, side = aim && Number.isFinite(aim.side) ? aim.side : 0;
-    const mirrored = (s) => { tw[0] = -tw[0]; tw[2] = -tw[2]; guardArm(c, angles, family, level, s, GQ); tw[0] = -tw[0]; tw[2] = -tw[2]; return GQ; };
+    const mirrored = (s, left) => { tw[0] = -tw[0]; tw[2] = -tw[2]; guardArm(c, angles, family, level, s, GQ, left); tw[0] = -tw[0]; tw[2] = -tw[2]; return GQ; };
     if (family === "fists") {
       blendArm(rig, angles, ARM, guardArm(c, angles, family, level, side, GQ), w);
       blendArm(rig, angles, LEFT, mirrored(-side), w);
       for (const f of [FINGERS, LEFT_FINGERS]) if (angles[f]) angles[f][0] += (FIST_CURL - angles[f][0]) * w;
       return angles;
     }
-    if (hand === "left" && family !== "spear" && family !== "blade2") blendArm(rig, angles, LEFT, mirrored(-side), w);
+    if (hand === "left" && family !== "spear" && family !== "blade2") blendArm(rig, angles, LEFT, mirrored(-side, true), w);
     else blendArm(rig, angles, ARM, guardArm(c, angles, family, level, side, GQ), w);
     return angles;
   }

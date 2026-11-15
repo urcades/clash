@@ -112,11 +112,16 @@ test("the_guard_follows_the_look", () => {
     const [hi] = solidsOf(cs, "right", guarded(cs, "right", { level: 1, side: 0 })), [lo] = solidsOf(cs, "right", guarded(cs, "right", { level: -1, side: 0 }));
     const top = Math.max(hi.base[1], hi.tip[1]), bottom = Math.min(lo.base[1], lo.tip[1]);
     assert.ok(top > 1.6, `${cs.name}: the high guard's highest point ${top.toFixed(3)} m`);
-    // (Task 5b: 0.75 m before. The low guard now meets the clone's slash
-    // where it comes down the left side toward the legs, the hand at the
-    // belly and the blade out to the left, rather than lying before the
-    // thighs, which the slash passed by: test/guard-meets.test.mjs)
-    assert.ok(bottom < 1.05, `${cs.name}: the low guard's lowest point ${bottom.toFixed(3)} m`);
+    // The low guard is the lowest of the three, by at least 0.15 m at its
+    // middle and 0.25 m at its lowest point (Task 5b moved it up from
+    // before the thighs, lowest point below 0.75 m, to where the clone's
+    // slash comes down the left side toward the legs, the hand at the belly
+    // and the blade out to the left and up; test/guard-meets.test.mjs)
+    const [mi] = solidsOf(cs, "right", guarded(cs, "right", { level: 0, side: 0 }));
+    const lowMid = mid3(lo)[1], midMid = mid3(mi)[1], midLow = Math.min(mi.base[1], mi.tip[1]), hiMid = mid3(hi)[1];
+    console.log(`# ${cs.name}: the low guard from ${bottom.toFixed(2)} m, middle ${lowMid.toFixed(2)} m (middle guard ${midMid.toFixed(2)}, high ${hiMid.toFixed(2)})`);
+    assert.ok(lowMid < midMid - 0.15 && lowMid < hiMid - 0.15, `${cs.name}: the low guard's middle ${lowMid.toFixed(3)} m against ${midMid.toFixed(3)} and ${hiMid.toFixed(3)}`);
+    assert.ok(bottom < 1.05 && bottom < midLow - 0.03 && bottom < Math.min(hi.base[1], hi.tip[1]) - 0.25, `${cs.name}: the low guard's lowest point ${bottom.toFixed(3)} m (the middle guard's ${midLow.toFixed(3)})`);
   }
 });
 
@@ -212,17 +217,48 @@ test("weight_zero_changes_nothing_and_the_rise_is_continuous", () => {
   console.log(`# a 0.05 weight step moves the tip at most ${(1000 * worst).toFixed(1)} mm (${where}); a 0.05 sweep step at most ${(1000 * sweep).toFixed(1)} mm (${sweepAt})`);
 });
 
-test("a_left_handed_guard_is_the_mirror", () => {
-  for (const cs of CASES.filter((c) => c.hands.includes("left"))) for (const level of LEVELS) for (const side of SIDES) {
-    const r = guarded(cs, "right", { level, side }), l = guarded(cs, "left", { level, side: -side }), kept = carried(cs, "left");
-    for (let j = 0; j < 3; j++) {
-      for (let i = 0; i < r[ARM_R[j]].length; i++) assert.ok(Math.abs(l[ARM_L[j]][i] - r[ARM_R[j]][i]) < 1e-9, `${cs.name} level ${level} side ${side}: ${ARM_L[j]}[${i}] is not the right's`);
-      assert.deepEqual(Array.from(l[ARM_R[j]]), Array.from(kept[ARM_R[j]]), `${cs.name}: the free right arm moved`);
+// A one-handed weapon in the left hand: the left arm alone is posed (the
+// right keeps its carried values). The blade's (sword, mace, morning star)
+// has its own keys (GUARDS.blade.left, Task 5b fix round 1: the guard stands
+// where the clone's slash comes down, the player's left, which a mirror of
+// the right hand's would leave), and holds the right hand's figures: across
+// the blows' way, ahead of the body, rising with the look, moved by the
+// side. The dagger and the one-handed spear (no left keys) are the
+// right-handed guard mirrored, as before.
+test("a_left_handed_guard_poses_the_left_arm", () => {
+  for (const cs of CASES.filter((c) => c.hands.includes("left"))) {
+    const own = cs.family === "blade", heights = [];
+    for (const level of LEVELS) for (const side of SIDES) {
+      const r = guarded(cs, "right", { level, side: -side }), l = guarded(cs, "left", { level, side }), kept = carried(cs, "left");
+      for (let j = 0; j < 3; j++) assert.deepEqual(Array.from(l[ARM_R[j]]), Array.from(kept[ARM_R[j]]), `${cs.name}: the free right arm moved`);
+      const moved = ARM_L.some((id) => Array.from(l[id]).some((v, i) => Math.abs(v - kept[id][i]) > 1));
+      assert.ok(moved, `${cs.name} level ${level} side ${side}: the left arm is not posed`);
+      const [sl] = solidsOf(cs, "left", l);
+      if (!own) {
+        // (the mirror: the left arm's values the right's at the opposite side)
+        for (let j = 0; j < 3; j++) for (let i = 0; i < r[ARM_R[j]].length; i++) assert.ok(Math.abs(l[ARM_L[j]][i] - r[ARM_R[j]][i]) < 1e-9, `${cs.name} level ${level} side ${side}: ${ARM_L[j]}[${i}] is not the right's`);
+        const [sr] = solidsOf(cs, "right", r);
+        for (const key of ["base", "tip"]) assert.ok(dist(sl[key], [-sr[key][0], sr[key][1], sr[key][2]]) < 1e-5, `${cs.name}: the left ${key} is not the right's mirrored`);
+        continue;
+      }
+      const along = Math.abs(axis(sl)[2]);
+      assert.ok(along <= 0.6, `${cs.name} left level ${level} side ${side}: |axis · forward| ${along.toFixed(3)}`);
+      for (const z of sl.zones) {
+        const at = (f) => sl.base[2] + (sl.tip[2] - sl.base[2]) * f, near = Math.min(at(z.from), at(z.to)) - z.half, far = Math.max(at(z.from), at(z.to)) + z.half;
+        assert.ok(near >= 0.15 && far <= 0.7, `${cs.name} left level ${level} side ${side}: the solid runs ${near.toFixed(3)} to ${far.toFixed(3)} m ahead`);
+      }
+      // (held on the left of the centre line, where the clone's slash comes down)
+      assert.ok(sl.base[0] > 0.1, `${cs.name} left level ${level} side ${side}: the hilt ${sl.base[0].toFixed(3)} m to the left`);
+      if (side === 0) heights.push(mid3(sl)[1]);
+      if (side === 0) {
+        const at = (sd) => mid3(solidsOf(cs, "left", guarded(cs, "left", { level, side: sd }))[0])[0];
+        const left = at(1) - mid3(sl)[0], right = mid3(sl)[0] - at(-1);
+        assert.ok(left >= 0.05 && left <= 0.3 && right >= 0.05 && right <= 0.3, `${cs.name} left level ${level}: side moves the middle ${left.toFixed(3)} / ${right.toFixed(3)} m`);
+      }
     }
-    const [sr] = solidsOf(cs, "right", r), [sl] = solidsOf(cs, "left", l);
-    for (const key of ["base", "tip"]) {
-      const mirrored = [-sr[key][0], sr[key][1], sr[key][2]];
-      assert.ok(dist(sl[key], mirrored) < 1e-5, `${cs.name} level ${level} side ${side}: the left ${key} is not the right's mirrored (${dist(sl[key], mirrored)})`);
+    if (own) {
+      console.log(`# ${cs.name} in the left hand: the solid's middle at ${heights.map((h) => h.toFixed(2)).join(", ")} m for level ${LEVELS.join(", ")}`);
+      for (let i = 1; i < heights.length; i++) assert.ok(heights[i] > heights[i - 1] + 0.005, `${cs.name} left: the middle does not rise from level ${LEVELS[i - 1]} to ${LEVELS[i]}`);
     }
   }
 });
