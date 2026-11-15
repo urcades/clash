@@ -419,7 +419,7 @@ mod tests {
             // 160 a second
             ("wind.regen_per_s", 160000, 0, 2000000),
             ("wind.guard_regen_pm", 400, 0, 1000),
-            // thousandths of a ms (ruling R1): 1000 ms
+            // thousandths of a ms (ruling R1): 1400 ms
             ("wind.rest_ms", 1400000, 0, 10000000),
             ("wind.fresh_pm", 500, 0, 1000),
             // 1000 ms

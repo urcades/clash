@@ -19595,18 +19595,22 @@ mod apply_tests {
     // carries its wind as the browser writes it (the `b` tail, none when
     // fresh) and is applied with it.
 
-    /// The recorded wind line `key` and the winds it carries, with the
-    /// browser's contact flag (`met`: the dash scene; `weapon_first`: the
-    /// guard scene; absent: true).
+    /// The committed `wind-lines.json`.
+    fn wind_fixture() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/wind-lines.json");
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The recorded wind line `key` (in the committed fixture) and the
+    /// winds it carries, with the browser's contact flag (`met`: the dash
+    /// scene; `weapon_first`: the guard scene; absent: true).
     fn wind_line(key: &str) -> (Request, Winds, bool) {
-        let path = std::env::var("WIND_LINES").map_or_else(
-            |_| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("client/test/fixtures/wind-lines.json")
-            },
-            std::path::PathBuf::from,
-        );
-        let text = std::fs::read_to_string(path).unwrap();
+        wind_line_in(&wind_fixture(), key)
+    }
+
+    /// [`wind_line`] from the recording `text`.
+    fn wind_line_in(text: &str, key: &str) -> (Request, Winds, bool) {
         let entry = text
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
@@ -19647,7 +19651,12 @@ mod apply_tests {
     /// An `attack|<case>|<wind>` line applied with its winds at `roll`:
     /// the reply and the clone's lung share after it.
     fn wind_attack(case: &str, wind: i32, roll: i32) -> (Struck, i64) {
-        let (req, winds, _) = wind_line(&format!("attack|{case}|{wind}"));
+        wind_attack_in(&wind_fixture(), case, wind, roll)
+    }
+
+    /// [`wind_attack`] from the recording `text`.
+    fn wind_attack_in(text: &str, case: &str, wind: i32, roll: i32) -> (Struck, i64) {
+        let (req, winds, _) = wind_line_in(text, &format!("attack|{case}|{wind}"));
         assert_eq!(req.speed_mm_s, 0);
         let db = wind_attack_arena(&req);
         let s = apply_winded(&db, &req, &winds, T0, roll)
@@ -19768,14 +19777,15 @@ mod apply_tests {
 
     /// Today's truth for the heavy (stage 3C Task 9, not tuned): the
     /// clone's sword heavy opens a fresh middle sword guard in 6/5/4 blows
-    /// (rolls 850/1000/1150, every 2.5 s) and a spent one in 5/5/5. What a
-    /// guard takes is the lesser of the blow and what it brings, and a
-    /// tired guard brings and holds less in the same proportion, so a
-    /// heavy (more than the guard brings) loads it no faster against a
-    /// lower limit; below a floor of about 0.8 the heavy goes through it
-    /// instead. Against heavies a tired guard is not knocked open sooner.
+    /// (rolls 850/1000/1150, every 2.5 s) and a spent one in 5/5/5:
+    /// sooner on the weak roll, the same at 1000, later on the strong one.
+    /// What a guard takes is the lesser of the blow and what it brings,
+    /// and a tired guard brings and holds less in the same proportion, so
+    /// a heavy (more than the guard brings) loads it about as fast,
+    /// relative to its lower limit, as it loads a fresh guard. Against
+    /// heavies a tired guard opens in about as many blows as a fresh one.
     #[test]
-    fn a_heavy_opens_a_spent_guard_no_sooner() {
+    fn a_heavy_opens_a_spent_guard_in_about_as_many_blows() {
         let blows = |wind: i32| -> Vec<u64> {
             ROLLS
                 .iter()
@@ -19836,19 +19846,22 @@ mod apply_tests {
     }
 
     /// A calibration aid: the `attack|<case>|1000` lines of the file
-    /// `WIND_LINES` names, cases `WIND_CASES` (comma-separated): what each
-    /// removes and the clone's lung share after, at each roll.
+    /// `WIND_LINES` names (another recording, never the committed one's
+    /// stand-in for a test), cases `WIND_CASES` (comma-separated): what
+    /// each removes and the clone's lung share after, at each roll.
     #[test]
     #[ignore]
     fn measure_wind_aims() {
-        let Ok(cases) = std::env::var("WIND_CASES") else {
+        let (Ok(file), Ok(cases)) = (std::env::var("WIND_LINES"), std::env::var("WIND_CASES"))
+        else {
             return;
         };
+        let text = std::fs::read_to_string(file).unwrap();
         for case in cases.split(',') {
             let cells: Vec<String> = ROLLS
                 .iter()
                 .map(|&roll| {
-                    let (s, lungs) = wind_attack(case, 1000, roll);
+                    let (s, lungs) = wind_attack_in(&text, case, 1000, roll);
                     format!("removed {} lungs {lungs}", s.removed + s.crushed)
                 })
                 .collect();
