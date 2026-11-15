@@ -187,7 +187,7 @@ test("a_dash_that_empties_the_wind_gasps_when_it_ends", () => {
   assert.equal(Wind.gasping(f, 100), false);
 });
 
-test("the_gasp_lasts_its_time_and_wind_recovers_during_it", () => {
+test("a_dashs_gasp_lasts_its_time_and_wind_recovers_during_it", () => {
   // a dash's gasp starts 200 ms after its spending: the wait is over 200 ms
   // before the gasp is, and the wind comes back in it
   const k = knobs(), w = Wind.create();
@@ -428,4 +428,95 @@ test("a_swing_is_paid_once_when_released", () => {
   const quick = { kind: "light", charge: 0 };
   Wind.swung(w, quick, "done", null, 70, k);
   assert.equal(w.wind, 670);
+});
+
+// --- wind in the fight (3C Task 7) ---
+
+test("no_claim_at_or_above_fresh", () => {
+  const k = knobs(), w = Wind.create();
+  assert.equal(Wind.claim(w, 0, k), null, "whole");
+  w.wind = 500;
+  assert.equal(Wind.claim(w, 0, k), null, "at the fresh mark");
+  w.wind = 499.6;
+  assert.equal(Wind.claim(w, 0, k), 500, "rounded, below the mark");
+  w.wind = 312.2;
+  assert.equal(Wind.claim(w, 0, k), 312);
+  w.wind = 0;
+  assert.equal(Wind.claim(w, 0, k), 0);
+  // a small store full is still claimed by what it holds (against a whole body's 1000)
+  w.capacity = 300;
+  w.wind = 300;
+  assert.equal(Wind.claim(w, 0, k), 300);
+});
+
+test("a_gasping_body_claims_zero", () => {
+  const k = knobs(), w = Wind.create();
+  w.wind = 900;
+  w.gaspUntil = 1000;
+  assert.equal(Wind.claim(w, 500, k), 0);
+  assert.equal(Wind.claim(w, 1000, k), null, "over");
+});
+
+test("capacity_follows_the_lungs_steeply", () => {
+  const k = knobs();
+  for (const [lungs, want] of [[1000, 1000], [980, 300], [960, 150], [997, 895], [0, 150]]) {
+    near(Wind.capacity(lungs, k), want, `lungs ${lungs}`, 1e-9);
+  }
+  // the knobs, and nonsense held
+  near(Wind.capacity(990, knobs({ lung_gain: 10 })), 900, "gain 10");
+  near(Wind.capacity(0, knobs({ lungs_floor: 0.3 })), 300, "floor 0.3");
+  assert.equal(Wind.capacity(1200, k), 1000);
+  assert.equal(Wind.capacity(NaN, k), 1000);
+});
+
+test("capacity_falling_takes_the_wind_with_it_and_does_not_gasp", () => {
+  const k = knobs(), w = Wind.create();
+  w.restUntil = 777;
+  Wind.setLungs(w, 980, k);
+  near(w.capacity, 300, "capacity");
+  near(w.wind, 300, "the wind falls to it");
+  assert.equal(w.restUntil, 777, "the wait untouched");
+  assert.equal(Wind.gasping(w, 0), false);
+  assert.equal(w.gaspDue, false);
+  // a wind already under it stays; healed, the capacity comes back and the wind does not jump
+  w.wind = 120;
+  Wind.setLungs(w, 960, k);
+  near(w.wind, 120, "under the new capacity");
+  Wind.setLungs(w, 1000, k);
+  assert.equal(w.capacity, 1000);
+  near(w.wind, 120, "refills by recovery, not at once");
+  // recovery stops at the capacity
+  Wind.setLungs(w, 980, k);
+  frames(w, 1000, 10000, STILL, k);
+  near(w.wind, 300, "full is the capacity");
+});
+
+test("recovery_is_scaled_by_capacity", () => {
+  const k = knobs(), whole = Wind.create(), hurt = Wind.create();
+  Wind.setLungs(hurt, 990, k); // capacity 650
+  whole.wind = hurt.wind = 0;
+  frames(whole, 0, 1000, STILL, k);
+  frames(hurt, 0, 1000, STILL, k);
+  near(whole.wind, 160, "a whole body: 160 a second", 1);
+  near(hurt.wind, 160 * 0.65, "650 of 1000: 104 a second", 1);
+});
+
+test("a_tired_windup_is_longer_up_to_1_4", () => {
+  const k = knobs(), def = { base_momentum: 500, windup_ms: 420, active_ms: 200, recover_ms: 480 };
+  const at = (t) => Wind.windup(def, t, k);
+  near(at(0).windup_ms, 420 * 1.4, "empty");
+  near(at(0.5).windup_ms, 420 * 1.2, "halfway");
+  // only the windup: the rest of the row as it was, and the row itself untouched
+  const d = at(0.25);
+  assert.notEqual(d, def);
+  assert.deepEqual({ ...d, windup_ms: 420 }, def);
+  assert.equal(def.windup_ms, 420);
+  near(Wind.windup(def, 0, knobs({ windup: 2 })).windup_ms, 840, "the knob");
+});
+
+test("a_fresh_windup_is_the_same_row", () => {
+  const k = knobs(), def = { base_momentum: 88, windup_ms: 180, active_ms: 160, recover_ms: 260 };
+  assert.equal(Wind.windup(def, 1, k), def);
+  assert.equal(Wind.windup(def, 0, knobs({ windup: 1 })).windup_ms, 180);
+  assert.equal(Wind.windup(null, 0, k), null);
 });

@@ -4,7 +4,7 @@
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
 // <momentum> <absorbed> <p> <p piece ids>`, the ids of the pieces it freed;
 // the older 6 ints alone mean none), `caps` (one `<body> <part_works bits> <caps
-// bits> <lungs_pm>` line per body, decoded { parts, caps, lungsPm }), `pieces` (one line per loose body: `<id> <kind> <origin>
+// bits> [<lungs_pm>]` line per body, decoded { parts, caps, lungsPm } (absent: 1000)), `pieces` (one line per loose body: `<id> <kind> <origin>
 // <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
 // 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
 // 1/10000; `vel` mm/s then mrad/s; `frozen` the source's pose ints, any
@@ -91,32 +91,36 @@ window.Net = (() => {
       // took, a parry's too), decoded as `guard` (no key without it); a
       // parry (stage 3B-3) adds after it ` p <back_mm> <open_ms>` (how far
       // the attacker is knocked back, how long it is opened from the
-      // meeting), decoded as `parry` (no key without it). So: 8, 12 or 15
-      // words; a `p` tail only after a `g` tail; tail figures whole, none
-      // negative.
+      // meeting), decoded as `parry` (no key without it). The take is
+      // optional (a 3B frame's two-number guard tail: no `taken` key, read
+      // as nothing taken). So: 8, 11 or 12, 14 or 15 words; a `p` tail only
+      // after a `g` tail; tail figures whole, none negative.
       const w = rest.trim().split(/\s+/);
-      if (w.length !== 8 && w.length !== 12 && w.length !== 15) return null;
+      const GUARD = { 8: 0, 11: 2, 12: 3, 14: 2, 15: 3 }[w.length];
+      if (GUARD === undefined) return null;
       const tailAt = (at, mark, count) => {
         if (w[at] !== mark) return null;
         const t = ints(w.slice(at + 1, at + 1 + count).join(" "));
         return t && t.length === count && t.every((v) => v >= 0) ? t : null;
       };
-      const tail = w.length >= 12 ? tailAt(8, "g", 3) : null, parry = w.length === 15 ? tailAt(12, "p", 2) : null;
-      if ((w.length >= 12 && !tail) || (w.length === 15 && !parry)) return null;
+      const parried = w.length >= 14;
+      const tail = GUARD ? tailAt(8, "g", GUARD) : null, parry = parried ? tailAt(9 + GUARD, "p", 2) : null;
+      if ((GUARD && !tail) || (parried && !parry)) return null;
       const n = /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3, 8)].join(" ")) : null;
       if (!n) return null;
       const clash = { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
-      if (tail) clash.guard = { pushMm: tail[0], openMs: tail[1], taken: tail[2] };
+      if (tail) clash.guard = tail.length === 3 ? { pushMm: tail[0], openMs: tail[1], taken: tail[2] } : { pushMm: tail[0], openMs: tail[1] };
       if (parry) clash.parry = { backMm: parry[0], openMs: parry[1] };
       return clash;
     }
     if (kind === "caps") {
       // one `<body> <parts> <caps> <lungs_pm>` line per body (stage 3C: the
-      // per mille of the torso's lung voxels still intact)
+      // per mille of the torso's lung voxels still intact; a 3B line
+      // without it: whole lungs, 1000)
       const bodies = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
-        if (n && n.length === 4 && n[3] >= 0) bodies.set(n[0], { parts: n[1], caps: n[2], lungsPm: n[3] });
+        if (n && (n.length === 3 || (n.length === 4 && n[3] >= 0))) bodies.set(n[0], { parts: n[1], caps: n[2], lungsPm: n.length === 4 ? n[3] : 1000 });
       }
       return { type: "caps", bodies };
     }

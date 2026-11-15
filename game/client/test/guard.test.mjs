@@ -5,8 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["guard.js"]);
-const { Guard } = window;
+load(["guard.js", "wind.js"]);
+const { Guard, Wind } = window;
 
 const FRAME = 1000 / 60;
 const near = (a, b, what, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
@@ -658,4 +658,25 @@ test("reset_forgets_a_parry_and_the_key", () => {
   // let go and pressed again: a press
   assert.deepEqual(press(g, false, false, 400, 0), ["guard 1 0"]);
   assert.deepEqual(press(g, true, true, 600, 0), ["guard 1 2"]);
+});
+
+// --- wind (3C Task 7): main.js hands Guard.weight the rise stretched by
+// the body's strength (Wind.stretch(t, raise)), as the server credits it ---
+
+test("a_tired_guard_rises_slower", () => {
+  const k = { ...Wind.DEFAULTS }, raise = 120;
+  const rise = (t) => raise * Wind.stretch(t, k.raise);
+  const fresh = Guard.create(1), tired = Guard.create(1);
+  Guard.step(fresh, true, 1000);
+  Guard.step(tired, true, 1000);
+  assert.equal(rise(1), raise, "fresh: guard.raise_ms itself");
+  near(rise(0), raise * 1.4, "empty or gasping: 1.4 times as long");
+  // halfway through the fresh rise the tired one is further back; done at 1.4×
+  near(Guard.weight(fresh, 1060, rise(1)), 0.5, "fresh, halfway");
+  const u = 60 / (raise * 1.4);
+  near(Guard.weight(tired, 1060, rise(0)), u * u * (3 - 2 * u), "tired, at the same time");
+  assert.ok(Guard.weight(tired, 1060, rise(0)) < 0.5);
+  assert.equal(Guard.weight(fresh, 1120, rise(1)), 1);
+  assert.ok(Guard.weight(tired, 1120, rise(0)) < 1, "not yet risen when the fresh one is");
+  near(Guard.weight(tired, 1000 + raise * 1.4, rise(0)), 1, "risen at 1.4×");
 });

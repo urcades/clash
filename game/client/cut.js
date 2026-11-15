@@ -642,9 +642,15 @@ window.Cut = (() => {
   // that charge, thousandths); when any posed target's state is not "C"
   // the line ends `w <m>` and, for each posed target named there (once,
   // in the targets' order), `<body> C` or `<body> S <attack> <charge_pm>`;
-  // otherwise nothing is added (no tail: every weapon carried). Throws on
+  // otherwise nothing is added (no tail: every weapon carried). `winds`
+  // (optional, stage 3C) says how winded the bodies are: { attacker,
+  // bodies: [[body, wind]] }, each figure 0..1000 or null (fresh:
+  // Wind.claim); when any figure is not null the line ends (after any
+  // weapons tail) `b <attacker_wind> <m>` and, for each posed target named
+  // there (once, in the targets' order), `<body> <wind>`, a null written as
+  // 1000; otherwise nothing is added (no tail: everyone fresh). Throws on
   // a non-finite number, no targets or more than 8, or a zero quaternion.
-  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons) {
+  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons, winds) {
     const words = ["strike", int(attacker, "attacker"), weaponId, kind, variant,
       Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge"))),
       Math.min(MAX_SPAN_MS, Math.max(1, int(spanMs, "span")))];
@@ -688,6 +694,17 @@ window.Cut = (() => {
         if (w.state === "C") words.push("C");
         else words.push("S", w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
       }
+    }
+    const breathed = [];
+    for (const t of targets) {
+      const b = t.pose && winds && winds.bodies ? winds.bodies.find((x) => x[0] === t.body) : null;
+      if (b && !breathed.some((x) => x[0] === t.body)) breathed.push(b);
+    }
+    const attackerWind = winds ? winds.attacker ?? null : null;
+    if (attackerWind !== null || breathed.some((b) => b[1] !== null && b[1] !== undefined)) {
+      const figure = (v, what) => (v === null || v === undefined ? 1000 : Math.min(1000, Math.max(0, int(v, what))));
+      words.push("b", figure(attackerWind, "attacker wind"), breathed.length);
+      for (const [body, wind] of breathed) words.push(int(body, "wind body"), figure(wind, "wind"));
     }
     return words.join(" ");
   }

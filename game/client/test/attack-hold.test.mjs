@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 
-load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js"]);
-const { Rig, Motion, Attack, Cut } = window;
+load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js", "wind.js"]);
+const { Rig, Motion, Attack, Cut, Wind } = window;
 
 const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
 const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);
@@ -306,4 +306,35 @@ test("a_cancel_drops_a_held_swing_and_an_early_press", () => {
   const none = { swing: null, early: null };
   const o = Attack.step(none, { pressed: "light", down: () => true, cancel: false, pitch: 0 }, T0, () => null);
   assert.deepEqual([o.swing, o.early, o.begun], [null, null, null]);
+});
+
+const near = (a, b, what, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
+const r9 = (x) => Math.round(x * 1e9) / 1e9 + 0; // (to a billionth: the stage's share is the same number, not the same bits)
+const roundAngles = (a) => Object.fromEntries(Object.entries(a).map(([key, v]) => [key, Array.isArray(v) ? v.map(r9) : r9(v)]));
+const roundPath = (p) => p.map((s) => ({ base: s.base.map(r9), tip: s.tip.map(r9) }));
+
+// --- wind (3C Task 7, R6): a tired swing starts from the row with its
+// windup stretched (Wind.windup); only the time it takes changes ---
+
+test("a_stretched_windup_changes_no_pose_at_a_given_stage", () => {
+  const k = { ...Wind.DEFAULTS };
+  for (const [kind, variant] of EACH) {
+    const what = `${kind} ${variant}`;
+    const fresh = Attack.start(ATTACKS[kind], kind, variant, T0, { pitch: 0.1 });
+    const tired = Attack.start(Wind.windup(ATTACKS[kind], 0, k), kind, variant, T0, { pitch: 0.1 });
+    near(tired.windup, fresh.windup * 1.4, `${what}: the windup`);
+    assert.equal(tired.active, fresh.active, `${what}: the active stage`);
+    assert.equal(tired.recover, fresh.recover, `${what}: the recovery`);
+    // the same share of each stage: the same pose
+    for (const share of [0, 0.3, 0.7, 1]) {
+      const a = posedAt(fresh, T0 + fresh.windup * share).angles, b = posedAt(tired, T0 + tired.windup * share).angles;
+      assert.deepEqual(roundAngles(b), roundAngles(a), `${what}: ${share} of the windup`);
+    }
+    for (const share of [0.2, 0.6]) {
+      const a = posedAt(fresh, windupEnd(fresh) + fresh.active * share).angles, b = posedAt(tired, windupEnd(tired) + tired.active * share).angles;
+      assert.deepEqual(roundAngles(b), roundAngles(a), `${what}: ${share} of the active stage`);
+    }
+    // and the path it cuts is the fresh one's
+    assert.deepEqual(roundPath(pathOf(tired)), roundPath(pathOf(fresh)), `${what}: the path`);
+  }
 });

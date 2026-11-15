@@ -1476,7 +1476,7 @@ test("a_clash_on_a_guard_reports_the_push", () => {
   const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
   // the blocker, the push and the opening, along the blow's travel (unit),
   // timed from the meeting: the strike sent at 950, 400‰ of its 150 ms span
-  assert.deepEqual(out.guard, { id: CLONE, pushMm: 21, openMs: 500, dir: [0, 0, -1], away: [0, 0, -1], at: 950 + 60 }); // (both on one spot: the blow's way on the floor)
+  assert.deepEqual(out.guard, { id: CLONE, pushMm: 21, openMs: 500, taken: 0, dir: [0, 0, -1], away: [0, 0, -1], at: 950 + 60 }); // (both on one spot: the blow's way on the floor)
   // halts, pauses and gives as without the tail
   const without = Bout.clashed(fighters, plain, now, Bout.tag(fp));
   assert.equal(without.guard, null);
@@ -1617,6 +1617,49 @@ test("a_clash_without_a_parry_answers_as_before", () => {
   }
   const out = Bout.clashed(fighters, clashMsg("S", 400), now, Bout.tag(fp));
   assert.deepEqual(out.gives.map((g) => g.id), [CLONE], "an S still gives the defender a little");
+});
+
+// --- wind in the fight (3C Task 7) ---
+
+test("a_winded_attacker_is_in_the_line", () => {
+  // env.winds(id): the body's claim (Wind.claim: null fresh); a fresh pair
+  // writes the recorded line, a winded one adds the wind tail
+  const clone = cloneScene();
+  for (const c of CASES.slice(0, 3)) {
+    const key = `${c.name}|0`, { f, env, now, weapon } = player(c, 0, clone);
+    const fresh = Bout.strikeLine(f, { ...env, winds: () => null }, now, weapon, 0, true);
+    assert.equal(fresh.line, recorded[key], key);
+    const tired = Bout.strikeLine(f, { ...env, winds: (id) => (id === PLAYER ? 300 : null) }, now, weapon, 0, true);
+    assert.equal(tired.line, `${recorded[key]} b 300 1 ${CLONE} 1000`, key);
+    const both = Bout.strikeLine(f, { ...env, winds: (id) => (id === PLAYER ? 0 : 420) }, now, weapon, 0, true);
+    assert.equal(both.line, `${recorded[key]} b 0 1 ${CLONE} 420`, key);
+    const target = Bout.strikeLine(f, { ...env, winds: (id) => (id === CLONE ? 10 : null) }, now, weapon, 0, true);
+    assert.equal(target.line, `${recorded[key]} b 1000 1 ${CLONE} 10`, key);
+  }
+});
+
+test("a_stopped_blow_reports_what_was_taken", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  fc.swing = null;
+  fp.cut.spanMs = 150;
+  const msg = { ...clashMsg("S", 400), guard: { pushMm: 13, openMs: 1050, taken: 501 } };
+  const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
+  assert.equal(out.guard.id, CLONE);
+  assert.equal(out.guard.taken, 501);
+  // a 3B frame (no taken): nothing taken
+  const old = Bout.clashed(fighters, { ...clashMsg("S", 400), guard: { pushMm: 13, openMs: 0 } }, now, Bout.tag(fp));
+  assert.equal(old.guard.taken, 0);
+  // no guard, no guard
+  assert.equal(Bout.clashed(fighters, clashMsg("S", 400), now, Bout.tag(fp)).guard, null);
+});
+
+test("a_parry_reports_what_was_taken", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  fc.swing = null;
+  const msg = { ...parryMsg(), guard: { pushMm: 0, openMs: 0, taken: 97 } };
+  const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
+  assert.ok(out.parry);
+  assert.deepEqual([out.guard.id, out.guard.pushMm, out.guard.openMs, out.guard.taken], [CLONE, 0, 0, 97]);
 });
 
 // --- the dash's duck (3C Task 3) ---

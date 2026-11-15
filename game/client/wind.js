@@ -5,8 +5,9 @@
 // body's 1000); effort spends it, rest brings it back, and a cost more than
 // what is left (or a run that empties it) leaves the body gasping for a
 // moment: slow, no run, dash or jump. Below the fresh mark everything it
-// does is weaker (`strength`), smoothly; nothing is refused. Pure functions
-// over a small record.
+// does is weaker (`strength`), smoothly; nothing but the gasp's run, dash
+// and jump is refused (a gasping body still swings and guards, at its
+// weakest). Pure functions over a small record.
 //
 //   Wind.DEFAULTS: the `wind.*` knobs' start values in the units used here
 //     (wind in whole-body thousandths, rates a second, times in ms, floors
@@ -46,6 +47,17 @@
 //     bend it is (stage 3C Task 5; kept on `w.breath`)
 //   Wind.heard(w, now, knobs) → how many breath noises are due this frame:
 //     one when a gasp starts, one at its middle (call 12)
+//   Wind.claim(w, now, knobs) → the wind a strike line says for this body
+//     (call 9): null at or above the fresh mark (and not gasping: nothing
+//     written), 0 while gasping, else the wind, whole (0..1000)
+//   Wind.capacity(lungPm, knobs) → the store a body with `lungPm` of its
+//     lung left holds: 1000 less lung_gain for each thousandth lost, never
+//     under lungs_floor's share of 1000 (spec 4.6)
+//   Wind.setLungs(w, lungPm, knobs): the capacity those lungs give; a wind
+//     above it falls to it (no wait, no gasp)
+//   Wind.windup(def, t, knobs) → attack row `def` with its windup_ms
+//     stretched by strength `t` (up to `windup` at 0); at 1 `def` itself
+//     (R6: the tired swing's slower start)
 window.Wind = (() => {
   // call 2's figures (stage 3C plan)
   const DEFAULTS = Object.freeze({
@@ -141,7 +153,8 @@ window.Wind = (() => {
 
   const MAX_FRAME_MS = 250; // as Move.advance: a long frame (a hidden tab) neither drains nor fills a store
   // Running on the ground and holding a charge trickle (and hold the wait
-  // off); emptied by a trickle, the body gasps. Otherwise, once the wait
+  // off); emptied by a trickle, the body gasps (a charge held on at empty
+  // starts a gasp again each time one ends, until it is let go). Otherwise, once the wait
   // after the last spending is over and the body is not running, in the
   // air, dashing, holding or swinging, it recovers at the rate its capacity
   // allows (a guard up, a share of it), gasping or not. Being opened is
@@ -259,5 +272,29 @@ window.Wind = (() => {
     return n;
   }
 
-  return { DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard };
+  // --- wind in the fight (3C Task 7) ---
+
+  function claim(w, now, knobs) {
+    if (gasping(w, now)) return 0;
+    const fresh = k(knobs, "fresh"), wind = Math.min(WHOLE, Math.max(0, num(w.wind)));
+    return wind >= fresh ? null : Math.round(wind);
+  }
+
+  function capacity(lungPm, knobs) {
+    const lungs = Math.min(WHOLE, Math.max(0, num(lungPm, WHOLE)));
+    return Math.max(k(knobs, "lungs_floor") * WHOLE, Math.min(WHOLE, WHOLE - k(knobs, "lung_gain") * (WHOLE - lungs)));
+  }
+  function setLungs(w, lungPm, knobs) {
+    w.capacity = capacity(lungPm, knobs);
+    w.wind = Math.min(w.wind, w.capacity);
+    return w;
+  }
+
+  function windup(def, t, knobs) {
+    const f = stretch(t, k(knobs, "windup"));
+    if (!def || f === 1) return def;
+    return { ...def, windup_ms: num(def.windup_ms) * f };
+  }
+
+  return { DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
 })();

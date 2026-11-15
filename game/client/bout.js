@@ -51,7 +51,10 @@ window.Bout = (() => {
   // fighter's placed body), solids (its held weapons, Bout.solids), state
   // (weaponState's) }: a path meeting its solids names it even out of
   // reach, and its state is the line's weapons tail (Cut.request: none
-  // while it is carried). Returns { line, targets, samples, travel (the
+  // while it is carried); `winds` (optional, stage 3C) = (body id) → its
+  // wind as a strike line says it (Wind.claim: null fresh), asked for the
+  // striker and each posed target, the line's wind tail (Cut.request: none
+  // while everyone is fresh). Returns { line, targets, samples, travel (the
   // blade's direction at the contact), at (where its blow sounds: the
   // weapon's head at the first sample), charge, blunt, uAt, uEnd (u where
   // the sent path starts and ends), spanMs (the time the line says its
@@ -96,9 +99,11 @@ window.Bout = (() => {
     // (what the other fighter's weapon is doing, when it is struck posed:
     // the tail, sent only when it swings)
     const weapons = foe && foe.body && foe.state !== undefined ? [{ body: foe.body.id, state: foe.state }] : undefined;
+    // (how winded the striker and the posed bodies it strikes are)
+    const winds = env.winds ? { attacker: env.winds(f.id), bodies: targets.filter((t) => t.pose).map((t) => [t.body, env.winds(t.body)]) } : undefined;
     // (the grip's attack: `heavy-2h`, `light-1h`, or the plain kind)
     const line = Cut.request(f.id, swing.weapon, swing.attack || swing.kind, swing.variant, speedToward(f, near[0].centre),
-      Attack.charge(swing, now), spanMs, samples, targets, weapons);
+      Attack.charge(swing, now), spanMs, samples, targets, weapons, winds);
     return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd, spanMs };
   }
 
@@ -560,7 +565,9 @@ window.Bout = (() => {
   // ([{ id, dir (unit, world), since, share (GIVE_SHARE's) }]), at (where
   // it sounds: the attacker's blow's place, Bout.strikeLine's `at`; null
   // when not known), guard (the struck weapon was guarding, `msg.guard`:
-  // { id (the blocker), pushMm, openMs, dir (the blow's travel, unit,
+  // { id (the blocker), pushMm, openMs, taken (the whole units of momentum
+  // the guard took, stage 3C: what its wind pays; 0 when the frame does
+  // not say), dir (the blow's travel, unit,
   // world: where a knocked-open arm is thrown), away (the way the blocker
   // is pushed: unit, on the floor, from the attacker's place to the
   // blocker's, `position`; the blow's travel on the floor when that is not
@@ -606,7 +613,7 @@ window.Bout = (() => {
     const hl = Math.hypot(dir[0], dir[2]);
     const away = al > 1e-6 ? [ax / al, 0, az / al] : hl > 0 ? [dir[0] / hl, 0, dir[2] / hl] : [0, 0, 0];
     // the blocker is pushed back along it
-    if (msg.guard) out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, dir, away, at };
+    if (msg.guard) out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, taken: Math.max(0, Number(msg.guard.taken) || 0), dir, away, at };
     // the parried attacker is knocked back the other way
     if (msg.parry) out.parry = { id: msg.attacker, backMm: msg.parry.backMm, openMs: msg.parry.openMs, away: away.map((x) => (x === 0 ? 0 : -x)), at };
     return out;

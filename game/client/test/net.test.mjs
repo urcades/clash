@@ -83,17 +83,18 @@ test("decodes_clash", () => {
 });
 
 test("decodes_a_clash_with_a_guard", () => {
-  // the struck weapon was guarding: ` g <push_mm> <open_ms> <taken>`
-  // (open_ms 0: not knocked open; taken: whole units of momentum, 3C)
-  assert.deepEqual(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 88"), {
-    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 0, taken: 88 },
+  // the struck weapon was guarding: ` g <push_mm> <open_ms>` (open_ms 0:
+  // not knocked open)
+  assert.deepEqual(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 0 },
   });
-  assert.deepEqual(Net.decode("clash\n2 1 B 500 0 -707 0 707 g 22 500 1284").guard, { pushMm: 22, openMs: 500, taken: 1284 });
-  for (const bad of ["clash\n1 2 S 397 0 0 0 1000 g 21 0", "clash\n1 2 S 397 0 0 0 1000 x 21 0 88", "clash\n1 2 S 397 0 0 0 1000 g 2.5 0 88",
-    "clash\n1 2 S 397 0 0 0 1000 g -1 0 88", "clash\n1 2 S 397 0 0 0 1000 g 21 0 -88", "clash\n1 2 S 397 0 0 0 1000 g 21 0 8.8",
-    "clash\n1 2 S 397 0 0 0 1000 g 21 0 88 4"]) {
+  assert.deepEqual(Net.decode("clash\n2 1 B 500 0 -707 0 707 g 22 500").guard, { pushMm: 22, openMs: 500 });
+  for (const bad of ["clash\n1 2 S 397 0 0 0 1000 g 21", "clash\n1 2 S 397 0 0 0 1000 x 21 0", "clash\n1 2 S 397 0 0 0 1000 g 2.5 0",
+    "clash\n1 2 S 397 0 0 0 1000 g -1 0"]) {
     assert.equal(Net.decode(bad), null, bad);
   }
+  // (3B refused a third tail figure; since 3C it is what the guard took)
+  assert.equal(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 4").guard.taken, 4);
 });
 
 test("a_clash_without_a_guard_decodes_as_before", () => {
@@ -117,8 +118,8 @@ test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("caps\n2 65535 63 1000"), { type: "caps", bodies: new Map([[2, { parts: 65535, caps: 63, lungsPm: 1000 }]]) });
   const two = Net.decode("caps\n1 65535 255 1000\n2 4087 192 995\n");
   assert.deepEqual(two.bodies, new Map([[1, { parts: 65535, caps: 255, lungsPm: 1000 }], [2, { parts: 4087, caps: 192, lungsPm: 995 }]]));
-  // a malformed line is skipped (the 3-integer form of 3B among them)
-  assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0").bodies, new Map([[9, { parts: 10, caps: 11, lungsPm: 0 }]]));
+  // a malformed line is skipped (3B's 3-integer form is not: whole lungs)
+  assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0\n12 13 14 15 16").bodies, new Map([[3, { parts: 4, caps: 5, lungsPm: 1000 }], [9, { parts: 10, caps: 11, lungsPm: 0 }]]));
 });
 
 test("struck_with_pieces_decodes", () => {
@@ -266,16 +267,16 @@ test("decodes_death", () => {
 
 // --- the parry (3B-3 Task 2) ---
 // The grammar: `clash\n<a> <d> <T|S|B> <at_pm> <left_pm> <dx> <dy> <dz>`
-// (8 words), then optionally ` g <push_mm> <open_ms> <taken>` (12, 3C), then
-// optionally ` p <back_mm> <open_ms>` (15: only after the guard tail). Tail
-// figures are integers, none negative.
+// (8 words), then optionally ` g <push_mm> <open_ms>` (11), or with 3C's
+// ` <taken>` after them (12), then optionally ` p <back_mm> <open_ms>` (14
+// or 15: only after the guard tail). Tail figures are integers, none negative.
 
 test("decodes_a_clash_with_a_parry", () => {
-  assert.deepEqual(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 97 p 700 960"), {
+  assert.deepEqual(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 p 700 960"), {
     type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 412, leftPm: 0, dir: [-600, -200, 780],
-    guard: { pushMm: 0, openMs: 0, taken: 97 }, parry: { backMm: 700, openMs: 960 },
+    guard: { pushMm: 0, openMs: 0 }, parry: { backMm: 700, openMs: 960 },
   });
-  assert.deepEqual(Net.decode("clash\n2 1 S 0 0 0 0 1000 g 0 0 0 p 0 600").parry, { backMm: 0, openMs: 600 });
+  assert.deepEqual(Net.decode("clash\n2 1 S 0 0 0 0 1000 g 0 0 p 0 600").parry, { backMm: 0, openMs: 600 });
 });
 
 test("a_parry_tail_needs_the_guard_tail", () => {
@@ -285,7 +286,6 @@ test("a_parry_tail_needs_the_guard_tail", () => {
     "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 q 700 960", // not p
     "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p 700", // 14
     "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p 700 960 1", // 16
-    "clash\n1 2 S 412 0 0 0 1000 g 0 0 p 700 960", // the 3B-3 frame, no taken (14)
     "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p -700 960", // negative
     "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p 700 -1",
     "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p 7.5 960", // not an integer
@@ -299,8 +299,8 @@ test("a_parry_tail_needs_the_guard_tail", () => {
 test("a_clash_without_a_parry_decodes_as_before", () => {
   const plain = Net.decode("clash\n1 2 T 400 890 0 0 1000");
   assert.deepEqual(plain, { type: "clash", attacker: 1, defender: 2, outcome: "T", atPm: 400, leftPm: 890, dir: [0, 0, 1000] });
-  const guarded = Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 500 88");
-  assert.deepEqual(guarded, { type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 500, taken: 88 } });
+  const guarded = Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 500");
+  assert.deepEqual(guarded, { type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 500 } });
   for (const msg of [plain, guarded]) assert.equal(Object.hasOwn(msg, "parry"), false);
 });
 
@@ -317,4 +317,44 @@ test("reads_the_servers_3c_frames", () => {
   const caps = Net.decode("caps\n1 65535 255 1000\n2 4087 192 995\n");
   assert.equal(caps.bodies.get(1).caps, 255);
   assert.equal(caps.bodies.get(2).lungsPm, 995);
+});
+
+// --- wind in the fight (3C Task 7): the guard's take and the lungs, both
+// optional (a 3B frame: nothing taken, whole lungs) ---
+
+test("decodes_what_the_guard_took", () => {
+  assert.deepEqual(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 88"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 0, taken: 88 },
+  });
+  assert.deepEqual(Net.decode("clash\n2 1 B 500 0 -707 0 707 g 22 500 1284").guard, { pushMm: 22, openMs: 500, taken: 1284 });
+  // 3B's two numbers: no take (Bout.clashed reads it as 0)
+  assert.equal(Object.hasOwn(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0").guard, "taken"), false);
+  for (const bad of ["clash\n1 2 S 397 0 0 0 1000 g 21", "clash\n1 2 S 397 0 0 0 1000 x 21 0 88", "clash\n1 2 S 397 0 0 0 1000 g 21 0 -88",
+    "clash\n1 2 S 397 0 0 0 1000 g 21 0 8.8", "clash\n1 2 S 397 0 0 0 1000 g 21 0 88 4"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
+test("decodes_what_a_parrying_guard_took", () => {
+  assert.deepEqual(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 97 p 700 960"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 412, leftPm: 0, dir: [-600, -200, 780],
+    guard: { pushMm: 0, openMs: 0, taken: 97 }, parry: { backMm: 700, openMs: 960 },
+  });
+  // 3B-3's parry frame (no take) still decodes
+  assert.deepEqual(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 p 700 960").guard, { pushMm: 0, openMs: 0 });
+  for (const bad of ["clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p 700", "clash\n1 2 S 412 0 0 0 1000 g 0 0 -97 p 700 960", "clash\n1 2 S 412 0 0 0 1000 g 0 0 97 p 700 960 1"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
+test("decodes_lung_shares", () => {
+  const caps = Net.decode("caps\n1 65535 255 1000\n2 4087 192 995\n");
+  assert.deepEqual(caps.bodies, new Map([[1, { parts: 65535, caps: 255, lungsPm: 1000 }], [2, { parts: 4087, caps: 192, lungsPm: 995 }]]));
+  assert.equal(Net.decode("caps\n2 1 2 0").bodies.get(2).lungsPm, 0);
+  assert.equal(Net.decode("caps\n2 1 2 -1").bodies.size, 0, "a negative share is skipped");
+});
+
+test("three_integer_caps_lines_still_decode", () => {
+  assert.deepEqual(Net.decode("caps\n2 65535 63"), { type: "caps", bodies: new Map([[2, { parts: 65535, caps: 63, lungsPm: 1000 }]]) });
+  assert.deepEqual(Net.decode("caps\n1 65535 63\n2 65503 62 980\n").bodies, new Map([[1, { parts: 65535, caps: 63, lungsPm: 1000 }], [2, { parts: 65503, caps: 62, lungsPm: 980 }]]));
 });
