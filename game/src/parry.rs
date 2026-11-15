@@ -133,10 +133,10 @@ mod tests {
     const SEEDED: Knobs = Knobs {
         window_ms: 240_000,
         rest_ms: 300_000,
-        open_pm: 900,
+        open_pm: 1365,
         open_two_hands_pm: 700,
-        open_min_ms: 600_000,
-        open_max_ms: 1_200_000,
+        open_min_ms: 900_000,
+        open_max_ms: 1_900_000,
         force_pm: 1500,
         back_mm: 700,
     };
@@ -268,7 +268,7 @@ mod tests {
                 .map(|(_, _, ms)| *ms)
         };
         for (_, _, ms) in &figures {
-            assert!((600..=1200).contains(ms), "{figures:?}");
+            assert!((900..=1900).contains(ms), "{figures:?}");
         }
         let mut both = 0;
         for (name, _, _) in &figures {
@@ -282,16 +282,16 @@ mod tests {
         assert!(one("dagger") <= one("broadsword"), "{figures:?}");
         assert!(one("broadsword") <= one("mace"), "{figures:?}");
         assert!(one("mace") <= one("morning-star"), "{figures:?}");
-        // the plan's start figure for the sword in one hand: its weight
-        // 1 070 000 × 900 = 963 ms
-        assert_eq!(one("broadsword"), 963);
+        // the sword in one hand: its weight 1 070 000 × 1365 = 1460 ms
+        // (the owner's "half a second" more than the plan's 963)
+        assert_eq!(one("broadsword"), 1460);
     }
 
     #[test]
     fn open_ms_is_held_between_the_knobs() {
-        assert_eq!(open_ms(0, 1, &SEEDED), 600);
-        assert_eq!(open_ms(10_000_000, 1, &SEEDED), 1200);
-        assert_eq!(open_ms(1_070_000, 2, &SEEDED), 674);
+        assert_eq!(open_ms(0, 1, &SEEDED), 900);
+        assert_eq!(open_ms(10_000_000, 1, &SEEDED), 1900);
+        assert_eq!(open_ms(1_070_000, 2, &SEEDED), 1022);
         // a minimum above the maximum gives the maximum
         let odd = Knobs {
             open_min_ms: 2_000_000,

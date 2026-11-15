@@ -185,10 +185,10 @@ pub const KNOBS: &[Knob] = &[
     // browser only, over how long (thousandths of a ms)
     knob("parry.window_ms", 240000, 0, 1000000),
     knob("parry.rest_ms", 300000, 0, 5000000),
-    knob("parry.open_pm", 900, 0, 10000),
+    knob("parry.open_pm", 1365, 0, 10000),
     knob("parry.open_two_hands_pm", 700, 100, 2000),
-    knob("parry.open_min_ms", 600000, 0, 5000000),
-    knob("parry.open_max_ms", 1200000, 0, 5000000),
+    knob("parry.open_min_ms", 900000, 0, 5000000),
+    knob("parry.open_max_ms", 1900000, 0, 5000000),
     knob("parry.force_pm", 1500, 1000, 5000),
     knob("parry.back_mm", 700, 0, 3000),
     knob("parry.back_ms", 400000, 0, 2000000),
@@ -331,11 +331,11 @@ mod tests {
             // 300 ms
             ("parry.rest_ms", 300000, 0, 5000000),
             // 0.9 ms per whole unit of guard weight
-            ("parry.open_pm", 900, 0, 10000),
+            ("parry.open_pm", 1365, 0, 10000),
             ("parry.open_two_hands_pm", 700, 100, 2000),
             // 600 ms and 1200 ms
-            ("parry.open_min_ms", 600000, 0, 5000000),
-            ("parry.open_max_ms", 1200000, 0, 5000000),
+            ("parry.open_min_ms", 900000, 0, 5000000),
+            ("parry.open_max_ms", 1900000, 0, 5000000),
             // half as much again; never less than as struck
             ("parry.force_pm", 1500, 1000, 5000),
             // mm, as guard.push_mm

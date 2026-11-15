@@ -1489,8 +1489,8 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     assert_eq!(fields[4], "0", "{fields:?}");
     assert_eq!(&fields[8..12], ["g", "0", "0", "p"], "{fields:?}");
     assert_eq!(fields[12], "700", "{fields:?}");
-    // the broadsword's one-handed opening: its guard weight 1070 × 0.9
-    assert_eq!(fields[13], "963", "{fields:?}");
+    // the broadsword's one-handed opening: its guard weight 1070 × 1.365
+    assert_eq!(fields[13], "1460", "{fields:?}");
     let struck = texts.iter().find(|t| t.starts_with("struck\n")).unwrap();
     let words: Vec<&str> = struck["struck\n".len()..].split(' ').collect();
     assert_eq!(words[1], "0", "nothing removed: {struck:?}");

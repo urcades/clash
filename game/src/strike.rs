@@ -16984,8 +16984,8 @@ mod apply_tests {
     }
 
     /// The broadsword's opening in one hand, as `apply` works it out: its
-    /// guard weight (1 070 000) × `parry.open_pm` 900.
-    const SWORD_OPENING: i32 = 963;
+    /// guard weight (1 070 000) × `parry.open_pm` 1365.
+    const SWORD_OPENING: i32 = 1460;
 
     /// A blow is opened when it meets the clone's raised sword 100 ms
     /// after a rested press raised it: stopped outright at the meeting
@@ -17039,11 +17039,7 @@ mod apply_tests {
             ..light_into_the_sword()
         };
         let met = met_at_of(&req);
-        let window = arena()
-            .read(|r| parry::Knobs::read(r))
-            .unwrap()
-            .window_ms as u64
-            / 1000;
+        let window = arena().read(|r| parry::Knobs::read(r)).unwrap().window_ms as u64 / 1000;
         assert!(met - window <= T0, "met {met} window {window}");
         for since in [T0, met - window] {
             for roll in ROLLS {
@@ -17143,7 +17139,7 @@ mod apply_tests {
                 since_ms: 0,
                 load: 400_000,
                 load_at_ms: UP,
-                open_until_ms: met + 963,
+                open_until_ms: met + 1460,
                 down_ms: T0,
                 fresh: false,
             })
@@ -17153,7 +17149,10 @@ mod apply_tests {
         let db = arena();
         pressed(&db, CLONE, met - 100);
         apply(&db, &req, T0, 1000).unwrap();
-        assert_eq!(guard_row(&db, PLAYER), Some(parry::opened(None, met + 963)));
+        assert_eq!(
+            guard_row(&db, PLAYER),
+            Some(parry::opened(None, met + 1460))
+        );
     }
 
     /// The opened attacker's end is the later of what it was and the
@@ -17179,13 +17178,13 @@ mod apply_tests {
         pressed(&db, CLONE, met - 100);
         apply(&db, &req, T0, 1000).unwrap();
         let g = guard_row(&db, PLAYER).unwrap();
-        assert_eq!(g.open_until_ms, met + 963);
+        assert_eq!(g.open_until_ms, met + 1460);
         assert_eq!(g.down_ms, T0 - 1050);
         let later = Guard {
             open_until_ms: met + 5000,
             ..g
         };
-        assert_eq!(parry::opened(Some(later), met + 963), later);
+        assert_eq!(parry::opened(Some(later), met + 1460), later);
     }
 
     /// The parrying guard takes no load and no push and stays up: its row
@@ -17400,7 +17399,7 @@ mod apply_tests {
         pressed(&db, CLONE, met - 100);
         apply(&db, &req, T0, 1000).unwrap();
         let opened = Err("body 1 is opened".to_string());
-        for at in [met, met + 259, met + 260, met + 962] {
+        for at in [met, met + 259, met + 260, met + 1459] {
             assert_eq!(guard::set(&db, PLAYER, true, at), opened, "{at}");
             assert_eq!(guard::press(&db, PLAYER, at), opened, "{at}");
         }
@@ -17414,12 +17413,12 @@ mod apply_tests {
             Err("opened".to_string())
         );
         assert_eq!(
-            apply(&db, &miss(), met + 962, 1000),
+            apply(&db, &miss(), met + 1459, 1000),
             Err("opened".to_string())
         );
         assert_eq!(state(&db), before);
-        assert!(apply(&db, &miss(), met + 963, 1000).is_ok());
-        guard::press(&db, PLAYER, met + 963).unwrap();
+        assert!(apply(&db, &miss(), met + 1460, 1000).is_ok());
+        guard::press(&db, PLAYER, met + 1460).unwrap();
     }
 
     /// The parried player's sword counts as carried when the clone's blow
@@ -18633,7 +18632,12 @@ mod apply_tests {
                     Some(c) => format!("{}?", c.outcome.letter()),
                     None => format!("-{}", s.removed + s.crushed),
                 };
-                (cell, s.clash.is_some_and(|c| c.parry.is_some()), s.clash.is_some_and(|c| c.guard.is_some() || c.parry.is_some()))
+                (
+                    cell,
+                    s.clash.is_some_and(|c| c.parry.is_some()),
+                    s.clash
+                        .is_some_and(|c| c.guard.is_some() || c.parry.is_some()),
+                )
             })
         });
         let mut earliest: BTreeMap<String, u64> = BTreeMap::new();
@@ -18653,11 +18657,13 @@ mod apply_tests {
                 }
             }
             let text: Vec<&str> = c.iter().map(|(t, _, _)| t.as_str()).collect();
-            rows.entry(group_of(key).to_string()).or_default().push(format!(
-                "{rise}:{}{}",
-                if first { "W" } else { "f" },
-                text.join("/")
-            ));
+            rows.entry(group_of(key).to_string())
+                .or_default()
+                .push(format!(
+                    "{rise}:{}{}",
+                    if first { "W" } else { "f" },
+                    text.join("/")
+                ));
         }
         let db = arena();
         parry_set(&db);
@@ -18679,16 +18685,20 @@ mod apply_tests {
     /// tail, the blade stopped at the meeting (nothing past it cut; flesh
     /// before it is carved as ever, and where the browser met the weapon
     /// first nothing is cut at all), and the clone
-    /// opened for its weapon's time (the sword's about 0.96 s, the mace's
-    /// about 1.16 s), at every roll.
+    /// opened for its weapon's time (the sword's about 1.46 s, the mace's
+    /// about 1.76 s; the brief's 0.96 and 1.16 s lengthened by half a
+    /// second at the sword on the owner's word), at every roll.
     #[test]
     fn owner_example_a_well_timed_block_throws_the_blow_aside() {
         let sword = db_opening(&arena(), "broadsword", 1);
         let mace = db_opening(&arena(), "mace", 1);
-        assert!((900..=1000).contains(&sword), "{sword}");
-        assert!((1100..=1200).contains(&mace), "{mace}");
+        assert!((1450..=1470).contains(&sword), "{sword}");
+        assert!((1700..=1800).contains(&mace), "{mace}");
         let window = window_of(&arena());
-        let keys: Vec<String> = parry_keys().into_iter().filter(|k| k.starts_with("sword|middle|")).collect();
+        let keys: Vec<String> = parry_keys()
+            .into_iter()
+            .filter(|k| k.starts_with("sword|middle|"))
+            .collect();
         let parried = on_threads(&keys, |key| {
             let (req, first, rise) = parry_line(key);
             let met = parry_met(key, rise)?;
@@ -18740,7 +18750,10 @@ mod apply_tests {
     #[test]
     fn a_block_raised_too_early_is_only_a_block() {
         let window = window_of(&arena());
-        let keys: Vec<String> = parry_keys().into_iter().filter(|k| k.ends_with("|133")).collect();
+        let keys: Vec<String> = parry_keys()
+            .into_iter()
+            .filter(|k| k.ends_with("|133"))
+            .collect();
         let met = on_threads(&keys, |key| {
             let met = parry_met(key, 133)?;
             for roll in ROLLS {
@@ -18779,7 +18792,11 @@ mod apply_tests {
                 }
                 let plain = guard_arena(guard, &req, false);
                 let d = apply(&plain, &req, T0, roll).unwrap();
-                assert_eq!(Struck { id: 0, ..s }, Struck { id: 0, ..d }, "{key} roll {roll}");
+                assert_eq!(
+                    Struck { id: 0, ..s },
+                    Struck { id: 0, ..d },
+                    "{key} roll {roll}"
+                );
                 assert_eq!(voxels_of(&plain, PLAYER), voxels_of(&db, PLAYER), "{key}");
                 assert!(guard_row(&db, PLAYER).unwrap().fresh, "{key}");
                 assert!(
@@ -18806,7 +18823,8 @@ mod apply_tests {
 
     /// The opening is longer for a heavy weapon in one hand: the clone's
     /// parried sword light, sword heavy and mace heavy, in one hand and in
-    /// two, open it 0.6 to 1.2 s, the sword's light no longer than its
+    /// two, open it 0.9 to 1.9 s (the spec's 0.6 to 1.2 s, lengthened by
+    /// half a second at the sword on the owner's word), the sword's light no longer than its
     /// heavy, the sword no longer than the mace, and two hands shorter than
     /// one.
     #[test]
@@ -18828,7 +18846,7 @@ mod apply_tests {
                 let (s, _) = parry_blow(&key, T0 - rise, true, grip, 1000);
                 let open = s.clash.and_then(|c| c.parry).expect("parried").open_ms;
                 println!("{blow} in {grip} hand(s): opened {open} ms");
-                assert!((600..=1200).contains(&open), "{blow} {grip}: {open}");
+                assert!((900..=1900).contains(&open), "{blow} {grip}: {open}");
                 by.insert((blow, grip), open);
             }
         }
