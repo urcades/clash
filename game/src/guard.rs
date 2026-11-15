@@ -268,6 +268,21 @@ mod tests {
 
     const T0: u64 = 1_000_000;
 
+    /// The knobs as seeded (calibrated in stage 3B-2 Task 6 against the
+    /// owner's examples, `strike.rs` `owner_example_*`).
+    const SEEDED: Knobs = Knobs {
+        raise_ms: 120_000,
+        momentum_pm: 1150,
+        length_pm: 550,
+        glance_pm: 500,
+        hold_pm: 1200,
+        drain_per_s: 100_000,
+        open_ms: 900_000,
+        push_mm: 170,
+    };
+
+    /// Round knobs the arithmetic below is worked with (the plan's start
+    /// figures, before the calibration).
     const K: Knobs = Knobs {
         raise_ms: 120_000,
         momentum_pm: 1000,
@@ -301,7 +316,7 @@ mod tests {
 
     #[test]
     fn the_knobs_are_the_seeded_ones() {
-        assert_eq!(arena().read(Knobs::read).unwrap(), K);
+        assert_eq!(arena().read(Knobs::read).unwrap(), SEEDED);
     }
 
     /// Call 4's start figures, as the knobs make them exactly: sword

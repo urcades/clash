@@ -1378,12 +1378,13 @@ fn a_blow_on_a_raised_guard_reports_the_push() {
     assert_eq!(fields[8], "g", "{fields:?}");
     assert_eq!(fields[10], "0", "{fields:?}");
     // the light's 88 at the server's roll (850..=1150 per mille) is what
-    // the guard took; the push is that share of 250 mm
+    // the guard took; the push is that share of guard.push_mm (170 mm) of
+    // the sword's weight (1 070 000 at guard.momentum_pm 1150)
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
     assert_eq!(g.since_ms, since);
     assert!((74_800..=101_200).contains(&g.load), "{g:?}");
     let push: i64 = fields[9].parse().unwrap();
-    assert_eq!(push, 250 * g.load / 995_000, "{fields:?}");
+    assert_eq!(push, 170 * g.load / 1_070_000, "{fields:?}");
 }
 
 /// A browser that has just connected holds no guard: connecting lowers

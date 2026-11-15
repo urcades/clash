@@ -16428,11 +16428,12 @@ mod apply_tests {
         assert_eq!(s.stopped_pm, c.at_pm);
         assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
         let hit = c.guard.expect("a guard");
-        // the light's 88 taken against the sword's 995: 22 mm
+        // the light's 88 taken against the sword's 1070 (its weight at the
+        // calibrated guard.momentum_pm 1150), out of guard.push_mm 170: 13 mm
         assert_eq!(
             hit,
             clash::GuardHit {
-                push_mm: 22,
+                push_mm: 13,
                 open_ms: 0
             }
         );
@@ -16540,15 +16541,15 @@ mod apply_tests {
                 open_until_ms: 0,
             })
         );
-        // loaded near its limit (995 000 × 2), the next stopped light
-        // knocks it open
+        // loaded near its limit (1 070 000 × 1.2 = 1 284 000), the next
+        // stopped light knocks it open
         let later = T0 + 5000;
         db.write(|tx| {
             tx.guards.upsert(
                 CLONE,
                 Guard {
                     since_ms: UP,
-                    load: 1_950_000,
+                    load: 1_250_000,
                     load_at_ms: later,
                     open_until_ms: 0,
                 },
@@ -16562,8 +16563,8 @@ mod apply_tests {
         assert_eq!(
             c.guard,
             Some(clash::GuardHit {
-                push_mm: 22,
-                open_ms: 500
+                push_mm: 13,
+                open_ms: 900
             })
         );
         let met_at = later + u64::try_from(c.at_pm).unwrap() * 400 / 1000;
@@ -16573,15 +16574,15 @@ mod apply_tests {
                 since_ms: 0,
                 load: 0,
                 load_at_ms: met_at,
-                open_until_ms: met_at + 500,
+                open_until_ms: met_at + 900,
             })
         );
         // and the clone cannot raise it again until that ends
         assert_eq!(
-            guard::set(&db, CLONE, true, met_at + 499),
+            guard::set(&db, CLONE, true, met_at + 899),
             Err("body 2 is opened".to_string())
         );
-        guard::set(&db, CLONE, true, met_at + 500).unwrap();
+        guard::set(&db, CLONE, true, met_at + 900).unwrap();
     }
 
     /// A knocked-open body's strikes are refused `opened` until it ends,
@@ -17191,14 +17192,12 @@ mod apply_tests {
     // --- the guard against the owner's examples (stage 3B-2, Task 6) ---
 
     /// The recorded line of entry `key` (`guard|level|blow|charge|aim`) in
-    /// `guard-lines.json` (`record-guard-lines.mjs`: the clone's strike
+    /// `guard-lines.json` or `guard-lines-gloves.json` (`record-guard-lines.mjs`: the clone's strike
     /// into the player's held guard as the browser builds it, both bodies
     /// standing still), and whether the browser's contact test met the
     /// guarding weapon first.
     fn guard_line(key: &str) -> (Request, bool) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("client/test/fixtures/guard-lines.json");
-        let text = std::fs::read_to_string(path).unwrap();
+        let text = guard_fixtures();
         let entry = text
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
@@ -17211,12 +17210,19 @@ mod apply_tests {
         (*req, entry.contains("\"weapon_first\":true"))
     }
 
-    /// Every key in `guard-lines.json`, in its order.
+    /// `guard-lines.json` and `guard-lines-gloves.json` (the gloves' aimed
+    /// cases, `record-guard-lines.mjs --gloves`), one after the other.
+    fn guard_fixtures() -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("client/test/fixtures");
+        ["guard-lines.json", "guard-lines-gloves.json"]
+            .iter()
+            .map(|f| std::fs::read_to_string(dir.join(f)).unwrap())
+            .collect()
+    }
+
+    /// Every key in both guard fixtures, in their order.
     fn guard_keys() -> Vec<String> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("client/test/fixtures/guard-lines.json");
-        std::fs::read_to_string(path)
-            .unwrap()
+        guard_fixtures()
             .lines()
             .filter_map(|l| {
                 let q: Vec<&str> = l.split('"').collect();
@@ -17386,6 +17392,213 @@ mod apply_tests {
                 })
                 .collect();
             println!("{key} roll {roll} every {every}: {}", out.join(", "));
+        }
+    }
+
+    // The owner's examples for the guard (stage 3B-2, spec section 8, Task
+    // 6), with the recorded lines (`guard-lines.json`: the clone's blows into
+    // the player's held guard, from the clone's stand-off for its weapon)
+    // and the calibrated knobs, at rolls 850, 1000 and 1150.
+
+    const ROLLS: [i32; 3] = [850, 1000, 1150];
+
+    fn is_stop_or_both(o: clash::Outcome) -> bool {
+        matches!(o, clash::Outcome::Stopped | clash::Outcome::Both)
+    }
+
+    /// The mace's heavy, uncharged, on the middle one-handed sword guard is
+    /// stopped or both stop, and pushes the blocker 100 to 250 mm; half
+    /// charged (510, as `L`) it is stopped, both stop, or goes through
+    /// keeping under 600 per mille; half charged every 2.5 s it knocks the
+    /// guard open on the third to fifth blow (the third at these knobs).
+    #[test]
+    fn owner_example_a_mace_on_a_sword_guard_pushes_back_and_opens_it() {
+        for roll in ROLLS {
+            let (s, _, _) = guard_blow("sword|middle|mace-heavy|0|chest", true, roll);
+            let c = s.clash.expect("met the guard");
+            assert!(is_stop_or_both(c.outcome), "roll {roll}: {c:?}");
+            let g = c.guard.expect("a guard");
+            assert!((100..=250).contains(&g.push_mm), "roll {roll}: {g:?}");
+            assert_eq!(g.open_ms, 0, "roll {roll}: one blow does not open it");
+            let (s, _, _) = guard_blow("sword|middle|mace-heavy|510|chest", true, roll);
+            let c = s.clash.expect("met the guard");
+            match c.outcome {
+                clash::Outcome::Through { left_pm } => {
+                    assert!(left_pm < 600, "roll {roll}: {c:?}")
+                }
+                o => assert!(is_stop_or_both(o), "roll {roll}: {c:?}"),
+            }
+        }
+        for roll in ROLLS {
+            let key = "sword|middle|mace-heavy|510|chest";
+            let (req, _) = guard_line(key);
+            let db = guard_arena("sword", &req, true);
+            let blows = guard_repeat(&db, key, 2500, 5, roll);
+            let opened = blows
+                .iter()
+                .position(|s| s.clash.and_then(|c| c.guard).is_some_and(|g| g.open_ms > 0))
+                .map(|i| i + 1);
+            assert!(
+                matches!(opened, Some(3..=5)),
+                "roll {roll}: opened on {opened:?}"
+            );
+        }
+    }
+
+    /// A dagger guard stops almost nothing: at most a third of the recorded
+    /// blows meet it at any level, and an uncharged sword or mace heavy that
+    /// meets it beyond its middle goes through (the one such line: the
+    /// sword's heavy at the head on the low guard, 887 per mille along).
+    #[test]
+    fn owner_example_a_dagger_guard_stops_almost_nothing() {
+        let keys = guard_keys();
+        let mut beyond = 0;
+        for level in ["high", "middle", "low"] {
+            let of: Vec<&String> = keys
+                .iter()
+                .filter(|k| k.starts_with(&format!("dagger|{level}|")))
+                .collect();
+            let mut met = 0;
+            for key in &of {
+                for roll in ROLLS {
+                    let (s, along, _) = guard_blow(key, true, roll);
+                    let Some(c) = s.clash else { continue };
+                    met += 1;
+                    let heavy = key.contains("-heavy|0|");
+                    if heavy && along.is_some_and(|a| a > 500) {
+                        beyond += 1;
+                        assert!(
+                            matches!(c.outcome, clash::Outcome::Through { .. }),
+                            "{key} roll {roll}: {c:?}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                met * 3 <= of.len() * ROLLS.len(),
+                "dagger {level}: {met} of {}",
+                of.len() * 3
+            );
+        }
+        assert!(beyond > 0, "a heavy met the dagger beyond its middle");
+    }
+
+    /// A spear held across stops a lot: the sword's uncharged heavy at the
+    /// chest meets the middle two-handed spear guard along its first two
+    /// thirds and is stopped or both stop. (The mace's half of the owner's
+    /// example is not met at all: `the_maces_heavy_passes_inside_a_spear_guard`.)
+    #[test]
+    fn owner_example_a_spear_across_stops_a_lot() {
+        for roll in ROLLS {
+            let (s, along, _) = guard_blow("spear|middle|sword-heavy|0|chest", true, roll);
+            let c = s.clash.expect("met the spear");
+            assert!(is_stop_or_both(c.outcome), "roll {roll}: {c:?}");
+            assert!(along.is_some_and(|a| a <= 667), "roll {roll}: {along:?}");
+        }
+    }
+
+    /// Today's truth, pinned so a change to it is deliberate (an open owner
+    /// decision, design section 25): from the mace's own stand-off (0.97 m,
+    /// 0.85 of its reach) its uncharged heavy at the chest passes inside the
+    /// middle two-handed spear guard and cuts the upper left arm; the
+    /// server finds no meeting on its path and it carves as with no guard.
+    /// (In the browser's contact test the spear is met first only with the
+    /// clone 1.03 to 1.09 m off.)
+    #[test]
+    fn the_maces_heavy_passes_inside_a_spear_guard() {
+        let key = "spear|middle|mace-heavy|0|chest";
+        for roll in ROLLS {
+            let (s, along, _) = guard_blow(key, true, roll);
+            let (u, _, _) = guard_blow(key, false, roll);
+            assert_eq!(along, None, "roll {roll}");
+            assert_eq!(s.clash, None, "roll {roll}");
+            assert_eq!(
+                (s.removed, s.crushed),
+                (u.removed, u.crushed),
+                "roll {roll}"
+            );
+        }
+    }
+
+    /// The gloves: the one recorded uncharged light that the server finds
+    /// meeting a glove (the mace's light, aimed at 1.8 m, from 0.2 m beyond
+    /// its stand-off: `guard-lines-gloves.json`) is stopped or both stop;
+    /// a sword heavy that meets a glove goes through, weaker. Not shown: a
+    /// sword light on a glove. The recorded sword lights the browser sees
+    /// meeting a glove first meet it at its very end (1000 per mille along)
+    /// and the server reaches flesh there first: no clash.
+    #[test]
+    fn owner_example_gloves_stop_a_mace_light_and_a_sword_heavy_goes_through_weaker() {
+        let mut lights = 0;
+        for key in guard_keys().iter().filter(|k| k.starts_with("gloves|")) {
+            let light = key.contains("-light|0|");
+            let heavy = key.contains("sword-heavy|");
+            for roll in ROLLS {
+                let (s, _, _) = guard_blow(key, true, roll);
+                let Some(c) = s.clash else { continue };
+                if light {
+                    lights += 1;
+                    assert!(is_stop_or_both(c.outcome), "{key} roll {roll}: {c:?}");
+                    assert!(
+                        key.contains("mace-light"),
+                        "{key}: a sword light met a glove"
+                    );
+                }
+                if heavy {
+                    let clash::Outcome::Through { left_pm } = c.outcome else {
+                        panic!("{key} roll {roll}: {c:?}")
+                    };
+                    assert!(left_pm < 1000, "{key} roll {roll}: {c:?}");
+                }
+            }
+        }
+        assert_eq!(lights, 3, "the mace light at three rolls");
+    }
+
+    /// A blow at the legs under a high guard lands: every legs line against
+    /// a high guard carves what it carves with the guard down, and meets no
+    /// guard. Judged without the two-handed spear, whose high guard reaches
+    /// down to 0.96 m and meets all eight (a pose limit, design section 25).
+    #[test]
+    fn a_blow_at_the_legs_under_a_high_guard_lands() {
+        let mut lines = 0;
+        for key in guard_keys()
+            .iter()
+            .filter(|k| k.contains("|high|") && k.ends_with("|legs") && !k.starts_with("spear|"))
+        {
+            for roll in ROLLS {
+                let (s, _, _) = guard_blow(key, true, roll);
+                let (u, _, _) = guard_blow(key, false, roll);
+                assert_eq!(s.clash.and_then(|c| c.guard), None, "{key} roll {roll}");
+                assert_eq!(
+                    (s.removed, s.crushed),
+                    (u.removed, u.crushed),
+                    "{key} roll {roll}"
+                );
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 5 * 8 * 3);
+    }
+
+    /// Lights alone never open a guard: the clone's sword light once a
+    /// second on the middle sword guard for 30 s is stopped every time and
+    /// the guard stays up.
+    #[test]
+    fn lights_alone_never_open_a_guard() {
+        let key = "sword|middle|sword-light|0|chest";
+        for roll in ROLLS {
+            let (req, _) = guard_line(key);
+            let db = guard_arena("sword", &req, true);
+            for s in guard_repeat(&db, key, 1000, 30, roll) {
+                let c = s.clash.expect("met the guard");
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "roll {roll}: {c:?}");
+                assert_eq!(c.guard.unwrap().open_ms, 0, "roll {roll}");
+            }
+            assert!(
+                guard_row(&db, PLAYER).unwrap().since_ms != 0,
+                "roll {roll}: still up"
+            );
         }
     }
 }

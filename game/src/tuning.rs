@@ -167,13 +167,13 @@ pub const KNOBS: &[Knob] = &[
     // (thousandths of a ms), and how far a stopped blow pushes the blocker
     // at most (mm, read by the browser)
     knob("guard.raise_ms", 120000, 0, 2000000),
-    knob("guard.momentum_pm", 1000, 0, 10000),
+    knob("guard.momentum_pm", 1150, 0, 10000),
     knob("guard.length_pm", 550, 0, 10000),
     knob("guard.glance_pm", 500, 0, 1000),
-    knob("guard.hold_pm", 2000, 100, 20000),
-    knob("guard.drain_per_s", 150000, 0, 10000000),
-    knob("guard.open_ms", 500000, 0, 5000000),
-    knob("guard.push_mm", 250, 0, 1000),
+    knob("guard.hold_pm", 1200, 100, 20000),
+    knob("guard.drain_per_s", 100000, 0, 10000000),
+    knob("guard.open_ms", 900000, 0, 5000000),
+    knob("guard.push_mm", 170, 0, 1000),
     // read by the browser only: the crouch's drop (mm), its pace (mm/s,
     // stored as clone.walk_mm_s) and how long going down or up takes
     // (thousandths of a ms)
@@ -279,16 +279,16 @@ mod tests {
         let want = [
             // thousandths of a ms (ruling R1): 120 ms
             ("guard.raise_ms", 120000, 0, 2000000),
-            ("guard.momentum_pm", 1000, 0, 10000),
+            ("guard.momentum_pm", 1150, 0, 10000),
             ("guard.length_pm", 550, 0, 10000),
             ("guard.glance_pm", 500, 0, 1000),
-            ("guard.hold_pm", 2000, 100, 20000),
+            ("guard.hold_pm", 1200, 100, 20000),
             // thousandths of momentum a second: 150 a second
-            ("guard.drain_per_s", 150000, 0, 10000000),
+            ("guard.drain_per_s", 100000, 0, 10000000),
             // 500 ms
-            ("guard.open_ms", 500000, 0, 5000000),
+            ("guard.open_ms", 900000, 0, 5000000),
             // mm, as clash.give_mm
-            ("guard.push_mm", 250, 0, 1000),
+            ("guard.push_mm", 170, 0, 1000),
             ("crouch.drop_mm", 300, 0, 600),
             // as clone.walk_mm_s: 800 mm/s
             ("crouch.speed_mm_s", 800000, 0, 8000000),

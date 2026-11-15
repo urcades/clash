@@ -3,6 +3,7 @@
 // guard (game/src/strike.rs `owner_example_*` of stage 3B-2, Task 6):
 //
 //   node game/client/tools/record-guard-lines.mjs > game/client/test/fixtures/guard-lines.json
+//   node game/client/tools/record-guard-lines.mjs --gloves > game/client/test/fixtures/guard-lines-gloves.json
 //
 // A new fixture: recorded once; never re-recorded or edited after the
 // tests that read it are committed (a pin from here on).
@@ -67,16 +68,18 @@ const standingPose = (root) => ({ ...root, speed: 0, stride: 0, air: 0, boost: 0
 // `aim` on the player guarding with `guard` at `level`: the line of the
 // first contact and what it met first, or { line: null } when it touches
 // nothing.
-export function run(guard, level, blow, charge, aim) {
+// (`at`: { dist, height } in place of the stand-off and the aim's height:
+// the gloves' cases below.)
+export function run(guard, level, blow, charge, aim, at = {}) {
   const [weapon, kind] = BLOWS[blow];
-  const dist = standOff(weapon);
+  const dist = at.dist || standOff(weapon);
   const p = guardingPlayer(GUARD_WEAPONS[guard], { level: LEVEL_OF[level], side: 0 }, dist);
   const holds = new Map([...holdsOf(CLONE, weapon, ["right"]), ...holdsOf(PLAYER, GUARD_WEAPONS[guard].weapon, GUARD_WEAPONS[guard].hands)]);
   const held = Weapons.swingFor(ARMS, holds, CLONE, kind), row = held.row;
   const root = { pos: Clone.HOME.slice(), yaw: 0, pitch: 0, roll: 0, lift: 0 };
   const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(row, held.grip), kind);
   const f = Bout.fighter(CLONE, PLAYER), fp = Bout.fighter(PLAYER, CLONE);
-  const now = 1000, height = aimFor(AIMS[aim], p);
+  const now = 1000, height = at.height || aimFor(AIMS[aim], p);
   const swing = Bout.begin(f, held, kind, variant, now, CHARGING, { height, feet: 0 }, rig);
   swing.model = weapon;
   Attack.release(swing, CHARGES[charge] > 0 ? now + swing.windup + CHARGES[charge] * CHARGING.chargeMs : now + 1);
@@ -133,8 +136,29 @@ export function record() {
   return all;
 }
 
+// The gloves' cases (fixtures/guard-lines-gloves.json, `--gloves`): the
+// recorded blows above never meet a glove first with a light (the slash
+// comes down the left side past the forearm), so these are aimed where a
+// light does meet a glove first in the browser's contact test (found by
+// trying heights 1.0-1.8 m and the stand-off to 0.2 m further): the light,
+// and the sword's heavy along the same aim. Keyed
+// `gloves|level|blow|charge|height_mm@dist_mm`.
+export const GLOVE_CASES = [
+  ["low", "sword-light", 1650, 0], ["low", "sword-heavy", 1650, 0],
+  ["low", "sword-light", 1500, 100], ["low", "sword-heavy", 1500, 100],
+  ["low", "mace-light", 1800, 100], ["middle", "mace-light", 1800, 200],
+];
+export function recordGloves() {
+  const all = {};
+  for (const [level, blow, h, further] of GLOVE_CASES) {
+    const dist = Math.round((standOff(BLOWS[blow][0]) + further / 1000) * 1000) / 1000;
+    all[`gloves|${level}|${blow}|0|${h}@${Math.round(dist * 1000)}`] = run("gloves", level, blow, 0, "chest", { dist, height: h / 1000 });
+  }
+  return all;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const all = record(), keys = Object.keys(all);
+  const all = process.argv.includes("--gloves") ? recordGloves() : record(), keys = Object.keys(all);
   // one entry a line, so the server's tests read it by its key
   process.stdout.write("{\n" + keys.map((k, i) => ` ${JSON.stringify(k)}: ${JSON.stringify(all[k])}${i < keys.length - 1 ? "," : ""}`).join("\n") + "\n}\n");
 }
