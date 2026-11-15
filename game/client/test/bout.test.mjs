@@ -1388,7 +1388,7 @@ test("a_blade_that_meets_only_the_guard_sends_a_strike", () => {
   // server finds the meeting)
   const g = guardingClone({ level: 0, side: 0 });
   const found = [];
-  for (let dist = 1.3; dist <= 1.8; dist += 0.05) {
+  for (let dist = 1.0; dist <= 2.2; dist += 0.02) { // (Task 5b: 1.3..1.8 by 0.05 before; the new middle guard stands further to its left)
     const { f, env, now, weapon } = player({ ...CASES[0], dist }, 0, g.clone);
     const samples = Attack.path(rig, f.root, f.angles, weapon, f.swing, 0, 24), reach = Cut.reach(weapon, VOXEL_MM, false);
     let body = false, guard = false;
@@ -1403,5 +1403,6 @@ test("a_blade_that_meets_only_the_guard_sends_a_strike", () => {
     assert.ok(!out.line.includes(" w "), "a guard is not swinging: no tail");
     found.push(+dist.toFixed(2));
   }
+  console.log(`# only the guard is met at ${found.join(", ")} m`);
   assert.ok(found.length >= 3, `only the guard is met at ${found.join(", ")} m`);
 });

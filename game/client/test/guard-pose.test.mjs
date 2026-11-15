@@ -112,7 +112,11 @@ test("the_guard_follows_the_look", () => {
     const [hi] = solidsOf(cs, "right", guarded(cs, "right", { level: 1, side: 0 })), [lo] = solidsOf(cs, "right", guarded(cs, "right", { level: -1, side: 0 }));
     const top = Math.max(hi.base[1], hi.tip[1]), bottom = Math.min(lo.base[1], lo.tip[1]);
     assert.ok(top > 1.6, `${cs.name}: the high guard's highest point ${top.toFixed(3)} m`);
-    assert.ok(bottom < 0.75, `${cs.name}: the low guard's lowest point ${bottom.toFixed(3)} m`);
+    // (Task 5b: 0.75 m before. The low guard now meets the clone's slash
+    // where it comes down the left side toward the legs, the hand at the
+    // belly and the blade out to the left, rather than lying before the
+    // thighs, which the slash passed by: test/guard-meets.test.mjs)
+    assert.ok(bottom < 1.05, `${cs.name}: the low guard's lowest point ${bottom.toFixed(3)} m`);
   }
 });
 

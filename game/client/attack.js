@@ -2104,21 +2104,29 @@ window.Attack = (() => {
   // under 0.08 m at the tip); where the joints' limits leave no room the
   // pose is the nearest they allow (task-4-report.md has the figures). The
   // shapes:
-  // - "blade" (a sword, mace or morning star in one hand): held across in
-  //   front of the chest, the point up and over to the off side; high, the
-  //   blade across in front of the head; low, across in front of the thighs,
-  //   the point down and over.
+  // The blades and the one-handed spear stand where the clone's slash comes
+  // in (Task 5b: it comes down the left side, from high on the left, its
+  // blade lying toward the body): the hand left of the centre line before
+  // the belly or chest, the weapon out to the left and up, forward of the
+  // left arm, so a slash at the guarded height meets the weapon before the
+  // arm, the chest or the head (test/guard-meets.test.mjs, from 0.12 m
+  // nearer than the clone's stand-off to 0.12 m further).
+  // - "blade" (a sword, mace or morning star in one hand): middle, the hand
+  //   before the belly left of centre, the blade up and over to the left
+  //   past the left shoulder; high, the hand at the chin, the blade standing
+  //   up beside the head on the left; low, the hand low on the left, the
+  //   blade out across the left side, rising a little (where a slash at the
+  //   legs comes down past the left arm).
   // - "blade2" (the same in two hands, the right hand upper): the hands left
   //   of the centre line, where the left hand reaches the handle below the
-  //   right (`offHand`): low, the blade across in front of the hips (the
-  //   right arm at its limits there: the look does not move it); middle, up
-  //   and over to the left before the chest; high, across before the face.
+  //   right (`offHand`), the blade as the one-handed one's (low, the right
+  //   arm at its limits: the look does not move it).
   // - "spear" (in two hands, the right hand rear): the right hand out at the
   //   shoulder, the shaft across the body sloping a little down to the left
   //   (where the left hand, `twoHands`, can hold it), from before the belly
   //   to before the chest: higher, the left hand cannot hold it.
-  // - "spear1" (in one hand): the shaft across, rising a little to the
-  //   left, from the hips to the chest.
+  // - "spear1" (in one hand): the shaft across, rising to the left, the
+  //   hand by the right hip, from the hips to the chest.
   // - "short" (the dagger): held out in front, the point up and toward the
   //   foe (it covers almost nothing, as a dagger does).
   // - "fists": a boxing guard, both forearms up, the fists before the face
@@ -2126,15 +2134,15 @@ window.Attack = (() => {
   //   right's mirrored.
   const GUARDS = {
     blade: {
-      low: { p: [-0.042, -0.391, 0.177], y: [0.855, -0.307, 0.417] },
-      mid: { p: [0.005, -0.402, 0.293], y: [0.627, 0.746, 0.223] },
-      high: { p: [-0.296, 0.047, 0.207], y: [0.847, 0.416, 0.332] },
-      side: { m: 0.1, turn: 0 },
+      low: { p: [0.271, -0.533, 0.328], y: [0.82, 0.559, 0.126] },
+      mid: { p: [0.255, -0.433, 0.272], y: [0.527, 0.816, 0.236] },
+      high: { p: [0.179, -0.12, 0.228], y: [0.413, 0.856, 0.312] },
+      side: { m: 0.11, turn: 0 },
     },
     blade2: {
-      low: { p: [0.4, -0.5, 0.0], y: [0.87, -0.15, 0.47] },
-      mid: { p: [0.265, -0.311, 0.342], y: [0.476, 0.853, 0.216] },
-      high: { p: [0.233, -0.183, 0.416], y: [0.681, 0.725, 0.103] },
+      low: { p: [0.289, -0.448, 0.296], y: [0.894, 0.353, 0.276] },
+      mid: { p: [0.246, -0.358, 0.281], y: [0.628, 0.73, 0.27] },
+      high: { p: [0.23, -0.289, 0.345], y: [0.155, 0.982, 0.112] },
       side: { m: 0.06, turn: 5 },
     },
     spear: {
@@ -2144,9 +2152,9 @@ window.Attack = (() => {
       side: { m: 0.06, turn: 0 },
     },
     spear1: {
-      low: { p: [-0.084, -0.466, 0.18], y: [0.914, 0.143, 0.379] },
-      mid: { p: [-0.099, -0.336, 0.318], y: [0.923, 0.294, 0.247] },
-      high: { p: [-0.203, -0.238, 0.315], y: [0.893, 0.38, 0.24] },
+      low: { p: [-0.059, -0.504, 0.238], y: [0.939, 0.32, 0.126] },
+      mid: { p: [-0.133, -0.31, 0.275], y: [0.894, 0.336, 0.297] },
+      high: { p: [-0.153, -0.215, 0.322], y: [0.881, 0.386, 0.274] },
       side: { m: 0.1, turn: 0 },
     },
     short: {
