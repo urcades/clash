@@ -9,9 +9,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
+use crate::anatomy::TORSO;
 use crate::rate::Rate;
 use crate::schema::{
-    Arena, ArenaRead, BodyId, Death, ItemId, Place, RACK_PLACES, VoxelKey, VoxelRow, is_loose,
+    Arena, ArenaRead, BodyId, Death, ItemId, Place, RACK_PLACES, Tissue, VoxelKey, VoxelRow,
+    is_loose,
 };
 use crate::wire::{self, ClientMsg};
 use crate::{anatomy, arms, bodies, caps, guard, paint, rack, strike, tuning};
@@ -197,9 +199,25 @@ fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
             continue;
         }
         let (parts, held) = caps::read(r, body)?;
-        lines.push((body, parts, held));
+        lines.push((body, parts, held, lungs_pm(r, body)?));
     }
     Ok(wire::caps(&lines))
+}
+
+/// The share of `body`'s lungs still intact, per mille, as committed in
+/// `r` (stage 3C): its torso's intact Lung voxels (`intact`; none when the
+/// view has no row) over their spawn count (`baseline`), at most 1000;
+/// 1000 when there is no spawn count. Lung is not an organ the body dies
+/// of (`schema::is_organ`): this only tells the browser how much wind the
+/// body can hold.
+pub(crate) fn lungs_pm(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
+    let key = (body, TORSO, Tissue::Lung);
+    let base = i64::from(r.baseline.get(&key)?.unwrap_or(0));
+    if base <= 0 {
+        return Ok(1000);
+    }
+    let intact = r.intact.get(&key)?.unwrap_or(0).max(0);
+    Ok((intact * 1000 / base).min(1000))
 }
 
 /// The `eyes` frame: per body with a `shut` row, the milliseconds left on
@@ -250,6 +268,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let tuning_sub = r.tuning.subscribe();
         let caps_sub = r.caps.subscribe();
         let parts_sub = r.part_works.subscribe();
+        // the lung share in the caps frame moves with the intact counts
+        let intact_sub = r.intact.subscribe();
         let pieces_sub = r.pieces.subscribe();
         let wounds_sub = r.wounds.subscribe();
         // `holds` names each item's weapon, so it follows `items` too
@@ -268,8 +288,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         }
         Ok((
             (
-                voxel_sub, tuning_sub, caps_sub, parts_sub, pieces_sub, wounds_sub, holds_sub,
-                items_sub, breaks_sub, shut_sub, deaths_sub,
+                voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
+                holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -292,6 +312,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             tuning_sub,
             caps_sub,
             parts_sub,
+            intact_sub,
             pieces_sub,
             wounds_sub,
             holds_sub,
@@ -468,11 +489,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         });
     }
     {
-        // The caps frame carries `part_works` and `caps` for every body
-        // that is not loose (`schema::is_loose`, by id, so a body never
-        // turns loose). It waits on `caps` and, at each wake-up, also takes
-        // what `part_works` has queued, so a change to it alone goes out
-        // within POLL.
+        // The caps frame carries `part_works`, `caps` and the lung share
+        // (from `intact`) for every body that is not loose
+        // (`schema::is_loose`, by id, so a body never turns loose). It
+        // waits on `caps` and, at each wake-up, also takes what
+        // `part_works` and `intact` have queued, so a change to either
+        // alone goes out within POLL.
         // A frame goes out only when it differs from the last one sent on
         // this connection, so a commit seen on both subscriptions, or one
         // that moves the views but not what the frame shows, sends nothing
@@ -486,9 +508,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err(_) => break,
                 };
                 loop {
-                    match (caps_sub.try_recv(), parts_sub.try_recv()) {
-                        (Ok(None), Ok(None)) => break,
-                        (Ok(_), Ok(_)) => woke = true,
+                    match (
+                        caps_sub.try_recv(),
+                        parts_sub.try_recv(),
+                        intact_sub.try_recv(),
+                    ) {
+                        (Ok(None), Ok(None), Ok(None)) => break,
+                        (Ok(_), Ok(_), Ok(_)) => woke = true,
                         _ => return,
                     }
                 }
@@ -533,8 +559,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let result = match wire::parse(&line) {
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
-            Ok(ClientMsg::Strike(req)) => {
-                strike::apply(&db, &req, now_ms(), rolls.next_pm()).map(|s| {
+            Ok(ClientMsg::Strike(req, winds)) => {
+                strike::apply_winded(&db, &req, &winds, now_ms(), rolls.next_pm()).map(|s| {
                     // the clash first: the browser halts and gives before
                     // it reads what the blade did
                     if let Some(c) = &s.clash {

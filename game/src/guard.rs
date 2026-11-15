@@ -122,7 +122,8 @@ pub fn drained(load: i64, load_at_ms: u64, at_ms: u64, k: &Knobs) -> i64 {
 /// drained to `at_ms`, grows by `taken`. Past `holds` × `hold_pm` the
 /// guard is knocked open: open until `at_ms` + `open_ms`, its load back to
 /// 0, down (`down_ms` the meeting) and no longer fresh. The blocker is
-/// pushed `push_mm` × `taken` ÷ `holds`, at most `push_mm`.
+/// pushed `push_mm` × `taken` ÷ `holds`, at most `push_mm`. The hit says
+/// what was taken in whole units (`taken` ÷ 1000).
 pub fn take(row: &Guard, taken: i64, holds: i64, at_ms: u64, k: &Knobs) -> (Guard, GuardHit) {
     let taken = taken.max(0);
     let load = drained(row.load, row.load_at_ms, at_ms, k).saturating_add(taken);
@@ -161,6 +162,7 @@ pub fn take(row: &Guard, taken: i64, holds: i64, at_ms: u64, k: &Knobs) -> (Guar
     let hit = GuardHit {
         push_mm: i32::try_from(push).unwrap_or(i32::MAX),
         open_ms: i32::try_from(opened).unwrap_or(i32::MAX),
+        taken: taken / 1000,
     };
     (after, hit)
 }

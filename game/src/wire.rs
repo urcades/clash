@@ -11,7 +11,7 @@ use crate::schema::{
 };
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
-    check_rigid, clip, valid_name,
+    Winds, check_rigid, clip, valid_name,
 };
 
 /// Marks a removed voxel in a changes frame.
@@ -120,7 +120,10 @@ pub fn struck(s: &Struck) -> String {
 /// the frame is exactly as before. When that guard parried (stage 3B-3),
 /// after the guard's tail a second, ` p <back_mm> <open_ms>`: how far the
 /// attacker is knocked back (mm) and how long it is opened from the
-/// meeting (ms); without a parry the frame is exactly as before.
+/// meeting (ms); without a parry the frame is exactly as before. Stage
+/// 3C: the guard's tail carries a third number, what the guard took off
+/// the blow (whole units of momentum), ` g <push_mm> <open_ms> <taken>`,
+/// a parry's too (` g 0 0 <taken> p …`).
 pub fn clash(c: &Clash) -> String {
     let mut out = format!(
         "clash\n{} {} {} {} {} {} {} {}",
@@ -134,7 +137,7 @@ pub fn clash(c: &Clash) -> String {
         c.dir[2]
     );
     if let Some(g) = &c.guard {
-        out.push_str(&format!(" g {} {}", g.push_mm, g.open_ms));
+        out.push_str(&format!(" g {} {} {}", g.push_mm, g.open_ms, g.taken));
     }
     if let Some(p) = &c.parry {
         out.push_str(&format!(" p {} {}", p.back_mm, p.open_ms));
@@ -142,13 +145,15 @@ pub fn clash(c: &Clash) -> String {
     out
 }
 
-/// The `caps` text frame: one `<body> <part_works bits> <caps bits>\n`
-/// line per body, bits as decimal (bit `i` of the first is part `i`, of
-/// the second capability `i` in `caps`).
-pub fn caps(bodies: &[(BodyId, u16, u8)]) -> String {
+/// The `caps` text frame: one `<body> <part_works bits> <caps bits>
+/// <lungs_pm>\n` line per body, bits as decimal (bit `i` of the first is
+/// part `i`, of the second capability `i` in `caps`); the last, the share
+/// of the body's lungs still intact, per mille (stage 3C: the torso's
+/// intact Lung voxels over its spawn count; 1000 with no spawn count).
+pub fn caps(bodies: &[(BodyId, u16, u8, i64)]) -> String {
     let mut out = String::from("caps\n");
-    for (body, parts, held) in bodies {
-        out.push_str(&format!("{body} {parts} {held}\n"));
+    for (body, parts, held, lungs) in bodies {
+        out.push_str(&format!("{body} {parts} {held} {lungs}\n"));
     }
     out
 }
@@ -393,9 +398,11 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
 const STRIKE_HEAD: usize = 8;
 /// The most words one target can take: body, tag, a pose.
 const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
-/// The most words the weapons tail can take: `w`, `m`, and `m` entries of
-/// at most four words (`<body> S <attack> <charge_pm>`).
-const MAX_TAIL_WORDS: usize = 2 + 4 * MAX_TARGETS;
+/// The most words the two tails can take: the weapons tail, `w`, `m`,
+/// and `m` entries of at most four words (`<body> S <attack>
+/// <charge_pm>`); the wind tail (stage 3C), `b`, the attacker's wind, `m`,
+/// and `m` entries of two words (`<body> <wind>`).
+const MAX_TAIL_WORDS: usize = 2 + 4 * MAX_TARGETS + 3 + 2 * MAX_TARGETS;
 /// The most words a `strike` line can have.
 const MAX_STRIKE_WORDS: usize =
     STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS + MAX_TAIL_WORDS;
@@ -416,12 +423,16 @@ const MAX_STRIKE_BYTES: usize =
 /// <charge_pm>` (swinging that attack, charged that much; any `i32` here,
 /// `strike::apply` clamps it). Without the tail every struck weapon is
 /// carried. Whether a named body is a posed target is `strike::apply`'s
-/// to say. Bounded before anything is allocated from the line: its
+/// to say. Then, optionally (stage 3C), the wind tail: `b
+/// <attacker_wind> <m>` and `m` (0..=k) entries `<body> <wind>`, every
+/// figure 0..=1000 (a whole body's store is 1000), each body one of the
+/// targets and named once; without it every body has its full wind
+/// ([`Winds::full`]). Bounded before anything is allocated from the line: its
 /// length, its word count, then `n`, then `k` (1..=`MAX_TARGETS`), then
 /// `m`. The charge is any `i32` here; `strike::apply` clamps it. The span
 /// is clamped into 1..=`MAX_SPAN_MS`. A line in an older format does not
 /// add up and is refused.
-fn parse_strike(line: &str) -> Result<Request, String> {
+fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
     if line.len() > MAX_STRIKE_BYTES {
         return Err(format!(
             "a strike line is at most {MAX_STRIKE_BYTES} bytes, not {}",
@@ -532,10 +543,44 @@ fn parse_strike(line: &str) -> Result<Request, String> {
             }
         }
     }
+    let mut winds = Winds::full();
+    if let ["b", attacker, m, tail @ ..] = rest {
+        let figure = |word: &str, what: &str| -> Result<i32, String> {
+            let v: i32 = num(word, what)?;
+            if (0..=1000).contains(&v) {
+                Ok(v)
+            } else {
+                Err(format!("{what} {v} is not in 0..=1000"))
+            }
+        };
+        winds.attacker_pm = figure(attacker, "attacker wind")?;
+        let m: usize = num(m, "wind count")?;
+        if m > targets.len() {
+            return Err(format!(
+                "a strike names 0..={} winds, not {m}",
+                targets.len()
+            ));
+        }
+        rest = tail;
+        for _ in 0..m {
+            let [body, wind, tail @ ..] = rest else {
+                return Err(format!("{m} winds do not fit the line"));
+            };
+            let body: BodyId = num(body, "wind body")?;
+            if !targets.iter().any(|t| t.body == body) {
+                return Err(format!("body {body}'s wind: it is not a target"));
+            }
+            if winds.bodies.iter().any(|(b, _)| *b == body) {
+                return Err(format!("body {body}'s wind is named twice"));
+            }
+            winds.bodies.push((body, figure(wind, "wind")?));
+            rest = tail;
+        }
+    }
     if !rest.is_empty() {
         return Err(format!("{} words after the last target", rest.len()));
     }
-    Ok(Request {
+    let req = Request {
         attacker: num(words[1], "attacker")?,
         weapon: name(words[2])?,
         attack: name(words[3])?,
@@ -546,14 +591,17 @@ fn parse_strike(line: &str) -> Result<Request, String> {
         path,
         targets,
         weapons,
-    })
+    };
+    Ok((req, winds))
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ClientMsg {
     Set(String, i64),
     ResetTuning,
-    Strike(Box<Request>),
+    /// A strike and the wind its line's `b` tail gives (stage 3C;
+    /// [`Winds::full`] without it).
+    Strike(Box<Request>, Winds),
     Reset,
     /// A loose body came to rest: its id and transform (position mm,
     /// quaternion × 10000), not yet checked.
@@ -690,7 +738,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
     // unknown
     let words: Vec<&str> = line.split_whitespace().take(4).collect();
     match words.as_slice() {
-        ["strike", ..] => parse_strike(line).map(|r| ClientMsg::Strike(Box::new(r))),
+        ["strike", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Strike(Box::new(r), w)),
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
@@ -743,8 +791,8 @@ mod tests {
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003");
         assert_eq!(
-            caps(&[(1, 65535, 255), (2, 65503, 254)]),
-            "caps\n1 65535 255\n2 65503 254\n"
+            caps(&[(1, 65535, 255, 1000), (2, 65503, 254, 1000)]),
+            "caps\n1 65535 255 1000\n2 65503 254 1000\n"
         );
         assert_eq!(arms("{\"weapons\":{}}"), "arms\n{\"weapons\":{}}");
     }
@@ -795,7 +843,7 @@ mod tests {
     #[test]
     fn parses_a_strike_line() {
         let msg = parse(&line(HEAD, "2", &two(), &clone_target())).unwrap();
-        let ClientMsg::Strike(req) = msg else {
+        let ClientMsg::Strike(req, _) = msg else {
             panic!("{msg:?}")
         };
         let want = Request {
@@ -825,9 +873,9 @@ mod tests {
         assert_eq!(*req, want);
         // extra whitespace is fine, and so is the most samples
         let spaced = line(HEAD, "2", &two(), &clone_target()).replace(' ', "  \t");
-        assert!(matches!(parse(&spaced), Ok(ClientMsg::Strike(_))));
+        assert!(matches!(parse(&spaced), Ok(ClientMsg::Strike(_, _))));
         let most = vec![[0; 6]; MAX_SAMPLES];
-        let ClientMsg::Strike(req) = parse(&line(HEAD, "64", &most, &clone_target())).unwrap()
+        let ClientMsg::Strike(req, _) = parse(&line(HEAD, "64", &most, &clone_target())).unwrap()
         else {
             panic!()
         };
@@ -843,7 +891,7 @@ mod tests {
             "3 2 A {} 1000 R 500 600 -700 0 0 0 10000 1001 R -5 0 5 7071 0 0 7071",
             words(&pose_ints())
         );
-        let ClientMsg::Strike(req) = parse(&line(HEAD, "2", &two(), &targets)).unwrap() else {
+        let ClientMsg::Strike(req, _) = parse(&line(HEAD, "2", &two(), &targets)).unwrap() else {
             panic!()
         };
         assert_eq!(
@@ -874,7 +922,7 @@ mod tests {
             &format!("8 {}", eight.join(" ")),
         );
         assert!(most.len() <= MAX_STRIKE_BYTES);
-        let ClientMsg::Strike(req) = parse(&most).unwrap() else {
+        let ClientMsg::Strike(req, _) = parse(&most).unwrap() else {
             panic!()
         };
         assert_eq!(req.targets.len(), MAX_TARGETS);
@@ -889,7 +937,7 @@ mod tests {
             "{} w 2 2 S heavy-2h 750 3 C",
             line(HEAD, "2", &two(), &targets)
         );
-        let ClientMsg::Strike(req) = parse(&tailed).unwrap() else {
+        let ClientMsg::Strike(req, _) = parse(&tailed).unwrap() else {
             panic!()
         };
         assert_eq!(
@@ -912,7 +960,7 @@ mod tests {
                 line(HEAD, "2", &two(), &clone_target())
             ))
         };
-        let Ok(ClientMsg::Strike(req)) = ok("w 1 2 S light -5") else {
+        let Ok(ClientMsg::Strike(req, _)) = ok("w 1 2 S light -5") else {
             panic!()
         };
         assert_eq!(
@@ -925,7 +973,7 @@ mod tests {
                 }
             )]
         );
-        let Ok(ClientMsg::Strike(req)) = ok("w 0") else {
+        let Ok(ClientMsg::Strike(req, _)) = ok("w 0") else {
             panic!()
         };
         assert_eq!(req.weapons, vec![]);
@@ -948,7 +996,7 @@ mod tests {
             swings.join(" ")
         );
         assert!(most.len() <= MAX_STRIKE_BYTES);
-        let ClientMsg::Strike(req) = parse(&most).unwrap() else {
+        let ClientMsg::Strike(req, _) = parse(&most).unwrap() else {
             panic!()
         };
         assert_eq!(req.weapons.len(), MAX_TARGETS);
@@ -976,11 +1024,11 @@ mod tests {
     #[test]
     fn a_line_without_a_tail_parses_as_before() {
         let plain = line(HEAD, "2", &two(), &clone_target());
-        let ClientMsg::Strike(req) = parse(&plain).unwrap() else {
+        let ClientMsg::Strike(req, _) = parse(&plain).unwrap() else {
             panic!()
         };
         assert_eq!(req.weapons, vec![]);
-        let ClientMsg::Strike(empty) = parse(&format!("{plain} w 0")).unwrap() else {
+        let ClientMsg::Strike(empty, _) = parse(&format!("{plain} w 0")).unwrap() else {
             panic!()
         };
         assert_eq!(req, empty);
@@ -1015,7 +1063,8 @@ mod tests {
         assert_eq!(clash(&c), "clash\n2 1 B 412 0 0 -6 1000");
     }
 
-    /// A guarding struck weapon: the frame gains ` g <push_mm> <open_ms>`.
+    /// A guarding struck weapon: the frame gains ` g <push_mm> <open_ms>
+    /// <taken>` (stage 3C added what the guard took).
     #[test]
     fn writes_a_clash_frame_with_a_guard() {
         use crate::clash::{GuardHit, Outcome};
@@ -1029,20 +1078,22 @@ mod tests {
             guard: Some(GuardHit {
                 push_mm: 22,
                 open_ms: 0,
+                taken: 88,
             }),
             parry: None,
         };
-        assert_eq!(clash(&c), "clash\n2 1 S 412 0 0 -6 1000 g 22 0");
+        assert_eq!(clash(&c), "clash\n2 1 S 412 0 0 -6 1000 g 22 0 88");
         let c = Clash {
             outcome: Outcome::Through { left_pm: 310 },
             left_pm: 310,
             guard: Some(GuardHit {
                 push_mm: 250,
                 open_ms: 500,
+                taken: 1284,
             }),
             ..c
         };
-        assert_eq!(clash(&c), "clash\n2 1 T 412 310 0 -6 1000 g 250 500");
+        assert_eq!(clash(&c), "clash\n2 1 T 412 310 0 -6 1000 g 250 500 1284");
     }
 
     /// A parried blow: the guard's tail with nothing in it, then ` p
@@ -1060,6 +1111,7 @@ mod tests {
             guard: Some(GuardHit {
                 push_mm: 0,
                 open_ms: 0,
+                taken: 0,
             }),
             parry: Some(ParryHit {
                 back_mm: 700,
@@ -1068,7 +1120,215 @@ mod tests {
         };
         assert_eq!(
             clash(&c),
-            "clash\n1 2 S 400 0 -835 -533 -136 g 0 0 p 700 963"
+            "clash\n1 2 S 400 0 -835 -533 -136 g 0 0 0 p 700 963"
+        );
+    }
+
+    /// Stage 3C: what a guard took off a blow is the guard tail's third
+    /// number, whole units.
+    #[test]
+    fn writes_a_clash_frame_with_what_the_guard_took() {
+        use crate::clash::{GuardHit, Outcome};
+        let c = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: Outcome::Stopped,
+            at_pm: 412,
+            left_pm: 0,
+            dir: [0, -6, 1000],
+            guard: Some(GuardHit {
+                push_mm: 13,
+                open_ms: 1050,
+                taken: 501,
+            }),
+            parry: None,
+        };
+        assert_eq!(clash(&c), "clash\n1 2 S 412 0 0 -6 1000 g 13 1050 501");
+    }
+
+    /// A parry says what the guard took too: ` g 0 0 <taken> p …`.
+    #[test]
+    fn a_parry_frame_says_what_the_guard_took() {
+        use crate::clash::{GuardHit, Outcome, ParryHit};
+        let c = Clash {
+            attacker: 2,
+            defender: 1,
+            outcome: Outcome::Stopped,
+            at_pm: 380,
+            left_pm: 0,
+            dir: [835, -533, 136],
+            guard: Some(GuardHit {
+                push_mm: 0,
+                open_ms: 0,
+                taken: 97,
+            }),
+            parry: Some(ParryHit {
+                back_mm: 700,
+                open_ms: 1460,
+            }),
+        };
+        assert_eq!(
+            clash(&c),
+            "clash\n2 1 S 380 0 835 -533 136 g 0 0 97 p 700 1460"
+        );
+    }
+
+    /// Stage 3C: each caps line ends with the body's lung share, per mille.
+    #[test]
+    fn writes_a_caps_frame_with_lung_shares() {
+        assert_eq!(
+            caps(&[(1, 65535, 255, 1000), (2, 65535, 255, 873)]),
+            "caps\n1 65535 255 1000\n2 65535 255 873\n"
+        );
+        assert_eq!(caps(&[(2, 0, 64, 0)]), "caps\n2 0 64 0\n");
+        assert_eq!(caps(&[]), "caps\n");
+    }
+
+    /// Two posed targets, bodies 2 and 3.
+    fn two_targets() -> String {
+        format!("2 2 A {} 3 A {}", words(&pose_ints()), words(&pose_ints()))
+    }
+
+    /// Stage 3C: the wind tail, `b <attacker> <m>` and m `<body> <wind>`.
+    #[test]
+    fn parses_a_strike_with_winds() {
+        let plain = line(HEAD, "2", &two(), &two_targets());
+        let ClientMsg::Strike(req, winds) = parse(&format!("{plain} b 250 2 3 0 2 1000")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            winds,
+            Winds {
+                attacker_pm: 250,
+                bodies: vec![(3, 0), (2, 1000)],
+            }
+        );
+        // the request is the line's without the tail
+        let ClientMsg::Strike(bare, _) = parse(&plain).unwrap() else {
+            panic!()
+        };
+        assert_eq!(req, bare);
+        // no struck body named
+        let ClientMsg::Strike(_, winds) = parse(&format!("{plain} b 0 0")).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            winds,
+            Winds {
+                attacker_pm: 0,
+                bodies: vec![],
+            }
+        );
+    }
+
+    /// A line without the wind tail is every body at full wind, and the
+    /// request is exactly the one it always was.
+    #[test]
+    fn a_strike_without_winds_is_full_wind() {
+        for text in [
+            line(HEAD, "2", &two(), &clone_target()),
+            format!("{} w 1 2 C", line(HEAD, "2", &two(), &clone_target())),
+        ] {
+            let ClientMsg::Strike(_, winds) = parse(&text).unwrap() else {
+                panic!()
+            };
+            assert_eq!(winds, Winds::full());
+            assert_eq!(
+                Winds::full(),
+                Winds {
+                    attacker_pm: 1000,
+                    bodies: vec![]
+                }
+            );
+        }
+    }
+
+    /// Malformed wind tails are refused, as the weapons tail's are.
+    #[test]
+    fn rejects_malformed_wind_tails() {
+        let plain = line(HEAD, "2", &two(), &two_targets());
+        for (name, tail) in [
+            ("a body not targeted", "b 500 1 4 300"),
+            ("the attacker named", "b 500 1 1 300"),
+            ("a repeat", "b 500 2 2 300 2 400"),
+            ("1001", "b 500 1 2 1001"),
+            ("an attacker at 1001", "b 1001 0"),
+            ("-1", "b 500 1 2 -1"),
+            ("an attacker at -1", "b -1 0"),
+            ("a missing count", "b 500"),
+            ("a bare b", "b"),
+            ("more than the targets", "b 500 3 2 1 3 1 4 1"),
+            ("fewer than counted", "b 500 2 2 300"),
+            ("a word for a figure", "b 500 1 2 full"),
+            ("words after", "b 500 1 2 300 9"),
+            ("weapons after winds", "b 500 0 w 0"),
+        ] {
+            let err = parse(&format!("{plain} {tail}")).expect_err(name);
+            assert!(err.len() < 200, "{name}: {err}");
+        }
+        // the figures at their limits are fine
+        assert!(parse(&format!("{plain} b 0 2 2 0 3 1000")).is_ok());
+    }
+
+    /// The weapons tail and then the wind tail, both read; the longest
+    /// such line fits the bounds.
+    #[test]
+    fn a_line_with_both_tails_parses() {
+        let plain = line(HEAD, "2", &two(), &two_targets());
+        let ClientMsg::Strike(req, winds) =
+            parse(&format!("{plain} w 2 2 S heavy-2h 750 3 C b 120 1 3 480")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            req.weapons,
+            vec![
+                (
+                    2,
+                    WeaponState::Swinging {
+                        attack: "heavy-2h".into(),
+                        charge_pm: 750
+                    }
+                ),
+                (3, WeaponState::Carried),
+            ]
+        );
+        assert_eq!(
+            winds,
+            Winds {
+                attacker_pm: 120,
+                bodies: vec![(3, 480)],
+            }
+        );
+        // the most: eight posed bodies, the most samples, eight swinging
+        // weapons with the longest names, and eight winds
+        let eight: Vec<String> = (2..10)
+            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .collect();
+        let swings: Vec<String> = (2..10)
+            .map(|b| format!("{b} S {} -2147483648", "a".repeat(MAX_NAME)))
+            .collect();
+        let winds: Vec<String> = (2..10).map(|b| format!("{b} 1000")).collect();
+        let most = format!(
+            "{} w 8 {} b 1000 8 {}",
+            line(
+                HEAD,
+                "64",
+                &vec![[-99999; 6]; MAX_SAMPLES],
+                &format!("8 {}", eight.join(" "))
+            ),
+            swings.join(" "),
+            winds.join(" ")
+        );
+        assert!(most.len() <= MAX_STRIKE_BYTES);
+        assert!(most.split(' ').count() <= MAX_STRIKE_WORDS);
+        let ClientMsg::Strike(req, w) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (req.weapons.len(), w.bodies.len()),
+            (MAX_TARGETS, MAX_TARGETS)
         );
     }
 
@@ -1115,7 +1375,8 @@ mod tests {
     fn the_span_is_clamped() {
         for (sent, want) in [(400, 400), (0, 1), (-5, 1), (2000, 2000), (99999, 2000)] {
             let head = format!("strike 1 broadsword heavy slash 0 0 {sent}");
-            let ClientMsg::Strike(req) = parse(&line(&head, "2", &two(), &clone_target())).unwrap()
+            let ClientMsg::Strike(req, _) =
+                parse(&line(&head, "2", &two(), &clone_target())).unwrap()
             else {
                 panic!()
             };
@@ -1128,7 +1389,8 @@ mod tests {
     fn a_strike_carries_its_charge() {
         for charge in [0, 1000, -3, 5000] {
             let head = format!("strike 1 broadsword heavy slash 2500 {charge} 400");
-            let ClientMsg::Strike(req) = parse(&line(&head, "2", &two(), &clone_target())).unwrap()
+            let ClientMsg::Strike(req, _) =
+                parse(&line(&head, "2", &two(), &clone_target())).unwrap()
             else {
                 panic!()
             };

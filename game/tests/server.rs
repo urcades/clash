@@ -992,7 +992,7 @@ fn connect_sends_an_empty_pieces_frame() {
     assert_eq!(s.pieces, "pieces\n");
 }
 
-const FULLY_CAPABLE: &str = "caps\n1 65535 255\n2 65535 255\n";
+const FULLY_CAPABLE: &str = "caps\n1 65535 255 1000\n2 65535 255 1000\n";
 
 #[test]
 fn connect_sends_arms_and_caps() {
@@ -1241,7 +1241,7 @@ fn strike_round_trip() {
     assert_eq!(&fields[6..], [1, 1000]);
     // the clone can no longer grasp with its left hand
     let caps = caps.unwrap();
-    assert!(caps.contains("\n1 65535 255\n"), "{caps}");
+    assert!(caps.contains("\n1 65535 255 1000\n"), "{caps}");
     let clone_caps: u8 = caps
         .lines()
         .nth(2)
@@ -1349,7 +1349,7 @@ fn light_into_the_sword_over(span_ms: u32) -> String {
 
 /// The clone raises its guard (`guard 2 1`, answered by nothing) and,
 /// once it is up, the player's light into its sword is stopped there: the
-/// `clash` frame carries the guard's tail, ` g <push_mm> 0` (the light's
+/// `clash` frame carries the guard's tail, ` g <push_mm> 0 <taken>` (the light's
 /// 88 taken against the sword's 1070: about 14 mm of push, not knocked
 /// open).
 #[test]
@@ -1377,7 +1377,7 @@ fn a_blow_on_a_raised_guard_reports_the_push() {
         .find(|t| t.starts_with("clash\n"))
         .expect("a clash frame");
     let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
-    assert_eq!(fields.len(), 11, "{fields:?}");
+    assert_eq!(fields.len(), 12, "{fields:?}");
     assert_eq!(&fields[..3], ["1", "2", "S"], "{fields:?}");
     assert_eq!(&fields[5..8], ["0", "0", "1000"], "{fields:?}");
     assert_eq!(fields[8], "g", "{fields:?}");
@@ -1484,13 +1484,17 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
         .find(|t| t.starts_with("clash\n"))
         .expect("a clash frame");
     let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
-    assert_eq!(fields.len(), 14, "{fields:?}");
+    assert_eq!(fields.len(), 15, "{fields:?}");
     assert_eq!(&fields[..3], ["1", "2", "S"], "{fields:?}");
     assert_eq!(fields[4], "0", "{fields:?}");
-    assert_eq!(&fields[8..12], ["g", "0", "0", "p"], "{fields:?}");
-    assert_eq!(fields[12], "700", "{fields:?}");
+    assert_eq!(&fields[8..11], ["g", "0", "0"], "{fields:?}");
+    // what the guard took off the light (stage 3C): its 88 at the roll
+    let taken: i64 = fields[11].parse().unwrap();
+    assert!((74..=101).contains(&taken), "{fields:?}");
+    assert_eq!(fields[12], "p", "{fields:?}");
+    assert_eq!(fields[13], "700", "{fields:?}");
     // the broadsword's one-handed opening: its guard weight 1070 × 1.365
-    assert_eq!(fields[13], "1460", "{fields:?}");
+    assert_eq!(fields[14], "1460", "{fields:?}");
     let struck = texts.iter().find(|t| t.starts_with("struck\n")).unwrap();
     let words: Vec<&str> = struck["struck\n".len()..].split(' ').collect();
     assert_eq!(words[1], "0", "nothing removed: {struck:?}");
@@ -1514,8 +1518,8 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
 }
 
 /// A plain raise (`guard 2 1`) and the same blow at once: no parry tail,
-/// the frame as 3B-2 sends it (eleven words, the guard's tail with its
-/// push).
+/// the frame as 3B-2 sends it (the guard's tail with its push, and since
+/// 3C what it took: twelve words).
 #[test]
 fn a_plain_guard_then_a_blow_is_3b2s_frame() {
     let db = spawned();
@@ -1536,7 +1540,7 @@ fn a_plain_guard_then_a_blow_is_3b2s_frame() {
         .find(|t| t.starts_with("clash\n"))
         .expect("a clash frame");
     let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
-    assert_eq!(fields.len(), 11, "{fields:?}");
+    assert_eq!(fields.len(), 12, "{fields:?}");
     assert_eq!(fields[8], "g", "{fields:?}");
     assert!(!clash.contains(" p "), "{clash:?}");
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
@@ -1990,7 +1994,11 @@ fn a_loose_id_is_never_in_the_caps_frame() {
     assert!(c.quiet(), "a loose body moves no capability view");
     body(3);
     let f = c.text();
-    assert_eq!(f, format!("{FULLY_CAPABLE}3 {} 0\n", 1 << LOWER_LEFT_ARM));
+    // (no lung counted at its spawn: whole lungs, 1000)
+    assert_eq!(
+        f,
+        format!("{FULLY_CAPABLE}3 {} 0 1000\n", 1 << LOWER_LEFT_ARM)
+    );
 }
 
 #[test]
@@ -2170,7 +2178,10 @@ fn the_eye_message_cycles_the_players_own_eye() {
     assert_eq!(db.read(|r| duel::caps::read(r, 1)).unwrap().1, 255);
 
     a.send("eye left");
-    assert_eq!(next_caps(&mut a), "caps\n1 65535 191\n2 65535 255\n");
+    assert_eq!(
+        next_caps(&mut a),
+        "caps\n1 65535 191 1000\n2 65535 255 1000\n"
+    );
     assert_eq!(left_eye(&db), vec![]);
     let wounds: Vec<schema::Wound> = db.read(|r| {
         r.wounds
@@ -2231,7 +2242,10 @@ fn reset_sends_the_caps_an_eye_restores() {
     a.send("eye left");
     next_eyes(&mut a);
     a.send("eye left");
-    assert_eq!(next_caps(&mut a), "caps\n1 65535 191\n2 65535 255\n");
+    assert_eq!(
+        next_caps(&mut a),
+        "caps\n1 65535 191 1000\n2 65535 255 1000\n"
+    );
     let sent = std::time::Instant::now();
     a.send("reset");
     assert_eq!(next_caps(&mut a), FULLY_CAPABLE);
@@ -2410,4 +2424,163 @@ fn death_goes_to_a_bystander_once_and_only_on_change() {
     assert_eq!(deaths_in(&drain(&mut b)), vec!["death\n"]);
     a.send("reset");
     assert_eq!(deaths_in(&drain(&mut b)), Vec::<&str>::new());
+}
+
+/// Stage 3C: a blow a raised guard stops says what the guard took, the
+/// guard tail's third number: the load the stop put on it, whole units.
+#[test]
+fn a_stopped_blow_reports_what_the_guard_took() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("guard 2 1");
+    assert!(a.quiet());
+    std::thread::sleep(Duration::from_millis(200));
+    a.send(&light_into_the_sword());
+    let mut texts = Vec::new();
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f {
+            texts.push(t.clone());
+        }
+        texts.iter().any(|t| t.starts_with("struck\n"))
+    });
+    let clash = texts
+        .iter()
+        .find(|t| t.starts_with("clash\n"))
+        .expect("a clash frame");
+    let fields: Vec<&str> = clash["clash\n".len()..].split(' ').collect();
+    assert_eq!(fields.len(), 12, "{fields:?}");
+    assert_eq!(fields[8], "g", "{fields:?}");
+    let taken: i64 = fields[11].parse().unwrap();
+    let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
+    // the guard had no load: what it took is its load now
+    assert_eq!(taken, g.load / 1000, "{fields:?} {g:?}");
+    assert!((74..=101).contains(&taken), "{fields:?}");
+}
+
+/// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm>`.
+fn lungs_of(caps: &str, body: u32) -> i64 {
+    let line = caps
+        .lines()
+        .skip(1)
+        .find(|l| l.split(' ').next() == Some(&body.to_string()))
+        .unwrap_or_else(|| panic!("{caps:?}"));
+    let words: Vec<&str> = line.split(' ').collect();
+    assert_eq!(words.len(), 4, "{caps:?}");
+    words[3].parse().unwrap()
+}
+
+/// Stage 3C: a few lung voxels gone change no capability, yet the caps
+/// frame goes out once, the clone's lung share lowered and its bits as
+/// they were.
+#[test]
+fn a_lung_wound_alone_sends_a_caps_frame() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut c = Client::connect(addr);
+    initial(&mut c);
+    let lungs: Vec<VoxelKey> = db.read(|r| {
+        r.voxels
+            .iter()
+            .map(|v| v.unwrap())
+            .filter(|(k, v)| k.body == bodies::CLONE && v.tissue == schema::Tissue::Lung)
+            .map(|(k, _)| k)
+            .collect()
+    });
+    assert!(lungs.len() > 100, "{}", lungs.len());
+    let gone = lungs.len() / 10;
+    db.write(|tx| {
+        for k in &lungs[..gone] {
+            tx.voxels.remove(k)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut caps = Vec::new();
+    while !c.quiet() {
+        if let Frame::Text(t) = c.frame()
+            && t.starts_with("caps\n")
+        {
+            caps.push(t);
+        }
+    }
+    assert_eq!(caps.len(), 1, "{caps:?}");
+    let want = ((lungs.len() - gone) * 1000 / lungs.len()) as i64;
+    assert_eq!(
+        caps[0],
+        format!("caps\n1 65535 255 1000\n2 65535 255 {want}\n")
+    );
+}
+
+/// Stage 3C: whole bodies report whole lungs, on connect and after a
+/// reset.
+#[test]
+fn a_whole_body_reports_full_lungs() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let s = initial(&mut Client::connect(addr));
+    assert_eq!(s.caps, FULLY_CAPABLE);
+    assert_eq!((lungs_of(&s.caps, 1), lungs_of(&s.caps, 2)), (1000, 1000));
+    bodies::reset(&db).unwrap();
+    let s = initial(&mut Client::connect(addr));
+    assert_eq!(s.caps, FULLY_CAPABLE);
+}
+
+/// The recorded charged spear thrust (`clash-lines.json`,
+/// `spear-charged-into-mace-heavy`), the player holding the spear and the
+/// clone its sword: it reaches the clone's lung, and the caps frame that
+/// follows gives the clone a lower lung share (printed). The strike is
+/// applied at roll 1000 (the socket's roll is random, and at the lowest
+/// rolls this thrust stops short of the lung); its caps frame comes over
+/// the socket as any commit's does.
+#[test]
+fn a_spear_through_a_lung_lowers_the_share() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("swap rack 3");
+    while !a.quiet() {
+        a.frame();
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("client/test/fixtures/clash-lines.json");
+    let text = std::fs::read_to_string(path).unwrap();
+    let case = &text[text.find("\"spear-charged-into-mace-heavy\": {").unwrap()..];
+    let from = case.find("\"line\": \"").unwrap() + "\"line\": \"".len();
+    let line = &case[from..from + case[from..].find('"').unwrap()];
+    assert!(
+        line.starts_with("strike 1 spear light thrust 0 1000 "),
+        "{line:.60}"
+    );
+    let Ok(wire::ClientMsg::Strike(req, winds)) = wire::parse(line) else {
+        panic!("{line:.60}")
+    };
+    let s = duel::strike::apply_winded(&db, &req, &winds, wall_ms(), 1000).unwrap();
+    println!("removed {}, crushed {}", s.removed, s.crushed);
+    let mut caps = None;
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f
+            && t.starts_with("caps\n")
+        {
+            caps = Some(t.clone());
+        }
+        caps.is_some()
+    });
+    let caps = caps.unwrap();
+    let share = lungs_of(&caps, 2);
+    println!("the clone's lung share after the thrust: {share} ({caps:?})");
+    assert!(share < 1000, "{caps:?}");
+    assert_eq!(lungs_of(&caps, 1), 1000);
+    let (base, intact) = db
+        .read(|r| -> fold3::Result<(u32, i64)> {
+            let key = (bodies::CLONE, duel::anatomy::TORSO, schema::Tissue::Lung);
+            Ok((
+                r.baseline.get(&key)?.unwrap(),
+                r.intact.get(&key)?.unwrap_or(0),
+            ))
+        })
+        .unwrap();
+    assert_eq!(share, intact * 1000 / i64::from(base));
 }

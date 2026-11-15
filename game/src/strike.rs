@@ -1391,6 +1391,95 @@ pub struct Request {
     pub weapons: Vec<(BodyId, WeaponState)>,
 }
 
+/// How much wind each body has, as the strike line's optional `b` tail
+/// says (stage 3C): the attacker's, and some struck bodies', each per
+/// mille of a whole body's store (0..=1000; a figure outside it is held
+/// there). A body not named has its full wind. The browser keeps the wind;
+/// the server takes these figures as it takes the body's speed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Winds {
+    pub attacker_pm: i32,
+    /// Struck bodies, each named once (the line's parser sees to that).
+    pub bodies: Vec<(BodyId, i32)>,
+}
+
+impl Winds {
+    /// Every body at its full wind: a line without the tail.
+    pub fn full() -> Winds {
+        Winds {
+            attacker_pm: 1000,
+            bodies: Vec::new(),
+        }
+    }
+
+    /// `body`'s wind, if the tail names it.
+    fn of(&self, body: BodyId) -> Option<i32> {
+        self.bodies
+            .iter()
+            .find(|(b, _)| *b == body)
+            .map(|(_, w)| *w)
+    }
+}
+
+/// The `wind.*` tuning values the server reads (stage 3C), as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindKnobs {
+    /// At or above this wind a body is at full strength, per mille.
+    pub fresh_pm: i64,
+    /// What an empty body's blow, and its swing struck, keep, per mille.
+    pub force_floor_pm: i64,
+    /// What an empty body's guard brings and holds, per mille.
+    pub guard_floor_pm: i64,
+    /// How much longer an empty body's guard takes to rise, thousandths.
+    pub raise_pm: i64,
+}
+
+impl WindKnobs {
+    /// The values as committed in `r`.
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<WindKnobs> {
+        let get = |key: &str| tuning::value_in(r, key);
+        Ok(WindKnobs {
+            fresh_pm: get("wind.fresh_pm")?,
+            force_floor_pm: get("wind.force_floor_pm")?,
+            guard_floor_pm: get("wind.guard_floor_pm")?,
+            raise_pm: get("wind.raise_pm")?,
+        })
+    }
+}
+
+/// A body's strength at wind `wind_pm` (held into 0..=1000), per mille:
+/// 1000 at or above `fresh_pm`; below it, `floor_pm` + (1000 − `floor_pm`)
+/// × wind ÷ `fresh_pm` (`floor_pm` at no wind). Exactly 1000 for 1000.
+pub fn strength_pm(wind_pm: i32, fresh_pm: i64, floor_pm: i64) -> i64 {
+    let wind = i64::from(wind_pm.clamp(0, 1000));
+    if wind >= fresh_pm || fresh_pm <= 0 {
+        return 1000;
+    }
+    let floor = floor_pm.clamp(0, 1000);
+    floor + (1000 - floor) * wind / fresh_pm
+}
+
+/// How much longer a body at wind `wind_pm` takes, thousandths: 1000 at
+/// or above `fresh_pm`; below it, rising to `most_pm` at no wind
+/// (1000 + (`most_pm` − 1000) × (`fresh_pm` − wind) ÷ `fresh_pm`).
+pub fn stretch_pm(wind_pm: i32, fresh_pm: i64, most_pm: i64) -> i64 {
+    let wind = i64::from(wind_pm.clamp(0, 1000));
+    if wind >= fresh_pm || fresh_pm <= 0 {
+        return 1000;
+    }
+    let most = most_pm.max(1000);
+    1000 + (most - 1000) * (fresh_pm - wind) / fresh_pm
+}
+
+/// `value` × `pm` ÷ 1000, saturating; exactly `value` at 1000.
+fn scaled(value: i64, pm: i64) -> i64 {
+    if pm == 1000 {
+        return value;
+    }
+    (i128::from(value) * i128::from(pm) / 1000).clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+        as i64
+}
+
 /// A body a strike may cross, and where it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -1551,6 +1640,29 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// `parry.force_pm`, in the clash and in the carving alike. With no fresh
 /// row among the targets and no opened target every path is as before.
 pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result<Struck, String> {
+    apply_winded(db, req, &Winds::full(), now_ms, roll_pm)
+}
+
+/// [`apply`], the bodies' wind as `winds` says (stage 3C; a line without
+/// the `b` tail is [`Winds::full`], and then this is exactly [`apply`]).
+///
+/// The attacker's strength ([`strength_pm`] at its wind, floor
+/// `wind.force_floor_pm`) multiplies `Knobs::force_pm`, the one figure the
+/// carving and the blow handed to the clash both start from. A struck
+/// body the tail names: its guard rises over `guard.raise_ms` ×
+/// [`stretch_pm`] (most `wind.raise_pm`), and what it brings and holds is
+/// × its strength (floor `wind.guard_floor_pm`); a swing it is named in
+/// brings × its strength (floor `wind.force_floor_pm`); a carried weapon
+/// is untouched. Whether a guard parries does not change (the press and
+/// the meeting alone decide it). At full strength every figure is exactly
+/// what [`apply`] gives.
+pub fn apply_winded(
+    db: &Db<Arena>,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    roll_pm: i32,
+) -> Result<Struck, String> {
     check(req)?;
     let roll_pm = roll_pm.clamp(850, 1150);
     db.write(|tx| {
@@ -1681,8 +1793,13 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
         let lives = lives_before(&r, req)?;
         // a blow on an opened body starts with more (stage 3B-3)
         let pk = parry::Knobs::read(&r)?;
+        let wk = WindKnobs::read(&r)?;
         let mut knobs = knobs_in(&r)?;
-        knobs.force_pm = opened_force(&r, &posed, now_ms, &pk)?;
+        // and a tired attacker's with less (stage 3C)
+        knobs.force_pm = scaled(
+            opened_force(&r, &posed, now_ms, &pk)?,
+            strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm),
+        );
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
             .iter()
@@ -1728,6 +1845,7 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     parry: parried,
                 } = defence(
                     &r, req, defender, &holding, hands, &m, blow, &weapon, now_ms, &ck, &gk, &pk,
+                    winds, &wk,
                 )?;
                 // a parry stops the blow by rule: the sum is not consulted
                 let result = if parried {
@@ -1773,9 +1891,12 @@ pub fn apply(db: &Db<Arena>, req: &Request, now_ms: u64, roll_pm: i32) -> Result
                     // and is no longer fresh
                     let guarded = guarding.map(|(row, holds)| {
                         if parried {
+                            // what it took off the blow, all the same: the
+                            // parrier spends wind on it (stage 3C)
                             let nothing = clash::GuardHit {
                                 push_mm: 0,
                                 open_ms: 0,
+                                taken: blow.max(0).min(brought) / 1000,
                             };
                             (
                                 Guard {
@@ -2177,7 +2298,21 @@ fn defence(
     ck: &clash::Knobs,
     gk: &guard::Knobs,
     pk: &parry::Knobs,
+    winds: &Winds,
+    wk: &WindKnobs,
 ) -> fold3::Result<Defence> {
+    // a tired body named in the line's wind tail (stage 3C): its guard
+    // rises slower, and its guard and its swing bring and hold less
+    let wind = winds.of(defender);
+    let guard_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.guard_floor_pm));
+    let swing_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.force_floor_pm));
+    let rise = guard::Knobs {
+        raise_ms: scaled(
+            gk.raise_ms,
+            wind.map_or(1000, |w| stretch_pm(w, wk.fresh_pm, wk.raise_pm)),
+        ),
+        ..*gk
+    };
     let row = |name: &str| r.attacks.get(&(holding.name.clone(), name.to_string()));
     let light = row("light")?.unwrap_or(Attack {
         base_momentum: 0,
@@ -2229,7 +2364,7 @@ fn defence(
             let own = guard::own(
                 weight,
                 clash::carried(&light, ck),
-                guard::risen_pm(g.since_ms, at, gk),
+                guard::risen_pm(g.since_ms, at, &rise),
                 m.across_pm,
                 gk,
             );
@@ -2238,11 +2373,22 @@ fn defence(
             } else {
                 weight
             };
-            (State::Guarding { own }, Some((g, holds)))
+            (
+                State::Guarding { own },
+                Some((g, scaled(holds, guard_strength))),
+            )
         }
         (None, None) => (State::Carried, None),
     };
-    let brought = clash::brings(state, &light, hands, m.along_pm, ck);
+    let strength = match state {
+        State::Guarding { .. } => guard_strength,
+        State::Swinging { .. } => swing_strength,
+        State::Carried => 1000,
+    };
+    let brought = scaled(
+        clash::brings(state, &light, hands, m.along_pm, ck),
+        strength,
+    );
     // (a thrust brings more against a weapon: `clash.thrust_pm`)
     let pointed = weapon.zones.iter().any(|z| z.pointed);
     let blow = clash::blow(momentum.max(0), pointed, m, ck);
@@ -12520,7 +12666,7 @@ mod apply_tests {
         };
         let parsed = |line: &'static str| {
             move |_: &Db<Arena>| match crate::wire::parse(line).unwrap() {
-                crate::wire::ClientMsg::Strike(r) => *r,
+                crate::wire::ClientMsg::Strike(r, _) => *r,
                 _ => panic!("not a strike"),
             }
         };
@@ -16570,7 +16716,8 @@ mod apply_tests {
             hit,
             clash::GuardHit {
                 push_mm: 13,
-                open_ms: 0
+                open_ms: 0,
+                taken: 88
             }
         );
         // the figures say the same, by the same code
@@ -16704,7 +16851,8 @@ mod apply_tests {
             c.guard,
             Some(clash::GuardHit {
                 push_mm: 13,
-                open_ms: 1050
+                open_ms: 1050,
+                taken: 88
             })
         );
         let met_at = later + u64::try_from(c.at_pm).unwrap() * 400 / 1000;
@@ -16905,7 +17053,7 @@ mod apply_tests {
         let text = std::fs::read_to_string(path).unwrap();
         let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
         let line = &text[from..from + text[from..].find('"').unwrap()];
-        let crate::wire::ClientMsg::Strike(mace) = crate::wire::parse(line).unwrap() else {
+        let crate::wire::ClientMsg::Strike(mace, _) = crate::wire::parse(line).unwrap() else {
             panic!()
         };
         // (name, line, the clone's weapon); the clone's own line is struck
@@ -17007,7 +17155,8 @@ mod apply_tests {
                 c.guard,
                 Some(clash::GuardHit {
                     push_mm: 0,
-                    open_ms: 0
+                    open_ms: 0,
+                    taken: 88 * i64::from(roll) / 1000
                 }),
                 "roll {roll}"
             );
@@ -17220,7 +17369,10 @@ mod apply_tests {
             c.guard,
             Some(clash::GuardHit {
                 push_mm: 0,
-                open_ms: 0
+                open_ms: 0,
+                // what the sword brings there, less than the heavy's 500:
+                // the parrier spends wind on it (stage 3C)
+                taken: 408
             })
         );
         assert_eq!(
@@ -17724,7 +17876,7 @@ mod apply_tests {
         println!("|---|---|---|---|---|---|---|---|---|");
         let mut met = 0;
         for (key, line) in &lines {
-            let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+            let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(line).unwrap() else {
                 panic!("{key}")
             };
             let db = arena();
@@ -17800,7 +17952,7 @@ mod apply_tests {
         let case = &text[text.find(&format!("\"{name}\": {{")).expect(name)..];
         let from = case.find("\"line\": \"").unwrap() + "\"line\": \"".len();
         let line = &case[from..from + case[from..].find('"').unwrap()];
-        let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+        let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(line).unwrap() else {
             panic!("{name}")
         };
         *req
@@ -17844,7 +17996,7 @@ mod apply_tests {
         let text = std::fs::read_to_string(path).unwrap();
         let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
         let line = &text[from..from + text[from..].find('"').unwrap()];
-        let crate::wire::ClientMsg::Strike(mace) = crate::wire::parse(line).unwrap() else {
+        let crate::wire::ClientMsg::Strike(mace, _) = crate::wire::parse(line).unwrap() else {
             panic!()
         };
         assert_eq!((mace.attacker, mace.weapon.as_str()), (CLONE, "mace"));
@@ -17970,6 +18122,18 @@ mod apply_tests {
         db: &Db<Arena>,
         req: &Request,
     ) -> (i64, Option<(i32, i64, i64)>, Option<Clash>) {
+        clash_figures_winded(db, req, &Winds::full())
+    }
+
+    /// [`clash_figures`] with the bodies' wind as `winds` says, on both
+    /// sides (stage 3C): the attacker's starting momentum and what the
+    /// struck weapon brings, as `apply_winded` works them out.
+    #[allow(clippy::type_complexity)]
+    fn clash_figures_winded(
+        db: &Db<Arena>,
+        req: &Request,
+        winds: &Winds,
+    ) -> (i64, Option<(i32, i64, i64)>, Option<Clash>) {
         let (a, d) = db
             .write(|tx| {
                 let r = tx.read();
@@ -17995,10 +18159,15 @@ mod apply_tests {
                         Placement::Rigid(_) => None,
                     })
                     .collect();
-                // a blow on an opened body starts with more, as in `apply`
+                // a blow on an opened body starts with more, and a tired
+                // attacker's with less, as in `apply_winded`
                 let pk = parry::Knobs::read(&r)?;
+                let wk = WindKnobs::read(&r)?;
                 let mut knobs = knobs_in(&r)?;
-                knobs.force_pm = opened_force(&r, &posed, T0, &pk)?;
+                knobs.force_pm = scaled(
+                    opened_force(&r, &posed, T0, &pk)?,
+                    strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm),
+                );
                 let a = start_momentum(
                     &weapon,
                     &attack,
@@ -18016,6 +18185,7 @@ mod apply_tests {
                         let gk = guard::Knobs::read(&r)?;
                         let d = defence(
                             &r, req, body, &holding, hands, &m, a, &weapon, T0, &ck, &gk, &pk,
+                            winds, &wk,
                         )?;
                         Some((m.along_pm, d.blow, d.brought))
                     }
@@ -18023,7 +18193,7 @@ mod apply_tests {
                 Ok((a, d))
             })
             .unwrap();
-        let s = apply(db, req, T0, 1000).unwrap_or_else(|e| panic!("{e}"));
+        let s = apply_winded(db, req, winds, T0, 1000).unwrap_or_else(|e| panic!("{e}"));
         (a, d, s.clash)
     }
 
@@ -18043,7 +18213,7 @@ mod apply_tests {
         let text = std::fs::read_to_string(file).unwrap();
         for l in text.lines().filter(|l| !l.trim().is_empty()) {
             let f: Vec<&str> = l.splitn(4, '\t').collect();
-            let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(f[3]).unwrap() else {
+            let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(f[3]).unwrap() else {
                 panic!("{}", f[0])
             };
             // (a line the clone strikes: the second field is the player's
@@ -18086,7 +18256,7 @@ mod apply_tests {
             .unwrap_or_else(|| panic!("{key}"));
         let from = entry.find("\"line\":\"").expect(key) + "\"line\":\"".len();
         let line = &entry[from..from + entry[from..].find('"').unwrap()];
-        let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+        let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(line).unwrap() else {
             panic!("{key}")
         };
         (*req, entry.contains("\"weapon_first\":true"))
@@ -18542,7 +18712,7 @@ mod apply_tests {
             .unwrap_or_else(|| panic!("{key}"));
         let from = entry.find("\"line\":\"").expect(key) + "\"line\":\"".len();
         let line = &entry[from..from + entry[from..].find('"').unwrap()];
-        let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+        let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(line).unwrap() else {
             panic!("{key}")
         };
         let rise = key.rsplit('|').next().unwrap().parse().unwrap();
@@ -18894,7 +19064,7 @@ mod apply_tests {
         println!("|---|---|---|---|---|");
         let mut compared = 0;
         for (key, line) in &lines {
-            let crate::wire::ClientMsg::Strike(req) = crate::wire::parse(line).unwrap() else {
+            let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(line).unwrap() else {
                 panic!("{key}")
             };
             for roll in ROLLS {
@@ -18921,5 +19091,496 @@ mod apply_tests {
             }
         }
         assert!(compared >= 20, "{compared}");
+    }
+
+    // --- wind (stage 3C, Task 6) ---
+
+    /// The player's recorded strike line `key` (`player-strike-lines.json`).
+    fn player_line(key: &str) -> Request {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/player-strike-lines.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let entry = text
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{key}\":")))
+            .unwrap_or_else(|| panic!("{key}"));
+        let q: Vec<&str> = entry.split('"').collect();
+        let crate::wire::ClientMsg::Strike(req, winds) = crate::wire::parse(q[3]).unwrap() else {
+            panic!("{key}")
+        };
+        assert_eq!(winds, Winds::full(), "{key}: recorded at full wind");
+        *req
+    }
+
+    /// Every key of `player-strike-lines.json`, in order.
+    fn player_keys() -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/player-strike-lines.json");
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let q: Vec<&str> = l.split('"').collect();
+                (q.len() >= 4).then(|| q[1].to_string())
+            })
+            .collect()
+    }
+
+    /// The player armed as the recording of player line `key` had it.
+    fn arm_for_player_line(db: &Db<Arena>, key: &str) {
+        match key.split('|').next().unwrap() {
+            "spear-light" => holding(db, "spear"),
+            "dagger-light" => holding(db, "dagger"),
+            "mace-light-2h" => {
+                holding(db, "mace");
+                gripped(db, PLAYER, 3, 2);
+            }
+            "sword-light-left" => holding_item_in(db, PLAYER, 1, bodies::LEFT),
+            "fist-light" => db
+                .write(|tx| bodies::move_item(tx, 1, schema::Place::Rack(0)))
+                .unwrap(),
+            _ => {}
+        }
+    }
+
+    /// Only the attacker's wind.
+    fn attacker_at(wind: i32) -> Winds {
+        Winds {
+            attacker_pm: wind,
+            bodies: vec![],
+        }
+    }
+
+    /// Only the clone's wind (the struck body).
+    fn clone_at(wind: i32) -> Winds {
+        Winds {
+            attacker_pm: 1000,
+            bodies: vec![(CLONE, wind)],
+        }
+    }
+
+    #[test]
+    fn strength_is_whole_at_and_above_fresh() {
+        let wk = arena().read(WindKnobs::read).unwrap();
+        assert_eq!(
+            wk,
+            WindKnobs {
+                fresh_pm: 500,
+                force_floor_pm: 600,
+                guard_floor_pm: 600,
+                raise_pm: 1400,
+            }
+        );
+        for wind in [500, 750, 1000] {
+            assert_eq!(strength_pm(wind, wk.fresh_pm, wk.force_floor_pm), 1000);
+            assert_eq!(strength_pm(wind, wk.fresh_pm, wk.guard_floor_pm), 1000);
+            assert_eq!(stretch_pm(wind, wk.fresh_pm, wk.raise_pm), 1000);
+        }
+        // whatever the knobs, a full body is whole
+        for (fresh, floor) in [(0, 0), (1000, 0), (1000, 1000), (1, 999)] {
+            assert_eq!(strength_pm(1000, fresh, floor), 1000);
+            assert_eq!(stretch_pm(1000, fresh, 3000), 1000);
+        }
+    }
+
+    #[test]
+    fn strength_falls_to_the_floor_at_empty() {
+        assert_eq!(strength_pm(0, 500, 600), 600);
+        assert_eq!(strength_pm(250, 500, 600), 800);
+        assert_eq!(strength_pm(499, 500, 600), 999);
+        assert_eq!(stretch_pm(0, 500, 1400), 1400);
+        assert_eq!(stretch_pm(250, 500, 1400), 1200);
+        // a figure outside 0..=1000 is held there
+        assert_eq!(strength_pm(-7, 500, 600), 600);
+        assert_eq!(strength_pm(5000, 500, 600), 1000);
+        assert_eq!(stretch_pm(-7, 500, 1400), 1400);
+    }
+
+    /// The same recorded sword heavy (`sword-heavy|0`) from the player at
+    /// wind 1000, 250 and 0: it starts with less and removes strictly
+    /// less each time.
+    #[test]
+    fn a_winded_blow_cuts_shallower() {
+        let req = player_line("sword-heavy|0");
+        let mut last: Option<Struck> = None;
+        for wind in [1000, 250, 0] {
+            let db = arena();
+            let s = apply_winded(&db, &req, &attacker_at(wind), T0, 1000).unwrap();
+            println!(
+                "wind {wind}: momentum {}, removed {}, crushed {}, clash {:?}",
+                s.momentum,
+                s.removed,
+                s.crushed,
+                s.clash.map(|c| c.outcome)
+            );
+            if let Some(l) = &last {
+                assert!(s.momentum < l.momentum, "{wind}: {s:?} {l:?}");
+                assert!(s.removed < l.removed, "{wind}: {s:?} {l:?}");
+            }
+            last = Some(s);
+        }
+    }
+
+    /// The owner's first clash example: the charged spear thrust goes
+    /// through the mace's heavy swing fresh; thrown out of wind (0), it
+    /// starts with 0.6 of that and no longer goes through.
+    #[test]
+    fn a_winded_blow_loses_a_clash_it_won_fresh() {
+        let req = clash_line("spear-charged-into-mace-heavy");
+        let (fresh_a, _, fresh) = clash_figures(&clash_arena(&req, "mace", 1), &req);
+        let fresh = fresh.expect("met the mace");
+        assert!(
+            matches!(fresh.outcome, clash::Outcome::Through { .. }),
+            "{fresh:?}"
+        );
+        let db = clash_arena(&req, "mace", 1);
+        let (tired_a, met, tired) = clash_figures_winded(&db, &req, &attacker_at(0));
+        println!(
+            "fresh {fresh_a} {:?}; tired {tired_a} {met:?} {:?}",
+            fresh.outcome,
+            tired.map(|c| c.outcome)
+        );
+        assert_eq!(tired_a, fresh_a * 600 / 1000);
+        let tired = tired.expect("met the mace");
+        assert!(
+            !matches!(tired.outcome, clash::Outcome::Through { .. }),
+            "{tired:?}"
+        );
+    }
+
+    /// Wind and an opened body together: the light on an opened clone's
+    /// chest thrown out of wind starts with 1500 × 600 / 1000 per mille of
+    /// the plain blow, and cuts more than the same tired blow on a clone
+    /// not opened and less than the fresh one on the opened clone.
+    #[test]
+    fn a_winded_blow_on_an_opened_body_is_both_weaker_and_deeper() {
+        for roll in ROLLS {
+            let run = |opened: bool, wind: i32| {
+                let db = arena();
+                let req = light_on_the_chest(&db);
+                if opened {
+                    open_clone(&db, T0);
+                }
+                apply_winded(&db, &req, &attacker_at(wind), T0, roll).unwrap()
+            };
+            let plain = run(false, 1000);
+            let tired = run(false, 0);
+            let both = run(true, 0);
+            let opened = run(true, 1000);
+            println!(
+                "roll {roll}: removed plain {} tired {} opened+tired {} opened {}",
+                plain.removed, tired.removed, both.removed, opened.removed
+            );
+            let want = i64::from(plain.momentum) * 900 / 1000;
+            assert!(
+                (i64::from(both.momentum) - want).abs() <= 1,
+                "roll {roll}: {} against {want}",
+                both.momentum
+            );
+            assert!(tired.removed < both.removed, "roll {roll}");
+            assert!(both.removed < opened.removed, "roll {roll}");
+        }
+    }
+
+    /// How many of the player's lights into the clone's sword, raised
+    /// long before and the clone at `wind`, knock its guard open (the
+    /// drain off, the blows three seconds apart).
+    fn lights_to_open(wind: i32) -> usize {
+        let db = arena();
+        tuning::set(&db, "guard.drain_per_s", 0).unwrap();
+        raised(&db, CLONE, UP);
+        let req = light_into_the_sword();
+        for n in 0..60u64 {
+            let s = apply_winded(&db, &req, &clone_at(wind), T0 + n * 3000, 1000)
+                .unwrap_or_else(|e| panic!("blow {n}: {e}"));
+            let g = s.clash.expect("met the guard").guard.expect("a guard");
+            if g.open_ms > 0 {
+                return n as usize + 1;
+            }
+        }
+        panic!("never opened")
+    }
+
+    /// A guard out of wind brings less (× `wind.guard_floor_pm`) and
+    /// holds less, so fewer of the same blows knock it open.
+    #[test]
+    fn a_winded_guard_brings_less_and_opens_sooner() {
+        let req = light_into_the_sword();
+        let figures = |wind: i32| {
+            let db = arena();
+            raised(&db, CLONE, UP);
+            let (_, met, _) = clash_figures_winded(&db, &req, &clone_at(wind));
+            met.expect("met the guard").2
+        };
+        let (fresh, tired) = (figures(1000), figures(0));
+        assert_eq!(tired, fresh * 600 / 1000, "{fresh} {tired}");
+        let (fresh_n, tired_n) = (lights_to_open(1000), lights_to_open(0));
+        println!("lights to open the guard: fresh {fresh_n}, out of wind {tired_n}");
+        // 1 284 000 over 88 000 a light; 770 400 out of wind
+        assert_eq!((fresh_n, tired_n), (15, 9));
+    }
+
+    /// A guard out of wind rises over `guard.raise_ms` × 1.4: met 100 ms
+    /// after its raise it has risen less and brings less (the floor at
+    /// 1000 here, so the rise is all that differs); risen long before it
+    /// brings the same.
+    #[test]
+    fn a_winded_guard_rises_slower() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        let brought = |since: u64, wind: i32| {
+            let db = arena();
+            tuning::set(&db, "wind.guard_floor_pm", 1000).unwrap();
+            raised(&db, CLONE, since);
+            let (_, m, _) = clash_figures_winded(&db, &req, &clone_at(wind));
+            m.expect("met the guard").2
+        };
+        let (fresh, tired) = (brought(met - 100, 1000), brought(met - 100, 0));
+        println!("met 100 ms into the rise: fresh {fresh}, out of wind {tired}");
+        assert!(tired < fresh, "{fresh} {tired}");
+        assert_eq!(brought(UP, 1000), brought(UP, 0));
+        // and its rise, by itself
+        let gk = arena().read(guard::Knobs::read).unwrap();
+        let slow = guard::Knobs {
+            raise_ms: gk.raise_ms * 1400 / 1000,
+            ..gk
+        };
+        assert!(guard::risen_pm(0, 100, &slow) < guard::risen_pm(0, 100, &gk));
+    }
+
+    /// A guard out of wind holds less, so the same stopped light pushes it
+    /// further: `guard.push_mm` × 88 000 ÷ (1 070 000 × 0.6), against 13.
+    #[test]
+    fn a_winded_guard_is_pushed_further() {
+        let push = |wind: i32| {
+            let db = arena();
+            raised(&db, CLONE, UP);
+            let s = apply_winded(&db, &light_into_the_sword(), &clone_at(wind), T0, 1000).unwrap();
+            s.clash.unwrap().guard.unwrap()
+        };
+        let (fresh, tired) = (push(1000), push(0));
+        println!("push: fresh {fresh:?}, out of wind {tired:?}");
+        assert_eq!(fresh.push_mm, 13);
+        assert_eq!(i64::from(tired.push_mm), 170 * 88_000 / 642_000);
+        assert!(tired.push_mm > fresh.push_mm);
+        // it took the same off the light
+        assert_eq!((fresh.taken, tired.taken), (88, 88));
+    }
+
+    /// A swing struck by a blow brings less when its body is out of wind
+    /// (× `wind.force_floor_pm`): the recorded light into the clone's
+    /// sword light.
+    #[test]
+    fn a_winded_swing_brings_less_when_struck() {
+        let req = clash_line("sword-light-into-sword-light");
+        assert!(
+            matches!(
+                req.weapons.as_slice(),
+                [(CLONE, WeaponState::Swinging { .. })]
+            ),
+            "{:?}",
+            req.weapons
+        );
+        let brought = |wind: i32| {
+            let db = clash_arena(&req, "broadsword", 1);
+            let (_, met, _) = clash_figures_winded(&db, &req, &clone_at(wind));
+            met.expect("met the swing").2
+        };
+        let (fresh, tired) = (brought(1000), brought(0));
+        println!("the swing brings: fresh {fresh}, out of wind {tired}");
+        assert_eq!(tired, fresh * 600 / 1000);
+        assert!(tired < fresh);
+        // a carried weapon is untouched by its body's wind
+        let carried = clash_line("sword-light-into-carried-sword");
+        let carried_brings = |wind: i32| {
+            let db = clash_arena(&carried, "broadsword", 1);
+            clash_figures_winded(&db, &carried, &clone_at(wind))
+                .1
+                .unwrap()
+                .2
+        };
+        assert_eq!(carried_brings(1000), carried_brings(0));
+    }
+
+    /// Whether a blow is parried does not change with wind: a timed press
+    /// parries the same light, the guard out of wind and the attacker
+    /// too, stopped with nothing cut, whatever the roll.
+    #[test]
+    fn wind_does_not_change_a_parry() {
+        let req = light_into_the_sword();
+        let met = met_at_of(&req);
+        for winds in [
+            clone_at(0),
+            attacker_at(0),
+            Winds {
+                attacker_pm: 0,
+                bodies: vec![(CLONE, 0)],
+            },
+        ] {
+            for roll in ROLLS {
+                let db = arena();
+                pressed(&db, CLONE, met - 100);
+                let s = apply_winded(&db, &req, &winds, T0, roll).unwrap();
+                let c = s.clash.expect("met the guard");
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "{winds:?} {roll}");
+                assert!(c.parry.is_some(), "{winds:?} {roll}: {c:?}");
+                let g = c.guard.unwrap();
+                assert_eq!((g.push_mm, g.open_ms), (0, 0), "{winds:?} {roll}");
+                assert_eq!((s.removed, s.crushed), (0, 0), "{winds:?} {roll}");
+            }
+        }
+    }
+
+    /// `req` on two arenas `make` builds alike, through `apply` and through
+    /// `apply_winded` with every figure 1000 (and with `Winds::full`): the
+    /// same reply and the same voxels, guards and `clashes` rows.
+    fn same_at_full_wind(name: &str, req: &Request, roll: i32, make: &dyn Fn() -> Db<Arena>) {
+        let named = Winds {
+            attacker_pm: 1000,
+            bodies: req.targets.iter().map(|t| (t.body, 1000)).collect(),
+        };
+        let plain = make();
+        let a = apply(&plain, req, T0, roll).map(|s| Struck { id: 0, ..s });
+        for winds in [named, Winds::full()] {
+            let db = make();
+            let b = apply_winded(&db, req, &winds, T0, roll).map(|s| Struck { id: 0, ..s });
+            assert_eq!(a, b, "{name} {roll} {winds:?}");
+            for body in [PLAYER, CLONE] {
+                assert_eq!(voxels_of(&plain, body), voxels_of(&db, body), "{name}");
+                assert_eq!(guard_row(&plain, body), guard_row(&db, body), "{name}");
+                assert_eq!(clash_row(&plain, body), clash_row(&db, body), "{name}");
+            }
+        }
+    }
+
+    /// Every recorded line, through `apply` and through `apply_winded` at
+    /// full wind, comes to exactly the same: the player's strike lines
+    /// (every roll), the clash lines both ways, every guard line with the
+    /// guard raised and every parry line with its press.
+    #[test]
+    fn full_wind_changes_no_recorded_example() {
+        let keys = player_keys();
+        assert_eq!(keys.len(), 14);
+        for key in &keys {
+            let req = player_line(key);
+            for roll in ROLLS {
+                same_at_full_wind(key, &req, roll, &|| {
+                    let db = arena();
+                    arm_for_player_line(&db, key);
+                    db
+                });
+            }
+        }
+        for (name, clone_weapon) in [
+            ("spear-charged-into-mace-heavy", "mace"),
+            ("dagger-into-mace-heavy", "mace"),
+            ("sword-light-into-carried-sword", "broadsword"),
+            ("sword-light-into-sword-light", "broadsword"),
+        ] {
+            let req = clash_line(name);
+            for roll in ROLLS {
+                same_at_full_wind(name, &req, roll, &|| clash_arena(&req, clone_weapon, 1));
+            }
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/clash-lines-clone.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
+        let line = &text[from..from + text[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(mace, _) = crate::wire::parse(line).unwrap() else {
+            panic!()
+        };
+        for roll in ROLLS {
+            same_at_full_wind("the mace's own line", &mace, roll, &|| {
+                clash_arena_holding("spear", "mace", 1)
+            });
+        }
+        let guards = guard_keys();
+        assert!(guards.len() > 10);
+        on_threads(&guards, |key| {
+            let (req, _) = guard_line(key);
+            let guard = key.split('|').next().unwrap();
+            same_at_full_wind(key, &req, 1000, &|| guard_arena(guard, &req, true));
+        });
+        let parries = parry_keys();
+        assert!(parries.len() > 10);
+        on_threads(&parries, |key| {
+            let (req, _, rise) = parry_line(key);
+            let guard = key.split('|').next().unwrap();
+            same_at_full_wind(key, &req, 1000, &|| {
+                let db = guard_arena(guard, &req, false);
+                pressed(&db, PLAYER, T0 - rise);
+                db
+            });
+        });
+    }
+
+    /// The same-blow test ([`a_blow_is_resolved_the_same_whoever_throws_it`])
+    /// with both bodies at wind 300: thrown by either at the other, the
+    /// same broadsword blow takes, stops and costs the same, and changes
+    /// the same voxels the same way; and it is weaker than at full wind.
+    #[test]
+    fn wind_makes_no_difference_between_the_bodies() {
+        type Changes = Vec<(PartIx, i16, i16, i16, Option<(schema::VoxelState, u8)>)>;
+        let changed = |db: &Db<Arena>, body: BodyId| -> Changes {
+            let was = voxels_of(&arena(), body);
+            let now = voxels_of(db, body);
+            let mut out = Vec::new();
+            for (k, v) in &was {
+                if now.get(k) != Some(v) {
+                    let n = now.get(k).map(|n| (n.state, n.mark));
+                    out.push((k.part, k.x, k.y, k.z, n));
+                }
+            }
+            out
+        };
+        for (attack, roll) in [
+            ("light", 1000),
+            ("heavy", 1000),
+            ("light", 1150),
+            ("heavy", 850),
+        ] {
+            let blow = |db: &Db<Arena>, attacker: BodyId, target: BodyId| {
+                let (_, path) =
+                    row_sweep_on(db, target, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+                Request {
+                    attacker,
+                    attack: attack.into(),
+                    targets: vec![posed(target, clone_pose())],
+                    ..heavy(path)
+                }
+            };
+            let winds = |target: BodyId| Winds {
+                attacker_pm: 300,
+                bodies: vec![(target, 300)],
+            };
+            let a = arena();
+            let req_a = blow(&a, PLAYER, CLONE);
+            let struck_a = apply_winded(&a, &req_a, &winds(CLONE), T0, roll).unwrap();
+            let b = arena();
+            let req_b = blow(&b, CLONE, PLAYER);
+            assert_eq!(req_a.path, req_b.path, "the geometry is the same");
+            let struck_b = apply_winded(&b, &req_b, &winds(PLAYER), T0, roll).unwrap();
+            let key = |s: &Struck| {
+                (
+                    s.removed,
+                    s.crushed,
+                    s.stopped_pm,
+                    s.momentum,
+                    s.absorbed,
+                    s.pieces.len(),
+                )
+            };
+            assert!(
+                struck_a.removed + struck_a.crushed > 0,
+                "{attack}: a real hit {struck_a:?}"
+            );
+            assert_eq!(key(&struck_a), key(&struck_b), "{attack} at {roll}");
+            let (ca, cb) = (changed(&a, CLONE), changed(&b, PLAYER));
+            assert!(!ca.is_empty());
+            assert_eq!(ca, cb, "{attack} at {roll}");
+            let full = apply(&arena(), &req_a, T0, roll).unwrap();
+            assert!(struck_a.momentum < full.momentum, "{attack} at {roll}");
+        }
     }
 }
