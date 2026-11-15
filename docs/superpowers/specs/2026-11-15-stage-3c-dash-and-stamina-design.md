@@ -393,3 +393,7 @@ Calls made on it **(call)**
 Decided by the owner (2026-11-15, "It collapses")
 - **(owner)** A punctured lung collapses: a lung wound takes wind steeply
   (4.6), not by the plain share of lung lost.
+
+Approved by the owner (2026-11-15, "Approved"): this design and the plan
+`docs/superpowers/plans/2026-11-15-stage-3c-dash-and-stamina.md`, with the calls
+listed to them. The build waits for 3B to be merged.
