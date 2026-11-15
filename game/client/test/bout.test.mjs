@@ -1197,3 +1197,21 @@ test("a_clash_sounds_at_the_hand_that_holds_the_weapon", () => {
   assert.equal(Bout.weaponHand(REAL, holdsOf(CLONE, "spear", ["right", "left"]), CLONE), "right");
   assert.equal(Bout.weaponHand(REAL, new Map(), CLONE), null);
 });
+
+test("a_crouched_players_chest_is_aimed_lower", () => {
+  // the middle of the chest as posed (Bout.chestOf, what main.js's
+  // playerAim and mindView read): crouched, the drop lower, and the
+  // clone's aim at it with it
+  const root = { pos: [0, 0, Clone.HOME[2] - 1.2], yaw: Math.PI, pitch: 0, roll: 0, lift: 0 };
+  const torso = rig.parts.findIndex((p) => p.id === "torso"), neck = rig.parts.findIndex((p) => p.id === "neck");
+  const chestAt = (crouch) => Bout.chestOf(Rig.matrices(rig, root, Rig.clamp(rig, Motion.angles(rig, { ...standingPose(root), crouch }, Rig.zero(rig)))), torso, neck);
+  const up = chestAt(0), down = chestAt(0.3);
+  assert.ok(Math.abs(up - playerAhead(1.2).chest) < 1e-9, `standing, the chest as before: ${up}`);
+  assert.ok(Math.abs(up - down - 0.3) < 0.005, `crouched ${down.toFixed(3)} vs standing ${up.toFixed(3)}`);
+  assert.ok(Math.abs(Bout.aimHeight(true, up, 0, 0) - Bout.aimHeight(true, down, 0, 0) - 0.3) < 0.005, "aimed the drop lower");
+  console.log(`# the player's chest: standing ${up.toFixed(3)} m, crouched ${down.toFixed(3)} m`);
+  // nothing posed yet, or no such bones: unknown
+  assert.equal(Bout.chestOf(null, torso, neck), null);
+  assert.equal(Bout.chestOf(new Float32Array(16 * rig.bones.length), -1, neck), null);
+  assert.equal(Bout.chestOf(new Float32Array(16 * rig.bones.length), torso, -1), null);
+});

@@ -374,3 +374,82 @@ test("the waist's share of the look can be raised; unset it is 0.3", () => {
   const right = Motion.angles(rig, { ...idle, look: { yaw: 90 * DEG, pitch: 0, waist: 0.5 } });
   assert.equal(get(right, "torso", "twist"), 35, "waist at 90°: the rig's limit");
 });
+
+// ---- the crouch (stage 3B-2): a layer on a standing pose ----
+const DROP = 0.3;
+// The toe tips (world, the root at the origin) of a pose state's angles.
+const restBones = Rig.pose(rig, idle);
+function toes(a) {
+  const m = Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, a);
+  return ["left-foot", "right-foot"].map((id) => {
+    const i = ix(id), h = restBones[16 * i + 13];
+    return Mat.transformPoint(m.subarray(16 * i, 16 * i + 16), [0, -h, 0.17]);
+  });
+}
+const plain = (a) => JSON.parse(JSON.stringify(a, (k, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v)));
+
+test("a_crouch_lowers_the_root_and_keeps_the_feet", () => {
+  const L = CYCLE(0.8);
+  const states = [idle, { ...idle, t: 1.7, look: { yaw: 0.4, pitch: -0.3 } }, ...[0, 0.25, 0.5, 0.75].map((f) => ({ ...idle, speed: 0.8, stride: f * L }))];
+  let worst = 0, lowered = [];
+  for (const s of states) {
+    const a = Motion.angles(rig, s), c = Motion.angles(rig, { ...s, crouch: DROP });
+    near(a.lift - c.lift, DROP, `root lowered by the drop (${JSON.stringify(s)})`, 0.005);
+    lowered.push((a.lift - c.lift).toFixed(4));
+    const was = toes(a), now = toes(c);
+    for (let n = 0; n < 2; n++) {
+      const d = Math.hypot(...now[n].map((v, k) => v - was[n][k]));
+      worst = Math.max(worst, d);
+      assert.ok(d <= 0.005, `toe ${n} moved ${(d * 1000).toFixed(1)} mm (${JSON.stringify(s)})`);
+    }
+    // the hips lower with the root
+    const hips = (x) => Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, x)[16 * ix("hips") + 13];
+    near(hips(a) - hips(c), DROP, "hips", 0.005);
+  }
+  console.log(`# crouch ${DROP} m: root lowered ${lowered.join(", ")} m; toes moved at most ${(worst * 1000).toFixed(2)} mm`);
+});
+
+test("a_crouched_walk_stays_inside_the_joint_limits", () => {
+  const L = CYCLE(0.8);
+  let n = 0;
+  for (let st = 0; st <= L; st += L / 60, n++) {
+    const a = Motion.angles(rig, { ...idle, speed: 0.8, stride: st, crouch: DROP });
+    const before = plain(a);
+    assert.deepEqual(plain(Rig.clamp(rig, a)), before, `stride ${st.toFixed(3)}: Rig.clamp changed the crouched walk`);
+    for (const key in rig.joints) rig.joints[key].dofs.forEach((d, k) => {
+      assert.ok(a[key][k] >= d.lo && a[key][k] <= d.hi, `${key} ${d.name} ${a[key][k]}`);
+    });
+  }
+  assert.ok(n >= 60);
+});
+
+test("no_crouch_leaves_the_pose_unchanged", () => {
+  const states = [idle, { ...idle, speed: 0.8, stride: 0.4 }, { ...idle, speed: 5, stride: 1.1 }, { ...idle, air: 1, vy: 2 }, { ...idle, boost: 1, speed: 12, travel: [1, 0] }];
+  for (const s of states) {
+    const want = plain(Motion.angles(rig, s));
+    assert.deepEqual(plain(Motion.angles(rig, { ...s, crouch: 0 })), want, `crouch 0: ${JSON.stringify(s)}`);
+    assert.deepEqual(plain(Motion.angles(rig, { ...s, crouch: undefined })), want, "crouch undefined");
+    // after a crouch has eased out, into the same angle set: nothing kept
+    const out = Rig.zero(rig);
+    Motion.angles(rig, { ...s, crouch: DROP }, out);
+    Motion.angles(rig, { ...s, crouch: DROP / 3 }, out);
+    assert.deepEqual(plain(Motion.angles(rig, { ...s, crouch: 0 }, out)), want, "eased out");
+  }
+});
+
+test("an_injury_posture_ignores_the_crouch", () => {
+  // down (no posture record: the player's sink to the knees) and each of
+  // the four postures, settled and mid-blend: the crouch changes nothing
+  const down = { ...idle, down: true, downFor: 1 };
+  assert.deepEqual(plain(Motion.angles(rig, { ...down, crouch: DROP })), plain(Motion.angles(rig, down)), "down");
+  for (const which of [1, 2, 3, 4]) for (const u of [1, 0.5]) {
+    const make = () => {
+      const s = { ...idle, look: { yaw: 0, pitch: 0 }, travel: [0, 1], lame: 1, hands: [true, true], stand: [false, true], down: true, downFor: 1 };
+      Motion.settle(s, which, "forward");
+      if (u < 1) { s.posture.from = 0; s.posture.u = u; }
+      return s;
+    };
+    const a = plain(Motion.angles(rig, make())), c = plain(Motion.angles(rig, { ...make(), crouch: DROP }));
+    assert.deepEqual(c, a, `posture ${which} at ${u}`);
+  }
+});

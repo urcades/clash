@@ -176,3 +176,49 @@ test("picking from the clone and 20 pieces costs well under a millisecond a fram
   assert.equal(got.part, head.part, "the head is picked");
   assert.ok(ms < 0.5, `${ms.toFixed(3)} ms`);
 });
+
+test("a_crouched_swing_still_aims_at_the_hovered_height", () => {
+  // crouched (state.drop, main.js's aimState), the hovered height is asked
+  // for the drop higher (Crouch.aimHeight), so the swing from the lowered
+  // body still reaches it: as begun, and as each held frame aims it again
+  const DROP = 0.3, crouched = Motion.angles(rig, { ...standing, crouch: DROP });
+  const root = { pos: [0, 0, 0], yaw: 0 };
+  // the slash's real pass AIM_DIST (1 m) ahead from the crouched body
+  const slashPass = (s) => {
+    let best = { miss: Infinity, h: NaN };
+    for (const q of Attack.path(rig, root, crouched, s.row, s, 0, 200)) {
+      const a = [-q.base[0], q.base[1], -q.base[2]], b = [-q.tip[0], q.tip[1], -q.tip[2]], dx = b[0] - a[0], dz = b[2] - a[2], l2 = dx * dx + dz * dz;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, (-a[0] * dx + (1 - a[2]) * dz) / l2)) : 0;
+      const miss = Math.hypot(a[0] + t * dx, a[2] + t * dz - 1);
+      if (miss < best.miss) best = { miss, h: a[1] + t * (b[1] - a[1]) };
+    }
+    return best.h;
+  };
+  // (a crouched swing is the standing one the drop lower: attack.test's
+  // a_crouched_swing_comes_from_the_lower_shoulder)
+  const reached = (s) => (s.style === "blade" ? slashPass(s) : forwardHeight(s, s.aim.pitch) - DROP);
+  const cases = [["broadsword", "slash", 0.7, 0.025], ["broadsword", "slash", 1.1, 0.025], ["spear", "thrust", 0.7, 0.025], ["dagger", "stab", 0.6, 0.025], ["gloves", "jab", 1.0, 0.06]];
+  const report = [];
+  for (const [weapon, variant, h, within] of cases) {
+    const hover = { body: 2, part: 3, centre: [0.5, FEET[1] + h, -4.2] };
+    const state = { over: true, pitch: 0, hover, feet: FEET[1], drop: DROP };
+    const s = makeSwing(state, weapon, "light", variant, 0);
+    const got = reached(s);
+    assert.ok(Math.abs(got - h) <= within, `${weapon} ${variant} crouched at ${h} m: reaches ${got.toFixed(3)} m`);
+    // the drop asked for: the pitch is the standing one for h + drop
+    assert.equal(s.aim.pitch, Overhead.swingPitch({ ...state, drop: 0, hover: { ...hover, centre: [0.5, FEET[1] + h + DROP, -4.2] } }, s, s.row, rig));
+    // held, the hover moved: aimed again with the drop
+    const held = makeSwing(state, weapon, "heavy", variant, 0);
+    Overhead.heldAim(held, { ...state, hover: { ...hover, centre: [0.5, FEET[1] + h + 0.1, -4.2] } }, true, rig);
+    const again = reached(held);
+    assert.ok(Math.abs(again - (h + 0.1)) <= within, `${weapon} ${variant} held, crouched at ${h + 0.1} m: reaches ${again.toFixed(3)} m`);
+    report.push(`${weapon} ${variant} ${h}→${got.toFixed(3)}`);
+  }
+  // standing (no drop, or 0) is as before
+  const plain = { over: true, pitch: 0, hover: { body: 2, part: 3, centre: [0.5, 1.2, -4.2] }, feet: 0 };
+  const a = makeSwing(plain, "broadsword", "light", "slash", 0), b = makeSwing({ ...plain, drop: 0 }, "broadsword", "light", "slash", 0);
+  assert.equal(a.aim.pitch, b.aim.pitch);
+  // first and third person: the camera's pitch, crouched or not
+  assert.equal(Overhead.swingPitch({ over: false, pitch: 0.3, drop: DROP }, a, a.row, rig), 0.3);
+  console.log(`# crouched ${DROP} m, overhead aim at the hovered height (asked → reached): ${report.join(", ")}`);
+});

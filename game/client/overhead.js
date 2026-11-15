@@ -231,11 +231,14 @@ window.Overhead = (() => {
   // aims the swing `swing` (with the weapon row `row`, by the attacker's
   // `rig`: Attack.aimPitch) at the hovered part's middle (`state.hover`,
   // its `centre` world) above the feet (`state.feet`, their world height),
-  // or at CHEST height with nothing hovered.
+  // or at CHEST height with nothing hovered. A crouched attacker
+  // (`state.drop`, metres; absent or 0: standing) aims as a standing one
+  // that much lower: it asks for the height plus the drop (call 18).
   function swingPitch(state, swing, row, rig) {
     if (!state.over) return state.pitch;
     const h = state.hover && finite(state.hover.centre) ? state.hover.centre[1] - state.feet : CHEST;
-    return window.Attack.aimPitch(swing, row, h, rig);
+    const drop = Number(state.drop) || 0;
+    return window.Attack.aimPitch(swing, row, drop > 0 ? h + drop : h, rig);
   }
 
   // The swing a click begins (main.js's makeSwing): the attack row's
@@ -268,7 +271,8 @@ window.Overhead = (() => {
   // (main.js's stepSwing), its button for it down or not (`down`): in
   // overhead a held swing whose button is down is aimed again by
   // `swingPitch` (as Attack.follow aims it by the camera elsewhere), unless
-  // it keeps its aim (`keepsAim`). Returns what Attack.step takes of it:
+  // it keeps its aim (`keepsAim`), with the attacker's crouch as
+  // `swingPitch` reads it (`state.drop`). Returns what Attack.step takes of it:
   // { height (the feet's), pitch (the camera's in first and third person;
   // undefined, leaving the swing's aim alone, in overhead or when it keeps
   // its aim) }.

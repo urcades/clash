@@ -1,7 +1,7 @@
 // Procedural motion: joint angles for a pose state, as an angle set (see
 // rig.js: degrees, one array per joint key, plus `lift`, a root offset in
 // metres, and `speed`, the walk's speed in m/s the legs are posed for, for
-// what is posed on top: Attack's crouch). A pure function of the state:
+// what is posed on top). A pure function of the state:
 // `angles` reads its arguments and writes only its output (the rig's
 // scratch aside). Where a foot is planted stays where it is however the
 // speed changes, so the walk's feet are a record the caller keeps on the
@@ -26,7 +26,10 @@
 // clocks; without it a limp part is fully limp), dead }, and for a body
 // that may kneel, sit, drag itself or crumple (the clone) its posture
 // record (`posture`, Motion.posture; see "postures" below) with lame,
-// hands, hull and fall.
+// hands, hull and fall; and crouch (optional, metres: Crouch's drop; a
+// standing body's root is lowered by it through `crouch`, the feet kept;
+// going down or in a posture it is ignored, and 0 or absent changes
+// nothing).
 //
 // A limp part's own joint (the one to its parent) goes to its slack pose
 // over LIMP_S (eased by its `limpFor`) and then takes no gait, look or
@@ -1247,6 +1250,11 @@ window.Motion = (() => {
       const floor = support(L, a);
       a.lift = Math.max(floor, lerp(a.lift, floor, Math.min(1, 4 * wDown)));
     }
+    // the crouch (`s.crouch`, metres: Crouch): a standing body's root
+    // lowered by it, the legs solved again with the feet kept (`crouch`);
+    // a body going down or in a posture ignores it
+    const drop = Number(s.crouch) || 0;
+    if (drop > 0 && !posing && !(wDown > 0)) crouch(rig, a, a.lift - drop);
     if (posing) postured(rig, L, s, a);
     else if (a.pitch || a.roll) a.pitch = a.roll = 0;
     return a;
@@ -1328,7 +1336,7 @@ window.Motion = (() => {
   // the heel rising as far as the ankle cannot bend further (so a deep
   // crouch goes onto the balls of the feet), every leg dof held in its
   // limits (or, with `unclamped`, not: for judging whether that binds). For
-  // a crouching swing (Attack).
+  // the crouch (`angles`, `s.crouch`).
   function crouch(rig, a, lift, unclamped) {
     const L = cache(rig);
     if (!L.gaits || !(lift < (a.lift || 0))) return a;

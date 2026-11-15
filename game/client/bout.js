@@ -352,6 +352,12 @@ window.Bout = (() => {
   // the neck's: `chest`, world y), else the highest point of its body
   // (`top`, world y).
   const aimHeight = (standing, chest, top, feet) => (standing ? chest : top) - feet;
+  // The middle of a body's chest as posed (world y, metres): halfway from
+  // its waist joint (`torsoBone`) to its neck's (`neckBone`) in `bones`
+  // (Rig.matrices'); null when nothing is posed yet or a bone is unknown
+  // (−1). A crouched body's chest is that much lower.
+  const chestOf = (bones, torsoBone, neckBone) =>
+    bones && torsoBone >= 0 && neckBone >= 0 ? (bones[16 * torsoBone + 13] + bones[16 * neckBone + 13]) / 2 : null;
 
   // --- What the clone's mind sees ---
   // How far (m, horizontal) weapon row `row` reaches swung in `style`
@@ -744,7 +750,7 @@ window.Bout = (() => {
   }
 
   return {
-    fighter, placed, speedToward, strikeLine, begin, input, aimHeight, reach, view, takeLine, REACH_AIM, AIM_CHEST,
+    fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,

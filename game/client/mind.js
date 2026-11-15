@@ -5,7 +5,7 @@
 //   Mind.create() → m { nextAt: 0, order: null, tookAt }
 //   Mind.decide(m, view, knobs, now, rng) → { goal [x, z] | null, face yaw |
 //     null, attack { kind "light"|"heavy", holdMs, height } | null, take
-//     itemId | null }
+//     itemId | null, crouch boolean }
 //   Mind.swung(m, recoveredAt, knobs, rng): a swing is over at `recoveredAt`
 //     (ms); the next waits a pause drawn from the knobs.
 //   Mind.rested(now, knobs, rng): a new mind that first waits such a pause.
@@ -16,10 +16,14 @@
 // it is not swinging, its pause is over, the other is within reach (or 0.05 m past the stand-off, for a short reach) and in
 // front (within 20°). Unarmed with a weapon on the floor in reach of a
 // hand, it takes that instead. Nothing happens when not fighting, or when it
-// is dead or unconscious.
+// is dead or unconscious. It asks for a crouch (`crouch`: Crouch) for one
+// purpose only: fighting, the other alive, awake and down, a hand of its
+// own that grasps, the other within its attack distance, and it striking
+// or about to (its swing runs or its pause is over: between its blows it
+// stands); never against a standing player.
 window.Mind = (() => {
   const STAND_OFF = 0.85, ATTACK_SLACK = 0.05, FACING = (20 * Math.PI) / 180;
-  const NOTHING = () => ({ goal: null, face: null, attack: null, take: null });
+  const NOTHING = () => ({ goal: null, face: null, attack: null, take: null, crouch: false });
   const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 
   const create = () => ({ nextAt: 0, order: null, tookAt: null });
@@ -44,10 +48,14 @@ window.Mind = (() => {
     const off = Math.max(STAND_OFF * me.reach, me.radius + you.radius);
     const ux = dist > 1e-9 ? dx / dist : Math.sin(me.yaw), uz = dist > 1e-9 ? dz / dist : Math.cos(me.yaw);
     const goal = [you.pos[0] + ux * off, you.pos[2] + uz * off];
-    const out = { goal, face, attack: null, take: null };
+    const out = { goal, face, attack: null, take: null, crouch: false };
     if (!you.alive || !you.awake) return out;
+    const within = dist <= Math.max(me.reach, off + ATTACK_SLACK);
     const grasping = !!(me.grasp && (me.grasp.left || me.grasp.right));
     if (!grasping) return out;
+    // (striking or about to: its swing runs, or its pause is over; between
+    // its blows it stands)
+    out.crouch = !!you.down && within && (!!me.swinging || now >= m.nextAt);
     if (!me.armed && !me.swinging && m.tookAt !== now) {
       const reach = window.Rack.ITEM_REACH;
       let best = null, bd = Infinity;
@@ -62,7 +70,7 @@ window.Mind = (() => {
         return out;
       }
     }
-    if (me.swinging || now < m.nextAt || dist > Math.max(me.reach, off + ATTACK_SLACK)) return out;
+    if (me.swinging || now < m.nextAt || !within) return out;
     if (Math.abs(wrap(face - me.yaw)) > FACING) return out;
     const pick = choose(knobs, rng);
     out.attack = { kind: pick.kind, holdMs: pick.holdMs, height: (you.down ? you.top : you.chest) - me.pos[1] };

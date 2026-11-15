@@ -23,7 +23,7 @@ const lcg = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294
 const decide = (v, knobs = KNOBS, now = 0, rng = () => 0.5, m = Mind.create()) => Mind.decide(m, v, knobs, now, rng);
 
 test("passive_decides_nothing", () => {
-  assert.deepEqual(decide(view({ top: { fighting: false } })), { goal: null, face: null, attack: null, take: null });
+  assert.deepEqual(decide(view({ top: { fighting: false } })), { goal: null, face: null, attack: null, take: null, crouch: false });
 });
 
 test("it_walks_to_the_stand_off_and_faces_the_player", () => {
@@ -105,7 +105,7 @@ test("it_stands_over_a_dead_or_unconscious_player", () => {
 
 test("dead_or_unconscious_it_does_nothing", () => {
   for (const s of [{ alive: false }, { awake: false }]) {
-    assert.deepEqual(decide(view({ self: s })), { goal: null, face: null, attack: null, take: null });
+    assert.deepEqual(decide(view({ self: s })), { goal: null, face: null, attack: null, take: null, crouch: false });
   }
 });
 
@@ -172,4 +172,46 @@ test("a_new_mind_waits_a_pause_before_it_attacks", () => {
   assert.ok(decide(view(), KNOBS, 5650, () => 0.5, m).attack);
   // it walks meanwhile
   assert.ok(decide(view({ other: { pos: [0, 0, -5] } }), KNOBS, 5100, () => 0.5, m).goal);
+});
+
+// ---- the crouch (stage 3B-2): only to strike a downed player ----
+test("the_mind_asks_for_a_crouch_over_a_downed_player", () => {
+  // within its attack distance (the reach, or the stand-off and a little)
+  const down = view({ other: { down: true, top: 0.6 } });
+  assert.equal(decide(down).crouch, true);
+  // swinging it stays down; waiting out its pause between blows it stands,
+  // and goes down again as the pause ends (about to strike)
+  assert.equal(decide(view({ self: { swinging: true }, other: { down: true } })).crouch, true, "while it swings");
+  const m = Mind.create();
+  Mind.swung(m, 1000, KNOBS, () => 0.5);
+  assert.equal(decide(down, KNOBS, 1100, () => 0.5, m).crouch, false, "between its blows");
+  assert.equal(decide(view({ self: { swinging: true }, other: { down: true } }), KNOBS, 1100, () => 0.5, m).crouch, true, "a swing still running in the pause");
+  const over = decide(down, KNOBS, m.nextAt, () => 0.5, m);
+  assert.equal(over.crouch, true, "the pause over");
+  assert.ok(over.attack, "and it attacks that frame");
+  // turned away (not yet facing), the pause over: about to, down already
+  assert.equal(decide(view({ self: { yaw: 0.5 }, other: { down: true } })).crouch, true, "turning to strike");
+  // a short reach: the stand-off and ATTACK_SLACK
+  const short = view({ self: { reach: 0.3, radius: 0.4 }, other: { pos: [0, 0, -0.84], radius: 0.4, down: true } });
+  assert.equal(decide(short).crouch, true, "inside the stand-off and its slack");
+  assert.equal(decide(view({ self: { reach: 0.3, radius: 0.4 }, other: { pos: [0, 0, -0.86], radius: 0.4, down: true } })).crouch, false, "past it");
+  // out of its attack distance: it walks up standing
+  assert.equal(decide(view({ other: { pos: [0, 0, -1.5], down: true } })).crouch, false, "out of reach");
+  // dead or unconscious on the floor: nothing to strike
+  for (const o of [{ alive: false }, { awake: false }]) assert.equal(decide(view({ other: { down: true, ...o } })).crouch, false, JSON.stringify(o));
+  // no hand of its own that grasps: nothing to strike with
+  assert.equal(decide(view({ self: { grasp: { left: false, right: false } }, other: { down: true } })).crouch, false, "no grasp");
+});
+
+test("no_crouch_against_a_standing_player", () => {
+  for (const pos of [[0, 0, -1.2], [0, 0, -0.5], [0, 0, -5]]) {
+    const r = decide(view({ other: { pos } }));
+    assert.equal(r.crouch, false, `${pos}`);
+  }
+  assert.ok(decide(view()).attack, "it still attacks a standing player, standing");
+});
+
+test("no_crouch_when_passive", () => {
+  assert.equal(decide(view({ top: { fighting: false }, other: { down: true } })).crouch, false, "passive");
+  for (const s of [{ alive: false }, { awake: false }]) assert.equal(decide(view({ self: s, other: { down: true } })).crouch, false, `itself ${JSON.stringify(s)}`);
 });

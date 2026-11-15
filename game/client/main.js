@@ -223,11 +223,24 @@
 // swings and cuts alone, and the pieces its `struck` names are released at
 // once. Nothing is sent when the clone holds nothing.
 //
+// The crouch (Crouch): while C is held (Input.crouchHeld) and the player
+// stands on the ground, not locked, it goes down by `crouch.drop_mm` over
+// `crouch.ms` (and back up as long when let go): Motion lowers the body's
+// root with the feet kept (`playerPose.crouch`), the first-person eye goes
+// down as far, it walks at most `crouch.speed_mm_s` with no run, dash or
+// jump (Crouch.moveInput), and its swings come from the lower shoulder
+// (overhead aims ask for the height plus the drop: aimState's `drop`).
+// The clone crouches only to strike a downed player (Crouch.cloneWants:
+// its mind's `crouch`, or an order or swing while the player is down),
+// aiming its order's height plus the drop it crouches to, and walks no
+// faster than the crouch's pace while down. R and a lock stand both up at
+// once. Nothing about the crouch is sent.
+//
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
 (() => {
-  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands } = window;
+  const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands, Crouch } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
   // PLAYER_GLOVES and CLONE_GLOVES: the boxing gloves drawn on a wearer's
@@ -317,7 +330,8 @@
   // The pitch the swing `s` (wielded, with its row) is aimed with: the
   // camera's in first and third person; in overhead the one that aims it at
   // the hovered part's middle, or at chest height (Overhead.swingPitch).
-  const aimState = () => ({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1] });
+  // (crouched, `drop`: the overhead aim asks for the hovered height plus it)
+  const aimState = () => ({ over: Input.over(input), pitch: input.pitch, hover, feet: player.p[1], drop: playerCrouch.drop });
   const aimPitch = (s) => Overhead.swingPitch(aimState(), s, s && s.row, rig);
   // The clone's place (Clone: it faces the player and edges away; its
   // stance is kept by the server), and whether this connection's `stance`
@@ -334,6 +348,12 @@
   // (a new mind waits a pause before its first attack: Mind.rested)
   let fighting = true, mind = Mind.rested(performance.now(), mindKnobs, Math.random), modeNote = null;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
+  // The crouch (Crouch): the `crouch.*` knobs in natural units (the
+  // defaults stand until the server sends them: crouch.drop_mm,
+  // crouch.speed_mm_s, crouch.ms), the player's and the clone's records,
+  // and the drop the clone's swings aim from (the one it crouches to)
+  const crouchKnobs = { ...Crouch.DEFAULTS };
+  let playerCrouch = Crouch.create(), cloneCrouch = Crouch.create(), cloneAimDrop = 0;
   // the swaps this socket sent and not yet answered, the player's and the
   // clone's, oldest first (Rack.swaps: a `swap:` error is the oldest's, a
   // `holds` frame showing a swap's item held answers it)
@@ -902,6 +922,7 @@
         else if (key === "clone.pause_min_ms") mindKnobs.pauseMin = Math.max(0, value / 1000);
         else if (key === "clone.pause_max_ms") mindKnobs.pauseMax = Math.max(0, value / 1000);
         else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
+        else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
       }
       Panel.update(panel, msg.values);
     },
@@ -1234,12 +1255,13 @@
   }
   // A swing the clone's order begins (Bout.begin; null: none can): what it
   // holds (holding nothing, the bare fist), the plain standing variant of
-  // its style, aimed at the order's height above its feet.
+  // its style, aimed at the order's height above its feet (crouching, that
+  // height plus the drop it crouches to: Crouch.aimHeight).
   function cloneSwing(kind, now) {
     const order = fc.order, held = order && Weapons.swingFor(arms, holds, CLONE, kind);
     if (!held) return null;
     const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
-    const s = Bout.begin(fc, held, kind, variant, now, charging, { height: order.height, feet: clonePose.pos[1] }, rig);
+    const s = Bout.begin(fc, held, kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop), feet: clonePose.pos[1] }, rig);
     if (s) {
       const c = carriedBy(CLONE);
       s.model = c ? c.model : held.weapon;
@@ -1700,12 +1722,13 @@
   }
   // Where the clone aims at the player now, m above the clone's feet
   // (Bout.aimHeight): the middle of its chest standing (its waist joint to
-  // its neck's), else the highest point of its body as last placed; the
-  // overhead view's chest height while neither is known.
+  // its neck's, as posed: Bout.chestOf; lower crouched), else the highest
+  // point of its body as last placed; the overhead view's chest height
+  // while neither is known.
   function playerAim() {
     const feet = clonePose.pos[1], standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
-    const t = torsoBone, n = neckBone;
-    if (standing && playerBones && t >= 0 && n >= 0) return Bout.aimHeight(true, (playerBones[16 * t + 13] + playerBones[16 * n + 13]) / 2, 0, feet);
+    const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
+    if (standing && chest !== null) return Bout.aimHeight(true, chest, 0, feet);
     if (!standing && playerBody && playerBody.placed) return Bout.aimHeight(false, 0, playerBody.top, feet);
     return CHEST_AIM;
   }
@@ -1718,8 +1741,7 @@
   // player's blocker (Move.BODY_RADIUS); the weapons lying on the floor.
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
-    const t = torsoBone, n = neckBone;
-    const chest = playerBones && t >= 0 && n >= 0 ? (playerBones[16 * t + 13] + playerBones[16 * n + 13]) / 2 : null;
+    const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
     const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, held: Weapons.swingFor(arms, holds, CLONE, "light"), radius: Move.BODY_RADIUS };
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
@@ -2184,6 +2206,10 @@
     // waiting a pause before it attacks
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
     mindSwing = cloneTake = null;
+    // and both stand up at once
+    playerCrouch = Crouch.create();
+    cloneCrouch = Crouch.create();
+    cloneAimDrop = playerPose.crouch = clonePose.crouch = 0;
   }
 
   // stride: metres walked on the ground (the walker record on the pose
@@ -2223,8 +2249,14 @@
     let playerState = Mortal.state(playerCaps);
     fp.locked = Mortal.locks(playerState);
     const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerGoal);
-    // (overhead moves in screen directions: yaw 0 is up the screen)
-    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), moveAs(), Clone.SPEEDS), env);
+    // C: the crouch, held, on the ground and standing (its posture settled
+    // there); locked, stood up at once
+    const pp0 = playerPose.posture, playerStands = playerGoal === Clone.STANDING && (!pp0 || (pp0.to === Clone.STANDING && pp0.u >= 1));
+    if (fp.locked) playerCrouch = Crouch.create();
+    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input), ground: player.ground, standing: playerStands, locked: fp.locked, opened: false }), frameMs, crouchKnobs);
+    // (overhead moves in screen directions: yaw 0 is up the screen; crouched,
+    // slowly with no run, dash or jump, under what a posture allows)
+    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), moveAs(), Clone.SPEEDS), env);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows, and the walls between
     // it and the camera are not drawn (nor the rack on one)
@@ -2310,13 +2342,21 @@
     // walks and faces (Clone.step, below), an attack (an order for its
     // fighter, unless one is already given or a swing runs), a weapon on
     // the floor to take up (a swap for body 2: Bout.takeLine)
-    const decision = Mind.decide(mind, mindView(cloneCaps), mindKnobs, now, Math.random);
+    const seen = mindView(cloneCaps), decision = Mind.decide(mind, seen, mindKnobs, now, Math.random);
     if (decision.attack && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
       const a = decision.attack, held = Weapons.swingFor(arms, holds, CLONE, a.kind);
       // (a charge is held past the windup: its holdMs is the swing's)
       const holdMs = a.holdMs > 0 && held ? Math.max(1, held.def.windup_ms) + a.holdMs : 0;
       if (held) Bout.give(fc, { kind: a.kind, holdUntil: now + holdMs, height: a.height });
     }
+    // its crouch: only to strike a downed player (Crouch.cloneWants), while
+    // it stands (its posture settled there); its swings aim from the drop it
+    // crouches to (down before their windup is over: crouch.ms is shorter)
+    const cp0 = clonePose.posture, cloneStands = cloneState.posture === Clone.STANDING && (!cp0 || (cp0.to === Clone.STANDING && cp0.u >= 1));
+    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down), ground: true, standing: cloneStands, locked: fc.locked, opened: false });
+    if (fc.locked) cloneCrouch = Crouch.create();
+    else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
+    cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
     const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running());
@@ -2407,6 +2447,7 @@
       // the sword arm's pose on top (the carried pose when no swing runs),
       // then the limits, the root kept off the floor (a swing from the
       // knees or the ground)
+      playerPose.crouch = playerCrouch.drop; // (Motion.angles: the root lowered, the feet kept)
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       downAndLimp(playerRec, now);
       Motion.posture(rig, playerPose, playerGoal, dt, playerAngles);
@@ -2478,7 +2519,7 @@
         const at = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
-          eye[1] += Motion.eyeBob(playerPose);
+          eye[1] += Motion.eyeBob(playerPose) - playerCrouch.drop; // (going down from a crouch: from the crouched eye)
           const stand = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
@@ -2487,7 +2528,8 @@
           viewUp = up;
         }
       } else if (!input.third) {
-        eye[1] += Motion.eyeBob(playerPose);
+        // (crouched, the eye as far down as the body)
+        eye[1] += Motion.eyeBob(playerPose) - playerCrouch.drop;
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       if (sets.has(PLAYER)) {
@@ -2524,7 +2566,9 @@
         const posture = postureFor(cloneRec, cuttable.get(CLONE), cloneState.posture, flinch);
         // (fighting: walking to its mind's goal, facing where it says, at
         // clone.walk_mm_s standing; passive: today's knobs, evading)
-        const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk: mindKnobs.walk } : cloneKnobs);
+        // (crouched, at most the crouch's pace)
+        const walk = cloneCrouch.drop > 0 ? Math.min(mindKnobs.walk, crouchKnobs.speed) : mindKnobs.walk;
+        const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;
         clonePose.stride = cloneState.stride;
@@ -2550,6 +2594,7 @@
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? playerHeadAt(eye) : eye); // (fighting: at the player's head, not the camera)
+          clonePose.crouch = cloneCrouch.drop; // (Motion.angles, as the player's)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
           Motion.posture(rig, clonePose, posture, dt, cloneAngles);

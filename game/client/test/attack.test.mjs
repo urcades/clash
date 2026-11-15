@@ -972,3 +972,72 @@ test("aiming at a height is cheap", () => {
     assert.ok(ms < 1, `${w} ${variant}: ${ms.toFixed(3)} ms`);
   }
 });
+
+// ---- the crouch (stage 3B-2): a crouched body swings as a standing one, lower ----
+const CROUCH_DROP = 0.3;
+const CROUCH_BASE = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 0, crouch: CROUCH_DROP });
+const crouchSwingOf = (w, variant, pitch, kind = "light") => Attack.wield(Attack.start(AIM_DEF, kind, variant, 0, { pitch, height: 0 }), AIM_ROWS[w]);
+const CROUCH_CASES = [["sword", "slash"], ["sword", "stab"], ["spear", "thrust"], ["dagger", "stab"], ["gloves", "jab"]];
+
+test("a_crouched_swing_comes_from_the_lower_shoulder", () => {
+  // the root is lowered by the drop and nothing above the hips changes, so
+  // every sample of the weapon is the standing one, that much lower
+  assert.ok(Math.abs(AIM_BASE.lift - CROUCH_BASE.lift - CROUCH_DROP) < 0.005, `lift ${AIM_BASE.lift} → ${CROUCH_BASE.lift}`);
+  const report = [];
+  for (const [w, variant] of CROUCH_CASES) for (const kind of KINDS) {
+    const s = crouchSwingOf(w, variant, 0, kind);
+    const up = Attack.path(rig, AIM_ROOT, AIM_BASE, AIM_ROWS[w], s, 0, 24), down = Attack.path(rig, AIM_ROOT, CROUCH_BASE, AIM_ROWS[w], s, 0, 24);
+    let worst = 0;
+    up.forEach((q, i) => {
+      for (const end of ["base", "tip"]) {
+        const lowered = [q[end][0], q[end][1] - CROUCH_DROP, q[end][2]], d = dist(down[i][end], lowered);
+        worst = Math.max(worst, d);
+        assert.ok(d <= 0.05, `${w} ${kind} ${variant} sample ${i} ${end}: ${d.toFixed(4)} m from the standing one lowered`);
+      }
+    });
+    report.push(`${w} ${kind} ${variant} ${(worst * 1000).toFixed(1)} mm`);
+  }
+  console.log(`# a crouched swing vs the standing one lowered by ${CROUCH_DROP} m, worst sample: ${report.join(", ")}`);
+});
+
+test("a_crouched_low_slash_reaches_lower_than_a_standing_one", () => {
+  const lowest = (base, w, variant, pitch) => Math.min(...Attack.path(rig, AIM_ROOT, base, AIM_ROWS[w], crouchSwingOf(w, variant, pitch), 0, 100).map((q) => q.tip[1]));
+  const standing = lowest(AIM_BASE, "sword", "slash", -0.6), crouched = lowest(CROUCH_BASE, "sword", "slash", -0.6);
+  console.log(`# the light slash at pitch -0.6, the tip's lowest point: standing ${standing.toFixed(3)} m, crouched ${crouched.toFixed(3)} m`);
+  assert.ok(crouched <= standing - 0.25, `crouched ${crouched.toFixed(3)} vs standing ${standing.toFixed(3)}`);
+  // the lowest reach of each style (where its swing goes at the lowest
+  // pitch it takes, measured as "the pitch for a height" measures it),
+  // standing and crouched
+  const reachOf = (base) => {
+    const at = (w, s, p) => Attack.path(rig, AIM_ROOT, base, AIM_ROWS[w], { ...s, aim: { ...s.aim, pitch: p } }, 0, 200).map((q) => [bodyOf_(q.base), bodyOf_(q.tip)]);
+    const pass = (w, s, p, ahead = 1.0) => {
+      let best = { miss: Infinity, h: NaN };
+      for (const [a, b] of at(w, s, p)) {
+        const dx = b[0] - a[0], dz = b[2] - a[2], l2 = dx * dx + dz * dz;
+        const t = l2 > 0 ? Math.max(0, Math.min(1, (-a[0] * dx + (ahead - a[2]) * dz) / l2)) : 0;
+        const miss = Math.hypot(a[0] + t * dx, a[2] + t * dz - ahead);
+        if (miss < best.miss) best = { miss, h: a[1] + t * (b[1] - a[1]) };
+      }
+      return best.h;
+    };
+    const tip = (w, s, p, ahead) => {
+      const pts = at(w, s, p).map((q) => q[1]);
+      for (let i = 1; i < pts.length; i++) if (pts[i - 1][2] < ahead && pts[i][2] >= ahead) {
+        const k = (ahead - pts[i - 1][2]) / (pts[i][2] - pts[i - 1][2]);
+        return pts[i - 1][1] + k * (pts[i][1] - pts[i - 1][1]);
+      }
+      return NaN;
+    };
+    const slash = aimSwingOf("sword", "slash"), spear = aimSwingOf("spear", "thrust"), dagger = aimSwingOf("dagger", "stab");
+    const low = (s, w) => Attack.aimPitch(s, AIM_ROWS[w], -5, rig);
+    const spot = (st, s, p) => Attack._internals.strokeSpot(st, AIM_ROWS[st], "light", 0, s.variant, p)[2];
+    return {
+      slash: pass("sword", slash, low(slash, "sword")),
+      spear: tip("spear", spear, low(spear, "spear"), spot("spear", spear, low(spear, "spear"))),
+      dagger: tip("dagger", dagger, low(dagger, "dagger"), spot("dagger", dagger, low(dagger, "dagger"))),
+    };
+  };
+  const up = reachOf(AIM_BASE), down = reachOf(CROUCH_BASE);
+  console.log(`# lowest reach standing → crouched (m): slash ${up.slash.toFixed(3)} → ${down.slash.toFixed(3)}, spear thrust ${up.spear.toFixed(3)} → ${down.spear.toFixed(3)}, dagger stab ${up.dagger.toFixed(3)} → ${down.dagger.toFixed(3)}`);
+  for (const k of ["slash", "spear", "dagger"]) assert.ok(down[k] <= up[k] - 0.25, `${k}: ${up[k]} → ${down[k]}`);
+});

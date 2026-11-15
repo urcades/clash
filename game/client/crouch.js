@@ -1,0 +1,73 @@
+// The crouch: a body lowered on bent legs while it is asked for (the
+// player holds C; the clone, to strike a downed player). It is a layer,
+// not a posture: Motion.angles lowers a standing body's root by the drop
+// (Motion.crouch, the legs solved again, the feet kept), and a body in an
+// injury posture ignores it. Nothing about it is stored or sent. Pure
+// functions over a small record.
+//
+//   Crouch.DEFAULTS = { drop (m), speed (m/s), ms }: the `crouch.*` knobs'
+//     start values, standing until the server sends them
+//   Crouch.knob(knobs, key, value) → whether `key` was a crouch knob (its
+//     `value` as the tuning frame has it, put on `knobs`)
+//   Crouch.create() → c { u (0 standing .. 1 down), drop (m) }
+//   Crouch.wants({ held, ground, standing, locked, opened }) → boolean
+//   Crouch.step(c, wants, frameMs, knobs) → c.drop (m)
+//   Crouch.moveInput(sample, crouching, knobs) → the movement input
+//   Crouch.cloneWants(decision, f, playerDown) → boolean
+//   Crouch.aimHeight(height, drop) → the height a crouched attacker asks
+window.Crouch = (() => {
+  // crouch.drop_mm 300 (the old low-aim dip's depth), crouch.speed_mm_s
+  // 800 (walking pace capped), crouch.ms 150 (down and up)
+  const DEFAULTS = Object.freeze({ drop: 0.3, speed: 0.8, ms: 150 });
+  // How each knob's tuning value is read: `crouch.drop_mm` in mm (as
+  // clash.give_mm), `crouch.speed_mm_s` in thousandths of a mm/s (as
+  // clone.walk_mm_s), `crouch.ms` in thousandths of a ms (as
+  // strike.hit_pause_ms, ruling R1).
+  const KEYS = { "crouch.drop_mm": ["drop", 1000], "crouch.speed_mm_s": ["speed", 1e6], "crouch.ms": ["ms", 1000] };
+
+  function knob(knobs, key, value) {
+    if (!Object.hasOwn(KEYS, key)) return false;
+    const [name, per] = KEYS[key];
+    const v = Number(value) / per;
+    if (Number.isFinite(v)) knobs[name] = Math.max(0, v);
+    return true;
+  }
+
+  const create = () => ({ u: 0, drop: 0 });
+
+  // A crouch is asked for (`held`) and the body can take it: on the ground,
+  // standing (not in an injury posture), not locked (dead or unconscious)
+  // and not knocked open.
+  const wants = ({ held, ground, standing, locked, opened }) => !!held && !!ground && !!standing && !locked && !opened;
+
+  // The record moved on by `frameMs` toward down (`wants`) or up, over
+  // `knobs.ms` either way (0: at once), eased (smoothstep) into the drop.
+  function step(c, wants, frameMs, knobs) {
+    const ms = Number(knobs && knobs.ms), dt = Math.max(0, Number(frameMs) || 0);
+    const by = ms > 0 ? dt / ms : Infinity;
+    const u = wants ? c.u + by : c.u - by;
+    // (the frames' sum of the time rounds: within a millionth is there)
+    c.u = u >= 1 - 1e-6 ? 1 : u <= 1e-6 ? 0 : u;
+    const depth = Math.max(0, Number(knobs && knobs.drop) || 0);
+    c.drop = c.u <= 0 ? 0 : c.u >= 1 ? depth : depth * c.u * c.u * (3 - 2 * c.u);
+    return c.drop;
+  }
+
+  // Crouching, the body walks at most `knobs.speed` and cannot run, dash or
+  // jump (Move.advance's `down`); otherwise the sample is its own.
+  function moveInput(sample, crouching, knobs) {
+    if (!crouching) return sample;
+    return { ...sample, walk: true, jump: false, boost: null, down: true, cap: Math.max(0, Number(knobs && knobs.speed) || 0) };
+  }
+
+  // The clone crouches for one purpose: its mind asks it to (over a downed
+  // player, within its attack distance), or the player is down and the
+  // clone strikes or is about to (an order given, a swing running).
+  const cloneWants = (decision, f, playerDown) => !!(decision && decision.crouch) || (!!playerDown && !!f && (!!f.order || !!f.swing));
+
+  // A crouched body aims as a standing one `drop` lower: to strike `height`
+  // above its feet it asks for `height + drop`.
+  const aimHeight = (height, drop) => height + (Number(drop) || 0);
+
+  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight };
+})();
