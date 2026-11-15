@@ -553,12 +553,18 @@ window.Bout = (() => {
   // blocker's, `position`; the blow's travel on the floor when that is not
   // known), at (the meeting: the attacker's cut sent at `sentAt`, `atPm`
   // of its line's `spanMs` on; `now` when that is not known) }; null
-  // otherwise) }. `t` (optional) is the tag of the strike it answers
+  // otherwise), parry (the blow was parried, `msg.parry`, stage 3B-3: {
+  // id (the attacker), backMm, openMs, away (the way the attacker is
+  // knocked back: unit, on the floor, from the parrier's place to the
+  // attacker's; the blow's travel reversed on the floor when either place
+  // is unknown or they stand on one spot), at (the meeting, as guard's) };
+  // the parrying weapon gives nothing, and the attacker halts and pauses as
+  // on any S; null otherwise) }. `t` (optional) is the tag of the strike it answers
   // (the oldest awaiting a reply): when that is not the attacker's running
   // swing (the clone's test strike), no swing of the attacker's halts or
   // pauses.
   function clashed(fighters, msg, now, t) {
-    const out = { halts: [], pauses: [], gives: [], at: null, guard: null };
+    const out = { halts: [], pauses: [], gives: [], at: null, guard: null, parry: null };
     const byId = (id) => fighters.find((f) => f.id === id) || null;
     const a = byId(msg.attacker), d = byId(msg.defender);
     const n = Math.hypot(msg.dir[0], msg.dir[1], msg.dir[2]);
@@ -573,23 +579,23 @@ window.Bout = (() => {
       give(d, dir);
     } else if (msg.outcome === "S") {
       if (att) out.halts.push(att.id);
-      give(d, dir);
+      if (!msg.parry) give(d, dir);
     } else if (msg.outcome === "B") {
       for (const f of [att, def]) if (f) out.halts.push(f.id);
       give(d, dir);
       if (own) give(a, back);
     }
-    if (msg.guard) {
-      const c = own ? a.cut : null, at = c && Number.isFinite(c.sentAt) && Number.isFinite(c.spanMs) ? c.sentAt + (msg.atPm * c.spanMs) / 1000 : now;
-      // the way the blocker is pushed: back, along the floor from the
-      // attacker to the blocker (the blow's own travel when either place is
-      // unknown or they stand on one spot)
-      const pa = a && a.position, pd = d && d.position;
-      const ax = pa && pd ? pd[0] - pa[0] : 0, az = pa && pd ? pd[2] - pa[2] : 0, al = Math.hypot(ax, az);
-      const hl = Math.hypot(dir[0], dir[2]);
-      const away = al > 1e-6 ? [ax / al, 0, az / al] : hl > 0 ? [dir[0] / hl, 0, dir[2] / hl] : [0, 0, 0];
-      out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, dir, away, at };
-    }
+    const c = own ? a.cut : null, at = c && Number.isFinite(c.sentAt) && Number.isFinite(c.spanMs) ? c.sentAt + (msg.atPm * c.spanMs) / 1000 : now;
+    // the way along the floor from the attacker to the defender (the blow's
+    // own travel when either place is unknown or they stand on one spot)
+    const pa = a && a.position, pd = d && d.position;
+    const ax = pa && pd ? pd[0] - pa[0] : 0, az = pa && pd ? pd[2] - pa[2] : 0, al = Math.hypot(ax, az);
+    const hl = Math.hypot(dir[0], dir[2]);
+    const away = al > 1e-6 ? [ax / al, 0, az / al] : hl > 0 ? [dir[0] / hl, 0, dir[2] / hl] : [0, 0, 0];
+    // the blocker is pushed back along it
+    if (msg.guard) out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, dir, away, at };
+    // the parried attacker is knocked back the other way
+    if (msg.parry) out.parry = { id: msg.attacker, backMm: msg.parry.backMm, openMs: msg.parry.openMs, away: away.map((x) => (x === 0 ? 0 : -x)), at };
     return out;
   }
   // Fighter `f`'s running swing halts at `now` for clash `msg`: the

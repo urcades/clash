@@ -358,3 +358,299 @@ test("a_strike_lowers_the_guard_and_it_is_told_up_again", () => {
   Guard.struck(d, 0);
   assert.deepEqual(run(d, false, 0, 200), []);
 });
+
+// --- the parry (3B-3 Task 2): the pressed raise and the parried fighter ---
+
+// `g` stepped from `t` for `ms` with `wants`, its key `down` told first each
+// frame (Guard.key); the lines that went out, with when.
+function press(g, down, wants, t, ms) {
+  const lines = [];
+  for (let at = t; at <= t + ms + 1e-9; at += FRAME) {
+    Guard.key(g, down, at);
+    const line = Guard.step(g, wants, at);
+    if (line) { lines.push(line); Guard.sent(g); }
+  }
+  return lines;
+}
+
+test("a_fresh_press_sends_2", () => {
+  assert.equal(Guard.PRESS_MS, 250);
+  const g = Guard.create(1);
+  assert.deepEqual(press(g, false, false, 0, 500), []);
+  assert.deepEqual(press(g, true, true, 1000, 0), ["guard 1 2"]);
+  // a 2 tells the server up: nothing more while it is held
+  assert.equal(g.told, true);
+  assert.deepEqual(press(g, true, true, 1000 + FRAME, 300), []);
+  // let go: down as ever
+  assert.deepEqual(press(g, false, false, 1400, 0), ["guard 1 0"]);
+  // a record never told its key sends only 1 and 0
+  const plain = Guard.create(1);
+  assert.deepEqual(run(plain, true, 0, 0), ["guard 1 1"]);
+});
+
+test("holding_sends_2_once_and_never_again", () => {
+  const g = Guard.create(1);
+  assert.deepEqual(press(g, true, true, 0, 0), ["guard 1 2"]);
+  // an unsent line is offered again as it was, within the press's time
+  const h = Guard.create(1);
+  Guard.key(h, true, 0);
+  assert.equal(Guard.step(h, true, 0), "guard 1 2");
+  Guard.key(h, true, FRAME);
+  assert.equal(Guard.step(h, true, FRAME), "guard 1 2");
+  // F held: a lowering (a pressed attack) and up again within the press's time is a plain raise
+  assert.deepEqual(press(g, true, false, 130, 0), ["guard 1 0"]);
+  assert.deepEqual(press(g, true, true, 140, 300), ["guard 1 1"]);
+  assert.deepEqual(press(g, true, false, 2000, 0), ["guard 1 0"]);
+  assert.deepEqual(press(g, true, true, 2200, 300), ["guard 1 1"]);
+});
+
+test("the_guard_back_after_a_swing_is_a_plain_raise", () => {
+  const g = Guard.create(1);
+  // F went down long before; the guard was up, then a swing (wants false)
+  assert.deepEqual(press(g, true, true, 0, 500), ["guard 1 2"]);
+  assert.deepEqual(press(g, true, false, 1000, 600), ["guard 1 0"]);
+  // the swing done, F still down: up again, plainly
+  assert.deepEqual(press(g, true, true, 1700, 200), ["guard 1 1"]);
+  // and so with a key-down never sent (F down through the whole swing)
+  const h = Guard.create(1);
+  assert.deepEqual(press(h, true, false, 0, 800), []);
+  assert.deepEqual(press(h, true, true, 900, 100), ["guard 1 1"]);
+});
+
+test("a_press_in_a_swings_last_moments_is_a_press_when_the_guard_can_rise", () => {
+  const g = Guard.create(1);
+  Guard.struck(g); // (the swing's strike went)
+  // F pressed 100 ms before the recovery ends: the guard cannot rise yet
+  assert.deepEqual(press(g, true, false, 900, 100 - FRAME), []);
+  // it can at 1000, 100 ms after the key-down: a press
+  assert.deepEqual(press(g, true, true, 1000, 100), ["guard 1 2"]);
+  // pressed 300 ms before: too long ago when the guard rises
+  const h = Guard.create(1);
+  assert.deepEqual(press(h, true, false, 700, 300 - FRAME), []);
+  assert.deepEqual(press(h, true, true, 1000, 100), ["guard 1 1"]);
+});
+
+test("a_refused_raise_sent_again_is_a_plain_raise", () => {
+  const g1 = Guard.create(1), g2 = Guard.create(2);
+  assert.deepEqual(press(g2, true, true, 0, 0), ["guard 2 2"]);
+  assert.equal(Guard.refused([g1, g2], "guard: body 2 is recovering", 20), g2);
+  assert.deepEqual(press(g2, true, true, 20, Guard.RETRY_MS + 50), ["guard 2 1"]);
+  // refused before the press's raise was sent: the key-down is spent
+  const h = Guard.create(1);
+  Guard.key(h, true, 0);
+  Guard.refused([h], "guard: body 1 is opened", 0);
+  assert.deepEqual(press(h, true, true, 0, Guard.RETRY_MS + 50), ["guard 1 1"]);
+});
+
+test("a_rate_resend_is_a_plain_raise", () => {
+  const g = Guard.create(1);
+  assert.deepEqual(press(g, true, true, 0, 0), ["guard 1 2"]);
+  Guard.refused([g], "guard: slow down", 10);
+  assert.deepEqual(press(g, true, true, 10 + FRAME, Guard.RETRY_MS + 50), ["guard 1 1"]);
+  // a fresh key-down while the resend waits is spent by it
+  const h = Guard.create(1);
+  assert.deepEqual(press(h, false, false, 0, 0), []);
+  assert.deepEqual(run(h, true, 0, 0), ["guard 1 1"]);
+  Guard.refused([h], "guard: slow down", 10);
+  assert.deepEqual(press(h, true, true, 100, 250), ["guard 1 1"]);
+});
+
+test("a_raise_under_a_changed_weapon_is_a_plain_raise", () => {
+  const g = Guard.create(1);
+  Guard.holding(g, "7:broadsword:right:1", 0);
+  assert.deepEqual(press(g, true, true, 0, 0), ["guard 1 2"]);
+  // a swap 10 ms later: down and up again, the raise inside the press's time but plain
+  assert.equal(Guard.holding(g, "8:mace:right:1", 10), true);
+  const lines = [];
+  for (const at of [10, 60, 125, 200, 250]) {
+    Guard.key(g, true, at);
+    const line = Guard.step(g, true, at);
+    if (line) { lines.push([line, at]); Guard.sent(g); }
+  }
+  assert.deepEqual(lines, [["guard 1 0", 125], ["guard 1 1", 250]]);
+  assert.ok(250 <= Guard.PRESS_MS, "a press by time alone");
+});
+
+test("a_raise_after_the_bodys_own_strike_is_a_plain_raise", () => {
+  // B held, H (the clone's test strike): the server lowers its guard, the
+  // browser says it up again: plainly
+  const g = Guard.create(2);
+  assert.deepEqual(press(g, true, true, 0, 0), ["guard 2 2"]);
+  Guard.struck(g, 50);
+  assert.deepEqual(press(g, true, true, 50, 200), ["guard 2 1"]);
+  // B tapped again while its guard is up (no line), then H: the raise that
+  // follows comes within the press's time, but plainly
+  const h = Guard.create(2);
+  assert.deepEqual(run(h, true, 0, 0), ["guard 2 1"]);
+  assert.deepEqual(press(h, false, true, FRAME, 0), []);
+  assert.deepEqual(press(h, true, true, 20, 0), [], "already up: nothing to say");
+  Guard.struck(h, 40);
+  const lines = [];
+  for (let at = 40; at <= 240; at += FRAME) {
+    Guard.key(h, true, at);
+    const line = Guard.step(h, true, at);
+    if (line) { lines.push([line, at]); Guard.sent(h); }
+  }
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0][1] - 20 <= Guard.PRESS_MS, `${lines[0][1]}`);
+  assert.equal(lines[0][0], "guard 2 1");
+});
+
+test("a_press_that_waited_too_long_is_a_plain_raise", () => {
+  // the guard told up plainly; a lowering at 1140, after the key went down
+  // at 1000, holds the raise back GAP_MS: it would go at 1265, past PRESS_MS
+  const g = Guard.create(2);
+  assert.deepEqual(run(g, true, 0, 0), ["guard 2 1"]);
+  assert.deepEqual(press(g, false, true, 500, 0), []);
+  Guard.key(g, true, 1000);
+  assert.deepEqual(press(g, true, false, 1140, 0), ["guard 2 0"]);
+  const lines = [];
+  for (let at = 1150; at <= 1400; at += FRAME) {
+    Guard.key(g, true, at);
+    const line = Guard.step(g, true, at);
+    if (line) { lines.push([line, at]); Guard.sent(g); }
+  }
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0][1] - 1000 > Guard.PRESS_MS && lines[0][1] - 1140 >= Guard.GAP_MS, `${lines[0][1]}`);
+  assert.equal(lines[0][0], "guard 2 1");
+});
+
+test("a_press_paced_by_the_gap_is_still_a_press", () => {
+  // a lowering at 1000 (F let go), F down again at 1025: the raise waits to 1125
+  const g = Guard.create(1);
+  assert.deepEqual(press(g, true, true, 0, 0), ["guard 1 2"]);
+  assert.deepEqual(press(g, false, false, 1000, 0), ["guard 1 0"]);
+  const lines = [];
+  for (let at = 1025; at <= 1300; at += FRAME) {
+    Guard.key(g, true, at);
+    const line = Guard.step(g, true, at);
+    if (line) { lines.push([line, at]); Guard.sent(g); }
+  }
+  assert.equal(lines.length, 1);
+  near(lines[0][1] - 1025, 100, "held back 100 ms", FRAME);
+  assert.equal(lines[0][0], "guard 1 2");
+});
+
+test("a_tap_of_b_is_a_press_for_the_clone", () => {
+  const g = Guard.create(2), lines = [];
+  for (let at = 0; at <= 1000; at += FRAME) {
+    const down = at >= 100 && at < 100 + FRAME; // one frame
+    Guard.key(g, down, at);
+    const held = Guard.testKey(g, down, at);
+    const line = Guard.step(g, Guard.wants(g, { ...ok, held }, at), at);
+    if (line) { lines.push([line, at]); Guard.sent(g); }
+  }
+  assert.deepEqual(lines.map((l) => l[0]), ["guard 2 2", "guard 2 0"]);
+  near(lines[1][1] - lines[0][1], Guard.TAP_MS, "held 400 ms", FRAME);
+});
+
+test("a_parried_fighter_is_knocked_back_along_the_way", () => {
+  const g = Guard.create(1), backMs = 400;
+  assert.deepEqual(press(g, true, true, 0, 0), ["guard 1 2"]);
+  Guard.parried(g, { backMm: 700, openMs: 900 }, [0.6, 0.5, 0.8], 1000, [1, 0, 0], backMs);
+  let x = 0, z = 0, prev = 900, after = 0;
+  for (let t = 900; t <= 1600; t += FRAME) {
+    const step = Guard.pushStep(g, prev, t, 250); // (the give's 250: the push keeps its own time)
+    assert.equal(step.length, 2, "nothing vertical");
+    if (t < 1000) assert.deepEqual(step, [0, 0], "nothing before the meeting");
+    if (prev >= 1000 + backMs) after += Math.abs(step[0]) + Math.abs(step[1]);
+    x += step[0]; z += step[1]; prev = t;
+  }
+  near(Math.hypot(x, z), 0.7, "the whole knock-back", 0.001);
+  near(x / z, 0.6 / 0.8, "along the way on the floor");
+  assert.equal(after, 0, "none after its time");
+  // half of it is not done at the give's 250 ms
+  const h = Guard.create(1);
+  Guard.parried(h, { backMm: 700, openMs: 900 }, [1, 0, 0], 0, [0, 0, 1], backMs);
+  const part = Guard.pushStep(h, 0, 250, 250)[0];
+  assert.ok(part > 0.35 && part < 0.69, `${part}`);
+});
+
+test("a_parried_fighter_is_opened_for_its_time", () => {
+  assert.equal(Guard.PARRIED_M, 0.8);
+  const g = Guard.create(1);
+  assert.deepEqual(press(g, true, true, 0, 300), ["guard 1 2"]);
+  const wide = Guard.wide([0, 0, -1], "right");
+  // heard at 960 for a meeting at 1000
+  Guard.parried(g, { backMm: 700, openMs: 900 }, [0, 0, 1], 1000, wide, 400);
+  assert.equal(Guard.opened(g, 960), true);
+  assert.equal(Guard.opened(g, 1899), true);
+  assert.equal(Guard.opened(g, 1900), false);
+  // cannot guard: its guard down without a line, and no raise until it ends
+  assert.equal(Guard.wants(g, ok, 1200), false);
+  assert.deepEqual(press(g, true, Guard.wants(g, ok, 960), 960, 900), []);
+  assert.equal(Guard.weight(g, 1000 + 130, 120), 0, "drawn down");
+  // moves slowly (an attack refused is main.js's, by `opened`)
+  assert.deepEqual(Guard.moveInput({ fwd: 1, jump: true, boost: "KeyW", walk: false }, { guarding: false, opened: Guard.opened(g, 1200) }, 0.8),
+    { fwd: 1, jump: false, boost: null, walk: true, down: true, cap: 0.8 });
+  // the weapon arm thrown wide, held, easing out
+  assert.equal(Guard.openGive(g, 990), null);
+  const full = Guard.openGive(g, 1000);
+  for (let k = 0; k < 3; k++) near(full.dir[k], wide[k], `along wide [${k}]`, 1e-12);
+  assert.equal(full.amount, 1);
+  assert.equal(full.metres, Guard.PARRIED_M);
+  assert.equal(Guard.openGive(g, 1700).amount, 1);
+  const easing = Guard.openGive(g, 1825).amount;
+  assert.ok(easing > 0 && easing < 1, `${easing}`);
+  assert.equal(Guard.openGive(g, 1900), null);
+  // then free: F still down guards again, plainly (the key-down was spent)
+  assert.deepEqual(press(g, true, Guard.wants(g, ok, 1900), 1900, 0), ["guard 1 1"]);
+  // a knocked-open arm says its own reach
+  const k = Guard.create(2);
+  Guard.hit(k, { pushMm: 20, openMs: 500 }, [0, 0, 1], 0);
+  assert.equal(Guard.openGive(k, 0).metres, Guard.OPEN_M);
+});
+
+test("a_parry_after_a_knocked_open_keeps_the_later_end", () => {
+  const g = Guard.create(1);
+  Guard.hit(g, { pushMm: 20, openMs: 1050 }, [0, 0, 1], 0);
+  Guard.parried(g, { backMm: 700, openMs: 600 }, [1, 0, 0], 100, [1, 0, 0], 400);
+  assert.equal(Guard.opened(g, 1049), true);
+  assert.equal(Guard.opened(g, 1050), false);
+  // a longer opening runs to its own end
+  const h = Guard.create(1);
+  Guard.hit(h, { pushMm: 20, openMs: 300 }, [0, 0, 1], 0);
+  Guard.parried(h, { backMm: 700, openMs: 1200 }, [1, 0, 0], 100, [1, 0, 0], 400);
+  assert.equal(Guard.opened(h, 1299), true);
+  assert.equal(Guard.opened(h, 1300), false);
+  assert.equal(Guard.openGive(h, 200).metres, Guard.PARRIED_M);
+});
+
+test("wide_is_to_the_weapon_hands_side", () => {
+  // forward [−sin yaw, 0, −cos yaw]; the body's right [cos yaw, 0, −sin yaw]
+  for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+    const f = [-Math.sin(yaw), 0, -Math.cos(yaw)], right = [Math.cos(yaw), 0, -Math.sin(yaw)];
+    for (const [hand, side] of [["right", right], ["left", right.map((x) => -x)]]) {
+      const w = Guard.wide(f, hand), n = Math.hypot(1, 0.4);
+      near(Math.hypot(...w), 1, `${hand} ${yaw}: unit`);
+      assert.equal(w[1], 0, "level");
+      for (const k of [0, 2]) near(w[k], (side[k] - 0.4 * f[k]) / n, `${hand} ${yaw} [${k}]`);
+      assert.ok(w[0] * side[0] + w[2] * side[2] > 0.9, "mostly out to the side");
+      assert.ok(w[0] * f[0] + w[2] * f[2] < 0, "a little back");
+    }
+  }
+});
+
+test("a_guard_push_still_takes_the_gives_time", () => {
+  const g = Guard.create(1);
+  Guard.hit(g, { pushMm: 100, openMs: 0 }, [1, 0, 0], 0);
+  near(Guard.pushStep(g, 0, 125, 250)[0], 0.1 * (1 - 0.25), "half the give's time: three quarters");
+  assert.deepEqual(Guard.pushStep(g, 250, 300, 250), [0, 0]);
+});
+
+test("reset_forgets_a_parry_and_the_key", () => {
+  const g = Guard.create(1);
+  Guard.key(g, true, 0);
+  Guard.parried(g, { backMm: 700, openMs: 900 }, [1, 0, 0], 100, [1, 0, 0], 400);
+  Guard.reset(g);
+  // everything forgotten but whether F is down now (so F held through R or
+  // a new connection is no fresh press)
+  assert.equal(g.keyDown, true);
+  assert.deepEqual({ ...g, keyDown: false }, Guard.create(1));
+  assert.equal(Guard.opened(g, 200), false);
+  assert.deepEqual(Guard.pushStep(g, 100, 200, 250), [0, 0]);
+  assert.deepEqual(press(g, true, true, 200, 0), ["guard 1 1"]);
+  // let go and pressed again: a press
+  assert.deepEqual(press(g, false, false, 400, 0), ["guard 1 0"]);
+  assert.deepEqual(press(g, true, true, 600, 0), ["guard 1 2"]);
+});

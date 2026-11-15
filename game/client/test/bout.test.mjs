@@ -1540,3 +1540,60 @@ test("a_blade_that_meets_only_the_guard_sends_a_strike", () => {
   console.log(`# only the guard is met at ${found.join(", ")} m`);
   assert.ok(found.length >= 3, `only the guard is met at ${found.join(", ")} m`);
 });
+
+// --- the parry (3B-3 Task 2) ---
+
+const parryMsg = (atPm = 400) => ({ ...clashMsg("S", atPm), dir: [-835, -533, -136], guard: { pushMm: 0, openMs: 0 }, parry: { backMm: 700, openMs: 960 } });
+
+test("a_parry_knocks_the_attacker_back_from_the_parrier", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  fc.swing = null; // (the parrying weapon is guarding, not swinging)
+  fp.cut.spanMs = 150;
+  fp.position = [0, 0, -1.2];
+  fc.position = [0.3, 0, 0];
+  const out = Bout.clashed(fighters, parryMsg(), now, Bout.tag(fp));
+  // the attacker, pushed along the floor from the parrier to it, timed from
+  // the meeting (sent at 950, 400‰ of its 150 ms span), as the guard's
+  assert.deepEqual(out.parry, { id: PLAYER, backMm: 700, openMs: 960, away: unitAway(fc.position, fp.position), at: 950 + 60 });
+  assert.equal(out.parry.at, out.guard.at);
+  // the guard tail is kept, with nothing in it
+  assert.equal(out.guard.id, CLONE);
+  assert.equal(out.guard.pushMm, 0);
+  assert.equal(out.guard.openMs, 0);
+  // on one spot (or no place known): the blow's travel reversed, on the floor
+  const h = Math.hypot(-835, -136);
+  for (const [a, b] of [[[1, 0, 1], [1, 0, 1]], [null, null]]) {
+    fp.position = a;
+    fc.position = b;
+    const away = Bout.clashed(fighters, parryMsg(), now, Bout.tag(fp)).parry.away;
+    assert.ok(Math.abs(away[0] - 835 / h) < 1e-9 && away[1] === 0 && Math.abs(away[2] - 136 / h) < 1e-9, `${away}`);
+  }
+});
+
+test("a_parry_halts_the_attacker_and_gives_the_defender_nothing", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters, msg = parryMsg(500);
+  fc.swing = null;
+  const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
+  assert.deepEqual(out.halts, [PLAYER]);
+  assert.deepEqual(out.pauses, [PLAYER]);
+  assert.deepEqual(out.gives, [], "the parrying weapon does not give");
+  Bout.showClash(fighters, msg, now, 60, Bout.tag(fp));
+  assert.equal(fp.swing.stoppedAt, Cut.stopAt(0, 500, 0.25, 1));
+  assert.deepEqual(fp.swing.pause, { from: now, until: now + 60 });
+  assert.equal(fc.give, null);
+  assert.equal(fp.give, null);
+  assert.equal(Bout.weaponState(fp, now), "C");
+});
+
+test("a_clash_without_a_parry_answers_as_before", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  fc.swing = null;
+  fp.cut.spanMs = 150;
+  for (const msg of [clashMsg("S", 400), { ...clashMsg("S", 400), guard: { pushMm: 21, openMs: 500 } }, clashMsg("T"), clashMsg("B")]) {
+    const out = Bout.clashed(fighters, msg, now, Bout.tag(fp));
+    assert.equal(out.parry, null);
+    assert.deepEqual(Object.keys(out), ["halts", "pauses", "gives", "at", "guard", "parry"]);
+  }
+  const out = Bout.clashed(fighters, clashMsg("S", 400), now, Bout.tag(fp));
+  assert.deepEqual(out.gives.map((g) => g.id), [CLONE], "an S still gives the defender a little");
+});

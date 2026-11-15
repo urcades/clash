@@ -261,3 +261,41 @@ test("decodes_death", () => {
   assert.deepEqual(Net.decode("death\n"), { type: "death", deaths: new Map() });
   assert.deepEqual(Net.decode("death\nx y\n1 2 a b c d e").deaths.size, 0, "bad lines skipped");
 });
+
+// --- the parry (3B-3 Task 2) ---
+// The grammar: `clash\n<a> <d> <T|S|B> <at_pm> <left_pm> <dx> <dy> <dz>`
+// (8 words), then optionally ` g <push_mm> <open_ms>` (11), then optionally
+// ` p <back_mm> <open_ms>` (14: only after the guard tail). Tail figures are
+// integers, none negative.
+
+test("decodes_a_clash_with_a_parry", () => {
+  assert.deepEqual(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 p 700 960"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 412, leftPm: 0, dir: [-600, -200, 780],
+    guard: { pushMm: 0, openMs: 0 }, parry: { backMm: 700, openMs: 960 },
+  });
+  assert.deepEqual(Net.decode("clash\n2 1 S 0 0 0 0 1000 g 0 0 p 0 600").parry, { backMm: 0, openMs: 600 });
+});
+
+test("a_parry_tail_needs_the_guard_tail", () => {
+  for (const bad of [
+    "clash\n1 2 S 412 0 0 0 1000 p 700 960", // a p tail alone (11 words)
+    "clash\n1 2 S 412 0 0 0 1000 x 0 0 p 700 960", // 14 words without g
+    "clash\n1 2 S 412 0 0 0 1000 g 0 0 q 700 960", // not p
+    "clash\n1 2 S 412 0 0 0 1000 g 0 0 p 700", // 13
+    "clash\n1 2 S 412 0 0 0 1000 g 0 0 p 700 960 1", // 15
+    "clash\n1 2 S 412 0 0 0 1000 g 0 0 p -700 960", // negative
+    "clash\n1 2 S 412 0 0 0 1000 g 0 0 p 700 -1",
+    "clash\n1 2 S 412 0 0 0 1000 g 0 0 p 7.5 960", // not an integer
+    "clash\n1 2 S 412 0 0 0 1000 g -1 0 p 700 960", // a bad guard tail
+    "clash\n1 2 X 412 0 0 0 1000 g 0 0 p 700 960", // a bad outcome
+    "clash\n1 2 S 412 0 0 0 1000 p 700 960 g 0 0", // the tails swapped
+  ]) assert.equal(Net.decode(bad), null, bad);
+});
+
+test("a_clash_without_a_parry_decodes_as_before", () => {
+  const plain = Net.decode("clash\n1 2 T 400 890 0 0 1000");
+  assert.deepEqual(plain, { type: "clash", attacker: 1, defender: 2, outcome: "T", atPm: 400, leftPm: 890, dir: [0, 0, 1000] });
+  const guarded = Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 500");
+  assert.deepEqual(guarded, { type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 500 } });
+  for (const msg of [plain, guarded]) assert.equal(Object.hasOwn(msg, "parry"), false);
+});

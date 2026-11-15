@@ -1,19 +1,23 @@
 // The guard in play: a body's guard raised and lowered (the player holds
-// F; the clone, while B is down: its test guard), the `guard <body> <0|1>`
-// line that tells the server, how far it has risen (drawn by Attack.guard),
-// where the look puts it, the push a stopped blow gives, and the knocked-
-// open state a `clash` frame's tail starts. Pure functions over a small
-// record per body; main.js sends, draws and moves.
+// F; the clone, while B is down: its test guard), the `guard <body> <0|1|2>`
+// line that tells the server (2: raised by a fresh press, stage 3B-3), how
+// far it has risen (drawn by Attack.guard), where the look puts it, the push
+// a stopped blow gives, the knocked-open state a `clash` frame's guard tail
+// starts and the parried state its parry tail starts. Pure functions over a
+// small record per body; main.js sends, draws and moves.
 //
 //   Guard.create(body) → g;  Guard.reset(g) → g (everything forgotten)
 //   Guard.aim({ over, pitch, lookYaw, hover, feet }) → { level, side }
 //   Guard.wants(g, { held, swinging, pressed, locked, crumpled }, now) → boolean
 //   Guard.holding(g, key, now) → whether the weapon held changed (re-lowered)
-//   Guard.step(g, wants, now) → "guard <body> 1|0" | null;  Guard.sent(g)
+//   Guard.key(g, down, now) → down (the guard's key this frame: F; B)
+//   Guard.step(g, wants, now) → "guard <body> 2|1|0" | null;  Guard.sent(g)
 //   Guard.weight(g, now, raiseMs) → 0..1
 //   Guard.hit(g, { pushMm, openMs }, dir, now)
+//   Guard.parried(g, { backMm, openMs }, away, now, wide, backMs)
+//   Guard.wide(forward, hand) → unit [x, 0, z]
 //   Guard.pushStep(g, prev, now, ms) → [dx, dz] (m)
-//   Guard.opened(g, now) → boolean;  Guard.openGive(g, now) → { dir, amount } | null
+//   Guard.opened(g, now) → boolean;  Guard.openGive(g, now) → { dir, amount, metres } | null
 //   Guard.moveInput(sample, { guarding, opened }, slow) → sample
 //   Guard.testKey(g, down, now) → boolean
 //   Guard.refused(guards, message, now?) → the record put down, or null
@@ -37,6 +41,14 @@ window.Guard = (() => {
   // the knocked-open arm: thrown OPEN_M m along the blow (Attack.give),
   // easing out over the last OPEN_EASE_MS
   const OPEN_M = 0.6, OPEN_EASE_MS = 150;
+  // a parried arm is thrown PARRIED_M m wide (call 9)
+  const PARRIED_M = 0.8;
+  // a raise is a press (`guard <body> 2`) when it is the first raise sent
+  // for the latest key-down and goes no more than PRESS_MS after it (the
+  // line pacing, GAP_MS, may hold it back; never past this)
+  const PRESS_MS = 250;
+  // Guard.wide: out to the weapon hand's side, WIDE_BACK of forward back
+  const WIDE_BACK = 0.4;
 
   // A body's guard record. `up` the browser's wish (what is drawn), its
   // rise kept as the linear u0 at t0 moving at 1/raiseMs; `told` what the
@@ -45,13 +57,21 @@ window.Guard = (() => {
   // the last line went; `relower` the weapon changed under a raised guard
   // (told down before up again); `holdUntil` a refusal's hold; `holding`
   // the weapon key last seen; `push` { x, z (m), at }; `openAt`,
-  // `openUntil`, `openDir`; `testAt`, `testDown` (B).
+  // `openUntil`, `openDir`, `openM` (the arm's reach: OPEN_M knocked open,
+  // PARRIED_M parried); `testAt`, `testDown` (B); the guard's key (Guard.key):
+  // `keyDown` as last seen, `keyAt` when it last went down, `keyUp` when it
+  // was last let go, `spent` the latest key-down has had its raise (or lost
+  // it), `offerPress` the line offered is a press. `push.ms`, when given,
+  // is the push's own time (a parry's knock-back).
   const create = (body) => ({
     body, up: false, u0: 0, t0: 0, raiseMs: RAISE_MS, now: 0,
     told: false, offer: null, offerAt: 0, lastAt: -Infinity, relower: false, holdUntil: -Infinity, holding: undefined, again: -Infinity,
-    push: null, openAt: -Infinity, openUntil: -Infinity, openDir: null, testAt: -Infinity, testDown: false,
+    push: null, openAt: -Infinity, openUntil: -Infinity, openDir: null, openM: OPEN_M, testAt: -Infinity, testDown: false,
+    keyDown: false, keyAt: -Infinity, keyUp: -Infinity, spent: true, offerPress: false,
   });
-  const reset = (g) => Object.assign(g, create(g.body));
+  // Everything forgotten but whether the key is down now: F held through R
+  // or a new connection is not a fresh press.
+  const reset = (g) => { const down = g.keyDown; return Object.assign(g, create(g.body), { keyDown: down }); };
 
   const clamp1 = (x) => (x < -1 ? -1 : x > 1 ? 1 : x);
   const unit = (v) => { const n = Math.hypot(v[0], v[1], v[2]); return n > 0 ? v.map((x) => x / n) : null; };
@@ -99,15 +119,31 @@ window.Guard = (() => {
     if (g.holding === undefined) { g.holding = key; return false; }
     if (key === g.holding) return false;
     g.holding = key;
-    if (g.told || g.offer) g.relower = true;
+    if (g.told || g.offer) { g.relower = true; spend(g); }
     g.u0 = 0;
     g.t0 = now;
     return true;
   }
 
+  // The guard's key (F for the player, B for the clone) `down` at `now`,
+  // told every frame before Guard.wants: a key-down starts a press (its
+  // first raise, within PRESS_MS, is `guard <body> 2`). Returns `down`.
+  function key(g, down, now) {
+    const d = !!down;
+    if (d && !g.keyDown) { g.keyAt = now; g.spent = false; }
+    if (!d && g.keyDown) g.keyUp = now;
+    g.keyDown = d;
+    return d;
+  }
+  // The latest key-down can no longer be a press.
+  const spend = (g) => { g.spent = true; };
+
   // This frame's wish `wants` at `now`: the drawn guard turns toward it,
   // and the line the server needs, if any (offered again each frame until
-  // `sent`; at most one per GAP_MS).
+  // `sent`; at most one per GAP_MS). A raise is `2` when it is a press:
+  // the latest key-down's first, within PRESS_MS of it, and none of the
+  // raises the game makes by itself (a rate resend, a re-raise after a
+  // weapon change, a refusal or the body's own strike: those spend it).
   function step(g, wants, now) {
     g.now = now;
     turn(g, !!wants && now >= g.holdUntil, now);
@@ -116,18 +152,22 @@ window.Guard = (() => {
     // (`again`: its last line may have been refused for the rate: what the
     // server holds is not known, so the wish is said again from then)
     const unsure = g.again > -Infinity;
+    if (unsure) spend(g);
     if (unsure && now < g.again) { g.offer = null; return null; }
     if (want === g.told && !unsure) { g.offer = null; return null; }
     if (now - g.lastAt < GAP_MS) { g.offer = null; return null; }
     g.offer = want;
     g.offerAt = now;
-    return `guard ${g.body} ${want ? 1 : 0}`;
+    g.offerPress = want && !g.spent && now - g.keyAt <= PRESS_MS;
+    return `guard ${g.body} ${want ? (g.offerPress ? 2 : 1) : 0}`;
   }
   function sent(g) {
     if (g.offer === null) return;
     g.told = g.offer;
     g.lastAt = g.offerAt;
+    if (g.offer) spend(g);
     g.offer = null;
+    g.offerPress = false;
     g.again = -Infinity;
     if (!g.told) g.relower = false;
   }
@@ -146,18 +186,55 @@ window.Guard = (() => {
       g.openAt = now;
       g.openUntil = now + Number(openMs);
       g.openDir = unit(openDir);
-      turn(g, false, now);
-      g.told = false;
-      g.offer = null;
-      g.relower = false;
+      g.openM = OPEN_M;
+      putDown(g, now);
     }
   }
+  // The guard down without a line (the server holds it down) and the
+  // latest key-down spent.
+  function putDown(g, now) {
+    turn(g, false, now);
+    g.told = false;
+    g.offer = null;
+    g.relower = false;
+    spend(g);
+  }
 
-  // The push's share between `prev` and `now` (the whole of it over `ms`,
-  // quick at first), metres [dx, dz].
+  // The fighter of `g` was parried at `now` (the meeting; the frame may
+  // come a little before it): knocked back `backMm` along the horizontal of
+  // `away` (Bout.clashed's parry.away: from the parrier to it) over its own
+  // `backMs` (parry.back_ms), and opened until `now + openMs` (or a later
+  // end it already had), its weapon arm thrown along `wide` (Guard.wide)
+  // PARRIED_M m; its guard down without a line, its key-down spent.
+  function parried(g, { backMm, openMs }, away, now, wide, backMs) {
+    const h = away ? Math.hypot(away[0], away[2]) : 0, m = (Number(backMm) || 0) / 1000;
+    g.push = h > 0 && m > 0 ? { x: (away[0] / h) * m, z: (away[2] / h) * m, at: now, ms: Math.max(0, Number(backMs) || 0) } : null;
+    if (Number(openMs) > 0) {
+      if (!(g.openUntil > now)) g.openAt = now; // (still open: its arm stays out from then)
+      g.openUntil = Math.max(g.openUntil, now + Number(openMs));
+      g.openDir = wide ? unit(wide) : null;
+      g.openM = PARRIED_M;
+    }
+    putDown(g, now);
+  }
+
+  // Out to the weapon `hand`'s side ("left", else right) of a body facing
+  // `forward` (horizontal) and a little back, level, unit.
+  function wide(forward, hand) {
+    const fl = Math.hypot(forward[0], forward[2]);
+    if (!(fl > 0)) return null;
+    const fx = forward[0] / fl, fz = forward[2] / fl;
+    // the body's right is [−fz, 0, fx] (facing −z, right is +x)
+    const s = hand === "left" ? -1 : 1, x = -fz * s - WIDE_BACK * fx, z = fx * s - WIDE_BACK * fz, n = Math.hypot(x, z);
+    return [x / n, 0, z / n];
+  }
+
+  // The push's share between `prev` and `now` (the whole of it over its own
+  // time when it has one, else `ms`; quick at first), metres [dx, dz].
   function pushStep(g, prev, now, ms) {
     const p = g.push;
     if (!p) return [0, 0];
+    if (Number.isFinite(p.ms)) ms = p.ms;
     const f = (t) => {
       if (!(ms > 0)) return t >= p.at ? 1 : 0;
       const e = (t - p.at) / ms;
@@ -169,14 +246,15 @@ window.Guard = (() => {
     return [p.x * k, p.z * k];
   }
 
-  // The knocked-open weapon arm at `now`: thrown along the blow from the
-  // meeting, held, easing out over the last OPEN_EASE_MS; null otherwise.
+  // The opened weapon arm at `now`: thrown along the blow (knocked open)
+  // or wide (parried) from the meeting, `metres` out (OPEN_M, PARRIED_M),
+  // held, easing out over the last OPEN_EASE_MS; null otherwise.
   function openGive(g, now) {
     if (!g.openDir || now < g.openAt || now >= g.openUntil) return null;
     const left = g.openUntil - now;
-    if (left >= OPEN_EASE_MS) return { dir: g.openDir, amount: 1 };
+    if (left >= OPEN_EASE_MS) return { dir: g.openDir, amount: 1, metres: g.openM };
     const e = left / OPEN_EASE_MS;
-    return { dir: g.openDir, amount: e * e * (3 - 2 * e) };
+    return { dir: g.openDir, amount: e * e * (3 - 2 * e), metres: g.openM };
   }
 
   // Guarding, the body walks (no run, no dash); knocked open it also
@@ -211,18 +289,16 @@ window.Guard = (() => {
     const g = m && guards.find((x) => x && x.body === Number(m[1]));
     if (!g) return null;
     const t = Number.isFinite(now) ? now : g.now;
-    turn(g, false, t);
-    g.told = false;
-    g.offer = null;
-    g.relower = false;
+    putDown(g, t);
     g.holdUntil = t + RETRY_MS;
     return g;
   }
 
   // Its body's strike was sent: the server lowers an attacker's guard on an
   // accepted strike, so a guard the browser holds up is told up again (the
-  // drawn guard is left as it is).
+  // drawn guard is left as it is); that raise is not a press.
   function struck(g) {
+    spend(g);
     if (!g.told) return;
     g.told = false;
     g.offer = null;
@@ -245,7 +321,7 @@ window.Guard = (() => {
   }
 
   return {
-    LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS,
-    create, reset, aim, wants, holding, step, sent, weight, hit, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
+    LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS, PARRIED_M, PRESS_MS,
+    create, reset, aim, wants, key, holding, step, sent, weight, hit, parried, wide, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
   };
 })();

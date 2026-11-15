@@ -87,14 +87,25 @@ window.Net = (() => {
       // the momentum it kept (thousandths), its travel there (× 1000); a
       // guarding weapon adds ` g <push_mm> <open_ms>` (stage 3B-2: how far
       // the blocker is pushed, how long it is knocked open from the
-      // meeting, 0: not), decoded as `guard` (no key without it)
+      // meeting, 0: not), decoded as `guard` (no key without it); a parry
+      // (stage 3B-3) adds after it ` p <back_mm> <open_ms>` (how far the
+      // attacker is knocked back, how long it is opened from the meeting),
+      // decoded as `parry` (no key without it). So: 8, 11 or 14 words; a
+      // `p` tail only after a `g` tail; tail figures whole, none negative.
       const w = rest.trim().split(/\s+/);
-      const tail = w.length === 11 && w[8] === "g" ? ints(w.slice(9).join(" ")) : null;
-      if (w.length === 11 && !(tail && tail.length === 2 && tail[0] >= 0 && tail[1] >= 0)) return null;
-      const n = (w.length === 8 || tail) && /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3, 8)].join(" ")) : null;
+      if (w.length !== 8 && w.length !== 11 && w.length !== 14) return null;
+      const pair = (at, mark) => {
+        if (w[at] !== mark) return null;
+        const t = ints(w.slice(at + 1, at + 3).join(" "));
+        return t && t.length === 2 && t[0] >= 0 && t[1] >= 0 ? t : null;
+      };
+      const tail = w.length >= 11 ? pair(8, "g") : null, parry = w.length === 14 ? pair(11, "p") : null;
+      if ((w.length >= 11 && !tail) || (w.length === 14 && !parry)) return null;
+      const n = /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3, 8)].join(" ")) : null;
       if (!n) return null;
       const clash = { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
       if (tail) clash.guard = { pushMm: tail[0], openMs: tail[1] };
+      if (parry) clash.parry = { backMm: parry[0], openMs: parry[1] };
       return clash;
     }
     if (kind === "caps") {
