@@ -2585,8 +2585,9 @@
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
     // T (one press): the clone's test dash, asked as a backward dash (the
-    // boost a double tap of S would ask) through the player's own refusals (crouched, guarding, opened, off its feet or
-    // locked, gasping: none; tired, slower: Wind.moveInput's boostScale);
+    // boost a double tap of S would ask) through the player's own refusals
+    // (crouched, guarding, opened, off its feet or locked, gasping: none;
+    // tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
     const cloneDashAsk = Wind.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),

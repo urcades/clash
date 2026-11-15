@@ -19652,7 +19652,7 @@ mod apply_tests {
         let db = wind_attack_arena(&req);
         let s = apply_winded(&db, &req, &winds, T0, roll)
             .unwrap_or_else(|e| panic!("{case} {wind}: {e}"));
-        let lungs = db.read(|r| crate::session::lungs_pm(&r, CLONE)).unwrap();
+        let lungs = db.read(|r| crate::session::lungs_pm(r, CLONE)).unwrap();
         (s, lungs)
     }
 
@@ -19663,8 +19663,8 @@ mod apply_tests {
         let (gain, floor) = db
             .read(|r| -> fold3::Result<(i64, i64)> {
                 Ok((
-                    tuning::value_in(&r, "wind.lung_gain")?,
-                    tuning::value_in(&r, "wind.lungs_floor_pm")?,
+                    tuning::value_in(r, "wind.lung_gain")?,
+                    tuning::value_in(r, "wind.lungs_floor_pm")?,
                 ))
             })
             .unwrap();
