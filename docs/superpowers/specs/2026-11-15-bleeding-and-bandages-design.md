@@ -294,7 +294,9 @@ Consequences of the pick
 - Views cannot read the clock, so the stage is **stored** (written by
   `settle`) and the capabilities read it: dead by blood must switch off
   alive, conscious, both grasps and both stands (six, as the organ
-  conditions do today), passed out all but alive. Both bodies need the
+  conditions do today); passed out switches off conscious only, and the
+  body lets go because it is not conscious, as a body with half a brain
+  does today. Both bodies need the
   blood row from spawn and reset, or every capability reads false. Woozy
   is a stored stage the strike and the guard read.
 - A body can now pass out or die outside a strike. Letting go of what is
@@ -441,3 +443,17 @@ file:line). Its corrections are folded in above. The calls made on it
   of `bleed.woozy_blow_pm` and `bleed.woozy_guard_pm`; if bleeding is built
   first, 3C absorbs those two knobs. Either way a fine, rested body strikes
   exactly as today.
+
+Refined while planning build 1 (`docs/superpowers/plans/2026-11-15-bleeding-1-blood-and-stages.md`,
+its "Calls made while planning") **(call)**:
+
+- A cut face is a grave wound only when what came off holds bone (a limb or
+  part of one). A sliced-off chip of flesh is a graze or a seep by its size;
+  section 3's table read literally would make every chip a one-minute wound.
+  Whether a lost finger (skin only, no bone in this body) should be a
+  one-minute wound is left for the owner's eye after build 1.
+- Settle runs in the strike and the pulse. Swap, grip and guard read the
+  stage as last settled, at most one pulse old.
+- Build 1 has no refill; blood returning arrives with the bandages.
+- Test aid keys in build 1: `N` sets the player's blood near each line, `M`
+  the clone's.
