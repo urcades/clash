@@ -283,9 +283,9 @@ mod tests {
             ("guard.length_pm", 550, 0, 10000),
             ("guard.glance_pm", 500, 0, 1000),
             ("guard.hold_pm", 1200, 100, 20000),
-            // thousandths of momentum a second: 150 a second
+            // thousandths of momentum a second: 100 a second
             ("guard.drain_per_s", 100000, 0, 10000000),
-            // 500 ms
+            // 1050 ms
             ("guard.open_ms", 1050000, 0, 5000000),
             // mm, as clash.give_mm
             ("guard.push_mm", 170, 0, 1000),

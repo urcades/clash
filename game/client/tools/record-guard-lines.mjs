@@ -157,8 +157,13 @@ export function recordGloves() {
   return all;
 }
 
+// The file's text: one entry a line, so the server's tests read it by its
+// key (test/guard-lines.test.mjs checks the committed files against it).
+export function format(all) {
+  const keys = Object.keys(all);
+  return "{\n" + keys.map((k, i) => ` ${JSON.stringify(k)}: ${JSON.stringify(all[k])}${i < keys.length - 1 ? "," : ""}`).join("\n") + "\n}\n";
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const all = process.argv.includes("--gloves") ? recordGloves() : record(), keys = Object.keys(all);
-  // one entry a line, so the server's tests read it by its key
-  process.stdout.write("{\n" + keys.map((k, i) => ` ${JSON.stringify(k)}: ${JSON.stringify(all[k])}${i < keys.length - 1 ? "," : ""}`).join("\n") + "\n}\n");
+  process.stdout.write(format(process.argv.includes("--gloves") ? recordGloves() : record()));
 }

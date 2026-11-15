@@ -1345,7 +1345,7 @@ fn light_into_the_sword() -> String {
 /// The clone raises its guard (`guard 2 1`, answered by nothing) and,
 /// once it is up, the player's light into its sword is stopped there: the
 /// `clash` frame carries the guard's tail, ` g <push_mm> 0` (the light's
-/// 88 taken against the sword's 995: about 22 mm of push, not knocked
+/// 88 taken against the sword's 1070: about 14 mm of push, not knocked
 /// open).
 #[test]
 fn a_blow_on_a_raised_guard_reports_the_push() {

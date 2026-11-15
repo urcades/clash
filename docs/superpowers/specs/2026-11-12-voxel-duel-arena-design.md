@@ -1119,7 +1119,8 @@ None of these is settled. Each waits for the owner.
     - for 1.05 s (`guard.open_ms`) the body's guard lines and its strikes are refused (`guard: body N is opened`, and `strike: opened`, which is quiet in the browser);
     - its weapon counts as carried;
     - in the browser its weapon arm is thrown along the blow, and it cannot attack or guard and moves at the crouch's pace.
-  - Each stopped or met blow pushes the blocker along the blow's horizontal travel by up to 170 mm (`guard.push_mm`) × what the guard took ÷ its weight. The push stays inside the walls.
+  - Each stopped or met blow pushes the blocker back, along the floor straight away from the attacker, by up to 170 mm (`guard.push_mm`) × what the guard took ÷ its weight. The push stays inside the walls.
+  - Until the final review the push followed the blow's travel (the plan's call 9). The clone's slash runs across the blocker, so 20 blocked blows moved the reviewer 0.72 m sideways and 0.04 m back. The owner's words were "I'd expect to be pushed back slightly", so the direction now runs from the attacker to the blocker. The knocked-open arm is still thrown along the blow.
   - A guarding body gets no clash record: it was not swinging, so its guard stays up.
 - **Bare hands.** `F` raises the forearms. The server places no solid for them, so they are flesh: no clash, push, load or opening. Gloves are solids and do all four.
 - **The guard is lowered and told** on a strike of your own, on death, on unconsciousness, when a hand is lost or dropped, and on a swap or grip change (lowered and raised again with the new weapon).
@@ -1133,9 +1134,12 @@ None of these is settled. Each waits for the owner.
   - A body in an injury posture (kneeling, sitting, lying, crumpled) ignores the crouch.
   - Nothing about the crouch is stored or sent.
 - **The clone crouches** only to strike a downed player:
-  - it stands closer over one (0.8 of its usual distance);
+  - it stands closer over one: 0.8 of its usual distance from the body's middle, but never so close that its body comes within 0.25 m (`Mortal.HEAD_MARGIN` 0.15 + 0.1) of the downed head's push radius (see the next point);
   - it aims half way up the downed body;
   - it never crouches against a standing player and never guards by its own mind.
+- **A downed head is kept clear of the clone** (from 3A, `main.js`): while the player is off its feet, its body is eased back along its facing until its head is 0.15 m beyond the clone's body (`Mortal.HEAD_MARGIN`, now shared with the clone's mind).
+  - Until the final review the closer stand-off put the clone over the head. The push moved the body, the clone followed, and a lying player facing the clone was pushed across the arena into the wall. In the reviewer's play that was 10.75 m in 15 s with no key held, the legs ending through the wall and the first-person eye inside the clone; on the stage's base the same body moved 0.00 m.
+  - Fixed and tested: the goal clears the head for every downed posture, facing and weapon. The mind and the push driven together for 6 s leave the body where it lies; without the fix it moved up to 7.15 m.
 - **The low-aim dip is gone.** A low aim used to lower the whole body, by up to 0.3 m, and lean the waist in. Now only the arm aims. The lowest reach standing / crouched: slash 0.91 / 0.61 m, spear 0.92 / 0.62 m, dagger 0.82 / 0.52 m. With the dip, the lowest standing reach was 0.39 / 0.57 / 0.47 m.
 
 ### Stored data and wire
@@ -1173,6 +1177,15 @@ None of these is settled. Each waits for the owner.
 
 - **The clone's slash comes down the player's left side, so the guards were moved there** (Task 5b). Before, the clone's blade cut the guarding hand or forearm first: 0 of about 30 mind blows met the guard. After, 48 of 50 did, none cutting the hand or forearm. The poses are shaped to that one attack (see the open decisions).
 - **The clone downs a player at closer range.** It stands 0.8 of its usual distance over a downed player and aims half way up the body (`Mind.DOWN_*`, constants in `mind.js`), because its blows on a kneeling player otherwise passed over it.
+  - As built in Task 2 this fought the head push and shoved a downed player across the arena. Since the final review the stand-off keeps clear of the push.
+  - The game's own contact test from the corrected stand-off (`a_crouched_clones_light_swing_passes_through_a_downed_body`, touches over 4 frame phases × 4 facings):
+
+    | weapon | kneeling | sitting | lying |
+    |---|---|---|---|
+    | sword | 16 | 16 | 13 (was 14) |
+    | mace | 16 | 16 | 16 |
+    | spear | 12 | 16 | 0 |
+    | dagger | 12 | 12 (was 16) | 0 |
 - **A left-handed one-handed blade got its own guard keys** (cherry-picked as `632df6f`), tuned against the right-handed clone's slash only.
 - **The calibration** (Task 6) changed five knobs:
 
@@ -1268,6 +1281,43 @@ All in the browser at 60 frames a second on the real clock, by the Task 6 builde
   - Lying: ignored.
   - A crouched light aimed low at the clone guarding with `B` cut its guarding left hand, low on its left, not its legs.
 
+**After the final review's fixes** (the builder's play, same method, 62.6 frames a second; forced: the look only):
+- **The push is back.** Each of 6 blocked blows measured on its own moved the player straight away from the clone by exactly its push (14 to 90 mm) and 0.000 m sideways.
+- **`F` facing the fighting clone for 2 min:**
+  - 68 blows, 68 met the guard (S 53, B 13, T 2);
+  - knocked open twice;
+  - 2 wounds, both through the guard;
+  - the player moved 2.32 m back over the run (the clone following) and 0 m sideways.
+- **Heavies to knock a guard open.**
+  - Yours under `L`: the 3rd (B, T, T + open was before; now T, T, T + open). In a second run, mixed with the mind's own heavies, the 4th heavy in all.
+  - The clone's `B` guard under your `G`: the 4th, 3rd and 4th.
+  - Unchanged from the calibration's figures, so `guard.hold_pm` stays.
+- **Downed alive** (lying, by wounds, no key held), 35 s each:
+  - facing the clone: moved 0.000 m, the clone no nearer than 1.08 m, 14 of 19 blows wounded;
+  - facing away (a fresh body): moved 0.000 m, 17 of 20 wounded;
+  - side on (a fresh body): moved 0.000 m, 13 of 16 wounded before it died.
+  - A second 35 s facing away on the already-carved body: 0 of 18. The clone strikes the same spot, carved out by then.
+  - Kneeling and sitting were not produced.
+
+**The final reviewer's play** (a separate session at f4f4c17, before these fixes; forced: the look only):
+- `F` facing the fighting clone: 20 of 20 blows met the guard (S 14, B 2, T 4). The 6th heavy knocked it open and the wound put the reviewer on the ground about 73 s in.
+- Lying with `F` still held: **0 of 35** blows met the guard and all 35 wounded.
+- Back to a wall and in a corner: 16 of 16 met.
+- Each weapon's middle guard against the fighting clone, 13 to 14 s each:
+  - mace 6 of 6 stopped;
+  - mace in two hands 5 of 5 met;
+  - sword in two hands 6 of 6 stopped;
+  - spear in two hands 6 of 6;
+  - spear in one hand 6 of 6;
+  - dagger 0 of 5;
+  - **gloves 0 of 6, all 6 wounded**.
+- `B` with `G` knocked the clone's guard open on the 4th, and an `X` pressed at once landed, sent 921 ms after.
+- Crouched low lights at the clone took its left hand, never a leg.
+- Not reached by the reviewer:
+  - the left-hand guard after `H` (its `E` did not find the dropped sword; covered only by `guard-meets.test.mjs`);
+  - unconscious then waking with `F` held (by no one);
+  - the mace on the clone's `B` guard (the builder did reach it, above).
+
 ### Open owner decisions
 
 None of these is settled.
@@ -1277,7 +1327,7 @@ None of these is settled.
    - The guard only holds while you face the clone: 5 of 38 met it when never turning (Task 5b), 10 of 65 (Task 6).
    - A one-handed sword or mace in the left hand now meets the clone's slash with the weapon first at all three levels, tuned against the right-handed clone's slash only. A dagger or one-handed spear in the left hand still guards on the wrong side (the mirror).
    - The two-handed spear's high guard leaves the head open, and its middle guard holds only within about 6 cm of the clone's usual distance.
-   - The gloves cannot get in front of a blow from the side.
+   - The gloves cannot get in front of a blow from the side: their middle guard met 0 of 6 of the clone's ordinary blows in the final reviewer's play, all 6 wounding.
    - The low guards sit at about 1.0 m and leave the legs open to a thrust.
    - When the clone throws more than one kind of attack (3E), the guards will need looking at again.
 2. **The mace slips inside a spear held across.**
@@ -1291,7 +1341,9 @@ None of these is settled.
    - At 1.05 s, after a sword heavy knocks a guard open a light pressed at once lands, but a heavy does not, and with the mace (slower recovery) nothing lands.
    - Per weapon and grip openings are 3B-3's.
    - The stronger blow on an opened body (× 1.5) is not built.
-6. **3B-1's four open decisions are unchanged and still open** (section 24): the carried sword in the way, swing against swing at the clone's distance, the thrust factor, and the two mace examples. The guard's weight now exists beside the thrust factor; it does not replace it (the plan's ruling R-C).
+6. **A guard held on the ground stops nothing.** The guard poses are laid out for a standing body, and a downed body poses the same standing guard. In the final reviewer's play, 0 of 35 of the clone's blows met a lying player's raised guard and all 35 wounded. The spec's call is that a downed body can block from the ground with what it holds. A ground guard is a later pose task.
+7. **The push's direction.** It is now straight back from the attacker (the owner's "pushed back slightly"), overruling the plan's call 9 (along the blow, which in play was mostly sideways). Is back, and this much (14 mm for a light, 70 to 100 mm for a heavy), right?
+8. **3B-1's four open decisions are unchanged and still open** (section 24): the carried sword in the way, swing against swing at the clone's distance, the thrust factor, and the two mace examples. The guard's weight now exists beside the thrust factor; it does not replace it (the plan's ruling R-C).
 
 ### Known and left
 
@@ -1302,8 +1354,8 @@ None of these is settled.
   - the fists' low guard is at the chest (about 1.3 m).
 - **Pressing attack from a guard pops straight into the swing pose.** In first person the guard never turns sideways.
 - **The clone over a downed player.**
-  - It crouches only to strike a downed player, and stands closer (0.8 of its usual distance), aiming half way up the body.
-  - A lying player whose head is toward the clone is still mostly missed (3 of 40 in Task 2's play, 0 of 10 in Task 6's).
+  - It crouches only to strike a downed player, and stands closer (0.8 of its usual distance, kept clear of the head push), aiming half way up the body.
+  - A lying player whose head is toward the clone was mostly missed before the final review's fix (3 of 40 in Task 2's play, 0 of 10 in Task 6's). From the corrected stand-off, 14 of 19 wounded in one 35 s run.
   - The spear and the dagger cannot reach a lying body even crouched: their lowest reach is 0.62 m and 0.52 m, against a top of 0.38 m.
   - The clone strikes the same spot every blow, so later blows graze.
   - In Task 6's play the real mind left the player lying with a top of about 0.57 m, never kneeling. The browser test's lying body is 0.39 m (0.49 m with one hand not working); the held weapon's arm is not posed in it.
@@ -1317,11 +1369,15 @@ None of these is settled.
 
 ### For the owner to judge by eye
 
-Every one of these was tried as written in Task 6's play.
+Each of these was tried as written in Task 6's play or the final fix wave's. Where play went on past what the recipe says, it says so.
 
-- **Block the clone.** Hold `F`, look at the clone's chest and keep turning to face it. Its blows stop on your sword with a ring and push you back a little. Every few of its heavies your guard is knocked open: your sword arm is thrown down along the blow for about a second.
-  - Does the push read?
+- **Block the clone.** Hold `F`, look at the clone's chest and keep turning to face it.
+  - Its blows stop on your sword with a ring and push you straight back a little.
+  - Every few of its heavies your guard is knocked open: your sword arm is thrown down along the blow for about a second.
+  - Its charged heavies come through the guard weaker and cut you. Sooner or later (in the final reviewer's play, about 73 s in) one of them puts you on the ground, and there your guard does nothing (open decision 6).
+  - Does the push read as back?
   - Does being knocked open feel like a punishment you can see coming?
+  - Is a guard that lets charged heavies through that much right, and can you tell one is coming?
 - **Make the clone guard.** Hold `B`; the fighting clone stops attacking and holds its sword up.
   - `X` (the light) stops on it.
   - `G` (the heavy), clicked as fast as it comes back, knocks the guard open on the 3rd or 4th. Press `X` the moment you can after the last heavy: the light lands. A `G` instead meets the guard raised again.
@@ -1332,4 +1388,8 @@ Every one of these was tried as written in Task 6's play.
 - **Crouch.** Hold `C`: you drop 0.3 m and walk slowly. Crouched, `F` looking level still stops `K`.
 - **A dagger guard.** Take the dagger from the rack and hold `F`: the clone's blows go straight past it.
 - **The guards' look.** Check each style in third person (`V`), especially the ones in the pose limits above.
-- **Everything about motion.** The builders judged from logs and a few stills only.
+- **Down on the ground** (let the clone wound your legs): it stands over you and strikes; your body is no longer shoved across the arena. Does its closer stand-off look right?
+- **The gloves' guard:** the clone's sword goes round it every time (0 of 6). The owner's own example was that gloves offer a lot of area. The gloves' guard also fills most of the first-person view, and the two-handed spear's is almost out of it: are both acceptable?
+- **The clone's swinging arm** passes right in front of your eyes while you stand and block.
+- **A crouched low swing** takes the clone's hand or forearm, not its legs.
+- **Everything about motion,** the guard poses in third person included. The builders and the reviewer judged from logs and stills only, and the reviewer's third-person stills were too small to judge the poses.

@@ -17346,8 +17346,9 @@ mod apply_tests {
     }
 
     /// The line `key` struck again every `every_ms` on a guard raised once,
-    /// at `roll_pm`, `db` as given: each blow's reply (an `Err` once the
-    /// guard is down: the blow after it is not counted).
+    /// at `roll_pm`, `db` as given: each blow's reply, in order. Blows after
+    /// the guard is knocked open still land (on the carried weapon); a
+    /// refused strike panics.
     fn guard_repeat(
         db: &Db<Arena>,
         key: &str,
