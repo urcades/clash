@@ -330,10 +330,10 @@ mod tests {
             ("parry.window_ms", 240000, 0, 1000000),
             // 300 ms
             ("parry.rest_ms", 300000, 0, 5000000),
-            // 0.9 ms per whole unit of guard weight
+            // 1.365 ms per whole unit of guard weight
             ("parry.open_pm", 1365, 0, 10000),
             ("parry.open_two_hands_pm", 700, 100, 2000),
-            // 600 ms and 1200 ms
+            // 900 ms and 1900 ms
             ("parry.open_min_ms", 900000, 0, 5000000),
             ("parry.open_max_ms", 1900000, 0, 5000000),
             // half as much again; never less than as struck

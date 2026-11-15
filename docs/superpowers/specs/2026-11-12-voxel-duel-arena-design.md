@@ -1531,7 +1531,7 @@ After playing 2e939d7 the owner said: "Parrying works as expected, it's actually
 - **The clone's `B` guard faces its front.** The passive clone turns to you for `K`, not for `B`: from 0.87 m to one side of its front, 5 of 5 of the player's lights met no guard. Stand in front of it.
 - **The opened-up arm in a still.** In first-person stills some 0.3 s after a parry the parried clone's sword hand reads low at its side rather than clearly thrown out wide; it eases out as the knocked-open arm does.
 - **The server's opening and the browser's** are timed on two clocks, as in 3B-2; after a reload the server's runs on while the browser shows none (strikes refused quietly).
-- Not reached in this build's play: each weapon parrying `K` and each weapon parried (cut by the controller; the server tests and the openings table cover the figures), death, a reload and a dropped socket while opened (Task 3 reached reload and socket, clean), a corner.
+- Not reached in this build's play: each weapon parrying `K` and each weapon parried (cut by the controller; the server tests and the openings table cover the figures), death, a reload and a dropped socket while opened (Task 3 reached reload and socket, clean), a corner. Also not played this time: re-pressing `F` inside the rest, a blow going through, a weapon swap or grip change around a parry; the clone taking your hand (`H`) while you are opened, and `F` and `B` hammered together; the overhead view and a screenshot of the deeper cut. Task 3 played the re-press (only a block, 6 of 6).
 
 ### For the owner to judge by eye
 
