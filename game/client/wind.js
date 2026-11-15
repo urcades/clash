@@ -1,0 +1,210 @@
+// Wind (stage 3C): each body's store of breath, kept by the browser alone
+// (it sees the dashes, jumps, runs and held charges; nothing is stored or
+// sent yet). One record per body through the same functions, the player's
+// and the clone's alike. It runs from 0 to the body's capacity (a whole
+// body's 1000); effort spends it, rest brings it back, and a cost more than
+// what is left (or a run that empties it) leaves the body gasping for a
+// moment: slow, no run, dash or jump. Below the fresh mark everything it
+// does is weaker (`strength`), smoothly; nothing is refused. Pure functions
+// over a small record.
+//
+//   Wind.DEFAULTS: the `wind.*` knobs' start values in the units used here
+//     (wind in whole-body thousandths, rates a second, times in ms, floors
+//     and stretches as factors, `show` a boolean)
+//   Wind.knob(knobs, key, value) → whether `key` was a wind knob (its
+//     `value` as the tuning frame has it, put on `knobs`)
+//   Wind.create() → w { wind, capacity, restUntil, gaspUntil, gaspDue }
+//   Wind.reset(w): full again, no wait, no gasp
+//   Wind.cost(kind, detail, knobs) → what "dash" | "jump" | "light" |
+//     "heavy" (detail.charge 0..1) | "block" (detail.taken, whole momentum
+//     units) costs
+//   Wind.spend(w, cost, now, knobs, { defer }): the cost taken (at most what
+//     is left), recovery put off; more than was left starts the gasp now, or
+//     (`defer`: a dash) when the dash ends (Wind.dashEnded)
+//   Wind.dashEnded(w, now, knobs): a gasp a dash left due starts
+//   Wind.step(w, frameMs, doing, now, knobs): this frame's trickle or
+//     recovery, by what the body is doing ({ running, air, dashing,
+//     holding, swinging, guarding })
+//   Wind.gasping(w, now) → boolean
+//   Wind.strength(w, now, knobs) → t (0..1): 1 at or above the fresh mark,
+//     falling to 0 at empty, 0 while gasping
+//   Wind.scale(t, floor) → a weakened thing's factor (floor at t 0)
+//   Wind.stretch(t, most) → a slowed thing's factor (most at t 0)
+//   Wind.moveInput(sample, w, now, knobs, { run, walk, slow }) → the
+//     movement input, tired: a shorter dash, a lower jump, a run that sinks
+//     to a walk; gasping, walking at `slow` with no dash or jump
+//   Wind.paid(w, move, seen, now, knobs) → seen: the dashes and hops Move
+//     started since `seen`, each paid for (the dash's gasp deferred)
+//   Wind.swung(w, swing, stage, paid, now, knobs) → { paid, holding,
+//     swinging }: a swing paid for once, when it leaves its windup or hold
+//     (`stage`: Attack.phase's), and what it has the body doing
+window.Wind = (() => {
+  // call 2's figures (stage 3C plan)
+  const DEFAULTS = Object.freeze({
+    dash: 180, light: 70, heavy: 140, charge: 100, jump: 60,
+    hold_per_s: 40, run_per_s: 35, block: 160, regen_per_s: 160, guard_regen: 0.4,
+    rest_ms: 1000, fresh: 500, gasp_ms: 1000,
+    dash_floor: 0.5, force_floor: 0.6, windup: 1.4, guard_floor: 0.6, raise: 1.4, jump_floor: 0.6,
+    lung_gain: 35, lungs_floor: 0.15, clone_rest: 250, clone_ready: 700, show: false,
+  });
+  // How each knob's tuning value is read (the stored units of the stage's
+  // rulings): wind amounts plain, per-second rates in thousandths a second,
+  // `_ms` in thousandths of a ms, `_pm` in thousandths (fresh_pm is per
+  // mille of a whole body's 1000, so plain wind); `show` a switch on above 0.
+  const KEYS = {
+    "wind.dash": ["dash", 1], "wind.light": ["light", 1], "wind.heavy": ["heavy", 1], "wind.charge": ["charge", 1], "wind.jump": ["jump", 1],
+    "wind.hold_per_s": ["hold_per_s", 1000], "wind.run_per_s": ["run_per_s", 1000], "wind.block": ["block", 1],
+    "wind.regen_per_s": ["regen_per_s", 1000], "wind.guard_regen_pm": ["guard_regen", 1000],
+    "wind.rest_ms": ["rest_ms", 1000], "wind.fresh_pm": ["fresh", 1], "wind.gasp_ms": ["gasp_ms", 1000],
+    "wind.dash_floor_pm": ["dash_floor", 1000], "wind.force_floor_pm": ["force_floor", 1000], "wind.windup_pm": ["windup", 1000],
+    "wind.guard_floor_pm": ["guard_floor", 1000], "wind.raise_pm": ["raise", 1000], "wind.jump_floor_pm": ["jump_floor", 1000],
+    "wind.lung_gain": ["lung_gain", 1], "wind.lungs_floor_pm": ["lungs_floor", 1000],
+    "wind.clone_rest": ["clone_rest", 1], "wind.clone_ready": ["clone_ready", 1],
+  };
+
+  function knob(knobs, key, value) {
+    if (key === "wind.show") {
+      knobs.show = Number(value) > 0;
+      return true;
+    }
+    if (!Object.hasOwn(KEYS, key)) return false;
+    const [name, per] = KEYS[key];
+    const v = Number(value) / per;
+    if (Number.isFinite(v)) knobs[name] = Math.max(0, v);
+    return true;
+  }
+
+  const WHOLE = 1000; // a whole body's store, what costs and the fresh mark are measured against
+  const create = () => ({ wind: WHOLE, capacity: WHOLE, restUntil: 0, gaspUntil: 0, gaspDue: false });
+  function reset(w) {
+    Object.assign(w, create());
+    return w;
+  }
+
+  const num = (v, or = 0) => (Number.isFinite(Number(v)) ? Number(v) : or);
+  const clamp01 = (v) => Math.min(1, Math.max(0, num(v)));
+  const k = (knobs, name) => Math.max(0, num(knobs && knobs[name], DEFAULTS[name]));
+
+  function cost(kind, detail, knobs) {
+    const d = detail || {};
+    switch (kind) {
+      case "dash": return k(knobs, "dash");
+      case "jump": return k(knobs, "jump");
+      case "light": return k(knobs, "light");
+      case "heavy": return k(knobs, "heavy") + k(knobs, "charge") * clamp01(d.charge);
+      case "block": return k(knobs, "block") * Math.max(0, num(d.taken)) / WHOLE;
+      default: return 0;
+    }
+  }
+
+  const gasping = (w, now) => num(now) < w.gaspUntil;
+  // the gasp starts at `now` (one running is not cut short)
+  function gasp(w, now, knobs) {
+    w.gaspUntil = Math.max(w.gaspUntil, num(now) + k(knobs, "gasp_ms"));
+  }
+  function rest(w, now, knobs) {
+    w.restUntil = Math.max(w.restUntil, num(now) + k(knobs, "rest_ms"));
+  }
+
+  // A cost is the same fresh or tired; what is left pays what it can, and
+  // the action still happens (at the strength the wind left gave it).
+  function spend(w, c, now, knobs, { defer } = {}) {
+    const amount = num(c);
+    if (!(amount > 0)) return w;
+    const before = w.wind;
+    w.wind = Math.max(0, before - Math.min(amount, before));
+    rest(w, now, knobs);
+    if (amount > before) {
+      if (defer) w.gaspDue = true;
+      else gasp(w, now, knobs);
+    }
+    return w;
+  }
+
+  function dashEnded(w, now, knobs) {
+    if (!w.gaspDue) return w;
+    w.gaspDue = false;
+    gasp(w, now, knobs);
+    return w;
+  }
+
+  const MAX_FRAME_MS = 250; // as Move.advance: a long frame (a hidden tab) neither drains nor fills a store
+  // Running on the ground and holding a charge trickle (and hold the wait
+  // off); emptied by a trickle, the body gasps. Otherwise, once the wait
+  // after the last spending is over and the body is not running, in the
+  // air, dashing, holding or swinging, it recovers at the rate its capacity
+  // allows (a guard up, a share of it), gasping or not. Being opened is
+  // none of these.
+  function step(w, frameMs, doing, now, knobs) {
+    const dt = Math.min(MAX_FRAME_MS, Math.max(0, num(frameMs))) / 1000;
+    if (!(dt > 0)) return w;
+    const d = doing || {};
+    const trickle = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)) * dt;
+    if (trickle > 0) {
+      w.wind = Math.max(0, w.wind - trickle);
+      rest(w, now, knobs);
+      if (w.wind === 0 && !gasping(w, now)) gasp(w, now, knobs);
+      return w;
+    }
+    if (num(now) < w.restUntil || d.running || d.air || d.dashing || d.holding || d.swinging) return w;
+    const rate = k(knobs, "regen_per_s") * w.capacity / WHOLE * (d.guarding ? k(knobs, "guard_regen") : 1);
+    w.wind = Math.min(w.capacity, w.wind + rate * dt);
+    return w;
+  }
+
+  // (call 4) measured against a whole body's fresh mark, not its capacity
+  function strength(w, now, knobs) {
+    if (gasping(w, now)) return 0;
+    const fresh = k(knobs, "fresh");
+    if (!(fresh > 0) || w.wind >= fresh) return 1;
+    return clamp01(w.wind / fresh);
+  }
+  const scale = (t, floor) => num(floor) + (1 - num(floor)) * clamp01(t);
+  const stretch = (t, most) => 1 + (num(most, 1) - 1) * (1 - clamp01(t));
+
+  // The movement input, tired. At full strength it is the sample itself.
+  // Gasping it walks at `slow` with no jump or dash, and never sends `down`
+  // (which would end the dash that caused it: call 7).
+  function moveInput(sample, w, now, knobs, { run, walk, slow } = {}) {
+    const g = gasping(w, now), t = strength(w, now, knobs);
+    if (!g && t >= 1) return sample;
+    const out = { ...sample, boostScale: scale(t, k(knobs, "dash_floor")), jumpScale: scale(t, k(knobs, "jump_floor")) };
+    const was = sample.cap === undefined ? Infinity : sample.cap;
+    if (g) {
+      out.walk = true;
+      out.jump = false;
+      out.boost = null;
+      out.cap = Math.min(was, Math.max(0, num(slow)));
+    } else if (!sample.walk) {
+      const cap = num(walk) + (num(run) - num(walk)) * t;
+      if (cap < was) out.cap = cap;
+    }
+    return out;
+  }
+
+  // What Move did, not what was asked (call 6): each dash and hop it started
+  // since `seen` is paid for. Counts below `seen` (a body made anew) are
+  // taken as they are, unpaid.
+  function paid(w, move, seen, now, knobs) {
+    const was = seen || { dashes: 0, hops: 0 };
+    const dashes = Math.max(0, move.dashes - was.dashes), hops = Math.max(0, move.hops - was.hops);
+    for (let i = 0; i < hops; i++) spend(w, cost("jump", null, knobs), now, knobs);
+    for (let i = 0; i < dashes; i++) spend(w, cost("dash", null, knobs), now, knobs, { defer: true });
+    return { dashes: move.dashes, hops: move.hops };
+  }
+
+  // A swing is paid for when it is released (call 16): the first time it is
+  // seen past its windup or hold, at its kind's cost (a heavy's charge
+  // adding its share). `paid` is the swing last paid for.
+  const RELEASED = new Set(["active", "recover", "done"]);
+  function swung(w, swing, stage, paidSwing, now, knobs) {
+    let p = paidSwing || null;
+    if (swing && swing !== p && RELEASED.has(stage)) {
+      p = swing;
+      spend(w, cost(swing.kind === "heavy" ? "heavy" : "light", { charge: swing.charge }, knobs), now, knobs);
+    }
+    return { paid: p, holding: !!swing && stage === "hold", swinging: !!swing && stage !== "hold" && stage !== "done" };
+  }
+
+  return { DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung };
+})();

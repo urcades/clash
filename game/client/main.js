@@ -399,6 +399,13 @@
   // crouch's (Crouch.lower): the drawn body, the eye, the aim and the guard
   // all go by `playerLow`
   let dashDropM = Crouch.DASH_DROP, playerDashDrop = 0, playerLow = 0;
+  // Wind (Wind): the `wind.*` knobs (the defaults stand until the server
+  // sends them), each body's store, the player's dashes and hops already
+  // paid for (Wind.paid), the swing each fighter last paid for (Wind.swung)
+  // and the player's last movement input (whether it runs)
+  const windKnobs = { ...Wind.DEFAULTS };
+  const playerWind = Wind.create(), cloneWind = Wind.create();
+  let playerPaid = { dashes: player.dashes, hops: player.hops }, playerSwingPaid = null, cloneSwingPaid = null, playerMoved = null;
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
   // server sends it), and the player's and the clone's records
   let raiseMs = Guard.RAISE_MS;
@@ -986,6 +993,7 @@
         else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
+        else if (key.startsWith("wind.")) Wind.knob(windKnobs, key, value);
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
       }
@@ -1042,6 +1050,8 @@
       // nothing sent will be answered, and what the clone could do is
       // re-sent on the next connection
       Bout.closed(replies, fighters);
+      Wind.reset(playerWind); // (and both breathe whole: nothing of wind is kept)
+      Wind.reset(cloneWind);
       cloneTake = null;
       swaps.length = 0; // (nothing sent will be answered)
       clearCloneCaps();
@@ -2300,6 +2310,11 @@
     playerCrouch = Crouch.create();
     cloneCrouch = Crouch.create();
     cloneAimDrop = playerPose.crouch = clonePose.crouch = playerDashDrop = playerLow = 0;
+    // and both have their wind back, nothing owed or due
+    Wind.reset(playerWind);
+    Wind.reset(cloneWind);
+    playerPaid = { dashes: player.dashes, hops: player.hops };
+    playerSwingPaid = cloneSwingPaid = null;
     // and neither guards (the server cleared them), nor is pushed or opened
     for (const g of guards) Guard.reset(g);
     clonePose.guard = null;
@@ -2353,7 +2368,14 @@
     // slowly with no run, dash or jump; guarding, walking; knocked open,
     // slowly; under what a posture allows)
     const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened }, crouchKnobs.speed);
-    const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), env);
+    // (tired: a shorter dash, a lower jump, a run sinking to a walk; gasping,
+    // at the crouch's pace with no run, dash or jump: Wind.moveInput, outermost)
+    const windSpeeds = { run: Move.C.sv_maxspeed, walk: Move.C.sv_maxspeed * Move.C.WALK, slow: crouchKnobs.speed };
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Wind.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), playerWind, now, windKnobs, windSpeeds)), env);
+    // the dashes and hops Move started are paid for; a gasp a dash left due
+    // starts once no dash runs
+    playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs);
+    if (!player.boost) Wind.dashEnded(playerWind, now, windKnobs);
     // the dash's duck, at the time the drawn place is (a tick behind the
     // last tick's end, `alpha` of the way), as deep as the dash's way allows
     // (Crouch.dashDepth); a dash cut short (knocked open) rises at the
@@ -2454,6 +2476,14 @@
     Guard.key(playerGuard, Input.blockHeld(input), now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
     tellGuard(playerGuard, Guard.wants(playerGuard, { held: Input.blockHeld(input), swinging: !!fp.swing, pressed: playerPressed || !!fp.early, locked: fp.locked, crumpled: fp.crumpled }, now), now);
+    // the player's wind: its swing paid for when let go; running (Shift, on
+    // the ground, keys down, no dash) and holding a charge trickle; at rest
+    // it comes back (Wind.step); locked, whole
+    const pw = Wind.swung(playerWind, fp.swing, fp.swing ? Attack.phase(fp.swing, now).stage : "done", playerSwingPaid, now, windKnobs);
+    playerSwingPaid = pw.paid;
+    const playerRuns = !!playerMoved && !playerMoved.walk && (playerMoved.fwd !== 0 || playerMoved.side !== 0) && player.ground && !player.boost;
+    if (fp.locked) Wind.reset(playerWind);
+    else Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging, guarding: !!playerGuard.up }, now, windKnobs);
     // P: the clone fights or is passive (today's clone), said a moment on the HUD
     if (Input.takeMode(input)) {
       fighting = !fighting;
@@ -2512,6 +2542,13 @@
     if (fc.order && fc.order.pressed && now >= fc.order.holdUntil) fc.order = null; // (taken and let go)
     Guard.holding(cloneGuard, heldKey(CLONE), now);
     tellGuard(cloneGuard, cloneWantsGuard(), now);
+    // the clone's wind, by the same rule: its swings (K, L or its mind's)
+    // paid for when let go, a held charge trickling; it neither runs, jumps
+    // nor dashes yet; locked, whole
+    const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
+    cloneSwingPaid = cw.paid;
+    if (fc.locked) Wind.reset(cloneWind);
+    else Wind.step(cloneWind, frameMs, { running: false, air: false, dashing: false, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs);
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
     if (mindSwing && fc.swing !== mindSwing) Mind.swung(mind, Math.min(now, Attack.activeEnd(mindSwing) + mindSwing.recover), mindKnobs, Math.random);
