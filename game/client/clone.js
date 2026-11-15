@@ -392,6 +392,6 @@ window.Clone = (() => {
 
   return {
     weapon, carries, arm, finish, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
-    HOME, SPEEDS, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
+    HOME, SPEEDS, LIMIT, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };
 })();

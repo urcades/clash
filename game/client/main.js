@@ -1725,6 +1725,8 @@
     if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
     cut.pending = !!net && net.send(out.line);
     if (cut.pending) Cut.sent(replies, t);
+    // (the server lowers a striking body's guard: told up again if held)
+    if (cut.pending) Guard.struck(f.id === PLAYER ? playerGuard : cloneGuard);
   }
   // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
   // clone or the player as it is drawn now, a piece (kind 1) where it is;
@@ -1837,6 +1839,7 @@
     }
     if (net && net.send(line)) {
       Cut.sent(replies, Bout.testTag());
+      Guard.struck(cloneGuard); // (the clone struck: the server lowered its guard, B told up again)
       testTravel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; // (approximate: the active stage's first step, not at the contact; it only picks a fall's way)
       if (playerRec.brk.hinges.length) keepLast(hingeSnaps, Bout.key(Bout.testTag()), Rig.snapshot(playerRec.brk.hinges)); // (where its pieces leave from)
     } else Panel.error(panel, "not connected: no test strike was sent");
@@ -2040,17 +2043,6 @@
   function tellGuard(g, wants, now) {
     const line = Guard.step(g, wants, now);
     if (line && net && net.send(line)) Guard.sent(g);
-  }
-  // A body's place `p` (and its last frame's, `prev`, when kept) moved by
-  // [dx, dz] metres, held inside the arena (as the downed head's push).
-  function shove(p, prev, [dx, dz]) {
-    if (!dx && !dz) return;
-    const lim = Render.ARENA_HALF - Move.BODY_RADIUS;
-    for (const [k, d] of [[0, dx], [2, dz]]) {
-      const to = clamp(p[k] + d, -lim, lim), by = to - p[k];
-      p[k] = to;
-      if (prev) prev[k] += by;
-    }
   }
   // Whether a body's arm n (0 left, 1 right) and its hand work: none of them
   // is limp (by its caps; a lost part is limp).
@@ -2328,8 +2320,9 @@
     const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened }, crouchKnobs.speed);
     const { alpha } = Move.advance(player, frameMs, () => Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), env);
     // a blow stopped on its guard pushes it back along the blow (over
-    // clash.give_ms from the meeting), kept inside the arena
-    shove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs));
+    // clash.give_ms from the meeting), held inside LIMIT, where its moves
+    // still go (Guard.shove; a place already past it is brought back)
+    Guard.shove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), LIMIT);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows, and the walls between
     // it and the camera are not drawn (nor the rack on one)
@@ -2602,14 +2595,9 @@
       if (playerPose.posture && playerPose.posture.to !== Clone.STANDING && head >= 0 && sets.has(CLONE) && cloneTop !== null) {
         const back = [Math.sin(playerRoot.yaw), Math.cos(playerRoot.yaw)];
         const d = Mortal.headClear([bones[16 * head + 12], bones[16 * head + 14]], [cloneState.pos[0], cloneState.pos[2]], back, Move.BODY_RADIUS + HEAD_MARGIN);
-        const step = Math.min(d, HEAD_PUSH * dt), lim = Render.ARENA_HALF - Move.BODY_RADIUS;
-        if (step > 0) {
-          for (const [k, b] of [[0, back[0]], [2, back[1]]]) {
-            const to = clamp(player.p[k] + b * step, -lim, lim), by = to - player.p[k];
-            player.p[k] = to;
-            if (player.prev) player.prev[k] += by;
-          }
-        }
+        const step = Math.min(d, HEAD_PUSH * dt);
+        // (held inside LIMIT, where its moves still go: Guard.shove)
+        if (step > 0) Guard.shove(player.p, player.prev, [back[0] * step, back[1] * step], LIMIT);
       }
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
       if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]]);
@@ -2679,8 +2667,9 @@
         // clone.walk_mm_s standing; passive: today's knobs, evading)
         // (crouched, at most the crouch's pace)
         const walk = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(mindKnobs.walk, crouchKnobs.speed) : mindKnobs.walk;
-        // (a blow stopped on its guard pushes it back, as the player's)
-        shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs));
+        // (a blow stopped on its guard pushes it back, as the player's,
+        // held inside its own walk's limit)
+        Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
         const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs);
         clonePose.yaw = moved.yaw;
         clonePose.speed = moved.speed;

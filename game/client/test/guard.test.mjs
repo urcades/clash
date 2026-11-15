@@ -263,3 +263,98 @@ test("reset_forgets_everything", () => {
   // the server forgot it too (R, a new connection): nothing is told down
   assert.equal(Guard.step(g, false, 400), null);
 });
+
+// --- fix round 1 ---
+
+load(["movement.js", "clone.js"]);
+const { Move, Clone } = window;
+// main.js's player: the limit its moves treat as solid (main.js LIMIT), its
+// `env.hits` with no clone in the way, and an input walking along `dir`
+const LIMIT = 11.6;
+const env = { hits: (p) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT };
+// a player at `p` walking for `ticks` frames toward `yaw` (Move's: forward
+// is [−sin yaw, 0, −cos yaw]); where it ends
+function walk(s, yaw, frames = 120) {
+  for (let i = 0; i < frames; i++) Move.advance(s, FRAME, () => ({ yaw, fwd: 1, side: 0, jump: false, boost: null, walk: true }), env);
+  return s.p;
+}
+
+test("a_push_keeps_the_player_inside_the_walls", () => {
+  // a 250 mm push with the back to the +x wall, then into the +x/+z corner
+  for (const [start, dir] of [[[11.5, 0, 0], [1, 0, 0]], [[11.5, 0, 11.5], [0.7071, 0, 0.7071]]]) {
+    const s = Move.make(start.slice());
+    Move.advance(s, FRAME, () => ({ yaw: 0, fwd: 0, side: 0, jump: false, boost: null, walk: true }), env);
+    const g = Guard.create(1);
+    Guard.hit(g, { pushMm: 250, openMs: 0 }, dir, 0);
+    for (let t = 0; t <= 300; t += FRAME) Guard.shove(s.p, s.prev, Guard.pushStep(g, t - FRAME, t, 250), LIMIT);
+    for (const k of [0, 2]) assert.ok(Math.abs(s.p[k]) <= LIMIT && Math.abs(s.prev[k]) <= LIMIT, `${s.p} inside ${LIMIT}`);
+    assert.ok(!env.hits(s.p), "not inside the wall");
+    // and walking inward moves it (yaw π/2 faces −x; π/4 faces −x and −z)
+    const x0 = s.p[0], z0 = s.p[2];
+    walk(s, dir[2] ? Math.PI / 4 : Math.PI / 2);
+    assert.ok(s.p[0] < x0 - 1, `walked in from ${x0} to ${s.p[0]}`);
+    if (dir[2]) assert.ok(s.p[2] < z0 - 1, `and from ${z0} to ${s.p[2]}`);
+  }
+});
+
+test("a_player_already_past_the_limit_is_brought_back_and_can_walk", () => {
+  // (a place from before the fix: 11.75 m, where every move is refused)
+  const stuck = Move.make([11.75, 0, -11.75]);
+  walk(stuck, Math.PI / 2, 60);
+  assert.equal(stuck.p[0], 11.75, "stuck there as the review saw it");
+  // a frame's shove (no push) brings it to the limit, and it walks again
+  const s = Move.make([11.75, 0, -11.75]);
+  s.prev = s.p.slice();
+  Guard.shove(s.p, s.prev, [0, 0], LIMIT);
+  assert.deepEqual([s.p[0], s.p[2]], [LIMIT, -LIMIT]);
+  walk(s, Math.PI / 2, 60);
+  assert.ok(s.p[0] < LIMIT - 1, `${s.p[0]}`);
+  // inside, nothing moves
+  const q = [1, 0, 2], qp = [1.1, 0, 2.1];
+  Guard.shove(q, qp, [0, 0], LIMIT);
+  assert.deepEqual([q, qp], [[1, 0, 2], [1.1, 0, 2.1]]);
+});
+
+test("the_clones_push_stays_inside_its_own_limit", () => {
+  assert.equal(Clone.LIMIT, 11.4);
+  const pos = [11.3, 0, -11.35], g = Guard.create(2);
+  Guard.hit(g, { pushMm: 250, openMs: 0 }, [1, 0, -1], 0);
+  for (let t = 0; t <= 300; t += FRAME) Guard.shove(pos, null, Guard.pushStep(g, t - FRAME, t, 250), Clone.LIMIT);
+  assert.ok(Math.abs(pos[0]) <= Clone.LIMIT && Math.abs(pos[2]) <= Clone.LIMIT, `${pos}`);
+  assert.ok(pos[0] > 11.3, "pushed as far as the limit lets it");
+});
+
+test("a_slow_down_refusal_offers_the_line_again", () => {
+  // a lowering line refused for its rate: the server still has the guard up
+  const g = Guard.create(2), h = Guard.create(1);
+  run(g, true, 0, 0);
+  assert.deepEqual(run(g, false, 500, 0), ["guard 2 0"]);
+  assert.equal(Guard.refused([h, g], "guard: slow down", 500), null, "no body named");
+  // not again at once, but after the retry delay, for each body
+  assert.deepEqual(run(g, false, 500 + FRAME, Guard.RETRY_MS - 50), []);
+  assert.deepEqual(run(g, false, 500 + Guard.RETRY_MS + FRAME, 0), ["guard 2 0"]);
+  assert.deepEqual(run(g, false, 1000, 200), [], "once told, nothing more");
+  // a raise refused for its rate is offered again too
+  const r = Guard.create(1);
+  assert.deepEqual(run(r, true, 0, 0), ["guard 1 1"]);
+  Guard.refused([r], "guard: slow down", 10);
+  assert.deepEqual(run(r, true, 10 + Guard.RETRY_MS + FRAME, 0), ["guard 1 1"]);
+  // a record that sent nothing lately is offered nothing new
+  assert.deepEqual(run(Guard.create(1), false, 2000, 200), []);
+  // margin under the server's 20 a second: two bodies at one line a GAP_MS
+  assert.ok(2 * (1000 / Guard.GAP_MS) <= 16, `${2 * (1000 / Guard.GAP_MS)} lines a second`);
+});
+
+test("a_strike_lowers_the_guard_and_it_is_told_up_again", () => {
+  // H (the clone's test strike) while B holds its guard: the server lowers
+  // an attacker's guard on its strike; the browser says it up again
+  const g = Guard.create(2);
+  assert.deepEqual(run(g, true, 0, 0), ["guard 2 1"]);
+  Guard.struck(g, 300);
+  assert.equal(Guard.weight(g, 300, 120), 1, "drawn as it was");
+  assert.deepEqual(run(g, true, 300, 200), ["guard 2 1"]);
+  // a guard the browser holds down: nothing to say
+  const d = Guard.create(1);
+  Guard.struck(d, 0);
+  assert.deepEqual(run(d, false, 0, 200), []);
+});

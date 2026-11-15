@@ -17,6 +17,8 @@
 //   Guard.moveInput(sample, { guarding, opened }, slow) → sample
 //   Guard.testKey(g, down, now) → boolean
 //   Guard.refused(guards, message, now?) → the record put down, or null
+//   Guard.struck(g): its body's strike went (the server lowers its guard)
+//   Guard.shove(p, prev, [dx, dz], limit): a place moved and held inside ±limit
 window.Guard = (() => {
   // Call 12: ± LEVEL_RAD of pitch is full low/high; in the overhead view the
   // hovered part's middle MID ± SPAN m above the feet; ± SIDE_RAD of the
@@ -24,9 +26,12 @@ window.Guard = (() => {
   const LEVEL_RAD = 0.6, SIDE_RAD = 0.6, MID = 1.1, SPAN = 0.55;
   const RAISE_MS = 120; // guard.raise_ms until the tuning frame says
   const TAP_MS = 400; // call 19: a tap of B guards at least this long
-  // ms between two lines of one body: two bodies stay within the server's
-  // 20 lines a second (guard: slow down)
-  const GAP_MS = 100;
+  // ms between two lines of one body: two bodies stay well within the
+  // server's 20 lines a second (guard: slow down), at 16 at most
+  const GAP_MS = 125;
+  // a `guard: slow down` refusal names no body: a record that sent a line
+  // within the server's window may be the one refused
+  const WINDOW_MS = 1000;
   // ms a refused raise is not tried again (the record held down meanwhile)
   const RETRY_MS = 300;
   // the knocked-open arm: thrown OPEN_M m along the blow (Attack.give),
@@ -43,7 +48,7 @@ window.Guard = (() => {
   // `openUntil`, `openDir`; `testAt`, `testDown` (B).
   const create = (body) => ({
     body, up: false, u0: 0, t0: 0, raiseMs: RAISE_MS, now: 0,
-    told: false, offer: null, offerAt: 0, lastAt: -Infinity, relower: false, holdUntil: -Infinity, holding: undefined,
+    told: false, offer: null, offerAt: 0, lastAt: -Infinity, relower: false, holdUntil: -Infinity, holding: undefined, again: -Infinity,
     push: null, openAt: -Infinity, openUntil: -Infinity, openDir: null, testAt: -Infinity, testDown: false,
   });
   const reset = (g) => Object.assign(g, create(g.body));
@@ -108,7 +113,11 @@ window.Guard = (() => {
     turn(g, !!wants && now >= g.holdUntil, now);
     if (g.relower && !g.told) g.relower = false;
     const want = g.relower ? false : g.up;
-    if (want === g.told) { g.offer = null; return null; }
+    // (`again`: its last line may have been refused for the rate: what the
+    // server holds is not known, so the wish is said again from then)
+    const unsure = g.again > -Infinity;
+    if (unsure && now < g.again) { g.offer = null; return null; }
+    if (want === g.told && !unsure) { g.offer = null; return null; }
     if (now - g.lastAt < GAP_MS) { g.offer = null; return null; }
     g.offer = want;
     g.offerAt = now;
@@ -119,6 +128,7 @@ window.Guard = (() => {
     g.told = g.offer;
     g.lastAt = g.offerAt;
     g.offer = null;
+    g.again = -Infinity;
     if (!g.told) g.relower = false;
   }
 
@@ -185,6 +195,15 @@ window.Guard = (() => {
   // A `guard: body N …` refusal: that body's record is down (the server
   // holds it so), drawn down, and not raised again for RETRY_MS.
   function refused(guards, message, now) {
+    // (the rate: every record that spoke within the window says its wish
+    // again after RETRY_MS, a lowering as well as a raise)
+    if (/^guard: slow down/.test(message || "")) {
+      for (const g of guards) {
+        const t = Number.isFinite(now) ? now : g.now;
+        if (g && t - g.lastAt < WINDOW_MS) g.again = t + RETRY_MS;
+      }
+      return null;
+    }
     const m = /^guard: body (\d+) /.exec(message || "");
     const g = m && guards.find((x) => x && x.body === Number(m[1]));
     if (!g) return null;
@@ -197,8 +216,33 @@ window.Guard = (() => {
     return g;
   }
 
+  // Its body's strike was sent: the server lowers an attacker's guard on an
+  // accepted strike, so a guard the browser holds up is told up again (the
+  // drawn guard is left as it is).
+  function struck(g) {
+    if (!g.told) return;
+    g.told = false;
+    g.offer = null;
+    g.relower = false;
+  }
+
+  // Place `p` (and `prev`, its last tick's, when kept) moved by [dx, dz]
+  // metres and held inside ±`limit` on x and z: the limit the body's own
+  // moves treat as solid (main.js LIMIT, Clone.LIMIT), so a push never
+  // leaves it where it cannot move; one already past it is brought back.
+  function shove(p, prev, d, limit) {
+    const lim = Number(limit);
+    for (const [k, by] of [[0, d ? Number(d[0]) || 0 : 0], [2, d ? Number(d[1]) || 0 : 0]]) {
+      const to = Math.max(-lim, Math.min(lim, p[k] + by)), moved = to - p[k];
+      if (moved === 0) continue;
+      p[k] = to;
+      if (prev) prev[k] = Math.max(-lim, Math.min(lim, prev[k] + moved));
+    }
+    return p;
+  }
+
   return {
-    LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, OPEN_M, OPEN_EASE_MS,
-    create, reset, aim, wants, holding, step, sent, weight, hit, pushStep, opened, openGive, moveInput, testKey, refused,
+    LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS,
+    create, reset, aim, wants, holding, step, sent, weight, hit, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
   };
 })();
