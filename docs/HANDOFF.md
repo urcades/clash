@@ -387,15 +387,18 @@ replace steps 5-8 of section 3 where they differ):
     thrust factor and the guard's estimated weight are gone.
   - The heavier item in grams guards: a spear in one hand now guards
     before a sword.
-- **Waiting on the owner.** The changed clash and guard outcomes are in one
-  commit marked `retune(unapproved)`, d93f889, with its test follow-up
-  65e6f85 (also marked); both are reverted together if the owner turns the
-  table down. The owner's document is
+- **The owner approved the table** (2026-11-16: "Approve the table", no
+  row changed). The changed clash and guard outcomes are in the commit
+  marked `retune(unapproved)`, d93f889, with its test follow-up 65e6f85
+  (also marked); the mark is what they were called when made, and both now
+  stand. The owner's document is
   `docs/superpowers/specs/2026-11-16-stage-3d2-before-and-after.md` (27
   rows: 10 same, 8 changed, 6 better match the design, 3 worse). The owner
-  has approved only the parry openings following weight ("yes,
-  acceptable", 2026-11-16). Rulings M1, M2, M5, M6 and the weighing of the
-  mace heads are the controller's and open to the owner.
+  had already approved the parry openings following weight ("yes,
+  acceptable", 2026-11-16). Not yet answered by the owner: whether a dash
+  should count for less in a thrust, whether to end a stab in flight when
+  its hand is emptied, and whether the mace heads keep their sensible
+  weights. **Not merged**: that waits on the owner's word.
 - Wire added in 3D-2 (optional; every recorded line stays valid): the
   weapons tail's `<body> V <hand> <attack> <charge_pm> <bx> <by> <bz> <tx>
   <ty> <tz>` (`… w 1 2 V 1 heavy 0 -2508 -2386 1872 -8087 -6651 659`); the

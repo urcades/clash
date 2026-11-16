@@ -1,6 +1,6 @@
 # Stage 3D-2: how clashes and guards come out, before and after
 
-For the owner. Nothing here is pinned until you approve it: the changed expectations live in one commit marked `retune(unapproved)` that is reverted whole if you turn this down.
+For the owner. **Approved by the owner on 2026-11-16 ("Approve the table"), with no row changed.** The changed expectations are in the commits marked `retune(unapproved)` (d93f889 and its test follow-up 65e6f85); the mark is what they were called when made, and they now stand. The rest of this document is as the owner read it.
 
 ## What changed, and why
 
