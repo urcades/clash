@@ -199,6 +199,12 @@ test("losesSwing: an unsent swing is dropped when its weapon or grasp is gone", 
   assert.equal(Mortal.losesSwing({ ...ok, stage: "done", held: false }), false);
 });
 
+test("a_strike_for_an_emptied_hand_is_refused_quietly", () => {
+  assert.equal(Mortal.quietRefusal("strike: hand 0 does not hold the dagger"), true);
+  assert.equal(Mortal.quietRefusal("strike: hand 1 is not empty"), true);
+  assert.equal(Mortal.quietRefusal("strike: too soon"), false);
+});
+
 test("quietRefusal: the player's own strike refused for a body that cannot strike", () => {
   for (const m of ["strike: not holding broadsword", "strike: body 1 is dead", "strike: body 1 is unconscious", "strike: body 1 cannot grasp mace"]) assert.equal(Mortal.quietRefusal(m), true, m);
   for (const m of ["strike: body 1 cannot strike again for 120 ms", "strike: bad line", "swap: no", "not holding broadsword"]) assert.equal(Mortal.quietRefusal(m), false, m);

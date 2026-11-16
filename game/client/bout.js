@@ -391,14 +391,27 @@ window.Bout = (() => {
   // Whether fighter `f`'s running swing is lost at `now` because what it
   // needs is gone (Mortal.losesSwing): `held` is Weapons.swingFor's row for
   // its kind now (null: nothing to swing), `sent` whether its strike went;
-  // a punch goes on only while its own fist grasps (Hands.goesOn).
-  function losesSwing(f, held, sent, now) {
+  // a punch goes on only while its own fist grasps (Hands.goesOn). `grasp`
+  // is the grasp it judges by (heardGrasp's: the server's last word).
+  function losesSwing(f, held, sent, now, grasp = f.grasp) {
     const { Attack, Hands, Mortal } = window, swing = f.swing;
     if (!swing) return false;
     return Mortal.losesSwing({
       sent, stage: Attack.phase(swing, now).stage, held: !!held, same: !!held && held.weapon === swing.weapon,
-      can: Hands.goesOn(swing.style, swing.hand, f.grasp, Attack.canSwing(swing.row, swing.kind, f.grasp, swing.hand, swing.grip)),
+      can: Hands.goesOn(swing.style, swing.hand, grasp, Attack.canSwing(swing.row, swing.kind, grasp, swing.hand, swing.grip)),
     });
+  }
+  // What the server last said is held (holds gate `g`, Clone.holdsGate's),
+  // whether or not it is shown yet: the frame waiting behind a cut's
+  // reveal, else what is shown.
+  const heardHolds = (g) => g.waiting || g.shown;
+  // Body `body`'s grasp as the server last said it: from its caps line kept
+  // in `h` (held's; bit 0 the left hand's grasp, bit 1 the right's) for a
+  // cut's reveal, else `grasp` as given.
+  function heardGrasp(h, body, grasp) {
+    const e = h.caps.get(body);
+    if (!e) return grasp;
+    return { left: (e.caps & 1) === 1, right: ((e.caps >> 1) & 1) === 1 };
   }
 
   // Fighter `f` is told to swing by `order` ({ kind, holdUntil, height }):
@@ -922,7 +935,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

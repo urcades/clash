@@ -35,13 +35,13 @@ window.Mortal = (() => {
   const losesSwing = ({ sent, stage, held, same, can }) => !sent && stage !== "done" && !(held && same && can);
 
   // A refusal of the player's own strike that only says the body could not
-  // strike (it let go of its weapon, or cannot grasp it, or is dead or
-  // unconscious) while the browser had not heard yet, or that its swing was
-  // already stopped by a clash (`clashed`: the other's strike met it first),
+  // strike (it let go of its weapon, or cannot grasp it, or its hand was
+  // emptied or filled, or is dead or unconscious) while the browser had not
+  // heard yet, or that its swing was already stopped by a clash (`clashed`: the other's strike met it first),
   // or that it is knocked open (`opened`: the server ends that on its own
   // clock, so a browser that ends it a frame early is refused): not worth
   // the panel.
-  const quietRefusal = (message) => /^strike: (clashed$|opened$|not holding |body \d+ (is dead|is unconscious|cannot grasp)|the .* is held in (one hand|two hands))/.test(message);
+  const quietRefusal = (message) => /^strike: (clashed$|opened$|not holding |hand \d (does not hold |is not empty)|body \d+ (is dead|is unconscious|cannot grasp)|the .* is held in (one hand|two hands))/.test(message);
 
   // Whether a body's shown caps going from `before` to `after` is its death:
   // ALIVE known set, then clear. `before` unknown (null: a connect or a reset,
