@@ -307,6 +307,20 @@ replace steps 5-8 of section 3 where they differ):
 - Ledgers for these builds: `.superpowers/sdd/2026-11-14-stage-3b2-block-and-crouch/`,
   `…/2026-11-15-stage-3b3-parry/`, `…/2026-11-15-stage-3c-dash-and-stamina/`.
 
+**The owner's move to live playtests (2026-11-16).** The owner's words:
+"frankly I think the testing methodology for this game is way too slow,
+I'd rather encourage we move to live playtests for raw testing + feedback
+loops". The method that follows, as the controller reads it (this replaces
+the list above where they differ):
+- Small playable slices, refreshed to 8095 at once; the owner's play is the
+  test, and fixes come from what the owner says.
+- Builders run only focused tests for what they touched; the full suites
+  run once, before a merge.
+- No per-task code review, no scripted agent play checks, and no
+  calibration or before-and-after-table tasks unless the owner asks.
+- Still: the suites green before a merge, no pinned fixture re-recorded
+  without the owner, and a merge only on the owner's word.
+
 ## 10. Update: 3C merged, 3D-1 (two hands) built (2026-11-15)
 
 - **3C is merged.** On the owner's word, `main` was fast-forwarded to
@@ -496,3 +510,45 @@ replace steps 5-8 of section 3 where they differ):
   or weapon, `Q` with both hands full, the back and the hip). Then **3E**
   (the clever clone) and the later ideas. Each is planned against the
   then-current `main` and played before the next.
+
+## 13. Update: 3D-3b (the buckler) built, not merged (2026-11-16)
+
+- **The owner's words**, 2026-11-16, answering the before-and-after
+  document's four options: "Add a buckler". It is the only thing the owner
+  has decided about shields. **Not merged; the table is not approved.**
+- **The buckler:** a row with a plate, 0.32 m across, a 16-sided 5 mm
+  wooden board, 272 g, held at its middle, its own parry window of 400 ms.
+  It hangs at the rack's ninth place (the rightmost); the clone still
+  starts with sword and round shield, and `N` steps it through five
+  loadouts (sword + kite, sword + buckler, sword + dagger, sword alone,
+  sword + round shield; the buckler is skipped while the player holds it).
+  The round shield's parry window is now the knob's 240 ms (the
+  controller's steer; the owner can overrule it).
+- **On it, at rolls 850 / 1000 / 1150:** a sword light is stopped and held
+  119 / 141 / 162 ms; a sword heavy both-stops at the weak roll (held 499
+  ms) and goes through at the others keeping 28.8 / 38.1 %; a mace heavy
+  goes through keeping 67.9 / 72.7 / 76.3 %; a charged spear goes through
+  keeping 82.7 / 85.3 / 87.2 % and wounds. So examples B, E and F hold on
+  the buckler; the round shield and the kite stop all of these, and their
+  tests now say so (the one `retune(unapproved)` commit).
+- **Rulings:** B1, the buckler has its own shove and rim-blow motions, no
+  limit loosened; B2, the board is 5 mm not 6, for margin on F (a slightly
+  weaker buckler).
+- **Commits after 68766e1:** 3fcc2ac (plan); 0d29a5f (server: the row,
+  nine places, format 42); 4924557 (client: rack, poses, `N`); 5d65144
+  (scenes recorded, examples pinned); d03e51e (B2: 5 mm); ef172cd (the
+  light's bites pinned); then the `retune(unapproved)` commit and the docs
+  commit.
+- **Versions:** `FORMAT_VERSION` 42 (the owner's stored arena on 8095 was
+  moved aside at the refresh after d03e51e), `SCHEMA_VERSION` 15, 132
+  knobs; 11 weapon rows, 28 attacks, 10 items, 9 rack places.
+- **Ledgers:** `.superpowers/sdd/2026-11-16-stage-3d3-shields/` (S1-S12)
+  and `.superpowers/sdd/2026-11-16-stage-3d3b-buckler/` (B1, B2, task
+  reports, `calibration.md`).
+- **Known and left:** nothing on screen says the buckler's window is wider
+  (the browser never reads `parry_ms`); it covers much less (its low guard
+  ends at 0.717 m); in scripted play its rim blow never reached the clone;
+  the rack's bar is 0.2 m shorter at each end since the ninth place.
+  Plan Task 5 (a scripted play check and the master design's section 31b)
+  is replaced by the owner's own play.
+- **What remains in 3D:** 3D-4 sheathing.
