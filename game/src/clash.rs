@@ -18,7 +18,7 @@
 use crate::schema::{ArenaRead, BodyId};
 use crate::strike::{MAX_SAMPLES, Sample, substeps};
 use crate::tuning;
-use crate::wield::Solid;
+use crate::wield::{PlateAt, Solid};
 
 /// The `clash.*` tuning values (and `strike.thrust_cos`), as stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +314,95 @@ fn touch(
     best
 }
 
+/// A placed plate as the meeting measures it: its corners, unit normal
+/// (the corners run counter-clockwise about it) and half thickness.
+struct Flat {
+    corners: Vec<V3>,
+    normal: V3,
+    half: f64,
+}
+
+impl Flat {
+    /// `None` for fewer than three corners or no area.
+    fn of(p: &PlateAt) -> Option<Flat> {
+        let corners: Vec<V3> = p.corners.iter().map(|c| c.map(f64::from)).collect();
+        if corners.len() < 3 {
+            return None;
+        }
+        // Newell's normal: the polygon's area vector
+        let mut a = [0.0; 3];
+        for i in 0..corners.len() {
+            let (p, q) = (corners[i], corners[(i + 1) % corners.len()]);
+            a = [0, 1, 2].map(|k| a[k] + cross(p, q)[k]);
+        }
+        let len = dot(a, a).sqrt();
+        if len <= 1e-9 {
+            return None;
+        }
+        Some(Flat {
+            corners,
+            normal: a.map(|v| v / len),
+            half: f64::from(p.half_mm.max(0)),
+        })
+    }
+
+    /// Whether `x`, on the plane or not, is over the polygon: on the inner
+    /// side of every edge (within a hundredth of a mm).
+    fn over(&self, x: V3) -> bool {
+        let n = self.corners.len();
+        (0..n).all(|i| {
+            let (p, q) = (self.corners[i], self.corners[(i + 1) % n]);
+            let edge = sub(q, p);
+            let elen = dot(edge, edge).sqrt();
+            elen <= 1e-9 || dot(cross(edge, sub(x, p)), self.normal) / elen >= -0.01
+        })
+    }
+
+    /// The distance from the segment `p0`–`p1` to the polygon and where
+    /// along the segment (0..=1) it is least: 0 where the segment crosses
+    /// the polygon; else the least of each end's distance from the plane
+    /// when its foot is over the polygon and the segment's distance from
+    /// each edge.
+    fn distance(&self, p0: V3, p1: V3) -> (f64, f64) {
+        let c = self.corners[0];
+        let (d0, d1) = (dot(sub(p0, c), self.normal), dot(sub(p1, c), self.normal));
+        if (d0 <= 0.0 && d1 >= 0.0 || d0 >= 0.0 && d1 <= 0.0) && d0 != d1 {
+            let t = d0 / (d0 - d1);
+            if self.over(lerp(p0, p1, t)) {
+                return (0.0, t);
+            }
+        }
+        let mut best = (f64::INFINITY, 0.0);
+        for (d, t, p) in [(d0, 0.0, p0), (d1, 1.0, p1)] {
+            if d.abs() < best.0 && self.over(p) {
+                best = (d.abs(), t);
+            }
+        }
+        let n = self.corners.len();
+        for i in 0..n {
+            let (s, _, d2) = closest(p0, p1, self.corners[i], self.corners[(i + 1) % n]);
+            if d2.sqrt() < best.0 {
+                best = (d2.sqrt(), s);
+            }
+        }
+        best
+    }
+}
+
+/// Do the blade `a0`–`a1` (zones `blade`) and the plate touch: the deepest
+/// touching zone as (s along the blade, depth mm).
+fn touch_flat(a0: V3, a1: V3, blade: &[(f64, f64, f64)], flat: &Flat) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, f64)> = None;
+    for &(af, at, ah) in blade {
+        let (dist, s) = flat.distance(lerp(a0, a1, af), lerp(a0, a1, at));
+        let depth = ah + flat.half - dist;
+        if depth >= 0.0 && best.is_none_or(|b| depth > b.1) {
+            best = Some((af + (at - af) * s, depth));
+        }
+    }
+    best
+}
+
 /// The first instant the blade swept along `path` (zones `blade_zones`,
 /// (from_mm, to_mm, half_thickness_mm) from its base, as a [`Solid`]'s)
 /// meets `solid`, both inflated by their zones' half thicknesses; `None`
@@ -326,6 +415,14 @@ fn touch(
 /// the two thinnest zones' half thicknesses together (at least 1 mm, at
 /// most `MAX_FINE` checks), so the thinnest blade cannot pass through the
 /// thinnest weapon unseen.
+///
+/// A solid with a plate (stage 3D-3) is met as the plate only: the blade
+/// touches it where a zone's segment is within the zone's half thickness
+/// and the plate's of the polygon. Its `along_pm` is 0 (held at its
+/// middle: no lever) and its `across_pm` is how squarely the travel meets
+/// the plate's face (|cos| × 1000 of the angle between the travel and the
+/// plate's normal: 1000 straight into it, 0 sliding along it; 1000 when
+/// the blade did not move).
 pub fn meeting(
     path: &[Sample],
     span_ms: i32,
@@ -337,11 +434,13 @@ pub fn meeting(
         return None;
     }
     let (blade, held) = (spans(blade_zones), spans(&solid.zones));
-    if blade.is_empty() || held.is_empty() {
+    let flat = solid.plate.as_ref().and_then(Flat::of);
+    if blade.is_empty() || (held.is_empty() && flat.is_none()) {
         return None;
     }
     let thinnest = |z: &[(f64, f64, f64)]| z.iter().map(|z| z.2).fold(f64::INFINITY, f64::min);
-    let step = (thinnest(&blade) + thinnest(&held)).max(1.0);
+    let step =
+        (thinnest(&blade) + flat.as_ref().map_or_else(|| thinnest(&held), |f| f.half)).max(1.0);
     let v = |a: [f32; 3]| a.map(f64::from);
     let (b0, b1) = (solid.base.map(f64::from), solid.tip.map(f64::from));
     let intervals = path.len() - 1;
@@ -360,7 +459,11 @@ pub fn meeting(
         };
         for i in usize::from(k > 0)..=fine {
             let (base, tip) = blade_at(i);
-            let Some((s, u, _)) = touch(base, tip, &blade, b0, b1, &held) else {
+            let met = match &flat {
+                Some(f) => touch_flat(base, tip, &blade, f).map(|(s, _)| (s, 0.0)),
+                None => touch(base, tip, &blade, b0, b1, &held).map(|(s, u, _)| (s, u)),
+            };
+            let Some((s, u)) = met else {
                 continue;
             };
             let f = i as f64 / fine as f64;
@@ -382,7 +485,13 @@ pub fn meeting(
             let alen = dot(axis, axis).sqrt();
             let held_axis = sub(b1, b0);
             let hlen = dot(held_axis, held_axis).sqrt();
-            let across_pm = if len > 0.0 && hlen > 0.0 {
+            let across_pm = if let Some(f) = &flat {
+                if len > 0.0 {
+                    (dot(d, f.normal).abs() / len * 1000.0).round().min(1000.0) as i32
+                } else {
+                    1000
+                }
+            } else if len > 0.0 && hlen > 0.0 {
                 let c = cross(d, held_axis);
                 (dot(c, c).sqrt() / (len * hlen) * 1000.0)
                     .round()
@@ -710,6 +819,7 @@ mod tests {
             tip: [900, 0, 0],
             zones: vec![(0, 900, 2)],
             hands: 1,
+            plate: None,
         }
     }
 
@@ -1452,5 +1562,299 @@ mod tests {
         // a hair less: swinging
         assert!(!swings_against([5000, 5001, 0], dir));
         assert!(swings_against([5001, 5000, 0], dir));
+    }
+    // -- stage 3D-3, Task 4: a blade meets a plate
+
+    /// A plate in the plane z 0 with `outline`'s corners (x, y), half
+    /// thickness `half`; its line from (0, low) to (0, high) and one zone
+    /// as a plate row has.
+    fn flat(outline: &[[i32; 2]], half: i32) -> Solid {
+        let low = outline.iter().map(|p| p[1]).min().unwrap();
+        let high = outline.iter().map(|p| p[1]).max().unwrap();
+        Solid {
+            base: [0, low, 0],
+            tip: [0, high, 0],
+            zones: vec![(0, high - low, half)],
+            hands: 1,
+            plate: Some(PlateAt {
+                corners: outline.iter().map(|p| [p[0], p[1], 0]).collect(),
+                half_mm: half,
+            }),
+        }
+    }
+
+    /// A board 400 wide and 600 tall, 14 mm thick.
+    const BOARD: [[i32; 2]; 4] = [[-200, -300], [200, -300], [200, 300], [-200, 300]];
+
+    fn board() -> Solid {
+        flat(&BOARD, 7)
+    }
+
+    /// The round shield's outline (`arms`), a plate 14 mm thick.
+    const ROUND: [[i32; 2]; 16] = [
+        [300, 0],
+        [277, 114],
+        [212, 212],
+        [114, 277],
+        [0, 300],
+        [-114, 277],
+        [-212, 212],
+        [-277, 114],
+        [-300, 0],
+        [-277, -114],
+        [-212, -212],
+        [-114, -277],
+        [0, -300],
+        [114, -277],
+        [212, -212],
+        [277, -114],
+    ];
+
+    /// A blade standing along z at (x, y), its tip leading, driven along
+    /// −z from the tip at `z0` to `z1` in `n` samples.
+    fn stab(x: f32, y: f32, z0: f32, z1: f32, n: usize) -> Vec<Sample> {
+        (0..n)
+            .map(|i| {
+                let z = z0 + (z1 - z0) * i as f32 / (n - 1) as f32;
+                let back = if z1 < z0 { 900.0 } else { -900.0 };
+                Sample {
+                    base: [x, y, z + back],
+                    tip: [x, y, z],
+                }
+            })
+            .collect()
+    }
+
+    /// The tip's z at a meeting of a [`stab`] path from `z0` to `z1`.
+    fn tip_at(m: &Meeting, z0: f32, z1: f32) -> f32 {
+        z0 + (z1 - z0) * m.sample_pm as f32 / 1000.0
+    }
+
+    #[test]
+    fn a_blade_through_the_face_meets_it() {
+        let path = stab(0.0, 0.0, 40.0, -40.0, 61);
+        let m = meeting(&path, 400, &BLADE, &board()).expect("met");
+        // 7 + 2 mm from the plane, within the samples' 1.33 mm (the fine
+        // step) and the sample_pm's truncation (0.08 mm)
+        let z = tip_at(&m, 40.0, -40.0);
+        assert!((7.6..=9.0).contains(&z), "{z} {m:?}");
+        assert_eq!(m.across_pm, 1000, "{m:?}");
+        assert_eq!(m.along_pm, 0);
+        assert_eq!(m.blade_pm, 1000);
+        assert_eq!(m.dir, [0, 0, -1000]);
+        assert_eq!(m.axis_cos_pm, 1000);
+        // the round plate alike
+        let m = meeting(&path, 400, &BLADE, &flat(&ROUND, 7)).expect("met");
+        assert!((7.6..=9.0).contains(&tip_at(&m, 40.0, -40.0)), "{m:?}");
+    }
+
+    #[test]
+    fn a_blade_past_the_rim_misses() {
+        // the nearest edge is x 200; both half thicknesses 9 mm
+        let outside = stab(200.0 + 9.0 + 10.0, 0.0, 40.0, -40.0, 61);
+        assert_eq!(meeting(&outside, 400, &BLADE, &board()), None);
+        let inside = stab(190.0, 0.0, 40.0, -40.0, 61);
+        let m = meeting(&inside, 400, &BLADE, &board()).expect("met");
+        assert!((7.6..=9.0).contains(&tip_at(&m, 40.0, -40.0)), "{m:?}");
+        // past the top edge (y 300) and past a corner alike
+        let above = stab(0.0, 319.0, 40.0, -40.0, 61);
+        assert_eq!(meeting(&above, 400, &BLADE, &board()), None);
+        let corner = stab(214.0, 314.0, 40.0, -40.0, 61);
+        assert_eq!(meeting(&corner, 400, &BLADE, &board()), None);
+        // just within reach of the rim: met by the edge
+        let grazing = stab(207.0, 0.0, 40.0, -40.0, 61);
+        assert!(meeting(&grazing, 400, &BLADE, &board()).is_some());
+    }
+
+    #[test]
+    fn a_blade_sliding_along_the_face_meets_it_glancing() {
+        // a blade lying along y over the face, travelling along +x and
+        // sinking 1 mm in 20 onto it from 30 mm above
+        let path: Vec<Sample> = (0..41)
+            .map(|i| {
+                let x = -400.0 + 800.0 * i as f32 / 40.0;
+                let z = 30.0 - (x + 400.0) / 20.0;
+                Sample {
+                    base: [x, -450.0, z],
+                    tip: [x, 450.0, z],
+                }
+            })
+            .collect();
+        let m = meeting(&path, 400, &BLADE, &board()).expect("met");
+        assert!(m.across_pm < 100, "{m:?}");
+        assert_eq!(m.along_pm, 0);
+    }
+
+    #[test]
+    fn a_blade_from_behind_meets_the_back_of_the_plate() {
+        let path = stab(0.0, 0.0, -40.0, 40.0, 61);
+        let m = meeting(&path, 400, &BLADE, &board()).expect("met");
+        let z = tip_at(&m, -40.0, 40.0);
+        assert!((-9.0..=-7.6).contains(&z), "{z} {m:?}");
+        assert_eq!((m.across_pm, m.dir), (1000, [0, 0, 1000]));
+    }
+
+    #[test]
+    fn a_path_that_starts_touching_meets_at_once() {
+        // the blade already through the plate at sample 0
+        let path = stab(0.0, 0.0, -50.0, -350.0, 9);
+        let m = meeting(&path, 400, &BLADE, &board()).expect("met");
+        assert_eq!((m.instant, m.sample_pm), (0, 0), "{m:?}");
+        // still, through it: met, square (no travel)
+        let still = vec![path[0]; 2];
+        let m = meeting(&still, 400, &BLADE, &board()).expect("met");
+        assert_eq!(
+            (m.instant, m.sample_pm, m.across_pm, m.speed_mm_s),
+            (0, 0, 1000, 0)
+        );
+    }
+
+    /// The exact distance from a point to the round plate's middle polygon
+    /// (in the plane z 0): over it, its height; else the distance to the
+    /// nearest edge.
+    fn to_round(p: [f64; 3]) -> f64 {
+        let c: Vec<[f64; 2]> = ROUND.iter().map(|q| q.map(f64::from)).collect();
+        let n = c.len();
+        let inside = (0..n).all(|i| {
+            let (a, b) = (c[i], c[(i + 1) % n]);
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0.0
+        });
+        if inside {
+            return p[2].abs();
+        }
+        let mut best = f64::INFINITY;
+        for i in 0..n {
+            let (a, b) = (c[i], c[(i + 1) % n]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1]))
+                .clamp(0.0, 1.0);
+            let q = [a[0] + d[0] * t - p[0], a[1] + d[1] * t - p[1], -p[2]];
+            best = best.min((q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt());
+        }
+        best
+    }
+
+    /// 2000 random segments, each held still: any further than both half
+    /// thicknesses (2 + 7 mm) from the exact polygon at every one of 4000
+    /// points along it (and so, the points 0.4 mm apart at most, by more
+    /// than that) is not met; any that crosses the polygon's interior is.
+    #[test]
+    fn the_plate_is_never_larger_than_its_outline() {
+        let plate = flat(&ROUND, 7);
+        let mut seed: u64 = 0x05ee_d3d3;
+        let mut rand = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0
+        };
+        let (mut met, mut missed, mut crossed) = (0, 0, 0);
+        for _ in 0..2000 {
+            let a = [rand() * 450.0, rand() * 450.0, rand() * 200.0];
+            let b = [
+                a[0] + rand() * 400.0,
+                a[1] + rand() * 400.0,
+                a[2] + rand() * 200.0,
+            ];
+            let sample = Sample {
+                base: a.map(|v| v as f32),
+                tip: b.map(|v| v as f32),
+            };
+            let (a, b) = (sample.base.map(f64::from), sample.tip.map(f64::from));
+            let got = meeting(&[sample, sample], 400, &BLADE, &plate);
+            let nearest = (0..=4000)
+                .map(|i| to_round(lerp(a, b, f64::from(i) / 4000.0)))
+                .fold(f64::INFINITY, f64::min);
+            if nearest > 9.0 + 0.5 {
+                assert_eq!(got, None, "{a:?} {b:?}: {nearest}");
+                missed += 1;
+            }
+            // crossing the plane strictly over the polygon's interior
+            if a[2] * b[2] < 0.0 {
+                let t = a[2] / (a[2] - b[2]);
+                let x = lerp(a, b, t);
+                if to_round([x[0], x[1], 0.0]) == 0.0 && to_round([x[0], x[1], 1.0]) == 1.0 {
+                    assert!(got.is_some(), "{a:?} {b:?}");
+                    crossed += 1;
+                }
+            }
+            met += usize::from(got.is_some());
+        }
+        assert!(
+            missed > 1000 && crossed > 100 && met > crossed,
+            "{missed} {crossed} {met}"
+        );
+    }
+
+    /// A 2 mm blade (half 1 mm) at 40 m/s through the kite's 10 mm plate
+    /// in three samples, none of them touching it, is still met.
+    #[test]
+    fn a_thin_blade_cannot_pass_a_thin_plate_unseen() {
+        let kite = flat(
+            &[
+                [0, -700],
+                [220, -250],
+                [300, 150],
+                [240, 400],
+                [-240, 400],
+                [-300, 150],
+                [-220, -250],
+            ],
+            5,
+        );
+        let path: Vec<Sample> = [1037.0, 37.0, -963.0]
+            .iter()
+            .map(|&z| Sample {
+                base: [-200.0, 0.0, z],
+                tip: [200.0, 0.0, z],
+            })
+            .collect();
+        let thin = [(0, 400, 1)];
+        // 2000 mm in 50 ms
+        let m = meeting(&path, 50, &thin, &kite).expect("met");
+        assert_eq!(m.across_pm, 1000);
+        assert!((39_000..=41_000).contains(&m.speed_mm_s), "{m:?}");
+    }
+
+    /// A solid with no plate meets as it did at 9f7ade9: two of the
+    /// meeting tests' cases, every field (literals recorded from that
+    /// code).
+    #[test]
+    fn a_segment_solid_meets_as_before() {
+        let slant: Vec<Sample> = (0..9)
+            .map(|i| {
+                let t = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [450.0 + t, -450.0, -t],
+                    tip: [450.0 + t, 450.0, -t],
+                }
+            })
+            .collect();
+        assert_eq!(
+            meeting(&sweep(450.0, 300.0, -300.0, 9), 400, &BLADE, &sword()),
+            Some(Meeting {
+                instant: 32,
+                sample_pm: 493,
+                along_pm: 500,
+                dir: [0, 0, -1000],
+                axis_cos_pm: 0,
+                across_pm: 1000,
+                blade_pm: 500,
+                speed_mm_s: 1500,
+            })
+        );
+        assert_eq!(
+            meeting(&slant, 400, &BLADE, &sword()),
+            Some(Meeting {
+                instant: 44,
+                sample_pm: 495,
+                along_pm: 497,
+                dir: [707, 0, -707],
+                axis_cos_pm: 0,
+                across_pm: 707,
+                blade_pm: 500,
+                speed_mm_s: 2121,
+            })
+        );
     }
 }

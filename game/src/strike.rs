@@ -2480,7 +2480,10 @@ fn defence(
                 arms: hands,
                 attack_force: attack.base_momentum,
                 light_force: light.base_momentum,
-                soft: holding.weapon.zones.iter().any(|z| z.soft),
+                // a fist or a shield: the whole of itself and the arm
+                // behind it (stage 3D-3)
+                soft: holding.weapon.zones.iter().any(|z| z.soft)
+                    || holding.weapon.plate().is_some(),
             };
             let axis = [0, 1, 2].map(|i| solid.tip[i] - solid.base[i]);
             let own = clash::struck_swing(&w, m.along_pm, *point, axis, ck);
@@ -2530,7 +2533,9 @@ fn defence(
         arms: striker.arms,
         attack_force: striker.attack.base_momentum,
         light_force: light_force(r, &req.weapon)?,
-        soft: striker.weapon.zones.iter().any(|z| z.soft),
+        // a fist or a shield: the whole of itself and the arm behind it
+        // (stage 3D-3)
+        soft: striker.weapon.zones.iter().any(|z| z.soft) || striker.weapon.plate().is_some(),
     };
     let blow = clash::blow(&w, m, req.speed_mm_s, striker.roll_pm, striker.force_pm, ck);
     let at = meeting_at(now_ms, m.sample_pm, req.span_ms);
@@ -16787,6 +16792,258 @@ mod apply_tests {
         // weight behind its point times that point's speed; about 17%
         // before)
         assert_eq!(left_pm, 722, "{c:?}");
+    }
+
+    // --- the shield's plate (stage 3D-3, Task 4) ---
+
+    /// The arena as the live server starts it (`bodies::ensure_spawned`):
+    /// the clone holds its round shield (item 8) in its left hand, carried
+    /// and not raised, beside its sword.
+    fn spawned_arena() -> Db<Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        arms::seed(&db).unwrap();
+        db
+    }
+
+    /// The clone's round shield placed at rest: left hand first.
+    fn clone_shield(db: &Db<Arena>) -> wield::Solid {
+        let s = clone_solids(db, &clone_pose()).remove(0);
+        assert!(s.plate.is_some(), "{s:?}");
+        s
+    }
+
+    /// The clone with its shield hanging, no guard: a blow that comes to
+    /// the plate first meets a carried item, which brings what a carried
+    /// 2891 g brings by `clash::carried`, all of it (the plate is met at
+    /// its middle: `along_pm` 0, no lever).
+    #[test]
+    fn a_blow_on_a_hanging_shield_meets_a_carried_item() {
+        let db = spawned_arena();
+        let shield = clone_shield(&db);
+        let req = light(across(&shield, 0.5, 33));
+        let m = clash::meeting(&req.path, req.span_ms, &[(0, 900, 2)], &shield).expect("met");
+        assert_eq!(m.along_pm, 0, "{m:?}");
+        let (weight, carried, knobs) = db
+            .read(|r| -> fold3::Result<_> {
+                let knobs = clash::Knobs::read(r)?;
+                let w = r.weapons.get(&"round-shield".to_string())?.unwrap();
+                let weight = crate::arms::weight_in(r, &w)?;
+                Ok((weight, clash::carried(weight, &knobs), knobs))
+            })
+            .unwrap();
+        assert_eq!(weight, 2891);
+        assert_eq!(
+            clash::brings(clash::State::Carried, carried, 1, m.along_pm, &knobs),
+            carried
+        );
+        let c = meets_as_carried(&db, &req, &shield, "round-shield", 1);
+        assert_eq!(c.guard, None);
+        assert_eq!(c.parry, None);
+    }
+
+    /// The left forearm is on the bearer's side of the hanging plate: a
+    /// heavy cut from that side (−x travel, from between the arm and the
+    /// hip, the blade lying along z through the forearm's middle) reaches
+    /// the forearm before the plate. Over the path's first samples, a
+    /// shallow cut into the forearm well short of the plate, the blow
+    /// replies and cuts exactly as at a clone with no shield (at full
+    /// force); over the whole path it goes on through the forearm and
+    /// meets the plate, and what it cut first stays cut.
+    #[test]
+    fn flesh_before_the_plate_is_cut_first() {
+        let y = 1000.0;
+        let full: Vec<Sample> = (0..33)
+            .map(|i| {
+                let x = -170.0 - 330.0 * i as f32 / 32.0;
+                Sample {
+                    base: [x, y, -1100.0],
+                    tip: [x, y, -2000.0],
+                }
+            })
+            .collect();
+        let shield = clone_shield(&spawned_arena());
+        let plane_x = shield.plate.as_ref().unwrap().corners[0][0] as f32;
+        // (the plate is beyond the forearm: x −310..−190 at rest)
+        assert!(plane_x < -330.0, "{plane_x}");
+        // the samples whose blade is still in the forearm's first 40 mm
+        let k = full.iter().rposition(|s| s.base[0] > -230.0).unwrap();
+        let short = heavy(full[..=k].to_vec());
+        let shielded = spawned_arena();
+        let before = voxels_of(&shielded, CLONE);
+        let s = apply(&shielded, &short, T0, 1000).unwrap();
+        assert_eq!(s.clash, None, "{s:?}");
+        assert!(s.removed > 0, "nothing cut before the plate: {s:?}");
+        // (not cut off: a hand cut off would drop the shield too)
+        assert_eq!(s.pieces, vec![], "{s:?}");
+        let bare = spawned_arena();
+        bodies::put_back_clone_shield(&bare).unwrap();
+        let u = apply(&bare, &short, T0, 1000).unwrap();
+        assert_eq!(Struck { id: 0, ..s.clone() }, Struck { id: 0, ..u });
+        let cut = voxels_of(&shielded, CLONE);
+        assert_eq!(cut, voxels_of(&bare, CLONE));
+        // the whole path: the plate is met after that flesh
+        let db = spawned_arena();
+        let f = apply(&db, &heavy(full), T0, 1000).unwrap();
+        let c = f.clash.expect("met the plate");
+        assert_eq!((c.attacker, c.defender), (PLAYER, CLONE));
+        assert!(c.at_pm > 0, "{c:?}");
+        assert!(f.removed >= s.removed, "{f:?} {s:?}");
+        let after = voxels_of(&db, CLONE);
+        for key in before.keys() {
+            if cut.get(key) != before.get(key) {
+                assert_ne!(after.get(key), before.get(key), "{key:?}");
+            }
+        }
+    }
+
+    /// The plate covers the hand behind it, but not fingers showing past
+    /// its rim: with a plate two thirds the round shield's size (its
+    /// outline scaled, held as the round is), a cut through the hanging
+    /// fingers below the rim meets no plate and cuts them as at a clone
+    /// with no shield; the round shield itself covers them, and the same
+    /// cut meets its plate.
+    #[test]
+    fn fingers_past_the_rim_are_struck() {
+        let path = along_x(-200.0, -500.0, 700.0, -1250.0, -1700.0);
+        let req = light(path);
+        let small = |db: &Db<Arena>| {
+            db.write(|tx| {
+                let name = "round-shield".to_string();
+                let mut w = tx.weapons.get(&name)?.unwrap();
+                let p = w.plate.as_mut().unwrap();
+                for q in &mut p.outline {
+                    *q = q.map(|v| v * 2 / 3);
+                }
+                tx.weapons.upsert(name, w)
+            })
+            .unwrap();
+        };
+        let db = spawned_arena();
+        small(&db);
+        let shield = clone_shield(&db);
+        // the fingers are below the small plate's rim
+        let corners = &shield.plate.as_ref().unwrap().corners;
+        let low = corners.iter().map(|c| c[1]).min().unwrap();
+        let fingers: BTreeSet<VoxelKey> = db
+            .read(|r| pose::place(r, CLONE, &clone_pose()))
+            .unwrap()
+            .iter()
+            .filter(|p| p.key.part == LEFT_FINGERS && (p.world_mm[1] as i32) < low - 20)
+            .map(|p| p.key.clone())
+            .collect();
+        assert!(!fingers.is_empty());
+        let before = voxels_of(&db, CLONE);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.clash, None, "{s:?}");
+        let bare = spawned_arena();
+        bodies::put_back_clone_shield(&bare).unwrap();
+        let u = apply(&bare, &req, T0, 1000).unwrap();
+        assert_eq!(Struck { id: 0, ..s.clone() }, Struck { id: 0, ..u });
+        assert_eq!(voxels_of(&db, CLONE), voxels_of(&bare, CLONE));
+        let after = voxels_of(&db, CLONE);
+        assert!(
+            fingers.iter().any(|k| after.get(k) != before.get(k)),
+            "the fingers were not struck"
+        );
+        // the round shield's own plate reaches below them: met first
+        let db = spawned_arena();
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the round plate");
+        assert_eq!(c.defender, CLONE);
+    }
+
+    /// The player's recorded strike lines (`player-strike-lines.json`)
+    /// against the arena the live server starts in (the clone holding its
+    /// round shield, carried). None of them meets the plate (nor any
+    /// weapon: their replies have no `clash`).
+    ///
+    /// 36 of the 42 cases reply exactly as `replies-before-3d3.json` holds
+    /// (their fingerprint, the id zeroed). The 6 `sword-heavy` cases cost
+    /// the clone its grasp, and a body that loses its grasp drops
+    /// everything it holds: here the shield as well as the sword. That is
+    /// structure, not a changed blow (ruling S3), and it is pinned exactly:
+    /// the reply is the recorded one (the reply without the shield, whose
+    /// fingerprint is the fixture's) in every field but `pieces`, which is
+    /// the recorded list with the shield's item piece first (it takes the
+    /// first id, `[1000]` → `[1000, 1001]`) and every recorded piece one id
+    /// on; every voxel row of both bodies is the recorded one; the shield's
+    /// piece is an `Item` piece of `round-shield` and every recorded piece's
+    /// row is unchanged under its new id.
+    #[test]
+    fn a_recorded_blow_that_misses_the_carried_plate_replies_as_before() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/replies-before-3d3.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let want = |name: &str| -> String {
+            let at = text.find(&format!("\"{name}\": \"")).unwrap() + name.len() + 5;
+            text[at..at + 16].to_string()
+        };
+        let cases: Vec<RecordedCase> = recorded_cases_before_shields()
+            .into_iter()
+            .filter(|c| c.fixture == "player-strike-lines")
+            .collect();
+        assert_eq!(cases.len(), 42);
+        let (mut exact, mut dropped) = (0, 0);
+        for c in &cases {
+            let name = c.name();
+            let shielded = spawned_arena();
+            arm_for_player_line(&shielded, &c.key);
+            let reply = apply(&shielded, &c.req, T0, c.roll)
+                .map(|s| Struck { id: 0, ..s })
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(reply.clash, None, "{name}: met a weapon");
+            if !c.key.starts_with("sword-heavy|") {
+                let have = format!("{:016x}", fnv(&format!("{:?}", Ok::<_, String>(&reply))));
+                assert_eq!(have, want(&name), "{name}: {reply:?}");
+                exact += 1;
+                continue;
+            }
+            // the recorded reply: the arena without the shield
+            let recorded_db = (c.make)();
+            let recorded = apply(&recorded_db, &c.req, T0, c.roll)
+                .map(|s| Struck { id: 0, ..s })
+                .unwrap();
+            assert_eq!(
+                format!("{:016x}", fnv(&format!("{:?}", Ok::<_, String>(&recorded)))),
+                want(&name),
+                "{name}: the recorded reply"
+            );
+            assert!(!recorded.pieces.is_empty(), "{name}");
+            let first = recorded.pieces[0];
+            let mut pieces = vec![first];
+            pieces.extend(recorded.pieces.iter().map(|p| p + 1));
+            assert_eq!(
+                reply,
+                Struck {
+                    pieces,
+                    ..recorded.clone()
+                },
+                "{name}"
+            );
+            for body in [PLAYER, CLONE] {
+                assert_eq!(
+                    voxels_of(&shielded, body),
+                    voxels_of(&recorded_db, body),
+                    "{name}"
+                );
+            }
+            let rows = pieces_rows(&shielded);
+            let before = pieces_rows(&recorded_db);
+            let shield = &rows.iter().find(|(id, _)| *id == first).unwrap().1;
+            assert_eq!(
+                (shield.kind, shield.item.as_str(), shield.origin),
+                (schema::Kind::Item, "round-shield", CLONE),
+                "{name}"
+            );
+            for (id, row) in &before {
+                let moved = rows.iter().find(|(i, _)| *i == id + 1).expect("moved on");
+                assert_eq!(&moved.1, row, "{name}: piece {id}");
+            }
+            assert_eq!(rows.len(), before.len() + 1, "{name}");
+            dropped += 1;
+        }
+        assert_eq!((exact, dropped), (36, 6));
     }
 
     /// Weapon and flesh met in the same sample interval: the earlier

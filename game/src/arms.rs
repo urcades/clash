@@ -1705,6 +1705,13 @@ mod tests {
             assert_eq!((min, max), (low, high), "{id}");
             assert_eq!(w.length_mm, length, "{id}");
             assert_eq!(max - min, w.length_mm, "{id}");
+            // the base is the low end: the palm, which holds the plate at
+            // `hold`, is `hold.along − low` from it (stage 3D-3, Task 4)
+            assert_eq!(
+                crate::wield::palm_mm(&w),
+                w.plate().unwrap().hold[1] - low,
+                "{id}"
+            );
             // measured from the base: the zone and every part from 0 to the tip
             assert_eq!(w.grip_mm, 0, "{id}");
             assert_eq!(
