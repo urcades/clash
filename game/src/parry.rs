@@ -216,7 +216,6 @@ mod tests {
     /// weight (`guard::weight` of its grip's shape row's grams, stage 3D-2)
     /// turned into an opening.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn opened_length_follows_the_weapon_and_the_grip() {
         let db = arena();
         let figures: Vec<(String, u8, i64)> = db

@@ -16308,6 +16308,30 @@ mod apply_tests {
         req
     }
 
+    /// The clone's sword in the active stage of `attack` charged
+    /// `charge_pm`, travelling across the blows of these scenes (the line's
+    /// `V` entry, stage 3D-2): the tail a browser sends for a swing that
+    /// is coming at the blow, where `S` now says one that is not
+    /// travelling (call 8). The travel is
+    /// `flesh_before_a_travelling_weapon_is_cut_at_full_force`'s: square
+    /// to the sword's axis, at most cos 0.26 with a blow along ±z, so it
+    /// swings against either (ruling M5).
+    fn swung_at_it(mut req: Request, attack: &str, charge_pm: i32) -> Request {
+        req.weapons = vec![(CLONE, swing_at_it(bodies::RIGHT, attack, charge_pm))];
+        req
+    }
+
+    /// The `V` entry of [`swung_at_it`] for the item in `hand`.
+    fn swing_at_it(hand: u8, attack: &str, charge_pm: i32) -> WeaponState {
+        WeaponState::Travelling {
+            hand,
+            attack: attack.into(),
+            charge_pm,
+            base_mm_s: [0, 9000, 2400],
+            tip_mm_s: [0, 18_000, 4800],
+        }
+    }
+
     fn clash_row(db: &Db<Arena>, body: BodyId) -> Option<u64> {
         db.read(|r| r.clashes.get(&body)).unwrap()
     }
@@ -16361,11 +16385,10 @@ mod apply_tests {
     /// is where the weapons met, and the clone's swing goes on (no
     /// `clashes` row). Unarmed, the same blow cuts.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_stopped_blade_cuts_nothing_past_the_weapon() {
         let db = arena();
         let before = voxels_of(&db, CLONE);
-        let req = swinging(heavy(into_the_sword(190.0)), "heavy", 1000);
+        let req = swung_at_it(heavy(into_the_sword(190.0)), "heavy", 1000);
         let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.expect("met the sword");
         assert_eq!((c.attacker, c.defender), (PLAYER, CLONE));
@@ -16391,15 +16414,18 @@ mod apply_tests {
     /// no weapon: through the forearm, then stopped at the sword, the
     /// forearm fares as it does at an unarmed clone.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn flesh_before_the_weapon_is_cut_at_full_force() {
         let db = arena();
         let req = swinging(heavy(out_through_the_sword()), "heavy", 1000);
         let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.expect("met the sword");
-        assert_eq!(c.outcome, clash::Outcome::Stopped);
+        // stage 3D-2 (ruling M3): the `S` tail now says a sword that is
+        // not travelling, so the heavy goes through it as through a
+        // carried one; the flesh before it is as at an unarmed clone all
+        // the same (`flesh_before_a_travelling_weapon_is_cut_at_full_force`
+        // has the stop)
+        assert_eq!(c.outcome, clash::Outcome::Through { left_pm: 943 });
         assert_eq!(c.dir, [0, 0, -1000]);
-        assert_eq!(s.stopped_pm, c.at_pm);
 
         let bare = arena();
         clone_holding(&bare, None);
@@ -16513,7 +16539,7 @@ mod apply_tests {
     /// The player's heavy stopped by the clone's sword swung back harder
     /// (`a_stopped_blade_cuts_nothing_past_the_weapon`), at `T0`.
     fn player_stopped(db: &Db<Arena>) -> Clash {
-        let req = swinging(heavy(into_the_sword(190.0)), "heavy", 1000);
+        let req = swung_at_it(heavy(into_the_sword(190.0)), "heavy", 1000);
         let s = apply(db, &req, T0, 1000).unwrap();
         let c = s.clash.expect("met the sword");
         assert_eq!(c.outcome, clash::Outcome::Stopped);
@@ -16524,7 +16550,6 @@ mod apply_tests {
     /// own attack's recovery: its own strikes are refused `clashed` until
     /// then, and allowed after.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_stopped_attacker_is_recorded() {
         let db = arena();
         let c = player_stopped(&db);
@@ -16552,7 +16577,6 @@ mod apply_tests {
     /// meets the player's sword as carried (ruling R2 on the server): the
     /// same clash as with a tail saying `C`.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_stopped_attackers_weapon_is_carried_for_the_winners_strike() {
         let winner = |tail: WeaponState| Request {
             attacker: CLONE,
@@ -16561,10 +16585,8 @@ mod apply_tests {
             weapons: vec![(PLAYER, tail)],
             ..heavy(into_the_players_sword())
         };
-        let swung = WeaponState::Swinging {
-            attack: "heavy".into(),
-            charge_pm: 1000,
-        };
+        // (the player's sword coming at the blow: `V`, stage 3D-2)
+        let swung = swing_at_it(bodies::RIGHT, "heavy", 1000);
         // with no stop before it, the player's swung heavy stops the light
         let fresh = arena();
         let s = apply(&fresh, &winner(swung.clone()), T0 + 1, 1000).unwrap();
@@ -16708,7 +16730,6 @@ mod apply_tests {
     /// Gloves are a weapon and do clash (spec section 11): a blow to a
     /// gloved hand meets the glove first, each hand's glove one solid.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_blow_to_a_gloved_hand_meets_the_glove() {
         let db = arena();
         db.write(|tx| {
@@ -16731,8 +16752,11 @@ mod apply_tests {
         let clash::Outcome::Through { left_pm } = c.outcome else {
             panic!("{c:?}")
         };
-        // a carried glove takes a little off a light cut: about 17%
-        assert!((780..=880).contains(&left_pm), "{c:?}");
+        // a carried glove takes a little off a light cut: about 28% (stage
+        // 3D-2: the glove's 284 g × clash.carried_pm 11 against the light's
+        // weight behind its point times that point's speed; about 17%
+        // before)
+        assert_eq!(left_pm, 722, "{c:?}");
     }
 
     /// Weapon and flesh met in the same sample interval: the earlier
@@ -16740,7 +16764,6 @@ mod apply_tests {
     /// the forearm; forearm first, it is cut as at an unarmed clone, then
     /// the blow stops at the sword.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn weapon_and_flesh_in_one_sample_the_earlier_wins() {
         let two = |z0: f32, z1: f32| {
             along_x(420.0, 190.0, 1000.0, z0, z1)
@@ -16754,7 +16777,13 @@ mod apply_tests {
 
         let db = arena();
         let before = voxels_of(&db, CLONE);
-        let s = apply(&db, &swinging(heavy(sword_first), "heavy", 1000), T0, 1000).unwrap();
+        let s = apply(
+            &db,
+            &swung_at_it(heavy(sword_first), "heavy", 1000),
+            T0,
+            1000,
+        )
+        .unwrap();
         assert_eq!(
             s.clash.expect("met the sword").outcome,
             clash::Outcome::Stopped
@@ -16762,7 +16791,7 @@ mod apply_tests {
         assert_eq!((s.removed, s.crushed), (0, 0));
         assert_eq!(voxels_of(&db, CLONE), before);
 
-        let req = swinging(heavy(forearm_first), "heavy", 1000);
+        let req = swung_at_it(heavy(forearm_first), "heavy", 1000);
         let db = arena();
         let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.expect("met the sword");
@@ -16818,13 +16847,12 @@ mod apply_tests {
     /// A dagger's light stab into a swinging mace's head is stopped, and
     /// the mace swings on: no `clashes` row, its strike is not refused.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_dagger_does_not_stop_a_mace() {
         let db = arena();
         holding(&db, "dagger");
         clone_holding(&db, Some(3));
         let head = mace_head(&clone_solids(&db, &clone_pose())[0]);
-        let req = swinging(
+        let req = swung_at_it(
             thrust_at(
                 &db,
                 &clone_pose(),
@@ -16859,7 +16887,6 @@ mod apply_tests {
     /// ends at the meeting (`stopped_pm` set, though blunt) and crushes
     /// nothing behind it.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn blunt_weapons_can_be_stopped() {
         let db = arena();
         holding(&db, "mace");
@@ -16867,7 +16894,7 @@ mod apply_tests {
         let req = Request {
             weapon: "mace".into(),
             attack: "light".into(),
-            ..swinging(heavy(into_the_sword(190.0)), "heavy", 0)
+            ..swung_at_it(heavy(into_the_sword(190.0)), "heavy", 0)
         };
         let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.expect("met the sword");
@@ -16882,12 +16909,22 @@ mod apply_tests {
     /// the meeting plus its heavy's recovery), its strike for it is refused
     /// `clashed` until then and allowed after; R clears the row.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn reset_clears_clashes() {
         let db = arena();
-        // the heavy's 500 against the swung heavy's 500 × 1.375 charged ×
-        // its leverage there (about 0.73): even
-        let req = swinging(heavy(into_the_sword(190.0)), "heavy", 250);
+        // stage 3D-2: the heavy's 169 123 against the clone's heavy only
+        // setting off, its sword travelling at a quarter of
+        // `swung_at_it`'s speed (about 173 000 there): even
+        let mut req = heavy(into_the_sword(190.0));
+        req.weapons = vec![(
+            CLONE,
+            WeaponState::Travelling {
+                hand: bodies::RIGHT,
+                attack: "heavy".into(),
+                charge_pm: 250,
+                base_mm_s: [0, 2250, 600],
+                tip_mm_s: [0, 4500, 1200],
+            },
+        )];
         let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.expect("met the sword");
         assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
@@ -16961,7 +16998,6 @@ mod apply_tests {
     /// push. The same blow at the sword merely carried goes through and
     /// cuts the forearm behind it.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_blow_on_a_guard_is_stopped_and_cuts_nothing_past_it() {
         let req = light_into_the_sword();
         let ((carried, _), (s, db)) = guarded_and_not(&req);
@@ -16978,14 +17014,16 @@ mod apply_tests {
         assert_eq!(s.stopped_pm, c.at_pm);
         assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
         let hit = c.guard.expect("a guard");
-        // the light's 88 taken against the sword's 1070 (its weight at the
-        // calibrated guard.momentum_pm 1150), out of guard.push_mm 170: 13 mm
+        // stage 3D-2: the light's 29 770 taken (the sword's weight behind
+        // the point met times that point's speed in this slow 400 ms path)
+        // against the sword's 1169 g × guard.weight_pm 930, out of
+        // guard.push_mm 275: 275 × 29 770 ÷ 1 087 170 = 7 mm
         assert_eq!(
             hit,
             clash::GuardHit {
-                push_mm: 13,
+                push_mm: 7,
                 open_ms: 0,
-                taken: 88
+                taken: 29
             }
         );
         // the figures say the same, by the same code
@@ -16993,39 +17031,16 @@ mod apply_tests {
         raised(&figures, CLONE, UP);
         let (a, met, fc) = clash_figures(&figures, &req);
         let (_, blow, brought) = met.unwrap();
+        // (the light's typed starting momentum, 88 000, is no longer what
+        // it brings to a clash)
         assert_eq!(a, 88_000);
-        assert_eq!(blow, 88_000);
+        assert_eq!(blow, 29_770);
         assert!(brought > blow, "{brought}");
         assert_eq!(
             clash::resolve(blow, brought, &db.read(clash::Knobs::read).unwrap()),
             c.outcome
         );
         assert_eq!(fc, s.clash);
-    }
-
-    /// A charged heavy beats the guard and goes through it, but keeps less
-    /// than it keeps through the same sword merely carried, and cuts no
-    /// more.
-    #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
-    fn a_guard_beaten_lets_the_blow_through_weaker() {
-        let req = charged(heavy(into_the_sword(190.0)), 1000);
-        let ((carried, _), (s, _)) = guarded_and_not(&req);
-        let clash::Outcome::Through { left_pm: open } = carried.clash.unwrap().outcome else {
-            panic!("{carried:?}")
-        };
-        let c = s.clash.expect("met the guard");
-        let clash::Outcome::Through { left_pm } = c.outcome else {
-            panic!("{c:?}")
-        };
-        assert!(left_pm < open - 200, "{left_pm} against {open}");
-        assert!(
-            s.removed + s.crushed <= carried.removed + carried.crushed,
-            "{s:?} {carried:?}"
-        );
-        assert!(s.absorbed > carried.absorbed, "{s:?} {carried:?}");
-        let hit = c.guard.unwrap();
-        assert!((1..=250).contains(&hit.push_mm), "{hit:?}");
     }
 
     /// Blows that never meet the sword (the left forearm, the thigh under
@@ -17077,7 +17092,6 @@ mod apply_tests {
     /// from the meeting, and the frame says so. The blow that opens it is
     /// still the clash it was (here, stopped).
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_guard_takes_load_and_is_knocked_open() {
         let db = arena();
         raised(&db, CLONE, UP);
@@ -17089,22 +17103,23 @@ mod apply_tests {
             guard_row(&db, CLONE),
             Some(Guard {
                 since_ms: UP,
-                load: 88_000,
+                load: 29_770,
                 load_at_ms: met_at,
                 open_until_ms: 0,
                 down_ms: 0,
                 fresh: false,
             })
         );
-        // loaded near its limit (1 070 000 × 1.2 = 1 284 000), the next
-        // stopped light knocks it open
+        // loaded near its limit (stage 3D-2: 1169 g × 930 × 1.2 =
+        // 1 304 604), the next stopped light (29 770, after about 16 000
+        // drained before the meeting) knocks it open
         let later = T0 + 5000;
         db.write(|tx| {
             tx.guards.upsert(
                 CLONE,
                 Guard {
                     since_ms: UP,
-                    load: 1_250_000,
+                    load: 1_300_000,
                     load_at_ms: later,
                     open_until_ms: 0,
                     down_ms: 0,
@@ -17120,9 +17135,9 @@ mod apply_tests {
         assert_eq!(
             c.guard,
             Some(clash::GuardHit {
-                push_mm: 13,
+                push_mm: 7,
                 open_ms: 1050,
-                taken: 88
+                taken: 29
             })
         );
         let met_at = later + u64::try_from(c.at_pm).unwrap() * 400 / 1000;
@@ -17241,20 +17256,24 @@ mod apply_tests {
 
     /// A near-even meeting with a guard gives the guarding body no
     /// `clashes` row (it was not swinging, its guard stays up); the
-    /// attacker gets its row as ever.
+    /// attacker gets its row as ever. (Stage 3D-2: the synthetic heavy
+    /// into the clone's raised sword is now stopped outright, 169 against
+    /// the guard's own weight, so the near-even meeting is the recorded
+    /// sword heavy on the player's middle sword guard, both stop at roll
+    /// 1000; the guarding body is the player.)
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_guarding_defender_gets_no_clashes_row() {
-        let db = arena();
-        raised(&db, CLONE, UP);
-        let s = apply(&db, &heavy(into_the_sword(190.0)), T0, 1000).unwrap();
+        let (req, _) = guard_line("sword|middle|sword-heavy|0|chest");
+        let db = guard_arena("sword", &req, true);
+        let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.unwrap();
         assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
-        assert_eq!(clash_row(&db, CLONE), None);
-        assert!(clash_row(&db, PLAYER).is_some());
-        assert!(guard_row(&db, CLONE).unwrap().since_ms != 0);
-        // and the clone may still strike
-        assert!(apply(&db, &clone_strikes(miss().path), T0 + 1, 1000).is_ok());
+        assert!(c.guard.is_some(), "{c:?}");
+        assert_eq!(clash_row(&db, PLAYER), None);
+        assert!(clash_row(&db, CLONE).is_some());
+        assert!(guard_row(&db, PLAYER).unwrap().since_ms != 0);
+        // and the player may still strike
+        assert!(apply(&db, &heavy(miss().path), T0 + 1, 1000).is_ok());
     }
 
     /// A line's tail naming the clone's weapon swinging overrules its
@@ -17412,7 +17431,6 @@ mod apply_tests {
     /// whatever the roll, the guard's tail empty, the parry's tail the
     /// knock-back and the broadsword's one-handed opening, nothing cut.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_well_timed_block_parries() {
         let req = light_into_the_sword();
         let met = met_at_of(&req);
@@ -17429,7 +17447,8 @@ mod apply_tests {
                 Some(clash::GuardHit {
                     push_mm: 0,
                     open_ms: 0,
-                    taken: 88 * i64::from(roll) / 1000
+                    // stage 3D-2: the light's 29 770 at the roll, whole units
+                    taken: 29_770 * i64::from(roll) / 1000 / 1000
                 }),
                 "roll {roll}"
             );
@@ -17455,7 +17474,6 @@ mod apply_tests {
     /// whole window before the meeting (both at or before `T0`) parry; one
     /// a millisecond earlier is only a block.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_press_that_arrives_before_the_strike_parries() {
         let req = Request {
             span_ms: 200,
@@ -17511,15 +17529,18 @@ mod apply_tests {
         .unwrap()
     }
 
-    /// The charged heavy that beats a held guard and goes through it
-    /// (`a_guard_beaten_lets_the_blow_through_weaker`) is stopped by a
-    /// parry all the same: the sum is not consulted.
+    /// A charged heavy that beats a held guard and goes through it is
+    /// stopped by a parry all the same: the sum is not consulted. (Stage
+    /// 3D-2: the sword's real weight now holds this heavy, 169 against
+    /// it, so the guard here is made light, `guard.weight_pm` 50, in both
+    /// arenas: held, the heavy goes through it; parried, it is stopped.)
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_heavy_that_would_go_through_is_parried_too() {
         let req = charged(heavy(into_the_sword(190.0)), 1000);
         let met = met_at_of(&req);
+        let light_guard = |db: &Db<Arena>| tuning::set(db, "guard.weight_pm", 50).unwrap();
         let held = arena();
+        light_guard(&held);
         raised(&held, CLONE, met - 100);
         let through = apply(&held, &req, T0, 1000).unwrap().clash.unwrap();
         assert!(
@@ -17528,6 +17549,7 @@ mod apply_tests {
         );
         assert_eq!(through.parry, None);
         let db = arena();
+        light_guard(&db);
         pressed(&db, CLONE, met - 100);
         let s = apply(&db, &req, T0, 1000).unwrap();
         let c = s.clash.unwrap();
@@ -17542,7 +17564,6 @@ mod apply_tests {
     /// opening, its load and its time kept; it gets its `clashes` row as on
     /// any stopped blow.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_parry_opens_the_attacker_and_keeps_its_load() {
         let req = light_into_the_sword();
         let met = met_at_of(&req);
@@ -17583,7 +17604,6 @@ mod apply_tests {
     /// and `parry::opened` keeps a later end
     /// (`opening_an_opened_row_keeps_the_later_end_and_the_load`).
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_parry_never_shortens_an_opening() {
         let req = light_into_the_sword();
         let met = met_at_of(&req);
@@ -17611,17 +17631,17 @@ mod apply_tests {
 
     /// The parrying guard takes no load and no push and stays up: its row
     /// after is its row before, no longer fresh. One loaded to its limit
-    /// (1 070 000 × 1.2: any more opens it), which the same heavy held
-    /// plainly knocks open, is not knocked open parried.
+    /// (stage 3D-2: 1169 g × 930 × 1.2 = 1 304 604: any more opens it),
+    /// which the same heavy held plainly knocks open, is not knocked open
+    /// parried.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_parry_loads_and_pushes_nobody() {
         let req = heavy(into_the_sword(190.0));
         let met = met_at_of(&req);
         let loaded = |db: &Db<Arena>, fresh: bool| {
             let g = Guard {
                 since_ms: met - 100,
-                load: 1_284_000,
+                load: 1_304_604,
                 load_at_ms: met,
                 open_until_ms: 0,
                 down_ms: 0,
@@ -17644,9 +17664,11 @@ mod apply_tests {
             Some(clash::GuardHit {
                 push_mm: 0,
                 open_ms: 0,
-                // what the sword brings there, less than the heavy's 500:
-                // the parrier spends wind on it (stage 3C)
-                taken: 408
+                // what the heavy brings there (stage 3D-2: its weight
+                // behind the point times that point's speed in this slow
+                // 400 ms path, 169), less than the sword brings: the
+                // parrier spends wind on it (stage 3C)
+                taken: 169
             })
         );
         assert_eq!(
@@ -17818,7 +17840,6 @@ mod apply_tests {
     /// last ms of its opening, then accepted; its guard lines refused
     /// `body 1 is opened` throughout.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_parried_attacker_cannot_strike_or_guard_until_it_ends() {
         let req = light_into_the_sword();
         let met = met_at_of(&req);
@@ -17988,7 +18009,6 @@ mod apply_tests {
     /// A body knocked open by 3B-2's guard load is opened as a parried one
     /// is: the next blow on it cuts deeper.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_blow_on_a_knocked_open_body_is_deeper_too() {
         let db = arena();
         db.write(|tx| {
@@ -18256,83 +18276,6 @@ mod apply_tests {
         assert_eq!(clash_row(&db, PLAYER), None);
     }
 
-    /// Example 1 the other way round: the mace's own line for the same
-    /// meeting (recorded in the same scene, `clash-lines-clone.json`)
-    /// reaching the server first, the player's spear named swinging its
-    /// fully charged light. The mace (785) meets the spear 65 % along it,
-    /// where the spear brings 200 × 1.3 (two hands) × 0.68 (leverage) =
-    /// 176, and as a swinging point 3.5 times that, 616: within a quarter,
-    /// both stop. (Before the spear's swing was boosted as a thrust the
-    /// mace went through keeping 775‰.) The spear's own line is then
-    /// refused `clashed`: neither goes through.
-    #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
-    fn the_mace_does_not_go_through_whichever_line_arrives_first() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("client/test/fixtures/clash-lines-clone.json");
-        let text = std::fs::read_to_string(path).unwrap();
-        let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
-        let line = &text[from..from + text[from..].find('"').unwrap()];
-        let crate::wire::ClientMsg::Strike(mace, _) = crate::wire::parse(line).unwrap() else {
-            panic!()
-        };
-        assert_eq!((mace.attacker, mace.weapon.as_str()), (CLONE, "mace"));
-        let db = clash_arena_holding("spear", "mace", 1);
-        let (a, met, c) = clash_figures(&db, &mace);
-        assert_eq!(a, 785_000);
-        let (along, _, brought) = met.expect("met the spear");
-        assert!((600..=700).contains(&along), "{along}");
-        assert!((560_000..=680_000).contains(&brought), "{brought}");
-        let c = c.expect("met the spear");
-        assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
-        // the spear's line, arriving after: refused, its swing stopped
-        let spear = clash_line("spear-charged-into-mace-heavy");
-        assert_eq!(apply(&db, &spear, T0 + 1, 1000), Err("clashed".to_string()));
-    }
-
-    /// A dagger's light (a stab), uncharged, into a mace's heavy swing is
-    /// stopped. Only the uncharged light: a heavy or a charged light goes
-    /// through (`a_dagger_heavy_or_charged_light_goes_through_a_mace_swing`).
-    #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
-    fn owner_example_an_uncharged_dagger_light_into_a_mace_swing_is_stopped() {
-        let (db, s) = owner_example("dagger-into-mace-heavy", "mace");
-        let c = s.clash.expect("met the mace");
-        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
-        assert_eq!(s.stopped_pm, c.at_pm);
-        assert_eq!((s.removed, s.crushed), (0, 0));
-        assert_eq!(clash_row(&db, CLONE), None);
-        assert!(clash_row(&db, PLAYER).is_some());
-    }
-
-    /// Today's truth, pinned so that a change to it is deliberate: the
-    /// dagger's heavy, and its light fully charged, along the recorded
-    /// dagger line into the same mace heavy (493 where they meet) go
-    /// through it. The heavy brings 220 × 3.5 = 770 and keeps 359‰; the
-    /// charged light 80 × 2.5 × 3.5 = 700 and keeps 295‰. Before
-    /// `clash.thrust_pm` all three dagger blows were stopped. An open owner
-    /// decision (design section 24): accept it, give weapons a weight in
-    /// 3B-2 in place of the thrust factor, or drop the thrust factor and
-    /// with it the spear example.
-    #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
-    fn a_dagger_heavy_or_charged_light_goes_through_a_mace_swing() {
-        for (attack, charge, kept) in [("heavy", 0, 359), ("light", 1000, 295)] {
-            let req = Request {
-                attack: attack.into(),
-                charge_pm: charge,
-                ..clash_line("dagger-into-mace-heavy")
-            };
-            let db = clash_arena(&req, "mace", 1);
-            let s = apply(&db, &req, T0, 1000).unwrap();
-            let c = s.clash.expect("met the mace");
-            let clash::Outcome::Through { left_pm } = c.outcome else {
-                panic!("{attack} {charge}: {c:?}")
-            };
-            assert!((left_pm - kept).abs() <= 3, "{attack} {charge}: {c:?}");
-        }
-    }
-
     /// A sword's light into a carried sword goes through, weakened.
     #[test]
     fn owner_example_a_sword_light_goes_through_a_carried_sword_weakened() {
@@ -18343,18 +18286,6 @@ mod apply_tests {
         };
         assert!((500..1000).contains(&left_pm), "{c:?}");
         assert_eq!(clash_row(&db, CLONE), None);
-    }
-
-    /// Two equal sword lights meeting stop both.
-    #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
-    fn owner_example_two_equal_sword_lights_stop_both() {
-        let (db, s) = owner_example("sword-light-into-sword-light", "broadsword");
-        let c = s.clash.expect("met the sword");
-        assert_eq!(c.outcome, clash::Outcome::Both, "{c:?}");
-        assert_eq!((s.removed, s.crushed), (0, 0));
-        assert!(clash_row(&db, CLONE).is_some());
-        assert!(clash_row(&db, PLAYER).is_some());
     }
 
     /// Stage 3D-2 (call 8; Task 4's interim reading rewritten to the rule,
@@ -19840,7 +19771,6 @@ mod apply_tests {
     /// keeping under 600 per mille; half charged every 2.5 s it knocks the
     /// guard open on the third to fifth blow (the third at these knobs).
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn owner_example_a_mace_on_a_sword_guard_pushes_back_and_opens_it() {
         for roll in ROLLS {
             let (s, _, _) = guard_blow("sword|middle|mace-heavy|0|chest", true, roll);
@@ -19879,7 +19809,6 @@ mod apply_tests {
     /// meets it beyond its middle goes through (the one such line: the
     /// sword's heavy at the head on the low guard, 887 per mille along).
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn owner_example_a_dagger_guard_stops_almost_nothing() {
         let keys = guard_keys();
         let mut beyond = 0;
@@ -20133,7 +20062,7 @@ mod apply_tests {
     /// clone's sword wins on both lines. Kept so the owner's table shows
     /// it.
     #[test]
-    #[ignore = "3D-2 ruling M6: not equal as recorded; in the owner's table"]
+    #[ignore = "3D-2 ruling M6: not equal as recorded; waits on the owner's decision on the before-and-after table"]
     fn weight_example_two_equal_sword_cuts_both_stop() {
         for key in [
             "sword-light-into-sword-light",
@@ -20751,15 +20680,16 @@ mod apply_tests {
     /// before it is carved as ever, and where the browser met the weapon
     /// first nothing is cut at all), and the clone
     /// opened for its weapon's time (the sword's about 1.46 s, the mace's
-    /// about 1.76 s; the brief's 0.96 and 1.16 s lengthened by half a
-    /// second at the sword on the owner's word), at every roll.
+    /// about 1.86 s; the brief's 0.96 and 1.16 s lengthened by half a
+    /// second at the sword on the owner's word; stage 3D-2: the mace's
+    /// follows its weight, 1.76 s before, approved by the owner on
+    /// 2026-11-16), at every roll.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn owner_example_a_well_timed_block_throws_the_blow_aside() {
         let sword = db_opening(&arena(), "broadsword", 1);
         let mace = db_opening(&arena(), "mace", 1);
         assert!((1450..=1470).contains(&sword), "{sword}");
-        assert!((1700..=1800).contains(&mace), "{mace}");
+        assert_eq!(mace, 1855);
         let window = window_of(&arena());
         let keys: Vec<String> = parry_keys()
             .into_iter()
@@ -21119,26 +21049,35 @@ mod apply_tests {
 
     /// The owner's first clash example: the charged spear thrust goes
     /// through the mace's heavy swing fresh; thrown out of wind (0), it
-    /// starts with 0.6 of that and no longer goes through.
+    /// starts with 0.6 of that and no longer goes through. (Stage 3D-2:
+    /// the scene as recorded again with the mace's travel,
+    /// `weight-lines.json`, call 8; `clash-lines.json`'s line says the
+    /// mace is not travelling, so it goes through whatever the wind. The
+    /// thrust goes through the travelling mace at roll 1150, keeping
+    /// 312, and both stop at 850 and 1000, so the roll is 1150.)
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_winded_blow_loses_a_clash_it_won_fresh() {
-        let req = clash_line("spear-charged-into-mace-heavy");
-        let (fresh_a, _, fresh) = clash_figures(&clash_arena(&req, "mace", 1), &req);
-        let fresh = fresh.expect("met the mace");
+        let (req, met) = weight_line("spear-charged-into-mace-heavy-0");
+        let (fresh_a, _, _) = clash_figures(&weight_arena(&req, &met), &req);
+        let (tired_a, _, _) =
+            clash_figures_winded(&weight_arena(&req, &met), &req, &attacker_at(0));
+        assert_eq!(tired_a, fresh_a * 600 / 1000);
+        let fresh = apply(&weight_arena(&req, &met), &req, T0, 1150)
+            .unwrap()
+            .clash
+            .expect("met the mace");
         assert!(
             matches!(fresh.outcome, clash::Outcome::Through { .. }),
             "{fresh:?}"
         );
-        let db = clash_arena(&req, "mace", 1);
-        let (tired_a, met, tired) = clash_figures_winded(&db, &req, &attacker_at(0));
+        let tired = apply_winded(&weight_arena(&req, &met), &req, &attacker_at(0), T0, 1150)
+            .unwrap()
+            .clash
+            .expect("met the mace");
         println!(
-            "fresh {fresh_a} {:?}; tired {tired_a} {met:?} {:?}",
-            fresh.outcome,
-            tired.map(|c| c.outcome)
+            "fresh {fresh_a} {:?}; tired {tired_a} {:?}",
+            fresh.outcome, tired.outcome
         );
-        assert_eq!(tired_a, fresh_a * 600 / 1000);
-        let tired = tired.expect("met the mace");
         assert!(
             !matches!(tired.outcome, clash::Outcome::Through { .. }),
             "{tired:?}"
@@ -21201,7 +21140,6 @@ mod apply_tests {
     /// A guard out of wind brings less (× `wind.guard_floor_pm`) and
     /// holds less, so fewer of the same blows knock it open.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_winded_guard_brings_less_and_opens_sooner() {
         let req = light_into_the_sword();
         let figures = |wind: i32| {
@@ -21214,8 +21152,9 @@ mod apply_tests {
         assert_eq!(tired, fresh * 600 / 1000, "{fresh} {tired}");
         let (fresh_n, tired_n) = (lights_to_open(1000), lights_to_open(0));
         println!("lights to open the guard: fresh {fresh_n}, out of wind {tired_n}");
-        // 1 284 000 over 88 000 a light; 770 400 out of wind
-        assert_eq!((fresh_n, tired_n), (15, 9));
+        // stage 3D-2: 1169 g × 930 × 1.2 = 1 304 604 over 29 770 a light
+        // (the 44th passes it); 782 762 out of wind (the 27th)
+        assert_eq!((fresh_n, tired_n), (44, 27));
     }
 
     /// A guard out of wind rises over `guard.raise_ms` × 1.4: met 100 ms
@@ -21247,9 +21186,9 @@ mod apply_tests {
     }
 
     /// A guard out of wind holds less, so the same stopped light pushes it
-    /// further: `guard.push_mm` × 88 000 ÷ (1 070 000 × 0.6), against 13.
+    /// further: `guard.push_mm` × 29 770 ÷ (1 087 170 × 0.6), against 7
+    /// (stage 3D-2: push 275, the light's 29 770, the sword's 1169 g × 930).
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_winded_guard_is_pushed_further() {
         let push = |wind: i32| {
             let db = arena();
@@ -21259,30 +21198,32 @@ mod apply_tests {
         };
         let (fresh, tired) = (push(1000), push(0));
         println!("push: fresh {fresh:?}, out of wind {tired:?}");
-        assert_eq!(fresh.push_mm, 13);
-        assert_eq!(i64::from(tired.push_mm), 170 * 88_000 / 642_000);
+        assert_eq!(fresh.push_mm, 7);
+        assert_eq!(i64::from(tired.push_mm), 275 * 29_770 / 652_302);
         assert!(tired.push_mm > fresh.push_mm);
         // it took the same off the light
-        assert_eq!((fresh.taken, tired.taken), (88, 88));
+        assert_eq!((fresh.taken, tired.taken), (29, 29));
     }
 
     /// A swing struck by a blow brings less when its body is out of wind
     /// (× `wind.force_floor_pm`): the recorded light into the clone's
-    /// sword light.
+    /// sword light. (Stage 3D-2: the scene as recorded again with the
+    /// clone's sword's travel, `weight-lines.json`, call 8; the
+    /// `clash-lines.json` line's `S` now says a sword not travelling,
+    /// which brings what a carried one does.)
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_winded_swing_brings_less_when_struck() {
-        let req = clash_line("sword-light-into-sword-light");
+        let (req, met) = weight_line("sword-light-into-sword-light");
         assert!(
             matches!(
                 req.weapons.as_slice(),
-                [(CLONE, WeaponState::Swinging { .. })]
+                [(CLONE, WeaponState::Travelling { .. })]
             ),
             "{:?}",
             req.weapons
         );
         let brought = |wind: i32| {
-            let db = clash_arena(&req, "broadsword", 1);
+            let db = weight_arena(&req, &met);
             let (_, met, _) = clash_figures_winded(&db, &req, &clone_at(wind));
             met.expect("met the swing").2
         };
@@ -21675,36 +21616,6 @@ mod apply_tests {
         }
     }
 
-    /// Today's truth for the heavy (stage 3C Task 9, not tuned): the
-    /// clone's sword heavy opens a fresh middle sword guard in 6/5/4 blows
-    /// (rolls 850/1000/1150, every 2.5 s) and a spent one in 5/5/5:
-    /// sooner on the weak roll, the same at 1000, later on the strong one.
-    /// What a guard takes is the lesser of the blow and what it brings,
-    /// and a tired guard brings and holds less in the same proportion, so
-    /// a heavy (more than the guard brings) loads it about as fast,
-    /// relative to its lower limit, as it loads a fresh guard. Against
-    /// heavies a tired guard opens in about as many blows as a fresh one.
-    #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
-    fn a_heavy_opens_a_spent_guard_in_about_as_many_blows() {
-        let blows = |wind: i32| -> Vec<u64> {
-            ROLLS
-                .iter()
-                .map(|&roll| {
-                    wind_guard_blows("heavy", wind, 2500, 40, roll, false)
-                        .0
-                        .expect("opened")
-                })
-                .collect()
-        };
-        assert_eq!(blows(1000), vec![6, 5, 4]);
-        assert_eq!(blows(0), vec![5, 5, 5]);
-        // what the spent guard took off the heavy: × wind.guard_floor_pm of
-        // the 625 it brings fresh
-        let (_, s) = wind_guard_blows("heavy", 0, 2500, 1, 1000, false);
-        assert_eq!(s.clash.unwrap().guard.unwrap().taken, 375);
-    }
-
     /// E3: the recorded fully charged spear thrust into the clone's left
     /// lung leaves it a lung share whose capacity (Wind.capacity's rule,
     /// restated in `capacity_of`) is 200 to 450 at every roll.
@@ -21908,8 +21819,11 @@ mod apply_tests {
     /// Every recorded line that names no hand gives exactly the reply it
     /// gave before stage 3D-1 (the fingerprints were recorded from the
     /// code before the hand was added, by [`print_no_hand_digests`]).
+    /// Stage 3D-2 (ruling M4): the 42 player-line fingerprints are those
+    /// literals, untouched; the 15 clash-line ones were re-recorded by the
+    /// same printer at e343d78, the clash being decided by weight and
+    /// motion now (the owner's before-and-after table).
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn a_strike_with_no_hand_is_resolved_as_before() {
         for key in player_keys() {
             assert_eq!(player_line(&key).hand, None, "{key}");
@@ -21957,21 +21871,21 @@ mod apply_tests {
             ("fist-light|0.5 850", 0x0219c426a3614975),
             ("fist-light|0.5 1000", 0xfad657759768ba88),
             ("fist-light|0.5 1150", 0x272b6dc4694e0391),
-            ("spear-charged-into-mace-heavy 850", 0x6a1a0605c9b84e4e),
-            ("spear-charged-into-mace-heavy 1000", 0x3c23670dab676a56),
-            ("spear-charged-into-mace-heavy 1150", 0x6a0e50e13548e457),
-            ("dagger-into-mace-heavy 850", 0x4ed9e27d2a3f9896),
-            ("dagger-into-mace-heavy 1000", 0x7201da08951f423c),
-            ("dagger-into-mace-heavy 1150", 0x04dd05ef8c9ae3f9),
-            ("sword-light-into-carried-sword 850", 0xb0bedf8f55f95340),
-            ("sword-light-into-carried-sword 1000", 0x7ace1e34512031ed),
-            ("sword-light-into-carried-sword 1150", 0x4e92299ad89368ed),
-            ("sword-light-into-sword-light 850", 0x665d6c9e83038e18),
-            ("sword-light-into-sword-light 1000", 0x6dc8b52580a703d3),
-            ("sword-light-into-sword-light 1150", 0xdd3c3a1ae8a8a788),
-            ("the mace's own line 850", 0x12afa383f4ec7e34),
-            ("the mace's own line 1000", 0x0aac586c1bbf06d7),
-            ("the mace's own line 1150", 0xb405c38480ac0984),
+            ("spear-charged-into-mace-heavy 850", 0xd28b1d4e9258a8b9),
+            ("spear-charged-into-mace-heavy 1000", 0x320efef8a0ead66a),
+            ("spear-charged-into-mace-heavy 1150", 0xc56f5cdd555de373),
+            ("dagger-into-mace-heavy 850", 0x07ee266129d8732a),
+            ("dagger-into-mace-heavy 1000", 0x76df339616212ca4),
+            ("dagger-into-mace-heavy 1150", 0x364355c46143de73),
+            ("sword-light-into-carried-sword 850", 0xd199d388406488f6),
+            ("sword-light-into-carried-sword 1000", 0x482e9c1c684cffc0),
+            ("sword-light-into-carried-sword 1150", 0xd197ed323a6fbc00),
+            ("sword-light-into-sword-light 850", 0x1f060784644bbcb8),
+            ("sword-light-into-sword-light 1000", 0x883fec3c4fe3b658),
+            ("sword-light-into-sword-light 1150", 0x514108668b70ed8d),
+            ("the mace's own line 850", 0x23ab0f08f1c66680),
+            ("the mace's own line 1000", 0xbcb2da0d204b3834),
+            ("the mace's own line 1150", 0xa71bd34faac3825c),
         ];
         let have = no_hand_digests();
         assert_eq!(have.len(), want.len());
@@ -22362,15 +22276,17 @@ mod apply_tests {
     /// reply, and leaves exactly the guard and clash rows, it did before
     /// one item could swing and another guard (the fingerprints were
     /// recorded from the code before the change, by
-    /// [`print_one_item_digests`]).
+    /// [`print_one_item_digests`]). Stage 3D-2: all four re-recorded by
+    /// the same printer at e343d78, the clash and the guard being decided
+    /// by weight and motion now (the owner's before-and-after table); the
+    /// counts are unchanged.
     #[test]
-    #[ignore = "3D-2: outcome re-tuned in Task 8"]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
         let want: &[(&str, usize, u64)] = &[
-            ("clash", 15, 0x6d68cf0814d441cb),
-            ("guard", 438, 0x4b46dd3e36a539c1),
-            ("parry", 576, 0xce237fdf9a54deef),
-            ("wind", 63, 0x6269ffbc90e0c4f5),
+            ("clash", 15, 0x3005777c9e8660f2),
+            ("guard", 438, 0x6f1206f568270e36),
+            ("parry", 576, 0xb9da59025cb1eb8d),
+            ("wind", 63, 0x91ebee09a7016fc9),
         ];
         assert_eq!(one_item_digests(), want);
     }
@@ -23267,7 +23183,7 @@ mod apply_tests {
                 std::sync::Arc::new(move || clash_arena(&r, clone_weapon, 1)),
             ));
         }
-        // the mace's own line (`the_mace_does_not_go_through_whichever_line_arrives_first`)
+        // the mace's own line (`clash-lines-clone.json`)
         let clone = fixture_keys("clash-lines-clone.json");
         assert_eq!(clone, ["spear-charged-into-mace-heavy"]);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

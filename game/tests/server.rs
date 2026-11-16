@@ -1591,7 +1591,6 @@ fn a_refused_guard_is_labelled() {
 /// removed, and the player's next strike is refused (`clashed` while its
 /// stopped light recovers, then `opened`).
 #[test]
-#[ignore = "3D-2: outcome re-tuned in Task 8"]
 fn a_pressed_guard_then_a_blow_reports_the_parry() {
     let db = spawned();
     let addr = start(db.clone());
@@ -1615,12 +1614,19 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     assert_eq!(&fields[..3], ["1", "2", "S"], "{fields:?}");
     assert_eq!(fields[4], "0", "{fields:?}");
     assert_eq!(&fields[8..11], ["g", "0", "0"], "{fields:?}");
-    // what the guard took off the light (stage 3C): its 88 at the roll
+    // what the guard took off the light (stage 3C): the lesser of the
+    // blow and what the guard, pressed a moment before and still rising
+    // (`guard.raise_ms` 120), brings. Stage 3D-2: that is at least a
+    // whole unit and at most the light's blow at the top roll; over this
+    // 60 ms path the blade travels 200 ÷ 60 times as fast as over the
+    // 200 ms one (`a_blow_on_a_raised_guard_reports_the_push`: 69 102 at
+    // roll 1150), so at most 69 102 × 200 ÷ 60 = 230 340, 230 units.
     let taken: i64 = fields[11].parse().unwrap();
-    assert!((74..=101).contains(&taken), "{fields:?}");
+    assert!((1..=230).contains(&taken), "{fields:?}");
     assert_eq!(fields[12], "p", "{fields:?}");
     assert_eq!(fields[13], "700", "{fields:?}");
-    // the broadsword's one-handed opening: its guard weight 1070 × 1.365
+    // the broadsword's one-handed opening: its guard weight (stage 3D-2:
+    // 1169 g × guard.weight_pm 930 = 1087 units) × parry.open_pm 1.343
     assert_eq!(fields[14], "1460", "{fields:?}");
     let struck = texts.iter().find(|t| t.starts_with("struck\n")).unwrap();
     let words: Vec<&str> = struck["struck\n".len()..].split(' ').collect();
@@ -2556,7 +2562,6 @@ fn death_goes_to_a_bystander_once_and_only_on_change() {
 /// Stage 3C: a blow a raised guard stops says what the guard took, the
 /// guard tail's third number: the load the stop put on it, whole units.
 #[test]
-#[ignore = "3D-2: outcome re-tuned in Task 8"]
 fn a_stopped_blow_reports_what_the_guard_took() {
     let db = spawned();
     let addr = start(db.clone());
@@ -2584,7 +2589,10 @@ fn a_stopped_blow_reports_what_the_guard_took() {
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
     // the guard had no load: what it took is its load now
     assert_eq!(taken, g.load / 1000, "{fields:?} {g:?}");
-    assert!((74..=101).contains(&taken), "{fields:?}");
+    // stage 3D-2: the guard fully risen brings more than the light, so it
+    // takes the light's blow: 51 075..=69 102 at the rolls, derived in
+    // `a_blow_on_a_raised_guard_reports_the_push` (the same line)
+    assert!((51..=69).contains(&taken), "{fields:?}");
 }
 
 /// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm>`.
