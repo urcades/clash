@@ -1714,3 +1714,114 @@ At 62.5 frames a second on the real clock (a worker ticks the frames because the
 - **A tired guard against heavies.** Hold `F` against the clone's `L` (`P` for passive first), fresh and again after six dashes (double-tap a direction six times): the recorded lines say the guard opens after about as many heavies either way (5 blows tired against 4 to 6 fresh), and that out of wind a strong heavy (the top roll) went through where fresh it was stopped. (From recorded lines; not played.)
 - **The lungs.** Take the spear from the rack (`E`), charge a full thrust (hold the attack until the ring is full) and drive it into the clone's chest a little to its left of the middle (your right): when its breathing changes for good, its rests should come after two or three swings and be short (worked out from its capacity, 375 after the recorded thrust; not played). A spear in your own lungs leaves you short of wind until `R`.
 - **The recovery wait is now 1.4 s** (was 1 s): does wind coming back a little later spoil the dash and wind you already liked?
+
+## 29. Two hands (stage 3D-1, 2026-11-15)
+
+3D-1 is the first build of the 3D design (`docs/superpowers/specs/2026-11-15-stage-3d-per-hand-and-shields-design.md`, sections 4, 5, 9, 10, 12-14 and 16; plan `docs/superpowers/plans/2026-11-15-stage-3d1-two-hands.md`, Tasks 0-8). Each hand holds its own item. The left mouse button is the left hand's attack and the right button the right hand's; a press is light, and heavy with `X` held as it goes down; an empty hand punches; `E` + a click takes or puts down with that hand; with two items held, both hang at the sides and `F` raises the heavier. One swing at a time per body, as before. Built on branch `stage-3d` (from `main` 2b27ccc, where 3B and 3C were merged on the owner's word); not merged.
+
+### What was built
+
+- **The server** (Tasks 1-3).
+  - A strike may name its hand: an optional tail ` h <0|1>` (0 left, 1 right), the line's last two words, after the `w` weapons tail and the `b` wind tail (`… h 0`). Without it the striking item is found as before. With it, that hand must hold the named weapon (`hand 1 does not hold the dagger`), and a `fist` needs that hand empty (`hand 0 is not empty`); only the named hand must grasp. The grip check and a parried attacker's opening read the named hand's item.
+  - The weapons tail gains a third entry, `<body> H <hand> <attack> <charge_pm>`: "this hand's item is swinging, anything else this body holds is carried". The browser sends it in place of `S` only for a body holding two different items (`… w 1 2 H 1 light 299`). An `H` naming either hand of the gloves swings both gloves (they are one item).
+  - The guard is credited to one item: of a guarding body's items, the one with the greatest guard weight (`guard::guarding`; heavy row momentum × `guard.momentum_pm` + held length × `guard.length_pm`), the right hand's on a tie, the gloves as one item. Only that item guards, takes load and can parry; a blow that meets the other item meets a carried one. At the default knobs: broadsword 1 070 000, dagger 407 000, mace 1 287 750, morning star 1 364 500, spear 983 500 in two hands and 763 500 in one, a glove 325 000. So sword + dagger guards with the sword, sword + mace with the mace, mace + morning star with the morning star.
+  - A take may name a hand: `swap [<body>] rack <place> [<0|1>]`, `swap [<body>] floor <id> [<0|1>]`. With no hand named it goes to an empty hand that grasps, the right first; with both full it swaps with the right hand. Only the named (or chosen) hand's item is given up: from a rack take it goes to its own rack place (the feet if it has none or the place is taken); from a floor take it is put at the feet. A weapon held in two hands keeps its other hand in its one-handed grip when a hand is named (given up whole when no hand is named, or when it has no one-handed grip). A two-handed-by-default weapon taken while the other hand stays full is held one-handed when it has that grip, else refused (`the other hand is not free`). The gloves give up both hands.
+  - A put-down: `put [<body>] <0|1> <home|feet>` (`put 0 home`, `put 2 0 home`). `home` with the place taken, or an item with no home, falls to the feet. Refused as `put: hand 0 holds nothing`, and for a dead, unconscious or recovering body; it counts with swaps in the rate (4 a second).
+  - `Q` (`grip`) acts on the right hand's item when it has both grips, else the left's.
+- **The browser** (Tasks 4-7).
+  - Holding is per hand (`Weapons.items`, `heldIn`, `pair`, `swingFor` with a hand, `pressed`; `Bout.wielded` places one solid per item, so a carried second item is solid in the contact test, and both bodies agree on what is held).
+  - The buttons: left mouse or `Z` the left hand, right mouse or `G` the right; `X` held as the press goes down makes it heavy (`X` pressed later changes nothing). Holding the button charges. While `E` is held a press is a take or a put-down and never an attack. A hand that is gone or cannot grasp does nothing on its button. A weapon in two hands swings from either button; with the gloves each button punches with its own glove. An empty hand beside a held item punches with that arm only (the held arm stays carried).
+  - Two different items are each carried low at their own side (a new carried family, `side`; mirrored for the left), eased over 150 ms when the pair forms or breaks. One item keeps today's carry bit for bit.
+  - The guard rises on the arm of the item `Guard.hand` picks, by the same figures as the server.
+  - The reticle shows the swing of the hand whose button was pressed last (the right until one is).
+  - A dropped item starts from the hand that last held it; two of one kind dropped together start at two different hands (`Pieces.dropRecord`).
+  - The clone's weapon hand is its right if that holds a weapon, else its left; `K` and `L` swing it, and it re-arms from the floor into an empty hand. **`N`** (a test key) gives the clone the dagger in its left hand beside its sword (`swap 2 rack 4 0`), and again puts it back (`put 2 0 home`).
+  - Task 8 moved the pure choices `main.js` had made inline into modules, with tests: the press (`Weapons.pressed`), `Q`'s item (`Weapons.gripTarget`), what `E` with a button does (`Rack.frameChoice`), the side a parried swing is thrown to (`Bout.parriedHand`, which no longer needs the cut to be still running), and where a dropped item starts (`Pieces.dropRecord`).
+
+### Stored data
+
+Nothing new. `holds` already keyed by (body, hand); no row type, key or seed changed. `FORMAT_VERSION` 39, `SCHEMA_VERSION` 13, 127 tuning knobs, all as before.
+
+### The calls
+
+The plan's (none ruled on by the owner; see the plan for the reasons):
+1. The strike's hand is a ` h <0|1>` tail, last; sent only when the attacker holds two different items, or punches bare while the other hand holds something.
+2. The `H` entry, sent only for a body holding two different items.
+3. The guarding item is derived (heaviest guard weight, the right on a tie, the gloves as one).
+4. The stored clash and guard rows do not gain a hand in 3D-1 (3D-3 needs it, for a thrust from behind one's own shield).
+5. A take names a hand as its last word; without one, an empty hand, the right first; both full, the right.
+6. `put [<body>] <0|1> <home|feet>`; the browser says `home` within the rack's reach.
+7. An item given up by a rack take goes home; by a floor take, to the feet.
+8. A named take beside a two-handed weapon keeps it one-handed in the other hand, when it can be.
+9. The buttons (left/right = hands, `Z`/`G` without the lock, `X` held = heavy).
+10. `E` alone fires after its half second; a press during the hold fires at once for that hand.
+11. A hand that is gone or cannot grasp does nothing on its button; an empty hand punches.
+12. A weapon in two hands swings from either button; each button punches with its own glove.
+13. Two items carried at the sides; one item unchanged.
+14. The reticle follows the last button pressed.
+15. Stains on the second item: only if nothing stored changes (it did not fit: see Known and left).
+16. The clone's weapon hand, its re-arming, and `N`.
+17. `Q` on the right hand's item if it has two grips, else the left's.
+
+Made while building (controller's rulings and builders' calls):
+- T1: existing rack and server tests that meant "swap what I hold" now name the holding hand and keep their expectations; tests about the no-hand rule were rewritten to call 5.
+- T2: ` h` is the line's last two words, after the wind tail.
+- T3: ` h` is sent for a bare punch beside one held item (planning call 1).
+- T4: a put-down from a hand that cannot grasp is allowed by the server (letting go needs no grip).
+- T5: `carryPair`, `cloneLoadout`, the stain gate and the clash and parry hand choices may stay in `main.js` for this build (Known and left).
+- Refusal texts chosen by builders: `hand <h> is not empty`, `a strike's hand is 0 or 1`, `a swinging hand is 0 or 1`, `hand <h> holds nothing`, `there is no hand <h>`.
+- An `H` naming a hand that holds a weapon in two hands credits it for either hand (the browser never sends that).
+- A body named swinging (`S` or `H`) guards with nothing, as before.
+- `N` back to the sword alone is `put 2 0 home` (the clone's sword has no rack place, so no take can leave it alone).
+- The gloves keep their two-handed swing row and punch with the pressed hand's fist by narrowing the hands that may punch.
+
+**The recipes of sections 24-28 stay as written.** Read with the sword in the right hand: what they call `X` is now the right click (or `G`), what they call `G` is `X` held with it, and "take the mace (hold `E`)" is `E` + right click (plain `E` would put the mace in the empty left hand beside the sword).
+
+### Recorded and pinned
+
+`game/client/tools/record-pair-lines.mjs` → `game/client/test/fixtures/pair-lines.json` (pinned; the currency test `pair-lines.test.mjs` records it again and compares bytes). Both bodies standing still at full wind, posed at 60 a second by the game's own code. Entries: the player with sword right and dagger left throwing each hand's light and heavy at the clone from 0.85 of that item's reach (dagger 0.625 m, sword 1.121 m; lines ending ` h 0` and ` h 1`); the player's sword light that met the clone's left dagger first (only with the clone turned 1.2 rad side-on, a low thrust from 1.1 m: facing it, none of several thousand blows tried, over the movement keys, 0.7-2.0 m, aims from 0.3 m above the floor to level and up to 0.9 m to either side, met the dagger first: flesh is met before it, the dagger hanging at the hip under the hand); the same sword light from the pinned distances 1.0-1.3 m, facing (7 lines, all meeting flesh first); the clone's sword light on the player guarding with sword and dagger, once on each item (the dagger again only with the player turned side-on); and the player's left punch beside its sword, light and heavy.
+
+Rust pins in `game/src/strike.rs`:
+- `a_recorded_left_hand_strike_resolves_with_the_daggers_rows`: the `h 0` lines resolve exactly as the dagger held alone with no hand named (the dagger's rows, the same carving); named for the right hand they are refused; the right hand's lines resolve as the sword alone.
+- `a_recorded_blow_on_the_off_hand_item_meets_a_carried_one`: the blow on the clone's dagger resolves as the same line against the dagger held alone, carried (a clash, no guard); the pinned-distance lines resolve as against the sword alone.
+- `a_recorded_blow_on_a_pairs_guard_is_guarded_only_on_the_heavier`: on the sword the guard pushes and loads; on the dagger no guard, the guard row untouched, the reply the guard-down reply.
+- `a_recorded_one_arm_punch_bruises_as_a_bare_punch_does`: the `h 0` punch resolves exactly as the same punch with nothing held (the heavy marks 46 skin voxels; the light at 0.5 m bruises nothing, as the bare light does).
+- `the_server_places_a_pair_where_the_browser_does`: every entry's solids (the struck body's, and the attacker's own pair) as the server places them from the line's pose: the same items in the same order, the worst axis difference 1 mm (limit 5).
+
+No fixture of an earlier stage was re-recorded; every earlier pin and currency test is green.
+
+### What play showed
+
+At 61-62 frames a second on the real clock (a worker ticks the frames, as before), through a real socket, keys and buttons sent by script through the page's own handlers. Forced: the pointer lock (faked so the mouse turns the view), and the look turned by script toward the clone or the rack. Nothing was set through a hook and no item given over the wire except by `N`. Task 7's play (each button, `X`, `E` + click, `N`, `H`, death and reload with two items, `Q`) is in its report; Task 8's:
+
+- **Two minutes against the fighting clone with sword and dagger:** 99 presses, 53 swings begun (left dagger 2 light, 2 heavy; right sword 25 light, 24 heavy), 11 strike lines sent (4 named ` h 1` while both were held, 7 after), **no strike refused**, 2 clashes (the player's blows going through the clone's sword). After 10.7 s a clone cut stopped the player's left arm grasping (caps `1 65295 254`) and the dagger dropped in the same commit; the left button then did nothing for the rest of the run (45 presses, no swing). None of the dagger's four swings reached the clone at the distance the player stood (about 1.1 m).
+- **Two minutes with `N` on** (the clone holding sword and dagger; the player its sword): 105 presses, 83 swings, 9 strike lines sent, no refusal, no clash. Of the player's blows while the clone held both, 3 reached it, from 1.11-1.24 m: **none met its dagger** (all met flesh first). The browser named the clone's swinging hand in its lines (`w 1 2 H 1 light 299`). The clone later lost its left arm and fought on with the sword.
+- **Twenty takes and put-downs in a row**, ten at the rack and ten away, with both hands: no refusal; every item was where `holds`, `rack` and `pieces` and the hint said: `swap rack 1 0`, `swap rack 4 1` (the sword went home to place 0), `swap rack 2 0` (the mace went home), `put 1 home`, `put 0 home`, …, `swap rack 3 1` beside the mace (the spear held one-handed), `put 1 feet`, `swap floor 1015 0` (the spear into both hands, both being free), `put 0 feet`, `swap floor 1018 0`. Once, `E` + right click meant as a put-down took the dagger lying at the feet instead (the item lay in reach, so the take was offered and the hint said so; the sword went to the feet).
+- **A hand lost while holding two.** The player (sword right, dagger left, a sword heavy charging): `H` took the right hand; the charging swing ended with no line sent; `holds` became `1 0 6 dagger`; the right button began nothing; the left gave a dagger light and a dagger heavy; the dagger was no longer carried as a pair. The clone (`N`: sword right, dagger left): the player's heavy backhand stopped its right arm (caps `2 … 253`) and only the sword dropped; the clone fought on with the dagger in its left (lights and a heavy stab, lines with no ` h`) and killed the player.
+- **The gloves per button:** `E` at the gloves, then `Z`, `G`, `X` + `Z`, `X` + `G`: each began a punch with its own fist (light left, light right, heavy left, heavy right), and only that arm reached out (the shoulder to hand distance grew 0.257-0.261 m on the pressed side, 0 on the other).
+- The page loaded with no console messages.
+
+### Known and left
+
+- **The left item of a pair gains no new stains**: only body 100's model takes new paint; the left item shows its weapon type's kept stains.
+- **The tired pair sags about 2 cm**, against 8 cm for a lone item: the side carry already hangs near the arm's full reach.
+- **The side carry's worst tip jump is 0.0755 m** at 60 a second (sword light chop, right hand) against the 0.08 limit, and its wrist sits at its −20 limit.
+- **A put-down from a hand that cannot grasp is allowed by the server but never sent by the browser** (call 11 against ruling T4).
+- **`N` returns the clone to the sword alone with `put 2 0 home`**, not a take.
+- **Two of one kind cannot be reached by play** (one mace in the arena); covered by tests only.
+- **A carried dagger at the side is hard to hit first**: in recorded lines, only side-on; in play, never (0 of 3 reaching blows). The 3B-1 open question on the carried sword is not made worse by it.
+- **Put-down beside an item on the floor**: with an item in reach, `E` + click takes it (the hint says so), so to put down there you step away first.
+- **Left in `main.js` for this build** (ruling T5): the pair's carry (`carryPair`), the `N` loadout steps, the stain gate, and the choice of which hand a clash sounds and gives at.
+- **Open question for the owner (from Task 7's play, not reproduced):** after the fighting clone cut the player, the player's caps showed both grasp bits off (caps 252) while the server's `holds` still had the left hand's dagger. Checked in Task 8: the server lets go whenever a struck body's hand can no longer grasp, by the hand, the forearm, the upper arm cut through, the upper arm's bone broken across by a mace, or the upper arm's nerve gone, with one item or two, one arm or both (`a_hand_whose_arm_fails_lets_go_with_one_item_or_two`, `both_arms_failing_drop_both_items`; the same tests give the same answer on the code before 3D-1, commit ced5c11, whose `release` is unchanged). In Task 8's play the dagger dropped in the same commit the grasp went. What remains: a grasp can only change inside a strike on that body, and `release` runs in every such strike, so the state Task 7 saw would need a change to the voxels outside a strike, or a reading of two frames taken at different moments. Not changed.
+
+### For the owner to judge by eye
+
+- **The side carry against your pictures.** Take the dagger with `E` + left click at the rack beside your sword: both should hang low at your sides. Look in third person (`V`).
+- **Is `X` reachable while strafing?** `X` is under the same fingers as `A`, `S`, `D`. Try a heavy (`X` held, then a click) while strafing.
+- **`X` with `C` and `F`.** A heavy while crouched is `C` + `X` + click; a heavy the moment a guard comes down is `F` let go, `X` held, click. One hand holds all three.
+- **Two weapons, one swing at a time.** With sword and dagger, does holding two feel worth it?
+- **The dead button of a lost hand.** `H` takes your right hand: the right button does nothing, the left still swings.
+- **The one-arm punch.** With the sword in the right, left click punches with the left arm only, the sword arm staying carried.
+- **Where a swapped-out item goes.** `E` + right click at the mace sends the sword to its rack place; from the floor the item you held is put at your feet.
+- **Plain `E` now picks up a second item** where it used to swap: hold `E` at the mace with the sword in hand and you hold both. `E` + right click swaps.
+- **The clone with two** (`N`): does its dagger at its side read? Can you hit it?

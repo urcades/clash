@@ -306,3 +306,62 @@ replace steps 5-8 of section 3 where they differ):
   become a property of what is held.
 - Ledgers for these builds: `.superpowers/sdd/2026-11-14-stage-3b2-block-and-crouch/`,
   `…/2026-11-15-stage-3b3-parry/`, `…/2026-11-15-stage-3c-dash-and-stamina/`.
+
+## 10. Update: 3C merged, 3D-1 (two hands) built (2026-11-15)
+
+- **3C is merged.** On the owner's word, `main` was fast-forwarded to
+  2b27ccc (3C-1 dash and 3C-2 wind; master design sections 27-28).
+- **3D-1 (two hands) is built on `stage-3d`**, from `main` 2b27ccc plus the
+  3D design branch. **Not merged**: it waits for the owner's word. What was
+  built, the calls, the recorded pins, what play showed and what is left
+  are master design section 29; the build's ledger and task reports are in
+  `.superpowers/sdd/2026-11-15-stage-3d1-two-hands/`.
+- **Keys now** (the README's Controls has the whole list):
+  - left mouse or `Z`: the left hand's attack; right mouse or `G`: the
+    right hand's. A press is light; `X` held as it goes down makes it
+    heavy. Holding the button charges.
+  - an empty hand punches (one arm, when the other holds something); a
+    weapon in two hands swings from either button; with the gloves each
+    button punches with its own glove; a hand that is gone or cannot grasp
+    does nothing.
+  - `E` held: at the rack or a floor item, takes it into an empty hand (the
+    right first; both full, swaps the right); `E` + a click takes into that
+    hand at once, or with nothing in reach puts that hand's item down (on
+    its rack place by the rack, else at the feet).
+  - with two items held both hang at the sides and `F` raises the heavier.
+  - `N` (a test key): the clone takes the dagger into its left hand beside
+    its sword; `N` again puts it back.
+  - unchanged: `F`, `C`, `Q`, `V`, `R`, `P`, `B`, `K`, `L`, `H`, `T`, `J`,
+    `[`, `]`, the double-tap dash, `` ` ``.
+  - Recipes in sections 24-28 are as written; with the sword in the right
+    hand, their `X` is the right click, their `G` is `X` held with it, and
+    "take the mace (hold `E`)" is `E` + right click.
+- **Wire added in 3D-1** (all optional; every recorded line stays valid):
+  - a strike's hand, the line's last two words: `… b 300 1 2 1000 h 0`;
+  - a struck body's swinging hand, in the weapons tail: `… w 1 2 H 1 light 299`;
+  - a take into a hand: `swap rack 4 0`, `swap 2 floor 1001 1`;
+  - a put-down: `put 0 home`, `put 1 feet`, `put 2 0 home`.
+- Counts: `cargo test -p duel` lib 650 + 22 ignored, server 72; client
+  1026; `swing-keys.mjs check` passes. `FORMAT_VERSION` 39,
+  `SCHEMA_VERSION` 13, 127 tuning knobs (unchanged). New pinned fixture
+  `pair-lines.json` (with its currency test).
+- **Open for the owner** (section 29): the side carry against the pictures;
+  whether `X` is reachable while strafing, and with `C` or `F`; whether two
+  weapons with one swing at a time are worth holding; the dead button of a
+  lost hand; the one-arm punch; where a swapped-out item goes; plain `E`
+  now picking up a second item; the clone's dagger at its side, which is
+  hard to hit first. Known and left: the left item of a pair gains no new
+  stains; the tired pair sags about 2 cm (8 cm alone); the side carry's
+  worst tip jump 0.0755 m against 0.08 and its wrist at its limit; two of
+  one kind cannot be reached by play. One question from play not
+  reproduced: Task 7 saw the player's caps with both grasps off while the
+  server still held its dagger; the server's let-go rule was checked for
+  every way an arm can fail, with one item and two, and is unchanged from
+  before 3D-1 (section 29, Known and left).
+- **Still to plan in 3D** (the 3D design, sections 6-8): **3D-2 materials
+  and weight** (what a weapon is made of and weighs, feeding its swing and
+  its guard); **3D-3 shields**, including the buckler, whose parry window
+  of about 400 ms (a sword's is 240) is a property of the held item, read
+  where the guarding item is known; **3D-4 sheathing**. Each is planned
+  against the then-current `main` before it is built, and played before
+  the next.

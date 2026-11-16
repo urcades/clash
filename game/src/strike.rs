@@ -21016,8 +21016,11 @@ mod apply_tests {
                     matches!(at, schema::Place::Floor(_)),
                     "{label} pair {pair}: the dagger is at {at:?}"
                 );
-                let want: Vec<(u8, schema::ItemId)> =
-                    if pair { vec![(bodies::RIGHT, 2)] } else { Vec::new() };
+                let want: Vec<(u8, schema::ItemId)> = if pair {
+                    vec![(bodies::RIGHT, 2)]
+                } else {
+                    Vec::new()
+                };
                 assert_eq!(holds, want, "{label} pair {pair}");
             }
         }
@@ -21043,11 +21046,382 @@ mod apply_tests {
             Ok(())
         })
         .unwrap();
-        let s = apply(&db, &heavy(row_sweep(&db, &clone_pose(), TORSO, 1310).1), T0, 1000).unwrap();
+        let s = apply(
+            &db,
+            &heavy(row_sweep(&db, &clone_pose(), TORSO, 1310).1),
+            T0,
+            1000,
+        )
+        .unwrap();
         let (holds, at, held) = left_arm_outcome(&db);
         assert_eq!(held & 0b11, 0, "{held:b}");
         assert!(holds.is_empty(), "{holds:?}");
         assert!(matches!(at, schema::Place::Floor(_)), "{at:?}");
         assert_eq!(items(&db).len(), 2, "{s:?}");
+    }
+
+    // -- recorded pair lines (stage 3D-1, Task 8) ------------------------------
+
+    /// Every entry of `pair-lines.json` (`record-pair-lines.mjs`: strike
+    /// lines with two items held, as the browser builds them, both bodies
+    /// standing still, at full wind): (key, the entry's text).
+    fn pair_entries() -> Vec<(String, String)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/pair-lines.json");
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let q: Vec<&str> = l.splitn(3, '"').collect();
+                (q.len() == 3 && q[1].contains('|')).then(|| (q[1].to_string(), l.to_string()))
+            })
+            .collect()
+    }
+
+    /// The entry whose key starts with `prefix` (the first).
+    fn pair_entry(prefix: &str) -> (String, String) {
+        pair_entries()
+            .into_iter()
+            .find(|(k, _)| k.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix}"))
+    }
+
+    /// A string field of an entry (`"name":"…"`), if it has one.
+    fn pair_field<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
+        let tag = format!("\"{name}\":\"");
+        let from = entry.find(&tag)? + tag.len();
+        Some(&entry[from..from + entry[from..].find('"')?])
+    }
+
+    /// A strike line parsed.
+    fn parsed(line: &str) -> Request {
+        let crate::wire::ClientMsg::Strike(req, _) = crate::wire::parse(line).unwrap() else {
+            panic!("{line}")
+        };
+        *req
+    }
+
+    /// The recorded line of entry `entry`.
+    fn pair_req(entry: &str) -> Request {
+        parsed(pair_field(entry, "line").expect("a line"))
+    }
+
+    /// `body` holds the dagger (item 6) in its left hand beside its sword.
+    fn with_left_dagger(db: &Db<Arena>, body: BodyId) {
+        db.write(|tx| {
+            bodies::move_item(
+                tx,
+                6,
+                schema::Place::Held {
+                    body,
+                    hand: bodies::LEFT,
+                },
+            )
+        })
+        .unwrap();
+        bodies::each_item_in_one_place(db);
+    }
+
+    /// The arena a recorded pair entry was recorded in (by its key): the
+    /// player's pair (`pair|`, `guard|`), the clone's (`off-hand|`,
+    /// `pin|`), or each body its sword (`punch|`).
+    fn pair_arena(key: &str) -> Db<Arena> {
+        let db = arena();
+        match key.split('|').next().unwrap() {
+            "pair" | "guard" => with_left_dagger(&db, PLAYER),
+            "off-hand" | "pin" => with_left_dagger(&db, CLONE),
+            "punch" => {}
+            other => panic!("{other}"),
+        }
+        db
+    }
+
+    fn reply(s: Struck) -> Struck {
+        Struck { id: 0, ..s }
+    }
+
+    /// The player's recorded dagger blows from its left hand, beside its
+    /// sword (lines ending `h 0`), resolve as the same blows from the dagger
+    /// held alone in that hand with no hand named: the dagger's rows, its
+    /// momentum, the same carving. Named for the right hand, they are
+    /// refused.
+    #[test]
+    fn a_recorded_left_hand_strike_resolves_with_the_daggers_rows() {
+        for kind in ["light", "heavy"] {
+            let (key, entry) = pair_entry(&format!("pair|left|{kind}"));
+            let req = pair_req(&entry);
+            assert_eq!(
+                (req.weapon.as_str(), req.attack.as_str(), req.hand),
+                ("dagger", kind, Some(0)),
+                "{key}"
+            );
+            let db = pair_arena(&key);
+            let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(s.momentum > 0 && s.removed + s.crushed > 0, "{key}: {s:?}");
+            let row = db.read(|r| r.strikes.iter().last().unwrap()).unwrap().1;
+            assert_eq!(
+                (row.weapon.as_str(), row.attack.as_str()),
+                ("dagger", kind),
+                "{key}"
+            );
+
+            let alone = arena();
+            db_holding_only_left_dagger(&alone);
+            let lone = apply(
+                &alone,
+                &Request {
+                    hand: None,
+                    ..req.clone()
+                },
+                T0,
+                1000,
+            )
+            .unwrap();
+            assert_eq!(reply(s), reply(lone), "{key}");
+            assert_eq!(voxels_of(&db, CLONE), voxels_of(&alone, CLONE), "{key}");
+
+            let other = pair_arena(&key);
+            let err = apply(
+                &other,
+                &Request {
+                    hand: Some(1),
+                    ..req.clone()
+                },
+                T0,
+                1000,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("hand 1 does not hold the dagger"),
+                "{key}: {err}"
+            );
+        }
+        // the right hand's sword, named: the sword's rows
+        for kind in ["light", "heavy"] {
+            let (key, entry) = pair_entry(&format!("pair|right|{kind}"));
+            let req = pair_req(&entry);
+            assert_eq!(
+                (req.weapon.as_str(), req.hand),
+                ("broadsword", Some(1)),
+                "{key}"
+            );
+            let s =
+                apply(&pair_arena(&key), &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+            let lone = apply(
+                &arena(),
+                &Request {
+                    hand: None,
+                    ..req.clone()
+                },
+                T0,
+                1000,
+            )
+            .unwrap();
+            assert_eq!(reply(s), reply(lone), "{key}");
+        }
+    }
+
+    /// The player holds the dagger alone, in its left hand.
+    fn db_holding_only_left_dagger(db: &Db<Arena>) {
+        db.write(|tx| bodies::move_item(tx, 1, schema::Place::Rack(0)))
+            .unwrap();
+        with_left_dagger(db, PLAYER);
+    }
+
+    /// The recorded sword light that met the clone's left dagger first (its
+    /// sword in its right) meets a carried item: it resolves as the same
+    /// line against the clone holding the dagger alone (carried, no tail),
+    /// with a clash on the dagger. The pinned distances (1.0 to 1.3 m,
+    /// level) met flesh first in the browser, and resolve as they do
+    /// against the clone holding its sword alone.
+    #[test]
+    fn a_recorded_blow_on_the_off_hand_item_meets_a_carried_one() {
+        let (key, entry) = pair_entry("off-hand|");
+        assert_eq!(pair_field(&entry, "met"), Some("left dagger"), "{key}");
+        let req = pair_req(&entry);
+        assert!(req.weapons.is_empty(), "{key}: carried, no tail");
+        let db = pair_arena(&key);
+        let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+        let c = s.clash.expect("met the dagger");
+        assert!(c.guard.is_none() && c.parry.is_none(), "{c:?}");
+        let alone = arena();
+        clone_holding(&alone, None);
+        holding_item_in(&alone, CLONE, 6, bodies::LEFT);
+        let lone = apply(&alone, &req, T0, 1000).unwrap();
+        assert_eq!(reply(s), reply(lone), "{key}");
+        let mut pins = 0;
+        for (key, entry) in pair_entries()
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("pin|"))
+        {
+            assert_eq!(pair_field(&entry, "met"), Some("body"), "{key}");
+            let req = pair_req(&entry);
+            let s =
+                apply(&pair_arena(&key), &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(s.clash.is_none(), "{key}: {s:?}");
+            let lone = apply(&arena(), &req, T0, 1000).unwrap();
+            assert_eq!(reply(s), reply(lone), "{key}");
+            pins += 1;
+        }
+        assert_eq!(pins, 7);
+    }
+
+    /// The clone's recorded sword lights on the player guarding with its
+    /// sword and dagger (the sword, the heavier, guards): on the sword the
+    /// guard takes it (pushed, loaded); on the dagger, met first in the
+    /// browser, no guard: the reply equals the guard-down reply and the
+    /// guard row is unchanged.
+    #[test]
+    fn a_recorded_blow_on_a_pairs_guard_is_guarded_only_on_the_heavier() {
+        let (key, entry) = pair_entry("guard|broadsword|");
+        assert_eq!(pair_field(&entry, "met"), Some("right broadsword"), "{key}");
+        let req = pair_req(&entry);
+        let db = pair_arena(&key);
+        raised(&db, PLAYER, UP);
+        let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+        let g = s.clash.as_ref().and_then(|c| c.guard).expect("guarded");
+        assert!(g.push_mm > 0 && g.taken > 0, "{key}: {g:?}");
+
+        let (key, entry) = pair_entry("guard|dagger|");
+        assert_eq!(pair_field(&entry, "met"), Some("left dagger"), "{key}");
+        let req = pair_req(&entry);
+        let up = pair_arena(&key);
+        let before = raised(&up, PLAYER, UP);
+        let s = apply(&up, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+        let c = s.clash.expect("met the dagger");
+        assert!(c.guard.is_none() && c.parry.is_none(), "{key}: {c:?}");
+        assert_eq!(guard_row(&up, PLAYER), Some(before), "{key}");
+        let down = apply(&pair_arena(&key), &req, T0, 1000).unwrap();
+        assert_eq!(reply(s), reply(down), "{key}");
+    }
+
+    /// The player's recorded left punch beside its sword (`h 0`) bruises the
+    /// clone as the same punch thrown with nothing held and no hand named.
+    #[test]
+    fn a_recorded_one_arm_punch_bruises_as_a_bare_punch_does() {
+        let mut bruised = 0;
+        for kind in ["light", "heavy"] {
+            let (key, entry) = pair_entry(&format!("punch|{kind}"));
+            let req = pair_req(&entry);
+            assert_eq!(
+                (req.weapon.as_str(), req.hand),
+                (arms::BARE, Some(0)),
+                "{key}"
+            );
+            let db = pair_arena(&key);
+            let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(s.momentum > 0, "{key}: {s:?}");
+            let bare = arena();
+            unarmed(&bare);
+            let b = apply(
+                &bare,
+                &Request {
+                    hand: None,
+                    ..req.clone()
+                },
+                T0,
+                1000,
+            )
+            .unwrap();
+            assert_eq!(reply(s.clone()), reply(b), "{key}");
+            assert_eq!(voxels_of(&db, CLONE), voxels_of(&bare, CLONE), "{key}");
+            // (what it did, against the clone untouched: a bruise is a mark
+            // on intact skin)
+            let fresh = voxels_of(&arena(), CLONE);
+            let after = voxels_of(&db, CLONE);
+            let marked = after
+                .iter()
+                .filter(|(k, v)| v.tissue == Tissue::Skin && v.mark > fresh[*k].mark)
+                .count();
+            println!("{key}: {:?}, {marked} skin voxels marked", reply(s.clone()));
+            bruised += marked;
+        }
+        assert!(bruised > 0, "neither punch bruised");
+    }
+
+    /// Solids written as the recorder writes them ("<hand> <weapon> bx by
+    /// bz tx ty tz;…", mm).
+    fn browser_solids(text: &str) -> Vec<(String, String, [i32; 3], [i32; 3])> {
+        text.split(';')
+            .map(|s| {
+                let w: Vec<&str> = s.split(' ').collect();
+                let n: Vec<i32> = w[2..8].iter().map(|x| x.parse().unwrap()).collect();
+                (
+                    w[0].into(),
+                    w[1].into(),
+                    [n[0], n[1], n[2]],
+                    [n[3], n[4], n[5]],
+                )
+            })
+            .collect()
+    }
+
+    /// The solids the server places for `body` at `db`, posed as the
+    /// line's target for it (clamped, as the strike places it).
+    fn server_solids(db: &Db<Arena>, req: &Request, body: BodyId) -> Vec<(String, wield::Solid)> {
+        let pose = req
+            .targets
+            .iter()
+            .find_map(|t| match &t.at {
+                Placement::Posed(p) if t.body == body => Some(p.clamped()),
+                _ => None,
+            })
+            .expect("posed");
+        db.write(|tx| {
+            let h = wield::held_by(tx, body)?;
+            let held: Vec<_> = h.iter().map(wield::Holding::held).collect();
+            let names = h.iter().map(|x| x.name.clone());
+            Ok(names.zip(wield::solids(&pose, &held)).collect())
+        })
+        .unwrap()
+    }
+
+    /// Each recorded entry's solids (the struck body's, and the attacker's
+    /// own pair where recorded) as the server places them from the line's
+    /// pose: the same items, in the same order, each end within 5 mm of
+    /// the browser's.
+    #[test]
+    fn the_server_places_a_pair_where_the_browser_does() {
+        let mut worst = 0i32;
+        let mut pairs = 0;
+        for (key, entry) in pair_entries() {
+            let Some(line) = pair_field(&entry, "line") else {
+                continue;
+            };
+            let req = parsed(line);
+            let db = pair_arena(&key);
+            let defender = req.targets[0].body;
+            let mut checks = vec![(defender, req.clone(), pair_field(&entry, "solids").unwrap())];
+            if let Some(pose) = pair_field(&entry, "pose_line") {
+                checks.push((
+                    req.attacker,
+                    parsed(pose),
+                    pair_field(&entry, "own_solids").unwrap(),
+                ));
+            }
+            for (body, from, text) in checks {
+                let browser = browser_solids(text);
+                let server = server_solids(&db, &from, body);
+                assert_eq!(browser.len(), server.len(), "{key} body {body}");
+                pairs += usize::from(server.len() == 2);
+                for ((hand, name, base, tip), (sname, solid)) in browser.iter().zip(&server) {
+                    assert_eq!(name, sname, "{key} body {body} {hand}");
+                    for k in 0..3 {
+                        let d = (base[k] - solid.base[k])
+                            .abs()
+                            .max((tip[k] - solid.tip[k]).abs());
+                        worst = worst.max(d);
+                        assert!(
+                            d <= 5,
+                            "{key} body {body} {hand} {name}: browser {base:?}-{tip:?}, server {:?}-{:?}",
+                            solid.base,
+                            solid.tip
+                        );
+                    }
+                }
+            }
+        }
+        assert!(pairs >= 6, "{pairs} pairs checked");
+        println!("worst axis difference {worst} mm over the recorded entries");
     }
 }
