@@ -22,13 +22,18 @@ pub const LEFT: u8 = 0;
 pub const RIGHT: u8 = 1;
 
 /// What the two bodies hold at spawn: a broadsword (items 1 and 2) in
-/// each right hand.
-pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 2] = [((PLAYER, RIGHT), 1), ((CLONE, RIGHT), 2)];
+/// each right hand, and the clone the round shield (item 8) in its left.
+pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 3] = [
+    ((PLAYER, RIGHT), 1),
+    ((CLONE, RIGHT), 2),
+    ((CLONE, LEFT), 8),
+];
 
 /// Every item at spawn, and after a reset: (id, weapon, home rack place or
-/// −1, where it is). The player's broadsword lives on rack place 0, which
-/// starts empty; the clone's has no home.
-pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 7] = [
+/// −1, where it is). The player's broadsword lives on rack place 0 and the
+/// clone's round shield on place 6, both empty at spawn; the clone's sword
+/// has no home.
+pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 9] = [
     (
         1,
         "broadsword",
@@ -52,7 +57,25 @@ pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 7] = [
     (5, "spear", 3, Place::Rack(3)),
     (6, "dagger", 4, Place::Rack(4)),
     (7, "gloves", 5, Place::Rack(5)),
+    (
+        8,
+        "round-shield",
+        6,
+        Place::Held {
+            body: CLONE,
+            hand: LEFT,
+        },
+    ),
+    (9, "kite-shield", 7, Place::Rack(7)),
 ];
+
+/// The clone's round shield (item 8) put home on rack place 6 and the
+/// clone's left hand emptied, in one transaction (what `put 2 0 home`
+/// does): the clone the tests and the recorded lines struck before
+/// shields, its sword alone.
+pub fn put_back_clone_shield(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| move_item(tx, 8, Place::Rack(6)))
+}
 
 /// Make `holds` exactly `SPAWN_HOLDS` and `items` exactly `SPAWN_ITEMS`:
 /// rows not in them removed, their rows written (over what is there, never
@@ -103,13 +126,32 @@ pub fn spawn(db: &Db<Arena>, body: BodyId, name: &str) -> fold3::Result<()> {
 /// Spawn `PLAYER` and `CLONE` (in one transaction), with `SPAWN_HOLDS` and
 /// `SPAWN_ITEMS`, only if `bodies` is empty.
 pub fn ensure_spawned(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| spawn_if_empty(tx).map(|_| ()))
+}
+
+/// The body of [`ensure_spawned`]: whether it spawned (`bodies` was empty).
+fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
+    if !tx.read().bodies.is_empty()? {
+        return Ok(false);
+    }
+    write_body(tx, PLAYER, "player")?;
+    write_body(tx, CLONE, "clone")?;
+    seed_holds(tx)?;
+    Ok(true)
+}
+
+/// Tests only: [`ensure_spawned`] and, when it spawned,
+/// [`put_back_clone_shield`]'s move, in the one transaction (ruling S2):
+/// the clone the tests and the recorded lines struck before shields, its
+/// sword alone, with no extra transaction before what the test does next
+/// (a strike's event id counts transactions).
+#[cfg(test)]
+pub(crate) fn ensure_spawned_without_shield(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
-        if !tx.read().bodies.is_empty()? {
-            return Ok(());
+        if spawn_if_empty(tx)? {
+            move_item(tx, 8, Place::Rack(6))?;
         }
-        write_body(tx, PLAYER, "player")?;
-        write_body(tx, CLONE, "clone")?;
-        seed_holds(tx)
+        Ok(())
     })
 }
 
@@ -1166,8 +1208,10 @@ mod tests {
             .collect()
     }
 
+    /// Stage 3D-3: nine items. The clone holds the round shield (item 8)
+    /// in its left hand, its place (6) empty; place 7 holds the kite.
     #[test]
-    fn seven_items_after_spawn_and_after_reset() {
+    fn nine_items_after_spawn_and_after_reset() {
         let db = memory();
         ensure_spawned(&db).unwrap();
         let rack = |db: &Db<Arena>| -> Vec<(u8, String)> {
@@ -1187,13 +1231,37 @@ mod tests {
             (3, "spear"),
             (4, "dagger"),
             (5, "gloves"),
+            (7, "kite-shield"),
         ]
         .map(|(p, w)| (p, w.to_string()))
         .to_vec();
         assert_eq!(items_of(&db), spawn_items());
-        assert_eq!(rack(&db), want_rack, "places 1-5 filled, 0 empty");
+        assert_eq!(items_of(&db).len(), 9);
+        assert_eq!(
+            rack(&db),
+            want_rack,
+            "places 1-5 and 7 filled, 0 and 6 empty"
+        );
+        let shield = |db: &Db<Arena>| {
+            (
+                db.read(|r| r.holds.get(&(CLONE, LEFT))).unwrap(),
+                db.read(|r| r.items.get(&8)).unwrap(),
+            )
+        };
+        let held = (
+            Some(8),
+            Some(ItemRow {
+                weapon: "round-shield".into(),
+                home: 6,
+                at: Place::Held {
+                    body: CLONE,
+                    hand: LEFT,
+                },
+            }),
+        );
+        assert_eq!(shield(&db), held);
         each_item_in_one_place(&db);
-        // items moved about, a stray one added: reset puts all seven back
+        // items moved about, a stray one added: reset puts all nine back
         db.write(|tx| {
             tx.holds.remove(&(PLAYER, RIGHT))?;
             tx.items.update(&1, |i| i.at = Place::Rack(0))?;
@@ -1205,7 +1273,7 @@ mod tests {
             })?;
             tx.holds.upsert((PLAYER, LEFT), 3)?;
             tx.items.upsert(
-                9,
+                99,
                 ItemRow {
                     weapon: "dagger".into(),
                     home: -1,
@@ -1214,14 +1282,64 @@ mod tests {
             )
         })
         .unwrap();
+        // the clone's shield put home, the kite taken in its place
+        put_back_clone_shield(&db).unwrap();
+        db.write(|tx| {
+            tx.items.update(&9, |i| {
+                i.at = Place::Held {
+                    body: CLONE,
+                    hand: LEFT,
+                }
+            })?;
+            tx.holds.upsert((CLONE, LEFT), 9)
+        })
+        .unwrap();
+        assert_ne!(shield(&db), held);
         reset(&db).unwrap();
         assert_eq!(items_of(&db), spawn_items());
         assert_eq!(rack(&db), want_rack);
+        assert_eq!(shield(&db), held);
         each_item_in_one_place(&db);
         // a reset that changes nothing writes nothing to `items`
         let sub = db.read(|r| r.items.subscribe());
         reset(&db).unwrap();
         assert!(sub.try_recv().unwrap().is_none());
+    }
+
+    /// `put_back_clone_shield` does what `put 2 0 home` does: the round
+    /// shield on its place, 6, the clone's left hand empty, its sword and
+    /// everything else as spawned.
+    #[test]
+    fn put_back_clone_shield_leaves_the_sword_alone() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let before = items_of(&db);
+        put_back_clone_shield(&db).unwrap();
+        assert_eq!(
+            holds_of(&db),
+            vec![((PLAYER, RIGHT), 1), ((CLONE, RIGHT), 2)]
+        );
+        let after = items_of(&db);
+        for ((id, a), (_, b)) in after.iter().zip(&before) {
+            if *id == 8 {
+                assert_eq!(a.at, Place::Rack(6));
+                assert_eq!((a.weapon.as_str(), a.home), ("round-shield", 6));
+            } else {
+                assert_eq!(a, b, "item {id}");
+            }
+        }
+        each_item_in_one_place(&db);
+        // the same as the clone's own put-down
+        let put = memory();
+        ensure_spawned(&put).unwrap();
+        crate::arms::seed(&put).unwrap();
+        crate::rack::put(&put, CLONE, LEFT, crate::rack::PutTo::Home, 0).unwrap();
+        assert_eq!(holds_of(&put), holds_of(&db));
+        assert_eq!(items_of(&put), after);
+        // twice changes nothing
+        put_back_clone_shield(&db).unwrap();
+        assert_eq!(items_of(&db), after);
     }
 
     /// An item body lying loose, holding item `item`.
@@ -1306,9 +1424,14 @@ mod tests {
         assert_eq!(items_of(&db), before);
     }
 
+    /// Stage 3D-3: and the clone its round shield in its left hand.
     #[test]
     fn both_bodies_hold_a_sword_after_spawn_and_reset() {
-        let want = vec![((PLAYER, RIGHT), 1), ((CLONE, RIGHT), 2)];
+        let want = vec![
+            ((PLAYER, RIGHT), 1),
+            ((CLONE, LEFT), 8),
+            ((CLONE, RIGHT), 2),
+        ];
         let db = memory();
         ensure_spawned(&db).unwrap();
         assert_eq!(holds_of(&db), want);

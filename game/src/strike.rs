@@ -11,8 +11,8 @@ use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
     Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, Guard, ItemId,
-    Kind, Material, PartIx, PieceRow, Place, Strike, Tissue, VoxelKey, VoxelRow, VoxelState,
-    Weapon, Wound, eye_of,
+    Kind, Material, PartIx, PieceRow, Place, Stopped, Strike, Tissue, VoxelKey, VoxelRow,
+    VoxelState, Weapon, Wound, eye_of,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
@@ -1685,7 +1685,7 @@ pub fn apply_winded(
         // a swing a clash stopped does not land
         if r.clashes
             .get(&req.attacker)?
-            .is_some_and(|until| now_ms < until)
+            .is_some_and(|s| now_ms < s.until_ms)
         {
             return refuse("clashed".into());
         }
@@ -2222,8 +2222,16 @@ pub fn apply_winded(
         if let Some((c, until, mine, guard_row, opened)) = &clash {
             for (body, until) in [(c.defender, until), (c.attacker, mine)] {
                 if let Some(until) = until {
-                    let had = tx.read().clashes.get(&body)?.unwrap_or(0);
-                    tx.clashes.upsert(body, had.max(*until))?;
+                    let had = tx.read().clashes.get(&body)?.map_or(0, |s| s.until_ms);
+                    // (every stop is the whole body's until a swing's hand
+                    // is told apart)
+                    tx.clashes.upsert(
+                        body,
+                        Stopped {
+                            until_ms: had.max(*until),
+                            hand: 2,
+                        },
+                    )?;
                 }
             }
             if let Some(row) = guard_row {
@@ -2400,7 +2408,7 @@ fn defence(
     let stopped = r
         .clashes
         .get(&defender)?
-        .is_some_and(|until| now_ms < until);
+        .is_some_and(|s| now_ms < s.until_ms);
     let tail = req.weapons.iter().find(|(b, _)| *b == defender);
     // (`H` and `V`: only the item its hand holds swings; one in two hands
     // is in both, and the gloves are one item on both: `guard::same_item`)
@@ -3917,7 +3925,7 @@ mod tests {
         assert_eq!(signal_rows(&db, PLAYER), vec![true; 16]);
 
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         assert_eq!(signal_rows(&db, PLAYER), vec![true; 16]);
         assert_eq!(signal_rows(&db, CLONE), vec![true; 16]);
     }
@@ -4439,6 +4447,8 @@ mod carve_tests {
                 ..head
             }],
             parts: vec![],
+            plate: None,
+            parry_ms: 0,
         }
     }
 
@@ -5462,7 +5472,7 @@ mod carve_tests {
     /// and where the edge stopped.
     pub(super) fn sword_calibration_digest() -> Vec<(u64, usize, i32, i64, i32)> {
         let db = seeded();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         let arms = Arms::new();
         let mut out = Vec::new();
         for (case, offset) in cases().into_iter().flat_map(|c| OFFSETS.map(|o| (c, o))) {
@@ -5733,7 +5743,7 @@ mod carve_tests {
     #[test]
     fn shin_voxels_are_cut_in_the_shins_frame() {
         let db = seeded();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         let mut pose = Pose::rest([300, 0, -800], 400);
         pose.angles_cdeg[rig::first_dof("left-knee").unwrap()] = 9000;
         let placed = db.read(|r| pose::place(r, CLONE, &pose)).unwrap();
@@ -7391,7 +7401,7 @@ mod carve_tests {
         };
         let top: i64 = env("TOP", "1200").parse().unwrap();
         let db = seeded();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         let base = Arms::new();
         let all: Vec<(Case, f64, Scene)> = cases()
             .into_iter()
@@ -7493,7 +7503,7 @@ mod carve_tests {
     #[test]
     fn calibration_on_the_real_body() {
         let db = seeded();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         let arms = Arms::new();
         println!(
             "| part | attack | roll | speed | tilt | plane | start | met | removed | crushed | left | stopped | by | removed (crushed) | want | met? | margin |"
@@ -7620,7 +7630,7 @@ mod apply_tests {
 
     fn arena() -> Db<Arena> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         arms::seed(&db).unwrap();
         db
     }
@@ -9919,6 +9929,8 @@ mod apply_tests {
                 pierce_pm: 1000,
             }],
             parts: vec![],
+            plate: None,
+            parry_ms: 0,
         };
         let (row_y, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
         let row: Vec<VoxelKey> = voxels_of(&db, CLONE)
@@ -10289,6 +10301,8 @@ mod apply_tests {
                 pierce_pm: 1000,
             }],
             parts: vec![],
+            plate: None,
+            parry_ms: 0,
         };
         db.write(|tx| {
             tx.weapons.upsert("club".into(), club)?;
@@ -14671,7 +14685,10 @@ mod apply_tests {
                     }
                 }
                 _ => {
+                    // (the clone of this walk holds its sword alone, as at
+                    // its start: stage 3D-3)
                     bodies::reset(&db).unwrap();
+                    bodies::put_back_clone_shield(&db).unwrap();
                     resets += 1;
                 }
             }
@@ -14719,7 +14736,16 @@ mod apply_tests {
         apply(&db, &right_forearm(&db), T0, 1000).unwrap();
         assert_eq!(items(&db).len(), 1);
         bodies::reset(&db).unwrap();
-        assert_eq!(holds_rows(&db), sword_holds());
+        // the spawn: stage 3D-3's clone has its round shield in its left
+        // hand again
+        assert_eq!(
+            holds_rows(&db),
+            vec![
+                ((PLAYER, bodies::RIGHT), 1),
+                ((CLONE, bodies::LEFT), 8),
+                ((CLONE, bodies::RIGHT), 2)
+            ]
+        );
         assert!(pieces_rows(&db).is_empty());
     }
 
@@ -14801,7 +14827,7 @@ mod apply_tests {
     fn start_server_store(dir: &str) -> Db<Arena> {
         let (db, moved) = schema::open_store(dir, 1234).unwrap();
         assert!(moved.is_none(), "{moved:?}");
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         arms::seed(&db).unwrap();
         db
     }
@@ -16333,7 +16359,9 @@ mod apply_tests {
     }
 
     fn clash_row(db: &Db<Arena>, body: BodyId) -> Option<u64> {
-        db.read(|r| r.clashes.get(&body)).unwrap()
+        db.read(|r| r.clashes.get(&body))
+            .unwrap()
+            .map(|s| s.until_ms)
     }
 
     #[test]
@@ -16947,6 +16975,49 @@ mod apply_tests {
         apply(&db, &req, T0, 1000).unwrap();
         assert!(apply(&db, &blow, until, 1000).is_ok());
         assert_eq!(clash_row(&db, CLONE), None);
+    }
+
+    /// Stage 3D-3: a `clashes` row is a [`Stopped`]. One of the whole body
+    /// (`hand` 2) written directly refuses the body's strikes `clashed`
+    /// before its `until_ms` and lets them through from it, as the bare
+    /// deadline did; the strike that goes through clears it; the stop
+    /// writes `hand` 2.
+    #[test]
+    fn a_stopped_row_reads_as_before() {
+        let blow = clone_strikes(miss().path);
+        let until = T0 + 500;
+        let row = Stopped {
+            until_ms: until,
+            hand: 2,
+        };
+        let db = arena();
+        db.write(|tx| tx.clashes.upsert(CLONE, row)).unwrap();
+        for at in [T0, until - 1] {
+            assert_eq!(apply(&db, &blow, at, 1000), Err("clashed".to_string()));
+            assert_eq!(db.read(|r| r.clashes.get(&CLONE)).unwrap(), Some(row));
+        }
+        assert!(apply(&db, &blow, until, 1000).is_ok());
+        assert_eq!(db.read(|r| r.clashes.get(&CLONE)).unwrap(), None);
+        // a stop written by a clash is the whole body's
+        let db = arena();
+        let mut req = heavy(into_the_sword(190.0));
+        req.weapons = vec![(
+            CLONE,
+            WeaponState::Travelling {
+                hand: bodies::RIGHT,
+                attack: "heavy".into(),
+                charge_pm: 250,
+                base_mm_s: [0, 2250, 600],
+                tip_mm_s: [0, 4500, 1200],
+            },
+        )];
+        apply(&db, &req, T0, 1000).unwrap();
+        let written = db
+            .read(|r| r.clashes.get(&CLONE))
+            .unwrap()
+            .expect("both stop");
+        assert_eq!(written.hand, 2);
+        assert_eq!(Some(written.until_ms), clash_row(&db, CLONE));
     }
 
     // --- the guard (stage 3B-2) ---
@@ -17909,7 +17980,13 @@ mod apply_tests {
         written
             .write(|tx| {
                 tx.guards.upsert(PLAYER, row)?;
-                tx.clashes.upsert(PLAYER, until)
+                tx.clashes.upsert(
+                    PLAYER,
+                    Stopped {
+                        until_ms: until,
+                        hand: 2,
+                    },
+                )
             })
             .unwrap();
         let a = apply(&parried, &line, T0 + 10, 1000).unwrap();
@@ -18856,7 +18933,16 @@ mod apply_tests {
         let nothing = |_: &Db<Arena>| {};
         let (carried, _, _, m) = into_the_clones_sword(None, &nothing);
         let stopped = |db: &Db<Arena>| {
-            db.write(|tx| tx.clashes.upsert(CLONE, T0 + 5000)).unwrap();
+            db.write(|tx| {
+                tx.clashes.upsert(
+                    CLONE,
+                    Stopped {
+                        until_ms: T0 + 5000,
+                        hand: 2,
+                    },
+                )
+            })
+            .unwrap();
         };
         for v in [m.dir.map(|c| -c * 10), m.dir.map(|c| c * 10)] {
             let (brought, _, row, _) =
@@ -22238,8 +22324,8 @@ mod apply_tests {
                     Ok((
                         r.guards.get(&PLAYER)?,
                         r.guards.get(&CLONE)?,
-                        r.clashes.get(&PLAYER)?,
-                        r.clashes.get(&CLONE)?,
+                        r.clashes.get(&PLAYER)?.map(|s| s.until_ms),
+                        r.clashes.get(&CLONE)?.map(|s| s.until_ms),
                     ))
                 })
                 .unwrap();

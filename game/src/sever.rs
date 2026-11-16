@@ -475,7 +475,7 @@ mod tests {
 
     fn clone_cells() -> Vec<Cell> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         db.read(|r| {
             Ok::<_, fold3::Error>(
                 strike::body_cells(&r, bodies::CLONE)?

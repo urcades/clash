@@ -269,7 +269,7 @@ fn change(
         if row.is_some_and(|g| now_ms < g.open_until_ms) {
             return refuse(format!("body {body} is opened"));
         }
-        if r.clashes.get(&body)?.is_some_and(|until| now_ms < until) {
+        if r.clashes.get(&body)?.is_some_and(|s| now_ms < s.until_ms) {
             return refuse(format!("body {body} is recovering"));
         }
         let fresh = |down_ms: u64| -> fold3::Result<bool> {
@@ -366,9 +366,14 @@ mod tests {
 
     fn arena() -> Db<Arena> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         crate::arms::seed(&db).unwrap();
         db
+    }
+
+    /// A `clashes` row of the whole body until `until_ms`.
+    fn stopped(until_ms: u64) -> schema::Stopped {
+        schema::Stopped { until_ms, hand: 2 }
     }
 
     fn row(db: &Db<Arena>, body: BodyId) -> Option<Guard> {
@@ -669,7 +674,8 @@ mod tests {
     #[test]
     fn a_body_with_a_live_clash_cannot_raise() {
         let db = arena();
-        db.write(|tx| tx.clashes.upsert(PLAYER, T0 + 300)).unwrap();
+        db.write(|tx| tx.clashes.upsert(PLAYER, stopped(T0 + 300)))
+            .unwrap();
         assert_eq!(
             set(&db, PLAYER, true, T0 + 299),
             Err("body 1 is recovering".to_string())
@@ -880,7 +886,10 @@ mod tests {
         let out = |db: &Db<Arena>| crush_clone_brain(db, 600);
         assert_eq!(refusals(&out, CLONE, T0), "body 2 is unconscious");
         // recovering
-        let clashed = |db: &Db<Arena>| db.write(|tx| tx.clashes.upsert(PLAYER, T0 + 300)).unwrap();
+        let clashed = |db: &Db<Arena>| {
+            db.write(|tx| tx.clashes.upsert(PLAYER, stopped(T0 + 300)))
+                .unwrap()
+        };
         assert_eq!(refusals(&clashed, PLAYER, T0), "body 1 is recovering");
         // body 9
         assert_eq!(

@@ -247,7 +247,7 @@ mod tests {
 
     fn arena() -> Db<Arena> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         arms::seed(&db).unwrap();
         db
     }

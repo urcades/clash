@@ -100,7 +100,7 @@ mod tests {
 
     fn spawned() -> Db<Arena> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         db
     }
 
@@ -709,7 +709,7 @@ mod tests {
     fn strike_sized_commit_time() {
         use crate::schema::{PartIx, VoxelKey};
         let db = crate::schema::memory();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         let pick = |part: PartIx| -> Vec<VoxelKey> {
             let key = |v| VoxelKey {
                 body: 1,

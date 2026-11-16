@@ -4,7 +4,7 @@ use fold3::schema::Db;
 use paperdoll::Json;
 
 use crate::schema::{
-    Arena, ArenaRead, Attack, Contact, ItemMaterial, Material, Part, Tissue, Weapon, Zone,
+    Arena, ArenaRead, Attack, Contact, ItemMaterial, Material, Part, Plate, Tissue, Weapon, Zone,
 };
 
 const fn material(
@@ -119,7 +119,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 22] = [
+const ATTACKS: [(&str, &str, Attack); 26] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(80, 120, 110, 180)),
@@ -148,6 +148,12 @@ const ATTACKS: [(&str, &str, Attack); 22] = [
     ("morning-star", "heavy-2h", attack(1040, 483, 192, 1100)),
     ("spear", "light-1h", attack(60, 183, 150, 240)),
     ("spear", "heavy-1h", attack(68, 383, 183, 416)),
+    // the shields' shove with the face and blow with the rim (stage 3D-3):
+    // starting points
+    ("round-shield", "light", attack(110, 160, 140, 300)),
+    ("round-shield", "heavy", attack(200, 300, 160, 420)),
+    ("kite-shield", "light", attack(150, 220, 160, 380)),
+    ("kite-shield", "heavy", attack(240, 380, 180, 520)),
 ];
 
 /// The other grip: one hand becomes two and two becomes one.
@@ -220,11 +226,17 @@ fn part(
     }
 }
 
-/// The eight weapons, the bare fist and the one-handed spear's shape among
-/// them. The broadsword is one
+/// The ten weapons, the bare fist, the one-handed spear's shape and the
+/// two shields among them. The broadsword is one
 /// plain edged zone, exactly the single-contact sword of before; the
 /// others' numbers are starting points.
-fn weapons() -> [(&'static str, Weapon); 8] {
+///
+/// A shield (stage 3D-3) is a row with a plate. Its base is the low end
+/// of its outline along and its tip the high end, so `length_mm` is the
+/// outline's extent along and its parts and its one zone are measured
+/// from that base like any row's; a part's width is the outline's area
+/// over its length (the rectangle of the same area).
+fn weapons() -> [(&'static str, Weapon); 10] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -233,8 +245,20 @@ fn weapons() -> [(&'static str, Weapon); 8] {
         speed_pm,
         zones,
         parts: vec![],
+        plate: None,
+        parry_ms: 0,
     };
     let parts = |w: Weapon, parts: Vec<Part>| Weapon { parts, ..w };
+    let plate = |w: Weapon, outline: &[[i32; 2]], half_thickness_mm, face: &str, parry_ms| Weapon {
+        plate: Some(Plate {
+            outline: outline.to_vec(),
+            half_thickness_mm,
+            hold: [-110, 0],
+            face: face.to_string(),
+        }),
+        parry_ms,
+        ..w
+    };
     [
         (
             "broadsword",
@@ -387,6 +411,65 @@ fn weapons() -> [(&'static str, Weapon); 8] {
             ),
         ),
         (
+            // a small round wooden board, 0.6 m across: a 16-sided figure
+            // inside a 300 mm circle (never larger than the disc drawn)
+            "round-shield",
+            plate(
+                parts(
+                    weapon(0, 600, 1, 150, vec![zone(0, 600, Blunt, 7, 1900)]),
+                    vec![part("board", 0, 600, 459, 15, "wood")],
+                ),
+                &[
+                    [300, 0],
+                    [277, 114],
+                    [212, 212],
+                    [114, 277],
+                    [0, 300],
+                    [-114, 277],
+                    [-212, 212],
+                    [-277, 114],
+                    [-300, 0],
+                    [-277, -114],
+                    [-212, -212],
+                    [-114, -277],
+                    [0, -300],
+                    [114, -277],
+                    [212, -212],
+                    [277, -114],
+                ],
+                7,
+                "wood",
+                400,
+            ),
+        ),
+        (
+            // a tall kite, 1.1 m by 0.6 m, point down: a wooden board with
+            // an iron face over it (a 0.73 mm sheet, written as 1 mm over
+            // the narrower width; the two parts overlap on purpose)
+            "kite-shield",
+            plate(
+                parts(
+                    weapon(0, 1100, 1, 100, vec![zone(0, 1100, Blunt, 5, 1900)]),
+                    vec![
+                        part("board", 0, 1100, 402, 10, "wood"),
+                        part("face", 0, 1100, 295, 1, "iron"),
+                    ],
+                ),
+                &[
+                    [0, -700],
+                    [220, -250],
+                    [300, 150],
+                    [240, 400],
+                    [-240, 400],
+                    [-300, 150],
+                    [-220, -250],
+                ],
+                5,
+                "iron",
+                0,
+            ),
+        ),
+        (
             // a bare hand, smaller and softer than a gloved one; never an
             // item, so never on the rack
             BARE,
@@ -477,13 +560,29 @@ fn part_json(p: &Part, weight_g: i64) -> Json {
     ])
 }
 
+fn plate_json(p: &Plate) -> Json {
+    let point = |[x, y]: [i32; 2]| Json::Arr(vec![Json::Int(x.into()), Json::Int(y.into())]);
+    obj(vec![
+        (
+            "outline",
+            Json::Arr(p.outline.iter().copied().map(point).collect()),
+        ),
+        ("half_thickness_mm", Json::Int(p.half_thickness_mm.into())),
+        ("hold", point(p.hold)),
+        ("face", Json::Str(p.face.clone())),
+    ])
+}
+
 /// `{"weapons": {id: {...}}, "attacks": {"weapon/attack": {...}},
 /// "materials": {name: {...}}}`. Each weapon carries `grip_mm`,
 /// `length_mm`, `hands`, `speed_pm` and its `zones`, and, for readers of
 /// the single-contact rows, `blade_mm` (= `length_mm`) and its first
 /// zone's `contact`, `half_thickness_mm` and `contact_area`; then its
 /// `weight_g` and its `parts`, each with its own `weight_g` (both derived
-/// here, [`weight_g`]). `materials` are the item materials, each with its
+/// here, [`weight_g`]); then its `parry_ms` and, for a row with a plate,
+/// its `plate` (`outline` as `[[across, along], …]`, `half_thickness_mm`,
+/// `hold` as `[across, along]`, `face`). `materials` are the item
+/// materials, each with its
 /// `density`, `shear_y`, `shear_f`, `impact_y`, `impact_f`, `absorb_pm`.
 pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     let mut item_materials = std::collections::BTreeMap::new();
@@ -526,7 +625,11 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
                         .collect(),
                 ),
             ),
+            ("parry_ms", Json::Int(w.parry_ms.into())),
         ]);
+        if let Some(p) = w.plate() {
+            members.push(("plate", plate_json(p)));
+        }
         weapons.push((id, obj(members)));
     }
     let mut attacks = Vec::new();
@@ -675,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_gives_eight_weapons_with_zones() {
+    fn seed_gives_ten_weapons_with_zones() {
         let db = memory();
         seed(&db).unwrap();
         db.read(|r| {
@@ -688,8 +791,10 @@ mod tests {
                     "dagger",
                     "fist",
                     "gloves",
+                    "kite-shield",
                     "mace",
                     "morning-star",
+                    "round-shield",
                     "spear",
                     "spear-1h"
                 ]
@@ -783,6 +888,8 @@ mod tests {
                     pierce_pm: 1000,
                 }],
                 parts: seeded_parts(SEEDED[0].1),
+                plate: None,
+                parry_ms: 0,
             }
         );
         db.read(|r| {
@@ -1010,6 +1117,8 @@ mod tests {
             speed_pm: _,
             zones: _,
             parts: _,
+            plate: _,
+            parry_ms: _,
         } = sword;
         let schema::ItemRow {
             weapon: _,
@@ -1039,9 +1148,10 @@ mod tests {
         });
     }
 
-    /// Every row but the gloves and the fist: the parts run in order, each
-    /// from where the last ended, to the end of the weapon. The gloves' two
-    /// parts overlap on purpose (the padding is inside the shell).
+    /// Every row but the gloves, the two shields and the fist: the parts
+    /// run in order, each from where the last ended, to the end of the
+    /// weapon. The gloves' two parts overlap on purpose (the padding is
+    /// inside the shell), and so do the shields' (`a_plates_parts_…`).
     #[test]
     fn parts_cover_the_weapon_and_do_not_overlap() {
         let db = memory();
@@ -1049,7 +1159,7 @@ mod tests {
         db.read(|r| {
             for row in r.weapons.iter() {
                 let (id, w) = row.unwrap();
-                if id == "gloves" || id == BARE {
+                if matches!(id.as_str(), "gloves" | "round-shield" | "kite-shield") || id == BARE {
                     continue;
                 }
                 assert!(!w.parts.is_empty(), "{id}");
@@ -1117,10 +1227,12 @@ mod tests {
             let w = member(member(&json, "weapons"), id);
             let Json::Obj(fields) = w else { panic!() };
             let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
-            // nothing already in the frame moves: the two new members are last
+            // nothing already in the frame moves: the two members of 3D-2
+            // follow the zones, and 3D-3's parry window is last (a row with
+            // no plate has no `plate`)
             assert_eq!(
-                &keys[keys.len() - 3..],
-                ["zones", "weight_g", "parts"],
+                &keys[keys.len() - 4..],
+                ["zones", "weight_g", "parts", "parry_ms"],
                 "{id}"
             );
             assert_eq!(member(w, "weight_g"), &Json::Int(total), "{id}");
@@ -1163,17 +1275,20 @@ mod tests {
     }
 
     /// Format 40: the weapon row gained `parts`, the `item_materials`
-    /// table came, the seeds changed (stage 3D-2).
+    /// table came, the seeds changed (stage 3D-2). Format 41: the weapon
+    /// row gained `plate` and `parry_ms`, a `clashes` row became a
+    /// `Stopped`, the two shields were seeded (stage 3D-3).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 40);
+        assert_eq!(FORMAT_VERSION, 41);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
-    /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14.
+    /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14,
+    /// the `clashes` row as a `Stopped` (stage 3D-3) with 15.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 14);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 15);
     }
 
     #[test]
@@ -1218,6 +1333,8 @@ mod tests {
                         },
                     ],
                     parts: seeded_parts(SEEDED[3].1),
+                    plate: None,
+                    parry_ms: 0,
                 }
             );
             // no attack rows of its own
@@ -1271,6 +1388,8 @@ mod tests {
                 speed_pm: s,
                 zones,
                 parts: vec![],
+                plate: None,
+                parry_ms: 0,
             };
             let want = [
                 (
@@ -1433,7 +1552,305 @@ mod tests {
         };
         assert_eq!(zones.len(), 2);
         let Json::Obj(a) = attacks else { panic!() };
-        assert_eq!(a.len(), 22);
+        assert_eq!(a.len(), 26);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
+    }
+
+    // --- the shields (stage 3D-3, Task 3) ---
+
+    const ROUND_OUTLINE: [[i32; 2]; 16] = [
+        [300, 0],
+        [277, 114],
+        [212, 212],
+        [114, 277],
+        [0, 300],
+        [-114, 277],
+        [-212, 212],
+        [-277, 114],
+        [-300, 0],
+        [-277, -114],
+        [-212, -212],
+        [-114, -277],
+        [0, -300],
+        [114, -277],
+        [212, -212],
+        [277, -114],
+    ];
+
+    const KITE_OUTLINE: [[i32; 2]; 7] = [
+        [0, -700],
+        [220, -250],
+        [300, 150],
+        [240, 400],
+        [-240, 400],
+        [-300, 150],
+        [-220, -250],
+    ];
+
+    const SHIELDS: [&str; 2] = ["round-shield", "kite-shield"];
+
+    /// Twice the outline's area (the shoelace sum), in mm².
+    fn twice_area(outline: &[[i32; 2]]) -> i64 {
+        (0..outline.len())
+            .map(|i| {
+                let [x0, y0] = outline[i].map(i64::from);
+                let [x1, y1] = outline[(i + 1) % outline.len()].map(i64::from);
+                x0 * y1 - x1 * y0
+            })
+            .sum()
+    }
+
+    /// The plan's table, every figure.
+    #[test]
+    fn the_two_shields_are_seeded() {
+        let db = memory();
+        seed(&db).unwrap();
+        let plate = |outline: &[[i32; 2]], half_thickness_mm, face: &str| {
+            Some(Plate {
+                outline: outline.to_vec(),
+                half_thickness_mm,
+                hold: [-110, 0],
+                face: face.to_string(),
+            })
+        };
+        assert_eq!(
+            seeded_row(&db, "round-shield"),
+            Weapon {
+                grip_mm: 0,
+                length_mm: 600,
+                hands: 1,
+                speed_pm: 150,
+                zones: vec![zone(0, 600, Contact::Blunt, 7, 1900)],
+                parts: vec![super::part("board", 0, 600, 459, 15, "wood")],
+                plate: plate(&ROUND_OUTLINE, 7, "wood"),
+                parry_ms: 400,
+            }
+        );
+        assert_eq!(
+            seeded_row(&db, "kite-shield"),
+            Weapon {
+                grip_mm: 0,
+                length_mm: 1100,
+                hands: 1,
+                speed_pm: 100,
+                zones: vec![zone(0, 1100, Contact::Blunt, 5, 1900)],
+                parts: vec![
+                    super::part("board", 0, 1100, 402, 10, "wood"),
+                    super::part("face", 0, 1100, 295, 1, "iron"),
+                ],
+                plate: plate(&KITE_OUTLINE, 5, "iron"),
+                parry_ms: 0,
+            }
+        );
+        // the kite's outline is 442 000 mm², as the plan says
+        assert_eq!(twice_area(&KITE_OUTLINE), 2 * 442_000);
+    }
+
+    #[test]
+    fn the_shields_weigh_what_their_parts_weigh() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let grams = |id: &str| -> (Vec<i64>, i64) {
+                let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
+                let parts = w
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        let m = r.item_materials.get(&p.material).unwrap().unwrap();
+                        part_g(p, m.density)
+                    })
+                    .collect();
+                (parts, weight_in(r, &w).unwrap())
+            };
+            assert_eq!(grams("round-shield"), (vec![2891], 2891));
+            assert_eq!(grams("kite-shield"), (vec![3095, 2498], 5593));
+        });
+    }
+
+    #[test]
+    fn a_plates_outline_is_convex_and_counter_clockwise() {
+        let db = memory();
+        seed(&db).unwrap();
+        for id in SHIELDS {
+            let w = seeded_row(&db, id);
+            let outline = &w.plate().unwrap().outline;
+            assert!(outline.len() >= 3, "{id}");
+            let n = outline.len();
+            for i in 0..n {
+                let [ax, ay] = outline[i].map(i64::from);
+                let [bx, by] = outline[(i + 1) % n].map(i64::from);
+                let [cx, cy] = outline[(i + 2) % n].map(i64::from);
+                // every turn is to the left: convex, counter-clockwise
+                let cross = (bx - ax) * (cy - by) - (by - ay) * (cx - bx);
+                assert!(cross > 0, "{id}: at corner {}", (i + 1) % n);
+            }
+            assert!(twice_area(outline) > 0, "{id}");
+        }
+    }
+
+    /// A plate row's `length_mm` is its outline's extent along, from the
+    /// outline's low end (the base) to its high end (the tip).
+    #[test]
+    fn a_plates_length_is_its_outlines_extent() {
+        let db = memory();
+        seed(&db).unwrap();
+        for (id, length, low, high) in [
+            ("round-shield", 600, -300, 300),
+            ("kite-shield", 1100, -700, 400),
+        ] {
+            let w = seeded_row(&db, id);
+            let along: Vec<i32> = w.plate().unwrap().outline.iter().map(|p| p[1]).collect();
+            let (min, max) = (*along.iter().min().unwrap(), *along.iter().max().unwrap());
+            assert_eq!((min, max), (low, high), "{id}");
+            assert_eq!(w.length_mm, length, "{id}");
+            assert_eq!(max - min, w.length_mm, "{id}");
+            // measured from the base: the zone and every part from 0 to the tip
+            assert_eq!(w.grip_mm, 0, "{id}");
+            assert_eq!(
+                (w.zones[0].from_mm, w.zones.last().unwrap().to_mm),
+                (0, length),
+                "{id}"
+            );
+            for p in &w.parts {
+                assert_eq!((p.from_mm, p.to_mm), (0, length), "{id}/{}", p.name);
+            }
+        }
+    }
+
+    /// Each board's `(to − from) × width` is the outline's area, within
+    /// 2 %: the rectangle of the same area.
+    #[test]
+    fn a_plates_parts_are_its_outlines_area() {
+        let db = memory();
+        seed(&db).unwrap();
+        for id in SHIELDS {
+            let w = seeded_row(&db, id);
+            let area = twice_area(&w.plate().unwrap().outline) / 2;
+            let board = w.parts.iter().find(|p| p.name == "board").unwrap();
+            let rect = i64::from(board.to_mm - board.from_mm) * i64::from(board.width_mm);
+            assert!(
+                (rect - area).abs() * 100 <= area * 2,
+                "{id}: {rect} against {area}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plates_face_is_a_seeded_material() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            for id in SHIELDS {
+                let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
+                let face = &w.plate().unwrap().face;
+                assert!(
+                    r.item_materials.get(face).unwrap().is_some(),
+                    "{id}: {face}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_round_shield_names_a_parry_window() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
+            assert_eq!(rows.len(), 10);
+            for (id, w) in rows {
+                let want = if id == "round-shield" { 400 } else { 0 };
+                assert_eq!(w.parry_ms, want, "{id}");
+                // and only the shields have a plate
+                assert_eq!(w.plate().is_some(), SHIELDS.contains(&id.as_str()), "{id}");
+            }
+        });
+    }
+
+    /// The gloves' pair rule (a soft zone) does not take a shield: it is
+    /// held, one-handed, never worn.
+    #[test]
+    fn a_shield_is_not_worn() {
+        let db = memory();
+        seed(&db).unwrap();
+        for id in SHIELDS {
+            let w = seeded_row(&db, id);
+            assert!(!crate::rack::is_worn(&w), "{id}");
+            assert_eq!(w.hands, 1, "{id}");
+        }
+        assert!(crate::rack::is_worn(&seeded_row(&db, "gloves")));
+    }
+
+    #[test]
+    fn the_arms_frame_carries_the_plate_and_the_parry_window() {
+        let db = memory();
+        seed(&db).unwrap();
+        let json = db.read(arms_json).unwrap();
+        let weapons = member(&json, "weapons");
+        let point = |[x, y]: [i32; 2]| Json::Arr(vec![Json::Int(x.into()), Json::Int(y.into())]);
+        for (id, outline, half, face, parry) in [
+            ("round-shield", &ROUND_OUTLINE[..], 7, "wood", 400),
+            ("kite-shield", &KITE_OUTLINE[..], 5, "iron", 0),
+        ] {
+            let w = member(weapons, id);
+            let Json::Obj(fields) = w else { panic!() };
+            let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(
+                &keys[keys.len() - 5..],
+                ["zones", "weight_g", "parts", "parry_ms", "plate"],
+                "{id}"
+            );
+            assert_eq!(member(w, "parry_ms"), &Json::Int(parry), "{id}");
+            let plate = member(w, "plate");
+            let Json::Obj(pf) = plate else { panic!() };
+            assert_eq!(
+                pf.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                ["outline", "half_thickness_mm", "hold", "face"],
+                "{id}"
+            );
+            assert_eq!(
+                member(plate, "outline"),
+                &Json::Arr(outline.iter().copied().map(point).collect()),
+                "{id}"
+            );
+            assert_eq!(member(plate, "half_thickness_mm"), &Json::Int(half), "{id}");
+            assert_eq!(member(plate, "hold"), &point([-110, 0]), "{id}");
+            assert_eq!(member(plate, "face"), &Json::Str(face.into()), "{id}");
+        }
+        // a row with no plate has its parry window and no `plate`
+        let sword = member(weapons, "broadsword");
+        assert_eq!(member(sword, "parry_ms"), &Json::Int(0));
+        let Json::Obj(fields) = sword else { panic!() };
+        assert!(fields.iter().all(|(k, _)| k != "plate"));
+        let text = json.to_string();
+        assert!(
+            text.contains(r#""parry_ms":400,"plate":{"outline":[[300,0],[277,114],"#),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_shields_have_a_light_and_a_heavy() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let attack = |w: &str, a: &str| r.attacks.get(&(w.to_string(), a.to_string())).unwrap();
+            for (w, a, want) in [
+                ("round-shield", "light", super::attack(110, 160, 140, 300)),
+                ("round-shield", "heavy", super::attack(200, 300, 160, 420)),
+                ("kite-shield", "light", super::attack(150, 220, 160, 380)),
+                ("kite-shield", "heavy", super::attack(240, 380, 180, 520)),
+            ] {
+                assert_eq!(attack(w, a), Some(want), "{w}/{a}");
+            }
+            // one grip only: no other grip's rows
+            for w in SHIELDS {
+                for a in ["light-2h", "heavy-2h", "light-1h", "heavy-1h"] {
+                    assert_eq!(attack(w, a), None, "{w}/{a}");
+                }
+            }
+            assert_eq!(r.attacks.len().unwrap(), 26);
+        });
     }
 }

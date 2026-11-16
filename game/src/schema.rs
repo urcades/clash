@@ -194,6 +194,23 @@ pub struct Part {
     pub material: String,
 }
 
+/// A shield's plate (stage 3D-3): a flat solid of its own outline and
+/// thickness. `outline` is a convex polygon, counter-clockwise, in mm in
+/// the plate's own plane, each point (across, along): "along" runs the
+/// way the row's base → tip runs, "across" toward the bearer's elbow. Its
+/// low end along is the row's base and its high end the tip, so the row's
+/// `length_mm` is the outline's extent along. `half_thickness_mm` is half
+/// the plate's thickness; `hold` is where the palm holds it, in the same
+/// coordinates; `face` is a key of `item_materials`: what a blow meets
+/// first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Plate {
+    pub outline: Vec<[i32; 2]>,
+    pub half_thickness_mm: i32,
+    pub hold: [i32; 2],
+    pub face: String,
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub enum Contact {
@@ -229,7 +246,10 @@ pub struct Zone {
 /// base). `hands` is 1 or 2. `speed_pm` is the share of the attacker's
 /// speed bonus (`strike.speed_gain`) its blows take, per mille. `parts`
 /// are what it is made of along its whole length, grip and butt included
-/// (its weight, `arms::weight_g`, follows from them).
+/// (its weight, `arms::weight_g`, follows from them). `plate` is a
+/// shield's plate (none for any other row). `parry_ms` is the item's own
+/// parry window in whole milliseconds; 0 means the knob
+/// `parry.window_ms`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Weapon {
     pub grip_mm: i32,
@@ -238,9 +258,16 @@ pub struct Weapon {
     pub speed_pm: i32,
     pub zones: Vec<Zone>,
     pub parts: Vec<Part>,
+    pub plate: Option<Plate>,
+    pub parry_ms: i32,
 }
 
 impl Weapon {
+    /// The row's plate, when it is a shield.
+    pub fn plate(&self) -> Option<&Plate> {
+        self.plate.as_ref()
+    }
+
     /// The zone at `mm` from the base: the one with `from_mm <= mm <
     /// to_mm`, or the last zone at its own `to_mm` (the tip). `None` off
     /// the weapon.
@@ -264,7 +291,7 @@ impl Weapon {
 pub type ItemId = u32;
 
 /// How many places the rack has.
-pub const RACK_PLACES: u8 = 6;
+pub const RACK_PLACES: u8 = 8;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -371,6 +398,15 @@ pub struct Guard {
     pub fresh: bool,
 }
 
+/// A swing a clash stopped or knocked aside (a `clashes` row): until when
+/// (server `now_ms`) the body's own strikes are refused, and which hand's
+/// swing it was: 0 the left hand's item, 1 the right's, 2 the whole body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Stopped {
+    pub until_ms: u64,
+    pub hand: u8,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -428,9 +464,10 @@ pub struct Arena {
     pub deaths: Table<BodyId, Death>,
     /// A body whose swing a clash stopped or knocked aside -> until when
     /// (server `now_ms`) its own strikes are refused (`strike: clashed`):
-    /// the meeting plus its attack's recovery. An expired row is simply
-    /// no clash; cleared by `reset`.
-    pub clashes: Table<BodyId, u64>,
+    /// the meeting plus its attack's recovery, and which hand's swing it
+    /// stopped ([`Stopped`]). An expired row is simply no clash; cleared by
+    /// `reset`.
+    pub clashes: Table<BodyId, Stopped>,
     /// A body that has raised its guard at least once -> its guard
     /// ([`Guard`]): set by its `guard` lines (`guard::set`), loaded and
     /// knocked open by the blows it stops (`strike::apply`), lowered by its
@@ -729,13 +766,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 14;
+pub const SCHEMA_VERSION: u64 = 15;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 40;
+pub const FORMAT_VERSION: u64 = 41;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
@@ -954,7 +991,7 @@ mod tests {
         let dir = temp_dir("mismatch");
         let path = dir.to_str().unwrap();
         let db = open(path).unwrap();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         db.write(|tx| tx.format.set(FORMAT_VERSION + 1)).unwrap();
         db.close().unwrap();
 
@@ -970,7 +1007,7 @@ mod tests {
         let dir = temp_dir("unmarked");
         let path = dir.to_str().unwrap();
         let db = open(path).unwrap();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         db.write(|tx| tx.format.clear()).unwrap();
         db.close().unwrap();
 
@@ -1037,7 +1074,7 @@ mod tests {
     fn a_matching_marker_opens_and_keeps_the_data() {
         let (parent, store) = store_in("marker-match");
         let (db, _) = open_store(&store, 1234).unwrap();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         db.close().unwrap();
         let (db, moved) = open_store(&store, 5678).unwrap();
         assert!(moved.is_none());
@@ -1051,7 +1088,7 @@ mod tests {
     fn a_mismatched_marker_moves_the_store_aside_and_starts_fresh() {
         let (parent, store) = store_in("marker-old");
         let (db, _) = open_store(&store, 1234).unwrap();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         db.close().unwrap();
         std::fs::write(marker_path(&store), "9\n").unwrap();
         // a store with an older row layout fails inside fold3 itself: it
@@ -1075,7 +1112,7 @@ mod tests {
     fn a_store_without_a_marker_moves_aside_and_starts_fresh() {
         let (parent, store) = store_in("marker-none");
         let (db, _) = open_store(&store, 1234).unwrap();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         db.close().unwrap();
         std::fs::remove_file(marker_path(&store)).unwrap();
 
@@ -1102,7 +1139,7 @@ mod tests {
     fn the_in_store_format_still_guards_a_marked_store() {
         let (parent, store) = store_in("marker-cell");
         let (db, _) = open_store(&store, 1234).unwrap();
-        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
         db.write(|tx| tx.format.set(FORMAT_VERSION + 1)).unwrap();
         db.close().unwrap();
         let err = open_store(&store, 1234).err().expect("refused");
@@ -1122,7 +1159,7 @@ mod tests {
     fn a_store_in_use_is_refused_and_not_moved() {
         let (parent, store) = store_in("marker-in-use");
         let (live, _) = open_store(&store, 1234).unwrap();
-        crate::bodies::ensure_spawned(&live).unwrap();
+        crate::bodies::ensure_spawned_without_shield(&live).unwrap();
         std::fs::remove_file(marker_path(&store)).unwrap();
         for marker in [
             None,

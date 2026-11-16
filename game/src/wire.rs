@@ -876,6 +876,21 @@ mod tests {
 
     use crate::pose::Pose;
 
+    /// Stage 3D-3: the rack has eight places, the last the kite shield's.
+    #[test]
+    fn the_rack_frame_has_eight_lines() {
+        let mut places: [Option<(ItemId, String)>; 8] = Default::default();
+        places[6] = Some((8, "round-shield".into()));
+        places[7] = Some((9, "kite-shield".into()));
+        let text = rack(&places);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1 + 8, "{text:?}");
+        assert_eq!(lines[0], "rack");
+        assert_eq!(lines[7], "6 8 round-shield");
+        assert_eq!(*lines.last().unwrap(), "7 9 kite-shield");
+        assert_eq!(RACK_PLACES, 8);
+    }
+
     #[test]
     fn scale_frame_is_kind_newline_millimetres() {
         assert_eq!(scale(20), "scale\n20");
@@ -1707,8 +1722,8 @@ mod tests {
         );
         // out of the rack's range but a place number: refused later
         assert_eq!(
-            parse("swap rack 6"),
-            Ok(ClientMsg::Swap(PLAYER, Take::Rack(6), None))
+            parse("swap rack 8"),
+            Ok(ClientMsg::Swap(PLAYER, Take::Rack(8), None))
         );
         for bad in [
             "swap",

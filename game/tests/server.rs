@@ -20,6 +20,7 @@ fn start(db: Arc<Db<Arena>>) -> SocketAddr {
 fn spawned() -> Arc<Db<Arena>> {
     let db = Arc::new(schema::memory());
     bodies::ensure_spawned(&db).unwrap();
+    bodies::put_back_clone_shield(&db).unwrap();
     arms::seed(&db).unwrap();
     db
 }
@@ -452,9 +453,16 @@ fn too_many_paint_messages_are_refused() {
     assert_eq!(paint_rows(&db), (0, 20));
 }
 
+/// The holds and the rack of [`spawned`]: the clone's round shield put
+/// back on its place, 6.
 const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n";
 
-const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n";
+const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n";
+
+/// The holds and the rack after a reset: the spawn, the clone's round
+/// shield in its left hand (stage 3D-3).
+const SPAWN_HOLDS: &str = "holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n";
+const SPAWN_RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n";
 
 #[test]
 fn holds_layout() {
@@ -513,14 +521,43 @@ fn breaks_are_sent_on_connect_and_when_they_change() {
 fn rack_layout() {
     assert_eq!(
         wire::rack(&Default::default()),
-        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n"
+        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n6 - -\n7 - -\n"
     );
-    let mut places: [Option<(u32, String)>; 6] = Default::default();
+    let mut places: [Option<(u32, String)>; 8] = Default::default();
     places[2] = Some((4, "morning-star".into()));
     places[5] = Some((7, "gloves".into()));
+    places[7] = Some((9, "kite-shield".into()));
     assert_eq!(
         wire::rack(&places),
-        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n"
+        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n6 - -\n7 9 kite-shield\n"
+    );
+}
+
+/// Stage 3D-3: the `rack` frame has eight lines, the last the kite
+/// shield; at spawn the clone holds the round shield (`2 0 8`) and its
+/// place, 6, is empty; put back, it lies there.
+#[test]
+fn the_rack_frame_has_eight_places() {
+    let db = Arc::new(schema::memory());
+    bodies::ensure_spawned(&db).unwrap();
+    arms::seed(&db).unwrap();
+    let addr = start(db.clone());
+    let first = initial(&mut Client::connect(addr));
+    let lines: Vec<&str> = first.rack.lines().collect();
+    assert_eq!(lines.len(), 1 + 8, "{:?}", first.rack);
+    assert_eq!(lines[7], "6 - -");
+    assert_eq!(*lines.last().unwrap(), "7 9 kite-shield");
+    assert_eq!(
+        (first.holds.as_str(), first.rack.as_str()),
+        (SPAWN_HOLDS, SPAWN_RACK)
+    );
+    bodies::put_back_clone_shield(&db).unwrap();
+    let fresh = initial(&mut Client::connect(addr));
+    assert_eq!((fresh.holds.as_str(), fresh.rack.as_str()), (SWORDS, RACK));
+    assert!(
+        fresh
+            .rack
+            .ends_with("\n6 8 round-shield\n7 9 kite-shield\n")
     );
 }
 
@@ -540,14 +577,14 @@ fn the_rack_is_sent_on_connect_and_when_it_changes() {
     .unwrap();
     assert_eq!(
         a.text(),
-        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n"
+        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n"
     );
     bodies::reset(&db).unwrap();
     let got = frames_until(
         &mut a,
         |f| matches!(f, Frame::Text(t) if t.starts_with("rack\n")),
     );
-    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == RACK));
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == SPAWN_RACK));
 }
 
 /// Who holds what is sent on connect, again to every viewer when it
@@ -574,7 +611,7 @@ fn holds_are_sent_on_connect_and_when_they_change() {
         &mut a,
         |f| matches!(f, Frame::Text(t) if t.starts_with("holds\n")),
     );
-    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == SWORDS));
+    assert!(matches!(got.last(), Some(Frame::Text(t)) if t == SPAWN_HOLDS));
 }
 
 /// The `holds` frame names each item's weapon, so a change to `items`
@@ -640,7 +677,7 @@ fn swaps_send_holds_rack_and_pieces() {
         &mut a,
         &[
             "holds\n1 1 3 mace\n2 1 2 broadsword\n",
-            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n",
+            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n",
         ],
     );
     // the spear: both hands
@@ -649,7 +686,7 @@ fn swaps_send_holds_rack_and_pieces() {
         &mut a,
         &[
             "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n",
         ],
     );
     // the gloves: worn on both hands
@@ -658,7 +695,7 @@ fn swaps_send_holds_rack_and_pieces() {
         &mut a,
         &[
             "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n",
         ],
     );
     // the clone's sword dropped (as a strike that frees its hand does)
@@ -708,7 +745,7 @@ fn swaps_send_holds_rack_and_pieces() {
         "holds\n1 1 3 mace\n",
         "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n\
          1002 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
-        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n",
+        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n",
     ];
     gets(&mut a, &want);
     gets(&mut b, &want);
@@ -729,7 +766,7 @@ fn swaps_send_holds_rack_and_pieces() {
             fresh.rack.as_str(),
             fresh.pieces.as_str()
         ),
-        (SWORDS, RACK, "pieces\n")
+        (SPAWN_HOLDS, SPAWN_RACK, "pieces\n")
     );
 }
 
@@ -794,7 +831,7 @@ fn swap_refusals_are_labelled() {
     let mut a = Client::connect(addr);
     initial(&mut a);
     for (line, why) in [
-        ("swap rack 6", "there is no rack place 6"),
+        ("swap rack 8", "there is no rack place 8"),
         (
             "swap",
             "a swap line is `swap rack <place>` or `swap floor <item body id>`",
@@ -833,7 +870,7 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
         &mut a,
         &[
             "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n",
-            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n",
+            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n",
         ],
     );
     a.send("put 0 home");

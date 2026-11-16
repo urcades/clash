@@ -572,7 +572,7 @@ mod tests {
 
     fn arena() -> Db<Arena> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         arms::seed(&db).unwrap();
         db
     }
@@ -830,7 +830,7 @@ mod tests {
             T0,
             "only the player or the clone swaps, not body 3",
         );
-        refused(&db, PLAYER, Take::Rack(6), T0, "there is no rack place 6");
+        refused(&db, PLAYER, Take::Rack(8), T0, "there is no rack place 8");
         refused(
             &db,
             PLAYER,
@@ -1148,7 +1148,7 @@ mod tests {
     #[test]
     fn a_reset_after_swaps_is_as_at_spawn() {
         let db = arena();
-        let spawn = places(&db);
+        let spawn = spawn_places();
         let lying = drop_clone_sword(&db);
         swap_ok(&db, Take::Rack(3), Some(RIGHT));
         swap_ok(&db, Take::Floor(lying), None);
@@ -1157,6 +1157,15 @@ mod tests {
         bodies::reset(&db).unwrap();
         assert_eq!(places(&db), spawn);
         each_item_in_one_place(&db);
+    }
+
+    /// The places at spawn itself, the clone's round shield in its left
+    /// hand (what a reset restores; [`arena`] puts the shield back).
+    fn spawn_places() -> Places {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        arms::seed(&db).unwrap();
+        places(&db)
     }
 
     fn grip_of(db: &Db<Arena>, item: ItemId) -> u8 {
@@ -1554,7 +1563,7 @@ mod tests {
     #[test]
     fn a_reset_gives_default_grips() {
         let db = arena();
-        let spawn = places(&db);
+        let spawn = spawn_places();
         grip_ok(&db, 2);
         bodies::reset(&db).unwrap();
         assert_eq!(places(&db), spawn);
@@ -1577,7 +1586,7 @@ mod tests {
         let open = || {
             let (db, moved) = schema::open_store(dir, 1234).unwrap();
             assert!(moved.is_none(), "{moved:?}");
-            bodies::ensure_spawned(&db).unwrap();
+            bodies::ensure_spawned_without_shield(&db).unwrap();
             arms::seed(&db).unwrap();
             db
         };
@@ -1849,6 +1858,51 @@ mod tests {
                 T0,
                 "the other hand is not free",
             );
+        }
+    }
+
+    /// Stage 3D-3: a shield is an item like any other one-handed one. It
+    /// goes into either named hand (beside the sword, or in its place);
+    /// the gloves give it up with the other hand's item; a spear taken
+    /// beside it is held one-handed; and it has no two-handed grip, as the
+    /// dagger has none. Both shields alike.
+    #[test]
+    fn a_shield_is_taken_and_given_up_like_any_one_handed_item() {
+        for (place, item, name) in [(6, 8, "round-shield"), (7, 9, "kite-shield")] {
+            // into the left hand, beside the sword
+            let db = arena();
+            swap_ok(&db, Take::Rack(place), Some(LEFT));
+            assert_eq!(at(&db, item), Some(left_held(PLAYER)), "{name}");
+            assert_eq!(at(&db, 1), Some(held(PLAYER)), "{name}");
+            assert_eq!(
+                player_holds(&db),
+                vec![((PLAYER, LEFT), item), ((PLAYER, RIGHT), 1)],
+                "{name}"
+            );
+            assert_eq!(grip_of(&db, item), 1, "{name}");
+            // the gloves give both up: each item to its own place
+            swap_ok(&db, Take::Rack(5), None);
+            assert_eq!(at(&db, 7), Some(Place::Worn { body: PLAYER }), "{name}");
+            assert_eq!(at(&db, item), Some(Place::Rack(place)), "{name}");
+            assert_eq!(at(&db, 1), Some(Place::Rack(0)), "{name}");
+            // into the right hand: the sword goes to its own place
+            let db = arena();
+            swap_ok(&db, Take::Rack(place), Some(RIGHT));
+            assert_eq!(at(&db, item), Some(held(PLAYER)), "{name}");
+            assert_eq!(at(&db, 1), Some(Place::Rack(0)), "{name}");
+            assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), item)], "{name}");
+            // no two-handed grip, as for the dagger; its one grip is a no-op
+            grip_refused(&db, 2, T0, &format!("the {name} has no two-handed grip"));
+            grip_refused_not(&db, 1);
+            // the spear taken beside it is held one-handed
+            swap_ok(&db, Take::Rack(3), Some(LEFT));
+            assert_eq!(at(&db, 5), Some(left_held(PLAYER)), "{name}");
+            assert_eq!(grip_of(&db, 5), 1, "{name}");
+            assert_eq!(at(&db, item), Some(held(PLAYER)), "{name}");
+            // put down at the rack, it goes home
+            put(&db, PLAYER, RIGHT, PutTo::Home, T0).unwrap();
+            each_item_in_one_place(&db);
+            assert_eq!(at(&db, item), Some(Place::Rack(place)), "{name}");
         }
     }
 

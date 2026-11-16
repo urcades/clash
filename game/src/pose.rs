@@ -264,7 +264,7 @@ mod tests {
 
     fn placed(pose: &Pose) -> Vec<Placed> {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         db.read(|r| place(r, PLAYER, pose)).unwrap()
     }
 
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn a_piece_is_placed_by_its_frozen_pose_and_transform() {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         let mut frozen = Pose::rest([300, 0, -800], 600);
         (frozen.pitch_mrad, frozen.roll_mrad) = (250, -100);
         frozen.angles_cdeg[first_dof("lower-left-arm").unwrap()] = 4000;
@@ -561,7 +561,7 @@ mod tests {
     #[test]
     fn place_skips_unknown_parts() {
         let db = schema::memory();
-        bodies::ensure_spawned(&db).unwrap();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
         let pose = Pose::rest([0, 0, 0], 0);
         let before = db.read(|r| place(r, PLAYER, &pose)).unwrap();
         db.write(|tx| {
