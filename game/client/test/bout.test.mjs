@@ -2019,6 +2019,38 @@ test("travel_is_the_ends_velocity_in_mm_a_second", () => {
   assert.equal(Bout.travel(before, undefined, 16), null);
 });
 
+test("no_travel_after_a_pause_or_from_a_position_that_is_not_finite", () => {
+  // (3D-2 Task 9, parked from Task 6's code pass) a gap over MAX_GAP_MS
+  // (a pause, a tab switch) would give a stale pose's velocity for one
+  // frame; a position that is not finite would make Cut.request throw
+  assert.equal(Bout.MAX_GAP_MS, 100);
+  const before = solidAt([0, 1, 0], [1, 1, 0]), after = solidAt([0.01, 1, 0], [1, 1.02, -0.005]);
+  assert.deepEqual(Bout.travel(before, after, 100), { base: [100, 0, 0], tip: [0, 200, -50] }, "100 ms: still a travel");
+  for (const dt of [100.5, 101, 250, 5000, Infinity]) assert.equal(Bout.travel(before, after, dt), null, String(dt));
+  for (const bad of [NaN, Infinity, -Infinity, undefined]) {
+    for (const [end, k] of [["base", 0], ["base", 2], ["tip", 1]]) {
+      const b = solidAt(before.base.slice(), before.tip.slice()), a = solidAt(after.base.slice(), after.tip.slice());
+      a[end][k] = bad;
+      assert.equal(Bout.travel(before, a, 16), null, `after ${end}[${k}] ${bad}`);
+      b[end][k] = bad;
+      assert.equal(Bout.travel(b, after, 16), null, `before ${end}[${k}] ${bad}`);
+    }
+  }
+  // through the tracker: a frame after a pause has no travel, the next does
+  const tr = Bout.tracker();
+  Bout.track(tr, [before], 1000);
+  assert.deepEqual(Bout.track(tr, [after], 1500), [null], "500 ms later: none");
+  assert.deepEqual(Bout.track(tr, [solidAt([0.026, 1, 0], [1, 1.02, -0.005])], 1516), [{ base: [1000, 0, 0], tip: [0, 0, 0] }]);
+  // an active swing with no travel is written S (or H for a pair) as today
+  const f = Bout.fighter(CLONE, PLAYER);
+  f.swing = travelSwing();
+  const state = Bout.weaponState(f, 1700, undefined, Bout.travel(before, after, 400));
+  assert.deepEqual(state, { attack: "heavy", chargePm: 500 });
+  const targets = [{ body: CLONE, pose: { pos: [0, 0, 0], yaw: 0, angles: {} } }];
+  const line = Cut.request(PLAYER, "broadsword", "light", "straight", 0, 0, 100, [{ base: [0, 0, 0], tip: [1, 0, 0] }, { base: [0, 0, 0], tip: [0, 0, 1] }], targets, [{ body: CLONE, state }]);
+  assert.ok(line.endsWith(` w 1 ${CLONE} S heavy 500`), line.slice(-40));
+});
+
 test("the_tracker_gives_no_travel_on_its_first_frame", () => {
   const tr = Bout.tracker();
   const a = [solidAt([0, 1, 0], [1, 1, 0]), solidAt([0, 1, 1], [0, 2, 1])];

@@ -287,12 +287,17 @@ window.Bout = (() => {
   // The most a solid's end is taken to travel, mm/s, each way (a pose that
   // jumps, a stance or R, is not a swing that fast).
   const MAX_TRAVEL_MM_S = 60000;
+  // The longest gap between two frames that still gives a travel, ms: over
+  // it (a pause, a tab switch) the earlier pose is stale and its velocity
+  // would be wrong for a frame.
+  const MAX_GAP_MS = 100;
   // The velocity of one solid's two ends (Bout.solids', world metres)
   // between two frames `dtMs` apart: { base, tip }, world mm/s, whole, each
-  // held to ±MAX_TRAVEL_MM_S; null when `dtMs` is not positive or either
-  // solid is missing.
+  // held to ±MAX_TRAVEL_MM_S; null when `dtMs` is not positive or over
+  // MAX_GAP_MS, either solid is missing, or a position is not finite.
   function travel(before, after, dtMs) {
-    if (!before || !after || !(dtMs > 0)) return null;
+    if (!before || !after || !(dtMs > 0) || dtMs > MAX_GAP_MS) return null;
+    for (const s of [before, after]) for (const end of [s.base, s.tip]) if (!end || ![0, 1, 2].every((k) => Number.isFinite(end[k]))) return null;
     const v = (a, b) => [0, 1, 2].map((k) => {
       const x = Math.round(((b[k] - a[k]) * 1e6) / dtMs);
       return x === 0 ? 0 : Math.max(-MAX_TRAVEL_MM_S, Math.min(MAX_TRAVEL_MM_S, x));
@@ -917,7 +922,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
