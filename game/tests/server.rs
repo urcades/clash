@@ -1071,6 +1071,53 @@ fn connect_sends_arms_and_caps() {
     assert_eq!(s.caps, FULLY_CAPABLE);
 }
 
+/// Stage 3D-2: the `arms` frame a connection gets names each weapon's
+/// weight in grams (derived from its parts), its parts and the item
+/// materials.
+#[test]
+fn the_arms_frame_names_each_weapons_weight() {
+    let addr = start(spawned());
+    let s = initial(&mut Client::connect(addr));
+    let json = s.arms.strip_prefix("arms\n").expect("an arms frame");
+    // the weapon's own `weight_g` comes before its parts' (which follow
+    // in `parts`), and its zones carry none
+    let weight = |id: &str| -> i64 {
+        let at = json
+            .find(&format!("\"{id}\":{{\"grip_mm\""))
+            .unwrap_or_else(|| panic!("no {id}"));
+        let rest = &json[at..];
+        let from = rest.find("\"weight_g\":").expect("weight_g") + "\"weight_g\":".len();
+        let digits: String = rest[from..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        assert_eq!(
+            &rest[from + digits.len()..from + digits.len() + 10],
+            ",\"parts\":[",
+            "{id}"
+        );
+        digits.parse().unwrap()
+    };
+    for (id, grams) in [
+        ("broadsword", 1169),
+        ("dagger", 307),
+        ("spear", 1528),
+        ("spear-1h", 1528),
+        ("mace", 1486),
+        ("morning-star", 1618),
+        ("gloves", 284),
+        ("fist", 0),
+    ] {
+        assert_eq!(weight(id), grams, "{id}");
+    }
+    assert!(json.contains(
+        "\"weight_g\":307,\"parts\":[{\"name\":\"pommel\",\"from_mm\":-118,\"to_mm\":-100,\"width_mm\":22,\"thickness_mm\":22,\"material\":\"steel\",\"weight_g\":68},"
+    ));
+    assert!(json.contains("\"fist\":{"));
+    assert!(json.contains(",\"materials\":{\"iron\":{\"density\":7700,"));
+    assert!(json.ends_with("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":45,\"impact_f\":85,\"absorb_pm\":300}}}"));
+}
+
 #[test]
 fn connect_announces_the_voxel_size() {
     let addr = start(spawned());

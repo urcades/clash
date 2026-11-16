@@ -4369,6 +4369,7 @@ mod carve_tests {
                 half_thickness_mm: 2,
                 ..head
             }],
+            parts: vec![],
         }
     }
 
@@ -9848,6 +9849,7 @@ mod apply_tests {
                 spikes: 0,
                 pierce_pm: 1000,
             }],
+            parts: vec![],
         };
         let (row_y, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
         let row: Vec<VoxelKey> = voxels_of(&db, CLONE)
@@ -10217,6 +10219,7 @@ mod apply_tests {
                 spikes: 0,
                 pierce_pm: 1000,
             }],
+            parts: vec![],
         };
         db.write(|tx| {
             tx.weapons.upsert("club".into(), club)?;

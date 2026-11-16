@@ -163,6 +163,37 @@ pub struct Material {
     pub absorb_pm: i32,
 }
 
+/// What an item is made of (table `item_materials`, keyed by name):
+/// `density` in kilograms per cubic metre, the other five in the tissues'
+/// units ([`Material`]). Only `density` is read so far (an item's weight,
+/// `arms::weight_g`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ItemMaterial {
+    pub density: i32,
+    pub shear_y: i32,
+    pub shear_f: i32,
+    pub impact_y: i32,
+    pub impact_f: i32,
+    pub absorb_pm: i32,
+}
+
+/// One piece of an item along its length, from `from_mm` to `to_mm`
+/// measured from the weapon's base as the zones are (negative behind it:
+/// the grip, the pommel, a spear's butt), `width_mm` × `thickness_mm` the
+/// area of its cross-section as a rectangle, of `material` (a key of
+/// `item_materials`). A part is weight only, never a solid: what meets
+/// what is the zones'. Its weight is derived (`arms::part_g`), never
+/// stored.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Part {
+    pub name: String,
+    pub from_mm: i32,
+    pub to_mm: i32,
+    pub width_mm: i32,
+    pub thickness_mm: i32,
+    pub material: String,
+}
+
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub enum Contact {
@@ -196,7 +227,9 @@ pub struct Zone {
 /// A weapon's geometry, in millimetres: the grip, then `length_mm` of
 /// business end from its base, laid out as `zones` (in order, from the
 /// base). `hands` is 1 or 2. `speed_pm` is the share of the attacker's
-/// speed bonus (`strike.speed_gain`) its blows take, per mille.
+/// speed bonus (`strike.speed_gain`) its blows take, per mille. `parts`
+/// are what it is made of along its whole length, grip and butt included
+/// (its weight, `arms::weight_g`, follows from them).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Weapon {
     pub grip_mm: i32,
@@ -204,6 +237,7 @@ pub struct Weapon {
     pub hands: u8,
     pub speed_pm: i32,
     pub zones: Vec<Zone>,
+    pub parts: Vec<Part>,
 }
 
 impl Weapon {
@@ -353,6 +387,8 @@ pub struct Arena {
     /// The stored-format marker; see `FORMAT_VERSION`.
     pub format: Cell<u64>,
     pub materials: Table<Tissue, Material>,
+    /// What items are made of, by name ([`ItemMaterial`]).
+    pub item_materials: Table<String, ItemMaterial>,
     pub weapons: Table<String, Weapon>,
     /// (weapon, attack).
     pub attacks: Table<(String, String), Attack>,
@@ -693,13 +729,13 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 13;
+pub const SCHEMA_VERSION: u64 = 14;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 39;
+pub const FORMAT_VERSION: u64 = 40;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

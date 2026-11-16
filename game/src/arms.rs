@@ -3,7 +3,9 @@
 use fold3::schema::Db;
 use paperdoll::Json;
 
-use crate::schema::{Arena, ArenaRead, Attack, Contact, Material, Tissue, Weapon, Zone};
+use crate::schema::{
+    Arena, ArenaRead, Attack, Contact, ItemMaterial, Material, Part, Tissue, Weapon, Zone,
+};
 
 const fn material(
     shear_y: i32,
@@ -38,6 +40,67 @@ const MATERIALS: [(Tissue, Material); 12] = [
     (Tissue::EyeLeft, material(25, 45, 20, 60, 100)),
     (Tissue::EyeRight, material(25, 45, 20, 60, 100)),
 ];
+
+/// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm).
+const fn item_material(
+    density: i32,
+    shear_y: i32,
+    shear_f: i32,
+    impact_y: i32,
+    impact_f: i32,
+    absorb_pm: i32,
+) -> ItemMaterial {
+    ItemMaterial {
+        density,
+        shear_y,
+        shear_f,
+        impact_y,
+        impact_f,
+        absorb_pm,
+    }
+}
+
+/// What items are made of. `density` in kilograms per cubic metre; the
+/// rest in the tissues' units (bone is 115, 130, 40, 80, 200).
+const ITEM_MATERIALS: [(&str, ItemMaterial); 5] = [
+    ("steel", item_material(7850, 400, 600, 300, 500, 50)),
+    ("iron", item_material(7700, 320, 480, 240, 420, 60)),
+    ("wood", item_material(700, 60, 95, 45, 85, 300)),
+    ("leather", item_material(900, 30, 55, 25, 75, 400)),
+    ("padding", item_material(250, 12, 28, 30, 95, 700)),
+];
+
+/// A part's weight in grams: its length times its cross-section times
+/// `density` (kg/m³), mm³ × kg/m³ ÷ 1 000 000 = g, rounded down.
+pub fn part_g(part: &Part, density: i32) -> i64 {
+    let len = i64::from(part.to_mm) - i64::from(part.from_mm);
+    let g = len * i64::from(part.width_mm) * i64::from(part.thickness_mm) * i64::from(density);
+    g.div_euclid(1_000_000)
+}
+
+/// A weapon's weight in grams: the sum of its parts' ([`part_g`]), each
+/// at the density of its material as `materials` gives it. A part whose
+/// material has no row weighs nothing (the seed has none). Derived every
+/// time it is needed: no row stores it.
+pub fn weight_g(weapon: &Weapon, materials: &impl Fn(&str) -> Option<ItemMaterial>) -> i64 {
+    weapon
+        .parts
+        .iter()
+        .map(|p| materials(&p.material).map_or(0, |m| part_g(p, m.density)))
+        .sum()
+}
+
+/// [`weight_g`] with the materials read from the arena, for callers inside
+/// a transaction.
+pub fn weight_in(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<i64> {
+    let mut sum = 0;
+    for p in &weapon.parts {
+        if let Some(m) = r.item_materials.get(&p.material)? {
+            sum += part_g(p, m.density);
+        }
+    }
+    Ok(sum)
+}
 
 /// The bare fist: the weapon a body strikes with when it holds nothing.
 /// It is a weapon row and two attack rows, never an item: it is never on
@@ -138,6 +201,25 @@ const fn zone(
     }
 }
 
+/// A part (name, from..to mm, width × thickness mm, material).
+fn part(
+    name: &str,
+    from_mm: i32,
+    to_mm: i32,
+    width_mm: i32,
+    thickness_mm: i32,
+    material: &str,
+) -> Part {
+    Part {
+        name: name.to_string(),
+        from_mm,
+        to_mm,
+        width_mm,
+        thickness_mm,
+        material: material.to_string(),
+    }
+}
+
 /// The eight weapons, the bare fist and the one-handed spear's shape among
 /// them. The broadsword is one
 /// plain edged zone, exactly the single-contact sword of before; the
@@ -150,24 +232,42 @@ fn weapons() -> [(&'static str, Weapon); 8] {
         hands,
         speed_pm,
         zones,
+        parts: vec![],
     };
+    let parts = |w: Weapon, parts: Vec<Part>| Weapon { parts, ..w };
     [
         (
             "broadsword",
-            weapon(120, 900, 1, 1000, vec![zone(0, 900, Edged, 2, 45)]),
+            parts(
+                weapon(120, 900, 1, 1000, vec![zone(0, 900, Edged, 2, 45)]),
+                vec![
+                    part("pommel", -150, -120, 28, 28, "steel"),
+                    part("grip", -120, -10, 30, 24, "wood"),
+                    part("guard", -10, 0, 160, 10, "steel"),
+                    part("blade", 0, 900, 38, 3, "steel"),
+                ],
+            ),
         ),
         (
             "dagger",
-            weapon(
-                100,
-                280,
-                1,
-                200,
-                vec![Zone {
-                    pointed: true,
-                    pierce_pm: 590,
-                    ..zone(0, 280, Edged, 2, 25)
-                }],
+            parts(
+                weapon(
+                    100,
+                    280,
+                    1,
+                    200,
+                    vec![Zone {
+                        pointed: true,
+                        pierce_pm: 590,
+                        ..zone(0, 280, Edged, 2, 25)
+                    }],
+                ),
+                vec![
+                    part("pommel", -118, -100, 22, 22, "steel"),
+                    part("grip", -100, -8, 26, 20, "wood"),
+                    part("guard", -8, 0, 70, 8, "steel"),
+                    part("blade", 0, 280, 26, 3, "steel"),
+                ],
             ),
         ),
         (
@@ -175,17 +275,23 @@ fn weapons() -> [(&'static str, Weapon); 8] {
             // held a third of the way up: the base is the rear hand, with
             // 800 mm of butt behind it (drawn, no contact) and 1600 mm of
             // shaft and head in front, 2400 mm in all
-            weapon(
-                800,
-                1600,
-                2,
-                250,
+            parts(
+                weapon(
+                    800,
+                    1600,
+                    2,
+                    250,
+                    vec![
+                        zone(0, 1300, Blunt, 15, 2000),
+                        Zone {
+                            pointed: true,
+                            ..zone(1300, 1600, Piercing, 6, 1900)
+                        },
+                    ],
+                ),
                 vec![
-                    zone(0, 1300, Blunt, 15, 2000),
-                    Zone {
-                        pointed: true,
-                        ..zone(1300, 1600, Piercing, 6, 1900)
-                    },
+                    part("shaft", -800, 1300, 28, 28, "wood"),
+                    part("head", 1300, 1600, 32, 5, "steel"),
                 ],
             ),
         ),
@@ -195,60 +301,89 @@ fn weapons() -> [(&'static str, Weapon); 8] {
             // never an item (the spear's one-handed attacks are rows of
             // `spear`)
             "spear-1h",
-            weapon(
-                1200,
-                1200,
-                1,
-                250,
+            // the same parts, measured from the middle
+            parts(
+                weapon(
+                    1200,
+                    1200,
+                    1,
+                    250,
+                    vec![
+                        zone(0, 900, Blunt, 15, 2000),
+                        Zone {
+                            pointed: true,
+                            ..zone(900, 1200, Piercing, 6, 1900)
+                        },
+                    ],
+                ),
                 vec![
-                    zone(0, 900, Blunt, 15, 2000),
-                    Zone {
-                        pointed: true,
-                        ..zone(900, 1200, Piercing, 6, 1900)
-                    },
+                    part("shaft", -1200, 900, 28, 28, "wood"),
+                    part("head", 900, 1200, 32, 5, "steel"),
                 ],
             ),
         ),
         (
             "mace",
-            weapon(
-                120,
-                700,
-                1,
-                250,
+            // the head's cross-section is the iron in it, not the flanged
+            // outline the zone's radius describes
+            parts(
+                weapon(
+                    120,
+                    700,
+                    1,
+                    250,
+                    vec![
+                        zone(0, 520, Blunt, 12, 1900),
+                        zone(520, 700, Blunt, 45, 1700),
+                    ],
+                ),
                 vec![
-                    zone(0, 520, Blunt, 12, 1900),
-                    zone(520, 700, Blunt, 45, 1700),
+                    part("haft", -160, 520, 26, 26, "wood"),
+                    part("head", 520, 700, 29, 29, "iron"),
                 ],
             ),
         ),
         (
             "morning-star",
-            weapon(
-                120,
-                850,
-                1,
-                250,
+            parts(
+                weapon(
+                    120,
+                    850,
+                    1,
+                    250,
+                    vec![
+                        zone(0, 660, Blunt, 12, 1900),
+                        Zone {
+                            spikes: 3,
+                            ..zone(660, 850, Blunt, 50, 1850)
+                        },
+                    ],
+                ),
                 vec![
-                    zone(0, 660, Blunt, 12, 1900),
-                    Zone {
-                        spikes: 3,
-                        ..zone(660, 850, Blunt, 50, 1850)
-                    },
+                    part("haft", -160, 660, 26, 26, "wood"),
+                    part("head", 660, 850, 29, 29, "iron"),
                 ],
             ),
         ),
         (
             "gloves",
-            weapon(
-                0,
-                110,
-                2,
-                150,
-                vec![Zone {
-                    soft: true,
-                    ..zone(0, 110, Blunt, 42, 300)
-                }],
+            // one glove (the pair is two of it): a leather shell from the
+            // wrist, padding inside it over the fist (the two overlap)
+            parts(
+                weapon(
+                    0,
+                    110,
+                    2,
+                    150,
+                    vec![Zone {
+                        soft: true,
+                        ..zone(0, 110, Blunt, 42, 300)
+                    }],
+                ),
+                vec![
+                    part("shell", -80, 110, 100, 8, "leather"),
+                    part("padding", 0, 110, 90, 60, "padding"),
+                ],
             ),
         ),
         (
@@ -275,6 +410,12 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
         for (tissue, m) in MATERIALS {
             if !tx.read().materials.contains(&tissue)? {
                 tx.materials.upsert(tissue, m)?;
+            }
+        }
+        for (name, m) in ITEM_MATERIALS {
+            let name = name.to_string();
+            if !tx.read().item_materials.contains(&name)? {
+                tx.item_materials.upsert(name, m)?;
             }
         }
         for (id, w) in weapons() {
@@ -324,12 +465,33 @@ fn obj(members: Vec<(&str, Json)>) -> Json {
     )
 }
 
-/// `{"weapons": {id: {...}}, "attacks": {"weapon/attack": {...}}}`. Each
-/// weapon carries `grip_mm`, `length_mm`, `hands`, `speed_pm` and its
-/// `zones`, and, for readers of the single-contact rows, `blade_mm` (=
-/// `length_mm`) and its first zone's `contact`, `half_thickness_mm` and
-/// `contact_area`.
+fn part_json(p: &Part, weight_g: i64) -> Json {
+    obj(vec![
+        ("name", Json::Str(p.name.clone())),
+        ("from_mm", Json::Int(p.from_mm.into())),
+        ("to_mm", Json::Int(p.to_mm.into())),
+        ("width_mm", Json::Int(p.width_mm.into())),
+        ("thickness_mm", Json::Int(p.thickness_mm.into())),
+        ("material", Json::Str(p.material.clone())),
+        ("weight_g", Json::Int(weight_g)),
+    ])
+}
+
+/// `{"weapons": {id: {...}}, "attacks": {"weapon/attack": {...}},
+/// "materials": {name: {...}}}`. Each weapon carries `grip_mm`,
+/// `length_mm`, `hands`, `speed_pm` and its `zones`, and, for readers of
+/// the single-contact rows, `blade_mm` (= `length_mm`) and its first
+/// zone's `contact`, `half_thickness_mm` and `contact_area`; then its
+/// `weight_g` and its `parts`, each with its own `weight_g` (both derived
+/// here, [`weight_g`]). `materials` are the item materials, each with its
+/// `density`, `shear_y`, `shear_f`, `impact_y`, `impact_f`, `absorb_pm`.
 pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
+    let mut item_materials = std::collections::BTreeMap::new();
+    for row in r.item_materials.iter() {
+        let (name, m) = row?;
+        item_materials.insert(name, m);
+    }
+    let material = |name: &str| item_materials.get(name).cloned();
     let mut weapons = Vec::new();
     for row in r.weapons.iter() {
         let (id, w) = row?;
@@ -351,6 +513,19 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             ("hands", Json::Int(w.hands.into())),
             ("speed_pm", Json::Int(w.speed_pm.into())),
             ("zones", Json::Arr(zones)),
+            ("weight_g", Json::Int(weight_g(&w, &material))),
+            (
+                "parts",
+                Json::Arr(
+                    w.parts
+                        .iter()
+                        .map(|p| {
+                            let g = material(&p.material).map_or(0, |m| part_g(p, m.density));
+                            part_json(p, g)
+                        })
+                        .collect(),
+                ),
+            ),
         ]);
         weapons.push((id, obj(members)));
     }
@@ -367,15 +542,32 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             ]),
         ));
     }
+    let materials = item_materials
+        .iter()
+        .map(|(name, m)| {
+            (
+                name.clone(),
+                obj(vec![
+                    ("density", Json::Int(m.density.into())),
+                    ("shear_y", Json::Int(m.shear_y.into())),
+                    ("shear_f", Json::Int(m.shear_f.into())),
+                    ("impact_y", Json::Int(m.impact_y.into())),
+                    ("impact_f", Json::Int(m.impact_f.into())),
+                    ("absorb_pm", Json::Int(m.absorb_pm.into())),
+                ]),
+            )
+        })
+        .collect();
     Ok(obj(vec![
         ("weapons", Json::Obj(weapons)),
         ("attacks", Json::Obj(attacks)),
+        ("materials", Json::Obj(materials)),
     ]))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{FORMAT_VERSION, Material, Strike, Tissue, memory};
+    use crate::schema::{self, FORMAT_VERSION, Material, Strike, Tissue, memory};
     use paperdoll::Json;
 
     fn member<'a>(json: &'a Json, key: &str) -> &'a Json {
@@ -590,6 +782,7 @@ mod tests {
                     spikes: 0,
                     pierce_pm: 1000,
                 }],
+                parts: seeded_parts(SEEDED[0].1),
             }
         );
         db.read(|r| {
@@ -630,16 +823,357 @@ mod tests {
         db.read(|r| assert_eq!(r.strikes.len().unwrap(), 256));
     }
 
+    /// The five item materials of the plan's call 1.
+    #[test]
+    fn the_item_materials_are_seeded() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let rows: Vec<(String, ItemMaterial)> =
+                r.item_materials.iter().map(|m| m.unwrap()).collect();
+            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm| ItemMaterial {
+                density,
+                shear_y,
+                shear_f,
+                impact_y,
+                impact_f,
+                absorb_pm,
+            };
+            assert_eq!(
+                rows,
+                vec![
+                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60)),
+                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400)),
+                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700)),
+                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50)),
+                    ("wood".to_string(), m(700, 60, 95, 45, 85, 300)),
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn every_part_names_a_seeded_material() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            for row in r.weapons.iter() {
+                let (id, w) = row.unwrap();
+                for p in &w.parts {
+                    assert!(
+                        r.item_materials.get(&p.material).unwrap().is_some(),
+                        "{id}/{}: {}",
+                        p.name,
+                        p.material
+                    );
+                }
+            }
+        });
+    }
+
+    /// (name, from, to, width, thickness, material, grams).
+    type SeededPart = (&'static str, i32, i32, i32, i32, &'static str, i64);
+
+    /// The plan's call 2, as literals: every row's parts with each part's
+    /// grams, and the row's weight.
+    const SEEDED: [(&str, &[SeededPart], i64); 8] = [
+        (
+            "broadsword",
+            &[
+                ("pommel", -150, -120, 28, 28, "steel", 184),
+                ("grip", -120, -10, 30, 24, "wood", 55),
+                ("guard", -10, 0, 160, 10, "steel", 125),
+                ("blade", 0, 900, 38, 3, "steel", 805),
+            ],
+            1169,
+        ),
+        (
+            "dagger",
+            &[
+                ("pommel", -118, -100, 22, 22, "steel", 68),
+                ("grip", -100, -8, 26, 20, "wood", 33),
+                ("guard", -8, 0, 70, 8, "steel", 35),
+                ("blade", 0, 280, 26, 3, "steel", 171),
+            ],
+            307,
+        ),
+        (
+            "spear",
+            &[
+                ("shaft", -800, 1300, 28, 28, "wood", 1152),
+                ("head", 1300, 1600, 32, 5, "steel", 376),
+            ],
+            1528,
+        ),
+        (
+            "spear-1h",
+            &[
+                ("shaft", -1200, 900, 28, 28, "wood", 1152),
+                ("head", 900, 1200, 32, 5, "steel", 376),
+            ],
+            1528,
+        ),
+        (
+            "mace",
+            &[
+                ("haft", -160, 520, 26, 26, "wood", 321),
+                ("head", 520, 700, 29, 29, "iron", 1165),
+            ],
+            1486,
+        ),
+        (
+            "morning-star",
+            &[
+                ("haft", -160, 660, 26, 26, "wood", 388),
+                ("head", 660, 850, 29, 29, "iron", 1230),
+            ],
+            1618,
+        ),
+        (
+            "gloves",
+            &[
+                ("shell", -80, 110, 100, 8, "leather", 136),
+                ("padding", 0, 110, 90, 60, "padding", 148),
+            ],
+            284,
+        ),
+        ("fist", &[], 0),
+    ];
+
+    fn seeded_parts(list: &[SeededPart]) -> Vec<Part> {
+        list.iter()
+            .map(|&(name, from, to, w, t, mat, _)| super::part(name, from, to, w, t, mat))
+            .collect()
+    }
+
+    fn seeded_row(db: &Db<Arena>, id: &str) -> Weapon {
+        db.read(|r| r.weapons.get(&id.to_string()))
+            .unwrap()
+            .unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn the_seeded_weights() {
+        let db = memory();
+        seed(&db).unwrap();
+        let weights: Vec<i64> = SEEDED.iter().map(|&(_, _, g)| g).collect();
+        assert_eq!(weights, [1169, 307, 1528, 1528, 1486, 1618, 284, 0]);
+        db.read(|r| {
+            let density = |m: &str| {
+                r.item_materials
+                    .get(&m.to_string())
+                    .unwrap()
+                    .unwrap()
+                    .density
+            };
+            for (id, list, total) in SEEDED {
+                let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
+                assert_eq!(w.parts, seeded_parts(list), "{id}");
+                for (p, &(name, .., g)) in w.parts.iter().zip(list) {
+                    assert_eq!(part_g(p, density(&p.material)), g, "{id}/{name}");
+                }
+                assert_eq!(weight_in(r, &w).unwrap(), total, "{id}");
+                let read = |m: &str| r.item_materials.get(&m.to_string()).unwrap();
+                assert_eq!(weight_g(&w, &read), total, "{id}");
+            }
+        });
+    }
+
+    /// Weight follows from the parts: double one part's width in a row
+    /// read back from the table and that part's grams double. No field of
+    /// a weapon row or an item row holds a weight (the rows are written
+    /// out whole, so a new field would not compile here).
+    #[test]
+    fn weight_is_derived_from_parts() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.write(|tx| {
+            tx.weapons
+                .update(&"broadsword".to_string(), |w| {
+                    let blade = w.parts.iter_mut().find(|p| p.name == "blade").unwrap();
+                    blade.width_mm *= 2;
+                })
+                .map(|_| ())
+        })
+        .unwrap();
+        let sword = seeded_row(&db, "broadsword");
+        db.read(|r| {
+            let blade = sword.parts.iter().find(|p| p.name == "blade").unwrap();
+            assert_eq!(blade.width_mm, 76);
+            assert_eq!(part_g(blade, 7850), 2 * 805);
+            assert_eq!(weight_in(r, &sword).unwrap(), 1169 + 805);
+        });
+        let Weapon {
+            grip_mm: _,
+            length_mm: _,
+            hands: _,
+            speed_pm: _,
+            zones: _,
+            parts: _,
+        } = sword;
+        let schema::ItemRow {
+            weapon: _,
+            home: _,
+            at: _,
+        } = schema::ItemRow {
+            weapon: "broadsword".into(),
+            home: 0,
+            at: schema::Place::Rack(0),
+        };
+        // a part with no material row weighs nothing
+        let none = |_: &str| None;
+        assert_eq!(weight_g(&sword, &none), 0);
+    }
+
+    #[test]
+    fn the_two_spear_rows_weigh_the_same() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let weight = |id: &str| {
+                let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
+                weight_in(r, &w).unwrap()
+            };
+            assert_eq!(weight("spear"), weight("spear-1h"));
+            assert_eq!(weight("spear"), 1528);
+        });
+    }
+
+    /// Every row but the gloves and the fist: the parts run in order, each
+    /// from where the last ended, to the end of the weapon. The gloves' two
+    /// parts overlap on purpose (the padding is inside the shell).
+    #[test]
+    fn parts_cover_the_weapon_and_do_not_overlap() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            for row in r.weapons.iter() {
+                let (id, w) = row.unwrap();
+                if id == "gloves" || id == BARE {
+                    continue;
+                }
+                assert!(!w.parts.is_empty(), "{id}");
+                assert!(w.parts.iter().all(|p| p.from_mm < p.to_mm), "{id}");
+                // from behind the base: the grip, a pommel or a butt
+                assert!(w.parts[0].from_mm < 0, "{id}");
+                for pair in w.parts.windows(2) {
+                    assert_eq!(pair[0].to_mm, pair[1].from_mm, "{id}");
+                }
+                assert_eq!(w.parts.last().unwrap().to_mm, w.length_mm, "{id}");
+            }
+            let gloves = r.weapons.get(&"gloves".to_string()).unwrap().unwrap();
+            assert_eq!(gloves.parts.len(), 2);
+            assert!(gloves.parts[1].from_mm < gloves.parts[0].to_mm);
+        });
+    }
+
+    #[test]
+    fn a_mace_is_mostly_head() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            for id in ["mace", "morning-star"] {
+                let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
+                let head = w.parts.iter().find(|p| p.name == "head").unwrap();
+                let density = r
+                    .item_materials
+                    .get(&head.material)
+                    .unwrap()
+                    .unwrap()
+                    .density;
+                let (head, all) = (part_g(head, density), weight_in(r, &w).unwrap());
+                assert!(head * 4 > all * 3, "{id}: {head} of {all}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_arms_frame_carries_materials_parts_and_weights() {
+        let db = memory();
+        seed(&db).unwrap();
+        let json = db.read(arms_json).unwrap();
+        let Json::Obj(top) = &json else { panic!() };
+        let keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["weapons", "attacks", "materials"]);
+        let steel = member(member(&json, "materials"), "steel");
+        let Json::Obj(fields) = steel else { panic!() };
+        assert_eq!(
+            fields.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            [
+                "density",
+                "shear_y",
+                "shear_f",
+                "impact_y",
+                "impact_f",
+                "absorb_pm"
+            ]
+        );
+        assert_eq!(member(steel, "density"), &Json::Int(7850));
+        let Json::Obj(materials) = member(&json, "materials") else {
+            panic!()
+        };
+        assert_eq!(materials.len(), 5);
+        for (id, list, total) in SEEDED {
+            let w = member(member(&json, "weapons"), id);
+            let Json::Obj(fields) = w else { panic!() };
+            let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+            // nothing already in the frame moves: the two new members are last
+            assert_eq!(
+                &keys[keys.len() - 3..],
+                ["zones", "weight_g", "parts"],
+                "{id}"
+            );
+            assert_eq!(member(w, "weight_g"), &Json::Int(total), "{id}");
+            let Json::Arr(parts) = member(w, "parts") else {
+                panic!()
+            };
+            assert_eq!(parts.len(), list.len(), "{id}");
+            for (p, &(name, from, to, width, thick, mat, g)) in parts.iter().zip(list) {
+                let Json::Obj(f) = p else { panic!() };
+                assert_eq!(
+                    f.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                    [
+                        "name",
+                        "from_mm",
+                        "to_mm",
+                        "width_mm",
+                        "thickness_mm",
+                        "material",
+                        "weight_g"
+                    ]
+                );
+                for (key, want) in [
+                    ("name", Json::Str(name.into())),
+                    ("from_mm", Json::Int(from.into())),
+                    ("to_mm", Json::Int(to.into())),
+                    ("width_mm", Json::Int(width.into())),
+                    ("thickness_mm", Json::Int(thick.into())),
+                    ("material", Json::Str(mat.into())),
+                    ("weight_g", Json::Int(g)),
+                ] {
+                    assert_eq!(member(p, key), &want, "{id}/{name}/{key}");
+                }
+            }
+        }
+        let text = json.to_string();
+        assert!(
+            text.contains(r#""weight_g":307,"parts":[{"name":"pommel","from_mm":-118,"to_mm":-100,"width_mm":22,"thickness_mm":22,"material":"steel","weight_g":68},"#),
+            "{text}"
+        );
+    }
+
+    /// Format 40: the weapon row gained `parts`, the `item_materials`
+    /// table came, the seeds changed (stage 3D-2).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 39);
+        assert_eq!(FORMAT_VERSION, 40);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
-    /// table (stage 3B-2) with 13.
+    /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 13);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 14);
     }
 
     #[test]
@@ -683,6 +1217,7 @@ mod tests {
                             ..zone(900, 1200, Contact::Piercing, 6, 1900)
                         },
                     ],
+                    parts: seeded_parts(SEEDED[3].1),
                 }
             );
             // no attack rows of its own
@@ -735,6 +1270,7 @@ mod tests {
                 hands: h,
                 speed_pm: s,
                 zones,
+                parts: vec![],
             };
             let want = [
                 (
@@ -828,7 +1364,14 @@ mod tests {
                 ),
             ];
             for (id, row) in want {
-                assert_eq!(r.weapons.get(&id.to_string()).unwrap(), Some(row), "{id}");
+                // everything but the parts, which came later
+                // (`the_seeded_weights` pins them)
+                let got = r
+                    .weapons
+                    .get(&id.to_string())
+                    .unwrap()
+                    .map(|w| Weapon { parts: vec![], ..w });
+                assert_eq!(got, Some(row), "{id}");
             }
         });
     }
