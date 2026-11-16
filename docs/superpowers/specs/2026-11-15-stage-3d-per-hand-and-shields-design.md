@@ -363,6 +363,11 @@ What a shield does to a blow
 - The push back, the guard load and being knocked open are 3B's, with the
   shield's weight setting how much it holds. A parry (3B-3) is the same
   timed raise.
+- **(owner, after playing 3B-3)** The parry window becomes a property of
+  what is held, so that a small shield (a buckler) can have about 400 ms
+  where a sword has 240 ms: "Parrying works as expected, it's actually quite
+  hard to get the timing right, but doable — it might be good to increase
+  the window to ~400ms with smaller shields (bucklers), when they exist."
 - **(owner)** Material matters. **(call)** By the material's own numbers:
   - wood yields to an edge and a point: an edge that a wooden shield stops
     bites in and is held there a moment (the attacker's recovery is longer,
