@@ -827,10 +827,12 @@ window.Attack = (() => {
       [-5.7, -7.2, 15.5, 74.3, -25.4, -16.3],
     ],
   };
-  // whether plate `p` (plateOf's) is held at its middle: its hold within
-  // 1 mm of the mean of its outline's points
+  // whether plate `p` (plateOf's) is held at its middle: its row names a
+  // hold (a row with none is not, whatever plateOf's [0, 0] stand-in says:
+  // it swings the ordinary shield keys), within 1 mm of the mean of its
+  // outline's points
   const heldAtMiddle = (p) => {
-    if (!p) return false;
+    if (!p || !p.holdGiven) return false;
     const n = p.outline.length, a = p.outline.reduce((x, q) => x + q[0], 0) / n, l = p.outline.reduce((x, q) => x + q[1], 0) / n;
     return Math.hypot(p.hold[0] - a, p.hold[1] - l) <= 1;
   };
@@ -2791,9 +2793,9 @@ window.Attack = (() => {
         twice += a[0] * b[1] - b[0] * a[1];
       }
       if (twice > 0) { // (counter-clockwise in (across, along) only)
-        const halfMm = Math.max(0, Number(p.half_thickness_mm) || 0), hold = Array.isArray(p.hold) ? [Number(p.hold[0]) || 0, Number(p.hold[1]) || 0] : [0, 0];
+        const halfMm = Math.max(0, Number(p.half_thickness_mm) || 0), held = Array.isArray(p.hold), hold = held ? [Number(p.hold[0]) || 0, Number(p.hold[1]) || 0] : [0, 0];
         const along = outline.map((q) => q[1]);
-        out = { outline: outline.map((q) => [q[0], q[1]]), half: halfMm / 1000, halfMm, hold, face: p.face, low: Math.min(...along), high: Math.max(...along) };
+        out = { outline: outline.map((q) => [q[0], q[1]]), half: halfMm / 1000, halfMm, hold, holdGiven: held, face: p.face, low: Math.min(...along), high: Math.max(...along) };
       }
     }
     PLATES.set(p, out);

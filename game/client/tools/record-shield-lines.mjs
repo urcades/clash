@@ -16,7 +16,7 @@
 // clone's right as it faces −z, its sword side), with the real `arms` rows (record-clash-lines.mjs's ARMS).
 // Each body holds what the scene says (item ids as the server's spawn:
 // 1 the player's sword, 2 the clone's, 3 the mace, 5 the spear, 8 the round
-// shield, 9 the kite) and is posed every frame at 60 a second by the game's
+// shield, 9 the kite, 10 the buckler) and is posed every frame at 60 a second by the game's
 // own code as main.js poses the clone (Clone.finish with the arms rows: a
 // pair carried each at its side; the guard of every guarding hand, Guard.hand
 // and Guard.raised, at its level, fully risen; beside a swing of a hand that
@@ -64,7 +64,7 @@ const LEAD_MS = 200; // both posed this long before it
 
 // What a hand holds: [weapon, item id, hands held in (2: the spear)].
 const SWORD1 = ["broadsword", 1], SWORD2 = ["broadsword", 2], MACE = ["mace", 3], SPEAR = ["spear", 5];
-const ROUND = ["round-shield", 8], KITE = ["kite-shield", 9];
+const ROUND = ["round-shield", 8], KITE = ["kite-shield", 9], BUCKLER = ["buckler", 10];
 
 // The scenes: `by` the attacker ("player" or "clone"); `player` and `clone`
 // what each holds ({ left, right, both }: a [weapon, item] each, `both` a
@@ -188,6 +188,40 @@ export const SCENES = [
     name: "sword-heavy-on-the-pair-kite", by: "player", dist: 1.4, side: 0.4, height: 1.1,
     player: { right: SWORD1 }, clone: { left: ROUND, right: KITE }, guard: { clone: 0 },
     swing: { hand: "right", kind: "heavy", charge: 0 },
+  },
+  // 11 (stage 3D-3b). The buckler, each shaped as its 3D-3 neighbour, from
+  // the same place: the sword light and heavy at the middle of the clone's
+  // raised buckler (level 0), its sword in its right hand; the mace's heavy
+  // on it; a fully charged two-handed spear thrust at its middle
+  ...["light", "heavy"].map((kind) => ({
+    name: `sword-${kind}-on-buckler`, by: "player", dist: 1.6, side: 0, height: 1.3,
+    player: { right: SWORD1 }, clone: { left: BUCKLER, right: SWORD2 }, guard: { clone: 0 },
+    swing: { hand: "right", kind, charge: 0 },
+  })),
+  {
+    name: "mace-heavy-on-buckler", by: "player", dist: 1.4, side: 0, height: 1.3,
+    player: { right: MACE }, clone: { left: BUCKLER, right: SWORD2 }, guard: { clone: 0 },
+    swing: { hand: "right", kind: "heavy", charge: 0 },
+  },
+  {
+    name: "spear-charged-on-buckler", by: "player", dist: 1.8, side: 0, height: 1.2,
+    player: { both: SPEAR }, clone: { left: BUCKLER, right: SWORD2 }, guard: { clone: 0 },
+    swing: { hand: "right", kind: "light", charge: 1 },
+  },
+  // a sword light at the clone's thigh, its buckler raised at level 0 (from
+  // scene 4's place): it passes under the small board and lands on flesh
+  {
+    name: "sword-light-under-the-buckler", by: "player", dist: 1.2, side: -0.2, height: 0.4,
+    player: { right: SWORD1 }, clone: { left: BUCKLER, right: SWORD2 }, guard: { clone: 0 },
+    swing: { hand: "right", kind: "light", charge: 0 },
+  },
+  // the clone's sword light on the player's raised buckler (the parry
+  // scene, as scene 8), aimed at 1.25 m: the buckler's middle (at 1.1 m,
+  // scene 8's aim, it passes under the small board into the chest)
+  {
+    name: "clone|sword-light-on-raised-buckler", by: "clone", dist: 1.4, side: 0, height: 1.25,
+    player: { left: BUCKLER, right: SWORD1 }, clone: { right: SWORD2 }, guard: { player: 0 },
+    swing: { hand: "right", kind: "light", charge: 0 },
   },
 ];
 

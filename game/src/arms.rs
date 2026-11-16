@@ -482,13 +482,14 @@ fn weapons() -> [(&'static str, Weapon); 11] {
         ),
         (
             // a buckler, 0.32 m across, gripped at its middle: a lime-wood
-            // disc 5 mm thick, a 16-sided figure inside a 160 mm circle
+            // disc 6 mm thick (the thickest that holds the spec's examples B,
+            // E and F at every roll, stage 3D-3b Task 3), a 16-sided figure inside a 160 mm circle
             // (stage 3D-3b). Its window is its own, 400 ms.
             "buckler",
             plate(
                 parts(
                     weapon(0, 320, 1, 150, vec![zone(0, 320, Blunt, 2, 1900)]),
-                    vec![part("board", 0, 320, 243, 5, "wood")],
+                    vec![part("board", 0, 320, 243, 6, "wood")],
                 ),
                 &[
                     [160, 0],
@@ -1194,10 +1195,12 @@ mod tests {
         });
     }
 
-    /// Every row but the gloves, the three shields and the fist: the parts
-    /// run in order, each from where the last ended, to the end of the
-    /// weapon. The gloves' two parts overlap on purpose (the padding is
-    /// inside the shell), and so do the shields' (`a_plates_parts_…`).
+    /// Every row but the gloves, the rows with a plate (the shields) and
+    /// the fist: the parts run in order, each from where the last ended, to
+    /// the end of the weapon. The gloves' two parts overlap on purpose (the
+    /// padding is inside the shell), and so do a plate row's
+    /// (`a_plates_parts_…`); a plate row's board starts at 0, not behind
+    /// its base.
     #[test]
     fn parts_cover_the_weapon_and_do_not_overlap() {
         let db = memory();
@@ -1205,11 +1208,7 @@ mod tests {
         db.read(|r| {
             for row in r.weapons.iter() {
                 let (id, w) = row.unwrap();
-                if matches!(
-                    id.as_str(),
-                    "gloves" | "round-shield" | "kite-shield" | "buckler"
-                ) || id == BARE
-                {
+                if matches!(id.as_str(), "gloves") || w.plate.is_some() || id == BARE {
                     continue;
                 }
                 assert!(!w.parts.is_empty(), "{id}");
@@ -1727,7 +1726,7 @@ mod tests {
                 hands: 1,
                 speed_pm: 150,
                 zones: vec![zone(0, 320, Contact::Blunt, 2, 1900)],
-                parts: vec![super::part("board", 0, 320, 243, 5, "wood")],
+                parts: vec![super::part("board", 0, 320, 243, 6, "wood")],
                 plate: held(&BUCKLER_OUTLINE, 2, [0, 0], "wood"),
                 parry_ms: 400,
             }
@@ -1773,7 +1772,7 @@ mod tests {
             };
             assert_eq!(grams("round-shield"), (vec![2891], 2891));
             assert_eq!(grams("kite-shield"), (vec![3095, 2498], 5593));
-            assert_eq!(grams("buckler"), (vec![272], 272));
+            assert_eq!(grams("buckler"), (vec![326], 326));
         });
     }
 

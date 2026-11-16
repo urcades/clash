@@ -22082,7 +22082,15 @@ mod apply_tests {
     /// The scene of entry `key`, as `record-shield-lines.mjs` holds it.
     fn shield_scene_of(key: &str) -> ShieldScene {
         use bodies::{LEFT, RIGHT};
-        let shield = |s: &str| if s.contains("kite") { 9 } else { 8 };
+        let shield = |s: &str| {
+            if s.contains("kite") {
+                9
+            } else if s.contains("buckler") {
+                BUCKLER
+            } else {
+                8
+            }
+        };
         let sword_and = |s: Option<schema::ItemId>| {
             let mut v = vec![(RIGHT, 1)];
             if let Some(s) = s {
@@ -22108,7 +22116,11 @@ mod apply_tests {
             vec![(RIGHT, 1)]
         };
         match key {
-            k if k.ends_with("-on-round") || k.ends_with("-on-kite") => {
+            k if k.ends_with("-on-round")
+                || k.ends_with("-on-kite")
+                || k.ends_with("-on-buckler")
+                || k == "sword-light-under-the-buckler" =>
+            {
                 up(attacker, vec![(LEFT, shield(k)), (RIGHT, 2)], false, true)
             }
             "sword-light-under-high-round" | "sword-light-on-high-round" => {
@@ -22118,6 +22130,9 @@ mod apply_tests {
             k if k.ends_with("-flank") => up(attacker, vec![(LEFT, 8), (RIGHT, 2)], false, false),
             "sword-light-from-behind-the-kite" => up(sword_and(Some(9)), clone_sword, true, false),
             "clone|sword-light-on-raised-round" => up(sword_and(Some(8)), clone_sword, true, false),
+            "clone|sword-light-on-raised-buckler" => {
+                up(sword_and(Some(BUCKLER)), clone_sword, true, false)
+            }
             "clone|sword-light-on-raised-sword" => up(sword_and(None), clone_sword, true, false),
             k if k.ends_with("-at-the-chest") || k.ends_with("-at-the-forearm") => {
                 up(sword_and(Some(shield(k))), clone_sword, false, false)
@@ -22173,6 +22188,11 @@ mod apply_tests {
         /// no example test can be bent from outside.
         static SHIELD_KNOBS: std::cell::RefCell<Vec<(String, i64)>> =
             const { std::cell::RefCell::new(Vec::new()) };
+        /// The buckler's board thickness a measuring test sets on every
+        /// shield arena of its own thread (`BUCKLER_MM`, stage 3D-3b); none
+        /// everywhere else: the seeded row.
+        static BUCKLER_BOARD_MM: std::cell::Cell<Option<i32>> =
+            const { std::cell::Cell::new(None) };
     }
 
     /// The knobs `SHIELD_SET` names (`key=value,...`), for this thread's
@@ -22188,16 +22208,29 @@ mod apply_tests {
             })
             .collect();
         SHIELD_KNOBS.with(|c| *c.borrow_mut() = knobs);
+        let board = std::env::var("BUCKLER_MM")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|v| v.parse().unwrap());
+        BUCKLER_BOARD_MM.with(|c| c.set(board));
     }
 
-    /// This thread's measuring knobs (none outside the measuring tests),
-    /// set on `db`.
+    /// This thread's measuring knobs and buckler board (none outside the
+    /// measuring tests), set on `db`.
     fn shield_set(db: &Db<Arena>) {
         SHIELD_KNOBS.with(|c| {
             for (k, v) in c.borrow().iter() {
                 tuning::set(db, k, *v).unwrap();
             }
         });
+        if let Some(mm) = BUCKLER_BOARD_MM.with(std::cell::Cell::get) {
+            db.write(|tx| {
+                tx.weapons.update(&"buckler".to_string(), |w| {
+                    w.parts[0].thickness_mm = mm;
+                })
+            })
+            .unwrap();
+        }
     }
 
     /// The arena of entry `key`.
@@ -22276,8 +22309,9 @@ mod apply_tests {
     fn measure_shield_examples() {
         shield_knobs_from_env();
         println!(
-            "SHIELD_SET={}",
-            std::env::var("SHIELD_SET").unwrap_or_default()
+            "SHIELD_SET={} BUCKLER_MM={}",
+            std::env::var("SHIELD_SET").unwrap_or_default(),
+            std::env::var("BUCKLER_MM").unwrap_or_default()
         );
         for (key, _) in shield_entries() {
             let e = shield_entry(key);
@@ -22295,6 +22329,7 @@ mod apply_tests {
         for key in [
             "clone|sword-light-on-raised-round",
             "clone|sword-light-on-raised-sword",
+            "clone|sword-light-on-raised-buckler",
         ] {
             let cells: Vec<String> = ROLLS
                 .iter()
@@ -22308,11 +22343,18 @@ mod apply_tests {
         let db = arena();
         shield_set(&db);
         let gk = db.read(guard::Knobs::read).unwrap();
+        let buckler_g = db
+            .read(|r| {
+                let w = r.weapons.get(&"buckler".to_string())?.unwrap();
+                crate::arms::weight_in(r, &w)
+            })
+            .unwrap();
         println!(
-            "rise: sword {} ms, round {} ms, kite {} ms",
+            "rise: sword {} ms, round {} ms, kite {} ms, buckler ({buckler_g} g) {} ms",
             guard::raise_ms(1169, &gk),
             guard::raise_ms(2891, &gk),
-            guard::raise_ms(5593, &gk)
+            guard::raise_ms(5593, &gk),
+            guard::raise_ms(buckler_g, &gk)
         );
     }
 
@@ -22731,9 +22773,11 @@ mod apply_tests {
     }
 
     /// Scene 8: the clone's sword light on the player's raised round
-    /// shield, pressed 300 ms before the meeting, is parried (the round
-    /// shield's window is 400 ms); on the player's raised sword (240 ms) it
-    /// is not.
+    /// shield, pressed 300 ms before the meeting, is parried; on the
+    /// player's raised sword (240 ms) it is not. (Written when the round
+    /// shield's window was 400 ms; since stage 3D-3b it is the knob's
+    /// 240 ms, the buckler has the 400 ms one, and this test is set aside
+    /// for the marked commit.)
     #[test]
     #[ignore = "3D-3b: outcome changed, see the marked commit"]
     fn shield_example_the_round_shield_parries_at_300_ms_and_a_sword_does_not() {
@@ -22803,6 +22847,163 @@ mod apply_tests {
                 "{roll}"
             );
             assert!(both.load > only_b.load, "{roll}: the round's load stays");
+        }
+    }
+
+    // --- the buckler against the spec's examples (stage 3D-3b, Task 3) ---
+
+    /// The clash of entry `key` at `roll` (it meets a held item).
+    fn met_at(key: &str, roll: i32) -> Clash {
+        shield_reply(key, roll)
+            .0
+            .clash
+            .unwrap_or_else(|| panic!("{key} {roll}: met nothing"))
+    }
+
+    /// Example B, restated for the buckler (scenes 1, 2 and 11): no blow
+    /// does better against the round shield than against the buckler, nor
+    /// against the kite than against the round shield (the outcome's rank,
+    /// then the share kept); and at every roll at least one blow is stopped
+    /// or both stop on the kite and on the round shield and goes through
+    /// the buckler.
+    #[test]
+    fn buckler_example_the_kite_and_the_round_shield_stop_what_the_buckler_does_not() {
+        for roll in ROLLS {
+            let mut told = 0;
+            for blow in ["sword-light", "sword-heavy", "mace-heavy"] {
+                let kite = met_at(&format!("{blow}-on-kite"), roll);
+                let round = met_at(&format!("{blow}-on-round"), roll);
+                let buckler = met_at(&format!("{blow}-on-buckler"), roll);
+                let (k, r, b) = (kept_of(&kite), kept_of(&round), kept_of(&buckler));
+                assert!(
+                    (k.1, k.0) <= (r.1, r.0) && (r.1, r.0) <= (b.1, b.0),
+                    "{blow} {roll}: kite {kite:?} round {round:?} buckler {buckler:?}"
+                );
+                if k.1 <= 1 && r.1 <= 1 && b.1 == 2 {
+                    told += 1;
+                }
+            }
+            assert!(
+                told > 0,
+                "roll {roll}: no blow goes through the buckler and not the round shield and the kite"
+            );
+        }
+    }
+
+    /// Example E, restated for the buckler (scenes 3 and 11): a fully
+    /// charged spear thrust goes through the buckler's wood at two rolls of
+    /// three at least, wounding the clone behind it at each; the kite's
+    /// iron it never goes through.
+    #[test]
+    fn buckler_example_a_point_punches_through_the_bucklers_wood_and_not_the_kites_iron() {
+        let mut through = 0;
+        for roll in ROLLS {
+            let (s, db) = shield_reply("spear-charged-on-buckler", roll);
+            let c = s.clash.expect("the buckler");
+            if kept_of(&c).1 == 2 {
+                through += 1;
+                assert!(!wounds_of(&db, CLONE).is_empty(), "{roll}: a wound behind {s:?}");
+            }
+            let k = met_at("spear-charged-on-kite", roll);
+            assert_ne!(kept_of(&k).1, 2, "{roll}: {k:?}");
+        }
+        assert!(through >= 2, "through the buckler at {through} rolls of 3");
+    }
+
+    /// Example F, restated for the buckler (scenes 1 and 11): wherever the
+    /// buckler stops the sword light or the sword heavy (`S` or `B`) its
+    /// edge bites, held at least 100 ms, and at every roll it stops one of
+    /// the two at least; on the kite's iron the bite is 0; and no recorded
+    /// shield line bites half a second at any roll.
+    #[test]
+    fn buckler_example_an_edge_sticks_in_the_bucklers_wood() {
+        for roll in ROLLS {
+            let mut stopped = 0;
+            for blow in ["sword-light", "sword-heavy"] {
+                let c = met_at(&format!("{blow}-on-buckler"), roll);
+                if kept_of(&c).1 <= 1 {
+                    stopped += 1;
+                    assert!(c.bite_ms >= 100, "{blow} {roll}: {c:?}");
+                }
+                let k = met_at(&format!("{blow}-on-kite"), roll);
+                assert_eq!(k.bite_ms, 0, "{blow} {roll}: {k:?}");
+            }
+            assert!(stopped > 0, "{roll}: the buckler stops neither sword blow");
+            for (key, _) in shield_entries() {
+                if let Some(c) = shield_reply(key, roll).0.clash {
+                    assert!(c.bite_ms < 500, "{key} {roll}: {c:?}");
+                }
+            }
+        }
+    }
+
+    /// Example I, restated for the buckler (scenes 8 and 11): the clone's
+    /// sword light on the player's raised buckler, pressed 300 ms before
+    /// the meeting, is parried (the buckler's own 400 ms window); the same
+    /// on the player's raised sword (the knob's 240 ms) is guarded and not
+    /// parried.
+    #[test]
+    fn buckler_example_the_buckler_parries_at_300_ms() {
+        for roll in ROLLS {
+            let (s, _) = shield_parry("clone|sword-light-on-raised-buckler", 300, roll);
+            let c = s.clash.expect("the buckler");
+            assert!(c.parry.is_some(), "{roll}: {c:?}");
+            let (s, _) = shield_parry("clone|sword-light-on-raised-sword", 300, roll);
+            let c = s.clash.expect("the sword");
+            assert!(c.parry.is_none() && c.guard.is_some(), "{roll}: {c:?}");
+        }
+    }
+
+    /// Example D, restated for the buckler (scene 11): a sword light at the
+    /// clone's thigh, its buckler raised at level 0, meets no plate and
+    /// wounds flesh, replying as the same line against the clone with its
+    /// sword alone; the clone does hold the buckler raised there, placed,
+    /// and the same sword light at its middle (`sword-light-on-buckler`)
+    /// meets it and cuts nothing.
+    #[test]
+    fn buckler_example_a_blow_under_the_buckler_lands() {
+        let key = "sword-light-under-the-buckler";
+        let db = shield_arena(key);
+        let (met, solids) = server_meets(&db, &shield_entry(key).req);
+        assert_eq!(met, None);
+        assert_eq!(solids.iter().filter(|s| s.plate.is_some()).count(), 1);
+        assert!(guard_row(&db, CLONE).is_some(), "raised");
+        under_or_past(key);
+        for roll in ROLLS {
+            let (s, _) = shield_reply("sword-light-on-buckler", roll);
+            assert!(s.clash.is_some(), "{roll}: the buckler");
+            assert_eq!(s.removed + s.crushed, 0, "{roll}: {s:?}");
+        }
+    }
+
+    /// A parry stops whatever the blow, so a parried blow that brings more
+    /// than the buckler bites the longest a bite can be: a synthetic sword
+    /// heavy at the speed cap across the middle of the clone's buckler, its
+    /// guard pressed 100 ms before the meeting, is parried and stopped, and
+    /// bites more than 0 and under half a second.
+    #[test]
+    fn a_parried_heavy_on_the_buckler_bites_under_half_a_second() {
+        for roll in ROLLS.iter().copied() {
+            let (db, solids) = clone_with_solids(Some(BUCKLER), None, true);
+            assert!(solids[0].plate.is_some());
+            let req = fast_heavy(&solids[0]);
+            let at = apply(&db, &req, T0, roll)
+                .unwrap()
+                .clash
+                .expect("met the buckler")
+                .at_pm;
+            let met = meeting_at(T0, at, req.span_ms);
+            let (db, _) = clone_with_solids(Some(BUCKLER), None, false);
+            pressed(&db, CLONE, met - 100);
+            let c = apply(&db, &req, T0, roll)
+                .unwrap()
+                .clash
+                .expect("met the buckler");
+            println!("{roll}: {c:?}");
+            assert_eq!(c.at_pm, at, "the same meeting");
+            assert!(c.parry.is_some(), "{roll}: parried {c:?}");
+            assert_eq!(c.outcome, clash::Outcome::Stopped, "{roll}: {c:?}");
+            assert!(c.bite_ms > 0 && c.bite_ms < 500, "{roll}: {c:?}");
         }
     }
 

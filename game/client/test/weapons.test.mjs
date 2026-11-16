@@ -333,8 +333,8 @@ const SEEDED_WEIGHTS = {
   // the shields (stage 3D-3): the server's `the_shields_weigh_what_their_parts_weigh`
   "round-shield": [2891, [2891]],
   "kite-shield": [5593, [3095, 2498]],
-  // the buckler (stage 3D-3b): 320 × 243 × 5 mm of wood
-  buckler: [272, [272]],
+  // the buckler (stage 3D-3b): 320 × 243 × 6 mm of wood
+  buckler: [326, [326]],
 };
 
 test("the_browser_weighs_each_row_as_the_server_does", () => {
@@ -506,9 +506,9 @@ test("the_browser_weighs_the_shields_as_the_server_does", () => {
   assert.deepEqual(TOOL_ARMS.weapons["kite-shield"].parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), [3095, 2498]);
   assert.equal(Weapons.kg(5593), "5.59 kg");
   assert.equal(Weapons.kg(2891), "2.89 kg");
-  assert.equal(Weapons.weight(TOOL_ARMS, "buckler"), 272);
-  assert.deepEqual(TOOL_ARMS.weapons.buckler.parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), [272]);
-  assert.equal(Weapons.kg(272), "0.27 kg");
+  assert.equal(Weapons.weight(TOOL_ARMS, "buckler"), 326);
+  assert.deepEqual(TOOL_ARMS.weapons.buckler.parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), [326]);
+  assert.equal(Weapons.kg(326), "0.33 kg");
 });
 
 test("a_shield_is_not_a_worn_pair", () => {
@@ -563,7 +563,7 @@ test("the_tools_rows_carry_the_buckler", () => {
   assert.equal(b.hands, 1);
   assert.equal(b.speed_pm, 150);
   assert.deepEqual(b.zones, [{ from_mm: 0, to_mm: 320, contact: "blunt", half_thickness_mm: 2, contact_area: 1900, pointed: false, soft: false, spikes: 0, pierce_pm: 1000 }]);
-  assert.deepEqual(b.parts, [{ name: "board", from_mm: 0, to_mm: 320, width_mm: 243, thickness_mm: 5, material: "wood" }]);
+  assert.deepEqual(b.parts, [{ name: "board", from_mm: 0, to_mm: 320, width_mm: 243, thickness_mm: 6, material: "wood" }]);
   const a = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
   assert.deepEqual(TOOL_ARMS.attacks["buckler/light"], a(90, 130, 120, 240));
   assert.deepEqual(TOOL_ARMS.attacks["buckler/heavy"], a(160, 240, 140, 340));

@@ -866,12 +866,12 @@ test("a_heavy_guard_rises_slower", () => {
   near(Guard.raiseMs(120, 5593, 0), 120, "the knob at 0: off");
   near(Guard.raiseMs(120, 3000, 3000), 120, "at the knob");
   near(Guard.raiseMs(120, null, 3000), 120, "no weight known");
-  near(Guard.raiseMs(120, 272, 3000), 120, "the buckler (stage 3D-3b)");
+  near(Guard.raiseMs(120, 326, 3000), 120, "the buckler (stage 3D-3b)");
 });
 
 test("a_raised_kite_slows_the_walk", () => {
   assert.equal(Guard.walkPm(5593, 4500), 804);
-  for (const g of [2891, 1169, 307, 1486, 1618, 1528, 4500, 272]) assert.equal(Guard.walkPm(g, 4500), 1000, `${g} g`);
+  for (const g of [2891, 1169, 307, 1486, 1618, 1528, 4500, 326]) assert.equal(Guard.walkPm(g, 4500), 1000, `${g} g`);
   assert.equal(Guard.walkPm(5593, 0), 1000, "the knob at 0: off");
   // the walk's top pace is that share of the walking pace
   const sample = { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: "KeyW", walk: false };

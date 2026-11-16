@@ -645,7 +645,7 @@ test("the_hint_names_a_shields_weight", async () => {
   const { ARMS } = await import("../tools/record-clash-lines.mjs");
   assert.equal(Rack.hint({ kind: "rack", place: 7, weapon: "kite-shield" }, ARMS), "hold E, or E + click for a hand: take the kite shield (5.59 kg)");
   assert.equal(Rack.hint({ kind: "rack", place: 6, weapon: "round-shield" }, ARMS), "hold E, or E + click for a hand: take the round shield (2.89 kg)");
-  assert.equal(Rack.hint({ kind: "rack", place: 8, weapon: "buckler" }, ARMS), "hold E, or E + click for a hand: take the buckler (0.27 kg)");
+  assert.equal(Rack.hint({ kind: "rack", place: 8, weapon: "buckler" }, ARMS), "hold E, or E + click for a hand: take the buckler (0.33 kg)");
   // one-handed: offered to one hand
   assert.deepEqual(Rack.offer({ kind: "rack", place: 7, item: 9, weapon: "kite-shield" }, ARMS.weapons, { left: true, right: false }, ARMS.attacks, ARMS.materials),
     { text: "hold E, or E + click for a hand: take the kite shield (5.59 kg)", take: true });

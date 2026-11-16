@@ -449,7 +449,10 @@ test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
     if (id === "kite-shield") {
       assert.ok(f.top >= 1.45, `${key}: the top at ${f.top.toFixed(3)} m, under the chin`);
       assert.ok(f.low <= 0.6, `${key}: the point at ${f.low.toFixed(3)} m, above mid-thigh`);
-    } else if (id === "round-shield") assert.ok(f.middle[1] >= 1.15 && f.middle[1] <= 1.45, `${key}: the middle at ${f.middle[1].toFixed(3)} m`);
+    }
+    // every plate's middle at chest height, by the same check for each row
+    // (measured: the round shield and the buckler 1.275 m, the kite 1.261)
+    assert.ok(f.middle[1] >= 1.15 && f.middle[1] <= 1.45, `${key}: the middle at ${f.middle[1].toFixed(3)} m`);
     assert.ok(f.gap >= 0.03, `${key}: a corner ${f.gap.toFixed(3)} m from the bearer`);
   }
   // nowhere through the bearer: every level, every weight of the rise,

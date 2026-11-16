@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { record, format as asFile, SCENES, run } from "../tools/record-shield-lines.mjs";
+import { ARMS } from "../tools/record-clash-lines.mjs";
 
 const { Guard } = globalThis;
 
@@ -32,6 +33,10 @@ const MEETS = {
   "shove-round-at-the-chest": "flesh", "rim-round-at-the-forearm": "flesh", "shove-kite-at-the-chest": "flesh", "rim-kite-at-the-forearm": "flesh",
   "shove-round-on-a-sword-guard": "right broadsword", "sword-light-on-a-sword-guard": "right broadsword",
   "sword-heavy-on-the-pair-round": "left round-shield", "sword-heavy-on-the-pair-kite": "right kite-shield",
+  // the buckler (stage 3D-3b)
+  "sword-light-on-buckler": "left buckler", "sword-heavy-on-buckler": "left buckler",
+  "mace-heavy-on-buckler": "left buckler", "spear-charged-on-buckler": "left buckler",
+  "sword-light-under-the-buckler": "flesh", "clone|sword-light-on-raised-buckler": "left buckler",
 };
 
 // The body part nearest the blade at the first contact (`nearest`): for a
@@ -50,6 +55,9 @@ const NEAREST = {
   "shove-round-at-the-chest": "torso", "rim-round-at-the-forearm": "lower-right-arm", "shove-kite-at-the-chest": "torso", "rim-kite-at-the-forearm": "lower-right-arm",
   "shove-round-on-a-sword-guard": "right-fingers", "sword-light-on-a-sword-guard": "torso",
   "sword-heavy-on-the-pair-round": "torso", "sword-heavy-on-the-pair-kite": "torso",
+  "sword-light-on-buckler": "left-hand", "sword-heavy-on-buckler": "left-fingers",
+  "mace-heavy-on-buckler": "left-hand", "spear-charged-on-buckler": "lower-left-arm",
+  "sword-light-under-the-buckler": "left-leg", "clone|sword-light-on-raised-buckler": "left-hand",
 };
 
 test("every_scene_meets_what_it_names", () => {
@@ -66,7 +74,8 @@ test("every_scene_meets_what_it_names", () => {
     const struck = c.by === "player" ? "clone" : "player", pitch = c.guard[struck];
     assert.equal(e.level, pitch === undefined ? null : Guard.aim({ over: false, pitch, lookYaw: 0, hover: null, feet: 0 }).level, c.name);
     // every plate the struck body holds, placed: seven or sixteen corners
-    const shields = Object.values(c[struck]).filter((h) => /shield/.test(h[0])).length;
+    // (a plate row: the round shield, the kite or the buckler)
+    const shields = Object.values(c[struck]).filter((h) => ARMS.weapons[h[0]].plate).length;
     assert.equal(e.plates.length, shields, c.name);
     // a strike from one of two held items names its hand (`h`)
     const two = Object.keys(c[c.by]).length === 2;

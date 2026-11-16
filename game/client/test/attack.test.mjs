@@ -1471,6 +1471,13 @@ test("a_plate_held_at_its_middle_swings_its_own_keys", () => {
   assert.equal(I.heldAtMiddle(Attack.plateOf(W["round-shield"])), false);
   assert.equal(I.heldAtMiddle(Attack.plateOf(W["kite-shield"])), false);
   assert.equal(I.heldAtMiddle(null), false);
+  // a row with no hold is not held at its middle (plateOf's [0, 0] is a
+  // stand-in): a round shield or a buckler without one swings the ordinary keys
+  for (const id of ["round-shield", "buckler"]) {
+    const { hold, ...bare } = W[id].plate;
+    assert.ok(hold, id);
+    assert.equal(I.heldAtMiddle(Attack.plateOf({ ...W[id], plate: bare })), false, `${id} with no hold`);
+  }
   // they are its own (found for it), and inside the joints' limits
   for (const v of ["shove", "rim"]) {
     assert.notDeepEqual(I.SHIELD_KEYS_MIDDLE[v], I.SHIELD_KEYS[v], v);
