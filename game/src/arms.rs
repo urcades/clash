@@ -1725,6 +1725,31 @@ mod tests {
         }
     }
 
+    /// Ruling S8: every seeded row with a plate has an outline symmetric
+    /// about across = 0 (each point's mirror (−a, l) is a point of it):
+    /// the plate's frame is mirrored between the hands, so only such an
+    /// outline is the same shape in either hand.
+    #[test]
+    fn a_plates_outline_is_symmetric_about_its_middle() {
+        let db = memory();
+        seed(&db).unwrap();
+        let rows: Vec<(String, Weapon)> = db
+            .read(|r| r.weapons.iter().collect::<fold3::Result<_>>())
+            .unwrap();
+        let mut plates = 0;
+        for (id, w) in rows {
+            let Some(p) = w.plate() else { continue };
+            plates += 1;
+            for &[a, l] in &p.outline {
+                assert!(
+                    p.outline.contains(&[-a, l]),
+                    "{id}: no mirror of ({a}, {l})"
+                );
+            }
+        }
+        assert_eq!(plates, SHIELDS.len());
+    }
+
     /// Each board's `(to − from) × width` is the outline's area, within
     /// 2 %: the rectangle of the same area.
     #[test]

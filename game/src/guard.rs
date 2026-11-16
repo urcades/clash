@@ -38,6 +38,10 @@ pub const PER_SECOND: u32 = 20;
 pub struct Knobs {
     /// How long a guard takes to rise fully, thousandths of a ms.
     pub raise_ms: i64,
+    /// The weight in grams at or under which a guard rises in `raise_ms`;
+    /// heavier, it takes `raise_ms` × weight ÷ `raise_g` (0: always
+    /// `raise_ms`; stage 3D-3).
+    pub raise_g: i64,
     /// What a gram of the guarding item's weight brings, thousandths of
     /// momentum (stage 3D-2).
     pub weight_pm: i64,
@@ -61,6 +65,7 @@ impl Knobs {
         let get = |key: &str| tuning::value_in(r, key);
         Ok(Knobs {
             raise_ms: get("guard.raise_ms")?,
+            raise_g: get("guard.raise_g")?,
             weight_pm: get("guard.weight_pm")?,
             glance_pm: get("guard.glance_pm")?,
             hold_pm: get("guard.hold_pm")?,
@@ -88,6 +93,48 @@ pub fn guarding(held: &[(Holding, i64)]) -> Option<usize> {
         .enumerate()
         .max_by_key(|(_, (h, weight))| (*weight, h.hand == crate::wield::Hand::Right))
         .map(|(i, _)| i)
+}
+
+/// Every item of a guarding body that guards (stage 3D-3): every entry
+/// whose row has a plate (a shield guards whatever it weighs; two shields
+/// both guard); with none, the one [`guarding`] picks (the heaviest in
+/// grams, the right hand's on a tie, the gloves one item). Empty when
+/// nothing is held.
+pub fn guarders(held: &[(Holding, i64)]) -> Vec<usize> {
+    let shields: Vec<usize> = held
+        .iter()
+        .enumerate()
+        .filter(|(_, (h, _))| h.weapon.plate().is_some())
+        .map(|(i, _)| i)
+        .collect();
+    if shields.is_empty() {
+        guarding(held).into_iter().collect()
+    } else {
+        shields
+    }
+}
+
+/// Whether a `clashes` row naming `hand` (0 left, 1 right, 2 the whole
+/// body) is about `item`, one of a body's `held` items (stage 3D-3): the
+/// whole body's is about every item; a hand's is about the item that hand
+/// holds (one in two hands is in both, the gloves are one item on both:
+/// [`same_item`]).
+pub fn about(hand: u8, held: &[Holding], item: &Holding) -> bool {
+    hand >= 2
+        || held
+            .iter()
+            .any(|h| (h.grip >= 2 || h.hand == crate::wield::Hand::of(hand)) && same_item(h, item))
+}
+
+/// How long a guard of `weight_g` grams takes to rise fully, thousandths
+/// of a ms (stage 3D-3): `raise_ms` at or under `raise_g` grams, heavier
+/// `raise_ms` × `weight_g` ÷ `raise_g`; `raise_g` 0 gives `raise_ms`.
+pub fn raise_ms(weight_g: i64, k: &Knobs) -> i64 {
+    if k.raise_g <= 0 || weight_g <= k.raise_g {
+        return k.raise_ms;
+    }
+    (i128::from(k.raise_ms) * i128::from(weight_g) / i128::from(k.raise_g))
+        .min(i128::from(i64::MAX)) as i64
 }
 
 /// Whether `a` and `b`, two entries of one body's [`crate::wield::held_by`],
@@ -204,7 +251,8 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// Refused, with nothing written: a body that is not 1 or 2 (`only body 1
 /// or 2 guards, not N`), does not exist or is loose; raising while dead or
 /// unconscious (`body N is dead` / `is unconscious`), while knocked open
-/// (`body N is opened`), or with a live `clashes` row (`body N is
+/// (`body N is opened`), or with a live `clashes` row about every item
+/// that would guard ([`guarders`], [`about`]; stage 3D-3) (`body N is
 /// recovering`). Raising a raised guard changes nothing; raising one that
 /// is down stamps `since_ms` and is never fresh. Lowering a raised guard
 /// sets `since_ms` to 0, `down_ms` to `now_ms` and clears `fresh`, keeping
@@ -269,8 +317,22 @@ fn change(
         if row.is_some_and(|g| now_ms < g.open_until_ms) {
             return refuse(format!("body {body} is opened"));
         }
-        if r.clashes.get(&body)?.is_some_and(|s| now_ms < s.until_ms) {
-            return refuse(format!("body {body} is recovering"));
+        // (stage 3D-3: only when every item that would guard is the one
+        // the live row is about; with nothing held, as before)
+        if let Some(s) = r.clashes.get(&body)?
+            && now_ms < s.until_ms
+        {
+            let held = crate::wield::held_by(tx, body)?;
+            let weighed = held
+                .iter()
+                .map(|h| Ok((h.clone(), crate::arms::weight_in(&r, &h.weapon)?)))
+                .collect::<fold3::Result<Vec<_>>>()?;
+            if guarders(&weighed)
+                .iter()
+                .all(|&i| about(s.hand, &held, &weighed[i].0))
+            {
+                return refuse(format!("body {body} is recovering"));
+            }
         }
         let fresh = |down_ms: u64| -> fold3::Result<bool> {
             Ok(pressed && parry::rested(down_ms, now_ms, &parry::Knobs::read(&r)?))
@@ -344,6 +406,7 @@ mod tests {
     /// `strike.rs` `weight_example_*`).
     const SEEDED: Knobs = Knobs {
         raise_ms: 120_000,
+        raise_g: 3000,
         weight_pm: 930,
         glance_pm: 650,
         hold_pm: 1200,
@@ -356,6 +419,7 @@ mod tests {
     /// figures, before the calibration).
     const K: Knobs = Knobs {
         raise_ms: 120_000,
+        raise_g: 3000,
         weight_pm: 1000,
         glance_pm: 500,
         hold_pm: 2000,
@@ -1095,5 +1159,191 @@ mod tests {
         let gloves = held(&db, "gloves", Left).1 + held(&db, "gloves", Right).1;
         println!("spear in one hand {one}, in two {two}, the gloves {gloves}");
         assert_eq!((one, two, gloves), (1528, 1528, 568));
+    }
+
+    // --- which items guard, the rise (stage 3D-3, Task 5) ---
+
+    /// A shield guards whatever it weighs beside a weapon: the round
+    /// shield (2891 g) beside the mace (1486 g), and the kite (5593 g)
+    /// beside the sword, in either hand; the weapon does not.
+    #[test]
+    fn a_shield_guards_whatever_it_weighs() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        for (shield, weapon) in [("round-shield", "mace"), ("kite-shield", "broadsword")] {
+            for (sh, wh) in [(Left, Right), (Right, Left)] {
+                let pair = [held(&db, shield, sh), held(&db, weapon, wh)];
+                println!("{shield} {} g | {weapon} {} g", pair[0].1, pair[1].1);
+                assert_eq!(guarders(&pair), vec![0], "{shield} {weapon}");
+                let flipped = [pair[1].clone(), pair[0].clone()];
+                assert_eq!(guarders(&flipped), vec![1], "{shield} {weapon}");
+            }
+        }
+    }
+
+    /// Two shields both guard.
+    #[test]
+    fn two_shields_both_guard() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        let pair = [
+            held(&db, "round-shield", Left),
+            held(&db, "kite-shield", Right),
+        ];
+        assert_eq!(guarders(&pair), vec![0, 1]);
+        let one = [held(&db, "kite-shield", Left)];
+        assert_eq!(guarders(&one), vec![0]);
+    }
+
+    /// With no shield, the one item 3D-2's rule picks guards, alone: the
+    /// heavier in grams, the right hand's on a tie, the gloves one item;
+    /// nothing held, nothing.
+    #[test]
+    fn with_no_shield_the_heavier_guards_as_before() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        let spear1 = |hand| held_as(&db, "spear", "spear-1h", hand);
+        let cases = [
+            (
+                held(&db, "dagger", Left),
+                held(&db, "broadsword", Right),
+                "broadsword",
+            ),
+            (
+                held(&db, "broadsword", Left),
+                held(&db, "dagger", Right),
+                "broadsword",
+            ),
+            (
+                held(&db, "broadsword", Left),
+                held(&db, "mace", Right),
+                "mace",
+            ),
+            (
+                held(&db, "mace", Left),
+                held(&db, "broadsword", Right),
+                "mace",
+            ),
+            (
+                held(&db, "mace", Left),
+                held(&db, "morning-star", Right),
+                "morning-star",
+            ),
+            (
+                held(&db, "morning-star", Left),
+                held(&db, "mace", Right),
+                "morning-star",
+            ),
+            (held(&db, "broadsword", Left), spear1(Right), "spear"),
+            (spear1(Left), held(&db, "broadsword", Right), "spear"),
+        ];
+        for (l, r, want) in cases {
+            let pair = [l, r];
+            let g = guarders(&pair);
+            assert_eq!(g.len(), 1, "{want}");
+            assert_eq!(pair[g[0]].0.name, want);
+            assert_eq!(Some(g[0]), guarding(&pair));
+        }
+        let maces = [held(&db, "mace", Left), held(&db, "mace", Right)];
+        assert_eq!(guarders(&maces), vec![1]);
+        let gloves = [held(&db, "gloves", Left), held(&db, "gloves", Right)];
+        let g = guarders(&gloves);
+        assert_eq!(g.len(), 1);
+        for (h, _) in &gloves {
+            assert!(same_item(h, &gloves[g[0]].0));
+        }
+        assert_eq!(guarders(&[]), Vec::<usize>::new());
+    }
+
+    /// A guard of at most `raise_g` grams rises in `raise_ms`; a heavier
+    /// one takes longer in proportion: the sword and the round shield 120
+    /// ms, the kite 223.72 ms; `raise_g` 0 turns it off.
+    #[test]
+    fn a_heavy_guard_rises_slower() {
+        assert_eq!(raise_ms(1169, &SEEDED), 120_000);
+        assert_eq!(raise_ms(2891, &SEEDED), 120_000);
+        assert_eq!(raise_ms(3000, &SEEDED), 120_000);
+        assert_eq!(raise_ms(5593, &SEEDED), 223_720);
+        let off = Knobs {
+            raise_g: 0,
+            ..SEEDED
+        };
+        assert_eq!(raise_ms(5593, &off), 120_000);
+        // the seeded rows' own grams
+        let db = arena();
+        let g = |name| held(&db, name, crate::wield::Hand::Left).1;
+        assert_eq!(raise_ms(g("round-shield"), &SEEDED), 120_000);
+        assert_eq!(raise_ms(g("kite-shield"), &SEEDED), 223_720);
+    }
+
+    /// A raise is refused `recovering` only when every item that would
+    /// guard is the item a live `clashes` row is about: the clone with its
+    /// round shield (left) and sword (right) raises with its sword's swing
+    /// stopped (`hand` 1), not with its shield's (`hand` 0) nor its whole
+    /// body's (`hand` 2). Its sword alone guards with the left hand's row.
+    #[test]
+    fn a_raise_is_refused_only_when_every_guarder_is_recovering() {
+        let shielded = || {
+            let db = schema::memory();
+            bodies::ensure_spawned(&db).unwrap();
+            crate::arms::seed(&db).unwrap();
+            db
+        };
+        for (hand, refused) in [(1u8, false), (0, true), (2, true)] {
+            let db = shielded();
+            db.write(|tx| {
+                tx.clashes.upsert(
+                    CLONE,
+                    schema::Stopped {
+                        until_ms: T0 + 300,
+                        hand,
+                    },
+                )
+            })
+            .unwrap();
+            let got = set(&db, CLONE, true, T0);
+            if refused {
+                assert_eq!(got, Err("body 2 is recovering".to_string()), "{hand}");
+                assert_eq!(row(&db, CLONE), None);
+            } else {
+                assert_eq!(got, Ok(()), "{hand}");
+                assert_eq!(row(&db, CLONE), Some(up(T0)));
+            }
+            let pressed = press(&db, CLONE, T0);
+            assert_eq!(pressed.is_err(), refused, "{hand}");
+        }
+        // the sword alone (right hand): a row about the left hand leaves
+        // it free, one about the right refuses
+        for (hand, refused) in [(0u8, false), (1, true)] {
+            let db = arena();
+            db.write(|tx| {
+                tx.clashes.upsert(
+                    CLONE,
+                    schema::Stopped {
+                        until_ms: T0 + 300,
+                        hand,
+                    },
+                )
+            })
+            .unwrap();
+            assert_eq!(set(&db, CLONE, true, T0).is_err(), refused, "{hand}");
+        }
+        // holding nothing: refused as before
+        let db = arena();
+        db.write(|tx| {
+            bodies::move_item(tx, 2, schema::Place::Rack(0))?;
+            tx.clashes.upsert(
+                CLONE,
+                schema::Stopped {
+                    until_ms: T0 + 300,
+                    hand: 1,
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            set(&db, CLONE, true, T0),
+            Err("body 2 is recovering".to_string())
+        );
     }
 }

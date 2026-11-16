@@ -271,7 +271,10 @@ fn has_area(outline: &[[i32; 2]]) -> bool {
 /// elbow), `n` the right hand's −x or the left's +x (ruling S5: away
 /// from the body in the standing pose): the point (a, l) is at `palm + (a − hold.across) e + (l −
 /// hold.along) g + PLATE_OFF_MM n`. An outline that is not a plate
-/// ([`has_area`]) gives no corners.
+/// ([`has_area`]) gives no corners. The frame is mirrored between the two
+/// hands, so an outline is symmetric about a = 0 (ruling S8; every seeded
+/// one is, `arms` pins it): an asymmetric one would be a different shape
+/// in each hand.
 fn plate_at(
     bones: &[[f32; 16]; BONES],
     plate: &Plate,
@@ -698,7 +701,7 @@ mod tests {
             assert!((out - PLATE_OFF_MM).abs() <= 1.0, "{name} {hand:?}: {out}");
             // the hold is on the palm's line through the plate: the point
             // (hold) is palm + PLATE_OFF_MM along n
-            let held_at = |a: f64, l: f64| {
+            let held_at = |l: f64| {
                 // (a, l) → world, from the corners' own frame is not
                 // available here: use base (0, low) and tip (0, high)
                 let (low, high) = (
@@ -708,9 +711,9 @@ mod tests {
                 let f = (l - f64::from(low)) / f64::from(high - low);
                 let on =
                     [0, 1, 2].map(|k| f64::from(s.base[k]) + f64::from(s.tip[k] - s.base[k]) * f);
-                (on, a)
+                on
             };
-            let (mid, _) = held_at(0.0, f64::from(p.hold[1]));
+            let mid = held_at(f64::from(p.hold[1]));
             // from the palm to (0, hold.along): −hold.across along e (up
             // the forearm) and PLATE_OFF_MM along n
             let to = [0, 1, 2].map(|k| mid[k] - palm[k]);
@@ -733,11 +736,6 @@ mod tests {
             let arm = [0, 1, 2].map(|k| origin[k] - elbow[k]);
             let arm_len = dotf(arm, arm).sqrt();
             let nb = n.map(|v| v * dotf(n, x).signum() * side);
-            println!(
-                "{name} {hand:?}: normal on the plate side {nb:?}, forearm {:?}, |cos| {:.3}",
-                arm.map(|v| v / arm_len),
-                dotf(nb, arm).abs() / arm_len
-            );
             assert!(
                 dotf(nb, arm).abs() / arm_len < 0.2,
                 "{name} {hand:?}: across the forearm"
@@ -950,19 +948,6 @@ mod tests {
                 assert!(
                     clear > 0.0 && (clear - want).abs() <= 1.0,
                     "{name} {hand:?}: {clear}"
-                );
-                // (for the report: forearm voxels the plate's slab passes
-                // through, the forearm leaning toward the body at rest)
-                let fore_hit = placed
-                    .iter()
-                    .filter(|p| p.key.part == fore)
-                    .filter(|p| {
-                        let d = dotf([0, 1, 2].map(|k| f64::from(p.world_mm[k]) - mean[k]), n);
-                        d.abs() <= f64::from(plate.half_mm) + half_voxel
-                    })
-                    .count();
-                println!(
-                    "{name} {hand:?}: clears the hand by {clear:.1} mm; forearm voxels within the slab's reach: {fore_hit}"
                 );
             }
         }

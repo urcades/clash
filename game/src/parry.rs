@@ -14,7 +14,7 @@
 //!
 //! The pure parts are integers: server milliseconds, thousandths.
 
-use crate::schema::{ArenaRead, Guard};
+use crate::schema::{ArenaRead, Guard, Weapon};
 use crate::tuning;
 
 /// The `parry.*` tuning values the server reads, as stored (`parry.back_ms`
@@ -73,14 +73,25 @@ pub fn rested(down_ms: u64, now_ms: u64, k: &Knobs) -> bool {
     down_ms == 0 || now_ms.saturating_sub(down_ms) >= whole_ms(k.rest_ms)
 }
 
+/// The parry window of `weapon`, the guarding item's row, thousandths of
+/// a ms (stage 3D-3): its own `parry_ms` × 1000 when above 0, else the
+/// knob `window_ms`.
+pub fn window_ms(weapon: &Weapon, k: &Knobs) -> i64 {
+    if weapon.parry_ms > 0 {
+        i64::from(weapon.parry_ms) * 1000
+    } else {
+        k.window_ms
+    }
+}
+
 /// Is the guard `row`, met by a blow at `met_at_ms`, a parry's: `fresh`,
 /// raised, raised no later than the meeting and no more than `window_ms`
-/// before it.
-pub fn timed(row: &Guard, met_at_ms: u64, k: &Knobs) -> bool {
+/// (thousandths of a ms: [`window_ms`] of the guarding item) before it.
+pub fn timed(row: &Guard, met_at_ms: u64, window_ms: i64) -> bool {
     row.fresh
         && row.since_ms != 0
         && row.since_ms <= met_at_ms
-        && met_at_ms - row.since_ms <= whole_ms(k.window_ms)
+        && met_at_ms - row.since_ms <= whole_ms(window_ms)
 }
 
 /// How long a parried attacker is opened, whole ms: its weapon's guard
@@ -183,11 +194,11 @@ mod tests {
     #[test]
     fn a_fresh_raise_inside_the_window_is_timed() {
         let g = fresh(T0);
-        assert!(timed(&g, T0, &SEEDED));
-        assert!(timed(&g, T0 + 240, &SEEDED));
-        assert!(!timed(&g, T0 + 241, &SEEDED));
+        assert!(timed(&g, T0, SEEDED.window_ms));
+        assert!(timed(&g, T0 + 240, SEEDED.window_ms));
+        assert!(!timed(&g, T0 + 241, SEEDED.window_ms));
         // raised after the meeting: not timed
-        assert!(!timed(&g, T0 - 1, &SEEDED));
+        assert!(!timed(&g, T0 - 1, SEEDED.window_ms));
     }
 
     #[test]
@@ -197,7 +208,7 @@ mod tests {
             ..fresh(T0)
         };
         for at in [T0, T0 + 1, T0 + 150] {
-            assert!(!timed(&g, at, &SEEDED), "{at}");
+            assert!(!timed(&g, at, SEEDED.window_ms), "{at}");
         }
     }
 
@@ -208,7 +219,7 @@ mod tests {
             ..fresh(T0)
         };
         for at in [0, 1, T0, T0 + 150] {
-            assert!(!timed(&g, at, &SEEDED), "{at}");
+            assert!(!timed(&g, at, SEEDED.window_ms), "{at}");
         }
     }
 
@@ -336,5 +347,41 @@ mod tests {
                 fresh: false,
             }
         );
+    }
+
+    /// The row of `name`, as seeded.
+    fn weapon(db: &Db<Arena>, name: &str) -> Weapon {
+        db.read(|r| r.weapons.get(&name.to_string()))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Stage 3D-3: the window is the guarding item's own: the round
+    /// shield's 400 ms; the sword and the kite have none of their own and
+    /// take the knob's 240.
+    #[test]
+    fn the_window_is_the_items_own() {
+        let db = arena();
+        assert_eq!(window_ms(&weapon(&db, "round-shield"), &SEEDED), 400_000);
+        assert_eq!(window_ms(&weapon(&db, "broadsword"), &SEEDED), 240_000);
+        assert_eq!(window_ms(&weapon(&db, "kite-shield"), &SEEDED), 240_000);
+        let k = Knobs {
+            window_ms: 100_000,
+            ..SEEDED
+        };
+        assert_eq!(window_ms(&weapon(&db, "round-shield"), &k), 400_000);
+        assert_eq!(window_ms(&weapon(&db, "broadsword"), &k), 100_000);
+    }
+
+    #[test]
+    fn a_meeting_300_ms_after_the_press_parries_on_the_round_shield_and_not_on_a_sword() {
+        let db = arena();
+        let g = fresh(T0);
+        let round = window_ms(&weapon(&db, "round-shield"), &SEEDED);
+        let sword = window_ms(&weapon(&db, "broadsword"), &SEEDED);
+        assert!(timed(&g, T0 + 300, round));
+        assert!(!timed(&g, T0 + 300, sword));
+        assert!(timed(&g, T0 + 400, round));
+        assert!(!timed(&g, T0 + 401, round));
     }
 }

@@ -178,6 +178,12 @@ pub const KNOBS: &[Knob] = &[
     knob("guard.drain_per_s", 100000, 0, 10000000),
     knob("guard.open_ms", 1050000, 0, 5000000),
     knob("guard.push_mm", 275, 0, 1000),
+    // stage 3D-3: the weight in grams at or under which a guard rises in
+    // guard.raise_ms (heavier, raise_ms × weight ÷ raise_g; 0 turns it
+    // off), and, read by the browser only, the weight past which a raised
+    // guard slows the walk
+    knob("guard.raise_g", 3000, 0, 50000),
+    knob("guard.walk_g", 4500, 0, 50000),
     // the parry (stage 3B-3): how long after a fresh press's raise a
     // meeting still parries, and how long a guard must have been down for
     // a press to be fresh (thousandths of a ms); how long a parried
@@ -341,7 +347,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 128);
+        assert_eq!(KNOBS.len(), 130);
     }
 
     #[test]
@@ -360,6 +366,12 @@ mod tests {
             ("guard.open_ms", 1050000, 0, 5000000),
             // mm, as clash.give_mm
             ("guard.push_mm", 275, 0, 1000),
+            // stage 3D-3: the weight in grams at or under which a guard
+            // rises in guard.raise_ms (heavier, longer in proportion; 0
+            // turns it off), and, read by the browser only, the weight a
+            // raised guard slows the walk past
+            ("guard.raise_g", 3000, 0, 50000),
+            ("guard.walk_g", 4500, 0, 50000),
             ("crouch.drop_mm", 300, 0, 600),
             // as clone.walk_mm_s: 800 mm/s
             ("crouch.speed_mm_s", 800000, 0, 8000000),
@@ -529,7 +541,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 128);
+        assert_eq!(effective(&db).unwrap().len(), 130);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -548,7 +560,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 128);
+        assert_eq!(all.len(), 130);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -613,7 +625,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 128);
+        assert_eq!(all.len(), 130);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

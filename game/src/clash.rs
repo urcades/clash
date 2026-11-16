@@ -314,6 +314,19 @@ fn touch(
     best
 }
 
+/// The least area-vector length (mm²) a plate's corners may have: below
+/// it they lie on a line (or a point) and give no normal, so no plate.
+const FLAT_MIN_AREA_MM2: f64 = 1e-9;
+
+/// The least length (mm) an edge of a plate may have to bound it: a
+/// shorter one is two corners at one place, which bounds nothing.
+const FLAT_MIN_EDGE_MM: f64 = 1e-9;
+
+/// How far (mm) a point may lie outside an edge and still count as over
+/// the plate: the corners are rounded to whole mm, so a point on the
+/// polygon's edge must not fall off it by rounding in the arithmetic.
+const FLAT_OVER_SLACK_MM: f64 = 0.01;
+
 /// A placed plate as the meeting measures it: its corners, unit normal
 /// (the corners run counter-clockwise about it) and half thickness.
 struct Flat {
@@ -336,7 +349,7 @@ impl Flat {
             a = [0, 1, 2].map(|k| a[k] + cross(p, q)[k]);
         }
         let len = dot(a, a).sqrt();
-        if len <= 1e-9 {
+        if len <= FLAT_MIN_AREA_MM2 {
             return None;
         }
         Some(Flat {
@@ -354,7 +367,8 @@ impl Flat {
             let (p, q) = (self.corners[i], self.corners[(i + 1) % n]);
             let edge = sub(q, p);
             let elen = dot(edge, edge).sqrt();
-            elen <= 1e-9 || dot(cross(edge, sub(x, p)), self.normal) / elen >= -0.01
+            elen <= FLAT_MIN_EDGE_MM
+                || dot(cross(edge, sub(x, p)), self.normal) / elen >= -FLAT_OVER_SLACK_MM
         })
     }
 
@@ -1692,6 +1706,40 @@ mod tests {
         let z = tip_at(&m, -40.0, 40.0);
         assert!((-9.0..=-7.6).contains(&z), "{z} {m:?}");
         assert_eq!((m.across_pm, m.dir), (1000, [0, 0, 1000]));
+    }
+
+    /// A turning blade: its base slides along +y over the board (1000 mm
+    /// over the path) while its tip sinks along −z past the board's edge
+    /// (x 250, beyond the edge at 200), so it first meets the plate near
+    /// its tip, at the rim. `across_pm` is taken from the travel of the
+    /// blade's point that meets it, the same travel (`dir`) the
+    /// blade-on-blade meeting reads: neither the tip's (straight into the
+    /// face, 1000), nor the base's (along it, 0), nor the middle's.
+    #[test]
+    fn a_turning_blade_meets_the_plate_with_its_meeting_points_travel() {
+        let n = 81;
+        let path: Vec<Sample> = (0..n)
+            .map(|i| {
+                let t = i as f32 / (n - 1) as f32;
+                Sample {
+                    base: [-650.0, -500.0 + 1000.0 * t, 40.0],
+                    tip: [250.0, 0.0, 40.0 - 80.0 * t],
+                }
+            })
+            .collect();
+        let m = meeting(&path, 400, &BLADE, &board()).expect("met");
+        // the meeting point, s along the blade: its travel is s of the
+        // tip's (80 along −z) and 1 − s of the base's (1000 along +y)
+        let s = f64::from(m.blade_pm) / 1000.0;
+        let (z, y) = (80.0 * s, 1000.0 * (1.0 - s));
+        let want = (z / (z * z + y * y).sqrt() * 1000.0).round() as i32;
+        let mid = (40.0f64 / (40.0f64.powi(2) + 500.0f64.powi(2)).sqrt() * 1000.0).round() as i32;
+        println!("{m:?}: the point's {want}, the tip's 1000, the base's 0, the middle's {mid}");
+        assert!((900..990).contains(&m.blade_pm), "{m:?}");
+        assert!((m.across_pm - want).abs() <= 2, "{m:?} {want}");
+        // and it is |dir · normal| (the normal is ±z)
+        assert!((m.across_pm - m.dir[2].abs()).abs() <= 2, "{m:?}");
+        assert!(m.across_pm < 950 && m.across_pm > mid + 100, "{m:?}");
     }
 
     #[test]
