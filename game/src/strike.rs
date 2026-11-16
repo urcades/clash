@@ -23483,6 +23483,121 @@ mod apply_tests {
         }
     }
 
+    // --- the replies before shields (stage 3D-3, Task 2) ---
+
+    /// [`recorded_cases`], then every line of `weight-lines.json` (fixture
+    /// `weight-lines`), each on the arena its existing replay builds
+    /// ([`weight_arena`], through `apply`, as [`weight_reply`] replays it),
+    /// at rolls 850, 1000 and 1150. The weight lines are added here rather
+    /// than in [`recorded_cases`], whose cases `clash-before-3d2.json` and
+    /// [`a_line_that_meets_no_weapon_replies_as_before_weights`] pin.
+    fn recorded_cases_before_shields() -> Vec<RecordedCase> {
+        let mut cases = recorded_cases();
+        let entries = weight_entries();
+        assert_eq!(
+            entries.iter().map(|(k, _, _)| k.clone()).collect::<Vec<_>>(),
+            fixture_keys("weight-lines.json")
+        );
+        assert_eq!(entries.len(), 19);
+        for (key, line, met) in entries {
+            let req = parsed(&line);
+            let r = req.clone();
+            let make: std::sync::Arc<dyn Fn() -> Db<Arena> + Send + Sync> =
+                std::sync::Arc::new(move || weight_arena(&r, &met));
+            for roll in ROLLS {
+                cases.push(RecordedCase {
+                    fixture: "weight-lines",
+                    key: key.clone(),
+                    roll,
+                    req: req.clone(),
+                    winds: None,
+                    make: make.clone(),
+                });
+            }
+        }
+        cases
+    }
+
+    /// `replies-before-3d3.json` as the code gives it: one line per case of
+    /// [`recorded_cases_before_shields`], in order, `"<fixture>|<key>|<roll>":
+    /// "<fingerprint>"`, the fingerprint the one [`print_no_weapon_digests`]
+    /// prints (FNV-1a of the reply's Debug text, its strike id zeroed, a
+    /// refusal too, as 16 hex digits).
+    fn replies_before_shields_json() -> String {
+        let cases = recorded_cases_before_shields();
+        let replies = recorded_replies(&cases);
+        let rows: Vec<String> = cases
+            .iter()
+            .zip(&replies)
+            .map(|(c, r)| {
+                format!(
+                    "{}: \"{:016x}\"",
+                    json_str(&c.name()),
+                    fnv(&format!("{r:?}"))
+                )
+            })
+            .collect();
+        format!("{{\n{}\n}}\n", rows.join(",\n"))
+    }
+
+    /// Prints [`replies_before_shields_json`], or writes it to the file
+    /// `REPLIES_BEFORE_OUT` names, to record
+    /// `game/tests/fixtures/replies-before-3d3.json`
+    /// (`REPLIES_BEFORE_OUT=… cargo test -p duel print_replies_before_shields -- --ignored`).
+    #[test]
+    #[ignore]
+    fn print_replies_before_shields() {
+        let json = replies_before_shields_json();
+        match std::env::var("REPLIES_BEFORE_OUT") {
+            Ok(path) => std::fs::write(path, json).unwrap(),
+            Err(_) => print!("{json}"),
+        }
+    }
+
+    /// Every recorded case gives exactly the reply it gave at 9f7ade9,
+    /// before shields: its fingerprint equals the one
+    /// `game/tests/fixtures/replies-before-3d3.json` holds (recorded from
+    /// that code by [`print_replies_before_shields`]), and the file has one
+    /// entry per case, in order. A case that changes is an outcome change.
+    #[test]
+    fn every_recorded_case_replies_as_before_shields() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/replies-before-3d3.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let body = text
+            .strip_prefix("{\n")
+            .and_then(|t| t.strip_suffix("\n}\n"))
+            .expect("the file's shape");
+        let want: Vec<(String, String)> = body
+            .split(",\n")
+            .map(|l| {
+                let (k, v) = l.split_once("\": \"").unwrap_or_else(|| panic!("{l}"));
+                let k = k.strip_prefix('"').unwrap_or_else(|| panic!("{l}"));
+                let v = v.strip_suffix('"').unwrap_or_else(|| panic!("{l}"));
+                assert_eq!(v.len(), 16, "{l}");
+                assert!(v.bytes().all(|b| b.is_ascii_hexdigit()), "{l}");
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        let cases = recorded_cases_before_shields();
+        assert_eq!(cases.len(), want.len());
+        let replies = recorded_replies(&cases);
+        let mut changed = Vec::new();
+        for ((c, r), (k, v)) in cases.iter().zip(&replies).zip(&want) {
+            assert_eq!(&c.name(), k);
+            let have = format!("{:016x}", fnv(&format!("{r:?}")));
+            if &have != v {
+                changed.push(format!("{k}: {have} (recorded {v}): {r:?}"));
+            }
+        }
+        assert!(
+            changed.is_empty(),
+            "{} cases reply otherwise than before shields:\n{}",
+            changed.len(),
+            changed.join("\n")
+        );
+    }
+
     /// The repeated-blow examples (`owner_example_a_mace_on_a_sword_guard_pushes_back_and_opens_it`,
     /// `lights_alone_never_open_a_guard`): (guard line, every ms, blows).
     const REPEATS: [(&str, u64, usize); 2] = [
