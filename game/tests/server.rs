@@ -1462,9 +1462,9 @@ fn light_into_the_sword_over(span_ms: u32) -> String {
 
 /// The clone raises its guard (`guard 2 1`, answered by nothing) and,
 /// once it is up, the player's light into its sword is stopped there: the
-/// `clash` frame carries the guard's tail, ` g <push_mm> 0 <taken>` (the light's
-/// 88 taken against the sword's 1070: about 14 mm of push, not knocked
-/// open).
+/// `clash` frame carries the guard's tail, ` g <push_mm> 0 <taken>` (stage
+/// 3D-2: the light's 51..69 taken against the sword's 1169 g: 7 to 10 mm
+/// of push, not knocked open).
 #[test]
 fn a_blow_on_a_raised_guard_reports_the_push() {
     let db = spawned();
@@ -1495,14 +1495,23 @@ fn a_blow_on_a_raised_guard_reports_the_push() {
     assert_eq!(&fields[5..8], ["0", "0", "1000"], "{fields:?}");
     assert_eq!(fields[8], "g", "{fields:?}");
     assert_eq!(fields[10], "0", "{fields:?}");
-    // stage 3D-2: the light's blow (the sword's 1169 g behind the met
-    // point × its speed, about 60 500 at roll 1000 over this 200 ms path)
-    // at the server's roll (850..=1150 per mille) is what the guard took;
-    // the push is that share of guard.push_mm (170 mm) of the sword's
-    // weight (1169 g × guard.weight_pm 1000)
+    // stage 3D-2: the guard took the light's whole blow (it was stopped),
+    // so the load is the blow, worked out from the rule (`clash::blow`):
+    // - the blade meets the clone's sword 522 per mille along its 900 mm,
+    //   469 mm from its base, 589 mm from the palm (grip_mm 120);
+    // - a cut, so the weight behind that point is the sword's moment about
+    //   the palm over 589² (`clash::behind_g`): 916 g of its 1169;
+    // - that point's speed: the path moves 1300 mm in z over 32 intervals
+    //   of 6.25 ms, in whole-mm steps of 40 or 41 (1300 × i / 32 truncated);
+    //   the meeting's interval is a 41 mm one, 6560 mm/s;
+    // - a light: drive 1000 whatever `clash.drive_pm` is; no knob enters;
+    // - at roll 1000, 916 × 6560 ÷ 100 = 60 089 (truncated), then × the
+    //   server's roll ÷ 1000, truncated: 51 075 at 850, 69 102 at 1150.
+    // The push is that share of guard.push_mm (170 mm) of the sword's
+    // weight (1169 g × guard.weight_pm 1000).
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
     assert_eq!(g.since_ms, since);
-    assert!((51_000..=70_000).contains(&g.load), "{g:?}");
+    assert!((51_075..=69_102).contains(&g.load), "{g:?}");
     let push: i64 = fields[9].parse().unwrap();
     assert_eq!(push, 170 * g.load / 1_169_000, "{fields:?}");
 }

@@ -16442,10 +16442,11 @@ mod apply_tests {
     /// the mace's swing is (a `clashes` row), and the clone's own strike
     /// for that swing is refused `clashed`.
     ///
-    /// The charged light thrust brings 80 × 2.5 = 200, and as a thrust
-    /// `clash.thrust_pm` (3.5×) of that, 700; the mace's uncharged heavy
-    /// (785) at the middle of its head (leverage about 0.56) brings about
-    /// 443.
+    /// Stage 3D-2: the thrust is in line, so it brings the whole spear and
+    /// both arms behind its point (1528 g + 2 × `clash.arm_g`) times that
+    /// point's speed (`clash::blow`); the mace's swing is named `S`, which
+    /// now means not travelling toward the blow (call 8), so it brings what
+    /// a carried mace does and still gets its `clashes` row.
     #[test]
     fn a_spear_thrust_stops_a_mace_swing() {
         spear_into_a_mace_swing("light", 1000, "heavy");
@@ -19188,6 +19189,128 @@ mod apply_tests {
                     None => println!("{key} {roll}: met no weapon ({s:?})"),
                 }
             }
+        }
+    }
+
+    /// A measuring aid, not a check (stage 3D-2, Task 7): the recorded
+    /// version of [`a_meeting_brings_the_same_from_either_side`]. For each
+    /// pair of lines in `weight-lines.json` that records one meeting from
+    /// both sides (the player's line and its `clone|` twin), what each side
+    /// brings on each line at the seeded knobs and roll 1000: the blow (the
+    /// weight behind its met point, that point's speed in the path, in line
+    /// or not), the struck weapon's travel at the meeting from the `V`
+    /// entry, the cosine of that travel with the attacker's (`toward` when
+    /// negative), what the struck swing would bring if counted, and the
+    /// closing speeds of each along the common normal of the two axes
+    /// (`cargo test -p duel measure_a_meeting_from_either_side_recorded --
+    /// --ignored --nocapture`). The figures agree across a pair; the
+    /// outcomes differ only by whether `toward` counts the struck swing.
+    #[test]
+    #[ignore]
+    fn measure_a_meeting_from_either_side_recorded() {
+        let entries = weight_entries();
+        let paired = |key: &str| {
+            entries.iter().any(|(k, _, _)| k == &format!("clone|{key}"))
+                || key
+                    .strip_prefix("clone|")
+                    .is_some_and(|k| entries.iter().any(|(e, _, _)| e == k))
+        };
+        for (key, line, met) in entries.iter().filter(|(k, _, _)| paired(k)).cloned() {
+            let req = parsed(&line);
+            let db = weight_arena(&req, &met);
+            db.write(|tx| {
+                let r = tx.read();
+                let w = r.weapons.get(&req.weapon)?.unwrap();
+                let (weapon, grip) = match held_item(&r, req.attacker, &req.weapon)? {
+                    Some(item) if !crate::rack::is_worn(&w) => {
+                        let grip = bodies::grip_of(tx, req.attacker, item)?;
+                        let default = bodies::default_grip(Some(&w));
+                        let shape = crate::arms::grip_shape(&req.weapon, grip, default);
+                        (r.weapons.get(&shape)?.unwrap_or(w), grip)
+                    }
+                    _ => (w, 1),
+                };
+                let attack = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))?.unwrap();
+                let posed: Vec<(BodyId, Pose)> = req
+                    .targets
+                    .iter()
+                    .filter_map(|t| match &t.at {
+                        Placement::Posed(p) => Some((t.body, p.clamped())),
+                        Placement::Rigid(_) => None,
+                    })
+                    .collect();
+                let ck = clash::Knobs::read(&r)?;
+                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon)? else {
+                    println!("{key}: none");
+                    return Ok(());
+                };
+                let parts = parts_g(&r, &weapon)?;
+                let aw = clash::Wielded {
+                    parts: &parts,
+                    palm_mm: wield::palm_mm(&weapon),
+                    length_mm: blade_length(&weapon),
+                    arms: grip,
+                    attack_force: attack.base_momentum,
+                    light_force: light_force(&r, &req.weapon)?,
+                    soft: weapon.zones.iter().any(|z| z.soft),
+                };
+                let at_mm = m.blade_pm as i64 * blade_length(&weapon) as i64 / 1000;
+                let line_a = clash::in_line(aw.soft, m.axis_cos_pm, ck.thrust_cos);
+                let behind_a = clash::behind_g(aw.parts, aw.palm_mm, at_mm as i32, line_a, aw.arms, ck.arm_g);
+                let blow = clash::blow(&aw, &m, 0, 1000, 1000, &ck);
+                print!(
+                    "{key}: A {} {} dir {:?} blade {} ({} mm) speed {} cos {} inline {} behind {} blow {} | struck {} along {} hands {}",
+                    req.weapon, req.attack, m.dir, m.blade_pm, at_mm, m.speed_mm_s, m.axis_cos_pm, line_a, behind_a, blow,
+                    holding.name, m.along_pm, solid.hands
+                );
+                let tail = req.weapons.iter().find(|(b, _)| *b == body);
+                if let Some((_, WeaponState::Travelling { attack: sa, base_mm_s, tip_mm_s, .. })) = tail {
+                    let p = clash::point_velocity(*base_mm_s, *tip_mm_s, m.along_pm);
+                    let vl = ((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) as f64).sqrt();
+                    let dot: f64 = (0..3).map(|i| p[i] as f64 * m.dir[i] as f64 / 1000.0).sum();
+                    let srow = r.attacks.get(&(holding.name.clone(), sa.clone()))?.unwrap();
+                    let sparts = parts_g(&r, &holding.weapon)?;
+                    let sw = clash::Wielded {
+                        parts: &sparts,
+                        palm_mm: wield::palm_mm(&holding.weapon),
+                        length_mm: blade_length(&holding.weapon),
+                        arms: solid.hands,
+                        attack_force: srow.base_momentum,
+                        light_force: light_force(&r, &holding.name)?,
+                        soft: holding.weapon.zones.iter().any(|z| z.soft),
+                    };
+                    let axis = [0, 1, 2].map(|i| solid.tip[i] - solid.base[i]);
+                    let own = clash::struck_swing(&sw, m.along_pm, p, axis, &ck);
+                    // the common normal of the two axes at the meeting
+                    let n = req.path.len() - 1;
+                    let t = m.sample_pm as f64 / 1000.0 * n as f64;
+                    let k = (t.floor() as usize).min(n - 1);
+                    let f = t - k as f64;
+                    let li = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] as f64 + (b[i] as f64 - a[i] as f64) * f);
+                    let ab = li(req.path[k].base, req.path[k + 1].base);
+                    let at = li(req.path[k].tip, req.path[k + 1].tip);
+                    let ax = [0, 1, 2].map(|i| at[i] - ab[i]);
+                    let sx = axis.map(f64::from);
+                    let cr = [ax[1] * sx[2] - ax[2] * sx[1], ax[2] * sx[0] - ax[0] * sx[2], ax[0] * sx[1] - ax[1] * sx[0]];
+                    let cl = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+                    let nn = cr.map(|c| c / cl);
+                    let apt = [0, 1, 2].map(|i| ab[i] + ax[i] * m.blade_pm as f64 / 1000.0);
+                    let spt = [0, 1, 2].map(|i| solid.base[i] as f64 + sx[i] * m.along_pm as f64 / 1000.0);
+                    let gap: f64 = (0..3).map(|i| (apt[i] - spt[i]) * nn[i]).sum();
+                    let nn = if gap < 0.0 { nn.map(|c| -c) } else { nn };
+                    let vs: f64 = (0..3).map(|i| p[i] as f64 * nn[i]).sum();
+                    let va: f64 = (0..3).map(|i| m.dir[i] as f64 / 1000.0 * m.speed_mm_s as f64 * nn[i]).sum();
+                    print!(" | normal(struck->att) {:?} gap {:.1} struck-along-n {:.0} att-along-n {:.0}", nn.map(|c| (c * 1000.0).round()), gap, vs, va);
+                    println!(
+                        " | V {} pt {:?} |v| {:.0} cos(v,dir) {:.3} toward {} own-if-swinging {}",
+                        sa, p, vl, dot / vl.max(1.0), clash::toward(p, m.dir), own
+                    );
+                } else {
+                    println!(" | tail {:?}", tail.map(|t| &t.1));
+                }
+                Ok(())
+            })
+            .unwrap();
         }
     }
 
