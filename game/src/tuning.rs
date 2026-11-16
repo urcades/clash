@@ -172,12 +172,12 @@ pub const KNOBS: &[Knob] = &[
     // (thousandths of a ms), and how far a stopped blow pushes the blocker
     // at most (mm, read by the browser)
     knob("guard.raise_ms", 120000, 0, 2000000),
-    knob("guard.weight_pm", 1000, 0, 10000),
-    knob("guard.glance_pm", 500, 0, 1000),
+    knob("guard.weight_pm", 930, 0, 10000),
+    knob("guard.glance_pm", 650, 0, 1000),
     knob("guard.hold_pm", 1200, 100, 20000),
     knob("guard.drain_per_s", 100000, 0, 10000000),
     knob("guard.open_ms", 1050000, 0, 5000000),
-    knob("guard.push_mm", 170, 0, 1000),
+    knob("guard.push_mm", 275, 0, 1000),
     // the parry (stage 3B-3): how long after a fresh press's raise a
     // meeting still parries, and how long a guard must have been down for
     // a press to be fresh (thousandths of a ms); how long a parried
@@ -189,7 +189,7 @@ pub const KNOBS: &[Knob] = &[
     // browser only, over how long (thousandths of a ms)
     knob("parry.window_ms", 240000, 0, 1000000),
     knob("parry.rest_ms", 300000, 0, 5000000),
-    knob("parry.open_pm", 1365, 0, 10000),
+    knob("parry.open_pm", 1343, 0, 10000),
     knob("parry.open_two_hands_pm", 700, 100, 2000),
     knob("parry.open_min_ms", 900000, 0, 5000000),
     knob("parry.open_max_ms", 1900000, 0, 5000000),
@@ -351,15 +351,15 @@ mod tests {
             ("guard.raise_ms", 120000, 0, 2000000),
             // stage 3D-2: thousandths of momentum a gram of the guard's
             // weight brings
-            ("guard.weight_pm", 1000, 0, 10000),
-            ("guard.glance_pm", 500, 0, 1000),
+            ("guard.weight_pm", 930, 0, 10000),
+            ("guard.glance_pm", 650, 0, 1000),
             ("guard.hold_pm", 1200, 100, 20000),
             // thousandths of momentum a second: 100 a second
             ("guard.drain_per_s", 100000, 0, 10000000),
             // 1050 ms
             ("guard.open_ms", 1050000, 0, 5000000),
             // mm, as clash.give_mm
-            ("guard.push_mm", 170, 0, 1000),
+            ("guard.push_mm", 275, 0, 1000),
             ("crouch.drop_mm", 300, 0, 600),
             // as clone.walk_mm_s: 800 mm/s
             ("crouch.speed_mm_s", 800000, 0, 8000000),
@@ -384,7 +384,7 @@ mod tests {
             // 300 ms
             ("parry.rest_ms", 300000, 0, 5000000),
             // 1.365 ms per whole unit of guard weight
-            ("parry.open_pm", 1365, 0, 10000),
+            ("parry.open_pm", 1343, 0, 10000),
             ("parry.open_two_hands_pm", 700, 100, 2000),
             // 900 ms and 1900 ms
             ("parry.open_min_ms", 900000, 0, 5000000),
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(get("clash.arm_g"), 6000);
         assert_eq!(get("clash.drive_pm"), 1000);
         assert_eq!(get("clash.max_speed_mm_s"), 40_000_000);
-        assert_eq!(get("guard.weight_pm"), 1000);
+        assert_eq!(get("guard.weight_pm"), 930);
         db.read(|r| {
             crate::clash::Knobs::read(r).unwrap();
             crate::guard::Knobs::read(r).unwrap();

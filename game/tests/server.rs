@@ -1463,8 +1463,8 @@ fn light_into_the_sword_over(span_ms: u32) -> String {
 /// The clone raises its guard (`guard 2 1`, answered by nothing) and,
 /// once it is up, the player's light into its sword is stopped there: the
 /// `clash` frame carries the guard's tail, ` g <push_mm> 0 <taken>` (stage
-/// 3D-2: the light's 51..69 taken against the sword's 1169 g: 7 to 10 mm
-/// of push, not knocked open).
+/// 3D-2: the light's 51..69 taken against the sword's 1169 g at
+/// guard.weight_pm 930: 12 to 17 mm of push, not knocked open).
 #[test]
 fn a_blow_on_a_raised_guard_reports_the_push() {
     let db = spawned();
@@ -1507,13 +1507,15 @@ fn a_blow_on_a_raised_guard_reports_the_push() {
     // - a light: drive 1000 whatever `clash.drive_pm` is; no knob enters;
     // - at roll 1000, 916 × 6560 ÷ 100 = 60 089 (truncated), then × the
     //   server's roll ÷ 1000, truncated: 51 075 at 850, 69 102 at 1150.
-    // The push is that share of guard.push_mm (170 mm) of the sword's
-    // weight (1169 g × guard.weight_pm 1000).
+    // None of it moves with Task 7's knobs (a guard's knobs do not touch
+    // the blow, and the guard, about 585 000 here, still stops it). The
+    // push is that share of guard.push_mm (275 mm) of the sword's weight
+    // (1169 g × guard.weight_pm 930 = 1 087 170): 12 to 17 mm.
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
     assert_eq!(g.since_ms, since);
     assert!((51_075..=69_102).contains(&g.load), "{g:?}");
     let push: i64 = fields[9].parse().unwrap();
-    assert_eq!(push, 170 * g.load / 1_169_000, "{fields:?}");
+    assert_eq!(push, 275 * g.load / 1_087_170, "{fields:?}");
 }
 
 /// A browser that has just connected holds no guard: connecting lowers

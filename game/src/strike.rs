@@ -2343,10 +2343,11 @@ fn light_force(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<i32> {
 ///
 /// Its state (stage 3D-2, call 6): when the line's tail names it in an
 /// attack its weapon has and no live `clashes` row stopped it (ruling R2):
-/// `V` (travelling) naming it, its point at the meeting travelling toward
-/// the blow ([`clash::toward`]), swinging, bringing [`clash::struck_swing`]
-/// from its own travel; `V` travelling away, `S` (whatever the body holds)
-/// or `H` naming it, what a carried one brings, still a swing for what
+/// `V` (travelling) naming it, its point at the meeting moving and not
+/// clearly with the blow ([`clash::swings_against`], ruling M5), swinging,
+/// bringing [`clash::struck_swing`] from its own travel; `V` not moving or
+/// clearly with the blow, `S` (whatever the body holds) or `H` naming it,
+/// what a carried one brings, still a swing for what
 /// follows (its `clashes` row on `T`). Else guarding when it is the item
 /// that guards ([`guard::guarding`] of the weights in grams: of two, the
 /// heavier), its `guards` row is raised, it is not knocked open, it is
@@ -2460,8 +2461,9 @@ fn defence(
         _ => None,
     };
     let (state, guard) = match (&swing, guard) {
-        // travelling toward the blow: its own travel's swing
-        (Some((attack, _, Some(point))), _) if clash::toward(*point, m.dir) => {
+        // travelling and not clearly with the blow (ruling M5): its own
+        // travel's swing
+        (Some((attack, _, Some(point))), _) if clash::swings_against(*point, m.dir) => {
             let parts = parts_g(r, &holding.weapon)?;
             let w = clash::Wielded {
                 parts: &parts,
@@ -2476,7 +2478,8 @@ fn defence(
             let own = clash::struck_swing(&w, m.along_pm, *point, axis, ck);
             (State::Swinging { own }, None)
         }
-        // drawn back, held, or travelling away: what a carried one brings
+        // drawn back, held, not travelling, or clearly with the blow: what
+        // a carried one brings
         (Some(_), _) => (State::Carried, None),
         (None, Some(g)) => {
             let weight = guard::weight(weight_g, gk);
@@ -18353,13 +18356,14 @@ mod apply_tests {
         assert!(clash_row(&db, PLAYER).is_some());
     }
 
-    /// Stage 3D-2 (call 8; Task 4's interim reading rewritten to the rule):
-    /// for each recorded clash line that names the clone swinging (`S`, the
-    /// clone's item in its right hand), the line naming it `H 1`, or `V 1`
-    /// travelling still or away from the blow, replies exactly as the
-    /// recorded line does and leaves the same `clashes` rows: none of them
-    /// is travelling toward the blow. Of two opposite travels, the one
-    /// toward the blow brings its own swing instead.
+    /// Stage 3D-2 (call 8; Task 4's interim reading rewritten to the rule,
+    /// then to ruling M5): for each recorded clash line that names the
+    /// clone swinging (`S`, the clone's item in its right hand), the line
+    /// naming it `H 1`, `V 1` not travelling, or `V 1` travelling straight
+    /// with the blow, replies exactly as the recorded line does and leaves
+    /// the same `clashes` rows: none of them swings against the blow. `V 1`
+    /// travelling against the blow, or square across it, brings its own
+    /// swing instead.
     #[test]
     fn a_travel_entry_away_or_still_resolves_as_its_s_line_does() {
         for (name, clone_weapon) in [
@@ -18404,27 +18408,140 @@ mod apply_tests {
                 charge_pm,
             });
             assert_eq!(hand, recorded, "{name}: H");
-            let travel = |base: [i32; 3], tip: [i32; 3]| WeaponState::Travelling {
+            let travel = |v: [i32; 3]| WeaponState::Travelling {
                 hand: bodies::RIGHT,
                 attack: attack.clone(),
                 charge_pm,
-                base_mm_s: base,
-                tip_mm_s: tip,
+                base_mm_s: v,
+                tip_mm_s: v,
             };
             let carried = brought(req.weapons[0].1.clone());
-            assert_eq!(replay(travel([0; 3], [0; 3])), recorded, "{name}: V still");
-            let mut toward = 0;
-            for (base, tip) in [
-                ([-3650, -420, 1210], [-9810, -2140, 3320]),
-                ([3650, 420, -1210], [9810, 2140, -3320]),
-            ] {
-                if brought(travel(base, tip)) == carried {
-                    assert_eq!(replay(travel(base, tip)), recorded, "{name}: V {tip:?}");
-                } else {
-                    toward += 1;
+            assert_eq!(replay(travel([0; 3])), recorded, "{name}: V still");
+            let m = {
+                let db = clash_arena(&req, clone_weapon, 1);
+                met(&db, &req).2
+            };
+            let d = m.dir;
+            assert_eq!(replay(travel(d.map(|c| c * 9))), recorded, "{name}: V with");
+            assert_ne!(
+                brought(travel(d.map(|c| -c * 9))),
+                carried,
+                "{name}: V against"
+            );
+            // square to the blow: the travel's direction less its share
+            // along the blow's
+            let side = if d[0].abs() < 900 {
+                [1000, 0, 0]
+            } else {
+                [0, 1000, 0]
+            };
+            let along: i64 = (0..3).map(|i| i64::from(side[i]) * i64::from(d[i])).sum();
+            let square = [0, 1, 2].map(|i| {
+                ((i64::from(side[i]) * 1_000_000 - along * i64::from(d[i])) / 100_000) as i32
+            });
+            assert_ne!(
+                brought(travel(square)),
+                carried,
+                "{name}: V square {square:?}"
+            );
+        }
+    }
+
+    /// Ruling M5 on a synthetic meeting: the clone's sword travelling at
+    /// 10 m/s at cos 0.8 with the blow brings the carried share; at cos
+    /// 0.2 with it, and straight against it, its own swing (the weight
+    /// behind the met point times that point's speed); not travelling,
+    /// the carried share.
+    #[test]
+    fn a_struck_weapon_swings_unless_it_clearly_moves_with_the_blow() {
+        let nothing = |_: &Db<Arena>| {};
+        let (carried, _, _, m) = into_the_clones_sword(None, &nothing);
+        let d = m.dir.map(f64::from);
+        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let u = d.map(|c| c / dl);
+        // a unit vector square to the blow's travel
+        let side = if u[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let k = side[0] * u[0] + side[1] * u[1] + side[2] * u[2];
+        let p = [0, 1, 2].map(|i| side[i] - k * u[i]);
+        let pl = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let p = p.map(|c| c / pl);
+        let at = |cos: f64| -> [i32; 3] {
+            let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            [0, 1, 2].map(|i| ((u[i] * cos + p[i] * sin) * 10_000.0).round() as i32)
+        };
+        let sword = seeded_parts(&arena(), "broadsword");
+        let behind = clash::behind_g(&sword, -120, m.along_pm * 900 / 1000, false, 1, 6000);
+        let brings =
+            |v: [i32; 3]| into_the_clones_sword(Some(travelling(bodies::RIGHT, v)), &nothing).0;
+        assert_eq!(brings(at(0.8)), carried, "cos 0.8 with the blow");
+        assert_eq!(brings([0; 3]), carried, "not travelling");
+        for cos in [0.2, -1.0] {
+            let v = at(cos);
+            let speed = (v.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>())
+                .sqrt()
+                .round() as i64;
+            let brought = brings(v);
+            println!("cos {cos}: {v:?} brings {brought}");
+            assert_ne!(brought, carried, "cos {cos}");
+            assert_eq!(brought, behind * speed / 100, "cos {cos}");
+        }
+    }
+
+    /// The pairs of `weight-lines.json` that record one meeting from both
+    /// sides (a line and its `clone|` twin), each line at its own fresh
+    /// arena with the holds its entry names.
+    fn weight_pairs() -> Vec<((String, Request, String), (String, Request, String))> {
+        let entries = weight_entries();
+        entries
+            .iter()
+            .filter_map(|(k, l, m)| {
+                let (ck, cl, cm) = entries
+                    .iter()
+                    .find(|(e, _, _)| *e == format!("clone|{k}"))?;
+                Some((
+                    (k.clone(), parsed(l), m.clone()),
+                    (ck.clone(), parsed(cl), cm.clone()),
+                ))
+            })
+            .collect()
+    }
+
+    /// Ruling M5: the two lines of one recorded meeting never contradict
+    /// each other, at any pair of rolls: never both attackers through,
+    /// never both stopped. (The spear thrust and the mace heavy, and the
+    /// two sword lights, each from both sides.)
+    #[test]
+    fn the_two_lines_of_one_recorded_meeting_never_contradict() {
+        let pairs = weight_pairs();
+        assert_eq!(
+            pairs.len(),
+            3,
+            "spear into mace 0 and 510, the sword lights"
+        );
+        let letter = |req: &Request, met: &str, roll: i32| {
+            let db = weight_arena(req, met);
+            apply(&db, req, T0, roll)
+                .unwrap()
+                .clash
+                .expect("met")
+                .outcome
+                .letter()
+        };
+        for ((pk, preq, pmet), (ck, creq, cmet)) in &pairs {
+            for a in [850, 1000, 1150] {
+                for b in [850, 1000, 1150] {
+                    let (x, y) = (letter(preq, pmet, a), letter(creq, cmet, b));
+                    println!("{pk} {a}: {x}; {ck} {b}: {y}");
+                    assert!(
+                        !(x == 'T' && y == 'T') && !(x == 'S' && y == 'S'),
+                        "{pk} {a}: {x}; {ck} {b}: {y}"
+                    );
                 }
             }
-            assert_eq!(toward, 1, "{name}");
         }
     }
 
@@ -18955,8 +19072,10 @@ mod apply_tests {
 
     /// A parried attacker is opened by its striking shape's weight in
     /// grams (× `guard.weight_pm`) through `parry::open_ms`: at the seeded
-    /// knobs the sword (1169 g) 1595 ms, the dagger 900 (the least), the
-    /// mace 1900 (the most), the spear in two hands 1460.
+    /// knobs (`guard.weight_pm` 930, `parry.open_pm` 1343, Task 7) the
+    /// sword (1169 g) 1460 ms in one hand and 1022 in two, as the owner
+    /// asked; the dagger 900 (the least), the mace 1855, the spear 1900 in
+    /// one hand (the most) and 1335 in two.
     #[test]
     fn a_parried_attackers_opening_follows_its_weapons_weight() {
         let db = arena();
@@ -18973,12 +19092,14 @@ mod apply_tests {
             })
             .unwrap()
         };
-        assert_eq!(opening("broadsword", 1), 1169 * 1365 / 1000);
-        assert_eq!(opening("broadsword", 1), 1595);
+        assert_eq!(opening("broadsword", 1), 1169 * 930 * 1343 / 1_000_000);
+        assert_eq!(opening("broadsword", 1), 1460);
+        assert_eq!(opening("broadsword", 2), 1022);
         assert_eq!(opening("dagger", 1), 900);
-        assert_eq!(opening("mace", 1), 1900);
-        assert_eq!(opening("spear", 2), 1528 * 1365 * 700 / 1_000_000);
-        assert_eq!(opening("spear", 2), 1460);
+        assert_eq!(opening("mace", 1), 1855);
+        assert_eq!(opening("spear-1h", 1), 1900);
+        assert_eq!(opening("spear", 2), 1528 * 930 * 1343 * 700 / 1_000_000_000);
+        assert_eq!(opening("spear", 2), 1335);
         assert!(opening("spear-1h", 1) > opening("spear", 2));
     }
 
@@ -19302,8 +19423,8 @@ mod apply_tests {
                     let va: f64 = (0..3).map(|i| m.dir[i] as f64 / 1000.0 * m.speed_mm_s as f64 * nn[i]).sum();
                     print!(" | normal(struck->att) {:?} gap {:.1} struck-along-n {:.0} att-along-n {:.0}", nn.map(|c| (c * 1000.0).round()), gap, vs, va);
                     println!(
-                        " | V {} pt {:?} |v| {:.0} cos(v,dir) {:.3} toward {} own-if-swinging {}",
-                        sa, p, vl, dot / vl.max(1.0), clash::toward(p, m.dir), own
+                        " | V {} pt {:?} |v| {:.0} cos(v,dir) {:.3} swings {} own-if-swinging {}",
+                        sa, p, vl, dot / vl.max(1.0), clash::swings_against(p, m.dir), own
                     );
                 } else {
                     println!(" | tail {:?}", tail.map(|t| &t.1));
@@ -19900,6 +20021,524 @@ mod apply_tests {
                 "roll {roll}: still up"
             );
         }
+    }
+
+    // --- the spec's examples by weight (stage 3D-2, Task 7, spec section
+    // 6): recorded client-shaped lines at the default knobs, rolls 850,
+    // 1000 and 1150 ---
+
+    /// The entry `key` of `weight-lines.json`: its line and its `met`.
+    fn weight_line(key: &str) -> (Request, String) {
+        let (_, line, met) = weight_entries()
+            .into_iter()
+            .find(|(k, _, _)| k == key)
+            .unwrap_or_else(|| panic!("{key}"));
+        (parsed(&line), met)
+    }
+
+    /// The weight line `key` at `roll`, at a fresh arena with the holds its
+    /// entry names: the reply and the arena after.
+    fn weight_reply(key: &str, roll: i32) -> (Struck, Db<Arena>) {
+        let (req, met) = weight_line(key);
+        assert_eq!(req.speed_mm_s, 0, "{key}: recorded standing still");
+        let db = weight_arena(&req, &met);
+        let s = apply(&db, &req, T0, roll).unwrap_or_else(|e| panic!("{key}: {e}"));
+        (s, db)
+    }
+
+    /// A charged spear thrust into a mace's heavy swing, uncharged or half
+    /// charged, is not stopped (`T` or `B`) and the mace's swing gets its
+    /// `clashes` row; from the mace's own line for the same meeting, the
+    /// mace does not go through.
+    #[test]
+    fn weight_example_a_charged_spear_thrust_is_not_stopped_by_a_mace_heavy() {
+        for charge in ["0", "510"] {
+            for roll in ROLLS {
+                let key = format!("spear-charged-into-mace-heavy-{charge}");
+                let (s, db) = weight_reply(&key, roll);
+                let c = s.clash.expect("met the mace");
+                assert_ne!(c.outcome, clash::Outcome::Stopped, "{key} {roll}: {c:?}");
+                assert!(
+                    clash_row(&db, CLONE).is_some(),
+                    "{key} {roll}: the mace's row"
+                );
+                let key = format!("clone|{key}");
+                let (s, _) = weight_reply(&key, roll);
+                let c = s.clash.expect("met the spear");
+                assert!(
+                    !matches!(c.outcome, clash::Outcome::Through { .. }),
+                    "{key} {roll}: {c:?}"
+                );
+            }
+        }
+    }
+
+    /// A dagger stab into the same mace swing is stopped, light or heavy,
+    /// against the uncharged and the half-charged mace.
+    #[test]
+    fn weight_example_a_dagger_stab_is_stopped_by_a_mace_heavy() {
+        for attack in ["light", "heavy"] {
+            for charge in ["0", "510"] {
+                let key = format!("dagger-{attack}-into-mace-heavy-{charge}");
+                for roll in ROLLS {
+                    let c = weight_reply(&key, roll).0.clash.expect("met the mace");
+                    assert_eq!(c.outcome, clash::Outcome::Stopped, "{key} {roll}: {c:?}");
+                }
+            }
+        }
+    }
+
+    /// A sword cut is not stopped by a dagger or a spear only being drawn
+    /// back (its windup): it goes through keeping what it keeps through
+    /// that weapon carried, within 20 per mille.
+    #[test]
+    fn weight_example_a_sword_cut_is_not_stopped_by_a_weapon_being_drawn_back() {
+        for key in [
+            "sword-light-into-dagger-windup",
+            "sword-light-into-spear-windup",
+        ] {
+            for roll in ROLLS {
+                let c = weight_reply(key, roll).0.clash.expect("met the weapon");
+                let clash::Outcome::Through { left_pm } = c.outcome else {
+                    panic!("{key} {roll}: {c:?}")
+                };
+                let (mut req, met) = weight_line(key);
+                req.weapons = vec![(CLONE, WeaponState::Carried)];
+                let db = weight_arena(&req, &met);
+                let carried = apply(&db, &req, T0, roll).unwrap().clash.expect("met");
+                let clash::Outcome::Through { left_pm: kept } = carried.outcome else {
+                    panic!("{key} {roll} carried: {carried:?}")
+                };
+                assert!(
+                    (left_pm - kept).abs() <= 20,
+                    "{key} {roll}: {left_pm} vs {kept}"
+                );
+            }
+        }
+    }
+
+    /// Two equal sword cuts that meet both stop, from either line. Set
+    /// aside by ruling M6: as recorded the meeting is not equal (the
+    /// player's blade is met near its tip, 786 / 841 per mille along, the
+    /// clone's near its base, 260 / 310), so leverage decides it: the
+    /// clone's sword wins on both lines. Kept so the owner's table shows
+    /// it.
+    #[test]
+    #[ignore = "3D-2 ruling M6: not equal as recorded; in the owner's table"]
+    fn weight_example_two_equal_sword_cuts_both_stop() {
+        for key in [
+            "sword-light-into-sword-light",
+            "clone|sword-light-into-sword-light",
+        ] {
+            for roll in ROLLS {
+                let c = weight_reply(key, roll).0.clash.expect("met the sword");
+                assert_eq!(c.outcome, clash::Outcome::Both, "{key} {roll}: {c:?}");
+            }
+        }
+    }
+
+    /// A sword cut through a carried sword loses little: it goes through
+    /// keeping at least 700 per mille (3B-1's recorded scene and this
+    /// build's).
+    #[test]
+    fn weight_example_a_sword_cut_through_a_carried_sword_loses_little() {
+        for roll in ROLLS {
+            let req = clash_line("sword-light-into-carried-sword");
+            let db = clash_arena(&req, "broadsword", 1);
+            let old = apply(&db, &req, T0, roll).unwrap().clash.expect("met");
+            let new = weight_reply("sword-light-through-carried-sword", roll)
+                .0
+                .clash
+                .expect("met");
+            for c in [old, new] {
+                let clash::Outcome::Through { left_pm } = c.outcome else {
+                    panic!("{roll}: {c:?}")
+                };
+                assert!(left_pm >= 700, "{roll}: {c:?}");
+            }
+        }
+    }
+
+    /// 3B-2: the mace's heavy, uncharged, on the middle one-handed sword
+    /// guard is stopped or both stop, pushes the blocker 100 to 250 mm and
+    /// does not open it; half charged every 2.5 s it knocks the guard open
+    /// on the third to fifth blow.
+    #[test]
+    fn weight_example_a_mace_on_a_sword_guard_pushes_back_and_opens_it() {
+        for roll in ROLLS {
+            let (s, _, _) = guard_blow("sword|middle|mace-heavy|0|chest", true, roll);
+            let c = s.clash.expect("met the guard");
+            assert!(is_stop_or_both(c.outcome), "roll {roll}: {c:?}");
+            let g = c.guard.expect("a guard");
+            assert!((100..=250).contains(&g.push_mm), "roll {roll}: {g:?}");
+            assert_eq!(g.open_ms, 0, "roll {roll}: one blow does not open it");
+        }
+        for roll in ROLLS {
+            let key = "sword|middle|mace-heavy|510|chest";
+            let (req, _) = guard_line(key);
+            let db = guard_arena("sword", &req, true);
+            let blows = guard_repeat(&db, key, 2500, 5, roll);
+            let opened = blows
+                .iter()
+                .position(|s| s.clash.and_then(|c| c.guard).is_some_and(|g| g.open_ms > 0))
+                .map(|i| i + 1);
+            assert!(
+                matches!(opened, Some(3..=5)),
+                "roll {roll}: opened on {opened:?}"
+            );
+        }
+    }
+
+    /// 3B-2: a dagger guard stops almost nothing: at most a third of the
+    /// recorded blows meet it at any level, and an uncharged heavy that
+    /// meets it beyond its middle goes through.
+    #[test]
+    fn weight_example_a_dagger_guard_stops_almost_nothing() {
+        let keys = guard_keys();
+        let mut beyond = 0;
+        for level in ["high", "middle", "low"] {
+            let of: Vec<&String> = keys
+                .iter()
+                .filter(|k| k.starts_with(&format!("dagger|{level}|")))
+                .collect();
+            let mut met = 0;
+            for key in &of {
+                for roll in ROLLS {
+                    let (s, along, _) = guard_blow(key, true, roll);
+                    let Some(c) = s.clash else { continue };
+                    met += 1;
+                    if key.contains("-heavy|0|") && along.is_some_and(|a| a > 500) {
+                        beyond += 1;
+                        assert!(
+                            matches!(c.outcome, clash::Outcome::Through { .. }),
+                            "{key} roll {roll}: {c:?}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                met * 3 <= of.len() * ROLLS.len(),
+                "dagger {level}: {met} of {}",
+                of.len() * 3
+            );
+        }
+        assert!(beyond > 0, "a heavy met the dagger beyond its middle");
+    }
+
+    /// 3B-2: a spear held across stops a lot: the sword's uncharged heavy at
+    /// the chest meets the middle two-handed spear guard along its first
+    /// two thirds and is stopped or both stop.
+    #[test]
+    fn weight_example_a_spear_across_stops_a_lot() {
+        for roll in ROLLS {
+            let (s, along, _) = guard_blow("spear|middle|sword-heavy|0|chest", true, roll);
+            let c = s.clash.expect("met the spear");
+            assert!(is_stop_or_both(c.outcome), "roll {roll}: {c:?}");
+            assert!(along.is_some_and(|a| a <= 667), "roll {roll}: {along:?}");
+        }
+    }
+
+    /// 3B-2: gloves stop light blows: the mace's light that meets a glove is
+    /// stopped or both stop (the one such recorded light, at three rolls);
+    /// a sword heavy that meets a glove goes through.
+    #[test]
+    fn weight_example_gloves_stop_light_blows() {
+        let (mut lights, mut heavies) = (0, 0);
+        for key in guard_keys().iter().filter(|k| k.starts_with("gloves|")) {
+            for roll in ROLLS {
+                let (s, _, _) = guard_blow(key, true, roll);
+                let Some(c) = s.clash else { continue };
+                if key.contains("-light|0|") {
+                    lights += 1;
+                    assert!(
+                        key.contains("mace-light"),
+                        "{key}: a sword light met a glove"
+                    );
+                    assert!(is_stop_or_both(c.outcome), "{key} roll {roll}: {c:?}");
+                }
+                if key.contains("sword-heavy|") {
+                    heavies += 1;
+                    assert!(
+                        matches!(c.outcome, clash::Outcome::Through { .. }),
+                        "{key} roll {roll}: {c:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(lights, 3, "the mace light at three rolls");
+        assert!(heavies > 0, "a sword heavy met a glove");
+    }
+
+    /// 3B-2: a blow at the legs under a high guard lands (as
+    /// `a_blow_at_the_legs_under_a_high_guard_lands`: every legs line
+    /// against a high guard but the two-handed spear's carves what it
+    /// carves with the guard down, and meets no guard).
+    #[test]
+    fn weight_example_a_blow_under_a_high_guard_lands() {
+        let mut lines = 0;
+        for key in guard_keys()
+            .iter()
+            .filter(|k| k.contains("|high|") && k.ends_with("|legs") && !k.starts_with("spear|"))
+        {
+            for roll in ROLLS {
+                let (s, _, _) = guard_blow(key, true, roll);
+                let (u, _, _) = guard_blow(key, false, roll);
+                assert_eq!(s.clash.and_then(|c| c.guard), None, "{key} roll {roll}");
+                assert_eq!(
+                    (s.removed, s.crushed),
+                    (u.removed, u.crushed),
+                    "{key} roll {roll}"
+                );
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 5 * 8 * 3);
+    }
+
+    /// 3B-2: lights alone never open a guard: the clone's sword light once a
+    /// second on the middle sword guard for 30 s is stopped every time and
+    /// the guard stays up.
+    #[test]
+    fn weight_example_lights_alone_never_open_a_guard() {
+        let key = "sword|middle|sword-light|0|chest";
+        for roll in ROLLS {
+            let (req, _) = guard_line(key);
+            let db = guard_arena("sword", &req, true);
+            for s in guard_repeat(&db, key, 1000, 30, roll) {
+                let c = s.clash.expect("met the guard");
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "roll {roll}: {c:?}");
+                assert_eq!(c.guard.unwrap().open_ms, 0, "roll {roll}");
+            }
+            assert!(
+                guard_row(&db, PLAYER).unwrap().since_ms != 0,
+                "roll {roll}: still up"
+            );
+        }
+    }
+
+    /// The knobs `WEIGHT_SET` names (`key=value,...`), set on `db` (none
+    /// when it is unset: the defaults).
+    fn weight_set(db: &Db<Arena>) {
+        let set = std::env::var("WEIGHT_SET").unwrap_or_default();
+        for kv in set.split(',').filter(|kv| !kv.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap();
+            tuning::set(db, k, v.parse().unwrap()).unwrap();
+        }
+    }
+
+    /// What each side brings where `req` first meets a held weapon at
+    /// `roll`, as `apply` works it out, on `db` as it stands: the meeting,
+    /// the blow, what the struck weapon brings, and whether it swings.
+    fn clash_sides(
+        db: &Db<Arena>,
+        req: &Request,
+        roll: i32,
+    ) -> Option<(clash::Meeting, i64, i64, bool)> {
+        db.write(|tx| {
+            let r = tx.read();
+            let (weapon, grip) = {
+                let w = r.weapons.get(&req.weapon)?.unwrap();
+                match held_item(&r, req.attacker, &req.weapon)? {
+                    Some(item) if !crate::rack::is_worn(&w) => {
+                        let grip = bodies::grip_of(tx, req.attacker, item)?;
+                        let default = bodies::default_grip(Some(&w));
+                        let shape = crate::arms::grip_shape(&req.weapon, grip, default);
+                        (r.weapons.get(&shape)?.unwrap_or(w), grip)
+                    }
+                    _ => (w, 1),
+                }
+            };
+            let attack = r
+                .attacks
+                .get(&(req.weapon.clone(), req.attack.clone()))?
+                .unwrap();
+            let posed: Vec<(BodyId, Pose)> = req
+                .targets
+                .iter()
+                .filter_map(|t| match &t.at {
+                    Placement::Posed(p) => Some((t.body, p.clamped())),
+                    Placement::Rigid(_) => None,
+                })
+                .collect();
+            let knobs = knobs_in(&r)?;
+            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon)?
+            else {
+                return Ok(None);
+            };
+            let held = wield::held_by(tx, body)?;
+            let striker = Striker {
+                weapon: &weapon,
+                attack: &attack,
+                arms: grip,
+                roll_pm: roll,
+                force_pm: knobs.force_pm,
+            };
+            let d = defence(
+                &r,
+                req,
+                body,
+                &holding,
+                &held,
+                &solid,
+                &m,
+                &striker,
+                T0,
+                &clash::Knobs::read(&r)?,
+                &guard::Knobs::read(&r)?,
+                &parry::Knobs::read(&r)?,
+                &Winds::full(),
+                &WindKnobs::read(&r)?,
+            )?;
+            Ok(Some((m, d.blow, d.brought, d.swing.is_some())))
+        })
+        .unwrap()
+    }
+
+    /// One cell of the example table: the two figures, the outcome, the
+    /// share kept, and the guard's push and opening when it met one.
+    fn example_cell(sides: Option<(clash::Meeting, i64, i64, bool)>, s: &Struck) -> String {
+        let figures = sides.map_or("met nothing".to_string(), |(m, b, d, _)| {
+            format!("{b} v {d} @{} x{}", m.along_pm, m.across_pm)
+        });
+        let c = s.clash.map_or("-".to_string(), |c| {
+            let g = c.guard.map_or(String::new(), |g| {
+                format!(" push {} open {}", g.push_mm, g.open_ms)
+            });
+            format!("{} kept {}{g}", c.outcome.letter(), c.left_pm)
+        });
+        format!("{figures} {c}")
+    }
+
+    /// A calibration aid, not a check (stage 3D-2, Task 7): every example of
+    /// the spec's section 6 at rolls 850, 1000 and 1150, at the default
+    /// knobs or those `WEIGHT_SET` names (`key=value,...`): per line and
+    /// roll the blow and what the struck weapon brings (and where along it),
+    /// the outcome and the share kept, a guard's push and opening, on which
+    /// blow a repeated guard example opens, and the parried openings
+    /// (`cargo test -p duel measure_weight_examples -- --ignored
+    /// --nocapture`).
+    #[test]
+    #[ignore]
+    fn measure_weight_examples() {
+        println!(
+            "WEIGHT_SET={}",
+            std::env::var("WEIGHT_SET").unwrap_or_default()
+        );
+        for (key, line, met) in weight_entries() {
+            let req = parsed(&line);
+            let cells: Vec<String> = ROLLS
+                .iter()
+                .map(|&roll| {
+                    let db = weight_arena(&req, &met);
+                    weight_set(&db);
+                    let sides = clash_sides(&db, &req, roll);
+                    example_cell(sides, &apply(&db, &req, T0, roll).unwrap())
+                })
+                .collect();
+            println!("weight|{key}\t{}", cells.join("\t"));
+        }
+        {
+            let req = clash_line("sword-light-into-carried-sword");
+            let cells: Vec<String> = ROLLS
+                .iter()
+                .map(|&roll| {
+                    let db = clash_arena(&req, "broadsword", 1);
+                    weight_set(&db);
+                    let sides = clash_sides(&db, &req, roll);
+                    example_cell(sides, &apply(&db, &req, T0, roll).unwrap())
+                })
+                .collect();
+            println!("clash|sword-light-into-carried-sword\t{}", cells.join("\t"));
+        }
+        // the guard lines the 3B-2 examples judge: the mace on the sword
+        // guard, the spear across, every dagger and glove line that meets
+        let keys = guard_keys();
+        let judged = keys.iter().filter(|k| {
+            k.starts_with("sword|middle|mace-heavy|")
+                || k.starts_with("sword|middle|sword-")
+                || k.as_str() == "spear|middle|sword-heavy|0|chest"
+                || k.starts_with("dagger|")
+                || k.starts_with("gloves|")
+        });
+        for key in judged {
+            let (req, _) = guard_line(key);
+            let guard = key.split('|').next().unwrap();
+            let cells: Vec<String> = ROLLS
+                .iter()
+                .map(|&roll| {
+                    let db = guard_arena(guard, &req, true);
+                    weight_set(&db);
+                    let sides = clash_sides(&db, &req, roll);
+                    example_cell(sides, &apply(&db, &req, T0, roll).unwrap())
+                })
+                .collect();
+            if cells.iter().all(|c| c.starts_with("met nothing")) {
+                continue;
+            }
+            println!("guard|{key}\t{}", cells.join("\t"));
+        }
+        for (key, every, blows) in [
+            ("sword|middle|mace-heavy|510|chest", 2500, 8),
+            ("sword|middle|mace-heavy|0|chest", 2500, 8),
+            ("sword|middle|sword-light|0|chest", 1000, 30),
+        ] {
+            let cells: Vec<String> = ROLLS
+                .iter()
+                .map(|&roll| {
+                    let (req, _) = guard_line(key);
+                    let db = guard_arena("sword", &req, true);
+                    weight_set(&db);
+                    let out = guard_repeat(&db, key, every, blows, roll);
+                    let opened = out
+                        .iter()
+                        .position(|s| s.clash.and_then(|c| c.guard).is_some_and(|g| g.open_ms > 0))
+                        .map(|i| i + 1);
+                    let letters: String = out
+                        .iter()
+                        .map(|s| s.clash.map_or('-', |c| c.outcome.letter()))
+                        .collect();
+                    let pushes: Vec<i32> = out
+                        .iter()
+                        .filter_map(|s| s.clash.and_then(|c| c.guard).map(|g| g.push_mm))
+                        .collect();
+                    format!(
+                        "opens on {opened:?} {letters} push {}..{}",
+                        pushes.iter().min().unwrap_or(&0),
+                        pushes.iter().max().unwrap_or(&0)
+                    )
+                })
+                .collect();
+            println!("repeat|{key} every {every}\t{}", cells.join("\t"));
+        }
+        let db = arena();
+        weight_set(&db);
+        let opening = |shape: &str, grip: u8| {
+            db.read(|r| -> fold3::Result<i64> {
+                let w = r.weapons.get(&shape.to_string())?.unwrap();
+                parried_opening(
+                    r,
+                    &w,
+                    grip,
+                    &guard::Knobs::read(r)?,
+                    &parry::Knobs::read(r)?,
+                )
+            })
+            .unwrap()
+        };
+        println!(
+            "parry| sword {} / {} (2h), dagger {}, mace {} / {} (2h), morning star {} / {} (2h), spear {} (1h) / {} (2h), gloves {}, fist {}",
+            opening("broadsword", 1),
+            opening("broadsword", 2),
+            opening("dagger", 1),
+            opening("mace", 1),
+            opening("mace", 2),
+            opening("morning-star", 1),
+            opening("morning-star", 2),
+            opening("spear-1h", 1),
+            opening("spear", 2),
+            opening("gloves", 1),
+            opening("fist", 1),
+        );
     }
 
     // --- the parry against the owner's words (stage 3B-3, Task 4) ---

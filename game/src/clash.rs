@@ -96,8 +96,8 @@ pub enum WeaponState {
 }
 
 /// What the struck weapon is doing at the meeting (stage 3D-2, call 6):
-/// carried (or swinging but not travelling toward the blow: what a carried
-/// one brings); `Swinging`, travelling toward the blow, bringing `own`
+/// carried (or swinging but not swinging against the blow, [`swings_against`]:
+/// what a carried one brings); `Swinging`, against the blow, bringing `own`
 /// (thousandths of momentum, [`swung_by`] from its own travel, used as
 /// given: no hands, no lever); `Guarding`, held in a guard that counts,
 /// bringing `own` (thousandths of momentum, before hands and leverage:
@@ -425,7 +425,7 @@ pub fn meeting(
 /// its weight); guarding, the guard's own share as given; for both, two
 /// hands (or more) multiply that by `two_hands_pm`, then it falls linearly
 /// from all of it at the weapon's base to `tip_pm` of it at its tip, by
-/// `along_pm`. Swinging toward the blow, its own as given: the weight
+/// `along_pm`. Swinging against the blow, its own as given: the weight
 /// behind its point already falls toward its tip, and neither hands nor
 /// the lever multiply it, so a meeting brings the same whichever line
 /// arrives first.
@@ -534,13 +534,32 @@ pub fn swung(behind_g: i64, speed_mm_s: i64, max_speed: i64, drive_pm: i64) -> i
     v.min(i128::from(i64::MAX)) as i64
 }
 
-/// Whether a point moving at `point_mm_s` travels toward a blow whose
-/// travel is `dir` ([`Meeting::dir`]): against it, a negative dot product.
-pub fn toward(point_mm_s: [i64; 3], dir: [i32; 3]) -> bool {
-    let dot: i128 = (0..3)
-        .map(|i| i128::from(point_mm_s[i]) * i128::from(dir[i]))
-        .sum();
-    dot < 0
+/// How nearly a struck point must travel with a blow to count as moving
+/// with it (ruling M5), thousandths of the cosine of the angle between the
+/// two travels: above this it is not swinging against the blow. A
+/// constant, not a tuning value.
+pub const WITH_COS_PM: i64 = 500;
+
+/// Whether a struck point moving at `point_mm_s` swings against a blow
+/// whose travel is `dir` ([`Meeting::dir`]; ruling M5): it moves, and it
+/// does not clearly move with the blow, that is the cosine of the angle
+/// between the two travels is not above [`WITH_COS_PM`]. A point that does
+/// not move never swings; a blow that did not move (`dir` zero) is met by
+/// any moving point. Integers: dot > 0 and dot² × 1000² > cos² × |p|² ×
+/// |dir|², in i128 (the largest a line carries, |p|² about 1.4 × 10¹⁹ per
+/// axis, times |dir|² about 3 × 10⁶, is far inside it).
+pub fn swings_against(point_mm_s: [i64; 3], dir: [i32; 3]) -> bool {
+    let p = point_mm_s.map(i128::from);
+    let d = dir.map(i128::from);
+    let pp: i128 = (0..3).map(|i| p[i] * p[i]).sum();
+    if pp == 0 {
+        return false;
+    }
+    let dot: i128 = (0..3).map(|i| p[i] * d[i]).sum();
+    let dd: i128 = (0..3).map(|i| d[i] * d[i]).sum();
+    let with = dot > 0
+        && dot * dot * 1_000_000 > i128::from(WITH_COS_PM) * i128::from(WITH_COS_PM) * pp * dd;
+    !with
 }
 
 /// The velocity of the point `along_pm` (0 the base, 1000 the tip;
@@ -619,7 +638,8 @@ pub fn blow(
     v.clamp(0, i128::from(i64::MAX)) as i64
 }
 
-/// What a struck weapon `w` swinging toward a blow brings (call 6),
+/// What a struck weapon `w` swinging against a blow brings (call 6,
+/// ruling M5: [`swings_against`]),
 /// thousandths of momentum, before its wind: [`swung_by`] at the meeting's
 /// place along it (`along_pm`), at the speed of that point of it
 /// (`point_mm_s`, [`point_velocity`]), in line when that travel runs within
@@ -783,7 +803,7 @@ mod tests {
         );
     }
 
-    /// A struck weapon swinging toward the blow brings its own as given:
+    /// A struck weapon swinging against the blow brings its own as given:
     /// no hands, no lever, nothing of the carried share.
     #[test]
     fn a_swinging_weapon_brings_its_own_as_given() {
@@ -1366,21 +1386,36 @@ mod tests {
         assert_eq!(swung(1000, 60_000, -1, 1000), 0);
     }
 
-    /// A point travels toward a blow when its velocity runs against the
-    /// attacker's travel (a negative dot product); the point's velocity is
-    /// the base's and the tip's mixed by where it is.
+    /// Ruling M5: a struck point that moves counts as swinging against the
+    /// blow unless it clearly moves with it, its travel within
+    /// [`WITH_COS_PM`] (cos above 0.5) of the attacker's; a point that does
+    /// not move never does; the point's velocity is the base's and the
+    /// tip's mixed by where it is.
     #[test]
-    fn toward_is_against_the_attackers_travel() {
+    fn a_struck_point_swings_unless_it_clearly_moves_with_the_blow() {
         let dir = [0, 0, -1000];
-        assert!(toward([0, 0, 5000], dir));
-        assert!(!toward([0, 0, -5000], dir));
-        assert!(!toward([5000, 0, 0], dir));
-        assert!(!toward([0, 0, 0], dir));
-        assert!(!toward([0, 0, 5000], [0, 0, 0]));
-        assert!(toward([3000, 0, 1], [-707, 0, 707]));
+        // against it, square to it, and crossing at cos 0.2: swinging
+        assert!(swings_against([0, 0, 5000], dir));
+        assert!(swings_against([5000, 0, 0], dir));
+        assert!(swings_against([4899, 0, -1000], dir));
+        // cos 0.49 swings, cos 0.51 is with the blow
+        assert!(swings_against([8717, 0, -4900], dir));
+        assert!(!swings_against([8603, 0, -5100], dir));
+        // with it at cos 0.8 and straight with it: not swinging
+        assert!(!swings_against([600, 0, -800], dir));
+        assert!(!swings_against([0, 0, -5000], dir));
+        // no travel: not swinging; an attacker that did not move: swinging
+        assert!(!swings_against([0, 0, 0], dir));
+        assert!(swings_against([0, 0, 5000], [0, 0, 0]));
+        assert!(swings_against([3000, 0, 1], [-707, 0, 707]));
         // the largest velocities a line can carry do not overflow
         let most = i64::from(i32::MAX);
-        assert!(toward([most, most, most], [-1000, -1000, -1000]));
+        assert!(swings_against([most, most, most], [-1000, -1000, -1000]));
+        assert!(!swings_against([most, most, most], [1000, 1000, 1000]));
+        assert!(!swings_against(
+            [-most, -most, -most],
+            [-1000, -1000, -1000]
+        ));
         // the point's velocity
         let (base, tip) = ([-3650, -420, 1210], [-9810, -2140, 3320]);
         assert_eq!(point_velocity(base, tip, 0), [-3650, -420, 1210]);

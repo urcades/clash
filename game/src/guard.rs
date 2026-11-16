@@ -339,15 +339,17 @@ mod tests {
     const T0: u64 = 1_000_000;
 
     /// The knobs as seeded (calibrated in stage 3B-2 Task 6 against the
-    /// owner's examples, `strike.rs` `owner_example_*`).
+    /// owner's examples, `strike.rs` `owner_example_*`; `weight_pm`,
+    /// `glance_pm` and `push_mm` in stage 3D-2 Task 7 against the spec's,
+    /// `strike.rs` `weight_example_*`).
     const SEEDED: Knobs = Knobs {
         raise_ms: 120_000,
-        weight_pm: 1000,
-        glance_pm: 500,
+        weight_pm: 930,
+        glance_pm: 650,
         hold_pm: 1200,
         drain_per_s: 100_000,
         open_ms: 1_050_000,
-        push_mm: 170,
+        push_mm: 275,
     };
 
     /// Round knobs the arithmetic below is worked with (the plan's start

@@ -133,7 +133,7 @@ mod tests {
     const SEEDED: Knobs = Knobs {
         window_ms: 240_000,
         rest_ms: 300_000,
-        open_pm: 1365,
+        open_pm: 1343,
         open_two_hands_pm: 700,
         open_min_ms: 900_000,
         open_max_ms: 1_900_000,
@@ -288,7 +288,9 @@ mod tests {
     fn open_ms_is_held_between_the_knobs() {
         assert_eq!(open_ms(0, 1, &SEEDED), 900);
         assert_eq!(open_ms(10_000_000, 1, &SEEDED), 1900);
-        assert_eq!(open_ms(1_070_000, 2, &SEEDED), 1022);
+        // the sword's guard weight, 1169 g × guard.weight_pm 930, in two
+        // hands (stage 3D-2, Task 7)
+        assert_eq!(open_ms(1_087_170, 2, &SEEDED), 1022);
         // a minimum above the maximum gives the maximum
         let odd = Knobs {
             open_min_ms: 2_000_000,
