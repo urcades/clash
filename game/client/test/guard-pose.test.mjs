@@ -465,9 +465,11 @@ test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
       if (weight === 1 && state === standing) assert.ok(f.gap >= 0.03, `${key}: a corner ${f.gap.toFixed(3)} m from the bearer`);
     }
   // (the code pass on Task 8: the figure each holds, not only > 0) the
-  // round shield 0.041 m, held to the brief's 0.03; the kite, which has one
-  // raised position, 0.009 m from the forward thigh in mid-stride (its
-  // point at 0.575 m: no lift of it clears more, see task-9-report.md)
+  // round shield 11 mm (its least, the left hand mid-stride), held to at
+  // least 10 mm, under the brief's 0.03 m; the kite, which has one raised
+  // position, 8 mm from the forward thigh in mid-stride, held to at least
+  // 8 mm (its point at 0.575 m: no lift of it clears more, see
+  // task-9-report.md)
   console.log(`# walking, the nearest plate corner: round ${(1000 * least["round-shield"]).toFixed(0)} mm, kite ${(1000 * least["kite-shield"]).toFixed(0)} mm from the bearer`);
   assert.ok(least["round-shield"] >= 0.01, `walking, the round shield ${least["round-shield"].toFixed(3)} m from the bearer`);
   assert.ok(least["kite-shield"] >= 0.008, `walking, the kite ${least["kite-shield"].toFixed(3)} m from the bearer`);
