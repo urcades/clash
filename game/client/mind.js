@@ -4,8 +4,15 @@
 //
 //   Mind.create() → m { nextAt: 0, order: null, tookAt, resting: false }
 //   Mind.decide(m, view, knobs, now, rng) → { goal [x, z] | null, face yaw |
-//     null, attack { kind "light"|"heavy", holdMs, height } | null, take
-//     itemId | null, crouch boolean, resting boolean }
+//     null, attack { kind "light"|"heavy", holdMs, height, hand } | null,
+//     take itemId | null (with `takeHand` when set), crouch boolean,
+//     resting boolean }
+//
+// Two hands (stage 3D-1): `self.armed` is "holds a weapon in either hand"
+// and `self.hand` its weapon hand (Bout.view's); an attack is that hand's
+// (`attack.hand`), and a take names the empty hand it goes to
+// (`takeHand`: the right if it grasps, else the left), as the server's
+// named-hand take has it.
 //   Mind.swung(m, recoveredAt, knobs, rng): a swing is over at `recoveredAt`
 //     (ms); the next waits a pause drawn from the knobs.
 //   Mind.rested(now, knobs, rng): a new mind that first waits such a pause.
@@ -116,13 +123,16 @@ window.Mind = (() => {
       if (best) {
         m.tookAt = now;
         out.take = best.id;
+        // (into an empty hand that grasps, the right first: unarmed, no
+        // hand holds a weapon, 3D-1 call 16)
+        out.takeHand = me.grasp.right ? "right" : "left";
         return out;
       }
     }
     if (me.swinging || now < m.nextAt || !within) return out;
     if (Math.abs(wrap(face - me.yaw)) > FACING) return out;
     const pick = choose(knobs, rng);
-    out.attack = { kind: pick.kind, holdMs: pick.holdMs, height: aimAt(you) - me.pos[1] };
+    out.attack = { kind: pick.kind, holdMs: pick.holdMs, height: aimAt(you) - me.pos[1], hand: me.hand === "left" ? "left" : "right" };
     return out;
   }
 

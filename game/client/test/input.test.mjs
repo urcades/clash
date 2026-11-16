@@ -747,3 +747,59 @@ test("everything_is_let_go_together", () => {
     assert.equal(Input.takeCancel(i), true, what);
   }
 });
+
+// --- carried from Task 4's review, and N (3D-1 Task 7) ---
+
+test("a_heavy_press_stays_heavy_when_x_is_let_go_mid_charge", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.keyDown(i, "KeyX", 0, false);
+  Input.mouseDown(i, 2);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "heavy" });
+  Input.keyUp(i, "KeyX", 100); // let go while the button still charges
+  assert.equal(Input.attackHeld(i, "right"), true, "still held: still charging");
+  assert.equal(Input.takeAttack(i), null, "no new press, nothing turns light");
+  Input.mouseUp(i, 2);
+  assert.equal(Input.attackHeld(i, "right"), false);
+});
+
+test("both_buttons_held_are_each_held_for_their_own_hand", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 0);
+  Input.mouseDown(i, 2);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "light" }, "the last press is the one asked");
+  assert.equal(Input.attackHeld(i, "left"), true);
+  assert.equal(Input.attackHeld(i, "right"), true);
+  Input.mouseUp(i, 0);
+  assert.equal(Input.attackHeld(i, "left"), false);
+  assert.equal(Input.attackHeld(i, "right"), true, "the right still held");
+  // a key and a button of the two hands, too
+  Input.keyDown(i, "KeyZ", 10, false);
+  assert.equal(Input.attackHeld(i, "left"), true);
+  Input.mouseUp(i, 2);
+  assert.equal(Input.attackHeld(i, "right"), false);
+  assert.equal(Input.attackHeld(i, "left"), true, "the left's Z still held");
+});
+
+test("letting_go_of_e_forgets_a_take_not_taken", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.keyDown(i, "KeyE", 0, false);
+  Input.mouseDown(i, 0);
+  Input.keyUp(i, "KeyE", 10);
+  assert.equal(Input.takeHand(i), null, "a click during E never read cannot fire later");
+});
+
+test("n_asks_for_the_clones_next_loadout_once", () => {
+  const i = Input.create();
+  assert.equal(Input.takeLoadout(i), false);
+  Input.keyDown(i, "KeyN", 0, false);
+  assert.equal(Input.takeLoadout(i), true);
+  assert.equal(Input.takeLoadout(i), false, "once");
+  Input.keyDown(i, "KeyN", 10, false, true);
+  assert.equal(Input.takeLoadout(i), false, "not with a modifier");
+  i.panel = true;
+  Input.keyDown(i, "KeyN", 20, false);
+  assert.equal(Input.takeLoadout(i), false, "not with the panel open");
+});

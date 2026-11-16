@@ -1894,3 +1894,61 @@ test("the_struck_bodys_swinging_hand_is_named_only_for_a_pair", () => {
   const one = Bout.strikeLine(fp, { ...env, foe: { body: clone.body, solids: [solid], state: { attack: "heavy", chargePm: 250 } } }, now, weapon, 0, true);
   assert.ok(one.line.endsWith(` w 1 ${CLONE} S heavy 250`), one.line.slice(-30));
 });
+
+// --- two hands in play (3D-1 Task 7) ---
+
+test("a_blade_that_meets_only_the_off_hand_item_sends_a_strike", () => {
+  // the clone holds its sword in the right and a dagger in the left; the
+  // player's light 4 m away meets only the dagger (the left: solid 0) on
+  // its path: the clone is named, and the met solid is the left hand's
+  const clone = cloneScene(), { f, env, now, weapon } = player({ ...CASES[0], dist: 4 }, 0, clone);
+  const holds = holdsBy(CLONE, [["right", 2, "broadsword"], ["left", 6, "dagger"]]);
+  assert.deepEqual(Bout.wielded(REAL, holds, CLONE).map((w) => w.hand), ["left", "right"], "both items are solids");
+  const samples = Attack.path(rig, f.root, f.angles, weapon, f.swing, 0, PATH_SAMPLES);
+  const mid = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
+  const at = [0, 1, 2].map((k) => (mid(samples[5])[k] + mid(samples[6])[k]) / 2);
+  const along = unit3(cross3(sub3(samples[5].tip, samples[5].base), sub3(mid(samples[6]), mid(samples[5]))));
+  const dagger = { base: add3(at, along, -0.1), tip: add3(at, along, 0.18), zones: [{ from: 0, to: 1, half: 0.002 }], hands: 1 };
+  const sword = { base: add3(dagger.base, [0, 5, 0]), tip: add3(dagger.tip, [0, 5, 0]), zones: [{ from: 0, to: 1, half: 0.002 }], hands: 1 };
+  const solids = [dagger, sword];
+  const out = Bout.strikeLine(f, { ...env, holds: new Map(), foe: { body: clone.body, solids, state: "C" } }, now, weapon, 0, true);
+  assert.ok(out, "the strike is sent");
+  assert.deepEqual(out.targets.map((t) => t.body), [CLONE]);
+  // which item the sent path meets first: the left's dagger
+  const met = Bout.metSolid(out.samples, solids, weapon);
+  assert.equal(met, 0);
+  assert.equal(Bout.weaponHand(REAL, holds, CLONE, met), "left");
+  // the sword alone across the path: the right's
+  assert.equal(Bout.metSolid(out.samples, [sword, dagger], weapon), 1);
+  // nothing met: null
+  assert.equal(Bout.metSolid(out.samples, [sword], weapon), null);
+  assert.equal(Bout.metSolid(out.samples, [], weapon), null);
+});
+
+test("the_view_reads_reach_and_style_from_the_weapon_hand", () => {
+  // told what is held (`me.holds`, `me.arms`), the view reads the weapon
+  // hand's item: the right when it holds a weapon, else the left
+  const f = Bout.fighter(CLONE, PLAYER), you = { pos: [0, 0, 2], posture: 0, caps: null, radius: Move.BODY_RADIUS, chest: 1.3, top: 1.8 };
+  const me = (holds) => ({ pos: [0, 0, 4], yaw: 0, posture: 0, caps: null, holds, arms: REAL, radius: Move.BODY_RADIUS });
+  const daggerReach = Bout.reach(REAL.weapons.dagger, Attack.style(REAL.weapons.dagger, 1), rig, 1, "right");
+  const swordLeft = Bout.reach(REAL.weapons.broadsword, Attack.style(REAL.weapons.broadsword, 1), rig, 1, "left");
+  // the dagger in the right, the sword in the left: the dagger's (left-first lookups would read the sword)
+  const a = Bout.view(f, true, me(holdsBy(CLONE, [["right", 6, "dagger"], ["left", 2, "broadsword"]])), you, [], rig);
+  assert.equal(a.self.hand, "right");
+  assert.equal(a.self.reach, daggerReach);
+  assert.equal(a.self.style, Attack.style(REAL.weapons.dagger, 1));
+  assert.equal(a.self.armed, true);
+  // the sword in the left alone: its own, in the left
+  const b = Bout.view(f, true, me(holdsBy(CLONE, [["left", 2, "broadsword"]])), you, [], rig);
+  assert.equal(b.self.hand, "left");
+  assert.equal(b.self.reach, swordLeft);
+  assert.equal(b.self.armed, true);
+  // nothing held: the bare fist's, unarmed, the right
+  const c = Bout.view(f, true, me(new Map()), you, [], rig);
+  assert.equal(c.self.armed, false);
+  assert.equal(c.self.hand, "right");
+  assert.equal(c.self.style, "fists");
+  // the take line names the empty hand it is given
+  assert.equal(Bout.takeLine(f, 1004, null, [], "left"), "swap 2 floor 1004 0");
+  assert.equal(Bout.takeLine(f, 1004, null, []), "swap 2 floor 1004");
+});

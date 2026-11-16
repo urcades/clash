@@ -485,5 +485,20 @@ window.Hud = (() => {
     ctx.textBaseline = "top";
   }
 
-  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, slot, windBars, draw };
+  // The swap line `draw` takes as `swap` (or null: nothing to show), from
+  // what the rack offers (`offer`: Rack.offer's { text, take }, or null),
+  // how far E has been held toward it (`progress`, 0..1), a refused swap's,
+  // put-down's or grip's words (`error`, or null) and, with nothing in
+  // reach while E is held and a hand holds something (3D-1 call 6), `put`
+  // ({ near: within the rack's reach }): E with a hand's button puts that
+  // hand's item down, on its rack place or at the feet. A take that can be
+  // sent fills a ring as E is held; nothing else has one.
+  function swapBox({ offer = null, progress = 0, error = null, put = null }) {
+    const text = offer ? offer.text : put ? `E + click: put that hand's item ${put.near ? "back on the rack" : "down at your feet"}` : null;
+    if (!text && !error) return null;
+    const ring = !!offer && !!offer.take;
+    return { text, progress: ring ? progress : 0, ring, error };
+  }
+
+  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, slot, windBars, swapBox, draw };
 })();

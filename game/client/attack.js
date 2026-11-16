@@ -1031,17 +1031,27 @@ window.Attack = (() => {
   }
 
   // One frame of the player's swing at `t`. `now` = { swing (the running
-  // swing, or null), early (the kind of a kept early press, or null) };
-  // `input` = { pressed (the kind pressed since the last frame, or null),
-  // down(kind) (whether a button for it is held), cancel, pitch }; `begin(kind)`
-  // makes the held swing a press starts now (its variant and aim taken now),
-  // or null when none can start. In order: a finished swing ends; a cancel
+  // swing, or null), early (a kept early press, or null) }; `input` = {
+  // pressed (the press since the last frame, or null), down(press) (whether
+  // its button is held), cancel, pitch }; `begin(press)` makes the held
+  // swing a press starts now (its variant and aim taken now), or null when
+  // none can start. A press is opaque here: the player's is { hand, kind }
+  // (3D-1), the clone's order its kind. The press that began a swing is
+  // kept on it (`swing.press`) and its button is the one a held swing
+  // follows (not `swing.hand`: a weapon in two hands swings in the right
+  // whichever button pressed it). In order: a finished swing ends; a cancel
   // drops a held swing (reported as `dropped`) and any early press; an early
   // press let go is dropped; a press starts a swing if none runs, else is
   // kept if `keeps` says so; a swing that ended with its early press still
   // held is followed at once by that press's swing; a held swing then
   // follows its button (`follow`). Returns { swing, early, begun (the swing
   // begun this frame, or null), dropped }.
+  // The swing `begin(press)` makes, with the press kept on it.
+  function pressed(begin, press) {
+    const s = begin(press);
+    if (s) s.press = press;
+    return s;
+  }
   function step(now, input, t, begin) {
     let swing = now.swing, early = now.early, begun = null, dropped = null;
     if (swing && phase(swing, t).stage === "done") swing = null;
@@ -1050,12 +1060,12 @@ window.Attack = (() => {
       if (swing && swing.held) { dropped = swing; swing = null; }
     }
     if (early && !input.down(early)) early = null;
-    if (!swing && early) { swing = begun = begin(early); early = null; }
+    if (!swing && early) { swing = begun = pressed(begin, early); early = null; }
     if (input.pressed) {
-      if (!swing) swing = begun = begin(input.pressed);
+      if (!swing) swing = begun = pressed(begin, input.pressed);
       else if (!early && keeps(swing, t)) early = input.pressed;
     }
-    if (swing && swing.held) swing = follow(swing, { down: input.down(swing.kind), cancel: false, pitch: input.pitch, height: input.height }, t);
+    if (swing && swing.held) swing = follow(swing, { down: input.down(swing.press !== undefined ? swing.press : swing.kind), cancel: false, pitch: input.pitch, height: input.height }, t);
     return { swing, early, begun, dropped };
   }
 

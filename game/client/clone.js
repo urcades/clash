@@ -152,9 +152,11 @@ window.Clone = (() => {
     // (clash.give_mm) }: the weapon arm pushed along the knock, before a
     // second hand follows it; none, not a bit changed: Attack.give; not
     // while it is crumpled, when its arms are its posture's)
-    if (s.give && row && to !== CRUMPLED) {
+    // (`s.give.hand` and `s.give.row`, optional, 3D-1: the met item's hand
+    // and row when the body holds two; absent, as before)
+    if (s.give && (s.give.row || row) && to !== CRUMPLED) {
       const w = weapon(holds, body);
-      window.Attack.give(rig, angles, row, swing ? swing.hand : w ? w.hand : undefined, { yaw: s.yaw, pitch: angles.pitch, roll: angles.roll }, s.give.dir, s.give.amount, s.give.metres);
+      window.Attack.give(rig, angles, s.give.row || row, s.give.hand || (swing ? swing.hand : w ? w.hand : undefined), { yaw: s.yaw, pitch: angles.pitch, roll: angles.roll }, s.give.dir, s.give.amount, s.give.metres);
     }
     if (row && both && carries(holds, to, body) && !(s.hands && !s.hands[0])) {
       window.Rig.clamp(rig, angles);

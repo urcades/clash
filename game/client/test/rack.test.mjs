@@ -537,3 +537,11 @@ test("the_hint_names_both_ways", () => {
   assert.equal(Rack.hint({ kind: "floor", id: 1000, weapon: "dagger" }), "hold E, or E + click for a hand: take the dagger");
   assert.equal(Rack.hint(null), null);
 });
+
+test("the_clones_put_down_names_it", () => {
+  // (3D-1 Task 7, N) another body's put-down names it first, as its swap does
+  assert.equal(Rack.putLine("left", true, 2), "put 2 0 home");
+  assert.equal(Rack.putLine(1, false, 2), "put 2 1 feet");
+  assert.equal(Rack.putLine("left", true, 1), "put 0 home", "the player's names no body");
+  assert.equal(Rack.putLine("left", true, undefined), "put 0 home");
+});

@@ -145,8 +145,9 @@ window.Rack = (() => {
   // The line that puts down what the player's hand `hand` ("left" |
   // "right" | 0 | 1) holds (3D-1 call 6): `home` (back to its own rack
   // place; the server falls back on the feet) when `near` the rack
-  // (nearRack), else `feet`.
-  const putLine = (hand, near) => `put ${handWord(hand)} ${near ? "home" : "feet"}`;
+  // (nearRack), else `feet`. Another body's (`body`: the clone, 2; N)
+  // names it first, as its swap does.
+  const putLine = (hand, near, body) => `put ${body === undefined || body === 1 ? "" : `${body} `}${handWord(hand)} ${near ? "home" : "feet"}`;
   // Whether a body standing at `pos` (world, feet) is within REACH of a
   // rack place (horizontally), as a rack take is offered from.
   const nearRack = (pos) => PLACES.some((p) => Math.hypot(p.pos[0] - pos[0], p.pos[2] - pos[2]) <= REACH);

@@ -129,6 +129,43 @@ test("unarmed_beside_its_weapon_it_takes_it", () => {
   assert.equal(decide(v, KNOBS, 116, () => 0.5, m).take, 4);
 });
 
+// --- two hands (3D-1 Task 7) ---
+
+test("the_mind_swings_its_weapon_hand", () => {
+  // its order carries the hand it swings: the view's weapon hand
+  for (const hand of ["right", "left"]) {
+    const r = decide(view({ self: { hand } }));
+    assert.ok(r.attack, hand);
+    assert.equal(r.attack.hand, hand);
+  }
+  // not told: the right
+  assert.equal(decide(view()).attack.hand, "right");
+});
+
+test("it_rearms_when_it_holds_no_weapon_naming_the_empty_hand", () => {
+  const items = [{ id: 4, pos: [0.3, 0, 0], weapon: true }];
+  // both hands empty: the right, as the server's own choice would be
+  const both = decide(view({ self: { armed: false }, items }));
+  assert.equal(both.take, 4);
+  assert.equal(both.takeHand, "right");
+  // the right cannot grasp: the left
+  const left = decide(view({ self: { armed: false, grasp: { left: true, right: false } }, items }));
+  assert.equal(left.take, 4);
+  assert.equal(left.takeHand, "left");
+  // no take, no hand named
+  assert.equal("takeHand" in decide(view({ self: { armed: false } })), false);
+});
+
+test("it_does_not_rearm_while_it_holds_a_weapon", () => {
+  // armed is "a weapon in either hand": a weapon in the left alone is armed
+  const items = [{ id: 4, pos: [0.3, 0, 0], weapon: true }];
+  for (const hand of ["right", "left"]) {
+    const r = decide(view({ self: { armed: true, hand }, items }));
+    assert.equal(r.take, null, hand);
+    assert.equal("takeHand" in r, false);
+  }
+});
+
 test("a_short_reach_still_attacks", () => {
   load(["clone.js"]);
   const c = window.Clone.create();

@@ -45,7 +45,9 @@
 // the player once, light or heavy (what it holds, else its fist), and H for
 // its weapon's blow at the hand (`takeTest`: "light", "heavy" or "hand").
 // T, another (stage 3C), asks the clone to dash straight back from the
-// player once (`takeCloneDash`), a flag of its own beside K/L/H's.
+// player once (`takeCloneDash`), a flag of its own beside K/L/H's. N,
+// another (stage 3D-1), asks for the clone's next loadout once
+// (`takeLoadout`: its sword alone, or its sword and the dagger).
 // None of these (the hands, X, F, C and B included) counts with Ctrl, Meta
 // or Alt held (the browser's undo, cut, find, copy, reload and the like) or
 // with the panel open. Losing focus or the pointer lock, or opening the
@@ -65,7 +67,7 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, take: null, reset: false, eye: null, test: null, cloneDash: false, grip: false, mode: false,
+    attack: null, take: null, reset: false, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
   });
   const HAND_KEYS = { KeyZ: "left", KeyG: "right" };
@@ -119,6 +121,7 @@ window.Input = (() => {
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
     else if (code === "KeyT") { if (!i.panel && !modified) i.cloneDash = true; }
+    else if (code === "KeyN") { if (!i.panel && !modified) i.loadout = true; }
     else if (code === "Backquote") {
       i.panel = !i.panel;
       if (i.panel) releaseAll(i);
@@ -134,6 +137,7 @@ window.Input = (() => {
 
   function keyUp(i, code, t) {
     i.held.delete(code);
+    if (code === "KeyE") i.take = null; // (a take not read while E was held is not one later)
     i.down.delete(code);
     if (MOVE_KEYS.has(code)) tapUp(i.taps, code, t);
   }
@@ -182,6 +186,14 @@ window.Input = (() => {
     const h = i.take;
     i.take = null;
     return h;
+  }
+
+  // Whether N asked for the clone's next loadout since the last call (a
+  // testing aid, 3D-1 call 16).
+  function takeLoadout(i) {
+    const n = i.loadout;
+    i.loadout = false;
+    return n;
   }
 
   // Whether a reset was asked for since the last call.
@@ -308,5 +320,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeReset, takeEye, takeTest, takeCloneDash, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeReset, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

@@ -308,6 +308,61 @@ test("a_cancel_drops_a_held_swing_and_an_early_press", () => {
   assert.deepEqual([o.swing, o.early, o.begun], [null, null, null]);
 });
 
+test("a_held_swing_follows_its_own_button", () => {
+  // (3D-1) a press is { hand, kind }: `begin` is called with it, an early
+  // press keeps it, and a held swing follows the button of the hand that
+  // pressed it, whatever the other hand's button does
+  function runHands(frames) {
+    let state = { swing: null, early: null };
+    const begun = [], asked = [], seen = [];
+    for (const [t, f] of frames) {
+      const down = new Set(f.down || []);
+      const input = { pressed: f.pressed || null, down: (p) => { asked.push(p); return down.has(p.hand); }, cancel: false, pitch: 0 };
+      const out = Attack.step(state, input, t, (p) => {
+        begun.push({ t, press: p });
+        return Attack.start(ATTACKS[p.kind], p.kind, "slash", t, { pitch: 0 }, HOLD);
+      });
+      state = { swing: out.swing, early: out.early };
+      seen.push({ t, held: !!(out.swing && out.swing.held), swing: out.swing, early: out.early });
+    }
+    return { begun, asked, seen, state };
+  }
+  const L = { hand: "left", kind: "light" }, R = { hand: "right", kind: "heavy" };
+  const held = runHands([
+    [T0, { pressed: L, down: ["left"] }],
+    [T0 + 100, { down: ["left", "right"] }], // the right button too: nothing of its own
+    [T0 + 300, { down: ["left"] }], // the right let go: the left's swing still holds
+    [T0 + 500, { down: ["left"] }],
+    [T0 + 520, { down: ["right"] }], // the left let go: it is released, the right still down
+  ]);
+  assert.deepEqual(held.begun.map((b) => b.press), [L], "begun with the press");
+  assert.equal(held.state.swing.press, L, "the press kept on the swing");
+  assert.deepEqual(held.seen.map((s) => s.held), [true, true, true, true, false]);
+  assert.ok(held.asked.every((p) => p === L), "asked by the press that began it");
+  // an early press keeps its hand and kind, and begins when its own button is still down
+  const early = runHands([
+    [T0, { pressed: L, down: ["left"] }],
+    [T0 + 20, { down: [] }], // a click
+    [T0 + 250, { pressed: R, down: ["right"] }], // in the active stage: kept
+    [LIGHT_DONE + 5, { down: ["right"] }],
+    [LIGHT_DONE + 400, { down: ["right"] }],
+  ]);
+  assert.equal(early.seen[2].early, R);
+  assert.deepEqual(early.begun.map((b) => b.press), [L, R]);
+  assert.equal(early.state.swing.kind, "heavy");
+  assert.ok(early.state.swing.held, "the right's heavy holds while the right button is down");
+  // the same early press whose button was let go meanwhile is dropped
+  const dropped = runHands([
+    [T0, { pressed: L, down: ["left"] }],
+    [T0 + 20, { down: [] }],
+    [T0 + 250, { pressed: R, down: ["right"] }],
+    [T0 + 300, { down: ["left"] }], // the right let go, the left held: not the right's button
+    [LIGHT_DONE + 5, { down: ["left"] }],
+  ]);
+  assert.deepEqual(dropped.begun.map((b) => b.press), [L]);
+  assert.equal(dropped.state.swing, null);
+});
+
 const near = (a, b, what, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
 const r9 = (x) => Math.round(x * 1e9) / 1e9 + 0; // (to a billionth: the stage's share is the same number, not the same bits)
 const roundAngles = (a) => Object.fromEntries(Object.entries(a).map(([key, v]) => [key, Array.isArray(v) ? v.map(r9) : r9(v)]));

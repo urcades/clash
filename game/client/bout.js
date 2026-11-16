@@ -303,6 +303,19 @@ window.Bout = (() => {
     }
     return u;
   }
+  // Which of `solids` the blade moving along `samples` (a strike's sent
+  // path) meets first (its index, weaponTouch's `solid`), or null: the
+  // item a clash on that strike gives and sounds at (3D-1, Bout.weaponHand).
+  function metSolid(samples, solidList, weapon) {
+    if (!samples || !samples.length || !solidList || !solidList.length) return null;
+    const w0 = weaponTouch(null, samples[0], solidList, weapon);
+    if (w0) return w0.solid;
+    for (let k = 1; k < samples.length; k++) {
+      const w = weaponTouch(samples[k - 1], samples[k], solidList, weapon);
+      if (w) return w.solid;
+    }
+    return null;
+  }
   // Whether the blade moving along `samples` (Attack.path's) meets any of
   // `solids` (weaponTouch from sample to sample, and at the first).
   function pathMeets(samples, solidList, weapon) {
@@ -372,12 +385,14 @@ window.Bout = (() => {
   // view (main.js's aimState(), passed through unchanged), or, with
   // `aim.height` (m above its feet, at `aim.feet` world), at that height
   // as overhead aims at a hovered part (Overhead.beginSwing, swingPitch).
-  function begin(f, held, kind, variant, now, charging, aim, rig) {
+  // `grasp` (optional, 3D-1 call 12: the gloves' pressed fist): the hands
+  // the swing may use in place of `f.grasp`.
+  function begin(f, held, kind, variant, now, charging, aim, rig, grasp = f.grasp) {
     const { Attack, Overhead } = window;
-    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, f.grasp, held.hand, held.grip)) return null;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
     const feet = aim && Number.isFinite(aim.feet) ? aim.feet : 0;
     const state = aim && Number.isFinite(aim.height) ? { over: true, hover: { centre: [0, feet + aim.height, 0] }, feet } : aim;
-    return Overhead.beginSwing(held, kind, variant, now, charging, state, rig, f.grasp);
+    return Overhead.beginSwing(held, kind, variant, now, charging, state, rig, grasp);
   }
   // What Attack.step takes for a fighter swung by an `order` ({ kind,
   // holdUntil (ms: its button let go then; at or before the press, a
@@ -457,20 +472,32 @@ window.Bout = (() => {
   // its `style` and `hand` are what it swings (Attack.style; null and the
   // right hand when unknown).
   const AIM_CHEST = 1.3;
+  // Told what is held (`me.holds`, Net's, with `me.arms`, 3D-1), `held` is
+  // the light swing of its weapon hand's item (weaponSwing): the right
+  // when that holds a weapon, else the left (Clone.weapon's rule); holding
+  // nothing, the bare fist's. `armed` is then "a weapon in either hand".
+  // The light swing body `id` makes with its weapon hand (see above).
+  function weaponSwing(arms, holds, id) {
+    const { Weapons } = window;
+    const hand = Weapons.heldIn(holds, id, "right", arms) ? "right" : Weapons.heldIn(holds, id, "left", arms) ? "left" : null;
+    return hand ? Weapons.swingFor(arms, holds, id, "light", hand) : Weapons.swingFor(arms, holds, id, "light");
+  }
   // The line asking the server that body `f.id` take up floor item `take`
   // (the mind's; null: none), or null when it asks nothing: none asked, one
   // of its swaps already awaits its reply (`pending`), or a running cut (of
   // `cuts`) strikes it (what its hands hold is shown only at that cut's
   // reveal: until then it may look unarmed with its weapon already taken).
-  function takeLine(f, take, pending, cuts) {
+  // `hand` (optional, 3D-1: the mind's `takeHand`) names the empty hand it
+  // goes to.
+  function takeLine(f, take, pending, cuts, hand) {
     if (take === null || take === undefined || pending) return null;
     if (heldBodies(cuts).has(f.id)) return null;
-    return window.Rack.line({ kind: "floor", id: take }, f.id);
+    return window.Rack.line({ kind: "floor", id: take }, f.id, hand);
   }
   function view(f, fighting, me, you, items, rig) {
     const { Attack, Mortal, Weapons } = window;
     const st = (caps) => Mortal.state(caps === undefined ? null : caps);
-    const held = me.held || null;
+    const held = me.holds && me.arms ? weaponSwing(me.arms, me.holds, f.id) : me.held || null;
     const swing = f.swing;
     const chest = Number.isFinite(you.chest) ? you.chest : you.pos[1] + AIM_CHEST;
     return {
@@ -832,7 +859,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, losesSwing, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

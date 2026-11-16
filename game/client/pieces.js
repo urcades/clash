@@ -424,8 +424,12 @@ window.Pieces = (() => {
   const DROP_TURN = [0, 0, Math.sin((35 * Math.PI) / 180), Math.cos((35 * Math.PI) / 180)]; // 70° off upright
   function placeItems(state, swordAt, dropAt, feetAt, handAt, waits = (origin) => origin !== PLAYER) {
     const above = (p, h) => [p[0], p[1] + h, p[2], ...DROP_TURN];
+    // (each may be asked per item, `(piece) => matrix | null`: a body that
+    // held two lets each fall from its own hand, 3D-1)
+    const swordOf = typeof swordAt === "function" ? swordAt : () => swordAt, handOf = typeof handAt === "function" ? handAt : () => handAt;
     for (const piece of state.pieces.values()) {
       if (piece.kind !== ITEM || piece.sim) continue;
+      const swordAt = swordOf(piece), handAt = handOf(piece);
       const mine = piece.origin === PLAYER, held = !!waits(piece.origin);
       // where a waiting item follows its own body's hand until released
       // (also once no cut strikes that body any more: the reveal or the

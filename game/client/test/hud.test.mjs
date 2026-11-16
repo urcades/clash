@@ -419,3 +419,41 @@ test("no_wind_field_draws_no_bar", () => {
   assert.equal(off.calls.filter((c) => c[0] === "fillRect").length, 0);
   assert.deepEqual(Hud.windBars({}, { width: W, height: H }), []);
 });
+
+// -- two hands (3D-1 Task 7): the swap line --------------------------------------
+
+test("the_hint_offers_e_and_e_plus_click", () => {
+  const texts = (ctx) => ctx.calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
+  // a weapon in reach: both ways named, with the ring of E held
+  const offer = Hud.swapBox({ offer: { text: "hold E, or E + click for a hand: take the dagger", take: true }, progress: 0.25 });
+  assert.match(offer.text, /hold E/);
+  assert.match(offer.text, /E \+ click/);
+  assert.equal(offer.ring, true);
+  assert.equal(offer.progress, 0.25);
+  // nothing in reach, E held and a hand holding something: E + click puts it down
+  for (const near of [true, false]) {
+    const put = Hud.swapBox({ offer: null, put: { near } });
+    assert.match(put.text, /E \+ (left|right) click|E \+ click/);
+    assert.match(put.text, /put/);
+    assert.match(put.text, near ? /rack/ : /feet/);
+    assert.equal(put.ring, false, "nothing fills: it happens on the click");
+    const ctx = recorder();
+    Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null, swap: put });
+    assert.ok(texts(ctx).includes(put.text));
+  }
+  // a weapon that cannot be taken: named, no ring
+  assert.equal(Hud.swapBox({ offer: { text: "the spear needs both hands", take: false } }).ring, false);
+  // nothing at all: no line
+  assert.equal(Hud.swapBox({ offer: null }), null);
+});
+
+test("a_put_refusal_shows_on_the_swap_line", () => {
+  const texts = (ctx) => ctx.calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
+  for (const error of ["put: hand 0 holds nothing", "swap: the other hand is not free"]) {
+    const box = Hud.swapBox({ offer: null, error });
+    assert.equal(box.error, error);
+    const ctx = recorder();
+    Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null, swap: box });
+    assert.ok(texts(ctx).includes(error), error);
+  }
+});

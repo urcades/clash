@@ -567,3 +567,28 @@ test("an_item_put_down_outside_a_cut_does_not_wait", () => {
   Pieces.placeItems(e.state, sword, [2, 0, 3], [5, 0, 5], hand);
   assert.ok(!e.rec.go);
 });
+
+test("each_dropped_item_starts_where_its_own_hand_held_it", () => {
+  // (3D-1 Task 7) the start places may be asked per item: a body that held
+  // two lets each fall from its own hand
+  const state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  Pieces.sync(state, new Map([
+    [1001, entry(1001, { kind: 2, origin: 2, item: "broadsword", at: [0, 0, 0, 0, 0, 0, 10000] })],
+    [1002, entry(1002, { kind: 2, origin: 2, item: "dagger", at: [0, 0, 0, 0, 0, 0, 10000] })],
+  ]), 10);
+  const at = (x) => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 1, 3, 1]);
+  const asked = [];
+  const swordAt = (piece) => { asked.push(piece.id); return piece.item === "dagger" ? at(-0.3) : at(0.3); };
+  Pieces.placeItems(state, swordAt, [9, 0, 9], null, null, () => false);
+  assert.deepEqual(state.pieces.get(1001).at.slice(0, 3).map((v) => +v.toFixed(6)), [0.3, 1, 3]);
+  assert.deepEqual(state.pieces.get(1002).at.slice(0, 3).map((v) => +v.toFixed(6)), [-0.3, 1, 3]);
+  assert.deepEqual(asked.sort(), [1001, 1002]);
+  // one with no place of its own (null) falls from the drop place
+  const other = Pieces.create();
+  Pieces.sync(other, new Map(), 0);
+  Pieces.sync(other, new Map([[1003, entry(1003, { kind: 2, origin: 2, item: "mace", at: [0, 0, 0, 0, 0, 0, 10000] })]]), 10);
+  Pieces.placeItems(other, () => null, [2, 0, -3], null, null, () => false);
+  assert.equal(other.pieces.get(1003).placed, true);
+  assert.deepEqual(other.pieces.get(1003).at.slice(0, 3).map((v) => +v.toFixed(6)), [2, +(other.pieces.get(1003).at[1]).toFixed(6), -3]);
+});
