@@ -1389,6 +1389,10 @@ pub struct Request {
     /// What some posed targets' weapons are doing (the line's tail), each
     /// body named once; a target not named here carries its weapon.
     pub weapons: Vec<(BodyId, WeaponState)>,
+    /// The hand that strikes ([`bodies::LEFT`] or [`bodies::RIGHT`]), as
+    /// the line's optional `h` tail names it (stage 3D-1); `None` finds the
+    /// striking item by the weapon's name, as before (see [`striking`]).
+    pub hand: Option<u8>,
 }
 
 /// How much wind each body has, as the strike line's optional `b` tail
@@ -1576,11 +1580,16 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// [`pose::check`]; the path has fewer than 2 or more than `MAX_SAMPLES`
 /// samples, or a blade end that is not finite or is more than
 /// `MAX_REACH_MM` from the origin; a tissue of a target has no material
-/// row; the attack is not the one of the grip the weapon is held in (see
-/// below); or the attacker's cadence forbids it (see [`ready_at`]).
+/// row; the attacker does not hold the weapon in the hand the request
+/// names, or holds none of it when no hand is named ([`striking`]), or a
+/// hand it strikes with cannot grasp; the attack is not the one of the
+/// grip the weapon is held in (see below); or the attacker's cadence
+/// forbids it (see [`ready_at`]).
 ///
 /// A held weapon (not the bare fist or the worn gloves) is held in as
-/// many hands as its `holds` rows name its item ([`bodies::grip_of`]).
+/// many hands as its `holds` rows name its item ([`bodies::grip_of`]);
+/// with two items of one weapon, the request's hand says which item
+/// ([`Striking::grip`]).
 /// The attack must be [`crate::arms::grip_attack`] of its kind in that
 /// grip (`heavy` in the weapon's default grip, `weapons[..].hands`;
 /// `heavy-2h` or `heavy-1h` in the other), else `the {weapon} is held in
@@ -1749,19 +1758,21 @@ pub fn apply_winded(
         let Some(weapon) = r.weapons.get(&req.weapon)? else {
             return refuse(format!("there is no weapon {:?}", req.weapon));
         };
-        if !holds_weapon(&r, req.attacker, &req.weapon)? {
-            return refuse(format!("not holding {}", req.weapon));
-        }
-        if let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon)? {
+        // the striking item, from the named hand or found by its name
+        let striking = match striking(tx, req.attacker, &req.weapon, req.hand)? {
+            Ok(s) => s,
+            Err(why) => return refuse(why),
+        };
+        if let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)? {
             return refuse(why);
         }
         // the grip the weapon is held in names its attacks and its shape;
         // the bare fist and the worn gloves have none
         // (and how many hands hold it: a parried attacker's opening)
-        let (weapon, grip) = match held_item(&r, req.attacker, &req.weapon)? {
-            Some(item) if !crate::rack::is_worn(&weapon) => {
+        let (weapon, grip) = match striking.item {
+            Some(_) if !crate::rack::is_worn(&weapon) => {
                 let default = bodies::default_grip(Some(&weapon));
-                let grip = bodies::grip_of(tx, req.attacker, item)?;
+                let grip = striking.grip;
                 let kind = crate::arms::base_kind(&req.attack);
                 if req.attack != crate::arms::grip_attack(kind, grip, default) {
                     let hands = if grip >= 2 { "two hands" } else { "one hand" };
@@ -2428,7 +2439,7 @@ fn opened_force(
 /// How long `req`'s attacker is opened when parried, whole ms
 /// ([`parry::open_ms`]): the guard weight of its weapon (its default-grip
 /// `heavy` row and `weapon`, the shape of the grip it strikes in) in
-/// `grip` hands.
+/// `grip` hands ([`Striking::grip`]: the striking item's own grip).
 fn parried_opening(
     r: &ArenaRead<'_>,
     req: &Request,
@@ -3184,16 +3195,17 @@ fn has_one_handed_grip(tx: &ArenaWrite<'_>, weapon: &str) -> fold3::Result<bool>
     })
 }
 
-/// Why `body` (holding an item of `weapon`) cannot strike with it, as
-/// committed in `r`: it is dead, or unconscious, or a hand it needs cannot
-/// grasp. A held weapon needs every hand that holds it (both in a
-/// two-handed grip, the one in a one-handed grip); a worn one (the
-/// gloves) needs at least one, and so does the bare fist.
+/// Why `body` cannot strike with `weapon` (named `name`) from `hands`
+/// ([`Striking::hands`]), as committed in `r`: it is dead, or
+/// unconscious, or a hand it needs cannot grasp. A held weapon needs every
+/// one of `hands` (both in a two-handed grip, the one in a one-handed
+/// grip); a worn one (the gloves) and the bare fist need at least one.
 fn cannot_strike(
     r: &ArenaRead<'_>,
     body: BodyId,
     name: &str,
     weapon: &Weapon,
+    hands: &[u8],
 ) -> fold3::Result<Option<String>> {
     let (_, held) = caps::read(r, body)?;
     let has = |cap: u8| held & (1 << cap) != 0;
@@ -3203,44 +3215,133 @@ fn cannot_strike(
     if !has(caps::CONSCIOUS) {
         return Ok(Some(format!("body {body} is unconscious")));
     }
-    if name == crate::arms::BARE {
-        // the bare fist is held by no hand: either hand that grasps makes one
-        let able = has(caps::GRASP_LEFT) || has(caps::GRASP_RIGHT);
-        return Ok((!able).then(|| format!("body {body} cannot grasp {name}")));
-    }
-    let mut grasps = Vec::new();
-    for (hand, grasp) in [
-        (bodies::LEFT, caps::GRASP_LEFT),
-        (bodies::RIGHT, caps::GRASP_RIGHT),
-    ] {
-        let Some(item) = r.holds.get(&(body, hand))? else {
-            continue;
-        };
-        if r.items.get(&item)?.is_some_and(|i| i.weapon == name) {
-            grasps.push(has(grasp));
-        }
-    }
-    let able = if crate::rack::is_worn(weapon) {
-        grasps.iter().any(|&g| g)
+    let grasps = hands.iter().map(|&hand| {
+        has(if hand == bodies::LEFT {
+            caps::GRASP_LEFT
+        } else {
+            caps::GRASP_RIGHT
+        })
+    });
+    // the bare fist is held by no hand: any hand named that grasps makes one
+    let able = if name == crate::arms::BARE || crate::rack::is_worn(weapon) {
+        grasps.into_iter().any(|g| g)
     } else {
-        grasps.iter().all(|&g| g)
+        grasps.into_iter().all(|g| g)
     };
     Ok((!able).then(|| format!("body {body} cannot grasp {name}")))
 }
 
-/// Does `body` hold (in either hand) an item of `weapon`, as committed in
-/// `r`. The bare fist ([`crate::arms::BARE`]) is held exactly when `body`
-/// holds nothing.
-fn holds_weapon(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool> {
-    if weapon == crate::arms::BARE {
-        for hand in [bodies::LEFT, bodies::RIGHT] {
-            if r.holds.get(&(body, hand))?.is_some() {
-                return Ok(false);
+/// What a strike strikes with (stage 3D-1): the item (`None` for the bare
+/// fist), the hands that must grasp for it ([`cannot_strike`]) and the
+/// grip it is held in, in hands (1 for the bare fist and the gloves).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Striking {
+    pub item: Option<ItemId>,
+    pub hands: Vec<u8>,
+    pub grip: u8,
+}
+
+/// What `body` strikes with when it strikes with `weapon` from `hand`,
+/// read with this transaction's writes; `Err` says why it cannot.
+///
+/// With `Some(h)`: the item in hand `h` must be an item of `weapon` (else
+/// `hand <h> does not hold the <weapon>`); its hands are every hand that
+/// holds it (both for a two-handed grip), but only `h` for the gloves;
+/// the bare fist needs hand `h` empty (else `hand <h> is not empty`) and
+/// is made by `h` alone. With `None`, as before stage 3D-1: the item of
+/// `weapon` found the left hand first, the hands every hand holding an
+/// item of `weapon`, and the bare fist only for a body holding nothing
+/// (either hand makes it); else `not holding <weapon>`.
+pub(crate) fn striking(
+    tx: &ArenaWrite<'_>,
+    body: BodyId,
+    weapon: &str,
+    hand: Option<u8>,
+) -> fold3::Result<Result<Striking, String>> {
+    let r = tx.read();
+    let worn = r
+        .weapons
+        .get(&weapon.to_string())?
+        .is_some_and(|w| crate::rack::is_worn(&w));
+    let bare = weapon == crate::arms::BARE;
+    // the item in `hand`, if it is an item of `weapon`
+    let of_weapon = |hand: u8| -> fold3::Result<Option<ItemId>> {
+        let Some(item) = r.holds.get(&(body, hand))? else {
+            return Ok(None);
+        };
+        Ok(r.items
+            .get(&item)?
+            .is_some_and(|i| i.weapon == weapon)
+            .then_some(item))
+    };
+    let grip = |item: ItemId| -> fold3::Result<u8> {
+        if worn {
+            Ok(1)
+        } else {
+            bodies::grip_of(tx, body, item)
+        }
+    };
+    let both = [bodies::LEFT, bodies::RIGHT];
+    let Some(h) = hand else {
+        if bare {
+            for hand in both {
+                if r.holds.get(&(body, hand))?.is_some() {
+                    return Ok(Err(format!("not holding {weapon}")));
+                }
+            }
+            return Ok(Ok(Striking {
+                item: None,
+                hands: both.to_vec(),
+                grip: 1,
+            }));
+        }
+        let Some(item) = held_item(&r, body, weapon)? else {
+            return Ok(Err(format!("not holding {weapon}")));
+        };
+        let mut hands = Vec::new();
+        for hand in both {
+            if of_weapon(hand)?.is_some() {
+                hands.push(hand);
             }
         }
-        return Ok(true);
+        return Ok(Ok(Striking {
+            item: Some(item),
+            hands,
+            grip: grip(item)?,
+        }));
+    };
+    if !both.contains(&h) {
+        return Ok(Err("a strike's hand is 0 or 1".into()));
     }
-    Ok(held_item(r, body, weapon)?.is_some())
+    if bare {
+        if r.holds.get(&(body, h))?.is_some() {
+            return Ok(Err(format!("hand {h} is not empty")));
+        }
+        return Ok(Ok(Striking {
+            item: None,
+            hands: vec![h],
+            grip: 1,
+        }));
+    }
+    let Some(item) = of_weapon(h)? else {
+        return Ok(Err(format!("hand {h} does not hold the {weapon}")));
+    };
+    let hands = if worn {
+        vec![h]
+    } else {
+        let mut hands = Vec::new();
+        for hand in both {
+            if r.holds.get(&(body, hand))? == Some(item) {
+                hands.push(hand);
+            }
+        }
+        hands
+    };
+    Ok(Ok(Striking {
+        item: Some(item),
+        hands,
+        grip: grip(item)?,
+    }))
 }
 
 /// The item of `weapon` that `body` holds (the left hand's first), as
@@ -3315,6 +3416,12 @@ fn check(req: &Request) -> Result<(), String> {
             Placement::Posed(pose) => pose::check(pose)?,
             Placement::Rigid(at) => check_rigid(at)?,
         }
+    }
+    if req
+        .hand
+        .is_some_and(|h| h != bodies::LEFT && h != bodies::RIGHT)
+    {
+        return Err("a strike's hand is 0 or 1".into());
     }
     for name in [&req.weapon, &req.attack, &req.variant] {
         if !valid_name(name) {
@@ -7455,6 +7562,7 @@ mod apply_tests {
             path,
             targets: vec![posed(CLONE, clone_pose())],
             weapons: Vec::new(),
+            hand: None,
         }
     }
 
@@ -10729,6 +10837,7 @@ mod apply_tests {
             path,
             targets: vec![posed(CLONE, *pose)],
             weapons: Vec::new(),
+            hand: None,
         }
     }
 
@@ -10771,6 +10880,7 @@ mod apply_tests {
             path,
             targets: vec![posed(CLONE, *pose)],
             weapons: Vec::new(),
+            hand: None,
         }
     }
 
@@ -14023,6 +14133,7 @@ mod apply_tests {
                 path,
                 targets: vec![posed(CLONE, pose)],
                 weapons: Vec::new(),
+                hand: None,
             };
             let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{attack}: {e}"));
             (s, taken_from(&before, &db, UPPER_LEFT_ARM))
@@ -19926,5 +20037,429 @@ mod apply_tests {
                 );
             }
         }
+    }
+
+    // --- two hands (stage 3D-1, Task 1) ---
+
+    /// FNV-1a, 64 bits: a short fingerprint of a reply's `Debug` text.
+    fn fnv(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// Every recorded line that names no hand (the player's strike lines,
+    /// the clash lines, the clone's mace line), at rolls 850, 1000 and
+    /// 1150, struck at a fresh arena armed as its recording was: the case,
+    /// and the fingerprint of the reply (its id zeroed; a refusal too).
+    fn no_hand_digests() -> Vec<(String, u64)> {
+        type Case = (String, Request, Box<dyn Fn() -> Db<Arena>>);
+        let mut cases: Vec<Case> = Vec::new();
+        for key in player_keys() {
+            let req = player_line(&key);
+            let k = key.clone();
+            cases.push((
+                key,
+                req,
+                Box::new(move || {
+                    let db = arena();
+                    arm_for_player_line(&db, &k);
+                    db
+                }),
+            ));
+        }
+        for (name, clone_weapon) in [
+            ("spear-charged-into-mace-heavy", "mace"),
+            ("dagger-into-mace-heavy", "mace"),
+            ("sword-light-into-carried-sword", "broadsword"),
+            ("sword-light-into-sword-light", "broadsword"),
+        ] {
+            let req = clash_line(name);
+            let r = req.clone();
+            cases.push((
+                name.to_string(),
+                req,
+                Box::new(move || clash_arena(&r, clone_weapon, 1)),
+            ));
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/clash-lines-clone.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
+        let line = &text[from..from + text[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(mace, _) = crate::wire::parse(line).unwrap() else {
+            panic!()
+        };
+        cases.push((
+            "the mace's own line".into(),
+            *mace,
+            Box::new(|| clash_arena_holding("spear", "mace", 1)),
+        ));
+        let mut out = Vec::new();
+        for (name, req, make) in &cases {
+            for roll in [850, 1000, 1150] {
+                let s = apply(&make(), req, T0, roll).map(|s| Struck { id: 0, ..s });
+                out.push((format!("{name} {roll}"), fnv(&format!("{s:?}"))));
+            }
+        }
+        out
+    }
+
+    /// Prints [`no_hand_digests`], to record them
+    /// (`cargo test -p duel print_no_hand_digests -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn print_no_hand_digests() {
+        for (name, d) in no_hand_digests() {
+            println!("(\"{name}\", {d:#018x}),");
+        }
+    }
+
+    /// Every recorded line that names no hand gives exactly the reply it
+    /// gave before stage 3D-1 (the fingerprints were recorded from the
+    /// code before the hand was added, by [`print_no_hand_digests`]).
+    #[test]
+    fn a_strike_with_no_hand_is_resolved_as_before() {
+        for key in player_keys() {
+            assert_eq!(player_line(&key).hand, None, "{key}");
+        }
+        let want: &[(&str, u64)] = &[
+            ("sword-light|0 850", 0x6cf217c956e2077a),
+            ("sword-light|0 1000", 0xe80fd4f77dd8f47c),
+            ("sword-light|0 1150", 0xb4543ba868e526c4),
+            ("sword-light|0.5 850", 0x960335bb97cfcfc6),
+            ("sword-light|0.5 1000", 0x0bd54384cf37cb49),
+            ("sword-light|0.5 1150", 0x9fcd6dc669b998f1),
+            ("sword-heavy|0 850", 0xba144111abb41cc3),
+            ("sword-heavy|0 1000", 0x3a968c8db8b117c6),
+            ("sword-heavy|0 1150", 0x615baae532ce4c42),
+            ("sword-heavy|0.5 850", 0x0ad343d3a54872fd),
+            ("sword-heavy|0.5 1000", 0xb01495fd734026d7),
+            ("sword-heavy|0.5 1150", 0x1c99d401a7b99a5e),
+            ("spear-light|0 850", 0xb2c8623f6899e9a9),
+            ("spear-light|0 1000", 0x72b9e4c7380dcdf0),
+            ("spear-light|0 1150", 0xe656895a6914a640),
+            ("spear-light|0.5 850", 0x12e83920c05b626f),
+            ("spear-light|0.5 1000", 0x730a7baa4de714b6),
+            ("spear-light|0.5 1150", 0xfba64fb4a415ac36),
+            ("dagger-light|0 850", 0x9528c32fe51b6ae5),
+            ("dagger-light|0 1000", 0x20992ac58417b24f),
+            ("dagger-light|0 1150", 0x5f6081cededecd0d),
+            ("dagger-light|0.5 850", 0x7bd8be2b198af9ec),
+            ("dagger-light|0.5 1000", 0x31c0ee307e733c26),
+            ("dagger-light|0.5 1150", 0xdc59628c67a8a454),
+            ("mace-light-2h|0 850", 0x45a823ba269747ec),
+            ("mace-light-2h|0 1000", 0x4a1b21373ce18b5c),
+            ("mace-light-2h|0 1150", 0x0241331e5f6dcc6f),
+            ("mace-light-2h|0.5 850", 0x6db06d6d4b5029a2),
+            ("mace-light-2h|0.5 1000", 0xda600cc6853201e6),
+            ("mace-light-2h|0.5 1150", 0x024baaea3d90cb0d),
+            ("sword-light-left|0 850", 0x6cf217c956e2077a),
+            ("sword-light-left|0 1000", 0xe80fd4f77dd8f47c),
+            ("sword-light-left|0 1150", 0xb4543ba868e526c4),
+            ("sword-light-left|0.5 850", 0x960335bb97cfcfc6),
+            ("sword-light-left|0.5 1000", 0x0bd54384cf37cb49),
+            ("sword-light-left|0.5 1150", 0x9fcd6dc669b998f1),
+            ("fist-light|0 850", 0x0219c426a3614975),
+            ("fist-light|0 1000", 0xfad657759768ba88),
+            ("fist-light|0 1150", 0x272b6dc4694e0391),
+            ("fist-light|0.5 850", 0x0219c426a3614975),
+            ("fist-light|0.5 1000", 0xfad657759768ba88),
+            ("fist-light|0.5 1150", 0x272b6dc4694e0391),
+            ("spear-charged-into-mace-heavy 850", 0x6a1a0605c9b84e4e),
+            ("spear-charged-into-mace-heavy 1000", 0x3c23670dab676a56),
+            ("spear-charged-into-mace-heavy 1150", 0x6a0e50e13548e457),
+            ("dagger-into-mace-heavy 850", 0x4ed9e27d2a3f9896),
+            ("dagger-into-mace-heavy 1000", 0x7201da08951f423c),
+            ("dagger-into-mace-heavy 1150", 0x04dd05ef8c9ae3f9),
+            ("sword-light-into-carried-sword 850", 0xb0bedf8f55f95340),
+            ("sword-light-into-carried-sword 1000", 0x7ace1e34512031ed),
+            ("sword-light-into-carried-sword 1150", 0x4e92299ad89368ed),
+            ("sword-light-into-sword-light 850", 0x665d6c9e83038e18),
+            ("sword-light-into-sword-light 1000", 0x6dc8b52580a703d3),
+            ("sword-light-into-sword-light 1150", 0xdd3c3a1ae8a8a788),
+            ("the mace's own line 850", 0x12afa383f4ec7e34),
+            ("the mace's own line 1000", 0x0aac586c1bbf06d7),
+            ("the mace's own line 1150", 0xb405c38480ac0984),
+        ];
+        let have = no_hand_digests();
+        assert_eq!(have.len(), want.len());
+        for ((name, d), (w_name, w)) in have.iter().zip(want) {
+            assert_eq!((name.as_str(), *d), (*w_name, *w));
+        }
+    }
+
+    /// The player holds a mace in each hand: its own mace (item 3) in its
+    /// right, a second one (item 9, homeless) in its left; its sword goes
+    /// to the rack.
+    fn two_maces(db: &Db<Arena>) {
+        holding_item_in(db, PLAYER, 3, bodies::RIGHT);
+        db.write(|tx| {
+            tx.items.upsert(
+                9,
+                schema::ItemRow {
+                    weapon: "mace".into(),
+                    home: -1,
+                    at: schema::Place::Held {
+                        body: PLAYER,
+                        hand: bodies::LEFT,
+                    },
+                },
+            )?;
+            tx.holds.upsert((PLAYER, bodies::LEFT), 9)?;
+            Ok(())
+        })
+        .unwrap();
+        bodies::each_item_in_one_place(db);
+    }
+
+    /// The player's light mace sweep through the clone's thigh, from
+    /// `hand`.
+    fn mace_from(db: &Db<Arena>, hand: Option<u8>) -> Request {
+        let (_, path) = row_sweep(db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        Request {
+            weapon: "mace".into(),
+            attack: "light".into(),
+            hand,
+            ..heavy(path)
+        }
+    }
+
+    /// Two maces: a blow from either hand resolves, each as a lone mace in
+    /// its one-handed grip resolves it (the same reply), and each keeps the
+    /// cadence of the mace's light: the second hand's blow is refused
+    /// until it has passed.
+    #[test]
+    fn two_maces_strike_each_from_its_own_hand() {
+        let lone = {
+            let db = arena();
+            holding(&db, "mace");
+            let s = apply(&db, &mace_from(&db, None), T0, 1000).unwrap();
+            Struck { id: 0, ..s }
+        };
+        for (first, second) in [(bodies::LEFT, bodies::RIGHT), (bodies::RIGHT, bodies::LEFT)] {
+            let db = arena();
+            two_maces(&db);
+            let s = apply(&db, &mace_from(&db, Some(first)), T0, 1000).unwrap();
+            assert_eq!(Struck { id: 0, ..s }, lone, "hand {first}");
+            let req = mace_from(&db, Some(second));
+            let err = apply(&db, &req, T0 + 1, 1000).unwrap_err();
+            assert!(err.contains("cannot strike again"), "{err}");
+            let light = attack_row(&db, "mace", "light");
+            let after = T0 + 10_000 + u64::from(light.recover_ms.unsigned_abs());
+            apply(&db, &req, after, 1000).unwrap();
+            let rows = strikes(&db);
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(rows.iter().all(|r| r.weapon == "mace"), "{rows:?}");
+            // each mace is held in one hand: its one-handed light
+            db.write(|tx| {
+                assert_eq!(bodies::grip_of(tx, PLAYER, 3)?, 1);
+                assert_eq!(bodies::grip_of(tx, PLAYER, 9)?, 1);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    /// Two maces, the left hand out of play: the right hand's mace still
+    /// strikes; the left's is refused; a blow naming no hand needs every
+    /// hand that holds a mace, as before, and is refused.
+    #[test]
+    fn a_ruined_left_hand_does_not_stop_the_right_hands_weapon() {
+        let db = arena();
+        two_maces(&db);
+        db.write(|tx| tx.signal.upsert((PLAYER, LEFT_HAND), false))
+            .unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, PLAYER).unwrap();
+            assert!(!holds(held, caps::GRASP_LEFT), "{held:b}");
+            assert!(holds(held, caps::GRASP_RIGHT), "{held:b}");
+        });
+        let before = state(&db);
+        for hand in [Some(bodies::LEFT), None] {
+            let err = apply(&db, &mace_from(&db, hand), T0, 1000).unwrap_err();
+            assert_eq!(err, "body 1 cannot grasp mace", "{hand:?}");
+            assert_eq!(state(&db), before);
+        }
+        apply(&db, &mace_from(&db, Some(bodies::RIGHT)), T0, 1000).unwrap();
+        assert_eq!(strikes(&db).len(), 1);
+    }
+
+    /// A named hand must hold an item of the named weapon: the sword in the
+    /// right hand does not strike from the empty left, nor the dagger in
+    /// the left from the right; a hand that is not 0 or 1 is refused.
+    #[test]
+    fn a_named_hand_must_hold_the_named_weapon() {
+        let db = arena();
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let before = state(&db);
+        let sword_left = Request {
+            hand: Some(bodies::LEFT),
+            ..heavy(path.clone())
+        };
+        assert_eq!(
+            apply(&db, &sword_left, T0, 1000).unwrap_err(),
+            "hand 0 does not hold the broadsword"
+        );
+        let wild = Request {
+            hand: Some(2),
+            ..heavy(path.clone())
+        };
+        assert_eq!(
+            apply(&db, &wild, T0, 1000).unwrap_err(),
+            "a strike's hand is 0 or 1"
+        );
+        assert_eq!(state(&db), before);
+        holding_item_in(&db, PLAYER, 6, bodies::LEFT);
+        holding_item_in(&db, PLAYER, 1, bodies::RIGHT);
+        bodies::each_item_in_one_place(&db);
+        let before = state(&db);
+        let dagger = |hand| Request {
+            weapon: "dagger".into(),
+            attack: "light".into(),
+            variant: "stab".into(),
+            hand,
+            ..heavy(path.clone())
+        };
+        assert_eq!(
+            apply(&db, &dagger(Some(bodies::RIGHT)), T0, 1000).unwrap_err(),
+            "hand 1 does not hold the dagger"
+        );
+        assert_eq!(state(&db), before);
+        apply(&db, &dagger(Some(bodies::LEFT)), T0, 1000).unwrap();
+        // the sword from its own hand, once the dagger's cadence has passed
+        let sword_right = Request {
+            hand: Some(bodies::RIGHT),
+            ..heavy(path)
+        };
+        apply(&db, &sword_right, T0 + 10_000, 1000).unwrap();
+        let rows = strikes(&db);
+        let weapons: Vec<&str> = rows.iter().map(|r| r.weapon.as_str()).collect();
+        assert_eq!(weapons, ["dagger", "broadsword"]);
+    }
+
+    /// The left hand empty, the sword in the right: a bare jab naming the
+    /// left hand is accepted and resolved with the fist's rows (the same
+    /// reply as an unarmed body's jab).
+    #[test]
+    fn an_empty_hand_punches_while_the_other_holds_a_sword() {
+        let unarmed_jab = {
+            let db = arena();
+            unarmed(&db);
+            let s = apply(&db, &bare_jab(&db), T0, 1000).unwrap();
+            Struck { id: 0, ..s }
+        };
+        let db = arena();
+        assert!(holds_rows(&db).contains(&((PLAYER, bodies::RIGHT), 1)));
+        let req = Request {
+            hand: Some(bodies::LEFT),
+            ..bare_jab(&db)
+        };
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(Struck { id: 0, ..s }, unarmed_jab);
+        let rows = strikes(&db);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].weapon, "fist");
+        // the sword is still in hand
+        assert!(holds_rows(&db).contains(&((PLAYER, bodies::RIGHT), 1)));
+    }
+
+    /// A fist from a hand that holds something is refused: the sword's
+    /// hand, and either hand in the gloves; and an empty hand that cannot
+    /// grasp makes no fist.
+    #[test]
+    fn a_fist_from_a_full_hand_is_refused() {
+        let db = arena();
+        let before = state(&db);
+        let jab = |db: &Db<Arena>, hand| Request {
+            hand: Some(hand),
+            ..bare_jab(db)
+        };
+        assert_eq!(
+            apply(&db, &jab(&db, bodies::RIGHT), T0, 1000).unwrap_err(),
+            "hand 1 is not empty"
+        );
+        assert_eq!(state(&db), before);
+        let gloved = arena();
+        unarmed(&gloved);
+        gloved
+            .write(|tx| bodies::move_item(tx, 7, Place::Worn { body: PLAYER }))
+            .unwrap();
+        bodies::each_item_in_one_place(&gloved);
+        for hand in [bodies::LEFT, bodies::RIGHT] {
+            assert_eq!(
+                apply(&gloved, &jab(&gloved, hand), T0, 1000).unwrap_err(),
+                format!("hand {hand} is not empty")
+            );
+        }
+        // the left hand out of play: its fist is refused, as a held
+        // weapon's is
+        db.write(|tx| tx.signal.upsert((PLAYER, LEFT_HAND), false))
+            .unwrap();
+        let before = state(&db);
+        assert_eq!(
+            apply(&db, &jab(&db, bodies::LEFT), T0, 1000).unwrap_err(),
+            "body 1 cannot grasp fist"
+        );
+        assert_eq!(state(&db), before);
+    }
+
+    /// Naming no hand, the bare fist is still only for a body holding
+    /// nothing: one item in either hand is enough to refuse it.
+    #[test]
+    fn a_fist_with_no_hand_named_still_needs_empty_hands() {
+        for (item, hand) in [(1, bodies::RIGHT), (6, bodies::LEFT)] {
+            let db = arena();
+            unarmed(&db);
+            holding_item_in(&db, PLAYER, item, hand);
+            bodies::each_item_in_one_place(&db);
+            let before = state(&db);
+            assert_eq!(
+                apply(&db, &bare_jab(&db), T0, 1000).unwrap_err(),
+                "not holding fist",
+                "item {item}"
+            );
+            assert_eq!(state(&db), before);
+        }
+        let db = arena();
+        unarmed(&db);
+        apply(&db, &bare_jab(&db), T0, 1000).unwrap();
+    }
+
+    /// The spear in one hand (the left) and the sword in the other: the
+    /// spear's grip is read from the left hand's item, one hand, so its
+    /// one-handed light is accepted and a two-handed attack refused; the
+    /// spear named from the right hand is not there.
+    #[test]
+    fn the_grip_check_reads_the_named_hands_item() {
+        let db = arena();
+        holding_item_in(&db, PLAYER, 5, bodies::LEFT);
+        holding_item_in(&db, PLAYER, 1, bodies::RIGHT);
+        bodies::each_item_in_one_place(&db);
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        let spear = |attack: &str, hand| Request {
+            weapon: "spear".into(),
+            attack: attack.into(),
+            variant: "thrust".into(),
+            hand: Some(hand),
+            ..heavy(path.clone())
+        };
+        let before = state(&db);
+        for attack in ["heavy-2h", "heavy", "light"] {
+            assert_eq!(
+                apply(&db, &spear(attack, bodies::LEFT), T0, 1000).unwrap_err(),
+                "the spear is held in one hand",
+                "{attack}"
+            );
+        }
+        assert_eq!(
+            apply(&db, &spear("light-1h", bodies::RIGHT), T0, 1000).unwrap_err(),
+            "hand 1 does not hold the spear"
+        );
+        assert_eq!(state(&db), before);
+        apply(&db, &spear("light-1h", bodies::LEFT), T0, 1000).unwrap();
+        let rows = strikes(&db);
+        assert_eq!((rows.len(), rows[0].weapon.as_str()), (1, "spear"));
+        assert_eq!(rows[0].attack, "light-1h");
     }
 }

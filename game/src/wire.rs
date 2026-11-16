@@ -401,8 +401,9 @@ const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
 /// The most words the two tails can take: the weapons tail, `w`, `m`,
 /// and `m` entries of at most four words (`<body> S <attack>
 /// <charge_pm>`); the wind tail (stage 3C), `b`, the attacker's wind, `m`,
-/// and `m` entries of two words (`<body> <wind>`).
-const MAX_TAIL_WORDS: usize = 2 + 4 * MAX_TARGETS + 3 + 2 * MAX_TARGETS;
+/// and `m` entries of two words (`<body> <wind>`); the hand tail (stage
+/// 3D-1), `h` and the hand.
+const MAX_TAIL_WORDS: usize = 2 + 4 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2;
 /// The most words a `strike` line can have.
 const MAX_STRIKE_WORDS: usize =
     STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS + MAX_TAIL_WORDS;
@@ -427,9 +428,12 @@ const MAX_STRIKE_BYTES: usize =
 /// <attacker_wind> <m>` and `m` (0..=k) entries `<body> <wind>`, every
 /// figure 0..=1000 (a whole body's store is 1000), each body one of the
 /// targets and named once; without it every body has its full wind
-/// ([`Winds::full`]). Bounded before anything is allocated from the line: its
-/// length, its word count, then `n`, then `k` (1..=`MAX_TARGETS`), then
-/// `m`. The charge is any `i32` here; `strike::apply` clamps it. The span
+/// ([`Winds::full`]). Then, optionally (stage 3D-1), the hand tail, the
+/// line's last two words: `h <0|1>`, the hand that strikes (0 left, 1
+/// right); without it the striking item is found by the weapon's name
+/// ([`crate::strike::striking`]). Bounded before anything is allocated
+/// from the line: its length, its word count, then `n`, then `k`
+/// (1..=`MAX_TARGETS`), then `m`. The charge is any `i32` here; `strike::apply` clamps it. The span
 /// is clamped into 1..=`MAX_SPAN_MS`. A line in an older format does not
 /// add up and is refused.
 fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
@@ -577,6 +581,15 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
             rest = tail;
         }
     }
+    let mut hand = None;
+    if let ["h", word, tail @ ..] = rest {
+        hand = Some(match *word {
+            "0" => crate::bodies::LEFT,
+            "1" => crate::bodies::RIGHT,
+            _ => return Err("a strike's hand is 0 or 1".into()),
+        });
+        rest = tail;
+    }
     if !rest.is_empty() {
         return Err(format!("{} words after the last target", rest.len()));
     }
@@ -591,6 +604,7 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
         path,
         targets,
         weapons,
+        hand,
     };
     Ok((req, winds))
 }
@@ -869,6 +883,7 @@ mod tests {
                 at: Placement::Posed(the_pose()),
             }],
             weapons: vec![],
+            hand: None,
         };
         assert_eq!(*req, want);
         // extra whitespace is fine, and so is the most samples
@@ -1330,6 +1345,138 @@ mod tests {
             (req.weapons.len(), w.bodies.len()),
             (MAX_TARGETS, MAX_TARGETS)
         );
+    }
+
+    // --- the striking hand (stage 3D-1) ---
+
+    /// Stage 3D-1: ` h <0|1>`, the line's last two words, names the hand
+    /// that strikes; the rest of the request is the line's without it.
+    #[test]
+    fn parses_a_strike_with_a_hand() {
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        let ClientMsg::Strike(bare, _) = parse(&plain).unwrap() else {
+            panic!()
+        };
+        for (word, hand) in [("0", 0u8), ("1", 1)] {
+            let ClientMsg::Strike(req, winds) = parse(&format!("{plain} h {word}")).unwrap() else {
+                panic!()
+            };
+            assert_eq!(req.hand, Some(hand));
+            assert_eq!(winds, Winds::full());
+            assert_eq!(
+                Request {
+                    hand: None,
+                    ..(*req).clone()
+                },
+                *bare
+            );
+        }
+    }
+
+    /// The hand tail comes after the weapons tail and after the wind tail;
+    /// before either it is words left over. The longest line with all
+    /// three tails fits the bounds.
+    #[test]
+    fn a_hand_tail_follows_the_weapon_tail() {
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        let ClientMsg::Strike(req, _) = parse(&format!("{plain} w 1 2 C h 1")).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (req.hand, req.weapons.clone()),
+            (Some(1), vec![(2, WeaponState::Carried)])
+        );
+        let ClientMsg::Strike(req, winds) =
+            parse(&format!("{plain} w 1 2 C b 400 1 2 300 h 0")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(req.hand, Some(0));
+        assert_eq!(req.weapons, vec![(2, WeaponState::Carried)]);
+        assert_eq!(
+            winds,
+            Winds {
+                attacker_pm: 400,
+                bodies: vec![(2, 300)],
+            }
+        );
+        for (name, tail) in [
+            ("before the weapons tail", "h 0 w 1 2 C"),
+            ("before the wind tail", "w 1 2 C h 0 b 400 1 2 300"),
+            ("before both", "h 0 w 1 2 C b 400 1 2 300"),
+            ("named twice", "h 0 h 1"),
+            ("words after", "h 0 9"),
+        ] {
+            let err = parse(&format!("{plain} {tail}")).expect_err(name);
+            assert!(err.contains("words after the last target"), "{name}: {err}");
+        }
+        // the most: eight posed bodies, the most samples, eight swinging
+        // weapons with the longest names, eight winds and a hand
+        let eight: Vec<String> = (2..10)
+            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .collect();
+        let swings: Vec<String> = (2..10)
+            .map(|b| format!("{b} S {} -2147483648", "a".repeat(MAX_NAME)))
+            .collect();
+        let winds: Vec<String> = (2..10).map(|b| format!("{b} 1000")).collect();
+        let most = format!(
+            "{} w 8 {} b 1000 8 {} h 1",
+            line(
+                HEAD,
+                "64",
+                &vec![[-99999; 6]; MAX_SAMPLES],
+                &format!("8 {}", eight.join(" "))
+            ),
+            swings.join(" "),
+            winds.join(" ")
+        );
+        assert!(most.len() <= MAX_STRIKE_BYTES);
+        assert!(most.split(' ').count() <= MAX_STRIKE_WORDS);
+        let ClientMsg::Strike(req, w) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (req.weapons.len(), w.bodies.len(), req.hand),
+            (MAX_TARGETS, MAX_TARGETS, Some(1))
+        );
+    }
+
+    /// A hand is 0 (left) or 1 (right); anything else is refused.
+    #[test]
+    fn rejects_a_hand_that_is_not_0_or_1() {
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        for word in ["2", "-1", "256", "left", "1.0", "01x"] {
+            let err = parse(&format!("{plain} h {word}")).expect_err(word);
+            assert_eq!(err, "a strike's hand is 0 or 1", "{word}");
+        }
+        // a bare `h` is a word left over
+        assert!(parse(&format!("{plain} h")).is_err());
+    }
+
+    /// A line without the tail names no hand: the plain line and every
+    /// recorded line (`player-strike-lines.json`, `wind-lines.json`).
+    #[test]
+    fn a_strike_without_a_hand_parses_as_before() {
+        let ClientMsg::Strike(req, _) = parse(&line(HEAD, "2", &two(), &clone_target())).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(req.hand, None);
+        let mut n = 0;
+        for file in ["player-strike-lines.json", "wind-lines.json"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("client/test/fixtures")
+                .join(file);
+            let text = std::fs::read_to_string(path).unwrap();
+            for piece in text.split('"').filter(|p| p.starts_with("strike ")) {
+                let ClientMsg::Strike(req, _) = parse(piece).unwrap() else {
+                    panic!("{file}")
+                };
+                assert_eq!(req.hand, None, "{file}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, 14 + 21);
     }
 
     #[test]

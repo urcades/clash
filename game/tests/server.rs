@@ -2584,3 +2584,52 @@ fn a_spear_through_a_lung_lowers_the_share() {
         .unwrap();
     assert_eq!(share, intact * 1000 / i64::from(base));
 }
+
+/// Stage 3D-1: the player holds the dagger in its left hand beside its
+/// sword in its right (written directly: no take names a hand yet). Its
+/// dagger stab through the clone's forearm, the line naming the left hand
+/// (` h 0`), is accepted over the socket; the same line naming the right
+/// hand is refused with the label, since that hand holds the sword.
+#[test]
+fn a_strike_from_the_left_hand_of_two_is_accepted_over_the_socket() {
+    let db = spawned();
+    db.write(|tx| {
+        tx.items.update(&6, |i| {
+            i.at = schema::Place::Held {
+                body: bodies::PLAYER,
+                hand: bodies::LEFT,
+            }
+        })?;
+        tx.holds.upsert((bodies::PLAYER, bodies::LEFT), 6)?;
+        Ok(())
+    })
+    .unwrap();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let mid = (body_pivot(LOWER_LEFT_ARM)[1] + body_pivot(LEFT_HAND)[1]) / 2;
+    let stab = row_line_as(
+        &db,
+        "strike 1 dagger light stab 0 0 400",
+        LOWER_LEFT_ARM,
+        mid,
+        &clone_target(),
+    );
+    a.send(&format!("{stab} h 1"));
+    assert_eq!(a.text(), "error\nstrike: hand 1 does not hold the dagger");
+    a.send(&format!("{stab} h 0"));
+    let mut struck = None;
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f
+            && let Some(rest) = t.strip_prefix("struck\n")
+        {
+            struck = Some(rest.to_string());
+        }
+        struck.is_some()
+    });
+    let rows = db
+        .read(|r| r.strikes.iter().collect::<fold3::Result<Vec<_>>>())
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].1.weapon, "dagger");
+}
