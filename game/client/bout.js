@@ -622,15 +622,12 @@ window.Bout = (() => {
   // when that holds a weapon, else the left (Clone.weapon's rule); holding
   // nothing, the bare fist's. `armed` is then "a weapon in either hand".
   // The light swing body `id` makes with its weapon hand (see above).
-  // A shield is not its weapon (stage 3D-3, spec section 9): the right if
-  // that holds an item without a plate, else the left if that does, else
-  // the hand of a shield (it shoves), else the bare fist.
+  // A shield is not its weapon (stage 3D-3, spec section 9): the hand is
+  // Clone.weapon's (the one rule, also its carry's and guard's); holding
+  // nothing, the bare fist.
   function weaponSwing(arms, holds, id) {
-    const { Weapons, Attack } = window;
-    const of = (hand) => Weapons.heldIn(holds, id, hand, arms);
-    const plain = (hand) => { const e = of(hand); return !!e && !Attack.plateOf(arms.weapons && arms.weapons[e.weapon]); };
-    const hand = plain("right") ? "right" : plain("left") ? "left" : of("right") ? "right" : of("left") ? "left" : null;
-    return hand ? Weapons.swingFor(arms, holds, id, "light", hand) : Weapons.swingFor(arms, holds, id, "light");
+    const { Weapons, Clone } = window, w = Clone.weapon(holds, id, arms);
+    return w ? Weapons.swingFor(arms, holds, id, "light", w.hand) : Weapons.swingFor(arms, holds, id, "light");
   }
   // Which of body `id`'s hands hold nothing (`holds`: Net's; null: not
   // told, both taken as empty).

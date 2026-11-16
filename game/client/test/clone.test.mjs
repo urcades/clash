@@ -1101,3 +1101,27 @@ test("n_skips_a_loadout_whose_item_is_taken", () => {
   rack.set(7, null);
   assert.equal(Clone.loadoutStep(holds, rack), null);
 });
+
+test("n_is_gated_as_a_rack_action_and_its_note_follows_what_was_sent", () => {
+  load(["rack.js"]);
+  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  const at = { holds, rack, panel: false, swinging: false, connected: true };
+  // not connected: said, nothing sent
+  assert.deepEqual(Clone.loadoutOrder({ ...at, connected: false }), { error: "not connected: the clone's loadout was not changed" });
+  // a panel open, or the clone mid-swing: nothing sent and no note
+  assert.equal(Clone.loadoutOrder({ ...at, panel: true }), null);
+  assert.equal(Clone.loadoutOrder({ ...at, swinging: true }), null);
+  // allowed: the step loadoutStep gives
+  assert.deepEqual(Clone.loadoutOrder(at), Clone.loadoutStep(holds, rack));
+  // nothing else to make: a note alone, no line
+  const bare = new Map([["2:1", { item: 2, weapon: "broadsword" }]]);
+  assert.deepEqual(Clone.loadoutOrder({ ...at, holds: bare, rack: new Map() }), { note: "clone: no other loadout on the rack" });
+  // the server refuses the swap the note named: the note is withdrawn;
+  // another body's refusal, or another item's, keeps it
+  const s = Clone.loadoutOrder(at), note = { text: s.note, since: 0, item: s.item };
+  assert.equal(Clone.loadoutKept(note, { owner: 2, item: s.item, at: 0 }), null);
+  assert.equal(Clone.loadoutKept(note, { owner: 1, item: s.item, at: 0 }), note);
+  assert.equal(Clone.loadoutKept(note, { owner: 2, item: s.item + 100, at: 0 }), note);
+  assert.equal(Clone.loadoutKept({ text: "x", since: 0, item: null }, { owner: 2, item: 3, at: 0 }).text, "x");
+  assert.equal(Clone.loadoutKept(null, { owner: 2, item: 3, at: 0 }), null);
+});

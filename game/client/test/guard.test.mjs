@@ -4,7 +4,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
-import fsMod from "node:fs";
 
 load(["guard.js", "wind.js"]);
 const { Guard, Wind } = window;
@@ -925,12 +924,31 @@ test("what_is_raised_and_how_the_guard_is_drawn", () => {
   assert.equal(d({ swinging: true, lowered: true }), "none");
 });
 
-test("the_weight_knobs_are_read_not_restated", () => {
-  // main.js starts guard.raise_g and guard.walk_g as none (off) until the
-  // tuning frame: the seeded figures live on the server alone
-  const fs = fsMod;
-  const src = fs.readFileSync(new URL("../main.js", import.meta.url), "utf8");
-  assert.match(src, /let raiseG = null, walkG = null;/);
-  assert.equal(Guard.raiseMs(120, 5593, null), 120, "no knob yet: no slower");
-  assert.equal(Guard.walkPm(5593, null), 1000, "no knob yet: no slower walk");
+test("the_rise_and_the_walk_follow_the_tuning_frames_weights", () => {
+  // before the tuning frame: none, so the weight slows neither (the seeded
+  // figures live on the server alone; a browser that has not heard them
+  // does not guess them)
+  const w = Guard.weights();
+  assert.deepEqual(w, { raiseG: null, walkG: null });
+  assert.equal(Guard.raiseMs(120, 5593, w.raiseG), 120, "no knob yet: no slower");
+  assert.equal(Guard.walkPm(5593, w.walkG), 1000, "no knob yet: no slower walk");
+  // the frame's values are taken (at least 0), and nothing else is
+  assert.equal(Guard.knob(w, "guard.raise_g", 2900), true);
+  assert.equal(Guard.knob(w, "guard.walk_g", -5), true);
+  assert.equal(Guard.knob(w, "guard.raise_ms", 120000), false);
+  assert.deepEqual(w, { raiseG: 2900, walkG: 0 });
+  // and the rise follows them: the kite, 5593 g, rises 120 × 5593 ÷ 2900 ms
+  assert.equal(Guard.raiseMs(120, 5593, w.raiseG), Guard.raiseMs(120, 5593, 2900));
+  assert.ok(Guard.raiseMs(120, 5593, w.raiseG) > 120);
+});
+
+test("a_guard_is_posed_with_its_hand_its_others_and_beside_a_swing", () => {
+  const aim = { level: 0, side: 0 }, at = { hand: "left", row: "L", grip: 1 };
+  assert.equal(Guard.posed({ aim, weight: 0, at, also: [], swinging: false, pair: true, lowered: false }), null, "not risen");
+  assert.deepEqual(Guard.posed({ aim, weight: 0.5, at, also: [], swinging: false, pair: true, lowered: false }), { aim, weight: 0.5, ...at });
+  const also = [{ hand: "right", row: "R", grip: 1 }];
+  assert.deepEqual(Guard.posed({ aim, weight: 1, at, also, swinging: false, pair: true, lowered: false }), { aim, weight: 1, ...at, also });
+  // a swing of a hand that does not lower it: beside; one that does: not
+  assert.deepEqual(Guard.posed({ aim, weight: 1, at: {}, also: [], swinging: true, pair: true, lowered: false }), { aim, weight: 1, beside: true });
+  assert.deepEqual(Guard.posed({ aim, weight: 1, at: {}, also: [], swinging: true, pair: true, lowered: true }), { aim, weight: 1 });
 });

@@ -2321,6 +2321,12 @@ window.Attack = (() => {
         [0.7, [26, -29.5, -59.8, 143.2, 50, 20]], [0.8, [27.8, -29.3, -59.9, 143.5, 50, 19.8]], [0.9, [28.8, -30, -60, 145, 50, 20]],
         [1, "high"],
       ],
+      // the one-position plate (the kite) crouched: its middle key with the
+      // shoulder a little further forward, so the point clears the thighs
+      // that a crouch brings forward under it (eased in by `kiteCrouch`;
+      // found by search against test/guard-pose.test.mjs at a 0.3 m crouch:
+      // every corner 0.04 m clear, the face 10° off forward)
+      crouched: [21.4, -20.9, -60.1, 95, -42.8, -18.8],
     },
     // "shield" with a shield in each hand (`guard`'s `pair`): the two
     // plates cannot both stand before the middle of the body (each 0.6 m
@@ -2354,6 +2360,15 @@ window.Attack = (() => {
   // the thighs and its low end lower than standing's: ruling S7,
   // crouching covers lower).
   const SHIELD_LIFT = 0.35, HIP_FREE = 5, HIP_SPAN = 25, SHIELD_LEAD = 1.6, CROUCH_FREE = 8, CROUCH_RISE = 0.009;
+  // The kite (one position) crouched: how far its arm is eased from `mid`
+  // to `crouched`, 0..1, as both thighs flex past CROUCH_FREE, fully at
+  // CROUCH_FREE + KITE_CROUCH_SPAN degrees (a 0.3 m crouch flexes them some
+  // 60°); walking (one thigh) never.
+  const KITE_CROUCH_SPAN = 52;
+  const kiteCrouch = (angles) => {
+    const l = angles["left-leg"] ? angles["left-leg"][0] : 0, r = angles["right-leg"] ? angles["right-leg"][0] : 0;
+    return clamp((Math.min(l, r) - CROUCH_FREE) / KITE_CROUCH_SPAN, 0, 1);
+  };
   const shieldFloor = (angles) => {
     const l = angles["left-leg"] ? angles["left-leg"][0] : 0, r = angles["right-leg"] ? angles["right-leg"][0] : 0;
     const f = Math.max(l, r) - Math.max(0, Math.min(l, r) - HIP_FREE);
@@ -2366,7 +2381,7 @@ window.Attack = (() => {
   // low, mid, high, straight between).
   function shieldArm(level, q, pair) {
     if (pair) {
-      const g = GUARDS.shieldPair, l = clamp(level, -1, 1), a = l < 0 ? g.mid : g.mid, b = l < 0 ? g.low : g.high, u = Math.abs(l);
+      const g = GUARDS.shieldPair, l = clamp(level, -1, 1), a = g.mid, b = l < 0 ? g.low : g.high, u = Math.abs(l);
       for (let k = 0; k < 6; k++) q[k] = a[k] + (b[k] - a[k]) * u;
       return q;
     }
@@ -2496,7 +2511,13 @@ window.Attack = (() => {
     if (family === "shield") {
       // (the kite, ONE_POSITION_MM or more along: one position, the middle)
       const pl = plateOf(weapon), arm = hand === "left" ? LEFT : ARM;
-      shieldArm(pl && pl.high - pl.low >= ONE_POSITION_MM ? 0 : Math.max(level, shieldFloor(angles)), GQ, !!pair);
+      const one = !!pl && pl.high - pl.low >= ONE_POSITION_MM;
+      shieldArm(one ? 0 : Math.max(level, shieldFloor(angles)), GQ, !!pair);
+      // (crouched, the kite's arm eased toward its crouched key: kiteCrouch)
+      if (one && !pair) {
+        const u = kiteCrouch(angles), k = GUARDS.shield.crouched;
+        for (let i = 0; i < 6; i++) GQ[i] += (k[i] - GQ[i]) * u;
+      }
       if (angles[arm[0]]) {
         // (the shoulder ahead of the elbow and wrist)
         const sh = angles[arm[0]], d = rig.joints[arm[0]].dofs, ws = Math.min(1, w * SHIELD_LEAD);
@@ -3331,7 +3352,7 @@ window.Attack = (() => {
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     SHIELD_KEYS, SHIELD_VARIANTS, SHIELD_SPANS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
-    guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor,
+    guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
   return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

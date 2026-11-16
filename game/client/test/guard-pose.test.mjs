@@ -626,10 +626,29 @@ test("a_crouch_lowers_the_low_guard_and_it_clears_the_thighs", () => {
     }
   }
   // standing still crouched there is no walking lift; walking, as before
+  // the kite (one position) crouched: its arm eased to its crouched key
+  // (kiteCrouch), the point lower than standing's and every corner clear of
+  // the thighs the crouch brings forward (0.029 m its least, at 0.1 m)
+  const kite = W["kite-shield"];
+  for (const hand of ["right", "left"]) {
+    const low = (state) => plateFigures(kite, hand, raised(kite, hand, { level: 0, side: 0 }, 1, state));
+    const stand = low(standing);
+    for (const drop of [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3]) {
+      const a = raised(kite, hand, { level: 0, side: 0 }, 1, { ...standing, crouch: drop }), f = plateFigures(kite, hand, a), key = `kite ${hand} crouched ${drop} m`;
+      console.log(`# ${key}: low end ${f.low.toFixed(3)} m (standing ${stand.low.toFixed(3)}), ${f.any.toFixed(3)} m from the bearer, face ${f.face.toFixed(1)}°`);
+      assert.equal(inLimits(a), null, `${key}: past a limit`);
+      assert.ok(f.low < stand.low, `${key}: the low end ${f.low.toFixed(3)} m`);
+      assert.ok(f.any >= 0.02, `${key}: a corner ${f.any.toFixed(3)} m from the bearer`);
+      assert.ok(f.face <= 25, `${key}: the face ${f.face.toFixed(1)}°`);
+    }
+  }
   const crouched = Motion.angles(rig, { ...standing, crouch: 0.3 }), I = Attack._internals;
   const l = crouched["left-leg"][0], r = crouched["right-leg"][0];
   assert.ok(Math.abs(l - r) < 1e-6, "a still crouch flexes both thighs alike");
   assert.ok(Math.abs(I.shieldFloor(crouched) - (-1 + 0.009 * (Math.min(l, r) - 8))) < 1e-9, "the crouch's floor only");
   const stride = Motion.angles(rig, { speed: 2.8, stride: 0.6, air: 0, boost: 0, t: 3 });
   assert.ok(I.shieldFloor(stride) > -1, "walking lifts it");
+  assert.equal(I.kiteCrouch(Motion.angles(rig, standing)), 0, "standing: the kite's one position");
+  assert.equal(I.kiteCrouch(stride), 0, "walking: the kite's one position");
+  assert.ok(I.kiteCrouch(crouched) > 0.99, "a 0.3 m crouch: its crouched key");
 });

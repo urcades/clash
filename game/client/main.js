@@ -457,7 +457,7 @@
   // (a tired body's guard rises slower: guard.raise_ms stretched, as the
   // server credits it; a heavy guard slower still, before that stretch:
   // Guard.raiseMs by the heaviest guarding item, stage 3D-3)
-  const raiseFor = (id, now) => Wind.raise(Guard.raiseMs(raiseMs, guardGrams(id), raiseG), windStrength(id, now), windKnobs);
+  const raiseFor = (id, now) => Wind.raise(Guard.raiseMs(raiseMs, guardGrams(id), guardWeights.raiseG), windStrength(id, now), windKnobs);
   // Every hand whose item guards (Guard.hands: every held shield, else the
   // heaviest item's), and the heaviest of those items in grams
   // (Guard.grams; null: none known), for body `id`.
@@ -474,7 +474,7 @@
   // guard.raise_g and guard.walk_g (grams, stage 3D-3: Guard.raiseMs and
   // Guard.walkPm), as the server's tuning frame sends them; until it has,
   // none (the weight slows neither)
-  let raiseG = null, walkG = null;
+  const guardWeights = Guard.weights();
   // parry.back_ms in ms: how long a parried fighter's knock-back takes
   // (Guard.parried; the default stands until the server sends it)
   let backMs = 400;
@@ -1121,8 +1121,7 @@
           mindKnobs.cloneReady = windKnobs.clone_ready;
         }
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
-        else if (key === "guard.raise_g") raiseG = Math.max(0, value);
-        else if (key === "guard.walk_g") walkG = Math.max(0, value);
+        else if (Guard.knob(guardWeights, key, value)) continue;
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
       }
       Panel.update(panel, msg.values);
@@ -1148,6 +1147,7 @@
       // the clone's goes to the console only)
       const refused = /^swap:/.test(msg.message) ? Rack.swapRefused(swaps) : null; // (a put-down is not queued: Rack.swaps)
       if (refused && refused.owner === CLONE) {
+        loadoutNote = Clone.loadoutKept(loadoutNote, refused); // (N's note withdrawn with its refused swap)
         cloneTake = { id: null, at: performance.now() }; // (not asked again for a moment: the swap rate is the connection's)
         return console.warn("clone swap refused:", msg.message);
       }
@@ -1517,11 +1517,7 @@
   // The hand the clone's swing is asked of (`hand`: an order's): only while
   // it holds a weapon that is not the gloves (Clone.weapon's hand when not
   // given); else none, its swing as before the buttons were hands.
-  function cloneHandFor(hand) {
-    const w = Clone.weapon(holds, CLONE, arms);
-    if (!w || wears(CLONE)) return undefined;
-    return hand === "left" || hand === "right" ? hand : w.hand;
-  }
+  function cloneHandFor(hand) { return Clone.handFor(holds, arms, wears(CLONE), hand); }
   // The item Q acts on (3D-1 call 17), as Weapons.held has it: the right
   // hand's when its weapon has two grips, else the left's when its has,
   // else what Weapons.held says (the server's `grip` chooses the same; with
@@ -2019,12 +2015,13 @@
   // clone's next loadout (Clone.loadoutStep) sent, and named on the HUD's
   // top line.
   function cloneLoadout(now) {
-    if (!net || !net.connected()) return Panel.error(panel, "not connected: the clone's loadout was not changed");
-    const step = Clone.loadoutStep(holds, rack);
-    if (!step) { loadoutNote = { text: "clone: no other loadout on the rack", since: now }; return; }
+    const step = Clone.loadoutOrder({ holds, rack, panel: input.panel, swinging: !!fc.swing, connected: !!net && net.connected() });
+    if (!step) return;
+    if (step.error) return Panel.error(panel, step.error);
+    if (!step.line) { loadoutNote = { text: step.note, since: now, item: null }; return; }
     if (!net.send(step.line)) return;
     if (step.item !== null) Rack.swapSent(swaps, CLONE, step.item, now);
-    loadoutNote = { text: step.note, since: now };
+    loadoutNote = { text: step.note, since: now, item: step.item };
   }
   // Where the clone aims at the player now, m above the clone's feet
   // (Bout.aimHeight): the middle of its chest standing (its waist joint to
@@ -2654,7 +2651,7 @@
     // slowly with no run, dash or jump; guarding, walking; knocked open,
     // slowly; under what a posture allows)
     // (a heavy guard raised walks slower: Guard.walkPm, stage 3D-3)
-    const playerWalkPm = playerGuard.up ? Guard.walkPm(guardGrams(PLAYER), walkG) : 1000;
+    const playerWalkPm = playerGuard.up ? Guard.walkPm(guardGrams(PLAYER), guardWeights.walkG) : 1000;
     const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened, walkPm: playerWalkPm }, crouchKnobs.speed);
     // (tired: a shorter dash, a lower jump, a run sinking to a walk; gasping,
     // at the crouch's pace with no run, dash or jump: Wind.moveInput, outermost)
@@ -3165,8 +3162,10 @@
           // (stage 3D-3: every further guarding item, `also` (both shields);
           // `beside`: a swing of the other hand runs, which leaves it up)
           const also = Guard.raised(guardHands(CLONE), (h) => carriedBy(CLONE, h), cloneGuardHand);
-          const beside = Guard.drawn({ weight: 1, crumpled: false, swinging: !!fc.swing, pair: clonePair, lowered: !!fc.swing && swingLowers(CLONE, fc.swing.hand) }) === "beside";
-          clonePose.guard = cloneGuardW > 0 ? { aim: Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW, ...guardAt, ...(also.length ? { also } : {}), ...(beside ? { beside } : {}) } : null;
+          clonePose.guard = Guard.posed({
+            aim: Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW, at: guardAt, also,
+            swinging: !!fc.swing, pair: clonePair, lowered: !!fc.swing && swingLowers(CLONE, fc.swing.hand),
+          });
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
         }

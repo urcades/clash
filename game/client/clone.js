@@ -84,12 +84,13 @@ window.Clone = (() => {
   // returns `angles`. Not while it is dragging itself or crumpled (`posture`
   // 3, 4, or going to one), when the arm is left to its posture; the weapon
   // stays in that hand, drawn, for as long as `holds` says so.
-  const carries = (holds, posture, body = CLONE) => !!weapon(holds, body) && !((posture | 0) >= DRAGGING);
+  const carries = (holds, posture, body = CLONE, arms) => !!weapon(holds, body, arms) && !((posture | 0) >= DRAGGING);
   // (`row`, optional: the weapon row it holds, for that weapon's carried
   // pose; the sword's guard when not given; `grip`, optional: the hands on
   // it, 1 or 2, Attack.apply's: a blade in two is the two-handed guard)
-  // (`body`, optional: whose holds; the clone's when not given)
-  const arm = (rig, angles, holds, t, posture, row, grip, body = CLONE) => (carries(holds, posture, body) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds, body).hand, grip) : angles);
+  // (`body`, optional: whose holds; the clone's when not given; `arms`,
+  // optional: the arms rows, so a shield is not its weapon, `weapon`'s rule)
+  const arm = (rig, angles, holds, t, posture, row, grip, body = CLONE, arms) => (carries(holds, posture, body, arms) ? window.Attack.apply(rig, angles, null, t, row || undefined, weapon(holds, body, arms).hand, grip) : angles);
 
   // The clone's angle set after Motion.angles, finished in place for the
   // pose state `s`: its weapon arm (`arm`), the flinch of the last blow
@@ -134,10 +135,10 @@ window.Clone = (() => {
     const to = s.posture ? s.posture.to : STANDING;
     const guarding = (!swing || !!(s.guard && s.guard.beside)) && to !== CRUMPLED && !!s.guard && s.guard.weight > 0;
     const also = guarding && Array.isArray(s.guard.also) ? s.guard.also : [];
-    const pair = !!arms && to !== CRUMPLED && carries(holds, to, body) && window.Weapons.pair(holds, body) ? window.Weapons.items(holds, body, arms) : null;
-    if (pair) carryPair(rig, s, angles, pair, arms, to, guarding ? [s.guard.hand || weapon(holds, body).hand, ...also.map((g) => g.hand)] : null, guarding ? s.guard.weight : 0);
+    const pair = !!arms && to !== CRUMPLED && carries(holds, to, body, arms) && window.Weapons.pair(holds, body) ? window.Weapons.items(holds, body, arms) : null;
+    if (pair) carryPair(rig, s, angles, pair, arms, to, guarding ? [s.guard.hand || weapon(holds, body, arms).hand, ...also.map((g) => g.hand)] : null, guarding ? s.guard.weight : 0);
     if (swing && to !== CRUMPLED) {
-      const w = weapon(holds, body);
+      const w = weapon(holds, body, arms);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
       // (beside the swing: each guarding item's arm but the swing's own)
       if (guarding) window.Attack.guards(rig, angles, [s.guard.hand && s.guard.row ? s.guard : null, ...also].filter((g) => g && g.hand !== swing.hand).map((g) => ({ ...g, grip: g.grip ?? grip })), s.guard.aim, s.guard.weight);
@@ -146,15 +147,15 @@ window.Clone = (() => {
       // arm that does not work hanging there)
       const fists = guarding && window.Attack.guardFamily(row || null, grip) === "fists";
       if (fists) window.Hands.keep(angles, s.guardKept || (s.guardKept = {}));
-      if (!pair) arm(rig, angles, holds, t, to, row, grip, body);
+      if (!pair) arm(rig, angles, holds, t, to, row, grip, body, arms);
       // (tired, the carried weapon hangs lower, standing: Hands.lower by its
       // breath, `s.breath`, Hands.carryLow; less as a guard rises)
-      if (!pair && s.breath && row && to === STANDING && carries(holds, to, body)) {
-        const w = weapon(holds, body), H = window.Hands;
+      if (!pair && s.breath && row && to === STANDING && carries(holds, to, body, arms)) {
+        const w = weapon(holds, body, arms), H = window.Hands;
         H.lower(rig, angles, H.carrySide(window.Attack.style(row, grip), w ? w.hand : undefined), H.carryLow(s.breath) * (1 - (guarding ? s.guard.weight : 0)));
       }
       if (guarding) {
-        const w = weapon(holds, body), g = s.guard, mine = w ? w.hand : "right";
+        const w = weapon(holds, body, arms), g = s.guard, mine = w ? w.hand : "right";
         // (another hand's guard needs that item's row: without it the
         // weapon hand's guards, and it is said once)
         if (g.hand && !g.row && g.hand !== mine) loudOnce(`Clone.finish: s.guard.hand "${g.hand}" given without s.guard.row; guarding with the ${mine} hand's item`);
@@ -174,10 +175,10 @@ window.Clone = (() => {
     // (`s.give.hand` and `s.give.row`, optional, 3D-1: the met item's hand
     // and row when the body holds two; absent, as before)
     if (s.give && (s.give.row || row) && to !== CRUMPLED) {
-      const w = weapon(holds, body);
+      const w = weapon(holds, body, arms);
       window.Attack.give(rig, angles, s.give.row || row, s.give.hand || (swing ? swing.hand : w ? w.hand : undefined), { yaw: s.yaw, pitch: angles.pitch, roll: angles.roll }, s.give.dir, s.give.amount, s.give.metres);
     }
-    if (row && both && carries(holds, to, body) && !(s.hands && !s.hands[0])) {
+    if (row && both && carries(holds, to, body, arms) && !(s.hands && !s.hands[0])) {
       window.Rig.clamp(rig, angles);
       if (window.Attack.style(row, grip) === "blade2") window.Attack.offHand(rig, angles, row, s.offHold || (s.offHold = {}), t);
       else window.Attack.twoHands(rig, angles, row, s.leftHold || (s.leftHold = {}), t);
@@ -577,9 +578,32 @@ window.Clone = (() => {
     }
     return null;
   }
+  // The hand body `body`'s order swings (main.js's clone swings): none
+  // (undefined) when it holds nothing or wears its weapon (`worn`: the
+  // gloves, either fist); else the order's `hand` ("left" or "right") when
+  // it names one, else its weapon's hand (`weapon`'s rule with `arms`).
+  function handFor(holds, arms, worn, hand, body = CLONE) {
+    const w = weapon(holds, body, arms);
+    if (!w || worn) return undefined;
+    return hand === "left" || hand === "right" ? hand : w.hand;
+  }
+  // What N asks for now (main.js's cloneLoadout): `connected` false, an
+  // { error } and nothing sent; not allowed by the rack's rule (Rack.allowed:
+  // a panel open, `panel`, or the clone mid-swing, `swinging`), null:
+  // nothing sent and no note; else loadoutStep's step to send, or { note }
+  // alone when no other loadout can be made.
+  function loadoutOrder({ holds, rack, panel, swinging, connected }) {
+    if (!connected) return { error: "not connected: the clone's loadout was not changed" };
+    if (!window.Rack.allowed(panel, swinging, connected)) return null;
+    return loadoutStep(holds, rack) || { note: "clone: no other loadout on the rack" };
+  }
+  // The loadout's note (`note`: { text, since, item }) once the server has
+  // refused the clone's swap `refused` (Rack.swapRefused's): withdrawn when
+  // it was that swap's (the loadout it named was not made), else kept.
+  const loadoutKept = (note, refused) => (note && refused && refused.owner === CLONE && note.item !== null && note.item !== undefined && note.item === refused.item ? null : note);
 
   return {
-    loadoutStep, LOADOUTS,
+    loadoutStep, loadoutOrder, loadoutKept, handFor, LOADOUTS,
     weapon, carries, arm, finish, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
     HOME, SPEEDS, LIMIT, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };

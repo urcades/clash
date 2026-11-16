@@ -414,6 +414,32 @@ window.Guard = (() => {
     if (!swinging) return pair ? "each" : "one";
     return lowered ? "none" : "beside";
   }
+  // The weight knobs the browser reads (stage 3D-3), as the server's tuning
+  // frame sends them: `weights()` before that frame, { raiseG: null, walkG:
+  // null } (none: the weight slows neither the rise nor the walk, raiseMs
+  // and walkPm; the seeded figures live on the server alone, so a browser
+  // that has not heard them does not guess them); `knob(w, key, value)`
+  // takes `guard.raise_g` and `guard.walk_g` (grams, at least 0) into `w`
+  // and answers whether it was one of them.
+  const weights = () => ({ raiseG: null, walkG: null });
+  function knob(w, key, value) {
+    if (key === "guard.raise_g") w.raiseG = Math.max(0, value);
+    else if (key === "guard.walk_g") w.walkG = Math.max(0, value);
+    else return false;
+    return true;
+  }
+  // A body's guard as Clone.finish takes it (`s.guard`, stage 3D-3), or
+  // null when it has not risen (`weight` 0): its `aim` (aim's), `weight`;
+  // the guarding item's hand, row and grip (`at`: { hand, row, grip }, or
+  // {} when none is named); every further guarding item (`also`, raised's:
+  // left out when empty); and `beside` when a swing runs (`swinging`) of a
+  // hand that does not lower it (`lowered` false), its guarding arms
+  // raised on top of the swing (drawn's "beside", whatever its rise).
+  function posed({ aim, weight, at, also, swinging, pair, lowered }) {
+    if (!(weight > 0)) return null;
+    const beside = drawn({ weight: 1, crumpled: false, swinging, pair, lowered }) === "beside";
+    return { aim, weight, ...(at || {}), ...(also && also.length ? { also } : {}), ...(beside ? { beside } : {}) };
+  }
   // A message said once (console.error): a figure that cannot be made.
   const said = new Set();
   function loudOnce(message) {
@@ -457,7 +483,7 @@ window.Guard = (() => {
   }
 
   return {
-    hand, hands, lowers, swingLowers, grams, raised, drawn, raiseMs, walkPm, heldWeight,
+    hand, hands, lowers, swingLowers, grams, raised, drawn, posed, weights, knob, raiseMs, walkPm, heldWeight,
     LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS, PARRIED_M, PRESS_MS,
     create, reset, aim, wants, key, holding, step, sent, weight, hit, parried, wide, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
   };
