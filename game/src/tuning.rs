@@ -191,9 +191,11 @@ pub const KNOBS: &[Knob] = &[
     // all of it when the blow brought at least what the shield did), and
     // what share of what a point lost going through such a face it keeps
     // (thousandths)
-    // (1000 ms, Task 10: the sword heavy the round shield stops is held
-    // 105 to 162 ms in the recorded scenes)
-    knob("shield.bite_ms", 1000000, 0, 2000000),
+    // (499 999, ruling S12: the largest for which the longest possible
+    // bite, bite_ms ÷ 1000 whole ms when the blow brings at least what the
+    // shield does, stays under half a second; the sword heavy the round
+    // shield stops is held 52 to 81 ms in the recorded scenes)
+    knob("shield.bite_ms", 499999, 0, 2000000),
     knob("shield.pierce_pm", 500, 0, 1000),
     // the parry (stage 3B-3): how long after a fresh press's raise a
     // meeting still parries, and how long a guard must have been down for
@@ -383,10 +385,10 @@ mod tests {
             // raised guard slows the walk past
             ("guard.raise_g", 2900, 0, 50000),
             ("guard.walk_g", 4500, 0, 50000),
-            // stage 3D-3: an edge a yielding face stopped is held 1000 ms
-            // at most (calibrated in Task 10); a point through it keeps
+            // stage 3D-3: an edge a yielding face stopped is held 499 ms
+            // at most (ruling S12); a point through it keeps
             // half of what it lost
-            ("shield.bite_ms", 1000000, 0, 2000000),
+            ("shield.bite_ms", 499999, 0, 2000000),
             ("shield.pierce_pm", 500, 0, 1000),
             ("crouch.drop_mm", 300, 0, 600),
             // as clone.walk_mm_s: 800 mm/s

@@ -17483,6 +17483,45 @@ mod apply_tests {
         c
     }
 
+    /// Ruling S12: the seeded `shield.bite_ms` is the largest for which the
+    /// longest possible bite stays under half a second. A bite is
+    /// `bite_ms × min(blow, brought) ÷ (brought × 1000)` whole ms, so it is
+    /// longest, `bite_ms ÷ 1000`, whenever the blow brings at least what the
+    /// wooden-faced shield brings and is still stopped or both stop; one
+    /// more thousandth of a ms and that longest bite is 500. And that longest
+    /// bite is reached: a sword heavy at the speed cap (span 20 ms) met
+    /// mid-blade on the round shield, the only wooden face, brings more
+    /// than the shield and both stop.
+    #[test]
+    fn the_longest_bite_is_under_half_a_second() {
+        let k = arena().read(clash::ShieldKnobs::read).unwrap().bite_ms;
+        for brought in [1_i64, 396_704, 1_984_208, 5_000_000] {
+            for blow in [brought / 2, brought, 4 * brought] {
+                assert!(clash::bite_ms(blow, brought, k) < 500, "{blow} {brought}");
+            }
+            assert_eq!(clash::bite_ms(brought, brought, k), k / 1000);
+            assert_eq!(clash::bite_ms(brought, brought, k + 1), 500);
+        }
+        let mut longest = 0;
+        for out in [350.0, 450.0, 550.0] {
+            let db = spawned_arena();
+            clone_with(&db, Some(8), None);
+            raised(&db, CLONE, UP);
+            let shield = clone_solids(&db, &clone_pose()).remove(0);
+            let req = Request {
+                span_ms: 20,
+                ..heavy(across_by(&shield, 0.5, 33, out))
+            };
+            let c = apply(&db, &req, T0, 1000)
+                .unwrap()
+                .clash
+                .expect("met the shield");
+            println!("met {out} mm along: {c:?}");
+            longest = longest.max(c.bite_ms);
+        }
+        assert_eq!(i64::from(longest), k / 1000);
+    }
+
     /// The heavy kite stops (or meets near even) what the round shield
     /// does not: the same blow goes through the round and not the kite.
     /// (This holds only in the regime [`fast_heavy`] chooses, span 20 ms
@@ -21932,7 +21971,7 @@ mod apply_tests {
         use bodies::{LEFT, RIGHT};
         let shield = |s: &str| if s.contains("kite") { 9 } else { 8 };
         let sword_and = |s: Option<schema::ItemId>| {
-            let mut v = vec![(RIGHT, if s.is_some() { 1 } else { 1 })];
+            let mut v = vec![(RIGHT, 1)];
             if let Some(s) = s {
                 v.insert(0, (LEFT, s));
             }
@@ -21959,7 +21998,7 @@ mod apply_tests {
             k if k.ends_with("-on-round") || k.ends_with("-on-kite") => {
                 up(attacker, vec![(LEFT, shield(k)), (RIGHT, 2)], false, true)
             }
-            "sword-light-under-high-round" => {
+            "sword-light-under-high-round" | "sword-light-on-high-round" => {
                 up(attacker, vec![(LEFT, 8), (RIGHT, 2)], false, true)
             }
             "spear-past-the-kite" => up(attacker, vec![(LEFT, 9), (RIGHT, 2)], false, true),
@@ -21967,7 +22006,7 @@ mod apply_tests {
             "sword-light-from-behind-the-kite" => up(sword_and(Some(9)), clone_sword, true, false),
             "clone|sword-light-on-raised-round" => up(sword_and(Some(8)), clone_sword, true, false),
             "clone|sword-light-on-raised-sword" => up(sword_and(None), clone_sword, true, false),
-            k if k.ends_with("-at-the-chest") => {
+            k if k.ends_with("-at-the-chest") || k.ends_with("-at-the-forearm") => {
                 up(sword_and(Some(shield(k))), clone_sword, false, false)
             }
             "shove-round-on-a-sword-guard" | "sword-light-on-a-sword-guard" => {
@@ -21982,8 +22021,8 @@ mod apply_tests {
 
     /// A fresh arena holding what `scene` says (both swords first to the
     /// rack, then each hand's item; the spear in both hands), the guards it
-    /// raises raised long before (fully risen), and the knobs
-    /// `SHIELD_SET` names (`key=value,...`; none: the defaults).
+    /// raises raised long before (fully risen), at the default knobs (in
+    /// the ignored measuring tests alone, those `SHIELD_SET` names).
     fn shield_scene_arena(scene: &ShieldScene) -> Db<Arena> {
         let db = arena();
         db.write(|tx| {
@@ -22015,13 +22054,37 @@ mod apply_tests {
         db
     }
 
-    /// The knobs `SHIELD_SET` names (`key=value,...`), set on `db`.
-    fn shield_set(db: &Db<Arena>) {
+    thread_local! {
+        /// The knobs a measuring test sets on every shield arena of its own
+        /// thread (`SHIELD_SET`, or the search's); empty everywhere else, so
+        /// no example test can be bent from outside.
+        static SHIELD_KNOBS: std::cell::RefCell<Vec<(String, i64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The knobs `SHIELD_SET` names (`key=value,...`), for this thread's
+    /// shield arenas: called by the ignored measuring test only.
+    fn shield_knobs_from_env() {
         let set = std::env::var("SHIELD_SET").unwrap_or_default();
-        for kv in set.split(',').filter(|kv| !kv.is_empty()) {
-            let (k, v) = kv.split_once('=').unwrap();
-            tuning::set(db, k, v.parse().unwrap()).unwrap();
-        }
+        let knobs = set
+            .split(',')
+            .filter(|kv| !kv.is_empty())
+            .map(|kv| {
+                let (k, v) = kv.split_once('=').unwrap();
+                (k.to_string(), v.parse().unwrap())
+            })
+            .collect();
+        SHIELD_KNOBS.with(|c| *c.borrow_mut() = knobs);
+    }
+
+    /// This thread's measuring knobs (none outside the measuring tests),
+    /// set on `db`.
+    fn shield_set(db: &Db<Arena>) {
+        SHIELD_KNOBS.with(|c| {
+            for (k, v) in c.borrow().iter() {
+                tuning::set(db, k, *v).unwrap();
+            }
+        });
     }
 
     /// The arena of entry `key`.
@@ -22098,6 +22161,7 @@ mod apply_tests {
     #[test]
     #[ignore]
     fn measure_shield_examples() {
+        shield_knobs_from_env();
         println!(
             "SHIELD_SET={}",
             std::env::var("SHIELD_SET").unwrap_or_default()
@@ -22137,6 +22201,60 @@ mod apply_tests {
             guard::raise_ms(2891, &gk),
             guard::raise_ms(5593, &gk)
         );
+    }
+
+    /// A calibration aid, not a check (stage 3D-3, Task 10's code pass):
+    /// over a grid of the three new knobs' values, their bounds included,
+    /// whether examples B (some blow goes through the round shield and not
+    /// the kite, at every roll), E (the charged spear goes through the
+    /// round shield at two rolls of three) and F (every stop of the sword on
+    /// the round shield bites at least 100 ms) hold, judged as their
+    /// ignored tests judge them (`cargo test -p duel
+    /// measure_shield_knob_search -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn measure_shield_knob_search() {
+        let outcome = |key: &str, roll: i32| shield_reply(key, roll).0.clash.expect(key);
+        let (mut b_any, mut e_any, mut f_any) = (false, false, false);
+        for bite in [0, 250_000, 499_999, 1_000_000, 2_000_000] {
+            for pierce in [0, 500, 1000] {
+                for raise_g in [0, 2900, 50_000] {
+                    SHIELD_KNOBS.with(|c| {
+                        *c.borrow_mut() = vec![
+                            ("shield.bite_ms".into(), bite),
+                            ("shield.pierce_pm".into(), pierce),
+                            ("guard.raise_g".into(), raise_g),
+                        ];
+                    });
+                    let b = ROLLS.iter().all(|&roll| {
+                        ["sword-light", "sword-heavy", "mace-heavy"]
+                            .iter()
+                            .any(|blow| {
+                                let r = kept_of(&outcome(&format!("{blow}-on-round"), roll));
+                                let k = kept_of(&outcome(&format!("{blow}-on-kite"), roll));
+                                k.1 <= 1 && r.1 == 2
+                            })
+                    });
+                    let e = ROLLS
+                        .iter()
+                        .filter(|&&roll| kept_of(&outcome("spear-charged-on-round", roll)).1 == 2)
+                        .count()
+                        >= 2;
+                    let f = ROLLS.iter().all(|&roll| {
+                        ["sword-light", "sword-heavy"].iter().all(|blow| {
+                            let c = outcome(&format!("{blow}-on-round"), roll);
+                            kept_of(&c).1 == 2 || c.bite_ms >= 100
+                        })
+                    });
+                    println!(
+                        "bite_ms {bite} pierce_pm {pierce} raise_g {raise_g}: B {b} E {e} F {f}"
+                    );
+                    (b_any, e_any, f_any) = (b_any || b, e_any || e, f_any || f);
+                }
+            }
+        }
+        SHIELD_KNOBS.with(|c| c.borrow_mut().clear());
+        println!("anywhere on the grid: B {b_any} E {e_any} F {f_any}");
     }
 
     /// One cell of the shield table.
@@ -22196,8 +22314,10 @@ mod apply_tests {
     /// Every entry's plates as the server places them from the line's own
     /// pose of the struck body (`wield::solids` over what its arena holds)
     /// lie where the browser placed them, every corner within 5 mm on each
-    /// axis; and the server's first-met solid is the browser's (a held item
-    /// met first by both; flesh first: no clash).
+    /// axis (0.6 mm measured: within 1 mm); and the server's first-met solid
+    /// is the browser's (a held item met first by both; flesh first: no
+    /// clash, and no held item along the path but in scene 7, whose path
+    /// reaches the clone's sword after the flesh).
     #[test]
     fn the_server_places_a_plate_where_the_browser_does() {
         let mut worst = 0.0_f64;
@@ -22233,11 +22353,23 @@ mod apply_tests {
                     for k in 0..3 {
                         let d = (f64::from(s[k]) - b[k]).abs();
                         worst = worst.max(d);
-                        assert!(d <= 5.0, "{key} {bw}: {s:?} against {b:?}");
+                        assert!(d <= 1.0, "{key} {bw}: {s:?} against {b:?}");
                     }
                 }
             }
             if e.met == "flesh" {
+                // no held item along the whole path, but for scene 7: its
+                // sword light reaches the clone's carried sword after the
+                // flesh, so the flesh is cut first and no clash comes of it
+                if key == "sword-light-from-behind-the-kite" {
+                    assert_eq!(
+                        met,
+                        Some((wield::Hand::Right, "broadsword".to_string())),
+                        "{key}"
+                    );
+                } else {
+                    assert!(met.is_none(), "{key}: the server met {met:?}");
+                }
                 for roll in ROLLS {
                     let (s, _) = shield_reply(key, roll);
                     assert_eq!(s.clash, None, "{key} {roll}: the browser met flesh first");
@@ -22349,10 +22481,22 @@ mod apply_tests {
     /// Scenes 4 and 5: a sword light under a round shield raised high, and
     /// a spear past the raised kite's edge, meet no plate and wound flesh;
     /// each replies as the same line against the clone with its sword
-    /// alone.
+    /// alone. Scene 4's contrast: the same blow from the same place aimed
+    /// at 1.6 m, the height the high shield covers, meets the plate and is
+    /// stopped there, cutting nothing.
     #[test]
     fn shield_example_a_blow_under_a_high_shield_lands() {
         under_or_past("sword-light-under-high-round");
+        let key = "sword-light-on-high-round";
+        let (met, _) = server_meets(&shield_arena(key), &shield_entry(key).req);
+        assert_eq!(met, Some((wield::Hand::Left, "round-shield".to_string())));
+        for roll in ROLLS {
+            let (s, _) = shield_reply(key, roll);
+            let c = s.clash.expect("the plate");
+            assert_eq!(c.outcome, clash::Outcome::Stopped, "{roll}: {c:?}");
+            assert!(c.guard.is_some(), "{roll}: guarded {c:?}");
+            assert_eq!(s.removed + s.crushed, 0, "{roll}: {s:?}");
+        }
     }
 
     #[test]
@@ -22403,7 +22547,7 @@ mod apply_tests {
     /// Scene 1: where the round shield stops the sword (`S` or `B`) its
     /// edge bites, held at least 100 ms; on the kite never.
     #[test]
-    #[ignore = "3D-3 Task 10: no setting of the three knobs gives it: the sword light bites 21-28 ms (calibration.md)"]
+    #[ignore = "3D-3 Task 10, ruling S12: no setting of the three knobs gives it: the sword light bites 10-14 ms and the heavy 52-71 ms (calibration.md)"]
     fn shield_example_an_edge_sticks_in_wood() {
         for roll in ROLLS {
             for blow in ["sword-light", "sword-heavy"] {
@@ -22425,7 +22569,11 @@ mod apply_tests {
 
     /// Scene 7: the player's sword light from behind its own raised kite
     /// (the line names hand 1) is accepted and wounds, and the player's
-    /// guard row is untouched.
+    /// kite is raised before and still raised after it, its guard row
+    /// untouched. (That the sword's path never meets the player's own
+    /// plate is the browser's to say: the line carries no pose of the
+    /// striker; `shield-lines.test.mjs`
+    /// `the_thrust_from_behind_the_kite_never_meets_its_own_plate`.)
     #[test]
     fn shield_example_a_thrust_from_behind_ones_own_shield_lands() {
         let key = "sword-light-from-behind-the-kite";
@@ -22433,14 +22581,13 @@ mod apply_tests {
         for roll in ROLLS {
             let db = shield_arena(key);
             let before = guard_row(&db, PLAYER).unwrap();
+            assert!(before.since_ms > 0, "{roll}: raised before");
             let s = apply(&db, &shield_entry(key).req, T0, roll).unwrap();
             assert!(s.removed + s.crushed > 0, "{roll}: {s:?}");
             assert!(!wounds_of(&db, CLONE).is_empty(), "{roll}: a wound");
-            assert_eq!(
-                guard_row(&db, PLAYER).unwrap(),
-                before,
-                "{roll}: the guard row"
-            );
+            let after = guard_row(&db, PLAYER).unwrap();
+            assert!(after.since_ms > 0, "{roll}: still raised");
+            assert_eq!(after, before, "{roll}: the guard row");
         }
     }
 
@@ -22508,15 +22655,23 @@ mod apply_tests {
     }
 
     /// Scene 10: the clone holding both shields raised: a sword heavy on
-    /// each is guarded, and one after the other they load the one guard
-    /// row by the sum of what each took alone, less what drained between.
+    /// each is guarded, and one after the other (2 s apart) they load the
+    /// one guard row: more than the kite's blow alone loads it, by what is
+    /// left of the round's. The loads are literals recorded from a run at
+    /// the seeded knobs (rolls 850, 1000, 1150: the round's blow alone, the
+    /// kite's alone, both), so a change to the drain or the load fails here.
     #[test]
     fn shield_example_two_shields_share_one_load() {
+        const LOADS: [(i32, i64, i64, i64); 3] = [
+            (850, 232_019, 253_709, 285_728),
+            (1000, 272_964, 298_482, 371_446),
+            (1150, 313_908, 343_254, 457_162),
+        ];
         let (round, kite) = (
             "sword-heavy-on-the-pair-round",
             "sword-heavy-on-the-pair-kite",
         );
-        for roll in ROLLS {
+        for (roll, round_alone, kite_alone, shared) in LOADS {
             let db = shield_arena(round);
             let a = apply(&db, &shield_entry(round).req, T0, roll).unwrap();
             assert!(a.clash.expect("the round").guard.is_some());
@@ -22528,14 +22683,12 @@ mod apply_tests {
             let alone = shield_arena(kite);
             apply(&alone, &shield_entry(kite).req, t1, roll).unwrap();
             let only_b = guard_row(&alone, CLONE).unwrap();
-            let gk = db.read(guard::Knobs::read).unwrap();
-            assert!(after_a.load > 0 && only_b.load > 0, "{roll}");
             assert_eq!(
-                both.load,
-                guard::drained(after_a.load, after_a.load_at_ms, both.load_at_ms, &gk)
-                    + only_b.load,
+                (after_a.load, only_b.load, both.load),
+                (round_alone, kite_alone, shared),
                 "{roll}"
             );
+            assert!(both.load > only_b.load, "{roll}: the round's load stays");
         }
     }
 

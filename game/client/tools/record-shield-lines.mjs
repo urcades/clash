@@ -34,10 +34,13 @@
 // Each entry keeps the line, whose it is (`by`), when (`ms` after the
 // attacker's swing began; `u` of the active stage), which of the struck
 // body's solids the contact test met first (`met`: "<hand> <weapon>", or
-// "flesh"), the struck body's guard level (`level`: Guard.aim's, null when
-// its guard is down) and every plate the struck body holds as the browser
-// places it in that pose (`plates`: hand, weapon, corners in world mm to a
-// tenth, the middle plane's).
+// "flesh"), the body part nearest the blade at that contact (`nearest`: for
+// a "flesh" entry the part the blow lands on; for a plate's, the part beside
+// or behind the plate), the struck body's guard level (`level`: Guard.aim's
+// of its look, as main.js aims the clone's guard; null when its guard is
+// down) and every plate the struck body holds as the browser places it in
+// that pose (`plates`: hand, weapon, corners in world mm to a tenth, the
+// middle plane's).
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
@@ -65,7 +68,10 @@ const ROUND = ["round-shield", 8], KITE = ["kite-shield", 9];
 
 // The scenes: `by` the attacker ("player" or "clone"); `player` and `clone`
 // what each holds ({ left, right, both }: a [weapon, item] each, `both` a
-// two-handed hold); `guard` per body (the level, or absent: down);
+// two-handed hold); `guard` per body: its guard raised, toward the look's
+// pitch in radians given (the level is Guard.aim's of it, as main.js
+// derives the clone's; 0: level 0, Guard.LEVEL_RAD: the high guard), or
+// absent: down and looking level;
 // `swing` = { hand, kind, charge (0..1 of the charge time past the
 // windup) }; `dist`, `side` the foe's place (see the header); `height` the
 // aim. Each scene's place and aim were found by trying them until the
@@ -92,9 +98,18 @@ export const SCENES = [
     swing: { hand: "right", kind: "light", charge: 1 },
   })),
   // 4. a sword light at the clone's thigh under its round shield raised high
+  // (the clone looking up by Guard.LEVEL_RAD: level 1)
   {
     name: "sword-light-under-high-round", by: "player", dist: 1.2, side: -0.2, height: 0.4,
-    player: { right: SWORD1 }, clone: { left: ROUND, right: SWORD2 }, guard: { clone: 1 },
+    player: { right: SWORD1 }, clone: { left: ROUND, right: SWORD2 }, guard: { clone: Guard.LEVEL_RAD },
+    swing: { hand: "right", kind: "light", charge: 0 },
+  },
+  // and the same blow from the same place aimed at 1.6 m, the height the
+  // high shield covers: it meets the plate (the contrast that shows the
+  // shield, not the place, decides scene 4)
+  {
+    name: "sword-light-on-high-round", by: "player", dist: 1.2, side: -0.2, height: 1.6,
+    player: { right: SWORD1 }, clone: { left: ROUND, right: SWORD2 }, guard: { clone: Guard.LEVEL_RAD },
     swing: { hand: "right", kind: "light", charge: 0 },
   },
   // 5. a spear thrust aimed 0.15 m outside the raised kite's edge at
@@ -141,14 +156,14 @@ export const SCENES = [
     swing: { hand: "right", kind: "light", charge: 0 },
   },
   // 9. the player's shove and rim blow with each shield (in its left hand,
-  // its sword in its right) at the clone's chest, the clone holding its
-  // sword; a shove at the clone's raised sword guard, and the same body's
-  // sword light at that guard
-  // (the shove meets the chest from 0.45 m; the rim, coming down across
-  // toward the shield's side, meets the clone's right forearm before it,
-  // from wherever before the chest it starts)
-  ...["round", "kite"].flatMap((s) => [["shove", "light", 0.45, 0], ["rim", "heavy", 0.4, -0.1]].map(([what, kind, dist, side]) => ({
-    name: `${what}-${s}-at-the-chest`, by: "player", dist, side, height: 1.3,
+  // its sword in its right), the clone holding its sword: the shove at the
+  // clone's chest (it lands on the torso, from 0.45 m); the rim blow aimed
+  // at the chest lands on the clone's right forearm (coming down across
+  // toward the shield's side, it meets the forearm before the chest from
+  // wherever before the chest it starts); a shove at the clone's raised
+  // sword guard, and the same body's sword light at that guard
+  ...["round", "kite"].flatMap((s) => [["shove", "light", 0.45, 0, "chest"], ["rim", "heavy", 0.4, -0.1, "forearm"]].map(([what, kind, dist, side, at]) => ({
+    name: `${what}-${s}-at-the-${at}`, by: "player", dist, side, height: 1.3,
     player: { left: s === "round" ? ROUND : KITE, right: SWORD1 }, clone: { right: SWORD2 }, guard: {},
     swing: { hand: "left", kind, charge: 0 },
   }))),
@@ -225,17 +240,22 @@ function carriedBy(holds, body, hand) {
   return { held, row, grip, hand: held.hand, second: held.hands === 2 ? globalThis.Hands.secondHand(Attack.style(row, grip)) : null };
 }
 
+// The guard level main.js gives a body looking as `state` looks (its
+// clone block: Guard.aim of the look's pitch and yaw, not the overhead view).
+const levelOf = (state) => Guard.aim({ over: false, pitch: state.look.pitch, lookYaw: state.look.yaw, hover: null, feet: 0 }).level;
+
 // Body `id`'s angles at `t` as main.js poses the clone (its block in
-// main.js's frame: Guard.posed, Clone.finish with the arms rows): its swing
-// `swing` (or none), its guard at `level` fully risen (null: down).
-function pose(id, state, holds, swing, level, t) {
+// main.js's frame: Guard.posed with Guard.aim of its look, Clone.finish with
+// the arms rows): its swing `swing` (or none), its guard fully risen when
+// `up` (else down).
+function pose(id, state, holds, swing, up, t) {
   const pair = Weapons.pair(holds, id);
   const guardHand = Guard.hand(ARMS, holds, id);
   const cc = pair ? carriedBy(holds, id, swing ? swing.hand : Clone.weapon(holds, id, ARMS).hand) : carriedBy(holds, id);
   const sc = globalThis.Hands.swingCarried(cc, swing);
-  const up = level !== null && level !== undefined, guards = up && guardHand ? carriedBy(holds, id, guardHand) : null;
+  const guards = up && guardHand ? carriedBy(holds, id, guardHand) : null;
   const guard = Guard.posed({
-    aim: { level: up ? level : 0, side: 0 }, weight: up ? 1 : 0, at: guards ? { hand: guardHand, row: guards.row, grip: guards.grip } : {},
+    aim: Guard.aim({ over: false, pitch: state.look.pitch, lookYaw: state.look.yaw, hover: null, feet: 0 }), weight: up ? 1 : 0, at: guards ? { hand: guardHand, row: guards.row, grip: guards.grip } : {},
     also: up ? Guard.raised(Guard.hands(ARMS, holds, id), (h) => carriedBy(holds, id, h), guardHand) : [],
     swinging: !!swing, pair, lowered: !!swing && Guard.swingLowers(ARMS, holds, id, swing.hand, false),
   });
@@ -244,7 +264,7 @@ function pose(id, state, holds, swing, level, t) {
   return Clone.finish(rig, state, angles, holds, null, t, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, swing, id, ARMS);
 }
 
-// (a calibration aid: the body part whose voxel lies nearest the blade)
+// The body part whose voxel lies nearest the blade (`nearest`).
 function nearestPart(bones, blade) {
   const w = Cut.place(RIGID, bones), d = blade.tip.map((x, i) => x - blade.base[i]), dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
   let best = Infinity, part = "?";
@@ -259,8 +279,11 @@ function nearestPart(bones, blade) {
 const mm = (p) => p.map((x) => Math.round(x * 10000) / 10);
 
 // One scene: the attacker's first contact's entry; null when its active
-// stage touches nothing.
-export function run(c, debug = false) {
+// stage touches nothing. With `own`, the entry says instead how many plates
+// the attacker itself holds (`ownPlates`) and whether its blade, from the
+// start of its active stage to that contact, met one of them
+// (`ownTouched`: Bout.weaponTouch against the attacker's own plates).
+export function run(c, debug = false, own = false) {
   const byPlayer = c.by === "player";
   const croot = { pos: Clone.HOME.slice(), yaw: 0, pitch: 0, roll: 0, lift: 0 };
   const pz = Clone.HOME[2] - c.dist;
@@ -279,17 +302,19 @@ export function run(c, debug = false) {
   s.model = aheld.weapon;
   s.id = att.id;
   Attack.release(s, c.swing.charge > 0 ? T0 + s.windup + c.swing.charge * CHARGING.chargeMs : T0 + 1);
-  const states = new Map([[PLAYER, { ...proot, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1], posture: null, hands: [true, true] }],
-    [CLONE, { ...croot, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1], posture: null, hands: [true, true] }]]);
-  const level = (id) => (id === PLAYER ? c.guard.player : c.guard.clone);
+  // (`guard`: whether each body's guard is up, and the pitch it looks at)
+  const pitch = (id) => (id === PLAYER ? c.guard.player : c.guard.clone);
+  const up = (id) => pitch(id) !== undefined;
+  const states = new Map([[PLAYER, { ...proot, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: pitch(PLAYER) || 0 }, travel: [0, 1], posture: null, hands: [true, true] }],
+    [CLONE, { ...croot, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: pitch(CLONE) || 0 }, travel: [0, 1], posture: null, hands: [true, true] }]]);
   const body = { id: def.id, rigid: RIGID, placed: false, centre: [0, 0, 0], radius: 0, top: 0 };
   const weapon = aheld.row, reach = Cut.reach(weapon, VOXEL_MM, Attack.drivesIn(s, weapon));
   const tracker = Bout.tracker();
-  let prev = null, prevU = 0;
+  let prev = null, prevU = 0, ownTouched = false, ownPlates = 0;
   for (let t = T0 - LEAD_MS; t < T0 + 4000; t += FRAME_MS) {
     att.swing = t >= s.t0 && Attack.phase(s, t).stage !== "done" ? s : null;
     for (const [f, root] of [[fp, proot], [fc, croot]]) {
-      const a = pose(f.id, states.get(f.id), holds, f.swing, level(f.id), t);
+      const a = pose(f.id, states.get(f.id), holds, f.swing, up(f.id), t);
       f.root = { ...root, lift: a.lift || 0 };
       f.angles = a;
       f.bones = Rig.matrices(rig, f.root, a);
@@ -304,6 +329,11 @@ export function run(c, debug = false) {
     let u = -1, blade = null, w = null;
     if (ph.stage === "active") {
       blade = Attack.blade(rig, att.bones, weapon, aheld.hand);
+      if (own) {
+        const mine = Bout.solids(att, rig, att.bones, Bout.wielded(ARMS, holds, att.id)).filter((so) => so.plate);
+        ownPlates = mine.length;
+        if (Bout.weaponTouch(prev, blade, mine, weapon)) ownTouched = true;
+      }
       const g0 = Bout.firstTouch(prev, blade, [body], reach, solids, weapon);
       if (g0 >= 0) {
         u = prev ? prevU + (ph.u - prevU) * g0 : ph.u;
@@ -329,12 +359,13 @@ export function run(c, debug = false) {
       };
       const out = Bout.strikeLine(att, env, t, weapon, u, ph.stage === "active" && !prev);
       if (!out) return null;
-      const lv = level(def.id);
+      if (own) return { ownPlates, ownTouched };
       if (debug) return { met: w ? items[w.solid].hand : "flesh", part: nearestPart(def.bones, blade), ms: Math.round(t - T0), u: Math.round(u * 1000) / 1000, line: out.line };
       return {
         by: c.by, line: out.line, ms: Math.round(t - T0), u: Math.round(u * 1000) / 1000,
         met: w ? `${items[w.solid].hand} ${Weapons.heldIn(holds, def.id, items[w.solid].hand, ARMS).weapon}` : "flesh",
-        level: lv === undefined ? null : lv,
+        nearest: nearestPart(def.bones, blade),
+        level: up(def.id) ? levelOf(states.get(def.id)) : null,
         plates: solids.map((so, i) => (so.plate ? { hand: items[i].hand, weapon: Weapons.heldIn(holds, def.id, items[i].hand, ARMS).weapon, corners: so.plate.corners.map(mm) } : null)).filter(Boolean),
       };
     }
