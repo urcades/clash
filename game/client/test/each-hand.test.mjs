@@ -195,3 +195,43 @@ test("swing_for_without_a_hand_is_as_before", () => {
   }
   assert.equal(n, Object.keys(BEFORE).length);
 });
+
+// (Task 8 fix h) the selection main.js made inline, as module functions
+test("a_press_is_the_swing_of_that_hands_item", () => {
+  const all = { left: true, right: true };
+  const pair = holdsOf([[1, 7, "broadsword"], [0, 6, "dagger"]]);
+  const l = Weapons.pressed(ARMS, pair, BODY, "light", "left", all);
+  assert.equal(l.held.weapon, "dagger");
+  assert.equal(l.held.paired, true);
+  assert.equal(l.grasp, all);
+  assert.equal(Weapons.pressed(ARMS, pair, BODY, "heavy", "right", all).held.weapon, "broadsword");
+  // one item: as swingFor answers, not paired
+  const one = holdsOf([[1, 7, "broadsword"]]);
+  assert.deepEqual(Weapons.pressed(ARMS, one, BODY, "light", "right", all).held, Weapons.swingFor(ARMS, one, BODY, "light", "right", all));
+  assert.equal(Weapons.pressed(ARMS, one, BODY, "light", "left", all).held.bare, true);
+  // no hand: swingFor without one
+  assert.deepEqual(Weapons.pressed(ARMS, one, BODY, "light", undefined, all).held, Weapons.swingFor(ARMS, one, BODY, "light"));
+  // a hand that cannot: null
+  assert.equal(Weapons.pressed(ARMS, pair, BODY, "light", "left", { left: false, right: true }), null);
+  // the gloves: their own swing, the grasp narrowed to the pressed hand
+  const gloves = holdsOf([[0, 8, "gloves"], [1, 8, "gloves"]]);
+  const g = Weapons.pressed(ARMS, gloves, BODY, "heavy", "left", all);
+  assert.deepEqual(g.held, Weapons.swingFor(ARMS, gloves, BODY, "heavy"));
+  assert.deepEqual(g.grasp, { left: true, right: false });
+  assert.deepEqual(Weapons.pressed(ARMS, gloves, BODY, "heavy", "right", { left: true, right: false }).grasp, { left: false, right: false });
+  assert.equal(Weapons.pressed(ARMS, gloves, BODY, "light", undefined, all).grasp, all);
+});
+
+test("q_acts_on_the_right_hands_item_with_two_grips_else_the_lefts", () => {
+  const pick = (pairs, pending) => {
+    const h = Weapons.gripTarget(ARMS, holdsOf(pairs), BODY, pending);
+    return h && [h.hand, h.weapon];
+  };
+  assert.deepEqual(pick([[1, 7, "broadsword"], [0, 6, "dagger"]]), ["right", "broadsword"]);
+  assert.deepEqual(pick([[1, 6, "dagger"], [0, 7, "broadsword"]]), ["left", "broadsword"]);
+  assert.deepEqual(pick([[1, 6, "dagger"], [0, 3, "mace"]]), ["right", "dagger"]); // (neither has two: Weapons.held's)
+  assert.deepEqual(pick([[1, 7, "broadsword"]]), ["right", "broadsword"]);
+  assert.equal(pick([]), null);
+  // a grip asked for: the hand that holds its item
+  assert.deepEqual(pick([[1, 7, "broadsword"], [0, 6, "dagger"]], { item: 6 }), ["left", "dagger"]);
+});

@@ -154,6 +154,14 @@ window.Bout = (() => {
     if (Number.isInteger(solid) && w[solid]) return w[solid].hand;
     return w.length ? (w.some((h) => h.hand === "right") ? "right" : w[0].hand) : null;
   }
+  // The hand a parried swing `swing` (the last one fighter `id` began; null:
+  // none known) was made in, for the side it is thrown wide to (3D-1): its
+  // own hand when the body holds two items or it punched one-armed beside
+  // one; else the weapon hand (weaponHand), as before.
+  function parriedHand(arms, holds, id, swing) {
+    if (swing && (window.Weapons.pair(holds, id) || swing.oneArm)) return swing.hand;
+    return weaponHand(arms, holds, id);
+  }
   // A weapon row's zones as a solid has them: [{ from, to (fractions of
   // base→tip, by the last zone's end), half (half thickness, m) }]; [] for
   // a row with no length.
@@ -859,7 +867,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, solids, weaponTouch, weaponState, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

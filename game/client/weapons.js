@@ -357,6 +357,41 @@ window.Weapons = (() => {
   // The weapon row's family of swings ("blade", "spear", "fists"): see
   // Attack.style, the one place it is decided.
   const style = (weapon) => window.Attack.style(weapon);
+  // The swing a press of `hand` ("left" / "right"; none: as before the
+  // buttons were hands) makes for `body` now, `kind` (3D-1): { held
+  // (swingFor's for that hand: its item, a weapon in two hands from either
+  // button, the bare fist when it is empty; `paired` set when the body holds
+  // two items), grasp (the hands it may use: `grasp` as given) }, or null
+  // (that hand cannot, or no rows). The gloves (call 12) keep their own
+  // swing and punch with the pressed hand's fist: `grasp` narrowed to that
+  // hand (Attack.fistHand then picks it).
+  function pressed(arms, holds, body, kind, hand, grasp) {
+    const h = held(holds, body), row = h && arms && arms.weapons && arms.weapons[h.weapon];
+    if (row && style(row) === "fists") {
+      const s = swingFor(arms, holds, body, kind);
+      if (!s) return null;
+      return { held: s, grasp: hand ? { left: hand === "left" && !!grasp.left, right: hand === "right" && !!grasp.right } : grasp };
+    }
+    const s = hand ? swingFor(arms, holds, body, kind, hand, grasp) : swingFor(arms, holds, body, kind);
+    if (s && pair(holds, body)) s.paired = true;
+    return s ? { held: s, grasp } : null;
+  }
+  // The item Q acts on (3D-1 call 17), as held() has it ({ id, weapon,
+  // hands, hand }): the right hand's when its weapon has two grips, else
+  // the left's when its has, else held()'s (the server's `grip` chooses the
+  // same; with the other hand full it refuses). With `pending` (a grip
+  // asked for: { item }), the hand that holds that item.
+  function gripTarget(arms, holds, body, pending) {
+    const of = (hand) => {
+      const e = heldIn(holds, body, hand, arms);
+      return e ? { id: e.item, weapon: e.weapon, hands: e.grip, hand: e.hand } : null;
+    };
+    const r = of("right"), l = of("left");
+    if (pending) return [r, l].find((x) => x && x.id === pending.item) || held(holds, body);
+    if (r && grips(arms, r.weapon).length > 1) return r;
+    if (l && grips(arms, l.weapon).length > 1) return l;
+    return held(holds, body);
+  }
 
-  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

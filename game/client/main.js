@@ -713,19 +713,13 @@
     }
   }
   // Where dropped item `piece` (a Pieces record: its weapon `item`) of body
-  // `id` starts: the hand that held that weapon last (of two of one kind,
-  // the one that no longer holds it), else the hand that held anything
-  // last; null when none is known.
-  function dropFrom(id, piece) {
-    const all = Object.values(lastHeld.get(id)).filter((r) => r && r.at);
-    let match = all.filter((r) => r.weapon === piece.item);
-    if (match.length > 1) {
-      const now = new Set(Weapons.items(holds, id, arms).map((e) => e.item)), gone = match.filter((r) => !now.has(r.item));
-      if (gone.length) match = gone;
-    }
-    if (!match.length) match = all;
-    match.sort((a, b) => b.heldAt - a.heldAt);
-    return match.length ? match[0].at : null;
+  // `id` starts (Pieces.dropRecord over that body's hands' last records):
+  // `claims` (body → a Set, fresh each frame) keeps two of one kind dropped
+  // together from starting at one hand; only the body's own pieces claim.
+  function dropFrom(id, piece, claims) {
+    const now = holds ? new Set(Weapons.items(holds, id, arms).map((e) => e.item)) : new Set();
+    const r = Pieces.dropRecord(Object.values(lastHeld.get(id)), piece, now, piece.origin === id ? claims.get(id) : null);
+    return r ? r.at : null;
   }
   // Where a weapon drawn with its grip's shape (`c`, carriedBy) would lie as
   // its item, for the drawn matrix `m`: the item is the weapon's own model,
@@ -1034,8 +1028,8 @@
         const pf = fighters.find((f) => f.id === out.parry.id), yaw = pf && pf.root ? pf.root.yaw : NaN;
         // (to the side of the hand that swung when the body holds two, or
         // punched one-armed beside an item: 3D-1; else its weapon hand's)
-        const ps = pf && pf.cut && pf.cut.swing;
-        const swung = ps && (Weapons.pair(holds, pf.id) || ps.oneArm) ? ps.hand : Bout.weaponHand(arms, holds, out.parry.id);
+        // (the swing kept on the fighter, `lastSwing`: its cut may have ended)
+        const swung = Bout.parriedHand(arms, holds, out.parry.id, pf ? (pf.cut && pf.cut.swing) || pf.lastSwing : null);
         const wide = Number.isFinite(yaw) ? Guard.wide([-Math.sin(yaw), 0, -Math.cos(yaw)], swung) : null;
         Guard.parried(out.parry.id === PLAYER ? playerGuard : cloneGuard, out.parry, out.parry.away, out.parry.at, wide, backMs);
       }
@@ -1425,13 +1419,7 @@
   // keep their own swing and punch with the pressed hand's glove: `grasp`
   // is that hand's alone (Attack.fistHand).
   function swingOf(id, kind, hand, grasp) {
-    if (wears(id)) {
-      const held = Weapons.swingFor(arms, holds, id, kind);
-      return held ? { held, grasp: hand ? { left: hand === "left" && !!grasp.left, right: hand === "right" && !!grasp.right } : grasp } : null;
-    }
-    const held = hand ? Weapons.swingFor(arms, holds, id, kind, hand, grasp) : Weapons.swingFor(arms, holds, id, kind);
-    if (held && Weapons.pair(holds, id)) held.paired = true;
-    return held ? { held, grasp } : null;
+    return Weapons.pressed(arms, holds, id, kind, hand, grasp);
   }
   const heldOf = (o) => (o ? o.held : null);
   // The style (Attack.style) of what Weapons.swingFor answered (`h`, or
@@ -1526,15 +1514,7 @@
   // the other hand full it refuses, shown on the swap line). With
   // `pending` (a grip asked for), the hand that holds its item.
   function gripHeld(pending) {
-    const of = (hand) => {
-      const e = Weapons.heldIn(holds, PLAYER, hand, arms);
-      return e ? { id: e.item, weapon: e.weapon, hands: e.grip, hand: e.hand } : null;
-    };
-    const r = of("right"), l = of("left");
-    if (pending) return [r, l].find((h) => h && h.id === pending.item) || Weapons.held(holds, PLAYER);
-    if (r && Weapons.grips(arms, r.weapon).length > 1) return r;
-    if (l && Weapons.grips(arms, l.weapon).length > 1) return l;
-    return Weapons.held(holds, PLAYER);
+    return Weapons.gripTarget(arms, holds, PLAYER, pending);
   }
   // Which of the player's hands grasp now (its caps): { left, right }.
   const graspNow = () => ({ left: fp.grasp.left, right: fp.grasp.right });
@@ -1553,6 +1533,7 @@
   // last swing's leftovers applied first).
   function beginCut(f, s) {
     s.id = ++f.seq;
+    f.lastSwing = s; // (its hand, for a parry that comes after its cut: Bout.parriedHand)
     if (f.cut) finishCut(f);
     f.cut = {
       swing: s, q: Cut.pending(), activeEnd: Infinity, prevBlade: null, prevU: 0, sentAt: null, replyAt: null, uAt: 0, uEnd: 1, travel: null,
@@ -2481,12 +2462,16 @@
     // (a put-down has no target: nothing in reach, a hand holding something,
     // not locked, no swing, the panel shut, connected)
     // (a hand that is gone or cannot grasp does nothing on its button: call 11)
-    if (take && !fp.grasp[take]) take = null;
-    const holding = !!Weapons.items(holds, PLAYER, arms).length, near = Rack.nearRack(player.p);
-    const mayPut = !swapTarget && holding && !fp.locked && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
-    putOffer = mayPut && eHeld ? { near } : null;
-    const putHand = mayPut && take && Weapons.heldIn(holds, PLAYER, take, arms) ? take : null;
-    if (!Rack.hold(holdE, eHeld, dt, ask || !!putHand, ask ? Rack.targetKey(swapTarget) : putHand ? `put:${putHand}` : null, ask ? take : putHand)) return;
+    // (Rack.frameChoice)
+    const near = Rack.nearRack(player.p);
+    const choice = Rack.frameChoice({
+      take, grasp: fp.grasp, ask, target: swapTarget, holding: !!Weapons.items(holds, PLAYER, arms).length, locked: fp.locked,
+      allowed: Rack.allowed(input.panel, !!fp.swing, !!net && net.connected()), holdsIn: (hand) => !!Weapons.heldIn(holds, PLAYER, hand, arms),
+    });
+    take = choice.take;
+    const putHand = choice.put;
+    putOffer = choice.mayPut && eHeld ? { near } : null;
+    if (!Rack.hold(holdE, eHeld, dt, choice.allowed, ask ? Rack.targetKey(swapTarget) : putHand ? `put:${putHand}` : null, ask ? take : putHand)) return;
     if (ask) {
       if (!net.send(Rack.line(swapTarget, undefined, take))) return;
       swapSentAt = performance.now();
@@ -2533,6 +2518,7 @@
       if (f.cut) Cut.drop(f.cut.q);
       f.cut = null;
       f.give = null; // (no weapon gives)
+      f.lastSwing = null;
     }
     flinch = null;
     clearCloneCaps();
@@ -3212,7 +3198,8 @@
       // (one from a body no cut strikes falls at once: Bout.holding)
       const cuts = running();
       // (each from the hand that held it: dropFrom, 3D-1)
-      Pieces.placeItems(pieces, (piece) => dropFrom(CLONE, piece), itemDropAt(), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece), (origin) => Bout.holding(waiting, cuts, origin));
+      const dropClaims = new Map([[PLAYER, new Set()], [CLONE, new Set()]]);
+      Pieces.placeItems(pieces, (piece) => dropFrom(CLONE, piece, dropClaims), itemDropAt(), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);

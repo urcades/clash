@@ -545,3 +545,23 @@ test("the_clones_put_down_names_it", () => {
   assert.equal(Rack.putLine("left", true, 1), "put 0 home", "the player's names no body");
   assert.equal(Rack.putLine("left", true, undefined), "put 0 home");
 });
+
+test("e_and_a_button_take_in_reach_and_put_down_away", () => {
+  // (3D-1 Task 8 fix h) Rack.frameChoice: what E with a hand's button does
+  const both = { left: true, right: true };
+  const holdsIn = (hand) => hand === "right"; // the right holds something
+  const base = { grasp: both, ask: false, target: null, holding: true, locked: false, allowed: true, holdsIn };
+  // a takeable target in reach: the take, into the hand pressed (or E alone)
+  assert.deepEqual(Rack.frameChoice({ ...base, take: "left", ask: true, target: {} }), { take: "left", put: null, allowed: true, mayPut: false });
+  assert.deepEqual(Rack.frameChoice({ ...base, take: null, ask: true, target: {} }), { take: null, put: null, allowed: true, mayPut: false });
+  // nothing in reach: a hand that holds puts down, an empty one does nothing
+  assert.deepEqual(Rack.frameChoice({ ...base, take: "right" }), { take: "right", put: "right", allowed: true, mayPut: true });
+  assert.deepEqual(Rack.frameChoice({ ...base, take: "left" }), { take: "left", put: null, allowed: false, mayPut: true });
+  // a hand that cannot grasp does nothing on its button (call 11)
+  assert.deepEqual(Rack.frameChoice({ ...base, take: "right", grasp: { left: true, right: false } }), { take: null, put: null, allowed: false, mayPut: true });
+  assert.deepEqual(Rack.frameChoice({ ...base, take: "left", ask: true, target: {}, grasp: { left: false, right: true } }), { take: null, put: null, allowed: true, mayPut: false });
+  // holding nothing, locked, or not allowed (a swing, the panel, no socket): no put-down
+  for (const over of [{ holding: false }, { locked: true }, { allowed: false }]) {
+    assert.deepEqual(Rack.frameChoice({ ...base, take: "right", ...over }), { take: "right", put: null, allowed: false, mayPut: false }, JSON.stringify(over));
+  }
+});

@@ -1952,3 +1952,51 @@ test("the_view_reads_reach_and_style_from_the_weapon_hand", () => {
   assert.equal(Bout.takeLine(f, 1004, null, [], "left"), "swap 2 floor 1004 0");
   assert.equal(Bout.takeLine(f, 1004, null, []), "swap 2 floor 1004");
 });
+
+test("the_gloves_punch_with_the_pressed_buttons_fist", () => {
+  // (3D-1 call 12, Task 8 fix g) gloved, each button punches with its own
+  // fist and moves that arm: Weapons.pressed narrows the grasp to the
+  // pressed hand, Bout.begin swings that fist; light and heavy
+  const holds = holdsBy(PLAYER, [["left", 8, "gloves"], ["right", 8, "gloves"]]), T0 = 1000;
+  const part = (id) => rig.parts.findIndex((q) => q.id === id);
+  const handAt = (bones, id) => [12, 13, 14].map((k) => bones[16 * part(id) + k]);
+  const root = { pos: [0, 0, 0], yaw: Math.PI, pitch: 0, roll: 0, lift: 0 };
+  for (const button of ["left", "right"]) for (const kind of ["light", "heavy"]) {
+    const o = Weapons.pressed(REAL, holds, PLAYER, kind, button, { left: true, right: true });
+    assert.ok(o, `${kind} ${button}`);
+    assert.deepEqual(o.grasp, { left: button === "left", right: button === "right" });
+    const f = Bout.fighter(PLAYER, CLONE);
+    const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, "fists", kind);
+    const swing = Bout.begin(f, o.held, kind, variant, T0, { chargeMs: 900, quicken: 0.25 }, { over: false, pitch: 0, feet: 0 }, rig, o.grasp);
+    assert.ok(swing, `${kind} ${button}: a swing`);
+    assert.equal(swing.hand, button, `${kind} from the ${button} button`);
+    Attack.release(swing, T0 + 1);
+    const now = swing.t0 + swing.windup + (swing.holdMs || 0) + swing.active / 2;
+    const still = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+    Attack.apply(rig, still, null, now, o.held.row, o.held.hand, o.held.grip);
+    const punched = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+    Attack.apply(rig, punched, swing, now, o.held.row, o.held.hand, o.held.grip);
+    Rig.clamp(rig, still);
+    Rig.clamp(rig, punched);
+    const a = Rig.matrices(rig, root, still), b = Rig.matrices(rig, root, punched);
+    const moved = (id) => Math.hypot(...handAt(a, id).map((x, i) => x - handAt(b, id)[i]));
+    const other = button === "left" ? "right" : "left";
+    assert.ok(moved(`${button}-hand`) > moved(`${other}-hand`) + 0.05, `${kind} ${button}: pressed ${moved(`${button}-hand`).toFixed(3)} other ${moved(`${other}-hand`).toFixed(3)}`);
+  }
+  // a hand that cannot grasp: that button does nothing
+  const lame = Weapons.pressed(REAL, holds, PLAYER, "light", "left", { left: false, right: true });
+  assert.equal(Bout.begin(Bout.fighter(PLAYER, CLONE), lame.held, "light", "straight", T0, { chargeMs: 900, quicken: 0.25 }, { over: false, pitch: 0, feet: 0 }, rig, lame.grasp), null);
+});
+
+test("a_parried_swings_hand_is_its_own_for_a_pair_without_the_cut", () => {
+  // (Task 8 fix h) Bout.parriedHand: of two items, or a one-arm punch, the
+  // hand the swing was made in; else the weapon hand, as before
+  const pair = holdsBy(CLONE, [["left", 6, "dagger"], ["right", 2, "broadsword"]]);
+  assert.equal(Bout.parriedHand(ARMS, pair, CLONE, { hand: "left" }), "left");
+  assert.equal(Bout.parriedHand(ARMS, pair, CLONE, { hand: "right" }), "right");
+  const one = holdsBy(CLONE, [["left", 6, "dagger"]]);
+  assert.equal(Bout.parriedHand(ARMS, one, CLONE, { hand: "right", oneArm: true }), "right");
+  assert.equal(Bout.parriedHand(ARMS, one, CLONE, { hand: "right" }), "left");
+  assert.equal(Bout.parriedHand(ARMS, one, CLONE, null), "left");
+  assert.equal(Bout.parriedHand(ARMS, pair, CLONE, null), Bout.weaponHand(ARMS, pair, CLONE));
+});

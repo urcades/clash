@@ -422,6 +422,27 @@ window.Pieces = (() => {
   // before a second fighter).
   const DROP_HEIGHT = 1, FEET_HEIGHT = 0.5, PLAYER = 1;
   const DROP_TURN = [0, 0, Math.sin((35 * Math.PI) / 180), Math.cos((35 * Math.PI) / 180)]; // 70° off upright
+  // Of a body's hands' last records (`records`: { item, weapon, at (a
+  // world matrix; null: not known), heldAt (ms) }), the one dropped item
+  // `piece` (its weapon `item`) starts from (3D-1): the latest record of
+  // that weapon (of two of one kind, one whose item is not held now,
+  // `heldNow`: the item ids the body still holds), else the latest of any;
+  // null when none is known. With `claimed` (a Set kept for one frame) a
+  // record another piece took this frame is passed over while another
+  // will do, and the one chosen is added to it: two of one kind dropped
+  // together start at two different hands.
+  function dropRecord(records, piece, heldNow, claimed) {
+    const known = records.filter((r) => r && r.at), free = claimed ? known.filter((r) => !claimed.has(r)) : known;
+    const latest = (list) => list.slice().sort((a, b) => b.heldAt - a.heldAt)[0] || null;
+    const ofKind = (list) => {
+      const match = list.filter((r) => r.weapon === piece.item), gone = match.filter((r) => !heldNow || !heldNow.has(r.item));
+      return latest(match.length > 1 && gone.length ? gone : match);
+    };
+    const r = ofKind(free) || ofKind(known) || latest(free) || latest(known);
+    if (r && claimed) claimed.add(r);
+    return r;
+  }
+
   function placeItems(state, swordAt, dropAt, feetAt, handAt, waits = (origin) => origin !== PLAYER) {
     const above = (p, h) => [p[0], p[1] + h, p[2], ...DROP_TURN];
     // (each may be asked per item, `(piece) => matrix | null`: a body that
@@ -510,6 +531,6 @@ window.Pieces = (() => {
 
   return {
     create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
-    setShape, step, nudge, restLine, reports, setAt, placeItems, ITEM,
+    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM,
   };
 })();

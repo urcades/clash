@@ -188,6 +188,22 @@ window.Rack = (() => {
   // The item a swap of `target` (from `nearest`) asks for.
   const targetItem = (target) => (target.kind === "rack" ? target.item : target.id);
 
+  // What E and a hand's button (`take`: "left" / "right", Input.takeHand;
+  // null: E alone) do this frame (3D-1): { take (that hand, or null when it
+  // cannot grasp: call 11, its button does nothing), put (the hand whose
+  // item is put down: nothing in reach (`target` null), the body holding
+  // something (`holding`), not `locked`, `allowed` (Rack.allowed: no swing,
+  // the panel shut, connected), and that hand holding (`holdsIn(hand)`);
+  // else null), allowed (what `hold` may fire: a take that may be asked,
+  // `ask`, or a put-down), mayPut (a put-down may be offered: the HUD's
+  // hint while E is held) }.
+  function frameChoice({ take, grasp, ask, target, holding, locked, allowed, holdsIn }) {
+    const hand = take && grasp && grasp[take] ? take : null;
+    const mayPut = !target && !!holding && !locked && !!allowed;
+    const put = mayPut && hand && holdsIn(hand) ? hand : null;
+    return { take: hand, put, allowed: !!ask || !!put, mayPut };
+  }
+
   // Holding E: { t (seconds held toward a swap), fired (this hold has
   // swapped), key (the target held toward, targetKey) }.
   const holdState = () => ({ t: 0, fired: false, key: null });
@@ -327,7 +343,7 @@ window.Rack = (() => {
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
-    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, nearRack, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
+    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };
 })();

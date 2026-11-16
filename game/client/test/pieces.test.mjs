@@ -592,3 +592,44 @@ test("each_dropped_item_starts_where_its_own_hand_held_it", () => {
   assert.equal(other.pieces.get(1003).placed, true);
   assert.deepEqual(other.pieces.get(1003).at.slice(0, 3).map((v) => +v.toFixed(6)), [2, +(other.pieces.get(1003).at[1]).toFixed(6), -3]);
 });
+
+// Where a dropped item starts (3D-1, Task 8 fix f): Pieces.dropRecord picks
+// one of the body's hands' last records for each piece; within one frame
+// (one `claimed` set) two pieces never take the same record.
+const rec = (item, weapon, x, heldAt) => ({ item, weapon, at: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 1, 0, 1]), heldAt });
+
+test("two_of_a_kind_dropped_together_land_at_two_hands", () => {
+  // death holding two maces: both pieces in one frame, nothing held now
+  const left = rec(11, "mace", -0.3, 100), right = rec(12, "mace", 0.3, 200);
+  const claimed = new Set();
+  const a = Pieces.dropRecord([left, right], { item: "mace" }, new Set(), claimed);
+  const b = Pieces.dropRecord([left, right], { item: "mace" }, new Set(), claimed);
+  assert.ok(a && b);
+  assert.notEqual(a, b);
+  assert.deepEqual([a.at[12], b.at[12]].map((x) => +x.toFixed(6)).sort(), [-0.3, 0.3]);
+  // asked again next frame (a fresh set), in the same order: the same answers
+  const again = new Set();
+  assert.equal(Pieces.dropRecord([left, right], { item: "mace" }, new Set(), again), a);
+  assert.equal(Pieces.dropRecord([left, right], { item: "mace" }, new Set(), again), b);
+});
+
+test("one_of_two_of_a_kind_lands_at_the_hand_that_let_go", () => {
+  const left = rec(11, "mace", -0.3, 100), right = rec(12, "mace", 0.3, 200);
+  // the left one (item 11) dropped; the right still holds item 12
+  for (const claimed of [null, new Set()]) {
+    assert.equal(Pieces.dropRecord([left, right], { item: "mace" }, new Set([12]), claimed), left);
+  }
+});
+
+test("a_single_dropped_item_starts_as_before", () => {
+  const sword = rec(1, "broadsword", 0.3, 100), dagger = rec(6, "dagger", -0.3, 50);
+  // its own weapon's record; else the latest record of any; none known: null
+  assert.equal(Pieces.dropRecord([sword], { item: "broadsword" }, new Set(), new Set()), sword);
+  assert.equal(Pieces.dropRecord([sword, dagger], { item: "dagger" }, new Set([1]), new Set()), dagger);
+  assert.equal(Pieces.dropRecord([sword, dagger], { item: "mace" }, new Set(), null), sword);
+  assert.equal(Pieces.dropRecord([{ ...sword, at: null }], { item: "broadsword" }, new Set(), null), null);
+  assert.equal(Pieces.dropRecord([], { item: "broadsword" }, new Set(), null), null);
+  // all of them claimed already: as before, the best of all (never null)
+  const claimed = new Set([sword]);
+  assert.equal(Pieces.dropRecord([sword], { item: "broadsword" }, new Set(), claimed), sword);
+});
