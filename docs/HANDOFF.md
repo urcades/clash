@@ -365,3 +365,61 @@ replace steps 5-8 of section 3 where they differ):
   where the guarding item is known; **3D-4 sheathing**. Each is planned
   against the then-current `main` before it is built, and played before
   the next.
+
+## 11. Update: 3D-1 merged, 3D-2 (materials and weight) built (2026-11-16)
+
+- **3D-1 is merged.** On the owner's word (2026-11-15), `main` was
+  fast-forwarded to 7aeb0c0 (two hands; master design section 29).
+- **3D-2 (materials and weight) is built on `stage-3d`**, from 7aeb0c0.
+  **Not merged.** What was built, the calls and rulings, the examples, what
+  play showed and what is left are master design section 30; the ledger
+  and task reports are in
+  `.superpowers/sdd/2026-11-15-stage-3d2-materials-and-weight/`.
+  - Every weapon is made of parts, each of a material (steel, iron, wood,
+    leather, padding), and its weight is worked out from them, never
+    stored: sword 1.17 kg, dagger 0.31, spear 1.53, mace 1.49, morning star
+    1.62, gloves 0.57 the pair. The rack's hint names it.
+  - A clash is decided by the weight behind the meeting point times that
+    point's speed (plus the attacker's own speed); a thrust or a punch has
+    the whole weapon and the arm behind it; a struck weapon swings only in
+    its active stage and when not clearly moving with the blow (the new
+    `V` entry carries its travel); a guard holds by its real weight. The
+    thrust factor and the guard's estimated weight are gone.
+  - The heavier item in grams guards: a spear in one hand now guards
+    before a sword.
+- **Waiting on the owner.** The changed clash and guard outcomes are in one
+  commit marked `retune(unapproved)`, d93f889, with its test follow-up
+  65e6f85 (also marked); both are reverted together if the owner turns the
+  table down. The owner's document is
+  `docs/superpowers/specs/2026-11-16-stage-3d2-before-and-after.md` (27
+  rows: 10 same, 8 changed, 6 better match the design, 3 worse). The owner
+  has approved only the parry openings following weight ("yes,
+  acceptable", 2026-11-16). Rulings M1, M2, M5, M6 and the weighing of the
+  mace heads are the controller's and open to the owner.
+- Wire added in 3D-2 (optional; every recorded line stays valid): the
+  weapons tail's `<body> V <hand> <attack> <charge_pm> <bx> <by> <bz> <tx>
+  <ty> <tz>` (`… w 1 2 V 1 heavy 0 -2508 -2386 1872 -8087 -6651 659`); the
+  `arms` frame's `weight_g`, `parts` and `materials`. `S` and `H` now mean a
+  swing that is not travelling.
+- Counts: `cargo test -p duel` lib 704 + 28 ignored, server 74; client
+  1050; `swing-keys.mjs check` passes. `FORMAT_VERSION` 40,
+  `SCHEMA_VERSION` 14, 128 tuning knobs (removed `clash.thrust_pm`,
+  `guard.momentum_pm`, `guard.length_pm`; added `clash.arm_g`,
+  `clash.drive_pm`, `clash.max_speed_mm_s`, `guard.weight_pm`;
+  `clash.carried_pm` now per gram). Calibrated: `guard.weight_pm` 930,
+  `guard.glance_pm` 650, `guard.push_mm` 275, `parry.open_pm` 1343. New
+  pinned fixtures `weight-lines.json` (currency test) and
+  `clash-before-3d2.json` (the before-table from 7aeb0c0).
+- **Open for the owner** (section 30): approve or turn down the table; the
+  two equal sword cuts that do not both stop as recorded (M6); the thin
+  dagger-guard and glove margins; the mace heads weighed as iron heads, not
+  the drawn solid; larger pushes (up to 275 mm); a spent guard giving way
+  sooner to heavies; how much a running or dashing blow brings (section
+  30, What play showed); each weight on the hint.
+- **What remains in 3D**: **3D-3 shields**, with the buckler's parry
+  window of about 400 ms as a property of the held item (read inside
+  `strike::defence`, where the guarding item is known), and the materials'
+  yields (stored, unread so far) against an edge and a point; **3D-4
+  sheathing**. Then **3E** (the clever clone) and the later ideas
+  (bleeding and bandages, armour and weapon damage, projectiles). Each is
+  planned against the then-current `main` and played before the next.

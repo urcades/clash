@@ -1825,3 +1825,153 @@ At 61-62 frames a second on the real clock (a worker ticks the frames, as before
 - **Where a swapped-out item goes.** `E` + right click at the mace sends the sword to its rack place; from the floor the item you held is put at your feet.
 - **Plain `E` now picks up a second item** where it used to swap: hold `E` at the mace with the sword in hand and you hold both. `E` + right click swaps.
 - **The clone with two** (`N`): does its dagger at its side read? Can you hit it?
+
+## 30. Materials and weight (stage 3D-2, 2026-11-16)
+
+3D-2 is the second build of the 3D design (`docs/superpowers/specs/2026-11-15-stage-3d-per-hand-and-shields-design.md`, section 6 and what sections 2, 3, 9, 10 and 12-16 say about it; plan `docs/superpowers/plans/2026-11-15-stage-3d2-materials-and-weight.md`, Tasks 1-9; ledger and reports in `.superpowers/sdd/2026-11-15-stage-3d2-materials-and-weight/`). Every item is made of parts, each of a material, and weighs what its parts weigh; the rack's hint names the weight. A clash between weapons, and a blow on a guard, is decided by weight and motion: the weight of the weapon behind the meeting point times how fast that point travels. The thrust factor and the guard's estimated weight are gone. Built on branch `stage-3d` after 3D-1 was merged to `main` on the owner's word (2026-11-15, 7aeb0c0). **Not merged.** The changed clash and guard outcomes are in one commit marked `retune(unapproved)` (d93f889, with its test follow-up 65e6f85) that waits on the owner's approval of the before-and-after table (`docs/superpowers/specs/2026-11-16-stage-3d2-before-and-after.md`). Nothing in this section says the owner approved anything beyond the parry openings (below).
+
+### What was built
+
+- **Item materials** (Task 2). A new table `item_materials`, keyed by name, beside the tissues' `materials`: `density` (kg/m³) and four yields and an absorb share in the tissues' units (`shear_y`, `shear_f`, `impact_y`, `impact_f`, `absorb_pm`). Only `density` is read in 3D-2; the yields are for 3D-3.
+
+  | name | density | shear_y | shear_f | impact_y | impact_f | absorb_pm |
+  |---|---|---|---|---|---|---|
+  | steel | 7850 | 400 | 600 | 300 | 500 | 50 |
+  | iron | 7700 | 320 | 480 | 240 | 420 | 60 |
+  | wood | 700 | 60 | 95 | 45 | 85 | 300 |
+  | leather | 900 | 30 | 55 | 25 | 75 | 400 |
+  | padding | 250 | 12 | 28 | 30 | 95 | 700 |
+
+- **Parts** (Task 2). Each weapon row gains `parts`: `{ name, from_mm, to_mm, width_mm, thickness_mm, material }`, measured from the weapon's base as its zones are, negative behind it (grip, pommel, the spear's butt). Width × thickness is the part's cross-section as a rectangle of the same area. A part weighs `(to_mm − from_mm) × width_mm × thickness_mm × density ÷ 1 000 000` grams, rounded down; a weapon weighs the sum (`arms::weight_g`, `arms::weight_in`). Weight is never stored, never a knob and never typed into a test's rows: it is worked out from the parts each time, on both sides. A part is weight only, never a solid: the zones are still what meets.
+
+  | row | parts (from..to mm, width × thickness, material: grams) | weight |
+  |---|---|---|
+  | broadsword | pommel −150..−120, 28 × 28 steel: 184; grip −120..−10, 30 × 24 wood: 55; guard −10..0, 160 × 10 steel: 125; blade 0..900, 38 × 3 steel: 805 | 1169 g |
+  | dagger | pommel −118..−100, 22 × 22 steel: 68; grip −100..−8, 26 × 20 wood: 33; guard −8..0, 70 × 8 steel: 35; blade 0..280, 26 × 3 steel: 171 | 307 g |
+  | spear | shaft −800..1300, 28 × 28 wood: 1152; head 1300..1600, 32 × 5 steel: 376 | 1528 g |
+  | spear-1h | the same spear measured from its middle: shaft −1200..900; head 900..1200 | 1528 g |
+  | mace | haft −160..520, 26 × 26 wood: 321; head 520..700, 29 × 29 iron: 1165 | 1486 g |
+  | morning-star | haft −160..660, 26 × 26 wood: 388; head 660..850, 29 × 29 iron: 1230 | 1618 g |
+  | gloves (one glove) | shell −80..110, 100 × 8 leather: 136; padding 0..110, 90 × 60 padding: 148 | 284 g (the pair 568 g) |
+  | fist | none | 0 |
+
+- **The browser** (Tasks 3 and 6). `Weapons.weight` works each weight out again from the `arms` frame's parts and materials; the frame also carries each part's and each weapon's `weight_g` as the server derived it, and a test holds the two sides equal on every row. The rack's hint names the weight: `hold E, or E + click for a hand: take the mace (1.49 kg)`, the gloves `(0.57 kg the pair)`. Nothing else on screen names a weight. `Bout.track` follows each body's held solids frame to frame and `Bout.travel` gives the velocity of a solid's base and tip; the swinging item's travel goes on the strike line as a `V` entry (below). The guarding hand is the heavier item by grams (`Guard.hand`, `Guard.heldWeight`).
+- **The clash sum** (Tasks 4, 5 and 7; `game/src/clash.rs`, called from `strike::defence`). Momentum stays in thousandths of a unit; one whole unit is 0.1 kg·m/s, so grams × mm/s ÷ 100 is thousandths (`clash::G_MM_S_PER_PM` = 100, a unit, not a knob). What each side brings:
+  - **The weight behind a point** (`clash::behind_g`). In line, the whole weapon plus `clash.arm_g` for each arm driving it. Otherwise the weapon's moment about the palm over the square of the point's distance from the palm, at most the whole weapon: `min(weight, Σ part_g × (d² + len²/12) ÷ r²)`, `d` a part's middle from the palm, `len` its length, `r` the point from the palm (at least 1 mm). The palm is `grip_mm` behind the base, at the base for the two spear rows. At the seeded figures the sword has 1169 g behind a point a quarter along its blade, 502 g at three quarters and 305 g at its tip; the mace all 1486 g up to three quarters and 989 g at its end.
+  - **In line** (`clash::in_line`): the weapon has a soft zone (a fist, a glove), or its point travels within `strike.thrust_cos` (0.82) of its own axis. Any weapon: a sword's stab has the sword behind it. Arms behind a blow (ruling M2): a punch, bare or gloved, has one arm; a weapon in two hands two; otherwise one.
+  - **The attacking weapon** (`clash::blow`): `behind_g × speed ÷ 100 × drive`, then × the roll and × the force the starting momentum already takes (an opened target, a winded attacker). `speed` is the meeting point's speed in the sent path (the fine step it was met in over that step's share of `span_ms`) plus the line's `speed_mm_s` (the attacker's own speed toward its target) when positive, at most `clash.max_speed_mm_s`. The charge is not counted again: a charged swing already travels faster.
+  - **Drive** (ruling M1 on the plan's Stop 1: every recorded heavy travels slower than its light, so weight × speed alone gave a heavy cut about what a light brings): 1 for a blow in line; for a cut `1 + (R − 1) × clash.drive_pm`, `R` the attack row's force over the same weapon's default-grip light row's (the sword's heavy 5.68, its light in two hands 1.33). At `clash.drive_pm` 1000 a heavy keeps today's ratio over a light. A thrust never takes it.
+  - **A struck weapon that is swinging** (`clash::struck_swing`): the same sum from its own travel, at the meeting's place along it, with no roll and with the wind strength a struck swing takes. Two hands and the lever do not multiply it (the weight behind its point already falls toward its tip), so one meeting gives the same two figures whichever fighter's line arrives first. It counts as swinging only when its line entry is `V` and its point moves and does not clearly move with the blow: **ruling M5**, the cosine between its travel and the blow's is at most 0.5 (`clash::swings_against`, the constant `clash::WITH_COS_PM` = 500; a point at exactly 0.5 still swings). The plan's calls 6 and 7 said "toward the blow (a negative dot product)"; that read two swings crossing near a right angle as each carried, and both went through each other (Task 7's measurement), so the rule as built is "not clearly with it". A point that does not move never swings.
+  - **A struck weapon that is not swinging** (carried, drawn back in its windup or hold, an `S` or `H` entry, a `V` that does not move or moves with the blow): `weight_g × clash.carried_pm` (`clash::carried`), then two hands (`clash.two_hands_pm`) and the lever (`clash.tip_pm`) as before. It is still a swing for what follows: knocked aside on `T`, and it overrules a guard.
+  - **A guard** (`guard::own`): its weight is the item's grams × `guard.weight_pm` (`guard::weight`), with the carried share, the rise (`guard.raise_ms`) and the glance (`guard.glance_pm`) as before; two hands and the lever as before; `holds` is that weight with its hands. Load, drain, push and opening are 3B-2's rules. A parried attacker's opening is `parry::open_ms` of its striking weapon's guard weight by the same formula.
+  - `clash::resolve` and everything after it are unchanged: within `clash.even_pm` of the larger both stop, else the larger goes through with the other's share taken off, or is stopped.
+- **The guarding hand** (call 9): the hand of the heavier item in grams, the right on a tie, the gloves one item; the same integer arithmetic on both sides, no knob. What changed from 3D-1: a spear in one hand (1528 g) now guards in preference to a sword (1169 g). Sword and dagger, sword and mace, mace and morning star come out as before.
+
+### Stored data and the wire
+
+- `FORMAT_VERSION` 39 → 40 (the weapon row gains `parts`, a table and seeds added) and `SCHEMA_VERSION` 13 → 14 (the `item_materials` table). A format bump moves an older store aside (`<store>.v39-<time>`) and starts a fresh one; tuning overrides set in the old store stay in it.
+- **Knobs 127 → 128.** Removed: `clash.thrust_pm`, `guard.momentum_pm`, `guard.length_pm`. Added: `clash.arm_g` (6000 g, 0 to 20 000), `clash.drive_pm` (1000, 0 to 1000), `clash.max_speed_mm_s` (40 m/s, stored in thousandths as 40 000 000), `guard.weight_pm` (930, 0 to 10 000). `clash.carried_pm` keeps its key and changes meaning: thousandths of momentum per gram of a carried weapon (11, 0 to 1000; it was 150 per mille of the light attack's force).
+- **The `V` entry** (Task 4, call 7). One new form in the strike line's `w` tail, eleven words: `<body> V <hand> <attack> <charge_pm> <bx> <by> <bz> <tx> <ty> <tz>`: the item in `hand` (0 left, 1 right; one in two hands is named right; the gloves are one item) is in the active stage of `attack`, and the six numbers are the velocity of its solid's base and of its tip, world frame, mm/s, each held to ±60 000 by the browser. Example (`weight-lines.json`, the player's charged spear thrust into the clone's mace heavy): `… w 1 2 V 1 heavy 0 -2508 -2386 1872 -8087 -6651 659`. The point's velocity is the two ends mixed by how far along the meeting is. The browser sends `V` only in the active stage of a swing that is not stopped and only when it knows the item's travel since the last frame; with none (the first frame posed, a gap over 100 ms between frames, a position that is not finite) it sends `S` or `H` as before, which the server reads as not travelling. `C`, `S` and `H` parse as before and every recorded line stays valid.
+- The `arms` frame gains per weapon `weight_g` and `parts` (each with its `weight_g`) and a top-level `materials`.
+
+### The calibrated defaults (Task 7)
+
+`guard.weight_pm` 1000 → **930** (the dagger guard), `guard.glance_pm` 500 → **650** (the gloves, which `weight_pm` alone could not keep), `guard.push_mm` 170 → **275** (the mace's push on a one-handed sword guard, 100-250 mm), `parry.open_pm` 1365 → **1343** (the sword's openings kept at 1460 ms in one hand and 1022 in two). Unchanged: `clash.arm_g` 6000, `clash.drive_pm` 1000, `clash.carried_pm` 11, `clash.even_pm` 250 (ruling M6), `clash.tip_pm` 500, `clash.two_hands_pm` 1300, `guard.hold_pm` 1200, `guard.drain_per_s` 100 000.
+
+**The parry openings follow weight** (ruling M7; the owner, 2026-11-16: "yes, acceptable"): sword 1460 / 1022 ms (one hand / two), mace 1855 / 1299 (was 1757 / 1230), morning star 1900 (the most) / 1414, spear 1900 / 1335 (was 1042 / 939), dagger, gloves and a bare fist 900 (the least). This is the only part of 3D-2's outcomes the owner has approved.
+
+### The examples and how each comes out
+
+Judged on lines recorded with the struck weapon's travel (`weight-lines.json`, Task 6) and the earlier stages' guard lines, at rolls 850 / 1000 / 1150, at the defaults. The owner's table has 27 rows; these are the spec's section-6 examples.
+
+| example | comes out |
+|---|---|
+| A charged spear thrust into an uncharged or half-charged mace heavy | on the spear's line both stop, both stop, through keeping 31-32 %; on the mace's own line the spear stops it, both stop, both stop (uncharged) and both stop at every roll (half charged). The mace never goes through. Pinned per roll in `weight_example_a_charged_spear_thrust_is_not_stopped_by_a_mace_heavy` |
+| A dagger stab, light or heavy, into the same mace swing | stopped at every roll, both maces |
+| A sword cut into a dagger or a spear only being drawn back | goes through, keeping 96-97 % (dagger) and 82-87 % (spear), as through that weapon carried |
+| Two equal sword cuts both stop | **not as recorded** (ruling M6): the one recorded pair met the player's blade near its tip and the clone's near its hilt; on the player's line the player is stopped, on the clone's the clone goes through keeping 37-53 %. The test is set aside for the owner |
+| A sword cut through a carried sword loses little | goes through keeping 82-87 % |
+| The mace on a one-handed sword guard pushes back and, repeated, opens it | uncharged: stopped, pushed back 110-149 mm, not opened; half charged every 2.5 s: opens on blow 5 / 4 / 3 |
+| A dagger guard stops almost nothing | the sword heavy met beyond the dagger's middle goes through at every roll, keeping 28-47 % |
+| A spear held across stops a lot | stopped, pushed back 54-73 mm |
+| Gloves stop light blows | the mace light on a glove: both stop; every sword heavy that meets a glove goes through |
+| A blow under a high guard lands | every one of the 958 guard lines that meet no weapon gives a byte-identical reply |
+| Lights alone never open a guard | 30 sword lights a second apart: all stopped, pushed back 24-33 mm, never opened |
+
+A blow that meets no weapon, and the flesh a blow cuts before it meets one, are exactly as at 7aeb0c0: every one of 3333 such cases in the before-table (`game/tests/fixtures/clash-before-3d2.json`, 4530 cases recorded from 7aeb0c0 by Task 1) gives a byte-identical reply.
+
+### The calls
+
+The plan's calls 1-15 (the planner's, none ruled on by the owner) stand as the plan states them, except where a ruling below changed them. Rulings made while building (the controller's, open to the owner):
+
+- **M1** (Stop 1): option (b), the knob `clash.drive_pm`; a thrust never takes it.
+- **M2**: a punch, bare or gloved, has one arm behind it; a weapon in two hands two.
+- **M3**: `flesh_before_the_weapon_is_cut_at_full_force` is a mixed test (a clash outcome first, flesh after); its `S` scene now reads as not travelling, so the heavy goes through (left 943); the flesh assertions are untouched, and a `V` twin keeps the stop.
+- **M4**: `a_strike_with_no_hand_is_resolved_as_before` is mixed too; its no-weapon cases are covered live by Task 1's literals.
+- **M5**: a struck `V` weapon swings unless it clearly moves with the blow (cos above 0.5); zero travel is carried. This replaces calls 6 and 7's "toward".
+- **M6**: `clash.even_pm` kept at 250; the recorded "equal" sword pair is not equal along the blades, and leverage deciding it is the rule.
+- **M7**: the parry openings other than the sword's follow weight; the owner accepted it.
+- **M8**: "contradict" for one meeting's two lines means each attacker through the other's weapon, or each stopped by the other; combinations with a both-stop are two separate blows with separate rolls.
+
+Builders' calls: one fixture (`weight-lines.json`) holds both bodies' lines; the browser sends `V` for every active swing, one item or two (so an active swing always names its hand); `Bout.swingTravel` picks the swinging item's travel (logic out of `main.js`); in Task 8's marked commit seven synthetic rule tests send `V` in place of `S` so their names stay true, four moved to a recorded line, six were removed with a note each; the code pass on that commit was answered in 65e6f85 (the parry test now on the recorded dagger guard at default knobs; the socket parry test's guard risen at once so what it took is derived, 170-230; `a_spent_guard_opens_sooner_against_heavies` replaces the removed 3C test; outcomes pinned again in M3's test and per roll in the spear example).
+
+### Recorded and pinned
+
+- `game/tests/fixtures/clash-before-3d2.json` (Task 1): 4530 cases from 7aeb0c0 (every recorded line of every earlier stage at rolls 850, 1000 and 1150); sha256 1717badad3ad28a77545fc67c91444014028743cd5040e54df80fffcd3f95752, byte-identical to the commit that recorded it (0e7d72a).
+- `game/client/test/fixtures/weight-lines.json` (Task 6, `record-weight-lines.mjs`; currency test `weight-lines.test.mjs`): 19 entries, both bodies standing still at full wind, posed at 60 a second by the game's own code, the struck weapon's travel from its pose a frame apart as `Bout.track` gives it.
+- No fixture of an earlier stage was re-recorded; every currency test and never-change pin is green.
+
+### What play showed
+
+Task 9, at 62.4-62.6 frames a second on the real clock, through a real socket to a release build of the branch on port 8098 (a scratch copy). The in-app pane was hidden and throttled, so an uncommitted worker tick drove the frames, and read-only wrappers logged the socket's frames. Keys and buttons were synthetic events through the page's own handlers in the overhead view (no pointer lock there; the cursor aims). Forced: `clone.evade` set to 0 in the panel so the passive clone stood still; the cursor placed by script on the clone's chest or the rack place. No position was set, no item given over the wire except by `N`, no other knob changed. Default knobs otherwise.
+
+- **(a) a cut at the carried sword** (by play, `P` passive, right click from 1.66-1.72 m at the chest): 3 of 3 met it and went through, keeping 80-84 %, and cut nothing after (the stroke ends there). From 1.36 m the cut met flesh, not the sword (5 of 5).
+- **(b) two sword lights** (`K` then a right click 0-160 ms later, 1.36 m, 10 tries): the blades met once, the player's light going through the clone's sword keeping 85 % (the clone's swing was still in its windup, sent as `S`, so carried). The clone's lines named the player's active sword as `V` when it was active. No both-stop seen.
+- **(c) the dagger into `L`** (`E` + left click at the rack, left click 650-960 ms after `L`, 0.94-1.0 m, 6 tries): the dagger never met the clone's sword; the clone's heavy cut the player's left arm each time and the dagger dropped. In that race the browser sent a stab already begun for the hand the server had just emptied, and the server refused it: three `strike: hand 0 does not hold the dagger` and two `strike: body 1 cannot grasp fist` (see Known and left). The dagger-into-mace example stands on its recorded lines.
+- **(d) the spear thrust into `L`** (the spear in two hands by `E` + right click with both hands empty, X held and right click held 900 ms, 1.67 m, 5 tries): each time the clone's heavy met the spear first. While the spear was in its windup and charge (sent `S`, charge 239-448) the heavy went through it keeping 96 % (a weapon drawn back is carried); once, with the thrust in its active stage (sent `V`), both stopped.
+- **(e) sword and spear in one hand** (by play, `E` + left click at the spear beside the sword): `F` raised the left arm, the spear's, 4 of 4; `K` on it was stopped every time with a guard tail (the server credited the spear: the two sides agree), push 16-21 mm.
+- **(f) `N`, `B`**: the clone (sword right, dagger left) raised its right arm, the sword's.
+- **The player's sword guard (`F`) against `K` and `L`** (1.13-1.52 m): `K` 10 of 10 stopped, pushed back 26-36 mm, taken 105-142 units, never opened; `L` 8 of 10 met the guard (6 both stop, 2 stopped, pushed back 122-193 mm, taken 485-762, never opened in a single blow; one fell short, one from 0.91 m cut under it). **Back to the wall** (the fighting clone, the player at z −11.3 with `F` held for 25 s): 9 blows on the guard, all stopped, pushed 23-144 mm; the player was held at the limit (−11.6 m), never through the wall, and walked off 0.64 m in half a second after.
+- **The player's mace on the clone's guard (`B`)** (by play, `E` + right click at the mace, about 2.2 s apart): 5 lights stopped, pushed it 29-39 mm; then 4 heavies, both stop, pushed 158-186 mm, and **the fourth heavy knocked the guard open** (1050 ms). The spear's charged thrust at the clone's guard (2 tries) passed it and met flesh.
+- **Body speed (call 14).** By play a running (Shift) or dashing light with the sword is a stab (moving forward picks the stab), and in 7 tries it met flesh, not the clone's guard; the line's `speed_mm_s` was 0 in most of them (probably because the bodies had already come together by the time of contact) and 800-4927 mm/s in the rest. So what each brings was measured from recorded lines with `speed_mm_s` set to 4, 8 (a run) and 12.5 m/s (a dash), in a scratch test (forced, not play), rolls 850 / 1000 / 1150:
+  - a sword light on a raised sword guard takes 98-133 units standing, 178-240 running, 222-301 dashing: still stopped every time, pushed 24-33, 45-60, 56-76 mm;
+  - a sword heavy on the same guard: standing stopped or both stop; running both stop, through, through; dashing through at every roll (keeping 40-56 %);
+  - a sword light into the clone's active light (the recorded pair): stopped standing, stopped/both/both running, both stop dashing;
+  - **in line the body's speed counts the most**, because the whole weapon and the arms (6-14 kg) are behind it: a dagger light into a mace heavy is stopped standing, both/both/through running, both/through/through dashing; a dagger heavy goes through on two rolls dashing; the charged spear thrust goes through the mace at every roll running (keeping 59-70 %) where standing it mostly both-stops.
+  - So a dash does not make a cut absurd (a light is still stopped by a guard), but it can turn a dagger stab into one that goes through a mace heavy, against the spec's example. Whether a running stab should bring that much is for the owner (Known and left).
+- **Two minutes against the fighting clone with the sword** (`P`, by play: closing to 0.95-1.35 m, right clicks, a third of them heavies, `F` held now and then): 79 presses, 39 guards; 43 strike lines (16 the player's, 27 the clone's); **0 refused**; 5 clashes: 1 the player's cut going through the clone's carried sword (keeping 96 %), 4 the clone's blows stopped on the player's guard (pushed 33-123 mm). Neither died; each lost its left hand's grasp. Nothing looked or sounded wrong in what the logs show: no push through a wall, no guard that never opened or opened at once (the only opening was the mace's fourth heavy). The overhead view at this size cannot show which hand a ring sounds at; with one item each it is always the weapon hand.
+- The page logged no console errors of its own; the only errors were the server's five refusals above, shown by the page.
+
+### Known and left
+
+- **Two equal sword cuts do not both stop as recorded** (row 7, ruling M6). In play two lights meeting will usually have one winner, decided by where along each blade they met.
+- **The dagger guard and the gloves rest on one recorded line each, with thin margins**: the dagger guard lets the low head blow through at the weak roll by 27.8 % against the 25 % `clash.even_pm` needs; the glove stops the mace light at the strong roll by 22.1 % against 25 %. A small change to `guard.weight_pm` or `guard.glance_pm` flips either.
+- **The mace and morning-star heads are weighed as sensible iron heads** (1.17 and 1.23 kg: 29 × 29 mm of iron along the head), not as the drawn solid, which as solid iron would weigh about 4 kg.
+- **The gloves' pair rule is row-based**: the hint doubles a row whose `hands` is 2 and that is soft. A future two-handed soft item (a shield strap?) would be doubled too; 3D-3 should look at it.
+- **No key gives the clone a mace**; every example with the clone's mace is judged from recorded lines only, as in 3B.
+- **The meeting point's speed is computed in floating point** (in `clash::meeting` and `struck_swing`, as the meeting itself always was) before being stored as an integer; what is stored and sent stays integer, but two machines could in principle differ by one in a rounding.
+- **Duplicate bodies across `C`, `S`, `H` and `V` entries are accepted; the first wins** (as before 3D-2).
+- **The body's own speed** (call 14) is added plainly to the meeting point's speed, and no recorded line has it (all were made standing still), so calibration did not see it. It matters most in line: a running or dashing stab or thrust adds 8-12.5 m/s to a point moving about 5 m/s with 6 kg or more behind it, so a dashing dagger stab can go through a mace heavy (What play showed). Cuts gain less (a light on a guard is still stopped). Open for the owner.
+- **A strike refused after its hand was lost.** When a blow empties a hand while that hand's own swing is in flight, the browser still sends the swing's line naming the hand, and the server refuses it (`strike: hand 0 does not hold the dagger`, `strike: body 1 cannot grasp fist`); seen five times in Task 9's dagger tries, never in the two-minute fight. It comes from 3D-1's hand tail, not from 3D-2, and was not changed.
+- **A pushed body near a wall:** the largest push is now 275 mm (it was 170); `Guard.shove` holds both bodies inside the walls by place, whatever the push (`the_largest_push_since_3d2_keeps_both_bodies_inside_the_walls`).
+- **Pushes are larger** in general: a sword heavy pushes a sword guard back 124-167 mm (it was 67-91).
+- **A spent guard gives way sooner to heavies** (rows 22 and 25): repeated heavies open it in 3 blows where they took 5.
+
+### For 3D-3
+
+3D-3 (shields) can read: each material's yields (`item_materials`, unused here), `arms::weight_g` and `arms::weight_in` for any item row, `clash::behind_g` for the weight behind a point, `guard::weight` for a guard's weight, and the parry decision, which stays inside `strike::defence` where the guarding item is in hand (3D-1's ruling), so a buckler's wider window can be a property of the held item read there. No rule here asks whether an item "is a weapon".
+
+### Section 24's open decisions 3 and 4, answered
+
+- **3 (the thrust bonus of 3.5 was large):** the bonus is gone. A thrust has the whole weapon and the arms behind its point, so a charged spear thrust brings about 857 units against the mace's head, and a dagger stab 260-396 against a mace heavy's 727-867. A struck dagger or spear brings its own swing only in its active stage and only when its travel is not clearly with the blow; drawn back (its windup or hold) it is a carried weapon, and a sword cut goes through it.
+- **4 (the mace examples held only against an uncharged heavy):** against an uncharged or a half-charged mace heavy the charged spear thrust is no longer stopped (both stop on the weak and middle rolls, through on the strong) and the mace never goes through it; the dagger is stopped by both.
+
+### For the owner to judge by eye
+
+- **Each weight on the rack's hint** (hold `E` near each): sword 1.17 kg, dagger 0.31, spear 1.53, mace 1.49, morning star 1.62, gloves 0.57 the pair. Do they make sense?
+- **Does a heavy still feel heavier than a light against a guard?** Hold `F` with the sword and let the clone swing `K` (light) then `L` (half-charged heavy).
+- **The dagger against a mace, and the spear against a mace**: only from recorded lines (no key gives the clone a mace); read rows 1-4 of the table.
+- **A charge now adds speed only**: a charged blow travels faster; it is not multiplied again.
+- **The spear in one hand guards in preference to the sword**: take the sword (`E` + right click) and the spear (`E` + left click), hold `F`: the spear's arm rises.
+- **Pushes on a guard are larger**: up to 275 mm.
+- **A running or dashing blow** carries the body's speed into a clash (play above).
