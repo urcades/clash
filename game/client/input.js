@@ -18,19 +18,27 @@
 // asks for pointer lock (a refusal is ignored and the game stays usable
 // unlocked), and each locked mousemove turns by `getSensitivity()`
 // milliradians per pixel, read on every event so tuning applies at once
-// (`SENSITIVITY` when no getter is given). While the pointer is locked and
-// the panel closed, the left mouse button asks for a light attack and the
-// right one a heavy attack; the canvas never shows a context menu.
+// (`SENSITIVITY` when no getter is given). The canvas never shows a context
+// menu.
 //
-// Attacks and resets are one-shot requests, kept until taken (`takeAttack`,
-// `takeReset`). An attack's button is also held until it is released
-// (`attackHeld`): holding it charges the attack. R asks for a reset, locked
-// or not. X and G also ask for a light and a heavy attack, locked or not,
-// and hold and release exactly as the buttons do: X is the light attack
-// for browsers (such as automated ones) that cannot lock the pointer, G the
-// heavy one. F, C and B are held keys, locked or not, tracked while down:
-// F the block (`blockHeld`), C the crouch (`crouchHeld`), B the clone's
-// test guard (`cloneGuardHeld`); none asks for an attack. `[` and
+// The buttons are hands (stage 3D-1): while the pointer is locked (or in
+// overhead) and the panel closed, the left mouse button is the left hand's
+// attack and the right button the right hand's (`HAND_BUTTONS`); Z and G
+// are the same two hands, locked or not, for browsers (such as automated
+// ones) that cannot lock the pointer (`HAND_KEYS`). A press is light, or
+// heavy when X (`HEAVY_KEY`, a held key: `heavyHeld`) is already down as
+// the press goes down; X pressed afterwards changes nothing, and X alone
+// attacks nothing. A press asks for one attack { hand, kind }, kept until
+// taken (`takeAttack`); its button or key is then held until released
+// (`attackHeld(i, hand)`: any control of that hand still down): holding it
+// charges the attack. While E is held a press is a take with that hand
+// instead (`takeHand`: "left" or "right", one-shot), never an attack and
+// never held: letting go of E with the button still down starts nothing,
+// and a button already down when E went down keeps charging and takes
+// nothing. R asks for a reset (`takeReset`), locked or not. F, C and B are
+// held keys, locked or not, tracked while down: F the block
+// (`blockHeld`), C the crouch (`crouchHeld`), B the clone's test guard
+// (`cloneGuardHeld`); none asks for an attack. `[` and
 // `]`, another testing aid, ask for the player's own left or right eye to
 // move on (seeing, shut, gone, seeing; the server does it): `takeEye`,
 // "left" or "right". K and L, testing aids too, ask the clone to swing at
@@ -38,28 +46,30 @@
 // its weapon's blow at the hand (`takeTest`: "light", "heavy" or "hand").
 // T, another (stage 3C), asks the clone to dash straight back from the
 // player once (`takeCloneDash`), a flag of its own beside K/L/H's.
-// None of these (F, C and B included) counts with Ctrl, Meta or Alt held
-// (the browser's find, copy, reload and the like) or with the panel open.
-// Losing focus or the pointer lock, or opening the panel, lets go of
-// everything (the block, the crouch and the clone's guard too) and asks for
-// the held attack to be cancelled (`takeCancel`).
+// None of these (the hands, X, F, C and B included) counts with Ctrl, Meta
+// or Alt held (the browser's undo, cut, find, copy, reload and the like) or
+// with the panel open. Losing focus or the pointer lock, or opening the
+// panel, lets go of everything (X, E, the block, the crouch and the clone's
+// guard too, and an attack or take not yet taken) and asks for the held
+// attack to be cancelled (`takeCancel`).
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
   const SENSITIVITY = 2.2; // milliradians per pixel
   const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
-  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB"]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack; Shift: run; F: block; C: crouch; B: the clone's test guard)
+  const HEAVY_KEY = "KeyX"; // held as a press goes down: the press is heavy
+  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB", HEAVY_KEY]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack, and a press then takes; Shift: run; F: block; C: crouch; B: the clone's test guard; X: heavy)
   // the held keys taken only plainly and with the panel closed
-  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB"]);
+  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", HEAVY_KEY]);
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, reset: false, eye: null, test: null, cloneDash: false, grip: false, mode: false,
-    down: new Set(), cancel: false, // the attack keys and buttons held (their codes, `mouse<button>`)
+    attack: null, take: null, reset: false, eye: null, test: null, cloneDash: false, grip: false, mode: false,
+    down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
   });
-  const ATTACK_KEYS = { KeyX: "light", KeyG: "heavy" };
-  const ATTACK_BUTTONS = { 0: "light", 2: "heavy" };
+  const HAND_KEYS = { KeyZ: "left", KeyG: "right" };
+  const HAND_BUTTONS = { 0: "left", 2: "right" };
   const EYE_KEYS = { BracketLeft: "left", BracketRight: "right" };
   const TEST_KEYS = { KeyK: "light", KeyL: "heavy", KeyH: "hand" };
 
@@ -85,12 +95,23 @@ window.Input = (() => {
     i.cursor.known = false;
   }
 
+  // Whether X (the heavy modifier) is held down.
+  const heavyHeld = (i) => i.held.has(HEAVY_KEY);
+
+  // A counted press of `hand` by the control `code`: a take while E is held
+  // (not held as an attack), else an attack, heavy when X is down now.
+  function press(i, hand, code) {
+    if (i.held.has("KeyE")) { i.take = hand; return; }
+    i.attack = { hand, kind: heavyHeld(i) ? "heavy" : "light" };
+    i.down.add(code);
+  }
+
   // `modified`: Ctrl, Meta or Alt is held.
   function keyDown(i, code, t, repeat, modified) {
     if (repeat) return;
     if (code === "KeyV") setView(i, VIEWS[(VIEWS.indexOf(i.view) + 1) % VIEWS.length]);
-    else if (ATTACK_KEYS[code]) {
-      if (!i.panel && !modified) { i.attack = ATTACK_KEYS[code]; i.down.add(code); }
+    else if (HAND_KEYS[code]) {
+      if (!i.panel && !modified) press(i, HAND_KEYS[code], code);
     }
     else if (code === "KeyQ") { if (!i.panel && !modified) i.grip = true; }
     else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
@@ -119,10 +140,7 @@ window.Input = (() => {
 
   // A mouse button pressed on the canvas.
   function mouseDown(i, button) {
-    if ((i.locked || over(i)) && !i.panel && ATTACK_BUTTONS[button]) {
-      i.attack = ATTACK_BUTTONS[button];
-      i.down.add(`mouse${button}`);
-    }
+    if ((i.locked || over(i)) && !i.panel && HAND_BUTTONS[button]) press(i, HAND_BUTTONS[button], `mouse${button}`);
   }
 
   // A mouse button released (anywhere).
@@ -130,9 +148,10 @@ window.Input = (() => {
     i.down.delete(`mouse${button}`);
   }
 
-  // Whether a key or button for the attack `kind` is held down.
-  function attackHeld(i, kind) {
-    for (const d of i.down) if ((ATTACK_KEYS[d] || ATTACK_BUTTONS[d.slice(5)]) === kind) return true;
+  // Whether a key or button of `hand` ("left" or "right") is held down as
+  // an attack.
+  function attackHeld(i, hand) {
+    for (const d of i.down) if ((HAND_KEYS[d] || HAND_BUTTONS[d.slice(5)]) === hand) return true;
     return false;
   }
 
@@ -149,11 +168,20 @@ window.Input = (() => {
     return c;
   }
 
-  // The attack asked for since the last call ("light", "heavy" or null).
+  // The attack asked for since the last call ({ hand, kind }: "left" or
+  // "right", "light" or "heavy"), or null.
   function takeAttack(i) {
     const a = i.attack;
     i.attack = null;
     return a;
+  }
+
+  // The hand a press asked to take or put down with while E was held, since
+  // the last call ("left", "right" or null).
+  function takeHand(i) {
+    const h = i.take;
+    i.take = null;
+    return h;
   }
 
   // Whether a reset was asked for since the last call.
@@ -206,14 +234,15 @@ window.Input = (() => {
     i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch + (dy * sensitivity) / 1000));
   }
 
-  // Forget every held key and button, half-finished tap and attack not yet
-  // taken, for when keyups may be lost (focus or pointer lock leaving the
-  // page), and cancel the held attack.
+  // Forget every held key and button (X and E among them), half-finished
+  // tap, and attack or take not yet taken, for when keyups may be lost
+  // (focus or pointer lock leaving the page), and cancel the held attack.
   function releaseAll(i) {
     i.held.clear();
     i.down.clear();
     i.cancel = true;
     i.attack = null;
+    i.take = null;
     i.boost = null;
     i.taps = taps();
   }
@@ -279,5 +308,5 @@ window.Input = (() => {
     });
   }
 
-  return { create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeReset, takeEye, takeTest, takeCloneDash, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeReset, takeEye, takeTest, takeCloneDash, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

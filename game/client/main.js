@@ -1434,6 +1434,10 @@
       f.heard = true;
     }
   }
+  // (Until each hand swings its own item (3D-1 Task 7), either hand's press
+  // swings the one held weapon: the press's kind is taken, and a swing is
+  // held while a control of either hand is down.)
+  const eitherHandHeld = () => Input.attackHeld(input, "left") || Input.attackHeld(input, "right");
   // The player's keys as Attack.step takes them, this frame. A held
   // swing's aim follows the camera's pitch, or in overhead the hover, while
   // the view is the one it began in; after a change of view it keeps the
@@ -1441,9 +1445,10 @@
   function playerInput(f) {
     // (in overhead the held swing's own pitch, while its button is down, as
     // Attack.follow sets the camera's)
-    const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && Input.attackHeld(input, f.swing.kind), rig);
+    const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && eitherHandHeld(), rig);
+    const press = Input.takeAttack(input);
     return {
-      pressed: Input.takeAttack(input), down: (kind) => Input.attackHeld(input, kind), height: aimed.height,
+      pressed: press ? press.kind : null, down: eitherHandHeld, height: aimed.height,
       cancel: Input.takeCancel(input), pitch: aimed.pitch,
     };
   }

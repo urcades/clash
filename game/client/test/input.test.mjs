@@ -115,14 +115,17 @@ test("j_is_held_for_the_joint_demo_and_moves_nothing", () => {
   assert.ok(!i.held.has("KeyJ"));
 });
 
+const L = (kind = "light") => ({ hand: "left", kind });
+const R = (kind = "light") => ({ hand: "right", kind });
+
 test("mouse_buttons_make_attacks", () => {
   const i = Input.create();
   i.locked = true;
   Input.mouseDown(i, 0);
-  assert.equal(Input.takeAttack(i), "light");
+  assert.deepEqual(Input.takeAttack(i), L());
   assert.equal(Input.takeAttack(i), null, "taken once");
   Input.mouseDown(i, 2);
-  assert.equal(Input.takeAttack(i), "heavy");
+  assert.deepEqual(Input.takeAttack(i), R());
   Input.mouseDown(i, 1);
   assert.equal(Input.takeAttack(i), null, "the middle button does nothing");
   i.locked = false;
@@ -134,20 +137,20 @@ test("mouse_buttons_make_attacks", () => {
   assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
 });
 
-test("x_is_the_unlocked_light_attack", () => {
+test("z_is_the_unlocked_left_hand", () => {
   const i = Input.create();
-  Input.keyDown(i, "KeyX", 0, false);
-  assert.equal(Input.takeAttack(i), "light");
+  Input.keyDown(i, "KeyZ", 0, false);
+  assert.deepEqual(Input.takeAttack(i), L());
   Input.keyDown(i, "KeyG", 10, false);
-  assert.equal(Input.takeAttack(i), "heavy");
+  assert.deepEqual(Input.takeAttack(i), R());
   Input.keyDown(i, "KeyG", 20, true);
   assert.equal(Input.takeAttack(i), null, "a held key does not repeat");
   i.panel = true;
-  Input.keyDown(i, "KeyX", 30, false);
+  Input.keyDown(i, "KeyZ", 30, false);
   assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
   // opening the panel drops an attack not yet taken
   i.panel = false;
-  Input.keyDown(i, "KeyX", 40, false);
+  Input.keyDown(i, "KeyZ", 40, false);
   Input.keyDown(i, "Backquote", 50, false);
   assert.equal(Input.takeAttack(i), null);
 });
@@ -159,7 +162,7 @@ test("f_blocks_and_no_longer_attacks", () => {
   assert.equal(Input.blockHeld(i), false);
   Input.keyDown(i, "KeyF", 0, false);
   assert.equal(Input.takeAttack(i), null, "F asks for no attack");
-  assert.equal(Input.attackHeld(i, "light"), false, "F holds no attack");
+  assert.equal(Input.attackHeld(i, "left") || Input.attackHeld(i, "right"), false, "F holds no attack");
   assert.equal(Input.blockHeld(i), true, "F is held: the block");
   Input.keyDown(i, "KeyF", 40, true); // the key's repeats change nothing
   assert.equal(Input.blockHeld(i), true);
@@ -171,11 +174,11 @@ test("f_blocks_and_no_longer_attacks", () => {
   // locked, with the left button down too: F is still only the block
   i.locked = true;
   Input.mouseDown(i, 0);
-  assert.equal(Input.takeAttack(i), "light");
+  assert.deepEqual(Input.takeAttack(i), L());
   Input.keyDown(i, "KeyF", 600, false);
   assert.equal(Input.takeAttack(i), null);
   assert.equal(Input.blockHeld(i), true);
-  assert.equal(Input.attackHeld(i, "light"), true, "the button's attack, not F's");
+  assert.equal(Input.attackHeld(i, "left"), true, "the button's attack, not F's");
 });
 
 test("c_and_b_are_held_keys", () => {
@@ -250,11 +253,11 @@ test("r_requests_a_reset_once", () => {
 
 test("shortcuts_with_ctrl_meta_or_alt_are_not_game_keys", () => {
   const i = Input.create();
-  for (const code of ["KeyX", "KeyG", "KeyR"]) Input.keyDown(i, code, 0, false, true);
-  assert.equal(Input.takeAttack(i), null, "Ctrl+X (cut), Ctrl+G, Cmd+R (reload) do not attack");
+  for (const code of ["KeyZ", "KeyG", "KeyR"]) Input.keyDown(i, code, 0, false, true);
+  assert.equal(Input.takeAttack(i), null, "Ctrl+Z (undo), Ctrl+G, Cmd+R (reload) do not attack");
   assert.equal(Input.takeReset(i), false);
-  Input.keyDown(i, "KeyX", 0, false, false);
-  assert.equal(Input.takeAttack(i), "light", "plain X still attacks");
+  Input.keyDown(i, "KeyG", 0, false, false);
+  assert.deepEqual(Input.takeAttack(i), R(), "plain G still attacks");
   Input.keyDown(i, "KeyR", 0, false);
   assert.equal(Input.takeReset(i), true, "no modifiers given counts as none");
 });
@@ -264,53 +267,53 @@ test("shortcuts_with_ctrl_meta_or_alt_are_not_game_keys", () => {
 test("attack_buttons_are_held_until_released", () => {
   const i = Input.create();
   i.locked = true;
-  assert.equal(Input.attackHeld(i, "light"), false);
+  assert.equal(Input.attackHeld(i, "left"), false);
   Input.mouseDown(i, 0);
-  assert.equal(Input.takeAttack(i), "light");
-  assert.equal(Input.attackHeld(i, "light"), true, "still down after the press is taken");
-  assert.equal(Input.attackHeld(i, "heavy"), false);
+  assert.deepEqual(Input.takeAttack(i), L());
+  assert.equal(Input.attackHeld(i, "left"), true, "still down after the press is taken");
+  assert.equal(Input.attackHeld(i, "right"), false);
   Input.mouseUp(i, 0);
-  assert.equal(Input.attackHeld(i, "light"), false);
+  assert.equal(Input.attackHeld(i, "left"), false);
   Input.mouseDown(i, 2);
-  assert.equal(Input.attackHeld(i, "heavy"), true);
+  assert.equal(Input.attackHeld(i, "right"), true);
   Input.mouseUp(i, 2);
-  assert.equal(Input.attackHeld(i, "heavy"), false);
+  assert.equal(Input.attackHeld(i, "right"), false);
   // a release with no press is harmless; the middle button is no attack
   Input.mouseUp(i, 0);
   Input.mouseDown(i, 1);
-  assert.equal(Input.attackHeld(i, "light") || Input.attackHeld(i, "heavy"), false);
+  assert.equal(Input.attackHeld(i, "left") || Input.attackHeld(i, "right"), false);
   // nothing is held from a press that did not count
   i.locked = false;
   Input.mouseDown(i, 0);
-  assert.equal(Input.attackHeld(i, "light"), false, "unlocked");
+  assert.equal(Input.attackHeld(i, "left"), false, "unlocked");
 });
 
-test("x_and_g_hold_and_release_like_the_mouse_buttons", () => {
+test("z_and_g_hold_and_release_like_the_mouse_buttons", () => {
   const i = Input.create();
-  Input.keyDown(i, "KeyX", 0, false);
-  assert.equal(Input.takeAttack(i), "light");
-  assert.equal(Input.attackHeld(i, "light"), true);
-  Input.keyDown(i, "KeyX", 40, true); // the key's repeats change nothing
-  assert.equal(Input.attackHeld(i, "light"), true);
+  Input.keyDown(i, "KeyG", 0, false);
+  assert.deepEqual(Input.takeAttack(i), R());
+  assert.equal(Input.attackHeld(i, "right"), true);
+  Input.keyDown(i, "KeyG", 40, true); // the key's repeats change nothing
+  assert.equal(Input.attackHeld(i, "right"), true);
   assert.equal(Input.takeAttack(i), null);
-  Input.keyUp(i, "KeyX", 500);
-  assert.equal(Input.attackHeld(i, "light"), false);
-  Input.keyDown(i, "KeyG", 600, false);
-  assert.equal(Input.takeAttack(i), "heavy");
-  assert.equal(Input.attackHeld(i, "heavy"), true);
-  Input.keyUp(i, "KeyG", 900);
-  assert.equal(Input.attackHeld(i, "heavy"), false);
-  // X and the left button both hold the light attack: it is held while either is
+  Input.keyUp(i, "KeyG", 500);
+  assert.equal(Input.attackHeld(i, "right"), false);
+  Input.keyDown(i, "KeyZ", 600, false);
+  assert.deepEqual(Input.takeAttack(i), L());
+  assert.equal(Input.attackHeld(i, "left"), true);
+  Input.keyUp(i, "KeyZ", 900);
+  assert.equal(Input.attackHeld(i, "left"), false);
+  // G and the right button both hold the right hand: it is held while either is
   i.locked = true;
-  Input.keyDown(i, "KeyX", 1000, false);
-  Input.mouseDown(i, 0);
-  Input.keyUp(i, "KeyX", 1100);
-  assert.equal(Input.attackHeld(i, "light"), true, "the button is still down");
-  Input.mouseUp(i, 0);
-  assert.equal(Input.attackHeld(i, "light"), false);
+  Input.keyDown(i, "KeyG", 1000, false);
+  Input.mouseDown(i, 2);
+  Input.keyUp(i, "KeyG", 1100);
+  assert.equal(Input.attackHeld(i, "right"), true, "the button is still down");
+  Input.mouseUp(i, 2);
+  assert.equal(Input.attackHeld(i, "right"), false);
   // a modified key holds nothing
-  Input.keyDown(i, "KeyX", 1200, false, true);
-  assert.equal(Input.attackHeld(i, "light"), false);
+  Input.keyDown(i, "KeyG", 1200, false, true);
+  assert.equal(Input.attackHeld(i, "right"), false);
 });
 
 test("losing_focus_or_the_lock_and_opening_the_panel_cancel_a_hold", () => {
@@ -322,15 +325,15 @@ test("losing_focus_or_the_lock_and_opening_the_panel_cancel_a_hold", () => {
     i.locked = true;
     assert.equal(Input.takeCancel(i), false, what);
     Input.mouseDown(i, 2);
-    Input.keyDown(i, "KeyX", 0, false);
+    Input.keyDown(i, "KeyZ", 0, false);
     cancel(i);
-    assert.equal(Input.attackHeld(i, "heavy"), false, what);
-    assert.equal(Input.attackHeld(i, "light"), false, what);
+    assert.equal(Input.attackHeld(i, "right"), false, what);
+    assert.equal(Input.attackHeld(i, "left"), false, what);
     assert.equal(Input.takeCancel(i), true, what);
     assert.equal(Input.takeCancel(i), false, `${what}: taken once`);
     // the button's own release, arriving later, is harmless
     Input.mouseUp(i, 2);
-    Input.keyUp(i, "KeyX", 400);
+    Input.keyUp(i, "KeyZ", 400);
     assert.equal(Input.takeCancel(i), false, what);
   }
 });
@@ -357,16 +360,16 @@ test("in overhead a button attacks without the lock, and not with the panel open
   Input.keyDown(i, "KeyV", 1, false);
   assert.equal(i.view, "over");
   Input.mouseDown(i, 2);
-  assert.equal(Input.takeAttack(i), "heavy");
-  assert.equal(Input.attackHeld(i, "heavy"), true);
+  assert.deepEqual(Input.takeAttack(i), R());
+  assert.equal(Input.attackHeld(i, "right"), true);
   Input.mouseUp(i, 2);
   Input.mouseDown(i, 0);
-  assert.equal(Input.takeAttack(i), "light");
+  assert.deepEqual(Input.takeAttack(i), L());
   Input.mouseUp(i, 0);
   Input.keyDown(i, "Backquote", 2, false);
   Input.mouseDown(i, 0);
   assert.equal(Input.takeAttack(i), null);
-  assert.equal(Input.attackHeld(i, "light"), false);
+  assert.equal(Input.attackHeld(i, "left"), false);
 });
 
 test("look deltas do not turn the view in overhead", () => {
@@ -410,31 +413,31 @@ test("V while an attack button is held keeps it held", () => {
   Input.keyDown(i, "KeyV", 0, false); // third
   Input.keyDown(i, "KeyV", 1, false); // over
   assert.equal(i.view, "over");
-  assert.equal(Input.attackHeld(i, "light"), true);
+  assert.equal(Input.attackHeld(i, "left"), true);
   assert.equal(Input.takeCancel(i), false);
   // leaving overhead keeps it too; the button's release still ends the charge
   Input.keyDown(i, "KeyV", 2, false);
   assert.equal(i.view, "first");
-  assert.equal(Input.attackHeld(i, "light"), true);
+  assert.equal(Input.attackHeld(i, "left"), true);
   assert.equal(Input.takeCancel(i), false);
   Input.mouseUp(i, 0);
-  assert.equal(Input.attackHeld(i, "light"), false);
+  assert.equal(Input.attackHeld(i, "left"), false);
   // a real blur still releases everything
   Input.mouseDown(i, 2);
   Input.releaseAll(i);
-  assert.equal(Input.attackHeld(i, "heavy"), false);
+  assert.equal(Input.attackHeld(i, "right"), false);
   assert.equal(Input.takeCancel(i), true);
 });
 
-test("X and G attack in every view", () => {
+test("Z and G attack in every view", () => {
   const i = Input.create();
   for (const view of ["first", "third", "over"]) {
     assert.equal(i.view, view);
-    Input.keyDown(i, "KeyX", 0, false);
-    assert.equal(Input.takeAttack(i), "light");
-    Input.keyUp(i, "KeyX", 1);
+    Input.keyDown(i, "KeyZ", 0, false);
+    assert.deepEqual(Input.takeAttack(i), L());
+    Input.keyUp(i, "KeyZ", 1);
     Input.keyDown(i, "KeyG", 2, false);
-    assert.equal(Input.takeAttack(i), "heavy");
+    assert.deepEqual(Input.takeAttack(i), R());
     Input.keyUp(i, "KeyG", 3);
     Input.keyDown(i, "KeyV", 4, false);
   }
@@ -557,4 +560,190 @@ test("t_asks_for_the_clones_dash_once", () => {
   Input.keyDown(i, "Backquote", 60, false);
   Input.keyDown(i, "KeyT", 70, false);
   assert.equal(Input.takeCloneDash(i), true);
+});
+
+
+// -- the buttons are hands (3D-1) -------------------------------------------
+
+test("left_click_is_the_left_hand_and_right_click_the_right", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 0);
+  assert.deepEqual(Input.takeAttack(i), { hand: "left", kind: "light" });
+  Input.mouseUp(i, 0);
+  Input.mouseDown(i, 2);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "light" });
+  Input.mouseUp(i, 2);
+  Input.mouseDown(i, 1);
+  assert.equal(Input.takeAttack(i), null, "the middle button is no hand");
+  assert.deepEqual(Input.HAND_BUTTONS, { 0: "left", 2: "right" });
+});
+
+test("x_held_makes_the_press_heavy", () => {
+  const i = Input.create();
+  i.locked = true;
+  assert.equal(Input.HEAVY_KEY, "KeyX");
+  Input.keyDown(i, "KeyX", 0, false);
+  assert.equal(Input.heavyHeld(i), true);
+  Input.mouseDown(i, 0);
+  assert.deepEqual(Input.takeAttack(i), { hand: "left", kind: "heavy" });
+  Input.mouseDown(i, 2);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "heavy" });
+  Input.keyDown(i, "KeyG", 10, false);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "heavy" }, "G too");
+  Input.keyUp(i, "KeyX", 20);
+  assert.equal(Input.heavyHeld(i), false);
+  Input.mouseUp(i, 0);
+  Input.mouseDown(i, 0);
+  assert.deepEqual(Input.takeAttack(i), { hand: "left", kind: "light" }, "X let go: light again");
+});
+
+test("x_pressed_after_the_click_does_not_change_it", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 2);
+  Input.keyDown(i, "KeyX", 5, false);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "light" });
+  assert.equal(Input.attackHeld(i, "right"), true, "still charging");
+});
+
+test("x_alone_attacks_nothing", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.keyDown(i, "KeyX", 0, false);
+  assert.equal(Input.takeAttack(i), null);
+  assert.equal(Input.attackHeld(i, "left") || Input.attackHeld(i, "right"), false);
+  assert.equal(Input.takeHand(i), null);
+  const s = Input.sample(i);
+  assert.deepEqual([s.fwd, s.side, s.jump, s.boost], [0, 0, false, null], "it moves nothing");
+  Input.keyDown(i, "KeyX", 40, true);
+  assert.equal(Input.takeAttack(i), null, "nor do its repeats");
+});
+
+test("z_and_g_are_the_hands_without_the_lock", () => {
+  const i = Input.create();
+  assert.deepEqual(Input.HAND_KEYS, { KeyZ: "left", KeyG: "right" });
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), null, "the buttons need the lock in first person");
+  Input.keyDown(i, "KeyZ", 0, false);
+  assert.deepEqual(Input.takeAttack(i), { hand: "left", kind: "light" });
+  Input.keyDown(i, "KeyX", 5, false);
+  Input.keyDown(i, "KeyG", 10, false);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "heavy" });
+});
+
+test("holding_a_press_is_held_for_its_hand_only", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 0);
+  Input.takeAttack(i);
+  assert.deepEqual([Input.attackHeld(i, "left"), Input.attackHeld(i, "right")], [true, false]);
+  Input.keyDown(i, "KeyZ", 0, false); // the left hand's other control
+  Input.mouseUp(i, 0);
+  assert.equal(Input.attackHeld(i, "left"), true, "Z still holds the left");
+  Input.keyUp(i, "KeyZ", 10);
+  assert.equal(Input.attackHeld(i, "left"), false);
+  Input.keyDown(i, "KeyG", 20, false);
+  assert.deepEqual([Input.attackHeld(i, "left"), Input.attackHeld(i, "right")], [false, true]);
+  // X held is not a hand held
+  Input.keyUp(i, "KeyG", 30);
+  Input.keyDown(i, "KeyX", 40, false);
+  assert.deepEqual([Input.attackHeld(i, "left"), Input.attackHeld(i, "right")], [false, false]);
+});
+
+test("a_click_while_e_is_held_is_a_take_and_never_an_attack", () => {
+  const i = Input.create();
+  i.locked = true;
+  assert.equal(Input.takeHand(i), null);
+  Input.keyDown(i, "KeyE", 0, false);
+  Input.mouseDown(i, 0);
+  assert.equal(Input.takeAttack(i), null, "no attack");
+  assert.equal(Input.attackHeld(i, "left"), false, "not held");
+  assert.equal(Input.takeHand(i), "left");
+  assert.equal(Input.takeHand(i), null, "taken once");
+  Input.mouseUp(i, 0);
+  Input.keyDown(i, "KeyX", 5, false);
+  Input.keyDown(i, "KeyG", 10, false);
+  assert.equal(Input.takeAttack(i), null, "with X held neither");
+  assert.equal(Input.takeHand(i), "right");
+  // the panel and modifiers block a take as they block an attack
+  Input.keyUp(i, "KeyG", 20);
+  Input.keyDown(i, "KeyG", 30, false, true);
+  assert.equal(Input.takeHand(i), null, "modified");
+  i.locked = false;
+  Input.mouseDown(i, 2);
+  assert.equal(Input.takeHand(i), null, "the button unlocked in first person");
+});
+
+test("letting_go_of_e_with_a_button_down_starts_no_attack", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.keyDown(i, "KeyE", 0, false);
+  Input.mouseDown(i, 2);
+  Input.keyDown(i, "KeyZ", 5, false);
+  assert.equal(Input.takeHand(i), "left", "the last press");
+  Input.keyUp(i, "KeyE", 10);
+  assert.equal(Input.takeAttack(i), null);
+  assert.equal(Input.attackHeld(i, "left") || Input.attackHeld(i, "right"), false);
+  Input.mouseUp(i, 2);
+  Input.keyUp(i, "KeyZ", 20);
+  assert.equal(Input.takeAttack(i), null);
+});
+
+test("a_button_down_before_e_keeps_charging_and_takes_nothing", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.mouseDown(i, 2);
+  assert.deepEqual(Input.takeAttack(i), { hand: "right", kind: "light" });
+  Input.keyDown(i, "KeyE", 10, false);
+  assert.equal(Input.attackHeld(i, "right"), true, "still charging");
+  assert.equal(Input.takeHand(i), null);
+  Input.keyUp(i, "KeyE", 20);
+  assert.equal(Input.attackHeld(i, "right"), true);
+  assert.equal(Input.takeAttack(i), null);
+  Input.mouseUp(i, 2);
+  assert.equal(Input.attackHeld(i, "right"), false);
+});
+
+test("the_panel_and_modifiers_block_presses_as_before", () => {
+  const i = Input.create();
+  i.locked = true;
+  // Ctrl/Meta/Alt + Z (undo), G, X (cut): the browser's
+  for (const code of ["KeyX", "KeyZ", "KeyG"]) Input.keyDown(i, code, 0, false, true);
+  assert.equal(Input.heavyHeld(i), false, "a modified X is not held");
+  assert.equal(Input.takeAttack(i), null);
+  assert.equal(Input.attackHeld(i, "left") || Input.attackHeld(i, "right"), false);
+  i.panel = true;
+  Input.keyDown(i, "KeyX", 10, false);
+  Input.keyDown(i, "KeyZ", 10, false);
+  Input.mouseDown(i, 2);
+  assert.equal(Input.heavyHeld(i), false, "X with the panel open");
+  assert.equal(Input.takeAttack(i), null, "nothing with the panel open");
+  assert.equal(Input.takeHand(i), null);
+  i.panel = false;
+  Input.keyDown(i, "KeyX", 20, false);
+  Input.keyDown(i, "KeyZ", 20, false);
+  assert.deepEqual(Input.takeAttack(i), { hand: "left", kind: "heavy" }, "plain and closed");
+});
+
+test("everything_is_let_go_together", () => {
+  for (const [what, letGo] of [
+    ["focus or pointer lock lost", (i) => Input.releaseAll(i)],
+    ["the panel opened", (i) => Input.keyDown(i, "Backquote", 300, false)],
+  ]) {
+    const i = Input.create();
+    i.locked = true;
+    Input.keyDown(i, "KeyX", 0, false);
+    Input.mouseDown(i, 0);
+    Input.keyDown(i, "KeyG", 0, false);
+    Input.keyDown(i, "KeyE", 5, false);
+    Input.mouseDown(i, 2); // a take not yet taken
+    letGo(i);
+    assert.equal(Input.heavyHeld(i), false, what);
+    assert.deepEqual([Input.attackHeld(i, "left"), Input.attackHeld(i, "right")], [false, false], what);
+    assert.equal(Input.takeAttack(i), null, what);
+    assert.equal(Input.takeHand(i), null, what);
+    assert.equal(i.held.has("KeyE"), false, what);
+    assert.equal(Input.takeCancel(i), true, what);
+  }
 });
