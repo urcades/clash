@@ -406,7 +406,7 @@ mod tests {
     /// `strike.rs` `weight_example_*`).
     const SEEDED: Knobs = Knobs {
         raise_ms: 120_000,
-        raise_g: 3000,
+        raise_g: 2900,
         weight_pm: 930,
         glance_pm: 650,
         hold_pm: 1200,
@@ -1280,8 +1280,9 @@ mod tests {
     fn a_heavy_guard_rises_slower() {
         assert_eq!(raise_ms(1169, &SEEDED), 120_000);
         assert_eq!(raise_ms(2891, &SEEDED), 120_000);
-        assert_eq!(raise_ms(3000, &SEEDED), 120_000);
-        assert_eq!(raise_ms(5593, &SEEDED), 223_720);
+        assert_eq!(raise_ms(2900, &SEEDED), 120_000);
+        assert_eq!(raise_ms(3000, &SEEDED), 124_137);
+        assert_eq!(raise_ms(5593, &SEEDED), 231_434);
         let off = Knobs {
             raise_g: 0,
             ..SEEDED
@@ -1291,7 +1292,7 @@ mod tests {
         let db = arena();
         let g = |name| held(&db, name, crate::wield::Hand::Left).1;
         assert_eq!(raise_ms(g("round-shield"), &SEEDED), 120_000);
-        assert_eq!(raise_ms(g("kite-shield"), &SEEDED), 223_720);
+        assert_eq!(raise_ms(g("kite-shield"), &SEEDED), 231_434);
     }
 
     /// A raise is refused `recovering` only when every item that would

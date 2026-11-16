@@ -182,14 +182,18 @@ pub const KNOBS: &[Knob] = &[
     // guard.raise_ms (heavier, raise_ms × weight ÷ raise_g; 0 turns it
     // off), and, read by the browser only, the weight past which a raised
     // guard slows the walk
-    knob("guard.raise_g", 3000, 0, 50000),
+    // (2900, Task 10: the round shield, 2891 g, rises as fast as a sword
+    // guard; the kite, 5593 g, about twice as slowly, 1.93 times)
+    knob("guard.raise_g", 2900, 0, 50000),
     knob("guard.walk_g", 4500, 0, 50000),
     // a shield's face (stage 3D-3): how long an edge its face stopped is
     // held in it at most when the face yields to it (thousandths of a ms,
     // all of it when the blow brought at least what the shield did), and
     // what share of what a point lost going through such a face it keeps
     // (thousandths)
-    knob("shield.bite_ms", 300000, 0, 2000000),
+    // (1000 ms, Task 10: the sword heavy the round shield stops is held
+    // 105 to 162 ms in the recorded scenes)
+    knob("shield.bite_ms", 1000000, 0, 2000000),
     knob("shield.pierce_pm", 500, 0, 1000),
     // the parry (stage 3B-3): how long after a fresh press's raise a
     // meeting still parries, and how long a guard must have been down for
@@ -377,11 +381,12 @@ mod tests {
             // rises in guard.raise_ms (heavier, longer in proportion; 0
             // turns it off), and, read by the browser only, the weight a
             // raised guard slows the walk past
-            ("guard.raise_g", 3000, 0, 50000),
+            ("guard.raise_g", 2900, 0, 50000),
             ("guard.walk_g", 4500, 0, 50000),
-            // stage 3D-3: an edge a yielding face stopped is held 300 ms
-            // at most; a point through it keeps half of what it lost
-            ("shield.bite_ms", 300000, 0, 2000000),
+            // stage 3D-3: an edge a yielding face stopped is held 1000 ms
+            // at most (calibrated in Task 10); a point through it keeps
+            // half of what it lost
+            ("shield.bite_ms", 1000000, 0, 2000000),
             ("shield.pierce_pm", 500, 0, 1000),
             ("crouch.drop_mm", 300, 0, 600),
             // as clone.walk_mm_s: 800 mm/s
