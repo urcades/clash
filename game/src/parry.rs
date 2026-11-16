@@ -376,16 +376,23 @@ mod tests {
         assert_eq!(window_ms(&weapon(&db, "broadsword"), &k), 100_000);
     }
 
+    /// Stage 3D-3b: a meeting 300 ms after a fresh press is parried on the
+    /// buckler (400 ms, to 400 and not past it) and not on the round
+    /// shield or a sword (the knob's 240 ms). (Written when the round
+    /// shield had the 400 ms window; restated in the marked commit,
+    /// pending the owner's table.)
     #[test]
-    #[ignore = "3D-3b: outcome changed, see the marked commit"]
-    fn a_meeting_300_ms_after_the_press_parries_on_the_round_shield_and_not_on_a_sword() {
+    fn a_meeting_300_ms_after_the_press_parries_on_the_buckler_and_not_on_the_round_shield_or_a_sword()
+     {
         let db = arena();
         let g = fresh(T0);
+        let buckler = window_ms(&weapon(&db, "buckler"), &SEEDED);
         let round = window_ms(&weapon(&db, "round-shield"), &SEEDED);
         let sword = window_ms(&weapon(&db, "broadsword"), &SEEDED);
-        assert!(timed(&g, T0 + 300, round));
+        assert!(timed(&g, T0 + 300, buckler));
+        assert!(timed(&g, T0 + 400, buckler));
+        assert!(!timed(&g, T0 + 401, buckler));
+        assert!(!timed(&g, T0 + 300, round));
         assert!(!timed(&g, T0 + 300, sword));
-        assert!(timed(&g, T0 + 400, round));
-        assert!(!timed(&g, T0 + 401, round));
     }
 }

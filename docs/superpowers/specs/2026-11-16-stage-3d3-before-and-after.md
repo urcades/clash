@@ -2,7 +2,31 @@
 
 For the owner. Nothing here is approved yet.
 
-## First: three of the design's examples do not hold
+## Decision taken: add a buckler
+
+Your words, 2026-11-16: "Add a buckler" (option 3 below). It is built on `stage-3d` (format 42), not merged. You have not approved this table.
+
+**The buckler:** 0.32 m across, a 5 mm wooden board, 272 g, held at its middle; parry window 400 ms; the rack's ninth place (rightmost); `N` gives the clone a fifth loadout, sword + buckler. Each weapon on it, at the three rolls (weak, middle, strong):
+
+| Blow | Weak | Middle | Strong |
+|---|---|---|---|
+| Sword light | stopped, held 119 ms | stopped, held 141 ms | stopped, held 162 ms |
+| Sword heavy | both stop, held 499 ms | through, keeping 28.8 % | through, keeping 38.1 % |
+| Mace heavy | through, keeping 67.9 % | through, keeping 72.7 % | through, keeping 76.3 % (its swing then reaches no flesh: nothing cut) |
+| Charged spear | through, keeping 82.7 %, wounds | through, keeping 85.3 %, wounds | through, keeping 87.2 %, wounds |
+
+So B, E and F now hold on the buckler at every roll (F with 19 ms to spare). The round shield and the kite stop all four at every roll, as before; their tests now say so. Pressed 300 ms before the meeting, the buckler parries and a sword guard does not. A sword heavy on the buckler at the weak roll is held 499 ms, the longest a bite may be.
+
+**The round shield's parry window is now 240 ms**, as a sword's. The controller steered the 400 ms window onto the buckler; you can overrule it (the round shield's parry tests would go back to what they first said, at the cost of a new stored format).
+
+- Ruling B1: the buckler has its own shove and rim-blow motions; no limit was loosened.
+- Ruling B2: the board is 5 mm, not 6, for margin on F (at 6 mm, 326 g: light held 100 / 117 / 135 ms, no margin at the weak roll). The cost: a slightly weaker buckler.
+
+Not shown: nothing on screen says the buckler's window is wider; it covers much less (low guard ends at 0.717 m, the round shield's at 0.579 m); in scripted play its rim blow never reached the clone.
+
+**What to try:** `E` + quick click at the rightmost rack place takes it; `F` raises it (a fresh press parries); `X` + click is heavy (with a shield: shove, rim blow); `N` twice gives the clone sword + buckler, `B` makes it guard, `K` / `L` make it swing; `C` crouch, `V` view.
+
+## Offered on 2026-11-16 (a record of what was offered; you chose option 3)
 
 The shields are built. Both stop every realistic blow that was recorded. But with tuning limited to the three new settings, three of the design's examples do not hold:
 
@@ -14,7 +38,7 @@ Each is a new test, set aside (ignored) with its reason. Their cause is one figu
 
 One more thing moved since Task 10: the controller ruled (S12) that a bite must stay under half a second, as the brief asked. The bite setting went from 1000 ms to 499.999 ms. That halved every bite. Before it, the sword heavy passed F: held 105 to 142 ms on the round shield alone, 119 to 162 ms on the round shield of the pair (the clone holding both). Now it fails too.
 
-**Your options. The builder does not choose.**
+**The options as offered (decided: option 3).**
 
 1. **Accept the shields as built.** They stop every realistic blow; the round shield is a heavy board, not a buckler. B, E and F stay failing: their three tests are removed, or rewritten to say what does happen (both shields stop everything; a point is stopped by wood; an edge is held 10 to 81 ms). Cost: the material difference between wood and iron barely shows in play, only as the short bite.
 2. **Thin the round shield's board** (a seeded part figure; the 0.6 m disc looks the same). Measured on a test-only copy, nothing committed:

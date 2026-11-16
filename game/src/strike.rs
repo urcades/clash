@@ -22567,36 +22567,33 @@ mod apply_tests {
         }
     }
 
-    /// Scenes 1 and 2: at every roll at least one blow is stopped or both
-    /// stop on the kite and goes through the round shield, and no blow
-    /// does better against the kite than against the round shield.
+    /// Scenes 1 and 2: the round shield and the kite each stop the sword
+    /// light, the sword heavy and the mace heavy at every roll, and each
+    /// is pushed. (Written as example B, "the kite stops what the round
+    /// shield does not"; the round shield's 2.89 kg brings more than any
+    /// recorded blow, so B is shown on the buckler since stage 3D-3b, and
+    /// this pins what the round shield does. Restated in the marked
+    /// commit, pending the owner's table.)
     #[test]
-    #[ignore = "3D-3 Task 10: no setting of the three knobs gives it: both shields stop every recorded blow (calibration.md)"]
-    fn shield_example_the_kite_stops_what_the_round_shield_does_not() {
+    fn shield_example_the_round_shield_and_the_kite_stop_every_recorded_blow() {
         for roll in ROLLS {
-            let mut told = 0;
             for blow in ["sword-light", "sword-heavy", "mace-heavy"] {
-                let round = shield_reply(&format!("{blow}-on-round"), roll)
-                    .0
-                    .clash
-                    .expect("round");
-                let kite = shield_reply(&format!("{blow}-on-kite"), roll)
-                    .0
-                    .clash
-                    .expect("kite");
-                let (r, k) = (kept_of(&round), kept_of(&kite));
-                assert!(
-                    (k.1, k.0) <= (r.1, r.0),
-                    "{blow} {roll}: kite {kite:?} round {round:?}"
-                );
-                if k.1 <= 1 && r.1 == 2 {
-                    told += 1;
+                for shield in ["round", "kite"] {
+                    let c = shield_reply(&format!("{blow}-on-{shield}"), roll)
+                        .0
+                        .clash
+                        .expect(shield);
+                    assert_eq!(
+                        c.outcome,
+                        clash::Outcome::Stopped,
+                        "{blow} on the {shield} {roll}: {c:?}"
+                    );
+                    let g = c
+                        .guard
+                        .unwrap_or_else(|| panic!("{blow} on the {shield} {roll}: guarded {c:?}"));
+                    assert!(g.push_mm > 0, "{blow} on the {shield} {roll}: {g:?}");
                 }
             }
-            assert!(
-                told > 0,
-                "roll {roll}: no blow goes through the round shield and not the kite"
-            );
         }
     }
 
@@ -22673,46 +22670,51 @@ mod apply_tests {
         }
     }
 
-    /// Scene 3: a fully charged spear thrust punches through the round
-    /// shield's wood at two rolls of three at least, wounding what is
-    /// behind; the kite's iron it never goes through.
+    /// Scene 3: a fully charged spear thrust is stopped by the round
+    /// shield and by the kite at every roll, and wounds nothing behind.
+    /// (Written as example E, "a point punches through wood and not
+    /// iron"; the round shield's wood is too heavy to be punched through
+    /// by a recorded thrust, so E is shown on the buckler since stage
+    /// 3D-3b, and this pins what the round shield does. Restated in the
+    /// marked commit, pending the owner's table.)
     #[test]
-    #[ignore = "3D-3 Task 10: no setting of the three knobs gives it: the charged spear is stopped by the round shield (calibration.md)"]
-    fn shield_example_a_point_punches_through_wood_and_not_iron() {
-        let mut through = 0;
+    fn shield_example_a_charged_spear_is_stopped_by_the_round_shield_and_the_kite() {
         for roll in ROLLS {
-            let (s, db) = shield_reply("spear-charged-on-round", roll);
-            let c = s.clash.expect("the round shield");
-            if kept_of(&c).1 == 2 {
-                through += 1;
-                assert!(!wounds_of(&db, CLONE).is_empty(), "{roll}: a wound behind");
+            for shield in ["round", "kite"] {
+                let (s, db) = shield_reply(&format!("spear-charged-on-{shield}"), roll);
+                let c = s.clash.expect(shield);
+                assert_eq!(
+                    c.outcome,
+                    clash::Outcome::Stopped,
+                    "the {shield} {roll}: {c:?}"
+                );
+                assert!(
+                    wounds_of(&db, CLONE).is_empty(),
+                    "the {shield} {roll}: no wound behind"
+                );
             }
-            let k = shield_reply("spear-charged-on-kite", roll)
-                .0
-                .clash
-                .expect("the kite");
-            assert_ne!(kept_of(&k).1, 2, "{roll}: {k:?}");
         }
-        assert!(
-            through >= 2,
-            "through the round shield at {through} rolls of 3"
-        );
     }
 
-    /// Scene 1: where the round shield stops the sword (`S` or `B`) its
-    /// edge bites, held at least 100 ms; on the kite never.
+    /// Scene 1: the round shield's wood holds a stopped sword for a
+    /// moment, the kite's iron never. The bites are literals recorded from
+    /// a run at the seeded knobs (rolls 850, 1000, 1150: the sword light's,
+    /// then the sword heavy's, in ms). (Written as example F, "an edge
+    /// sticks in wood" for at least 100 ms; on the round shield it is held
+    /// 10 to 71 ms, so F is shown on the buckler since stage 3D-3b, and
+    /// this pins what the round shield does. Restated in the marked
+    /// commit, pending the owner's table.)
     #[test]
-    #[ignore = "3D-3 Task 10, ruling S12: no setting of the three knobs gives it: the sword light bites 10-14 ms and the heavy 52-71 ms (calibration.md)"]
-    fn shield_example_an_edge_sticks_in_wood() {
-        for roll in ROLLS {
-            for blow in ["sword-light", "sword-heavy"] {
+    fn shield_example_the_round_shield_holds_an_edge_for_a_moment() {
+        const BITES: [(i32, i32, i32); 3] = [(850, 10, 52), (1000, 12, 62), (1150, 14, 71)];
+        for (roll, light, heavy) in BITES {
+            for (blow, bite) in [("sword-light", light), ("sword-heavy", heavy)] {
                 let c = shield_reply(&format!("{blow}-on-round"), roll)
                     .0
                     .clash
                     .expect("round");
-                if kept_of(&c).1 <= 1 {
-                    assert!(c.bite_ms >= 100, "{blow} {roll}: {c:?}");
-                }
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "{blow} {roll}: {c:?}");
+                assert_eq!(c.bite_ms, bite, "{blow} {roll}: {c:?}");
                 let k = shield_reply(&format!("{blow}-on-kite"), roll)
                     .0
                     .clash
@@ -22773,20 +22775,30 @@ mod apply_tests {
     }
 
     /// Scene 8: the clone's sword light on the player's raised round
-    /// shield, pressed 300 ms before the meeting, is parried; on the
-    /// player's raised sword (240 ms) it is not. (Written when the round
-    /// shield's window was 400 ms; since stage 3D-3b it is the knob's
-    /// 240 ms, the buckler has the 400 ms one, and this test is set aside
-    /// for the marked commit.)
+    /// shield parries as on the player's raised sword (both the knob's
+    /// 240 ms): pressed 300 ms before the meeting, guarded and not parried
+    /// on either; pressed 200 ms before, parried on both. (Written as
+    /// example I when the round shield had a 400 ms window, parried at
+    /// 300 ms; since stage 3D-3b that window is the buckler's,
+    /// `buckler_example_the_buckler_parries_at_300_ms`. Restated in the
+    /// marked commit, pending the owner's table.)
     #[test]
-    #[ignore = "3D-3b: outcome changed, see the marked commit"]
-    fn shield_example_the_round_shield_parries_at_300_ms_and_a_sword_does_not() {
+    fn shield_example_the_round_shield_parries_as_a_sword_does() {
         for roll in ROLLS {
-            let (s, _) = shield_parry("clone|sword-light-on-raised-round", 300, roll);
-            assert!(s.clash.expect("the plate").parry.is_some(), "{roll}: {s:?}");
-            let (s, _) = shield_parry("clone|sword-light-on-raised-sword", 300, roll);
-            let c = s.clash.expect("the sword");
-            assert!(c.parry.is_none() && c.guard.is_some(), "{roll}: {c:?}");
+            for key in [
+                "clone|sword-light-on-raised-round",
+                "clone|sword-light-on-raised-sword",
+            ] {
+                let (s, _) = shield_parry(key, 300, roll);
+                let c = s.clash.expect("the guard");
+                assert!(
+                    c.parry.is_none() && c.guard.is_some(),
+                    "{key} 300 ms {roll}: {c:?}"
+                );
+                let (s, _) = shield_parry(key, 200, roll);
+                let c = s.clash.expect("the guard");
+                assert!(c.parry.is_some(), "{key} 200 ms {roll}: {c:?}");
+            }
         }
     }
 
