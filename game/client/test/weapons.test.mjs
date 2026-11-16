@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
+import { ARMS as TOOL_ARMS } from "../tools/record-clash-lines.mjs"; // (the tools' rows: parts and materials, stage 3D-2)
 
 load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "cut.js", "voxels.js", "weapons.js", "net.js", "pieces.js"]);
 const { Rig, Attack, Cut, Voxels, Weapons, Net, Pieces } = window;
@@ -314,4 +315,104 @@ test("gloveHides_names_the_missing_hands_parts", () => {
   assert.deepEqual(Weapons.gloveHides(false, true), [0]);
   assert.deepEqual(Weapons.gloveHides(true, false), [1]);
   assert.deepEqual(Weapons.gloveHides(false, false), [0, 1]);
+});
+
+// -- materials and weight (stage 3D-2, Task 3) ---------------------------------
+
+// The seeded weights (plan call 2), as literals: each row's weight and every
+// part's grams, in the order of its parts. The same table as the server's
+// `the_seeded_weights` (game/src/arms.rs).
+const SEEDED_WEIGHTS = {
+  broadsword: [1169, [184, 55, 125, 805]],
+  dagger: [307, [68, 33, 35, 171]],
+  spear: [1528, [1152, 376]],
+  "spear-1h": [1528, [1152, 376]],
+  mace: [1486, [321, 1165]],
+  "morning-star": [1618, [388, 1230]],
+  gloves: [284, [136, 148]],
+};
+
+test("the_browser_weighs_each_row_as_the_server_does", () => {
+  assert.deepEqual(Object.keys(TOOL_ARMS.weapons).sort(), [...Object.keys(SEEDED_WEIGHTS), "fist"].sort());
+  for (const [id, [grams, parts]] of Object.entries(SEEDED_WEIGHTS)) {
+    assert.equal(Weapons.weight(TOOL_ARMS, id), grams, id);
+    assert.deepEqual(TOOL_ARMS.weapons[id].parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), parts, id);
+  }
+  assert.equal(Weapons.weight(TOOL_ARMS, "fist"), null, "the bare fist has no parts");
+  // whole grams, rounded down per part: the broadsword's pommel is 184.632 g
+  assert.equal(Weapons.partGrams({ name: "p", from_mm: -150, to_mm: -120, width_mm: 28, thickness_mm: 28, material: "steel" }, TOOL_ARMS.materials), 184);
+});
+
+test("the_frames_weight_agrees_with_the_browsers", () => {
+  // the frame as the server sends it: each part's and each weapon's
+  // weight_g beside the parts and the materials they are worked out from
+  const weapons = {};
+  for (const [id, row] of Object.entries(TOOL_ARMS.weapons)) {
+    const [grams, parts] = SEEDED_WEIGHTS[id] || [0, []];
+    weapons[id] = { ...row, weight_g: grams, parts: (row.parts || []).map((p, i) => ({ ...p, weight_g: parts[i] })) };
+  }
+  const msg = Net.decode(`arms\n${JSON.stringify({ weapons, attacks: TOOL_ARMS.attacks, materials: TOOL_ARMS.materials })}`);
+  for (const [id, row] of Object.entries(msg.weapons)) {
+    assert.equal(Weapons.weight(msg, id) ?? 0, row.weight_g, id); // (the fist: no parts, null; the server's 0)
+    for (const p of row.parts) assert.equal(Weapons.partGrams(p, msg.materials), p.weight_g, `${id} ${p.name}`);
+  }
+});
+
+test("a_row_without_parts_has_no_weight", () => {
+  const arms = { weapons: { a: { hands: 1 }, b: { hands: 1, parts: [] }, c: { hands: 1, parts: [{ name: "x", from_mm: 0, to_mm: 100, width_mm: 10, thickness_mm: 10, material: "mithril" }] } }, materials: TOOL_ARMS.materials };
+  assert.equal(Weapons.weight(arms, "a"), null);
+  assert.equal(Weapons.weight(arms, "b"), null);
+  assert.equal(Weapons.weight(arms, "c"), null, "a part whose material has no row");
+  assert.equal(Weapons.weight(arms, "nothing"), null, "no row");
+  assert.equal(Weapons.weight({ weapons: TOOL_ARMS.weapons, materials: {} }, "broadsword"), null, "an older server: no materials");
+  assert.equal(Weapons.weight(null, "broadsword"), null);
+  assert.equal(Weapons.itemWeight(arms, "a"), null);
+});
+
+test("the_gloves_weigh_the_pair", () => {
+  assert.equal(Weapons.weight(TOOL_ARMS, "gloves"), 284, "one glove");
+  assert.equal(Weapons.itemWeight(TOOL_ARMS, "gloves"), 568, "the pair, worn on both hands");
+  for (const id of ["broadsword", "dagger", "spear", "mace", "morning-star"]) assert.equal(Weapons.itemWeight(TOOL_ARMS, id), Weapons.weight(TOOL_ARMS, id), id);
+  assert.equal(Weapons.itemWeight(TOOL_ARMS, "fist"), null);
+});
+
+test("kilograms_to_two_places", () => {
+  assert.equal(Weapons.kg(1486), "1.49 kg");
+  assert.equal(Weapons.kg(1169), "1.17 kg");
+  assert.equal(Weapons.kg(307), "0.31 kg");
+  assert.equal(Weapons.kg(1528), "1.53 kg");
+  assert.equal(Weapons.kg(1618), "1.62 kg");
+  assert.equal(Weapons.kg(568), "0.57 kg");
+  assert.equal(Weapons.kg(1005), "1.01 kg", "half up, not a float's whim");
+  assert.equal(Weapons.kg(1000), "1.00 kg");
+  assert.equal(Weapons.kg(4), "0.00 kg");
+});
+
+test("the_tools_rows_carry_parts_and_no_weight", () => {
+  assert.deepEqual(TOOL_ARMS.materials, {
+    steel: { density: 7850, shear_y: 400, shear_f: 600, impact_y: 300, impact_f: 500, absorb_pm: 50 },
+    iron: { density: 7700, shear_y: 320, shear_f: 480, impact_y: 240, impact_f: 420, absorb_pm: 60 },
+    wood: { density: 700, shear_y: 60, shear_f: 95, impact_y: 45, impact_f: 85, absorb_pm: 300 },
+    leather: { density: 900, shear_y: 30, shear_f: 55, impact_y: 25, impact_f: 75, absorb_pm: 400 },
+    padding: { density: 250, shear_y: 12, shear_f: 28, impact_y: 30, impact_f: 95, absorb_pm: 700 },
+  });
+  assert.deepEqual(TOOL_ARMS.weapons.dagger.parts, [
+    { name: "pommel", from_mm: -118, to_mm: -100, width_mm: 22, thickness_mm: 22, material: "steel" },
+    { name: "grip", from_mm: -100, to_mm: -8, width_mm: 26, thickness_mm: 20, material: "wood" },
+    { name: "guard", from_mm: -8, to_mm: 0, width_mm: 70, thickness_mm: 8, material: "steel" },
+    { name: "blade", from_mm: 0, to_mm: 280, width_mm: 26, thickness_mm: 3, material: "steel" },
+  ]);
+  assert.deepEqual(TOOL_ARMS.weapons.fist.parts, []);
+  // no weight typed anywhere: not on a row, not on a part, not on a material
+  const typed = (o) => Object.keys(o).filter((k) => /weight|_g$|grams|mass/.test(k));
+  for (const [id, row] of Object.entries(TOOL_ARMS.weapons)) {
+    assert.ok(Array.isArray(row.parts), id);
+    assert.deepEqual(typed(row), [], id);
+    for (const p of row.parts) {
+      assert.deepEqual(Object.keys(p).sort(), ["from_mm", "material", "name", "thickness_mm", "to_mm", "width_mm"], `${id} ${p.name}`);
+      assert.ok(TOOL_ARMS.materials[p.material], `${id} ${p.name}: a seeded material`);
+    }
+  }
+  for (const m of Object.values(TOOL_ARMS.materials)) assert.deepEqual(typed(m), []);
+  assert.deepEqual(typed(TOOL_ARMS), []);
 });

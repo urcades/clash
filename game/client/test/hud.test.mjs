@@ -457,3 +457,17 @@ test("a_put_refusal_shows_on_the_swap_line", () => {
     assert.ok(texts(ctx).includes(error), error);
   }
 });
+
+// -- materials and weight (stage 3D-2, Task 3): the hint's weight ------------------
+
+test("a_hint_with_a_weight_is_drawn_as_given", () => {
+  const texts = (ctx) => ctx.calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
+  // the longest hint, the morning star's, and the gloves': drawn whole, on one line
+  for (const text of ["hold E, or E + click for a hand: take the morning star (1.62 kg)", "hold E, or E + click for a hand: take the gloves (0.57 kg the pair)"]) {
+    const box = Hud.swapBox({ offer: { text, take: true }, progress: 0.5 });
+    assert.equal(box.text, text);
+    const ctx = recorder();
+    Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null, swap: box });
+    assert.deepEqual(texts(ctx), [text]);
+  }
+});

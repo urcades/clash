@@ -565,3 +565,34 @@ test("e_and_a_button_take_in_reach_and_put_down_away", () => {
     assert.deepEqual(Rack.frameChoice({ ...base, take: "right", ...over }), { take: "right", put: null, allowed: false, mayPut: false }, JSON.stringify(over));
   }
 });
+
+// -- materials and weight (stage 3D-2, Task 3) ---------------------------------
+
+test("the_hint_names_the_weight", async () => {
+  const { ARMS } = await import("../tools/record-clash-lines.mjs");
+  const said = { broadsword: "broadsword (1.17 kg)", dagger: "dagger (0.31 kg)", spear: "spear (1.53 kg)", mace: "mace (1.49 kg)", "morning-star": "morning star (1.62 kg)", gloves: "gloves (0.57 kg the pair)" };
+  for (const [weapon, tail] of Object.entries(said)) {
+    assert.equal(Rack.hint({ kind: "rack", place: 1, weapon }, ARMS), `hold E, or E + click for a hand: take the ${tail}`, weapon);
+    assert.equal(Rack.hint({ kind: "floor", id: 1000, weapon }, ARMS), `hold E, or E + click for a hand: take the ${tail}`, `${weapon} on the floor`);
+  }
+  // offer passes it through, the materials handed beside the rows
+  const g = { left: true, right: true };
+  assert.deepEqual(Rack.offer({ kind: "rack", place: 1, item: 3, weapon: "mace" }, ARMS.weapons, g, ARMS.attacks, ARMS.materials),
+    { text: "hold E, or E + click for a hand: take the mace (1.49 kg)", take: true });
+  assert.deepEqual(Rack.offer({ kind: "rack", place: 5, item: 7, weapon: "gloves" }, ARMS.weapons, g, ARMS.attacks, ARMS.materials),
+    { text: "hold E, or E + click for a hand: take the gloves (0.57 kg the pair)", take: true });
+  // a weapon the hands cannot take names no weight (only the hint does)
+  assert.deepEqual(Rack.offer({ kind: "rack", place: 3, item: 5, weapon: "spear" }, { spear: { ...ARMS.weapons.spear } }, { left: false, right: true }, {}, ARMS.materials),
+    { text: "the spear needs both hands", take: false });
+});
+
+test("the_hint_without_a_weight_is_as_before", () => {
+  const before = "hold E, or E + click for a hand: take the morning star";
+  const t = { kind: "rack", place: 2, item: 4, weapon: "morning-star" };
+  assert.equal(Rack.hint(t), before);
+  assert.equal(Rack.hint(t, null), before);
+  assert.equal(Rack.hint(t, { weapons: { "morning-star": { hands: 1 } }, materials: {} }), before, "a row without parts");
+  assert.equal(Rack.hint(t, { weapons: { "morning-star": { hands: 1, parts: [{ name: "head", from_mm: 0, to_mm: 10, width_mm: 10, thickness_mm: 10, material: "iron" }] } } }), before, "an older server: no materials");
+  assert.deepEqual(Rack.offer(t, { "morning-star": { hands: 1 } }, { left: true, right: true }, {}), { text: before, take: true });
+  assert.equal(Rack.hint(null, null), null);
+});

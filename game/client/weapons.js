@@ -393,5 +393,51 @@ window.Weapons = (() => {
     return held(holds, body);
   }
 
-  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  // Weight (stage 3D-2), worked out here from the `arms` frame's parts and
+  // materials as the server works it out (arms::part_g, arms::weight_g),
+  // never read from a typed figure. A part (`parts` of a row: name,
+  // from_mm..to_mm along the weapon from its base, negative behind it,
+  // width_mm × thickness_mm its cross-section, material) weighs
+  // (to − from) × width × thickness × density ÷ 1 000 000 grams, rounded
+  // down; `materials` is the frame's { name: { density (kg/m³), … } }.
+  // Null when its material has no row (an older server sends none).
+  function partGrams(part, materials) {
+    const m = part && materials && Object.prototype.hasOwnProperty.call(materials, part.material) ? materials[part.material] : null;
+    if (!m || !Number.isSafeInteger(m.density)) return null;
+    return Math.floor(((part.to_mm - part.from_mm) * part.width_mm * part.thickness_mm * m.density) / 1000000);
+  }
+  // Weapon `id`'s weight in whole grams, the sum of its parts' (`arms`:
+  // { weapons, materials }); null when it has no row, no parts (the bare
+  // fist) or a part's material has no row.
+  function weight(arms, id) {
+    const row = arms && arms.weapons && arms.weapons[id];
+    if (!row || !Array.isArray(row.parts) || !row.parts.length) return null;
+    let sum = 0;
+    for (const p of row.parts) {
+      const g = partGrams(p, arms.materials);
+      if (g === null) return null;
+      sum += g;
+    }
+    return sum;
+  }
+  // Whether weapon `id`'s row is worn on both hands, one on each (a soft
+  // zone, two hands: the gloves).
+  const wornPair = (arms, id) => {
+    const row = arms && arms.weapons && arms.weapons[id];
+    return !!row && Number(row.hands) >= 2 && zones(row).some((z) => z.soft);
+  };
+  // What the item of weapon `id` weighs as it is taken: the pair for the
+  // gloves (twice one glove's row), else `weight`.
+  function itemWeight(arms, id) {
+    const g = weight(arms, id);
+    return g !== null && wornPair(arms, id) ? 2 * g : g;
+  }
+  // Grams as kilograms to two places, "1.49 kg" (rounded half up on the
+  // whole grams, no float in it).
+  function kg(grams) {
+    const c = Math.floor((Math.round(grams) + 5) / 10);
+    return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
+  }
+
+  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

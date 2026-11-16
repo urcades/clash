@@ -358,3 +358,30 @@ test("three_integer_caps_lines_still_decode", () => {
   assert.deepEqual(Net.decode("caps\n2 65535 63"), { type: "caps", bodies: new Map([[2, { parts: 65535, caps: 63, lungsPm: 1000 }]]) });
   assert.deepEqual(Net.decode("caps\n1 65535 63\n2 65503 62 980\n").bodies, new Map([[1, { parts: 65535, caps: 63, lungsPm: 1000 }], [2, { parts: 65503, caps: 62, lungsPm: 980 }]]));
 });
+
+// -- materials and weight (stage 3D-2, Task 3) ---------------------------------
+
+test("an_arms_frame_keeps_its_materials", () => {
+  // the server's frame: top-level materials; each weapon's parts and
+  // weight_g (kept as they come: the browser works the weight out itself)
+  const body = '{"weapons":{"dagger":{"grip_mm":100,"length_mm":280,"hands":1,"weight_g":307,'
+    + '"parts":[{"name":"pommel","from_mm":-118,"to_mm":-100,"width_mm":22,"thickness_mm":22,"material":"steel","weight_g":68}]}},'
+    + '"attacks":{"dagger/light":{"base_momentum":80,"windup_ms":120,"active_ms":110,"recover_ms":180}},'
+    + '"materials":{"steel":{"density":7850,"shear_y":400,"shear_f":600,"impact_y":300,"impact_f":500,"absorb_pm":50}}}';
+  const m = Net.decode(`arms\n${body}`);
+  assert.deepEqual(Object.keys(m).sort(), ["attacks", "materials", "type", "weapons"]);
+  assert.deepEqual(m.materials, { steel: { density: 7850, shear_y: 400, shear_f: 600, impact_y: 300, impact_f: 500, absorb_pm: 50 } });
+  assert.equal(m.weapons.dagger.weight_g, 307);
+  assert.deepEqual(m.weapons.dagger.parts[0], { name: "pommel", from_mm: -118, to_mm: -100, width_mm: 22, thickness_mm: 22, material: "steel", weight_g: 68 });
+});
+
+test("an_arms_frame_without_materials_still_parses", () => {
+  // an older server's frame: no materials; `materials` is then {}
+  const m = Net.decode('arms\n{"weapons":{"broadsword":{"grip_mm":120}},"attacks":{}}');
+  assert.equal(m.type, "arms");
+  assert.deepEqual(m.materials, {});
+  assert.deepEqual(m.weapons, { broadsword: { grip_mm: 120 } });
+  for (const odd of ["null", "[]", "3", '"steel"']) {
+    assert.deepEqual(Net.decode(`arms\n{"weapons":{},"attacks":{},"materials":${odd}}`).materials, {}, odd);
+  }
+});

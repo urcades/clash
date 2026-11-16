@@ -1,6 +1,7 @@
 // The WebSocket protocol. Text frames are `<kind>\n<body>`: `anatomy` (JSON),
 // `scale` (millimetres per voxel), `tuning` (`<key> <value>` lines), `arms`
-// (JSON: `{"weapons": {id: row}, "attacks": {"weapon/attack": row}}`),
+// (JSON: `{"weapons": {id: row}, "attacks": {"weapon/attack": row},
+// "materials": {name: row}}`; `materials` {} from an older server),
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
 // <momentum> <absorbed> <p> <p piece ids>`, the ids of the pieces it freed;
 // the older 6 ints alone mean none), `caps` (one `<body> <part_works bits> <caps
@@ -28,10 +29,13 @@
 // `arms`, each weapon row has `grip_mm`, `length_mm`, `hands` and `zones`
 // (from_mm, to_mm along it from the end of the grip, contact,
 // half_thickness_mm, contact_area, pointed, soft, spikes), and still the
-// first zone's figures at its top level. Binary frames are little-endian:
-// kind u8 (1 snapshot, 2 changes), body u32, count u32, then `count`
-// voxels of 7 bytes: part u8, x i8, y i8, z i8, tissue u8, state u8 (255
-// removed), mark u8; or kind 3, `paint` (see decodePaint). A binary kind
+// first zone's figures at its top level; from stage 3D-2 also `parts`
+// (name, from_mm, to_mm, width_mm, thickness_mm, material, weight_g) and
+// `weight_g`, and each material's density, shear_y, shear_f, impact_y,
+// impact_f, absorb_pm (Weapons.weight works the weight out from them).
+// Binary frames are little-endian: kind u8 (1 snapshot, 2 changes), body
+// u32, count u32, then `count` voxels of 7 bytes: part u8, x i8, y i8, z
+// i8, tissue u8, state u8 (255 removed), mark u8; or kind 3, `paint` (see decodePaint). A binary kind
 // this client does not know decodes to null and is ignored.
 window.Net = (() => {
   const HEADER = 9, VOXEL = 7, REMOVED = 255;
@@ -69,7 +73,7 @@ window.Net = (() => {
       try { arms = JSON.parse(rest); } catch { return null; }
       const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
       if (!isObj(arms) || !isObj(arms.weapons) || !isObj(arms.attacks)) return null;
-      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks };
+      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {} };
     }
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck") {

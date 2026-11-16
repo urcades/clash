@@ -1118,7 +1118,7 @@
       // last good rows stay
       const held = Weapons.held(holds, PLAYER), id = held && held.weapon;
       if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
-      arms = { weapons: msg.weapons, attacks: msg.attacks };
+      arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials }; // (materials: the hint's weight, 3D-2)
       modelsDirty = true;
     },
     error(msg) {
@@ -2456,7 +2456,7 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
-    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks); // (the spear offered to one hand: its one-handed rows)
+    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
     // (a put-down has no target: nothing in reach, a hand holding something,

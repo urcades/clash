@@ -43,24 +43,39 @@ const FRAME_MS = 1000 / 60;
 const T0 = 1000; // ms: when the player's swing is begun
 
 // The `arms` frame as game/src/arms.rs seeds it (the rows the server
-// places weapons and sums clashes with).
+// places weapons and sums clashes with; from stage 3D-2 each row's parts
+// and the item materials, never a weight).
 const zone = (from_mm, to_mm, contact, half_thickness_mm, contact_area, flags = {}) => ({
   from_mm, to_mm, contact, half_thickness_mm, contact_area, pointed: false, soft: false, spikes: 0, pierce_pm: 1000, ...flags,
 });
-const row = (grip_mm, length_mm, hands, speed_pm, zones) => ({
+// A part (stage 3D-2, plan call 2): weight only, never a solid; from..to mm
+// along the weapon from its base (negative behind it), its cross-section
+// width × thickness, its material (a row of `materials`). No weight is
+// typed: Weapons.weight works it out, as the server does.
+const part = (name, from_mm, to_mm, width_mm, thickness_mm, material) => ({ name, from_mm, to_mm, width_mm, thickness_mm, material });
+const row = (grip_mm, length_mm, hands, speed_pm, zones, parts = []) => ({
   grip_mm, contact: zones[0].contact, half_thickness_mm: zones[0].half_thickness_mm, contact_area: zones[0].contact_area,
-  blade_mm: length_mm, length_mm, hands, speed_pm, zones,
+  blade_mm: length_mm, length_mm, hands, speed_pm, zones, parts,
 });
+// The item materials (plan call 1): density kg/m³, then the tissues' units.
+const material = (density, shear_y, shear_f, impact_y, impact_f, absorb_pm) => ({ density, shear_y, shear_f, impact_y, impact_f, absorb_pm });
 const attack = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
 export const ARMS = {
   weapons: {
-    broadsword: row(120, 900, 1, 1000, [zone(0, 900, "edged", 2, 45)]),
-    dagger: row(100, 280, 1, 200, [zone(0, 280, "edged", 2, 25, { pointed: true, pierce_pm: 590 })]),
-    spear: row(800, 1600, 2, 250, [zone(0, 1300, "blunt", 15, 2000), zone(1300, 1600, "piercing", 6, 1900, { pointed: true })]),
-    "spear-1h": row(1200, 1200, 1, 250, [zone(0, 900, "blunt", 15, 2000), zone(900, 1200, "piercing", 6, 1900, { pointed: true })]),
-    mace: row(120, 700, 1, 250, [zone(0, 520, "blunt", 12, 1900), zone(520, 700, "blunt", 45, 1700)]),
-    "morning-star": row(120, 850, 1, 250, [zone(0, 660, "blunt", 12, 1900), zone(660, 850, "blunt", 50, 1850, { spikes: 3 })]),
-    gloves: row(0, 110, 2, 150, [zone(0, 110, "blunt", 42, 300, { soft: true })]),
+    broadsword: row(120, 900, 1, 1000, [zone(0, 900, "edged", 2, 45)],
+      [part("pommel", -150, -120, 28, 28, "steel"), part("grip", -120, -10, 30, 24, "wood"), part("guard", -10, 0, 160, 10, "steel"), part("blade", 0, 900, 38, 3, "steel")]),
+    dagger: row(100, 280, 1, 200, [zone(0, 280, "edged", 2, 25, { pointed: true, pierce_pm: 590 })],
+      [part("pommel", -118, -100, 22, 22, "steel"), part("grip", -100, -8, 26, 20, "wood"), part("guard", -8, 0, 70, 8, "steel"), part("blade", 0, 280, 26, 3, "steel")]),
+    spear: row(800, 1600, 2, 250, [zone(0, 1300, "blunt", 15, 2000), zone(1300, 1600, "piercing", 6, 1900, { pointed: true })],
+      [part("shaft", -800, 1300, 28, 28, "wood"), part("head", 1300, 1600, 32, 5, "steel")]),
+    "spear-1h": row(1200, 1200, 1, 250, [zone(0, 900, "blunt", 15, 2000), zone(900, 1200, "piercing", 6, 1900, { pointed: true })],
+      [part("shaft", -1200, 900, 28, 28, "wood"), part("head", 900, 1200, 32, 5, "steel")]),
+    mace: row(120, 700, 1, 250, [zone(0, 520, "blunt", 12, 1900), zone(520, 700, "blunt", 45, 1700)],
+      [part("haft", -160, 520, 26, 26, "wood"), part("head", 520, 700, 29, 29, "iron")]),
+    "morning-star": row(120, 850, 1, 250, [zone(0, 660, "blunt", 12, 1900), zone(660, 850, "blunt", 50, 1850, { spikes: 3 })],
+      [part("haft", -160, 660, 26, 26, "wood"), part("head", 660, 850, 29, 29, "iron")]),
+    gloves: row(0, 110, 2, 150, [zone(0, 110, "blunt", 42, 300, { soft: true })],
+      [part("shell", -80, 110, 100, 8, "leather"), part("padding", 0, 110, 90, 60, "padding")]), // one glove
     fist: row(0, 90, 1, 150, [zone(0, 90, "blunt", 38, 300, { soft: true })]),
   },
   attacks: {
@@ -75,6 +90,13 @@ export const ARMS = {
     "mace/light-2h": attack(187, 217, 150, 567), "mace/heavy-2h": attack(1047, 433, 183, 1000),
     "morning-star/light-2h": attack(213, 250, 158, 633), "morning-star/heavy-2h": attack(1040, 483, 192, 1100),
     "spear/light-1h": attack(60, 183, 150, 240), "spear/heavy-1h": attack(68, 383, 183, 416),
+  },
+  materials: {
+    steel: material(7850, 400, 600, 300, 500, 50),
+    iron: material(7700, 320, 480, 240, 420, 60),
+    wood: material(700, 60, 95, 45, 85, 300),
+    leather: material(900, 30, 55, 25, 75, 400),
+    padding: material(250, 12, 28, 30, 95, 700),
   },
 };
 

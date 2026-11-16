@@ -242,8 +242,17 @@ window.Rack = (() => {
   const clearHold = (state) => { state.t = 0; state.fired = false; state.key = null; };
 
   // The hint for `target` (from `nearest`), or null when there is none.
-  // It names both ways: E alone, and E with a hand's button (3D-1).
-  const hint = (target) => (target ? `hold E, or E + click for a hand: take the ${name(target.weapon)}` : null);
+  // It names both ways: E alone, and E with a hand's button (3D-1), and
+  // (3D-2) what the item weighs, worked out from `arms` ({ weapons,
+  // materials }: Weapons.itemWeight), "(1.49 kg)", the gloves "(0.57 kg the
+  // pair)"; without a weight (no `arms`, no parts or no materials) as before.
+  function hint(target, arms) {
+    if (!target) return null;
+    const text = `hold E, or E + click for a hand: take the ${name(target.weapon)}`;
+    const W = window.Weapons, g = W && arms ? W.itemWeight(arms, target.weapon) : null;
+    if (g === null || g === undefined) return text;
+    return `${text} (${W.kg(g)}${W.wornPair(arms, target.weapon) ? " the pair" : ""})`;
+  }
 
   // What the swap offers `target` (from `nearest`) to a body whose hands
   // grasp as `grasp` ({ left, right }), with `weapons` (the `arms` frame's
@@ -251,14 +260,15 @@ window.Rack = (() => {
   // both hands is named but not offered with one; null (nothing shown)
   // when no hand grasps, there is no target or `weapons` has no row for it.
   // `attacks` (the `arms` frame's, optional): a weapon with a `light-1h`
-  // row has a one-handed grip and is offered to one hand.
-  function offer(target, weapons, grasp, attacks) {
+  // row has a one-handed grip and is offered to one hand. `materials` (the
+  // frame's, optional) lets the hint name the weight (`hint`).
+  function offer(target, weapons, grasp, attacks, materials) {
     if (!target || !grasp || !(grasp.left || grasp.right)) return null;
     const row = weapons && weapons[target.weapon];
     if (!row) return null;
     const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]);
     if (Number(row && row.hands) >= 2 && !oneHand && !(grasp.left && grasp.right)) return { text: `the ${name(target.weapon)} needs both hands`, take: false };
-    return { text: hint(target), take: true };
+    return { text: hint(target, { weapons, materials }), take: true };
   }
 
   // What the rack shows for the `rack` frame: per filled place its body id
