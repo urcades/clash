@@ -652,8 +652,8 @@
   // Gloves worn: a boxing glove drawn on each of the wearer's hands
   // (Weapons.gloves, placed by Attack.gloveMatrices), its own hands and
   // fingers not drawn (Camera.hidden); browser only.
-  const wears = (id, from = holds) => {
-    const held = Weapons.held(from, id), row = held && arms.weapons[held.weapon];
+  const wears = (id) => {
+    const held = Weapons.held(holds, id), row = held && arms.weapons[held.weapon];
     return !!row && Weapons.style(row) === "fists";
   };
   const playerGloveBones = new Float32Array(32), cloneGloveBones = new Float32Array(32), gloveRest = new Float32Array(6);
@@ -1600,13 +1600,9 @@
   function loseSwing(f, now) {
     const swing = f.swing;
     if (!swing) return;
-    // (a punch only while its own fist grasps: Bout.losesSwing; what the
-    // swing's own hand holds now, 3D-1: one of two let go ends its swing;
-    // the gloves as before; 3D-3: what the server last said is held and
-    // grasps, though the drop is shown only with its cut's reveal)
-    const heard = Bout.heardHolds(holdsWait);
-    const held = wears(f.id, heard) || !swing.hand ? Weapons.swingFor(arms, heard, f.id, swing.kind) : Weapons.swingFor(arms, heard, f.id, swing.kind, swing.hand);
-    if (Bout.losesSwing(f, held, swingSent(f), now, Bout.heardGrasp(waiting, f.id, f.grasp))) dropSwing(f);
+    // (by what the server last said is held and grasps, though the drop is
+    // shown only with its cut's reveal: Bout.swingLost)
+    if (Bout.swingLost(f, arms, holdsWait, waiting, swingSent(f), now)) dropSwing(f);
   }
 
   // While paused (a hit-pause), the swing's clock does not advance: its

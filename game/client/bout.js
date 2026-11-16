@@ -414,6 +414,24 @@ window.Bout = (() => {
     return { left: (e.caps & 1) === 1, right: ((e.caps >> 1) & 1) === 1 };
   }
 
+  // Whether fighter `f`'s running swing is lost at `now` (main.js's
+  // loseSwing drops it then), judged by what the server last said, not by
+  // what is shown yet: what is held, from holds gate `gate`
+  // (Clone.holdsGate's: heardHolds), and how its hands grasp, from the caps
+  // kept in `kept` (held's: heardGrasp; else `f.grasp`). What its own hand
+  // holds (one of two let go ends its swing, 3D-1), or, worn gloves or a
+  // swing of no hand, what the body holds; `arms` the weapon rows, `sent`
+  // whether its strike went.
+  function swingLost(f, arms, gate, kept, sent, now) {
+    const { Weapons } = window, swing = f.swing;
+    if (!swing) return false;
+    const heard = heardHolds(gate), h = Weapons.held(heard, f.id);
+    const row = h && arms && arms.weapons && arms.weapons[h.weapon];
+    const worn = !!row && Weapons.style(row) === "fists";
+    const held = worn || !swing.hand ? Weapons.swingFor(arms, heard, f.id, swing.kind) : Weapons.swingFor(arms, heard, f.id, swing.kind, swing.hand);
+    return losesSwing(f, held, sent, now, heardGrasp(kept, f.id, f.grasp));
+  }
+
   // Fighter `f` is told to swing by `order` ({ kind, holdUntil, height }):
   // taken only while it has no swing running and no order waiting (one
   // order never replaces another: a heavy being held is not let go by a
@@ -935,7 +953,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

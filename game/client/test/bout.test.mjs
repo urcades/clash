@@ -611,39 +611,65 @@ test("the_clone_loses_its_swing_with_its_hand", () => {
 });
 
 // 3D-3 Task 1: a swing ends when the server has emptied its hand, though
-// the drop still waits for a cut's reveal to be shown (main.js's loseSwing
-// reads what is heard, not what is drawn).
+// the drop still waits for a cut's reveal to be shown. main.js's loseSwing
+// asks Bout.swingLost, given both what is shown (the gate's `shown`, the
+// fighter's own grasp) and what was heard (the gate's `waiting`, the caps
+// kept for the reveal): each test below has a case the shown state gets
+// wrong.
+const STAGES = ["windup", "hold", "active", "recover"];
 // body 1 holding the dagger in its left hand and the sword in its right
 const daggerAndSword = () => new Map([["1:0", { item: 7, weapon: "dagger" }], ["1:1", { item: 8, weapon: "broadsword" }]]);
-// body 1's fighter (`grasp` both hands) swinging the left hand's dagger
-// light from `now`, let go at once: { f, swing, windup, active } (the two
-// moments: mid-windup and mid-active).
-function playerStabbing(now = 1000) {
-  const f = Bout.fighter(PLAYER, CLONE), holds = daggerAndSword();
-  const held = Weapons.swingFor(ARMS, holds, PLAYER, "light", "left");
-  assert.equal(held.weapon, "dagger");
-  const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), "light");
-  const swing = Bout.begin(f, held, "light", variant, now, CHARGING, { height: 1.2, feet: 0 }, rig);
-  assert.ok(swing, "the stab begins");
-  assert.equal(swing.hand, "left");
-  Attack.release(swing, now + 1);
-  f.swing = swing;
-  let t = now, windup = null, active = null;
-  for (; t < now + 5000 && active === null; t += 1) {
-    const st = Attack.phase(swing, t).stage;
-    if (st === "windup" && windup === null) windup = t + 1;
-    if (st === "active") active = t + Math.max(1, Math.floor(swing.active / 2));
-  }
-  assert.equal(Attack.phase(swing, windup).stage, "windup");
-  assert.equal(Attack.phase(swing, active).stage, "active");
-  return { f, swing, windup, active };
+// `holds` without the rows `keys`
+const without = (holds, ...keys) => {
+  const m = new Map(holds);
+  for (const k of keys) m.delete(k);
+  return m;
+};
+// A holds gate showing `shown` while `heard` waits behind a cut's reveal
+// that strikes `body` (Clone.holdsArrive, as main.js feeds it).
+function gateOf(shown, heard, body) {
+  const g = Clone.holdsGate(shown);
+  Clone.holdsArrive(g, heard, true, new Set([body]));
+  return g;
 }
+// A Bout.held record keeping caps `caps` for `body` (none: undefined).
+function keptOf(body, caps) {
+  const h = Bout.held();
+  if (caps !== undefined) Bout.keepCaps(h, body, { caps });
+  return h;
+}
+// Body `body`'s fighter (both hands grasping) swinging `kind` with what
+// `holds` gives it (in `hand`, or Weapons.swingFor's own choice when
+// none), held 200 ms past its windup and then let go: { f, swing, at }
+// with `at[stage]` a moment inside each of STAGES.
+function fighterSwinging(body, holds, kind, hand, arms = ARMS, now = 1000) {
+  const f = Bout.fighter(body, body === PLAYER ? CLONE : PLAYER);
+  const held = hand ? Weapons.swingFor(arms, holds, body, kind, hand) : Weapons.swingFor(arms, holds, body, kind);
+  const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
+  const swing = Bout.begin(f, held, kind, variant, now, CHARGING, { height: 1.2, feet: 0 }, rig);
+  assert.ok(swing, "the swing begins");
+  Attack.release(swing, now + swing.windup + 200);
+  f.swing = swing;
+  const first = {};
+  for (let t = now; t < now + 10000; t++) {
+    const st = Attack.phase(swing, t).stage;
+    if (!(st in first)) first[st] = t;
+    if (st === "done") break;
+  }
+  const at = {};
+  for (const st of STAGES) {
+    assert.ok(st in first, `${st} reached`);
+    at[st] = first[st] + 1;
+    assert.equal(Attack.phase(swing, at[st]).stage, st);
+  }
+  return { f, swing, held, at };
+}
+const lost = (f, g, kept, sent, t, arms = ARMS) => Bout.swingLost(f, arms, g, kept, sent, t);
 
 test("heard_holds_are_the_servers_last_word", () => {
   const g = Clone.holdsGate(daggerAndSword());
   assert.equal(Bout.heardHolds(g), g.shown, "nothing waiting: the shown map");
-  const next = daggerAndSword();
-  next.delete("1:0");
+  const next = without(daggerAndSword(), "1:0");
   Clone.holdsArrive(g, next, true, new Set([1]));
   assert.equal(g.shown.has("1:0"), true, "still drawn until the reveal");
   assert.equal(Bout.heardHolds(g).has("1:0"), false, "but the server has emptied it");
@@ -653,8 +679,7 @@ test("heard_holds_are_the_servers_last_word", () => {
 });
 
 test("heard_grasp_reads_the_kept_caps", () => {
-  const h = Bout.held();
-  Bout.keepCaps(h, 1, { caps: 0b111110 });
+  const h = keptOf(1, 0b111110);
   assert.deepEqual(Bout.heardGrasp(h, 1, { left: true, right: true }), { left: false, right: true });
   const given = { left: true, right: true };
   assert.equal(Bout.heardGrasp(h, 2, given), given, "nothing kept: the grasp given");
@@ -663,46 +688,104 @@ test("heard_grasp_reads_the_kept_caps", () => {
 });
 
 test("a_stab_in_flight_ends_when_the_server_has_emptied_its_hand", () => {
-  const { f, windup, active } = playerStabbing();
-  const g = Clone.holdsGate(daggerAndSword());
-  const next = daggerAndSword();
-  next.delete("1:0");
-  Clone.holdsArrive(g, next, true, new Set([1]));
-  const heard = Weapons.swingFor(ARMS, Bout.heardHolds(g), PLAYER, "light", "left");
-  assert.equal(heard.bare, true, "the bare fist's row now");
-  const shown = Weapons.swingFor(ARMS, g.shown, PLAYER, "light", "left");
-  for (const t of [windup, active]) {
-    assert.equal(Bout.losesSwing(f, heard, false, t), true, `lost at ${Attack.phase(f.swing, t).stage}`);
-    // the fault as it was: what is drawn still holds the dagger
-    assert.equal(Bout.losesSwing(f, shown, false, t), false);
-    // a sent strike finishes
-    assert.equal(Bout.losesSwing(f, heard, true, t), false);
+  const { f, at } = fighterSwinging(PLAYER, daggerAndSword(), "light", "left");
+  assert.equal(f.swing.hand, "left");
+  const full = daggerAndSword(), emptied = without(full, "1:0"), none = keptOf(1);
+  const heardEmpty = gateOf(full, emptied, PLAYER); // shown holding, heard empty
+  const shownEmpty = { shown: emptied, waiting: full }; // the other way round
+  for (const st of STAGES) {
+    const t = at[st];
+    assert.equal(lost(f, heardEmpty, none, false, t), true, `lost at ${st}`);
+    assert.equal(lost(f, shownEmpty, none, false, t), false, `judged by what is heard, not shown, at ${st}`);
+    assert.equal(lost(f, heardEmpty, none, true, t), false, `a sent strike finishes at ${st}`);
+    assert.equal(lost(f, Clone.holdsGate(full), none, false, t), false, `nothing changed at ${st}`);
   }
 });
 
 test("a_swing_ends_when_the_server_says_its_hand_cannot_grasp", () => {
-  const { f, windup, active } = playerStabbing();
-  const held = Weapons.swingFor(ARMS, daggerAndSword(), PLAYER, "light", "left");
-  const h = Bout.held();
-  Bout.keepCaps(h, 1, { caps: 0b111111 });
-  for (const t of [windup, active]) assert.equal(Bout.losesSwing(f, held, false, t, Bout.heardGrasp(h, 1, f.grasp)), false, "both grasp");
-  Bout.keepCaps(h, 1, { caps: 0b111110 });
-  for (const t of [windup, active]) assert.equal(Bout.losesSwing(f, held, false, t, Bout.heardGrasp(h, 1, f.grasp)), true, "the left cannot grasp");
-  assert.deepEqual(f.grasp, { left: true, right: true }, "the fighter's own grasp unchanged");
+  const { f, at } = fighterSwinging(PLAYER, daggerAndSword(), "light", "left");
+  const g = Clone.holdsGate(daggerAndSword());
+  for (const st of STAGES) {
+    const t = at[st];
+    f.grasp = { left: true, right: true };
+    assert.equal(lost(f, g, keptOf(1, 0b111111), false, t), false, `both grasp at ${st}`);
+    assert.equal(lost(f, g, keptOf(1, 0b111110), false, t), true, `the left cannot grasp at ${st}`);
+    assert.equal(lost(f, g, keptOf(1, 0b111101), false, t), false, `the other hand's grasp is not this swing's at ${st}`);
+    // judged by the heard caps, not the fighter's shown grasp
+    f.grasp = { left: false, right: true };
+    assert.equal(lost(f, g, keptOf(1, 0b111111), false, t), false, `the heard caps say it grasps at ${st}`);
+    assert.equal(lost(f, g, keptOf(1), false, t), true, `nothing kept: the fighter's grasp at ${st}`);
+  }
 });
 
-test("a_put_down_or_a_swap_ends_the_swing_at_once", () => {
-  const { f, windup, active } = playerStabbing();
-  const emptied = daggerAndSword();
-  emptied.delete("1:0");
+test("the_clones_swing_is_lost_by_the_same_rule", () => {
+  const full = holdsOf(CLONE, "broadsword", ["right"]), emptied = without(full, `${CLONE}:1`);
+  const { f, at } = fighterSwinging(CLONE, full, "light");
+  assert.equal(f.swing.hand, "right");
+  for (const st of STAGES) {
+    const t = at[st];
+    assert.equal(lost(f, gateOf(full, emptied, CLONE), keptOf(CLONE), false, t), true, `its sword let go, at ${st}`);
+    assert.equal(lost(f, { shown: emptied, waiting: full }, keptOf(CLONE), false, t), false, `heard, not shown, at ${st}`);
+    assert.equal(lost(f, Clone.holdsGate(full), keptOf(CLONE, 0b111101), false, t), true, `its right cannot grasp, at ${st}`);
+    assert.equal(lost(f, Clone.holdsGate(full), keptOf(PLAYER, 0b111100), false, t), false, `the player's caps are not its, at ${st}`);
+  }
+});
+
+// the arms with the gloves (a soft zone: worn), as the_players_fist_pose_is_unchanged has them
+const GLOVED = (() => {
+  const gloves = {
+    contact: "blunt", grip_mm: 0, length_mm: 110, blade_mm: 110, hands: 2, half_thickness_mm: 42, contact_area: 300,
+    zones: [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 42, contact_area: 300, soft: true }],
+  };
+  return { weapons: { ...ARMS.weapons, gloves }, attacks: { ...ARMS.attacks, "gloves/light": ARMS.attacks["fist/light"], "gloves/heavy": ARMS.attacks["fist/heavy"] } };
+})();
+
+test("a_gloved_punch_is_lost_when_the_gloves_come_off_or_its_fist_lets_go", () => {
+  const worn = holdsOf(PLAYER, "gloves", ["right", "left"]), off = new Map();
+  for (const kind of ["light", "heavy"]) {
+    const { f, at } = fighterSwinging(PLAYER, worn, kind, null, GLOVED);
+    assert.equal(f.swing.weapon, "gloves");
+    const own = f.swing.hand === "left" ? 0b111110 : 0b111101, other = f.swing.hand === "left" ? 0b111101 : 0b111110;
+    for (const st of STAGES) {
+      const t = at[st];
+      assert.equal(lost(f, Clone.holdsGate(worn), keptOf(PLAYER), false, t, GLOVED), false, `worn, at ${kind} ${st}`);
+      assert.equal(lost(f, gateOf(worn, off, PLAYER), keptOf(PLAYER), false, t, GLOVED), true, `taken off, at ${kind} ${st}`);
+      assert.equal(lost(f, { shown: off, waiting: worn }, keptOf(PLAYER), false, t, GLOVED), false, `heard, not shown, at ${kind} ${st}`);
+      assert.equal(lost(f, Clone.holdsGate(worn), keptOf(PLAYER, own), false, t, GLOVED), true, `its own fist cannot grasp, at ${kind} ${st}`);
+      assert.equal(lost(f, Clone.holdsGate(worn), keptOf(PLAYER, other), false, t, GLOVED), false, `the other fist's grasp, at ${kind} ${st}`);
+    }
+  }
+});
+
+test("a_two_handed_spear_with_one_hand_emptied_is_lost", () => {
+  // the server keeps it in the hand that still grasps, one-handed, and
+  // clears the other's grasp (strike.rs's hand fates): both are heard
+  // before the cut's reveal shows them
+  const both = holdsOf(PLAYER, "spear", ["right", "left"]);
+  const { f, at } = fighterSwinging(PLAYER, both, "light", null);
+  assert.equal(f.swing.grip, 2);
+  const kept = holdsOf(PLAYER, "spear", ["right"]);
+  for (const st of STAGES) {
+    const t = at[st];
+    assert.equal(lost(f, Clone.holdsGate(both), keptOf(PLAYER), false, t), false, `in both hands, at ${st}`);
+    assert.equal(lost(f, gateOf(both, kept, PLAYER), keptOf(PLAYER, 0b111110), false, t), true, `its left let go, at ${st}`);
+    assert.equal(lost(f, Clone.holdsGate(both), keptOf(PLAYER, 0b111110), false, t), true, `its left cannot grasp, at ${st}`);
+    assert.equal(lost(f, gateOf(both, new Map(), PLAYER), keptOf(PLAYER), false, t), true, `dropped, at ${st}`);
+  }
+});
+
+test("guard_a_put_down_or_a_swap_with_no_cut_running_ends_the_swing", () => {
+  // (a guard, not a discriminating test: with no cut running the frame is
+  // shown at once, so the heard holds and the shown are the same map)
+  const { f, at } = fighterSwinging(PLAYER, daggerAndSword(), "light", "left");
+  const emptied = without(daggerAndSword(), "1:0");
   const swapped = daggerAndSword();
   swapped.set("1:0", { item: 9, weapon: "mace" });
   for (const next of [emptied, swapped]) {
     const g = Clone.holdsGate(daggerAndSword());
     Clone.holdsArrive(g, next, false);
-    assert.equal(Bout.heardHolds(g), g.shown, "no cut: shown and heard are the same map");
-    const held = Weapons.swingFor(ARMS, Bout.heardHolds(g), PLAYER, "light", "left");
-    for (const t of [windup, active]) assert.equal(Bout.losesSwing(f, held, false, t), true);
+    assert.equal(Bout.heardHolds(g), g.shown);
+    for (const st of STAGES) assert.equal(lost(f, g, keptOf(PLAYER), false, at[st]), true, st);
   }
 });
 
