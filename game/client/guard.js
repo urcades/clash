@@ -366,7 +366,54 @@ window.Guard = (() => {
   // guard is lowered for it (stage 3D-3, as the server lowers it): `hands`
   // Guard.hands's; with none guarding, or the gloves `worn` (one item on
   // both hands), or no hand known, any swing is, as before.
-  const lowers = (hands, hand, worn) => !hands || !hands.length || !!worn || (hand !== "left" && hand !== "right") || hands.includes(hand);
+  // `two` (optional): the guarding item is held in two hands, which the
+  // server counts as both (strike.rs stop_hand_of_strike: 2), so a swing of
+  // either hand is its.
+  const lowers = (hands, hand, worn, two) => !hands || !hands.length || !!worn || !!two || (hand !== "left" && hand !== "right") || hands.includes(hand);
+  // `lowers` for body `body` as `holds` has it (`arms`: the rows): its
+  // guarding hands (`hands`), and whether a guarding item is in two hands.
+  function swingLowers(arms, holds, body, hand, worn) {
+    const hs = hands(arms, holds, body);
+    const two = window.Weapons.items(holds, body, arms).some((e) => e.grip >= 2 && hs.includes(e.hand));
+    return lowers(hs, hand, worn, two);
+  }
+  // The heaviest guarding item of body `body` in grams (`heldWeight`, over
+  // the hands `hands` gives), or null: none known. What the rise and the
+  // walk follow (raiseMs, walkPm).
+  function grams(arms, holds, body) {
+    const hs = hands(arms, holds, body);
+    let most = null;
+    for (const e of window.Weapons.items(holds, body, arms)) {
+      if (!hs.includes(e.hand)) continue;
+      const g = heldWeight(arms, e);
+      if (g !== null && (most === null || g > most)) most = g;
+    }
+    return most;
+  }
+  // The guarding items to raise, drawn (stage 3D-3): each of `hands` but
+  // `skip` (a hand already posed: the first guard's, or the swinging one's),
+  // as `of(hand)` gives it ({ row, grip }; those without a row left out):
+  // [{ hand, row, grip }].
+  function raised(hands, of, skip) {
+    const out = [];
+    for (const h of hands || []) {
+      if (h === skip) continue;
+      const c = of(h);
+      if (c && c.row) out.push({ hand: h, row: c.row, grip: c.grip });
+    }
+    return out;
+  }
+  // How a body's guard is drawn this frame (stage 3D-3): "none" (not
+  // risen, or crumpled), "each" (no swing, two items held: every guarding
+  // hand's item on its own arm), "one" (no swing, one item or bare: the
+  // one guard), "beside" (a swing of a hand that does not lower it runs:
+  // the guarding arms raised on top of the swing's pose), or "none" (a
+  // swing that lowers it).
+  function drawn({ weight, crumpled, swinging, pair, lowered }) {
+    if (!(weight > 0) || crumpled) return "none";
+    if (!swinging) return pair ? "each" : "one";
+    return lowered ? "none" : "beside";
+  }
   // A message said once (console.error): a figure that cannot be made.
   const said = new Set();
   function loudOnce(message) {
@@ -410,7 +457,7 @@ window.Guard = (() => {
   }
 
   return {
-    hand, hands, lowers, raiseMs, walkPm, heldWeight,
+    hand, hands, lowers, swingLowers, grams, raised, drawn, raiseMs, walkPm, heldWeight,
     LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS, PARRIED_M, PRESS_MS,
     create, reset, aim, wants, key, holding, step, sent, weight, hit, parried, wide, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
   };

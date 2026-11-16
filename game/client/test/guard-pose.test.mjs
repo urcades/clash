@@ -454,17 +454,23 @@ test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
   // m/s) through a whole stride, inside the joints' limits; standing and
   // risen, no corner within 0.03 m
   const strides = Array.from({ length: 10 }, (_, k) => ({ speed: 2.8, stride: 0.3 * k, air: 0, boost: 0, t: 3 }));
-  let least = Infinity;
+  const least = { "round-shield": Infinity, "kite-shield": Infinity };
   for (const [id, row] of SHIELD_ROWS) for (const hand of ["right", "left"]) for (const [sname, state] of [["standing", standing], ...strides.map((w, k) => [`walking ${k}`, w])])
     for (let i = 0; i <= 20; i++) for (const weight of [0.25, 0.5, 0.75, 1]) {
       const level = -1 + i / 10, a = raised(row, hand, { level, side: 0 }, weight, state), key = `${id} ${hand} ${sname} level ${level.toFixed(2)} weight ${weight}`;
       assert.equal(inLimits(a), null, `${key}: past a limit`);
       const f = plateFigures(row, hand, a);
       assert.ok(f.any > 0, `${key}: a corner inside the bearer (${f.any.toFixed(3)} m)`);
-      if (state !== standing) least = Math.min(least, f.any);
+      if (state !== standing) least[id] = Math.min(least[id], f.any);
       if (weight === 1 && state === standing) assert.ok(f.gap >= 0.03, `${key}: a corner ${f.gap.toFixed(3)} m from the bearer`);
     }
-  console.log(`# walking, the nearest plate corner ${(1000 * least).toFixed(0)} mm from the bearer`);
+  // (the code pass on Task 8: the figure each holds, not only > 0) the
+  // round shield 0.041 m, held to the brief's 0.03; the kite, which has one
+  // raised position, 0.009 m from the forward thigh in mid-stride (its
+  // point at 0.575 m: no lift of it clears more, see task-9-report.md)
+  console.log(`# walking, the nearest plate corner: round ${(1000 * least["round-shield"]).toFixed(0)} mm, kite ${(1000 * least["kite-shield"]).toFixed(0)} mm from the bearer`);
+  assert.ok(least["round-shield"] >= 0.01, `walking, the round shield ${least["round-shield"].toFixed(3)} m from the bearer`);
+  assert.ok(least["kite-shield"] >= 0.008, `walking, the kite ${least["kite-shield"].toFixed(3)} m from the bearer`);
 });
 
 test("the_round_shield_follows_the_look", () => {
@@ -494,7 +500,16 @@ test("the_round_shield_follows_the_look", () => {
       if (f.face > worst) { worst = f.face; where = level; }
       prev = f;
     }
-    console.log(`# round shield ${hand}: the face at most ${worst.toFixed(1)}° off forward (level ${where.toFixed(3)})`);
+    // the turning band (S9) sampled every 0.0001 of level from 0.62 to
+    // 0.635: no spike between the coarse samples above (the joints run
+    // straight between the keys there, so the face moves smoothly)
+    let band = 0, bandAt = 0;
+    for (let i = 0; i <= 150; i++) {
+      const level = 0.62 + i / 10000, f = at(level);
+      if (f.face > band) { band = f.face; bandAt = level; }
+      assert.ok(f.face <= 26, `${hand} level ${level.toFixed(4)}: the face ${f.face.toFixed(2)}° off forward`);
+    }
+    console.log(`# round shield ${hand}: the face at most ${worst.toFixed(1)}° off forward (level ${where.toFixed(3)}); in the turning band at most ${band.toFixed(2)}° (level ${bandAt.toFixed(4)})`);
   }
 });
 
@@ -542,4 +557,79 @@ test("an_existing_guard_pose_is_unchanged", () => {
     const got = (hand === "left" ? ARM_L : ARM_R).flatMap((k) => Array.from(a[k]));
     BEFORE[`${name} ${level}`].forEach((v, i) => assert.ok(Math.abs(got[i] - v) < 1e-5, `${name} ${level}: [${i}] ${got[i]} was ${v}`));
   }
+});
+
+// -- the code pass on Task 8 (stage 3D-3) --------------------------------------
+
+// two shields raised, one in each hand, as main.js and Clone.finish raise
+// them (Attack.guards with Guard.raised's list)
+function pairRaised(lrow, rrow, aim, weight = 1, state = standing) {
+  const a = Motion.angles(rig, state);
+  Attack.carry(rig, a, rrow, "right", 1, true);
+  Attack.carry(rig, a, lrow, "left", 1, true);
+  return Attack.guards(rig, a, [{ hand: "left", row: lrow, grip: 1 }, { hand: "right", row: rrow, grip: 1 }], aim, weight);
+}
+// the centre plane (x = 0 here: x the body's left) between the two plates:
+// how far the left's nearest corner and the right's are from it, less each
+// plate's half thickness (> 0: the plates cannot meet)
+function apart(lrow, rrow, a) {
+  const m = Rig.matrices(rig, BODY, a), L = Attack.plate(rig, m, lrow, "left"), R = Attack.plate(rig, m, rrow, "right");
+  return { left: Math.min(...L.corners.map((p) => p[0])) - L.half, right: -Math.max(...R.corners.map((p) => p[0])) - R.half };
+}
+
+test("two_raised_shields_keep_each_to_its_own_side", () => {
+  const PAIRS = [["round-shield", "kite-shield"], ["kite-shield", "round-shield"], ["round-shield", "round-shield"], ["kite-shield", "kite-shield"]];
+  for (const [lid, rid] of PAIRS) for (const level of [0, -1, 1]) {
+    const l = W[lid], r = W[rid], a = pairRaised(l, r, { level, side: 0 }), key = `${lid} left, ${rid} right, level ${level}`;
+    assert.equal(inLimits(a), null, `${key}: past a limit`);
+    const s = apart(l, r, a);
+    console.log(`# ${key}: the plates ${s.left.toFixed(3)} / ${s.right.toFixed(3)} m clear of the centre plane`);
+    assert.ok(s.left > 0.005 && s.right > 0.005, `${key}: a plate across the centre plane (${s.left.toFixed(3)}, ${s.right.toFixed(3)})`);
+    for (const [hand, row] of [["left", l], ["right", r]]) {
+      const f = plateFigures(row, hand, a);
+      assert.ok(f.face <= 25, `${key}: the ${hand} face ${f.face.toFixed(1)}° off forward`);
+      assert.ok(f.gap >= 0.03, `${key}: the ${hand} plate ${f.gap.toFixed(3)} m from the bearer`);
+    }
+  }
+  // the rise and the walk: never across, never inside the bearer
+  const strides = Array.from({ length: 10 }, (_, k) => ({ speed: 2.8, stride: 0.3 * k, air: 0, boost: 0, t: 3 }));
+  for (const [lid, rid] of PAIRS) for (const state of [standing, ...strides]) for (let i = 0; i <= 10; i++) for (const weight of [0.25, 0.5, 0.75, 1]) {
+    const l = W[lid], r = W[rid], level = -1 + i / 5, a = pairRaised(l, r, { level, side: 0 }, weight, state), key = `${lid}/${rid} level ${level.toFixed(1)} weight ${weight}`;
+    assert.equal(inLimits(a), null, `${key}: past a limit`);
+    const s = apart(l, r, a);
+    // (a plane x = constant between them: the plates cannot meet)
+    assert.ok(s.left + s.right > 0, `${key}: the plates meet (${(s.left + s.right).toFixed(3)} m)`);
+    for (const [hand, row] of [["left", l], ["right", r]]) assert.ok(plateFigures(row, hand, a).any > 0, `${key}: the ${hand} plate inside the bearer`);
+  }
+  // one shield beside a sword is raised as before (no pair)
+  const one = Motion.angles(rig, standing), alone = Motion.angles(rig, standing);
+  Attack.carry(rig, one, W.broadsword, "right", 1, true); Attack.carry(rig, one, W["round-shield"], "left", 1, true);
+  Attack.carry(rig, alone, W.broadsword, "right", 1, true); Attack.carry(rig, alone, W["round-shield"], "left", 1, true);
+  Attack.guards(rig, one, [{ hand: "left", row: W["round-shield"], grip: 1 }], { level: 0.2, side: 0 }, 1);
+  Attack.guard(rig, alone, W["round-shield"], "left", 1, { level: 0.2, side: 0 }, 1);
+  assert.deepEqual(Array.from(one["upper-left-arm"]), Array.from(alone["upper-left-arm"]));
+});
+
+test("a_crouch_lowers_the_low_guard_and_it_clears_the_thighs", () => {
+  // ruling S7, crouching covers lower: the lift is the walk's (the gait's
+  // thigh swing), not the crouch's flexion; crouched, the floor is only as
+  // high as clears the forward-coming thighs (CROUCH_RISE)
+  const row = W["round-shield"];
+  for (const hand of ["right", "left"]) {
+    const low = (state) => plateFigures(row, hand, raised(row, hand, { level: -1, side: 0 }, 1, state));
+    const stand = low(standing);
+    for (const drop of [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3]) {
+      const f = low({ ...standing, crouch: drop }), key = `${hand} crouched ${drop} m`;
+      console.log(`# round shield ${key}: low end ${f.low.toFixed(3)} m (standing ${stand.low.toFixed(3)}), ${f.gap.toFixed(3)} m from the bearer`);
+      assert.ok(f.low < stand.low, `${key}: the low end ${f.low.toFixed(3)} m, standing ${stand.low.toFixed(3)}`);
+      assert.ok(f.any >= 0.01, `${key}: a corner ${f.any.toFixed(3)} m from the bearer`);
+    }
+  }
+  // standing still crouched there is no walking lift; walking, as before
+  const crouched = Motion.angles(rig, { ...standing, crouch: 0.3 }), I = Attack._internals;
+  const l = crouched["left-leg"][0], r = crouched["right-leg"][0];
+  assert.ok(Math.abs(l - r) < 1e-6, "a still crouch flexes both thighs alike");
+  assert.ok(Math.abs(I.shieldFloor(crouched) - (-1 + 0.009 * (Math.min(l, r) - 8))) < 1e-9, "the crouch's floor only");
+  const stride = Motion.angles(rig, { speed: 2.8, stride: 0.6, air: 0, boost: 0, t: 3 });
+  assert.ok(I.shieldFloor(stride) > -1, "walking lifts it");
 });

@@ -140,7 +140,7 @@ window.Clone = (() => {
       const w = weapon(holds, body);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
       // (beside the swing: each guarding item's arm but the swing's own)
-      if (guarding) for (const g of [s.guard.hand && s.guard.row ? s.guard : null, ...also]) if (g && g.hand !== swing.hand) window.Attack.guard(rig, angles, g.row, g.hand, g.grip ?? grip, s.guard.aim, s.guard.weight);
+      if (guarding) window.Attack.guards(rig, angles, [s.guard.hand && s.guard.row ? s.guard : null, ...also].filter((g) => g && g.hand !== swing.hand).map((g) => ({ ...g, grip: g.grip ?? grip })), s.guard.aim, s.guard.weight);
     } else {
       // (the arms as motion has them, kept: a guard of the fists leaves an
       // arm that does not work hanging there)
@@ -158,9 +158,12 @@ window.Clone = (() => {
         // (another hand's guard needs that item's row: without it the
         // weapon hand's guards, and it is said once)
         if (g.hand && !g.row && g.hand !== mine) loudOnce(`Clone.finish: s.guard.hand "${g.hand}" given without s.guard.row; guarding with the ${mine} hand's item`);
-        if (g.hand && g.row) window.Attack.guard(rig, angles, g.row, g.hand, g.grip ?? grip, g.aim, g.weight);
-        else window.Attack.guard(rig, angles, row || null, mine, grip, s.guard.aim, s.guard.weight);
-        for (const o of also) window.Attack.guard(rig, angles, o.row, o.hand, o.grip ?? grip, g.aim, g.weight);
+        // (two shields: each before its own side, Attack.guards)
+        if (g.hand && g.row) window.Attack.guards(rig, angles, [g, ...also].map((o) => ({ ...o, grip: o.grip ?? grip })), g.aim, g.weight);
+        else {
+          window.Attack.guard(rig, angles, row || null, mine, grip, s.guard.aim, s.guard.weight);
+          for (const o of also) window.Attack.guard(rig, angles, o.row, o.hand, o.grip ?? grip, g.aim, g.weight);
+        }
         if (fists) window.Hands.hang(angles, s.guardKept, s.armsWork || [true, true]);
       }
     }

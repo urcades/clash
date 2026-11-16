@@ -4,6 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
+import fsMod from "node:fs";
 
 load(["guard.js", "wind.js"]);
 const { Guard, Wind } = window;
@@ -885,4 +886,51 @@ test("guarding_with_a_light_item_moves_as_before", () => {
   for (const walkPm of [undefined, 1000]) {
     assert.deepEqual(Guard.moveInput(sample, { guarding: true, opened: false, walkPm }, 0.8), { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: null, walk: true }, `${walkPm}`);
   }
+});
+
+// --- the code pass on Task 8 (stage 3D-3): the decisions main.js asked ---
+
+test("a_guarding_item_in_two_hands_is_lowered_by_either_hands_swing", () => {
+  // the server counts an item in two hands as both (strike.rs: hand 2)
+  const spear = holdsOf([["right", 4, "spear"], ["left", 4, "spear"]]);
+  for (const hand of ["left", "right"]) assert.equal(Guard.swingLowers(SEEDED, spear, 1, hand, false), true, `the spear in two, the ${hand}'s swing`);
+  assert.equal(Guard.lowers(["right"], "left", false, true), true, "lowers with `two`");
+  assert.equal(Guard.lowers(["right"], "left", false, false), false, "without it, the other hand's");
+  // in one hand beside a shield: only the shield's own
+  const pair = holdsOf([["left", 8, "round-shield"], ["right", 7, "broadsword"]]);
+  assert.equal(Guard.swingLowers(WITH_SHIELDS, pair, 1, "right", false), false, "the sword beside the shield");
+  assert.equal(Guard.swingLowers(WITH_SHIELDS, pair, 1, "left", false), true, "the shield's own");
+  // the gloves: one item on both hands, either swing
+  assert.equal(Guard.swingLowers(SEEDED, holdsOf([["left", 9, "gloves"], ["right", 9, "gloves"]]), 1, "left", true), true);
+});
+
+test("the_guards_weight_is_its_heaviest_guarding_items", () => {
+  assert.equal(Guard.grams(WITH_SHIELDS, holdsOf([["left", 9, "kite-shield"], ["right", 7, "broadsword"]]), 1), 5593, "the kite, not the sword");
+  assert.equal(Guard.grams(WITH_SHIELDS, holdsOf([["left", 8, "round-shield"], ["right", 9, "kite-shield"]]), 1), 5593, "two shields: the heavier");
+  assert.equal(Guard.grams(SEEDED, holdsOf([["right", 7, "broadsword"], ["left", 6, "dagger"]]), 1), 1169, "the sword");
+  assert.equal(Guard.grams(SEEDED, holdsOf([]), 1), null, "nothing held");
+});
+
+test("what_is_raised_and_how_the_guard_is_drawn", () => {
+  const of = (h) => (h === "left" ? { row: "L", grip: 1 } : h === "right" ? { row: "R", grip: 1 } : null);
+  assert.deepEqual(Guard.raised(["left", "right"], of), [{ hand: "left", row: "L", grip: 1 }, { hand: "right", row: "R", grip: 1 }]);
+  assert.deepEqual(Guard.raised(["left", "right"], of, "right"), [{ hand: "left", row: "L", grip: 1 }], "the swinging hand's left out");
+  assert.deepEqual(Guard.raised(["left"], () => ({ row: null })), [], "no row, nothing");
+  const d = (o) => Guard.drawn({ weight: 1, crumpled: false, swinging: false, pair: false, lowered: false, ...o });
+  assert.equal(d({ weight: 0 }), "none");
+  assert.equal(d({ crumpled: true }), "none");
+  assert.equal(d({}), "one");
+  assert.equal(d({ pair: true }), "each");
+  assert.equal(d({ swinging: true, lowered: false }), "beside");
+  assert.equal(d({ swinging: true, lowered: true }), "none");
+});
+
+test("the_weight_knobs_are_read_not_restated", () => {
+  // main.js starts guard.raise_g and guard.walk_g as none (off) until the
+  // tuning frame: the seeded figures live on the server alone
+  const fs = fsMod;
+  const src = fs.readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(src, /let raiseG = null, walkG = null;/);
+  assert.equal(Guard.raiseMs(120, 5593, null), 120, "no knob yet: no slower");
+  assert.equal(Guard.walkPm(5593, null), 1000, "no knob yet: no slower walk");
 });

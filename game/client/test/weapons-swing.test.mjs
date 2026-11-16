@@ -342,3 +342,17 @@ test("a_shield_hand_swings_the_shields_rows", async () => {
     assert.equal(Weapons.swingFor(TOOL, holds, 2, "light", other).weapon, "broadsword");
   }
 });
+
+test("the_hand_a_press_swings_with", async () => {
+  // (main.js asked this of itself: Weapons.pressedHand)
+  const { ARMS: TOOL } = await import("../tools/record-clash-lines.mjs");
+  const both = { left: true, right: true };
+  const pair = new Map([["1:0", { item: 8, weapon: "round-shield" }], ["1:1", { item: 1, weapon: "broadsword" }]]);
+  assert.equal(Weapons.pressedHand(TOOL, pair, 1, { kind: "light", hand: "left" }, both), "left");
+  assert.equal(Weapons.pressedHand(TOOL, pair, 1, { kind: "light", hand: "right" }, both), "right");
+  // a weapon in two hands swings in its own hand whichever button
+  const spear = new Map([["1:0", { item: 5, weapon: "spear" }], ["1:1", { item: 5, weapon: "spear" }]]);
+  assert.equal(Weapons.pressedHand(TOOL, spear, 1, { kind: "light", hand: "left" }, both), "right");
+  // that hand cannot: the press's own
+  assert.equal(Weapons.pressedHand(TOOL, pair, 1, { kind: "light", hand: "left" }, { left: false, right: true }), "left");
+});

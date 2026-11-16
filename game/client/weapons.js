@@ -410,6 +410,13 @@ window.Weapons = (() => {
     if (s && pair(holds, body)) s.paired = true;
     return s ? { held: s, grasp } : null;
   }
+  // The hand a press (`press`: { kind, hand }) of body `body` swings with
+  // (stage 3D-3: what lowers its guard): `pressed`'s held hand (a weapon in
+  // two hands swings in its own), else the press's own hand.
+  function pressedHand(arms, holds, body, press, grasp) {
+    const o = pressed(arms, holds, body, press.kind, press.hand, grasp);
+    return o && o.held ? o.held.hand : press.hand;
+  }
   // The item Q acts on (3D-1 call 17), as held() has it ({ id, weapon,
   // hands, hand }): the right hand's when its weapon has two grips, else
   // the left's when its has, else held()'s (the server's `grip` chooses the
@@ -473,5 +480,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

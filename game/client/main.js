@@ -459,32 +459,22 @@
   // Guard.raiseMs by the heaviest guarding item, stage 3D-3)
   const raiseFor = (id, now) => Wind.raise(Guard.raiseMs(raiseMs, guardGrams(id), raiseG), windStrength(id, now), windKnobs);
   // Every hand whose item guards (Guard.hands: every held shield, else the
-  // heaviest item's), and the heaviest of those items in grams (null: none
-  // known), for body `id`.
+  // heaviest item's), and the heaviest of those items in grams
+  // (Guard.grams; null: none known), for body `id`.
   const guardHands = (id) => Guard.hands(arms, holds, id);
-  function guardGrams(id) {
-    const hs = guardHands(id);
-    let most = null;
-    for (const e of Weapons.items(holds, id, arms)) {
-      if (!hs.includes(e.hand)) continue;
-      const g = Guard.heldWeight(arms, e);
-      if (g !== null && (most === null || g > most)) most = g;
-    }
-    return most;
-  }
-  // Whether body `id`'s swing (or press) of `hand` lowers its guard: the
-  // swinging item is a guarding one (Guard.lowers; the server lowers it
-  // only then, stage 3D-3).
-  const swingLowers = (id, hand) => Guard.lowers(guardHands(id), hand, wears(id));
-  // The hand a press of fighter `f` would swing with (Weapons.pressed's;
-  // the press's own when none).
-  const pressedHand = (f, press) => { const h = heldOf(swingOf(f.id, press.kind, press.hand, f.grasp)); return h ? h.hand : press.hand; };
+  const guardGrams = (id) => Guard.grams(arms, holds, id);
+  // Whether body `id`'s swing (or press) of `hand` lowers its guard
+  // (Guard.swingLowers: the server lowers it only for a guarding item's).
+  const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
+  // The hand a press of fighter `f` would swing with (Weapons.pressedHand).
+  const pressedHand = (f, press) => Weapons.pressedHand(arms, holds, f.id, press, f.grasp);
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
   // server sends it), and the player's and the clone's records
   let raiseMs = Guard.RAISE_MS;
   // guard.raise_g and guard.walk_g (grams, stage 3D-3: Guard.raiseMs and
-  // Guard.walkPm; the defaults stand until the server sends them)
-  let raiseG = 3000, walkG = 4500;
+  // Guard.walkPm), as the server's tuning frame sends them; until it has,
+  // none (the weight slows neither)
+  let raiseG = null, walkG = null;
   // parry.back_ms in ms: how long a parried fighter's knock-back takes
   // (Guard.parried; the default stands until the server sends it)
   let backMs = 400;
@@ -2981,22 +2971,15 @@
       // (both shields); and beside a swing of the other hand, which leaves
       // the guard up, the guarding arms raised on top of the swing's pose)
       const playerAim = () => Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look.yaw, hover, feet: player.p[1] - playerLow });
-      if (playerGuardW > 0 && !fp.swing && !crumpled() && playerPair) {
-        const aim = playerAim();
-        for (const h of playerGuardHands) { const c = carriedBy(PLAYER, h); if (c && c.row) Attack.guard(rig, angles, c.row, h, c.grip, aim, playerGuardW); }
-      } else if (playerGuardW > 0 && !fp.swing && !crumpled()) {
+      const playerDrawn = Guard.drawn({ weight: playerGuardW, crumpled: crumpled(), swinging: !!fp.swing, pair: playerPair, lowered: !!fp.swing && swingLowers(PLAYER, fp.swing.hand) });
+      const playerOf = (h) => carriedBy(PLAYER, h);
+      if (playerDrawn === "each") Attack.guards(rig, angles, Guard.raised(playerGuardHands, playerOf), playerAim(), playerGuardW);
+      else if (playerDrawn === "one") {
         const fists = Attack.guardFamily(row || null, carried ? carried.grip : undefined) === "fists";
         if (fists && !row) Hands.keep(angles, bareKept); // (bare: the arms as motion has them; the gloves': kept by poseFists)
         Attack.guard(rig, angles, row || null, held ? held.hand : "right", carried ? carried.grip : undefined, playerAim(), playerGuardW);
         if (fists) Hands.hang(angles, bareKept, playerWorks);
-      } else if (playerGuardW > 0 && fp.swing && !swingLowers(PLAYER, fp.swing.hand) && !crumpled()) {
-        const aim = playerAim();
-        for (const h of playerGuardHands) {
-          if (h === fp.swing.hand) continue;
-          const c = carriedBy(PLAYER, h);
-          if (c && c.row) Attack.guard(rig, angles, c.row, h, c.grip, aim, playerGuardW);
-        }
-      }
+      } else if (playerDrawn === "beside") Attack.guards(rig, angles, Guard.raised(playerGuardHands, playerOf, fp.swing.hand), playerAim(), playerGuardW);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       // (a clash's give: the weapon arm pushed along the knock, before the
       // left hand follows it; none, not a bit changed: Attack.give; knocked
@@ -3181,8 +3164,8 @@
           const guardAt = guards ? { hand: cloneGuardHand, row: guards.row, grip: guards.grip } : {};
           // (stage 3D-3: every further guarding item, `also` (both shields);
           // `beside`: a swing of the other hand runs, which leaves it up)
-          const also = guardHands(CLONE).filter((h) => h !== cloneGuardHand).map((h) => { const c = carriedBy(CLONE, h); return c && c.row ? { hand: h, row: c.row, grip: c.grip } : null; }).filter(Boolean);
-          const beside = !!fc.swing && !swingLowers(CLONE, fc.swing.hand);
+          const also = Guard.raised(guardHands(CLONE), (h) => carriedBy(CLONE, h), cloneGuardHand);
+          const beside = Guard.drawn({ weight: 1, crumpled: false, swinging: !!fc.swing, pair: clonePair, lowered: !!fc.swing && swingLowers(CLONE, fc.swing.hand) }) === "beside";
           clonePose.guard = cloneGuardW > 0 ? { aim: Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW, ...guardAt, ...(also.length ? { also } : {}), ...(beside ? { beside } : {}) } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);

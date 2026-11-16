@@ -2322,6 +2322,19 @@ window.Attack = (() => {
         [1, "high"],
       ],
     },
+    // "shield" with a shield in each hand (`guard`'s `pair`): the two
+    // plates cannot both stand before the middle of the body (each 0.6 m
+    // across), so each is raised before its own side, its whole plate on
+    // that side of the centre plane, the face forward; low, middle and
+    // high as the one shield's (the kite: the middle), joined straight in
+    // the joints. Found by search against test/guard-pose.test.mjs's
+    // figures (no corner across the centre plane, the face within 25° of
+    // forward, no corner within 0.03 m of the head, torso or thighs).
+    shieldPair: {
+      low: [-5.2, 9.4, -56.4, 23.1, 46.9, -15.9],
+      mid: [-34.7, 74.2, -49.4, 126.2, 23.3, -2.7],
+      high: [2.1, 75.9, -52, 142, -47, -17],
+    },
   };
   const ONE_POSITION_MM = 1000;
   // Walking, the thigh swung forward would meet a low shield: the shield's
@@ -2330,14 +2343,33 @@ window.Attack = (() => {
   // HIP_FREE + HIP_SPAN (standing, nothing changes). And as it rises the
   // shoulder leads (SHIELD_LEAD × the weight, at most 1), so the plate
   // comes up before it comes across the legs.
-  const SHIELD_LIFT = 0.35, HIP_FREE = 5, HIP_SPAN = 25, SHIELD_LEAD = 1.6;
+  // The thigh's swing is the gait's, not a crouch's: a crouch flexes both
+  // thighs alike, so what the back thigh flexes past HIP_FREE is taken off
+  // the forward one's (a walking stride's back thigh flexes at most some
+  // 8°; standing crouched the swing is then at most HIP_FREE: no walking
+  // lift). Crouched, the thighs come forward under the low guard: there
+  // the floor is only as high as clears them, CROUCH_RISE levels per degree
+  // that both thighs flex past CROUCH_FREE (found against
+  // test/guard-pose.test.mjs: every crouch to 0.3 m, its plate clear of
+  // the thighs and its low end lower than standing's: ruling S7,
+  // crouching covers lower).
+  const SHIELD_LIFT = 0.35, HIP_FREE = 5, HIP_SPAN = 25, SHIELD_LEAD = 1.6, CROUCH_FREE = 8, CROUCH_RISE = 0.009;
   const shieldFloor = (angles) => {
-    const f = Math.max(angles["left-leg"] ? angles["left-leg"][0] : 0, angles["right-leg"] ? angles["right-leg"][0] : 0);
-    return -1 + SHIELD_LIFT * clamp((f - HIP_FREE) / HIP_SPAN, 0, 1);
+    const l = angles["left-leg"] ? angles["left-leg"][0] : 0, r = angles["right-leg"] ? angles["right-leg"][0] : 0;
+    const f = Math.max(l, r) - Math.max(0, Math.min(l, r) - HIP_FREE);
+    const walk = -1 + SHIELD_LIFT * clamp((f - HIP_FREE) / HIP_SPAN, 0, 1), crouch = -1 + CROUCH_RISE * Math.max(0, Math.min(l, r) - CROUCH_FREE);
+    return Math.max(walk, crouch);
   };
   // The shield's guard arm (q, degrees, as GUARDS.shield keys it) for the
   // look's `level`, into q.
-  function shieldArm(level, q) {
+  // With `pair` (a shield in each hand) the pair's keys (GUARDS.shieldPair:
+  // low, mid, high, straight between).
+  function shieldArm(level, q, pair) {
+    if (pair) {
+      const g = GUARDS.shieldPair, l = clamp(level, -1, 1), a = l < 0 ? g.mid : g.mid, b = l < 0 ? g.low : g.high, u = Math.abs(l);
+      for (let k = 0; k < 6; k++) q[k] = a[k] + (b[k] - a[k]) * u;
+      return q;
+    }
     const g = GUARDS.shield, ks = g.keys, l = clamp(level, -1, 1), at = (k) => (typeof k[1] === "string" ? g[k[1]] : k[1]);
     let i = 0;
     while (i < ks.length - 2 && l > ks[i + 1][0]) i++;
@@ -2447,8 +2479,10 @@ window.Attack = (() => {
   // aim's side swapped). The second hand of a two-handed grip is not posed
   // here: `twoHands` / `offHand` follow the weapon afterwards. Returns
   // `angles`.
+  // `pair` (optional): a shield in each hand, each raised before its own
+  // side (GUARDS.shieldPair; `guards` says when).
   const GQ = new Array(6);
-  function guard(rig, angles, weapon, hand, grip, aim, weight) {
+  function guard(rig, angles, weapon, hand, grip, aim, weight, pair) {
     if (!(weight > 0) || !angles.torso) return angles;
     const w = Math.min(1, weight), c = cache(rig), family = guardFamily(weapon, grip), tw = angles.torso;
     const level = aim && Number.isFinite(aim.level) ? aim.level : 0, side = aim && Number.isFinite(aim.side) ? aim.side : 0;
@@ -2462,7 +2496,7 @@ window.Attack = (() => {
     if (family === "shield") {
       // (the kite, ONE_POSITION_MM or more along: one position, the middle)
       const pl = plateOf(weapon), arm = hand === "left" ? LEFT : ARM;
-      shieldArm(pl && pl.high - pl.low >= ONE_POSITION_MM ? 0 : Math.max(level, shieldFloor(angles)), GQ);
+      shieldArm(pl && pl.high - pl.low >= ONE_POSITION_MM ? 0 : Math.max(level, shieldFloor(angles)), GQ, !!pair);
       if (angles[arm[0]]) {
         // (the shoulder ahead of the elbow and wrist)
         const sh = angles[arm[0]], d = rig.joints[arm[0]].dofs, ws = Math.min(1, w * SHIELD_LEAD);
@@ -2473,6 +2507,17 @@ window.Attack = (() => {
     }
     if (hand === "left" && family !== "spear" && family !== "blade2") blendArm(rig, angles, LEFT, mirrored(-side, true), w);
     else blendArm(rig, angles, ARM, guardArm(c, angles, family, level, side, GQ), w);
+    return angles;
+  }
+
+  // Every guarding item of `list` ([{ hand, row, grip }]: Guard.raised's)
+  // raised on `angles` (`guard`, each its own arm), by `weight`, toward
+  // `aim`: with a shield in each hand, each before its own side (`pair`:
+  // GUARDS.shieldPair), the two plates kept apart. Returns `angles`.
+  function guards(rig, angles, list, aim, weight) {
+    const items = (list || []).filter((g) => g && g.row);
+    const pair = items.length === 2 && items[0].hand !== items[1].hand && items.every((g) => !!plateOf(g.row));
+    for (const g of items) guard(rig, angles, g.row, g.hand, g.grip, aim, weight, pair);
     return angles;
   }
 
@@ -3286,7 +3331,7 @@ window.Attack = (() => {
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     SHIELD_KEYS, SHIELD_VARIANTS, SHIELD_SPANS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
-    guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES,
+    guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor,
   };
-  return { carry, CARRIES, guard, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();
