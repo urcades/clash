@@ -2346,7 +2346,8 @@ fn defence(
         .get(&defender)?
         .is_some_and(|until| now_ms < until);
     let tail = req.weapons.iter().find(|(b, _)| *b == defender);
-    // (`H`: only the item its hand holds swings; one in two hands is in both)
+    // (`H`: only the item its hand holds swings; one in two hands is in
+    // both, and the gloves are one item on both: `guard::same_item`)
     let swung = match tail {
         Some((_, WeaponState::Swinging { attack, charge_pm })) => Some((attack, *charge_pm)),
         Some((
@@ -2356,7 +2357,10 @@ fn defence(
                 attack,
                 charge_pm,
             },
-        )) if holding.grip >= 2 || holding.hand == wield::Hand::of(*hand) => {
+        )) if held.iter().any(|h| {
+            (h.grip >= 2 || h.hand == wield::Hand::of(*hand)) && guard::same_item(h, holding)
+        }) =>
+        {
             Some((attack, *charge_pm))
         }
         _ => None,
@@ -20856,5 +20860,61 @@ mod apply_tests {
             "body 2 cannot grasp fist"
         );
         assert_eq!(state(&db), before);
+    }
+
+    /// The gloves are one item on both hands: an `H` entry naming either
+    /// hand makes a blow on either glove meet a swinging item, as `S` does,
+    /// and not the carried glove it meets with no tail.
+    #[test]
+    fn an_h_entry_swings_both_gloves() {
+        let gloved = || {
+            let db = arena();
+            db.write(|tx| {
+                bodies::move_item(tx, 2, Place::Rack(0))?;
+                bodies::move_item(tx, 7, Place::Worn { body: CLONE })
+            })
+            .unwrap();
+            db
+        };
+        let named = Some(WeaponState::Swinging {
+            attack: "light".into(),
+            charge_pm: 0,
+        });
+        for (ix, hand) in [(1, bodies::LEFT), (0, bodies::RIGHT)] {
+            let db = gloved();
+            let solids = clone_solids(&db, &clone_pose());
+            assert_eq!(solids.len(), 2);
+            // (from outside each glove's own side: the left glove's from
+            // its left, so the body is not met first)
+            let mut path = across_by(&solids[ix], 0.5, 33, 850.0);
+            if ix == 0 {
+                for p in &mut path {
+                    let x = p.base[0] - 850.0;
+                    (p.base[0], p.tip[0]) = (x - 850.0, x + 50.0);
+                }
+            }
+            let req = light(path);
+            let met = db
+                .write(|tx| {
+                    let r = tx.read();
+                    let weapon = r.weapons.get(&req.weapon)?.unwrap();
+                    let posed = vec![(CLONE, clone_pose().clamped())];
+                    Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                })
+                .unwrap();
+            assert_eq!(met, Some(wield::Hand::of(ix as u8)), "glove {ix}");
+            let h = Some(WeaponState::SwingingHand {
+                hand,
+                attack: "light".into(),
+                charge_pm: 0,
+            });
+            let swung = struck_with(&gloved(), &req, h);
+            assert_eq!(
+                swung,
+                struck_with(&gloved(), &req, named.clone()),
+                "glove {ix}"
+            );
+            assert_ne!(swung, struck_with(&gloved(), &req, None), "glove {ix}");
+        }
     }
 }

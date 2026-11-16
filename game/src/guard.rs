@@ -1027,4 +1027,31 @@ mod tests {
         assert_eq!(guarding(&[(zero, 0)]), Some(0));
         assert_eq!(guarding(&[]), None);
     }
+
+    /// The figures the browser keeps for the guard choice, at the seeded
+    /// knobs: the spear in one hand (its `heavy` row, the `spear-1h`
+    /// shape), the spear in two hands (its own shape) and a glove.
+    #[test]
+    fn the_spear_and_a_glove_weigh_as_the_browser_says() {
+        let db = arena();
+        let w = |weapon: &str, shape: &str| {
+            db.read(|r| -> fold3::Result<i64> {
+                let k = Knobs::read(r)?;
+                let heavy = r
+                    .attacks
+                    .get(&(weapon.to_string(), "heavy".to_string()))?
+                    .unwrap();
+                let shape = r.weapons.get(&shape.to_string())?.unwrap();
+                Ok(weight(&heavy, &shape, &k))
+            })
+            .unwrap()
+        };
+        let (one, two, glove) = (
+            w("spear", "spear-1h"),
+            w("spear", "spear"),
+            w("gloves", "gloves"),
+        );
+        println!("spear in one hand {one}, spear in two hands {two}, a glove {glove}");
+        assert_eq!((one, two, glove), (763_500, 983_500, 325_000));
+    }
 }
