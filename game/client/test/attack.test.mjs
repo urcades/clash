@@ -1292,3 +1292,12 @@ test("two_shields_are_carried_each_at_its_own_side", () => {
     assert.ok(Math.max(...L.corners.map((p) => p[0])) < -0.2, `${key}: the left plate at the left`);
   }
 });
+
+test("a_plate_outline_is_symmetric_about_its_middle", () => {
+  // ruling S8: the frame lays the outline out mirrored between the hands,
+  // so an outline is symmetric about a = 0: every point's mirror is a point
+  for (const [id, row] of SHIELDS) {
+    const pts = new Set(row.plate.outline.map(([a, l]) => `${a},${l}`));
+    for (const [a, l] of row.plate.outline) assert.ok(pts.has(`${-a},${l}`), `${id}: (${a}, ${l}) has no mirror (${-a}, ${l})`);
+  }
+});

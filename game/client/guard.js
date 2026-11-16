@@ -18,12 +18,15 @@
 //   Guard.wide(forward, hand) → unit [x, 0, z]
 //   Guard.pushStep(g, prev, now, ms) → [dx, dz] (m)
 //   Guard.opened(g, now) → boolean;  Guard.openGive(g, now) → { dir, amount, metres } | null
-//   Guard.moveInput(sample, { guarding, opened }, slow) → sample
+//   Guard.moveInput(sample, { guarding, opened, walkPm }, slow) → sample
+//   Guard.raiseMs(baseMs, weightG, raiseG) → ms;  Guard.walkPm(weightG, walkG) → per mille
 //   Guard.testKey(g, down, now) → boolean
 //   Guard.refused(guards, message, now?) → the record put down, or null
-//   Guard.struck(g): its body's strike went (the server lowers its guard)
+//   Guard.struck(g): its body's strike went with a guarding item (the server lowers its guard)
+//   Guard.lowers(hands, hand, worn) → whether a swing or press of `hand` is a guarding item's
 //   Guard.shove(p, prev, [dx, dz], limit): a place moved and held inside ±limit
-//   Guard.hand(arms, holds, body, knobs) → "left" | "right" | null (the guarding item's hand)
+//   Guard.hands(arms, holds, body) → ["left" | "right", …] (every guarding item's hand)
+//   Guard.hand(arms, holds, body) → "left" | "right" | null (the first of them)
 //   Guard.heldWeight(arms, entry, knobs) → the server's guard::weight of a held item
 window.Guard = (() => {
   // Call 12: ± LEVEL_RAD of pitch is full low/high; in the overhead view the
@@ -261,12 +264,33 @@ window.Guard = (() => {
     return { dir: g.openDir, amount: e * e * (3 - 2 * e), metres: g.openM };
   }
 
-  // Guarding, the body walks (no run, no dash); knocked open it also
-  // cannot jump and goes at most `slow` (the crouch's pace).
-  function moveInput(sample, { guarding, opened: open }, slow) {
+  // Guarding, the body walks (no run, no dash), with `walkPm` under 1000
+  // (Guard.walkPm: a heavy guard raised, stage 3D-3) at most that share of
+  // the walking pace (Move's run speed × its walk share: `cap`, as the
+  // opened case sets it; a lower cap already asked for stands); knocked
+  // open it also cannot jump and goes at most `slow` (the crouch's pace).
+  function moveInput(sample, { guarding, opened: open, walkPm }, slow) {
     if (open) return { ...sample, walk: true, boost: null, jump: false, down: true, cap: Math.max(0, Number(slow) || 0) };
+    if (guarding && Number(walkPm) < 1000) {
+      const C = window.Move.C, cap = (C.sv_maxspeed * C.WALK * Math.max(0, Number(walkPm))) / 1000;
+      return { ...sample, walk: true, boost: null, cap: sample.cap === undefined ? cap : Math.min(sample.cap, cap) };
+    }
     if (guarding) return { ...sample, walk: true, boost: null };
     return sample;
+  }
+  // How long a guard takes to rise (stage 3D-3): `baseMs` (guard.raise_ms)
+  // for a guarding item of `weightG` grams at or under `raiseG`
+  // (guard.raise_g; 0: off), heavier in proportion. No weight known: `baseMs`.
+  function raiseMs(baseMs, weightG, raiseG) {
+    const w = Number(weightG), r = Number(raiseG);
+    return !(r > 0) || !(w > r) ? baseMs : (baseMs * w) / r;
+  }
+  // The share (per mille) of the walking pace a raised guard of `weightG`
+  // grams leaves (stage 3D-3): 1000 at or under `walkG` (guard.walk_g;
+  // 0: off), else walkG ÷ weight, whole (the kite: 804).
+  function walkPm(weightG, walkG) {
+    const w = Number(weightG), k = Number(walkG);
+    return !(k > 0) || !(w > k) ? 1000 : Math.floor((1000 * k) / w);
   }
 
   // The clone's test guard: while B is `down`, and for TAP_MS from when it
@@ -298,9 +322,11 @@ window.Guard = (() => {
     return g;
   }
 
-  // Its body's strike was sent: the server lowers an attacker's guard on an
-  // accepted strike, so a guard the browser holds up is told up again (the
-  // drawn guard is left as it is); that raise is not a press.
+  // Its body's strike was sent with a guarding item (stage 3D-3: the
+  // caller asks Guard.lowers; a strike of the other hand leaves the guard
+  // as it is): the server lowers an attacker's guard on such a strike, so
+  // a guard the browser holds up is told up again (the drawn guard is left
+  // as it is); that raise is not a press.
   function struck(g) {
     spend(g);
     if (!g.told) return;
@@ -336,6 +362,11 @@ window.Guard = (() => {
     const id = w[`${entry.weapon}-${entry.grip}h`] ? `${entry.weapon}-${entry.grip}h` : entry.weapon;
     return window.Weapons.weight(arms, id);
   }
+  // Whether a swing (or a press) of `hand` is the guarding item's, so the
+  // guard is lowered for it (stage 3D-3, as the server lowers it): `hands`
+  // Guard.hands's; with none guarding, or the gloves `worn` (one item on
+  // both hands), or no hand known, any swing is, as before.
+  const lowers = (hands, hand, worn) => !hands || !hands.length || !!worn || (hand !== "left" && hand !== "right") || hands.includes(hand);
   // A message said once (console.error): a figure that cannot be made.
   const said = new Set();
   function loudOnce(message) {
@@ -349,7 +380,7 @@ window.Guard = (() => {
   // (`heldWeight`); the right hand's on a tie; the gloves (worn on both
   // hands) count as one item: the right. An item in both hands answers
   // "right". Null when it holds nothing. No knob is in it.
-  function hand(arms, holds, body) {
+  function heaviestHand(arms, holds, body) {
     const items = window.Weapons.items(holds, body, arms);
     let best = null, most = -Infinity;
     for (const e of items) {
@@ -360,9 +391,26 @@ window.Guard = (() => {
     }
     return best;
   }
+  // Every guarding item's hand (stage 3D-3): the hands of every held item
+  // whose row has a plate (Attack.plateOf: a shield guards whatever it
+  // weighs), left first; with none, the one hand the heaviest item is in
+  // (3D-2's rule, above); holding nothing, none.
+  function hands(arms, holds, body) {
+    const items = window.Weapons.items(holds, body, arms), w = arms && arms.weapons;
+    const plated = ["left", "right"].filter((h) => items.some((e) => e.hand === h && w && window.Attack.plateOf(w[e.weapon])));
+    if (plated.length) return plated;
+    const one = heaviestHand(arms, holds, body);
+    return one ? [one] : [];
+  }
+  // The one hand a guard is said to be in (a clash's ring, a lone
+  // record's): the first of `hands`, or null.
+  function hand(arms, holds, body) {
+    const h = hands(arms, holds, body);
+    return h.length ? h[0] : null;
+  }
 
   return {
-    hand, heldWeight,
+    hand, hands, lowers, raiseMs, walkPm, heldWeight,
     LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS, PARRIED_M, PRESS_MS,
     create, reset, aim, wants, key, holding, step, sent, weight, hit, parried, wide, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
   };

@@ -2459,3 +2459,28 @@ test("the_clones_hanging_shield_is_a_solid", () => {
   assert.ok(m && m.solid === 0 && m.along === 0, JSON.stringify(m));
   assert.equal(Bout.weaponHand(TOOL_ARMS, holds, CLONE, m.solid), "left");
 });
+
+// stage 3D-3: an edge a wooden shield stopped bites in (the clash frame's
+// `bite`): the attacker's halted swing stays where it stopped that much
+// longer before its recovery, so no new swing begins that the server
+// would refuse `clashed`
+test("a_bitten_swing_recovers_that_much_longer", () => {
+  const now = 1000, fighters = clashPair(), [fp, fc] = fighters;
+  const msg = { ...clashMsg("S", 500), bite: 180 };
+  const out = Bout.clashed(fighters, msg, now);
+  assert.deepEqual(out.bite, { id: PLAYER, ms: 180 });
+  Bout.showClash(fighters, msg, now, 60);
+  assert.equal(fp.swing.stoppedAt, Cut.stopAt(0, 500, 0.25, 1));
+  assert.deepEqual(fp.swing.pause, { from: now, until: now + 60 + 180 }, "held where it stopped 180 ms longer");
+  assert.deepEqual(fc.swing.pause, { from: now, until: now + 60 }, "the defender's pause as before");
+  // without a bite, as before
+  const [bp, bc] = clashPair();
+  const plain = Bout.clashed([bp, bc], clashMsg("S", 500), now);
+  assert.equal("bite" in plain, false, "no key without one");
+  Bout.showClash([bp, bc], clashMsg("S", 500), now, 60);
+  assert.deepEqual(bp.swing.pause, { from: now, until: now + 60 });
+  // a bite of 0 is none
+  const [zp, zc] = clashPair();
+  Bout.showClash([zp, zc], { ...clashMsg("S", 500), bite: 0 }, now, 60);
+  assert.deepEqual(zp.swing.pause, { from: now, until: now + 60 });
+});

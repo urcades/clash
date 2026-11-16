@@ -797,3 +797,92 @@ test("a_missing_row_is_said_aloud", () => {
     assert.equal(Guard.hand(rows, holdsOf([["left", 7, "broadsword"], ["right", 3, "nothing-known"]]), 1), "left");
   } finally { console.error = was; }
 });
+
+// --- shields (stage 3D-3, Task 8): every held shield guards ---
+
+const { ARMS: TOOL_ARMS } = await import("../tools/record-clash-lines.mjs");
+const WITH_SHIELDS = { ...SEEDED, weapons: { ...SEEDED.weapons, "round-shield": TOOL_ARMS.weapons["round-shield"], "kite-shield": TOOL_ARMS.weapons["kite-shield"] }, materials: { ...SEEDED.materials, ...TOOL_ARMS.materials } };
+
+test("every_held_shield_guards", () => {
+  const table = [
+    [[["left", 8, "round-shield"], ["right", 7, "broadsword"]], ["left"], "shield + sword: the shield's"],
+    [[["right", 8, "round-shield"], ["left", 7, "broadsword"]], ["right"], "the shield in the right"],
+    [[["left", 8, "round-shield"], ["right", 5, "mace"]], ["left"], "shield + mace: the shield's"],
+    [[["left", 9, "kite-shield"], ["right", 7, "broadsword"]], ["left"], "the kite + sword"],
+    [[["left", 8, "round-shield"], ["right", 9, "kite-shield"]], ["left", "right"], "two shields: both"],
+    [[["right", 7, "broadsword"], ["left", 6, "dagger"]], ["right"], "sword + dagger: as before"],
+    [[["left", 9, "kite-shield"]], ["left"], "a shield alone"],
+    [[], [], "nothing held"],
+  ];
+  for (const [entries, hands, what] of table) {
+    assert.deepEqual(Guard.hands(WITH_SHIELDS, holdsOf(entries), 1), hands, what);
+    assert.equal(Guard.hand(WITH_SHIELDS, holdsOf(entries), 1), hands.length ? hands[0] : null, `${what}: Guard.hand the first`);
+  }
+  // Task 5's a_shield_guards_whatever_it_weighs: whatever it weighs (the
+  // round 2891 g beside the mace 1486, the kite beside the sword), either hand
+  for (const [shield, weapon] of [["round-shield", "mace"], ["kite-shield", "broadsword"]]) for (const [sh, wh] of [["left", "right"], ["right", "left"]]) {
+    assert.deepEqual(Guard.hands(WITH_SHIELDS, holdsOf([[sh, 8, shield], [wh, 7, weapon]]), 1), [sh], `${shield} ${sh}, ${weapon} ${wh}`);
+  }
+  assert.deepEqual(Guard.hands(WITH_SHIELDS, null, 1), [], "not told");
+});
+
+test("the_guard_moves_to_the_weapon_when_the_shield_is_gone", () => {
+  // the shield arm cut or the shield dropped: what is left guards, as with no shield
+  const before = holdsOf([["left", 8, "round-shield"], ["right", 7, "broadsword"]]), after = holdsOf([["right", 7, "broadsword"]]);
+  assert.deepEqual(Guard.hands(WITH_SHIELDS, before, 1), ["left"]);
+  assert.deepEqual(Guard.hands(WITH_SHIELDS, after, 1), ["right"]);
+  // drawn rising afresh in the other hand (Guard.holding: its key changes)
+  const g = Guard.create(1);
+  Guard.holding(g, `x|${Guard.hands(WITH_SHIELDS, before, 1)}`, 0);
+  assert.equal(Guard.holding(g, `y|${Guard.hands(WITH_SHIELDS, after, 1)}`, 100), true);
+});
+
+test("a_swing_of_the_other_hand_leaves_the_guard_wanted", () => {
+  const hands = ["left"]; // (the shield in the left)
+  // main.js asks Guard.lowers whether a swing or press is the guarding item's
+  assert.equal(Guard.lowers(hands, "right"), false, "the sword's swing");
+  assert.equal(Guard.lowers(hands, "left"), true, "the shield's own");
+  assert.equal(Guard.lowers(["left", "right"], "right"), true, "two shields: either");
+  assert.equal(Guard.lowers([], "right"), true, "nothing guarding (bare): any swing, as before");
+  assert.equal(Guard.lowers(["right"], "left", true), true, "the gloves (worn): one item, any hand's swing");
+  assert.equal(Guard.lowers(hands, undefined), true, "a swing of no known hand: as before");
+  const g = Guard.create(1);
+  assert.equal(Guard.wants(g, { ...ok, swinging: Guard.lowers(hands, "right"), pressed: Guard.lowers(hands, "right") }, 0), true, "a sword swung from behind a raised shield");
+  assert.equal(Guard.wants(g, { ...ok, swinging: Guard.lowers(hands, "left") }, 0), false, "the shield itself swings");
+  // its line: up, and not said again because the other hand struck
+  assert.deepEqual(run(g, true, 0, 50), ["guard 1 1"]);
+  assert.deepEqual(run(g, Guard.wants(g, { ...ok, swinging: false }, 100), 100, 200), [], "no guard 1 1 re-sent");
+});
+
+test("a_heavy_guard_rises_slower", () => {
+  near(Guard.raiseMs(120, 1169, 3000), 120, "a sword");
+  near(Guard.raiseMs(120, 2891, 3000), 120, "the round shield");
+  near(Guard.raiseMs(120, 5593, 3000), 223.72, "the kite", 1e-9);
+  near(Guard.raiseMs(120, 5593, 0), 120, "the knob at 0: off");
+  near(Guard.raiseMs(120, 3000, 3000), 120, "at the knob");
+  near(Guard.raiseMs(120, null, 3000), 120, "no weight known");
+});
+
+test("a_raised_kite_slows_the_walk", () => {
+  assert.equal(Guard.walkPm(5593, 4500), 804);
+  for (const g of [2891, 1169, 307, 1486, 1618, 1528, 4500]) assert.equal(Guard.walkPm(g, 4500), 1000, `${g} g`);
+  assert.equal(Guard.walkPm(5593, 0), 1000, "the knob at 0: off");
+  // the walk's top pace is that share of the walking pace
+  const sample = { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: "KeyW", walk: false };
+  const out = Guard.moveInput(sample, { guarding: true, opened: false, walkPm: 804 }, 0.8);
+  near(out.cap, Move.C.sv_maxspeed * Move.C.WALK * 0.804, "cap");
+  assert.equal(out.walk, true);
+  assert.equal(out.boost, null);
+  // under a lower cap already set (crouched), that one
+  assert.equal(Guard.moveInput({ ...sample, cap: 0.5 }, { guarding: true, opened: false, walkPm: 804 }, 0.8).cap, 0.5);
+  // not guarding: the sample itself
+  assert.equal(Guard.moveInput(sample, { guarding: false, opened: false, walkPm: 804 }, 0.8), sample);
+});
+
+test("guarding_with_a_light_item_moves_as_before", () => {
+  // today's test's literal sample (guarding_walks_and_cannot_run_or_dash)
+  const sample = { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: "KeyW", walk: false };
+  for (const walkPm of [undefined, 1000]) {
+    assert.deepEqual(Guard.moveInput(sample, { guarding: true, opened: false, walkPm }, 0.8), { yaw: 1, fwd: 1, side: 0.5, jump: true, boost: null, walk: true }, `${walkPm}`);
+  }
+});

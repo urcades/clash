@@ -381,3 +381,165 @@ test("a_family_without_guard_keys_is_a_fault_not_a_blade", () => {
   }
   assert.equal(Attack.guardFamily(W.dagger, 1), "short");
 });
+
+// -- the shield raised (stage 3D-3, Task 8) ----------------------------------
+
+const SHIELD_ROWS = [["round-shield", W["round-shield"]], ["kite-shield", W["kite-shield"]]];
+const TO_DEG = 180 / Math.PI;
+// the bearer's own solids, as boxes in their bones' frames: each part's
+// voxels (the spawned body, fixtures/clone.bin) with half a voxel round them
+const BODY_BOXES = (() => {
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const voxels = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)).voxels;
+  const box = (id, bone, mine) => ({ id, bone, lo: ["x", "y", "z"].map((k) => Math.min(...mine.map((v) => v[k])) * VOXEL_M - VOXEL_M / 2), hi: ["x", "y", "z"].map((k) => Math.max(...mine.map((v) => v[k])) * VOXEL_M + VOXEL_M / 2) });
+  const out = ["head", "torso"].map((id) => box(id, rig.bones.findIndex((b) => b.part === part(id) && !b.knee), voxels.filter((v) => v.part === part(id))));
+  // a leg: its thigh (the leg bone, above the knee) and its shin (the shin bone, below)
+  for (const side of ["left", "right"]) {
+    const p = part(`${side}-leg`), shin = rig.bones.findIndex((b) => b.part === p && b.knee), ky = rig.bones[shin].knee[1];
+    out.push(box(`${side}-thigh`, rig.bones.findIndex((b) => b.part === p && !b.knee), voxels.filter((v) => v.part === p && v.y * VOXEL_M > ky)));
+    out.push(box(`${side}-shin`, shin, voxels.filter((v) => v.part === p && v.y * VOXEL_M < ky)));
+  }
+  return out;
+})();
+// the distance from world point `p` to box `b` of the body posed by `m`
+function boxGap(m, b, p) {
+  const o = 16 * b.bone, d = [p[0] - m[o + 12], p[1] - m[o + 13], p[2] - m[o + 14]];
+  const l = [0, 1, 2].map((c) => d[0] * m[o + 4 * c] + d[1] * m[o + 4 * c + 1] + d[2] * m[o + 4 * c + 2]);
+  return Math.hypot(...l.map((v, k) => Math.max(b.lo[k] - v, 0, v - b.hi[k])));
+}
+const shieldCase = (row) => ({ name: "shield", family: "shield", row, grip: 1 });
+// a shield raised in `hand` (carried, then Attack.guard), with `others` the
+// other hand's item carried beside it first (paired)
+function raised(row, hand, aim, weight = 1, state = standing, other = null) {
+  const a = Motion.angles(rig, state);
+  if (other) Attack.carry(rig, a, other, hand === "left" ? "right" : "left", 1, true);
+  Attack.carry(rig, a, row, hand, 1, !!other);
+  return Attack.guard(rig, a, row, hand, 1, aim, weight);
+}
+// what the raised plate measures: its normal (the face's side, `n`: the
+// right hand's −x, the left's +x) against the body's forward (+z here), its
+// middle, its top and low end, and its corners' least gap to the bearer's
+// head, torso and legs
+function plateFigures(row, hand, a) {
+  const m = Rig.matrices(rig, BODY, a), P = Attack.plate(rig, m, row, hand), h = 16 * part(`${hand}-hand`);
+  const n = [m[h], m[h + 1], m[h + 2]].map((v) => (hand === "left" ? v : -v)), nl = Math.hypot(...n);
+  const c = [0, 1, 2].map((k) => P.corners.reduce((s, p) => s + p[k], 0) / P.corners.length), ys = P.corners.map((p) => p[1]);
+  const chest = pos(m, rig.bones.findIndex((b) => b.part === part("torso") && !b.knee));
+  return {
+    face: Math.acos(Math.max(-1, Math.min(1, n[2] / nl))) * TO_DEG, middle: c, lateral: Math.abs(c[0]), ahead: c[2] - chest[2],
+    top: Math.max(...ys), low: Math.min(...ys),
+    // (the brief's: the head, torso and thighs; `any`: the shins too)
+    gap: Math.min(...BODY_BOXES.filter((b) => !b.id.endsWith("shin")).flatMap((b) => P.corners.map((p) => boxGap(m, b, p)))),
+    any: Math.min(...BODY_BOXES.flatMap((b) => P.corners.map((p) => boxGap(m, b, p)))),
+  };
+}
+const inLimits = (a) => { const b = Rig.clamp(rig, copy(a)); for (const k in rig.joints) for (let i = 0; i < a[k].length; i++) if (Math.abs(a[k][i] - b[k][i]) > 1e-6) return `${k}[${i}]`; return null; };
+
+test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
+  for (const [id, row] of SHIELD_ROWS) for (const hand of ["right", "left"]) for (const other of [null, W.broadsword]) {
+    assert.equal(Attack.guardFamily(row, 1), "shield", id);
+    const key = `${id} ${hand}${other ? " beside a sword" : ""}`, f = plateFigures(row, hand, raised(row, hand, { level: 0, side: 0 }, 1, standing, other));
+    console.log(`# ${key}: face ${f.face.toFixed(1)}°, ${f.lateral.toFixed(3)} m off the midline, ${f.ahead.toFixed(3)} m ahead, top ${f.top.toFixed(3)}, low ${f.low.toFixed(3)}, gap ${f.gap.toFixed(3)}`);
+    assert.ok(f.face <= 25, `${key}: the face ${f.face.toFixed(1)}° off forward`);
+    assert.ok(f.lateral <= 0.15, `${key}: the middle ${f.lateral.toFixed(3)} m off the centre line`);
+    assert.ok(f.ahead >= 0.25, `${key}: the middle ${f.ahead.toFixed(3)} m ahead of the chest joint`);
+    if (id === "kite-shield") {
+      assert.ok(f.top >= 1.45, `${key}: the top at ${f.top.toFixed(3)} m, under the chin`);
+      assert.ok(f.low <= 0.6, `${key}: the point at ${f.low.toFixed(3)} m, above mid-thigh`);
+    } else assert.ok(f.middle[1] >= 1.15 && f.middle[1] <= 1.45, `${key}: the middle at ${f.middle[1].toFixed(3)} m`);
+    assert.ok(f.gap >= 0.03, `${key}: a corner ${f.gap.toFixed(3)} m from the bearer`);
+  }
+  // nowhere through the bearer: every level, every weight of the rise,
+  // standing and at a guarded walk (Guard.moveInput: the walking pace, 2.8
+  // m/s) through a whole stride, inside the joints' limits; standing and
+  // risen, no corner within 0.03 m
+  const strides = Array.from({ length: 10 }, (_, k) => ({ speed: 2.8, stride: 0.3 * k, air: 0, boost: 0, t: 3 }));
+  let least = Infinity;
+  for (const [id, row] of SHIELD_ROWS) for (const hand of ["right", "left"]) for (const [sname, state] of [["standing", standing], ...strides.map((w, k) => [`walking ${k}`, w])])
+    for (let i = 0; i <= 20; i++) for (const weight of [0.25, 0.5, 0.75, 1]) {
+      const level = -1 + i / 10, a = raised(row, hand, { level, side: 0 }, weight, state), key = `${id} ${hand} ${sname} level ${level.toFixed(2)} weight ${weight}`;
+      assert.equal(inLimits(a), null, `${key}: past a limit`);
+      const f = plateFigures(row, hand, a);
+      assert.ok(f.any > 0, `${key}: a corner inside the bearer (${f.any.toFixed(3)} m)`);
+      if (state !== standing) least = Math.min(least, f.any);
+      if (weight === 1 && state === standing) assert.ok(f.gap >= 0.03, `${key}: a corner ${f.gap.toFixed(3)} m from the bearer`);
+    }
+  console.log(`# walking, the nearest plate corner ${(1000 * least).toFixed(0)} mm from the bearer`);
+});
+
+test("the_round_shield_follows_the_look", () => {
+  const row = W["round-shield"];
+  for (const hand of ["right", "left"]) {
+    const at = (level) => plateFigures(row, hand, raised(row, hand, { level, side: 0 }));
+    const hi = at(1), lo = at(-1);
+    console.log(`# round shield ${hand}: high top ${hi.top.toFixed(3)} m, low end ${lo.low.toFixed(3)} m`);
+    assert.ok(hi.top >= 1.75, `${hand}: high, its top at ${hi.top.toFixed(3)} m`);
+    // ruling S7: at or below 0.58 m (the arm's reach standing; crouching covers lower)
+    assert.ok(lo.low <= 0.58, `${hand}: low, its low end at ${lo.low.toFixed(3)} m`);
+    assert.ok(lo.face <= 15, `${hand}: low, the face ${lo.face.toFixed(1)}° off forward`);
+    // it rises with the look (never back down by 2 mm), and the blend
+    // between the keys stays continuous (no step over 0.06 m between levels
+    // 0.002 apart); the face within 25° of forward at every level but
+    // where the wrist turns over (GUARDS.shield: between the keys at 0.625
+    // and 0.63), there within 26° (25.5° at worst)
+    let prev = null, worst = 0, where = 0;
+    for (let i = 0; i <= 1000; i++) {
+      const level = -1 + i / 500, f = at(level);
+      if (prev) {
+        assert.ok(f.middle[1] >= prev.middle[1] - 0.002, `${hand} level ${level.toFixed(3)}: the middle sinks`);
+        assert.ok(Math.hypot(...f.middle.map((v, k) => v - prev.middle[k])) < 0.06, `${hand} level ${level.toFixed(3)}: a jump`);
+      }
+      const turning = level > 0.625 && level < 0.63;
+      assert.ok(f.face <= (turning ? 26 : 25), `${hand} level ${level.toFixed(3)}: the face ${f.face.toFixed(1)}° off forward`);
+      if (f.face > worst) { worst = f.face; where = level; }
+      prev = f;
+    }
+    console.log(`# round shield ${hand}: the face at most ${worst.toFixed(1)}° off forward (level ${where.toFixed(3)})`);
+  }
+});
+
+test("the_kite_has_one_raised_position", () => {
+  const row = W["kite-shield"];
+  for (const hand of ["right", "left"]) {
+    const at = (aim) => { const a = raised(row, hand, aim); return [`upper-${hand}-arm`, `lower-${hand}-arm`, `${hand}-hand`].flatMap((k) => Array.from(a[k])); };
+    const mid = at({ level: 0, side: 0 });
+    for (const aim of [{ level: -1, side: 0 }, { level: 1, side: 0 }, { level: 0.4, side: 1 }, { level: -0.7, side: -1 }]) assert.deepEqual(at(aim), mid, `${hand} ${JSON.stringify(aim)}`);
+  }
+  // read from the outline (an along-extent of 1000 mm or more), not the name
+  const tall = { ...W["round-shield"], plate: { ...W["round-shield"].plate, outline: W["round-shield"].plate.outline.map(([a, l]) => [a, l * 2]) } };
+  const a = (level) => Array.from(raised(tall, "right", { level, side: 0 })["upper-right-arm"]);
+  assert.deepEqual(a(1), a(0));
+  assert.notDeepEqual(Array.from(raised(W["round-shield"], "right", { level: 1, side: 0 })["upper-right-arm"]), Array.from(raised(W["round-shield"], "right", { level: 0, side: 0 })["upper-right-arm"]));
+});
+
+test("the_weapon_arm_stays_where_it_was_when_the_shield_rises", () => {
+  for (const [id, row] of SHIELD_ROWS) for (const hand of ["right", "left"]) for (const other of [W.broadsword, W.mace, W.dagger]) {
+    const o = hand === "left" ? "right" : "left";
+    const down = raised(row, hand, { level: 0.3, side: 0 }, 0, standing, other), up = raised(row, hand, { level: 0.3, side: 0 }, 1, standing, other);
+    for (const k of [`upper-${o}-arm`, `lower-${o}-arm`, `${o}-hand`, `${o}-fingers`, "torso"]) assert.deepEqual(Array.from(up[k]), Array.from(down[k]), `${id} ${hand}: ${k}`);
+    assert.notDeepEqual(Array.from(up[`upper-${hand}-arm`]), Array.from(down[`upper-${hand}-arm`]), `${id} ${hand}: the shield arm rises`);
+  }
+});
+
+test("an_existing_guard_pose_is_unchanged", () => {
+  // recorded from the code before Task 8 (e21fd56 + 671094f): the arm's
+  // angles, guard weight 1, aim side 0.5
+  const BEFORE = {
+    "broadsword -1": [20.944638, -30, -60, 8.677559, -32.275204, 20],
+    "broadsword 0": [17.220543, -29.265291, -60, 20.499498, -16.678851, 0.327494],
+    "broadsword 1": [28.911766, -29.014005, -52.698008, 63.658319, -50, -20],
+    "broadsword-left -1": [27.560095, 2.7276, 39.236487, 0, 11.85341, -14.861111],
+    "broadsword-left 0": [31.356478, 0.371979, 26.12895, 11.113813, 17.189361, -12.436502],
+    "broadsword-left 1": [68.860694, 53.373327, -13.541249, 37.872056, -32.824856, -11.050332],
+    "spear -1": [-60, 84.687387, 13.975493, 81.312462, -25.492416, 20],
+    "spear 0": [-56.052027, 97.167296, 18.553215, 63.682935, -8.967366, -20],
+    "spear 1": [-31.84369, 95.161024, 8.848476, 52.322667, 2.994158, 20],
+  };
+  for (const [name, row, hand, grip] of [["broadsword", W.broadsword, "right", 1], ["broadsword-left", W.broadsword, "left", 1], ["spear", W.spear, "right", 2]]) for (const level of [-1, 0, 1]) {
+    const a = Motion.angles(rig, standing);
+    Attack.apply(rig, a, null, 0, row, hand, grip);
+    Attack.guard(rig, a, row, hand, grip, { level, side: 0.5 }, 1);
+    const got = (hand === "left" ? ARM_L : ARM_R).flatMap((k) => Array.from(a[k]));
+    BEFORE[`${name} ${level}`].forEach((v, i) => assert.ok(Math.abs(got[i] - v) < 1e-5, `${name} ${level}: [${i}] ${got[i]} was ${v}`));
+  }
+});

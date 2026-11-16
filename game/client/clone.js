@@ -112,6 +112,11 @@ window.Clone = (() => {
   // 3D-1, with `s.guard.grip`, the weapon hand's grip when absent) when
   // another item than the weapon hand's guards; absent, the weapon hand's
   // (`row`). A hand without its row is refused aloud (console.error once).
+  // Stage 3D-3: `s.guard.also` (optional: [{ hand, row, grip }]) every
+  // further guarding item (both shields), each raised on its own arm;
+  // `s.guard.beside` (optional) a swing of the other hand runs and leaves
+  // the guard up: the guarding arms raised on top of the swing's pose (the
+  // swing's own hand left to it). Absent, not a bit changes.
   // With `arms` (the arms rows, optional) while the body holds two items
   // (Weapons.pair): every held item's carry first, at its own side
   // (Attack.carry, paired; each tired one lower: Hands.lower), then the
@@ -120,12 +125,15 @@ window.Clone = (() => {
   // changes.
   function finish(rig, s, angles, holds, flinch, t, row, both, grip, swing = null, body = CLONE, arms = null) {
     const to = s.posture ? s.posture.to : STANDING;
-    const guarding = !swing && to !== CRUMPLED && !!s.guard && s.guard.weight > 0;
+    const guarding = (!swing || !!(s.guard && s.guard.beside)) && to !== CRUMPLED && !!s.guard && s.guard.weight > 0;
+    const also = guarding && Array.isArray(s.guard.also) ? s.guard.also : [];
     const pair = !!arms && to !== CRUMPLED && carries(holds, to, body) && window.Weapons.pair(holds, body) ? window.Weapons.items(holds, body, arms) : null;
-    if (pair) carryPair(rig, s, angles, pair, arms, to, guarding ? s.guard.hand || weapon(holds, body).hand : null, guarding ? s.guard.weight : 0);
+    if (pair) carryPair(rig, s, angles, pair, arms, to, guarding ? [s.guard.hand || weapon(holds, body).hand, ...also.map((g) => g.hand)] : null, guarding ? s.guard.weight : 0);
     if (swing && to !== CRUMPLED) {
       const w = weapon(holds, body);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
+      // (beside the swing: each guarding item's arm but the swing's own)
+      if (guarding) for (const g of [s.guard.hand && s.guard.row ? s.guard : null, ...also]) if (g && g.hand !== swing.hand) window.Attack.guard(rig, angles, g.row, g.hand, g.grip ?? grip, s.guard.aim, s.guard.weight);
     } else {
       // (the arms as motion has them, kept: a guard of the fists leaves an
       // arm that does not work hanging there)
@@ -145,6 +153,7 @@ window.Clone = (() => {
         if (g.hand && !g.row && g.hand !== mine) loudOnce(`Clone.finish: s.guard.hand "${g.hand}" given without s.guard.row; guarding with the ${mine} hand's item`);
         if (g.hand && g.row) window.Attack.guard(rig, angles, g.row, g.hand, g.grip ?? grip, g.aim, g.weight);
         else window.Attack.guard(rig, angles, row || null, mine, grip, s.guard.aim, s.guard.weight);
+        for (const o of also) window.Attack.guard(rig, angles, o.row, o.hand, o.grip ?? grip, g.aim, g.weight);
         if (fists) window.Hands.hang(angles, s.guardKept, s.armsWork || [true, true]);
       }
     }
@@ -179,15 +188,16 @@ window.Clone = (() => {
   // A pair's carries (`items`, Weapons.items's, two entries) on `angles`:
   // each at its own side (Attack.carry, paired), each tired one lower
   // standing (`s.breath`: Hands.lower by Hands.carryLow; the guarding
-  // hand's, `guardHand`, less by `guardW` as its guard rises, as the lone
-  // carry's).
+  // hand's, `guardHand`, or each of a list of them, less by `guardW` as
+  // its guard rises, as the lone carry's).
   function carryPair(rig, s, angles, items, arms, to, guardHand, guardW) {
     const { Attack, Hands } = window;
     for (const e of items) {
       const r = Attack.rowFor(arms.weapons, e.weapon, e.grip);
       if (!r) { loudOnce(`Clone.finish: no row for "${e.weapon}" in the arms rows; its carry is not posed`); continue; }
       Attack.carry(rig, angles, r, e.hand, e.grip, true);
-      if (s.breath && to === STANDING) Hands.lower(rig, angles, Hands.carrySide(Attack.style(r, e.grip), e.hand), Hands.carryLow(s.breath) * (1 - (e.hand === guardHand ? guardW : 0)));
+      const guards = Array.isArray(guardHand) ? guardHand.includes(e.hand) : e.hand === guardHand;
+      if (s.breath && to === STANDING) Hands.lower(rig, angles, Hands.carrySide(Attack.style(r, e.grip), e.hand), Hands.carryLow(s.breath) * (1 - (guards ? guardW : 0)));
     }
   }
 

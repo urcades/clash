@@ -2245,17 +2245,73 @@ window.Attack = (() => {
       high: { p: [0.119, 0.278, 0.275], y: [-0.372, 0.034, -0.928] },
       side: { m: 0.1, turn: 0 },
     },
+    // "shield" (stage 3D-3, Task 8: a row with a plate, in either hand):
+    // the shield arm comes up across the front, the forearm level before
+    // the chest, the elbow out at its own side, the grip upright in the
+    // fist, so the plate (`plate`: its face the side `n` points to, ruling
+    // S5) stands before the body facing the foe, the other arm left where
+    // it was. Its keys are the arm's own angles (shoulder flexion,
+    // abduction, twist, elbow, wrist flexion, deviation; degrees; the
+    // right arm's, the left arm taking the same numbers, its mirror image
+    // as `leftHanded` has it), by look `level`, joined straight in the
+    // joints between neighbours (inside the limits all the way, as the
+    // limits are each a range): found by search against
+    // test/guard-pose.test.mjs's figures (the face within 25° of forward,
+    // no plate corner within 0.03 m of the head, torso or thighs). `mid`
+    // faces forward with the middle before the chest; `high` covers the
+    // head (the round shield's top over 1.75 m), reached through keys at
+    // 0.5 to 0.9: the wrist turns over from one side to the other between
+    // 0.625 and 0.63, where the face swings out to 25.5° off forward (the
+    // arm's limits leave no way to hold it nearer: the shoulder's
+    // abduction and twist are at theirs), elsewhere within 14°; `low` the
+    // thighs (its low end at 0.58 m: the arm's reach standing, ruling S7;
+    // crouching covers lower). A plate ONE_POSITION_MM or more along (the kite) has one
+    // raised position, `mid`, whatever the look. No `side`: the look's
+    // turn does not move it.
+    shield: {
+      low: [3.4, -12.5, -60, 10.5, 50, -20],
+      mid: [18.2, -21, -60, 94.8, -45.4, -18.5],
+      high: [39.7, -30, -60, 145, 50, 20],
+      keys: [
+        [-1, "low"], [-0.5, [22.7, -22.2, -60, 54.5, 2.3, -19.3]], [0, "mid"],
+        [0.5, [19.1, -30, -60, 106, -50, -13.8]], [0.6, [14, -30, -60, 130.7, -39.5, -20]], [0.61, [14, -30, -60, 132.8, -43.4, -19.9]],
+        [0.62, [18.3, -30, -59.8, 117.5, -50, -14.7]], [0.625, [14.5, -30, -60, 131.5, -50, -20]], [0.63, [22.9, -30, -60, 145, 50, 18.8]],
+        [0.635, [23.8, -30, -60, 145, 50, 20]], [0.64, [24.5, -29, -60, 145, 50, 20]], [0.66, [24.8, -29.3, -60, 145, 50, 20]],
+        [0.7, [26, -29.5, -59.8, 143.2, 50, 20]], [0.8, [27.8, -29.3, -59.9, 143.5, 50, 19.8]], [0.9, [28.8, -30, -60, 145, 50, 20]],
+        [1, "high"],
+      ],
+    },
   };
+  const ONE_POSITION_MM = 1000;
+  // Walking, the thigh swung forward would meet a low shield: the shield's
+  // level is held at least SHIELD_LIFT above the lowest, in proportion as
+  // the more forward thigh's flexion passes HIP_FREE degrees, fully at
+  // HIP_FREE + HIP_SPAN (standing, nothing changes). And as it rises the
+  // shoulder leads (SHIELD_LEAD × the weight, at most 1), so the plate
+  // comes up before it comes across the legs.
+  const SHIELD_LIFT = 0.35, HIP_FREE = 5, HIP_SPAN = 25, SHIELD_LEAD = 1.6;
+  const shieldFloor = (angles) => {
+    const f = Math.max(angles["left-leg"] ? angles["left-leg"][0] : 0, angles["right-leg"] ? angles["right-leg"][0] : 0);
+    return -1 + SHIELD_LIFT * clamp((f - HIP_FREE) / HIP_SPAN, 0, 1);
+  };
+  // The shield's guard arm (q, degrees, as GUARDS.shield keys it) for the
+  // look's `level`, into q.
+  function shieldArm(level, q) {
+    const g = GUARDS.shield, ks = g.keys, l = clamp(level, -1, 1), at = (k) => (typeof k[1] === "string" ? g[k[1]] : k[1]);
+    let i = 0;
+    while (i < ks.length - 2 && l > ks[i + 1][0]) i++;
+    const a = at(ks[i]), b = at(ks[i + 1]), u = clamp((l - ks[i][0]) / (ks[i + 1][0] - ks[i][0]), 0, 1);
+    for (let k = 0; k < 6; k++) q[k] = a[k] + (b[k] - a[k]) * u;
+    return q;
+  }
   // The guard family of the weapon row `weapon` held with `grip` hands (see
   // GUARDS): its carried style (`carryOf`); holding nothing (null), the
   // fists'.
-  // The shield's family guards as the blade does until it has guard keys
-  // of its own (stage 3D-3, Task 8); any other family with no keys is a
-  // fault, thrown, never hidden behind the blade's guard.
+  // A shield's is "shield" (a row with a plate). A family with no keys is
+  // a fault, thrown, never hidden behind the blade's guard.
   function guardFamily(weapon, grip) {
     const k = weapon ? carryOf(weapon, grip) : "fists";
     if (GUARDS[k]) return k;
-    if (k === "shield") return "blade";
     throw new Error(`Attack.guardFamily: no guard keys for the family "${k}"`);
   }
   // The guard's grip centre `P` and weapon way `D` for the aim, body frame,
@@ -2328,10 +2384,12 @@ window.Attack = (() => {
   }
   // Arm `arm` of `angles` moved from where it is toward `q` by `w`, each
   // joint held to its limits.
-  function blendArm(rig, angles, arm, q, w) {
+  function blendArm(rig, angles, arm, q, w) { blendJoints(rig, angles, arm, q, w, 0); }
+  // The same from the arm's joint `from` on (0 the shoulder, 1 the elbow).
+  function blendJoints(rig, angles, arm, q, w, from) {
     if (!angles[arm[0]] || !angles[arm[1]] || !angles[arm[2]]) return;
-    let n = 0;
-    for (const id of arm) {
+    let n = from === 1 ? 3 : 0;
+    for (const id of arm.slice(from)) {
       const a = angles[id], d = rig.joints[id].dofs;
       for (let i = 0; i < a.length; i++, n++) a[i] = clamp(a[i] + (q[n] - a[i]) * w, d[i].lo, d[i].hi);
     }
@@ -2358,6 +2416,18 @@ window.Attack = (() => {
       blendArm(rig, angles, ARM, guardArm(c, angles, family, level, side, GQ), w);
       blendArm(rig, angles, LEFT, mirrored(-side), w);
       for (const f of [FINGERS, LEFT_FINGERS]) if (angles[f]) angles[f][0] += (FIST_CURL - angles[f][0]) * w;
+      return angles;
+    }
+    if (family === "shield") {
+      // (the kite, ONE_POSITION_MM or more along: one position, the middle)
+      const pl = plateOf(weapon), arm = hand === "left" ? LEFT : ARM;
+      shieldArm(pl && pl.high - pl.low >= ONE_POSITION_MM ? 0 : Math.max(level, shieldFloor(angles)), GQ);
+      if (angles[arm[0]]) {
+        // (the shoulder ahead of the elbow and wrist)
+        const sh = angles[arm[0]], d = rig.joints[arm[0]].dofs, ws = Math.min(1, w * SHIELD_LEAD);
+        for (let i = 0; i < 3; i++) sh[i] = clamp(sh[i] + (GQ[i] - sh[i]) * ws, d[i].lo, d[i].hi);
+        blendJoints(rig, angles, arm, GQ, w, 1);
+      }
       return angles;
     }
     if (hand === "left" && family !== "spear" && family !== "blade2") blendArm(rig, angles, LEFT, mirrored(-side, true), w);
@@ -2607,6 +2677,10 @@ window.Attack = (() => {
   // along `n` (the hand's voxels reach 70 mm from its bone on its −x, the
   // palm point is 20 mm that way: measured on the spawned body at 20 mm
   // voxels). The server's figures (wield.rs) are to be the same two.
+  // In the right hand e × g is −n and in the left +n, so the outline is
+  // laid out mirrored between the hands: a plate's outline is symmetric
+  // about a = 0 (ruling S8; both seeded ones are), as an asymmetric one
+  // would be a different shape in each hand.
   const HAND_BACK = 0.05, PLATE_GAP = 0.03, PLATE_OFF = HAND_BACK + PLATE_GAP;
   function plateFrame(rig, bones, pl, hand) {
     const left = hand === "left", c = cache(rig), o = 16 * (left ? c.leftHand : c.hand);

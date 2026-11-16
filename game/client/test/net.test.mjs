@@ -385,3 +385,23 @@ test("an_arms_frame_without_materials_still_parses", () => {
     assert.deepEqual(Net.decode(`arms\n{"weapons":{},"attacks":{},"materials":${odd}}`).materials, {}, odd);
   }
 });
+
+// stage 3D-3: an edge a wooden shield stopped bites in: the clash frame's
+// ` k <ms>` tail, last, how much longer the attacker's swing is held
+test("a_clash_frame_with_a_bite", () => {
+  assert.deepEqual(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 4 k 180"), {
+    type: "clash", attacker: 1, defender: 2, outcome: "S", atPm: 397, leftPm: 0, dir: [0, 0, 1000], guard: { pushMm: 21, openMs: 0, taken: 4 }, bite: 180,
+  });
+  assert.equal(Net.decode("clash\n1 2 S 397 0 0 0 1000 k 90").bite, 90);
+  assert.equal(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 p 700 960 k 50").bite, 50);
+  assert.deepEqual(Net.decode("clash\n1 2 S 412 0 -600 -200 780 g 0 0 p 700 960 k 50").parry, { backMm: 700, openMs: 960 });
+  for (const bad of ["clash\n1 2 S 397 0 0 0 1000 k", "clash\n1 2 S 397 0 0 0 1000 k -5", "clash\n1 2 S 397 0 0 0 1000 k 2.5", "clash\n1 2 S 397 0 0 0 1000 k 5 6", "clash\n1 2 S 397 0 0 0 1000 x 5"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
+test("a_clash_frame_without_one_is_as_before", () => {
+  assert.deepEqual(Net.decode("clash\n1 2 T 400 890 0 0 1000"), { type: "clash", attacker: 1, defender: 2, outcome: "T", atPm: 400, leftPm: 890, dir: [0, 0, 1000] });
+  assert.equal("bite" in Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 4"), false);
+  assert.equal(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 4").bite ?? 0, 0);
+});

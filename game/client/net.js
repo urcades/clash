@@ -99,7 +99,17 @@ window.Net = (() => {
       // optional (a 3B frame's two-number guard tail: no `taken` key, read
       // as nothing taken). So: 8, 11 or 12, 14 or 15 words; a `p` tail only
       // after a `g` tail; tail figures whole, none negative.
+      // stage 3D-3: an edge a wooden shield stopped bites in: a last
+      // ` k <ms>` tail (whole, not negative), decoded as `bite` (no key
+      // without it), taken off before the rest is read as before.
       const w = rest.trim().split(/\s+/);
+      let bite = null;
+      if (w.length >= 2 && w[w.length - 2] === "k") {
+        const b = ints(w[w.length - 1]);
+        if (!b || b.length !== 1 || b[0] < 0) return null;
+        bite = b[0];
+        w.length -= 2;
+      }
       const GUARD = { 8: 0, 11: 2, 12: 3, 14: 2, 15: 3 }[w.length];
       if (GUARD === undefined) return null;
       const tailAt = (at, mark, count) => {
@@ -115,6 +125,7 @@ window.Net = (() => {
       const clash = { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
       if (tail) clash.guard = tail.length === 3 ? { pushMm: tail[0], openMs: tail[1], taken: tail[2] } : { pushMm: tail[0], openMs: tail[1] };
       if (parry) clash.parry = { backMm: parry[0], openMs: parry[1] };
+      if (bite !== null) clash.bite = bite;
       return clash;
     }
     if (kind === "caps") {

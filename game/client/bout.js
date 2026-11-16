@@ -818,13 +818,19 @@ window.Bout = (() => {
     if (msg.guard) out.guard = { id: msg.defender, pushMm: msg.guard.pushMm, openMs: msg.guard.openMs, taken: Math.max(0, Number(msg.guard.taken) || 0), dir, away, at };
     // the parried attacker is knocked back the other way
     if (msg.parry) out.parry = { id: msg.attacker, backMm: msg.parry.backMm, openMs: msg.parry.openMs, away: away.map((x) => (x === 0 ? 0 : -x)), at };
+    // an edge bitten into a wooden shield (stage 3D-3): the attacker held
+    // `ms` longer where it stopped (`halt`); no key without one, as before
+    if (Number(msg.bite) > 0) out.bite = { id: msg.attacker, ms: Number(msg.bite) };
     return out;
   }
   // Fighter `f`'s running swing halts at `now` for clash `msg`: the
   // attacker's where the meeting is along its sent path (Cut.stopAt, as
   // `answer` stops it), any other's where it is now (the start of its
   // active stage while it winds up or holds; a held one is let go); then
-  // it pauses `pauseMs`. Returns whether it halted.
+  // it pauses `pauseMs`, the attacker's `msg.bite` ms longer (stage 3D-3:
+  // an edge a wooden shield stopped is held there, its blade where it
+  // stopped, its recovery that much later, so no swing begins meanwhile
+  // that the server would refuse `clashed`). Returns whether it halted.
   function halt(f, msg, now, pauseMs) {
     const { Attack, Cut } = window, swing = f.swing, c = f.cut;
     if (!swingLive(f, now)) return false;
@@ -832,7 +838,7 @@ window.Bout = (() => {
     const mine = f.id === msg.attacker && c && c.swing === swing && Number.isFinite(c.uAt);
     swing.stoppedAt = mine ? Cut.stopAt(c.uAt, msg.atPm, uNow, c.uEnd) : uNow;
     if (swing.held) Attack.release(swing, now);
-    pause(swing, now, pauseMs);
+    pause(swing, now, pauseMs + (f.id === msg.attacker && Number(msg.bite) > 0 ? Number(msg.bite) : 0));
     return true;
   }
   // The swing's clock is held from `now` for `pauseMs` (holdClock), or to

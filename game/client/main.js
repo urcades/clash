@@ -453,11 +453,37 @@
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
   const windClaim = (id, now) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; };
-  // (a tired body's guard rises slower: guard.raise_ms stretched, as the server credits it)
-  const raiseFor = (id, now) => Wind.raise(raiseMs, windStrength(id, now), windKnobs);
+  // (a tired body's guard rises slower: guard.raise_ms stretched, as the
+  // server credits it; a heavy guard slower still, before that stretch:
+  // Guard.raiseMs by the heaviest guarding item, stage 3D-3)
+  const raiseFor = (id, now) => Wind.raise(Guard.raiseMs(raiseMs, guardGrams(id), raiseG), windStrength(id, now), windKnobs);
+  // Every hand whose item guards (Guard.hands: every held shield, else the
+  // heaviest item's), and the heaviest of those items in grams (null: none
+  // known), for body `id`.
+  const guardHands = (id) => Guard.hands(arms, holds, id);
+  function guardGrams(id) {
+    const hs = guardHands(id);
+    let most = null;
+    for (const e of Weapons.items(holds, id, arms)) {
+      if (!hs.includes(e.hand)) continue;
+      const g = Guard.heldWeight(arms, e);
+      if (g !== null && (most === null || g > most)) most = g;
+    }
+    return most;
+  }
+  // Whether body `id`'s swing (or press) of `hand` lowers its guard: the
+  // swinging item is a guarding one (Guard.lowers; the server lowers it
+  // only then, stage 3D-3).
+  const swingLowers = (id, hand) => Guard.lowers(guardHands(id), hand, wears(id));
+  // The hand a press of fighter `f` would swing with (Weapons.pressed's;
+  // the press's own when none).
+  const pressedHand = (f, press) => { const h = heldOf(swingOf(f.id, press.kind, press.hand, f.grasp)); return h ? h.hand : press.hand; };
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
   // server sends it), and the player's and the clone's records
   let raiseMs = Guard.RAISE_MS;
+  // guard.raise_g and guard.walk_g (grams, stage 3D-3: Guard.raiseMs and
+  // Guard.walkPm; the defaults stand until the server sends them)
+  let raiseG = 3000, walkG = 4500;
   // parry.back_ms in ms: how long a parried fighter's knock-back takes
   // (Guard.parried; the default stands until the server sends it)
   let backMs = 400;
@@ -1104,6 +1130,8 @@
           mindKnobs.cloneReady = windKnobs.clone_ready;
         }
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
+        else if (key === "guard.raise_g") raiseG = Math.max(0, value);
+        else if (key === "guard.walk_g") walkG = Math.max(0, value);
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
       }
       Panel.update(panel, msg.values);
@@ -1956,8 +1984,10 @@
     if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
     cut.pending = !!net && net.send(out.line);
     if (cut.pending) Cut.sent(replies, t);
-    // (the server lowers a striking body's guard: told up again if held)
-    if (cut.pending) Guard.struck(f.id === PLAYER ? playerGuard : cloneGuard);
+    // (the server lowers a striking body's guard when the striking item is
+    // a guarding one: told up again if held; a strike of the other hand
+    // leaves it as it is, stage 3D-3)
+    if (cut.pending && swingLowers(f.id, cut.swing ? cut.swing.hand : undefined)) Guard.struck(f.id === PLAYER ? playerGuard : cloneGuard);
   }
   // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
   // clone or the player as it is drawn now, a piece (kind 1) where it is;
@@ -2098,7 +2128,7 @@
     }
     if (net && net.send(line)) {
       Cut.sent(replies, Bout.testTag());
-      Guard.struck(cloneGuard); // (the clone struck: the server lowered its guard, B told up again)
+      if (swingLowers(CLONE, hand)) Guard.struck(cloneGuard); // (the clone struck with a guarding item: the server lowered its guard, B told up again)
       testTravel = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; // (approximate: the active stage's first step, not at the contact; it only picks a fall's way)
       if (playerRec.brk.hinges.length) keepLast(hingeSnaps, Bout.key(Bout.testTag()), Rig.snapshot(playerRec.brk.hinges)); // (where its pieces leave from)
     } else Panel.error(panel, "not connected: no test strike was sent");
@@ -2295,12 +2325,14 @@
   // at its own side (Attack.carry, paired); tired (`breath`, Wind.breath's,
   // or null: none) each lower (Hands.lower by Hands.carryLow), the
   // guarding hand's (`guardHand`) less by `guardW` as its guard rises.
+  // (`guardHand`: the guarding hand, or every guarding hand, stage 3D-3)
   function carryPair(angles, id, breath, guardHand, guardW) {
+    const guarding = (h) => (Array.isArray(guardHand) ? guardHand.includes(h) : h === guardHand);
     for (const e of Weapons.items(holds, id, arms)) {
       const r = Attack.rowFor(arms.weapons, e.weapon, e.grip);
       if (!r) continue;
       Attack.carry(rig, angles, r, e.hand, e.grip, true);
-      if (breath) Hands.lower(rig, angles, Hands.carrySide(Attack.style(r, e.grip), e.hand), Hands.carryLow(breath) * (1 - (e.hand === guardHand ? guardW : 0)));
+      if (breath) Hands.lower(rig, angles, Hands.carrySide(Attack.style(r, e.grip), e.hand), Hands.carryLow(breath) * (1 - (guarding(e.hand) ? guardW : 0)));
     }
   }
   // A pair's entries as Hands.carryBlend takes them (one per hand, paired).
@@ -2320,7 +2352,7 @@
   function heldKey(body) {
     const list = Weapons.items(holds, body, arms);
     if (!list.length) return null;
-    return `${list.map((e) => `${e.item}:${e.weapon}:${e.hand}:${e.grip}`).join(",")}|${Guard.hand(arms, holds, body)}`;
+    return `${list.map((e) => `${e.item}:${e.weapon}:${e.hand}:${e.grip}`).join(",")}|${guardHands(body).join(",")}`;
   }
   // Guard record `g`'s line for this frame's wish `wants` (Guard.step),
   // sent when there is one; unsent, offered again next frame.
@@ -2640,7 +2672,9 @@
     // (overhead moves in screen directions: yaw 0 is up the screen; crouched,
     // slowly with no run, dash or jump; guarding, walking; knocked open,
     // slowly; under what a posture allows)
-    const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened }, crouchKnobs.speed);
+    // (a heavy guard raised walks slower: Guard.walkPm, stage 3D-3)
+    const playerWalkPm = playerGuard.up ? Guard.walkPm(guardGrams(PLAYER), walkG) : 1000;
+    const moveSample = () => Guard.moveInput(Crouch.moveInput(Input.sample(input, Input.over(input) ? 0 : undefined), playerCrouch.drop > 0, crouchKnobs), { guarding: playerGuard.up, opened: playerOpened, walkPm: playerWalkPm }, crouchKnobs.speed);
     // (tired: a shorter dash, a lower jump, a run sinking to a walk; gasping,
     // at the crouch's pace with no run, dash or jump: Wind.moveInput, outermost)
     const windSpeeds = { run: Move.C.sv_maxspeed, walk: Move.C.sv_maxspeed * Move.C.WALK, slow: crouchKnobs.speed };
@@ -2725,7 +2759,7 @@
     if (Hands.gripSettled(gripPending, gripHeld(gripPending), now)) gripPending = null; // (at most GRIP_WAIT_MS)
     fp.crumpled = crumpled(); // (as makeSwing reads it, before this frame's posture)
     if (fp.swing) holdClock(fp.swing, prev, now);
-    let playerPressed = false; // (an attack asked this frame: the guard goes down)
+    let playerPressed = false; // (an attack asked this frame by a guarding item: the guard goes down)
     if (fp.locked) {
       Input.takeAttack(input);
       Input.takeCancel(input);
@@ -2741,7 +2775,7 @@
     } else {
       loseSwing(fp, now);
       const inp = playerInput(fp);
-      playerPressed = !!inp.pressed;
+      playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
     }
     // F: the guard, wanted (and the server told) as Guard.wants says; a
@@ -2749,7 +2783,10 @@
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
     Guard.key(playerGuard, Input.blockHeld(input), now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
-    tellGuard(playerGuard, Guard.wants(playerGuard, { held: Input.blockHeld(input), swinging: !!fp.swing, pressed: playerPressed || !!fp.early, locked: fp.locked, crumpled: fp.crumpled }, now), now);
+    // (stage 3D-3: only a swing or press of a guarding item lowers it, so a
+    // sword swung from behind a raised shield leaves the shield up)
+    const playerSwingLowers = !!fp.swing && swingLowers(PLAYER, fp.swing.hand), playerEarlyLowers = !!fp.early && swingLowers(PLAYER, pressedHand(fp, fp.early));
+    tellGuard(playerGuard, Guard.wants(playerGuard, { held: Input.blockHeld(input), swinging: playerSwingLowers, pressed: playerPressed || playerEarlyLowers, locked: fp.locked, crumpled: fp.crumpled }, now), now);
     // the player's wind: its swing paid for when let go; running (Shift, on
     // the ground, keys down, no dash) and holding a charge trickle; at rest
     // it comes back (Wind.step); locked, whole
@@ -2786,7 +2823,7 @@
     Guard.key(cloneGuard, Input.cloneGuardHeld(input), now);
     const cloneOpened = Guard.opened(cloneGuard, now), cloneGuardKey = Guard.testKey(cloneGuard, Input.cloneGuardHeld(input), now);
     if (cloneOpened) fc.order = null;
-    const cloneWantsGuard = () => Guard.wants(cloneGuard, { held: cloneGuardKey, swinging: !!fc.swing, pressed: !!fc.order, locked: fc.locked, crumpled: fc.crumpled }, now);
+    const cloneWantsGuard = () => Guard.wants(cloneGuard, { held: cloneGuardKey, swinging: !!fc.swing && swingLowers(CLONE, fc.swing.hand), pressed: !!fc.order && swingLowers(CLONE, cloneHandFor(fc.order.hand)), locked: fc.locked, crumpled: fc.crumpled }, now);
     if (decision.attack && !cloneOpened && !cloneWantsGuard() && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
       // (in its weapon hand, the mind's `hand`: 3D-1)
       const a = decision.attack, held = heldOf(swingOf(CLONE, a.kind, cloneHandFor(a.hand), fc.grasp));
@@ -2933,12 +2970,12 @@
       // `carried` is then the one in use: the swinging hand's, else the
       // guarding hand's, Guard.hand, whose swing or guard poses its arm only)
       const playerPair = Weapons.pair(holds, PLAYER) && !wears(PLAYER);
-      const playerGuardHand = playerPair ? Guard.hand(arms, holds, PLAYER) : null;
+      const playerGuardHand = playerPair ? Guard.hand(arms, holds, PLAYER) : null, playerGuardHands = guardHands(PLAYER);
       const carried = playerPair ? carriedBy(PLAYER, fp.swing ? fp.swing.hand : playerGuardHand) : Hands.swingCarried(carriedBy(PLAYER), fp.swing), held = carried && carried.held, row = carried && carried.row;
       const playerWorks = [armWorks(playerRec, 0), armWorks(playerRec, 1)];
       const playerGuardW = Guard.weight(playerGuard, now, raiseFor(PLAYER, now));
       const playerUpright = playerPose.posture.to === Clone.STANDING && playerPose.posture.u >= 1;
-      if (playerPair && !crumpled()) carryPair(angles, PLAYER, !fp.swing && playerUpright ? playerPose.breath : null, playerGuardHand, playerGuardW);
+      if (playerPair && !crumpled()) carryPair(angles, PLAYER, !fp.swing && playerUpright ? playerPose.breath : null, playerGuardHands, playerGuardW);
       if (!playerPair || fp.swing) Hands.poseFists(rig, angles, fp.swing, now, row, held ? held.hand : undefined, carried ? carried.grip : undefined, bareKept, playerWorks, crumpled());
       // (F: the guard as far as it has risen, where the look puts it, on the
       // carried pose; none while a swing runs or crumpled; bare-handed or
@@ -2949,12 +2986,25 @@
       if (!playerPair && row && held && !fp.swing && !crumpled() && playerUpright && playerPose.breath) {
         Hands.lower(rig, angles, Hands.carrySide(Attack.style(row, carried.grip), held.hand), Hands.carryLow(playerPose.breath) * (1 - playerGuardW));
       }
-      if (playerGuardW > 0 && !fp.swing && !crumpled()) {
+      // (stage 3D-3: of two, every guarding hand's item, each its own arm
+      // (both shields); and beside a swing of the other hand, which leaves
+      // the guard up, the guarding arms raised on top of the swing's pose)
+      const playerAim = () => Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look.yaw, hover, feet: player.p[1] - playerLow });
+      if (playerGuardW > 0 && !fp.swing && !crumpled() && playerPair) {
+        const aim = playerAim();
+        for (const h of playerGuardHands) { const c = carriedBy(PLAYER, h); if (c && c.row) Attack.guard(rig, angles, c.row, h, c.grip, aim, playerGuardW); }
+      } else if (playerGuardW > 0 && !fp.swing && !crumpled()) {
         const fists = Attack.guardFamily(row || null, carried ? carried.grip : undefined) === "fists";
         if (fists && !row) Hands.keep(angles, bareKept); // (bare: the arms as motion has them; the gloves': kept by poseFists)
-        const aim = Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look.yaw, hover, feet: player.p[1] - playerLow });
-        Attack.guard(rig, angles, row || null, held ? held.hand : "right", carried ? carried.grip : undefined, aim, playerGuardW);
+        Attack.guard(rig, angles, row || null, held ? held.hand : "right", carried ? carried.grip : undefined, playerAim(), playerGuardW);
         if (fists) Hands.hang(angles, bareKept, playerWorks);
+      } else if (playerGuardW > 0 && fp.swing && !swingLowers(PLAYER, fp.swing.hand) && !crumpled()) {
+        const aim = playerAim();
+        for (const h of playerGuardHands) {
+          if (h === fp.swing.hand) continue;
+          const c = carriedBy(PLAYER, h);
+          if (c && c.row) Attack.guard(rig, angles, c.row, h, c.grip, aim, playerGuardW);
+        }
       }
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       // (a clash's give: the weapon arm pushed along the knock, before the
@@ -3138,7 +3188,11 @@
           const cloneGuardW = Guard.weight(cloneGuard, now, raiseFor(CLONE, now));
           const guards = cloneGuardHand ? cg || carriedBy(CLONE, cloneGuardHand) : null;
           const guardAt = guards ? { hand: cloneGuardHand, row: guards.row, grip: guards.grip } : {};
-          clonePose.guard = cloneGuardW > 0 ? { aim: Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW, ...guardAt } : null;
+          // (stage 3D-3: every further guarding item, `also` (both shields);
+          // `beside`: a swing of the other hand runs, which leaves it up)
+          const also = guardHands(CLONE).filter((h) => h !== cloneGuardHand).map((h) => { const c = carriedBy(CLONE, h); return c && c.row ? { hand: h, row: c.row, grip: c.grip } : null; }).filter(Boolean);
+          const beside = !!fc.swing && !swingLowers(CLONE, fc.swing.hand);
+          clonePose.guard = cloneGuardW > 0 ? { aim: Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW, ...guardAt, ...(also.length ? { also } : {}), ...(beside ? { beside } : {}) } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
         }
