@@ -1,13 +1,16 @@
-//! The weapon rack and the swap: hold E by a weapon on the rack or on the
-//! floor, and the weapon in hand changes places with it, in one
-//! transaction.
+//! The weapon rack, the swap and the put-down: hold E by a weapon on the
+//! rack or on the floor and it is taken into a hand, giving up what that
+//! hand held; or a hand's item is put down at its home or at the feet. Each
+//! in one transaction.
 
 use fold3::schema::Db;
 
 use crate::arms;
 use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
 use crate::caps;
-use crate::schema::{Arena, ArenaRead, BodyId, ItemId, Place, RACK_PLACES, Weapon};
+use crate::schema::{
+    Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Place, RACK_PLACES, Weapon,
+};
 use crate::strike;
 
 /// The most `swap` messages one connection may send in a second.
@@ -37,40 +40,158 @@ fn has_grip(r: &ArenaRead<'_>, name: &str, weapon: &Weapon, grip: u8) -> fold3::
     })
 }
 
-/// Where a taken `weapon` (named `name`) goes, given which hands grasp and
-/// whether it has its other grip (`other`): `Ok(None)` worn (on both
-/// hands; one is enough), `Ok(Some((hand, grip)))` held at `hand` in
-/// `grip` hands. A one-handed weapon goes to the right hand if it grasps,
-/// else to the left; a two-handed one with both hands grasping is held in
-/// both and answers `RIGHT` (as `bodies::move_item` stores it); with one
-/// hand grasping, a two-handed one with a one-handed grip (the spear) is
-/// held one-handed in that hand, one without needs both. Otherwise the
-/// refusal's text.
+/// Where a taken `weapon` (named `name`) goes, given whether it has its
+/// other grip (`other`), which hands grasp (`left`, `right`), what each
+/// hand holds (`held`, indexed by `LEFT` and `RIGHT`) and the hand asked
+/// for (`asked`; stage 3D-1, calls 5 and 8):
+///
+/// - a hand asked for must grasp (whatever is taken);
+/// - worn (the gloves): on both hands, giving up everything held; one
+///   grasping hand is enough;
+/// - the hand it goes to: the one asked for; with none asked, an empty
+///   grasping hand, the right first, else the right if it grasps, else the
+///   left;
+/// - what that hand holds is given up: one weapon in both hands whole,
+///   except that a named hand keeps it in the other hand in its one-handed
+///   grip when it has one (and that hand grasps); worn gloves whole; what
+///   the other hand holds stays;
+/// - a two-handed weapon is held in both (at `RIGHT`, as
+///   `bodies::move_item` stores it) when both hands grasp and the other
+///   hand is free; otherwise one-handed in its hand when it has that grip,
+///   else refused: `the other hand is not free` when both grasp, `both
+///   hands must grasp to take the <name>` when not.
+///
+/// Otherwise the refusal's text: `hand <h> cannot grasp the <name>`,
+/// `neither hand can take the <name>` (the gloves), `neither hand can
+/// grasp the <name>`.
 pub(crate) fn hand_for(
     name: &str,
     weapon: &Weapon,
     other: bool,
     left: bool,
     right: bool,
-) -> Result<Option<(u8, u8)>, String> {
+    held: [Option<InHand>; 2],
+    asked: Option<u8>,
+) -> Result<Placed, String> {
     let two = weapon.hands >= 2;
-    if is_worn(weapon) {
-        if left || right {
-            Ok(None)
-        } else {
-            Err(format!("neither hand can take the {name}"))
+    let grasps = |hand: u8| if hand == LEFT { left } else { right };
+    if let Some(hand) = asked {
+        if hand > RIGHT {
+            return Err(format!("there is no hand {hand}"));
         }
-    } else if two && left && right {
-        Ok(Some((RIGHT, 2)))
-    } else if two && !other {
-        Err(format!("both hands must grasp to take the {name}"))
-    } else if right {
-        Ok(Some((RIGHT, 1)))
-    } else if left {
-        Ok(Some((LEFT, 1)))
-    } else {
-        Err(format!("neither hand can grasp the {name}"))
+        if !grasps(hand) {
+            return Err(format!("hand {hand} cannot grasp the {name}"));
+        }
     }
+    if is_worn(weapon) {
+        if !(left || right) {
+            return Err(format!("neither hand can take the {name}"));
+        }
+        let mut give_up = Vec::new();
+        for item in held.iter().flatten().map(|h| h.item) {
+            if !give_up.contains(&item) {
+                give_up.push(item);
+            }
+        }
+        return Ok(Placed {
+            hand: RIGHT,
+            grip: 2,
+            worn: true,
+            give_up,
+            regrip: None,
+        });
+    }
+    let to = match asked {
+        Some(hand) => hand,
+        None => {
+            if two && !other && !(left && right) {
+                return Err(format!("both hands must grasp to take the {name}"));
+            }
+            if !(left || right) {
+                return Err(format!("neither hand can grasp the {name}"));
+            }
+            [RIGHT, LEFT]
+                .into_iter()
+                .find(|&h| grasps(h) && held[h as usize].is_none())
+                .unwrap_or(if right { RIGHT } else { LEFT })
+        }
+    };
+    let o = RIGHT - to;
+    let mut give_up = Vec::new();
+    let mut regrip = None;
+    // whether the other hand still holds something once `to` is cleared
+    let other_full = match held[to as usize] {
+        Some(h) if h.both => {
+            if asked.is_some() && !h.worn && h.one && grasps(o) {
+                regrip = Some((h.item, o));
+                true
+            } else {
+                give_up.push(h.item);
+                false
+            }
+        }
+        Some(h) => {
+            give_up.push(h.item);
+            held[o as usize].is_some()
+        }
+        None => held[o as usize].is_some(),
+    };
+    let (hand, grip) = if two && left && right && !other_full {
+        (RIGHT, 2)
+    } else if two && !other {
+        return Err(if left && right {
+            "the other hand is not free".to_string()
+        } else {
+            format!("both hands must grasp to take the {name}")
+        });
+    } else {
+        (to, 1)
+    };
+    Ok(Placed {
+        hand,
+        grip,
+        worn: false,
+        give_up,
+        regrip,
+    })
+}
+
+/// What one hand of a body holds, as a take sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InHand {
+    pub item: ItemId,
+    /// The same item is in the other hand too: a two-handed grip, or worn.
+    pub both: bool,
+    /// Worn (the gloves).
+    pub worn: bool,
+    /// Its weapon has a one-handed grip.
+    pub one: bool,
+}
+
+/// Where a take puts the taken item, and what it does with what the hands
+/// held ([`hand_for`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Placed {
+    /// The hand it is held at: `RIGHT` for a two-handed grip (as
+    /// `bodies::move_item` stores it) and when worn.
+    pub hand: u8,
+    /// 1 or 2 hands; 2 when worn.
+    pub grip: u8,
+    /// Worn (the gloves), on both hands.
+    pub worn: bool,
+    /// The items given up, each once, the left hand's first.
+    pub give_up: Vec<ItemId>,
+    /// A weapon held in two hands that stays in the other hand, in its
+    /// one-handed grip: (item, the hand it stays in).
+    pub regrip: Option<(ItemId, u8)>,
+}
+
+/// Where a put-down sends the item in a hand: its own rack place (the
+/// feet when it has none or it is taken), or the feet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutTo {
+    Home,
+    Feet,
 }
 
 /// A swap refused, with its reason.
@@ -89,32 +210,36 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
     Err(fold3::Error::reject(Refused(why)))
 }
 
-/// `body` takes the item at `take` and gives up what it holds or wears,
-/// in one transaction (`holds`, `items` and `pieces` change together):
+/// `body` takes the item at `take` into its hand `hand` (0 left, 1 right)
+/// or, with none named, into an empty hand, the right first (stage 3D-1,
+/// calls 5, 7 and 8), in one transaction (`holds`, `items` and `pieces`
+/// change together). Which hand, what is given up and what stays is
+/// [`hand_for`]'s: in short, only that hand's item is given up (one weapon
+/// in both hands whole with no hand named; kept one-handed in the other
+/// hand with one named, when it has that grip), the gloves give up both
+/// hands, and a two-handed weapon beside a full hand is held one-handed or
+/// refused. Taken from the floor, its item body is removed (the item is
+/// not sent home).
 ///
-/// - the taken item goes to the hands: a one-handed weapon to the right
-///   hand (`Held { hand: RIGHT }`), or to the left (`Held { hand: LEFT }`)
-///   when only the left can grasp ([`hand_for`]), a two-handed one to both
-///   (`Held { hand: RIGHT }`, a `holds` row for each hand), or, when only
-///   one hand grasps and it has a one-handed grip (the spear), one-handed
-///   to that hand; worn ones (the gloves) on both (`Worn`, a row for each
-///   hand); taken from the floor,
-///   its item body is removed (the item is not sent home);
-/// - each item given up goes to its own home rack place; one with no home
-///   (or whose home is somehow taken) is put on the floor as a new item
-///   body at the identity transform, which the browser puts at the
-///   player's feet and reports the rest of;
-/// - holding nothing, the item is just taken.
+/// Each item given up, taken at the rack, goes to its own home rack place;
+/// taken from the floor, or with no home (or its home taken), it is put on
+/// the floor as a new item body at the identity transform, which the
+/// browser puts at the body's feet and reports the rest of. Neither the
+/// guard, the clash record nor the wind is touched.
 ///
 /// Refused, with nothing written, when: `body` is neither the player nor
 /// the clone; `body` is dead or unconscious (the texts `grip` uses); the
 /// place is not on the rack, or empty; the floor id is not an item body;
-/// the player has not recovered from its last strike
-/// ([`strike::recovered_at`]); the hands cannot take it: one hand
-/// must grasp for a one-handed weapon (the right first, else the left)
-/// or a two-handed one with a one-handed grip, both for a two-handed one
-/// without, at least one for the gloves.
-pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(), String> {
+/// the body has not recovered from its last strike
+/// ([`strike::recovered_at`]); the hands cannot take it ([`hand_for`]'s
+/// texts).
+pub fn swap(
+    db: &Db<Arena>,
+    body: BodyId,
+    take: Take,
+    hand: Option<u8>,
+    now_ms: u64,
+) -> Result<(), String> {
     if body != PLAYER && body != CLONE {
         return Err(format!(
             "only the player or the clone swaps, not body {body}"
@@ -171,56 +296,165 @@ pub fn swap(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64) -> Result<(),
             &weapon,
             arms::other_grip(weapon.hands),
         )?;
-        let to = match hand_for(&taken_row.weapon, &weapon, other, left, right) {
-            Ok(to) => to,
+        let in_hands = in_hands(tx, body)?;
+        let placed = match hand_for(
+            &taken_row.weapon,
+            &weapon,
+            other,
+            left,
+            right,
+            in_hands,
+            hand,
+        ) {
+            Ok(placed) => placed,
             Err(why) => return refuse(why),
         };
-        // what it holds or wears now, each item once
-        let mut given: Vec<ItemId> = Vec::new();
-        for hand in [LEFT, RIGHT] {
-            if let Some(item) = r.holds.get(&(body, hand))?
-                && !given.contains(&item)
-            {
-                given.push(item);
-            }
-        }
-        // Take first: it writes only its own hand's row, then the item given
-        // up removes the rows still its own, so no `holds` key is removed
-        // and written again (a left-hand take leaves the old item's RIGHT
-        // row to be removed with it).
+        // Take first: it writes only its own hands' rows, then a weapon kept
+        // in the other hand is regripped, then each item given up removes
+        // the rows still its own, so no `holds` key is removed and written
+        // again (a left-hand take leaves the old item's RIGHT row to be
+        // removed with it).
         if let Take::Floor(id) = take {
             bodies::remove_loose(tx, id)?;
         }
-        match to {
-            None => bodies::move_item(tx, taken, Place::Worn { body })?,
-            Some((hand, grip)) => bodies::set_grip(tx, body, taken, grip, hand)?,
+        if placed.worn {
+            bodies::move_item(tx, taken, Place::Worn { body })?;
+        } else {
+            bodies::set_grip(tx, body, taken, placed.grip, placed.hand)?;
         }
-        for item in given {
-            let row = tx.items.get(&item)?.filter(|row| {
-                matches!(row.at, Place::Held { body: b, .. } | Place::Worn { body: b } if b == body)
-            });
-            let Some(row) = row else {
-                // a stale hold (no item row, or the row says it is
-                // elsewhere): the hand is free now; drop what is left of it
-                for hand in [LEFT, RIGHT] {
-                    if tx.holds.get(&(body, hand))? == Some(item) {
-                        tx.holds.remove(&(body, hand))?;
-                    }
-                }
-                continue;
+        if let Some((item, hand)) = placed.regrip {
+            bodies::set_grip(tx, body, item, 1, hand)?;
+        }
+        for item in placed.give_up {
+            let to = match take {
+                Take::Rack(_) => PutTo::Home,
+                Take::Floor(_) => PutTo::Feet,
             };
-            match bodies::free_home(&row, &bodies::rack_taken(tx)?) {
-                Some(place) => bodies::move_item(tx, item, Place::Rack(place))?,
-                None => {
-                    bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?;
-                }
-            }
+            give_up(tx, body, item, to, now_ms)?;
         }
         Ok(())
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not swap: {e}"),
+    })
+}
+
+/// What each hand of `body` holds (indexed by `LEFT` and `RIGHT`), read
+/// with this transaction's writes. A hold whose item row is missing counts
+/// as a one-handed item in that hand alone.
+fn in_hands(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<[Option<InHand>; 2]> {
+    let left = tx.holds.get(&(body, LEFT))?;
+    let right = tx.holds.get(&(body, RIGHT))?;
+    let mut out = [None; 2];
+    for (hand, item) in [(LEFT, left), (RIGHT, right)] {
+        let Some(item) = item else { continue };
+        let row = tx.items.get(&item)?;
+        let worn = matches!(
+            row,
+            Some(ItemRow {
+                at: Place::Worn { .. },
+                ..
+            })
+        );
+        let one = match &row {
+            Some(row) => {
+                let weapon = tx.weapons.get(&row.weapon)?;
+                bodies::has_grip(&row.weapon, weapon.as_ref(), 1, |k| {
+                    Ok(tx.attacks.get(k)?.is_some())
+                })?
+            }
+            None => true,
+        };
+        out[hand as usize] = Some(InHand {
+            item,
+            both: left.is_some() && left == right,
+            worn,
+            one,
+        });
+    }
+    Ok(out)
+}
+
+/// Give up `item`, held or worn by `body`: to its own rack place
+/// (`PutTo::Home`; the feet when it has none or the place is taken) or to
+/// the feet (`PutTo::Feet`): a new item body at the identity transform,
+/// which the browser places and reports the rest of. Every `holds` row of
+/// `body` still naming it goes. A stale hold (no item row, or the row says
+/// it is elsewhere) just has its rows removed.
+fn give_up(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    item: ItemId,
+    to: PutTo,
+    now_ms: u64,
+) -> fold3::Result<()> {
+    let row = tx.items.get(&item)?.filter(
+        |row| matches!(row.at, Place::Held { body: b, .. } | Place::Worn { body: b } if b == body),
+    );
+    let Some(row) = row else {
+        for hand in [LEFT, RIGHT] {
+            if tx.holds.get(&(body, hand))? == Some(item) {
+                tx.holds.remove(&(body, hand))?;
+            }
+        }
+        return Ok(());
+    };
+    let home = match to {
+        PutTo::Home => bodies::free_home(&row, &bodies::rack_taken(tx)?),
+        PutTo::Feet => None,
+    };
+    match home {
+        Some(place) => bodies::move_item(tx, item, Place::Rack(place)),
+        None => bodies::put_on_floor(tx, item, body, now_ms, [0; 6]).map(|_| ()),
+    }
+}
+
+/// `body` puts down what its hand `hand` holds (stage 3D-1, call 6), in
+/// one transaction: `PutTo::Home` to its own rack place, or the feet when
+/// it has none or the place is taken; `PutTo::Feet` to the feet. The
+/// gloves are put down from either hand (both of them); a weapon held in
+/// two hands is put down whole from either hand. The guard, the clash
+/// record and the wind are not touched.
+///
+/// Refused, with nothing written, in this order: `body` is neither the
+/// player nor the clone; `hand` is not 0 or 1; `body` is dead or
+/// unconscious (`swap`'s texts); the hand holds nothing; the body has not
+/// recovered from its last strike ([`strike::recovered_at`]).
+pub fn put(db: &Db<Arena>, body: BodyId, hand: u8, to: PutTo, now_ms: u64) -> Result<(), String> {
+    if body != PLAYER && body != CLONE {
+        return Err(format!(
+            "only the player or the clone puts down, not body {body}"
+        ));
+    }
+    if hand > RIGHT {
+        return Err(format!("there is no hand {hand}"));
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        let (_, alive) = caps::read(&r, body)?;
+        if alive & (1 << caps::ALIVE) == 0 {
+            return refuse(format!("body {body} is dead"));
+        }
+        if alive & (1 << caps::CONSCIOUS) == 0 {
+            return refuse(format!("body {body} is unconscious"));
+        }
+        let Some(item) = tx.holds.get(&(body, hand))? else {
+            return refuse(format!("hand {hand} holds nothing"));
+        };
+        if let Some(ready) = strike::recovered_at(&r, body, now_ms)?
+            && now_ms < ready
+        {
+            return refuse(format!(
+                "body {body} is still recovering for {} ms",
+                ready - now_ms
+            ));
+        }
+        give_up(tx, body, item, to, now_ms)
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not put down: {e}"),
     })
 }
 
@@ -251,17 +485,31 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
         if held & (1 << caps::CONSCIOUS) == 0 {
             return refuse(format!("body {body} is unconscious"));
         }
-        let mut found = None;
+        // the right hand's item if it has both grips, else the left's,
+        // else the right's (stage 3D-1, call 17)
+        let mut found = Vec::new();
         for hand in [RIGHT, LEFT] {
             if let Some(item) = tx.holds.get(&(body, hand))?
                 && let Some(row) = tx.items.get(&item)?
                 && matches!(row.at, Place::Held { body: b, .. } if b == body)
+                && !found.iter().any(|(i, _)| *i == item)
             {
-                found = Some((item, row));
-                break;
+                found.push((item, row));
             }
         }
-        let Some((item, row)) = found else {
+        let first_has_both = match found.first() {
+            Some((_, row)) => match r.weapons.get(&row.weapon)? {
+                Some(w) => has_grip(&r, &row.weapon, &w, 1)? && has_grip(&r, &row.weapon, &w, 2)?,
+                None => false,
+            },
+            None => false,
+        };
+        let pick = if first_has_both || found.len() < 2 {
+            found.into_iter().next()
+        } else {
+            found.into_iter().nth(1)
+        };
+        let Some((item, row)) = pick else {
             return refuse("nothing held to grip".into());
         };
         let Some(weapon) = r.weapons.get(&row.weapon)? else {
@@ -367,8 +615,8 @@ mod tests {
             .unwrap()
     }
 
-    fn swap_ok(db: &Db<Arena>, take: Take) {
-        swap(db, PLAYER, take, T0).unwrap();
+    fn swap_ok(db: &Db<Arena>, take: Take, hand: Option<u8>) {
+        swap(db, PLAYER, take, hand, T0).unwrap();
         each_item_in_one_place(db);
     }
 
@@ -376,7 +624,7 @@ mod tests {
     fn taking_the_mace_puts_the_sword_on_its_own_place() {
         let db = arena();
         each_item_in_one_place(&db);
-        swap_ok(&db, Take::Rack(1));
+        swap_ok(&db, Take::Rack(1), Some(RIGHT));
         assert_eq!(at(&db, 1), Some(Place::Rack(0)));
         assert_eq!(at(&db, 3), Some(held(PLAYER)));
         assert_eq!(holds(&db), vec![((PLAYER, RIGHT), 3), ((CLONE, RIGHT), 2)]);
@@ -384,7 +632,7 @@ mod tests {
             .map(|found| assert!(found.is_none(), "place 1 is empty"))
             .unwrap();
         // the sword back from place 0
-        swap_ok(&db, Take::Rack(0));
+        swap_ok(&db, Take::Rack(0), Some(RIGHT));
         assert_eq!(at(&db, 1), Some(held(PLAYER)));
         assert_eq!(at(&db, 3), Some(Place::Rack(1)));
     }
@@ -395,7 +643,7 @@ mod tests {
     #[test]
     fn taking_the_spear_fills_both_hands() {
         let db = arena();
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         assert_eq!(at(&db, 5), Some(held(PLAYER)));
         assert_eq!(at(&db, 1), Some(Place::Rack(0)));
         assert_eq!(
@@ -407,7 +655,7 @@ mod tests {
             ]
         );
         let sub = db.read(|r| r.holds.subscribe());
-        swap_ok(&db, Take::Rack(4));
+        swap_ok(&db, Take::Rack(4), None);
         assert_eq!(at(&db, 5), Some(Place::Rack(3)));
         assert_eq!(at(&db, 6), Some(held(PLAYER)));
         assert_eq!(holds(&db), vec![((PLAYER, RIGHT), 6), ((CLONE, RIGHT), 2)]);
@@ -425,7 +673,7 @@ mod tests {
     #[test]
     fn gloves_are_worn_and_the_weapon_goes_home() {
         let db = arena();
-        swap_ok(&db, Take::Rack(5));
+        swap_ok(&db, Take::Rack(5), Some(RIGHT));
         assert_eq!(at(&db, 7), Some(Place::Worn { body: PLAYER }));
         assert_eq!(at(&db, 1), Some(Place::Rack(0)));
         assert_eq!(
@@ -437,16 +685,16 @@ mod tests {
             ]
         );
         // wearing gloves, take the mace: the gloves go home
-        swap_ok(&db, Take::Rack(1));
+        swap_ok(&db, Take::Rack(1), Some(RIGHT));
         assert_eq!(at(&db, 7), Some(Place::Rack(5)));
         assert_eq!(at(&db, 3), Some(held(PLAYER)));
         assert_eq!(holds(&db), vec![((PLAYER, RIGHT), 3), ((CLONE, RIGHT), 2)]);
         // from the spear to the gloves and back to the spear
-        swap_ok(&db, Take::Rack(3));
-        swap_ok(&db, Take::Rack(5));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        swap_ok(&db, Take::Rack(5), Some(RIGHT));
         assert_eq!(at(&db, 5), Some(Place::Rack(3)));
         assert_eq!(at(&db, 7), Some(Place::Worn { body: PLAYER }));
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         assert_eq!(at(&db, 7), Some(Place::Rack(5)));
         assert_eq!(
             holds(&db),
@@ -459,36 +707,41 @@ mod tests {
     }
 
     /// Taking the clone's dropped sword removes its item body; the item
-    /// itself is held, not sent home or deleted. The player's own sword
-    /// goes home.
+    /// itself is held, not sent home or deleted. The player's own sword,
+    /// given up by a take from the floor, is put at the feet (stage 3D-1,
+    /// call 7; it went home before).
     #[test]
     fn picking_up_from_the_floor_removes_the_item_body() {
         let db = arena();
         let lying = drop_clone_sword(&db);
         each_item_in_one_place(&db);
-        swap_ok(&db, Take::Floor(lying));
+        swap_ok(&db, Take::Floor(lying), Some(RIGHT));
         let now = places(&db);
-        assert!(now.pieces.is_empty(), "{:?}", now.pieces);
+        assert_eq!(now.pieces.len(), 1, "{:?}", now.pieces);
+        let (feet, _) = now.pieces[0];
+        assert_ne!(feet, lying, "the lying body is gone");
         assert_eq!(at(&db, 2), Some(held(PLAYER)));
-        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        assert_eq!(at(&db, 1), Some(Place::Floor(feet)));
         assert_eq!(now.holds, vec![((PLAYER, RIGHT), 2)]);
     }
 
     /// The homeless sword given up for the mace is put on the floor again
     /// as a new item body at the identity transform, which the browser
-    /// places and reports the rest of; the player's own sword stays on
-    /// place 0.
+    /// places and reports the rest of. (The player's own sword, given up by
+    /// the take from the floor, lies at the feet: call 7.)
     #[test]
     fn a_homeless_weapon_is_put_on_the_floor() {
         let db = arena();
         let lying = drop_clone_sword(&db);
-        swap_ok(&db, Take::Floor(lying));
-        swap(&db, PLAYER, Take::Rack(1), T0 + 7).unwrap();
+        swap_ok(&db, Take::Floor(lying), Some(RIGHT));
+        let own = places(&db).pieces[0].0;
+        assert_eq!(at(&db, 1), Some(Place::Floor(own)));
+        swap(&db, PLAYER, Take::Rack(1), Some(RIGHT), T0 + 7).unwrap();
         each_item_in_one_place(&db);
         let now = places(&db);
-        assert_eq!(now.pieces.len(), 1, "{:?}", now.pieces);
-        let (id, row) = &now.pieces[0];
-        assert!(*id > lying, "a new body");
+        assert_eq!(now.pieces.len(), 2, "{:?}", now.pieces);
+        let (id, row) = &now.pieces[1];
+        assert!(*id > own, "a new body");
         assert_eq!(
             row,
             &PieceRow {
@@ -503,12 +756,14 @@ mod tests {
             }
         );
         assert_eq!(at(&db, 2), Some(Place::Floor(*id)));
-        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        assert_eq!(at(&db, 1), Some(Place::Floor(own)));
         assert_eq!(at(&db, 3), Some(held(PLAYER)));
-        // and it can be picked up again: the mace goes home
-        swap_ok(&db, Take::Floor(*id));
-        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
-        assert!(places(&db).pieces.is_empty());
+        // and it can be picked up again: the mace is put at the feet
+        swap_ok(&db, Take::Floor(*id), Some(RIGHT));
+        assert_eq!(at(&db, 2), Some(held(PLAYER)));
+        let now = places(&db);
+        assert_eq!(now.pieces.len(), 2, "{:?}", now.pieces);
+        assert_eq!(at(&db, 3), Some(Place::Floor(now.pieces[1].0)));
     }
 
     /// Holding nothing (not reached in play yet), the item is just taken.
@@ -519,7 +774,7 @@ mod tests {
             .unwrap();
         each_item_in_one_place(&db);
         assert_eq!(holds(&db), vec![((CLONE, RIGHT), 2)]);
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), None);
         assert_eq!(
             holds(&db),
             vec![
@@ -531,8 +786,21 @@ mod tests {
         assert_eq!(at(&db, 1), Some(Place::Rack(0)));
     }
 
-    /// Refuse `take` with exactly `why`, writing nothing at all.
+    /// Refuse `take` with no hand named with exactly `why`, writing
+    /// nothing at all.
     fn refused(db: &Db<Arena>, body: BodyId, take: Take, now_ms: u64, why: &str) {
+        refused_in(db, body, take, None, now_ms, why)
+    }
+
+    /// Refuse `take` into `hand` with exactly `why`, writing nothing at all.
+    fn refused_in(
+        db: &Db<Arena>,
+        body: BodyId,
+        take: Take,
+        hand: Option<u8>,
+        now_ms: u64,
+        why: &str,
+    ) {
         let before = places(db);
         let subs = db.read(|r| {
             (
@@ -542,9 +810,9 @@ mod tests {
             )
         });
         assert_eq!(
-            swap(db, body, take, now_ms),
+            swap(db, body, take, hand, now_ms),
             Err(why.to_string()),
-            "{take:?}"
+            "{take:?} {hand:?}"
         );
         assert_eq!(places(db), before, "{take:?}");
         assert!(subs.0.try_recv().unwrap().is_none());
@@ -667,11 +935,11 @@ mod tests {
             "body 1 is still recovering for 1 ms",
         );
         strike(CLONE, T0 + 400);
-        swap(&db, PLAYER, Take::Rack(1), T0 + 480).unwrap();
+        swap(&db, PLAYER, Take::Rack(1), Some(RIGHT), T0 + 480).unwrap();
         assert_eq!(at(&db, 3), Some(held(PLAYER)));
         // a strike from a clock that ran ahead does not hold it up
         strike(PLAYER, T0 + 100_000);
-        swap(&db, PLAYER, Take::Rack(0), T0 + 1000).unwrap();
+        swap(&db, PLAYER, Take::Rack(0), Some(RIGHT), T0 + 1000).unwrap();
     }
 
     fn signal(db: &Db<Arena>, part: crate::schema::PartIx, on: bool) {
@@ -698,6 +966,13 @@ mod tests {
 
     #[test]
     fn a_one_handed_weapon_goes_to_the_able_hand_right_first() {
+        // empty hands, no hand asked: where it goes, as before 3D-1
+        let hand_for = |n: &str, w: &Weapon, other: bool, left: bool, right: bool| {
+            hand_for(n, w, other, left, right, [None; 2], None).map(|p| {
+                assert!(p.give_up.is_empty() && p.regrip.is_none(), "{p:?}");
+                (!p.worn).then_some((p.hand, p.grip))
+            })
+        };
         let sword = weapon("broadsword");
         let n = "broadsword";
         assert_eq!(hand_for(n, &sword, true, true, true), Ok(Some((RIGHT, 1))));
@@ -749,7 +1024,7 @@ mod tests {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         sword_home(&db);
-        swap_ok(&db, Take::Rack(1));
+        swap_ok(&db, Take::Rack(1), None);
         assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
         assert_eq!(
             holds(&db)
@@ -766,27 +1041,40 @@ mod tests {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         sword_home(&db);
-        swap_ok(&db, Take::Rack(1));
-        swap_ok(&db, Take::Rack(2));
+        swap_ok(&db, Take::Rack(1), None);
+        swap_ok(&db, Take::Rack(2), Some(LEFT));
         assert_eq!(at(&db, 3), Some(Place::Rack(1)));
         assert_eq!(at(&db, 4), Some(left_held(PLAYER)));
         assert_eq!(holds(&db), vec![((PLAYER, LEFT), 4), ((CLONE, RIGHT), 2)]);
     }
 
-    /// The old weapon in the LEFT hand while the right can grasp: the new
-    /// one goes to the right hand, the old one goes home, one row is left.
+    /// The old weapon in the LEFT hand while the right can grasp: a take
+    /// with no hand goes to the empty right hand and the left keeps its
+    /// mace (stage 3D-1, call 5; before, the mace went home). Named, the
+    /// left hand's mace gives way.
     #[test]
     fn a_left_held_weapon_gives_way_to_the_right_hand() {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         sword_home(&db);
-        swap_ok(&db, Take::Rack(1));
+        swap_ok(&db, Take::Rack(1), None);
         assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
         signal(&db, RIGHT_HAND, true);
-        swap_ok(&db, Take::Rack(2));
+        swap_ok(&db, Take::Rack(2), None);
         assert_eq!(at(&db, 4), Some(held(PLAYER)));
+        assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
+        assert_eq!(
+            holds(&db),
+            vec![
+                ((PLAYER, LEFT), 3),
+                ((PLAYER, RIGHT), 4),
+                ((CLONE, RIGHT), 2)
+            ]
+        );
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
         assert_eq!(at(&db, 3), Some(Place::Rack(1)));
-        assert_eq!(holds(&db), vec![((PLAYER, RIGHT), 4), ((CLONE, RIGHT), 2)]);
+        assert_eq!(at(&db, 6), Some(left_held(PLAYER)));
+        assert_eq!(at(&db, 4), Some(held(PLAYER)));
     }
 
     /// A two-handed weapon with no one-handed grip (the spear's
@@ -820,7 +1108,7 @@ mod tests {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         // one hand is enough for the gloves
-        swap_ok(&db, Take::Rack(5));
+        swap_ok(&db, Take::Rack(5), None);
         assert_eq!(at(&db, 7), Some(Place::Worn { body: PLAYER }));
         signal(&db, LEFT_HAND, false);
         refused(
@@ -832,10 +1120,10 @@ mod tests {
         );
         signal(&db, RIGHT_HAND, true);
         // the left hand alone does not matter when the right can grasp
-        swap_ok(&db, Take::Rack(4));
+        swap_ok(&db, Take::Rack(4), Some(RIGHT));
         assert_eq!(at(&db, 6), Some(held(PLAYER)));
         // the right hand alone takes the spear one-handed
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         assert_eq!(at(&db, 5), Some(held(PLAYER)));
         assert_eq!(grip_of(&db, 5), 1);
         signal(&db, RIGHT_HAND, false);
@@ -862,9 +1150,9 @@ mod tests {
         let db = arena();
         let spawn = places(&db);
         let lying = drop_clone_sword(&db);
-        swap_ok(&db, Take::Rack(3));
-        swap_ok(&db, Take::Floor(lying));
-        swap_ok(&db, Take::Rack(5));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        swap_ok(&db, Take::Floor(lying), None);
+        swap_ok(&db, Take::Rack(5), Some(RIGHT));
         assert!(!places(&db).pieces.is_empty());
         bodies::reset(&db).unwrap();
         assert_eq!(places(&db), spawn);
@@ -938,7 +1226,7 @@ mod tests {
     #[test]
     fn the_spear_goes_to_one_hand_and_back() {
         let db = arena();
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         assert_eq!(grip_of(&db, 5), 2);
         grip_ok(&db, 1);
         assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 5)]);
@@ -971,7 +1259,7 @@ mod tests {
     #[test]
     fn two_hands_are_refused_when_the_other_holds_another_item() {
         let db = arena();
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         grip_ok(&db, 1);
         db.write(|tx| bodies::set_grip(tx, PLAYER, 1, 1, LEFT))
             .unwrap();
@@ -1034,7 +1322,7 @@ mod tests {
             (Some(600), "body 1 is unconscious"),
         ] {
             let db = arena();
-            swap_ok(&db, Take::Rack(3));
+            swap_ok(&db, Take::Rack(3), Some(RIGHT));
             hurt_brain(&db, pm);
             for g in [1, 2] {
                 grip_refused(&db, g, T0, why);
@@ -1048,8 +1336,12 @@ mod tests {
         }
     }
 
-    /// The clone's right hand cannot grasp: a mace lying on the floor goes
-    /// to its left hand, and the clone's sword gives way.
+    /// The clone's right hand cannot grasp but still holds its sword (a
+    /// doctored state: in play a hand that lets go drops what it holds): a
+    /// mace lying on the floor goes to its able, empty left hand, and the
+    /// sword stays where it is (stage 3D-1, call 5: a take with no hand
+    /// goes to an empty grasping hand and leaves the other hand's item
+    /// alone; before, the sword gave way).
     #[test]
     fn the_clone_takes_a_floor_item_in_its_able_hand() {
         let db = arena();
@@ -1059,18 +1351,31 @@ mod tests {
             .write(|tx| bodies::put_on_floor(tx, 3, CLONE, T0, [0; 6]))
             .unwrap();
         each_item_in_one_place(&db);
-        swap(&db, CLONE, Take::Floor(lying), T0).unwrap();
+        swap(&db, CLONE, Take::Floor(lying), None, T0).unwrap();
         each_item_in_one_place(&db);
         assert_eq!(at(&db, 3), Some(left_held(CLONE)));
+        assert_eq!(at(&db, 2), Some(held(CLONE)));
         assert_eq!(
             holds(&db)
                 .into_iter()
                 .filter(|((b, _), _)| *b == CLONE)
                 .collect::<Holds>(),
-            vec![((CLONE, LEFT), 3)]
+            vec![((CLONE, LEFT), 3), ((CLONE, RIGHT), 2)]
         );
         // the player's hand is untouched
         assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        // naming the hand that cannot grasp is refused
+        let lying = db
+            .write(|tx| bodies::put_on_floor(tx, 6, CLONE, T0, [0; 6]))
+            .unwrap();
+        refused_in(
+            &db,
+            CLONE,
+            Take::Floor(lying),
+            Some(RIGHT),
+            T0,
+            "hand 1 cannot grasp the dagger",
+        );
     }
 
     /// A dead or unconscious body cannot swap, in `grip`'s words, whichever
@@ -1096,7 +1401,7 @@ mod tests {
     #[test]
     fn the_dagger_has_one_grip() {
         let db = arena();
-        swap_ok(&db, Take::Rack(4));
+        swap_ok(&db, Take::Rack(4), Some(RIGHT));
         grip_refused(&db, 2, T0, "the dagger has no two-handed grip");
         // already in its one grip: nothing to do
         grip_refused_not(&db, 1);
@@ -1106,7 +1411,7 @@ mod tests {
     #[test]
     fn gloves_and_bare_hands_have_nothing_to_grip() {
         let db = arena();
-        swap_ok(&db, Take::Rack(5));
+        swap_ok(&db, Take::Rack(5), Some(RIGHT));
         grip_refused(&db, 1, T0, "nothing held to grip");
         grip_refused(&db, 2, T0, "nothing held to grip");
         grip_refused(&db, 0, T0, "a grip is 1 or 2");
@@ -1186,7 +1491,7 @@ mod tests {
         grip_refused_not(&db, 1);
         grip_ok(&db, 2);
         grip_refused_not(&db, 2);
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), None);
         grip_refused_not(&db, 2);
         grip_ok(&db, 1);
         grip_refused_not(&db, 1);
@@ -1197,14 +1502,14 @@ mod tests {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         sword_home(&db);
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), None);
         assert_eq!(at(&db, 5), Some(left_held(PLAYER)));
         assert_eq!(player_holds(&db), vec![((PLAYER, LEFT), 5)]);
         assert_eq!(grip_of(&db, 5), 1);
         // the left hand out instead: the right takes it
         let db = arena();
         signal(&db, LEFT_HAND, false);
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         assert_eq!(at(&db, 5), Some(held(PLAYER)));
         assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 5)]);
         assert_eq!(at(&db, 1), Some(Place::Rack(0)));
@@ -1213,14 +1518,16 @@ mod tests {
     #[test]
     fn both_hands_take_each_weapon_in_its_default_grip() {
         let db = arena();
-        for (place, item, weapon, grip) in [
-            (1, 3, "mace", 1),
-            (2, 4, "morning-star", 1),
-            (3, 5, "spear", 2),
-            (4, 6, "dagger", 1),
-            (0, 1, "broadsword", 1),
+        // each named for the hand that holds, but out of the spear in two
+        // hands, which only a take with no hand gives up whole
+        for (place, hand, item, weapon, grip) in [
+            (1, Some(RIGHT), 3, "mace", 1),
+            (2, Some(RIGHT), 4, "morning-star", 1),
+            (3, Some(RIGHT), 5, "spear", 2),
+            (4, None, 6, "dagger", 1),
+            (0, Some(RIGHT), 1, "broadsword", 1),
         ] {
-            swap_ok(&db, Take::Rack(place));
+            swap_ok(&db, Take::Rack(place), hand);
             assert_eq!(at(&db, item), Some(held(PLAYER)), "{weapon}");
             assert_eq!(grip_of(&db, item), grip, "{weapon}");
         }
@@ -1232,14 +1539,14 @@ mod tests {
     fn a_swap_out_of_two_hands_frees_both() {
         let db = arena();
         grip_ok(&db, 2);
-        swap_ok(&db, Take::Rack(1));
+        swap_ok(&db, Take::Rack(1), None);
         assert_eq!(at(&db, 1), Some(Place::Rack(0)));
         assert_eq!(at(&db, 3), Some(held(PLAYER)));
         assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 3)]);
         // the spear held one-handed given up for the dagger
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         grip_ok(&db, 1);
-        swap_ok(&db, Take::Rack(4));
+        swap_ok(&db, Take::Rack(4), Some(RIGHT));
         assert_eq!(at(&db, 5), Some(Place::Rack(3)));
         assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 6)]);
     }
@@ -1252,7 +1559,7 @@ mod tests {
         bodies::reset(&db).unwrap();
         assert_eq!(places(&db), spawn);
         each_item_in_one_place(&db);
-        swap_ok(&db, Take::Rack(3));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
         grip_ok(&db, 1);
         bodies::reset(&db).unwrap();
         assert_eq!(places(&db), spawn);
@@ -1276,16 +1583,634 @@ mod tests {
         };
         let db = open();
         let lying = drop_clone_sword(&db);
-        swap_ok(&db, Take::Rack(3));
-        swap_ok(&db, Take::Floor(lying));
-        swap_ok(&db, Take::Rack(5));
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        swap_ok(&db, Take::Floor(lying), None);
+        swap_ok(&db, Take::Rack(5), Some(RIGHT));
         let before = places(&db);
-        assert_eq!(before.pieces.len(), 1);
+        // the spear given up by the take from the floor, at the feet (call
+        // 7), and the clone's homeless sword given up for the gloves
+        assert_eq!(before.pieces.len(), 2);
         db.close().unwrap();
         let db = open();
         assert_eq!(places(&db), before);
         each_item_in_one_place(&db);
         db.close().unwrap();
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    // ---- stage 3D-1: takes and put-downs per hand ----
+
+    fn put_ok(db: &Db<Arena>, hand: u8, to: PutTo) {
+        put(db, PLAYER, hand, to, T0).unwrap();
+        each_item_in_one_place(db);
+    }
+
+    /// Refuse a put-down with exactly `why`, writing nothing at all.
+    fn put_refused(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64, why: &str) {
+        let before = places(db);
+        let subs = db.read(|r| {
+            (
+                r.holds.subscribe(),
+                r.items.subscribe(),
+                r.pieces.subscribe(),
+            )
+        });
+        for to in [PutTo::Home, PutTo::Feet] {
+            assert_eq!(
+                put(db, body, hand, to, now_ms),
+                Err(why.to_string()),
+                "{hand} {to:?}"
+            );
+        }
+        assert_eq!(places(db), before);
+        assert!(subs.0.try_recv().unwrap().is_none());
+        assert!(subs.1.try_recv().unwrap().is_none());
+        assert!(subs.2.try_recv().unwrap().is_none());
+    }
+
+    /// The loose item bodies, oldest first.
+    fn loose(db: &Db<Arena>) -> Vec<BodyId> {
+        places(db).pieces.into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn remove_one_handed_spear(db: &Db<Arena>) {
+        db.write(|tx| {
+            tx.attacks
+                .remove(&("spear".to_string(), "light-1h".to_string()))
+                .map(|_| ())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_take_with_no_hand_goes_to_the_empty_hand_right_first() {
+        // the spawn sword in the right: the mace goes to the empty left
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), None);
+        assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 3), ((PLAYER, RIGHT), 1)]
+        );
+        // both empty: the right
+        let db = arena();
+        sword_home(&db);
+        swap_ok(&db, Take::Rack(1), None);
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 3)]);
+        // the sword in the left: the right
+        let db = arena();
+        db.write(|tx| bodies::set_grip(tx, PLAYER, 1, 1, LEFT))
+            .unwrap();
+        swap_ok(&db, Take::Rack(4), None);
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 1), ((PLAYER, RIGHT), 6)]
+        );
+    }
+
+    #[test]
+    fn a_take_with_no_hand_and_both_full_swaps_the_right() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), None);
+        swap_ok(&db, Take::Rack(4), None);
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 3), ((PLAYER, RIGHT), 6)]
+        );
+    }
+
+    #[test]
+    fn a_take_with_no_hand_gives_up_a_two_handed_weapon_whole() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        assert_eq!(grip_of(&db, 5), 2);
+        swap_ok(&db, Take::Rack(4), None);
+        assert_eq!(at(&db, 5), Some(Place::Rack(3)));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 6)]);
+        // the sword in two hands too
+        let db = arena();
+        grip_ok(&db, 2);
+        swap_ok(&db, Take::Rack(2), None);
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 4)]);
+    }
+
+    #[test]
+    fn a_named_hand_takes_and_leaves_the_other_hand_alone() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        assert_eq!(at(&db, 3), Some(left_held(PLAYER)));
+        // the right hand empty, named: the left keeps its mace
+        db.write(|tx| bodies::move_item(tx, 1, Place::Rack(0)))
+            .unwrap();
+        swap_ok(&db, Take::Rack(4), Some(RIGHT));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 3), ((PLAYER, RIGHT), 6)]
+        );
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+    }
+
+    #[test]
+    fn a_named_hand_swaps_only_that_hands_item() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 6), ((PLAYER, RIGHT), 1)]
+        );
+        swap_ok(&db, Take::Rack(2), Some(RIGHT));
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 6), ((PLAYER, RIGHT), 4)]
+        );
+    }
+
+    #[test]
+    fn a_take_from_the_rack_sends_the_item_given_up_home() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        assert!(loose(&db).is_empty());
+        // one with no home goes to the feet: the sword put home, the
+        // clone's sword (no home) taken from the floor into the free right
+        put_ok(&db, RIGHT, PutTo::Home);
+        let lying = drop_clone_sword(&db);
+        swap_ok(&db, Take::Floor(lying), None);
+        assert!(loose(&db).is_empty());
+        assert_eq!(at(&db, 2), Some(held(PLAYER)));
+        swap_ok(&db, Take::Rack(2), Some(RIGHT));
+        let feet = loose(&db);
+        assert_eq!(feet.len(), 1);
+        assert_eq!(at(&db, 2), Some(Place::Floor(feet[0])));
+    }
+
+    #[test]
+    fn a_take_from_the_floor_puts_the_item_given_up_at_the_feet() {
+        let db = arena();
+        let lying = drop_clone_sword(&db);
+        swap(&db, PLAYER, Take::Floor(lying), Some(RIGHT), T0 + 3).unwrap();
+        each_item_in_one_place(&db);
+        let now = places(&db);
+        assert_eq!(now.pieces.len(), 1);
+        let (feet, row) = &now.pieces[0];
+        assert_eq!(
+            row,
+            &PieceRow {
+                kind: Kind::Item,
+                origin: PLAYER,
+                born_ms: T0 + 3,
+                item: "broadsword".into(),
+                frozen: vec![],
+                vel: [0; 6],
+                at: STILL,
+                rested: false,
+            }
+        );
+        assert_eq!(at(&db, 1), Some(Place::Floor(*feet)));
+        assert_eq!(at(&db, 2), Some(held(PLAYER)));
+        // rack place 0 stays empty
+        db.write(|tx| bodies::item_at(tx, &Place::Rack(0)))
+            .map(|found| assert!(found.is_none()))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_named_take_beside_a_two_handed_spear_leaves_it_one_handed() {
+        for (hand, stays) in [(LEFT, RIGHT), (RIGHT, LEFT)] {
+            let db = arena();
+            swap_ok(&db, Take::Rack(3), Some(RIGHT));
+            assert_eq!(grip_of(&db, 5), 2);
+            swap_ok(&db, Take::Rack(4), Some(hand));
+            assert_eq!(
+                at(&db, 5),
+                Some(Place::Held {
+                    body: PLAYER,
+                    hand: stays
+                })
+            );
+            assert_eq!(grip_of(&db, 5), 1);
+            assert_eq!(at(&db, 6), Some(Place::Held { body: PLAYER, hand }));
+        }
+        // with no one-handed grip it is given up
+        let db = arena();
+        remove_one_handed_spear(&db);
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        assert_eq!(at(&db, 5), Some(Place::Rack(3)));
+        assert_eq!(player_holds(&db), vec![((PLAYER, LEFT), 6)]);
+    }
+
+    #[test]
+    fn a_named_take_beside_a_two_handed_sword_leaves_it_one_handed() {
+        let db = arena();
+        grip_ok(&db, 2);
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 3), ((PLAYER, RIGHT), 1)]
+        );
+        assert_eq!(grip_of(&db, 1), 1);
+        let db = arena();
+        grip_ok(&db, 2);
+        swap_ok(&db, Take::Rack(1), Some(RIGHT));
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 1), ((PLAYER, RIGHT), 3)]
+        );
+        assert_eq!(at(&db, 1), Some(left_held(PLAYER)));
+    }
+
+    #[test]
+    fn a_spear_taken_beside_a_full_hand_is_held_one_handed() {
+        for hand in [None, Some(LEFT)] {
+            let db = arena();
+            swap_ok(&db, Take::Rack(3), hand);
+            assert_eq!(at(&db, 5), Some(left_held(PLAYER)), "{hand:?}");
+            assert_eq!(grip_of(&db, 5), 1);
+            assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        }
+        // with no one-handed grip: refused, nothing written
+        let db = arena();
+        remove_one_handed_spear(&db);
+        for hand in [None, Some(LEFT)] {
+            refused_in(
+                &db,
+                PLAYER,
+                Take::Rack(3),
+                hand,
+                T0,
+                "the other hand is not free",
+            );
+        }
+    }
+
+    #[test]
+    fn the_gloves_give_up_both_hands() {
+        for hand in [None, Some(LEFT), Some(RIGHT)] {
+            let db = arena();
+            swap_ok(&db, Take::Rack(1), Some(LEFT));
+            swap_ok(&db, Take::Rack(5), hand);
+            assert_eq!(at(&db, 7), Some(Place::Worn { body: PLAYER }));
+            assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+            assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+            assert_eq!(
+                player_holds(&db),
+                vec![((PLAYER, LEFT), 7), ((PLAYER, RIGHT), 7)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_gloved_hand_takes_nothing_else_without_giving_up_the_gloves() {
+        for hand in [None, Some(LEFT), Some(RIGHT)] {
+            let db = arena();
+            swap_ok(&db, Take::Rack(5), None);
+            swap_ok(&db, Take::Rack(4), hand);
+            assert_eq!(at(&db, 7), Some(Place::Rack(5)), "{hand:?}");
+            let h = hand.unwrap_or(RIGHT);
+            assert_eq!(player_holds(&db), vec![((PLAYER, h), 6)]);
+        }
+    }
+
+    #[test]
+    fn a_hand_that_cannot_grasp_takes_nothing() {
+        let db = arena();
+        signal(&db, RIGHT_HAND, false);
+        for place in [1, 3, 5] {
+            let name = ["", "mace", "", "spear", "", "gloves"][place as usize];
+            refused_in(
+                &db,
+                PLAYER,
+                Take::Rack(place),
+                Some(RIGHT),
+                T0,
+                &format!("hand 1 cannot grasp the {name}"),
+            );
+        }
+        signal(&db, RIGHT_HAND, true);
+        signal(&db, LEFT_HAND, false);
+        refused_in(
+            &db,
+            PLAYER,
+            Take::Rack(1),
+            Some(LEFT),
+            T0,
+            "hand 0 cannot grasp the mace",
+        );
+        // the able hand still takes
+        swap_ok(&db, Take::Rack(1), Some(RIGHT));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 3)]);
+    }
+
+    #[test]
+    fn put_down_at_the_rack_goes_home() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        put_ok(&db, LEFT, PutTo::Home);
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 1)]);
+        put_ok(&db, RIGHT, PutTo::Home);
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        assert!(player_holds(&db).is_empty());
+        assert!(loose(&db).is_empty());
+        // the gloves from either hand: both
+        for hand in [LEFT, RIGHT] {
+            swap_ok(&db, Take::Rack(5), None);
+            put_ok(&db, hand, PutTo::Home);
+            assert_eq!(at(&db, 7), Some(Place::Rack(5)));
+            assert!(player_holds(&db).is_empty());
+        }
+        // a weapon in two hands, whole, from either hand
+        for hand in [LEFT, RIGHT] {
+            swap_ok(&db, Take::Rack(3), None);
+            assert_eq!(grip_of(&db, 5), 2);
+            put_ok(&db, hand, PutTo::Home);
+            assert_eq!(at(&db, 5), Some(Place::Rack(3)));
+            assert!(player_holds(&db).is_empty());
+        }
+    }
+
+    #[test]
+    fn put_down_away_goes_to_the_feet() {
+        let db = arena();
+        put(&db, PLAYER, RIGHT, PutTo::Feet, T0 + 9).unwrap();
+        each_item_in_one_place(&db);
+        let now = places(&db);
+        assert_eq!(now.pieces.len(), 1);
+        let (feet, row) = &now.pieces[0];
+        assert_eq!(
+            row,
+            &PieceRow {
+                kind: Kind::Item,
+                origin: PLAYER,
+                born_ms: T0 + 9,
+                item: "broadsword".into(),
+                frozen: vec![],
+                vel: [0; 6],
+                at: STILL,
+                rested: false,
+            }
+        );
+        assert_eq!(at(&db, 1), Some(Place::Floor(*feet)));
+        assert!(player_holds(&db).is_empty());
+        // and taken back from there
+        swap_ok(&db, Take::Floor(*feet), None);
+        assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        // the gloves at the feet: both hands
+        swap_ok(&db, Take::Rack(5), None);
+        put_ok(&db, LEFT, PutTo::Feet);
+        assert!(player_holds(&db).is_empty());
+        assert!(matches!(at(&db, 7), Some(Place::Floor(_))));
+    }
+
+    #[test]
+    fn put_down_home_falls_to_the_feet_when_the_place_is_taken() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        // the dagger made to live on the mace's place 1
+        db.write(|tx| {
+            let row = tx.items.get(&6)?.unwrap();
+            tx.items.upsert(
+                6,
+                ItemRow {
+                    at: Place::Rack(1),
+                    home: 1,
+                    ..row
+                },
+            )
+        })
+        .unwrap();
+        each_item_in_one_place(&db);
+        put_ok(&db, LEFT, PutTo::Home);
+        assert!(matches!(at(&db, 3), Some(Place::Floor(_))));
+        // with no home at all (the clone's sword): the feet
+        let db = arena();
+        let lying = drop_clone_sword(&db);
+        swap_ok(&db, Take::Floor(lying), Some(LEFT));
+        put_ok(&db, LEFT, PutTo::Home);
+        assert!(matches!(at(&db, 2), Some(Place::Floor(_))));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 1)]);
+    }
+
+    #[test]
+    fn put_down_of_an_empty_hand_is_refused() {
+        let db = arena();
+        put_refused(&db, PLAYER, LEFT, T0, "hand 0 holds nothing");
+        put_refused(&db, CLONE, LEFT, T0, "hand 0 holds nothing");
+        sword_home(&db);
+        put_refused(&db, PLAYER, RIGHT, T0, "hand 1 holds nothing");
+        // and the other refusals, in swap's words
+        let db = arena();
+        put_refused(
+            &db,
+            3,
+            RIGHT,
+            T0,
+            "only the player or the clone puts down, not body 3",
+        );
+        put_refused(&db, PLAYER, 2, T0, "there is no hand 2");
+        db.write(|tx| {
+            tx.strikes
+                .push(Strike {
+                    attacker: PLAYER,
+                    targets: vec![CLONE],
+                    weapon: "broadsword".into(),
+                    attack: "heavy".into(),
+                    variant: "sweep".into(),
+                    speed_mm_s: 0,
+                    charge_pm: 0,
+                    momentum: 500,
+                    removed: 0,
+                    crushed: 0,
+                    stopped_pm: -1,
+                    at_ms: T0,
+                })
+                .map(|_| ())
+        })
+        .unwrap();
+        put_refused(
+            &db,
+            PLAYER,
+            RIGHT,
+            T0,
+            "body 1 is still recovering for 480 ms",
+        );
+        put(&db, PLAYER, RIGHT, PutTo::Home, T0 + 480).unwrap();
+        for (pm, why) in [
+            (None, "body 1 is dead"),
+            (Some(600), "body 1 is unconscious"),
+        ] {
+            let db = arena();
+            hurt_brain(&db, pm);
+            put_refused(&db, PLAYER, RIGHT, T0, why);
+        }
+    }
+
+    #[test]
+    fn q_acts_on_the_right_hands_weapon_else_the_left() {
+        // the right's sword has two grips: it, refused beside the dagger
+        let db = arena();
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        grip_refused(&db, 2, T0, "the other hand is not free");
+        // the right's dagger has one: the left's spear, refused beside it
+        // (before 3D-1 this was the dagger's "no two-handed grip")
+        let db = arena();
+        swap_ok(&db, Take::Rack(3), Some(LEFT));
+        assert_eq!(at(&db, 5), Some(left_held(PLAYER)));
+        swap_ok(&db, Take::Rack(4), Some(RIGHT));
+        grip_refused(&db, 2, T0, "the other hand is not free");
+        // the right hand freed: the left's spear goes to two hands
+        put_ok(&db, RIGHT, PutTo::Home);
+        grip_ok(&db, 2);
+        assert_eq!(grip_of(&db, 5), 2);
+        // a lone dagger in the right: its own refusal, as before
+        let db = arena();
+        swap_ok(&db, Take::Rack(4), Some(RIGHT));
+        grip_refused(&db, 2, T0, "the dagger has no two-handed grip");
+    }
+
+    /// One step of a sequence: a take from the rack, a take of the newest
+    /// loose item body, a put-down, or a grip.
+    #[derive(Clone, Copy, Debug)]
+    enum Op {
+        Rack(u8, Option<u8>),
+        Floor(Option<u8>),
+        Put(u8, PutTo),
+        Grip(u8),
+    }
+
+    #[test]
+    fn every_take_and_put_leaves_each_item_in_one_place() {
+        use Op::*;
+        const L: Option<u8> = Some(LEFT);
+        const R: Option<u8> = Some(RIGHT);
+        const H: PutTo = PutTo::Home;
+        const F: PutTo = PutTo::Feet;
+        // sword 0, mace 1, spear 3, dagger 4, gloves 5
+        let table: [&[Op]; 20] = [
+            &[Rack(4, None), Rack(1, None), Rack(3, None), Rack(5, None)],
+            &[Rack(4, L), Rack(3, R), Put(1, F), Floor(L), Put(0, H)],
+            &[Rack(3, None), Rack(4, L), Rack(1, R), Rack(0, None)],
+            &[Grip(2), Rack(4, L), Rack(3, R), Grip(2), Put(0, H), Grip(2)],
+            &[Rack(5, R), Rack(4, L), Rack(1, None), Rack(5, L), Put(1, F)],
+            &[Put(1, F), Rack(4, None), Floor(None), Rack(3, None)],
+            &[
+                Put(1, F),
+                Rack(1, L),
+                Floor(R),
+                Put(0, F),
+                Floor(L),
+                Rack(5, None),
+            ],
+            &[Rack(3, R), Rack(5, None), Put(0, F), Floor(L), Rack(3, L)],
+            &[Rack(4, None), Put(1, H), Put(0, H), Put(0, H), Rack(0, L)],
+            &[Rack(1, L), Rack(4, L), Rack(3, L), Rack(5, R), Rack(0, R)],
+            &[
+                Rack(3, None),
+                Grip(1),
+                Rack(4, L),
+                Grip(2),
+                Put(1, F),
+                Grip(2),
+            ],
+            &[Put(1, F), Put(1, F), Floor(None), Floor(None), Floor(L)],
+            &[
+                Rack(5, None),
+                Put(0, F),
+                Rack(5, None),
+                Floor(None),
+                Rack(3, R),
+            ],
+            &[
+                Rack(1, None),
+                Rack(4, None),
+                Rack(3, None),
+                Rack(0, None),
+                Rack(5, L),
+            ],
+            &[
+                Grip(2),
+                Rack(3, L),
+                Rack(4, R),
+                Put(0, H),
+                Put(1, H),
+                Rack(0, L),
+            ],
+            &[
+                Rack(3, R),
+                Rack(3, R),
+                Rack(4, R),
+                Rack(3, L),
+                Put(0, F),
+                Floor(R),
+            ],
+            &[
+                Rack(4, L),
+                Put(1, F),
+                Rack(3, None),
+                Rack(5, R),
+                Floor(None),
+            ],
+            &[
+                Rack(1, L),
+                Put(0, F),
+                Floor(R),
+                Floor(R),
+                Put(1, H),
+                Floor(None),
+            ],
+            &[
+                Rack(5, L),
+                Rack(1, R),
+                Rack(4, L),
+                Rack(3, None),
+                Put(0, H),
+                Put(1, F),
+            ],
+            &[
+                Grip(2),
+                Rack(5, R),
+                Put(1, H),
+                Rack(3, R),
+                Rack(1, L),
+                Rack(0, R),
+            ],
+        ];
+        let (mut ok, mut no) = (0, 0);
+        for (n, ops) in table.iter().enumerate() {
+            let db = arena();
+            let count = places(&db).items.len();
+            for (i, op) in ops.iter().enumerate() {
+                let before = places(&db);
+                let got = match *op {
+                    Rack(p, h) => swap(&db, PLAYER, Take::Rack(p), h, T0),
+                    Floor(h) => match loose(&db).last() {
+                        Some(&id) => swap(&db, PLAYER, Take::Floor(id), h, T0),
+                        None => Err("nothing lies".into()),
+                    },
+                    Put(h, to) => put(&db, PLAYER, h, to, T0),
+                    Grip(g) => grip(&db, PLAYER, g, T0),
+                };
+                match got {
+                    Ok(()) => ok += 1,
+                    Err(_) => {
+                        no += 1;
+                        assert_eq!(places(&db), before, "sequence {n} step {i} {op:?}");
+                    }
+                }
+                each_item_in_one_place(&db);
+                assert_eq!(places(&db).items.len(), count, "sequence {n} step {i}");
+            }
+        }
+        // the table goes through more than refusals
+        assert!(ok > 80 && no > 5, "{ok} ok, {no} refused");
     }
 }

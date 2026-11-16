@@ -634,8 +634,8 @@ fn swaps_send_holds_rack_and_pieces() {
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);
-    // the mace: the sword goes to its own place, 0
-    a.send("swap rack 1");
+    // the mace in the right hand: the sword goes to its own place, 0
+    a.send("swap rack 1 1");
     gets(
         &mut a,
         &[
@@ -644,7 +644,7 @@ fn swaps_send_holds_rack_and_pieces() {
         ],
     );
     // the spear: both hands
-    a.send("swap rack 3");
+    a.send("swap rack 3 1");
     gets(
         &mut a,
         &[
@@ -653,7 +653,7 @@ fn swaps_send_holds_rack_and_pieces() {
         ],
     );
     // the gloves: worn on both hands
-    a.send("swap rack 5");
+    a.send("swap rack 5 1");
     gets(
         &mut a,
         &[
@@ -688,31 +688,36 @@ fn swaps_send_holds_rack_and_pieces() {
             "pieces\n1000 2 2 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
-    // picked up from the floor: its body goes, the gloves go home
-    a.send("swap floor 1000");
+    // picked up from the floor: its body goes, the gloves given up are put
+    // at the feet as a new item body (stage 3D-1, call 7; they went home
+    // before), so the rack does not change
+    a.send("swap floor 1000 1");
     gets(
         &mut a,
         &[
             "holds\n1 1 2 broadsword\n",
-            "pieces\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n",
+            "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
     // from another browser: the homeless sword is put on the floor as a
     // new item body at the identity transform, not yet at rest
     let mut b = Client::connect(addr);
     initial(&mut b);
-    b.send("swap rack 1");
+    b.send("swap rack 1 1");
     let want = [
         "holds\n1 1 3 mace\n",
-        "pieces\n1001 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
-        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n",
+        "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n\
+         1002 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
+        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n",
     ];
     gets(&mut a, &want);
     gets(&mut b, &want);
     // the browser puts it at the player's feet and reports its rest
-    b.send("rest 1001 300 0 -200 0 0 0 10000");
-    let rested = ["pieces\n1001 2 1 T broadsword 1 300 0 -200 0 0 0 10000 0 0 0 0 0 0 0\n"];
+    b.send("rest 1002 300 0 -200 0 0 0 10000");
+    let rested = [
+        "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n\
+                   1002 2 1 T broadsword 1 300 0 -200 0 0 0 10000 0 0 0 0 0 0 0\n",
+    ];
     gets(&mut a, &rested);
     gets(&mut b, &rested);
     // a reset puts every weapon back where it started
@@ -814,6 +819,67 @@ fn swap_refusals_are_labelled() {
     assert_eq!((fresh.holds.as_str(), fresh.rack.as_str()), (SWORDS, RACK));
 }
 
+/// Stage 3D-1: `swap rack 4 0` takes the dagger into the left hand beside
+/// the sword in the right, and the `holds` frame shows both; `put 0 home`
+/// sends the dagger back to its place and the frame shows the sword alone.
+#[test]
+fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("swap rack 4 0");
+    gets(
+        &mut a,
+        &[
+            "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n",
+            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n",
+        ],
+    );
+    a.send("put 0 home");
+    gets(&mut a, &[SWORDS, RACK]);
+    // at the feet: a new item body, not yet at rest
+    a.send("put 1 feet");
+    gets(
+        &mut a,
+        &[
+            "holds\n2 1 2 broadsword\n",
+            "pieces\n1000 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
+        ],
+    );
+}
+
+/// A refused put-down gets `error\nput: <why>` and writes nothing; it
+/// counts with the swaps (four a second).
+#[test]
+fn a_refused_put_is_labelled() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    for (line, why) in [
+        ("put 0 home", "hand 0 holds nothing"),
+        ("put", "a put line is `put [<body>] <0|1> <home|feet>`"),
+        (
+            "put 0 rack",
+            "a put line is `put [<body>] <0|1> <home|feet>`",
+        ),
+        ("put 3 0 home", "only body 1 or 2 puts down, not 3"),
+        ("put 2 0 feet", "hand 0 holds nothing"),
+        ("put 0 feet", "hand 0 holds nothing"),
+        ("swap rack 0", "rack place 0 is empty"),
+        // the fifth that counts in this second, a swap or a put
+        ("put 1 home", "slow down"),
+    ] {
+        a.send(line);
+        let label = line.split_whitespace().next().unwrap();
+        assert_eq!(a.text(), format!("error\n{label}: {why}"), "{line}");
+    }
+    assert!(a.quiet());
+    let fresh = initial(&mut Client::connect(addr));
+    assert_eq!((fresh.holds.as_str(), fresh.rack.as_str()), (SWORDS, RACK));
+}
+
 /// A `grip` line changes the held weapon's `holds` rows, sent to every
 /// viewer; the grip it already has sends nothing; a refusal arrives as
 /// `error\ngrip: <why>`.
@@ -832,7 +898,7 @@ fn a_grip_change_sends_holds() {
     assert!(a.quiet());
     a.send("grip 1");
     gets(&mut a, &[SWORDS]);
-    a.send("swap rack 4");
+    a.send("swap rack 4 1");
     next_texts(&mut a, 2);
     for (line, why) in [
         ("grip 2", "the dagger has no two-handed grip"),
@@ -2540,7 +2606,7 @@ fn a_spear_through_a_lung_lowers_the_share() {
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);
-    a.send("swap rack 3");
+    a.send("swap rack 3 1");
     while !a.quiet() {
         a.frame();
     }

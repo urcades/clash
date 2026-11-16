@@ -547,12 +547,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
-        // a strike's, a rest's, a paint's, a stance's, a swap's, a grip's,
-        // an eye's or a guard's refusal is labelled, so the client can tell
-        // it apart as the answer to what it sent
+        // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
+        // grip's, an eye's or a guard's refusal is labelled, so the client
+        // can tell it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
             Some(
-                word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "grip" | "eye" | "guard"),
+                word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "put" | "grip" | "eye"
+                | "guard"),
             ) => Some(word),
             _ => None,
         };
@@ -595,9 +596,17 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 }
             }
             // the player or the clone swaps; the rate is the connection's
-            Ok(ClientMsg::Swap(body, take)) => {
+            Ok(ClientMsg::Swap(body, take, hand)) => {
                 if swap_rate.allow(Instant::now()) {
-                    rack::swap(&db, body, take, now_ms())
+                    rack::swap(&db, body, take, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // a put-down counts with the swaps
+            Ok(ClientMsg::Put(body, hand, to)) => {
+                if swap_rate.allow(Instant::now()) {
+                    rack::put(&db, body, hand, to, now_ms())
                 } else {
                     Err("slow down".into())
                 }

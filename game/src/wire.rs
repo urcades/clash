@@ -5,7 +5,7 @@ use crate::bodies::{CLONE, PLAYER};
 use crate::clash::{Clash, WeaponState};
 use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
-use crate::rack::Take;
+use crate::rack::{PutTo, Take};
 use crate::schema::{
     BodyId, Break, Cause, Death, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
 };
@@ -625,8 +625,12 @@ pub enum ClientMsg {
     /// Where a body stands, not yet checked.
     Stance(BodyId, Stance),
     /// A body (the player or the clone) takes what is at a rack place or on
-    /// the floor, not yet checked.
-    Swap(BodyId, Take),
+    /// the floor, into the hand named (0 left, 1 right) or, with none, as
+    /// `rack::swap` chooses; not yet checked.
+    Swap(BodyId, Take, Option<u8>),
+    /// A body puts down what its hand (0 left, 1 right) holds, at its home
+    /// or at the feet (stage 3D-1), not yet checked.
+    Put(BodyId, u8, PutTo),
     /// The player holds its weapon in this many hands (1 or 2), not yet
     /// checked.
     Grip(u8),
@@ -657,11 +661,12 @@ fn parse_guard(words: &[&str]) -> Result<ClientMsg, String> {
     }
 }
 
-/// `swap [<body>] rack <place>` or `swap [<body>] floor <item body id>`:
-/// three words for the player, four with the body named first (a `BodyId`,
-/// `1` or `2`; whether it may swap is `rack::swap`'s to say). The place is
-/// a `u8`, the id a `BodyId`. Whether there is anything to take is
-/// `rack::swap`'s to say.
+/// `swap [<body>] rack <place> [<hand>]` or `swap [<body>] floor <item
+/// body id> [<hand>]`: three words for the player, four with the body named
+/// first (a `BodyId`, `1` or `2`; whether it may swap is `rack::swap`'s to
+/// say) or with a hand named last (`0` the left, `1` the right; stage
+/// 3D-1), five with both. The place is a `u8`, the id a `BodyId`. Whether
+/// there is anything to take is `rack::swap`'s to say.
 fn parse_swap(words: &[&str]) -> Result<ClientMsg, String> {
     const USAGE: &str = "a swap line is `swap rack <place>` or `swap floor <item body id>`";
     let (body, rest) = match words {
@@ -675,17 +680,55 @@ fn parse_swap(words: &[&str]) -> Result<ClientMsg, String> {
         ["swap", rest @ ..] => (PLAYER, rest),
         _ => return Err(USAGE.into()),
     };
-    match rest {
+    let (rest, hand) = match rest {
+        [what, at, hand] => (vec![*what, *at], Some(parse_hand(hand)?)),
+        _ => (rest.to_vec(), None),
+    };
+    match rest.as_slice() {
         ["rack", place] => place
             .parse()
-            .map(|p| ClientMsg::Swap(body, Take::Rack(p)))
+            .map(|p| ClientMsg::Swap(body, Take::Rack(p), hand))
             .map_err(|_| format!("place {:?} is not a rack place", clip(place))),
         ["floor", id] => id
             .parse()
-            .map(|id| ClientMsg::Swap(body, Take::Floor(id)))
+            .map(|id| ClientMsg::Swap(body, Take::Floor(id), hand))
             .map_err(|_| format!("body {:?} is not an id", clip(id))),
         _ => Err(USAGE.into()),
     }
+}
+
+/// A hand on a swap or put line: exactly `0` (the left) or `1` (the right).
+fn parse_hand(word: &str) -> Result<u8, String> {
+    match word {
+        "0" => Ok(0),
+        "1" => Ok(1),
+        _ => Err(format!("hand {:?} is not 0 or 1", clip(word))),
+    }
+}
+
+/// `put [<body>] <0|1> <home|feet>` (stage 3D-1): three words for the
+/// player, four with the body named first (`1` or `2`; whether it may put
+/// down is `rack::put`'s to say). The hand is `0` (left) or `1` (right).
+fn parse_put(words: &[&str]) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a put line is `put [<body>] <0|1> <home|feet>`";
+    let (body, hand, to) = match words {
+        ["put", hand, to] => (PLAYER, hand, to),
+        ["put", body, hand, to] => {
+            let body: BodyId = body.parse().map_err(|_| USAGE.to_string())?;
+            if body != PLAYER && body != CLONE {
+                return Err(format!("only body 1 or 2 puts down, not {body}"));
+            }
+            (body, hand, to)
+        }
+        _ => return Err(USAGE.into()),
+    };
+    let hand = parse_hand(hand)?;
+    let to = match *to {
+        "home" => PutTo::Home,
+        "feet" => PutTo::Feet,
+        _ => return Err(USAGE.into()),
+    };
+    Ok(ClientMsg::Put(body, hand, to))
 }
 
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
@@ -748,15 +791,16 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
 }
 
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
-    // no other request has more than three words: a fourth makes any
-    // unknown
-    let words: Vec<&str> = line.split_whitespace().take(4).collect();
+    // no other request has more than five words (a swap naming a body and
+    // a hand): a sixth makes any unknown
+    let words: Vec<&str> = line.split_whitespace().take(6).collect();
     match words.as_slice() {
         ["strike", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Strike(Box::new(r), w)),
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
         ["swap", ..] => parse_swap(&words),
+        ["put", ..] => parse_put(&words),
         ["guard", ..] => parse_guard(&words),
         ["grip", "1"] => Ok(ClientMsg::Grip(1)),
         ["grip", "2"] => Ok(ClientMsg::Grip(2)),
@@ -1603,16 +1647,16 @@ mod tests {
     fn parses_a_swap_line() {
         assert_eq!(
             parse("swap rack 3"),
-            Ok(ClientMsg::Swap(PLAYER, Take::Rack(3)))
+            Ok(ClientMsg::Swap(PLAYER, Take::Rack(3), None))
         );
         assert_eq!(
             parse(" swap\tfloor  1004 "),
-            Ok(ClientMsg::Swap(PLAYER, Take::Floor(1004)))
+            Ok(ClientMsg::Swap(PLAYER, Take::Floor(1004), None))
         );
         // out of the rack's range but a place number: refused later
         assert_eq!(
             parse("swap rack 6"),
-            Ok(ClientMsg::Swap(PLAYER, Take::Rack(6)))
+            Ok(ClientMsg::Swap(PLAYER, Take::Rack(6), None))
         );
         for bad in [
             "swap",
@@ -1639,15 +1683,15 @@ mod tests {
     fn parses_a_swap_line_for_a_body() {
         assert_eq!(
             parse("swap 2 floor 205"),
-            Ok(ClientMsg::Swap(CLONE, Take::Floor(205)))
+            Ok(ClientMsg::Swap(CLONE, Take::Floor(205), None))
         );
         assert_eq!(
             parse("swap 1 rack 3"),
-            Ok(ClientMsg::Swap(PLAYER, Take::Rack(3)))
+            Ok(ClientMsg::Swap(PLAYER, Take::Rack(3), None))
         );
         assert_eq!(
             parse("swap rack 3"),
-            Ok(ClientMsg::Swap(PLAYER, Take::Rack(3)))
+            Ok(ClientMsg::Swap(PLAYER, Take::Rack(3), None))
         );
         for bad in [
             "swap 3 rack 1",
@@ -1659,6 +1703,105 @@ mod tests {
             let err = parse(bad).expect_err(bad);
             assert!(err.len() < 200, "{bad}: {err}");
         }
+    }
+
+    /// Stage 3D-1: a hand named last, `0` (left) or `1` (right); with the
+    /// body named too the line is five words. A sixth word is refused.
+    #[test]
+    fn parses_a_swap_with_a_hand() {
+        assert_eq!(
+            parse("swap rack 4 0"),
+            Ok(ClientMsg::Swap(PLAYER, Take::Rack(4), Some(0)))
+        );
+        assert_eq!(
+            parse("swap floor 1004 1"),
+            Ok(ClientMsg::Swap(PLAYER, Take::Floor(1004), Some(1)))
+        );
+        assert_eq!(
+            parse(" swap 2\track 4  0 "),
+            Ok(ClientMsg::Swap(CLONE, Take::Rack(4), Some(0)))
+        );
+        assert_eq!(
+            parse("swap 1 floor 205 1"),
+            Ok(ClientMsg::Swap(PLAYER, Take::Floor(205), Some(1)))
+        );
+        for bad in [
+            "swap rack 1 2",
+            "swap rack 1 -1",
+            "swap rack 1 01",
+            "swap rack 1 x",
+            "swap 2 rack 4 0 1",
+            "swap 2 rack 4 0 x",
+            "swap rack 4 0 1",
+            "swap 3 rack 4 0",
+            "swap 2 floor 205 2",
+        ] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+        let long = format!("swap rack 1 {}", "1".repeat(100_000));
+        assert!(parse(&long).unwrap_err().len() < 200);
+    }
+
+    /// Every swap line of before 3D-1 parses as it did, with no hand.
+    #[test]
+    fn a_swap_without_a_hand_parses_as_before() {
+        for (line, body, take) in [
+            ("swap rack 0", PLAYER, Take::Rack(0)),
+            ("swap rack 5", PLAYER, Take::Rack(5)),
+            ("swap floor 1000", PLAYER, Take::Floor(1000)),
+            ("swap 1 rack 3", PLAYER, Take::Rack(3)),
+            ("swap 2 rack 3", CLONE, Take::Rack(3)),
+            ("swap 2 floor 1000", CLONE, Take::Floor(1000)),
+        ] {
+            assert_eq!(parse(line), Ok(ClientMsg::Swap(body, take, None)), "{line}");
+        }
+    }
+
+    /// `put [<body>] <0|1> <home|feet>`: three words for the player, four
+    /// with the body.
+    #[test]
+    fn parses_a_put() {
+        assert_eq!(
+            parse("put 0 home"),
+            Ok(ClientMsg::Put(PLAYER, 0, PutTo::Home))
+        );
+        assert_eq!(
+            parse(" put\t1  feet "),
+            Ok(ClientMsg::Put(PLAYER, 1, PutTo::Feet))
+        );
+        assert_eq!(
+            parse("put 2 1 home"),
+            Ok(ClientMsg::Put(CLONE, 1, PutTo::Home))
+        );
+        assert_eq!(
+            parse("put 1 0 feet"),
+            Ok(ClientMsg::Put(PLAYER, 0, PutTo::Feet))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_put_lines() {
+        for bad in [
+            "put",
+            "put 0",
+            "put home",
+            "put 2 home",
+            "put 0 rack",
+            "put 0 Home",
+            "put 01 home",
+            "put -1 feet",
+            "put 3 0 home",
+            "put x 0 home",
+            "put 2 2 home",
+            "put 1 0 feet x",
+            "put 0 home feet",
+        ] {
+            let err = parse(bad).expect_err(bad);
+            assert!(err.len() < 200, "{bad}: {err}");
+        }
+        let long = format!("put 0 {}", "h".repeat(100_000));
+        assert!(parse(&long).unwrap_err().len() < 200);
     }
 
     /// `grip 1` and `grip 2`: exactly two words. Whether the held weapon

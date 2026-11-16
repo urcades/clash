@@ -14490,7 +14490,7 @@ mod apply_tests {
                 0..=8 => {
                     let take = crate::rack::Take::Rack(next(7) as u8);
                     let before = places(&db);
-                    match crate::rack::swap(&db, PLAYER, take, now) {
+                    match crate::rack::swap(&db, PLAYER, take, Some(bodies::RIGHT), now) {
                         Ok(()) => swaps += 1,
                         Err(_) => assert_eq!(places(&db), before, "step {step}"),
                     }
@@ -14505,7 +14505,13 @@ mod apply_tests {
                     }
                     let id = ids[next(ids.len() as u64) as usize];
                     let before = places(&db);
-                    match crate::rack::swap(&db, PLAYER, crate::rack::Take::Floor(id), now) {
+                    match crate::rack::swap(
+                        &db,
+                        PLAYER,
+                        crate::rack::Take::Floor(id),
+                        Some(bodies::RIGHT),
+                        now,
+                    ) {
                         Ok(()) => pickups += 1,
                         Err(_) => assert_eq!(places(&db), before, "step {step}"),
                     }
