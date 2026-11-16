@@ -1301,3 +1301,108 @@ test("a_plate_outline_is_symmetric_about_its_middle", () => {
     for (const [a, l] of row.plate.outline) assert.ok(pts.has(`${-a},${l}`), `${id}: (${a}, ${l}) has no mirror (${-a}, ${l})`);
   }
 });
+
+// -- the shield's own attacks (stage 3D-3, Task 9) ------------------------------
+
+// A shield's swing of `kind` in `hand`, as a press makes it (Attack.variant
+// for the style, whatever the movement, then wield).
+function shieldSwing(row, kind, hand, t0 = 1000) {
+  const id = row === TOOL_ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield";
+  const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(row), kind);
+  return Attack.wield(Attack.start(TOOL_ARMS.attacks[`${id}/${kind}`], kind, v, t0, { pitch: 0 }), row, { hand, paired: true });
+}
+// The plate at `t`, standing at `root`: its middle, its normal (the side
+// away from the hand), its tip end, the posed angles.
+function shieldAt(row, s, t, hand, m = standing, base = null) {
+  const a = Attack.apply(rig, base ? copy(base) : Motion.angles(rig, m), s, t);
+  const bones = Rig.matrices(rig, root, a), P = Attack.plate(rig, bones, row, hand), c = centreOf(P.corners);
+  const h = boneAt(bones, `${hand}-hand`);
+  let n = polyNormal(P.corners);
+  if (dot3(sub(c, h), n) < 0) n = n.map((x) => -x);
+  return { c, n, tip: Attack.blade(rig, bones, row, hand).tip, a };
+}
+const activeOf = (s, n = 24) => Array.from({ length: n }, (_, i) => Attack.activeEnd(s) - s.active + (i / (n - 1)) * s.active);
+const shAngle = (a, b) => (Math.acos(Math.max(-1, Math.min(1, dot3(unit3(a), unit3(b))))) * TO_DEG);
+
+test("a_shields_click_is_a_shove_and_its_heavy_the_rim", () => {
+  for (const [, row] of SHIELDS) for (const fwd of [-1, 0, 1]) for (const side of [-1, 0, 1]) for (const ground of [true, false]) for (const boost of [true, 0, null, 400]) {
+    const move = { fwd, side, ground, boost };
+    assert.equal(Attack.variant(move, Attack.style(row), "light"), "shove");
+    assert.equal(Attack.variant(move, Attack.style(row), "heavy"), "rim");
+  }
+  for (const [id, row] of SHIELDS) for (const hand of ["left", "right"]) {
+    const s = shieldSwing(row, "light", hand);
+    assert.equal(s.style, "shield", id);
+    assert.equal(s.carry, "shield", id);
+    assert.equal(s.hand, hand, id);
+  }
+});
+
+test("a_shove_drives_the_face_forward", () => {
+  for (const [id, row] of SHIELDS) for (const hand of ["right", "left"]) {
+    const s = shieldSwing(row, "light", hand), at = activeOf(s).map((t) => shieldAt(row, s, t, hand)), key = `${id} ${hand}`;
+    const travel = sub(at[at.length - 1].c, at[0].c), d = Math.hypot(...travel);
+    assert.ok(d >= 0.25 && d <= 0.35, `${key}: the plate's middle travels ${d.toFixed(3)} m`);
+    assert.ok(shAngle(travel, FWD) <= 20, `${key}: ${shAngle(travel, FWD).toFixed(1)}° off forward`);
+    for (const o of at) assert.ok(shAngle(o.n, travel) <= 25, `${key}: the face ${shAngle(o.n, travel).toFixed(1)}° off its travel`);
+  }
+});
+
+test("a_rim_blow_leads_with_the_plates_end", () => {
+  for (const [id, row] of SHIELDS) for (const hand of ["right", "left"]) {
+    const s = shieldSwing(row, "heavy", hand), at = activeOf(s).map((t) => shieldAt(row, s, t, hand)), key = `${id} ${hand}`;
+    assert.deepEqual([s.style, s.variant], ["shield", "rim"], key);
+    const travel = sub(at[at.length - 1].tip, at[0].tip), d = Math.hypot(...travel);
+    assert.ok(d >= 0.4, `${key}: the tip end travels ${d.toFixed(3)} m`);
+    // forward and down
+    assert.ok(dot3(travel, FWD) > 0.1 && travel[1] < -0.1, `${key}: forward and down`);
+    // edge-on: the travel within 30° of the plate's own plane
+    for (const o of at) assert.ok(90 - shAngle(o.n, travel) <= 30 && shAngle(o.n, travel) - 90 <= 30, `${key}: ${Math.abs(90 - shAngle(o.n, travel)).toFixed(1)}° out of the plate's plane`);
+  }
+});
+
+test("the_left_hands_shove_is_the_rights_mirrored", () => {
+  // the body at the origin facing −z: the mirror is x → −x
+  const at0 = { pos: [0, 0, 0], yaw: 0 };
+  for (const [id, row] of SHIELDS) for (const kind of KINDS) {
+    const r = shieldSwing(row, kind, "right"), l = shieldSwing(row, kind, "left");
+    assert.deepEqual([l.style, l.variant], ["shield", r.variant], `${id} ${kind}: the shield's own swing, the same in either hand`);
+    for (const t of activeOf(r, 6)) {
+      const pose = (s, hand) => {
+        const a = Attack.apply(rig, Motion.angles(rig, standing), s, t), bones = Rig.matrices(rig, at0, a);
+        return Attack.plate(rig, bones, row, hand).corners;
+      };
+      // every corner of the left's plate is a corner of the right's mirrored
+      const R = pose(r, "right"), L = pose(l, "left");
+      for (const p of L) assert.ok(R.some((q) => Math.hypot(q[0] + p[0], q[1] - p[1], q[2] - p[2]) < 1e-6), `${id} ${kind}: ${p} has no mirror`);
+    }
+  }
+});
+
+test("a_shove_stays_inside_the_joints_limits", () => {
+  for (const [id, row] of SHIELDS) for (const hand of ["right", "left"]) for (const kind of KINDS) for (const m of [standing, walking]) {
+    const s = shieldSwing(row, kind, hand), end = Attack.activeEnd(s) + s.recover;
+    let prev = null;
+    for (let t = s.t0; t <= end + 1; t += 1000 / 60) {
+      const o = shieldAt(row, s, t, hand, m);
+      assert.ok(clampChange(o.a) < 1e-9, `${id} ${hand} ${kind}: ${clampChange(o.a).toFixed(2)}° past a limit at ${t - s.t0} ms`);
+      if (prev && m === standing) assert.ok(dist(o.tip, prev) < 0.08, `${id} ${hand} ${kind}: the tip jumps ${dist(o.tip, prev).toFixed(3)} m in a frame`);
+      prev = o.tip;
+    }
+  }
+});
+
+test("the_weapon_arm_is_still_while_the_shield_shoves", () => {
+  // the sword carried in the other hand: its arm, the waist and the legs
+  // as they were, through the whole swing, light and heavy
+  for (const [id, row] of SHIELDS) for (const [shieldHand, swordHand] of [["left", "right"], ["right", "left"]]) for (const kind of KINDS) {
+    const carried = Attack.carry(rig, Motion.angles(rig, standing), T_SWORD, swordHand, 1, true);
+    const s = shieldSwing(row, kind, shieldHand), end = Attack.activeEnd(s) + s.recover;
+    for (let t = s.t0; t <= end; t += 40) {
+      const a = Attack.apply(rig, copy(carried), s, t);
+      for (const k of [`upper-${swordHand}-arm`, `lower-${swordHand}-arm`, `${swordHand}-hand`, "torso", "left-leg", "right-leg"]) {
+        assert.deepEqual(Array.from(a[k]), Array.from(carried[k]), `${id} ${shieldHand} ${kind} at ${t - s.t0} ms: ${k}`);
+      }
+    }
+  }
+});

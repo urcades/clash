@@ -104,6 +104,11 @@
 //     way; prints the rows to paste into
 //     ARM_KEYS_2H and WAIST_KEYS_2H and writes <variant>-2h-keys.json.
 //
+// The shields (style "shield": attack.js SHIELD_KEYS): `check` also
+// measures each shield's shove and rim blow in either hand (checkShields,
+// SHIELD_LIMITS); their keys were found by a search through the same
+// figures (with the plate kept clear of the bearer's own body).
+//
 // The fists (style "fists": the gloves): `check` also measures every fist
 // variant, light (the left fist) and heavy (the right), aimed at pitch
 // -0.4, 0 and 0.4, uncharged and fully charged, through Attack.apply
@@ -733,6 +738,80 @@ function search2(v, x0, iters) {
   return x;
 }
 // The check of every two-handed variant (see the header): whether all pass.
+// The shields' check (stage 3D-3: attack.js SHIELD_KEYS, style "shield"):
+// each shield, light (the shove) and heavy (the rim blow), in each hand,
+// standing, through Attack.apply and Attack.plate (the figures
+// test/attack.test.mjs asserts): the shove's plate middle travelling
+// SHIELD_LIMITS.shove metres over the active stage within `off`° of forward,
+// its face within `face`° of that travel; the rim's tip end travelling at
+// least `rim` metres, forward and down, within `plane`° of the plate's own
+// plane; over the whole swing at 60 frames a second the tip's step under
+// `jump` metres and every joint at most `past`° past its limits.
+const { ARMS: CLASH_ARMS } = await import("./record-clash-lines.mjs");
+const SHIELD_LIMITS = { shove: [0.25, 0.35], off: 20, face: 25, rim: 0.4, plane: 30, jump: 0.08, past: 0 };
+function shieldFigures(id, kind, hand) {
+  const row = CLASH_ARMS.weapons[id], R = { pos: [0, 0, 0], yaw: 0 }, FWD = [0, 0, -1];
+  const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(row), kind);
+  const s = Attack.wield(Attack.start(CLASH_ARMS.attacks[`${id}/${kind}`], kind, v, 0, { pitch: 0 }), row, { hand, paired: true });
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], len = (a) => Math.hypot(...a);
+  const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(a, b) / len(a) / len(b)))) / DEG;
+  const at = (t) => {
+    const a = {};
+    for (const k in rig.joints) a[k] = Float64Array.from(STAND[k]);
+    a.lift = STAND.lift; a.speed = STAND.speed;
+    Attack.apply(rig, a, s, t);
+    let past = 0;
+    for (const k in rig.joints) rig.joints[k].dofs.forEach((d, i) => { past = Math.max(past, d.lo - a[k][i], a[k][i] - d.hi); });
+    const bones = Rig.matrices(rig, R, a), P = Attack.plate(rig, bones, row, hand), c = [0, 1, 2].map((k) => P.corners.reduce((x, p) => x + p[k], 0) / P.corners.length);
+    const e = sub(P.corners[1], P.corners[0]), f = sub(P.corners[2], P.corners[0]);
+    let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+    const h = 16 * rig.parts.findIndex((p) => p.id === `${hand}-hand`);
+    if (dot(sub(c, [bones[h + 12], bones[h + 13], bones[h + 14]]), n) < 0) n = n.map((x) => -x);
+    return { c, n, tip: Attack.blade(rig, bones, row, hand).tip, past };
+  };
+  const t0 = Attack.activeEnd(s) - s.active, act = Array.from({ length: 24 }, (_, i) => at(t0 + (i / 23) * s.active));
+  const f = { variant: v, past: 0, jump: 0 };
+  let prev = null;
+  for (let t = 0; t <= Attack.activeEnd(s) + s.recover; t += 1000 / 60) {
+    const o = at(t);
+    f.past = Math.max(f.past, o.past);
+    if (prev) f.jump = Math.max(f.jump, len(sub(o.tip, prev)));
+    prev = o.tip;
+  }
+  if (v === "shove") {
+    const T = sub(act[23].c, act[0].c);
+    Object.assign(f, { travel: len(T), off: ang(T, FWD), face: Math.max(...act.map((o) => ang(o.n, T))) });
+  } else {
+    const T = sub(act[23].tip, act[0].tip);
+    Object.assign(f, { travel: len(T), ahead: dot(T, FWD), down: -T[1], plane: Math.max(...act.map((o) => Math.abs(90 - ang(o.n, T)))) });
+  }
+  return f;
+}
+function checkShields() {
+  let ok = true;
+  const L = SHIELD_LIMITS;
+  for (const id of ["round-shield", "kite-shield"]) for (const kind of ["light", "heavy"]) for (const hand of ["right", "left"]) {
+    const f = shieldFigures(id, kind, hand), misses = [];
+    if (f.variant === "shove") {
+      if (f.travel < L.shove[0] || f.travel > L.shove[1]) misses.push(`the middle travels ${f.travel.toFixed(3)} m`);
+      if (f.off > L.off) misses.push(`${f.off.toFixed(1)}° off forward`);
+      if (f.face > L.face) misses.push(`the face ${f.face.toFixed(1)}° off its travel`);
+    } else {
+      if (f.travel < L.rim) misses.push(`the tip end travels ${f.travel.toFixed(3)} m`);
+      if (!(f.ahead > 0.1 && f.down > 0.1)) misses.push("not forward and down");
+      if (f.plane > L.plane) misses.push(`${f.plane.toFixed(1)}° out of the plate's plane`);
+    }
+    if (f.jump >= L.jump) misses.push(`the tip steps ${f.jump.toFixed(3)} m in a frame`);
+    if (f.past > L.past) misses.push(`a joint ${f.past.toFixed(2)}° past its limit`);
+    const text = f.variant === "shove"
+      ? `middle travels ${f.travel.toFixed(3)} m, ${f.off.toFixed(1)}° off forward, face within ${f.face.toFixed(1)}° of its travel`
+      : `tip end travels ${f.travel.toFixed(3)} m (${f.ahead.toFixed(2)} ahead, ${f.down.toFixed(2)} down), within ${f.plane.toFixed(1)}° of the plate's plane`;
+    console.log(`  shield:${id} ${kind} ${f.variant} (${hand}): ${text}, tip step ≤ ${f.jump.toFixed(3)} m/frame, joints ≤ ${f.past.toFixed(2)}° past${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    ok = ok && !misses.length;
+  }
+  return ok;
+}
+
 function checkTwo() {
   let ok = true;
   for (const v of TWO_VARIANTS) for (const kind of ["light", "heavy"]) {
@@ -814,6 +893,7 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
     ok = show(v, figures) && ok;
   }
   ok = checkTwo() && ok;
+  ok = checkShields() && ok;
   console.log(ok ? "all keyed swings pass" : "some keyed swings miss");
   process.exit(ok ? 0 : 1);
 } else if (cmd === "search" && VARIANTS.includes(variant)) {

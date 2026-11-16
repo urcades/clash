@@ -622,11 +622,19 @@ window.Bout = (() => {
   // when that holds a weapon, else the left (Clone.weapon's rule); holding
   // nothing, the bare fist's. `armed` is then "a weapon in either hand".
   // The light swing body `id` makes with its weapon hand (see above).
+  // A shield is not its weapon (stage 3D-3, spec section 9): the right if
+  // that holds an item without a plate, else the left if that does, else
+  // the hand of a shield (it shoves), else the bare fist.
   function weaponSwing(arms, holds, id) {
-    const { Weapons } = window;
-    const hand = Weapons.heldIn(holds, id, "right", arms) ? "right" : Weapons.heldIn(holds, id, "left", arms) ? "left" : null;
+    const { Weapons, Attack } = window;
+    const of = (hand) => Weapons.heldIn(holds, id, hand, arms);
+    const plain = (hand) => { const e = of(hand); return !!e && !Attack.plateOf(arms.weapons && arms.weapons[e.weapon]); };
+    const hand = plain("right") ? "right" : plain("left") ? "left" : of("right") ? "right" : of("left") ? "left" : null;
     return hand ? Weapons.swingFor(arms, holds, id, "light", hand) : Weapons.swingFor(arms, holds, id, "light");
   }
+  // Which of body `id`'s hands hold nothing (`holds`: Net's; null: not
+  // told, both taken as empty).
+  const emptyHands = (holds, id) => ({ left: !(holds && holds.get(`${id}:0`)), right: !(holds && holds.get(`${id}:1`)) });
   // The line asking the server that body `f.id` take up floor item `take`
   // (the mind's; null: none), or null when it asks nothing: none asked, one
   // of its swaps already awaits its reply (`pending`), or a running cut (of
@@ -649,7 +657,10 @@ window.Bout = (() => {
       fighting: !!fighting,
       self: {
         pos: me.pos, yaw: me.yaw, posture: me.posture || 0, alive: st(me.caps) !== "dead", awake: st(me.caps) === "alive",
-        grasp: { left: !!f.grasp.left, right: !!f.grasp.right }, armed: !!held && !held.bare,
+        // (armed: an item without a plate held, stage 3D-3; `empty`: the
+        // hands that hold nothing, where a take may go)
+        grasp: { left: !!f.grasp.left, right: !!f.grasp.right }, armed: !!held && !held.bare && !Attack.plateOf(held.row),
+        empty: emptyHands(me.holds, f.id),
         reach: held ? reach(held.row, Attack.style(held.row, held.grip), rig, held.grip, held.hand) : 0,
         style: held ? Attack.style(held.row, held.grip) : null, hand: held && held.hand === "left" ? "left" : "right",
         radius: me.radius, swinging: !!swing || !!f.order,
@@ -662,7 +673,8 @@ window.Bout = (() => {
         centre: Array.isArray(you.centre) && you.centre.every(Number.isFinite) ? you.centre : null,
         head: Array.isArray(you.head) && you.head.every(Number.isFinite) ? you.head : null,
       },
-      items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" })),
+      // (a shield is not a weapon to take up: stage 3D-3)
+      items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield" })),
     };
   }
 

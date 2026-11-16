@@ -1043,3 +1043,61 @@ test("no_order_is_todays_step", () => {
     assert.deepEqual(c, a);
   }
 });
+
+// --- N: the clone's loadouts (stage 3D-3, Task 9) ---
+
+// What the server does with a loadout line (rack.rs): `swap 2 rack <p> 0`
+// takes place p's item into the left, the left's item going home; `put 2
+// 0 home` puts the left's item home. Each item's home: the spawn's place.
+function served(line, holds, rack) {
+  const HOMES = { 3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 7 };
+  const left = holds.get("2:0"), m = line.match(/^swap 2 rack (\d) 0$/), put = /^put 2 0 home$/.test(line);
+  assert.ok(m || put, line);
+  if (left) rack.set(HOMES[left.item], left);
+  holds.delete("2:0");
+  if (m) { holds.set("2:0", rack.get(Number(m[1]))); rack.set(Number(m[1]), null); }
+}
+const sameRack = (a, b) => JSON.stringify([...a]) === JSON.stringify([...b]);
+
+test("n_steps_through_four_loadouts", () => {
+  load(["rack.js"]);
+  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  const steps = [];
+  for (let i = 0; i < 4; i++) {
+    const s = Clone.loadoutStep(holds, rack);
+    assert.ok(s, `step ${i}`);
+    steps.push([s.line, s.note]);
+    served(s.line, holds, rack);
+  }
+  assert.deepEqual(steps, [
+    ["swap 2 rack 7 0", "clone: broadsword + kite shield"],
+    ["swap 2 rack 4 0", "clone: broadsword + dagger"],
+    ["put 2 0 home", "clone: broadsword"],
+    ["swap 2 rack 6 0", "clone: broadsword + round shield"],
+  ]);
+  // back to the first, nothing left on the floor
+  assert.deepEqual([...holds].sort(), [...Rack.spawnHolds(1, 2)].sort());
+  assert.ok(sameRack(rack, Rack.SPAWN()));
+  // a swap names the item it asks for (Rack.swapSent's), a put none
+  assert.equal(Clone.loadoutStep(holds, rack).item, 9);
+});
+
+test("n_skips_a_loadout_whose_item_is_taken", () => {
+  load(["rack.js"]);
+  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  // the player has taken the kite: from the round shield, the dagger
+  rack.set(7, null);
+  const s = Clone.loadoutStep(holds, rack);
+  assert.equal(s.line, "swap 2 rack 4 0");
+  assert.equal(s.note, "clone: broadsword + dagger (no kite shield on the rack)");
+  assert.equal(s.item, 6);
+  // the dagger taken too: the sword alone
+  rack.set(4, null);
+  assert.deepEqual([Clone.loadoutStep(holds, rack).line, Clone.loadoutStep(holds, rack).note], ["put 2 0 home", "clone: broadsword (no kite shield, no dagger on the rack)"]);
+  // the sword alone, the round shield taken: the kite, if it is back
+  holds.delete("2:0"); rack.set(6, null); rack.set(7, { item: 9, weapon: "kite-shield" });
+  assert.equal(Clone.loadoutStep(holds, rack).note, "clone: broadsword + kite shield (no round shield on the rack)");
+  // nothing on the rack to take and nothing to put: no step
+  rack.set(7, null);
+  assert.equal(Clone.loadoutStep(holds, rack), null);
+});

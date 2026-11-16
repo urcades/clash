@@ -314,3 +314,31 @@ test("the_reticle_ends_in_the_head", () => {
   assert.equal(arcsAt(ring.calls, 305, 202).length, 1);
   assert.equal(arcsAt(ring.calls, 304, 201).length, 0);
 });
+
+// --- the shield's own attacks (stage 3D-3, Task 9) ---
+
+test("a_shield_hand_swings_the_shields_rows", async () => {
+  const { ARMS: TOOL } = await import("../tools/record-clash-lines.mjs");
+  for (const id of ["round-shield", "kite-shield"]) for (const [shieldHand, other] of [["left", "right"], ["right", "left"]]) {
+    // the shield in one hand, the sword in the other (the clone's start)
+    const holds = new Map([[`2:${shieldHand === "left" ? 0 : 1}`, { item: 8, weapon: id }], [`2:${other === "left" ? 0 : 1}`, { item: 2, weapon: "broadsword" }]]);
+    for (const kind of KINDS) {
+      const s = Weapons.swingFor(TOOL, holds, 2, kind, shieldHand);
+      assert.ok(s, `${id} ${shieldHand} ${kind}`);
+      assert.equal(s.weapon, id);
+      assert.equal(s.row, TOOL.weapons[id]);
+      assert.equal(s.def, TOOL.attacks[`${id}/${kind}`]);
+      assert.equal(s.attack, kind);
+      assert.equal(s.hand, shieldHand);
+      assert.equal(s.bare, false);
+      // the swing it makes is the shield's own
+      const v = Attack.variant({ fwd: 1, side: 0, ground: true, boost: null }, Attack.style(s.row, s.grip), kind);
+      assert.equal(v, kind === "heavy" ? "rim" : "shove");
+      const sw = Attack.wield(Attack.start(s.def, kind, v, 0, { pitch: 0 }), s.row, { hand: s.hand, grip: s.grip, paired: true });
+      assert.equal(sw.style, "shield");
+      assert.equal(sw.carry, "shield");
+    }
+    // the other hand still swings its sword
+    assert.equal(Weapons.swingFor(TOOL, holds, 2, "light", other).weapon, "broadsword");
+  }
+});

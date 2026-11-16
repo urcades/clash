@@ -2484,3 +2484,69 @@ test("a_bitten_swing_recovers_that_much_longer", () => {
   Bout.showClash([zp, zc], { ...clashMsg("S", 500), bite: 0 }, now, 60);
   assert.deepEqual(zp.swing.pause, { from: now, until: now + 60 });
 });
+
+// --- the clone's shield (stage 3D-3, Task 9) ---
+
+const SHIELD_YOU = { pos: [0, 0, 2], posture: 0, caps: null, radius: Move.BODY_RADIUS, chest: 1.3, top: 1.8 };
+const shieldMe = (holds) => ({ pos: [0, 0, 2.8], yaw: 0, posture: 0, caps: null, holds, arms: TOOL_ARMS, radius: Move.BODY_RADIUS });
+const MIND_KNOBS = { light: 1, heavy: 0, charged: 0, pauseMin: 0, pauseMax: 0, chargeMs: 900 };
+
+test("the_clone_swings_its_weapon_not_its_shield", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  for (const shield of ["round-shield", "kite-shield"]) for (const [sh, sw] of [["left", "right"], ["right", "left"]]) {
+    const holds = holdsBy(CLONE, [[sh, 8, shield], [sw, 2, "broadsword"]]);
+    const v = Bout.view(f, true, shieldMe(holds), SHIELD_YOU, [], rig);
+    assert.equal(v.self.hand, sw, `${shield} in the ${sh}`);
+    assert.equal(v.self.armed, true);
+    assert.equal(v.self.style, Attack.style(TOOL_ARMS.weapons.broadsword, 1));
+    assert.equal(Bout.weaponSwing(TOOL_ARMS, holds, CLONE).weapon, "broadsword");
+    assert.equal(Clone.weapon(holds, CLONE, TOOL_ARMS).hand, sw);
+    // its mind's order is the sword hand's
+    const r = Mind.decide(Mind.create(), { ...v, self: { ...v.self, yaw: 0 } }, MIND_KNOBS, 0, () => 0.5);
+    assert.ok(r.attack, `${shield} in the ${sh}: it attacks`);
+    assert.equal(r.attack.hand, sw);
+  }
+});
+
+test("a_clone_with_only_a_shield_shoves", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  for (const shield of ["round-shield", "kite-shield"]) for (const sh of ["left", "right"]) {
+    const holds = holdsBy(CLONE, [[sh, 8, shield]]);
+    const v = Bout.view(f, true, shieldMe(holds), SHIELD_YOU, [], rig);
+    assert.equal(v.self.hand, sh);
+    assert.equal(v.self.armed, false, "a shield is not a weapon");
+    assert.equal(v.self.style, "shield");
+    assert.ok(v.self.reach > 0.3 && v.self.reach < 0.9, `${shield}: a short reach ${v.self.reach.toFixed(2)} m`);
+    assert.equal(Clone.weapon(holds, CLONE, TOOL_ARMS).hand, sh);
+    assert.equal(Bout.weaponSwing(TOOL_ARMS, holds, CLONE).weapon, shield);
+    // nothing on the floor: it shoves with the shield's hand
+    const near = { ...v, self: { ...v.self, yaw: 0 }, other: { ...v.other, pos: [0, 0, 2.8 - 2 * Move.BODY_RADIUS] } };
+    const r = Mind.decide(Mind.create(), near, MIND_KNOBS, 0, () => 0.5);
+    assert.ok(r.attack, `${shield} ${sh}: it attacks`);
+    assert.equal(r.attack.hand, sh);
+    assert.equal(r.take, null);
+  }
+});
+
+test("a_clone_with_only_a_shield_re_arms_into_its_empty_hand", () => {
+  const f = Bout.fighter(CLONE, PLAYER), items = [{ id: 1004, pos: [0.3, 0, 2.8], row: TOOL_ARMS.weapons.dagger }];
+  for (const sh of ["left", "right"]) {
+    const empty = sh === "left" ? "right" : "left", holds = holdsBy(CLONE, [[sh, 8, "round-shield"]]);
+    const v = Bout.view(f, true, shieldMe(holds), SHIELD_YOU, items, rig);
+    assert.deepEqual(v.self.empty, { left: sh !== "left", right: sh !== "right" });
+    const r = Mind.decide(Mind.create(), v, MIND_KNOBS, 0, () => 0.5);
+    assert.equal(r.take, 1004, sh);
+    assert.equal(r.takeHand, empty, `into the empty hand, not the shield's (${sh})`);
+    assert.equal(Bout.takeLine(f, r.take, null, [], r.takeHand), `swap 2 floor 1004 ${empty === "left" ? 0 : 1}`);
+    // that hand cannot grasp (taken off): no take, it shoves
+    f.grasp = { left: sh === "left", right: sh === "right" };
+    const w = Bout.view(f, true, shieldMe(holds), SHIELD_YOU, items, rig);
+    const s = Mind.decide(Mind.create(), w, MIND_KNOBS, 0, () => 0.5);
+    assert.equal(s.take, null, `${sh}: no hand to take into`);
+    assert.equal("takeHand" in s, false);
+    f.grasp = { left: true, right: true };
+  }
+  // a shield on the floor is not a weapon to take up
+  const v = Bout.view(f, true, shieldMe(new Map()), SHIELD_YOU, [{ id: 9, pos: [0.3, 0, 2.8], row: TOOL_ARMS.weapons["kite-shield"] }], rig);
+  assert.equal(v.items[0].weapon, false);
+});

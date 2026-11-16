@@ -61,8 +61,9 @@
 // (the server's empty hand, the right first). The reticle shows the last
 // pressed hand's swing (the right until one is). A hand lost while holding
 // two drops only its item, each dropped item falling from its own hand
-// (dropFrom). N (a testing aid) gives the clone the dagger in its left
-// hand, or puts it back (cloneLoadout).
+// (dropFrom). N (a testing aid) steps the clone through its four loadouts
+// (Clone.loadoutStep: the round shield, the kite, the dagger, the sword
+// alone; cloneLoadout).
 //
 // A cut: when the swinging blade first touches a body it can cut (the clone
 // or a piece), one `strike` line goes to the server: the blade's remaining
@@ -1527,7 +1528,7 @@
   // it holds a weapon that is not the gloves (Clone.weapon's hand when not
   // given); else none, its swing as before the buttons were hands.
   function cloneHandFor(hand) {
-    const w = Clone.weapon(holds, CLONE);
+    const w = Clone.weapon(holds, CLONE, arms);
     if (!w || wears(CLONE)) return undefined;
     return hand === "left" || hand === "right" ? hand : w.hand;
   }
@@ -2024,26 +2025,16 @@
     // (passive only: fighting, the mind's `face` turns it, at its turn rate)
     if (!fighting && Math.hypot(dx, dz) <= FACE_RANGE) clonePose.yaw = cloneState.yaw = Math.atan2(-dx, -dz);
   }
-  // N (a testing aid, 3D-1 call 16): the clone steps through two loadouts
-  // by lines naming it: from its sword alone, the dagger into its left hand
-  // from the rack (`swap 2 rack <place> 0`); from its sword and dagger, the
-  // dagger back to its rack place (`put 2 0 home`). The HUD's top line
-  // names the loadout asked for.
+  // N (a testing aid, 3D-1 call 16; four loadouts, stage 3D-3): the
+  // clone's next loadout (Clone.loadoutStep) sent, and named on the HUD's
+  // top line.
   function cloneLoadout(now) {
     if (!net || !net.connected()) return Panel.error(panel, "not connected: the clone's loadout was not changed");
-    const left = holds && holds.get(`${CLONE}:0`), right = holds && holds.get(`${CLONE}:1`);
-    const name = (h) => (h && h.weapon ? Rack.name(h.weapon) : "nothing");
-    if (left && left.weapon === "dagger" && !(right && right.item === left.item)) {
-      if (net.send(Rack.putLine("left", true, CLONE))) loadoutNote = { text: `clone: ${name(right)}`, since: now };
-      return;
-    }
-    let place = null;
-    for (const [p, v] of rack) if (v && v.weapon === "dagger") place = { p, item: v.item };
-    if (!place) { loadoutNote = { text: "clone: no dagger on the rack", since: now }; return; }
-    if (net.send(Rack.line({ kind: "rack", place: place.p }, CLONE, "left"))) {
-      Rack.swapSent(swaps, CLONE, place.item, now);
-      loadoutNote = { text: `clone: ${name(right)} + dagger`, since: now };
-    }
+    const step = Clone.loadoutStep(holds, rack);
+    if (!step) { loadoutNote = { text: "clone: no other loadout on the rack", since: now }; return; }
+    if (!net.send(step.line)) return;
+    if (step.item !== null) Rack.swapSent(swaps, CLONE, step.item, now);
+    loadoutNote = { text: step.note, since: now };
   }
   // Where the clone aims at the player now, m above the clone's feet
   // (Bout.aimHeight): the middle of its chest standing (its waist joint to
@@ -3175,7 +3166,7 @@
           // given the arms rows; the guard in the hand Guard.hand picks)
           const cg = clonePair ? null : Weapons.held(holds, CLONE) && wears(CLONE) ? carriedBy(CLONE) : null;
           const cloneGuardHand = Guard.hand(arms, holds, CLONE);
-          const cc = clonePair ? carriedBy(CLONE, fc.swing ? fc.swing.hand : Clone.weapon(holds, CLONE).hand) : carriedBy(CLONE), lies = clonePose.posture && clonePose.posture.to >= Clone.DRAGGING;
+          const cc = clonePair ? carriedBy(CLONE, fc.swing ? fc.swing.hand : Clone.weapon(holds, CLONE, arms).hand) : carriedBy(CLONE), lies = clonePose.posture && clonePose.posture.to >= Clone.DRAGGING;
           const sc = Hands.swingCarried(cc, fc.swing);
           clonePose.armsWork = [armWorks(cloneRec, 0), armWorks(cloneRec, 1)];
           const cloneGive = Bout.giving(fc.give, now, giveMs), cloneOpen = Guard.openGive(cloneGuard, now); // (a clash's: Clone.finish; knocked open or parried, thrown instead, its own distance)

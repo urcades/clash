@@ -63,12 +63,19 @@ window.Clone = (() => {
   // "left") } for the right hand when it holds a weapon, else the left
   // (planning call 16: the clone's weapon hand), or null; holds not yet
   // told (null), or an item whose weapon is not known, hold nothing.
-  const weapon = (holds, body = CLONE) => {
+  // Given `arms` (the arms frame, stage 3D-3, spec section 9), a shield is
+  // not its weapon: the right if that holds an item without a plate, else
+  // the left if that does, else the hand of a shield (it shoves).
+  const weapon = (holds, body = CLONE, arms) => {
+    const plated = (h) => !!arms && !!window.Attack.plateOf(arms.weapons && arms.weapons[h.weapon]);
+    let shield = null;
     for (const [n, hand] of [[RIGHT, "right"], [1 - RIGHT, "left"]]) {
       const h = holds && holds.get(`${body}:${n}`);
-      if (h && h.weapon) return { id: h.weapon, weapon: h.weapon, hand };
+      if (!h || !h.weapon) continue;
+      if (!plated(h)) return { id: h.weapon, weapon: h.weapon, hand };
+      if (!shield) shield = { id: h.weapon, weapon: h.weapon, hand };
     }
-    return null;
+    return shield;
   };
 
   // The clone's angle set `angles` (from Motion.angles) with the arm of the
@@ -537,7 +544,39 @@ window.Clone = (() => {
       : { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, angles },
   });
 
+  // N (a testing aid, stage 3D-3): the clone steps through four loadouts,
+  // what its left hand holds beside the sword in its right: the round
+  // shield (the start) → the kite shield → the dagger → nothing → the round
+  // shield again. `loadoutStep(holds, rack)` (Net's holds map, the rack's
+  // place → { item, weapon } | null) is the next step that can be made:
+  // { line (`swap 2 rack <place> 0`, taking that loadout's item from its
+  // rack place into the left hand, what it held going home; or `put 2 0
+  // home`), note (the loadout, as the HUD's top line names it), item (the
+  // item a swap asks for, Rack.swapSent's; null for a put) }. A loadout
+  // whose item is not on the rack (the player has it) is skipped to the
+  // next that can be made, and the note says so; null when none can.
+  const LOADOUTS = ["round-shield", "kite-shield", "dagger", null];
+  function loadoutStep(holds, rack, body = CLONE) {
+    const R = window.Rack, left = holds && holds.get(`${body}:0`), right = holds && holds.get(`${body}:1`);
+    // (an item in both hands is not the left's own)
+    const own = left && left.weapon && !(right && right.item === left.item) ? left : null;
+    const now = own ? own.weapon : null, at = LOADOUTS.indexOf(now), n = LOADOUTS.length;
+    const head = `clone: ${right && right.weapon ? R.name(right.weapon) : "nothing"}`, skipped = [];
+    const note = (w) => `${w ? `${head} + ${R.name(w)}` : head}${skipped.length ? ` (no ${skipped.map(R.name).join(", no ")} on the rack)` : ""}`;
+    for (let k = 1; k <= n; k++) {
+      const want = LOADOUTS[(((at + k) % n) + n) % n];
+      if (want === now && !(want === null && own)) break; // (round to where it is)
+      if (want === null) return { line: R.putLine("left", true, body), note: note(null), item: null };
+      let place = null;
+      if (rack) for (const [p, v] of rack) if (v && v.weapon === want && place === null) place = { p, item: v.item };
+      if (!place) { skipped.push(want); continue; }
+      return { line: R.line({ kind: "rack", place: place.p }, body, "left"), note: note(want), item: place.item };
+    }
+    return null;
+  }
+
   return {
+    loadoutStep, LOADOUTS,
     weapon, carries, arm, finish, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
     HOME, SPEEDS, LIMIT, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };

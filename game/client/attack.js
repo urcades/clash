@@ -773,6 +773,41 @@ window.Attack = (() => {
     }
   }
 
+  // The shields (style "shield", stage 3D-3: a row with a plate, in either
+  // hand): two swings, keyed as the sword's slashes are (the RIGHT arm's
+  // shoulder flex, abd, twist, elbow, wrist flex, dev, degrees, at six
+  // evenly spaced σ from -ARM_SPAN to ARM_SPAN; the left hand throws them
+  // mirrored, `apply`). `shove` (the hand's light): the plate driven
+  // straight out, face first, from before the chest; `rim` (its heavy):
+  // the plate turned edge-on at the shield arm's side, its tip end swung
+  // forward and down. Neither turns the waist (the other hand's weapon
+  // stays where it is) nor follows the aim: the shield strikes where the
+  // arm puts it (short in reach, blunt by its row). Found by search
+  // against test/attack.test.mjs's figures (tools/swing-keys.mjs `check`
+  // prints them: the plate's middle and normal for the shove, its tip end
+  // for the rim, every joint inside its limits, the tip's step per frame).
+  const SHIELD_KEYS = {
+    shove: [
+      [-20.8, 7.1, -56.8, 118.4, -15.5, -12.3],
+      [-9.7, 0.1, -55.5, 99, -9.5, -12.6],
+      [8.2, -4.7, -53.4, 74.3, -14, -14.9],
+      [30.2, -7.1, -53.6, 43.4, -13.9, -16.3],
+      [46.3, -9.4, -53.1, 18.1, 1.6, -17],
+      [39, -8.4, -53.3, 4, 22.7, -17],
+    ],
+    rim: [
+      [57.5, 37.7, 5.6, 116.5, -9.7, -15],
+      [52.2, 24.6, 10.3, 108.9, -28.5, -17],
+      [37.9, 0.8, 10.8, 95.9, -18.4, -8.8],
+      [12, -9.4, 9.6, 80.8, -12.9, -6],
+      [5.3, -11.8, 9.7, 68.2, -20.8, -10.4],
+      [-3.8, -2.9, 20.3, 75, -16, -17],
+    ],
+  };
+  const SHIELD_VARIANTS = ["shove", "rim"];
+  const SHIELD_SPANS = { light: {}, heavy: {} };
+  for (const kind of ["light", "heavy"]) for (const v of SHIELD_VARIANTS) SHIELD_SPANS[kind][v] = { a: [-1, 1], w: [-1, 1], waist: [[0, 0], [0, 0], [0, 0]] };
+
   // Each style's keyed paths, spans and which of its variants are stabs.
   const STYLES = {
     blade: { keys: ARM_KEYS, spans: SPANS, stabs: STABS },
@@ -781,6 +816,7 @@ window.Attack = (() => {
     spear1: { keys: SPEAR_VARIANTS, spans: { light: {}, heavy: {} }, stabs: { has: (v) => Object.prototype.hasOwnProperty.call(SPEAR_VARIANTS, v) } },
     dagger: { keys: DAGGER_VARIANTS, spans: { light: {}, heavy: {} }, stabs: { has: (v) => Object.prototype.hasOwnProperty.call(DAGGER_VARIANTS, v) } },
     fists: { keys: null, spans: FIST_SPANS, stabs: { has: (v) => FIST_VARIANTS.includes(v) } },
+    shield: { keys: SHIELD_KEYS, spans: SHIELD_SPANS, stabs: new Set() },
   };
   const styleOf = (swing) => (swing && STYLES[swing.style]) || STYLES.blade;
   const keysOf = (swing) => {
@@ -842,7 +878,7 @@ window.Attack = (() => {
     const zones = zonesOf(weapon), head = zones[zones.length - 1], grip = opts ? opts.grip : undefined;
     swing.followScale = head && head.contact === "blunt" ? BLUNT_FOLLOW : 1;
     const st = style(weapon, grip);
-    swing.style = st === "spear" || st === "spear1" || st === "fists" || st === "dagger" || st === "blade2" ? st : "blade";
+    swing.style = st === "spear" || st === "spear1" || st === "fists" || st === "dagger" || st === "blade2" || st === "shield" ? st : "blade";
     swing.carry = carryOf(weapon, grip, !!(opts && opts.paired));
     if (swing.style === "spear" || swing.style === "spear1") swing.strokeLever = spearLength(weapon);
     // (the spear's two-handed row held in one hand: its lever is the
@@ -938,7 +974,10 @@ window.Attack = (() => {
   // With `style` "blade2" (a blade in two hands) and `kind` (the attack's,
   // "light" or "heavy"; absent: the blade's answer): the blade's, but a
   // grounded heavy that is not the lunge is the cleave.
+  // With `style` "shield" (a row with a plate): the shove for a light, the
+  // rim blow for a heavy, whatever the movement.
   function variant(move, style, kind) {
+    if (style === "shield") return kind === "heavy" ? "rim" : "shove";
     if (style === "fists") {
       if (!move.ground) return "hammer";
       const b = move.boost;
@@ -1207,6 +1246,7 @@ window.Attack = (() => {
   // slash's down to SLASH_TILT[0] and up to SLASH_TILT[1], a stab's up to
   // STAB_AIM either way).
   function aimTurn(c, swing, span, sig) {
+    if (swing.style === "shield") return 0; // (a shield strikes where the arm puts it)
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
     if ((v === "chop" || v === "cleave") && !isStab(swing)) return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
     if (swing.style === "fists") return clamp(fistAim(c, swing, span).turn, swing.variant === "hammer" ? -HAMMER_DOWN : -STAB_AIM, STAB_AIM);
@@ -1794,8 +1834,9 @@ window.Attack = (() => {
       swing = null; // (over: the carried pose)
     }
     const c = cache(rig);
-    if (swing && known(swing)) {
+    if (swing && known(swing) && swing.style !== "shield") {
       // the waist first: the sword's frame sits on the shoulder it moves
+      // (a shield's swing leaves the waist to motion: SHIELD_KEYS)
       const span = spanOf(swing), ph = phase(swing, t), st = staged(ph), tw = angles.torso;
       const w = waistOf(span, st.stage, st.u, swing, WAIST);
       tw[0] = tw[0] * (1 - w[2]) + w[0] * w[2];
@@ -3243,6 +3284,7 @@ window.Attack = (() => {
     SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     slashCrossing, MEASURED, measuredTable, stabPitches,
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
+    SHIELD_KEYS, SHIELD_VARIANTS, SHIELD_SPANS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES,
   };

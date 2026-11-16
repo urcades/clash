@@ -9,6 +9,8 @@
 //     resting boolean }
 //
 // Two hands (stage 3D-1): `self.armed` is "holds a weapon in either hand"
+// (an item without a plate: a shield is not one, stage 3D-3; `self.empty`,
+// { left, right }, the hands holding nothing, where a take may go)
 // and `self.hand` its weapon hand (Bout.view's); an attack is that hand's
 // (`attack.hand`), and a take names the empty hand it goes to
 // (`takeHand`: the right if it grasps, else the left), as the server's
@@ -120,12 +122,15 @@ window.Mind = (() => {
         const d = Math.hypot(it.pos[0] - me.pos[0], it.pos[2] - me.pos[2]);
         if (d <= reach && d < bd) { best = it; bd = d; }
       }
-      if (best) {
+      // (into an empty hand that grasps, the right first, 3D-1 call 16; a
+      // hand holding a shield is not empty, stage 3D-3: with none, no take,
+      // and it shoves; `me.empty` not told, both are)
+      const free = (hand) => !!me.grasp[hand] && !(me.empty && me.empty[hand] === false);
+      const hand = free("right") ? "right" : free("left") ? "left" : null;
+      if (best && hand) {
         m.tookAt = now;
         out.take = best.id;
-        // (into an empty hand that grasps, the right first: unarmed, no
-        // hand holds a weapon, 3D-1 call 16)
-        out.takeHand = me.grasp.right ? "right" : "left";
+        out.takeHand = hand;
         return out;
       }
     }
