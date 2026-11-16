@@ -324,6 +324,31 @@ test("the_clones_push_stays_inside_its_own_limit", () => {
   assert.ok(pos[0] > 11.3, "pushed as far as the limit lets it");
 });
 
+test("the_largest_push_since_3d2_keeps_both_bodies_inside_the_walls", () => {
+  // guard.push_mm is 275 since 3D-2 (it was 170 when the clamp was
+  // written): the most any guard is pushed. With the back to a wall, into
+  // a corner, and from far enough out that the whole push fits.
+  const PUSH = 275;
+  for (const [start, dir, end] of [[[11.5, 0, 0], [1, 0, 0], [LIMIT, 0]], [[11.5, 0, 11.5], [0.7071, 0, 0.7071], [LIMIT, LIMIT]], [[11.0, 0, -3], [1, 0, 0], [11.275, -3]]]) {
+    const s = Move.make(start.slice());
+    Move.advance(s, FRAME, () => ({ yaw: 0, fwd: 0, side: 0, jump: false, boost: null, walk: true }), env);
+    const g = Guard.create(1);
+    Guard.hit(g, { pushMm: PUSH, openMs: 0 }, dir, 0);
+    for (let t = 0; t <= 400; t += FRAME) Guard.shove(s.p, s.prev, Guard.pushStep(g, t - FRAME, t, 250), LIMIT);
+    assert.ok(Math.abs(s.p[0] - end[0]) < 1e-9 && Math.abs(s.p[2] - end[1]) < 1e-9, `${start} pushed to ${s.p}, not ${end}`);
+    for (const k of [0, 2]) assert.ok(Math.abs(s.p[k]) <= LIMIT && Math.abs(s.prev[k]) <= LIMIT, `${s.p} inside ${LIMIT}`);
+    assert.ok(!env.hits(s.p), "not inside the wall");
+    const x0 = s.p[0];
+    walk(s, dir[2] ? Math.PI / 4 : Math.PI / 2);
+    assert.ok(s.p[0] < x0 - 1, `walked in from ${x0} to ${s.p[0]}`);
+  }
+  // the clone, in its corner
+  const pos = [11.3, 0, -11.35], g = Guard.create(2);
+  Guard.hit(g, { pushMm: PUSH, openMs: 0 }, [1, 0, -1], 0);
+  for (let t = 0; t <= 400; t += FRAME) Guard.shove(pos, null, Guard.pushStep(g, t - FRAME, t, 250), Clone.LIMIT);
+  assert.deepEqual([pos[0], pos[2]], [Clone.LIMIT, -Clone.LIMIT]);
+});
+
 test("a_slow_down_refusal_offers_the_line_again", () => {
   // a lowering line refused for its rate: the server still has the guard up
   const g = Guard.create(2), h = Guard.create(1);
@@ -707,7 +732,6 @@ const SEEDED = {
   attacks: { "broadsword/heavy": { base_momentum: 500 }, "dagger/heavy": { base_momentum: 220 }, "mace/heavy": { base_momentum: 785 }, "spear/heavy": { base_momentum: 90 }, "gloves/heavy": { base_momentum: 230 } },
   materials: { steel: { density: 7850 }, iron: { density: 7700 }, wood: { density: 700 }, leather: { density: 900 }, padding: { density: 250 } },
 };
-const KNOBS = { momentum_pm: 1150, length_pm: 550 }; // (gone with 3D-2: the guarding hand has no knob; a fourth argument is ignored)
 const holdsOf = (entries) => new Map(entries.map(([hand, item, weapon]) => [`1:${hand === "right" ? 1 : 0}`, { item, weapon }]));
 
 test("the_browser_and_the_server_pick_the_same_guarding_hand", () => {
@@ -744,7 +768,7 @@ test("only_the_guarding_arm_is_raised", () => {
   const ARMJ = { right: ["upper-right-arm", "lower-right-arm", "right-hand"], left: ["upper-left-arm", "lower-left-arm", "left-hand"] };
   const snap = (a) => Object.fromEntries(Object.keys(a).filter((k) => a[k] && a[k].length !== undefined).map((k) => [k, Array.from(a[k])]));
   for (const entries of [[["right", 7, "broadsword"], ["left", 6, "dagger"]], [["left", 7, "broadsword"], ["right", 6, "dagger"]], [["right", 7, "broadsword"], ["left", 5, "mace"]]]) {
-    const holds = holdsOf(entries), guarding = Guard.hand(SEEDED, holds, 1, KNOBS), other = guarding === "left" ? "right" : "left";
+    const holds = holdsOf(entries), guarding = Guard.hand(SEEDED, holds, 1), other = guarding === "left" ? "right" : "left";
     const a = Motion.angles(poseRig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
     for (const e of Weapons.items(holds, 1, SEEDED)) Attack.carry(poseRig, a, SEEDED.weapons[e.weapon], e.hand, e.grip, true);
     const was = snap(a), e = Weapons.heldIn(holds, 1, guarding, SEEDED);
