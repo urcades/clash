@@ -324,19 +324,17 @@ window.Guard = (() => {
     return p;
   }
 
-  // The server's guard::weight (thousandths of momentum) of a held item
-  // (`entry`, Weapons.items's { weapon, grip }): its weapon's default-grip
-  // `heavy` row's base momentum × `knobs.momentum_pm` + the held shape's
-  // length (the grip's shape row `<id>-<grip>h` when `arms` has one, else
-  // its own row) × `knobs.length_pm` (`guard.momentum_pm`,
-  // `guard.length_pm` as the tuning frame gives them). Null when a row is
-  // missing.
-  function heldWeight(arms, entry, knobs) {
-    const w = arms && arms.weapons, a = arms && arms.attacks;
-    const heavy = a && a[`${entry.weapon}/heavy`], shape = w && (w[`${entry.weapon}-${entry.grip}h`] || w[entry.weapon]);
-    if (!heavy || !shape || !knobs) return null;
-    const len = Number(shape.length_mm ?? shape.blade_mm) || 0;
-    return Math.max(0, Number(heavy.base_momentum) || 0) * (Number(knobs.momentum_pm) || 0) + Math.max(0, len) * (Number(knobs.length_pm) || 0);
+  // What a held item (`entry`, Weapons.items's { weapon, grip }) weighs,
+  // in whole grams (stage 3D-2, call 9): Weapons.weight of its held shape
+  // row (the grip's shape row `<id>-<grip>h` when `arms` has one, else its
+  // own row; one glove for the gloves), worked out from the `arms` frame's
+  // parts and materials as the server's arms::weight_g works it out. Null
+  // when it cannot be (no row, no parts, a material with no row).
+  function heldWeight(arms, entry) {
+    const w = arms && arms.weapons;
+    if (!w || !entry) return null;
+    const id = w[`${entry.weapon}-${entry.grip}h`] ? `${entry.weapon}-${entry.grip}h` : entry.weapon;
+    return window.Weapons.weight(arms, id);
   }
   // A message said once (console.error): a figure that cannot be made.
   const said = new Set();
@@ -345,17 +343,18 @@ window.Guard = (() => {
     said.add(message);
     console.error(message);
   }
-  // The hand whose item guards (planning call 3, as the server derives
-  // it): of body `body`'s held items (Weapons.items over `holds`), the one
-  // with the greatest `heldWeight`; the right hand's on a tie; the gloves
-  // (worn on both hands) count as one item: the right. An item in both
-  // hands answers "right". Null when it holds nothing.
-  function hand(arms, holds, body, knobs) {
+  // The hand whose item guards (3D-1 planning call 3; by weight from
+  // 3D-2, call 9, as the server's guard derives it): of body `body`'s held
+  // items (Weapons.items over `holds`), the heaviest in grams
+  // (`heldWeight`); the right hand's on a tie; the gloves (worn on both
+  // hands) count as one item: the right. An item in both hands answers
+  // "right". Null when it holds nothing. No knob is in it.
+  function hand(arms, holds, body) {
     const items = window.Weapons.items(holds, body, arms);
     let best = null, most = -Infinity;
     for (const e of items) {
-      const v = heldWeight(arms, e, knobs);
-      if (v === null) loudOnce(`Guard.hand: no rows or knobs to weigh "${e.weapon}"; it is taken as the lightest`);
+      const v = heldWeight(arms, e);
+      if (v === null) loudOnce(`Guard.hand: no parts or materials to weigh "${e.weapon}"; it is taken as the lightest`);
       const w = v === null ? -1 : v;
       if (w > most || (w === most && e.hand === "right")) { best = e.hand; most = w; }
     }

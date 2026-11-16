@@ -266,15 +266,65 @@ window.Bout = (() => {
   // a stopped swing, or one recovering or done). With `holds` (Net's,
   // stage 3D-1 call 2) saying `f` holds two different items
   // (Weapons.pair), a swing's state also names its hand: { hand, attack,
-  // chargePm } (Cut.request writes it as an `H` entry).
-  function weaponState(f, now, holds) {
+  // chargePm } (Cut.request writes it as an `H` entry). With `travel`
+  // (stage 3D-2 call 7: the swinging item's, Bout.swingTravel's { base,
+  // tip } in mm/s), in the active stage it is { hand, attack, chargePm,
+  // travel } (a `V` entry), the hand always named: the swing's, the right
+  // for a weapon in two hands; in the windup and the hold, and with no
+  // travel, as above.
+  function weaponState(f, now, holds, travel) {
     const { Attack, Weapons } = window, swing = f && f.swing;
     if (!swing || (swing.stoppedAt !== null && swing.stoppedAt !== undefined)) return "C";
     const stage = Attack.phase(swing, now).stage;
     if (stage !== "windup" && stage !== "hold" && stage !== "active") return "C";
     const pm = Math.round(Attack.charge(swing, now) * 1000);
     const state = { attack: swing.attack || swing.kind, chargePm: Math.min(1000, Math.max(0, pm)) };
+    if (stage === "active" && travel) return { hand: swing.grip >= 2 || swing.hand !== "left" ? "right" : "left", ...state, travel };
     return holds && Weapons.pair(holds, f.id) ? { hand: swing.hand === "left" ? "left" : "right", ...state } : state;
+  }
+
+  // --- A held weapon's travel (stage 3D-2, call 7) ---
+  // The most a solid's end is taken to travel, mm/s, each way (a pose that
+  // jumps, a stance or R, is not a swing that fast).
+  const MAX_TRAVEL_MM_S = 60000;
+  // The velocity of one solid's two ends (Bout.solids', world metres)
+  // between two frames `dtMs` apart: { base, tip }, world mm/s, whole, each
+  // held to ±MAX_TRAVEL_MM_S; null when `dtMs` is not positive or either
+  // solid is missing.
+  function travel(before, after, dtMs) {
+    if (!before || !after || !(dtMs > 0)) return null;
+    const v = (a, b) => [0, 1, 2].map((k) => {
+      const x = Math.round(((b[k] - a[k]) * 1e6) / dtMs);
+      return x === 0 ? 0 : Math.max(-MAX_TRAVEL_MM_S, Math.min(MAX_TRAVEL_MM_S, x));
+    });
+    return { base: v(before.base, after.base), tip: v(before.tip, after.tip) };
+  }
+  // One body's held solids followed from frame to frame (track's state).
+  const tracker = () => ({ solids: null, t: null, travels: [] });
+  // Body's held solids this frame (`solids`, Bout.solids', at `tMs`): each
+  // one's travel since the last frame tracked (travel), one per solid;
+  // null for each on the first frame, after a frame with another count of
+  // solids (what is held changed) or with none (not posed). Asked again at
+  // the same `tMs`, the same answer, nothing moved on.
+  function track(state, solidList, tMs) {
+    if (state.t === tMs && state.solids) return state.travels;
+    const list = solidList || [], was = state.solids, dt = state.t === null ? 0 : tMs - state.t;
+    state.travels = list.map((s, i) => (was && was.length === list.length ? travel(was[i], s, dt) : null));
+    state.solids = list.map((s) => ({ base: s.base.slice(), tip: s.tip.slice() }));
+    state.t = tMs;
+    return state.travels;
+  }
+  // Of `travels` (track's, one per Bout.wielded entry of body `f.id` in
+  // `holds`), the travel of the item `f`'s swing swings: one in two hands,
+  // else its hand's (each glove its own); null when it swings nothing held
+  // (a bare punch), has no swing, or that travel is not known.
+  function swingTravel(arms, holds, f, travels) {
+    const swing = f && f.swing;
+    if (!swing || !travels) return null;
+    const w = wielded(arms, holds, f.id);
+    let i = w.findIndex((e) => e.grip >= 2);
+    if (i < 0) i = w.findIndex((e) => e.hand === (swing.hand === "left" ? "left" : "right"));
+    return i >= 0 && travels[i] ? travels[i] : null;
   }
 
   // --- The contact test, frame by frame (main.js's cutFrame) ---
@@ -867,7 +917,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, pathMeets, metSolid, weaponSwing, losesSwing, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

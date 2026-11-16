@@ -76,7 +76,6 @@ const PATH_SAMPLES = 12; // main.js's
 const CHARGING = { chargeMs: 900, quicken: 0.25 }; // strike.charge_ms, strike.charge_quicken
 const FRAME_MS = 1000 / 60;
 const T0 = 1000; // ms: when the swing is begun
-const GUARD_KNOBS = { momentum_pm: 1150, length_pm: 550 }; // guard.momentum_pm, guard.length_pm (main.js's defaults)
 const ALL = { left: true, right: true };
 
 const BODY_SET = (() => {
@@ -133,7 +132,7 @@ function posePlayer(holds, swing, t, kept) {
   const angles = Motion.angles(rig, standing());
   const pair = Weapons.pair(holds, PLAYER);
   if (pair) for (const e of Weapons.items(holds, PLAYER, ARMS)) Attack.carry(rig, angles, Attack.rowFor(ARMS.weapons, e.weapon, e.grip), e.hand, e.grip, true);
-  const c = pair ? carriedBy(holds, PLAYER, swing ? swing.hand : Guard.hand(ARMS, holds, PLAYER, GUARD_KNOBS)) : Hands.swingCarried(carriedBy(holds, PLAYER), swing);
+  const c = pair ? carriedBy(holds, PLAYER, swing ? swing.hand : Guard.hand(ARMS, holds, PLAYER)) : Hands.swingCarried(carriedBy(holds, PLAYER), swing);
   if (!pair || swing) Hands.poseFists(rig, angles, swing, t, c ? c.row : null, c ? c.held.hand : undefined, c ? c.grip : undefined, kept, [true, true], false);
   return Rig.clamp(rig, angles);
 }
@@ -143,7 +142,7 @@ function posePlayer(holds, swing, t, kept) {
 function poseGuarding(holds, aim) {
   const angles = Motion.angles(rig, standing());
   for (const e of Weapons.items(holds, PLAYER, ARMS)) Attack.carry(rig, angles, Attack.rowFor(ARMS.weapons, e.weapon, e.grip), e.hand, e.grip, true);
-  const c = carriedBy(holds, PLAYER, Guard.hand(ARMS, holds, PLAYER, GUARD_KNOBS));
+  const c = carriedBy(holds, PLAYER, Guard.hand(ARMS, holds, PLAYER));
   Attack.guard(rig, angles, c.row, c.held.hand, c.grip, aim, 1);
   return Rig.clamp(rig, angles);
 }

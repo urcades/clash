@@ -2000,3 +2000,122 @@ test("a_parried_swings_hand_is_its_own_for_a_pair_without_the_cut", () => {
   assert.equal(Bout.parriedHand(ARMS, one, CLONE, null), "left");
   assert.equal(Bout.parriedHand(ARMS, pair, CLONE, null), Bout.weaponHand(ARMS, pair, CLONE));
 });
+
+// --- a swinging weapon's travel on the strike line (3D-2 Task 6, call 7) ---
+
+const solidAt = (base, tip) => ({ base, tip, zones: [], hands: 1 });
+
+test("travel_is_the_ends_velocity_in_mm_a_second", () => {
+  // the base 10 mm along x, the tip 20 mm up and 5 mm back, in 10 ms
+  const before = solidAt([0, 1, 0], [1, 1, 0]), after = solidAt([0.01, 1, 0], [1, 1.02, -0.005]);
+  assert.deepEqual(Bout.travel(before, after, 10), { base: [1000, 0, 0], tip: [0, 2000, -500] });
+  // whole mm/s, rounded
+  assert.deepEqual(Bout.travel(solidAt([0, 0, 0], [0, 0, 0]), solidAt([0.0000126, 0, 0], [0, -0.0000126, 0]), 1), { base: [13, 0, 0], tip: [0, -13, 0] });
+  // each held to ±60 000 (a pose that jumps is not a swing that fast)
+  assert.deepEqual(Bout.travel(solidAt([0, 0, 0], [0, 0, 0]), solidAt([1, -1, 0.5], [0, 0, 0]), 10), { base: [60000, -60000, 50000], tip: [0, 0, 0] });
+  // no time, or a solid missing: none
+  for (const dt of [0, -16, NaN, undefined]) assert.equal(Bout.travel(before, after, dt), null, String(dt));
+  assert.equal(Bout.travel(null, after, 16), null);
+  assert.equal(Bout.travel(before, undefined, 16), null);
+});
+
+test("the_tracker_gives_no_travel_on_its_first_frame", () => {
+  const tr = Bout.tracker();
+  const a = [solidAt([0, 1, 0], [1, 1, 0]), solidAt([0, 1, 1], [0, 2, 1])];
+  const b = [solidAt([0.016, 1, 0], [1, 1, 0]), solidAt([0, 1, 1], [0, 2, 1.032])];
+  assert.deepEqual(Bout.track(tr, a, 1000), [null, null], "first frame: nothing to compare with");
+  assert.deepEqual(Bout.track(tr, b, 1016), [{ base: [1000, 0, 0], tip: [0, 0, 0] }, { base: [0, 0, 0], tip: [0, 0, 2000] }]);
+  // asked again in the same frame: the same answer, nothing moved on
+  assert.deepEqual(Bout.track(tr, b, 1016), [{ base: [1000, 0, 0], tip: [0, 0, 0] }, { base: [0, 0, 0], tip: [0, 0, 2000] }]);
+  // standing still
+  assert.deepEqual(Bout.track(tr, b, 1032), [{ base: [0, 0, 0], tip: [0, 0, 0] }, { base: [0, 0, 0], tip: [0, 0, 0] }]);
+  // what is held changed (another count of solids): no travel this frame
+  assert.deepEqual(Bout.track(tr, [b[0]], 1048), [null]);
+  assert.deepEqual(Bout.track(tr, [solidAt([0.032, 1, 0], [1, 1, 0])], 1064), [{ base: [1000, 0, 0], tip: [0, 0, 0] }]);
+  // not posed (no solids), then posed again: nothing to compare with
+  assert.deepEqual(Bout.track(tr, [], 1080), []);
+  assert.deepEqual(Bout.track(tr, b, 1096), [null, null]);
+});
+
+// A swing (windup 100 from 1000, held to 1600 at half a charge, active 200, recover 300).
+const travelSwing = (more = {}) => ({ kind: "heavy", attack: "heavy", hand: "right", grip: 1, t0: 1000, windup: 100, held: false, holdMs: 500, chargeMs: 900, charge: 0.5, active: 200, recover: 300, stoppedAt: null, ...more });
+const TRAVEL = { base: [-3650, -420, 1210], tip: [-9810, -2140, 3320] };
+
+test("an_active_swing_sends_its_travel_and_its_hand", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  f.swing = travelSwing();
+  // one item: its hand is named all the same
+  assert.deepEqual(Bout.weaponState(f, 1700, undefined, TRAVEL), { hand: "right", attack: "heavy", chargePm: 500, travel: TRAVEL });
+  f.swing = travelSwing({ hand: "left", attack: "light-1h", kind: "light" });
+  assert.deepEqual(Bout.weaponState(f, 1700, holdsBy(CLONE, [["left", 4, "spear"]]), TRAVEL), { hand: "left", attack: "light-1h", chargePm: 500, travel: TRAVEL });
+  // a pair: the swinging one's hand
+  assert.deepEqual(Bout.weaponState(f, 1700, holdsBy(CLONE, [["left", 6, "dagger"], ["right", 2, "broadsword"]]), TRAVEL), { hand: "left", attack: "light-1h", chargePm: 500, travel: TRAVEL });
+  // a weapon in two hands: the right
+  f.swing = travelSwing({ hand: "left", grip: 2, attack: "heavy-2h" });
+  assert.deepEqual(Bout.weaponState(f, 1700, holdsBy(CLONE, [["left", 4, "spear"], ["right", 4, "spear"]]), TRAVEL), { hand: "right", attack: "heavy-2h", chargePm: 500, travel: TRAVEL });
+  // and the line's tail carries it as a V entry
+  const targets = [{ body: CLONE, pose: { pos: [0, 0, 0], yaw: 0, angles: {} } }];
+  const line = Cut.request(PLAYER, "broadsword", "light", "straight", 0, 0, 100, [{ base: [0, 0, 0], tip: [1, 0, 0] }, { base: [0, 0, 0], tip: [0, 0, 1] }], targets,
+    [{ body: CLONE, state: Bout.weaponState(f, 1700, undefined, TRAVEL) }]);
+  assert.ok(line.endsWith(` w 1 ${CLONE} V 1 heavy-2h 500 -3650 -420 1210 -9810 -2140 3320`), line.slice(-60));
+});
+
+test("a_swing_in_its_windup_or_hold_sends_no_travel", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  f.swing = travelSwing({ attack: "heavy-2h" });
+  const pair = holdsBy(CLONE, [["left", 6, "dagger"], ["right", 2, "broadsword"]]);
+  assert.deepEqual(Bout.weaponState(f, 1050, undefined, TRAVEL), { attack: "heavy-2h", chargePm: 500 }, "windup");
+  assert.deepEqual(Bout.weaponState(f, 1300, undefined, TRAVEL), { attack: "heavy-2h", chargePm: 500 }, "hold");
+  assert.deepEqual(Bout.weaponState(f, 1050, pair, TRAVEL), { hand: "right", attack: "heavy-2h", chargePm: 500 }, "windup, a pair");
+  assert.deepEqual(Bout.weaponState(f, 1300, pair, TRAVEL), { hand: "right", attack: "heavy-2h", chargePm: 500 }, "hold, a pair");
+  // a button still held: its hold, whatever the travel
+  f.swing = travelSwing({ held: true, chargeMs: 1000 });
+  assert.deepEqual(Bout.weaponState(f, 1350, undefined, TRAVEL), { attack: "heavy", chargePm: 250 });
+  // the active stage with no travel known (the first frame posed): as before
+  f.swing = travelSwing();
+  for (const travel of [undefined, null]) assert.deepEqual(Bout.weaponState(f, 1700, undefined, travel), { attack: "heavy", chargePm: 500 });
+});
+
+test("a_stopped_or_recovering_swing_is_carried_as_before", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  f.swing = travelSwing({ stoppedAt: 0.3 });
+  assert.equal(Bout.weaponState(f, 1700, undefined, TRAVEL), "C", "stopped (ruling R2)");
+  f.swing = travelSwing();
+  assert.equal(Bout.weaponState(f, 1850, undefined, TRAVEL), "C", "recovering");
+  assert.equal(Bout.weaponState(f, 5000, undefined, TRAVEL), "C", "done");
+  f.swing = null;
+  assert.equal(Bout.weaponState(f, 1700, undefined, TRAVEL), "C", "no swing");
+  assert.equal(Bout.weaponState(null, 1700, undefined, TRAVEL), "C");
+});
+
+test("without_travel_the_state_is_as_before", () => {
+  // today's values (7aeb0c0), literally
+  const f = Bout.fighter(CLONE, PLAYER);
+  f.swing = { kind: "heavy", attack: "heavy-2h", t0: 1000, windup: 100, held: false, holdMs: 500, chargeMs: 900, charge: 0.5, active: 200, recover: 300, stoppedAt: null };
+  assert.deepEqual(Bout.weaponState(f, 1050), { attack: "heavy-2h", chargePm: 500 }, "windup");
+  assert.deepEqual(Bout.weaponState(f, 1300), { attack: "heavy-2h", chargePm: 500 }, "hold");
+  assert.deepEqual(Bout.weaponState(f, 1700), { attack: "heavy-2h", chargePm: 500 }, "active");
+  assert.equal(Bout.weaponState(f, 1850), "C", "recovering");
+  f.swing = { kind: "heavy", hand: "left", t0: 1000, windup: 100, held: false, holdMs: 500, chargeMs: 900, charge: 0.5, active: 200, recover: 300, stoppedAt: null };
+  const pair = holdsBy(CLONE, [["left", 6, "dagger"], ["right", 2, "broadsword"]]);
+  assert.deepEqual(Bout.weaponState(f, 1050, pair), { hand: "left", attack: "heavy", chargePm: 500 }, "a pair, windup");
+  assert.deepEqual(Bout.weaponState(f, 1700, pair), { hand: "left", attack: "heavy", chargePm: 500 }, "a pair, active");
+});
+
+test("the_swinging_items_travel_is_its_solids", () => {
+  // Bout.swingTravel: of the travels Bout.track gave for Bout.wielded's
+  // solids, the swinging item's (its hand's; one in two hands, that one)
+  const t = (n) => ({ base: [n, 0, 0], tip: [0, n, 0] });
+  const pair = holdsBy(CLONE, [["left", 6, "dagger"], ["right", 2, "broadsword"]]);
+  assert.deepEqual(Bout.swingTravel(REAL, pair, { id: CLONE, swing: { hand: "left", grip: 1 } }, [t(1), t(2)]), t(1));
+  assert.deepEqual(Bout.swingTravel(REAL, pair, { id: CLONE, swing: { hand: "right", grip: 1 } }, [t(1), t(2)]), t(2));
+  const both = holdsBy(CLONE, [["left", 4, "spear"], ["right", 4, "spear"]]);
+  assert.deepEqual(Bout.swingTravel(REAL, both, { id: CLONE, swing: { hand: "left", grip: 2 } }, [t(3)]), t(3));
+  const gloves = holdsBy(CLONE, [["left", 9, "gloves"], ["right", 9, "gloves"]]);
+  assert.deepEqual(Bout.swingTravel(REAL, gloves, { id: CLONE, swing: { hand: "left", grip: 1 } }, [t(4), t(5)]), t(4));
+  // a bare punch, no swing, no travels, a travel not known: none
+  assert.equal(Bout.swingTravel(REAL, holdsBy(CLONE, [["left", 6, "dagger"]]), { id: CLONE, swing: { hand: "right", grip: 1 } }, [t(1)]), null);
+  assert.equal(Bout.swingTravel(REAL, pair, { id: CLONE, swing: null }, [t(1), t(2)]), null);
+  assert.equal(Bout.swingTravel(REAL, pair, { id: CLONE, swing: { hand: "left", grip: 1 } }, undefined), null);
+  assert.equal(Bout.swingTravel(REAL, pair, { id: CLONE, swing: { hand: "left", grip: 1 } }, [null, t(2)]), null);
+});

@@ -202,6 +202,41 @@ test("a_swinging_hand_is_an_H_entry", () => {
     .endsWith(" w 1 3 H 1 heavy-1h 5"));
 });
 
+// --- a swinging weapon's travel (3D-2 Task 6, call 7) ---
+
+test("a_state_with_travel_is_written_as_a_v_entry", () => {
+  const targets = [{ body: 2, pose: knownPose() }, { body: 1000, at: [0, 0, 0, 0, 0, 0, 1] }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  const travel = { base: [-3650, -420, 1210], tip: [-9810, -2140, 3320] };
+  // call 7's example: `… w 1 2 V 1 heavy 0 -3650 -420 1210 -9810 -2140 3320`
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { hand: "right", attack: "heavy", chargePm: 0, travel } }]),
+    `${plain} w 1 2 V 1 heavy 0 -3650 -420 1210 -9810 -2140 3320`);
+  // the hand as a word or a number; the charge held to 0..1000; the
+  // velocities whole
+  assert.ok(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { hand: 0, attack: "light-1h", chargePm: 1400, travel: { base: [0.4, -0.6, 1], tip: [2.5, 0, -7] } } }])
+    .endsWith(" w 1 2 V 0 light-1h 1000 0 -1 1 3 0 -7"));
+  // beside a carried one, and before the wind and hand tails
+  const two = [{ body: 3, pose: knownPose() }, ...targets];
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, two, [{ body: 3, state: "C" }, { body: 2, state: { hand: "left", attack: "light", chargePm: 0, travel } }], { attacker: 300, bodies: [[2, 450]] }, "right"),
+    `${Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, two)} w 2 3 C 2 V 0 light 0 -3650 -420 1210 -9810 -2140 3320 b 300 1 2 450 h 1`);
+  // a travel with no hand, or a velocity that is no number: thrown
+  assert.throws(() => Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { attack: "heavy", chargePm: 0, travel } }]), /hand/);
+  assert.throws(() => Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { hand: 1, attack: "heavy", chargePm: 0, travel: { base: [0, NaN, 0], tip: [0, 0, 0] } } }]), /travel/);
+});
+
+test("the_s_h_and_c_entries_are_written_as_before", () => {
+  // today's tails (7aeb0c0), literally: a state without travel is written as it was
+  const targets = [{ body: 2, pose: knownPose() }, { body: 3, pose: knownPose() }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  const tail = (weapons) => Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, weapons).slice(plain.length);
+  assert.equal(tail([{ body: 2, state: { attack: "heavy", chargePm: 250 } }]), " w 1 2 S heavy 250");
+  assert.equal(tail([{ body: 2, state: { attack: "light", chargePm: 0 } }, { body: 3, state: "C" }]), " w 2 2 S light 0 3 C");
+  assert.equal(tail([{ body: 2, state: { hand: "left", attack: "light", chargePm: 1200 } }, { body: 3, state: "C" }]), " w 2 2 H 0 light 1000 3 C");
+  assert.equal(tail([{ body: 3, state: { hand: "right", attack: "heavy-1h", chargePm: 5 } }]), " w 1 3 H 1 heavy-1h 5");
+  assert.equal(tail([{ body: 2, state: "C" }, { body: 3, state: "C" }]), "");
+  assert.equal(tail(undefined), "");
+});
+
 test("request_sends_the_span_in_whole_ms_held_to_1_2000", () => {
   const span = (ms) => one(0, 0, knownPose(), twoSamples, ms).split(" ")[7];
   assert.equal(span(400), "400");

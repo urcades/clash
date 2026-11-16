@@ -54,10 +54,10 @@
 // cannot grasp nothing), held while that hand's button is down. Two
 // different items (Weapons.pair) are each drawn (the left's as PLAYER_OFF
 // or CLONE_OFF) and carried low at their own side (carryPair, Clone.finish),
-// one swinging or guarding at a time; F raises the heavier (Guard.hand, as
-// the server's guard::weight). E + a button takes into that hand at once,
-// or with nothing in reach puts that hand's item down (on the rack near it,
-// else at the feet: swapFrame); E alone still takes after its half second
+// one swinging or guarding at a time; F raises the heavier in grams
+// (Guard.hand, as the server's guard derives it). E + a button takes into
+// that hand at once, or with nothing in reach puts that hand's item down
+// (on the rack near it, else at the feet: swapFrame); E alone still takes after its half second
 // (the server's empty hand, the right first). The reticle shows the last
 // pressed hand's swing (the right until one is). A hand lost while holding
 // two drops only its item, each dropped item falling from its own hand
@@ -458,9 +458,6 @@
   // The guard (Guard): guard.raise_ms in ms (the default stands until the
   // server sends it), and the player's and the clone's records
   let raiseMs = Guard.RAISE_MS;
-  // guard.momentum_pm and guard.length_pm (as the tuning frame gives them):
-  // which of two held items guards (Guard.hand, the server's guard::weight)
-  const guardKnobs = { momentum_pm: 1150, length_pm: 550 };
   // parry.back_ms in ms: how long a parried fighter's knock-back takes
   // (Guard.parried; the default stands until the server sends it)
   let backMs = 400;
@@ -1107,8 +1104,6 @@
           mindKnobs.cloneReady = windKnobs.clone_ready;
         }
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
-        else if (key === "guard.momentum_pm") guardKnobs.momentum_pm = Math.max(0, value);
-        else if (key === "guard.length_pm") guardKnobs.length_pm = Math.max(0, value);
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
       }
       Panel.update(panel, msg.values);
@@ -1701,18 +1696,25 @@
   }
   // The fighter `f` fights (its record, null when neither fighter is it).
   const foeOf = (f) => (f.other === fp.id ? fp : f.other === fc.id ? fc : null);
-  // The held weapons of the body fighter `f` fights, as solids posed this
-  // frame (Bout.solids: none when it is not posed or holds nothing).
-  function foeSolids(f) {
-    const o = foeOf(f);
-    return o && o.bones && rig ? Bout.solids(o, rig, o.bones, Bout.wielded(arms, holds, o.id)) : [];
+  // The held weapons of fighter `o` as solids posed this frame
+  // (Bout.solids: none when it is not posed or holds nothing).
+  const heldSolids = (o) => (o && o.bones && rig ? Bout.solids(o, rig, o.bones, Bout.wielded(arms, holds, o.id)) : []);
+  // The held weapons of the body fighter `f` fights (heldSolids).
+  const foeSolids = (f) => heldSolids(foeOf(f));
+  // Each fighter's held solids followed every frame (Bout.track, 3D-2 call
+  // 7): `travels` by fighter id, each solid's travel this frame (mm/s), for
+  // the `V` entry of a strike that meets its swing (foeOfStrike).
+  const trackers = new Map([[fp.id, Bout.tracker()], [fc.id, Bout.tracker()]]), travels = new Map();
+  function trackHeld(now) {
+    for (const f of [fp, fc]) travels.set(f.id, Bout.track(trackers.get(f.id), heldSolids(f), now));
   }
   // The body fighter `f` fights as Bout.strikeLine's `foe` (its placed
-  // body, its held weapons, what its weapon is doing at `now`), or
-  // undefined when it is not placed this frame.
+  // body, its held weapons, what its weapon is doing at `now`: in its
+  // active stage with its item's travel, Bout.swingTravel), or undefined
+  // when it is not placed this frame.
   function foeOfStrike(f, now) {
     const o = foeOf(f), body = o && placedBodies(f).find((v) => v.id === o.id);
-    return body ? { body, solids: foeSolids(f), state: Bout.weaponState(o, now, holds) } : undefined;
+    return body ? { body, solids: foeSolids(f), state: Bout.weaponState(o, now, holds, Bout.swingTravel(arms, holds, o, travels.get(o.id))) } : undefined;
   }
   // The bodies fighter `f`'s blade can meet this frame: the other body and
   // the pieces (kind 1) placed this frame; other loose bodies cannot be
@@ -2320,7 +2322,7 @@
   function heldKey(body) {
     const list = Weapons.items(holds, body, arms);
     if (!list.length) return null;
-    return `${list.map((e) => `${e.item}:${e.weapon}:${e.hand}:${e.grip}`).join(",")}|${Guard.hand(arms, holds, body, guardKnobs)}`;
+    return `${list.map((e) => `${e.item}:${e.weapon}:${e.hand}:${e.grip}`).join(",")}|${Guard.hand(arms, holds, body)}`;
   }
   // Guard record `g`'s line for this frame's wish `wants` (Guard.step),
   // sent when there is one; unsent, offered again next frame.
@@ -2933,7 +2935,7 @@
       // `carried` is then the one in use: the swinging hand's, else the
       // guarding hand's, Guard.hand, whose swing or guard poses its arm only)
       const playerPair = Weapons.pair(holds, PLAYER) && !wears(PLAYER);
-      const playerGuardHand = playerPair ? Guard.hand(arms, holds, PLAYER, guardKnobs) : null;
+      const playerGuardHand = playerPair ? Guard.hand(arms, holds, PLAYER) : null;
       const carried = playerPair ? carriedBy(PLAYER, fp.swing ? fp.swing.hand : playerGuardHand) : Hands.swingCarried(carriedBy(PLAYER), fp.swing), held = carried && carried.held, row = carried && carried.row;
       const playerWorks = [armWorks(playerRec, 0), armWorks(playerRec, 1)];
       const playerGuardW = Guard.weight(playerGuard, now, raiseFor(PLAYER, now));
@@ -3124,7 +3126,7 @@
           // its weapon hand's; each carried at its side by Clone.finish,
           // given the arms rows; the guard in the hand Guard.hand picks)
           const cg = clonePair ? null : Weapons.held(holds, CLONE) && wears(CLONE) ? carriedBy(CLONE) : null;
-          const cloneGuardHand = Guard.hand(arms, holds, CLONE, guardKnobs);
+          const cloneGuardHand = Guard.hand(arms, holds, CLONE);
           const cc = clonePair ? carriedBy(CLONE, fc.swing ? fc.swing.hand : Clone.weapon(holds, CLONE).hand) : carriedBy(CLONE), lies = clonePose.posture && clonePose.posture.to >= Clone.DRAGGING;
           const sc = Hands.swingCarried(cc, fc.swing);
           clonePose.armsWork = [armWorks(cloneRec, 0), armWorks(cloneRec, 1)];
@@ -3267,6 +3269,7 @@
       const top = fighting && cp === Clone.STANDING ? mindKnobs.walk : Clone.SPEEDS[cp] || 0;
       Bout.place(fp, fc, player.p, player.v, cloneState.pos, frameMs / 1000, top);
     }
+    trackHeld(now); // (each fighter's held solids as posed this frame: their travel)
     if (fp.cut) cutFrame(fp, now);
     if (fc.cut) cutFrame(fc, now);
     aimFrame(now, posed);

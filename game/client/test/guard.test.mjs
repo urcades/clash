@@ -685,33 +685,50 @@ test("a_tired_guard_rises_slower", () => {
 
 const { rig: poseRig } = await import("../tools/record-strike-lines.mjs");
 const { Weapons, Attack, Motion } = window;
-// The server's seeded rows (game/src/arms.rs) that guard::weight reads: each
-// weapon's default-grip heavy base momentum and its held shape's length.
-const seededRow = (length_mm, hands = 1, zones = [{ from_mm: 0, to_mm: length_mm, contact: "edged", half_thickness_mm: 2, contact_area: 45, pointed: false, soft: false, spikes: 0 }]) => ({ grip_mm: 100, length_mm, blade_mm: length_mm, hands, contact: zones[0].contact, half_thickness_mm: 2, contact_area: 45, zones });
+// The server's seeded rows (game/src/arms.rs) that the guarding hand is
+// chosen by (stage 3D-2, call 9): each held shape row's parts and the item
+// materials (planning calls 1 and 2), from which both sides work its grams
+// out; no weight is typed here.
+const part = (name, from_mm, to_mm, width_mm, thickness_mm, material) => ({ name, from_mm, to_mm, width_mm, thickness_mm, material });
+const seededRow = (length_mm, hands = 1, zones = [{ from_mm: 0, to_mm: length_mm, contact: "edged", half_thickness_mm: 2, contact_area: 45, pointed: false, soft: false, spikes: 0 }], parts = []) => ({ grip_mm: 100, length_mm, blade_mm: length_mm, hands, contact: zones[0].contact, half_thickness_mm: 2, contact_area: 45, zones, parts });
+const SWORD_PARTS = [part("pommel", -150, -120, 28, 28, "steel"), part("grip", -120, -10, 30, 24, "wood"), part("guard", -10, 0, 160, 10, "steel"), part("blade", 0, 900, 38, 3, "steel")];
 const SEEDED = {
   weapons: {
-    broadsword: seededRow(900), dagger: seededRow(280, 1, [{ from_mm: 0, to_mm: 280, contact: "edged", half_thickness_mm: 2, contact_area: 25, pointed: true, soft: false, spikes: 0 }]),
-    mace: seededRow(700), spear: seededRow(1600, 2), "spear-1h": seededRow(1200, 1),
-    gloves: seededRow(110, 1, [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 30, contact_area: 30, pointed: false, soft: true, spikes: 0 }]),
+    broadsword: seededRow(900, 1, undefined, SWORD_PARTS),
+    dagger: seededRow(280, 1, [{ from_mm: 0, to_mm: 280, contact: "edged", half_thickness_mm: 2, contact_area: 25, pointed: true, soft: false, spikes: 0 }],
+      [part("pommel", -118, -100, 22, 22, "steel"), part("grip", -100, -8, 26, 20, "wood"), part("guard", -8, 0, 70, 8, "steel"), part("blade", 0, 280, 26, 3, "steel")]),
+    mace: seededRow(700, 1, undefined, [part("haft", -160, 520, 26, 26, "wood"), part("head", 520, 700, 29, 29, "iron")]),
+    "morning-star": seededRow(850, 1, undefined, [part("haft", -160, 660, 26, 26, "wood"), part("head", 660, 850, 29, 29, "iron")]),
+    spear: seededRow(1600, 2, undefined, [part("shaft", -800, 1300, 28, 28, "wood"), part("head", 1300, 1600, 32, 5, "steel")]),
+    "spear-1h": seededRow(1200, 1, undefined, [part("shaft", -1200, 900, 28, 28, "wood"), part("head", 900, 1200, 32, 5, "steel")]),
+    gloves: seededRow(110, 1, [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 30, contact_area: 30, pointed: false, soft: true, spikes: 0 }],
+      [part("shell", -80, 110, 100, 8, "leather"), part("padding", 0, 110, 90, 60, "padding")]),
   },
   attacks: { "broadsword/heavy": { base_momentum: 500 }, "dagger/heavy": { base_momentum: 220 }, "mace/heavy": { base_momentum: 785 }, "spear/heavy": { base_momentum: 90 }, "gloves/heavy": { base_momentum: 230 } },
+  materials: { steel: { density: 7850 }, iron: { density: 7700 }, wood: { density: 700 }, leather: { density: 900 }, padding: { density: 250 } },
 };
-const KNOBS = { momentum_pm: 1150, length_pm: 550 }; // guard.momentum_pm, guard.length_pm at their defaults
+const KNOBS = { momentum_pm: 1150, length_pm: 550 }; // (gone with 3D-2: the guarding hand has no knob; a fourth argument is ignored)
 const holdsOf = (entries) => new Map(entries.map(([hand, item, weapon]) => [`1:${hand === "right" ? 1 : 0}`, { item, weapon }]));
 
 test("the_browser_and_the_server_pick_the_same_guarding_hand", () => {
-  // the figures (thousandths of momentum) the server's guard::weight gives
-  // at the default knobs (the 3D-1 refresh, section 4.3; Task 3's table)
-  for (const [weapon, grip, figure] of [["broadsword", 1, 1070000], ["dagger", 1, 407000], ["mace", 1, 1287750], ["spear", 2, 983500], ["spear", 1, 763500], ["gloves", 1, 325000]]) {
-    assert.equal(Guard.heldWeight(SEEDED, { weapon, grip }, KNOBS), figure, `${weapon} in ${grip}`);
+  // the grams (planning call 2; the server's arms::weight_g, Task 2's and
+  // Task 5's table) of each held shape row: the spear's own row in two
+  // hands, its `spear-1h` row in one; one glove (the pair is 568)
+  for (const [weapon, grip, grams] of [["broadsword", 1, 1169], ["dagger", 1, 307], ["mace", 1, 1486], ["morning-star", 1, 1618], ["spear", 2, 1528], ["spear", 1, 1528], ["gloves", 1, 284]]) {
+    assert.equal(Guard.heldWeight(SEEDED, { weapon, grip }), grams, `${weapon} in ${grip}`);
   }
-  // the table: the heavier item guards; a tie the right; the gloves one
-  // item (the right); one item always guards; nothing held, no hand
+  // the table (Task 5's the_heavier_item_by_weight_guards, and 3D-1's
+  // rows): the heavier item in grams guards; a tie the right; the gloves
+  // one item (the right); one item always guards; nothing held, no hand
   const table = [
-    [[["right", 7, "broadsword"], ["left", 6, "dagger"]], "right", "sword + dagger: the sword"],
+    [[["right", 7, "broadsword"], ["left", 6, "dagger"]], "right", "sword 1169 + dagger 307: the sword"],
     [[["left", 7, "broadsword"], ["right", 6, "dagger"]], "left", "the sword in the left"],
-    [[["right", 7, "broadsword"], ["left", 5, "mace"]], "left", "sword + mace: the mace"],
+    [[["right", 7, "broadsword"], ["left", 5, "mace"]], "left", "sword 1169 + mace 1486: the mace"],
     [[["left", 7, "broadsword"], ["right", 5, "mace"]], "right", "the mace in the right"],
+    [[["right", 5, "mace"], ["left", 3, "morning-star"]], "left", "mace 1486 + morning star 1618: the morning star"],
+    [[["left", 5, "mace"], ["right", 3, "morning-star"]], "right", "the morning star in the right"],
+    [[["right", 7, "broadsword"], ["left", 4, "spear"]], "left", "sword 1169 + a spear in one hand 1528: the spear (3D-1: the sword)"],
+    [[["left", 7, "broadsword"], ["right", 4, "spear"]], "right", "the spear in the right"],
     [[["left", 7, "broadsword"], ["right", 8, "broadsword"]], "right", "a tie: the right"],
     [[["left", 9, "gloves"], ["right", 9, "gloves"]], "right", "the gloves: one item"],
     [[["left", 6, "dagger"]], "left", "one item guards"],
@@ -719,8 +736,8 @@ test("the_browser_and_the_server_pick_the_same_guarding_hand", () => {
     [[["left", 4, "spear"], ["right", 6, "dagger"]], "left", "the spear in one hand beside a dagger"],
     [[], null, "nothing held"],
   ];
-  for (const [entries, hand, what] of table) assert.equal(Guard.hand(SEEDED, holdsOf(entries), 1, KNOBS), hand, what);
-  assert.equal(Guard.hand(SEEDED, null, 1, KNOBS), null, "not told");
+  for (const [entries, hand, what] of table) assert.equal(Guard.hand(SEEDED, holdsOf(entries), 1), hand, what);
+  assert.equal(Guard.hand(SEEDED, null, 1), null, "not told");
 });
 
 test("only_the_guarding_arm_is_raised", () => {
@@ -743,14 +760,16 @@ test("a_missing_row_is_said_aloud", () => {
   const was = console.error, said = [];
   console.error = (m) => said.push(m);
   try {
+    // a held item whose grams cannot be worked out (a part of a material
+    // with no row): said once, taken as the lightest
     const holds = holdsOf([["right", 7, "broadsword"], ["left", 3, "nothing-known"]]);
-    const rows = { weapons: { ...SEEDED.weapons, "nothing-known": SEEDED.weapons.dagger }, attacks: SEEDED.attacks };
-    assert.equal(Guard.hand(rows, holds, 1, KNOBS), "right");
+    const rows = { ...SEEDED, weapons: { ...SEEDED.weapons, "nothing-known": { ...SEEDED.weapons.dagger, parts: [part("blade", 0, 280, 26, 3, "unobtainium")] } } };
+    assert.equal(Guard.hand(rows, holds, 1), "right");
     assert.equal(said.length, 1, "said once");
     assert.ok(/nothing-known/.test(said[0]));
-    Guard.hand(rows, holds, 1, KNOBS);
+    Guard.hand(rows, holds, 1);
     assert.equal(said.length, 1, "and only once");
-    Guard.hand(SEEDED, holdsOf([["right", 7, "broadsword"]]), 1, null);
-    assert.equal(said.length, 2, "no knobs: said");
+    // and in the left, the right's sword still guards
+    assert.equal(Guard.hand(rows, holdsOf([["left", 7, "broadsword"], ["right", 3, "nothing-known"]]), 1), "left");
   } finally { console.error = was; }
 });

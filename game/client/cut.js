@@ -651,11 +651,16 @@ window.Cut = (() => {
   // 1000; otherwise nothing is added (no tail: everyone fresh). A state
   // { hand, attack, chargePm } (stage 3D-1, call 2: a body holding two
   // items, `hand` "left" | "right" | 0 | 1 the swinging one's) is written
-  // `<body> H <0|1> <attack> <charge_pm>` in place of `S`. `hand`
+  // `<body> H <0|1> <attack> <charge_pm>` in place of `S`. A state {
+  // hand, attack, chargePm, travel } (stage 3D-2, call 7: a swing in its
+  // active stage, `travel` its item's { base, tip } velocities, world
+  // mm/s) is written `<body> V <0|1> <attack> <charge_pm> <bx> <by> <bz>
+  // <tx> <ty> <tz>`, whole; any other state as before. `hand`
   // (optional, 3D-1 call 1: "left" | "right" | 0 | 1) is the striking
   // hand: the line ends ` h <0|1>`, after any weapons and wind tails;
-  // undefined or null adds nothing. Throws on a non-finite number, no
-  // targets or more than 8, a zero quaternion, or a hand that is none.
+  // undefined or null adds nothing. Throws on a non-finite number (a
+  // travel's too), no targets or more than 8, a zero quaternion, or a hand
+  // that is none (a travel's too).
   function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons, winds, hand) {
     const words = ["strike", int(attacker, "attacker"), weaponId, kind, variant,
       Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge"))),
@@ -698,7 +703,11 @@ window.Cut = (() => {
       for (const w of tail) {
         words.push(int(w.body, "weapon body"));
         if (w.state === "C") words.push("C");
-        else if (w.state.hand !== undefined && w.state.hand !== null) words.push("H", handWord(w.state.hand), w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
+        else if (w.state.travel) {
+          const { base, tip } = w.state.travel;
+          words.push("V", handWord(w.state.hand), w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
+          for (const end of [base, tip]) for (let k = 0; k < 3; k++) words.push(int(end && end[k], "travel"));
+        } else if (w.state.hand !== undefined && w.state.hand !== null) words.push("H", handWord(w.state.hand), w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
         else words.push("S", w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
       }
     }
