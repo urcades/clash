@@ -1295,10 +1295,10 @@ mod tests {
         let g = |name| held(&db, name, crate::wield::Hand::Left).1;
         assert_eq!(raise_ms(g("round-shield"), &SEEDED), 120_000);
         assert_eq!(raise_ms(g("kite-shield"), &SEEDED), 231_434);
-        // the buckler: its own 326 g (a missing row weighs nothing and
+        // the buckler: its own 272 g (a missing row weighs nothing and
         // fails here), and under `raise_g` any weight rises at the floor,
         // as fast as a sword guard: the floor is the truth for it
-        assert_eq!(g("buckler"), 326);
+        assert_eq!(g("buckler"), 272);
         assert!(g("buckler") < SEEDED.raise_g);
         assert_eq!(raise_ms(g("buckler"), &SEEDED), 120_000);
     }

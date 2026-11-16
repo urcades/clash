@@ -482,14 +482,14 @@ fn weapons() -> [(&'static str, Weapon); 11] {
         ),
         (
             // a buckler, 0.32 m across, gripped at its middle: a lime-wood
-            // disc 6 mm thick (the thickest that holds the spec's examples B,
-            // E and F at every roll, stage 3D-3b Task 3), a 16-sided figure inside a 160 mm circle
+            // disc 5 mm thick (examples B, E and F hold at every roll, the
+            // sword light's bite with 19 ms to spare; ruling B2, stage 3D-3b), a 16-sided figure inside a 160 mm circle
             // (stage 3D-3b). Its window is its own, 400 ms.
             "buckler",
             plate(
                 parts(
                     weapon(0, 320, 1, 150, vec![zone(0, 320, Blunt, 2, 1900)]),
-                    vec![part("board", 0, 320, 243, 6, "wood")],
+                    vec![part("board", 0, 320, 243, 5, "wood")],
                 ),
                 &[
                     [160, 0],
@@ -1726,7 +1726,7 @@ mod tests {
                 hands: 1,
                 speed_pm: 150,
                 zones: vec![zone(0, 320, Contact::Blunt, 2, 1900)],
-                parts: vec![super::part("board", 0, 320, 243, 6, "wood")],
+                parts: vec![super::part("board", 0, 320, 243, 5, "wood")],
                 plate: held(&BUCKLER_OUTLINE, 2, [0, 0], "wood"),
                 parry_ms: 400,
             }
@@ -1772,7 +1772,7 @@ mod tests {
             };
             assert_eq!(grams("round-shield"), (vec![2891], 2891));
             assert_eq!(grams("kite-shield"), (vec![3095, 2498], 5593));
-            assert_eq!(grams("buckler"), (vec![326], 326));
+            assert_eq!(grams("buckler"), (vec![272], 272));
         });
     }
 
