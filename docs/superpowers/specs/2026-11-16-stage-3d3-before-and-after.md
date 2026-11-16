@@ -12,7 +12,7 @@ The shields are built. Both stop every realistic blow that was recorded. But wit
 
 Each is a new test, set aside (ignored) with its reason. Their cause is one figure: the round shield weighs 2.89 kg, so it brings far more than any recorded blow. No setting of the three new knobs can change that (shown below, and searched).
 
-One more thing moved since Task 10: the controller ruled (S12) that a bite must stay under half a second, as the brief asked. The bite setting went from 1000 ms to 499.999 ms. That halved every bite. Before it, the sword heavy passed F (105 to 162 ms); now it fails too.
+One more thing moved since Task 10: the controller ruled (S12) that a bite must stay under half a second, as the brief asked. The bite setting went from 1000 ms to 499.999 ms. That halved every bite. Before it, the sword heavy passed F: held 105 to 142 ms on the round shield alone, 119 to 162 ms on the round shield of the pair (the clone holding both). Now it fails too.
 
 **Your options. The builder does not choose.**
 
@@ -54,7 +54,7 @@ Verdicts: **same**, **changed** (with why), **new**, **new, does not hold**.
 | 6 | A bare-handed body strikes | its guard goes down | its guard still goes down | same (the builder chose to keep it) |
 | | **The new examples** (24 recorded lines, three rolls each) | | | |
 | 7 | A. Sword light and heavy on a raised shield, at the chest | – | stopped at every roll on both shields; pushed 2 to 29 mm | new |
-| 8 | B. The kite stops what the round shield does not (sword light, sword heavy, mace heavy on each) | – | every blow stopped on both shields. The nearest is the mace heavy: it brings 554 262 to 749 885 against the round shield's 2 089 065. To go through, the round shield would have to bring a fifth of that | new, does not hold |
+| 8 | B. The kite stops what the round shield does not (sword light, sword heavy, mace heavy on each) | – | every blow stopped on both shields. The nearest is the mace heavy: it brings 554 262 to 749 885 against the round shield's 2 089 065, about a quarter to a third of it (0.27 at the weak roll, 0.36 at the strong) | new, does not hold |
 | 9 | C. A shield stops more than a weapon held across (sword heavy) | sword guard: stopped at the weak roll, both stop otherwise | round shield: stopped at every roll | new |
 | 10 | D. A sword light at the thigh, under the round shield raised high | – | lands; cuts 9 to 12, a wound at the middle and strong rolls; exactly as against the clone with no shield | new |
 | 11 | D, the contrast. The same blow from the same place, aimed at 1.6 m | – | meets the high shield and is stopped, nothing cut, at every roll | new |
@@ -66,7 +66,7 @@ Verdicts: **same**, **changed** (with why), **new**, **new, does not hold**.
 | 17 | I. The clone's sword light on your raised round shield, `F` pressed 300 ms before | – | parried: the clone is left open 1.46 s, and held in the wood 13 to 18 ms more. The same on your raised sword (240 ms window) is not parried | new |
 | 18 | J. Your shove on the clone's raised sword guard, against your sword light on it | – | the shove loads the guard 235 to 319, the light 67 to 91; pushes 59 to 80 mm against 17 to 23 | new |
 | 19 | K. The clone holds both shields raised; a sword heavy on each, 2 s apart | – | both guarded, on one shared load: 285 728 to 457 162 after both, against 253 709 to 343 254 for the kite's blow alone | new |
-| 20 | The shove and the rim blow on bare flesh | – | they cut and wound nothing, at any roll. The shove lands on the chest; the rim blow, aimed at the chest, lands on the clone's right forearm from every place tried | new |
+| 20 | The shove and the rim blow on bare flesh | – | they cut and wound nothing, at any roll. The shove lands on the chest; the rim blow, aimed at the chest, lands on the clone's right forearm: one place is recorded for each rim scene (the round's and the kite's), and both land there. Task 10's builder reports it met the arm "from any place tried" (`task-10-report.md`) | new |
 | | **The three new settings** | | | |
 | 21 | How long a sword can be held in wood (`shield.bite_ms`) | – | started 300 ms, Task 10 set 1000 ms, now 499.999 ms (ruling S12: the longest possible bite is this figure, so this is the largest that keeps every bite under half a second; the longest, 499 ms, is reached at the speed cap) | new |
 | 22 | What a point that beats wood keeps (`shield.pierce_pm`) | – | started and stays at half of what it lost. No recorded point beats wood, so it never acts | new |
