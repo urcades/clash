@@ -175,13 +175,18 @@ window.Bout = (() => {
   // when not given), zones (solidZones), hands (on it: its grip; a glove
   // 1) }], one per entry of `weapons` (wielded's); none when unarmed or
   // not posed. The handle between the palm and the base is not part of a
-  // solid: fingers on the grip stay the body's.
+  // solid: fingers on the grip stay the body's. A shield's (a row with a
+  // plate, stage 3D-3) also has its `plate` (Attack.plate's: { corners,
+  // half }), which is all of it that is met (`meets`).
   function solids(f, rig, bones, weapons) {
     const { Attack } = window, b = bones || (f && f.bones);
     if (!b || !rig || !weapons || !weapons.length) return [];
     return weapons.map((w) => {
       const fists = Attack.style(w.row) === "fists", { base, tip } = Attack.blade(rig, b, w.row, w.hand);
-      return { base, tip, zones: solidZones(w.row), hands: fists ? 1 : w.grip };
+      const s = { base, tip, zones: solidZones(w.row), hands: fists ? 1 : w.grip };
+      const plate = Attack.plate(rig, b, w.row, w.hand);
+      if (plate) s.plate = plate;
+      return s;
     });
   }
 
@@ -207,9 +212,53 @@ window.Bout = (() => {
     return [s, t, dot(x, x)];
   }
   const lerp3 = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  // The least distance (metres) from segment p0–p1 to the flat convex
+  // polygon `corners` (a plate's middle plane, world): with `n` its unit
+  // normal and d0, d1 the ends' signed distances from its plane, 0 when
+  // they differ in sign (or one is 0) and the crossing is inside it; else
+  // the least of |d| for each end whose foot is inside it and the
+  // segment's distance to each edge (`closest`).
+  function plateGap(p0, p1, corners) {
+    const k = corners.length, n = [0, 0, 0];
+    for (let i = 0; i < k; i++) {
+      const a = corners[i], b = corners[(i + 1) % k];
+      n[0] += (a[1] - b[1]) * (a[2] + b[2]); n[1] += (a[2] - b[2]) * (a[0] + b[0]); n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const ln = Math.hypot(n[0], n[1], n[2]);
+    if (!(ln > 0)) return Infinity;
+    n[0] /= ln; n[1] /= ln; n[2] /= ln;
+    const c = corners[0], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const d0 = dot([p0[0] - c[0], p0[1] - c[1], p0[2] - c[2]], n), d1 = dot([p1[0] - c[0], p1[1] - c[1], p1[2] - c[2]], n);
+    // (inside: on the inner side of every edge, about the normal)
+    const inside = (p) => {
+      for (let i = 0; i < k; i++) {
+        const a = corners[i], b = corners[(i + 1) % k], e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], q = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+        if (dot([e[1] * q[2] - e[2] * q[1], e[2] * q[0] - e[0] * q[2], e[0] * q[1] - e[1] * q[0]], n) < 0) return false;
+      }
+      return true;
+    };
+    if ((d0 <= 0 && d1 >= 0) || (d0 >= 0 && d1 <= 0)) {
+      const t = d0 === d1 ? 0 : d0 / (d0 - d1);
+      if (inside(lerp3(p0, p1, t))) return 0;
+    }
+    let least = Infinity;
+    if (inside([p0[0] - n[0] * d0, p0[1] - n[1] * d0, p0[2] - n[2] * d0])) least = Math.abs(d0);
+    if (inside([p1[0] - n[0] * d1, p1[1] - n[1] * d1, p1[2] - n[2] * d1])) least = Math.min(least, Math.abs(d1));
+    for (let i = 0; i < k; i++) least = Math.min(least, Math.sqrt(closest(p0, p1, corners[i], corners[(i + 1) % k])[2]));
+    return least;
+  }
   // Whether blade `blade` (zones `zb`) and solid `s` touch, both inflated by
-  // their zones' half thicknesses: where along the solid (0..1), or −1.
+  // their zones' half thicknesses: where along the solid (0..1), or −1. A
+  // solid with a plate is met as the plate only (`plateGap`, inflated by
+  // its half thickness), along 0.
   function meets(blade, zb, s) {
+    if (s.plate) {
+      for (const za of zb) {
+        const pa = lerp3(blade.base, blade.tip, za.from), pb = lerp3(blade.base, blade.tip, za.to);
+        if (plateGap(pa, pb, s.plate.corners) <= za.half + s.plate.half) return 0;
+      }
+      return -1;
+    }
     let best = -1, deep = -Infinity;
     for (const za of zb) {
       const pa = lerp3(blade.base, blade.tip, za.from), pb = lerp3(blade.base, blade.tip, za.to);
@@ -228,15 +277,16 @@ window.Bout = (() => {
   // that solid, 0 base .. 1 tip), solid (its index) }, or null when it
   // meets none. Checked in steps no longer than the two thinnest half
   // thicknesses together (at least 1 mm), as clash::meeting does, so a thin
-  // blade cannot pass through a thin weapon unseen.
+  // blade cannot pass through a thin weapon unseen (a plate's: its own).
   const MAX_FINE = 4096;
   function weaponTouch(prev, blade, solidList, weapon) {
     if (!blade || !solidList || !solidList.length || !weapon) return null;
     const zb = solidZones(weapon);
     if (!zb.length) return null;
+    const met = (s) => s.plate || s.zones.length;
     const first = (b) => {
       for (let i = 0; i < solidList.length; i++) {
-        if (!solidList[i].zones.length) continue;
+        if (!met(solidList[i])) continue;
         const along = meets(b, zb, solidList[i]);
         if (along >= 0) return { along, solid: i };
       }
@@ -247,9 +297,10 @@ window.Bout = (() => {
       return m ? { u: 1, ...m } : null;
     }
     const thin = (zs) => Math.min(...zs.map((z) => z.half));
-    const others = solidList.filter((s) => s.zones.length);
+    const others = solidList.filter(met);
     if (!others.length) return null;
-    const step = Math.max(0.001, thin(zb) + Math.min(...others.map((s) => thin(s.zones))));
+    // (a plate's own half thickness)
+    const step = Math.max(0.001, thin(zb) + Math.min(...others.map((s) => (s.plate ? s.plate.half : thin(s.zones)))));
     const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     const n = Math.min(MAX_FINE, Math.max(1, Math.ceil(Math.max(dist(prev.base, blade.base), dist(prev.tip, blade.tip)) / step)));
     for (let i = 1; i <= n; i++) {

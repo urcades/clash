@@ -676,7 +676,7 @@
   // starts from is its hand's last item's place (lastHeld, dropFrom).
   let holds = null;
   const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
-  const SPAWN_HOLDS = () => new Map([[`${PLAYER}:1`, { item: 1, weapon: "broadsword" }], [`${CLONE}:1`, { item: 2, weapon: "broadsword" }]]);
+  const SPAWN_HOLDS = () => Rack.spawnHolds(PLAYER, CLONE);
   const playerOffBones = new Float32Array(16);
   // Each body's hands' last items (3D-1), where a dropped one starts: by
   // body, "left" / "right" → { item, weapon, c (carriedBy's), bones (its
@@ -706,7 +706,7 @@
   function followHeld(id, bones) {
     for (const r of Object.values(lastHeld.get(id))) {
       if (!r || !r.c || !r.c.row) continue;
-      placeHeld(r, Attack.swordMatrix(rig, bones, r.c.row, (voxelMm || 25) / 1000, r.bones, r.c.held.hand));
+      placeHeld(r, Attack.itemMatrix(rig, bones, r.c.row, (voxelMm || 25) / 1000, r.bones, r.c.held.hand));
     }
   }
   // Where dropped item `piece` (a Pieces record: its weapon `item`) of body
@@ -2526,7 +2526,7 @@
     waiting.eyes.clear();
     Bout.dropEarly(waiting);
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
-    holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords back (the rack's frame follows)
+    holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords and the clone's shield back (the rack's frame follows)
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
@@ -3053,12 +3053,12 @@
           rewear();
         }
         if (weapon && showWeapon(SWORD, main.model)) {
-          noteHeld(PLAYER, main, Attack.swordMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand));
+          noteHeld(PLAYER, main, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand));
           bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
         }
         const off = playerPair ? carriedBy(PLAYER, "left") : null;
         if (off && off.row && showWeapon(PLAYER_OFF, off.model, true)) {
-          noteHeld(PLAYER, off, Attack.swordMatrix(rig, bones, off.row, (voxelMm || 25) / 1000, playerOffBones, off.held.hand));
+          noteHeld(PLAYER, off, Attack.itemMatrix(rig, bones, off.row, (voxelMm || 25) / 1000, playerOffBones, off.held.hand));
           bodies.push({ id: PLAYER_OFF, bones: playerOffBones, rest: swordRest, hide: NO_HIDE });
         }
       }

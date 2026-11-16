@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
 import { segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText } from "../tools/swing-metrics.mjs";
+import { ARMS as TOOL_ARMS } from "../tools/record-clash-lines.mjs"; // (the tools' rows: the shields, stage 3D-3)
 
 load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js"]);
 const { Rig, Motion, Attack, Voxels } = window;
@@ -1040,4 +1041,208 @@ test("a_crouched_low_slash_reaches_lower_than_a_standing_one", () => {
   const up = reachOf(AIM_BASE), down = reachOf(CROUCH_BASE);
   console.log(`# lowest reach standing → crouched (m): slash ${up.slash.toFixed(3)} → ${down.slash.toFixed(3)}, spear thrust ${up.spear.toFixed(3)} → ${down.spear.toFixed(3)}, dagger stab ${up.dagger.toFixed(3)} → ${down.dagger.toFixed(3)}`);
   for (const k of ["slash", "spear", "dagger"]) assert.ok(down[k] <= up[k] - 0.25, `${k}: ${up[k]} → ${down[k]}`);
+});
+
+// -- shields (stage 3D-3, Task 7) ---------------------------------------------
+
+const SHIELDS = ["round-shield", "kite-shield"].map((id) => [id, TOOL_ARMS.weapons[id]]);
+const T_SWORD = TOOL_ARMS.weapons.broadsword;
+const TO_DEG = 180 / Math.PI;
+const unit3 = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// The unit normal of a planar polygon (Newell's), and its centre.
+function polyNormal(pts) {
+  const n = [0, 0, 0];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    n[0] += (p[1] - q[1]) * (p[2] + q[2]); n[1] += (p[2] - q[2]) * (p[0] + q[0]); n[2] += (p[0] - q[0]) * (p[1] + q[1]);
+  }
+  return unit3(n);
+}
+const centreOf = (pts) => [0, 1, 2].map((k) => pts.reduce((s, p) => s + p[k], 0) / pts.length);
+const boneAt = (bones, id) => { const i = rig.parts.findIndex((p) => p.id === id); return [bones[16 * i + 12], bones[16 * i + 13], bones[16 * i + 14]]; };
+const carriedShield = (m, row, hand, paired = false, base = null) => Attack.carry(rig, base || Motion.angles(rig, m), row, hand, 1, paired);
+// the largest change Rig.clamp makes to angle set `a` (degrees)
+function clampChange(a) {
+  const copy = {};
+  for (const k of Object.keys(rig.joints)) if (a[k]) copy[k] = Float64Array.from(a[k]);
+  Rig.clamp(rig, copy);
+  let most = 0;
+  for (const k of Object.keys(copy)) copy[k].forEach((v, i) => { most = Math.max(most, Math.abs(v - a[k][i])); });
+  return most;
+}
+
+test("a_plate_is_placed_from_the_hand", () => {
+  const PALM = Attack._internals.PALM;
+  for (const [id, row] of SHIELDS) {
+    const a = Rig.clamp(rig, carriedShield(standing, row, "right")), bones = Rig.matrices(rig, root, a);
+    const P = Attack.plate(rig, bones, row, "right"), outline = row.plate.outline;
+    assert.equal(P.corners.length, outline.length, id);
+    assert.equal(P.half, row.plate.half_thickness_mm / 1000, id);
+    // one plane, within 1 mm
+    const n = polyNormal(P.corners), c = centreOf(P.corners);
+    for (const p of P.corners) assert.ok(Math.abs(dot3(sub(p, c), n)) < 0.001, `${id}: flat`);
+    // the outline's own spread
+    for (let i = 0; i < outline.length; i++) for (let j = i + 1; j < outline.length; j++) {
+      const want = Math.hypot(outline[i][0] - outline[j][0], outline[i][1] - outline[j][1]) / 1000;
+      assert.ok(Math.abs(Math.hypot(...sub(P.corners[i], P.corners[j])) - want) < 0.001, `${id}: corners ${i}, ${j}`);
+    }
+    // the base and the tip: (0, low end) and (0, high end), on the plate
+    const b = Attack.blade(rig, bones, row, "right"), along = outline.map((q) => q[1]);
+    const lo = Math.min(...along), hi = Math.max(...along);
+    assert.ok(Math.abs(Math.hypot(...sub(b.tip, b.base)) - (hi - lo) / 1000) < 1e-9, `${id}: base to tip`);
+    for (const q of [b.base, b.tip]) assert.ok(Math.abs(dot3(sub(q, c), n)) < 0.001, `${id}: its base and tip on the plate`);
+    // PLATE_OFF off the palm (ruling S4: 30 mm past the back of the hand):
+    // the hold's point is the palm moved that far along the normal
+    const o = 16 * rig.parts.findIndex((q) => q.id === "right-hand");
+    const palm = [0, 1, 2].map((r) => bones[o + 12 + r] + bones[o + r] * PALM[0] + bones[o + 4 + r] * PALM[1] + bones[o + 8 + r] * PALM[2]);
+    const g = unit3(sub(b.tip, b.base)), e = unit3(cross3(g, n)); // (across: g × n, the outline's +a)
+    const at = (q) => [0, 1, 2].map((k) => b.base[k] + (e[k] * q[0] + g[k] * (q[1] - lo)) / 1000);
+    for (let i = 0; i < outline.length; i++) assert.ok(Math.hypot(...sub(at(outline[i]), P.corners[i])) < 0.001, `${id}: corner ${i} where its outline puts it`);
+    const hold = at(row.plate.hold), off = sub(hold, palm);
+    assert.equal(Attack.PLATE_OFF, Attack.HAND_BACK + Attack.PLATE_GAP);
+    assert.equal(Attack.PLATE_GAP, 0.03, "30 mm past the back of the hand");
+    assert.ok(Math.abs(Math.hypot(...off) - Attack.PLATE_OFF) < 0.001, `${id}: ${Math.hypot(...off)} m off the palm`);
+    assert.ok(Math.abs(Math.abs(dot3(off, n)) - Attack.PLATE_OFF) < 0.001, `${id}: straight out of the hand`);
+    // the plate's side of the hand (ruling S5): the right hand's −x
+    const x = [bones[o], bones[o + 1], bones[o + 2]];
+    assert.ok(dot3(unit3(off), x) < -0.999, `${id}: along the hand's −x`);
+  }
+  // no plate, or a broken one: none
+  const bones = Rig.matrices(rig, root, Rig.clamp(rig, Motion.angles(rig, standing)));
+  assert.equal(Attack.plate(rig, bones, T_SWORD, "right"), null);
+  const round = TOOL_ARMS.weapons["round-shield"];
+  for (const outline of [[[0, 0], [10, 0]], [[0, 0], [10, 0], [20, 0]], []]) assert.equal(Attack.plate(rig, bones, { ...round, plate: { ...round.plate, outline } }, "right"), null);
+  assert.equal(Attack.plate(rig, bones, null, "right"), null);
+});
+
+test("the_left_hands_plate_is_the_rights_mirrored", () => {
+  // a body standing at the origin facing −z: its centre plane is x = 0
+  const at0 = { pos: [0, 0, 0], yaw: 0 }, mirror = (p) => [-p[0], p[1], p[2]];
+  for (const [id, row] of SHIELDS) {
+    const r = Attack.carry(rig, Rig.zero(rig), row, "right", 1, false), l = Attack.carry(rig, Rig.zero(rig), row, "left", 1, false);
+    const br = Rig.matrices(rig, at0, r), bl = Rig.matrices(rig, at0, l);
+    const pr = Attack.plate(rig, br, row, "right"), pl = Attack.plate(rig, bl, row, "left");
+    for (let i = 0; i < pr.corners.length; i++) assert.ok(Math.hypot(...sub(pl.corners[i], mirror(pr.corners[i]))) < 0.001, `${id}: corner ${i}`);
+    const sr = Attack.blade(rig, br, row, "right"), sl = Attack.blade(rig, bl, row, "left");
+    assert.ok(Math.hypot(...sub(sl.base, mirror(sr.base))) < 0.001 && Math.hypot(...sub(sl.tip, mirror(sr.tip))) < 0.001, `${id}: base and tip`);
+    // its matrix is right-handed (not drawn inside out) and places the
+    // model's cells where the plate is
+    for (const [hand, bones, P] of [["right", br, pr], ["left", bl, pl]]) {
+      const m = Attack.plateMatrix(rig, bones, row, 0.025, null, hand);
+      const det = dot3([m[0], m[1], m[2]], cross3([m[4], m[5], m[6]], [m[8], m[9], m[10]]));
+      assert.ok(Math.abs(det - 1) < 1e-5, `${id} ${hand}: right-handed`);
+      const n = polyNormal(P.corners), c = centreOf(P.corners);
+      // the model frame's z is the plate's normal, its origin on the plate
+      // (one cell deep at 25 mm), its y the grip's way
+      assert.ok(Math.abs(Math.abs(dot3([m[8], m[9], m[10]], n)) - 1) < 1e-5, `${id} ${hand}: z the normal`);
+      assert.ok(Math.abs(dot3(sub([m[12], m[13], m[14]], c), n)) < 0.001, `${id} ${hand}: on the plate`);
+    }
+  }
+});
+
+test("a_shield_hangs_upright_at_its_side", () => {
+  const turned = { pos: [1.5, 0, -2], yaw: 0.7 };
+  const walks = Array.from({ length: 16 }, (_, k) => ({ speed: 5, stride: (2.3 * k) / 16, air: 0, boost: 0, t: 3 }));
+  for (const [id, row] of SHIELDS) for (const hand of ["right", "left"]) for (const paired of [false, true]) for (const rt of [root, turned]) {
+    const fwd = [-Math.sin(rt.yaw), 0, -Math.cos(rt.yaw)], left = [-Math.cos(rt.yaw), 0, Math.sin(rt.yaw)];
+    const out = hand === "left" ? left : left.map((v) => -v), key = `${id} ${hand}${paired ? " paired" : ""}`;
+    for (const [m, name] of [[standing, "standing"], ...walks.map((w, k) => [w, `walking ${k}`])]) {
+      const a = carriedShield(m, row, hand, paired);
+      assert.ok(clampChange(a) < 1e-9, `${key} ${name}: every joint inside its limits`);
+      const bones = Rig.matrices(rig, rt, a), P = Attack.plate(rig, bones, row, hand), b = Attack.blade(rig, bones, row, hand);
+      // the low end off the floor
+      const low = Math.min(...P.corners.map((p) => p[1]));
+      assert.ok(low >= 0.05, `${key} ${name}: the low end ${low.toFixed(3)} m off the floor`);
+      if (m !== standing) continue;
+      // upright: the along-axis within 25° of up
+      const g = unit3(sub(b.tip, b.base)), up = Math.acos(g[1]) * TO_DEG;
+      assert.ok(up <= 25, `${key}: ${up.toFixed(1)}° off upright`);
+      // flat to that side: the normal within 35° of straight out (either face)
+      const n = polyNormal(P.corners), side = Math.acos(Math.min(1, Math.abs(dot3(n, out)))) * TO_DEG;
+      assert.ok(side <= 35, `${key}: the normal ${side.toFixed(1)}° from the side`);
+      // beside the hip, outside the arm: the plate's centre out to that side
+      const hips = boneAt(bones, "hips"), c = centreOf(P.corners), lateral = dot3(sub(c, hips), out);
+      assert.ok(lateral >= 0.3 && lateral <= 0.55, `${key}: ${lateral.toFixed(3)} m out to the side`);
+      // the forearm bent forward and level
+      const fore = unit3(sub(boneAt(bones, `${hand}-hand`), boneAt(bones, `lower-${hand}-arm`)));
+      assert.ok(Math.abs(Math.asin(fore[1]) * TO_DEG) <= 20, `${key}: the forearm ${(Math.asin(fore[1]) * TO_DEG).toFixed(1)}° off level`);
+      assert.ok(dot3(fore, fwd) >= Math.cos(45 / TO_DEG), `${key}: the forearm forward`);
+    }
+  }
+  // every carry of a plate row is the shield's, paired or not
+  for (const [id, row] of SHIELDS) {
+    assert.equal(Attack.style(row), "shield", id);
+    for (const grip of [undefined, 1, 2]) for (const paired of [undefined, false, true]) assert.equal(Attack.carryOf(row, grip, paired), "shield", `${id} ${grip} ${paired}`);
+  }
+  assert.ok(Attack.CARRIES.shield, "the shield's carry is a carried family");
+});
+
+test("a_sword_beside_a_shield_is_carried_at_its_side", () => {
+  for (const [id, row] of SHIELDS) for (const [swordHand, shieldHand] of [["right", "left"], ["left", "right"]]) {
+    const both = Motion.angles(rig, standing);
+    Attack.carry(rig, both, T_SWORD, swordHand, 1, true);
+    Attack.carry(rig, both, row, shieldHand, 1, true);
+    // the sword's arm is the side carry's, as beside any second item (3D-1)
+    const side = Attack.carry(rig, Motion.angles(rig, standing), T_SWORD, swordHand, 1, true);
+    const arm = [`upper-${swordHand}-arm`, `lower-${swordHand}-arm`, `${swordHand}-hand`];
+    for (const k of arm) assert.deepEqual(Array.from(both[k]), Array.from(side[k]), `${id}: ${k}`);
+    assert.equal(Attack.carryOf(T_SWORD, 1, true), "side");
+    // the shield's arm is its own carry, whatever the other hand does
+    const alone = carriedShield(standing, row, shieldHand, false);
+    for (const k of [`upper-${shieldHand}-arm`, `lower-${shieldHand}-arm`, `${shieldHand}-hand`]) assert.deepEqual(Array.from(both[k]), Array.from(alone[k]), `${id}: ${k}`);
+    // the sword low: its tip under its hand
+    const bones = Rig.matrices(rig, root, both), s = Attack.blade(rig, bones, T_SWORD, swordHand);
+    assert.ok(s.tip[1] < boneAt(bones, `${swordHand}-hand`)[1], `${id}: the sword low`);
+    assert.ok(clampChange(both) < 1e-9, `${id}: inside the limits`);
+  }
+});
+
+test("a_lone_weapon_is_carried_as_before", () => {
+  // each row's style and carried family, as before shields (9f7ade9)
+  const before = {
+    broadsword: ["blade", "blade", "blade", "blade2", "side"], dagger: ["dagger", "short", "short", "short", "side"],
+    spear: ["spear", "spear", "spear1", "spear", "spear1"], "spear-1h": ["spear1", "spear1", "spear1", "spear", "spear1"],
+    mace: ["blade", "blade", "blade", "blade2", "side"], "morning-star": ["blade", "blade", "blade", "blade2", "side"],
+    gloves: ["fists", "fists", "fists", "fists", "fists"], fist: ["fists", "fists", "fists", "fists", "fists"],
+  };
+  for (const [id, [st, carry, one, two, paired]] of Object.entries(before)) {
+    const w = TOOL_ARMS.weapons[id];
+    assert.deepEqual([Attack.style(w), Attack.carryOf(w), Attack.carryOf(w, 1), Attack.carryOf(w, 2), Attack.carryOf(w, 1, true)], [st, carry, one, two, paired], id);
+  }
+  // the carries already there are untouched
+  assert.deepEqual(Object.keys(Attack.CARRIES).filter((k) => k !== "shield"), ["blade", "short", "blade2", "side"]);
+});
+
+test("a_carried_plate_hangs_outside_its_arm_and_clear_of_the_body", () => {
+  // ruling S5: the plate on the side of the hand away from the body. The
+  // bearer's own parts as boxes in their bones' frames: each part's voxels
+  // (the spawned body, fixtures/clone.bin) with half a voxel round them.
+  const { Net } = window, V = fixture.voxel_mm / 1000;
+  const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+  const voxels = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)).voxels;
+  const PARTS = ["torso", "hips", ...["left", "right"].flatMap((s) => [`upper-${s}-arm`, `lower-${s}-arm`, `${s}-hand`, `${s}-fingers`])];
+  const boxes = PARTS.map((id) => {
+    const part = rig.parts.findIndex((q) => q.id === id), mine = voxels.filter((v) => v.part === part);
+    const lo = ["x", "y", "z"].map((k) => Math.min(...mine.map((v) => v[k])) * V - V / 2), hi = ["x", "y", "z"].map((k) => Math.max(...mine.map((v) => v[k])) * V + V / 2);
+    return { id, part, lo, hi };
+  });
+  const inBox = (bones, b, p) => {
+    const o = 16 * b.part, d = [p[0] - bones[o + 12], p[1] - bones[o + 13], p[2] - bones[o + 14]];
+    const l = [0, 1, 2].map((c) => d[0] * bones[o + 4 * c] + d[1] * bones[o + 4 * c + 1] + d[2] * bones[o + 4 * c + 2]);
+    return l.every((v, k) => v > b.lo[k] && v < b.hi[k]);
+  };
+  const PALM = Attack._internals.PALM, at0 = { pos: [0, 0, 0], yaw: 0 }; // (its midline x = 0)
+  for (const [id, row] of SHIELDS) for (const hand of ["right", "left"]) for (const pose of ["carried", "standing"]) {
+    const a = pose === "carried" ? carriedShield(standing, row, hand) : Rig.clamp(rig, Motion.angles(rig, standing));
+    const bones = Rig.matrices(rig, at0, a), P = Attack.plate(rig, bones, row, hand), key = `${id} ${hand} ${pose}`;
+    const o = 16 * rig.parts.findIndex((q) => q.id === `${hand}-hand`), pm = hand === "left" ? [-PALM[0], PALM[1], PALM[2]] : PALM;
+    const palm = [0, 1, 2].map((r) => bones[o + 12 + r] + bones[o + r] * pm[0] + bones[o + 4 + r] * pm[1] + bones[o + 8 + r] * pm[2]);
+    // (the boxes are where the body is: the palm is in its own hand's)
+    assert.ok(inBox(bones, boxes.find((b) => b.id === `${hand}-hand`), palm), `${key}: the palm in its hand`);
+    const c = centreOf(P.corners);
+    assert.ok(Math.abs(c[0]) > Math.abs(palm[0]) + 0.05, `${key}: the plate's middle ${Math.abs(c[0]).toFixed(3)} m from the midline, the palm ${Math.abs(palm[0]).toFixed(3)}`);
+    for (const [i, p] of P.corners.entries()) for (const b of boxes) assert.ok(!inBox(bones, b, p), `${key}: corner ${i} inside the ${b.id}`);
+  }
 });

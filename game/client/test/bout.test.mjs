@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { rig, VOXEL_MM, PLAYER, CLONE, PATH_SAMPLES, CASES, US, cloneScene, playerScene } from "../tools/record-strike-lines.mjs";
 import { load } from "./load.mjs";
+import { ARMS as TOOL_ARMS } from "../tools/record-clash-lines.mjs"; // (the tools' rows: the shields, stage 3D-3)
 
 load(["bout.js"]); // (the rest is loaded by the recording tool)
 const { Bout, Cut, Pieces } = window;
@@ -2329,4 +2330,132 @@ test("the_swinging_items_travel_is_its_solids", () => {
   assert.equal(Bout.swingTravel(REAL, pair, { id: CLONE, swing: null }, [t(1), t(2)]), null);
   assert.equal(Bout.swingTravel(REAL, pair, { id: CLONE, swing: { hand: "left", grip: 1 } }, undefined), null);
   assert.equal(Bout.swingTravel(REAL, pair, { id: CLONE, swing: { hand: "left", grip: 1 } }, [null, t(2)]), null);
+});
+
+// --- a shield's plate in the contact test (stage 3D-3, Task 7) ---
+
+// A plate solid as Bout.solids gives one, laid out by hand: the outline
+// `outline` (mm, [across, along]) in the plane through `o` spanned by unit
+// `e` (across) and `g` (along), half thickness `half` (m).
+function plateSolid(outline, o, e, g, half) {
+  const at = (q) => [0, 1, 2].map((k) => o[k] + (e[k] * q[0] + g[k] * q[1]) / 1000);
+  const along = outline.map((q) => q[1]), lo = Math.min(...along), hi = Math.max(...along);
+  return { base: at([0, lo]), tip: at([0, hi]), zones: [{ from: 0, to: 1, half }], hands: 1, plate: { corners: outline.map(at), half } };
+}
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const SQUARE = [[-200, -200], [200, -200], [200, 200], [-200, 200]];
+const KITE = TOOL_ARMS.weapons["kite-shield"].plate.outline, ROUND = TOOL_ARMS.weapons["round-shield"].plate.outline;
+const T_SWORD = TOOL_ARMS.weapons.broadsword; // (half thickness 2 mm)
+// the plate in a turned plane, off the origin
+const PO = [0.3, 1.1, -0.4], PE = unit3([1, 0, 0.5]), PG = unit3(cross3([0, 0.2, 1], PE).map((v) => -v));
+const PN = cross3(PE, PG);
+const off = (p, n, k) => add3(p, n, k);
+
+test("a_blade_through_the_face_meets_the_plate", () => {
+  for (const [outline, half] of [[ROUND, 0.007], [KITE, 0.005], [SQUARE, 0.007]]) {
+    const s = plateSolid(outline, PO, PE, PG, half);
+    // a blade across the plate (along its across), swept through it from in front
+    const at = (k) => ({ base: off(off(PO, PE, -0.1), PN, k), tip: off(off(PO, PE, 0.1), PN, k) });
+    const m = Bout.weaponTouch(at(0.3), at(-0.3), [s], T_SWORD);
+    assert.ok(m, "met");
+    assert.equal(m.solid, 0);
+    assert.equal(m.along, 0, "along is 0 on a plate");
+    // where it first touches: its own and the plate's half thickness off the face
+    const want = (0.3 - (half + 0.002)) / 0.6;
+    assert.ok(Math.abs(m.u - want) < 0.02, `${m.u} / ${want}`);
+    // a point driven straight into the face, and a blade lying in it
+    assert.ok(Bout.weaponTouch(null, { base: off(PO, PN, 0.5), tip: off(PO, PN, 0.004) }, [s], T_SWORD), "a point near the face");
+    assert.ok(Bout.weaponTouch(null, { base: off(PO, PG, -0.1), tip: off(PO, PG, 0.1) }, [s], T_SWORD), "lying in it");
+    assert.equal(Bout.weaponTouch(null, { base: off(PO, PN, 0.5), tip: off(PO, PN, 0.02) }, [s], T_SWORD), null, "short of it");
+  }
+});
+
+test("a_blade_past_the_rim_misses_it", () => {
+  // a blade driven through the plate's plane 10 mm outside the rim misses;
+  // 10 mm inside it meets (the two half thicknesses are 9 mm and 7 mm)
+  for (const [outline, half] of [[ROUND, 0.007], [KITE, 0.005]]) {
+    const s = plateSolid(outline, PO, PE, PG, half);
+    for (let i = 0; i < outline.length; i++) {
+      const p = outline[i], q = outline[(i + 1) % outline.length];
+      const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const out = [(q[1] - p[1]) / len, -(q[0] - p[0]) / len]; // (counter-clockwise: the outward normal)
+      const point = (k) => { const a = mid[0] + out[0] * k, l = mid[1] + out[1] * k; return [0, 1, 2].map((r) => PO[r] + (PE[r] * a + PG[r] * l) / 1000); };
+      const through = (k) => ({ base: off(point(k), PN, -0.3), tip: off(point(k), PN, 0.3) });
+      assert.equal(Bout.weaponTouch(null, through(10), [s], T_SWORD), null, `edge ${i}: 10 mm outside`);
+      assert.ok(Bout.weaponTouch(null, through(-10), [s], T_SWORD), `edge ${i}: 10 mm inside`);
+      // and swept past it outside, edge on
+      const by = (k) => ({ base: off(point(10), PN, k), tip: off(point(60), PN, k) });
+      assert.equal(Bout.weaponTouch(by(0.3), by(-0.3), [s], T_SWORD), null, `edge ${i}: swept past`);
+    }
+  }
+});
+
+test("a_blade_from_behind_meets_the_back_of_the_plate", () => {
+  const s = plateSolid(ROUND, PO, PE, PG, 0.007);
+  const at = (k) => ({ base: off(off(PO, PE, -0.1), PN, k), tip: off(off(PO, PE, 0.1), PN, k) });
+  const m = Bout.weaponTouch(at(-0.3), at(0.3), [s], T_SWORD);
+  assert.ok(m && m.along === 0, "met from behind");
+  assert.ok(Math.abs(m.u - (0.3 - 0.009) / 0.6) < 0.02, `${m.u}`);
+  // a blade already touching it is met where it is (as a path's first
+  // sample is: Bout.firstTouch, pathMeets), from either side
+  for (const k of [0.001, -0.001, 0.008, -0.008]) assert.deepEqual(Bout.weaponTouch(null, at(k), [s], T_SWORD), { u: 1, along: 0, solid: 0 }, `${k}`);
+  // and a path from touching it on through meets at its first fine step
+  const through = Bout.weaponTouch(at(0.008), at(-0.3), [s], T_SWORD);
+  assert.ok(through && through.u === 1 / Math.ceil(0.308 / 0.009), JSON.stringify(through));
+});
+
+test("the_browsers_plate_is_never_larger_than_its_outline", () => {
+  // 2000 random blades near the kite: one met is within the two half
+  // thicknesses of the plate (measured apart from bout.js, finely along the
+  // blade), and one that near is met
+  const half = 0.005, inflate = half + 0.002, s = plateSolid(KITE, PO, PE, PG, half);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const local = (p) => { const d = sub3(p, PO); return [dot3(d, PE) * 1000, dot3(d, PG) * 1000, dot3(d, PN)]; };
+  const inside = (a, l) => KITE.every((p, i) => { const q = KITE[(i + 1) % KITE.length]; return (q[0] - p[0]) * (l - p[1]) - (q[1] - p[1]) * (a - p[0]) >= 0; });
+  const toEdge = (a, l) => Math.min(...KITE.map((p, i) => {
+    const q = KITE[(i + 1) % KITE.length], dx = q[0] - p[0], dy = q[1] - p[1];
+    const t = Math.max(0, Math.min(1, ((a - p[0]) * dx + (l - p[1]) * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(a - p[0] - t * dx, l - p[1] - t * dy) / 1000;
+  }));
+  const pointGap = (p) => { const [a, l, h] = local(p); return inside(a, l) ? Math.abs(h) : Math.hypot(toEdge(a, l), h); };
+  let met = 0, missed = 0;
+  for (let i = 0; i < 2000; i++) {
+    // (a point near the plate, a way, a length; the blade through that point)
+    const c = add3(add3(add3(PO, PE, (rnd() - 0.5) * 0.8), PG, (rnd() - 0.6) * 1.4), PN, (rnd() - 0.5) * 0.1);
+    const d = unit3([rnd() - 0.5, rnd() - 0.5, rnd() - 0.5]), len = 0.05 + rnd() * 0.5, from = add3(c, d, -rnd() * len);
+    const blade = { base: from, tip: add3(from, d, len) };
+    let least = Infinity;
+    for (let j = 0; j <= 1000; j++) least = Math.min(least, pointGap(add3(from, d, (len * j) / 1000)));
+    const step = len / 1000;
+    const m = Bout.weaponTouch(null, blade, [s], T_SWORD);
+    if (m) { met++; assert.ok(least <= inflate + step + 1e-9, `blade ${i}: met at ${least.toFixed(4)} m`); }
+    else { missed++; assert.ok(least > inflate - 1e-9, `blade ${i}: missed at ${least.toFixed(4)} m`); }
+  }
+  assert.ok(met > 100 && missed > 100, `${met} met, ${missed} missed`);
+});
+
+test("the_clones_hanging_shield_is_a_solid", () => {
+  const holds = holdsBy(CLONE, [["left", 8, "round-shield"], ["right", 2, "broadsword"]]);
+  const held = Bout.wielded(TOOL_ARMS, holds, CLONE);
+  assert.deepEqual(held.map((h) => [h.hand, h.grip, h.row]), [["left", 1, TOOL_ARMS.weapons["round-shield"]], ["right", 1, TOOL_ARMS.weapons.broadsword]]);
+  const a = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+  Attack.carry(rig, a, TOOL_ARMS.weapons.broadsword, "right", 1, true);
+  Attack.carry(rig, a, TOOL_ARMS.weapons["round-shield"], "left", 1, true);
+  const at = { pos: [0, 0, 4], yaw: 0 }, bones = Rig.matrices(rig, at, Rig.clamp(rig, a)), f = Bout.fighter(CLONE, PLAYER);
+  const s = Bout.solids(f, rig, bones, held);
+  assert.equal(s.length, 2);
+  assert.deepEqual(s[0].plate, Attack.plate(rig, bones, TOOL_ARMS.weapons["round-shield"], "left"));
+  assert.ok(s[0].plate.corners.length === 16 && s[0].plate.half === 0.007);
+  assert.equal(s[1].plate, undefined, "the sword has none");
+  const b = Attack.blade(rig, bones, TOOL_ARMS.weapons["round-shield"], "left");
+  assert.deepEqual([s[0].base, s[0].tip], [b.base, b.tip]);
+  // a blade swept through the hanging shield's face meets it, and is met as the shield
+  const c = s[0].plate.corners, mid = [0, 1, 2].map((k) => c.reduce((x, p) => x + p[k], 0) / c.length);
+  const n = unit3(cross3(sub3(c[4], c[0]), sub3(c[8], c[4])));
+  const across = unit3(sub3(c[0], c[8]));
+  const at2 = (k) => ({ base: add3(add3(mid, across, -0.05), n, k), tip: add3(add3(mid, across, 0.05), n, k) });
+  const m = Bout.weaponTouch(at2(0.3), at2(-0.3), s, T_SWORD);
+  assert.ok(m && m.solid === 0 && m.along === 0, JSON.stringify(m));
+  assert.equal(Bout.weaponHand(TOOL_ARMS, holds, CLONE, m.solid), "left");
 });

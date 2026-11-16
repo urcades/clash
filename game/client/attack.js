@@ -193,6 +193,7 @@ window.Attack = (() => {
   // forward, so that the blade is in view at the lower right looking ahead
   // (the spear's guard is its own: SPEAR_GUARD).
   const SIDE_DOWN = 35, SIDE_OUT = 10, SIDE_P = [-0.12, -0.5, -0.13];
+  const SHIELD_TURN = 30, SHIELD_P = [-0.14, -0.27, 0.22];
   const CARRIES = {
     blade: { p: [-0.08, -0.44, 0.24], y: [S(7) * C(25), S(25), C(7) * C(25)] },
     short: { p: [-0.04, -0.2, 0.42], y: [S(12) * C(30), S(30), C(12) * C(30)] },
@@ -209,12 +210,22 @@ window.Attack = (() => {
     // down, SIDE_DOWN below level and SIDE_OUT outward (the left hand's is
     // this mirrored, as every left-handed carry is)
     side: { p: SIDE_P, y: [-S(SIDE_OUT) * C(SIDE_DOWN), -S(SIDE_DOWN), C(SIDE_OUT) * C(SIDE_DOWN)] },
+    // a shield ("shield", stage 3D-3): the forearm bent forward and level
+    // at the bearer's side, the hand out past the elbow, the grip straight
+    // up in the fist and the hand's own +y (`z`: the edge, which the
+    // plate's across follows) back along the forearm, turned SHIELD_TURN
+    // outward (the wrist's bend, with no forearm roll, takes the rest); so
+    // the plate stands upright beside the hip, flat to that side, along the
+    // forearm (`plate`). The left hand's is this mirrored.
+    shield: { p: SHIELD_P, y: [0, 1, 0], z: [-S(SHIELD_TURN), 0, -C(SHIELD_TURN)] },
   };
+  // (a carry with its own `z` keeps it, squared to its `y`; else the edge is
+  // level, across the blade)
   function carryPose(o, kind) {
     const k = CARRIES[kind] || CARRIES.blade;
     o.p = k.p.slice();
     o.y = k.y.slice();
-    o.z = across(UP, o.y);
+    o.z = across(k.z || UP, o.y);
     return o;
   }
 
@@ -868,7 +879,8 @@ window.Attack = (() => {
     return shape || weapons[id] || null;
   }
   const zonesOf = (weapon) => (weapon && Array.isArray(weapon.zones) && weapon.zones.length ? weapon.zones : weapon ? [weapon] : []);
-  // The weapon row's family of swings: "spear" (two hands and a pointed
+  // The weapon row's family of swings: "shield" (a row with a plate,
+  // `plateOf`: stage 3D-3), "spear" (two hands and a pointed
   // last zone), "fists" (a soft zone: the gloves), "dagger" (a single
   // pointed edged zone, the weapon under SHORT_MM long: stabs), else
   // "blade" (the sword's swings: the sword, the mace, the morning star).
@@ -878,6 +890,7 @@ window.Attack = (() => {
   // fist ignore the grip; `grip` absent answers as without it (but for
   // the one-handed spear row, always "spear1").
   function style(weapon, grip) {
+    if (plateOf(weapon)) return "shield";
     const zones = zonesOf(weapon), last = zones[zones.length - 1];
     if (zones.some((z) => z.soft)) return "fists";
     if (weapon && weapon.hands === 2 && last && last.pointed) return grip === 1 ? "spear1" : "spear";
@@ -891,10 +904,12 @@ window.Attack = (() => {
   // the blade's guard; with `grip` 2 a blade's is the two-handed guard
   // ("blade2"). With `paired` (the other hand holds another item: one of
   // two carried) a "blade" or "short" weapon is carried low at its side
-  // ("side"); `paired` false or absent answers as without it.
+  // ("side"); `paired` false or absent answers as without it. A shield
+  // (style "shield") is carried as a shield, paired or not ("shield").
   const SHORT_MM = 400;
   function carryOf(weapon, grip, paired) {
     const st = style(weapon, grip === 2 || grip === 1 ? grip : undefined);
+    if (st === "shield") return "shield";
     if (st === "blade2") return "blade2";
     if (st === "spear" || st === "spear1") return st;
     if (st === "fists") return "fists"; // (no weapon carried: the fists' guard is theirs to define)
@@ -2234,8 +2249,11 @@ window.Attack = (() => {
   // The guard family of the weapon row `weapon` held with `grip` hands (see
   // GUARDS): its carried style (`carryOf`); holding nothing (null), the
   // fists'.
+  // A family with no guard keys of its own (the shield's, until it is
+  // raised as a shield) guards as the blade does.
   function guardFamily(weapon, grip) {
-    return weapon ? carryOf(weapon, grip) : "fists";
+    const k = weapon ? carryOf(weapon, grip) : "fists";
+    return GUARDS[k] ? k : "blade";
   }
   // The guard's grip centre `P` and weapon way `D` for the aim, body frame,
   // standing (from the right shoulder for the waist `w`, the lift left out:
@@ -2370,7 +2388,15 @@ window.Attack = (() => {
   // frame (GRIP_L, PALM_L): the left hand's bone is the right's mirror
   // image (rig.js's joint sign), so the grip direction is the same numbers
   // and only the palm's offset is mirrored.
+  // A shield's (a row with a plate, `plateOf`): its base and tip are the
+  // outline's points (0, its low end along) and (0, its high end) as
+  // `plate` places them.
   function blade(rig, bones, weapon, hand) {
+    const pl = plateOf(weapon);
+    if (pl) {
+      const f = plateFrame(rig, bones, pl, hand);
+      return { base: f.at(0, pl.low), tip: f.at(0, pl.high) };
+    }
     if (style(weapon) === "fists") {
       const c = cache(rig), h = 16 * (hand === "left" ? c.leftHand : c.hand), len = (Number(weapon.length_mm ?? weapon.blade_mm) || 0) / 1000;
       const base = [bones[h + 12], bones[h + 13], bones[h + 14]];
@@ -2529,6 +2555,99 @@ window.Attack = (() => {
     out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
     return out;
   }
+
+  // ---- shields (stage 3D-3) ----
+  // A row's plate, checked: { outline ([across, along] mm), half (half
+  // thickness, m), halfMm, hold ([across, along] mm, where the palm holds
+  // it), face (its face's material), low, high (the outline's least and
+  // greatest along, mm) }, or null for a row with no plate, or one whose
+  // outline has fewer than three points or no area (an ordinary item).
+  const PLATES = new WeakMap();
+  function plateOf(weapon) {
+    const p = weapon && typeof weapon === "object" ? weapon.plate : null;
+    if (!p || typeof p !== "object") return null;
+    if (PLATES.has(p)) return PLATES.get(p);
+    let out = null;
+    const outline = Array.isArray(p.outline) ? p.outline : [];
+    const ok = outline.length >= 3 && outline.every((q) => Array.isArray(q) && Number.isFinite(q[0]) && Number.isFinite(q[1]));
+    if (ok) {
+      let twice = 0;
+      for (let i = 0; i < outline.length; i++) {
+        const a = outline[i], b = outline[(i + 1) % outline.length];
+        twice += a[0] * b[1] - b[0] * a[1];
+      }
+      if (twice !== 0) {
+        const halfMm = Math.max(0, Number(p.half_thickness_mm) || 0), hold = Array.isArray(p.hold) ? [Number(p.hold[0]) || 0, Number(p.hold[1]) || 0] : [0, 0];
+        const along = outline.map((q) => q[1]);
+        out = { outline: outline.map((q) => [q[0], q[1]]), half: halfMm / 1000, halfMm, hold, face: p.face, low: Math.min(...along), high: Math.max(...along) };
+      }
+    }
+    PLATES.set(p, out);
+    return out;
+  }
+  // How many cells deep a plate is drawn at voxels of `voxelMm`: one per
+  // voxel of its thickness, at least one.
+  const plateLayers = (pl, voxelMm) => Math.max(1, Math.round((2 * pl.halfMm) / voxelMm));
+  // A plate's frame in hand `hand` ("left" or "right"; the right when not
+  // given) for bone matrices `bones`, world metres: `g` the grip's way
+  // (GRIP, as `blade` has it), `e` the hand's +y made square to `g`, `n`
+  // the plate's side of the hand (ruling S5: its −x in the right hand, its
+  // +x in the left, the left hand's bone being the right's mirror image;
+  // the side away from the body when the hand hangs, so a shield carried
+  // at the side hangs outside the arm), `palm`; and
+  // `at(a, l)`, the outline's point (across `a`, along `l`, mm) at
+  // palm + (a − hold[0]) e + (l − hold[1]) g + PLATE_OFF n.
+  // PLATE_OFF (ruling S4): the plate's middle plane is PLATE_GAP beyond the
+  // hand's surface on that side, which is HAND_BACK from the palm point
+  // along `n` (the hand's voxels reach 70 mm from its bone on its −x, the
+  // palm point is 20 mm that way: measured on the spawned body at 20 mm
+  // voxels). The server's figures (wield.rs) are to be the same two.
+  const HAND_BACK = 0.05, PLATE_GAP = 0.03, PLATE_OFF = HAND_BACK + PLATE_GAP;
+  function plateFrame(rig, bones, pl, hand) {
+    const left = hand === "left", c = cache(rig), o = 16 * (left ? c.leftHand : c.hand);
+    const axis = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
+    const g = norm(axis(left ? GRIP_L : GRIP)), e = across(axis([0, 1, 0]), g), n = axis(left ? [1, 0, 0] : [-1, 0, 0]), pm = axis(left ? PALM_L : PALM);
+    const palm = [0, 1, 2].map((r) => bones[o + 12 + r] + pm[r]);
+    const at = (a, l) => [0, 1, 2].map((r) => palm[r] + (e[r] * (a - pl.hold[0]) + g[r] * (l - pl.hold[1])) / 1000 + n[r] * PLATE_OFF);
+    return { e, g, n, palm, at };
+  }
+  // The shield's plate for bone matrices `bones`, held in `hand`, world
+  // metres: { corners (the outline's points, in its order, on the plate's
+  // middle plane), half (its half thickness) }, or null (no plate:
+  // `plateOf`).
+  function plate(rig, bones, weapon, hand) {
+    const pl = plateOf(weapon);
+    if (!pl || !rig || !bones) return null;
+    const f = plateFrame(rig, bones, pl, hand);
+    return { corners: pl.outline.map((q) => f.at(q[0], q[1])), half: pl.half };
+  }
+  // The world matrix (Float32Array(16), column-major) that places a
+  // shield's model (Weapons.model: cell (x, y, z) at across x, along y
+  // voxels from the outline's (0, 0), its layers z = 0.. outward) at
+  // `voxelMetres` per cell in `hand`: x the plate's across, y its along,
+  // z its normal (`n`, away from the hand), the layers centred on its
+  // middle plane. In the right hand the across is turned round (x = −e:
+  // there e × g is −n) so the matrix stays right-handed and the model is
+  // not drawn inside out: the drawn plate is then the outline mirrored
+  // across a = 0, which is the plate itself for an outline symmetric about
+  // it (both shields'); in the left it is not turned.
+  function plateMatrix(rig, bones, weapon, voxelMetres, out, hand) {
+    out = out || new Float32Array(16);
+    const pl = plateOf(weapon);
+    if (!pl) return swordMatrix(rig, bones, weapon, voxelMetres, out, hand);
+    const f = plateFrame(rig, bones, pl, hand), x = hand === "left" ? f.e : f.e.map((v) => -v), o = f.at(0, 0);
+    const back = ((plateLayers(pl, voxelMetres * 1000) - 1) / 2) * voxelMetres;
+    for (let r = 0; r < 3; r++) {
+      out[r] = x[r]; out[4 + r] = f.g[r]; out[8 + r] = f.n[r];
+      out[12 + r] = o[r] - f.n[r] * back;
+    }
+    out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+    return out;
+  }
+  // The matrix a held item's model is drawn with: a shield's `plateMatrix`,
+  // any other weapon's `swordMatrix`.
+  const itemMatrix = (rig, bones, weapon, voxelMetres, out, hand) =>
+    (plateOf(weapon) ? plateMatrix : swordMatrix)(rig, bones, weapon, voxelMetres, out, hand);
 
   // The gloves' matrices (Float32Array(32): the left hand's bone matrix,
   // then the right's, from bone matrices `bones`), which draw the pair of
@@ -3048,5 +3167,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES,
   };
-  return { carry, CARRIES, guard, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { carry, CARRIES, guard, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

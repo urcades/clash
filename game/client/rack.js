@@ -1,7 +1,7 @@
 // The weapon rack on the wall behind the player's spawn, and hold-E to swap.
 //
 // The player spawns at z = −4 facing the clone along +z, so the wall behind
-// it is the −z wall (z = −ARENA_HALF). The rack is centred on it: six places
+// it is the −z wall (z = −ARENA_HALF). The rack is centred on it: eight places
 // 0.6 m apart at 1.2 m height, place 0 at −x (the left as the player faces
 // the wall), each facing into the arena (+z; yaw π in movement.js's
 // convention). It stands 8 cm off the wall, inside the 0.4 m the player's
@@ -10,7 +10,8 @@
 // What hangs where is the server's `rack` frame (Net: a map place → { item,
 // weapon } or null). Each weapon is drawn with its hand model (Weapons.model)
 // hanging vertically, point or head down from just under the bar; the spear
-// stands upright on its butt; the gloves as a pair of boxing gloves
+// stands upright on its butt; a shield (stage 3D-3) flat against the wall,
+// face out, its top under the bar; the gloves as a pair of boxing gloves
 // (Weapons.glove) hanging cuff up, side by side.
 // The bar and pegs are a darker shade of the wall.
 //
@@ -20,7 +21,7 @@
 // with `holds`, `rack` and `pieces` frames, or `error\nswap: …`. A hold
 // fires once: E must be let go before it can fire again.
 window.Rack = (() => {
-  const COUNT = 6, SPACING = 0.6, HEIGHT = 1.2;
+  const COUNT = 8, SPACING = 0.6, HEIGHT = 1.2;
   const WALL_Z = -12; // Render.ARENA_HALF, the −z wall
   const OUT = 0.08; // how far the weapons hang off the wall (m)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180, ITEM_REACH = 1.2;
@@ -36,10 +37,18 @@ window.Rack = (() => {
   }));
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
 
-  // The rack as a fresh arena has it (the server's spawn): place 0 empty
-  // (the player holds its broadsword), the others filled.
+  // The rack as a fresh arena has it (the server's spawn, game/src/bodies.rs
+  // SPAWN_ITEMS): place 0 empty (the player holds its broadsword), place 6
+  // empty (the clone holds its round shield, stage 3D-3), the others filled.
   const SPAWN = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
-    [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }]]);
+    [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
+    [6, null], [7, { item: 9, weapon: "kite-shield" }]]);
+  // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
+  // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
+  // player's body id `player` and the clone's `clone`: each its broadsword
+  // in its right hand, and the clone its round shield in its left.
+  const spawnHolds = (player, clone) => new Map([[`${player}:1`, { item: 1, weapon: "broadsword" }], [`${clone}:0`, { item: 8, weapon: "round-shield" }],
+    [`${clone}:1`, { item: 2, weapon: "broadsword" }]]);
 
   // How a weapon is named on screen.
   const name = (weapon) => String(weapon).replace(/-/g, " ");
@@ -330,8 +339,11 @@ window.Rack = (() => {
   // `row` the weapon's row (its grip_mm), `style` its swing family
   // (Weapons.style). A blade or a haft hangs point or head down from just
   // under the bar (the model turned half a turn about z: its broad side
-  // still faces out); the spear stands upright on its butt; the gloves'
-  // rack model (`gloves`) hangs as it is.
+  // still faces out); the spear stands upright on its butt; a shield
+  // ("shield": its plate's model, Weapons.model) hangs flat against the
+  // wall as it is drawn in the hand, its across along the wall, its along
+  // up and its outer layer (the face) out, the top of its highest cells
+  // under the bar; the gloves' rack model (`gloves`) hangs as it is.
   function matrix(place, row, style, voxelMm, out = new Float32Array(16)) {
     const p = PLACES[place], m = voxelMm / 1000;
     out.fill(0);
@@ -341,6 +353,10 @@ window.Rack = (() => {
     if (style === "spear") {
       out[0] = out[5] = 1;
       out[13] = ((row && row.grip_mm) || 0) / 1000 + m; // the butt on the floor
+    } else if (style === "shield") {
+      out[0] = out[5] = 1;
+      const pl = window.Attack && window.Attack.plateOf(row), top = pl ? Math.floor(pl.high / voxelMm + 1e-9) : 0;
+      out[13] = p.pos[1] - 1.5 * m - (top + 0.5) * m;
     } else if (style === "fists") {
       out[0] = out[5] = 1;
       out[13] = p.pos[1] - m;
@@ -353,7 +369,7 @@ window.Rack = (() => {
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
-    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
+    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };
 })();

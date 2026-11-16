@@ -401,7 +401,7 @@ window.Pieces = (() => {
   }
 
   // Items (kind 2) not yet moving. An item's transform maps its weapon's
-  // own model frame (metres; Weapons.model's cells as Attack.swordMatrix
+  // own model frame (metres; Weapons.model's cells as Attack.itemMatrix
   // draws them) into the world. A new one (a strike just dropped it) stays
   // where `swordAt` puts it, the clone's sword's world matrix now, until it
   // is released; one loaded that never reported a rest falls from

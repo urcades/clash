@@ -31,6 +31,10 @@ const ROWS = {
   spear: row(300, 2100, 2, [zone(0, 1800, "blunt", 15), zone(1800, 2100, "piercing", 6, { pointed: true })]),
   dagger: row(100, 280, 1, [zone(0, 280, "edged", 2, { pointed: true })]),
   gloves: row(0, 110, 2, [zone(0, 110, "blunt", 42, { soft: true })]),
+  // the shields (stage 3D-3): against a body, the segment from the outline's
+  // low end to its high end with the plate's half thickness, as any zone
+  "round-shield": row(0, 600, 1, [zone(0, 600, "blunt", 7)]),
+  "kite-shield": row(0, 1100, 1, [zone(0, 1100, "blunt", 5)]),
 };
 const SWORD = row(120, 900, 1, [zone(0, 900, "edged", 2)]);
 

@@ -8,7 +8,9 @@ import { load } from "./load.mjs";
 load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "weapons.js", "rack.js", "input.js", "net.js", "pieces.js", "paint.js"]);
 const { Rack, Input, Net, Pieces, Paint, Weapons } = window;
 
-const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n";
+// (the server's spawn rack: eight places from stage 3D-3, the round shield's
+// place 6 empty while the clone holds it, the kite on place 7)
+const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n";
 const decode = (text) => Net.decode(text);
 // The player standing `back` metres out from place `p`, facing it (or
 // turned `turn` radians away).
@@ -19,14 +21,14 @@ function standAt(p, back, turn = 0) {
 }
 
 test("the_rack_hangs_on_the_wall_behind_the_spawn", () => {
-  assert.equal(PLACES.length, 6);
+  assert.equal(PLACES.length, 8);
   for (const [i, p] of PLACES.entries()) {
     assert.equal(p.place, i);
     assert.equal(p.pos[1], 1.2);
     assert.ok(p.pos[2] < -11.8 && p.pos[2] > -12, "on the −z wall, behind the player's spawn at z = −4 facing +z");
     if (i) assert.ok(Math.abs(p.pos[0] - PLACES[i - 1].pos[0] - 0.6) < 1e-9, "0.6 m apart");
   }
-  assert.ok(Math.abs(PLACES[0].pos[0] + PLACES[5].pos[0]) < 1e-9, "centred");
+  assert.ok(Math.abs(PLACES[0].pos[0] + PLACES[7].pos[0]) < 1e-9, "centred");
   // out of the walk's way: the player's hull keeps 0.4 m from the wall (main.js LIMIT 11.6)
   assert.ok(PLACES[0].pos[2] < -11.6);
 });
@@ -148,7 +150,7 @@ test("the_rack_draws_what_the_frame_says", () => {
   const spawn = decode(SPAWN_RACK).places;
   assert.deepEqual(Rack.shown(spawn), [
     { place: 1, body: 112, weapon: "mace" }, { place: 2, body: 113, weapon: "morning-star" }, { place: 3, body: 114, weapon: "spear" },
-    { place: 4, body: 115, weapon: "dagger" }, { place: 5, body: 116, weapon: "gloves" },
+    { place: 4, body: 115, weapon: "dagger" }, { place: 5, body: 116, weapon: "gloves" }, { place: 7, body: 118, weapon: "kite-shield" },
   ]);
   assert.deepEqual([...Rack.SPAWN()], [...spawn], "the spawn rack as the server sends it");
   assert.deepEqual(Rack.shown(decode("rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n").places), []);
@@ -165,7 +167,7 @@ test("the_rack_draws_what_the_frame_says", () => {
   const bar = Rack.bar(20);
   assert.ok(bar.length > 0 && bar.every((c) => c.rgb));
   const xs = bar.map((c) => c.x * 0.02);
-  assert.ok(Math.min(...xs) <= PLACES[0].pos[0] && Math.max(...xs) >= PLACES[5].pos[0], "the bar spans every place");
+  assert.ok(Math.min(...xs) <= PLACES[0].pos[0] && Math.max(...xs) >= PLACES[7].pos[0], "the bar spans every place");
 });
 
 test("a_swap_gives_up_to_its_own_place_in_the_picture", () => {
@@ -283,7 +285,7 @@ test("reset_clears_rack_and_hold", () => {
   assert.ok(h.fired);
   ({ rack } = Rack.afterReset());
   Object.assign(h, Rack.afterReset().hold);
-  assert.deepEqual(Rack.shown(rack).map((x) => x.weapon), ["mace", "morning-star", "spear", "dagger", "gloves"]);
+  assert.deepEqual(Rack.shown(rack).map((x) => x.weapon), ["mace", "morning-star", "spear", "dagger", "gloves", "kite-shield"]);
   assert.deepEqual(h, Rack.holdState());
   // each call a fresh map: changing one does not change the next
   back.rack.set(1, null);
@@ -595,4 +597,64 @@ test("the_hint_without_a_weight_is_as_before", () => {
   assert.equal(Rack.hint(t, { weapons: { "morning-star": { hands: 1, parts: [{ name: "head", from_mm: 0, to_mm: 10, width_mm: 10, thickness_mm: 10, material: "iron" }] } } }), before, "an older server: no materials");
   assert.deepEqual(Rack.offer(t, { "morning-star": { hands: 1 } }, { left: true, right: true }, {}), { text: before, take: true });
   assert.equal(Rack.hint(null, null), null);
+});
+
+// -- shields (stage 3D-3, Task 7) ---------------------------------------------
+
+test("the_rack_has_eight_places", () => {
+  assert.equal(Rack.COUNT, 8);
+  assert.equal(PLACES.length, 8);
+  for (const [i, p] of PLACES.entries()) {
+    assert.equal(p.place, i);
+    if (i) assert.ok(Math.abs(p.pos[0] - PLACES[i - 1].pos[0] - 0.6) < 1e-9, "0.6 m apart");
+  }
+  assert.ok(Math.abs(PLACES[0].pos[0] + PLACES[7].pos[0]) < 1e-9, "centred");
+  assert.ok(Math.abs(PLACES[7].pos[0] - 2.1) < 1e-9);
+  // its bodies: the bar, then one per place, all the rack's own (110–119)
+  assert.ok(Rack.FIRST + Rack.COUNT - 1 <= 119);
+  assert.deepEqual(Rack.shown(decode(SPAWN_RACK).places).map((s) => s.body), [112, 113, 114, 115, 116, 118]);
+  // the kite faced from in front of the eighth place
+  const at = standAt(7, 0.6), t = Rack.nearest(at.pos, at.yaw, decode(SPAWN_RACK).places, []);
+  assert.deepEqual({ ...t, d: undefined }, { kind: "rack", place: 7, item: 9, weapon: "kite-shield", d: undefined });
+});
+
+test("a_shield_hangs_flat_against_the_wall", async () => {
+  const { ARMS } = await import("../tools/record-clash-lines.mjs");
+  for (const id of ["round-shield", "kite-shield"]) {
+    const row = ARMS.weapons[id], V = 20, m = V / 1000, M = Rack.matrix(7, row, Weapons.style(row), V);
+    // face out: the model's x along the wall, its y up, its z (the plate's
+    // normal, the face outermost) out from the wall into the arena
+    assert.deepEqual([M[0], M[1], M[2], M[4], M[5], M[6], M[8], M[9], M[10]], [1, 0, 0, 0, 1, 0, 0, 0, 1], id);
+    assert.ok(Math.abs(M[12] - PLACES[7].pos[0]) < 1e-6 && Math.abs(M[14] - PLACES[7].pos[2]) < 1e-6, id); // (a Float32Array)
+    // its top under the bar (the bar's cells end a voxel under the place's height), its low end off the floor
+    const cells = Weapons.model(row, V), top = Math.max(...cells.map((c) => c.y)), low = Math.min(...cells.map((c) => c.y));
+    const topAt = M[13] + (top + 0.5) * m, lowAt = M[13] + (low - 0.5) * m;
+    assert.ok(topAt <= PLACES[7].pos[1] - 1.5 * m + 1e-6 && topAt >= PLACES[7].pos[1] - 3 * m, `${id}: its top ${topAt.toFixed(3)} under the bar`);
+    assert.ok(lowAt > 0.02, `${id}: off the floor (${lowAt.toFixed(3)})`);
+  }
+});
+
+test("the_hint_names_a_shields_weight", async () => {
+  const { ARMS } = await import("../tools/record-clash-lines.mjs");
+  assert.equal(Rack.hint({ kind: "rack", place: 7, weapon: "kite-shield" }, ARMS), "hold E, or E + click for a hand: take the kite shield (5.59 kg)");
+  assert.equal(Rack.hint({ kind: "rack", place: 6, weapon: "round-shield" }, ARMS), "hold E, or E + click for a hand: take the round shield (2.89 kg)");
+  // one-handed: offered to one hand
+  assert.deepEqual(Rack.offer({ kind: "rack", place: 7, item: 9, weapon: "kite-shield" }, ARMS.weapons, { left: true, right: false }, ARMS.attacks, ARMS.materials),
+    { text: "hold E, or E + click for a hand: take the kite shield (5.59 kg)", take: true });
+});
+
+test("the_browsers_start_is_the_servers_spawn", async () => {
+  // the server's spawn (game/src/bodies.rs SPAWN_HOLDS, SPAWN_ITEMS; Task 3):
+  // the frames it sends after a reset
+  assert.deepEqual([...Rack.SPAWN()], [...decode(SPAWN_RACK).places], "the rack");
+  const holds = decode("holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n").holds;
+  assert.deepEqual([...Rack.spawnHolds(1, 2)].sort(), [...holds].sort(), "who holds what");
+  // fresh each time (the page changes its copy)
+  assert.notEqual(Rack.spawnHolds(1, 2), Rack.spawnHolds(1, 2));
+  assert.notEqual(Rack.SPAWN(), Rack.SPAWN());
+  // the page starts from them (main.js is wiring: its start is Rack's)
+  const fs = await import("node:fs");
+  const main = fs.readFileSync(new URL("../main.js", import.meta.url), "utf8");
+  assert.match(main, /const SPAWN_HOLDS = \(\) => Rack\.spawnHolds\(PLAYER, CLONE\);/);
+  assert.match(main, /let rack = Rack\.SPAWN\(\);/);
 });

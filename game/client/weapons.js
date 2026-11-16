@@ -24,6 +24,13 @@
 //   zone has spikes (the morning star);
 // - a soft zone (the gloves): no model in the hand's grip; they are drawn
 //   on the hands instead (`glove`: a boxing glove on each);
+// - a plate (a shield, stage 3D-3: Attack.plateOf): not laid out as the
+//   sword's but in the plate's own frame (Attack.plateMatrix): cell (x, y, z)
+//   at across x and along y voxels from the outline's (0, 0), every cell
+//   whose centre is inside the outline, one layer per voxel of the plate's
+//   thickness (at least one), z = 0 innermost; the outer layer the face's
+//   material's colour (wood: the mace's haft's brown; iron: the mace's
+//   head's), wood behind;
 // - anything else: a plain steel bar the weapon's length.
 //
 // The gloves (`glove`, `gloves`): a large rounded boxing glove for each
@@ -47,6 +54,7 @@ window.Weapons = (() => {
     mace: { haft: WOOD, head: STEEL, butt: IRON },
     star: { haft: WOOD, head: STEEL, spikes: PALE, butt: IRON },
     bar: { bar: STEEL },
+    shield: { wood: WOOD, iron: STEEL },
     none: {},
   };
 
@@ -109,6 +117,7 @@ window.Weapons = (() => {
 
   // Which model the row makes (see the header).
   function shape(weapon) {
+    if (window.Attack && window.Attack.plateOf(weapon)) return "shield";
     const list = zones(weapon), last = list[list.length - 1];
     if (list.some((z) => z.soft)) return "none";
     if (list.length === 1 && last.contact === "edged") return last.pointed ? "dagger" : "sword";
@@ -127,6 +136,7 @@ window.Weapons = (() => {
   function model(weapon, voxelMm) {
     const kind = shape(weapon), c = COLOURS[kind];
     if (kind === "none") return [];
+    if (kind === "shield") return plateModel(window.Attack.plateOf(weapon), voxelMm, c);
     if (kind === "sword") return window.Attack.sword(weapon.blade_mm === undefined ? { ...weapon, blade_mm: lengthOf(weapon) } : weapon, voxelMm);
     const out = [], cells = new Map();
     const put = (x, y, z, rgb) => {
@@ -200,6 +210,29 @@ window.Weapons = (() => {
     }
     put(-1, n - 1, 0, c.spikes);
     put(0, n - 1, 0, c.spikes);
+    return out;
+  }
+
+  // A plate's voxels (see the header): `pl` Attack.plateOf's, colours `c`.
+  function plateModel(pl, voxelMm, c) {
+    const out = [], o = pl.outline, n = o.length;
+    const inside = (a, l) => {
+      // (either winding: every edge's cross product of one sign, or zero)
+      let pos = false, neg = false;
+      for (let i = 0; i < n; i++) {
+        const p = o[i], q = o[(i + 1) % n], k = (q[0] - p[0]) * (l - p[1]) - (q[1] - p[1]) * (a - p[0]);
+        if (k > 0) pos = true; else if (k < 0) neg = true;
+      }
+      return !(pos && neg);
+    };
+    const xs = o.map((q) => q[0]), ls = o.map((q) => q[1]);
+    const x0 = Math.ceil(Math.min(...xs) / voxelMm), x1 = Math.floor(Math.max(...xs) / voxelMm);
+    const y0 = Math.ceil(Math.min(...ls) / voxelMm), y1 = Math.floor(Math.max(...ls) / voxelMm);
+    const layers = window.Attack.plateLayers(pl, voxelMm), face = pl.face === "iron" ? c.iron : c.wood;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if (!inside(x * voxelMm, y * voxelMm)) continue;
+      for (let z = 0; z < layers; z++) out.push({ part: 0, x, y, z, rgb: z === layers - 1 ? face : c.wood });
+    }
     return out;
   }
 

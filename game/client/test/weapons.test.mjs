@@ -330,6 +330,9 @@ const SEEDED_WEIGHTS = {
   mace: [1486, [321, 1165]],
   "morning-star": [1618, [388, 1230]],
   gloves: [284, [136, 148]],
+  // the shields (stage 3D-3): the server's `the_shields_weigh_what_their_parts_weigh`
+  "round-shield": [2891, [2891]],
+  "kite-shield": [5593, [3095, 2498]],
 };
 
 test("the_browser_weighs_each_row_as_the_server_does", () => {
@@ -415,4 +418,128 @@ test("the_tools_rows_carry_parts_and_no_weight", () => {
   }
   for (const m of Object.values(TOOL_ARMS.materials)) assert.deepEqual(typed(m), []);
   assert.deepEqual(typed(TOOL_ARMS), []);
+});
+
+// -- shields (stage 3D-3, Task 7) ---------------------------------------------
+
+// The two shields' outlines as the server seeds them (game/src/arms.rs
+// ROUND_OUTLINE, KITE_OUTLINE): [across, along] mm.
+const ROUND_OUTLINE = [[300, 0], [277, 114], [212, 212], [114, 277], [0, 300], [-114, 277], [-212, 212], [-277, 114], [-300, 0], [-277, -114], [-212, -212], [-114, -277], [0, -300], [114, -277], [212, -212], [277, -114]];
+const KITE_OUTLINE = [[0, -700], [220, -250], [300, 150], [240, 400], [-240, 400], [-300, 150], [-220, -250]];
+const SHIELD_IDS = ["round-shield", "kite-shield"];
+// Whether point [a, l] is inside (or on) convex counter-clockwise `outline`.
+const insideOutline = (outline, [a, l]) => outline.every((p, i) => {
+  const q = outline[(i + 1) % outline.length];
+  return (q[0] - p[0]) * (l - p[1]) - (q[1] - p[1]) * (a - p[0]) >= -1e-9;
+});
+
+test("a_row_with_a_plate_is_a_shield", () => {
+  for (const id of SHIELD_IDS) {
+    assert.equal(Weapons.shape(TOOL_ARMS.weapons[id]), "shield", id);
+    assert.equal(Weapons.style(TOOL_ARMS.weapons[id]), "shield", id);
+  }
+  // a broken plate (fewer than three points, or no area) is no plate: an
+  // ordinary item, no error
+  const round = TOOL_ARMS.weapons["round-shield"];
+  for (const outline of [[[0, 0], [10, 0]], [[0, 0], [10, 0], [20, 0]], []]) {
+    const broken = { ...round, plate: { ...round.plate, outline } };
+    assert.equal(Weapons.shape(broken), "bar", JSON.stringify(outline));
+    assert.notEqual(Weapons.style(broken), "shield");
+    assert.ok(Weapons.model(broken, VOXEL).length > 0);
+  }
+});
+
+test("a_row_without_a_plate_is_as_before", () => {
+  // each row's shape and its model's size at 20 mm, as before shields (9f7ade9)
+  const before = {
+    broadsword: ["sword", 122], dagger: ["dagger", 40], spear: ["spear", 254], "spear-1h": ["spear", 254],
+    mace: ["mace", 220], "morning-star": ["star", 253], gloves: ["none", 0], fist: ["none", 0],
+  };
+  for (const [id, [shape, cells]] of Object.entries(before)) {
+    const w = TOOL_ARMS.weapons[id];
+    assert.equal(Weapons.shape(w), shape, id);
+    assert.equal(Weapons.model(w, VOXEL).length, cells, id);
+    assert.equal(w.plate, undefined, id);
+  }
+});
+
+test("the_shields_model_stays_inside_its_outline", () => {
+  const V = 25;
+  for (const id of SHIELD_IDS) {
+    const w = TOOL_ARMS.weapons[id], outline = w.plate.outline, cells = Weapons.model(w, V);
+    assert.ok(cells.length > 0, id);
+    for (const c of cells) assert.ok(insideOutline(outline, [c.x * V, c.y * V]), `${id}: cell ${c.x},${c.y} inside the outline`);
+    // it fills it: every grid point inside the outline has its cells
+    let inside = 0;
+    for (let x = -20; x <= 20; x++) for (let y = -40; y <= 40; y++) if (insideOutline(outline, [x * V, y * V])) inside++;
+    // one cell deep per voxel of thickness, at least one
+    const depth = Math.max(1, Math.round((2 * w.plate.half_thickness_mm) / V));
+    assert.equal(cells.length, inside * depth, id);
+    assert.equal(new Set(cells.map((c) => c.z)).size, depth, id);
+    // the face's material's colour on the outer layer
+    const outer = Math.max(...cells.map((c) => c.z));
+    const faceRgb = w.plate.face === "iron" ? Weapons.colours(TOOL_ARMS.weapons.mace).head : Weapons.colours(TOOL_ARMS.weapons.mace).haft;
+    for (const c of cells) if (c.z === outer) assert.deepEqual(c.rgb, faceRgb, id);
+    // no two cells in one place
+    assert.equal(new Set(cells.map((c) => `${c.x},${c.y},${c.z}`)).size, cells.length, id);
+  }
+  // the outlines are the server's
+  assert.deepEqual(TOOL_ARMS.weapons["round-shield"].plate.outline, ROUND_OUTLINE);
+  assert.deepEqual(TOOL_ARMS.weapons["kite-shield"].plate.outline, KITE_OUTLINE);
+  // a thick plate: wood behind the face
+  const thick = { ...TOOL_ARMS.weapons["kite-shield"], plate: { ...TOOL_ARMS.weapons["kite-shield"].plate, half_thickness_mm: 25 } };
+  const cells = Weapons.model(thick, V), zs = [...new Set(cells.map((c) => c.z))].sort((a, b) => a - b);
+  assert.equal(zs.length, 2);
+  assert.ok(cells.filter((c) => c.z === zs[1]).every((c) => c.rgb.join() === Weapons.colours(TOOL_ARMS.weapons.mace).head.join()), "iron outside");
+  assert.ok(cells.filter((c) => c.z === zs[0]).every((c) => c.rgb.join() === Weapons.colours(TOOL_ARMS.weapons.mace).haft.join()), "wood behind");
+});
+
+test("the_browser_weighs_the_shields_as_the_server_does", () => {
+  assert.equal(Weapons.weight(TOOL_ARMS, "round-shield"), 2891);
+  assert.equal(Weapons.weight(TOOL_ARMS, "kite-shield"), 5593);
+  assert.deepEqual(TOOL_ARMS.weapons["kite-shield"].parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), [3095, 2498]);
+  assert.equal(Weapons.kg(5593), "5.59 kg");
+  assert.equal(Weapons.kg(2891), "2.89 kg");
+});
+
+test("a_shield_is_not_a_worn_pair", () => {
+  for (const id of SHIELD_IDS) {
+    assert.equal(Weapons.wornPair(TOOL_ARMS, id), false, id);
+    assert.equal(Weapons.itemWeight(TOOL_ARMS, id), Weapons.weight(TOOL_ARMS, id), id);
+    assert.deepEqual(Weapons.grips(TOOL_ARMS, id), [1], `${id}: one hand`);
+  }
+  // in one hand beside a sword: two items, each its own entry
+  const holds = new Map([["2:0", { item: 8, weapon: "round-shield" }], ["2:1", { item: 2, weapon: "broadsword" }]]);
+  assert.deepEqual(Weapons.items(holds, 2, TOOL_ARMS), [{ hand: "left", item: 8, weapon: "round-shield", grip: 1 }, { hand: "right", item: 2, weapon: "broadsword", grip: 1 }]);
+  assert.equal(Weapons.pair(holds, 2), true);
+});
+
+test("the_tools_rows_carry_plates_and_no_weight", () => {
+  const round = TOOL_ARMS.weapons["round-shield"], kite = TOOL_ARMS.weapons["kite-shield"];
+  assert.deepEqual(round.plate, { outline: ROUND_OUTLINE, half_thickness_mm: 7, hold: [-110, 0], face: "wood" });
+  assert.deepEqual(kite.plate, { outline: KITE_OUTLINE, half_thickness_mm: 5, hold: [-110, 0], face: "iron" });
+  assert.equal(round.parry_ms, 400);
+  assert.equal(kite.parry_ms, 0);
+  for (const [w, len, speed, half] of [[round, 600, 150, 7], [kite, 1100, 100, 5]]) {
+    assert.equal(w.grip_mm, 0);
+    assert.equal(w.length_mm, len);
+    assert.equal(w.hands, 1);
+    assert.equal(w.speed_pm, speed);
+    assert.deepEqual(w.zones, [{ from_mm: 0, to_mm: len, contact: "blunt", half_thickness_mm: half, contact_area: 1900, pointed: false, soft: false, spikes: 0, pierce_pm: 1000 }]);
+  }
+  assert.deepEqual(round.parts, [{ name: "board", from_mm: 0, to_mm: 600, width_mm: 459, thickness_mm: 15, material: "wood" }]);
+  assert.deepEqual(kite.parts, [
+    { name: "board", from_mm: 0, to_mm: 1100, width_mm: 402, thickness_mm: 10, material: "wood" },
+    { name: "face", from_mm: 0, to_mm: 1100, width_mm: 295, thickness_mm: 1, material: "iron" },
+  ]);
+  const a = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
+  assert.deepEqual(TOOL_ARMS.attacks["round-shield/light"], a(110, 160, 140, 300));
+  assert.deepEqual(TOOL_ARMS.attacks["round-shield/heavy"], a(200, 300, 160, 420));
+  assert.deepEqual(TOOL_ARMS.attacks["kite-shield/light"], a(150, 220, 160, 380));
+  assert.deepEqual(TOOL_ARMS.attacks["kite-shield/heavy"], a(240, 380, 180, 520));
+  // no weight typed on them either
+  for (const w of [round, kite]) {
+    assert.deepEqual(Object.keys(w).filter((k) => /weight|_g$|grams|mass/.test(k)), []);
+    assert.deepEqual(Object.keys(w.plate).filter((k) => /weight|_g$|grams|mass/.test(k)), []);
+  }
 });
