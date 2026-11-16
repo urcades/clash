@@ -372,10 +372,10 @@ replace steps 5-8 of section 3 where they differ):
   fast-forwarded to 7aeb0c0 (two hands; master design section 29).
 - **3D-2 (materials and weight) is built on `stage-3d`**, from 7aeb0c0.
   **Merged to `main` at 9f7ade9 on the owner's word, 2026-11-16** (this
-  line first said "Not merged"; corrected in 3D-3's Task 12). What was built, the calls and rulings, the examples, what
-  play showed and what is left are master design section 30; the ledger
-  and task reports are in
-  `.superpowers/sdd/2026-11-15-stage-3d2-materials-and-weight/`.
+  line first said "Not merged"; corrected in 3D-3's Task 12). What was
+  built, the calls and rulings, the examples, what play showed and what
+  is left are master design section 30; the ledger and task reports are
+  in `.superpowers/sdd/2026-11-15-stage-3d2-materials-and-weight/`.
   - Every weapon is made of parts, each of a material (steel, iron, wood,
     leather, padding), and its weight is worked out from them, never
     stored: sword 1.17 kg, dagger 0.31, spear 1.53, mace 1.49, morning star
@@ -439,10 +439,10 @@ replace steps 5-8 of section 3 where they differ):
   was built, the calls and rulings, the examples, what play showed and
   what is left are master design section 31; the ledger and task reports
   are in `.superpowers/sdd/2026-11-16-stage-3d3-shields/`.
-- Commits after 9f7ade9, in order: cdec378 (plan); f9eec9d, 0e4b33f (Task
-  1, the lost swing); 8962a8e (2); 65371f2 (3); e21fd56 (7); bacd088 (4);
-  671094f, 743362d (8); 720ed5d (5); fa8443f (6); ca0e81d, d78ae13 (9);
-  207ad72, 40011a4 (10); 1a97d3b, 244682d (11); then Task 12's be401a8
+- Commits after 9f7ade9, in git's order: cdec378 (plan); f9eec9d (Task
+  1); 8962a8e (2); 0e4b33f (1); 65371f2 (3); e21fd56 (7); bacd088 (4);
+  671094f (8); 720ed5d (5); 743362d (8); fa8443f (6); ca0e81d, d78ae13
+  (9); 207ad72, 40011a4 (10); 1a97d3b, 244682d (11); then Task 12's be401a8
   (three figures corrected in the owner's document), 2f9d401 (a test
   comment) and the docs commit. There is no `retune(unapproved)` commit:
   no earlier outcome pin changed.

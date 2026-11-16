@@ -2026,7 +2026,7 @@ The plan's "Planner's decisions" 1-23 stand as written there (none ruled on by t
 - **S11**: the rise-time pins moved with the calibrated `guard.raise_g`; they are the knob's own seed.
 - **S12**: `shield.bite_ms` is the largest value keeping the longest bite under half a second (499.999 ms).
 
-Calibration (Task 10, with S12): `shield.bite_ms` 300 000 → 499 999, `guard.raise_g` 3000 → 2900, `shield.pierce_pm` 500 unchanged. No existing knob moved.
+Calibration (Task 10, with S12): `shield.bite_ms` 300 000 → 1 000 000 (Task 10) → 499 999 (ruling S12), `guard.raise_g` 3000 → 2900, `shield.pierce_pm` 500 unchanged. No existing knob moved.
 
 ### The table
 
@@ -2052,14 +2052,20 @@ Played on 8097 (a release build of 244682d; scratch data), default knobs except 
 - **(h) `H` with the kite in the right hand, the sword in the left, `F` held:** the `H` blow met the raised kite and was stopped (twice, pushed 5-7 mm). With `F` lowered it went through the hanging kite (keeping 37 %) and took the right hand; the kite dropped, and `F` then raised the sword. `R` restored the start each time (11 times in (a) and more).
 - **Each shield in each hand:** kite left and right, round left and right, all taken with `E` + click. The hint names 5.59 kg and 2.89 kg.
 - **`N`**: the four loadouts in order, each named at the top. **Views:** first person, third person and overhead all draw the shields; in third person the raised pair, high, low, crouched (`C`) and walking (`D`) showed no shield through its bearer at that size. A plate a few millimetres from a thigh cannot be judged by eye in these screenshots.
-- **Deaths:** the player died twice to the clone's heavies before (a) began and the clone 11 times in it; `R` ended each.
+- **Deaths:** before (a) began the player died twice to the clone's sword, both times `Heart cut by a sword` (the second, logged, by a heavy slash; the first came before the socket was being logged); in (a) the clone died 11 times; `R` ended each.
 - Over the whole session (39 minutes, 258 strike lines): **0 server refusals; no console errors** from the page, and the server printed only its start line.
 
 ### Known and left
 
-- **B, E and F do not hold** (the owner's document): at the seeded weights both shields stop every realistic blow; the material rule shows only as a short bite (in play a sword heavy on the round shield is held about 0.1 s).
+- **B, E and F do not hold** (the owner's document): at the seeded weights both shields stop every realistic blow; the material rule shows only as a short bite.
+- **F in play straddles its threshold.** The recorded scene fails: a sword heavy on the round shield is held 52-71 ms against F's 100 ms. In play (Task 12, (c)) blows were faster than the recorded scene's and the round shield held a sword heavy 91-126 ms, 8 of 10 at 100 ms or more. So the pinned test fails while play sits on both sides of 100 ms; this is for the owner's choice among the document's options, and nothing was tuned for it.
 - **The two sides disagree on a pair's rise:** with two shields the browser draws the shared guard rising at the heavier shield's speed (231 ms for the kite); the server counts it risen at the met shield's (120 ms for the round). A blow on the round shield in the first 231 ms may be stopped by a guard the browser still shows rising. Not fixed.
 - **The shove and the rim blow do nothing to flesh**, and the rim blow aimed at the chest lands on the forearm; in play neither reached the clone.
+- **A sword thrust bites wood like a cut:** the sword's zone is edged with no point, so on a wooden face it leads with its edge (only the spear's and the dagger's points count as points).
+- **A parry on a wooden face adds the bite on top of the parry's opening** (seen in play: parried, opened 1460 ms, and held 9-31 ms more).
+- **The plate is drawn thicker than its solid:** the drawn plate's layers round to whole voxels (20-25 mm), while the solid is 14 mm (round) and 10 mm (kite), so a blade stops a few millimetres inside the drawn face.
+- **With two shields one shared guard rises, on the server at the speed of the shield that is met** (the browser draws it at the heavier's; above).
+- **Logic still in `main.js`** (as the code is at 0e7be1f): the choice among `Guard.drawn`'s three answers for the player's raised guard (`each`, `one`, `beside`) and the calls each makes; the carry's inline `guarding(h)` test (a hand among the guarding hands); the walk's `playerGuard.up ? Guard.walkPm(…) : 1000`; and which carried item the clone's pose follows (`clonePair ? carriedBy(…) : carriedBy(CLONE)`). Each calls tested module code; the branches themselves have no test of their own.
 - **Clearances are tight:** walking 8-11 mm from the thigh; the kite crouched 0.03-0.04 m; the shove's face 22.3° off its travel against 25°.
 - **Row 5** (a shield guards beside a heavier weapon) cannot show in play: no seeded weapon outweighs either shield.
 - **Parked findings** (ledger): the before wrapper omits one precondition, its test's name overreaches, the fixture parser is fragile; the gloves branch of the lost swing has no deciding test; plate layers round to whole voxels, so a thin plate draws 20-25 mm thick; `spawnHolds` is a literal table in `rack.js`; a live row about the other hand can make an overlapping swing count as carried.
@@ -2071,12 +2077,12 @@ What to try, with which keys (each step was tried as written in Task 12 unless m
 1. **Look at the clone** (`V` for third person): sword low at its right, round shield upright at its left.
 2. **Give the clone each shield: `N`.** It starts with sword and round shield; `N` gives it sword and kite; `N` again sword and dagger; again the sword alone; again the round shield. The top line names each.
 3. **Take the kite:** walk to the rack's rightmost place, `E` + left click. It hangs at your left; your sword stays low at your right. The hint names its weight, 5.59 kg.
-4. **Raise it: hold `F`.** The kite comes across your front and the sword stays where it was. Look up and down: it does not move. (The up-and-down part was not judged in Task 12.)
+4. **Raise it: hold `F`.** The kite comes across your front and the sword stays where it was. Look up and down: it does not move. (Raising was tried; looking up and down with the kite raised was not.)
 5. **Attack from behind it:** with `F` held, right click. The sword thrusts or cuts and the kite stays up.
-6. **Let the clone hit it:** `K` (its light) and `L` (its half-charged heavy) with `F` held. Then lower it and take the same blows. (`L` not tried.)
+6. **Let the clone hit it:** `K` (its light) and `L` (its half-charged heavy) with `F` held. Then lower it and take the same blows. (Not tried as written: `K` and `L` were not pressed against the kite. The fighting clone's own lights and heavies were taken on the kite raised and lowered in (a).)
 7. **Strike around a shield:** `N` to sword and kite, hold `B` (the clone raises it). Cut at its legs under the kite; take the spear (hold `E` at the spear with both hands free) and place a thrust past the kite's edge. (The thrust past the edge not tried.)
 8. **Wood against iron:** with `B` held, a charged spear thrust at the middle of the kite, then `N` round to the round shield and the same thrust: by the design it should punch through the wood and not the iron; as built it does not (example E). A sword cut the round shield stops holds your blade about a tenth of a second.
-9. **The small shield's parry:** put the kite back (`E` + left click at the rack), take the round shield when `N` has sent it home (the seventh place). Tap `F` just before `K` lands: the window is 400 ms, where your sword's is 240. Look up and down with `F` held: the round shield follows. (The window's difference was not shown in play.)
+9. **The small shield's parry:** put the kite back (`E` + left click at the rack), take the round shield when `N` has sent it home (the seventh place). Tap `F` just before `K` lands: the window is 400 ms, where your sword's is 240. Look up and down with `F` held: the round shield follows. (Tried: the round shield taken from its place after `N` sent it home, and `F` tapped 100 ms after `K`; the kite was not put back by `E` + click (`R` returned it). Not shown: the window's difference. Not tried: looking up and down with the round shield raised.)
 10. **Shove:** with a shield in the left hand, left click shoves with its face; `X` held and left click swings its rim. Try a shove on the clone's guard (`B`). (Not achieved in Task 12.)
 11. **Its flank:** `P` so the clone stands, and cut at its shield side with the shield hanging, then at its sword side.
 12. **Both shields:** take the round shield and the kite; `F` raises both.
