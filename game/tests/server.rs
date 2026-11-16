@@ -1596,6 +1596,13 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);
+    // the guard risen at once (`guard.raise_ms` 0), so what it took does
+    // not hang on how long the two lines took to arrive (stage 3D-2)
+    a.send("set guard.raise_ms 0");
+    frames_until(
+        &mut a,
+        |f| matches!(f, Frame::Text(t) if t.starts_with("tuning\n")),
+    );
     a.send("guard 2 2");
     a.send(&light_into_the_sword_over(60));
     let mut texts = Vec::new();
@@ -1615,14 +1622,16 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     assert_eq!(fields[4], "0", "{fields:?}");
     assert_eq!(&fields[8..11], ["g", "0", "0"], "{fields:?}");
     // what the guard took off the light (stage 3C): the lesser of the
-    // blow and what the guard, pressed a moment before and still rising
-    // (`guard.raise_ms` 120), brings. Stage 3D-2: that is at least a
-    // whole unit and at most the light's blow at the top roll; over this
-    // 60 ms path the blade travels 200 ÷ 60 times as fast as over the
-    // 200 ms one (`a_blow_on_a_raised_guard_reports_the_push`: 69 102 at
-    // roll 1150), so at most 69 102 × 200 ÷ 60 = 230 340, 230 units.
+    // blow and what the guard brings. Risen at once, the sword guard
+    // brings far more than a light (about 1087 units), so it takes the
+    // whole blow. Stage 3D-2: the blow is the 200 ms line's
+    // (`a_blow_on_a_raised_guard_reports_the_push`: 916 g behind the
+    // point, 41 mm a step) over a step of 60 ÷ 32 ms in place of 200 ÷
+    // 32: 41 × 32 000 ÷ 60 = 21 866 mm/s, 916 × 21 866 ÷ 100 = 200 292 at
+    // roll 1000, × 850 and × 1150 per mille: 170 248 to 230 335, whole
+    // units 170 to 230 (the roll is the server's, so any of them).
     let taken: i64 = fields[11].parse().unwrap();
-    assert!((1..=230).contains(&taken), "{fields:?}");
+    assert!((170..=230).contains(&taken), "{fields:?}");
     assert_eq!(fields[12], "p", "{fields:?}");
     assert_eq!(fields[13], "700", "{fields:?}");
     // the broadsword's one-handed opening: its guard weight (stage 3D-2:

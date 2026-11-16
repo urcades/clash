@@ -16426,6 +16426,8 @@ mod apply_tests {
         // has the stop)
         assert_eq!(c.outcome, clash::Outcome::Through { left_pm: 943 });
         assert_eq!(c.dir, [0, 0, -1000]);
+        assert_eq!(c.left_pm, 943);
+        assert_eq!(s.stopped_pm, -1, "through the sword, never stopped");
 
         let bare = arena();
         clone_holding(&bare, None);
@@ -17529,34 +17531,47 @@ mod apply_tests {
         .unwrap()
     }
 
-    /// A charged heavy that beats a held guard and goes through it is
-    /// stopped by a parry all the same: the sum is not consulted. (Stage
-    /// 3D-2: the sword's real weight now holds this heavy, 169 against
-    /// it, so the guard here is made light, `guard.weight_pm` 50, in both
-    /// arenas: held, the heavy goes through it; parried, it is stopped.)
+    /// A heavy that beats a held guard and goes through it is stopped by a
+    /// parry all the same: the sum is not consulted. (Stage 3D-2: at the
+    /// default knobs the recorded sword heavy on the player's dagger guard
+    /// held low, at the head, goes through the held guard at every roll,
+    /// the owner's table row 14; the same line with the guard pressed 100
+    /// ms before the meeting is parried and stopped, nothing cut.)
     #[test]
     fn a_heavy_that_would_go_through_is_parried_too() {
-        let req = charged(heavy(into_the_sword(190.0)), 1000);
-        let met = met_at_of(&req);
-        let light_guard = |db: &Db<Arena>| tuning::set(db, "guard.weight_pm", 50).unwrap();
-        let held = arena();
-        light_guard(&held);
-        raised(&held, CLONE, met - 100);
-        let through = apply(&held, &req, T0, 1000).unwrap().clash.unwrap();
-        assert!(
-            matches!(through.outcome, clash::Outcome::Through { .. }),
-            "{through:?}"
-        );
-        assert_eq!(through.parry, None);
-        let db = arena();
-        light_guard(&db);
-        pressed(&db, CLONE, met - 100);
-        let s = apply(&db, &req, T0, 1000).unwrap();
-        let c = s.clash.unwrap();
-        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
-        assert!(c.parry.is_some(), "{c:?}");
-        assert_eq!((s.removed, s.crushed), (0, 0));
-        assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
+        let key = "dagger|low|sword-heavy|0|head";
+        let (req, _) = guard_line(key);
+        for roll in ROLLS {
+            let (held, _, _) = guard_blow(key, true, roll);
+            let through = held.clash.clone().expect("met the dagger");
+            assert!(
+                matches!(through.outcome, clash::Outcome::Through { .. }),
+                "roll {roll}: {through:?}"
+            );
+            assert_eq!(through.parry, None, "roll {roll}");
+            let met = meeting_at(T0, through.at_pm, req.span_ms);
+            let db = guard_arena("dagger", &req, false);
+            pressed(&db, PLAYER, met - 100);
+            let s = apply(&db, &req, T0, roll).unwrap();
+            let c = s.clash.expect("met the dagger");
+            assert_eq!(c.outcome, clash::Outcome::Stopped, "roll {roll}: {c:?}");
+            assert!(c.parry.is_some(), "roll {roll}: {c:?}");
+            assert_eq!(c.left_pm, 0, "roll {roll}");
+            // the blade ends at the meeting: the flesh it met before the
+            // dagger is cut as when held, and nothing after it (the head
+            // takes less of the blow than the held guard let through)
+            assert_eq!(s.stopped_pm, c.at_pm, "roll {roll}");
+            assert_eq!(held.stopped_pm, -1, "roll {roll}");
+            assert_eq!(
+                (s.removed, s.crushed),
+                (held.removed, held.crushed),
+                "roll {roll}"
+            );
+            assert!(
+                s.absorbed < held.absorbed,
+                "roll {roll}: parried {s:?} against held {held:?}"
+            );
+        }
     }
 
     /// The parried attacker's own guard row: down (its strike lowered it,
@@ -19987,7 +20002,8 @@ mod apply_tests {
     /// A charged spear thrust into a mace's heavy swing, uncharged or half
     /// charged, is not stopped (`T` or `B`) and the mace's swing gets its
     /// `clashes` row; from the mace's own line for the same meeting, the
-    /// mace does not go through.
+    /// mace does not go through. Each roll's outcome is pinned as the
+    /// owner's before-and-after table (rows 1 and 2) states it.
     #[test]
     fn weight_example_a_charged_spear_thrust_is_not_stopped_by_a_mace_heavy() {
         for charge in ["0", "510"] {
@@ -19996,6 +20012,14 @@ mod apply_tests {
                 let (s, db) = weight_reply(&key, roll);
                 let c = s.clash.expect("met the mace");
                 assert_ne!(c.outcome, clash::Outcome::Stopped, "{key} {roll}: {c:?}");
+                // the owner's table row 1: both stop on the weak and middle
+                // rolls, through keeping 31-32% on the strong one
+                let want = match (charge, roll) {
+                    ("0", 1150) => clash::Outcome::Through { left_pm: 312 },
+                    ("510", 1150) => clash::Outcome::Through { left_pm: 317 },
+                    _ => clash::Outcome::Both,
+                };
+                assert_eq!(c.outcome, want, "{key} {roll}: {c:?}");
                 assert!(
                     clash_row(&db, CLONE).is_some(),
                     "{key} {roll}: the mace's row"
@@ -20003,6 +20027,15 @@ mod apply_tests {
                 let key = format!("clone|{key}");
                 let (s, _) = weight_reply(&key, roll);
                 let c = s.clash.expect("met the spear");
+                // row 2: against the uncharged mace the spear stops it on
+                // the weak roll and both stop otherwise; against the
+                // half-charged one both stop at every roll
+                let want = if charge == "0" && roll == 850 {
+                    clash::Outcome::Stopped
+                } else {
+                    clash::Outcome::Both
+                };
+                assert_eq!(c.outcome, want, "{key} {roll}: {c:?}");
                 assert!(
                     !matches!(c.outcome, clash::Outcome::Through { .. }),
                     "{key} {roll}: {c:?}"
@@ -21614,6 +21647,28 @@ mod apply_tests {
                 "roll {roll}: {spent}/{fresh} = {ratio:.2}"
             );
         }
+    }
+
+    /// Stage 3D-2 (the owner's table row 25; it replaces 3C's "a heavy
+    /// opens a spent guard in about as many blows", no longer true): the
+    /// clone's sword heavy every 2.5 s opens a fresh middle sword guard on
+    /// blow 5 / 4 / 3 (rolls 850 / 1000 / 1150) and a spent one on 3 / 3 /
+    /// 3. A guard's limit now follows its real weight, and a spent guard
+    /// brings and holds less, so heavies open it sooner.
+    #[test]
+    fn a_spent_guard_opens_sooner_against_heavies() {
+        let blows = |wind: i32| -> Vec<u64> {
+            ROLLS
+                .iter()
+                .map(|&roll| {
+                    wind_guard_blows("heavy", wind, 2500, 40, roll, false)
+                        .0
+                        .expect("opened")
+                })
+                .collect()
+        };
+        assert_eq!(blows(1000), vec![5, 4, 3]);
+        assert_eq!(blows(0), vec![3, 3, 3]);
     }
 
     /// E3: the recorded fully charged spear thrust into the clone's left
