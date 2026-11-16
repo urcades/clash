@@ -738,3 +738,19 @@ test("only_the_guarding_arm_is_raised", () => {
     assert.deepEqual(now.torso, was.torso, "the waist is not the guard's");
   }
 });
+
+test("a_missing_row_is_said_aloud", () => {
+  const was = console.error, said = [];
+  console.error = (m) => said.push(m);
+  try {
+    const holds = holdsOf([["right", 7, "broadsword"], ["left", 3, "nothing-known"]]);
+    const rows = { weapons: { ...SEEDED.weapons, "nothing-known": SEEDED.weapons.dagger }, attacks: SEEDED.attacks };
+    assert.equal(Guard.hand(rows, holds, 1, KNOBS), "right");
+    assert.equal(said.length, 1, "said once");
+    assert.ok(/nothing-known/.test(said[0]));
+    Guard.hand(rows, holds, 1, KNOBS);
+    assert.equal(said.length, 1, "and only once");
+    Guard.hand(SEEDED, holdsOf([["right", 7, "broadsword"]]), 1, null);
+    assert.equal(said.length, 2, "no knobs: said");
+  } finally { console.error = was; }
+});

@@ -4,6 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
+import { rig as pinRig } from "../tools/record-strike-lines.mjs";
+import { loneBlend } from "./one-item-pins.mjs";
 
 load(["hands.js"]);
 const { Hands } = window;
@@ -280,6 +282,10 @@ test("losing_the_second_eases_it_back", () => {
   assert.ok(near(a["upper-right-arm"][0], 5), "halfway back");
   a = Hands.carryBlend(st, [SWORD_R()], false, armPose(0, 0), 1000 + B);
   assert.equal(a["upper-right-arm"][0], 0, "back in the lone carry");
+  // a lone item's blend as before this stage (recorded at ced5c11 by
+  // one-item-pins.mjs: never re-record), the entry itself or a one-entry list
+  assert.equal(loneBlend(pinRig), "8f0cc0a97bdec0351c0756a7676bda5a78fd682c");
+  assert.equal(loneBlend(pinRig, true), "8f0cc0a97bdec0351c0756a7676bda5a78fd682c", "a one-entry list");
   // and a lone item from here on is as before: one entry, or the entry itself
   const one = {}, two = {};
   for (const [t, grip, v] of [[0, 1, 0], [2000, 2, 10], [2000 + B / 3, 2, 10], [2000 + B, 2, 10], [4000, 1, 3]]) {

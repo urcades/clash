@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { rig, ARMS } from "../tools/record-strike-lines.mjs";
 import { segmentGap } from "../tools/swing-metrics.mjs";
+import { loneCarries, emptyPunch } from "./one-item-pins.mjs";
 
 const { Rig, Motion, Attack, Weapons, Overhead } = window;
 
@@ -49,7 +50,15 @@ function clampMoves(a) {
 const swingOf = (id, kind, variant, hand, t0, opts = {}) =>
   Attack.wield(Attack.start(ARMS.attacks[`${id}/${kind}`], kind, variant, t0, { pitch: 0 }), ROWS[id] || ARMS.weapons[id], { hand, grip: 1, ...opts });
 
+// recorded at ced5c11 (before 3D) by one-item-pins.mjs: never re-record
+const LONE_CARRIES_CED5C11 = "1513a416089e047d1ba055b4e465d8759236b74d", EMPTY_PUNCH_CED5C11 = "78273ae02c3bca44981502298f48ec9d0193869c";
+
 test("a_lone_weapons_carry_is_unchanged", () => {
+  // every carried family in either hand, as before this stage: today's call,
+  // and Attack.carry with `paired` false and absent
+  assert.equal(loneCarries(rig), LONE_CARRIES_CED5C11, "Attack.apply's carry");
+  assert.equal(loneCarries(rig, "carry"), LONE_CARRIES_CED5C11, "Attack.carry, paired false");
+  assert.equal(loneCarries(rig, "absent"), LONE_CARRIES_CED5C11, "Attack.carry, paired absent");
   for (const id of ["broadsword", "mace", "dagger"]) for (const hand of ["right", "left"]) for (const m of [standing, walking(3, 8)]) {
     const today = Attack.apply(rig, Motion.angles(rig, m), null, 0, ROWS[id], hand, 1);
     assert.deepEqual(snap(Attack.carry(rig, Motion.angles(rig, m), ROWS[id], hand, 1, false)), snap(today), `${id} ${hand}`);
@@ -188,7 +197,11 @@ test("a_one_arm_punch_leaves_the_other_arm_alone", () => {
 });
 
 test("a_two_arm_punch_is_unchanged", () => {
-  // both hands empty: the punch as today (no oneArm; the kind's fist; both arms)
+  // both hands empty: the punch as before this stage, by kind or by either button
+  assert.equal(emptyPunch(rig), EMPTY_PUNCH_CED5C11);
+  assert.equal(emptyPunch(rig, "left"), EMPTY_PUNCH_CED5C11, "the left button");
+  assert.equal(emptyPunch(rig, "right"), EMPTY_PUNCH_CED5C11, "the right button");
+  // (no oneArm; the kind's fist; both arms)
   const T0 = 1000;
   for (const kind of ["light", "heavy"]) {
     const h = Weapons.swingFor(ARMS, new Map(), 1, kind, "left");

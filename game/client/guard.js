@@ -338,6 +338,13 @@ window.Guard = (() => {
     const len = Number(shape.length_mm ?? shape.blade_mm) || 0;
     return Math.max(0, Number(heavy.base_momentum) || 0) * (Number(knobs.momentum_pm) || 0) + Math.max(0, len) * (Number(knobs.length_pm) || 0);
   }
+  // A message said once (console.error): a figure that cannot be made.
+  const said = new Set();
+  function loudOnce(message) {
+    if (said.has(message)) return;
+    said.add(message);
+    console.error(message);
+  }
   // The hand whose item guards (planning call 3, as the server derives
   // it): of body `body`'s held items (Weapons.items over `holds`), the one
   // with the greatest `heldWeight`; the right hand's on a tie; the gloves
@@ -348,6 +355,7 @@ window.Guard = (() => {
     let best = null, most = -Infinity;
     for (const e of items) {
       const v = heldWeight(arms, e, knobs);
+      if (v === null) loudOnce(`Guard.hand: no rows or knobs to weigh "${e.weapon}"; it is taken as the lightest`);
       const w = v === null ? -1 : v;
       if (w > most || (w === most && e.hand === "right")) { best = e.hand; most = w; }
     }

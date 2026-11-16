@@ -90,10 +90,15 @@ window.Hands = (() => {
   // guard is never posed on an arm that does not work (`works`, [left,
   // right]: `hang`). A `crumpled` body's arms are its posture's: untouched.
   // The player's and the clone's (Clone.finish with a swing) alike.
+  // A one-arm punch (`swing.oneArm`, 3D-1: a bare punch beside a held
+  // item) poses only its own arm, so the item `row` held in `hand` is
+  // carried first (Attack.carry), and the punch rises from and eases back
+  // to that.
   function poseFists(rig, angles, swing, t, row, hand, grip, kept, works, crumpled) {
     const { Attack, Weapons } = window;
     const bare = !!swing && swing.weapon === Weapons.BARE && !crumpled;
     const fists = !crumpled && (swing ? swing.style === "fists" : !!row && Weapons.style(row) === "fists");
+    if (!crumpled && swing && swing.oneArm && row && hand) Attack.carry(rig, angles, row, hand, grip);
     if (fists) keep(angles, kept);
     if (!crumpled && (swing || row)) Attack.apply(rig, angles, swing, t, row, hand, grip);
     if (bare) ease(angles, kept, bareWeight(Attack.phase(swing, t)));

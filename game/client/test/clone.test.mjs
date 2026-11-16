@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
+import { loneFinish } from "./one-item-pins.mjs";
 
 load(["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "voxels.js", "net.js", "cut.js", "pieces.js", "clone.js"]);
 const { Rig, Motion, Attack, Voxels, Net, Cut, Pieces, Clone, Mat } = window;
@@ -815,6 +816,10 @@ test("finish_poses_both_carried_items", () => {
 });
 
 test("finish_with_one_item_is_unchanged", () => {
+  // as before this stage (recorded at ced5c11 by one-item-pins.mjs: never
+  // re-record): fresh, tired, guarding, knocked; without the rows and with
+  assert.equal(loneFinish(rig), "08b7dc24fdec3987e7af55f9b88f008ab97e2b3e");
+  assert.equal(loneFinish(rig, true), "08b7dc24fdec3987e7af55f9b88f008ab97e2b3e", "given the rows");
   const flinch = { at: 900, side: 1, push: 0.6 }, aim = { level: 0.5, side: -0.3 };
   for (const holds of [LONE, new Map([["2:0", { item: 6, weapon: "dagger" }]]), new Map()]) {
     const row = holds.size ? (holds.has("2:0") ? DAGGER6 : SWORD) : null;
@@ -830,6 +835,51 @@ test("finish_with_one_item_is_unchanged", () => {
     const sw = (arms) => Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), LONE, null, mid, held.row, false, 1, swing, 2, arms);
     assert.deepEqual(allJoints(sw(ARMS6)), allJoints(sw(undefined)));
   }
+});
+
+test("a_one_arm_punch_keeps_the_held_items_carry", () => {
+  // one item held, a punch from the empty hand's button (one arm: Weapons
+  // swingFor's oneArm): the arm holding the item keeps its carry the whole punch
+  for (const [held, button] of [["right", "left"], ["left", "right"]]) {
+    const holds = new Map([[`2:${held === "right" ? 1 : 0}`, { item: 2, weapon: "broadsword" }]]);
+    const h = Weapons.swingFor(ARMS4, holds, 2, "light", button);
+    assert.equal(h.oneArm, true);
+    const swing = Overhead.beginSwing(h, "light", "jab", 0, null, { over: false, pitch: 0, feet: 0 }, rig, { left: true, right: true });
+    assert.equal(swing.hand, button);
+    const carried = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, 1000, SWORD, false, 1);
+    const arm = held === "right" ? RIGHT_ARM : LEFT_ARM, fist = held === "right" ? LEFT_ARM : RIGHT_ARM;
+    for (const t of [10, swing.windup, swing.windup + swing.active / 2, swing.windup + swing.active + swing.recover / 2]) {
+      const a = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, t, SWORD, false, 1, swing);
+      for (const k of arm) assert.deepEqual(Array.from(a[k]), Array.from(carried[k]), `${held} holds, ${button} punches at ${t}: ${k} carried`);
+    }
+    const mid = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, swing.windup + swing.active / 2, SWORD, false, 1, swing);
+    assert.notDeepEqual(Array.from(mid[fist[0]]), Array.from(carried[fist[0]]), "the punching arm moves");
+  }
+});
+
+test("a_guard_hand_without_its_row_or_a_missing_row_is_said_aloud", () => {
+  const was = console.error, said = [];
+  console.error = (m) => said.push(m);
+  try {
+    const aim = { level: 0, side: 0 };
+    const posed = (g, arms = ARMS6, holds = PAIR) => Clone.finish(rig, { ...standing4(), guard: g }, Motion.angles(rig, standing4(), Rig.zero(rig)), holds, null, 1000, SWORD, false, 1, null, 2, arms);
+    // the left named without its row: the weapon hand guards, said once
+    const got = posed({ aim, weight: 1, hand: "left" }), mine = posed({ aim, weight: 1 });
+    assert.deepEqual(allJoints(got), allJoints(mine));
+    assert.equal(said.length, 1);
+    posed({ aim, weight: 1, hand: "left" });
+    assert.equal(said.length, 1, "once");
+    // the weapon hand named without a row: its own row, nothing said
+    assert.deepEqual(allJoints(posed({ aim, weight: 1, hand: "right" })), allJoints(mine));
+    assert.equal(said.length, 1);
+    // the grip is kept: given, or the weapon hand's
+    const g2 = posed({ aim, weight: 1, hand: "right", row: ROWS.broadsword, grip: 1 });
+    assert.deepEqual(allJoints(g2), allJoints(posed({ aim, weight: 1, hand: "right", row: ROWS.broadsword })));
+    // a held item with no row in the arms rows: its carry is not posed, said
+    posed(undefined, { weapons: { broadsword: ROWS.broadsword }, attacks: ARMS6.attacks });
+    assert.equal(said.length, 2);
+    assert.ok(/dagger/.test(said[1]));
+  } finally { console.error = was; }
 });
 
 test("a_tired_pair_hangs_lower_on_both_sides", () => {

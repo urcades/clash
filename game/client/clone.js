@@ -109,8 +109,9 @@ window.Clone = (() => {
   // (bare-handed or gloved, both forearms, an arm that does not work left
   // hanging: Hands.hang); absent, not a bit changes. `s.guard.hand` and
   // `s.guard.row` (optional: the guarding item's hand and row, Guard.hand's,
-  // 3D-1) when another item than the weapon hand's guards; absent, the
-  // weapon hand's (`row`).
+  // 3D-1, with `s.guard.grip`, the weapon hand's grip when absent) when
+  // another item than the weapon hand's guards; absent, the weapon hand's
+  // (`row`). A hand without its row is refused aloud (console.error once).
   // With `arms` (the arms rows, optional) while the body holds two items
   // (Weapons.pair): every held item's carry first, at its own side
   // (Attack.carry, paired; each tired one lower: Hands.lower), then the
@@ -138,9 +139,12 @@ window.Clone = (() => {
         H.lower(rig, angles, H.carrySide(window.Attack.style(row, grip), w ? w.hand : undefined), H.carryLow(s.breath) * (1 - (guarding ? s.guard.weight : 0)));
       }
       if (guarding) {
-        const w = weapon(holds, body), g = s.guard;
-        if (g.hand) window.Attack.guard(rig, angles, g.row || row || null, g.hand, g.row ? undefined : grip, g.aim, g.weight);
-        else window.Attack.guard(rig, angles, row || null, w ? w.hand : "right", grip, s.guard.aim, s.guard.weight);
+        const w = weapon(holds, body), g = s.guard, mine = w ? w.hand : "right";
+        // (another hand's guard needs that item's row: without it the
+        // weapon hand's guards, and it is said once)
+        if (g.hand && !g.row && g.hand !== mine) loudOnce(`Clone.finish: s.guard.hand "${g.hand}" given without s.guard.row; guarding with the ${mine} hand's item`);
+        if (g.hand && g.row) window.Attack.guard(rig, angles, g.row, g.hand, g.grip ?? grip, g.aim, g.weight);
+        else window.Attack.guard(rig, angles, row || null, mine, grip, s.guard.aim, s.guard.weight);
         if (fists) window.Hands.hang(angles, s.guardKept, s.armsWork || [true, true]);
       }
     }
@@ -162,6 +166,14 @@ window.Clone = (() => {
     return window.Motion.floor(rig, s, angles);
   }
 
+  // A message said once (console.error): a call that cannot be done right.
+  const said = new Set();
+  function loudOnce(message) {
+    if (said.has(message)) return;
+    said.add(message);
+    console.error(message);
+  }
+
   // A pair's carries (`items`, Weapons.items's, two entries) on `angles`:
   // each at its own side (Attack.carry, paired), each tired one lower
   // standing (`s.breath`: Hands.lower by Hands.carryLow; the guarding
@@ -171,7 +183,7 @@ window.Clone = (() => {
     const { Attack, Hands } = window;
     for (const e of items) {
       const r = Attack.rowFor(arms.weapons, e.weapon, e.grip);
-      if (!r) continue;
+      if (!r) { loudOnce(`Clone.finish: no row for "${e.weapon}" in the arms rows; its carry is not posed`); continue; }
       Attack.carry(rig, angles, r, e.hand, e.grip, true);
       if (s.breath && to === STANDING) Hands.lower(rig, angles, Hands.carrySide(Attack.style(r, e.grip), e.hand), Hands.carryLow(s.breath) * (1 - (e.hand === guardHand ? guardW : 0)));
     }
