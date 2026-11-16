@@ -398,12 +398,12 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
 const STRIKE_HEAD: usize = 8;
 /// The most words one target can take: body, tag, a pose.
 const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
-/// The most words the two tails can take: the weapons tail, `w`, `m`,
-/// and `m` entries of at most four words (`<body> S <attack>
-/// <charge_pm>`); the wind tail (stage 3C), `b`, the attacker's wind, `m`,
-/// and `m` entries of two words (`<body> <wind>`); the hand tail (stage
-/// 3D-1), `h` and the hand.
-const MAX_TAIL_WORDS: usize = 2 + 4 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2;
+/// The most words the tails can take: the weapons tail, `w`, `m`, and
+/// `m` entries of at most five words (`<body> H <hand> <attack>
+/// <charge_pm>`, stage 3D-1); the wind tail (stage 3C), `b`, the
+/// attacker's wind, `m`, and `m` entries of two words (`<body> <wind>`);
+/// the hand tail (stage 3D-1), `h` and the hand.
+const MAX_TAIL_WORDS: usize = 2 + 5 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2;
 /// The most words a `strike` line can have.
 const MAX_STRIKE_WORDS: usize =
     STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS + MAX_TAIL_WORDS;
@@ -422,8 +422,9 @@ const MAX_STRIKE_BYTES: usize =
 /// optionally the weapons tail: `w <m>` and `m` (0..=`MAX_TARGETS`)
 /// entries, each `<body> C` (its weapon carried) or `<body> S <attack>
 /// <charge_pm>` (swinging that attack, charged that much; any `i32` here,
-/// `strike::apply` clamps it). Without the tail every struck weapon is
-/// carried. Whether a named body is a posed target is `strike::apply`'s
+/// `strike::apply` clamps it), or (stage 3D-1) `<body> H <0|1> <attack>
+/// <charge_pm>` (that hand's item swinging, anything else the body holds
+/// carried). Without the tail every struck weapon is carried. Whether a named body is a posed target is `strike::apply`'s
 /// to say. Then, optionally (stage 3C), the wind tail: `b
 /// <attacker_wind> <m>` and `m` (0..=k) entries `<body> <wind>`, every
 /// figure 0..=1000 (a whole body's store is 1000), each body one of the
@@ -537,6 +538,22 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
                     weapons.push((
                         num(body, "weapon body")?,
                         WeaponState::Swinging {
+                            attack: name(attack)?,
+                            charge_pm: num(charge, "weapon charge")?,
+                        },
+                    ));
+                    rest = tail;
+                }
+                [body, "H", hand, attack, charge, tail @ ..] => {
+                    let hand = match *hand {
+                        "0" => crate::bodies::LEFT,
+                        "1" => crate::bodies::RIGHT,
+                        _ => return Err("a swinging hand is 0 or 1".into()),
+                    };
+                    weapons.push((
+                        num(body, "weapon body")?,
+                        WeaponState::SwingingHand {
+                            hand,
                             attack: name(attack)?,
                             charge_pm: num(charge, "weapon charge")?,
                         },
@@ -2116,5 +2133,145 @@ mod tests {
         }
         let err = parse(&"fly ".repeat(10_000)).unwrap_err();
         assert!(err.len() < 200, "{err:.300}");
+    }
+
+    /// Stage 3D-1, Task 3: a weapons tail entry `<body> H <hand> <attack>
+    /// <charge_pm>` says that hand's item swings (anything else the body
+    /// holds is carried); beside `C` and `S`, in the order sent. The
+    /// longest line, eight five-word entries with every tail, fits.
+    #[test]
+    fn parses_a_weapon_tail_that_names_a_hand() {
+        let targets = format!("2 2 A {} 3 A {}", words(&pose_ints()), words(&pose_ints()));
+        let tailed = format!(
+            "{} w 2 2 H 0 heavy 750 3 C",
+            line(HEAD, "2", &two(), &targets)
+        );
+        let ClientMsg::Strike(req, _) = parse(&tailed).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            req.weapons,
+            vec![
+                (
+                    2,
+                    WeaponState::SwingingHand {
+                        hand: 0,
+                        attack: "heavy".into(),
+                        charge_pm: 750
+                    }
+                ),
+                (3, WeaponState::Carried),
+            ]
+        );
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        let ClientMsg::Strike(req, winds) =
+            parse(&format!("{plain} w 1 2 H 1 light -5 b 400 1 2 300 h 0")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            req.weapons,
+            vec![(
+                2,
+                WeaponState::SwingingHand {
+                    hand: 1,
+                    attack: "light".into(),
+                    charge_pm: -5
+                }
+            )]
+        );
+        assert_eq!((req.hand, winds.attacker_pm), (Some(0), 400));
+        // malformed entries are refused
+        for bad in [
+            "w 1 2 H",
+            "w 1 2 H 0",
+            "w 1 2 H 0 light",
+            "w 1 2 H 2 light 0",
+            "w 1 2 H -1 light 0",
+            "w 1 2 H left light 0",
+            "w 1 2 H 0 li/ght 0",
+            "w 1 2 H 0 light full",
+        ] {
+            assert!(parse(&format!("{plain} {bad}")).is_err(), "{bad}");
+        }
+        // the most: eight posed bodies, the most samples, eight hand-named
+        // swings with the longest names, eight winds and a hand
+        let eight: Vec<String> = (2..10)
+            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .collect();
+        let swings: Vec<String> = (2..10)
+            .map(|b| format!("{b} H 1 {} -2147483648", "a".repeat(MAX_NAME)))
+            .collect();
+        let winds: Vec<String> = (2..10).map(|b| format!("{b} 1000")).collect();
+        let most = format!(
+            "{} w 8 {} b 1000 8 {} h 1",
+            line(
+                HEAD,
+                "64",
+                &vec![[-99999; 6]; MAX_SAMPLES],
+                &format!("8 {}", eight.join(" "))
+            ),
+            swings.join(" "),
+            winds.join(" ")
+        );
+        assert!(most.len() <= MAX_STRIKE_BYTES);
+        assert!(most.split(' ').count() <= MAX_STRIKE_WORDS);
+        let ClientMsg::Strike(req, w) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (req.weapons.len(), w.bodies.len(), req.hand),
+            (MAX_TARGETS, MAX_TARGETS, Some(1))
+        );
+    }
+
+    /// `C` and `S` mean what they meant: the tails of the earlier tests
+    /// parse to the same states, and no recorded line (every strike line
+    /// in the client fixtures) parses to a hand-named swing.
+    #[test]
+    fn the_s_and_c_entries_parse_as_before() {
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        let ClientMsg::Strike(req, _) = parse(&format!("{plain} w 1 2 S heavy-2h 750")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            req.weapons,
+            vec![(
+                2,
+                WeaponState::Swinging {
+                    attack: "heavy-2h".into(),
+                    charge_pm: 750
+                }
+            )]
+        );
+        let ClientMsg::Strike(req, _) = parse(&format!("{plain} w 1 2 C")).unwrap() else {
+            panic!()
+        };
+        assert_eq!(req.weapons, vec![(2, WeaponState::Carried)]);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("client/test/fixtures");
+        let (mut lines, mut tailed) = (0, 0);
+        for file in [
+            "clash-lines.json",
+            "clash-lines-clone.json",
+            "guard-lines.json",
+            "guard-lines-gloves.json",
+            "parry-lines.json",
+            "player-strike-lines.json",
+            "wind-lines.json",
+        ] {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            for piece in text.split('"').filter(|p| p.starts_with("strike ")) {
+                let ClientMsg::Strike(req, _) = parse(piece).unwrap() else {
+                    panic!("{file}")
+                };
+                lines += 1;
+                tailed += usize::from(!req.weapons.is_empty());
+                for (_, state) in &req.weapons {
+                    assert!(!matches!(state, WeaponState::SwingingHand { .. }), "{file}");
+                }
+            }
+        }
+        assert!(lines > 100 && tailed > 0, "{lines} lines, {tailed} tailed");
     }
 }

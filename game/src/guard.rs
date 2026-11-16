@@ -28,6 +28,7 @@ use crate::clash::GuardHit;
 use crate::parry;
 use crate::schema::{Arena, ArenaRead, Attack, BodyId, Guard, Weapon};
 use crate::tuning;
+use crate::wield::Holding;
 
 /// The most `guard` lines one connection may send in a second.
 pub const PER_SECOND: u32 = 20;
@@ -80,6 +81,25 @@ impl Knobs {
 pub fn weight(heavy: &Attack, shape: &Weapon, k: &Knobs) -> i64 {
     i64::from(heavy.base_momentum.max(0)) * k.momentum_pm
         + i64::from(shape.length_mm.max(0)) * k.length_pm
+}
+
+/// Which of a guarding body's held items guards (stage 3D-1, call 3),
+/// each given with its [`weight`] (its default-grip `heavy` row and its
+/// held shape): the index of the heaviest; on a tie the right hand's. The
+/// gloves are one item on both hands ([`same_item`]). None when nothing
+/// is held.
+pub fn guarding(held: &[(Holding, i64)]) -> Option<usize> {
+    held.iter()
+        .enumerate()
+        .max_by_key(|(_, (h, weight))| (*weight, h.hand == crate::wield::Hand::Right))
+        .map(|(i, _)| i)
+}
+
+/// Whether `a` and `b`, two entries of one body's [`crate::wield::held_by`],
+/// are the same item: the same hand, or both worn (the gloves, one entry
+/// per hand).
+pub fn same_item(a: &Holding, b: &Holding) -> bool {
+    a.hand == b.hand || (crate::rack::is_worn(&a.weapon) && crate::rack::is_worn(&b.weapon))
 }
 
 /// How far a guard raised at `since_ms` has risen at `at_ms`, per mille:
@@ -910,5 +930,101 @@ mod tests {
         let (held, hit) = take(&pressed(T0, T0 - 400), 100_000, 995_000, T0 + 120, &K);
         assert_eq!(hit.open_ms, 0);
         assert_eq!((held.down_ms, held.fresh), (T0 - 400, true));
+    }
+
+    // --- which item guards (stage 3D-1, Task 3) ---
+
+    /// `weapon` held in `hand` (grip 1, its own shape row) and its guard
+    /// weight at the seeded knobs, as `strike::defence` works it out: its
+    /// default-grip `heavy` row and the held shape.
+    fn held(db: &Db<Arena>, weapon: &str, hand: crate::wield::Hand) -> (Holding, i64) {
+        db.read(|r| -> fold3::Result<(Holding, i64)> {
+            let k = Knobs::read(r)?;
+            let shape = r.weapons.get(&weapon.to_string())?.unwrap();
+            let heavy = r
+                .attacks
+                .get(&(weapon.to_string(), "heavy".to_string()))?
+                .unwrap();
+            let w = weight(&heavy, &shape, &k);
+            Ok((
+                Holding {
+                    hand,
+                    weapon: shape,
+                    grip: 1,
+                    name: weapon.to_string(),
+                },
+                w,
+            ))
+        })
+        .unwrap()
+    }
+
+    /// Of two items the heavier guard weight guards, whichever hand holds
+    /// it: sword and dagger, the sword; sword and mace, the mace.
+    #[test]
+    fn the_heavier_item_guards() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        for (left, right, want) in [
+            ("dagger", "broadsword", "broadsword"),
+            ("broadsword", "dagger", "broadsword"),
+            ("broadsword", "mace", "mace"),
+            ("mace", "broadsword", "mace"),
+            ("mace", "morning-star", "morning-star"),
+        ] {
+            let pair = [held(&db, left, Left), held(&db, right, Right)];
+            println!("{left} {} | {right} {}: {want}", pair[0].1, pair[1].1);
+            let i = guarding(&pair).expect("one guards");
+            assert_eq!(pair[i].0.name, want, "{left} + {right}");
+        }
+        // the figures at the seeded knobs
+        let w = |name| held(&db, name, Left).1;
+        assert_eq!(
+            [w("broadsword"), w("dagger"), w("mace")],
+            [1_070_000, 407_000, 1_287_750]
+        );
+    }
+
+    /// Two items of the same weight (two maces): the right hand's guards.
+    #[test]
+    fn a_tie_goes_to_the_right_hand() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        let pair = [held(&db, "mace", Left), held(&db, "mace", Right)];
+        assert_eq!(guarding(&pair), Some(1));
+        let flipped = [held(&db, "mace", Right), held(&db, "mace", Left)];
+        assert_eq!(guarding(&flipped), Some(0));
+    }
+
+    /// The gloves (one entry per hand) are one item: either glove met is
+    /// the guarding item.
+    #[test]
+    fn gloves_guard_as_one_item() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        let gloves = [held(&db, "gloves", Left), held(&db, "gloves", Right)];
+        let i = guarding(&gloves).expect("the gloves guard");
+        for (g, _) in &gloves {
+            assert!(same_item(g, &gloves[i].0), "{:?}", g.hand);
+        }
+        // two different items are not one
+        let pair = [held(&db, "dagger", Left), held(&db, "broadsword", Right)];
+        assert!(!same_item(&pair[0].0, &pair[1].0));
+    }
+
+    /// One item held guards, whatever it weighs; nothing held, nothing.
+    #[test]
+    fn one_item_always_guards() {
+        use crate::wield::Hand::{Left, Right};
+        let db = arena();
+        for weapon in ["dagger", "broadsword", "mace", "spear", "gloves"] {
+            for hand in [Left, Right] {
+                assert_eq!(guarding(&[held(&db, weapon, hand)]), Some(0), "{weapon}");
+            }
+        }
+        let (mut zero, _) = held(&db, "dagger", Left);
+        zero.weapon.length_mm = 0;
+        assert_eq!(guarding(&[(zero, 0)]), Some(0));
+        assert_eq!(guarding(&[]), None);
     }
 }

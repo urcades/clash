@@ -1843,6 +1843,7 @@ pub fn apply_winded(
         let (outcome, clash) = match met {
             None => (carve(None).0, None),
             Some((defender, holding, hands, m)) => {
+                let held = wield::held_by(tx, defender)?;
                 let ck = clash::Knobs::read(&r)?;
                 let gk = guard::Knobs::read(&r)?;
                 let blow =
@@ -1855,8 +1856,8 @@ pub fn apply_winded(
                     blow,
                     parry: parried,
                 } = defence(
-                    &r, req, defender, &holding, hands, &m, blow, &weapon, now_ms, &ck, &gk, &pk,
-                    winds, &wk,
+                    &r, req, defender, &holding, &held, hands, &m, blow, &weapon, now_ms, &ck, &gk,
+                    &pk, winds, &wk,
                 )?;
                 // a parry stops the blow by rule: the sum is not consulted
                 let result = if parried {
@@ -2287,20 +2288,26 @@ struct Defence {
 
 /// [`Defence`] for `defender`'s weapon `holding` (in `hands` hands) met at
 /// `m` by `req`'s blade (shape `weapon`) starting with `momentum`, the
-/// strike resolved at `now_ms`; `r` as committed before the strike.
+/// strike resolved at `now_ms`; `held`, everything `defender` holds
+/// ([`wield::held_by`], `holding` among it); `r` as committed before the
+/// strike.
 ///
 /// Its state: swinging when the line's tail names an attack its weapon has
-/// and no live `clashes` row stopped it (ruling R2); else guarding when
-/// its `guards` row is raised, it is not knocked open, it is alive and
-/// conscious, it has no live `clashes` row and the tail does not name it
-/// swinging (call 3); else carried. A guard that counts parries when its
-/// row is [`parry::timed`] at the meeting.
+/// and no live `clashes` row stopped it (ruling R2): `S` credits whatever
+/// the body holds, `H` (stage 3D-1) only the item in its hand; else
+/// guarding when it is the item that guards ([`guard::guarding`]: of two,
+/// the heavier), its `guards` row is raised, it is not knocked open, it is
+/// alive and conscious, it has no live `clashes` row and the tail does not
+/// name it swinging (call 3); else carried. A guard that counts parries
+/// when its row is [`parry::timed`] at the meeting: only the guarding item
+/// parries.
 #[allow(clippy::too_many_arguments)]
 fn defence(
     r: &ArenaRead<'_>,
     req: &Request,
     defender: BodyId,
     holding: &wield::Holding,
+    held: &[wield::Holding],
     hands: u8,
     m: &clash::Meeting,
     momentum: i64,
@@ -2339,18 +2346,38 @@ fn defence(
         .get(&defender)?
         .is_some_and(|until| now_ms < until);
     let tail = req.weapons.iter().find(|(b, _)| *b == defender);
-    let swing = match tail {
-        Some((_, WeaponState::Swinging { attack, charge_pm })) if !stopped => {
-            row(attack)?.map(|a| (a, *charge_pm))
+    // (`H`: only the item its hand holds swings; one in two hands is in both)
+    let swung = match tail {
+        Some((_, WeaponState::Swinging { attack, charge_pm })) => Some((attack, *charge_pm)),
+        Some((
+            _,
+            WeaponState::SwingingHand {
+                hand,
+                attack,
+                charge_pm,
+            },
+        )) if holding.grip >= 2 || holding.hand == wield::Hand::of(*hand) => {
+            Some((attack, *charge_pm))
         }
         _ => None,
     };
-    let named_swinging = matches!(tail, Some((_, WeaponState::Swinging { .. })));
+    let swing = match swung {
+        Some((attack, charge_pm)) if !stopped => row(attack)?.map(|a| (a, charge_pm)),
+        _ => None,
+    };
+    let named_swinging = matches!(
+        tail,
+        Some((
+            _,
+            WeaponState::Swinging { .. } | WeaponState::SwingingHand { .. }
+        ))
+    );
     let guard = match r.guards.get(&defender)? {
         Some(g) if g.since_ms != 0 && now_ms >= g.open_until_ms && !stopped && !named_swinging => {
-            let (_, held) = caps::read(r, defender)?;
-            let able = held & (1 << caps::ALIVE) != 0 && held & (1 << caps::CONSCIOUS) != 0;
-            able.then_some(g)
+            let (_, caps_held) = caps::read(r, defender)?;
+            let able =
+                caps_held & (1 << caps::ALIVE) != 0 && caps_held & (1 << caps::CONSCIOUS) != 0;
+            (able && guards_with(r, held, holding, gk)?).then_some(g)
         }
         _ => None,
     };
@@ -2364,13 +2391,7 @@ fn defence(
             None,
         ),
         (None, Some(g)) => {
-            let heavy = row("heavy")?.unwrap_or(Attack {
-                base_momentum: 0,
-                windup_ms: 0,
-                active_ms: 0,
-                recover_ms: 0,
-            });
-            let weight = guard::weight(&heavy, &holding.weapon, gk);
+            let weight = held_weight(r, holding, gk)?;
             let at = meeting_at(now_ms, m.sample_pm, req.span_ms);
             let own = guard::own(
                 weight,
@@ -2413,6 +2434,40 @@ fn defence(
         blow,
         parry,
     })
+}
+
+/// `holding`'s guard weight ([`guard::weight`]): its weapon's
+/// default-grip `heavy` row (none: nothing) and its held shape.
+fn held_weight(
+    r: &ArenaRead<'_>,
+    holding: &wield::Holding,
+    gk: &guard::Knobs,
+) -> fold3::Result<i64> {
+    let heavy = r
+        .attacks
+        .get(&(holding.name.clone(), "heavy".to_string()))?
+        .unwrap_or(Attack {
+            base_momentum: 0,
+            windup_ms: 0,
+            active_ms: 0,
+            recover_ms: 0,
+        });
+    Ok(guard::weight(&heavy, &holding.weapon, gk))
+}
+
+/// Whether `holding`, one of a body's `held` items, is the one that
+/// guards ([`guard::guarding`] of their weights; the gloves are one item).
+fn guards_with(
+    r: &ArenaRead<'_>,
+    held: &[wield::Holding],
+    holding: &wield::Holding,
+    gk: &guard::Knobs,
+) -> fold3::Result<bool> {
+    let weighed = held
+        .iter()
+        .map(|h| Ok((h.clone(), held_weight(r, h, gk)?)))
+        .collect::<fold3::Result<Vec<_>>>()?;
+    Ok(guard::guarding(&weighed).is_some_and(|i| guard::same_item(&weighed[i].0, holding)))
 }
 
 /// What a strike's starting momentum is multiplied by (`Knobs::force_pm`,
@@ -18298,11 +18353,12 @@ mod apply_tests {
                 let d = match met {
                     None => None,
                     Some((body, holding, hands, m)) => {
+                        let held = wield::held_by(tx, body)?;
                         let ck = clash::Knobs::read(&r)?;
                         let gk = guard::Knobs::read(&r)?;
                         let d = defence(
-                            &r, req, body, &holding, hands, &m, a, &weapon, T0, &ck, &gk, &pk,
-                            winds, &wk,
+                            &r, req, body, &holding, &held, hands, &m, a, &weapon, T0, &ck, &gk,
+                            &pk, winds, &wk,
                         )?;
                         Some((m.along_pm, d.blow, d.brought))
                     }
@@ -20467,5 +20523,338 @@ mod apply_tests {
         let rows = strikes(&db);
         assert_eq!((rows.len(), rows[0].weapon.as_str()), (1, "spear"));
         assert_eq!(rows[0].attack, "light-1h");
+    }
+
+    // --- one item swings, one item guards (stage 3D-1, Task 3) ---
+
+    /// Every recorded clash, guard, parry and wind line struck at a fresh
+    /// arena armed as its recording was (every body holding one item or
+    /// none): per group, how many cases and one FNV-1a fingerprint over
+    /// each case's reply (id zeroed; a refusal too) and both bodies' guard
+    /// and clash rows after it, in order.
+    fn one_item_digests() -> Vec<(&'static str, usize, u64)> {
+        let after = |s: Result<Struck, String>, db: &Db<Arena>| {
+            let s = s.map(|s| Struck { id: 0, ..s });
+            let rows = db
+                .read(|r| -> fold3::Result<_> {
+                    Ok((
+                        r.guards.get(&PLAYER)?,
+                        r.guards.get(&CLONE)?,
+                        r.clashes.get(&PLAYER)?,
+                        r.clashes.get(&CLONE)?,
+                    ))
+                })
+                .unwrap();
+            format!("{s:?} {rows:?}")
+        };
+        let fold = |texts: &[String]| fnv(&texts.join("\n"));
+        let mut out = Vec::new();
+        // the clash lines, both ways, every roll
+        let mut clash = Vec::new();
+        for (name, clone_weapon) in [
+            ("spear-charged-into-mace-heavy", "mace"),
+            ("dagger-into-mace-heavy", "mace"),
+            ("sword-light-into-carried-sword", "broadsword"),
+            ("sword-light-into-sword-light", "broadsword"),
+        ] {
+            let req = clash_line(name);
+            for roll in [850, 1000, 1150] {
+                let db = clash_arena(&req, clone_weapon, 1);
+                clash.push(after(apply(&db, &req, T0, roll), &db));
+            }
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("client/test/fixtures/clash-lines-clone.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let from = text.find("\"line\": \"").unwrap() + "\"line\": \"".len();
+        let line = &text[from..from + text[from..].find('"').unwrap()];
+        let crate::wire::ClientMsg::Strike(mace, _) = crate::wire::parse(line).unwrap() else {
+            panic!()
+        };
+        for roll in [850, 1000, 1150] {
+            let db = clash_arena_holding("spear", "mace", 1);
+            clash.push(after(apply(&db, &mace, T0, roll), &db));
+        }
+        out.push(("clash", clash.len(), fold(&clash)));
+        // every guard line, raised and not
+        let guards = on_threads(&guard_keys(), |key| {
+            let (req, _) = guard_line(key);
+            let guard = key.split('|').next().unwrap();
+            [true, false]
+                .map(|up| {
+                    let db = guard_arena(guard, &req, up);
+                    after(apply(&db, &req, T0, 1000), &db)
+                })
+                .join("\n")
+        });
+        out.push(("guard", guards.len(), fold(&guards)));
+        // every parry line with its press
+        let parries = on_threads(&parry_keys(), |key| {
+            let (req, _, rise) = parry_line(key);
+            let guard = key.split('|').next().unwrap();
+            let db = guard_arena(guard, &req, false);
+            pressed(&db, PLAYER, T0 - rise);
+            after(apply(&db, &req, T0, 1000), &db)
+        });
+        out.push(("parry", parries.len(), fold(&parries)));
+        // every wind line with its winds
+        let text = wind_fixture();
+        let mut wind = Vec::new();
+        for key in text.lines().filter_map(|l| {
+            let q: Vec<&str> = l.split('"').collect();
+            (q.len() >= 3 && q[1].contains('|')).then(|| q[1].to_string())
+        }) {
+            let (req, winds, _) = wind_line(&key);
+            for roll in [850, 1000, 1150] {
+                let db = match key.split('|').next().unwrap() {
+                    "attack" => wind_attack_arena(&req),
+                    "guard" => guard_arena("sword", &req, true),
+                    _ => arena(),
+                };
+                let s = apply_winded(&db, &req, &winds, T0, roll).map_err(|e| e.to_string());
+                wind.push(after(s, &db));
+            }
+        }
+        out.push(("wind", wind.len(), fold(&wind)));
+        out
+    }
+
+    /// Prints [`one_item_digests`], to record them
+    /// (`cargo test -p duel print_one_item_digests -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn print_one_item_digests() {
+        for (group, n, d) in one_item_digests() {
+            println!("(\"{group}\", {n}, {d:#018x}),");
+        }
+    }
+
+    /// Every recorded clash, guard, parry and wind line gives exactly the
+    /// reply, and leaves exactly the guard and clash rows, it did before
+    /// one item could swing and another guard (the fingerprints were
+    /// recorded from the code before the change, by
+    /// [`print_one_item_digests`]).
+    #[test]
+    fn with_one_item_every_clash_and_guard_example_is_unchanged() {
+        let want: &[(&str, usize, u64)] = &[
+            ("clash", 15, 0x6d68cf0814d441cb),
+            ("guard", 438, 0x4b46dd3e36a539c1),
+            ("parry", 576, 0xce237fdf9a54deef),
+            ("wind", 63, 0x6269ffbc90e0c4f5),
+        ];
+        assert_eq!(one_item_digests(), want);
+    }
+
+    /// The clone holds `left` (an item id) in its left hand beside its
+    /// sword in its right.
+    fn clone_pair(left: schema::ItemId) -> Db<Arena> {
+        let db = arena();
+        holding_item_in(&db, CLONE, left, bodies::LEFT);
+        bodies::each_item_in_one_place(&db);
+        db
+    }
+
+    /// The player's light sword blow across the clone's held solid `ix`
+    /// at `db` (0 the left hand's, 1 the right's; the clone at rest), which
+    /// meets that item first.
+    fn light_on(db: &Db<Arena>, ix: usize) -> Request {
+        let solids = clone_solids(db, &clone_pose());
+        assert_eq!(solids.len(), 2);
+        let req = light(across(&solids[ix], 0.5, 33));
+        let met = db
+            .write(|tx| {
+                let r = tx.read();
+                let weapon = r.weapons.get(&req.weapon)?.unwrap();
+                let posed = vec![(CLONE, clone_pose().clamped())];
+                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+            })
+            .unwrap();
+        assert_eq!(met, Some(wield::Hand::of(ix as u8)), "solid {ix}");
+        req
+    }
+
+    /// The clone holding only what `pair`'s hand `ix` holds (the dagger in
+    /// its left; its sword in its right).
+    fn clone_alone(ix: usize) -> Db<Arena> {
+        let db = arena();
+        if ix == 0 {
+            clone_holding(&db, None);
+            holding_item_in(&db, CLONE, 6, bodies::LEFT);
+        }
+        db
+    }
+
+    /// `req` with the clone's weapons tail `state` at `db`: the reply (id
+    /// zeroed) and the clone's clash row after it.
+    fn struck_with(
+        db: &Db<Arena>,
+        req: &Request,
+        state: Option<WeaponState>,
+    ) -> (Struck, Option<u64>) {
+        let req = Request {
+            weapons: state.map(|s| vec![(CLONE, s)]).unwrap_or_default(),
+            ..req.clone()
+        };
+        let s = apply(db, &req, T0, 1000).unwrap();
+        (Struck { id: 0, ..s }, clash_row(db, CLONE))
+    }
+
+    /// The clone holds the dagger (left) and its sword (right) and swings
+    /// with one hand (`H`): a blow on that hand's item meets a swing, as
+    /// on the item held alone and named swinging (`S`); the same blow on
+    /// the other item meets it carried, as on it held alone with no tail.
+    #[test]
+    fn a_blow_on_the_swinging_hands_item_meets_a_swing_and_on_the_other_a_carried_one() {
+        let swing = |hand: u8| {
+            Some(WeaponState::SwingingHand {
+                hand,
+                attack: "light".into(),
+                charge_pm: 0,
+            })
+        };
+        let named = Some(WeaponState::Swinging {
+            attack: "light".into(),
+            charge_pm: 0,
+        });
+        for (ix, hand) in [(0, bodies::LEFT), (1, bodies::RIGHT)] {
+            let req = light_on(&clone_pair(6), ix);
+            let other = 1 - hand;
+            let swung = struck_with(&clone_pair(6), &req, swing(hand));
+            assert_eq!(
+                swung,
+                struck_with(&clone_alone(ix), &req, named.clone()),
+                "{ix}"
+            );
+            let carried = struck_with(&clone_pair(6), &req, swing(other));
+            assert_eq!(carried, struck_with(&clone_alone(ix), &req, None), "{ix}");
+            // the blow tells a swing from a carried item here
+            assert_ne!(swung, carried, "{ix}");
+            // `S` still credits whichever item is met
+            assert_eq!(
+                struck_with(&clone_pair(6), &req, named.clone()),
+                swung,
+                "{ix}"
+            );
+        }
+    }
+
+    /// The clone holds the dagger (left) and its sword (right) with its
+    /// guard raised: the sword guards. The blow on the sword is guarded
+    /// (stopped or near-even, with a push and load); the same blow on the
+    /// dagger meets a carried item: as with the guard down, no push and
+    /// the guard row untouched.
+    #[test]
+    fn a_blow_on_the_guarding_item_is_guarded_and_on_the_other_is_not() {
+        for ix in [0, 1] {
+            let req = light_on(&clone_pair(6), ix);
+            let db = clone_pair(6);
+            let g = raised(&db, CLONE, UP);
+            let (s, row) = struck_with(&db, &req, None);
+            let c = s.clash.clone().expect("met an item");
+            if ix == 1 {
+                assert!(
+                    matches!(c.outcome, clash::Outcome::Stopped | clash::Outcome::Both),
+                    "{c:?}"
+                );
+                let hit = c.guard.expect("guarded");
+                assert!(hit.push_mm > 0, "{hit:?}");
+                assert!(guard_row(&db, CLONE).unwrap().load > 0);
+            } else {
+                assert_eq!(c.guard, None, "{c:?}");
+                assert_eq!((s, row), struck_with(&clone_pair(6), &req, None));
+                assert_eq!(guard_row(&db, CLONE), Some(g));
+            }
+        }
+    }
+
+    /// Only the guarding item takes load: blows on the dagger beside the
+    /// guarding sword leave the guard as it was; beside a mace (left) the
+    /// mace guards, so a blow on the sword leaves it and one on the mace
+    /// loads it.
+    #[test]
+    fn only_the_guarding_item_takes_load() {
+        let db = clone_pair(6);
+        let g = raised(&db, CLONE, UP);
+        let req = light_on(&db, 0);
+        for n in 0..4 {
+            apply(&db, &req, T0 + n * 2000, 1000).unwrap();
+            assert_eq!(guard_row(&db, CLONE), Some(g), "blow {n}");
+        }
+        let maced = clone_pair(3);
+        let g = raised(&maced, CLONE, UP);
+        let on_sword = light_on(&maced, 1);
+        let c = apply(&maced, &on_sword, T0, 1000).unwrap().clash.unwrap();
+        assert_eq!(c.guard, None, "{c:?}");
+        assert_eq!(guard_row(&maced, CLONE), Some(g));
+        let on_mace = light_on(&maced, 0);
+        let c = apply(&maced, &on_mace, T0 + 2000, 1000)
+            .unwrap()
+            .clash
+            .unwrap();
+        assert!(c.guard.is_some(), "{c:?}");
+        assert!(guard_row(&maced, CLONE).unwrap().load > 0);
+    }
+
+    /// The clone holds the dagger (left) and its sword (right) and presses
+    /// its guard fresh: the same blow placed on each inside
+    /// `parry.window_ms` is parried on the sword (the guarding item); on
+    /// the dagger it meets a carried item and the row is still fresh.
+    #[test]
+    fn a_blow_on_the_other_item_inside_the_window_is_not_parried() {
+        let window = window_of(&arena());
+        for ix in [0, 1] {
+            let req = light_on(&clone_pair(6), ix);
+            let (s, _) = struck_with(&clone_pair(6), &req, None);
+            let met = meeting_at(T0, s.clash.unwrap().at_pm, req.span_ms);
+            let db = clone_pair(6);
+            let g = pressed(&db, CLONE, met - window / 2);
+            let c = apply(&db, &req, T0, 1000).unwrap().clash.unwrap();
+            if ix == 1 {
+                assert!(c.parry.is_some(), "{c:?}");
+                assert_eq!(c.outcome, clash::Outcome::Stopped);
+            } else {
+                assert_eq!((c.parry, c.guard), (None, None), "{c:?}");
+                let row = guard_row(&db, CLONE).unwrap();
+                assert_eq!(row, g);
+                assert!(row.fresh);
+            }
+        }
+    }
+
+    /// Task 1's brief: a fist needs its hand empty and on the body. The
+    /// clone's left forearm cut through, its left hand (named) makes no
+    /// fist; the same jab from the whole clone's empty left beside its
+    /// sword is struck.
+    #[test]
+    fn a_fist_from_a_severed_hand_is_refused() {
+        let jab = |db: &Db<Arena>| {
+            let (_, path) =
+                row_sweep_on(db, PLAYER, &clone_pose(), UPPER_LEFT_ARM, upper_arm_mid());
+            Request {
+                attacker: CLONE,
+                weapon: arms::BARE.into(),
+                attack: "light".into(),
+                variant: "jab".into(),
+                targets: vec![posed(PLAYER, clone_pose())],
+                hand: Some(bodies::LEFT),
+                ..light(path)
+            }
+        };
+        let whole = arena();
+        apply(&whole, &jab(&whole), T0, 1000).unwrap();
+        let db = arena();
+        let (_, cut) = forearm(&db);
+        apply(&db, &cut, T0, 1000).unwrap();
+        db.read(|r| {
+            let (_, held) = caps::read(r, CLONE).unwrap();
+            assert!(!holds(held, caps::GRASP_LEFT), "{held:b}");
+        });
+        assert!(holds_rows(&db).contains(&((CLONE, bodies::RIGHT), 2)));
+        let before = state(&db);
+        assert_eq!(
+            apply(&db, &jab(&db), T0 + 5000, 1000).unwrap_err(),
+            "body 2 cannot grasp fist"
+        );
+        assert_eq!(state(&db), before);
     }
 }

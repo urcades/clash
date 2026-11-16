@@ -66,11 +66,21 @@ impl Knobs {
 }
 
 /// What a struck body's weapon is doing, as the strike line's tail says
-/// (`C` carried, `S <attack> <charge_pm>` swinging). Absent means carried.
+/// (`C` carried, `S <attack> <charge_pm>` swinging; stage 3D-1, `H <hand>
+/// <attack> <charge_pm>`: the item in `hand` swings and anything else the
+/// body holds is carried). Absent means carried.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WeaponState {
     Carried,
-    Swinging { attack: String, charge_pm: i32 },
+    Swinging {
+        attack: String,
+        charge_pm: i32,
+    },
+    SwingingHand {
+        hand: u8,
+        attack: String,
+        charge_pm: i32,
+    },
 }
 
 /// [`WeaponState`] with its attack row looked up; `pointed`, the struck

@@ -2670,6 +2670,18 @@ fn a_strike_from_the_left_hand_of_two_is_accepted_over_the_socket() {
         Ok(())
     })
     .unwrap();
+    // the right hand holds the sword (item 1), so `h 1` below is refused
+    // for holding another weapon, not for being empty
+    let right = db
+        .read(|r| -> fold3::Result<_> {
+            let item = r.holds.get(&(bodies::PLAYER, bodies::RIGHT))?;
+            Ok(match item {
+                Some(i) => r.items.get(&i)?.map(|row| (i, row.weapon)),
+                None => None,
+            })
+        })
+        .unwrap();
+    assert_eq!(right, Some((1, "broadsword".to_string())));
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);
