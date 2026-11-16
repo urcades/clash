@@ -384,7 +384,7 @@ test("a_family_without_guard_keys_is_a_fault_not_a_blade", () => {
 
 // -- the shield raised (stage 3D-3, Task 8) ----------------------------------
 
-const SHIELD_ROWS = [["round-shield", W["round-shield"]], ["kite-shield", W["kite-shield"]]];
+const SHIELD_ROWS = [["round-shield", W["round-shield"]], ["kite-shield", W["kite-shield"]], ["buckler", W.buckler]];
 const TO_DEG = 180 / Math.PI;
 // the bearer's own solids, as boxes in their bones' frames: each part's
 // voxels (the spawned body, fixtures/clone.bin) with half a voxel round them
@@ -441,12 +441,15 @@ test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
     const key = `${id} ${hand}${other ? " beside a sword" : ""}`, f = plateFigures(row, hand, raised(row, hand, { level: 0, side: 0 }, 1, standing, other));
     console.log(`# ${key}: face ${f.face.toFixed(1)}°, ${f.lateral.toFixed(3)} m off the midline, ${f.ahead.toFixed(3)} m ahead, top ${f.top.toFixed(3)}, low ${f.low.toFixed(3)}, gap ${f.gap.toFixed(3)}`);
     assert.ok(f.face <= 25, `${key}: the face ${f.face.toFixed(1)}° off forward`);
-    assert.ok(f.lateral <= 0.15, `${key}: the middle ${f.lateral.toFixed(3)} m off the centre line`);
+    // (stage 3D-3b) the buckler, held at its middle, 0.20 m: its middle is
+    // the palm, 110 mm nearer the hand than the round shield's
+    const lateral = id === "buckler" ? 0.2 : 0.15;
+    assert.ok(f.lateral <= lateral, `${key}: the middle ${f.lateral.toFixed(3)} m off the centre line`);
     assert.ok(f.ahead >= 0.25, `${key}: the middle ${f.ahead.toFixed(3)} m ahead of the chest joint`);
     if (id === "kite-shield") {
       assert.ok(f.top >= 1.45, `${key}: the top at ${f.top.toFixed(3)} m, under the chin`);
       assert.ok(f.low <= 0.6, `${key}: the point at ${f.low.toFixed(3)} m, above mid-thigh`);
-    } else assert.ok(f.middle[1] >= 1.15 && f.middle[1] <= 1.45, `${key}: the middle at ${f.middle[1].toFixed(3)} m`);
+    } else if (id === "round-shield") assert.ok(f.middle[1] >= 1.15 && f.middle[1] <= 1.45, `${key}: the middle at ${f.middle[1].toFixed(3)} m`);
     assert.ok(f.gap >= 0.03, `${key}: a corner ${f.gap.toFixed(3)} m from the bearer`);
   }
   // nowhere through the bearer: every level, every weight of the rise,
@@ -454,7 +457,7 @@ test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
   // m/s) through a whole stride, inside the joints' limits; standing and
   // risen, no corner within 0.03 m
   const strides = Array.from({ length: 10 }, (_, k) => ({ speed: 2.8, stride: 0.3 * k, air: 0, boost: 0, t: 3 }));
-  const least = { "round-shield": Infinity, "kite-shield": Infinity };
+  const least = { "round-shield": Infinity, "kite-shield": Infinity, buckler: Infinity };
   for (const [id, row] of SHIELD_ROWS) for (const hand of ["right", "left"]) for (const [sname, state] of [["standing", standing], ...strides.map((w, k) => [`walking ${k}`, w])])
     for (let i = 0; i <= 20; i++) for (const weight of [0.25, 0.5, 0.75, 1]) {
       const level = -1 + i / 10, a = raised(row, hand, { level, side: 0 }, weight, state), key = `${id} ${hand} ${sname} level ${level.toFixed(2)} weight ${weight}`;
@@ -470,9 +473,10 @@ test("a_raised_shield_faces_forward_and_clears_its_bearer", () => {
   // position, 8 mm from the forward thigh in mid-stride, held to at least
   // 8 mm (its point at 0.575 m: no lift of it clears more, see
   // task-9-report.md)
-  console.log(`# walking, the nearest plate corner: round ${(1000 * least["round-shield"]).toFixed(0)} mm, kite ${(1000 * least["kite-shield"]).toFixed(0)} mm from the bearer`);
+  console.log(`# walking, the nearest plate corner: round ${(1000 * least["round-shield"]).toFixed(0)} mm, kite ${(1000 * least["kite-shield"]).toFixed(0)} mm, buckler ${(1000 * least.buckler).toFixed(0)} mm from the bearer`);
   assert.ok(least["round-shield"] >= 0.01, `walking, the round shield ${least["round-shield"].toFixed(3)} m from the bearer`);
   assert.ok(least["kite-shield"] >= 0.008, `walking, the kite ${least["kite-shield"].toFixed(3)} m from the bearer`);
+  assert.ok(least.buckler >= 0.01, `walking, the buckler ${least.buckler.toFixed(3)} m from the bearer`);
 });
 
 test("the_round_shield_follows_the_look", () => {
@@ -580,7 +584,9 @@ function apart(lrow, rrow, a) {
 }
 
 test("two_raised_shields_keep_each_to_its_own_side", () => {
-  const PAIRS = [["round-shield", "kite-shield"], ["kite-shield", "round-shield"], ["round-shield", "round-shield"], ["kite-shield", "kite-shield"]];
+  const PAIRS = [["round-shield", "kite-shield"], ["kite-shield", "round-shield"], ["round-shield", "round-shield"], ["kite-shield", "kite-shield"],
+    // (stage 3D-3b) the buckler beside either, both ways round
+    ["buckler", "round-shield"], ["round-shield", "buckler"], ["buckler", "kite-shield"], ["kite-shield", "buckler"]];
   for (const [lid, rid] of PAIRS) for (const level of [0, -1, 1]) {
     const l = W[lid], r = W[rid], a = pairRaised(l, r, { level, side: 0 }), key = `${lid} left, ${rid} right, level ${level}`;
     assert.equal(inLimits(a), null, `${key}: past a limit`);
@@ -627,6 +633,14 @@ test("a_crouch_lowers_the_low_guard_and_it_clears_the_thighs", () => {
       assert.ok(f.any >= 0.01, `${key}: a corner ${f.any.toFixed(3)} m from the bearer`);
     }
   }
+  // (stage 3D-3b) the buckler on the round shield's keys: crouched 0.02 to
+  // 0.3 m, every corner at least 0.01 m clear, inside the limits
+  for (const hand of ["right", "left"]) for (const drop of [0.02, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3]) {
+    const a = raised(W.buckler, hand, { level: -1, side: 0 }, 1, { ...standing, crouch: drop }), f = plateFigures(W.buckler, hand, a), key = `buckler ${hand} crouched ${drop} m`;
+    console.log(`# ${key}: low end ${f.low.toFixed(3)} m, ${f.any.toFixed(3)} m from the bearer, face ${f.face.toFixed(1)}°`);
+    assert.equal(inLimits(a), null, `${key}: past a limit`);
+    assert.ok(f.any >= 0.01, `${key}: a corner ${f.any.toFixed(3)} m from the bearer`);
+  }
   // standing still crouched there is no walking lift; walking, as before
   // the kite (one position) crouched: its arm eased to its crouched key
   // (kiteCrouch), the point lower than standing's and every corner clear of
@@ -653,4 +667,35 @@ test("a_crouch_lowers_the_low_guard_and_it_clears_the_thighs", () => {
   assert.equal(I.kiteCrouch(Motion.angles(rig, standing)), 0, "standing: the kite's one position");
   assert.equal(I.kiteCrouch(stride), 0, "walking: the kite's one position");
   assert.ok(I.kiteCrouch(crouched) > 0.99, "a 0.3 m crouch: its crouched key");
+});
+
+// -- the buckler (stage 3D-3b, Task 2) -----------------------------------------
+
+test("the_buckler_follows_the_look", () => {
+  // on the round shield's keys (its outline under 1000 mm along): low,
+  // middle and high are three poses, the middle higher at each; the face
+  // within 25° of forward at every level, 26° in the band where the wrist
+  // turns over (ruling S9, levels 0.62 to 0.635)
+  const row = W.buckler;
+  for (const hand of ["right", "left"]) {
+    const at = (level) => plateFigures(row, hand, raised(row, hand, { level, side: 0 }));
+    const arm = (level) => [`upper-${hand}-arm`, `lower-${hand}-arm`, `${hand}-hand`].flatMap((k) => Array.from(raised(row, hand, { level, side: 0 })[k]));
+    const [lo, mid, hi] = [-1, 0, 1].map(at);
+    for (const [level, f] of [[-1, lo], [0, mid], [1, hi]]) console.log(`# buckler ${hand} level ${level}: top ${f.top.toFixed(3)} m, low end ${f.low.toFixed(3)} m, middle ${f.middle[1].toFixed(3)} m, face ${f.face.toFixed(1)}°, gap ${f.gap.toFixed(3)} m`);
+    assert.notDeepEqual(arm(-1), arm(0), `${hand}: low and middle one pose`);
+    assert.notDeepEqual(arm(0), arm(1), `${hand}: middle and high one pose`);
+    assert.ok(mid.middle[1] > lo.middle[1] && hi.middle[1] > mid.middle[1], `${hand}: the middle at ${lo.middle[1].toFixed(3)}, ${mid.middle[1].toFixed(3)}, ${hi.middle[1].toFixed(3)} m`);
+    let worst = 0, where = 0;
+    for (let i = 0; i <= 1000; i++) {
+      const level = -1 + i / 500, f = at(level), band = level >= 0.62 && level <= 0.635;
+      assert.ok(f.face <= (band ? 26 : 25), `${hand} level ${level.toFixed(3)}: the face ${f.face.toFixed(1)}° off forward`);
+      if (f.face > worst) { worst = f.face; where = level; }
+    }
+    for (let i = 0; i <= 150; i++) {
+      const level = 0.62 + i / 10000, f = at(level);
+      assert.ok(f.face <= 26, `${hand} level ${level.toFixed(4)}: the face ${f.face.toFixed(2)}° off forward`);
+      if (f.face > worst) { worst = f.face; where = level; }
+    }
+    console.log(`# buckler ${hand}: the face at most ${worst.toFixed(2)}° off forward (level ${where.toFixed(4)})`);
+  }
 });

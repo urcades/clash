@@ -333,6 +333,8 @@ const SEEDED_WEIGHTS = {
   // the shields (stage 3D-3): the server's `the_shields_weigh_what_their_parts_weigh`
   "round-shield": [2891, [2891]],
   "kite-shield": [5593, [3095, 2498]],
+  // the buckler (stage 3D-3b): 320 × 243 × 5 mm of wood
+  buckler: [272, [272]],
 };
 
 test("the_browser_weighs_each_row_as_the_server_does", () => {
@@ -426,7 +428,10 @@ test("the_tools_rows_carry_parts_and_no_weight", () => {
 // ROUND_OUTLINE, KITE_OUTLINE): [across, along] mm.
 const ROUND_OUTLINE = [[300, 0], [277, 114], [212, 212], [114, 277], [0, 300], [-114, 277], [-212, 212], [-277, 114], [-300, 0], [-277, -114], [-212, -212], [-114, -277], [0, -300], [114, -277], [212, -212], [277, -114]];
 const KITE_OUTLINE = [[0, -700], [220, -250], [300, 150], [240, 400], [-240, 400], [-300, 150], [-220, -250]];
-const SHIELD_IDS = ["round-shield", "kite-shield"];
+// the buckler's (stage 3D-3b, arms.rs BUCKLER_OUTLINE): a 16-sided figure
+// inside a 160 mm circle, held at its middle
+const BUCKLER_OUTLINE = [[160, 0], [147, 61], [113, 113], [61, 147], [0, 160], [-61, 147], [-113, 113], [-147, 61], [-160, 0], [-147, -61], [-113, -113], [-61, -147], [0, -160], [61, -147], [113, -113], [147, -61]];
+const SHIELD_IDS = ["round-shield", "kite-shield", "buckler"];
 // Whether point [a, l] is inside (or on) convex counter-clockwise `outline`.
 const insideOutline = (outline, [a, l]) => outline.every((p, i) => {
   const q = outline[(i + 1) % outline.length];
@@ -486,6 +491,7 @@ test("the_shields_model_stays_inside_its_outline", () => {
   // the outlines are the server's
   assert.deepEqual(TOOL_ARMS.weapons["round-shield"].plate.outline, ROUND_OUTLINE);
   assert.deepEqual(TOOL_ARMS.weapons["kite-shield"].plate.outline, KITE_OUTLINE);
+  assert.deepEqual(TOOL_ARMS.weapons.buckler.plate.outline, BUCKLER_OUTLINE);
   // a thick plate: wood behind the face
   const thick = { ...TOOL_ARMS.weapons["kite-shield"], plate: { ...TOOL_ARMS.weapons["kite-shield"].plate, half_thickness_mm: 25 } };
   const cells = Weapons.model(thick, V), zs = [...new Set(cells.map((c) => c.z))].sort((a, b) => a - b);
@@ -500,6 +506,9 @@ test("the_browser_weighs_the_shields_as_the_server_does", () => {
   assert.deepEqual(TOOL_ARMS.weapons["kite-shield"].parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), [3095, 2498]);
   assert.equal(Weapons.kg(5593), "5.59 kg");
   assert.equal(Weapons.kg(2891), "2.89 kg");
+  assert.equal(Weapons.weight(TOOL_ARMS, "buckler"), 272);
+  assert.deepEqual(TOOL_ARMS.weapons.buckler.parts.map((p) => Weapons.partGrams(p, TOOL_ARMS.materials)), [272]);
+  assert.equal(Weapons.kg(272), "0.27 kg");
 });
 
 test("a_shield_is_not_a_worn_pair", () => {
@@ -518,8 +527,7 @@ test("the_tools_rows_carry_plates_and_no_weight", () => {
   const round = TOOL_ARMS.weapons["round-shield"], kite = TOOL_ARMS.weapons["kite-shield"];
   assert.deepEqual(round.plate, { outline: ROUND_OUTLINE, half_thickness_mm: 7, hold: [-110, 0], face: "wood" });
   assert.deepEqual(kite.plate, { outline: KITE_OUTLINE, half_thickness_mm: 5, hold: [-110, 0], face: "iron" });
-  assert.equal(round.parry_ms, 400);
-  assert.equal(kite.parry_ms, 0);
+  // (the parry windows: the_tools_rows_carry_the_parry_windows)
   for (const [w, len, speed, half] of [[round, 600, 150, 7], [kite, 1100, 100, 5]]) {
     assert.equal(w.grip_mm, 0);
     assert.equal(w.length_mm, len);
@@ -542,4 +550,36 @@ test("the_tools_rows_carry_plates_and_no_weight", () => {
     assert.deepEqual(Object.keys(w).filter((k) => /weight|_g$|grams|mass/.test(k)), []);
     assert.deepEqual(Object.keys(w.plate).filter((k) => /weight|_g$|grams|mass/.test(k)), []);
   }
+});
+
+// -- the buckler (stage 3D-3b, Task 2) -----------------------------------------
+
+test("the_tools_rows_carry_the_buckler", () => {
+  const b = TOOL_ARMS.weapons.buckler;
+  // held at its middle: the palm at the plate's centre
+  assert.deepEqual(b.plate, { outline: BUCKLER_OUTLINE, half_thickness_mm: 2, hold: [0, 0], face: "wood" });
+  assert.equal(b.grip_mm, 0);
+  assert.equal(b.length_mm, 320);
+  assert.equal(b.hands, 1);
+  assert.equal(b.speed_pm, 150);
+  assert.deepEqual(b.zones, [{ from_mm: 0, to_mm: 320, contact: "blunt", half_thickness_mm: 2, contact_area: 1900, pointed: false, soft: false, spikes: 0, pierce_pm: 1000 }]);
+  assert.deepEqual(b.parts, [{ name: "board", from_mm: 0, to_mm: 320, width_mm: 243, thickness_mm: 5, material: "wood" }]);
+  const a = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
+  assert.deepEqual(TOOL_ARMS.attacks["buckler/light"], a(90, 130, 120, 240));
+  assert.deepEqual(TOOL_ARMS.attacks["buckler/heavy"], a(160, 240, 140, 340));
+  assert.deepEqual(Object.keys(b).filter((k) => /weight|_g$|grams|mass/.test(k)), []);
+  assert.deepEqual(Object.keys(b.plate).filter((k) => /weight|_g$|grams|mass/.test(k)), []);
+  // the other shields are held where they were
+  assert.deepEqual(TOOL_ARMS.weapons["round-shield"].plate.hold, [-110, 0]);
+  assert.deepEqual(TOOL_ARMS.weapons["kite-shield"].plate.hold, [-110, 0]);
+});
+
+test("the_tools_rows_carry_the_parry_windows", () => {
+  // stage 3D-3b: the buckler parries for 400 ms; the round shield's window
+  // is gone (0, the knob's); the kite never had one
+  assert.equal(TOOL_ARMS.weapons.buckler.parry_ms, 400);
+  assert.equal(TOOL_ARMS.weapons["round-shield"].parry_ms, 0);
+  assert.equal(TOOL_ARMS.weapons["kite-shield"].parry_ms, 0);
+  // the rows without a plate carry none
+  for (const [id, row] of Object.entries(TOOL_ARMS.weapons)) if (!row.plate) assert.equal(row.parry_ms, undefined, id);
 });

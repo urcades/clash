@@ -640,7 +640,7 @@ test("a_dropped_shield_comes_to_rest_lying_flat", async () => {
   // rests on one of its faces: the plate's normal (its model's z) upright
   load(["voxels.js", "weapons.js"]);
   const { ARMS } = await import("../tools/record-clash-lines.mjs");
-  for (const id of ["round-shield", "kite-shield"]) for (const vel of [[0, 0, 0, 3000, 0, 0], [500, 0, 0, -2500, 0, 1500], [0, 0, 300, 0, 4000, -3000]]) {
+  for (const id of ["round-shield", "kite-shield", "buckler"]) for (const vel of [[0, 0, 0, 3000, 0, 0], [500, 0, 0, -2500, 0, 1500], [0, 0, 300, 0, 4000, -3000]]) {
     const pts = Float32Array.from(window.Weapons.model(ARMS.weapons[id], 25).flatMap((c) => [c.x * VOX, c.y * VOX, c.z * VOX]));
     const state = Pieces.create();
     Pieces.sync(state, new Map(), 0);

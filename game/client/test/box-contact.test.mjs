@@ -35,6 +35,7 @@ const ROWS = {
   // low end to its high end with the plate's half thickness, as any zone
   "round-shield": row(0, 600, 1, [zone(0, 600, "blunt", 7)]),
   "kite-shield": row(0, 1100, 1, [zone(0, 1100, "blunt", 5)]),
+  buckler: row(0, 320, 1, [zone(0, 320, "blunt", 2)]), // (stage 3D-3b)
 };
 const SWORD = row(120, 900, 1, [zone(0, 900, "edged", 2)]);
 

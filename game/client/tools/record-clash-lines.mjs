@@ -59,9 +59,10 @@ const row = (grip_mm, length_mm, hands, speed_pm, zones, parts = []) => ({
 });
 // The item materials (plan call 1): density kg/m³, then the tissues' units.
 // A plate (stage 3D-3): a shield's convex outline ([across, along] mm,
-// counter-clockwise), its half thickness, where the palm holds it
-// ([across, along]) and its face's material; with the row's parry window.
-const plate = (r, outline, half_thickness_mm, face, parry_ms) => ({ ...r, parry_ms, plate: { outline, half_thickness_mm, hold: [-110, 0], face } });
+// counter-clockwise), its half thickness, its face's material, the row's
+// parry window and where the palm holds it ([across, along]; the round and
+// the kite 110 mm across from the middle, the buckler at it, stage 3D-3b).
+const plate = (r, outline, half_thickness_mm, face, parry_ms, hold = [-110, 0]) => ({ ...r, parry_ms, plate: { outline, half_thickness_mm, hold, face } });
 const material = (density, shear_y, shear_f, impact_y, impact_f, absorb_pm) => ({ density, shear_y, shear_f, impact_y, impact_f, absorb_pm });
 const attack = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
 export const ARMS = {
@@ -83,11 +84,15 @@ export const ARMS = {
     fist: row(0, 90, 1, 150, [zone(0, 90, "blunt", 38, 300, { soft: true })]),
     // the shields (stage 3D-3): a small round wooden board, a 16-sided
     // figure inside a 300 mm circle; a tall kite, point down, a wooden board
-    // with an iron face over it
+    // with an iron face over it; (stage 3D-3b) the buckler, a 16-sided
+    // figure inside a 160 mm circle held at its middle, which parries (the
+    // round shield's window gone)
     "round-shield": plate(row(0, 600, 1, 150, [zone(0, 600, "blunt", 7, 1900)], [part("board", 0, 600, 459, 15, "wood")]),
-      [[300, 0], [277, 114], [212, 212], [114, 277], [0, 300], [-114, 277], [-212, 212], [-277, 114], [-300, 0], [-277, -114], [-212, -212], [-114, -277], [0, -300], [114, -277], [212, -212], [277, -114]], 7, "wood", 400),
+      [[300, 0], [277, 114], [212, 212], [114, 277], [0, 300], [-114, 277], [-212, 212], [-277, 114], [-300, 0], [-277, -114], [-212, -212], [-114, -277], [0, -300], [114, -277], [212, -212], [277, -114]], 7, "wood", 0),
     "kite-shield": plate(row(0, 1100, 1, 100, [zone(0, 1100, "blunt", 5, 1900)], [part("board", 0, 1100, 402, 10, "wood"), part("face", 0, 1100, 295, 1, "iron")]),
       [[0, -700], [220, -250], [300, 150], [240, 400], [-240, 400], [-300, 150], [-220, -250]], 5, "iron", 0),
+    buckler: plate(row(0, 320, 1, 150, [zone(0, 320, "blunt", 2, 1900)], [part("board", 0, 320, 243, 5, "wood")]),
+      [[160, 0], [147, 61], [113, 113], [61, 147], [0, 160], [-61, 147], [-113, 113], [-147, 61], [-160, 0], [-147, -61], [-113, -113], [-61, -147], [0, -160], [61, -147], [113, -113], [147, -61]], 2, "wood", 400, [0, 0]),
   },
   attacks: {
     "broadsword/light": attack(88, 180, 160, 260), "broadsword/heavy": attack(500, 420, 200, 480),
@@ -103,6 +108,7 @@ export const ARMS = {
     "spear/light-1h": attack(60, 183, 150, 240), "spear/heavy-1h": attack(68, 383, 183, 416),
     "round-shield/light": attack(110, 160, 140, 300), "round-shield/heavy": attack(200, 300, 160, 420),
     "kite-shield/light": attack(150, 220, 160, 380), "kite-shield/heavy": attack(240, 380, 180, 520),
+    "buckler/light": attack(90, 130, 120, 240), "buckler/heavy": attack(160, 240, 140, 340),
   },
   materials: {
     steel: material(7850, 400, 600, 300, 500, 50),

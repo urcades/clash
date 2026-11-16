@@ -1050,7 +1050,7 @@ test("no_order_is_todays_step", () => {
 // takes place p's item into the left, the left's item going home; `put 2
 // 0 home` puts the left's item home. Each item's home: the spawn's place.
 function served(line, holds, rack) {
-  const HOMES = { 3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 7 };
+  const HOMES = { 3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 8: 6, 9: 7, 10: 8 };
   const left = holds.get("2:0"), m = line.match(/^swap 2 rack (\d) 0$/), put = /^put 2 0 home$/.test(line);
   assert.ok(m || put, line);
   if (left) rack.set(HOMES[left.item], left);
@@ -1059,11 +1059,13 @@ function served(line, holds, rack) {
 }
 const sameRack = (a, b) => JSON.stringify([...a]) === JSON.stringify([...b]);
 
-test("n_steps_through_four_loadouts", () => {
+test("n_steps_through_five_loadouts", () => {
+  // (stage 3D-3b: the buckler after the kite; four loadouts in stage 3D-3)
   load(["rack.js"]);
   const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  assert.deepEqual(Clone.LOADOUTS, ["round-shield", "kite-shield", "buckler", "dagger", null]);
   const steps = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const s = Clone.loadoutStep(holds, rack);
     assert.ok(s, `step ${i}`);
     steps.push([s.line, s.note]);
@@ -1071,6 +1073,7 @@ test("n_steps_through_four_loadouts", () => {
   }
   assert.deepEqual(steps, [
     ["swap 2 rack 7 0", "clone: broadsword + kite shield"],
+    ["swap 2 rack 8 0", "clone: broadsword + buckler"],
     ["swap 2 rack 4 0", "clone: broadsword + dagger"],
     ["put 2 0 home", "clone: broadsword"],
     ["swap 2 rack 6 0", "clone: broadsword + round shield"],
@@ -1085,21 +1088,38 @@ test("n_steps_through_four_loadouts", () => {
 test("n_skips_a_loadout_whose_item_is_taken", () => {
   load(["rack.js"]);
   const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
-  // the player has taken the kite: from the round shield, the dagger
+  // the player has taken the kite: from the round shield, the buckler
+  // (stage 3D-3b; the dagger in stage 3D-3)
   rack.set(7, null);
+  const b = Clone.loadoutStep(holds, rack);
+  assert.deepEqual([b.line, b.note, b.item], ["swap 2 rack 8 0", "clone: broadsword + buckler (no kite shield on the rack)", 10]);
+  // the buckler taken too: the dagger
+  rack.set(8, null);
   const s = Clone.loadoutStep(holds, rack);
   assert.equal(s.line, "swap 2 rack 4 0");
-  assert.equal(s.note, "clone: broadsword + dagger (no kite shield on the rack)");
+  assert.equal(s.note, "clone: broadsword + dagger (no kite shield, no buckler on the rack)");
   assert.equal(s.item, 6);
   // the dagger taken too: the sword alone
   rack.set(4, null);
-  assert.deepEqual([Clone.loadoutStep(holds, rack).line, Clone.loadoutStep(holds, rack).note], ["put 2 0 home", "clone: broadsword (no kite shield, no dagger on the rack)"]);
+  assert.deepEqual([Clone.loadoutStep(holds, rack).line, Clone.loadoutStep(holds, rack).note], ["put 2 0 home", "clone: broadsword (no kite shield, no buckler, no dagger on the rack)"]);
   // the sword alone, the round shield taken: the kite, if it is back
   holds.delete("2:0"); rack.set(6, null); rack.set(7, { item: 9, weapon: "kite-shield" });
   assert.equal(Clone.loadoutStep(holds, rack).note, "clone: broadsword + kite shield (no round shield on the rack)");
   // nothing on the rack to take and nothing to put: no step
   rack.set(7, null);
   assert.equal(Clone.loadoutStep(holds, rack), null);
+});
+
+test("n_skips_the_buckler_when_the_player_has_it", () => {
+  // (stage 3D-3b) place 8 empty: after the kite comes the dagger
+  load(["rack.js"]);
+  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  rack.set(8, null);
+  const k = Clone.loadoutStep(holds, rack);
+  assert.deepEqual([k.line, k.note], ["swap 2 rack 7 0", "clone: broadsword + kite shield"]);
+  served(k.line, holds, rack);
+  const s = Clone.loadoutStep(holds, rack);
+  assert.deepEqual([s.line, s.note, s.item], ["swap 2 rack 4 0", "clone: broadsword + dagger (no buckler on the rack)", 6]);
 });
 
 test("n_is_gated_as_a_rack_action_and_its_note_follows_what_was_sent", () => {

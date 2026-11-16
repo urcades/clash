@@ -548,10 +548,10 @@ window.Clone = (() => {
       : { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, angles },
   });
 
-  // N (a testing aid, stage 3D-3): the clone steps through four loadouts,
+  // N (a testing aid, stage 3D-3): the clone steps through five loadouts,
   // what its left hand holds beside the sword in its right: the round
-  // shield (the start) → the kite shield → the dagger → nothing → the round
-  // shield again. `loadoutStep(holds, rack)` (Net's holds map, the rack's
+  // shield (the start) → the kite shield → the buckler (stage 3D-3b) → the
+  // dagger → nothing → the round shield again. `loadoutStep(holds, rack)` (Net's holds map, the rack's
   // place → { item, weapon } | null) is the next step that can be made:
   // { line (`swap 2 rack <place> 0`, taking that loadout's item from its
   // rack place into the left hand, what it held going home; or `put 2 0
@@ -559,7 +559,7 @@ window.Clone = (() => {
   // item a swap asks for, Rack.swapSent's; null for a put) }. A loadout
   // whose item is not on the rack (the player has it) is skipped to the
   // next that can be made, and the note says so; null when none can.
-  const LOADOUTS = ["round-shield", "kite-shield", "dagger", null];
+  const LOADOUTS = ["round-shield", "kite-shield", "buckler", "dagger", null];
   function loadoutStep(holds, rack, body = CLONE) {
     const R = window.Rack, left = holds && holds.get(`${body}:0`), right = holds && holds.get(`${body}:1`);
     // (an item in both hands is not the left's own)

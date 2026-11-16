@@ -21,7 +21,7 @@
 // with `holds`, `rack` and `pieces` frames, or `error\nswap: …`. A hold
 // fires once: E must be let go before it can fire again.
 window.Rack = (() => {
-  const COUNT = 8, SPACING = 0.6, HEIGHT = 1.2;
+  const COUNT = 9, SPACING = 0.6, HEIGHT = 1.2;
   const WALL_Z = -12; // Render.ARENA_HALF, the −z wall
   const OUT = 0.08; // how far the weapons hang off the wall (m)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180, ITEM_REACH = 1.2;
@@ -33,6 +33,7 @@ window.Rack = (() => {
   // body ids: the bar, then one per place (110–119 are the rack's)
   const BAR = 110, FIRST = 111;
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
+  const BAR_PAST = 0.1; // (m) how far the bar runs past the outer pegs
 
   // Each place: { place, pos (world, metres: where the weapon hangs from),
   // yaw (the way it faces) }.
@@ -43,10 +44,11 @@ window.Rack = (() => {
 
   // The rack as a fresh arena has it (the server's spawn, game/src/bodies.rs
   // SPAWN_ITEMS): place 0 empty (the player holds its broadsword), place 6
-  // empty (the clone holds its round shield, stage 3D-3), the others filled.
+  // empty (the clone holds its round shield, stage 3D-3), the others filled
+  // (the buckler at place 8, stage 3D-3b).
   const SPAWN = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
     [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
-    [6, null], [7, { item: 9, weapon: "kite-shield" }]]);
+    [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }]]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -301,11 +303,13 @@ window.Rack = (() => {
   }
 
   // The bar and its pegs as model cells ({ part, x, y, z, rgb }), drawn by
-  // `barMatrix`: a bar the rack's width, its middle at height HEIGHT, a peg
-  // standing out under it at each place.
+  // `barMatrix`: a bar reaching BAR_PAST past the outer places (stage
+  // 3D-3b: nine places the rack's full width would pass a model's
+  // −128..127 cells at 20 mm), its middle at height HEIGHT, a peg standing
+  // out under it at each place.
   function bar(voxelMm) {
     const m = voxelMm / 1000, cells = [];
-    const half = Math.round((COUNT * SPACING) / 2 / m), tall = Math.max(2, Math.round(0.05 / m));
+    const half = Math.round((((COUNT - 1) * SPACING) / 2 + BAR_PAST) / m), tall = Math.max(2, Math.round(0.05 / m));
     for (let x = -half; x < half; x++) for (let y = 0; y < tall; y++) for (let z = 0; z < 2; z++) cells.push({ part: 0, x, y, z, rgb: BAR_RGB });
     for (const p of PLACES) {
       const x = Math.round(p.pos[0] / m);

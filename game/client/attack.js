@@ -804,6 +804,36 @@ window.Attack = (() => {
       [-3.8, -2.9, 20.3, 75, -16, -17],
     ],
   };
+  // (stage 3D-3b) a plate held at its middle (the buckler: its hold at its
+  // outline's middle, `heldAtMiddle`): its own shove and rim, the same
+  // swings for a plate whose middle is the palm, found by the same search
+  // against the same figures; carried, raised, crouched, walking and paired
+  // it keeps the shields' keys
+  const SHIELD_KEYS_MIDDLE = {
+    shove: [
+      [-26.5, 9.7, -44.9, 115.1, -12.1, -11.2],
+      [-8.2, -0.2, -50.1, 91.8, -8.1, -13.6],
+      [10.7, -6, -51.2, 68.1, -4.4, -16],
+      [28.7, -7.3, -51.5, 44.9, 0.2, -17],
+      [42.5, -5.8, -51.8, 23.6, 3.5, -16.5],
+      [50.1, -1.8, -53.1, 5.3, 5.5, -15.9],
+    ],
+    rim: [
+      [67.1, 37.6, 5.4, 113.3, -12.2, -8.3],
+      [48, 20.3, 7.5, 103.4, -13.4, -9.3],
+      [31.4, 7, 7.9, 94.6, -14.1, -8.6],
+      [16.8, -0.7, 9.5, 86.4, -16.4, -8.3],
+      [4.2, -5.2, 11.4, 79.1, -21.4, -11.3],
+      [-5.7, -7.2, 15.5, 74.3, -25.4, -16.3],
+    ],
+  };
+  // whether plate `p` (plateOf's) is held at its middle: its hold within
+  // 1 mm of the mean of its outline's points
+  const heldAtMiddle = (p) => {
+    if (!p) return false;
+    const n = p.outline.length, a = p.outline.reduce((x, q) => x + q[0], 0) / n, l = p.outline.reduce((x, q) => x + q[1], 0) / n;
+    return Math.hypot(p.hold[0] - a, p.hold[1] - l) <= 1;
+  };
   const SHIELD_VARIANTS = ["shove", "rim"];
   const SHIELD_SPANS = { light: {}, heavy: {} };
   for (const kind of ["light", "heavy"]) for (const v of SHIELD_VARIANTS) SHIELD_SPANS[kind][v] = { a: [-1, 1], w: [-1, 1], waist: [[0, 0], [0, 0], [0, 0]] };
@@ -821,7 +851,7 @@ window.Attack = (() => {
   const styleOf = (swing) => (swing && STYLES[swing.style]) || STYLES.blade;
   const keysOf = (swing) => {
     if (swing.style === "fists") return FIST_VARIANTS.includes(swing.variant) ? FIST_KEYS[fistPath(swing.kind, swing.variant)] : null;
-    const k = styleOf(swing).keys;
+    const k = swing.style === "shield" && swing.plateMiddle ? SHIELD_KEYS_MIDDLE : styleOf(swing).keys;
     return Object.prototype.hasOwnProperty.call(k, swing.variant) ? k[swing.variant] : null;
   };
   const isStab = (swing) => styleOf(swing).stabs.has(swing.variant);
@@ -881,6 +911,8 @@ window.Attack = (() => {
     swing.style = st === "spear" || st === "spear1" || st === "fists" || st === "dagger" || st === "blade2" || st === "shield" ? st : "blade";
     swing.carry = carryOf(weapon, grip, !!(opts && opts.paired));
     if (swing.style === "spear" || swing.style === "spear1") swing.strokeLever = spearLength(weapon);
+    // (a plate held at its middle swings its own keys: SHIELD_KEYS_MIDDLE)
+    if (swing.style === "shield") swing.plateMiddle = heldAtMiddle(plateOf(weapon));
     // (the spear's two-handed row held in one hand: its lever is the
     // two-handed hold's; the one-handed shape row (`rowFor`) is what to give)
     if (swing.style === "spear1" && Number(weapon && weapon.hands) >= 2) {
@@ -3350,7 +3382,7 @@ window.Attack = (() => {
     SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     slashCrossing, MEASURED, measuredTable, stabPitches,
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
-    SHIELD_KEYS, SHIELD_VARIANTS, SHIELD_SPANS,
+    SHIELD_KEYS, SHIELD_KEYS_MIDDLE, heldAtMiddle, SHIELD_VARIANTS, SHIELD_SPANS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };

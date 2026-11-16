@@ -2550,3 +2550,28 @@ test("a_clone_with_only_a_shield_re_arms_into_its_empty_hand", () => {
   const v = Bout.view(f, true, shieldMe(new Map()), SHIELD_YOU, [{ id: 9, pos: [0.3, 0, 2.8], row: TOOL_ARMS.weapons["kite-shield"] }], rig);
   assert.equal(v.items[0].weapon, false);
 });
+
+// -- the buckler (stage 3D-3b, Task 2) -----------------------------------------
+
+test("a_blade_past_the_bucklers_rim_misses_it", () => {
+  // as the round shield's: a blade driven through the plate's plane 10 mm
+  // outside the buckler's rim misses; 10 mm inside it meets (its half
+  // thickness 2 mm, the sword's 2 mm); swept past outside, edge on, misses
+  const B = TOOL_ARMS.weapons.buckler.plate.outline, half = TOOL_ARMS.weapons.buckler.plate.half_thickness_mm / 1000;
+  assert.equal(half, 0.002);
+  const s = plateSolid(B, PO, PE, PG, half);
+  for (let i = 0; i < B.length; i++) {
+    const p = B[i], q = B[(i + 1) % B.length];
+    const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const out = [(q[1] - p[1]) / len, -(q[0] - p[0]) / len];
+    const point = (k) => { const a = mid[0] + out[0] * k, l = mid[1] + out[1] * k; return [0, 1, 2].map((r) => PO[r] + (PE[r] * a + PG[r] * l) / 1000); };
+    const through = (k) => ({ base: off(point(k), PN, -0.3), tip: off(point(k), PN, 0.3) });
+    assert.equal(Bout.weaponTouch(null, through(10), [s], T_SWORD), null, `edge ${i}: 10 mm outside`);
+    assert.ok(Bout.weaponTouch(null, through(-10), [s], T_SWORD), `edge ${i}: 10 mm inside`);
+    const by = (k) => ({ base: off(point(10), PN, k), tip: off(point(60), PN, k) });
+    assert.equal(Bout.weaponTouch(by(0.3), by(-0.3), [s], T_SWORD), null, `edge ${i}: swept past`);
+  }
+  // and through its face it meets
+  const at = (k) => ({ base: off(off(PO, PE, -0.1), PN, k), tip: off(off(PO, PE, 0.1), PN, k) });
+  assert.ok(Bout.weaponTouch(at(0.3), at(-0.3), [s], T_SWORD), "through the face");
+});

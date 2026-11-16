@@ -749,6 +749,10 @@ function search2(v, x0, iters) {
 // `jump` metres and every joint at most `past`° past its limits.
 const { ARMS: CLASH_ARMS } = await import("./record-clash-lines.mjs");
 const SHIELD_LIMITS = { shove: [0.25, 0.35], off: 20, face: 25, rim: 0.4, plane: 30, jump: 0.08, past: 0 };
+// the shields checked, in this order (each a row with a plate; the
+// buckler, held at its middle, swings attack.js SHIELD_KEYS_MIDDLE, stage
+// 3D-3b, against the same limits)
+const SHIELD_IDS = ["round-shield", "kite-shield", "buckler"];
 function shieldFigures(id, kind, hand) {
   const row = CLASH_ARMS.weapons[id], R = { pos: [0, 0, 0], yaw: 0 }, FWD = [0, 0, -1];
   const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(row), kind);
@@ -790,7 +794,7 @@ function shieldFigures(id, kind, hand) {
 function checkShields() {
   let ok = true;
   const L = SHIELD_LIMITS;
-  for (const id of ["round-shield", "kite-shield"]) for (const kind of ["light", "heavy"]) for (const hand of ["right", "left"]) {
+  for (const id of SHIELD_IDS) for (const kind of ["light", "heavy"]) for (const hand of ["right", "left"]) {
     const f = shieldFigures(id, kind, hand), misses = [];
     if (f.variant === "shove") {
       if (f.travel < L.shove[0] || f.travel > L.shove[1]) misses.push(`the middle travels ${f.travel.toFixed(3)} m`);

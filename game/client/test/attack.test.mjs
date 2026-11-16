@@ -1045,7 +1045,7 @@ test("a_crouched_low_slash_reaches_lower_than_a_standing_one", () => {
 
 // -- shields (stage 3D-3, Task 7) ---------------------------------------------
 
-const SHIELDS = ["round-shield", "kite-shield"].map((id) => [id, TOOL_ARMS.weapons[id]]);
+const SHIELDS = ["round-shield", "kite-shield", "buckler"].map((id) => [id, TOOL_ARMS.weapons[id]]);
 const T_SWORD = TOOL_ARMS.weapons.broadsword;
 const TO_DEG = 180 / Math.PI;
 const unit3 = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
@@ -1307,7 +1307,7 @@ test("a_plate_outline_is_symmetric_about_its_middle", () => {
 // A shield's swing of `kind` in `hand`, as a press makes it (Attack.variant
 // for the style, whatever the movement, then wield).
 function shieldSwing(row, kind, hand, t0 = 1000) {
-  const id = row === TOOL_ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield";
+  const id = Object.keys(TOOL_ARMS.weapons).find((k) => TOOL_ARMS.weapons[k] === row);
   const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(row), kind);
   return Attack.wield(Attack.start(TOOL_ARMS.attacks[`${id}/${kind}`], kind, v, t0, { pitch: 0 }), row, { hand, paired: true });
 }
@@ -1404,5 +1404,77 @@ test("the_weapon_arm_is_still_while_the_shield_shoves", () => {
         assert.deepEqual(Array.from(a[k]), Array.from(carried[k]), `${id} ${shieldHand} ${kind} at ${t - s.t0} ms: ${k}`);
       }
     }
+  }
+});
+
+// -- the buckler (stage 3D-3b, Task 2) -----------------------------------------
+
+test("the_bucklers_plate_lies_inside_the_round_shields_place", () => {
+  // the buckler reuses the round shield's keys: in any pose its plate lies
+  // inside the place the round shield's plate has in that pose (the same
+  // plane, 80 mm off the palm; a 160 mm disc about the palm inside a 300 mm
+  // one about a point 110 mm toward the elbow), so what is proved for the
+  // round shield's place holds for it. Carried, and raised at levels −1, 0
+  // and 1, each hand: every buckler corner inside the round outline laid
+  // out in the same pose, in its plane, and within 1 mm of that plane.
+  const buckler = TOOL_ARMS.weapons.buckler, round = TOOL_ARMS.weapons["round-shield"], R = round.plate.outline;
+  const insideR = ([a, l]) => R.every((p, i) => { const q = R[(i + 1) % R.length]; return (q[0] - p[0]) * (l - p[1]) - (q[1] - p[1]) * (a - p[0]) >= -1e-6; });
+  const lo = Math.min(...R.map((q) => q[1]));
+  for (const hand of ["right", "left"]) for (const level of [null, -1, 0, 1]) {
+    const key = `${hand} ${level === null ? "carried" : `raised at level ${level}`}`;
+    const pose = (row) => {
+      const a = Motion.angles(rig, standing);
+      Attack.carry(rig, a, row, hand, 1, false);
+      return level === null ? a : Attack.guard(rig, a, row, hand, 1, { level, side: 0 }, 1);
+    };
+    const a = pose(buckler);
+    // the same angles as the round shield's: its keys
+    const r = pose(round);
+    for (const k of Object.keys(rig.joints)) assert.deepEqual(Array.from(a[k]), Array.from(r[k]), `${key}: ${k} as the round shield's`);
+    const bones = Rig.matrices(rig, root, a), B = Attack.plate(rig, bones, buckler, hand), P = Attack.plate(rig, bones, round, hand);
+    const b = Attack.blade(rig, bones, round, hand), n = polyNormal(P.corners), c = centreOf(P.corners);
+    const g = unit3(sub(b.tip, b.base)), e = unit3(cross3(g, n));
+    // (the round outline's own frame: across e, along g from its low end; the
+    // left hand's is mirrored, so its across is read from its own corners)
+    const local = (p) => { const d = sub(p, b.base); return [dot3(d, e) * 1000, dot3(d, g) * 1000 + lo]; };
+    const flip = Math.sign(local(P.corners[0])[0] * R[0][0]) || 1;
+    let worst = 0;
+    for (const [i, p] of B.corners.entries()) {
+      const off = Math.abs(dot3(sub(p, c), n));
+      assert.ok(off < 0.001, `${key}: buckler corner ${i} ${(1000 * off).toFixed(2)} mm off the round plate's plane`);
+      const [x, l] = local(p);
+      assert.ok(insideR([x * flip, l]), `${key}: buckler corner ${i} at (${(x * flip).toFixed(0)}, ${l.toFixed(0)}) outside the round outline`);
+      worst = Math.max(worst, Math.hypot(x * flip + 110, l));
+    }
+    // (its corners 160 mm from the hold, which is 110 mm from the round's middle)
+    assert.ok(worst <= 160 + 1, `${key}: a corner ${worst.toFixed(1)} mm from the hold`);
+  }
+});
+
+test("a_plate_held_at_its_middle_swings_its_own_keys", () => {
+  // (ruling B1) the buckler's shove and rim are its own keys, chosen by what
+  // its row carries, not its name: a plate whose hold is at its outline's
+  // middle. Carried and raised it keeps the shields' (the test above).
+  const I = Attack._internals, W = TOOL_ARMS.weapons;
+  for (const kind of KINDS) for (const hand of ["right", "left"]) {
+    const v = kind === "heavy" ? "rim" : "shove";
+    assert.equal(I.keysOf(shieldSwing(W.buckler, kind, hand)), I.SHIELD_KEYS_MIDDLE[v], `buckler ${kind} ${hand}`);
+    for (const id of ["round-shield", "kite-shield"]) assert.equal(I.keysOf(shieldSwing(W[id], kind, hand)), I.SHIELD_KEYS[v], `${id} ${kind} ${hand}`);
+    // the same keys whatever the row is called: the hold decides
+    const start = (row) => Attack.wield(Attack.start(TOOL_ARMS.attacks[`round-shield/${kind}`], kind, v, 0, { pitch: 0 }), row, { hand, paired: true });
+    const roundAtMiddle = { ...W["round-shield"], plate: { ...W["round-shield"].plate, hold: [0, 0] } };
+    const bucklerOff = { ...W.buckler, plate: { ...W.buckler.plate, hold: [-110, 0] } };
+    assert.equal(I.keysOf(start(roundAtMiddle)), I.SHIELD_KEYS_MIDDLE[v], `a round plate held at its middle, ${kind}`);
+    assert.equal(I.keysOf(start(bucklerOff)), I.SHIELD_KEYS[v], `a buckler held off its middle, ${kind}`);
+  }
+  assert.equal(I.heldAtMiddle(Attack.plateOf(W.buckler)), true);
+  assert.equal(I.heldAtMiddle(Attack.plateOf(W["round-shield"])), false);
+  assert.equal(I.heldAtMiddle(Attack.plateOf(W["kite-shield"])), false);
+  assert.equal(I.heldAtMiddle(null), false);
+  // they are its own (found for it), and inside the joints' limits
+  for (const v of ["shove", "rim"]) {
+    assert.notDeepEqual(I.SHIELD_KEYS_MIDDLE[v], I.SHIELD_KEYS[v], v);
+    const D = ["upper-right-arm", "lower-right-arm", "right-hand"].flatMap((k) => rig.joints[k].dofs);
+    for (const row of I.SHIELD_KEYS_MIDDLE[v]) row.forEach((x, j) => assert.ok(x >= D[j].lo && x <= D[j].hi, `${v}: [${j}] ${x}`));
   }
 });
