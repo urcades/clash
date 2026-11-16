@@ -1975,3 +1975,113 @@ Task 9, at 62.4-62.6 frames a second on the real clock, through a real socket to
 - **The spear in one hand guards in preference to the sword**: take the sword (`E` + right click) and the spear (`E` + left click), hold `F`: the spear's arm rises.
 - **Pushes on a guard are larger**: up to 275 mm.
 - **A running or dashing blow** carries the body's speed into a clash (play above).
+
+## 31. Shields (stage 3D-3, 2026-11-16)
+
+3D-3 is the third build of the 3D design (`docs/superpowers/specs/2026-11-15-stage-3d-per-hand-and-shields-design.md`, section 7 and what sections 2, 3, 4, 9, 10, 12-16 say about shields; plan `docs/superpowers/plans/2026-11-16-stage-3d3-shields.md`, Tasks 1-12; ledger and reports in `.superpowers/sdd/2026-11-16-stage-3d3-shields/`). Two shields, held in either hand as plates: carried at the side, raised with `F` while the other hand's weapon stays ready, stopping what their weight and face stop, struck around, and used to shove. The parry window is a property of the held item. Built on branch `stage-3d` after 3D-2 was merged to `main` on the owner's word (2026-11-16, 9f7ade9). **Not merged.** The owner's document, `docs/superpowers/specs/2026-11-16-stage-3d3-before-and-after.md`, is **not approved**: its headline (three of the design's examples, B, E and F, do not hold, with four options) is the owner's to decide, and nothing below says otherwise.
+
+### What was built
+
+- **The lost swing (Task 1, carried over from 3D-2).** A swing in flight now ends in the browser as soon as the server has emptied its hand (the browser already held that frame; only the swing did not read it). What is drawn still waits for the cut's reveal. This answers section 30's "A strike refused after its hand was lost".
+- **The rows (Task 3).** A shield is a weapon row with a `plate` and a `parry_ms`; nothing asks an item for its name.
+
+  | row | plate | parts | weight | parry window | light / heavy (base momentum, windup / active / recovery ms) |
+  |---|---|---|---|---|---|
+  | round-shield | a 16-sided figure inside a 300 mm circle (0.6 m across), 14 mm thick as a solid (half 7), `hold` [−110, 0] (across, along), face `wood` | board 0..600, 459 × 15 wood: 2891 g | 2.89 kg | `parry_ms` 400 | 110 (160 / 140 / 300), 200 (300 / 160 / 420) |
+  | kite-shield | 1.1 × 0.6 m, point down (7 points from [0, −700] to [±240, 400]), 10 mm thick as a solid (half 5), `hold` [−110, 0], face `iron` | board 0..1100, 402 × 10 wood: 3095 g; face 0..1100, 295 × 1 iron: 2498 g | 5.59 kg | 0 (the knob, 240 ms) | 150 (220 / 160 / 380), 240 (380 / 180 / 520) |
+
+  A plate outline is convex, counter-clockwise (one wound the other way is no plate, ruling S6) and symmetric about its middle line (S8). A row with no plate, or one with no area, is an ordinary item on both sides. Neither shield is "worn" (the gloves' pair rule does not touch them).
+- **Where the plate sits (Task 4 and 7).** In the plane of the forearm and the grip direction, on the back of the hand: its middle plane 80 mm from the palm (50 mm of hand, 30 mm gap, S4), its face turned away from the bearer (S5). Server and browser place it by the same arithmetic; a recorded plate's worst corner differs by 0.6 mm between them.
+- **The meeting (Task 4).** A blade is met against the plate as a flat solid of its outline and thickness, never larger than drawn; a blade from behind meets its back, a path that starts touching meets it at once.
+- **Every shield guards (Task 5).** Every held shield guards, beside any weapon; with no shield the heavier item guards as in 3D-2. A strike lowers its attacker's guard only when the striking item is a guarding one, so a sword swung from behind a raised shield leaves the shield up. The stored `clashes` row says which hand's swing it stopped, so a stopped sword does not take the shield down. Two shields share the body's one guard row and one load (planner's call 9).
+- **The rise and the walk by weight (Tasks 5 and 8).** A guard rises in `guard.raise_ms` (120 ms) up to `guard.raise_g` (2900 g), in proportion above it: the round shield 120 ms, the kite 231 ms. A raised guard heavier than `guard.walk_g` (4500 g) slows the walk to `walk_g ÷ weight`: the kite to 804 ‰ (2.25 m/s), the round shield not at all.
+- **The parry window of the item (Task 5).** Read where the guarding item is known: the row's `parry_ms` when above 0, else `parry.window_ms` (240 ms). The round shield 400, everything else 240.
+- **Wood and iron (Task 6).** An attacker's edge whose material's `shear_y` is above the face's `shear_f` bites it: steel bites wood (60 / 95) and not iron. A bite holds the attacker up to `shield.bite_ms` longer, in proportion to the blow over what the shield brought. A point that beats a yielding face keeps `shield.pierce_pm` (half) of what it lost going through. At the recorded speeds no point beats the round shield.
+- **The poses (Tasks 7 to 9).** Carried at the side; raised across the front at the look's height (low, middle, high; the kite has one raised position since its plate is 1 m or longer); lifted while walking to clear the thigh; crouched; two shields each on its own side. All inside the joints' limits.
+- **The shove and the rim (Task 9).** With a shield in a hand, that hand's light is a shove with the face (the plate's middle line as its solid) and its heavy (`X`) a rim blow. A shield is always "in line" in a clash, so its whole weight and the arm are behind a shove.
+- **The clone (Task 9).** It starts with the round shield in its left hand (rack place 6, empty at spawn). `N` steps it through sword and kite, sword and dagger, sword alone, sword and round shield. `B` raises its shield.
+
+### Stored data and the wire
+
+- `FORMAT_VERSION` 40 → 41 and `SCHEMA_VERSION` 14 → 15 (Task 3): the weapon row gains `plate` (`Plate`: `outline`, `half_thickness_mm`, `hold`, `face`) and `parry_ms`; the `clashes` table's value becomes `Stopped { until_ms, hand }` (until when the body's strikes are refused, and which hand's swing was stopped). Nothing about a bite is stored. A format bump moves an older store aside (`<store>.v40-<time>`).
+- Eight rack places in one row (0.6 m apart), nine items (the two shields added; the round shield's home is place 6, the kite on place 7).
+- The `clash` frame's last tail, ` k <ms>`: how much longer a bitten edge is held, whole ms, only when above 0 (`clash\n1 2 S 412 0 -613 -98 784 g 61 0 208 k 240`). With no bite the frame is exactly as before.
+- The `rack` frame has eight lines; the `arms` frame's weapons carry `parry_ms` and, for a shield, `plate`.
+- **Knobs 128 → 132:** `guard.raise_g` (2900 g, 0 to 50 000), `guard.walk_g` (4500 g, 0 to 50 000, read by the browser), `shield.bite_ms` (499.999 ms, stored 499 999, 0 to 2 000 000), `shield.pierce_pm` (500, 0 to 1000).
+
+### The calls
+
+The plan's "Planner's decisions" 1-23 stand as written there (none ruled on by the owner; each is for the owner to overrule). Rulings made while building, **the controller's, not the owner's**, each open to the owner:
+
+- **S1**: the 19 weight lines join the before-recording through a wrapper, `recorded_cases_before_shields()`, not `recorded_cases()`.
+- **S2**: the test arena's shield put-back joins the spawn's transaction through a test-only entry point; no pin re-recorded.
+- **S3**: a body that loses its grasp drops its shield too; the 6 affected recorded replies differ only by that piece, asserted exactly.
+- **S4**: the plate's middle plane is 30 mm beyond the back of the hand (80 mm from the palm).
+- **S5**: the plate's normal flipped from the plan's on both sides (the plan's faced the bearer).
+- **S6**: an outline wound clockwise is no plate.
+- **S7**: the standing low guard reaches 0.58 m, not the plan's 0.55; no arm pose within the limits goes lower without a lean.
+- **S8**: plate outlines are symmetric, pinned on both sides.
+- **S9**: the round shield's face may turn up to 26° off forward in one sliver of the rise (levels 0.625-0.63).
+- **S10**: `Clash`'s Debug text leaves `bite_ms` out when 0, so the before-fixtures still match.
+- **S11**: the rise-time pins moved with the calibrated `guard.raise_g`; they are the knob's own seed.
+- **S12**: `shield.bite_ms` is the largest value keeping the longest bite under half a second (499.999 ms).
+
+Calibration (Task 10, with S12): `shield.bite_ms` 300 000 → 499 999, `guard.raise_g` 3000 → 2900, `shield.pierce_pm` 500 unchanged. No existing knob moved.
+
+### The table
+
+The owner's table is in `docs/superpowers/specs/2026-11-16-stage-3d3-before-and-after.md`: 34 rows (3 same, 6 changed, 22 new, 3 new that do not hold: B, E and F). **It has not been approved**, and the decision it opens with is open: (1) accept the shields as built, (2) thin the round shield's board, (3) add a light buckler, (4) a shield-only factor. Three figures in it were corrected in Task 12 (be401a8): row 8's ratio (the mace heavy brings 0.27 to 0.36 of the round shield's 2 089 065), the sword heavy's bites before S12 named per scene (105-142 ms on the round shield alone, 119-162 ms on the pair's), and row 20's places (one recorded place per rim scene).
+
+### Recorded and pinned
+
+- `game/tests/fixtures/replies-before-3d3.json` (Task 2): every recorded reply from 9f7ade9, 4587 cases; sha256 77ff222c2acf6d17958a4c5a5d68c9b14449d56210fa55ae43c0354549065adc, unchanged. Every case replies exactly as before. `clash-before-3d2.json` is byte-identical (1717bada…95752).
+- `game/client/test/fixtures/shield-lines.json` (Task 10, `record-shield-lines.mjs`; currency test `shield-lines.test.mjs`): 24 entries, both bodies posed at 60 a second by the game's own code, each with what it meets, the guard level, the struck plates' corners and the part it lands nearest.
+- Examples A, C, D, G, H, I, J and K are pinned; B, E and F are ignored new tests with their reason. No earlier outcome pin was set aside or edited; there is no `retune(unapproved)` commit.
+
+### What play showed (Task 12)
+
+Played on 8097 (a release build of 244682d; scratch data), default knobs except `clone.evade` set to 0 in the panel for the passive clone, at 56-60 frames a second on the real clock. The in-app pane was hidden, which throttles the page, so a worker timer drove the page's frames (an uncommitted, page-side wrapper; no game code changed), keys and buttons were synthetic events through the page's own handlers, and the pointer lock was faked in first person. No position was set and no item given except by the keys. Counts come from the socket's frames.
+
+- **(a) Two minutes against the fighting clone** with sword and kite (`F` held in alternating four-second spans; 120 s of fighting over 159 s, 11 resets after the clone died, each time a brain cut by the player's heavy): the clone sent 25 strike lines. With `F` up, 6, all stopped on the kite (pushed 3-20 mm, taken 69-384, never opened); none came round or under it. With `F` down, 19: 3 went through a carried item (keeping 85 %, 33 %, 32 %), 16 cut flesh. The player's 26 strike lines all reached flesh, one after going through the clone's hanging shield (keeping 94 %). **0 refused.**
+- **(b) Ten right clicks with `F` held** (kite left, sword right): 10 of 10 left the kite up (no lowering sent), 10 of 10 landed (cutting 1-10 voxels).
+- **(c) The clone's raised shields (`B`).** Sword heavies on the kite: 9 met, all stopped (pushed 20-29 mm, taken 391-559), none held (the kite never bites); the tenth was out of reach. Sword heavies on the round shield: 10 of 10 stopped, pushed 37-52 mm, **held 91-126 ms** (`k`), longer than the recorded scene's 52-71 ms. Charged spear thrusts (spear in both hands by holding `E` with both hands free) on the round shield: 11 met, 7 stopped and 4 both stopped (pushed 68-271 mm; one knocked the guard open 1050 ms); none went through. On the kite: 5 met, all stopped (35-46 mm). Sword heavies first aimed low (the hovered legs) cut under the raised kite (49, 41 and 29 voxels). So E (a point through wood) does not hold in play either.
+- **(d) The clone's shield hanging (`P`):** ten sword lights at its shield side all met the hanging round shield and went on keeping 32-49 %, cutting nothing after; ten at its sword side all cut flesh (1-9 voxels).
+- **(e) Parrying `K` (`F` pressed 100 ms after `K`).** Round shield in the left hand: every meeting with the raised shield was parried, 9 of 9 (opened 1460 ms, held 9-31 ms more by the bite); 35 other `K` blows landed on the body, not the shield, because of where the bodies stood after the knock-backs (the passive clone is thrown back 0.7 m each time) or because the player stood too close or looked low. Sword alone, same timing: 4 parried, 4 cut flesh. The comparison the brief asks (a press early enough that only the 400 ms window parries) was not achieved: eight tries with `F` pressed before `K` all cut flesh, not meeting the guard. Example I stands on its recorded lines.
+- **(f) The shove and the rim blow:** not achieved. No shove reached the clone (no strike line was sent in 20 left clicks with the kite in the left hand); as in Task 10, closing to 0.6 m in play did not happen. The rim blow and shoves on its guard were not tried.
+- **(g) Both shields** (kite left, round right): `F` sent one raise and both rose, each on its own side (third person). `K` met the round shield three times, stopped, pushed 4-6 mm, held 11-13 ms; the kite was not met.
+- **(h) `H` with the kite in the right hand, the sword in the left, `F` held:** the `H` blow met the raised kite and was stopped (twice, pushed 5-7 mm). With `F` lowered it went through the hanging kite (keeping 37 %) and took the right hand; the kite dropped, and `F` then raised the sword. `R` restored the start each time (11 times in (a) and more).
+- **Each shield in each hand:** kite left and right, round left and right, all taken with `E` + click. The hint names 5.59 kg and 2.89 kg.
+- **`N`**: the four loadouts in order, each named at the top. **Views:** first person, third person and overhead all draw the shields; in third person the raised pair, high, low, crouched (`C`) and walking (`D`) showed no shield through its bearer at that size. A plate a few millimetres from a thigh cannot be judged by eye in these screenshots.
+- **Deaths:** the player died twice to the clone's heavies before (a) began and the clone 11 times in it; `R` ended each.
+- Over the whole session (39 minutes, 258 strike lines): **0 server refusals; no console errors** from the page, and the server printed only its start line.
+
+### Known and left
+
+- **B, E and F do not hold** (the owner's document): at the seeded weights both shields stop every realistic blow; the material rule shows only as a short bite (in play a sword heavy on the round shield is held about 0.1 s).
+- **The two sides disagree on a pair's rise:** with two shields the browser draws the shared guard rising at the heavier shield's speed (231 ms for the kite); the server counts it risen at the met shield's (120 ms for the round). A blow on the round shield in the first 231 ms may be stopped by a guard the browser still shows rising. Not fixed.
+- **The shove and the rim blow do nothing to flesh**, and the rim blow aimed at the chest lands on the forearm; in play neither reached the clone.
+- **Clearances are tight:** walking 8-11 mm from the thigh; the kite crouched 0.03-0.04 m; the shove's face 22.3° off its travel against 25°.
+- **Row 5** (a shield guards beside a heavier weapon) cannot show in play: no seeded weapon outweighs either shield.
+- **Parked findings** (ledger): the before wrapper omits one precondition, its test's name overreaches, the fixture parser is fragile; the gloves branch of the lost swing has no deciding test; plate layers round to whole voxels, so a thin plate draws 20-25 mm thick; `spawnHolds` is a literal table in `rack.js`; a live row about the other hand can make an overlapping swing count as carried.
+
+### For the owner to judge by eye
+
+What to try, with which keys (each step was tried as written in Task 12 unless marked):
+
+1. **Look at the clone** (`V` for third person): sword low at its right, round shield upright at its left.
+2. **Give the clone each shield: `N`.** It starts with sword and round shield; `N` gives it sword and kite; `N` again sword and dagger; again the sword alone; again the round shield. The top line names each.
+3. **Take the kite:** walk to the rack's rightmost place, `E` + left click. It hangs at your left; your sword stays low at your right. The hint names its weight, 5.59 kg.
+4. **Raise it: hold `F`.** The kite comes across your front and the sword stays where it was. Look up and down: it does not move. (The up-and-down part was not judged in Task 12.)
+5. **Attack from behind it:** with `F` held, right click. The sword thrusts or cuts and the kite stays up.
+6. **Let the clone hit it:** `K` (its light) and `L` (its half-charged heavy) with `F` held. Then lower it and take the same blows. (`L` not tried.)
+7. **Strike around a shield:** `N` to sword and kite, hold `B` (the clone raises it). Cut at its legs under the kite; take the spear (hold `E` at the spear with both hands free) and place a thrust past the kite's edge. (The thrust past the edge not tried.)
+8. **Wood against iron:** with `B` held, a charged spear thrust at the middle of the kite, then `N` round to the round shield and the same thrust: by the design it should punch through the wood and not the iron; as built it does not (example E). A sword cut the round shield stops holds your blade about a tenth of a second.
+9. **The small shield's parry:** put the kite back (`E` + left click at the rack), take the round shield when `N` has sent it home (the seventh place). Tap `F` just before `K` lands: the window is 400 ms, where your sword's is 240. Look up and down with `F` held: the round shield follows. (The window's difference was not shown in play.)
+10. **Shove:** with a shield in the left hand, left click shoves with its face; `X` held and left click swings its rim. Try a shove on the clone's guard (`B`). (Not achieved in Task 12.)
+11. **Its flank:** `P` so the clone stands, and cut at its shield side with the shield hanging, then at its sword side.
+12. **Both shields:** take the round shield and the kite; `F` raises both.
+13. **The fix carried over from 3D-2:** take the dagger in the left hand, `P` (the clone fights), and stab as it swings at you. When it takes your arm the stab should simply end; no red `strike: hand 0 does not hold the dagger` in the panel. (Not tried in Task 12.)
+
+### For 3D-4
+
+Sheathing can read: a shield is a row with a plate (`Weapon::plate`, `parry_ms`), never a name; a carried plate is already a solid on both sides, so a shield stowed on the back or hip is one more place for the same plate; the `clashes` row already carries the hand whose swing it stopped. Every held shield guards; a stowed one should not.

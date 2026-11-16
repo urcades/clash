@@ -371,7 +371,8 @@ replace steps 5-8 of section 3 where they differ):
 - **3D-1 is merged.** On the owner's word (2026-11-15), `main` was
   fast-forwarded to 7aeb0c0 (two hands; master design section 29).
 - **3D-2 (materials and weight) is built on `stage-3d`**, from 7aeb0c0.
-  **Not merged.** What was built, the calls and rulings, the examples, what
+  **Merged to `main` at 9f7ade9 on the owner's word, 2026-11-16** (this
+  line first said "Not merged"; corrected in 3D-3's Task 12). What was built, the calls and rulings, the examples, what
   play showed and what is left are master design section 30; the ledger
   and task reports are in
   `.superpowers/sdd/2026-11-15-stage-3d2-materials-and-weight/`.
@@ -398,7 +399,8 @@ replace steps 5-8 of section 3 where they differ):
   acceptable", 2026-11-16). Not yet answered by the owner: whether a dash
   should count for less in a thrust, whether to end a stab in flight when
   its hand is emptied, and whether the mace heads keep their sensible
-  weights. **Not merged**: that waits on the owner's word.
+  weights. **Merged** to `main` at 9f7ade9 on the owner's word the same
+  day (2026-11-16; this line first said "Not merged").
 - Wire added in 3D-2 (optional; every recorded line stays valid): the
   weapons tail's `<body> V <hand> <attack> <charge_pm> <bx> <by> <bz> <tx>
   <ty> <tz>` (`… w 1 2 V 1 heavy 0 -2508 -2386 1872 -8087 -6651 659`); the
@@ -413,7 +415,8 @@ replace steps 5-8 of section 3 where they differ):
   `guard.glance_pm` 650, `guard.push_mm` 275, `parry.open_pm` 1343. New
   pinned fixtures `weight-lines.json` (currency test) and
   `clash-before-3d2.json` (the before-table from 7aeb0c0).
-- **Open for the owner** (section 30): approve or turn down the table; the
+- **Open for the owner** (section 30; the table itself was approved on
+  2026-11-16, above): the
   two equal sword cuts that do not both stop as recorded (M6); the thin
   dagger-guard and glove margins; the mace heads weighed as iron heads, not
   the drawn solid; larger pushes (up to 275 mm); a spent guard giving way
@@ -426,3 +429,70 @@ replace steps 5-8 of section 3 where they differ):
   sheathing**. Then **3E** (the clever clone) and the later ideas
   (bleeding and bandages, armour and weapon damage, projectiles). Each is
   planned against the then-current `main` and played before the next.
+
+## 12. Update: 3D-3 (shields) built, not merged (2026-11-16)
+
+- **3D-3 (shields) is built on `stage-3d`**, from 9f7ade9 (`main`, 3D-2
+  merged). **Not merged**: it waits on the owner's word, and the owner has
+  not yet answered the before-and-after document
+  (`docs/superpowers/specs/2026-11-16-stage-3d3-before-and-after.md`). What
+  was built, the calls and rulings, the examples, what play showed and
+  what is left are master design section 31; the ledger and task reports
+  are in `.superpowers/sdd/2026-11-16-stage-3d3-shields/`.
+- Commits after 9f7ade9, in order: cdec378 (plan); f9eec9d, 0e4b33f (Task
+  1, the lost swing); 8962a8e (2); 65371f2 (3); e21fd56 (7); bacd088 (4);
+  671094f, 743362d (8); 720ed5d (5); fa8443f (6); ca0e81d, d78ae13 (9);
+  207ad72, 40011a4 (10); 1a97d3b, 244682d (11); then Task 12's be401a8
+  (three figures corrected in the owner's document), 2f9d401 (a test
+  comment) and the docs commit. There is no `retune(unapproved)` commit:
+  no earlier outcome pin changed.
+- **Two shields**, rows with a plate: the round shield (wood, 0.6 m, 2.89
+  kg, its own parry window of 400 ms) and the kite (wood under iron, 1.1
+  × 0.6 m, 5.59 kg). The clone starts with the round shield in its left
+  hand; the kite is on the rack's rightmost place.
+- **Keys now** (the README's Controls has the whole list):
+  - `F` raises every held shield; the other hand still attacks, and the
+    shield stays up through that swing. Without a shield, as before (the
+    heavier item guards). A heavier shield rises slower (the kite 231 ms)
+    and slows a walk (the kite to four fifths).
+  - with a shield in a hand, that hand's button shoves with its face; `X`
+    held with it swings the rim.
+  - `N` steps the clone through four loadouts: sword and kite, sword and
+    dagger, sword alone, sword and round shield (it starts with the last).
+  - unchanged: everything else in section 10's list.
+- **Wire added in 3D-3** (optional; every recorded line stays valid): the
+  `clash` frame's last tail ` k <ms>` (how much longer a bitten edge is
+  held); the `rack` frame has eight lines; the `arms` frame's weapons
+  carry `parry_ms` and, for a shield, `plate` (`outline`,
+  `half_thickness_mm`, `hold`, `face`).
+- Counts at the docs commit (my runs): `cargo test -p duel` lib 786 + 34
+  ignored, server 75; client 1130; `swing-keys.mjs check` passes.
+  `FORMAT_VERSION` 41, `SCHEMA_VERSION` 15, 132 tuning knobs (added
+  `guard.raise_g`, `guard.walk_g`, `shield.bite_ms`, `shield.pierce_pm`).
+  New pinned fixtures `replies-before-3d3.json` (every recorded reply from
+  9f7ade9) and `shield-lines.json` (currency test).
+- **Task 1 answers section 30's open question on a stab in flight**: a
+  swing now ends in the browser as soon as the server has emptied its
+  hand, so no line is sent for an emptied hand (Task 1's builder: 9 of 9
+  hand losses mid-swing dropped the swing, 0 refused). In Task 12's play
+  0 of 258 strike lines were refused, but section 30's dagger race itself
+  was not tried again.
+- **Open for the owner** (section 31; the controller's rulings S1-S12 and
+  the planner's 23 decisions are each open to the owner):
+  - the headline of the document: three design examples, B (the kite
+    stops what the round shield does not), E (a point punches through
+    wood) and F (an edge sticks in wood for 100 ms or more), do not hold
+    with only the three new knobs; four options are written there, and
+    none is chosen;
+  - the table itself, which nobody has approved;
+  - the round shield standing in for the buckler with the 400 ms window;
+  - two shields sharing one guard and one load, and the browser drawing
+    the pair's rise at the heavier shield's speed while the server counts
+    the met shield's;
+  - the shove and the rim blow doing nothing to flesh; the rim blow not
+    reaching the chest;
+  - tight clearances (walking 8-11 mm from the thigh).
+- **What remains in 3D**: **3D-4 sheathing** (a stowed place for a shield
+  or weapon, `Q` with both hands full, the back and the hip). Then **3E**
+  (the clever clone) and the later ideas. Each is planned against the
+  then-current `main` and played before the next.
