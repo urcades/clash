@@ -1835,6 +1835,33 @@ test("a_bare_punch_beside_a_sword_sends_the_hand", () => {
   }
 });
 
+test("a_bare_punch_beside_a_held_item_is_the_pressed_hands", () => {
+  // (Task 6, ruling T3) a heavy punch from the left button with a sword in
+  // the right: the left fist punches (not the heavy's right) and the line
+  // names it, h 0; and the mirror, h 1. Both hands empty: today's.
+  const clone = cloneScene(), T0 = 1000;
+  for (const [button, held] of [["left", "right"], ["right", "left"]]) for (const kind of ["heavy", "light"]) {
+    const holds = holdsBy(PLAYER, [[held, 7, "broadsword"]]);
+    const h = Weapons.swingFor(ARMS, holds, PLAYER, kind, button);
+    const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: 1e6 }, "fists", kind);
+    const swing = Overhead.beginSwing(h, kind, variant, T0, null, { over: false, pitch: 0, feet: 0 }, rig, { left: true, right: true });
+    assert.equal(swing.hand, button, `${kind} from the ${button} button`);
+    Attack.release(swing, kind === "heavy" ? T0 + swing.windup + 450 : T0 + 1);
+    const now = swing.t0 + swing.windup + (swing.holdMs || 0) + swing.active / 2;
+    const root = { pos: [0, 0, Clone.HOME[2] - 0.6], yaw: Math.PI, pitch: 0, roll: 0, lift: 0 };
+    const angles = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+    Attack.carry(rig, angles, ARMS.weapons.broadsword, held, 1);
+    Attack.apply(rig, angles, swing, now, h.row, button, 1);
+    Rig.clamp(rig, angles);
+    const f = Bout.fighter(PLAYER, CLONE);
+    Object.assign(f, { swing, root, angles, position: root.pos.slice(), velocity: [0.3, 0, 1.0], paints: true });
+    const env = { rig, bodies: [clone.body], target: (v) => (v.id === CLONE ? clone.target() : null), voxelMm: VOXEL_MM, thrustCos: Cut.THRUST_COS, pathSamples: PATH_SAMPLES, holds };
+    const out = Bout.strikeLine(f, env, now, h.row, 0, true);
+    assert.ok(out && out.line, `${kind} ${button}: a line`);
+    assert.ok(out.line.endsWith(` h ${button === "left" ? 0 : 1}`), `${kind} ${button}: ${out.line.slice(-20)}`);
+  }
+});
+
 test("the_hand_follows_the_wind_tail", () => {
   const clone = cloneScene(), { f, env, now, weapon } = player(caseNamed("sword-light"), 0, clone);
   const pair = holdsBy(PLAYER, [["right", 7, "broadsword"], ["left", 6, "dagger"]]);

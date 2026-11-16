@@ -222,6 +222,72 @@ test("carryBlend_eases_the_arms_across_a_change_of_grip_or_hand", () => {
   assert.equal(a["upper-right-arm"][0], 3);
 });
 
+// (3D-1: one record per hand; `carried` a list of { item, hand, grip, paired })
+const armPose = (l, r) => Object.fromEntries([...Hands.ARM_JOINTS[0].map((k) => [k, Float64Array.of(l, l, l)]), ...Hands.ARM_JOINTS[1].map((k) => [k, Float64Array.of(r, r, r)]), ["torso", Float64Array.of(0, 0, 0)]]);
+const SWORD_R = (o = {}) => ({ item: 1, hand: "right", grip: 1, ...o }), DAGGER_L = (o = {}) => ({ item: 2, hand: "left", grip: 1, ...o });
+
+test("each_hand_eases_its_own_change", () => {
+  const st = {}, B = Hands.CARRY_BLEND_MS;
+  Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], false, armPose(0, 0), 0);
+  // the right's grip key changes (a carry change for it alone): only the right arm eases
+  let a = Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: false })], false, armPose(0, 10), 1000);
+  assert.equal(a["upper-right-arm"][0], 0, "the right starts where it was");
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: false })], false, armPose(0, 10), 1000 + B / 2);
+  assert.ok(near(a["upper-right-arm"][0], 5), "halfway");
+  // the left changes while the right still eases: each on its own clock
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: false }), SWORD_R({ paired: false })], false, armPose(20, 10), 1000 + B / 2 + 1);
+  assert.equal(a["upper-left-arm"][0], 0, "the left starts where it was");
+  assert.ok(a["upper-right-arm"][0] > 5 && a["upper-right-arm"][0] < 10, "the right goes on");
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: false }), SWORD_R({ paired: false })], false, armPose(20, 10), 1000 + B);
+  assert.equal(a["upper-right-arm"][0], 10, "the right there");
+  assert.ok(a["lower-left-arm"][1] > 0 && a["lower-left-arm"][1] < 20, "the left still easing");
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: false }), SWORD_R({ paired: false })], false, armPose(20, 10), 1001 + B * 1.5);
+  assert.equal(a["left-hand"][0], 20, "the left there");
+  // a swing stops both, and starts none
+  Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], false, armPose(0, 0), 3000);
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], true, armPose(0, 0), 3010);
+  assert.equal(a["upper-right-arm"][0], 0);
+  assert.equal(a["upper-left-arm"][0], 0);
+  // the waist is never eased
+  assert.equal(a.torso[0], 0);
+});
+
+test("taking_a_second_item_eases_the_first_to_the_side", () => {
+  const st = {}, B = Hands.CARRY_BLEND_MS;
+  // a sword alone, settled
+  Hands.carryBlend(st, [SWORD_R()], false, armPose(0, 0), 0);
+  Hands.carryBlend(st, [SWORD_R()], false, armPose(0, 0), 500);
+  // the dagger taken in the left: the sword's arm eases to its side carry,
+  // the dagger's arm takes its pose at once (an item new to that hand)
+  let a = Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], false, armPose(7, 10), 1000);
+  assert.equal(a["upper-right-arm"][0], 0, "the sword's arm starts where it was");
+  assert.equal(a["upper-left-arm"][0], 7, "the new item's arm at once");
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], false, armPose(7, 10), 1000 + B / 2);
+  assert.ok(near(a["upper-right-arm"][0], 5), "halfway");
+  assert.equal(a["upper-left-arm"][0], 7);
+  a = Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], false, armPose(7, 10), 1000 + B);
+  assert.equal(a["upper-right-arm"][0], 10, "at the side");
+});
+
+test("losing_the_second_eases_it_back", () => {
+  const st = {}, B = Hands.CARRY_BLEND_MS;
+  Hands.carryBlend(st, [DAGGER_L({ paired: true }), SWORD_R({ paired: true })], false, armPose(7, 10), 0);
+  // the dagger put down (or its hand lost): the sword eases back to its lone carry
+  let a = Hands.carryBlend(st, [SWORD_R()], false, armPose(0, 0), 1000);
+  assert.equal(a["upper-right-arm"][0], 10, "the sword's arm starts at the side");
+  assert.equal(a["upper-left-arm"][0], 0, "the emptied hand's arm is not eased");
+  a = Hands.carryBlend(st, [SWORD_R()], false, armPose(0, 0), 1000 + B / 2);
+  assert.ok(near(a["upper-right-arm"][0], 5), "halfway back");
+  a = Hands.carryBlend(st, [SWORD_R()], false, armPose(0, 0), 1000 + B);
+  assert.equal(a["upper-right-arm"][0], 0, "back in the lone carry");
+  // and a lone item from here on is as before: one entry, or the entry itself
+  const one = {}, two = {};
+  for (const [t, grip, v] of [[0, 1, 0], [2000, 2, 10], [2000 + B / 3, 2, 10], [2000 + B, 2, 10], [4000, 1, 3]]) {
+    const x = Hands.carryBlend(one, SWORD_R({ grip }), false, armPose(v, v), t), y = Hands.carryBlend(two, [SWORD_R({ grip })], false, armPose(v, v), t);
+    assert.deepEqual(Object.fromEntries(Object.entries(y).map(([k, w]) => [k, Array.from(w)])), Object.fromEntries(Object.entries(x).map(([k, w]) => [k, Array.from(w)])));
+  }
+});
+
 test("blow_keeps_its_short_end_short_with_both_hands_on_a_handle", () => {
   const wrist = [-0.03, 1.06, 3.05], elbow = [-0.1, 1.12, 2.8], centre = [0, 0, 2.8];
   const wide = Hands.blow(wrist, elbow, centre, 0.9, 12), held = Hands.blow(wrist, elbow, centre, 0.9, 12, Hands.AT_HELD);

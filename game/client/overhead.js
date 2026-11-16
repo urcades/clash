@@ -255,9 +255,15 @@ window.Overhead = (() => {
   // grasp; Attack.fistHand), in the grip `held.grip` (1 or 2, the hands
   // on it; absent: the row's own, as before), which it keeps as
   // `swing.grip`; `swing.attack` is the attack's wire name (`held.attack`,
-  // e.g. "heavy-2h"; absent: `kind`).
+  // e.g. "heavy-2h"; absent: `kind`). `held.oneArm` (Weapons.swingFor's
+  // with a hand: a bare punch beside a held item) and `held.paired` (the
+  // caller's: the body holds two items, Weapons.pair) go to Attack.wield.
   function beginSwing(held, kind, variant, now, hold, state, rig, grasp) {
     const opts = { hand: held.hand === "left" ? "left" : "right", grasp, grip: held.grip };
+    // (3D-1: a bare punch beside a held item is that hand's, one arm; one
+    // of two items swings from and back to its side carry)
+    if (held.oneArm) opts.oneArm = true;
+    if (held.paired) opts.paired = true;
     const s = window.Attack.wield(window.Attack.start(held.def, kind, variant, now, { pitch: 0, height: state.feet }, hold), held.row, opts);
     s.weapon = held.weapon;
     s.row = held.row;

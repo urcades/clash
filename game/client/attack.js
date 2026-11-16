@@ -192,6 +192,7 @@ window.Attack = (() => {
   // weapon shorter than SHORT_MM: the dagger), the hand higher and further
   // forward, so that the blade is in view at the lower right looking ahead
   // (the spear's guard is its own: SPEAR_GUARD).
+  const SIDE_DOWN = 35, SIDE_OUT = 10, SIDE_P = [-0.12, -0.5, -0.13];
   const CARRIES = {
     blade: { p: [-0.08, -0.44, 0.24], y: [S(7) * C(25), S(25), C(7) * C(25)] },
     short: { p: [-0.04, -0.2, 0.42], y: [S(12) * C(30), S(30), C(12) * C(30)] },
@@ -202,8 +203,14 @@ window.Attack = (() => {
     // across to the left, out of the eye line (at least 12° from the
     // first-person view's centre looking ahead)
     blade2: { p: [0.362, -0.254, 0.209], y: [S(27.6) * C(24.8), S(24.8), C(27.6) * C(24.8)] },
+    // one of two items carried ("side": a one-handed blade or short weapon
+    // while the other hand holds another item, `carryOf` with `paired`):
+    // low at its own side, the grip beside the hip, the point forward and
+    // down, SIDE_DOWN below level and SIDE_OUT outward (the left hand's is
+    // this mirrored, as every left-handed carry is)
+    side: { p: SIDE_P, y: [-S(SIDE_OUT) * C(SIDE_DOWN), -S(SIDE_DOWN), C(SIDE_OUT) * C(SIDE_DOWN)] },
   };
-  function carry(o, kind) {
+  function carryPose(o, kind) {
     const k = CARRIES[kind] || CARRIES.blade;
     o.p = k.p.slice();
     o.y = k.y.slice();
@@ -814,13 +821,18 @@ window.Attack = (() => {
   // `spear-1h` row, or the spear's own row with grip 1; its lever is the
   // row's `length_mm`, so give it the `spear-1h` row) thrusts with the one
   // arm (SPEAR1_PATHS) in either hand, mirrored in the left.
+  // `opts.paired` (one of two items held, 3D-1): the swing starts from and
+  // ends in the side carry (`carryOf`'s "side") where its weapon has one.
+  // `opts.oneArm` (a bare punch with the other hand holding something:
+  // Weapons.swingFor's): the punching fist is `opts.hand`'s and the punch
+  // poses that arm only (`swing.oneArm`); absent, the fists as before.
   function wield(swing, weapon, opts) {
     if (!swing) return swing;
     const zones = zonesOf(weapon), head = zones[zones.length - 1], grip = opts ? opts.grip : undefined;
     swing.followScale = head && head.contact === "blunt" ? BLUNT_FOLLOW : 1;
     const st = style(weapon, grip);
     swing.style = st === "spear" || st === "spear1" || st === "fists" || st === "dagger" || st === "blade2" ? st : "blade";
-    swing.carry = carryOf(weapon, grip);
+    swing.carry = carryOf(weapon, grip, !!(opts && opts.paired));
     if (swing.style === "spear" || swing.style === "spear1") swing.strokeLever = spearLength(weapon);
     // (the spear's two-handed row held in one hand: its lever is the
     // two-handed hold's; the one-handed shape row (`rowFor`) is what to give)
@@ -832,7 +844,10 @@ window.Attack = (() => {
     swing.hand = swing.style !== "spear" && swing.style !== "blade2" && opts && opts.hand === "left" ? "left" : "right";
     if (swing.style === "fists") {
       // the punching fist's straight: the right's a cross, the left's a jab
-      swing.hand = fistHand(swing.kind, opts && opts.grasp);
+      // (a bare punch beside a held item, `opts.oneArm`: the fist of the
+      // hand whose button was pressed, `opts.hand`, one arm only: `fists`)
+      swing.hand = opts && opts.oneArm ? (opts.hand === "left" ? "left" : "right") : fistHand(swing.kind, opts && opts.grasp);
+      if (opts && opts.oneArm) swing.oneArm = true;
       if (swing.variant === "jab" && swing.hand === "right") swing.variant = "cross";
       else if (swing.variant === "cross" && swing.hand === "left") swing.variant = "jab";
       // a hook is the kind's fist's: hook-left the left's, hook-right the right's
@@ -874,13 +889,16 @@ window.Attack = (() => {
   // The weapon row's carried pose (see CARRIES): the spear's (in one hand,
   // "spear1": SPEAR1_GUARD), a short weapon's (under SHORT_MM long), else
   // the blade's guard; with `grip` 2 a blade's is the two-handed guard
-  // ("blade2").
+  // ("blade2"). With `paired` (the other hand holds another item: one of
+  // two carried) a "blade" or "short" weapon is carried low at its side
+  // ("side"); `paired` false or absent answers as without it.
   const SHORT_MM = 400;
-  function carryOf(weapon, grip) {
+  function carryOf(weapon, grip, paired) {
     const st = style(weapon, grip === 2 || grip === 1 ? grip : undefined);
     if (st === "blade2") return "blade2";
     if (st === "spear" || st === "spear1") return st;
     if (st === "fists") return "fists"; // (no weapon carried: the fists' guard is theirs to define)
+    if (paired) return "side";
     const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
     return len > 0 && len < SHORT_MM ? "short" : "blade";
   }
@@ -1125,7 +1143,7 @@ window.Attack = (() => {
   function carryFor(c, kind) {
     if (!CARRIES[kind]) kind = "blade";
     if (c.carries[kind]) return c.carries[kind];
-    const o = carry({}, kind), sh = shoulderOf(c, UPRIGHT);
+    const o = carryPose({}, kind), sh = shoulderOf(c, UPRIGHT);
     o.p = [0, 1, 2].map((k) => sh.at[k] + o.p[k]); o.sh = sh;
     const r = reach(c, o), phi = bestSwivel(c, r);
     const t = trial(c, r, phi, c.trials[0]);
@@ -1576,7 +1594,7 @@ window.Attack = (() => {
   // pose itself is then the swords' own blend, roughly where it will be.
   function poseAt(c, swing, stage, u, sh, carried) {
     const span = swing && known(swing) ? spanOf(swing) : null, kind = (swing && swing.carry) || carried || "blade";
-    const held = () => { const k = carryFor(c, kind), o = carry({}, kind); o.normal = UP; o.phi = k.phi; o.ref = k.ref; return place(o, sh); };
+    const held = () => { const k = carryFor(c, kind), o = carryPose({}, kind); o.normal = UP; o.phi = k.phi; o.ref = k.ref; return place(o, sh); };
     if (!span || stage === "done") return held();
     const a0 = span.a[0], a1 = span.a[1];
     const on = keysOf(swing) ? (sig) => keyedAt(c, swing, span, sig, sh) : planned(c, swing, span, sh);
@@ -1673,10 +1691,21 @@ window.Attack = (() => {
   // when there is no swing: a blade in two is carried in the two-handed
   // guard (CARRIES.blade2, never mirrored; the left arm is `offHand`'s).
   const WAIST = [0, 0, 0], LIFE = [0, 0];
-  function apply(rig, angles, swing, t, weapon, hand, grip) {
+  // `paired` (optional): the other hand holds another item, so a blade or
+  // short weapon is carried at its side (`carryOf`); false or absent, as
+  // without it.
+  function apply(rig, angles, swing, t, weapon, hand, grip, paired) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
-    if ((swing ? swing.hand : hand) === "left" && mirrors(swing, weapon, grip)) return leftHanded(rig, angles, swing, t, weapon, grip);
-    return rightHanded(rig, angles, swing, t, weapon, grip);
+    if ((swing ? swing.hand : hand) === "left" && mirrors(swing, weapon, grip)) return leftHanded(rig, angles, swing, t, weapon, grip, paired);
+    return rightHanded(rig, angles, swing, t, weapon, grip, paired);
+  }
+  // The carried pose of `weapon` held in `hand` with `grip` hands (one of
+  // two items carried when `paired`), on `angles` in place: that hand's
+  // arm and fingers only (the fists' guard: both, as `apply`), so each
+  // held item is posed by one call, in either order. With `paired` false
+  // or absent, `apply` with no swing, bit for bit. Returns `angles`.
+  function carry(rig, angles, weapon, hand, grip, paired) {
+    return apply(rig, angles, null, 0, weapon, hand, grip, !!paired);
   }
   // Whether a left-handed pose is a mirrored one: not the fists' (both
   // arms, `fists`, mirrored there), not the spear's (two hands, the right
@@ -1691,13 +1720,13 @@ window.Attack = (() => {
   // left arm and fingers (the rig's mirrored joint sign makes the same
   // values the mirror image: rig.js), the right's put back as they were.
   const KEEP = new Float64Array(7);
-  function leftHanded(rig, angles, swing, t, weapon, grip) {
+  function leftHanded(rig, angles, swing, t, weapon, grip, paired) {
     if (!angles[LEFT[0]] || !angles[LEFT[1]] || !angles[LEFT[2]]) return angles;
     const tw = angles.torso, r0 = angles[ARM[0]], r1 = angles[ARM[1]], r2 = angles[ARM[2]], rf = angles[FINGERS];
     KEEP[0] = r0[0]; KEEP[1] = r0[1]; KEEP[2] = r0[2]; KEEP[3] = r1[0]; KEEP[4] = r2[0]; KEEP[5] = r2[1];
     if (rf) KEEP[6] = rf[0];
     tw[0] = -tw[0]; tw[2] = -tw[2];
-    rightHanded(rig, angles, swing && twinOf(swing), t, weapon, grip);
+    rightHanded(rig, angles, swing && twinOf(swing), t, weapon, grip, paired);
     tw[0] = -tw[0]; tw[2] = -tw[2];
     putArm(angles, LEFT, [r0[0], r0[1], r0[2], r1[0], r2[0], r2[1]]);
     if (rf && angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = rf[0];
@@ -1723,7 +1752,7 @@ window.Attack = (() => {
   // The same as a plain object (for what copies the swing it is given: the
   // aim's probes), or the swing itself when it is not a left-handed one.
   const rightTwin = (swing) => (swing && swing.hand === "left" && swing.style !== "fists" && swing.style !== "spear" ? { ...swing, variant: mirrorVariant(swing.variant), hand: "right" } : swing);
-  function rightHanded(rig, angles, swing, t, weapon, grip) {
+  function rightHanded(rig, angles, swing, t, weapon, grip, paired) {
     // the fists: no weapon, both arms (`fists`); the spear, in two hands or
     // one: its own paths and guard (`strokePose`)
     if ((swing && swing.style === "fists") || (!swing && weapon && carryOf(weapon) === "fists")) return fists(rig, angles, swing, t);
@@ -1733,10 +1762,10 @@ window.Attack = (() => {
       if (k === "spear" || k === "spear1") return strokePose(rig, angles, null, t, weapon, k);
     }
     // the dagger's stabs (`strokePose`); its carried pose, as a blade's, below
-    let carried = weapon ? carryOf(weapon, grip) : undefined;
+    let carried = weapon ? carryOf(weapon, grip, paired) : undefined;
     if (swing && swing.style === "dagger") {
-      if (phase(swing, t).stage !== "done") return strokePose(rig, angles, swing, t, weapon, "dagger");
-      carried = carried || swing.carry;
+      if (phase(swing, t).stage !== "done") return strokePose(rig, angles, swing, t, weapon, "dagger", swing.carry === "side" ? "side" : "short");
+      carried = swing.carry === "side" ? "side" : carried || swing.carry;
       swing = null; // (over: the carried pose)
     }
     const c = cache(rig);
@@ -1993,9 +2022,11 @@ window.Attack = (() => {
   // recovery eases back to the guard. The legs and the root's lift are
   // motion's, however low the aim.
   const SG = new Array(6);
-  function strokePose(rig, angles, swing, t, weapon, kind) {
+  // (`held`: the dagger's carried pose, "short" when not given; "side" one
+  // of two items carried)
+  function strokePose(rig, angles, swing, t, weapon, kind, held = "short") {
     const c = cache(rig), tw = angles.torso;
-    const guard = kind === "spear" ? spearGuard(c) : kind === "spear1" ? spear1Guard(c) : carriedQ(c, angles, "short", SG.slice());
+    const guard = kind === "spear" ? spearGuard(c) : kind === "spear1" ? spear1Guard(c) : carriedQ(c, angles, held, SG.slice());
     const lever = swing && swing.strokeLever > 0 ? swing.strokeLever : kind === "dagger" ? daggerLever(weapon) : spearLength(weapon);
     const ph = swing && known(swing) ? phase(swing, t) : DONE;
     if (swing && ph !== DONE) strokeAimOf(swing, lever); // (its floor first: strokeStart)
@@ -2051,6 +2082,12 @@ window.Attack = (() => {
     } else tw[0] = base;
     const punch = left ? LEFT : ARM, guard = left ? ARM : LEFT;
     putArm(angles, punch, q);
+    if (swing && swing.oneArm) {
+      // (one arm: the other hand holds an item, its arm left as it was)
+      const f = left ? LEFT_FINGERS : FINGERS;
+      if (angles[f]) angles[f][0] = FIST_CURL;
+      return angles;
+    }
     putArm(angles, guard, weight > 0 ? holdGuard(rig, c, angles, guard, base) : FIST_GUARD);
     if (angles[FINGERS]) angles[FINGERS][0] = FIST_CURL;
     if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = FIST_CURL;
@@ -3001,5 +3038,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES,
   };
-  return { guard, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, _internals };
+  return { carry, CARRIES, guard, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, _internals };
 })();

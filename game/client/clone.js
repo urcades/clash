@@ -60,8 +60,9 @@ window.Clone = (() => {
 
   // What body `body` holds in `holds` (Net's map "body:hand" → { item,
   // weapon }): { id (the weapon id), weapon (the same), hand ("right" or
-  // "left") } for the right hand first, then the left, or null; holds not
-  // yet told (null), or an item whose weapon is not known, hold nothing.
+  // "left") } for the right hand when it holds a weapon, else the left
+  // (planning call 16: the clone's weapon hand), or null; holds not yet
+  // told (null), or an item whose weapon is not known, hold nothing.
   const weapon = (holds, body = CLONE) => {
     for (const [n, hand] of [[RIGHT, "right"], [1 - RIGHT, "left"]]) {
       const h = holds && holds.get(`${body}:${n}`);
@@ -106,10 +107,21 @@ window.Clone = (() => {
   // above 0, no swing and not crumpled: its guard (Attack.guard) in the
   // holding hand on the carried pose, before the give and the second hand
   // (bare-handed or gloved, both forearms, an arm that does not work left
-  // hanging: Hands.hang); absent, not a bit changes.
-  function finish(rig, s, angles, holds, flinch, t, row, both, grip, swing = null, body = CLONE) {
+  // hanging: Hands.hang); absent, not a bit changes. `s.guard.hand` and
+  // `s.guard.row` (optional: the guarding item's hand and row, Guard.hand's,
+  // 3D-1) when another item than the weapon hand's guards; absent, the
+  // weapon hand's (`row`).
+  // With `arms` (the arms rows, optional) while the body holds two items
+  // (Weapons.pair): every held item's carry first, at its own side
+  // (Attack.carry, paired; each tired one lower: Hands.lower), then the
+  // swing (of `row`, in its own hand) or the guard of the one in use, which
+  // poses only its own arm. With one item, or without `arms`, not a bit
+  // changes.
+  function finish(rig, s, angles, holds, flinch, t, row, both, grip, swing = null, body = CLONE, arms = null) {
     const to = s.posture ? s.posture.to : STANDING;
     const guarding = !swing && to !== CRUMPLED && !!s.guard && s.guard.weight > 0;
+    const pair = !!arms && to !== CRUMPLED && carries(holds, to, body) && window.Weapons.pair(holds, body) ? window.Weapons.items(holds, body, arms) : null;
+    if (pair) carryPair(rig, s, angles, pair, arms, to, guarding ? s.guard.hand || weapon(holds, body).hand : null, guarding ? s.guard.weight : 0);
     if (swing && to !== CRUMPLED) {
       const w = weapon(holds, body);
       window.Hands.poseFists(rig, angles, swing, t, row || null, w ? w.hand : undefined, grip, s.bareKept || (s.bareKept = {}), s.armsWork || [true, true], false);
@@ -118,16 +130,17 @@ window.Clone = (() => {
       // arm that does not work hanging there)
       const fists = guarding && window.Attack.guardFamily(row || null, grip) === "fists";
       if (fists) window.Hands.keep(angles, s.guardKept || (s.guardKept = {}));
-      arm(rig, angles, holds, t, to, row, grip, body);
+      if (!pair) arm(rig, angles, holds, t, to, row, grip, body);
       // (tired, the carried weapon hangs lower, standing: Hands.lower by its
       // breath, `s.breath`, Hands.carryLow; less as a guard rises)
-      if (s.breath && row && to === STANDING && carries(holds, to, body)) {
+      if (!pair && s.breath && row && to === STANDING && carries(holds, to, body)) {
         const w = weapon(holds, body), H = window.Hands;
         H.lower(rig, angles, H.carrySide(window.Attack.style(row, grip), w ? w.hand : undefined), H.carryLow(s.breath) * (1 - (guarding ? s.guard.weight : 0)));
       }
       if (guarding) {
-        const w = weapon(holds, body);
-        window.Attack.guard(rig, angles, row || null, w ? w.hand : "right", grip, s.guard.aim, s.guard.weight);
+        const w = weapon(holds, body), g = s.guard;
+        if (g.hand) window.Attack.guard(rig, angles, g.row || row || null, g.hand, g.row ? undefined : grip, g.aim, g.weight);
+        else window.Attack.guard(rig, angles, row || null, w ? w.hand : "right", grip, s.guard.aim, s.guard.weight);
         if (fists) window.Hands.hang(angles, s.guardKept, s.armsWork || [true, true]);
       }
     }
@@ -147,6 +160,21 @@ window.Clone = (() => {
     if (to < DRAGGING) window.Cut.lean(flinch, t, angles);
     window.Rig.clamp(rig, angles);
     return window.Motion.floor(rig, s, angles);
+  }
+
+  // A pair's carries (`items`, Weapons.items's, two entries) on `angles`:
+  // each at its own side (Attack.carry, paired), each tired one lower
+  // standing (`s.breath`: Hands.lower by Hands.carryLow; the guarding
+  // hand's, `guardHand`, less by `guardW` as its guard rises, as the lone
+  // carry's).
+  function carryPair(rig, s, angles, items, arms, to, guardHand, guardW) {
+    const { Attack, Hands } = window;
+    for (const e of items) {
+      const r = Attack.rowFor(arms.weapons, e.weapon, e.grip);
+      if (!r) continue;
+      Attack.carry(rig, angles, r, e.hand, e.grip, true);
+      if (s.breath && to === STANDING) Hands.lower(rig, angles, Hands.carrySide(Attack.style(r, e.grip), e.hand), Hands.carryLow(s.breath) * (1 - (e.hand === guardHand ? guardW : 0)));
+    }
   }
 
   // What the bodies hold as shown (`shown`, Net's holds map) and a `holds`

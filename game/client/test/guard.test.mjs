@@ -680,3 +680,61 @@ test("a_tired_guard_rises_slower", () => {
   assert.ok(Guard.weight(tired, 1120, rise(0)) < 1, "not yet risen when the fresh one is");
   near(Guard.weight(tired, 1000 + raise * 1.4, rise(0)), 1, "risen at 1.4×");
 });
+
+// --- two hands (3D-1, planning call 3): which hand's item guards ---
+
+const { rig: poseRig } = await import("../tools/record-strike-lines.mjs");
+const { Weapons, Attack, Motion } = window;
+// The server's seeded rows (game/src/arms.rs) that guard::weight reads: each
+// weapon's default-grip heavy base momentum and its held shape's length.
+const seededRow = (length_mm, hands = 1, zones = [{ from_mm: 0, to_mm: length_mm, contact: "edged", half_thickness_mm: 2, contact_area: 45, pointed: false, soft: false, spikes: 0 }]) => ({ grip_mm: 100, length_mm, blade_mm: length_mm, hands, contact: zones[0].contact, half_thickness_mm: 2, contact_area: 45, zones });
+const SEEDED = {
+  weapons: {
+    broadsword: seededRow(900), dagger: seededRow(280, 1, [{ from_mm: 0, to_mm: 280, contact: "edged", half_thickness_mm: 2, contact_area: 25, pointed: true, soft: false, spikes: 0 }]),
+    mace: seededRow(700), spear: seededRow(1600, 2), "spear-1h": seededRow(1200, 1),
+    gloves: seededRow(110, 1, [{ from_mm: 0, to_mm: 110, contact: "blunt", half_thickness_mm: 30, contact_area: 30, pointed: false, soft: true, spikes: 0 }]),
+  },
+  attacks: { "broadsword/heavy": { base_momentum: 500 }, "dagger/heavy": { base_momentum: 220 }, "mace/heavy": { base_momentum: 785 }, "spear/heavy": { base_momentum: 90 }, "gloves/heavy": { base_momentum: 230 } },
+};
+const KNOBS = { momentum_pm: 1150, length_pm: 550 }; // guard.momentum_pm, guard.length_pm at their defaults
+const holdsOf = (entries) => new Map(entries.map(([hand, item, weapon]) => [`1:${hand === "right" ? 1 : 0}`, { item, weapon }]));
+
+test("the_browser_and_the_server_pick_the_same_guarding_hand", () => {
+  // the figures (thousandths of momentum) the server's guard::weight gives
+  // at the default knobs (the 3D-1 refresh, section 4.3; Task 3's table)
+  for (const [weapon, grip, figure] of [["broadsword", 1, 1070000], ["dagger", 1, 407000], ["mace", 1, 1287750], ["spear", 2, 983500], ["spear", 1, 763500], ["gloves", 1, 325000]]) {
+    assert.equal(Guard.heldWeight(SEEDED, { weapon, grip }, KNOBS), figure, `${weapon} in ${grip}`);
+  }
+  // the table: the heavier item guards; a tie the right; the gloves one
+  // item (the right); one item always guards; nothing held, no hand
+  const table = [
+    [[["right", 7, "broadsword"], ["left", 6, "dagger"]], "right", "sword + dagger: the sword"],
+    [[["left", 7, "broadsword"], ["right", 6, "dagger"]], "left", "the sword in the left"],
+    [[["right", 7, "broadsword"], ["left", 5, "mace"]], "left", "sword + mace: the mace"],
+    [[["left", 7, "broadsword"], ["right", 5, "mace"]], "right", "the mace in the right"],
+    [[["left", 7, "broadsword"], ["right", 8, "broadsword"]], "right", "a tie: the right"],
+    [[["left", 9, "gloves"], ["right", 9, "gloves"]], "right", "the gloves: one item"],
+    [[["left", 6, "dagger"]], "left", "one item guards"],
+    [[["right", 4, "spear"], ["left", 4, "spear"]], "right", "one item in two hands"],
+    [[["left", 4, "spear"], ["right", 6, "dagger"]], "left", "the spear in one hand beside a dagger"],
+    [[], null, "nothing held"],
+  ];
+  for (const [entries, hand, what] of table) assert.equal(Guard.hand(SEEDED, holdsOf(entries), 1, KNOBS), hand, what);
+  assert.equal(Guard.hand(SEEDED, null, 1, KNOBS), null, "not told");
+});
+
+test("only_the_guarding_arm_is_raised", () => {
+  const ARMJ = { right: ["upper-right-arm", "lower-right-arm", "right-hand"], left: ["upper-left-arm", "lower-left-arm", "left-hand"] };
+  const snap = (a) => Object.fromEntries(Object.keys(a).filter((k) => a[k] && a[k].length !== undefined).map((k) => [k, Array.from(a[k])]));
+  for (const entries of [[["right", 7, "broadsword"], ["left", 6, "dagger"]], [["left", 7, "broadsword"], ["right", 6, "dagger"]], [["right", 7, "broadsword"], ["left", 5, "mace"]]]) {
+    const holds = holdsOf(entries), guarding = Guard.hand(SEEDED, holds, 1, KNOBS), other = guarding === "left" ? "right" : "left";
+    const a = Motion.angles(poseRig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+    for (const e of Weapons.items(holds, 1, SEEDED)) Attack.carry(poseRig, a, SEEDED.weapons[e.weapon], e.hand, e.grip, true);
+    const was = snap(a), e = Weapons.heldIn(holds, 1, guarding, SEEDED);
+    Attack.guard(poseRig, a, SEEDED.weapons[e.weapon], guarding, e.grip, { level: 0, side: 0 }, 1);
+    const now = snap(a);
+    for (const k of ARMJ[other]) assert.deepEqual(now[k], was[k], `${entries.map((x) => x[2])}: the ${other} arm keeps its carry`);
+    assert.notDeepEqual(ARMJ[guarding].map((k) => now[k]), ARMJ[guarding].map((k) => was[k]), `the ${guarding} arm is raised`);
+    assert.deepEqual(now.torso, was.torso, "the waist is not the guard's");
+  }
+});

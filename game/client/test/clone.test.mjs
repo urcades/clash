@@ -763,6 +763,103 @@ test("no_guard_leaves_finish_unchanged", () => {
   }
 });
 
+// ---- 3D-1: two items (planning calls 13 and 16) ----
+const DAGGER6 = { contact: "edged", grip_mm: 100, blade_mm: 280, length_mm: 280, hands: 1, half_thickness_mm: 2, contact_area: 25, zones: [{ from_mm: 0, to_mm: 280, contact: "edged", half_thickness_mm: 2, contact_area: 25, pointed: true }] };
+const ARMS6 = { weapons: { ...ROWS, dagger: DAGGER6 }, attacks: { ...ARMS4.attacks, "dagger/light": { base_momentum: 50, windup_ms: 120, active_ms: 110, recover_ms: 180 } } };
+const PAIR = new Map([["2:1", { item: 2, weapon: "broadsword" }], ["2:0", { item: 6, weapon: "dagger" }]]);
+const LONE = Net.decode("holds\n2 1 2 broadsword").holds;
+const LEFT_ARM = ["upper-left-arm", "lower-left-arm", "left-hand"], RIGHT_ARM = ["upper-right-arm", "lower-right-arm", "right-hand"];
+const handAt = (a, s, side) => {
+  // (from its shoulder: a tired body also heaves lower as a whole)
+  const m = Rig.matrices(rig, { pos: s.pos, yaw: s.yaw, pitch: 0, roll: 0, lift: a.lift || 0 }, a), i = rig.parts.findIndex((p) => p.id === `${side}-hand`), j = rig.parts.findIndex((p) => p.id === `upper-${side}-arm`);
+  return [0, 1, 2].map((k) => m[16 * i + 12 + k] - m[16 * j + 12 + k]);
+};
+
+test("the_clones_weapon_hand_is_the_right_else_the_left", () => {
+  const h = (entries) => new Map(entries.map(([k, item, weapon]) => [k, { item, weapon }]));
+  assert.equal(Clone.weapon(PAIR).hand, "right", "the right when it holds a weapon");
+  assert.equal(Clone.weapon(PAIR).weapon, "broadsword");
+  assert.equal(Clone.weapon(h([["2:0", 6, "dagger"]])).hand, "left", "else the left");
+  assert.equal(Clone.weapon(h([["2:1", 3], ["2:0", 6, "dagger"]])).hand, "left", "an item whose weapon is not known holds nothing");
+  assert.equal(Clone.weapon(h([["1:1", 2, "broadsword"]])), null, "another body's");
+  assert.equal(Clone.weapon(h([["1:0", 2, "mace"]]), 1).hand, "left", "any body's by `body`");
+  assert.equal(Clone.weapon(new Map()), null);
+});
+
+test("finish_poses_both_carried_items", () => {
+  const s = standing4(), got = Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), PAIR, null, 1000, SWORD, false, 1, null, 2, ARMS6);
+  const e = standing4(), want = Motion.angles(rig, e, Rig.zero(rig));
+  Attack.carry(rig, want, DAGGER6, "left", 1, true);
+  Attack.carry(rig, want, ROWS.broadsword, "right", 1, true);
+  Motion.floor(rig, e, Rig.clamp(rig, want));
+  assert.deepEqual(allJoints(got), allJoints(want));
+  // without the rows it is today's: the weapon hand's carry only
+  const today = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), PAIR, null, 1000, SWORD, false, 1);
+  assert.notDeepEqual(LEFT_ARM.map((k) => Array.from(got[k])), LEFT_ARM.map((k) => Array.from(today[k])), "the left arm carries the dagger");
+  // a swing of the weapon hand's item: its own arm only, the dagger's carry kept
+  const held = { ...Weapons.swingFor(ARMS6, PAIR, 2, "light", "right"), paired: true };
+  const swing = Overhead.beginSwing(held, "light", "slash", 0, null, { over: false, pitch: 0, feet: 0 }, rig, { left: true, right: true });
+  assert.equal(swing.carry, "side");
+  for (const t of [swing.windup / 2, swing.windup + swing.active / 2, swing.windup + swing.active + swing.recover / 2]) {
+    const sw = Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), PAIR, null, t, held.row, false, 1, swing, 2, ARMS6);
+    for (const k of LEFT_ARM) assert.deepEqual(Array.from(sw[k]), Array.from(got[k]), `${k} keeps the dagger's carry at ${t}`);
+    assert.notDeepEqual(Array.from(sw["upper-right-arm"]), Array.from(got["upper-right-arm"]));
+  }
+  // a guard of the guarding item (here the sword: Guard.hand's) raises only its arm
+  const aim = { level: 0, side: 0 };
+  const up = Clone.finish(rig, { ...standing4(), guard: { aim, weight: 1, hand: "right", row: ROWS.broadsword } }, Motion.angles(rig, standing4(), Rig.zero(rig)), PAIR, null, 1000, SWORD, false, 1, null, 2, ARMS6);
+  for (const k of LEFT_ARM) assert.deepEqual(Array.from(up[k]), Array.from(got[k]), `${k}: the dagger stays carried`);
+  assert.notDeepEqual(Array.from(up["upper-right-arm"]), Array.from(got["upper-right-arm"]));
+  const upLeft = Clone.finish(rig, { ...standing4(), guard: { aim, weight: 1, hand: "left", row: DAGGER6 } }, Motion.angles(rig, standing4(), Rig.zero(rig)), PAIR, null, 1000, SWORD, false, 1, null, 2, ARMS6);
+  for (const k of RIGHT_ARM) assert.deepEqual(Array.from(upLeft[k]), Array.from(got[k]), `${k}: the sword stays carried`);
+});
+
+test("finish_with_one_item_is_unchanged", () => {
+  const flinch = { at: 900, side: 1, push: 0.6 }, aim = { level: 0.5, side: -0.3 };
+  for (const holds of [LONE, new Map([["2:0", { item: 6, weapon: "dagger" }]]), new Map()]) {
+    const row = holds.size ? (holds.has("2:0") ? DAGGER6 : SWORD) : null;
+    for (const extra of [{}, { breath: { sag: 1, gasp: 0.5 } }, { guard: { aim, weight: 1 } }, { guard: { aim, weight: 0.4 }, breath: { sag: 0.7, gasp: 0 } }, { give: { dir: [1, 0, 0], amount: 1, metres: 0.3 } }]) {
+      const run = (arms) => { const s = { ...standing4(), ...extra }; return Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, flinch, 1000, row, false, 1, null, 2, arms); };
+      const today = run(undefined), now = run(ARMS6);
+      assert.deepEqual(allJoints(now), allJoints(today), JSON.stringify(extra));
+      assert.equal(now.lift, today.lift);
+    }
+    if (!holds.size) continue;
+    // with a swing too
+    const { held, s: swing, mid } = swingOf(holds === LONE ? holds : LONE);
+    const sw = (arms) => Clone.finish(rig, standing4(), Motion.angles(rig, standing4(), Rig.zero(rig)), LONE, null, mid, held.row, false, 1, swing, 2, arms);
+    assert.deepEqual(allJoints(sw(ARMS6)), allJoints(sw(undefined)));
+  }
+});
+
+test("a_tired_pair_hangs_lower_on_both_sides", () => {
+  const run = (holds, breath, arms, row = SWORD) => { const s = { ...standing4(), ...(breath ? { breath } : {}) }; return { s, a: Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), holds, null, 1000, row, false, 1, null, 2, arms) }; };
+  const fresh = run(PAIR, null, ARMS6), tired = run(PAIR, { sag: 1, gasp: 0 }, ARMS6);
+  // the same tired body with both items carried and no sag
+  const unsagged = (() => {
+    const s = { ...standing4(), breath: { sag: 1, gasp: 0 } }, a = Motion.angles(rig, s, Rig.zero(rig));
+    Attack.carry(rig, a, DAGGER6, "left", 1, true);
+    Attack.carry(rig, a, ROWS.broadsword, "right", 1, true);
+    return { s, a: Motion.floor(rig, s, Rig.clamp(rig, a)) };
+  })();
+  for (const side of ["left", "right"]) {
+    const u = handAt(unsagged.a, unsagged.s, side)[1], t = handAt(tired.a, tired.s, side)[1];
+    assert.ok(t < u - 0.005, `the ${side} hand hangs lower than its carry (${t.toFixed(3)} / ${u.toFixed(3)})`);
+  }
+  for (const side of ["left", "right"]) {
+    // (the side carry already hangs near the arm's reach: about 2 cm lower at full sag, Hands.lower stops at straight down)
+    const f = handAt(fresh.a, fresh.s, side)[1], t = handAt(tired.a, tired.s, side)[1];
+    assert.ok(t < f - 0.005, `the ${side} hand hangs lower tired (${t.toFixed(3)} / ${f.toFixed(3)})`);
+  }
+  // as a guard rises only the guarding hand's sag lessens
+  const guarded = run(PAIR, { sag: 1, gasp: 0 }, ARMS6);
+  const g = (() => { const s = { ...standing4(), breath: { sag: 1, gasp: 0 }, guard: { aim: { level: 0, side: 0 }, weight: 1, hand: "right", row: ROWS.broadsword } }; return { s, a: Clone.finish(rig, s, Motion.angles(rig, s, Rig.zero(rig)), PAIR, null, 1000, SWORD, false, 1, null, 2, ARMS6) }; })();
+  for (const k of LEFT_ARM) assert.deepEqual(Array.from(g.a[k]), Array.from(guarded.a[k]), `${k}: the carried dagger still hangs tired`);
+  // a lone item's tired pose is today's
+  const lone = run(LONE, { sag: 1, gasp: 0.4 }, ARMS6), today = run(LONE, { sag: 1, gasp: 0.4 }, undefined);
+  assert.deepEqual(allJoints(lone.a), allJoints(today.a));
+});
+
 // ---- 3C: the clone's test dash (T; R4) ----
 const DT = 1 / 60;
 const PASSIVE_STILL = { evade: false, range: 1.8 };

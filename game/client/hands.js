@@ -225,35 +225,71 @@ window.Hands = (() => {
   // crumpled); `swinging`: a swing runs (no blend starts, a running one
   // stops); `angles` the pose made this frame, eased in place; `now` ms.
   // Another item (a swap) or nothing carried is not eased (as before).
-  // Returns `angles`.
+  // Two hands (3D-1): `carried` may be a list, one { item, hand, grip,
+  // paired } per held item (Weapons.items's, `paired` when the body holds
+  // two). While the body carries one item, frame after frame, it is the
+  // above exactly (a one-entry list the same as the entry). Otherwise each
+  // hand keeps its own record (`state.hands`): the arm of a hand whose
+  // item stays and whose { grip, paired } changes (taking or losing a
+  // second item, a grip) eases on its own from the pose last shown over
+  // CARRY_BLEND_MS, the other arm untouched by it; an item new to that
+  // hand, or a hand left empty, is not eased. An item in both hands (grip
+  // 2) is both hands'. Returns `angles`.
   const CARRY_BLEND_MS = 150;
   const ARMS = [...ARM_JOINTS[0], ...ARM_JOINTS[1]];
+  const HANDS = ["left", "right"];
   function carryBlend(state, carried, swinging, angles, now) {
-    const key = carried ? `${carried.hand}|${carried.grip}` : null, item = carried ? carried.item : null;
-    if (swinging || !carried) state.from = null;
-    else if (state.last && state.item === item && state.key !== key) {
+    const list = carried == null ? [] : Array.isArray(carried) ? carried.filter(Boolean) : [carried];
+    const one = list.length === 1 ? list[0] : null;
+    const key = one ? `${one.hand}|${one.grip}` : null, item = one ? one.item : null;
+    const hands = state.hands || (state.hands = { left: {}, right: {} });
+    // (one item before and now: the whole body's record, as it always was)
+    const lone = !!one && state.count === 1;
+    if (swinging || !list.length) state.from = null;
+    else if (lone && state.last && state.item === item && state.key !== key) {
       state.from = copyArms(state.last, state.from || {});
       state.at = now;
+      for (const h of HANDS) hands[h].from = null;
+    }
+    for (let n = 0; n < 2; n++) {
+      const r = hands[HANDS[n]], e = list.find((x) => x.grip === 2) || list.find((x) => x.hand === HANDS[n]) || null;
+      const hItem = e ? e.item : null, hKey = e ? `${e.grip}|${e.paired ? 1 : 0}` : null;
+      if (swinging || !e) r.from = null;
+      else if (!lone && state.last && r.item === hItem && r.key !== hKey) {
+        r.from = copyArms(state.last, r.from || {}, ARM_JOINTS[n]);
+        r.at = now;
+        state.from = null;
+      }
+      r.item = hItem;
+      r.key = hKey;
     }
     state.key = key;
     state.item = item;
+    state.count = list.length;
     if (state.from) {
       const u = (now - state.at) / CARRY_BLEND_MS;
       if (!(u < 1)) state.from = null;
-      else {
-        const w = smoothstep(u);
-        for (const k of ARMS) {
-          const a = angles[k], b = state.from[k];
-          if (!a || !b || a.length !== b.length) continue;
-          for (let i = 0; i < a.length; i++) a[i] = b[i] + (a[i] - b[i]) * w;
-        }
-      }
+      else easeFrom(angles, state.from, smoothstep(u), ARMS);
+    }
+    for (let n = 0; n < 2; n++) {
+      const r = hands[HANDS[n]];
+      if (!r.from) continue;
+      const u = (now - r.at) / CARRY_BLEND_MS;
+      if (!(u < 1)) r.from = null;
+      else easeFrom(angles, r.from, smoothstep(u), ARM_JOINTS[n]);
     }
     state.last = copyArms(angles, state.last || {});
     return angles;
   }
-  function copyArms(angles, into) {
-    for (const k of ARMS) {
+  function easeFrom(angles, from, w, joints) {
+    for (const k of joints) {
+      const a = angles[k], b = from[k];
+      if (!a || !b || a.length !== b.length) continue;
+      for (let i = 0; i < a.length; i++) a[i] = b[i] + (a[i] - b[i]) * w;
+    }
+  }
+  function copyArms(angles, into, joints = ARMS) {
+    for (const k of joints) {
       const a = angles[k];
       if (!a) { delete into[k]; continue; }
       if (!into[k] || into[k].length !== a.length) into[k] = new Float64Array(a.length);

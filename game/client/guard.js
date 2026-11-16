@@ -23,6 +23,8 @@
 //   Guard.refused(guards, message, now?) → the record put down, or null
 //   Guard.struck(g): its body's strike went (the server lowers its guard)
 //   Guard.shove(p, prev, [dx, dz], limit): a place moved and held inside ±limit
+//   Guard.hand(arms, holds, body, knobs) → "left" | "right" | null (the guarding item's hand)
+//   Guard.heldWeight(arms, entry, knobs) → the server's guard::weight of a held item
 window.Guard = (() => {
   // Call 12: ± LEVEL_RAD of pitch is full low/high; in the overhead view the
   // hovered part's middle MID ± SPAN m above the feet; ± SIDE_RAD of the
@@ -322,7 +324,38 @@ window.Guard = (() => {
     return p;
   }
 
+  // The server's guard::weight (thousandths of momentum) of a held item
+  // (`entry`, Weapons.items's { weapon, grip }): its weapon's default-grip
+  // `heavy` row's base momentum × `knobs.momentum_pm` + the held shape's
+  // length (the grip's shape row `<id>-<grip>h` when `arms` has one, else
+  // its own row) × `knobs.length_pm` (`guard.momentum_pm`,
+  // `guard.length_pm` as the tuning frame gives them). Null when a row is
+  // missing.
+  function heldWeight(arms, entry, knobs) {
+    const w = arms && arms.weapons, a = arms && arms.attacks;
+    const heavy = a && a[`${entry.weapon}/heavy`], shape = w && (w[`${entry.weapon}-${entry.grip}h`] || w[entry.weapon]);
+    if (!heavy || !shape || !knobs) return null;
+    const len = Number(shape.length_mm ?? shape.blade_mm) || 0;
+    return Math.max(0, Number(heavy.base_momentum) || 0) * (Number(knobs.momentum_pm) || 0) + Math.max(0, len) * (Number(knobs.length_pm) || 0);
+  }
+  // The hand whose item guards (planning call 3, as the server derives
+  // it): of body `body`'s held items (Weapons.items over `holds`), the one
+  // with the greatest `heldWeight`; the right hand's on a tie; the gloves
+  // (worn on both hands) count as one item: the right. An item in both
+  // hands answers "right". Null when it holds nothing.
+  function hand(arms, holds, body, knobs) {
+    const items = window.Weapons.items(holds, body, arms);
+    let best = null, most = -Infinity;
+    for (const e of items) {
+      const v = heldWeight(arms, e, knobs);
+      const w = v === null ? -1 : v;
+      if (w > most || (w === most && e.hand === "right")) { best = e.hand; most = w; }
+    }
+    return best;
+  }
+
   return {
+    hand, heldWeight,
     LEVEL_RAD, SIDE_RAD, MID, SPAN, RAISE_MS, TAP_MS, GAP_MS, RETRY_MS, WINDOW_MS, OPEN_M, OPEN_EASE_MS, PARRIED_M, PRESS_MS,
     create, reset, aim, wants, key, holding, step, sent, weight, hit, parried, wide, pushStep, opened, openGive, moveInput, testKey, refused, struck, shove,
   };
