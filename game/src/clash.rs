@@ -68,7 +68,10 @@ impl Knobs {
 /// What a struck body's weapon is doing, as the strike line's tail says
 /// (`C` carried, `S <attack> <charge_pm>` swinging; stage 3D-1, `H <hand>
 /// <attack> <charge_pm>`: the item in `hand` swings and anything else the
-/// body holds is carried). Absent means carried.
+/// body holds is carried; stage 3D-2, `V <hand> <attack> <charge_pm> <bx>
+/// <by> <bz> <tx> <ty> <tz>`: the item in `hand` is in the active stage of
+/// `attack`, its solid's base moving at `base_mm_s` and its tip at
+/// `tip_mm_s`, world frame, mm/s). Absent means carried.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WeaponState {
     Carried,
@@ -80,6 +83,13 @@ pub enum WeaponState {
         hand: u8,
         attack: String,
         charge_pm: i32,
+    },
+    Travelling {
+        hand: u8,
+        attack: String,
+        charge_pm: i32,
+        base_mm_s: [i32; 3],
+        tip_mm_s: [i32; 3],
     },
 }
 
@@ -111,7 +121,11 @@ pub enum State<'a> {
 /// thrust, 0 a pure cut or no travel); `across_pm`, how squarely that
 /// travel meets the struck solid (|sin| × 1000 of the angle between it and
 /// the solid's axis: 1000 straight across it, 0 along it; 1000 when the
-/// blade did not move).
+/// blade did not move); stage 3D-2, `blade_pm`, where along the attacker's
+/// own blade the touch is (0 its base, 1000 its tip), and `speed_mm_s`, how
+/// fast that point of the blade travels over the fine step it was met in
+/// (mm/s, the path's samples evenly spaced over `span_ms`; 0 when it did
+/// not move).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Meeting {
     pub instant: usize,
@@ -120,6 +134,8 @@ pub struct Meeting {
     pub dir: [i32; 3],
     pub axis_cos_pm: i32,
     pub across_pm: i32,
+    pub blade_pm: i32,
+    pub speed_mm_s: i32,
 }
 
 /// A clash a strike resolved, as the `clash` frame tells its sender: who
@@ -302,14 +318,21 @@ fn touch(
 /// The first instant the blade swept along `path` (zones `blade_zones`,
 /// (from_mm, to_mm, half_thickness_mm) from its base, as a [`Solid`]'s)
 /// meets `solid`, both inflated by their zones' half thicknesses; `None`
-/// when it never does (or the path has fewer than two samples).
+/// when it never does (or the path has fewer than two samples). The
+/// path's samples are evenly spaced over `span_ms` (at least 1), which
+/// only the meeting's speed reads.
 ///
 /// Between two samples the blade moves linearly, as in the carving, and is
 /// checked often enough that its farther-moving end travels no more than
 /// the two thinnest zones' half thicknesses together (at least 1 mm, at
 /// most `MAX_FINE` checks), so the thinnest blade cannot pass through the
 /// thinnest weapon unseen.
-pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) -> Option<Meeting> {
+pub fn meeting(
+    path: &[Sample],
+    span_ms: i32,
+    blade_zones: &[(i32, i32, i32)],
+    solid: &Solid,
+) -> Option<Meeting> {
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
         return None;
@@ -375,6 +398,10 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
             } else {
                 0
             };
+            // the point's speed: `len` mm over one fine step, a `fine`th of
+            // this interval's share of the span
+            let step_s = f64::from(span_ms.max(1)) / 1000.0 / intervals as f64 / fine as f64;
+            let speed_mm_s = (len / step_s).round().min(f64::from(i32::MAX)) as i32;
             // the first carving instant of this interval at or after f
             let j = (f * coarse as f64 - 1e-9).ceil().max(0.0) as usize;
             let sample_pm = ((k as f64 + f) * 1000.0 / intervals as f64) as i32;
@@ -385,6 +412,8 @@ pub fn meeting(path: &[Sample], blade_zones: &[(i32, i32, i32)], solid: &Solid) 
                 dir,
                 axis_cos_pm,
                 across_pm,
+                blade_pm: (s * 1000.0).round().clamp(0.0, 1000.0) as i32,
+                speed_mm_s,
             });
         }
         before += coarse;
@@ -437,6 +466,109 @@ pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs:
 /// (`light`) base momentum.
 pub fn carried(light: &Attack, knobs: &Knobs) -> i64 {
     i64::from(light.base_momentum.max(0)) * knobs.carried_pm
+}
+
+/// The unit (call 5): a weight in grams times a speed in mm/s, divided by
+/// this, is thousandths of momentum (one whole unit is 0.1 kg·m/s). A
+/// unit, not a tuning value.
+pub const G_MM_S_PER_PM: i64 = 100;
+
+/// The weight behind the point `at_mm` of a weapon (grams; stage 3D-2,
+/// call 6), from its `parts` as (from_mm, to_mm, grams), measured from the
+/// weapon's base as its zones are (negative behind it), held at `palm_mm`
+/// (same measure: `-grip_mm` for most weapons, 0 for the spear rows). In
+/// line (`in_line`: [`in_line`]), the whole weapon and `arm_g` for each
+/// hand on it. Otherwise the weapon's moment about the palm over the
+/// square of the point's distance from the palm (at least 1 mm), at most
+/// the whole weapon: `min(weight, Σ part_g × (d² + len²/12) ÷ r²)`, `d` a
+/// part's middle from the palm, `len` its length. Integers, i128 inside;
+/// negative grams and arms count as 0. Pure; used by nothing yet.
+pub fn behind_g(
+    parts: &[(i32, i32, i64)],
+    palm_mm: i32,
+    at_mm: i32,
+    in_line: bool,
+    hands: u8,
+    arm_g: i64,
+) -> i64 {
+    let weight: i128 = parts.iter().map(|p| i128::from(p.2.max(0))).sum();
+    let whole = if in_line {
+        weight + i128::from(arm_g.max(0)) * i128::from(hands)
+    } else {
+        // Σ g × (d² + len²/12) × 12, with d doubled to stay whole:
+        // d² + len²/12 = (3 × (2d)² + len²) / 12
+        let moment: i128 = parts
+            .iter()
+            .map(|&(from, to, g)| {
+                let d2 = i128::from(from) + i128::from(to) - 2 * i128::from(palm_mm);
+                let len = i128::from(to) - i128::from(from);
+                i128::from(g.max(0)).saturating_mul(3 * d2 * d2 + len * len)
+            })
+            .fold(0, i128::saturating_add);
+        let r = (i128::from(at_mm) - i128::from(palm_mm)).abs().max(1);
+        weight.min(moment / (12 * r * r))
+    };
+    whole.clamp(0, i128::from(i64::MAX)) as i64
+}
+
+/// Whether a weapon's blow at a meeting has all of it behind it (call 6):
+/// it has a soft zone (`soft`: a fist, a glove; a punch has the arm behind
+/// it), or its point travels within `thrust_cos` of its own axis
+/// (`axis_cos_pm`, [`Meeting::axis_cos_pm`]). Any weapon, pointed or not.
+pub fn in_line(soft: bool, axis_cos_pm: i32, thrust_cos: i64) -> bool {
+    soft || i64::from(axis_cos_pm) >= thrust_cos
+}
+
+/// A cut's drive (Stop 1, call 6), thousandths: `1 + (R − 1) × drive_pm`,
+/// `R` the attack row's force (`attack_force`) over the same weapon's
+/// default-grip light row's (`light_force`); 1000 when that row has no
+/// force (missing), never below 0. A blow in line takes 1000 instead and
+/// does not call this. `drive_pm` is `clash.drive_pm` as stored (a plain
+/// argument here: the knob is Task 5's).
+pub fn drive_pm(attack_force: i32, light_force: i32, drive_pm: i64) -> i64 {
+    if light_force <= 0 {
+        return 1000;
+    }
+    let (a, l) = (i128::from(attack_force), i128::from(light_force));
+    (1000 + (a - l) * i128::from(drive_pm) / l).clamp(0, i128::from(i64::MAX)) as i64
+}
+
+/// What a weapon's blow brings before the roll and the force it already
+/// takes (call 6), thousandths of momentum: `behind_g` grams at
+/// `speed_mm_s` (at most `max_speed`, thousandths of mm/s as
+/// `clash.max_speed_mm_s` is stored; negatives count as 0), over
+/// [`G_MM_S_PER_PM`], times `drive_pm` thousandths ([`drive_pm`]; 1000 in
+/// line). One division at the end, in i128: at the largest plausible
+/// figures (42 000 g behind, 100 000 mm/s, a drive of 5681) the product
+/// is about 2.4 × 10¹³, far inside even `i64`; beyond anything plausible
+/// it saturates and is held to `i64::MAX` rather than wrapping.
+pub fn swung(behind_g: i64, speed_mm_s: i64, max_speed: i64, drive_pm: i64) -> i64 {
+    let speed = i128::from(speed_mm_s.max(0)).min(i128::from(max_speed.max(0)) / 1000);
+    let v = i128::from(behind_g.max(0))
+        .saturating_mul(speed)
+        .saturating_mul(i128::from(drive_pm.max(0)))
+        / (i128::from(G_MM_S_PER_PM) * 1000);
+    v.min(i128::from(i64::MAX)) as i64
+}
+
+/// Whether a point moving at `point_mm_s` travels toward a blow whose
+/// travel is `dir` ([`Meeting::dir`]): against it, a negative dot product.
+pub fn toward(point_mm_s: [i64; 3], dir: [i32; 3]) -> bool {
+    let dot: i128 = (0..3)
+        .map(|i| i128::from(point_mm_s[i]) * i128::from(dir[i]))
+        .sum();
+    dot < 0
+}
+
+/// The velocity of the point `along_pm` (0 the base, 1000 the tip;
+/// clamped) of a weapon whose base moves at `base_mm_s` and tip at
+/// `tip_mm_s`: the two mixed linearly, mm/s, truncated toward zero.
+pub fn point_velocity(base_mm_s: [i32; 3], tip_mm_s: [i32; 3], along_pm: i32) -> [i64; 3] {
+    let along = i64::from(along_pm.clamp(0, 1000));
+    [0, 1, 2].map(|i| {
+        let (b, t) = (i64::from(base_mm_s[i]), i64::from(tip_mm_s[i]));
+        b + (t - b) * along / 1000
+    })
 }
 
 /// What a blow of `momentum` (thousandths) brings to a clash at meeting
@@ -614,12 +746,12 @@ mod tests {
     fn a_path_that_misses_the_solid_has_no_meeting() {
         // beyond the tip
         assert_eq!(
-            meeting(&sweep(1000.0, 300.0, -300.0, 9), &BLADE, &sword()),
+            meeting(&sweep(1000.0, 300.0, -300.0, 9), 400, &BLADE, &sword()),
             None
         );
         // behind the base (the handle is not part of the solid)
         assert_eq!(
-            meeting(&sweep(-30.0, 300.0, -300.0, 9), &BLADE, &sword()),
+            meeting(&sweep(-30.0, 300.0, -300.0, 9), 400, &BLADE, &sword()),
             None
         );
         // passing above it
@@ -630,10 +762,10 @@ mod tests {
                 tip: [s.tip[0], 900.0, s.tip[2]],
             })
             .collect();
-        assert_eq!(meeting(&high, &BLADE, &sword()), None);
+        assert_eq!(meeting(&high, 400, &BLADE, &sword()), None);
         // too short a path
         assert_eq!(
-            meeting(&sweep(450.0, 0.0, 0.0, 2)[..1], &BLADE, &sword()),
+            meeting(&sweep(450.0, 0.0, 0.0, 2)[..1], 400, &BLADE, &sword()),
             None
         );
     }
@@ -643,26 +775,26 @@ mod tests {
         // swept across the sword at its middle, from +z to −z: met at the
         // half-way sample, travelling −z
         let path = sweep(450.0, 300.0, -300.0, 9);
-        let m = meeting(&path, &BLADE, &sword()).expect("met");
+        let m = meeting(&path, 400, &BLADE, &sword()).expect("met");
         assert!((480..=500).contains(&m.sample_pm), "{m:?}");
         assert_eq!(m.along_pm, 500);
         assert_eq!(m.dir, [0, 0, -1000]);
         // swept back and forth across it: the first crossing, not the second
         let mut there_and_back = path.clone();
         there_and_back.extend(sweep(450.0, -300.0, 300.0, 9).into_iter().skip(1));
-        let back = meeting(&there_and_back, &BLADE, &sword()).expect("met");
+        let back = meeting(&there_and_back, 400, &BLADE, &sword()).expect("met");
         assert!(back.sample_pm < 300, "{back:?}");
         assert_eq!(back.dir, [0, 0, -1000]);
         // near the tip: the meeting says so
-        let tip = meeting(&sweep(800.0, 300.0, -300.0, 9), &BLADE, &sword()).unwrap();
+        let tip = meeting(&sweep(800.0, 300.0, -300.0, 9), 400, &BLADE, &sword()).unwrap();
         assert_eq!(tip.along_pm, 889);
         // the blade's thickness counts: a sweep ending 3 mm short of the
         // sword's axis still meets it (2 + 2 mm), one ending 5 mm short
         // does not
-        assert!(meeting(&sweep(450.0, 300.0, 3.0, 9), &BLADE, &sword()).is_some());
-        assert!(meeting(&sweep(450.0, 300.0, 5.0, 9), &BLADE, &sword()).is_none());
+        assert!(meeting(&sweep(450.0, 300.0, 3.0, 9), 400, &BLADE, &sword()).is_some());
+        assert!(meeting(&sweep(450.0, 300.0, 5.0, 9), 400, &BLADE, &sword()).is_none());
         // samples far apart still cannot jump a thin blade
-        assert!(meeting(&sweep(450.0, 3000.0, -3000.0, 2), &BLADE, &sword()).is_some());
+        assert!(meeting(&sweep(450.0, 3000.0, -3000.0, 2), 400, &BLADE, &sword()).is_some());
         // the instant is the carving's: the first instant at or after the
         // meeting (9 samples, 75 mm apart: 8 instants per interval; met at
         // the start of interval 4, instant 32)
@@ -685,12 +817,12 @@ mod tests {
                 }
             })
             .collect();
-        let m = meeting(&thrust, &BLADE, &sword()).expect("met");
+        let m = meeting(&thrust, 400, &BLADE, &sword()).expect("met");
         assert_eq!(m.axis_cos_pm, 1000);
         assert_eq!(blow(80_000, true, &m, &KNOBS), 280_000);
         assert_eq!(blow(80_000, false, &m, &KNOBS), 80_000);
         // swept across: a cut
-        let cut = meeting(&sweep(450.0, 300.0, -300.0, 9), &BLADE, &sword()).expect("met");
+        let cut = meeting(&sweep(450.0, 300.0, -300.0, 9), 400, &BLADE, &sword()).expect("met");
         assert_eq!(cut.axis_cos_pm, 0);
         assert_eq!(blow(80_000, true, &cut, &KNOBS), 80_000);
     }
@@ -719,7 +851,7 @@ mod tests {
     #[test]
     fn meeting_reports_how_squarely() {
         // swept across the sword (travel −z, the sword along x)
-        let across = meeting(&sweep(450.0, 300.0, -300.0, 9), &BLADE, &sword()).unwrap();
+        let across = meeting(&sweep(450.0, 300.0, -300.0, 9), 400, &BLADE, &sword()).unwrap();
         assert_eq!(across.across_pm, 1000);
         // a blade standing along y driven along x into the sword's base:
         // travelling along the solid
@@ -732,7 +864,7 @@ mod tests {
                 }
             })
             .collect();
-        let m = meeting(&along, &BLADE, &sword()).unwrap();
+        let m = meeting(&along, 400, &BLADE, &sword()).unwrap();
         assert_eq!(m.dir, [1000, 0, 0]);
         assert_eq!(m.across_pm, 0);
         // at 45°: driven along x and −z together
@@ -745,7 +877,7 @@ mod tests {
                 }
             })
             .collect();
-        let m = meeting(&slant, &BLADE, &sword()).unwrap();
+        let m = meeting(&slant, 400, &BLADE, &sword()).unwrap();
         assert!((705..=709).contains(&m.across_pm), "{m:?}");
         // standing still on the sword
         let still = vec![
@@ -755,7 +887,7 @@ mod tests {
             };
             2
         ];
-        let m = meeting(&still, &BLADE, &sword()).unwrap();
+        let m = meeting(&still, 400, &BLADE, &sword()).unwrap();
         assert_eq!(m.across_pm, 1000);
     }
 
@@ -775,5 +907,398 @@ mod tests {
         // with its leverage and two hands as before
         assert_eq!(brings(swing(true), &light, 2, 1000, &KNOBS), 227_500);
         assert_eq!(brings(State::Carried, &light, 1, 0, &KNOBS), 15_000);
+    }
+
+    // -- stage 3D-2, Task 4: the meeting's speed, the weight behind a point
+
+    /// A tip moving 100 mm over 10 ms across a still bar: the meeting is at
+    /// the blade's tip (`blade_pm` 1000), travelling 10 000 mm/s (within
+    /// 2 %); the same sweep over 20 ms is half as fast.
+    #[test]
+    fn the_meeting_says_how_fast_and_where_on_the_blade() {
+        // the blade stands along +y from a still base at y −900 to its tip
+        // at y 0, the tip sweeping along z from +50 to −50 across the
+        // sword lying along x at y 0
+        let path = vec![
+            Sample {
+                base: [450.0, -900.0, 0.0],
+                tip: [450.0, 0.0, 50.0],
+            },
+            Sample {
+                base: [450.0, -900.0, 0.0],
+                tip: [450.0, 0.0, -50.0],
+            },
+        ];
+        let m = meeting(&path, 10, &BLADE, &sword()).expect("met");
+        assert_eq!(m.blade_pm, 1000, "{m:?}");
+        assert!((9_800..=10_200).contains(&m.speed_mm_s), "{m:?}");
+        let slow = meeting(&path, 20, &BLADE, &sword()).expect("met");
+        assert!((4_900..=5_100).contains(&slow.speed_mm_s), "{slow:?}");
+        // the middle sweep of the earlier tests: 600 mm over 8 intervals of
+        // 400 / 8 ms, 1500 mm/s, met half way along the blade
+        let mid = meeting(&sweep(450.0, 300.0, -300.0, 9), 400, &BLADE, &sword()).unwrap();
+        assert_eq!((mid.blade_pm, mid.speed_mm_s), (500, 1500), "{mid:?}");
+        // a blade met near its base
+        let near: Vec<Sample> = sweep(450.0, 300.0, -300.0, 9)
+            .into_iter()
+            .map(|s| Sample {
+                base: [s.base[0], -100.0, s.base[2]],
+                tip: [s.tip[0], 800.0, s.tip[2]],
+            })
+            .collect();
+        let m = meeting(&near, 400, &BLADE, &sword()).unwrap();
+        assert!((105..=118).contains(&m.blade_pm), "{m:?}");
+    }
+
+    /// A blade that does not move meets with no speed; a span of 0 counts
+    /// as 1 ms and does not divide by zero.
+    #[test]
+    fn a_still_blade_has_no_speed() {
+        let still = vec![
+            Sample {
+                base: [450.0, -450.0, 0.0],
+                tip: [450.0, 450.0, 0.0],
+            };
+            2
+        ];
+        let m = meeting(&still, 400, &BLADE, &sword()).unwrap();
+        assert_eq!((m.speed_mm_s, m.blade_pm), (0, 500), "{m:?}");
+        let m = meeting(&still, 0, &BLADE, &sword()).unwrap();
+        assert_eq!(m.speed_mm_s, 0);
+        let moving = meeting(&sweep(450.0, 300.0, -300.0, 9), 0, &BLADE, &sword()).unwrap();
+        assert_eq!(moving.speed_mm_s, 600_000);
+    }
+
+    /// Every field the meeting had before this stage is what it was at
+    /// 7aeb0c0, for each case of the meeting tests above (literals
+    /// recorded from that code), whatever the span.
+    #[test]
+    fn the_meetings_other_fields_are_unchanged() {
+        let path = sweep(450.0, 300.0, -300.0, 9);
+        let mut there_and_back = path.clone();
+        there_and_back.extend(sweep(450.0, -300.0, 300.0, 9).into_iter().skip(1));
+        let thrust: Vec<Sample> = (0..9)
+            .map(|i| {
+                let y = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [450.0, y - 900.0, 0.0],
+                    tip: [450.0, y, 0.0],
+                }
+            })
+            .collect();
+        let along: Vec<Sample> = (0..9)
+            .map(|i| {
+                let x = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [x, -450.0, 0.0],
+                    tip: [x, 450.0, 0.0],
+                }
+            })
+            .collect();
+        let slant: Vec<Sample> = (0..9)
+            .map(|i| {
+                let t = -300.0 + 600.0 * i as f32 / 8.0;
+                Sample {
+                    base: [450.0 + t, -450.0, -t],
+                    tip: [450.0 + t, 450.0, -t],
+                }
+            })
+            .collect();
+        let still = vec![
+            Sample {
+                base: [450.0, -450.0, 0.0],
+                tip: [450.0, 450.0, 0.0],
+            };
+            2
+        ];
+        // (instant, sample_pm, along_pm, dir, axis_cos_pm, across_pm)
+        type Before = (usize, i32, i32, [i32; 3], i32, i32);
+        let cases: [(&str, Vec<Sample>, Before); 9] = [
+            ("middle", path, (32, 493, 500, [0, 0, -1000], 0, 1000)),
+            (
+                "there and back",
+                there_and_back,
+                (32, 246, 500, [0, 0, -1000], 0, 1000),
+            ),
+            (
+                "tip",
+                sweep(800.0, 300.0, -300.0, 9),
+                (32, 493, 889, [0, 0, -1000], 0, 1000),
+            ),
+            (
+                "3 mm short",
+                sweep(450.0, 300.0, 3.0, 9),
+                (32, 1000, 500, [0, 0, -1000], 0, 1000),
+            ),
+            (
+                "far apart",
+                sweep(450.0, 3000.0, -3000.0, 2),
+                (32, 499, 500, [0, 0, -1000], 0, 1000),
+            ),
+            ("thrust", thrust, (32, 493, 500, [0, 1000, 0], 1000, 1000)),
+            ("along", along, (32, 493, 0, [1000, 0, 0], 0, 0)),
+            ("slant", slant, (44, 495, 497, [707, 0, -707], 0, 707)),
+            ("still", still, (0, 0, 500, [0, 0, 0], 0, 1000)),
+        ];
+        for (name, p, before) in cases {
+            for span in [1, 400, 30_000] {
+                let m = meeting(&p, span, &BLADE, &sword()).expect(name);
+                assert_eq!(
+                    (
+                        m.instant,
+                        m.sample_pm,
+                        m.along_pm,
+                        m.dir,
+                        m.axis_cos_pm,
+                        m.across_pm
+                    ),
+                    before,
+                    "{name} at {span} ms"
+                );
+            }
+        }
+    }
+
+    /// A weapon's parts as `behind_g` takes them: (from, to, grams), the
+    /// grams worked out as the arms seed works them out
+    /// ([`crate::arms::part_g`]) from (from, to, width, thickness,
+    /// density).
+    fn parts_g(parts: &[(i32, i32, i32, i32, i32)]) -> Vec<(i32, i32, i64)> {
+        parts
+            .iter()
+            .map(|&(from_mm, to_mm, width_mm, thickness_mm, density)| {
+                let part = crate::schema::Part {
+                    name: "part".into(),
+                    from_mm,
+                    to_mm,
+                    width_mm,
+                    thickness_mm,
+                    material: "any".into(),
+                };
+                (from_mm, to_mm, crate::arms::part_g(&part, density))
+            })
+            .collect()
+    }
+
+    const STEEL: i32 = 7850;
+    const IRON: i32 = 7700;
+    const WOOD: i32 = 700;
+
+    /// The broadsword of the seed (call 2), held 120 mm behind its base.
+    fn broadsword() -> Vec<(i32, i32, i64)> {
+        parts_g(&[
+            (-150, -120, 28, 28, STEEL),
+            (-120, -10, 30, 24, WOOD),
+            (-10, 0, 160, 10, STEEL),
+            (0, 900, 38, 3, STEEL),
+        ])
+    }
+
+    /// The mace of the seed, held 120 mm behind its base.
+    fn mace() -> Vec<(i32, i32, i64)> {
+        parts_g(&[(-160, 520, 26, 26, WOOD), (520, 700, 29, 29, IRON)])
+    }
+
+    /// The spear of the seed, held at its base.
+    fn spear() -> Vec<(i32, i32, i64)> {
+        parts_g(&[(-800, 1300, 28, 28, WOOD), (1300, 1600, 32, 5, STEEL)])
+    }
+
+    fn weight(parts: &[(i32, i32, i64)]) -> i64 {
+        parts.iter().map(|p| p.2).sum()
+    }
+
+    /// In line, the whole weapon is behind the point wherever it is, and
+    /// the arm for each hand on it.
+    #[test]
+    fn the_whole_weapon_is_behind_a_thrust() {
+        let (sword, spear) = (broadsword(), spear());
+        assert_eq!((weight(&sword), weight(&spear)), (1169, 1528));
+        for at in [0, 225, 675, 900] {
+            assert_eq!(behind_g(&sword, -120, at, true, 1, 0), 1169);
+            assert_eq!(behind_g(&sword, -120, at, true, 1, 6000), 7169);
+            assert_eq!(behind_g(&sword, -120, at, true, 2, 6000), 13_169);
+        }
+        assert_eq!(behind_g(&spear, 0, 1600, true, 2, 6000), 13_528);
+        assert_eq!(behind_g(&spear, 0, 1600, true, 1, 6000), 7528);
+        // a negative arm adds nothing
+        assert_eq!(behind_g(&spear, 0, 1600, true, 2, -5), 1528);
+    }
+
+    /// Out of line, less of a blade is behind a point the nearer it is to
+    /// the tip: the sword has all 1169 g a quarter along its blade, 502 g
+    /// at three quarters and 305 g at its tip (call 6, within 2 g).
+    #[test]
+    fn less_of_a_blade_is_behind_a_point_nearer_its_tip() {
+        let sword = broadsword();
+        let at = |mm| behind_g(&sword, -120, mm, false, 1, 6000);
+        let near = |got: i64, want: i64| (got - want).abs() <= 2;
+        assert!(near(at(225), 1169), "{}", at(225));
+        assert!(near(at(675), 502), "{}", at(675));
+        assert!(near(at(900), 305), "{}", at(900));
+        // falling all the way out
+        let mut last = i64::MAX;
+        for mm in (0..=900).step_by(50) {
+            assert!(at(mm) <= last, "{mm}: {} after {last}", at(mm));
+            last = at(mm);
+        }
+        // the arm is not behind a cut, nor are the hands
+        assert_eq!(at(675), behind_g(&sword, -120, 675, false, 2, 0));
+    }
+
+    /// A mace has its head behind it: all 1486 g up to three quarters of
+    /// its length, 989 g at its end.
+    #[test]
+    fn a_mace_has_its_head_behind_it() {
+        let mace = mace();
+        assert_eq!(weight(&mace), 1486);
+        for mm in [0, 175, 350, 525] {
+            assert_eq!(behind_g(&mace, -120, mm, false, 1, 6000), 1486, "{mm}");
+        }
+        let end = behind_g(&mace, -120, 700, false, 1, 6000);
+        assert!((987..=991).contains(&end), "{end}");
+    }
+
+    /// Out of line, nothing behind a point is more than the weapon, nor
+    /// below 0, wherever the point and the palm are (a point at the palm
+    /// counts 1 mm from it); no parts, nothing behind.
+    #[test]
+    fn nothing_behind_exceeds_the_weapon() {
+        for (parts, palm) in [(broadsword(), -120), (mace(), -120), (spear(), 0)] {
+            let w = weight(&parts);
+            for at in (-1000..=2000).step_by(25) {
+                let b = behind_g(&parts, palm, at, false, 2, 6000);
+                assert!((0..=w).contains(&b), "{at}: {b} of {w}");
+            }
+            assert_eq!(behind_g(&parts, palm, palm, false, 1, 0), w);
+        }
+        assert_eq!(behind_g(&[], 0, 500, false, 1, 6000), 0);
+        // the bare fist: no parts, the arm alone in line
+        assert_eq!(behind_g(&[], 0, 90, true, 1, 6000), 6000);
+        // the most any figures could be: no overflow, held to i64
+        let huge = [
+            (i32::MIN, i32::MAX, i64::MAX),
+            (i32::MIN, i32::MAX, i64::MAX),
+        ];
+        let b = behind_g(&huge, i32::MAX, i32::MIN, false, 255, i64::MAX);
+        assert!((0..=i64::MAX).contains(&b));
+        assert_eq!(behind_g(&huge, 0, 0, true, 255, i64::MAX), i64::MAX);
+    }
+
+    /// A punch (a soft zone) is in line whichever way it travels; anything
+    /// else only within `thrust_cos` of its own axis.
+    #[test]
+    fn a_punch_is_in_line() {
+        assert!(in_line(true, 0, 820));
+        assert!(in_line(true, 1000, 820));
+        assert!(in_line(false, 820, 820));
+        assert!(in_line(false, 1000, 820));
+        assert!(!in_line(false, 819, 820));
+        assert!(!in_line(false, 0, 820));
+    }
+
+    /// Drive: a blow in line takes 1000 (the caller does not ask); a cut
+    /// takes `1 + (R − 1) × drive_pm`, `R` the row's force over the
+    /// light's: the sword's heavy 5.68, its light in two hands 1.33, its
+    /// light 1; half the knob, half the way; 1000 with no light row.
+    #[test]
+    fn drive_is_one_in_line_and_the_rows_ratio_in_a_cut() {
+        // the seeded broadsword rows: light 88, heavy 500, light-2h 117
+        assert_eq!(drive_pm(500, 88, 1000), 5681);
+        assert_eq!(drive_pm(117, 88, 1000), 1329);
+        assert_eq!(drive_pm(88, 88, 1000), 1000);
+        assert_eq!(drive_pm(500, 88, 500), 3340);
+        assert_eq!(drive_pm(500, 0, 1000), 1000);
+        assert_eq!(drive_pm(500, -3, 1000), 1000);
+        // a row weaker than the light drives less, never below 0
+        assert_eq!(drive_pm(44, 88, 1000), 500);
+        assert_eq!(drive_pm(-1000, 88, 1000), 0);
+        // in line it is not asked: the whole sum is at drive 1000
+        let sword = broadsword();
+        let thrust = swung(
+            behind_g(&sword, -120, 900, true, 1, 0),
+            10_000,
+            40_000_000,
+            1000,
+        );
+        assert_eq!(thrust, 116_900);
+    }
+
+    /// At no knob a cut's drive is 1 whatever the rows (option (a)).
+    #[test]
+    fn drive_at_no_knob_is_one() {
+        for (a, l) in [(500, 88), (117, 88), (88, 88), (1047, 187), (1, 1000)] {
+            assert_eq!(drive_pm(a, l, 0), 1000, "{a}/{l}");
+        }
+    }
+
+    /// Grams times mm/s over a hundred is thousandths of momentum, times
+    /// the drive; and the largest plausible figures cannot overflow: a 2 kg
+    /// item with two arms at the knob's most (20 000 g each) at the speed
+    /// cap's most (100 m/s) and the largest drive a seeded pair of rows
+    /// gives (about 5.7), and far beyond, held to `i64`.
+    #[test]
+    fn swung_is_grams_times_speed_over_a_hundred() {
+        assert_eq!(G_MM_S_PER_PM, 100);
+        assert_eq!(swung(1169, 10_000, 40_000_000, 1000), 116_900);
+        assert_eq!(swung(305, 18_400, 40_000_000, 1000), 56_120);
+        assert_eq!(swung(305, 18_400, 40_000_000, 5681), 318_817);
+        assert_eq!(swung(0, 18_400, 40_000_000, 1000), 0);
+        assert_eq!(swung(1169, 0, 40_000_000, 1000), 0);
+        assert_eq!(swung(1169, -5000, 40_000_000, 1000), 0);
+        assert_eq!(swung(-1, 5000, 40_000_000, 1000), 0);
+        // the largest plausible: (2000 + 2 × 20 000) g × 100 000 mm/s ×
+        // 5681 / 100 000, exact
+        let most = swung(42_000, 100_000, 100_000_000, 5681);
+        assert_eq!(most, 42_000 * 100_000 / 100 * 5681 / 1000);
+        assert_eq!(most, 238_602_000);
+        // far beyond anything plausible, held to i64 rather than wrapping
+        assert_eq!(swung(i64::MAX, i64::MAX, i64::MAX, i64::MAX), i64::MAX);
+        assert_eq!(swung(i64::MAX, 1000, i64::MAX, 1000), i64::MAX);
+        let k = i64::MAX / 1000;
+        assert_eq!(swung(k, 100, i64::MAX, 1000), k);
+    }
+
+    /// The speed counted is held to `max_speed` (thousandths of mm/s, as
+    /// the knob is stored).
+    #[test]
+    fn speed_is_held_to_the_most() {
+        assert_eq!(
+            swung(1000, 60_000, 40_000_000, 1000),
+            swung(1000, 40_000, 40_000_000, 1000)
+        );
+        assert_eq!(swung(1000, 60_000, 40_000_000, 1000), 400_000);
+        assert_eq!(swung(1000, 39_000, 40_000_000, 1000), 390_000);
+        assert_eq!(swung(1000, 60_000, 0, 1000), 0);
+        assert_eq!(swung(1000, 60_000, -1, 1000), 0);
+    }
+
+    /// A point travels toward a blow when its velocity runs against the
+    /// attacker's travel (a negative dot product); the point's velocity is
+    /// the base's and the tip's mixed by where it is.
+    #[test]
+    fn toward_is_against_the_attackers_travel() {
+        let dir = [0, 0, -1000];
+        assert!(toward([0, 0, 5000], dir));
+        assert!(!toward([0, 0, -5000], dir));
+        assert!(!toward([5000, 0, 0], dir));
+        assert!(!toward([0, 0, 0], dir));
+        assert!(!toward([0, 0, 5000], [0, 0, 0]));
+        assert!(toward([3000, 0, 1], [-707, 0, 707]));
+        // the largest velocities a line can carry do not overflow
+        let most = i64::from(i32::MAX);
+        assert!(toward([most, most, most], [-1000, -1000, -1000]));
+        // the point's velocity
+        let (base, tip) = ([-3650, -420, 1210], [-9810, -2140, 3320]);
+        assert_eq!(point_velocity(base, tip, 0), [-3650, -420, 1210]);
+        assert_eq!(point_velocity(base, tip, 1000), [-9810, -2140, 3320]);
+        assert_eq!(point_velocity(base, tip, 500), [-6730, -1280, 2265]);
+        assert_eq!(point_velocity(base, tip, 2000), [-9810, -2140, 3320]);
+        assert_eq!(point_velocity(base, tip, -5), [-3650, -420, 1210]);
+        let ends = [i32::MIN, i32::MAX, 0];
+        assert_eq!(
+            point_velocity(ends, [i32::MAX, i32::MIN, 0], 1000),
+            [i64::from(i32::MAX), i64::from(i32::MIN), 0]
+        );
     }
 }

@@ -2758,3 +2758,37 @@ fn a_strike_from_the_left_hand_of_two_is_accepted_over_the_socket() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].1.weapon, "dagger");
 }
+
+/// Stage 3D-2, Task 4: the player's sword sweep through the clone's
+/// forearm, its weapons tail naming the clone's right-hand item travelling
+/// (`V`, call 7), is accepted over the socket and struck; the same line
+/// naming a hand that is not 0 or 1 is refused with the label.
+#[test]
+fn a_strike_naming_a_travelling_weapon_is_accepted_over_the_socket() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let sweep = forearm_line(&db, 0, &clone_target());
+    a.send(&format!(
+        "{sweep} w 1 2 V 2 light 0 -3650 -420 1210 -9810 -2140 3320"
+    ));
+    assert_eq!(a.text(), "error\nstrike: a travelling hand is 0 or 1");
+    a.send(&format!(
+        "{sweep} w 1 2 V 1 light 0 -3650 -420 1210 -9810 -2140 3320 b 1000 1 2 1000 h 1"
+    ));
+    let mut struck = None;
+    frames_until(&mut a, |f| {
+        if let Frame::Text(t) = f
+            && let Some(rest) = t.strip_prefix("struck\n")
+        {
+            struck = Some(rest.to_string());
+        }
+        struck.is_some()
+    });
+    let rows = db
+        .read(|r| r.strikes.iter().collect::<fold3::Result<Vec<_>>>())
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].1.weapon, "broadsword");
+}

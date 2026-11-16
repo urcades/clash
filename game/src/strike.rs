@@ -2348,6 +2348,8 @@ fn defence(
     let tail = req.weapons.iter().find(|(b, _)| *b == defender);
     // (`H`: only the item its hand holds swings; one in two hands is in
     // both, and the gloves are one item on both: `guard::same_item`)
+    // (stage 3D-2, Task 4: a `V` entry, travelling, is read as `H` for
+    // now, so nothing resolves differently; its travel is Task 5's)
     let swung = match tail {
         Some((_, WeaponState::Swinging { attack, charge_pm })) => Some((attack, *charge_pm)),
         Some((
@@ -2356,6 +2358,12 @@ fn defence(
                 hand,
                 attack,
                 charge_pm,
+            }
+            | WeaponState::Travelling {
+                hand,
+                attack,
+                charge_pm,
+                ..
             },
         )) if held.iter().any(|h| {
             (h.grip >= 2 || h.hand == wield::Hand::of(*hand)) && guard::same_item(h, holding)
@@ -2373,7 +2381,9 @@ fn defence(
         tail,
         Some((
             _,
-            WeaponState::Swinging { .. } | WeaponState::SwingingHand { .. }
+            WeaponState::Swinging { .. }
+                | WeaponState::SwingingHand { .. }
+                | WeaponState::Travelling { .. }
         ))
     );
     let guard = match r.guards.get(&defender)? {
@@ -2540,7 +2550,7 @@ fn first_weapon_met(
         let holding = wield::held_by(tx, *body)?;
         let held: Vec<wield::Held<'_>> = holding.iter().map(wield::Holding::held).collect();
         for (h, solid) in holding.iter().zip(wield::solids(pose, &held)) {
-            let Some(m) = clash::meeting(&req.path, &blade, &solid) else {
+            let Some(m) = clash::meeting(&req.path, req.span_ms, &blade, &solid) else {
                 continue;
             };
             let earlier = first
@@ -16550,7 +16560,7 @@ mod apply_tests {
         hands: u8,
     ) -> Clash {
         assert_eq!(solid.hands, hands);
-        let m = clash::meeting(&req.path, &[(0, 900, 2)], solid).expect("on the path");
+        let m = clash::meeting(&req.path, req.span_ms, &[(0, 900, 2)], solid).expect("on the path");
         let (knobs, light) = db
             .read(|r| -> fold3::Result<_> {
                 Ok((clash::Knobs::read(r)?, attack_row_in(r, weapon, "light")))
@@ -18086,7 +18096,7 @@ mod apply_tests {
                 .iter()
                 .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
                 .collect();
-            let meeting = clash::meeting(&req.path, &blade, solid);
+            let meeting = clash::meeting(&req.path, req.span_ms, &blade, solid);
             let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
             let bare = arena();
             arm(&bare, key);
@@ -18254,6 +18264,67 @@ mod apply_tests {
         assert_eq!((s.removed, s.crushed), (0, 0));
         assert!(clash_row(&db, CLONE).is_some());
         assert!(clash_row(&db, PLAYER).is_some());
+    }
+
+    /// Stage 3D-2, Task 4: until Task 5 reads its travel, a `V` entry is
+    /// read as `H` with the same hand, attack and charge. For each
+    /// recorded clash line that names the clone swinging (`S`, the clone's
+    /// item in its right hand), the line naming it `H 1` and naming it `V
+    /// 1` with a travel toward the blow and one away from it reply exactly
+    /// as the recorded line does and leave the same `clashes` rows.
+    #[test]
+    fn a_travelling_entry_resolves_as_a_hand_named_swing_for_now() {
+        for (name, clone_weapon) in [
+            ("spear-charged-into-mace-heavy", "mace"),
+            ("dagger-into-mace-heavy", "mace"),
+            ("sword-light-into-sword-light", "broadsword"),
+        ] {
+            let req = clash_line(name);
+            let [(CLONE, WeaponState::Swinging { attack, charge_pm })] = req.weapons.as_slice()
+            else {
+                panic!("{name}: {:?}", req.weapons)
+            };
+            let (attack, charge_pm) = (attack.clone(), *charge_pm);
+            let replay = |state: WeaponState| {
+                let req = Request {
+                    weapons: vec![(CLONE, state)],
+                    ..req.clone()
+                };
+                let db = clash_arena(&req, clone_weapon, 1);
+                let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{name}: {e}"));
+                (
+                    format!("{s:?}"),
+                    clash_row(&db, PLAYER),
+                    clash_row(&db, CLONE),
+                )
+            };
+            let recorded = replay(req.weapons[0].1.clone());
+            assert!(
+                recorded.0.contains("clash: Some("),
+                "{name}: {}",
+                recorded.0
+            );
+            let hand = replay(WeaponState::SwingingHand {
+                hand: bodies::RIGHT,
+                attack: attack.clone(),
+                charge_pm,
+            });
+            assert_eq!(hand, recorded, "{name}: H");
+            for (base, tip) in [
+                ([-3650, -420, 1210], [-9810, -2140, 3320]),
+                ([3650, 420, -1210], [9810, 2140, -3320]),
+                ([0; 3], [0; 3]),
+            ] {
+                let travel = replay(WeaponState::Travelling {
+                    hand: bodies::RIGHT,
+                    attack: attack.clone(),
+                    charge_pm,
+                    base_mm_s: base,
+                    tip_mm_s: tip,
+                });
+                assert_eq!(travel, recorded, "{name}: V {tip:?}");
+            }
+        }
     }
 
     /// The arena for a recorded clash line (`record-clash-lines.mjs`): the
