@@ -1744,6 +1744,26 @@ mod tests {
         [277, -114],
     ];
 
+    /// The buckler's outline (`arms`, stage 3D-3b), a plate 4 mm thick.
+    const BUCKLER: [[i32; 2]; 16] = [
+        [160, 0],
+        [147, 61],
+        [113, 113],
+        [61, 147],
+        [0, 160],
+        [-61, 147],
+        [-113, 113],
+        [-147, 61],
+        [-160, 0],
+        [-147, -61],
+        [-113, -113],
+        [-61, -147],
+        [0, -160],
+        [61, -147],
+        [113, -113],
+        [147, -61],
+    ];
+
     /// A blade standing along z at (x, y), its tip leading, driven along
     /// −z from the tip at `z0` to `z1` in `n` samples.
     fn stab(x: f32, y: f32, z0: f32, z1: f32, n: usize) -> Vec<Sample> {
@@ -1798,6 +1818,29 @@ mod tests {
         // just within reach of the rim: met by the edge
         let grazing = stab(207.0, 0.0, 40.0, -40.0, 61);
         assert!(meeting(&grazing, 400, &BLADE, &board()).is_some());
+    }
+
+    /// The buckler (stage 3D-3b): its nearest edge on the line y 0 is its
+    /// corner (160, 0); both half thicknesses 2 + 2 mm. A stroke along the
+    /// normal 10 mm outside that reach misses; 10 mm inside the edge, it
+    /// meets the face.
+    #[test]
+    fn a_blade_past_the_bucklers_rim_misses() {
+        let buckler = flat(&BUCKLER, 2);
+        let outside = stab(160.0 + 4.0 + 10.0, 0.0, 40.0, -40.0, 61);
+        assert_eq!(meeting(&outside, 400, &BLADE, &buckler), None);
+        let inside = stab(150.0, 0.0, 40.0, -40.0, 61);
+        let m = meeting(&inside, 400, &BLADE, &buckler).expect("met");
+        // 2 + 2 mm from the plane, within the samples' 1.33 mm and the
+        // sample_pm's truncation
+        let z = tip_at(&m, 40.0, -40.0);
+        assert!((2.6..=4.0).contains(&z), "{z} {m:?}");
+        assert_eq!(m.across_pm, 1000, "{m:?}");
+        // past the top corner (0, 160) alike
+        let above = stab(0.0, 160.0 + 4.0 + 10.0, 40.0, -40.0, 61);
+        assert_eq!(meeting(&above, 400, &BLADE, &buckler), None);
+        let below_top = stab(0.0, 150.0, 40.0, -40.0, 61);
+        assert!(meeting(&below_top, 400, &BLADE, &buckler).is_some());
     }
 
     #[test]
@@ -1955,7 +1998,8 @@ mod tests {
     }
 
     /// A 2 mm blade (half 1 mm) at 40 m/s through the kite's 10 mm plate
-    /// in three samples, none of them touching it, is still met.
+    /// in three samples, none of them touching it, is still met; and
+    /// through the buckler's 4 mm one (half thickness 2, stage 3D-3b).
     #[test]
     fn a_thin_blade_cannot_pass_a_thin_plate_unseen() {
         let kite = flat(
@@ -1980,6 +2024,9 @@ mod tests {
         let thin = [(0, 400, 1)];
         // 2000 mm in 50 ms
         let m = meeting(&path, 50, &thin, &kite).expect("met");
+        assert_eq!(m.across_pm, 1000);
+        assert!((39_000..=41_000).contains(&m.speed_mm_s), "{m:?}");
+        let m = meeting(&path, 50, &thin, &flat(&BUCKLER, 2)).expect("met");
         assert_eq!(m.across_pm, 1000);
         assert!((39_000..=41_000).contains(&m.speed_mm_s), "{m:?}");
     }

@@ -119,7 +119,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 26] = [
+const ATTACKS: [(&str, &str, Attack); 28] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(80, 120, 110, 180)),
@@ -154,6 +154,9 @@ const ATTACKS: [(&str, &str, Attack); 26] = [
     ("round-shield", "heavy", attack(200, 300, 160, 420)),
     ("kite-shield", "light", attack(150, 220, 160, 380)),
     ("kite-shield", "heavy", attack(240, 380, 180, 520)),
+    // the buckler's (stage 3D-3b): starting points
+    ("buckler", "light", attack(90, 130, 120, 240)),
+    ("buckler", "heavy", attack(160, 240, 140, 340)),
 ];
 
 /// The other grip: one hand becomes two and two becomes one.
@@ -226,8 +229,8 @@ fn part(
     }
 }
 
-/// The ten weapons, the bare fist, the one-handed spear's shape and the
-/// two shields among them. The broadsword is one
+/// The eleven weapons, the bare fist, the one-handed spear's shape and the
+/// three shields among them. The broadsword is one
 /// plain edged zone, exactly the single-contact sword of before; the
 /// others' numbers are starting points.
 ///
@@ -236,7 +239,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 10] {
+fn weapons() -> [(&'static str, Weapon); 11] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -249,11 +252,16 @@ fn weapons() -> [(&'static str, Weapon); 10] {
         parry_ms: 0,
     };
     let parts = |w: Weapon, parts: Vec<Part>| Weapon { parts, ..w };
-    let plate = |w: Weapon, outline: &[[i32; 2]], half_thickness_mm, face: &str, parry_ms| Weapon {
+    let plate = |w: Weapon,
+                 outline: &[[i32; 2]],
+                 half_thickness_mm,
+                 hold: [i32; 2],
+                 face: &str,
+                 parry_ms| Weapon {
         plate: Some(Plate {
             outline: outline.to_vec(),
             half_thickness_mm,
-            hold: [-110, 0],
+            hold,
             face: face.to_string(),
         }),
         parry_ms,
@@ -438,8 +446,10 @@ fn weapons() -> [(&'static str, Weapon); 10] {
                     [277, -114],
                 ],
                 7,
+                [-110, 0],
                 "wood",
-                400,
+                // the knob's window (stage 3D-3b: the buckler has the long one)
+                0,
             ),
         ),
         (
@@ -465,8 +475,43 @@ fn weapons() -> [(&'static str, Weapon); 10] {
                     [-220, -250],
                 ],
                 5,
+                [-110, 0],
                 "iron",
                 0,
+            ),
+        ),
+        (
+            // a buckler, 0.32 m across, gripped at its middle: a lime-wood
+            // disc 5 mm thick, a 16-sided figure inside a 160 mm circle
+            // (stage 3D-3b). Its window is its own, 400 ms.
+            "buckler",
+            plate(
+                parts(
+                    weapon(0, 320, 1, 150, vec![zone(0, 320, Blunt, 2, 1900)]),
+                    vec![part("board", 0, 320, 243, 5, "wood")],
+                ),
+                &[
+                    [160, 0],
+                    [147, 61],
+                    [113, 113],
+                    [61, 147],
+                    [0, 160],
+                    [-61, 147],
+                    [-113, 113],
+                    [-147, 61],
+                    [-160, 0],
+                    [-147, -61],
+                    [-113, -113],
+                    [-61, -147],
+                    [0, -160],
+                    [61, -147],
+                    [113, -113],
+                    [147, -61],
+                ],
+                2,
+                [0, 0],
+                "wood",
+                400,
             ),
         ),
         (
@@ -778,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_gives_ten_weapons_with_zones() {
+    fn seed_gives_eleven_weapons_with_zones() {
         let db = memory();
         seed(&db).unwrap();
         db.read(|r| {
@@ -788,6 +833,7 @@ mod tests {
                 ids,
                 [
                     "broadsword",
+                    "buckler",
                     "dagger",
                     "fist",
                     "gloves",
@@ -1148,7 +1194,7 @@ mod tests {
         });
     }
 
-    /// Every row but the gloves, the two shields and the fist: the parts
+    /// Every row but the gloves, the three shields and the fist: the parts
     /// run in order, each from where the last ended, to the end of the
     /// weapon. The gloves' two parts overlap on purpose (the padding is
     /// inside the shell), and so do the shields' (`a_plates_parts_…`).
@@ -1159,7 +1205,11 @@ mod tests {
         db.read(|r| {
             for row in r.weapons.iter() {
                 let (id, w) = row.unwrap();
-                if matches!(id.as_str(), "gloves" | "round-shield" | "kite-shield") || id == BARE {
+                if matches!(
+                    id.as_str(),
+                    "gloves" | "round-shield" | "kite-shield" | "buckler"
+                ) || id == BARE
+                {
                     continue;
                 }
                 assert!(!w.parts.is_empty(), "{id}");
@@ -1277,10 +1327,13 @@ mod tests {
     /// Format 40: the weapon row gained `parts`, the `item_materials`
     /// table came, the seeds changed (stage 3D-2). Format 41: the weapon
     /// row gained `plate` and `parry_ms`, a `clashes` row became a
-    /// `Stopped`, the two shields were seeded (stage 3D-3).
+    /// `Stopped`, the two shields were seeded (stage 3D-3). Format 42: the
+    /// buckler's rows were seeded and the round shield's `parry_ms` went
+    /// from 400 to 0 (stage 3D-3b): a seed value changed, and `seed` writes
+    /// only missing rows.
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 41);
+        assert_eq!(FORMAT_VERSION, 42);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1552,7 +1605,7 @@ mod tests {
         };
         assert_eq!(zones.len(), 2);
         let Json::Obj(a) = attacks else { panic!() };
-        assert_eq!(a.len(), 26);
+        assert_eq!(a.len(), 28);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -1587,7 +1640,27 @@ mod tests {
         [-220, -250],
     ];
 
-    const SHIELDS: [&str; 2] = ["round-shield", "kite-shield"];
+    /// The buckler (stage 3D-3b): a 16-sided figure inside a 160 mm circle.
+    const BUCKLER_OUTLINE: [[i32; 2]; 16] = [
+        [160, 0],
+        [147, 61],
+        [113, 113],
+        [61, 147],
+        [0, 160],
+        [-61, 147],
+        [-113, 113],
+        [-147, 61],
+        [-160, 0],
+        [-147, -61],
+        [-113, -113],
+        [-61, -147],
+        [0, -160],
+        [61, -147],
+        [113, -113],
+        [147, -61],
+    ];
+
+    const SHIELDS: [&str; 3] = ["round-shield", "kite-shield", "buckler"];
 
     /// Twice the outline's area (the shoelace sum), in mm².
     fn twice_area(outline: &[[i32; 2]]) -> i64 {
@@ -1602,16 +1675,19 @@ mod tests {
 
     /// The plan's table, every figure.
     #[test]
-    fn the_two_shields_are_seeded() {
+    fn the_three_shields_are_seeded() {
         let db = memory();
         seed(&db).unwrap();
-        let plate = |outline: &[[i32; 2]], half_thickness_mm, face: &str| {
+        let held = |outline: &[[i32; 2]], half_thickness_mm, hold, face: &str| {
             Some(Plate {
                 outline: outline.to_vec(),
                 half_thickness_mm,
-                hold: [-110, 0],
+                hold,
                 face: face.to_string(),
             })
+        };
+        let plate = |outline: &[[i32; 2]], half_thickness_mm, face: &str| {
+            held(outline, half_thickness_mm, [-110, 0], face)
         };
         assert_eq!(
             seeded_row(&db, "round-shield"),
@@ -1623,7 +1699,8 @@ mod tests {
                 zones: vec![zone(0, 600, Contact::Blunt, 7, 1900)],
                 parts: vec![super::part("board", 0, 600, 459, 15, "wood")],
                 plate: plate(&ROUND_OUTLINE, 7, "wood"),
-                parry_ms: 400,
+                // the round shield's window is the knob's (stage 3D-3b)
+                parry_ms: 0,
             }
         );
         assert_eq!(
@@ -1642,8 +1719,39 @@ mod tests {
                 parry_ms: 0,
             }
         );
+        assert_eq!(
+            seeded_row(&db, "buckler"),
+            Weapon {
+                grip_mm: 0,
+                length_mm: 320,
+                hands: 1,
+                speed_pm: 150,
+                zones: vec![zone(0, 320, Contact::Blunt, 2, 1900)],
+                parts: vec![super::part("board", 0, 320, 243, 5, "wood")],
+                plate: held(&BUCKLER_OUTLINE, 2, [0, 0], "wood"),
+                parry_ms: 400,
+            }
+        );
         // the kite's outline is 442 000 mm², as the plan says
         assert_eq!(twice_area(&KITE_OUTLINE), 2 * 442_000);
+        // the buckler's 77 912 mm², and its board's 243 × 320 = 77 760
+        assert_eq!(twice_area(&BUCKLER_OUTLINE), 2 * 77_912);
+        assert_eq!(243 * 320, 77_760);
+    }
+
+    /// The buckler is gripped at its middle; the round shield and the kite
+    /// 110 mm across from it, as before (stage 3D-3b).
+    #[test]
+    fn the_buckler_is_held_at_its_middle() {
+        let db = memory();
+        seed(&db).unwrap();
+        for (id, hold) in [
+            ("buckler", [0, 0]),
+            ("round-shield", [-110, 0]),
+            ("kite-shield", [-110, 0]),
+        ] {
+            assert_eq!(seeded_row(&db, id).plate().unwrap().hold, hold, "{id}");
+        }
     }
 
     #[test]
@@ -1665,6 +1773,7 @@ mod tests {
             };
             assert_eq!(grams("round-shield"), (vec![2891], 2891));
             assert_eq!(grams("kite-shield"), (vec![3095, 2498], 5593));
+            assert_eq!(grams("buckler"), (vec![272], 272));
         });
     }
 
@@ -1698,6 +1807,7 @@ mod tests {
         for (id, length, low, high) in [
             ("round-shield", 600, -300, 300),
             ("kite-shield", 1100, -700, 400),
+            ("buckler", 320, -160, 160),
         ] {
             let w = seeded_row(&db, id);
             let along: Vec<i32> = w.plate().unwrap().outline.iter().map(|p| p[1]).collect();
@@ -1785,14 +1895,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_round_shield_names_a_parry_window() {
+    fn only_the_buckler_names_a_parry_window() {
         let db = memory();
         seed(&db).unwrap();
         db.read(|r| {
             let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
-            assert_eq!(rows.len(), 10);
+            assert_eq!(rows.len(), 11);
             for (id, w) in rows {
-                let want = if id == "round-shield" { 400 } else { 0 };
+                let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
                 // and only the shields have a plate
                 assert_eq!(w.plate().is_some(), SHIELDS.contains(&id.as_str()), "{id}");
@@ -1821,9 +1931,10 @@ mod tests {
         let json = db.read(arms_json).unwrap();
         let weapons = member(&json, "weapons");
         let point = |[x, y]: [i32; 2]| Json::Arr(vec![Json::Int(x.into()), Json::Int(y.into())]);
-        for (id, outline, half, face, parry) in [
-            ("round-shield", &ROUND_OUTLINE[..], 7, "wood", 400),
-            ("kite-shield", &KITE_OUTLINE[..], 5, "iron", 0),
+        for (id, outline, half, hold, face, parry) in [
+            ("round-shield", &ROUND_OUTLINE[..], 7, [-110, 0], "wood", 0),
+            ("kite-shield", &KITE_OUTLINE[..], 5, [-110, 0], "iron", 0),
+            ("buckler", &BUCKLER_OUTLINE[..], 2, [0, 0], "wood", 400),
         ] {
             let w = member(weapons, id);
             let Json::Obj(fields) = w else { panic!() };
@@ -1847,7 +1958,7 @@ mod tests {
                 "{id}"
             );
             assert_eq!(member(plate, "half_thickness_mm"), &Json::Int(half), "{id}");
-            assert_eq!(member(plate, "hold"), &point([-110, 0]), "{id}");
+            assert_eq!(member(plate, "hold"), &point(hold), "{id}");
             assert_eq!(member(plate, "face"), &Json::Str(face.into()), "{id}");
         }
         // a row with no plate has its parry window and no `plate`
@@ -1857,7 +1968,11 @@ mod tests {
         assert!(fields.iter().all(|(k, _)| k != "plate"));
         let text = json.to_string();
         assert!(
-            text.contains(r#""parry_ms":400,"plate":{"outline":[[300,0],[277,114],"#),
+            text.contains(r#""parry_ms":400,"plate":{"outline":[[160,0],[147,61],"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#""parry_ms":0,"plate":{"outline":[[300,0],[277,114],"#),
             "{text}"
         );
     }
@@ -1873,6 +1988,8 @@ mod tests {
                 ("round-shield", "heavy", super::attack(200, 300, 160, 420)),
                 ("kite-shield", "light", super::attack(150, 220, 160, 380)),
                 ("kite-shield", "heavy", super::attack(240, 380, 180, 520)),
+                ("buckler", "light", super::attack(90, 130, 120, 240)),
+                ("buckler", "heavy", super::attack(160, 240, 140, 340)),
             ] {
                 assert_eq!(attack(w, a), Some(want), "{w}/{a}");
             }
@@ -1882,7 +1999,7 @@ mod tests {
                     assert_eq!(attack(w, a), None, "{w}/{a}");
                 }
             }
-            assert_eq!(r.attacks.len().unwrap(), 26);
+            assert_eq!(r.attacks.len().unwrap(), 28);
         });
     }
 }

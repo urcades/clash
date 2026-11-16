@@ -291,7 +291,7 @@ impl Weapon {
 pub type ItemId = u32;
 
 /// How many places the rack has.
-pub const RACK_PLACES: u8 = 8;
+pub const RACK_PLACES: u8 = 9;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -771,8 +771,10 @@ pub const SCHEMA_VERSION: u64 = 15;
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
-/// so an old store would keep the old values).
-pub const FORMAT_VERSION: u64 = 41;
+/// so an old store would keep the old values). 42: the buckler's rows
+/// were seeded and the round shield's `parry_ms` went from 400 to 0
+/// (stage 3D-3b).
+pub const FORMAT_VERSION: u64 = 42;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

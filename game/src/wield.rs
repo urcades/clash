@@ -667,6 +667,8 @@ mod tests {
             ("round-shield", Hand::Left),
             ("kite-shield", Hand::Right),
             ("kite-shield", Hand::Left),
+            ("buckler", Hand::Right),
+            ("buckler", Hand::Left),
         ] {
             let w = weapon(&db, name);
             let p = w.plate().unwrap();
@@ -746,7 +748,7 @@ mod tests {
     #[test]
     fn the_left_hands_plate_is_the_rights_mirrored() {
         let db = arena();
-        for name in ["round-shield", "kite-shield"] {
+        for name in ["round-shield", "kite-shield", "buckler"] {
             let r = plate_solid(&db, name, Hand::Right);
             let l = plate_solid(&db, name, Hand::Left);
             let mirror = |v: [i32; 3]| [-v[0], v[1], v[2]];
@@ -769,6 +771,7 @@ mod tests {
         for (name, low_at, high_at) in [
             ("round-shield", Some(12), Some(4)),
             ("kite-shield", Some(0), None),
+            ("buckler", Some(12), Some(4)),
         ] {
             let w = weapon(&db, name);
             let s = plate_solid(&db, name, Hand::Right);
@@ -803,6 +806,7 @@ mod tests {
         let db = arena();
         assert_eq!(palm_mm(&weapon(&db, "round-shield")), 300);
         assert_eq!(palm_mm(&weapon(&db, "kite-shield")), 700);
+        assert_eq!(palm_mm(&weapon(&db, "buckler")), 160);
         // (the rows without a plate as before)
         assert_eq!(palm_mm(&weapon(&db, "broadsword")), -120);
         assert_eq!(palm_mm(&weapon(&db, "spear")), 0);
@@ -902,7 +906,7 @@ mod tests {
             .read(|r| crate::pose::place(r, PLAYER, &standing()))
             .unwrap();
         let half_voxel = f64::from(crate::voxels::VOXEL_MM) / 2.0;
-        for name in ["round-shield", "kite-shield"] {
+        for name in ["round-shield", "kite-shield", "buckler"] {
             for hand in [Hand::Left, Hand::Right] {
                 let (hand_ix, fore) = if hand == Hand::Left {
                     (LEFT_HAND, crate::anatomy::LOWER_LEFT_ARM)
@@ -958,7 +962,7 @@ mod tests {
     #[test]
     fn a_plate_is_outside_the_arm_standing() {
         let db = arena();
-        for name in ["round-shield", "kite-shield"] {
+        for name in ["round-shield", "kite-shield", "buckler"] {
             for hand in [Hand::Left, Hand::Right] {
                 let s = plate_solid(&db, name, hand);
                 let (_, mean) = plane_of(&s.plate.as_ref().unwrap().corners);

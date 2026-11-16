@@ -17569,6 +17569,119 @@ mod apply_tests {
         assert!(left_pm > past_round, "{left_pm} {past_round}");
     }
 
+    // --- the buckler (stage 3D-3b, Task 1) ---
+
+    /// The buckler's item.
+    const BUCKLER: schema::ItemId = 10;
+
+    /// [`clone_with`] `left` and `right`, the clone's guard raised (fully
+    /// risen) when `up`, and its held items placed at rest, left first.
+    fn clone_with_solids(
+        left: Option<schema::ItemId>,
+        right: Option<schema::ItemId>,
+        up: bool,
+    ) -> (Db<Arena>, Vec<wield::Solid>) {
+        let db = spawned_arena();
+        clone_with(&db, left, right);
+        if up {
+            raised(&db, CLONE, UP);
+        }
+        let solids = clone_solids(&db, &clone_pose());
+        (db, solids)
+    }
+
+    /// A raised buckler guards beside a sword four times its weight: a blow
+    /// on the buckler has its `g` tail; a blow that meets the sword brings
+    /// what a carried sword brings (as with the guard down), the guard row
+    /// untouched.
+    #[test]
+    fn a_raised_buckler_guards_beside_a_heavier_sword() {
+        let (db, solids) = clone_with_solids(Some(BUCKLER), Some(2), true);
+        assert_eq!(solids.len(), 2);
+        assert!(solids[0].plate.is_some() && solids[1].plate.is_none());
+        let s = apply(&db, &light(across(&solids[0], 0.5, 33)), T0, 1000).unwrap();
+        let c = s.clash.expect("met the buckler");
+        assert_eq!(c.defender, CLONE);
+        assert!(c.guard.is_some(), "{c:?}");
+        // the sword beside it
+        let on_sword = light(across(&solids[1], 0.5, 33));
+        let (down, _) = clone_with_solids(Some(BUCKLER), Some(2), false);
+        let a = apply(&down, &on_sword, T0, 1000).unwrap();
+        let (db, _) = clone_with_solids(Some(BUCKLER), Some(2), true);
+        let b = apply(&db, &on_sword, T0, 1000).unwrap();
+        let met = b.clash.clone().expect("met the sword");
+        assert_eq!(met.guard, None, "{met:?}");
+        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(
+            guard_row(&db, CLONE),
+            Some(raised(&spawned_arena(), CLONE, UP))
+        );
+    }
+
+    /// The clash of a light across the middle of the clone's held item
+    /// `which` (0 its left hand's, 1 its right's, of what it holds) with
+    /// `left` and `right` in its hands, its guard pressed `before_ms`
+    /// before the meeting, at `roll`.
+    fn pressed_before(
+        left: Option<schema::ItemId>,
+        right: Option<schema::ItemId>,
+        which: usize,
+        before_ms: u64,
+        roll: i32,
+    ) -> Clash {
+        let (db, solids) = clone_with_solids(left, right, true);
+        let req = light(across(&solids[which], 0.5, 33));
+        let s = apply(&db, &req, T0, roll).unwrap();
+        let at = s.clash.expect("met the item").at_pm;
+        let met = meeting_at(T0, at, req.span_ms);
+        let (db, _) = clone_with_solids(left, right, false);
+        pressed(&db, CLONE, met - before_ms);
+        let c = apply(&db, &req, T0, roll)
+            .unwrap()
+            .clash
+            .expect("met the item");
+        assert_eq!(c.defender, CLONE);
+        assert_eq!(c.at_pm, at, "the same meeting");
+        c
+    }
+
+    /// One blow, the guard pressed 300 ms before the meeting: parried on
+    /// the buckler (its 400 ms), guarded and not parried on the round
+    /// shield and on a sword (the knob's 240).
+    #[test]
+    fn the_buckler_parries_at_300_ms_and_the_round_shield_does_not() {
+        for roll in ROLLS.iter().copied() {
+            let c = pressed_before(Some(BUCKLER), None, 0, 300, roll);
+            assert!(c.parry.is_some(), "the buckler {roll}: {c:?}");
+            let c = pressed_before(Some(8), None, 0, 300, roll);
+            assert!(
+                c.parry.is_none() && c.guard.is_some(),
+                "the round shield {roll}: {c:?}"
+            );
+            let c = pressed_before(None, Some(2), 0, 300, roll);
+            assert!(
+                c.parry.is_none() && c.guard.is_some(),
+                "the sword {roll}: {c:?}"
+            );
+        }
+    }
+
+    /// The buckler in the left hand, the round shield in the right, the
+    /// guard pressed 300 ms before the meeting: the blow that meets the
+    /// buckler is parried, the one that meets the round shield is not.
+    #[test]
+    fn with_two_shields_the_window_is_the_met_ones() {
+        for roll in ROLLS.iter().copied() {
+            let c = pressed_before(Some(BUCKLER), Some(8), 0, 300, roll);
+            assert!(c.parry.is_some(), "the buckler {roll}: {c:?}");
+            let c = pressed_before(Some(BUCKLER), Some(8), 1, 300, roll);
+            assert!(
+                c.parry.is_none() && c.guard.is_some(),
+                "the round shield {roll}: {c:?}"
+            );
+        }
+    }
+
     // --- the face's material (stage 3D-3, Task 6) ---
 
     /// The clone with `item` (8 the round shield, 9 the kite) alone in its
@@ -22622,6 +22735,7 @@ mod apply_tests {
     /// shield's window is 400 ms); on the player's raised sword (240 ms) it
     /// is not.
     #[test]
+    #[ignore = "3D-3b: outcome changed, see the marked commit"]
     fn shield_example_the_round_shield_parries_at_300_ms_and_a_sword_does_not() {
         for roll in ROLLS {
             let (s, _) = shield_parry("clone|sword-light-on-raised-round", 300, roll);

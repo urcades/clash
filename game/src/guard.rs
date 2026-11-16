@@ -1188,6 +1188,8 @@ mod tests {
             ("round-shield", "mace"),
             ("kite-shield", "broadsword"),
             ("light-shield", "morning-star"),
+            // the buckler guards, though the sword is four times its weight
+            ("buckler", "broadsword"),
         ] {
             for (sh, wh) in [(Left, Right), (Right, Left)] {
                 let pair = [held(&db, shield, sh), held(&db, weapon, wh)];
@@ -1293,6 +1295,7 @@ mod tests {
         let g = |name| held(&db, name, crate::wield::Hand::Left).1;
         assert_eq!(raise_ms(g("round-shield"), &SEEDED), 120_000);
         assert_eq!(raise_ms(g("kite-shield"), &SEEDED), 231_434);
+        assert_eq!(raise_ms(g("buckler"), &SEEDED), 120_000);
     }
 
     /// A raise is refused `recovering` only when every item that would

@@ -830,7 +830,7 @@ mod tests {
             T0,
             "only the player or the clone swaps, not body 3",
         );
-        refused(&db, PLAYER, Take::Rack(8), T0, "there is no rack place 8");
+        refused(&db, PLAYER, Take::Rack(9), T0, "there is no rack place 9");
         refused(
             &db,
             PLAYER,
@@ -1865,10 +1865,14 @@ mod tests {
     /// goes into either named hand (beside the sword, or in its place);
     /// the gloves give it up with the other hand's item; a spear taken
     /// beside it is held one-handed; and it has no two-handed grip, as the
-    /// dagger has none. Both shields alike.
+    /// dagger has none. All three shields alike (the buckler, stage 3D-3b).
     #[test]
     fn a_shield_is_taken_and_given_up_like_any_one_handed_item() {
-        for (place, item, name) in [(6, 8, "round-shield"), (7, 9, "kite-shield")] {
+        for (place, item, name) in [
+            (6, 8, "round-shield"),
+            (7, 9, "kite-shield"),
+            (8, 10, "buckler"),
+        ] {
             // into the left hand, beside the sword
             let db = arena();
             swap_ok(&db, Take::Rack(place), Some(LEFT));

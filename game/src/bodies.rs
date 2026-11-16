@@ -32,8 +32,8 @@ pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 3] = [
 /// Every item at spawn, and after a reset: (id, weapon, home rack place or
 /// −1, where it is). The player's broadsword lives on rack place 0 and the
 /// clone's round shield on place 6, both empty at spawn; the clone's sword
-/// has no home.
-pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 9] = [
+/// has no home. The buckler (stage 3D-3b) lies on place 8.
+pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 10] = [
     (
         1,
         "broadsword",
@@ -67,6 +67,7 @@ pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 9] = [
         },
     ),
     (9, "kite-shield", 7, Place::Rack(7)),
+    (10, "buckler", 8, Place::Rack(8)),
 ];
 
 /// The clone's round shield (item 8) put home on rack place 6 and the
@@ -1211,7 +1212,7 @@ mod tests {
     /// Stage 3D-3: nine items. The clone holds the round shield (item 8)
     /// in its left hand, its place (6) empty; place 7 holds the kite.
     #[test]
-    fn nine_items_after_spawn_and_after_reset() {
+    fn ten_items_after_spawn_and_after_reset() {
         let db = memory();
         ensure_spawned(&db).unwrap();
         let rack = |db: &Db<Arena>| -> Vec<(u8, String)> {
@@ -1232,16 +1233,25 @@ mod tests {
             (4, "dagger"),
             (5, "gloves"),
             (7, "kite-shield"),
+            (8, "buckler"),
         ]
         .map(|(p, w)| (p, w.to_string()))
         .to_vec();
         assert_eq!(items_of(&db), spawn_items());
-        assert_eq!(items_of(&db).len(), 9);
+        assert_eq!(items_of(&db).len(), 10);
         assert_eq!(
             rack(&db),
             want_rack,
-            "places 1-5 and 7 filled, 0 and 6 empty"
+            "places 1-5, 7 and 8 filled, 0 and 6 empty"
         );
+        // place 8 holds item 10, the buckler, at home
+        let buckler = |db: &Db<Arena>| db.read(|r| r.items.get(&10)).unwrap();
+        let at_home = Some(ItemRow {
+            weapon: "buckler".into(),
+            home: 8,
+            at: Place::Rack(8),
+        });
+        assert_eq!(buckler(&db), at_home);
         let shield = |db: &Db<Arena>| {
             (
                 db.read(|r| r.holds.get(&(CLONE, LEFT))).unwrap(),
@@ -1261,7 +1271,7 @@ mod tests {
         );
         assert_eq!(shield(&db), held);
         each_item_in_one_place(&db);
-        // items moved about, a stray one added: reset puts all nine back
+        // items moved about, a stray one added: reset puts all ten back
         db.write(|tx| {
             tx.holds.remove(&(PLAYER, RIGHT))?;
             tx.items.update(&1, |i| i.at = Place::Rack(0))?;
@@ -1272,6 +1282,9 @@ mod tests {
                 }
             })?;
             tx.holds.upsert((PLAYER, LEFT), 3)?;
+            if tx.read().items.contains(&10)? {
+                tx.items.update(&10, |i| i.at = Place::Floor(4000))?;
+            }
             tx.items.upsert(
                 99,
                 ItemRow {
@@ -1295,10 +1308,12 @@ mod tests {
         })
         .unwrap();
         assert_ne!(shield(&db), held);
+        assert_ne!(buckler(&db), at_home);
         reset(&db).unwrap();
         assert_eq!(items_of(&db), spawn_items());
         assert_eq!(rack(&db), want_rack);
         assert_eq!(shield(&db), held);
+        assert_eq!(buckler(&db), at_home);
         each_item_in_one_place(&db);
         // a reset that changes nothing writes nothing to `items`
         let sub = db.read(|r| r.items.subscribe());
