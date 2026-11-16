@@ -176,6 +176,32 @@ test("a_full_body_beside_a_winded_one_is_written_as_1000", () => {
   assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, undefined, { attacker: null, bodies: [[2, 0]] }), `${plain} b 1000 1 2 0`);
 });
 
+// --- the hand (3D-1 Task 5, calls 1 and 2) ---
+
+test("the_strikes_hand_is_its_last_two_words", () => {
+  const targets = [{ body: 2, pose: knownPose() }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  // ` h <0|1>` after everything else
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, undefined, undefined, "left"), `${plain} h 0`);
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, undefined, undefined, 1), `${plain} h 1`);
+  const swinging = [{ body: 2, state: { attack: "heavy", chargePm: 250 } }];
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, swinging, { attacker: 300, bodies: [[2, 450]] }, "right"),
+    `${plain} w 1 2 S heavy 250 b 300 1 2 450 h 1`);
+  // no hand: byte for byte as before
+  for (const hand of [undefined, null]) assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, undefined, undefined, hand), plain);
+  assert.throws(() => Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, undefined, undefined, "middle"), /hand/);
+});
+
+test("a_swinging_hand_is_an_H_entry", () => {
+  const targets = [{ body: 2, pose: knownPose() }, { body: 3, pose: knownPose() }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  const line = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets,
+    [{ body: 2, state: { hand: "left", attack: "light", chargePm: 1200 } }, { body: 3, state: "C" }]);
+  assert.equal(line, `${plain} w 2 2 H 0 light 1000 3 C`);
+  assert.ok(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 3, state: { hand: "right", attack: "heavy-1h", chargePm: 5 } }])
+    .endsWith(" w 1 3 H 1 heavy-1h 5"));
+});
+
 test("request_sends_the_span_in_whole_ms_held_to_1_2000", () => {
   const span = (ms) => one(0, 0, knownPose(), twoSamples, ms).split(" ")[7];
   assert.equal(span(400), "400");

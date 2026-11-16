@@ -111,6 +111,8 @@ window.Rack = (() => {
   function errorKind(message) {
     if (/^rest:/.test(message)) return "hidden";
     if (/^swap:/.test(message)) return /^swap: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    // a refused put-down (3D-1): as a refused swap
+    if (/^put:/.test(message)) return /^put: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     // a refused grip change: the same line over the HUD, for the same time
     if (/^grip:/.test(message)) return /^grip: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     return "shown";
@@ -126,11 +128,28 @@ window.Rack = (() => {
 
   // The line that asks for the swap of `target` (from `nearest`) for body
   // `body`: the player's (`body` undefined or 1) names no body; another's
-  // (the clone, 2) names it first.
-  function line(target, body) {
+  // (the clone, 2) names it first. With `hand` ("left" | "right" | 0 | 1,
+  // stage 3D-1 call 5) the take is into that hand: its last word, 0 the
+  // left and 1 the right; undefined or null, the server's choice.
+  function line(target, body, hand) {
     const what = target.kind === "rack" ? `rack ${target.place}` : `floor ${target.id}`;
-    return body === undefined || body === 1 ? `swap ${what}` : `swap ${body} ${what}`;
+    const head = body === undefined || body === 1 ? `swap ${what}` : `swap ${body} ${what}`;
+    return hand === undefined || hand === null ? head : `${head} ${handWord(hand)}`;
   }
+  // A hand as a line names it: 0 the left, 1 the right.
+  function handWord(hand) {
+    if (hand === "left" || hand === 0) return 0;
+    if (hand === "right" || hand === 1) return 1;
+    throw new Error(`rack: the hand ${hand} is neither left nor right`);
+  }
+  // The line that puts down what the player's hand `hand` ("left" |
+  // "right" | 0 | 1) holds (3D-1 call 6): `home` (back to its own rack
+  // place; the server falls back on the feet) when `near` the rack
+  // (nearRack), else `feet`.
+  const putLine = (hand, near) => `put ${handWord(hand)} ${near ? "home" : "feet"}`;
+  // Whether a body standing at `pos` (world, feet) is within REACH of a
+  // rack place (horizontally), as a rack take is offered from.
+  const nearRack = (pos) => PLACES.some((p) => Math.hypot(p.pos[0] - pos[0], p.pos[2] - pos[2]) <= REACH);
 
   // The swaps sent on this socket and not yet answered, oldest first:
   // [{ owner (the body it is for), item (the item it asks for), at (ms) }].
@@ -175,8 +194,11 @@ window.Rack = (() => {
   // target, no swing or charge, the panel shut, connected: otherwise the
   // hold starts over), `key` (the target's targetKey: another target starts
   // the hold over). True once, on the frame it has been held HOLD_S on one
-  // target; it fires again only after E is let go.
-  function hold(state, down, dt, allowed = true, key = null) {
+  // target; it fires again only after E is let go. `take` (3D-1 call 10:
+  // a hand's button pressed during the hold, "left" | "right" | 0 | 1)
+  // fires it at once, that frame, and ends the hold as a firing does;
+  // undefined or null, the hold alone fires at HOLD_S.
+  function hold(state, down, dt, allowed = true, key = null, take = null) {
     if (!down) {
       state.t = 0;
       state.fired = false;
@@ -193,7 +215,7 @@ window.Rack = (() => {
       state.t = 0;
     }
     state.t += dt > 0 ? Math.min(dt, 0.1) : 0;
-    if (state.t < HOLD_S) return false;
+    if (state.t < HOLD_S && (take === undefined || take === null)) return false;
     state.fired = true;
     state.t = 0;
     return true;
@@ -203,7 +225,8 @@ window.Rack = (() => {
   const clearHold = (state) => { state.t = 0; state.fired = false; state.key = null; };
 
   // The hint for `target` (from `nearest`), or null when there is none.
-  const hint = (target) => (target ? `hold E: take the ${name(target.weapon)}` : null);
+  // It names both ways: E alone, and E with a hand's button (3D-1).
+  const hint = (target) => (target ? `hold E, or E + click for a hand: take the ${name(target.weapon)}` : null);
 
   // What the swap offers `target` (from `nearest`) to a body whose hands
   // grasp as `grasp` ({ left, right }), with `weapons` (the `arms` frame's
@@ -303,7 +326,7 @@ window.Rack = (() => {
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
-    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
+    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, nearRack, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };
 })();

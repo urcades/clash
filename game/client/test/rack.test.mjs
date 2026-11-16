@@ -138,9 +138,9 @@ test("no_swap_during_a_swing_or_with_the_panel_open", () => {
 test("the_hint_names_the_weapon", () => {
   const names = { broadsword: "broadsword", mace: "mace", "morning-star": "morning star", spear: "spear", dagger: "dagger", gloves: "gloves" };
   for (const [weapon, said] of Object.entries(names)) {
-    assert.equal(Rack.hint({ kind: "rack", place: 1, weapon }, null), `hold E: take the ${said}`);
+    assert.equal(Rack.hint({ kind: "rack", place: 1, weapon }, null), `hold E, or E + click for a hand: take the ${said}`);
   }
-  assert.equal(Rack.hint({ kind: "floor", id: 1000, weapon: "broadsword" }, { id: 7, weapon: "gloves", hands: 2 }), "hold E: take the broadsword");
+  assert.equal(Rack.hint({ kind: "floor", id: 1000, weapon: "broadsword" }, { id: 7, weapon: "gloves", hands: 2 }), "hold E, or E + click for a hand: take the broadsword");
   assert.equal(Rack.hint(null, null), null);
 });
 
@@ -395,7 +395,7 @@ test("the_spear_with_one_hand_is_named_but_not_offered", () => {
 
 test("a_mace_with_only_the_left_hand_is_offered", () => {
   const t = { kind: "rack", place: 1, item: 3, weapon: "mace" };
-  assert.deepEqual(Rack.offer(t, { mace: { hands: 1 } }, { left: true, right: false }), { text: "hold E: take the mace", take: true });
+  assert.deepEqual(Rack.offer(t, { mace: { hands: 1 } }, { left: true, right: false }), { text: "hold E, or E + click for a hand: take the mace", take: true });
 });
 
 test("no_hand_no_offer", () => {
@@ -457,4 +457,83 @@ test("only_the_holds_frame_showing_the_clones_item_answers_its_swap", () => {
   Rack.swapSent(q, 1, 6, 2500);
   assert.deepEqual(Rack.swapStale(q, 3100, 3000).map((s) => s.item), [1004]);
   assert.equal(q.length, 1);
+});
+
+// --- E + click: a take names its hand, a put-down (3D-1 Task 5) ---
+
+test("a_take_names_the_hand_asked_for", () => {
+  // the hand is the line's last word, 0 the left and 1 the right
+  assert.equal(Rack.line({ kind: "rack", place: 3 }, undefined, "left"), "swap rack 3 0");
+  assert.equal(Rack.line({ kind: "rack", place: 3 }, 1, "right"), "swap rack 3 1");
+  assert.equal(Rack.line({ kind: "floor", id: 1001 }, 1, 0), "swap floor 1001 0");
+  assert.equal(Rack.line({ kind: "floor", id: 1001 }, 2, 1), "swap 2 floor 1001 1");
+  assert.equal(Rack.line({ kind: "rack", place: 4 }, 2, "left"), "swap 2 rack 4 0");
+  // no hand: as before
+  assert.equal(Rack.line({ kind: "rack", place: 3 }, undefined, undefined), "swap rack 3");
+  assert.equal(Rack.line({ kind: "rack", place: 3 }, 2, null), "swap 2 rack 3");
+});
+
+test("a_click_during_the_hold_fires_at_once", () => {
+  for (const take of ["left", "right", 0, 1]) {
+    const h = Rack.holdState();
+    assert.equal(Rack.hold(h, true, 1 / 60, true, "rack:1"), false);
+    // a click a few frames into the hold: fired that frame, and the hold is over
+    assert.equal(Rack.hold(h, true, 1 / 60, true, "rack:1", take), true, String(take));
+    let again = 0;
+    for (let i = 0; i < 60; i++) if (Rack.hold(h, true, 1 / 60, true, "rack:1")) again++;
+    assert.equal(again, 0, "the hold ended: E must be let go");
+    // a click on the very first frame fires too
+    const g = Rack.holdState();
+    assert.equal(Rack.hold(g, true, 1 / 60, true, "rack:1", take), true);
+  }
+  // not while the take is not allowed (a swing, the panel, no socket)
+  const n = Rack.holdState();
+  assert.equal(Rack.hold(n, true, 1 / 60, false, "rack:1", "left"), false);
+  // nor without E held (a click alone is an attack, never a take)
+  assert.equal(Rack.hold(Rack.holdState(), false, 1 / 60, true, "rack:1", "left"), false);
+  // nor after E alone has fired, until it is let go
+  const f = Rack.holdState();
+  let fired = 0;
+  for (let i = 0; i < 40; i++) if (Rack.hold(f, true, 1 / 60, true, "rack:1")) fired++;
+  assert.equal(fired, 1);
+  assert.equal(Rack.hold(f, true, 1 / 60, true, "rack:1", "right"), false);
+  Rack.hold(f, false, 1 / 60);
+  assert.equal(Rack.hold(f, true, 1 / 60, true, "rack:1", "right"), true);
+});
+
+test("the_hold_alone_fires_at_half_a_second", () => {
+  for (const take of [undefined, null]) {
+    const h = Rack.holdState();
+    let fired = 0, frames = 0;
+    while (!fired && frames < 120) { frames++; if (Rack.hold(h, true, 1 / 60, true, "rack:2", take)) fired++; }
+    assert.equal(fired, 1);
+    assert.ok(Math.abs(frames / 60 - Rack.HOLD_S) <= 1 / 60 + 1e-9, `${frames} frames`);
+    assert.equal(Rack.HOLD_S, 0.5);
+  }
+});
+
+test("a_put_down_says_home_near_the_rack_and_feet_away", () => {
+  assert.equal(Rack.putLine("left", true), "put 0 home");
+  assert.equal(Rack.putLine("right", true), "put 1 home");
+  assert.equal(Rack.putLine(0, false), "put 0 feet");
+  assert.equal(Rack.putLine(1, false), "put 1 feet");
+  // near: within the rack's reach of a place (as a rack take is offered)
+  assert.equal(Rack.nearRack(standAt(2, 1.0).pos), true);
+  assert.equal(Rack.nearRack(standAt(0, Rack.REACH - 0.01).pos), true);
+  assert.equal(Rack.nearRack(standAt(2, Rack.REACH + 0.01).pos), false);
+  assert.equal(Rack.nearRack([0, 0, -4]), false, "the spawn is far from the rack");
+  assert.equal(Rack.putLine("left", Rack.nearRack(standAt(3, 0.8).pos)), "put 0 home");
+  assert.equal(Rack.putLine("left", Rack.nearRack([0, 0, 0])), "put 0 feet");
+  // a refused put-down is shown as a refused swap is
+  assert.equal(Rack.errorKind("put: the left hand holds nothing"), "swap");
+  assert.equal(Rack.errorKind("put: slow down"), "hidden");
+  assert.equal(Rack.errorKind("put: body 1 is still recovering for 200 ms"), "hidden");
+});
+
+test("the_hint_names_both_ways", () => {
+  const h = Rack.hint({ kind: "rack", place: 1, weapon: "morning-star" });
+  assert.ok(/hold E/.test(h) && /E \+ click for a hand/.test(h), h);
+  assert.equal(h, "hold E, or E + click for a hand: take the morning star");
+  assert.equal(Rack.hint({ kind: "floor", id: 1000, weapon: "dagger" }), "hold E, or E + click for a hand: take the dagger");
+  assert.equal(Rack.hint(null), null);
 });

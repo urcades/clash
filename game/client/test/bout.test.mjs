@@ -1759,3 +1759,111 @@ test("the_view_carries_wind", () => {
   assert.equal(w.self.wind, 1000);
   assert.equal(w.self.capacity, 1000);
 });
+
+// --- each hand holds its own item (3D-1 Task 5) ---
+
+// holds of body `body`: [hand ("left" | "right"), item, weapon]
+const holdsBy = (body, entries) => new Map(entries.map(([hand, item, weapon]) => [`${body}:${hand === "right" ? 1 : 0}`, { item, weapon }]));
+const caseNamed = (name) => CASES.find((c) => c.name === name);
+
+test("wielded_places_both_items", () => {
+  const { bones } = armedClone(), f = Bout.fighter(CLONE, PLAYER);
+  const holds = holdsBy(CLONE, [["right", 2, "broadsword"], ["left", 6, "dagger"]]);
+  const held = Bout.wielded(REAL, holds, CLONE);
+  assert.deepEqual(held.map((h) => [h.hand, h.grip, h.row === REAL.weapons[h.hand === "left" ? "dagger" : "broadsword"]]), [["left", 1, true], ["right", 1, true]]);
+  const s = Bout.solids(f, rig, bones, held);
+  assert.equal(s.length, 2);
+  for (const [i, hand, weapon] of [[0, "left", "dagger"], [1, "right", "broadsword"]]) {
+    const b = Attack.blade(rig, bones, REAL.weapons[weapon], hand);
+    assert.ok(Math.hypot(...sub3(s[i].base, b.base)) <= 0.003, `${weapon} base`);
+    assert.ok(Math.hypot(...sub3(s[i].tip, b.tip)) <= 0.003, `${weapon} tip`);
+    assert.equal(s[i].hands, 1);
+  }
+  // two maces: one each, in its own hand
+  const maces = Bout.wielded(REAL, holdsBy(CLONE, [["left", 3, "mace"], ["right", 4, "mace"]]), CLONE);
+  assert.deepEqual(maces.map((h) => h.hand), ["left", "right"]);
+  // a clash on the met solid sounds at the hand that holds it
+  assert.equal(Bout.weaponHand(REAL, holds, CLONE, 0), "left");
+  assert.equal(Bout.weaponHand(REAL, holds, CLONE, 1), "right");
+  // no index (or one past the list): as before, the right's
+  assert.equal(Bout.weaponHand(REAL, holds, CLONE), "right");
+  assert.equal(Bout.weaponHand(REAL, holds, CLONE, 5), "right");
+  assert.equal(Bout.weaponHand(REAL, holdsOf(CLONE, "broadsword", ["left"]), CLONE, 0), "left");
+});
+
+test("one_item_sends_no_hand", () => {
+  // the recorded lines, told what the player holds: one item (or none) sends no hand
+  const clone = cloneScene();
+  for (const c of CASES) for (const u of US) {
+    const key = `${c.name}|${u}`, { f, env, now, weapon } = player(c, u, clone);
+    const holds = c.weapon ? holdsOf(PLAYER, c.weapon, c.hands) : new Map();
+    const out = Bout.strikeLine(f, { ...env, holds }, now, weapon, u, u === 0);
+    assert.equal(out.line, recorded[key], key);
+  }
+  // the gloves are one pair, not two items
+  const c = caseNamed("fist-light"), { f, env, now, weapon } = player(c, 0, clone);
+  const gloves = holdsBy(PLAYER, [["left", 8, "gloves"], ["right", 8, "gloves"]]);
+  assert.equal(Bout.strikeLine(f, { ...env, holds: gloves }, now, weapon, 0, true).line, recorded["fist-light|0"]);
+});
+
+test("two_items_send_the_hand", () => {
+  const clone = cloneScene();
+  for (const u of US) {
+    // the sword in the right, a dagger in the left: the sword's swing says the right
+    const r = player(caseNamed("sword-light"), u, clone);
+    const right = holdsBy(PLAYER, [["right", 7, "broadsword"], ["left", 6, "dagger"]]);
+    assert.equal(Bout.strikeLine(r.f, { ...r.env, holds: right }, r.now, r.weapon, u, u === 0).line, `${recorded[`sword-light|${u}`]} h 1`);
+    // the sword in the left, a dagger in the right: the left
+    const l = player(caseNamed("sword-light-left"), u, clone);
+    const left = holdsBy(PLAYER, [["left", 7, "broadsword"], ["right", 6, "dagger"]]);
+    assert.equal(Bout.strikeLine(l.f, { ...l.env, holds: left }, l.now, l.weapon, u, u === 0).line, `${recorded[`sword-light-left|${u}`]} h 0`);
+    // two of one kind are two items
+    const maces = holdsBy(PLAYER, [["right", 7, "broadsword"], ["left", 3, "broadsword"]]);
+    assert.equal(Bout.strikeLine(r.f, { ...r.env, holds: maces }, r.now, r.weapon, u, u === 0).line, `${recorded[`sword-light|${u}`]} h 1`);
+  }
+});
+
+test("a_bare_punch_beside_a_sword_sends_the_hand", () => {
+  const clone = cloneScene();
+  for (const u of US) {
+    const { f, env, now, weapon } = player(caseNamed("fist-light"), u, clone);
+    const hand = f.swing.hand, other = hand === "left" ? "right" : "left";
+    const beside = holdsBy(PLAYER, [[other, 7, "broadsword"]]);
+    assert.equal(Bout.strikeLine(f, { ...env, holds: beside }, now, weapon, u, u === 0).line, `${recorded[`fist-light|${u}`]} h ${hand === "left" ? 0 : 1}`);
+    // both hands empty: today's punch, no hand
+    assert.equal(Bout.strikeLine(f, { ...env, holds: new Map() }, now, weapon, u, u === 0).line, recorded[`fist-light|${u}`]);
+  }
+});
+
+test("the_hand_follows_the_wind_tail", () => {
+  const clone = cloneScene(), { f, env, now, weapon } = player(caseNamed("sword-light"), 0, clone);
+  const pair = holdsBy(PLAYER, [["right", 7, "broadsword"], ["left", 6, "dagger"]]);
+  const tired = Bout.strikeLine(f, { ...env, holds: pair, winds: (id) => (id === PLAYER ? 300 : null) }, now, weapon, 0, true);
+  assert.equal(tired.line, `${recorded["sword-light|0"]} b 300 1 ${CLONE} 1000 h 1`);
+  assert.ok(/ b \d+ \d+( \d+ \d+)* h [01]$/.test(tired.line));
+});
+
+test("the_struck_bodys_swinging_hand_is_named_only_for_a_pair", () => {
+  const f = Bout.fighter(CLONE, PLAYER);
+  f.swing = { kind: "heavy", hand: "left", t0: 1000, windup: 100, held: false, holdMs: 500, chargeMs: 900, charge: 0.5, active: 200, recover: 300, stoppedAt: null };
+  const pair = holdsBy(CLONE, [["left", 6, "dagger"], ["right", 2, "broadsword"]]);
+  assert.deepEqual(Bout.weaponState(f, 1050, pair), { hand: "left", attack: "heavy", chargePm: 500 });
+  // one item, a weapon in two hands, the gloves, or not told: as before
+  for (const holds of [holdsOf(CLONE, "dagger", ["left"]), holdsOf(CLONE, "spear", ["left", "right"]), holdsBy(CLONE, [["left", 8, "gloves"], ["right", 8, "gloves"]]), new Map(), null, undefined]) {
+    assert.deepEqual(Bout.weaponState(f, 1050, holds), { attack: "heavy", chargePm: 500 });
+  }
+  // carried is carried, pair or not
+  assert.equal(Bout.weaponState(f, 5000, pair), "C");
+  assert.equal(Bout.weaponState(null, 0, pair), "C");
+  // and the line's weapons tail says which hand's item swings
+  const clone = cloneScene(), { f: fp, env, now, weapon } = player({ ...CASES[0], dist: 4 }, 0, clone);
+  const samples = Attack.path(rig, fp.root, fp.angles, weapon, fp.swing, 0, PATH_SAMPLES);
+  const mid = (s) => [0, 1, 2].map((k) => (s.base[k] + s.tip[k]) / 2);
+  const at = [0, 1, 2].map((k) => (mid(samples[5])[k] + mid(samples[6])[k]) / 2);
+  const along = unit3(cross3(sub3(samples[5].tip, samples[5].base), sub3(mid(samples[6]), mid(samples[5]))));
+  const solid = { base: add3(at, along, -0.3), tip: add3(at, along, 0.6), zones: [{ from: 0, to: 1, half: 0.002 }], hands: 1 };
+  const sw = Bout.strikeLine(fp, { ...env, foe: { body: clone.body, solids: [solid], state: { hand: "left", attack: "heavy", chargePm: 250 } } }, now, weapon, 0, true);
+  assert.ok(sw.line.endsWith(` w 1 ${CLONE} H 0 heavy 250`), sw.line.slice(-30));
+  const one = Bout.strikeLine(fp, { ...env, foe: { body: clone.body, solids: [solid], state: { attack: "heavy", chargePm: 250 } } }, now, weapon, 0, true);
+  assert.ok(one.line.endsWith(` w 1 ${CLONE} S heavy 250`), one.line.slice(-30));
+});

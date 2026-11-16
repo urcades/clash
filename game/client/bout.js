@@ -54,7 +54,11 @@ window.Bout = (() => {
   // while it is carried); `winds` (optional, stage 3C) = (body id) → its
   // wind as a strike line says it (Wind.claim: null fresh), asked for the
   // striker and each posed target, the line's wind tail (Cut.request: none
-  // while everyone is fresh). Returns { line, targets, samples, travel (the
+  // while everyone is fresh); `holds` (optional, stage 3D-1: Net's) =
+  // what is held: when the striker holds two different items
+  // (Weapons.pair), or throws a bare punch while its other hand holds
+  // something, the line names the swing's hand (Cut.request's `hand`,
+  // call 1); otherwise, or without `holds`, it names none. Returns { line, targets, samples, travel (the
   // blade's direction at the contact), at (where its blow sounds: the
   // weapon's head at the first sample), charge, blunt, uAt, uEnd (u where
   // the sent path starts and ends), spanMs (the time the line says its
@@ -102,9 +106,26 @@ window.Bout = (() => {
     // (how winded the striker and the posed bodies it strikes are)
     const winds = env.winds ? { attacker: env.winds(f.id), bodies: targets.filter((t) => t.pose).map((t) => [t.body, env.winds(t.body)]) } : undefined;
     // (the grip's attack: `heavy-2h`, `light-1h`, or the plain kind)
+    // (the striking hand, when what is held leaves it in doubt)
+    const hand = strikeHand(f, env.holds);
     const line = Cut.request(f.id, swing.weapon, swing.attack || swing.kind, swing.variant, speedToward(f, near[0].centre),
-      Attack.charge(swing, now), spanMs, samples, targets, weapons, winds);
+      Attack.charge(swing, now), spanMs, samples, targets, weapons, winds, hand);
     return { line, targets, samples, travel, at, charge, blunt, uAt, uEnd, spanMs };
+  }
+
+  // The hand fighter `f`'s swing names on its strike line given `holds`
+  // (Net's; undefined: not told): its swing's hand when `f` holds two
+  // different items, or punches bare (the bare fist's row) with an empty
+  // hand while its other hand holds something; else null (the line names
+  // no hand).
+  function strikeHand(f, holds) {
+    const { Weapons } = window, swing = f && f.swing;
+    if (!holds || !swing) return null;
+    const hand = swing.hand === "left" ? "left" : "right";
+    if (Weapons.pair(holds, f.id)) return hand;
+    const other = hand === "left" ? "right" : "left";
+    if (swing.weapon === Weapons.BARE && !Weapons.heldIn(holds, f.id, hand) && Weapons.heldIn(holds, f.id, other)) return hand;
+    return null;
   }
 
   // --- Held weapons as solids (the server's wield::solids, clash::meeting) ---
@@ -112,23 +133,25 @@ window.Bout = (() => {
   // (the shape row of its grip, Weapons.swingFor's), hand ("left" or
   // "right"; a two-handed hold the right), grip (1 or 2) }]; the gloves
   // once per hand that wears them, in grip 1; [] holding nothing (or rows
-  // `arms` lacks). As the server's wield::held_by reads it.
+  // `arms` lacks). One entry per Weapons.items entry (each held item once,
+  // left first: two items are two solids). As the server's wield::held_by
+  // reads it.
   function wielded(arms, holds, id) {
-    const { Weapons, Attack } = window, held = Weapons.held(holds, id);
-    const h = held && Weapons.swingFor(arms, holds, id, "light");
-    if (!h || h.bare || !h.row) return [];
-    if (Attack.style(h.row) !== "fists") return [{ row: h.row, hand: h.hand, grip: h.grip }];
-    return ["left", "right"].filter((hand) => {
-      const e = holds.get(`${id}:${hand === "right" ? 1 : 0}`);
-      return !!e && e.weapon === held.weapon;
-    }).map((hand) => ({ row: h.row, hand, grip: 1 }));
+    const { Weapons } = window, out = [];
+    for (const e of Weapons.items(holds, id, arms)) {
+      const h = Weapons.swingFor(arms, holds, id, "light", e.hand);
+      if (h && !h.bare && h.row) out.push({ row: h.row, hand: e.hand, grip: e.grip });
+    }
+    return out;
   }
   // The hand that holds body `id`'s weapon in `holds` ("left" or "right";
   // a weapon in two hands, or the gloves, the right; null holding
   // nothing): where a clash on it sounds when the blow has no point of its
-  // own.
-  function weaponHand(arms, holds, id) {
+  // own. With `solid` (the met solid's index in `wielded`'s list, as
+  // weaponTouch answers it), the hand that holds that one.
+  function weaponHand(arms, holds, id, solid) {
     const w = wielded(arms, holds, id);
+    if (Number.isInteger(solid) && w[solid]) return w[solid].hand;
     return w.length ? (w.some((h) => h.hand === "right") ? "right" : w[0].hand) : null;
   }
   // A weapon row's zones as a solid has them: [{ from, to (fractions of
@@ -232,14 +255,18 @@ window.Bout = (() => {
   // (Attack.charge in thousandths) } while its swing is in its windup, its
   // hold or its active stage and not stopped (`stoppedAt`: by flesh, and
   // from 3B-1 Task 4 by a clash, ruling R2); else "C", carried (no swing,
-  // a stopped swing, or one recovering or done).
-  function weaponState(f, now) {
-    const { Attack } = window, swing = f && f.swing;
+  // a stopped swing, or one recovering or done). With `holds` (Net's,
+  // stage 3D-1 call 2) saying `f` holds two different items
+  // (Weapons.pair), a swing's state also names its hand: { hand, attack,
+  // chargePm } (Cut.request writes it as an `H` entry).
+  function weaponState(f, now, holds) {
+    const { Attack, Weapons } = window, swing = f && f.swing;
     if (!swing || (swing.stoppedAt !== null && swing.stoppedAt !== undefined)) return "C";
     const stage = Attack.phase(swing, now).stage;
     if (stage !== "windup" && stage !== "hold" && stage !== "active") return "C";
     const pm = Math.round(Attack.charge(swing, now) * 1000);
-    return { attack: swing.attack || swing.kind, chargePm: Math.min(1000, Math.max(0, pm)) };
+    const state = { attack: swing.attack || swing.kind, chargePm: Math.min(1000, Math.max(0, pm)) };
+    return holds && Weapons.pair(holds, f.id) ? { hand: swing.hand === "left" ? "left" : "right", ...state } : state;
   }
 
   // --- The contact test, frame by frame (main.js's cutFrame) ---

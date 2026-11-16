@@ -648,9 +648,15 @@ window.Cut = (() => {
   // Wind.claim); when any figure is not null the line ends (after any
   // weapons tail) `b <attacker_wind> <m>` and, for each posed target named
   // there (once, in the targets' order), `<body> <wind>`, a null written as
-  // 1000; otherwise nothing is added (no tail: everyone fresh). Throws on
-  // a non-finite number, no targets or more than 8, or a zero quaternion.
-  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons, winds) {
+  // 1000; otherwise nothing is added (no tail: everyone fresh). A state
+  // { hand, attack, chargePm } (stage 3D-1, call 2: a body holding two
+  // items, `hand` "left" | "right" | 0 | 1 the swinging one's) is written
+  // `<body> H <0|1> <attack> <charge_pm>` in place of `S`. `hand`
+  // (optional, 3D-1 call 1: "left" | "right" | 0 | 1) is the striking
+  // hand: the line ends ` h <0|1>`, after any weapons and wind tails;
+  // undefined or null adds nothing. Throws on a non-finite number, no
+  // targets or more than 8, a zero quaternion, or a hand that is none.
+  function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons, winds, hand) {
     const words = ["strike", int(attacker, "attacker"), weaponId, kind, variant,
       Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge"))),
       Math.min(MAX_SPAN_MS, Math.max(1, int(spanMs, "span")))];
@@ -692,6 +698,7 @@ window.Cut = (() => {
       for (const w of tail) {
         words.push(int(w.body, "weapon body"));
         if (w.state === "C") words.push("C");
+        else if (w.state.hand !== undefined && w.state.hand !== null) words.push("H", handWord(w.state.hand), w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
         else words.push("S", w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
       }
     }
@@ -706,7 +713,14 @@ window.Cut = (() => {
       words.push("b", figure(attackerWind, "attacker wind"), breathed.length);
       for (const [body, wind] of breathed) words.push(int(body, "wind body"), figure(wind, "wind"));
     }
+    if (hand !== undefined && hand !== null) words.push("h", handWord(hand));
     return words.join(" ");
+  }
+  // A hand as the strike line writes it: 0 the left, 1 the right.
+  function handWord(hand) {
+    if (hand === "left" || hand === 0) return 0;
+    if (hand === "right" || hand === 1) return 1;
+    throw new Error(`strike: the hand ${hand} is neither left nor right`);
   }
 
   // The bone a voxel at part-local cell y of `part` moves with.

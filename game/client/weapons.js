@@ -222,6 +222,46 @@ window.Weapons = (() => {
 
   // The bare fist: the weapon row an empty hand swings (the `arms` frame's).
   const BARE = "fist";
+  // The gloves' weapon id: worn, once per hand, when no rows are given to
+  // tell a worn item by its soft zone.
+  const GLOVES = "gloves";
+
+  // What body `body` holds in `holds`, item by item, as the server's
+  // wield::held_by reads it: [{ hand ("left" | "right"), item, weapon,
+  // grip (1 or 2) }], each held item once, left first; one item in both
+  // hands is one entry at "right" in grip 2; a worn item (the gloves: a
+  // soft zone in `arms`' row when `arms` is given, else the gloves' id)
+  // once per hand that wears it, in grip 1. A hand holding an item whose
+  // weapon is not known holds nothing. [] when not told or holding nothing.
+  function items(holds, body, arms) {
+    if (!holds) return [];
+    const of = (hand) => {
+      const h = holds.get(`${body}:${hand}`);
+      return h && h.weapon ? h : null;
+    };
+    const worn = (weapon) => {
+      const row = arms && arms.weapons && arms.weapons[weapon];
+      return row ? zones(row).some((z) => z.soft) : weapon === GLOVES;
+    };
+    const left = of(1 - RIGHT), right = of(RIGHT), out = [];
+    if (left && right && left.item === right.item && !worn(left.weapon)) return [{ hand: "right", item: right.item, weapon: right.weapon, grip: 2 }];
+    if (left) out.push({ hand: "left", item: left.item, weapon: left.weapon, grip: 1 });
+    if (right) out.push({ hand: "right", item: right.item, weapon: right.weapon, grip: 1 });
+    return out;
+  }
+  // The entry of `items` that hand `hand` ("left" | "right") of body `body`
+  // holds: an item in both hands answers for either; null when that hand
+  // holds nothing.
+  function heldIn(holds, body, hand, arms) {
+    const list = items(holds, body, arms);
+    return list.find((e) => e.grip === 2) || list.find((e) => e.hand === hand) || null;
+  }
+  // Whether body `body` holds two different items (one in each hand).
+  function pair(holds, body) {
+    if (!holds) return false;
+    const l = holds.get(`${body}:${1 - RIGHT}`), r = holds.get(`${body}:${RIGHT}`);
+    return !!(l && l.weapon && r && r.weapon && l.item !== r.item);
+  }
 
   // The grips (hands: 1, 2) weapon `id` can be held in, by the naming rule:
   // the row's own `hands` is its default grip; the other grip exists exactly
@@ -253,8 +293,16 @@ window.Weapons = (() => {
   // true, one hand, the right); null when `arms` lacks either row. A grip
   // whose attack row `arms` lacks (an older server) answers as the weapon's
   // default grip does.
-  function swingFor(arms, holds, body, kind) {
+  // With `hand` ("left" | "right"), the swing of what that hand holds
+  // (`heldIn`: a weapon in two hands for either, each glove for its own
+  // hand), its `hand` the entry's; that hand holding nothing, the bare
+  // fist in that hand, `oneArm: true` when the other hand holds something
+  // (null when not told what is held). Null too when `able` ({ left,
+  // right }: the hand is on the body and can grasp; all able when not
+  // given) says that hand cannot. Without `hand`, the answer above.
+  function swingFor(arms, holds, body, kind, hand, able) {
     if (!arms) return null;
+    if (hand === "left" || hand === "right") return swingIn(arms, holds, body, kind, hand, able);
     const h = held(holds, body);
     const id = h ? h.weapon : BARE;
     let row = arms.weapons && arms.weapons[id], def = arms.attacks && arms.attacks[`${id}/${kind}`], attack = kind;
@@ -270,6 +318,27 @@ window.Weapons = (() => {
     return h
       ? { weapon: id, row, def, item: h.id, hands: h.hands, hand: h.hand, bare: false, grip: h.hands, attack }
       : { weapon: id, row, def, item: null, hands: 1, hand: "right", bare: true, grip: 1, attack };
+  }
+  // swingFor for one hand (see there).
+  function swingIn(arms, holds, body, kind, hand, able) {
+    if (!holds || (able && !able[hand])) return null;
+    const e = heldIn(holds, body, hand, arms);
+    const id = e ? e.weapon : BARE;
+    let row = arms.weapons && arms.weapons[id], def = arms.attacks && arms.attacks[`${id}/${kind}`], attack = kind;
+    if (!row || !def) return null;
+    if (!e) {
+      const other = heldIn(holds, body, hand === "left" ? "right" : "left", arms);
+      return { weapon: id, row, def, item: null, hands: 1, hand, bare: true, ...(other ? { oneArm: true } : {}), grip: 1, attack };
+    }
+    if (grips(arms, id).length > 1 && e.grip !== (Number(row.hands) >= 2 ? 2 : 1)) {
+      const name = `${kind}-${e.grip}h`, other = arms.attacks[`${id}/${name}`];
+      if (other) {
+        def = other;
+        attack = name;
+        row = arms.weapons[`${id}-${e.grip}h`] || row;
+      }
+    }
+    return { weapon: id, row, def, item: e.item, hands: e.grip, hand: e.hand, bare: false, grip: e.grip, attack };
   }
 
   // The glove model's parts to hide (left is part 0, right part 1) when a
@@ -289,5 +358,5 @@ window.Weapons = (() => {
   // Attack.style, the one place it is decided.
   const style = (weapon) => window.Attack.style(weapon);
 
-  return { model, colours, shape, held, grips, gripLine, nextGrip, swingFor, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();
