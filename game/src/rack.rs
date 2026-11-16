@@ -1053,7 +1053,7 @@ mod tests {
     /// mace (stage 3D-1, call 5; before, the mace went home). Named, the
     /// left hand's mace gives way.
     #[test]
-    fn a_left_held_weapon_gives_way_to_the_right_hand() {
+    fn a_left_held_weapon_stays_while_the_free_right_hand_takes() {
         let db = arena();
         signal(&db, RIGHT_HAND, false);
         sword_home(&db);
@@ -1733,7 +1733,7 @@ mod tests {
     }
 
     #[test]
-    fn a_take_from_the_rack_sends_the_item_given_up_home() {
+    fn an_item_given_up_goes_home_or_to_the_feet_when_it_has_no_home() {
         let db = arena();
         swap_ok(&db, Take::Rack(1), Some(LEFT));
         swap_ok(&db, Take::Rack(4), Some(LEFT));
@@ -1869,7 +1869,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gloved_hand_takes_nothing_else_without_giving_up_the_gloves() {
+    fn taking_another_item_while_gloved_gives_up_the_gloves() {
         for hand in [None, Some(LEFT), Some(RIGHT)] {
             let db = arena();
             swap_ok(&db, Take::Rack(5), None);

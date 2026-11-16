@@ -20917,4 +20917,137 @@ mod apply_tests {
             assert_ne!(swung, struck_with(&gloved(), &req, None), "glove {ix}");
         }
     }
+
+    // -- a hand whose arm fails (Task 8, carried item a) ----------------------
+
+    /// The clone with the dagger (item 6) in its left hand: beside its sword
+    /// in its right (`pair`), or alone.
+    fn clone_with_left_dagger(pair: bool) -> Db<Arena> {
+        let db = arena();
+        if !pair {
+            clone_holding(&db, None);
+        }
+        holding_item_in(&db, CLONE, 6, bodies::LEFT);
+        db
+    }
+
+    /// The clone's holds and where the dagger is, after a strike.
+    fn left_arm_outcome(db: &Db<Arena>) -> (Vec<(u8, schema::ItemId)>, schema::Place, u8) {
+        let holds = holds_rows(db)
+            .into_iter()
+            .filter(|((b, _), _)| *b == CLONE)
+            .map(|((_, h), i)| (h, i))
+            .collect();
+        let at = db.read(|r| r.items.get(&6)).unwrap().unwrap().at;
+        (holds, at, clone_caps(db).1)
+    }
+
+    /// What the left hand keeps when the arm above it fails (each case
+    /// with the dagger alone in the left hand, then beside the sword):
+    /// the upper arm's bone broken across by a full mace heavy (nothing
+    /// freed), the upper arm cut through by a heavy sweep (the hand goes
+    /// with the piece), and the upper arm's nerve gone (taken out directly;
+    /// the next strike, a chest cut, recomputes the signal). In every case
+    /// the left hand cannot grasp and the dagger is on the floor; the
+    /// sword, when held, stays in the right hand.
+    #[test]
+    fn a_hand_whose_arm_fails_lets_go_with_one_item_or_two() {
+        const DOWN: V3 = [0.0, -1.0, 0.0];
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        let upper_mid = (body_pivot(UPPER_LEFT_ARM)[1] + body_pivot(LOWER_LEFT_ARM)[1]) / 2;
+        type Case = (&'static str, fn(&Db<Arena>, i32) -> Request);
+        let cases: [Case; 3] = [
+            ("mace breaks the upper arm", |db, _| {
+                holding(db, "mace");
+                let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+                let spawn = crate::breaks::spawn_rows(UPPER_LEFT_ARM, 0);
+                let (mid, _) = row_centre(&placed, UPPER_LEFT_ARM, None);
+                let row = spawn
+                    .iter()
+                    .filter(|&(_, &n)| n == 2)
+                    .map(|(&y, _)| y)
+                    .min_by_key(|y| (y - mid).abs())
+                    .unwrap();
+                let site = row_centre(&placed, UPPER_LEFT_ARM, Some(row)).1;
+                let w = weapon_row(db, "mace");
+                let head = &w.zones[1];
+                let along = f64::from(head.from_mm + head.to_mm) / 2.0;
+                swing_at(
+                    db,
+                    &spread_pose(),
+                    UPPER_LEFT_ARM,
+                    site,
+                    "mace",
+                    along,
+                    FORE,
+                    DOWN,
+                    "heavy",
+                    1000,
+                )
+            }),
+            ("a sweep cuts the upper arm through", |db, y| {
+                heavy(row_sweep(db, &clone_pose(), UPPER_LEFT_ARM, y).1)
+            }),
+            ("the upper arm's nerve is gone", |db, _| {
+                let nerve: Vec<VoxelKey> = voxels_of(db, CLONE)
+                    .into_iter()
+                    .filter(|(k, v)| k.part == UPPER_LEFT_ARM && v.tissue == Tissue::Nerve)
+                    .map(|(k, _)| k)
+                    .collect();
+                assert!(!nerve.is_empty());
+                db.write(|tx| {
+                    for k in &nerve {
+                        tx.voxels.remove(k)?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                heavy(row_sweep(db, &clone_pose(), TORSO, 1310).1)
+            }),
+        ];
+        for (label, strike) in cases {
+            for pair in [false, true] {
+                let db = clone_with_left_dagger(pair);
+                let req = strike(&db, upper_mid);
+                apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{label}: {e}"));
+                let (holds, at, held) = left_arm_outcome(&db);
+                assert_eq!(held & (1 << GRASP_LEFT), 0, "{label} pair {pair}: {held:b}");
+                assert!(
+                    matches!(at, schema::Place::Floor(_)),
+                    "{label} pair {pair}: the dagger is at {at:?}"
+                );
+                let want: Vec<(u8, schema::ItemId)> =
+                    if pair { vec![(bodies::RIGHT, 2)] } else { Vec::new() };
+                assert_eq!(holds, want, "{label} pair {pair}");
+            }
+        }
+    }
+
+    /// Both arms failing in one strike (both upper arms' nerves gone, then
+    /// a chest cut): both items drop, and the clone holds nothing.
+    #[test]
+    fn both_arms_failing_drop_both_items() {
+        let db = clone_with_left_dagger(true);
+        let nerve: Vec<VoxelKey> = voxels_of(&db, CLONE)
+            .into_iter()
+            .filter(|(k, v)| {
+                (k.part == UPPER_LEFT_ARM || k.part == crate::anatomy::UPPER_RIGHT_ARM)
+                    && v.tissue == Tissue::Nerve
+            })
+            .map(|(k, _)| k)
+            .collect();
+        db.write(|tx| {
+            for k in &nerve {
+                tx.voxels.remove(k)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let s = apply(&db, &heavy(row_sweep(&db, &clone_pose(), TORSO, 1310).1), T0, 1000).unwrap();
+        let (holds, at, held) = left_arm_outcome(&db);
+        assert_eq!(held & 0b11, 0, "{held:b}");
+        assert!(holds.is_empty(), "{holds:?}");
+        assert!(matches!(at, schema::Place::Floor(_)), "{at:?}");
+        assert_eq!(items(&db).len(), 2, "{s:?}");
+    }
 }
