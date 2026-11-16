@@ -22914,9 +22914,13 @@ mod apply_tests {
     /// buckler stops the sword light or the sword heavy (`S` or `B`) its
     /// edge bites, held at least 100 ms, and at every roll it stops one of
     /// the two at least; on the kite's iron the bite is 0; and no recorded
-    /// shield line bites half a second at any roll.
+    /// shield line bites half a second at any roll. The sword light's bites
+    /// are literals recorded from a run at the seeded knobs and the 5 mm
+    /// board (rolls 850, 1000, 1150), so a bite falling toward the 100 ms
+    /// floor fails here.
     #[test]
     fn buckler_example_an_edge_sticks_in_the_bucklers_wood() {
+        const LIGHT_BITES: [(i32, i32); 3] = [(850, 119), (1000, 141), (1150, 162)];
         for roll in ROLLS {
             let mut stopped = 0;
             for blow in ["sword-light", "sword-heavy"] {
@@ -22924,6 +22928,11 @@ mod apply_tests {
                 if kept_of(&c).1 <= 1 {
                     stopped += 1;
                     assert!(c.bite_ms >= 100, "{blow} {roll}: {c:?}");
+                }
+                if blow == "sword-light" {
+                    let (_, bite) = LIGHT_BITES.iter().find(|(r, _)| *r == roll).unwrap();
+                    assert_eq!(c.outcome, clash::Outcome::Stopped, "{blow} {roll}: {c:?}");
+                    assert_eq!(c.bite_ms, *bite, "{blow} {roll}: {c:?}");
                 }
                 let k = met_at(&format!("{blow}-on-kite"), roll);
                 assert_eq!(k.bite_ms, 0, "{blow} {roll}: {k:?}");
