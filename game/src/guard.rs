@@ -26,7 +26,7 @@ use fold3::schema::Db;
 use crate::caps;
 use crate::clash::GuardHit;
 use crate::parry;
-use crate::schema::{Arena, ArenaRead, Attack, BodyId, Guard, Weapon};
+use crate::schema::{Arena, ArenaRead, BodyId, Guard};
 use crate::tuning;
 use crate::wield::Holding;
 
@@ -38,12 +38,9 @@ pub const PER_SECOND: u32 = 20;
 pub struct Knobs {
     /// How long a guard takes to rise fully, thousandths of a ms.
     pub raise_ms: i64,
-    /// What a unit of the weapon's default-grip heavy base momentum adds
-    /// to its weight, thousandths of momentum.
-    pub momentum_pm: i64,
-    /// What a mm of the held shape's length adds to its weight,
-    /// thousandths of momentum.
-    pub length_pm: i64,
+    /// What a gram of the guarding item's weight brings, thousandths of
+    /// momentum (stage 3D-2).
+    pub weight_pm: i64,
     /// The share of its weight a guard meets a blow travelling along it
     /// with, thousandths (one straight across it meets all of it).
     pub glance_pm: i64,
@@ -64,8 +61,7 @@ impl Knobs {
         let get = |key: &str| tuning::value_in(r, key);
         Ok(Knobs {
             raise_ms: get("guard.raise_ms")?,
-            momentum_pm: get("guard.momentum_pm")?,
-            length_pm: get("guard.length_pm")?,
+            weight_pm: get("guard.weight_pm")?,
             glance_pm: get("guard.glance_pm")?,
             hold_pm: get("guard.hold_pm")?,
             drain_per_s: get("guard.drain_per_s")?,
@@ -75,19 +71,18 @@ impl Knobs {
     }
 }
 
-/// A guard's weight, thousandths of momentum: its weapon's default-grip
-/// `heavy` row's base momentum × `momentum_pm` + the held shape's
-/// `length_mm` × `length_pm`.
-pub fn weight(heavy: &Attack, shape: &Weapon, k: &Knobs) -> i64 {
-    i64::from(heavy.base_momentum.max(0)) * k.momentum_pm
-        + i64::from(shape.length_mm.max(0)) * k.length_pm
+/// A guard's weight, thousandths of momentum (stage 3D-2): the guarding
+/// item's real weight (`weight_g` grams, [`crate::arms::weight_in`] of its
+/// held shape) × `weight_pm`.
+pub fn weight(weight_g: i64, k: &Knobs) -> i64 {
+    (i128::from(weight_g.max(0)) * i128::from(k.weight_pm.max(0))).min(i128::from(i64::MAX)) as i64
 }
 
-/// Which of a guarding body's held items guards (stage 3D-1, call 3),
-/// each given with its [`weight`] (its default-grip `heavy` row and its
-/// held shape): the index of the heaviest; on a tie the right hand's. The
-/// gloves are one item on both hands ([`same_item`]). None when nothing
-/// is held.
+/// Which of a guarding body's held items guards (stage 3D-1, call 3;
+/// stage 3D-2, call 9), each given with its weight in grams (its held
+/// shape's, [`crate::arms::weight_in`]): the index of the heaviest; on a
+/// tie the right hand's. The gloves are one item on both hands
+/// ([`same_item`]). None when nothing is held.
 pub fn guarding(held: &[(Holding, i64)]) -> Option<usize> {
     held.iter()
         .enumerate()
@@ -347,8 +342,7 @@ mod tests {
     /// owner's examples, `strike.rs` `owner_example_*`).
     const SEEDED: Knobs = Knobs {
         raise_ms: 120_000,
-        momentum_pm: 1150,
-        length_pm: 550,
+        weight_pm: 1000,
         glance_pm: 500,
         hold_pm: 1200,
         drain_per_s: 100_000,
@@ -360,8 +354,7 @@ mod tests {
     /// figures, before the calibration).
     const K: Knobs = Knobs {
         raise_ms: 120_000,
-        momentum_pm: 1000,
-        length_pm: 550,
+        weight_pm: 1000,
         glance_pm: 500,
         hold_pm: 2000,
         drain_per_s: 150_000,
@@ -396,31 +389,41 @@ mod tests {
         assert_eq!(arena().read(Knobs::read).unwrap(), SEEDED);
     }
 
-    /// Call 4's start figures, as the knobs make them exactly: sword
-    /// 995, dagger 374, mace 1170, morning star 1247.5, spear 970 (its
-    /// two hands come later), a glove 290.5 (the plan rounds them to 998,
-    /// 375, 1172, 1250, 975, 291).
+    /// Stage 3D-2: a guard's weight is its item's grams (worked out from
+    /// its parts) × `weight_pm`: the sword 1169 g, the dagger 307, the
+    /// mace 1486, the morning star 1618, the spear 1528 (in either grip), a
+    /// glove 284.
     #[test]
-    fn weight_comes_from_the_heavy_row_and_the_length() {
+    fn a_guards_weight_is_its_grams() {
         let db = arena();
         db.read(|r| {
-            for (weapon, want) in [
-                ("broadsword", 995_000),
-                ("dagger", 374_000),
-                ("mace", 1_170_000),
-                ("morning-star", 1_247_500),
-                ("spear", 970_000),
-                ("gloves", 290_500),
+            for (shape, grams) in [
+                ("broadsword", 1169),
+                ("dagger", 307),
+                ("mace", 1486),
+                ("morning-star", 1618),
+                ("spear", 1528),
+                ("spear-1h", 1528),
+                ("gloves", 284),
             ] {
-                let heavy = r
-                    .attacks
-                    .get(&(weapon.to_string(), "heavy".to_string()))
-                    .unwrap()
-                    .unwrap();
-                let shape = r.weapons.get(&weapon.to_string()).unwrap().unwrap();
-                assert_eq!(weight(&heavy, &shape, &K), want, "{weapon}");
+                let row = r.weapons.get(&shape.to_string()).unwrap().unwrap();
+                let g = crate::arms::weight_in(r, &row).unwrap();
+                assert_eq!(g, grams, "{shape}");
+                assert_eq!(weight(g, &K), grams * 1000, "{shape}");
+                assert_eq!(
+                    weight(
+                        g,
+                        &Knobs {
+                            weight_pm: 500,
+                            ..K
+                        }
+                    ),
+                    grams * 500
+                );
             }
         });
+        assert_eq!(weight(-3, &K), 0);
+        assert_eq!(weight(1169, &Knobs { weight_pm: -1, ..K }), 0);
     }
 
     /// A guard still rising brings what the weapon brings carried, and
@@ -934,18 +937,17 @@ mod tests {
 
     // --- which item guards (stage 3D-1, Task 3) ---
 
-    /// `weapon` held in `hand` (grip 1, its own shape row) and its guard
-    /// weight at the seeded knobs, as `strike::defence` works it out: its
-    /// default-grip `heavy` row and the held shape.
-    fn held(db: &Db<Arena>, weapon: &str, hand: crate::wield::Hand) -> (Holding, i64) {
+    /// `weapon` held in `hand` (grip 1, the shape row `shape`) and its
+    /// weight in grams, as `strike::defence` works it out (call 9).
+    fn held_as(
+        db: &Db<Arena>,
+        weapon: &str,
+        shape: &str,
+        hand: crate::wield::Hand,
+    ) -> (Holding, i64) {
         db.read(|r| -> fold3::Result<(Holding, i64)> {
-            let k = Knobs::read(r)?;
-            let shape = r.weapons.get(&weapon.to_string())?.unwrap();
-            let heavy = r
-                .attacks
-                .get(&(weapon.to_string(), "heavy".to_string()))?
-                .unwrap();
-            let w = weight(&heavy, &shape, &k);
+            let shape = r.weapons.get(&shape.to_string())?.unwrap();
+            let g = crate::arms::weight_in(r, &shape)?;
             Ok((
                 Holding {
                     hand,
@@ -953,35 +955,78 @@ mod tests {
                     grip: 1,
                     name: weapon.to_string(),
                 },
-                w,
+                g,
             ))
         })
         .unwrap()
     }
 
-    /// Of two items the heavier guard weight guards, whichever hand holds
-    /// it: sword and dagger, the sword; sword and mace, the mace.
+    /// [`held_as`] in its own shape row.
+    fn held(db: &Db<Arena>, weapon: &str, hand: crate::wield::Hand) -> (Holding, i64) {
+        held_as(db, weapon, weapon, hand)
+    }
+
+    /// Stage 3D-2 (call 9): of two items the heavier in grams guards,
+    /// whichever hand holds it: sword (1169) and dagger (307), the sword;
+    /// sword and mace (1486), the mace; mace and morning star (1618), the
+    /// morning star; sword and a spear in one hand (1528), the spear. The
+    /// browser picks from the same literal grams.
     #[test]
-    fn the_heavier_item_guards() {
+    fn the_heavier_item_by_weight_guards() {
         use crate::wield::Hand::{Left, Right};
         let db = arena();
-        for (left, right, want) in [
-            ("dagger", "broadsword", "broadsword"),
-            ("broadsword", "dagger", "broadsword"),
-            ("broadsword", "mace", "mace"),
-            ("mace", "broadsword", "mace"),
-            ("mace", "morning-star", "morning-star"),
-        ] {
-            let pair = [held(&db, left, Left), held(&db, right, Right)];
-            println!("{left} {} | {right} {}: {want}", pair[0].1, pair[1].1);
+        let spear1 = |hand| held_as(&db, "spear", "spear-1h", hand);
+        let cases = [
+            (
+                held(&db, "dagger", Left),
+                held(&db, "broadsword", Right),
+                "broadsword",
+            ),
+            (
+                held(&db, "broadsword", Left),
+                held(&db, "dagger", Right),
+                "broadsword",
+            ),
+            (
+                held(&db, "broadsword", Left),
+                held(&db, "mace", Right),
+                "mace",
+            ),
+            (
+                held(&db, "mace", Left),
+                held(&db, "broadsword", Right),
+                "mace",
+            ),
+            (
+                held(&db, "mace", Left),
+                held(&db, "morning-star", Right),
+                "morning-star",
+            ),
+            (
+                held(&db, "morning-star", Left),
+                held(&db, "mace", Right),
+                "morning-star",
+            ),
+            (held(&db, "broadsword", Left), spear1(Right), "spear"),
+            (spear1(Left), held(&db, "broadsword", Right), "spear"),
+        ];
+        for (l, r, want) in cases {
+            println!("{} {} g | {} {} g: {want}", l.0.name, l.1, r.0.name, r.1);
+            let pair = [l, r];
             let i = guarding(&pair).expect("one guards");
-            assert_eq!(pair[i].0.name, want, "{left} + {right}");
+            assert_eq!(pair[i].0.name, want);
         }
-        // the figures at the seeded knobs
         let w = |name| held(&db, name, Left).1;
         assert_eq!(
-            [w("broadsword"), w("dagger"), w("mace")],
-            [1_070_000, 407_000, 1_287_750]
+            [
+                w("broadsword"),
+                w("dagger"),
+                w("mace"),
+                w("morning-star"),
+                spear1(Left).1,
+                w("gloves")
+            ],
+            [1169, 307, 1486, 1618, 1528, 284]
         );
     }
 
@@ -1028,30 +1073,16 @@ mod tests {
         assert_eq!(guarding(&[]), None);
     }
 
-    /// The figures the browser keeps for the guard choice, at the seeded
-    /// knobs: the spear in one hand (its `heavy` row, the `spear-1h`
-    /// shape), the spear in two hands (its own shape) and a glove.
+    /// The grams the browser keeps for the guard choice: the spear in one
+    /// hand and in two weighs the same, a glove 284 (the pair 568).
     #[test]
     fn the_spear_and_a_glove_weigh_as_the_browser_says() {
+        use crate::wield::Hand::{Left, Right};
         let db = arena();
-        let w = |weapon: &str, shape: &str| {
-            db.read(|r| -> fold3::Result<i64> {
-                let k = Knobs::read(r)?;
-                let heavy = r
-                    .attacks
-                    .get(&(weapon.to_string(), "heavy".to_string()))?
-                    .unwrap();
-                let shape = r.weapons.get(&shape.to_string())?.unwrap();
-                Ok(weight(&heavy, &shape, &k))
-            })
-            .unwrap()
-        };
-        let (one, two, glove) = (
-            w("spear", "spear-1h"),
-            w("spear", "spear"),
-            w("gloves", "gloves"),
-        );
-        println!("spear in one hand {one}, spear in two hands {two}, a glove {glove}");
-        assert_eq!((one, two, glove), (763_500, 983_500, 325_000));
+        let one = held_as(&db, "spear", "spear-1h", Left).1;
+        let two = held(&db, "spear", Left).1;
+        let gloves = held(&db, "gloves", Left).1 + held(&db, "gloves", Right).1;
+        println!("spear in one hand {one}, in two {two}, the gloves {gloves}");
+        assert_eq!((one, two, gloves), (1528, 1528, 568));
     }
 }

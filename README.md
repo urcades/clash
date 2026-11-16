@@ -166,15 +166,15 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
   - Server-side limits: `blood.max_wounds`, wounds kept per body, 16; `blood.max_cells`, painted floor and wall cells kept, 60000 (at most 120000).
 - `clone.*`, read by the browser: `clone.evade` turns the passive clone's turning and backing away on (1000) or off (0), and with it off the passive clone stands still; `clone.evade_range_mm` is how near you must come for it to back away, 1800 mm. The fighting clone (`P`) ignores both and reads: `clone.walk_mm_s`, its walking pace standing, 1600 mm/s (down, its posture's slow pace); `clone.light`, `clone.heavy`, `clone.charged`, the shares of light clicks, heavy clicks and charged attacks (600, 250, 150 per mille; a charged attack is light or heavy evenly and holds for 40 % to 100 % of `strike.charge_ms`); `clone.pause_min_ms` and `clone.pause_max_ms`, the pause after each swing's recovery, drawn between 600 and 1200 ms.
 - `clash.*` (stage 3B-1, design section 24), shown in real units:
-  - `clash.carried_pm`: what a carried weapon brings, as a share of its light attack's base momentum, 0.15 (0 to 1).
+  - `clash.carried_pm` (stage 3D-2): what a gram of a carried weapon brings, 0.011 units of momentum (0 to 1; a unit is 0.1 kg·m/s). A swinging weapon that is drawn back, held or travelling away from the blow brings the same.
   - `clash.two_hands_pm`: what two hands on the struck weapon multiply that by, 1.3 (1 to 3).
   - `clash.tip_pm`: the share a struck weapon brings at its tip, falling in a straight line from all of it at the start of its blade, 0.5 (0 to 1).
   - `clash.even_pm`: how near even both stop, within 0.25 of the larger (0 to 1).
-  - `clash.thrust_pm`: what a dagger's or spear's thrust brings against a weapon, swinging or struck, 3.5 times its blow (1 to 10).
+  - Stage 3D-2: a blow brings the weight of its weapon behind the meeting point (worked out from the weapon's parts) times that point's speed in the sent path, plus the attacker's own speed; a struck weapon travelling toward the blow brings the same from its own travel. In line (a thrust, or any punch) the whole weapon and the arm are behind it: `clash.arm_g`, the arm behind it per arm driving it, 6000 g (0 to 20000). `clash.drive_pm`: how much of an attack's force over its weapon's light counts in a cut, 1 (0 to 1; a thrust never takes it). `clash.max_speed_mm_s`: the most speed either weapon is credited with, 40 m/s (0 to 100).
   - Read by the browser: `clash.give_ms`, how long a knocked weapon's arm gives, 250 ms (0 to 2000); `clash.give_mm`, how far its tip is pushed at most, 300 mm (0 to 1000).
 - `guard.*` (stage 3B-2, design section 25), real units:
   - `guard.raise_ms`: how long a guard takes to rise, 120 ms (0 to 2000; the browser reads it too).
-  - `guard.momentum_pm`, `guard.length_pm`: a guard's weight is its weapon's default-grip heavy base momentum × 1.15 plus its length in mm × 0.55 (0 to 10 each).
+  - `guard.weight_pm` (stage 3D-2): what each gram of the guarding item's real weight (worked out from its parts) brings, 1 unit of momentum (0 to 10). Of two items held, the heavier in grams guards (the right hand's on a tie).
   - `guard.glance_pm`: the share of its weight a blow travelling along the guarding weapon meets, 0.5 (0 to 1); one straight across meets all of it.
   - `guard.hold_pm`: the load a guard holds before it is knocked open, 1.2 times its weight with hands (0.1 to 20).
   - `guard.drain_per_s`: how fast the load drains, 100 a second (0 to 10000).

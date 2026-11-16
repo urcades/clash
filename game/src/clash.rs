@@ -8,23 +8,23 @@
 //! attacker's own zones. [`meeting`] finds the first instant the two touch;
 //! [`brings`] says what the struck weapon puts against the blow there
 //! (carried, swinging, or held in a guard: [`crate::guard`]);
-//! [`blow`] what the blow brings (a pointed weapon's thrust brings more);
+//! [`blow`] what the blow brings (stage 3D-2: the weight behind the
+//! meeting point times that point's speed, [`swung_by`]);
 //! [`resolve`] compares the two.
 //!
 //! All of it is pure. Distances are f64 while they are measured; what comes
 //! out is integers (thousandths, mm), and nothing here is stored.
 
-use crate::schema::{ArenaRead, Attack, BodyId};
+use crate::schema::{ArenaRead, BodyId};
 use crate::strike::{MAX_SAMPLES, Sample, substeps};
 use crate::tuning;
 use crate::wield::Solid;
 
-/// The `clash.*` tuning values (and the strike charge gain a swinging
-/// weapon is scaled by), thousandths as stored.
+/// The `clash.*` tuning values (and `strike.thrust_cos`), as stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Knobs {
-    /// What a carried weapon brings, thousandths of its default light
-    /// attack's base momentum.
+    /// What a gram of a carried weapon brings, thousandths of momentum
+    /// (stage 3D-2).
     pub carried_pm: i64,
     /// What two hands on the struck weapon multiply its share by.
     pub two_hands_pm: i64,
@@ -36,16 +36,17 @@ pub struct Knobs {
     /// How long a knocked weapon's arm gives, thousandths of a ms (read
     /// by the browser only).
     pub give_ms: i64,
-    /// What a thrust brings against a weapon, thousandths of its blow
-    /// (a pointed weapon travelling along its own axis at the meeting,
-    /// within `strike.thrust_cos`: its force goes down its length).
-    pub thrust_pm: i64,
     /// `strike.thrust_cos`: how near its own axis a blade must travel to
-    /// thrust.
+    /// be in line (a thrust).
     pub thrust_cos: i64,
-    /// `strike.charge_gain`: a swinging weapon's charge scales it exactly
-    /// as a strike's charge scales a strike.
-    pub charge_gain: i64,
+    /// The weight of arm behind a blow in line, per arm driving it, grams
+    /// (stage 3D-2).
+    pub arm_g: i64,
+    /// How much of an attack's force over its weapon's light counts in a
+    /// cut's clash, per mille ([`drive_pm`]; Stop 1, ruling M1).
+    pub drive_pm: i64,
+    /// The most speed either weapon is credited with, thousandths of mm/s.
+    pub max_speed_mm_s: i64,
 }
 
 impl Knobs {
@@ -58,9 +59,10 @@ impl Knobs {
             tip_pm: get("clash.tip_pm")?,
             even_pm: get("clash.even_pm")?,
             give_ms: get("clash.give_ms")?,
-            thrust_pm: get("clash.thrust_pm")?,
             thrust_cos: get("strike.thrust_cos")?,
-            charge_gain: get("strike.charge_gain")?,
+            arm_g: get("clash.arm_g")?,
+            drive_pm: get("clash.drive_pm")?,
+            max_speed_mm_s: get("clash.max_speed_mm_s")?,
         })
     }
 }
@@ -93,21 +95,18 @@ pub enum WeaponState {
     },
 }
 
-/// [`WeaponState`] with its attack row looked up; `pointed`, the struck
-/// weapon has a pointed zone (the dagger, the spear: every attack of theirs
-/// is a thrust). `Guarding`: held in a guard that counts, bringing `own`
-/// (thousandths of momentum, before hands and leverage: [`crate::guard::own`]).
+/// What the struck weapon is doing at the meeting (stage 3D-2, call 6):
+/// carried (or swinging but not travelling toward the blow: what a carried
+/// one brings); `Swinging`, travelling toward the blow, bringing `own`
+/// (thousandths of momentum, [`swung_by`] from its own travel, used as
+/// given: no hands, no lever); `Guarding`, held in a guard that counts,
+/// bringing `own` (thousandths of momentum, before hands and leverage:
+/// [`crate::guard::own`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State<'a> {
+pub enum State {
     Carried,
-    Swinging {
-        attack: &'a Attack,
-        charge_pm: i32,
-        pointed: bool,
-    },
-    Guarding {
-        own: i64,
-    },
+    Swinging { own: i64 },
+    Guarding { own: i64 },
 }
 
 /// Where a blade path first meets a solid: `instant`, the index of the
@@ -421,35 +420,20 @@ pub fn meeting(
     None
 }
 
-/// What the struck weapon brings against a blow, thousandths of momentum:
-/// swinging, its own attack's base momentum scaled by its charge as a
-/// strike's is (no roll, no body speed), and a pointed weapon's swing (a
-/// thrust) `thrust_pm` of that, as a thrusting blow brings ([`blow`]);
-/// carried, `carried_pm` of its
-/// default light attack's (`light`) base momentum ([`carried`]); guarding,
-/// the guard's own share as given. Two hands (or more)
-/// multiply that by `two_hands_pm`; then it falls linearly from all of it
-/// at the weapon's base to `tip_pm` of it at its tip, by `along_pm`.
-pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs: &Knobs) -> i64 {
+/// What the struck weapon brings against a blow, thousandths of momentum
+/// (stage 3D-2, call 6): carried, `carried` ([`carried`]: a small share of
+/// its weight); guarding, the guard's own share as given; for both, two
+/// hands (or more) multiply that by `two_hands_pm`, then it falls linearly
+/// from all of it at the weapon's base to `tip_pm` of it at its tip, by
+/// `along_pm`. Swinging toward the blow, its own as given: the weight
+/// behind its point already falls toward its tip, and neither hands nor
+/// the lever multiply it, so a meeting brings the same whichever line
+/// arrives first.
+pub fn brings(state: State, carried: i64, hands: u8, along_pm: i32, knobs: &Knobs) -> i64 {
     let own = match state {
-        State::Carried => i128::from(carried(light, knobs)),
+        State::Swinging { own } => return own.max(0),
+        State::Carried => i128::from(carried.max(0)),
         State::Guarding { own } => i128::from(own.max(0)),
-        State::Swinging {
-            attack,
-            charge_pm,
-            pointed,
-        } => {
-            let charge = i128::from(charge_pm.clamp(0, 1000));
-            let swung = i128::from(attack.base_momentum.max(0))
-                * 1000
-                * (1_000_000 + i128::from(knobs.charge_gain) * charge)
-                / 1_000_000;
-            if pointed {
-                swung * i128::from(knobs.thrust_pm) / 1000
-            } else {
-                swung
-            }
-        }
     };
     let own = if hands >= 2 {
         own * i128::from(knobs.two_hands_pm) / 1000
@@ -461,11 +445,11 @@ pub fn brings(state: State<'_>, light: &Attack, hands: u8, along_pm: i32, knobs:
     (own * lever / 1000).clamp(0, i128::from(i64::MAX)) as i64
 }
 
-/// What a merely carried weapon brings before its hands and leverage,
-/// thousandths of momentum: `carried_pm` of its default light attack's
-/// (`light`) base momentum.
-pub fn carried(light: &Attack, knobs: &Knobs) -> i64 {
-    i64::from(light.base_momentum.max(0)) * knobs.carried_pm
+/// What a merely carried weapon of `weight_g` grams brings before its
+/// hands and leverage, thousandths of momentum: `carried_pm` per gram.
+pub fn carried(weight_g: i64, knobs: &Knobs) -> i64 {
+    (i128::from(weight_g.max(0)) * i128::from(knobs.carried_pm.max(0))).min(i128::from(i64::MAX))
+        as i64
 }
 
 /// The unit (call 5): a weight in grams times a speed in mm/s, divided by
@@ -482,7 +466,7 @@ pub const G_MM_S_PER_PM: i64 = 100;
 /// square of the point's distance from the palm (at least 1 mm), at most
 /// the whole weapon: `min(weight, Σ part_g × (d² + len²/12) ÷ r²)`, `d` a
 /// part's middle from the palm, `len` its length. Integers, i128 inside;
-/// negative grams and arms count as 0. Pure; used by nothing yet.
+/// negative grams and arms count as 0. Pure.
 pub fn behind_g(
     parts: &[(i32, i32, i64)],
     palm_mm: i32,
@@ -523,8 +507,7 @@ pub fn in_line(soft: bool, axis_cos_pm: i32, thrust_cos: i64) -> bool {
 /// `R` the attack row's force (`attack_force`) over the same weapon's
 /// default-grip light row's (`light_force`); 1000 when that row has no
 /// force (missing), never below 0. A blow in line takes 1000 instead and
-/// does not call this. `drive_pm` is `clash.drive_pm` as stored (a plain
-/// argument here: the knob is Task 5's).
+/// does not call this. `drive_pm` is `clash.drive_pm` as stored.
 pub fn drive_pm(attack_force: i32, light_force: i32, drive_pm: i64) -> i64 {
     if light_force <= 0 {
         return 1000;
@@ -571,17 +554,97 @@ pub fn point_velocity(base_mm_s: [i32; 3], tip_mm_s: [i32; 3], along_pm: i32) ->
     })
 }
 
-/// What a blow of `momentum` (thousandths) brings to a clash at meeting
-/// `m`: a pointed weapon (`pointed`) thrusting there (travelling within
-/// `thrust_cos` of its own axis) brings `thrust_pm` thousandths of it,
-/// anything else all of it.
-pub fn blow(momentum: i64, pointed: bool, m: &Meeting, knobs: &Knobs) -> i64 {
-    if pointed && i64::from(m.axis_cos_pm) >= knobs.thrust_cos {
-        (i128::from(momentum) * i128::from(knobs.thrust_pm) / 1000)
-            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+/// A weapon as the clash weighs it (stage 3D-2, call 6): its `parts` as
+/// (from_mm, to_mm, grams), held at `palm_mm` (both measured from its base,
+/// as [`behind_g`] takes them), its blade `length_mm` long (the last zone's
+/// end: where a meeting's per mille along it is measured), `arms` arms
+/// driving it (ruling M2: a punch, bare or gloved, has one; a weapon in two
+/// hands two), the force of the attack it swings and of its default-grip
+/// `light` row (the drive, [`drive_pm`]), and `soft` when it has a soft
+/// zone (a fist, a glove: always in line).
+#[derive(Clone, Copy, Debug)]
+pub struct Wielded<'a> {
+    pub parts: &'a [(i32, i32, i64)],
+    pub palm_mm: i32,
+    pub length_mm: i32,
+    pub arms: u8,
+    pub attack_force: i32,
+    pub light_force: i32,
+    pub soft: bool,
+}
+
+/// What `w` brings at the point `at_pm` along its blade (0 its base, 1000
+/// its tip) travelling `speed_mm_s` (negatives count as 0, at most
+/// `max_speed_mm_s`), `axis_cos_pm` of the way along its own axis
+/// ([`Meeting::axis_cos_pm`]), before any roll or force, thousandths of
+/// momentum (call 6): the weight behind that point ([`behind_g`]; in line
+/// ([`in_line`]) the whole weapon and `arm_g` per arm) × the speed ÷
+/// [`G_MM_S_PER_PM`] × the drive (1000 in line, else [`drive_pm`] at
+/// `clash.drive_pm`). The charge is not in it: a charged swing already
+/// travels faster.
+pub fn swung_by(w: &Wielded<'_>, at_pm: i32, axis_cos_pm: i32, speed_mm_s: i64, k: &Knobs) -> i64 {
+    let line = in_line(w.soft, axis_cos_pm, k.thrust_cos);
+    let at_mm = i64::from(at_pm.clamp(0, 1000)) * i64::from(w.length_mm.max(0)) / 1000;
+    let behind = behind_g(w.parts, w.palm_mm, at_mm as i32, line, w.arms, k.arm_g);
+    let drive = if line {
+        1000
     } else {
-        momentum
-    }
+        drive_pm(w.attack_force, w.light_force, k.drive_pm)
+    };
+    swung(behind, speed_mm_s, k.max_speed_mm_s, drive)
+}
+
+/// What a blow by `w` brings to a clash at meeting `m` (call 6),
+/// thousandths of momentum: [`swung_by`] at the point of its blade that met
+/// (`m.blade_pm`), at that point's speed in the sent path (`m.speed_mm_s`)
+/// plus the attacker's own speed (`body_speed_mm_s`, when positive), times
+/// the roll (`roll_pm`) and the force the starting momentum already takes
+/// (`force_pm`: an opened target, a winded attacker), thousandths each.
+pub fn blow(
+    w: &Wielded<'_>,
+    m: &Meeting,
+    body_speed_mm_s: i32,
+    roll_pm: i32,
+    force_pm: i64,
+    k: &Knobs,
+) -> i64 {
+    let speed = i64::from(m.speed_mm_s.max(0)) + i64::from(body_speed_mm_s.max(0));
+    let v = i128::from(swung_by(w, m.blade_pm, m.axis_cos_pm, speed, k));
+    let v = v * i128::from(roll_pm.max(0)) / 1000;
+    let v = if force_pm == 1000 {
+        v
+    } else {
+        v.saturating_mul(i128::from(force_pm.max(0))) / 1000
+    };
+    v.clamp(0, i128::from(i64::MAX)) as i64
+}
+
+/// What a struck weapon `w` swinging toward a blow brings (call 6),
+/// thousandths of momentum, before its wind: [`swung_by`] at the meeting's
+/// place along it (`along_pm`), at the speed of that point of it
+/// (`point_mm_s`, [`point_velocity`]), in line when that travel runs within
+/// `strike.thrust_cos` of its own axis (`axis`, base to tip), with no roll.
+/// Measured in f64, as [`meeting`] is; integers out.
+pub fn struck_swing(
+    w: &Wielded<'_>,
+    along_pm: i32,
+    point_mm_s: [i64; 3],
+    axis: [i32; 3],
+    k: &Knobs,
+) -> i64 {
+    let v = point_mm_s.map(|c| c as f64);
+    let a = axis.map(f64::from);
+    let vlen = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let alen = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let axis_cos_pm = if vlen > 0.0 && alen > 0.0 {
+        ((v[0] * a[0] + v[1] * a[1] + v[2] * a[2]).abs() / (vlen * alen) * 1000.0)
+            .round()
+            .min(1000.0) as i32
+    } else {
+        0
+    };
+    let speed = vlen.round().min(i64::MAX as f64) as i64;
+    swung_by(w, along_pm, axis_cos_pm, speed, k)
 }
 
 /// The clash sum: within `even_pm` thousandths of the larger the two are
@@ -607,24 +670,16 @@ mod tests {
     use super::*;
 
     const KNOBS: Knobs = Knobs {
-        carried_pm: 150,
+        carried_pm: 11,
         two_hands_pm: 1300,
         tip_pm: 500,
         even_pm: 150,
         give_ms: 250_000,
-        thrust_pm: 3500,
         thrust_cos: 820,
-        charge_gain: 1500,
+        arm_g: 6000,
+        drive_pm: 1000,
+        max_speed_mm_s: 40_000_000,
     };
-
-    fn attack(base_momentum: i32) -> Attack {
-        Attack {
-            base_momentum,
-            windup_ms: 200,
-            active_ms: 150,
-            recover_ms: 300,
-        }
-    }
 
     /// A broadsword-like solid lying along +x from the origin, 900 mm.
     fn sword() -> Solid {
@@ -681,65 +736,141 @@ mod tests {
         assert_eq!(resolve(849, 1000, &KNOBS), Outcome::Stopped);
     }
 
+    /// Stage 3D-2: a carried weapon brings `carried_pm` thousandths of
+    /// momentum per gram (the sword, 1169 g: 12 859), before its hands and
+    /// leverage; a light cut at the tip of a sword going 10 m/s (305 g ×
+    /// 10 000 mm/s ÷ 100 = 30 500) goes through it.
     #[test]
-    fn leverage_falls_toward_the_tip() {
-        let light = attack(100);
-        let swing = State::Swinging {
-            attack: &light,
-            charge_pm: 0,
-            pointed: false,
-        };
-        let at = |along| brings(swing, &light, 1, along, &KNOBS);
-        assert_eq!(at(0), 100_000);
-        assert_eq!(at(500), 75_000);
-        assert_eq!(at(1000), 50_000);
-        assert!(at(200) > at(800));
-    }
-
-    #[test]
-    fn two_hands_bring_more() {
-        let light = attack(100);
-        let one = brings(State::Carried, &light, 1, 0, &KNOBS);
-        let two = brings(State::Carried, &light, 2, 0, &KNOBS);
-        assert_eq!(two, one * 1300 / 1000);
-        assert!(two > one);
-    }
-
-    #[test]
-    fn a_carried_weapon_brings_little() {
-        let light = attack(100);
-        let carried = brings(State::Carried, &light, 1, 0, &KNOBS);
-        let swinging = brings(
-            State::Swinging {
-                attack: &light,
-                charge_pm: 0,
-                pointed: false,
-            },
-            &light,
-            1,
-            0,
-            &KNOBS,
+    fn a_carried_weapon_brings_a_small_share_of_its_weight() {
+        assert_eq!(carried(1169, &KNOBS), 12_859);
+        assert_eq!(carried(1486, &KNOBS), 16_346);
+        assert_eq!(carried(0, &KNOBS), 0);
+        assert_eq!(carried(-5, &KNOBS), 0);
+        assert_eq!(brings(State::Carried, 12_859, 1, 0, &KNOBS), 12_859);
+        let sword = broadsword();
+        let cut = swung(
+            behind_g(&sword, -120, 900, false, 1, 6000),
+            10_000,
+            40_000_000,
+            1000,
         );
-        assert_eq!(carried, 15_000);
-        assert_eq!(swinging, 100_000);
-        // and a charged swing brings what a charged strike would
-        let charged = brings(
-            State::Swinging {
-                attack: &light,
-                charge_pm: 1000,
-                pointed: false,
-            },
-            &light,
-            1,
-            0,
-            &KNOBS,
-        );
-        assert_eq!(charged, 250_000);
-        // a light blow goes through a carried weapon
+        assert_eq!(cut, 30_500);
         assert!(matches!(
-            resolve(swinging, carried, &KNOBS),
+            resolve(cut, carried(1169, &KNOBS), &KNOBS),
             Outcome::Through { .. }
         ));
+    }
+
+    /// Two hands multiply a carried weapon's share and a guard's by
+    /// `two_hands_pm`; both fall linearly to `tip_pm` at the tip.
+    #[test]
+    fn two_hands_and_the_lever_apply_to_a_carried_weapon_and_a_guard() {
+        let c = carried(1000, &KNOBS);
+        assert_eq!(c, 11_000);
+        assert_eq!(brings(State::Carried, c, 2, 0, &KNOBS), 14_300);
+        assert_eq!(brings(State::Carried, c, 1, 1000, &KNOBS), 5_500);
+        assert_eq!(brings(State::Carried, c, 1, 500, &KNOBS), 8_250);
+        assert_eq!(brings(State::Carried, c, 2, 500, &KNOBS), 10_725);
+        let guard = State::Guarding { own: 400_000 };
+        assert_eq!(brings(guard, c, 1, 0, &KNOBS), 400_000);
+        assert_eq!(brings(guard, c, 2, 0, &KNOBS), 520_000);
+        assert_eq!(brings(guard, c, 1, 1000, &KNOBS), 200_000);
+        assert_eq!(brings(guard, c, 2, 500, &KNOBS), 390_000);
+        // a guard at the carried share brings what a carried weapon does
+        assert_eq!(
+            brings(State::Guarding { own: c }, 0, 1, 300, &KNOBS),
+            brings(State::Carried, c, 1, 300, &KNOBS)
+        );
+    }
+
+    /// A struck weapon swinging toward the blow brings its own as given:
+    /// no hands, no lever, nothing of the carried share.
+    #[test]
+    fn a_swinging_weapon_brings_its_own_as_given() {
+        let swing = State::Swinging { own: 100_000 };
+        for hands in [1, 2] {
+            for along in [0, 500, 1000] {
+                assert_eq!(brings(swing, 12_859, hands, along, &KNOBS), 100_000);
+            }
+        }
+        assert_eq!(brings(State::Swinging { own: -5 }, 12_859, 1, 0, &KNOBS), 0);
+    }
+
+    /// The blow: [`swung_by`] at the blade's point that met and its speed
+    /// plus the body's (when positive), × the roll and the force.
+    #[test]
+    fn a_blow_takes_its_point_its_speed_the_roll_and_the_force() {
+        let sword = broadsword();
+        let w = Wielded {
+            parts: &sword,
+            palm_mm: -120,
+            length_mm: 900,
+            arms: 1,
+            attack_force: 88,
+            light_force: 88,
+            soft: false,
+        };
+        let m = Meeting {
+            instant: 0,
+            sample_pm: 500,
+            along_pm: 500,
+            dir: [0, 0, -1000],
+            axis_cos_pm: 0,
+            across_pm: 1000,
+            blade_pm: 1000,
+            speed_mm_s: 10_000,
+        };
+        assert_eq!(swung_by(&w, 1000, 0, 10_000, &KNOBS), 30_500);
+        assert_eq!(blow(&w, &m, 0, 1000, 1000, &KNOBS), 30_500);
+        assert_eq!(blow(&w, &m, 0, 1150, 1000, &KNOBS), 35_075);
+        assert_eq!(blow(&w, &m, 0, 1000, 1500, &KNOBS), 45_750);
+        assert_eq!(blow(&w, &m, 2_000, 1000, 1000, &KNOBS), 36_600);
+        assert_eq!(blow(&w, &m, -2_000, 1000, 1000, &KNOBS), 30_500);
+        // the heavy row drives a cut 5.681 times as hard at drive_pm 1000,
+        // and not at all harder at 0
+        let heavy = Wielded {
+            attack_force: 500,
+            ..w
+        };
+        assert_eq!(blow(&heavy, &m, 0, 1000, 1000, &KNOBS), 173_270);
+        let flat = Knobs {
+            drive_pm: 0,
+            ..KNOBS
+        };
+        assert_eq!(blow(&heavy, &m, 0, 1000, 1000, &flat), 30_500);
+        // in line (a stab): the whole sword and one arm, no drive
+        let stab = Meeting {
+            axis_cos_pm: 1000,
+            ..m
+        };
+        assert_eq!(blow(&heavy, &stab, 0, 1000, 1000, &KNOBS), 716_900);
+    }
+
+    /// A struck swing: the point's speed is its velocity's length, and it
+    /// is in line when that runs along the weapon's own axis.
+    #[test]
+    fn a_struck_swing_is_weighed_from_its_points_travel() {
+        let sword = broadsword();
+        let w = Wielded {
+            parts: &sword,
+            palm_mm: -120,
+            length_mm: 900,
+            arms: 2,
+            attack_force: 88,
+            light_force: 88,
+            soft: false,
+        };
+        // across its axis (+x): a cut at 10 m/s (6 000, 8 000)
+        assert_eq!(
+            struck_swing(&w, 1000, [0, 6000, 8000], [900, 0, 0], &KNOBS),
+            30_500
+        );
+        // along it: in line, the whole sword and two arms
+        assert_eq!(
+            struck_swing(&w, 1000, [10_000, 0, 0], [900, 0, 0], &KNOBS),
+            1_316_900
+        );
+        assert_eq!(struck_swing(&w, 1000, [0, 0, 0], [900, 0, 0], &KNOBS), 0);
     }
 
     #[test]
@@ -801,11 +932,10 @@ mod tests {
         assert_eq!(m.instant, 32);
     }
 
-    /// A pointed blade travelling along its own axis at the meeting (a
-    /// thrust) brings `thrust_pm` of its blow; a cut, or a blade with no
-    /// point, brings all of it and no more.
+    /// A blade travelling along its own axis at the meeting is in line
+    /// (`axis_cos_pm` 1000); one swept across it is not (0).
     #[test]
-    fn a_thrust_brings_more_against_a_weapon() {
+    fn a_thrust_travels_along_its_own_axis() {
         // a blade standing along y, driven along y into the sword (along
         // x at y 0): a pure thrust
         let thrust: Vec<Sample> = (0..9)
@@ -819,30 +949,11 @@ mod tests {
             .collect();
         let m = meeting(&thrust, 400, &BLADE, &sword()).expect("met");
         assert_eq!(m.axis_cos_pm, 1000);
-        assert_eq!(blow(80_000, true, &m, &KNOBS), 280_000);
-        assert_eq!(blow(80_000, false, &m, &KNOBS), 80_000);
+        assert!(in_line(false, m.axis_cos_pm, KNOBS.thrust_cos));
         // swept across: a cut
         let cut = meeting(&sweep(450.0, 300.0, -300.0, 9), 400, &BLADE, &sword()).expect("met");
         assert_eq!(cut.axis_cos_pm, 0);
-        assert_eq!(blow(80_000, true, &cut, &KNOBS), 80_000);
-    }
-
-    /// A guard brings its own share, then two hands and leverage as every
-    /// struck weapon does.
-    #[test]
-    fn a_guard_brings_its_weight_with_hands_and_leverage() {
-        let light = attack(100);
-        let guard = State::Guarding { own: 400_000 };
-        assert_eq!(brings(guard, &light, 1, 0, &KNOBS), 400_000);
-        assert_eq!(brings(guard, &light, 2, 0, &KNOBS), 520_000);
-        assert_eq!(brings(guard, &light, 1, 1000, &KNOBS), 200_000);
-        assert_eq!(brings(guard, &light, 2, 500, &KNOBS), 390_000);
-        // what a carried weapon brings is the guard's floor
-        assert_eq!(carried(&light, &KNOBS), 15_000);
-        assert_eq!(
-            brings(State::Guarding { own: 15_000 }, &light, 1, 300, &KNOBS),
-            brings(State::Carried, &light, 1, 300, &KNOBS)
-        );
+        assert!(!in_line(false, cut.axis_cos_pm, KNOBS.thrust_cos));
     }
 
     /// How squarely a blow meets the struck solid: straight across it
@@ -889,24 +1000,6 @@ mod tests {
         ];
         let m = meeting(&still, 400, &BLADE, &sword()).unwrap();
         assert_eq!(m.across_pm, 1000);
-    }
-
-    /// A pointed weapon swinging (every dagger and spear attack is a
-    /// thrust) brings `thrust_pm` of what it would, as a thrusting blow
-    /// does; carried, or with no point, it does not.
-    #[test]
-    fn a_swinging_pointed_weapon_brings_its_thrust() {
-        let light = attack(100);
-        let swing = |pointed| State::Swinging {
-            attack: &light,
-            charge_pm: 0,
-            pointed,
-        };
-        assert_eq!(brings(swing(false), &light, 1, 0, &KNOBS), 100_000);
-        assert_eq!(brings(swing(true), &light, 1, 0, &KNOBS), 350_000);
-        // with its leverage and two hands as before
-        assert_eq!(brings(swing(true), &light, 2, 1000, &KNOBS), 227_500);
-        assert_eq!(brings(State::Carried, &light, 1, 0, &KNOBS), 15_000);
     }
 
     // -- stage 3D-2, Task 4: the meeting's speed, the weight behind a point

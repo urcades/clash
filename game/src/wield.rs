@@ -201,6 +201,13 @@ fn base_ahead(weapon: &Weapon) -> f64 {
     }
 }
 
+/// Where the palm holds `weapon`, mm from its base as its parts are
+/// measured (stage 3D-2): `-grip_mm` for most weapons, 0 for the two spear
+/// rows ([`base_ahead`]).
+pub fn palm_mm(weapon: &Weapon) -> i32 {
+    -(base_ahead(weapon) as i32)
+}
+
 /// `Attack.blade`: the weapon's base and tip in world mm for the bone
 /// matrices `bones`, held in `hand`.
 fn blade(bones: &[[f32; 16]; BONES], weapon: &Weapon, hand: Hand) -> ([f64; 3], [f64; 3]) {

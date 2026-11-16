@@ -143,24 +143,28 @@ pub const KNOBS: &[Knob] = &[
     knob("sight.ring_speed", 12000, 1000, 60000),
     knob("sight.outline_ms", 1000, 100, 5000),
     knob("sight.outline", 700, 0, 1000),
-    // weapons clash: what a merely carried weapon brings (thousandths of
-    // its light attack's base momentum), what two hands on it multiply
-    // that by, the share it keeps at its tip (falling linearly from its
-    // base), how near even (thousandths of the larger) both stop, what a
-    // pointed weapon's thrust brings against a weapon (thousandths of its
-    // blow), and
+    // weapons clash: what a gram of a merely carried weapon brings
+    // (thousandths of momentum), what two hands on it multiply that by,
+    // the share it keeps at its tip (falling linearly from its base), how
+    // near even (thousandths of the larger) both stop; stage 3D-2: the
+    // weight of arm behind a blow in line, per arm driving it (grams), how
+    // much of an attack's force over its weapon's light counts in a cut
+    // (per mille), the most speed either weapon is credited with
+    // (thousandths of mm/s, as sever.max_speed_mm_s); and
     // (read by the browser only) how long a knocked weapon's arm gives and
     // how far its weapon's tip is pushed at most (mm)
-    knob("clash.carried_pm", 150, 0, 1000),
+    knob("clash.carried_pm", 11, 0, 1000),
     knob("clash.two_hands_pm", 1300, 1000, 3000),
     knob("clash.tip_pm", 500, 0, 1000),
     knob("clash.even_pm", 250, 0, 1000),
-    knob("clash.thrust_pm", 3500, 1000, 10000),
+    knob("clash.arm_g", 6000, 0, 20000),
+    knob("clash.drive_pm", 1000, 0, 1000),
+    knob("clash.max_speed_mm_s", 40000000, 0, 100000000),
     knob("clash.give_ms", 250000, 0, 2000000),
     knob("clash.give_mm", 300, 0, 1000),
     // the guard (stage 3B-2): how long raising it takes (thousandths of a
-    // ms); its weight, from its default-grip heavy attack's base momentum
-    // and its length (thousandths of momentum per unit and per mm); the
+    // ms); what a gram of its weight brings (stage 3D-2: thousandths of
+    // momentum, the weight worked out from its parts); the
     // share of it a blow travelling along the guarding weapon meets (one
     // across it meets all); the load it holds before it is knocked open
     // (thousandths of its weight with hands), how fast that load drains
@@ -168,8 +172,7 @@ pub const KNOBS: &[Knob] = &[
     // (thousandths of a ms), and how far a stopped blow pushes the blocker
     // at most (mm, read by the browser)
     knob("guard.raise_ms", 120000, 0, 2000000),
-    knob("guard.momentum_pm", 1150, 0, 10000),
-    knob("guard.length_pm", 550, 0, 10000),
+    knob("guard.weight_pm", 1000, 0, 10000),
     knob("guard.glance_pm", 500, 0, 1000),
     knob("guard.hold_pm", 1200, 100, 20000),
     knob("guard.drain_per_s", 100000, 0, 10000000),
@@ -338,7 +341,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 127);
+        assert_eq!(KNOBS.len(), 128);
     }
 
     #[test]
@@ -346,8 +349,9 @@ mod tests {
         let want = [
             // thousandths of a ms (ruling R1): 120 ms
             ("guard.raise_ms", 120000, 0, 2000000),
-            ("guard.momentum_pm", 1150, 0, 10000),
-            ("guard.length_pm", 550, 0, 10000),
+            // stage 3D-2: thousandths of momentum a gram of the guard's
+            // weight brings
+            ("guard.weight_pm", 1000, 0, 10000),
             ("guard.glance_pm", 500, 0, 1000),
             ("guard.hold_pm", 1200, 100, 20000),
             // thousandths of momentum a second: 100 a second
@@ -474,12 +478,21 @@ mod tests {
     #[test]
     fn clash_knobs_are_seeded() {
         let want = [
-            ("clash.carried_pm", 150, 0, 1000),
+            // stage 3D-2: thousandths of momentum a gram of a carried
+            // weapon brings (it was 150 per mille of its light's force)
+            ("clash.carried_pm", 11, 0, 1000),
             ("clash.two_hands_pm", 1300, 1000, 3000),
             ("clash.tip_pm", 500, 0, 1000),
             // calibrated against the owner's examples (stage 3B-1 Task 5)
             ("clash.even_pm", 250, 0, 1000),
-            ("clash.thrust_pm", 3500, 1000, 10000),
+            // stage 3D-2 (call 4): grams of arm behind a blow in line, per
+            // arm driving it; how much of an attack's force over its
+            // weapon's light counts in a cut (Stop 1, ruling M1); the most
+            // speed either weapon is credited with, thousandths of mm/s as
+            // sever.max_speed_mm_s (40 m/s)
+            ("clash.arm_g", 6000, 0, 20000),
+            ("clash.drive_pm", 1000, 0, 1000),
+            ("clash.max_speed_mm_s", 40000000, 0, 100000000),
             // thousandths of a ms, as strike.hit_pause_ms (ruling R1): 250 ms
             ("clash.give_ms", 250000, 0, 2000000),
             // mm, as cam.down_forward: the browser reads 0.3 m
@@ -516,7 +529,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 127);
+        assert_eq!(effective(&db).unwrap().len(), 128);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -535,7 +548,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 127);
+        assert_eq!(all.len(), 128);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -574,6 +587,45 @@ mod tests {
         let db = memory();
         assert!(set(&db, "blood.max_cells", 120_000_000).is_ok());
         assert!(set(&db, "blood.max_cells", 120_000_001).is_err());
+    }
+
+    /// Stage 3D-2: the thrust factor and the guard's estimated weight are
+    /// gone, as knobs and as keys `set` takes.
+    #[test]
+    fn the_thrust_factor_and_the_guard_estimate_are_gone() {
+        for key in ["clash.thrust_pm", "guard.momentum_pm", "guard.length_pm"] {
+            assert!(KNOBS.iter().all(|k| k.key != key), "{key}");
+            assert!(set(&memory(), key, 1000).is_err(), "{key}");
+        }
+    }
+
+    /// A store written before stage 3D-2 may still hold overrides of the
+    /// three removed knobs: it loads, they are ignored, and every knob
+    /// (the four new ones too) reads as stored or as its default.
+    #[test]
+    fn a_store_with_the_removed_knobs_still_loads() {
+        let db = memory();
+        db.write(|tx| {
+            tx.tuning.upsert("clash.thrust_pm".to_string(), 3500)?;
+            tx.tuning.upsert("guard.momentum_pm".to_string(), 1150)?;
+            tx.tuning.upsert("guard.length_pm".to_string(), 550)?;
+            tx.tuning.upsert("clash.even_pm".to_string(), 300)
+        })
+        .unwrap();
+        let all = effective(&db).unwrap();
+        assert_eq!(all.len(), 128);
+        assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
+        let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
+        assert_eq!(get("clash.even_pm"), 300);
+        assert_eq!(get("clash.carried_pm"), 11);
+        assert_eq!(get("clash.arm_g"), 6000);
+        assert_eq!(get("clash.drive_pm"), 1000);
+        assert_eq!(get("clash.max_speed_mm_s"), 40_000_000);
+        assert_eq!(get("guard.weight_pm"), 1000);
+        db.read(|r| {
+            crate::clash::Knobs::read(r).unwrap();
+            crate::guard::Knobs::read(r).unwrap();
+        });
     }
 
     #[test]
