@@ -546,8 +546,10 @@ pub const WITH_COS_PM: i64 = 500;
 /// between the two travels is not above [`WITH_COS_PM`]. A point that does
 /// not move never swings; a blow that did not move (`dir` zero) is met by
 /// any moving point. Integers: dot > 0 and dot² × 1000² > cos² × |p|² ×
-/// |dir|², in i128 (the largest a line carries, |p|² about 1.4 × 10¹⁹ per
-/// axis, times |dir|² about 3 × 10⁶, is far inside it).
+/// |dir|², in i128 (the largest a line carries: |p|² at most about
+/// 1.4 × 10¹⁹ in all, summed over the three axes; |dir|² about 10⁶ for a
+/// unit direction in thousandths, at most 3 × 10⁶; times 1000², about
+/// 4 × 10³¹ at most, far inside it).
 pub fn swings_against(point_mm_s: [i64; 3], dir: [i32; 3]) -> bool {
     let p = point_mm_s.map(i128::from);
     let d = dir.map(i128::from);
@@ -1399,6 +1401,7 @@ mod tests {
         assert!(swings_against([5000, 0, 0], dir));
         assert!(swings_against([4899, 0, -1000], dir));
         // cos 0.49 swings, cos 0.51 is with the blow
+        // (the boundary, cos exactly 0.5, is pinned in its own test)
         assert!(swings_against([8717, 0, -4900], dir));
         assert!(!swings_against([8603, 0, -5100], dir));
         // with it at cos 0.8 and straight with it: not swinging
@@ -1428,5 +1431,26 @@ mod tests {
             point_velocity(ends, [i32::MAX, i32::MIN, 0], 1000),
             [i64::from(i32::MAX), i64::from(i32::MIN), 0]
         );
+    }
+
+    /// Ruling M5's boundary: "clearly with the blow" is a cosine strictly
+    /// above [`WITH_COS_PM`], so a struck point whose travel makes a cosine
+    /// of exactly 0.5 with the blow's still swings against it. Integer
+    /// travels that give exactly 0.5: the blow along (0, 1, 1), the point
+    /// along (1, 1, 0) (dot 1 over √2 × √2).
+    #[test]
+    fn a_struck_point_at_exactly_cos_one_half_still_swings() {
+        let dir = [0, 1000, 1000];
+        let exact = [5000, 5000, 0];
+        // the cosine is exactly 0.5: dot² × 1000² = 0.5² × |p|² × |dir|²
+        let dot: i128 = 5000 * 1000;
+        let (pp, dd): (i128, i128) = (5000 * 5000 * 2, 1000 * 1000 * 2);
+        assert_eq!(dot * dot * 1_000_000, 500 * 500 * pp * dd);
+        assert!(swings_against(exact, dir));
+        assert!(swings_against(exact.map(|v| v * 7), dir));
+        // a hair more with the blow (cos just above 0.5): not swinging;
+        // a hair less: swinging
+        assert!(!swings_against([5000, 5001, 0], dir));
+        assert!(swings_against([5001, 5000, 0], dir));
     }
 }

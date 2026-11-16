@@ -17403,7 +17403,8 @@ mod apply_tests {
     }
 
     /// The broadsword's opening in one hand, as `apply` works it out: its
-    /// guard weight (1 070 000) × `parry.open_pm` 1365.
+    /// guard weight (1169 g × `guard.weight_pm` 930 = 1 087 170) ×
+    /// `parry.open_pm` 1343.
     const SWORD_OPENING: i32 = 1460;
 
     /// A blow is opened when it meets the clone's raised sword 100 ms
@@ -18510,10 +18511,16 @@ mod apply_tests {
             .collect()
     }
 
-    /// Ruling M5: the two lines of one recorded meeting never contradict
-    /// each other, at any pair of rolls: never both attackers through,
-    /// never both stopped. (The spear thrust and the mace heavy, and the
-    /// two sword lights, each from both sides.)
+    /// Rulings M5 and M8: the two lines of one recorded meeting never
+    /// contradict each other, at any pair of rolls. Each line is its own
+    /// blow with its own roll, so "contradict" means only this: each
+    /// attacker going through the other's weapon (`T` on both lines), or
+    /// each being stopped by the other (`S` on both lines). Every other
+    /// pair of letters is two different blows landing differently and is
+    /// allowed on purpose: `B` (both stop) on one line with `B`, `S` or `T`
+    /// on the other, and `T` on one line with `S` on the other. (The spear
+    /// thrust and the mace heavy, and the two sword lights, each from both
+    /// sides.)
     #[test]
     fn the_two_lines_of_one_recorded_meeting_never_contradict() {
         let pairs = weight_pairs();
@@ -19320,12 +19327,14 @@ mod apply_tests {
     /// brings on each line at the seeded knobs and roll 1000: the blow (the
     /// weight behind its met point, that point's speed in the path, in line
     /// or not), the struck weapon's travel at the meeting from the `V`
-    /// entry, the cosine of that travel with the attacker's (`toward` when
-    /// negative), what the struck swing would bring if counted, and the
-    /// closing speeds of each along the common normal of the two axes
-    /// (`cargo test -p duel measure_a_meeting_from_either_side_recorded --
-    /// --ignored --nocapture`). The figures agree across a pair; the
-    /// outcomes differ only by whether `toward` counts the struck swing.
+    /// entry, the cosine of that travel with the attacker's (the struck
+    /// weapon swings unless that cosine is above 0.5, ruling M5's
+    /// `clash::swings_against`), what the struck swing brings when it
+    /// counts, and the closing speeds of each along the common normal of
+    /// the two axes (`cargo test -p duel
+    /// measure_a_meeting_from_either_side_recorded -- --ignored
+    /// --nocapture`). The figures agree across a pair; the outcomes differ
+    /// only by whether `swings_against` counts the struck swing.
     #[test]
     #[ignore]
     fn measure_a_meeting_from_either_side_recorded() {
