@@ -1159,9 +1159,13 @@ test("a_shield_hangs_upright_at_its_side", () => {
       // upright: the along-axis within 25° of up
       const g = unit3(sub(b.tip, b.base)), up = Math.acos(g[1]) * TO_DEG;
       assert.ok(up <= 25, `${key}: ${up.toFixed(1)}° off upright`);
-      // flat to that side: the normal within 35° of straight out (either face)
-      const n = polyNormal(P.corners), side = Math.acos(Math.min(1, Math.abs(dot3(n, out)))) * TO_DEG;
-      assert.ok(side <= 35, `${key}: the normal ${side.toFixed(1)}° from the side`);
+      // flat to that side, its face out (ruling S5: the side `n` points to,
+      // the right hand's −x and the left's +x, away from the body): the
+      // face's normal within 35° of straight out
+      const ho = 16 * rig.parts.findIndex((q) => q.id === `${hand}-hand`), hx = [bones[ho], bones[ho + 1], bones[ho + 2]];
+      const n = hand === "left" ? unit3(hx) : unit3(hx).map((v) => -v), side = Math.acos(Math.max(-1, Math.min(1, dot3(n, out)))) * TO_DEG;
+      assert.ok(Math.abs(Math.abs(dot3(n, polyNormal(P.corners))) - 1) < 1e-4, `${key}: n is the plate's normal`);
+      assert.ok(side <= 35, `${key}: the face ${side.toFixed(1)}° from straight out`);
       // beside the hip, outside the arm: the plate's centre out to that side
       const hips = boneAt(bones, "hips"), c = centreOf(P.corners), lateral = dot3(sub(c, hips), out);
       assert.ok(lateral >= 0.3 && lateral <= 0.55, `${key}: ${lateral.toFixed(3)} m out to the side`);
@@ -1244,5 +1248,47 @@ test("a_carried_plate_hangs_outside_its_arm_and_clear_of_the_body", () => {
     const c = centreOf(P.corners);
     assert.ok(Math.abs(c[0]) > Math.abs(palm[0]) + 0.05, `${key}: the plate's middle ${Math.abs(c[0]).toFixed(3)} m from the midline, the palm ${Math.abs(palm[0]).toFixed(3)}`);
     for (const [i, p] of P.corners.entries()) for (const b of boxes) assert.ok(!inBox(bones, b, p), `${key}: corner ${i} inside the ${b.id}`);
+  }
+});
+
+test("a_plate_is_wound_counter_clockwise_or_is_none", () => {
+  // the server's rule (wield.rs `has_area`): fewer than three points, no
+  // area or wound clockwise in (across, along) is no plate (an ordinary item)
+  const shoelace = (o) => o.reduce((s, a, i) => { const b = o[(i + 1) % o.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0);
+  for (const [id, row] of SHIELDS) {
+    assert.ok(shoelace(row.plate.outline) > 0, `${id}: the seeded outline is counter-clockwise`);
+    assert.ok(Attack.plateOf(row), id);
+    const cw = { ...row, plate: { ...row.plate, outline: row.plate.outline.slice().reverse() } };
+    assert.ok(shoelace(cw.plate.outline) < 0);
+    assert.equal(Attack.plateOf(cw), null, `${id}: wound clockwise, no plate`);
+    assert.equal(Attack.style(cw), "blade", `${id}: wound clockwise, an ordinary item`);
+  }
+  const round = TOOL_ARMS.weapons["round-shield"], as = (outline) => Attack.plateOf({ ...round, plate: { ...round.plate, outline } });
+  assert.equal(as([]), null, "no points");
+  assert.equal(as([[0, 0], [10, 0]]), null, "two points");
+  assert.equal(as([[0, 0], [10, 0], [20, 0]]), null, "no area");
+  assert.equal(as([[0, 0], [10, 10], [20, 20], [30, 30]]), null, "no area, four points");
+  assert.equal(as([[0, 0], [0, 10], [10, 0]]), null, "a clockwise triangle");
+  assert.ok(as([[0, 0], [10, 0], [0, 10]]), "a counter-clockwise triangle");
+});
+
+test("two_shields_are_carried_each_at_its_own_side", () => {
+  // both hands holding a shield (the round and the kite can both be
+  // taken): each arm its own shield's carry, inside the limits, each plate
+  // clear of the other
+  for (const [lid, lrow] of SHIELDS) for (const [rid, rrow] of SHIELDS) {
+    const both = Motion.angles(rig, standing), key = `${lid} left, ${rid} right`;
+    Attack.carry(rig, both, rrow, "right", 1, true);
+    Attack.carry(rig, both, lrow, "left", 1, true);
+    for (const [hand, row] of [["right", rrow], ["left", lrow]]) {
+      const alone = carriedShield(standing, row, hand, false);
+      for (const k of [`upper-${hand}-arm`, `lower-${hand}-arm`, `${hand}-hand`]) assert.deepEqual(Array.from(both[k]), Array.from(alone[k]), `${key}: ${k}`);
+    }
+    assert.ok(clampChange(both) < 1e-9, `${key}: inside the limits`);
+    const at0 = { pos: [0, 0, 0], yaw: 0 }, bones = Rig.matrices(rig, at0, both);
+    const R = Attack.plate(rig, bones, rrow, "right"), L = Attack.plate(rig, bones, lrow, "left");
+    // (the body faces −z at yaw 0: its right is +x) each plate out at its own side
+    assert.ok(Math.min(...R.corners.map((p) => p[0])) > 0.2, `${key}: the right plate at the right`);
+    assert.ok(Math.max(...L.corners.map((p) => p[0])) < -0.2, `${key}: the left plate at the left`);
   }
 });

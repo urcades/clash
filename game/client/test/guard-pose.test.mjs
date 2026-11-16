@@ -367,3 +367,17 @@ test("guard_family_names_every_style", () => {
     assert.ok(g && g.p.length === 3 && g.y.length === 3, `${f}.${k}`);
   }
 });
+
+test("a_family_without_guard_keys_is_a_fault_not_a_blade", () => {
+  // a missing or misspelt family's keys throw, never guarding as the blade
+  // (the code pass on Task 7): the dagger's keys taken away for the test
+  const kept = Attack.GUARDS.short;
+  delete Attack.GUARDS.short;
+  try {
+    assert.throws(() => Attack.guardFamily(W.dagger, 1), /no guard keys for the family "short"/);
+    assert.throws(() => Attack.guard(rig, carried(CASES.find((c) => c.name === "dagger"), "right"), W.dagger, "right", 1, { level: 0, side: 0 }, 1), /short/);
+  } finally {
+    Attack.GUARDS.short = kept;
+  }
+  assert.equal(Attack.guardFamily(W.dagger, 1), "short");
+});

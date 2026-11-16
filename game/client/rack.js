@@ -26,6 +26,10 @@ window.Rack = (() => {
   const OUT = 0.08; // how far the weapons hang off the wall (m)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180, ITEM_REACH = 1.2;
   const HOLD_S = 0.5;
+  // a shield's top hangs SHIELD_BELOW voxels under the place's height (the
+  // bar's cells end a voxel under it: half a voxel clear); a cell's top is
+  // HALF_CELL voxels above its centre
+  const SHIELD_BELOW = 1.5, HALF_CELL = 0.5;
   // body ids: the bar, then one per place (110–119 are the rack's)
   const BAR = 110, FIRST = 111;
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
@@ -355,8 +359,9 @@ window.Rack = (() => {
       out[13] = ((row && row.grip_mm) || 0) / 1000 + m; // the butt on the floor
     } else if (style === "shield") {
       out[0] = out[5] = 1;
-      const pl = window.Attack && window.Attack.plateOf(row), top = pl ? Math.floor(pl.high / voxelMm + 1e-9) : 0;
-      out[13] = p.pos[1] - 1.5 * m - (top + 0.5) * m;
+      // (Attack is loaded before a shield is ever hung: a page without it fails here, loudly)
+      const pl = window.Attack.plateOf(row), top = pl ? Math.floor(pl.high / voxelMm + 1e-9) : 0;
+      out[13] = p.pos[1] - SHIELD_BELOW * m - (top + HALF_CELL) * m;
     } else if (style === "fists") {
       out[0] = out[5] = 1;
       out[13] = p.pos[1] - m;

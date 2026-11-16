@@ -12,7 +12,8 @@
 // running up +y from y = 0 at the base to row n − 1 at the tip (n = the
 // whole voxels in its length, at least 3: never drawn past the tip), the grip below y = 0 down to −grip / voxel, its centre
 // line half a voxel in from x = 0 (between columns −1 and 0) at z = 0. So
-// Attack.swordMatrix and Attack.blade place any of them in the hand from
+// Attack.swordMatrix (Attack.itemMatrix: a shield's plateMatrix, any other
+// weapon's swordMatrix) and Attack.blade place any of them in the hand from
 // `grip_mm` and `length_mm`. Its shape follows its zones:
 // - one edged zone: the sword (Attack.sword, unchanged); pointed, the
 //   dagger: the same short blade ending in a point, a small guard;
@@ -117,7 +118,7 @@ window.Weapons = (() => {
 
   // Which model the row makes (see the header).
   function shape(weapon) {
-    if (window.Attack && window.Attack.plateOf(weapon)) return "shield";
+    if (window.Attack.plateOf(weapon)) return "shield"; // (Attack is loaded first: without it, this fails loudly)
     const list = zones(weapon), last = list[list.length - 1];
     if (list.some((z) => z.soft)) return "none";
     if (list.length === 1 && last.contact === "edged") return last.pointed ? "dagger" : "sword";

@@ -633,3 +633,25 @@ test("a_single_dropped_item_starts_as_before", () => {
   const claimed = new Set([sword]);
   assert.equal(Pieces.dropRecord([sword], { item: "broadsword" }, new Set(), claimed), sword);
 });
+
+test("a_dropped_shield_comes_to_rest_lying_flat", async () => {
+  // a shield let go (its model's voxels, Weapons.model, as main.js gives a
+  // piece its shape) falls from about hand height, tilted and turning, and
+  // rests on one of its faces: the plate's normal (its model's z) upright
+  load(["voxels.js", "weapons.js"]);
+  const { ARMS } = await import("../tools/record-clash-lines.mjs");
+  for (const id of ["round-shield", "kite-shield"]) for (const vel of [[0, 0, 0, 3000, 0, 0], [500, 0, 0, -2500, 0, 1500], [0, 0, 300, 0, 4000, -3000]]) {
+    const pts = Float32Array.from(window.Weapons.model(ARMS.weapons[id], 25).flatMap((c) => [c.x * VOX, c.y * VOX, c.z * VOX]));
+    const state = Pieces.create();
+    Pieces.sync(state, new Map(), 0);
+    Pieces.sync(state, new Map([[1000, entry(1000, { at: [0, 1200, 0, 2588, 0, 0, 9659], vel })]]), 0); // (tilted 30° about x)
+    const piece = state.pieces.get(1000);
+    Pieces.setShape(piece, pts, VOX / 2);
+    Pieces.release(state, 1000);
+    const run = stepper(state);
+    run(8, () => !piece.rested);
+    assert.ok(piece.rested, `${id} ${vel}: rested`);
+    const m = Pieces.transform(piece), up = Math.abs(m[9]) / Math.hypot(m[8], m[9], m[10]);
+    assert.ok(up > Math.cos((10 * Math.PI) / 180), `${id} ${vel}: its normal ${((Math.acos(up) * 180) / Math.PI).toFixed(1)}° from upright`);
+  }
+});

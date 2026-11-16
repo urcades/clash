@@ -2249,11 +2249,14 @@ window.Attack = (() => {
   // The guard family of the weapon row `weapon` held with `grip` hands (see
   // GUARDS): its carried style (`carryOf`); holding nothing (null), the
   // fists'.
-  // A family with no guard keys of its own (the shield's, until it is
-  // raised as a shield) guards as the blade does.
+  // The shield's family guards as the blade does until it has guard keys
+  // of its own (stage 3D-3, Task 8); any other family with no keys is a
+  // fault, thrown, never hidden behind the blade's guard.
   function guardFamily(weapon, grip) {
     const k = weapon ? carryOf(weapon, grip) : "fists";
-    return GUARDS[k] ? k : "blade";
+    if (GUARDS[k]) return k;
+    if (k === "shield") return "blade";
+    throw new Error(`Attack.guardFamily: no guard keys for the family "${k}"`);
   }
   // The guard's grip centre `P` and weapon way `D` for the aim, body frame,
   // standing (from the right shoulder for the waist `w`, the lift left out:
@@ -2561,7 +2564,9 @@ window.Attack = (() => {
   // thickness, m), halfMm, hold ([across, along] mm, where the palm holds
   // it), face (its face's material), low, high (the outline's least and
   // greatest along, mm) }, or null for a row with no plate, or one whose
-  // outline has fewer than three points or no area (an ordinary item).
+  // outline has fewer than three points, no area or is wound clockwise (an
+  // ordinary item: the server's rule, wield.rs `has_area`, the one place
+  // the browser decides it).
   const PLATES = new WeakMap();
   function plateOf(weapon) {
     const p = weapon && typeof weapon === "object" ? weapon.plate : null;
@@ -2576,7 +2581,7 @@ window.Attack = (() => {
         const a = outline[i], b = outline[(i + 1) % outline.length];
         twice += a[0] * b[1] - b[0] * a[1];
       }
-      if (twice !== 0) {
+      if (twice > 0) { // (counter-clockwise in (across, along) only)
         const halfMm = Math.max(0, Number(p.half_thickness_mm) || 0), hold = Array.isArray(p.hold) ? [Number(p.hold[0]) || 0, Number(p.hold[1]) || 0] : [0, 0];
         const along = outline.map((q) => q[1]);
         out = { outline: outline.map((q) => [q[0], q[1]]), half: halfMm / 1000, halfMm, hold, face: p.face, low: Math.min(...along), high: Math.max(...along) };
