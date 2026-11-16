@@ -184,6 +184,13 @@ pub const KNOBS: &[Knob] = &[
     // guard slows the walk
     knob("guard.raise_g", 3000, 0, 50000),
     knob("guard.walk_g", 4500, 0, 50000),
+    // a shield's face (stage 3D-3): how long an edge its face stopped is
+    // held in it at most when the face yields to it (thousandths of a ms,
+    // all of it when the blow brought at least what the shield did), and
+    // what share of what a point lost going through such a face it keeps
+    // (thousandths)
+    knob("shield.bite_ms", 300000, 0, 2000000),
+    knob("shield.pierce_pm", 500, 0, 1000),
     // the parry (stage 3B-3): how long after a fresh press's raise a
     // meeting still parries, and how long a guard must have been down for
     // a press to be fresh (thousandths of a ms); how long a parried
@@ -347,7 +354,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 130);
+        assert_eq!(KNOBS.len(), 132);
     }
 
     #[test]
@@ -372,6 +379,10 @@ mod tests {
             // raised guard slows the walk past
             ("guard.raise_g", 3000, 0, 50000),
             ("guard.walk_g", 4500, 0, 50000),
+            // stage 3D-3: an edge a yielding face stopped is held 300 ms
+            // at most; a point through it keeps half of what it lost
+            ("shield.bite_ms", 300000, 0, 2000000),
+            ("shield.pierce_pm", 500, 0, 1000),
             ("crouch.drop_mm", 300, 0, 600),
             // as clone.walk_mm_s: 800 mm/s
             ("crouch.speed_mm_s", 800000, 0, 8000000),
@@ -541,7 +552,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 130);
+        assert_eq!(effective(&db).unwrap().len(), 132);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -560,7 +571,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 130);
+        assert_eq!(all.len(), 132);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -625,7 +636,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 130);
+        assert_eq!(all.len(), 132);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

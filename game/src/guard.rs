@@ -1164,13 +1164,31 @@ mod tests {
     // --- which items guard, the rise (stage 3D-3, Task 5) ---
 
     /// A shield guards whatever it weighs beside a weapon: the round
-    /// shield (2891 g) beside the mace (1486 g), and the kite (5593 g)
-    /// beside the sword, in either hand; the weapon does not.
+    /// shield (2891 g) beside the mace (1486 g), the kite (5593 g) beside
+    /// the sword, and a round shield whose board is a fifth as thick (578
+    /// g) beside the morning star (1618 g), lighter than the weapon, in
+    /// either hand; the weapon does not.
     #[test]
     fn a_shield_guards_whatever_it_weighs() {
         use crate::wield::Hand::{Left, Right};
         let db = arena();
-        for (shield, weapon) in [("round-shield", "mace"), ("kite-shield", "broadsword")] {
+        // (the light one: a test row, the round shield's with a 3 mm board)
+        db.write(|tx| {
+            let mut w = tx.weapons.get(&"round-shield".to_string())?.unwrap();
+            for p in &mut w.parts {
+                p.thickness_mm /= 5;
+            }
+            tx.weapons.upsert("light-shield".to_string(), w)
+        })
+        .unwrap();
+        let light = held(&db, "light-shield", Left).1;
+        let star = held(&db, "morning-star", Right).1;
+        assert!(light < star, "{light} {star}");
+        for (shield, weapon) in [
+            ("round-shield", "mace"),
+            ("kite-shield", "broadsword"),
+            ("light-shield", "morning-star"),
+        ] {
             for (sh, wh) in [(Left, Right), (Right, Left)] {
                 let pair = [held(&db, shield, sh), held(&db, weapon, wh)];
                 println!("{shield} {} g | {weapon} {} g", pair[0].1, pair[1].1);

@@ -123,7 +123,10 @@ pub fn struck(s: &Struck) -> String {
 /// meeting (ms); without a parry the frame is exactly as before. Stage
 /// 3C: the guard's tail carries a third number, what the guard took off
 /// the blow (whole units of momentum), ` g <push_mm> <open_ms> <taken>`,
-/// a parry's too (` g 0 0 <taken> p …`).
+/// a parry's too (` g 0 0 <taken> p …`). Stage 3D-3: when the attacker's
+/// edge bit into a yielding face, after those tails a last, ` k <ms>`:
+/// how much longer the attacker is held (whole ms, only when above 0);
+/// with no bite the frame is exactly as before.
 pub fn clash(c: &Clash) -> String {
     let mut out = format!(
         "clash\n{} {} {} {} {} {} {} {}",
@@ -141,6 +144,9 @@ pub fn clash(c: &Clash) -> String {
     }
     if let Some(p) = &c.parry {
         out.push_str(&format!(" p {} {}", p.back_mm, p.open_ms));
+    }
+    if c.bite_ms > 0 {
+        out.push_str(&format!(" k {}", c.bite_ms));
     }
     out
 }
@@ -1172,6 +1178,7 @@ mod tests {
             dir: [0, -6, 1000],
             guard: None,
             parry: None,
+            bite_ms: 0,
         };
         assert_eq!(clash(&c), "clash\n1 2 T 412 640 0 -6 1000");
         let c = Clash {
@@ -1207,6 +1214,7 @@ mod tests {
                 taken: 88,
             }),
             parry: None,
+            bite_ms: 0,
         };
         assert_eq!(clash(&c), "clash\n2 1 S 412 0 0 -6 1000 g 22 0 88");
         let c = Clash {
@@ -1243,6 +1251,7 @@ mod tests {
                 back_mm: 700,
                 open_ms: 963,
             }),
+            bite_ms: 0,
         };
         assert_eq!(
             clash(&c),
@@ -1268,6 +1277,7 @@ mod tests {
                 taken: 501,
             }),
             parry: None,
+            bite_ms: 0,
         };
         assert_eq!(clash(&c), "clash\n1 2 S 412 0 0 -6 1000 g 13 1050 501");
     }
@@ -1292,10 +1302,98 @@ mod tests {
                 back_mm: 700,
                 open_ms: 1460,
             }),
+            bite_ms: 0,
         };
         assert_eq!(
             clash(&c),
             "clash\n2 1 S 380 0 835 -533 136 g 0 0 97 p 700 1460"
+        );
+    }
+
+    /// Stage 3D-3: an edge held in a yielding face adds ` k <ms>` after
+    /// the guard's and the parry's tails.
+    #[test]
+    fn a_bite_is_a_k_tail() {
+        use crate::clash::{GuardHit, Outcome};
+        let c = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: Outcome::Stopped,
+            at_pm: 412,
+            left_pm: 0,
+            dir: [-613, -98, 784],
+            guard: Some(GuardHit {
+                push_mm: 61,
+                open_ms: 0,
+                taken: 208,
+            }),
+            parry: None,
+            bite_ms: 240,
+        };
+        assert_eq!(
+            clash(&c),
+            "clash\n1 2 S 412 0 -613 -98 784 g 61 0 208 k 240"
+        );
+        let c = Clash {
+            parry: Some(crate::clash::ParryHit {
+                back_mm: 700,
+                open_ms: 963,
+            }),
+            ..c
+        };
+        assert_eq!(
+            clash(&c),
+            "clash\n1 2 S 412 0 -613 -98 784 g 61 0 208 p 700 963 k 240"
+        );
+    }
+
+    /// With no bite the frame is byte for byte as before.
+    #[test]
+    fn a_clash_without_a_bite_is_as_before() {
+        use crate::clash::{GuardHit, Outcome, ParryHit};
+        let plain = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: Outcome::Through { left_pm: 640 },
+            at_pm: 412,
+            left_pm: 640,
+            dir: [0, -6, 1000],
+            guard: None,
+            parry: None,
+            bite_ms: 0,
+        };
+        assert_eq!(clash(&plain), "clash\n1 2 T 412 640 0 -6 1000");
+        let guarded = Clash {
+            outcome: Outcome::Stopped,
+            left_pm: 0,
+            guard: Some(GuardHit {
+                push_mm: 13,
+                open_ms: 1050,
+                taken: 501,
+            }),
+            ..plain
+        };
+        assert_eq!(
+            clash(&guarded),
+            "clash\n1 2 S 412 0 0 -6 1000 g 13 1050 501"
+        );
+        let parried = Clash {
+            dir: [-835, -533, -136],
+            at_pm: 400,
+            guard: Some(GuardHit {
+                push_mm: 0,
+                open_ms: 0,
+                taken: 0,
+            }),
+            parry: Some(ParryHit {
+                back_mm: 700,
+                open_ms: 963,
+            }),
+            ..guarded
+        };
+        assert_eq!(
+            clash(&parried),
+            "clash\n1 2 S 400 0 -835 -533 -136 g 0 0 0 p 700 963"
         );
     }
 

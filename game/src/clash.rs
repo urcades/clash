@@ -15,7 +15,7 @@
 //! All of it is pure. Distances are f64 while they are measured; what comes
 //! out is integers (thousandths, mm), and nothing here is stored.
 
-use crate::schema::{ArenaRead, BodyId};
+use crate::schema::{ArenaRead, BodyId, ItemMaterial};
 use crate::strike::{MAX_SAMPLES, Sample, substeps};
 use crate::tuning;
 use crate::wield::{PlateAt, Solid};
@@ -143,8 +143,14 @@ pub struct Meeting {
 /// it did not go through), the attacker's travel there (a unit vector ×
 /// 1000), when the struck weapon was guarding, what the guard did
 /// (`guard`), and when that guard parried (stage 3B-3), what the parry did
-/// to the attacker (`parry`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// to the attacker (`parry`); stage 3D-3, how much longer the attacker is
+/// held because its edge bit into a yielding face (`bite_ms`, whole ms; 0
+/// when it did not).
+///
+/// Its `Debug` is the derived one with `bite_ms` left out when it is 0, so
+/// a clash with no bite prints (and the recorded replies' fingerprints
+/// hash) exactly as before stage 3D-3.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Clash {
     pub attacker: BodyId,
     pub defender: BodyId,
@@ -154,6 +160,25 @@ pub struct Clash {
     pub dir: [i32; 3],
     pub guard: Option<GuardHit>,
     pub parry: Option<ParryHit>,
+    pub bite_ms: i32,
+}
+
+impl std::fmt::Debug for Clash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Clash");
+        d.field("attacker", &self.attacker)
+            .field("defender", &self.defender)
+            .field("outcome", &self.outcome)
+            .field("at_pm", &self.at_pm)
+            .field("left_pm", &self.left_pm)
+            .field("dir", &self.dir)
+            .field("guard", &self.guard)
+            .field("parry", &self.parry);
+        if self.bite_ms != 0 {
+            d.field("bite_ms", &self.bite_ms);
+        }
+        d.finish()
+    }
 }
 
 /// What a parry did to the attacker ([`crate::parry`]): how far it is
@@ -808,6 +833,101 @@ pub fn resolve(attacker: i64, defender: i64, knobs: &Knobs) -> Outcome {
     } else {
         Outcome::Stopped
     }
+}
+
+/// The `shield.*` tuning values (stage 3D-3), as stored: how long an edge
+/// a yielding face stopped is held in it at most (thousandths of a ms),
+/// and the share of what a point lost going through such a face that it
+/// keeps (thousandths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShieldKnobs {
+    pub bite_ms: i64,
+    pub pierce_pm: i64,
+}
+
+impl ShieldKnobs {
+    /// The values as committed in `r`.
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<ShieldKnobs> {
+        Ok(ShieldKnobs {
+            bite_ms: tuning::value_in(r, "shield.bite_ms")?,
+            pierce_pm: tuning::value_in(r, "shield.pierce_pm")?,
+        })
+    }
+}
+
+/// What of a striking weapon meets a face (stage 3D-3): its point, its
+/// edge, or neither (blunt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead {
+    Point,
+    Edge,
+    Blunt,
+}
+
+/// What of `weapon` (the shape it strikes with) meets at `blade_pm` along
+/// its blade (0 its base, 1000 its tip; the blade is `length_mm` long, its
+/// last zone's end), travelling `axis_cos_pm` of the way along its own
+/// axis ([`Meeting::axis_cos_pm`]): the zone there ([`Weapon::zone_at`])
+/// leads with its point when it is `pointed` and the blow is in line by
+/// the travel alone (at least `thrust_cos`; a soft zone does not make it
+/// so), else with its edge when its contact is `Edged`, else blunt. Off
+/// the weapon, blunt.
+pub fn lead(
+    weapon: &crate::schema::Weapon,
+    length_mm: i32,
+    blade_pm: i32,
+    axis_cos_pm: i32,
+    thrust_cos: i64,
+) -> Lead {
+    let at_mm = i64::from(blade_pm.clamp(0, 1000)) * i64::from(length_mm.max(0)) / 1000;
+    let Some(zone) = weapon.zone_at(at_mm as i32) else {
+        return Lead::Blunt;
+    };
+    if zone.pointed && in_line(false, axis_cos_pm, thrust_cos) {
+        Lead::Point
+    } else if zone.contact == crate::schema::Contact::Edged {
+        Lead::Edge
+    } else {
+        Lead::Blunt
+    }
+}
+
+/// The part of `weapon` that covers `at_mm` from its base (the first, in
+/// order, with `from_mm <= at_mm < to_mm`, or one ending exactly there:
+/// the tip). `None` where no part is (the bare fist has none).
+pub fn part_at(weapon: &crate::schema::Weapon, at_mm: i32) -> Option<&crate::schema::Part> {
+    weapon
+        .parts
+        .iter()
+        .find(|p| p.from_mm <= at_mm && at_mm < p.to_mm)
+        .or_else(|| weapon.parts.iter().find(|p| p.to_mm == at_mm))
+}
+
+/// Whether a weapon of `attacker`'s material cuts a face of `face`'s
+/// (stage 3D-3): the attacker's yield in shear (`shear_y`) is above what
+/// the face takes to be sheared through (`shear_f`).
+pub fn cuts(attacker: &ItemMaterial, face: &ItemMaterial) -> bool {
+    attacker.shear_y > face.shear_f
+}
+
+/// How much longer an edge a yielding face stopped is held (stage 3D-3),
+/// whole ms: `bite_ms` (thousandths of a ms, as `shield.bite_ms` is
+/// stored) × the lesser of the `blow` and what the shield `brought` ÷
+/// `brought`; 0 when `brought` is 0. Negatives count as 0.
+pub fn bite_ms(blow: i64, brought: i64, bite_ms: i64) -> i64 {
+    if brought <= 0 {
+        return 0;
+    }
+    let taken = i128::from(blow.max(0).min(brought));
+    (i128::from(bite_ms.max(0)) * taken / (i128::from(brought) * 1000)) as i64
+}
+
+/// What a point that went through a yielding face keeps (stage 3D-3),
+/// thousandths of its momentum: `left_pm` plus `pierce_pm` thousandths of
+/// what it lost (`1000 − left_pm`). Both are held to 0..=1000.
+pub fn pierced(left_pm: i64, pierce_pm: i64) -> i64 {
+    let left = left_pm.clamp(0, 1000);
+    left + (1000 - left) * pierce_pm.clamp(0, 1000) / 1000
 }
 
 #[cfg(test)]
@@ -1904,5 +2024,136 @@ mod tests {
                 speed_mm_s: 2121,
             })
         );
+    }
+
+    // --- the face's material (stage 3D-3) ---
+
+    fn mat(shear_y: i32, shear_f: i32) -> ItemMaterial {
+        ItemMaterial {
+            density: 1000,
+            shear_y,
+            shear_f,
+            impact_y: 0,
+            impact_f: 0,
+            absorb_pm: 0,
+        }
+    }
+
+    /// By the seeded numbers: steel's yield (400) is above wood's shear
+    /// (95) and not iron's (480); wood (60) cuts neither; iron (320) cuts
+    /// wood.
+    #[test]
+    fn steel_cuts_wood_and_not_iron() {
+        let (steel, iron, wood) = (mat(400, 600), mat(320, 480), mat(60, 95));
+        assert!(cuts(&steel, &wood));
+        assert!(!cuts(&steel, &iron));
+        assert!(!cuts(&wood, &wood));
+        assert!(!cuts(&wood, &iron));
+        assert!(cuts(&iron, &wood));
+        assert!(!cuts(&iron, &iron));
+        // (at exactly the face's shear, it does not)
+        assert!(!cuts(&mat(95, 0), &wood));
+        assert!(cuts(&mat(96, 0), &wood));
+    }
+
+    /// The bite runs with the blow over what the shield brought, all of
+    /// `shield.bite_ms` at an equal blow or more, in whole ms.
+    #[test]
+    fn a_bite_holds_longer_the_harder_the_blow() {
+        assert_eq!(bite_ms(0, 2000, 300_000), 0);
+        assert_eq!(bite_ms(1000, 2000, 300_000), 150);
+        assert_eq!(bite_ms(2000, 2000, 300_000), 300);
+        assert_eq!(bite_ms(5000, 2000, 300_000), 300);
+        // nothing brought, nothing held
+        assert_eq!(bite_ms(5000, 0, 300_000), 0);
+        assert_eq!(bite_ms(-5, 2000, 300_000), 0);
+        // whole ms, truncated
+        assert_eq!(bite_ms(1, 3, 1000), 0);
+        assert_eq!(bite_ms(2, 3, 3000), 2);
+        assert_eq!(bite_ms(1000, 2000, 0), 0);
+    }
+
+    /// A point through a yielding face keeps `pierce_pm` of what it lost.
+    #[test]
+    fn a_point_keeps_half_of_what_it_lost() {
+        assert_eq!(pierced(400, 500), 700);
+        assert_eq!(pierced(1000, 500), 1000);
+        assert_eq!(pierced(0, 500), 500);
+        assert_eq!(pierced(400, 0), 400);
+        assert_eq!(pierced(400, 1000), 1000);
+    }
+
+    /// The zone at the meeting leads: the dagger's pointed edged zone with
+    /// a point in line, an edge across; the spear's head a point in line
+    /// and blunt across; the sword's edge an edge whatever its travel; the
+    /// mace blunt.
+    #[test]
+    fn the_zone_at_the_meeting_leads() {
+        use crate::schema::{Contact, Weapon, Zone};
+        let z = |from_mm, to_mm, contact, pointed| Zone {
+            from_mm,
+            to_mm,
+            contact,
+            half_thickness_mm: 2,
+            contact_area: 100,
+            pointed,
+            soft: false,
+            spikes: 0,
+            pierce_pm: 1000,
+        };
+        let w = |zones| Weapon {
+            grip_mm: 100,
+            length_mm: 1000,
+            hands: 1,
+            speed_pm: 1000,
+            zones,
+            parts: vec![],
+            plate: None,
+            parry_ms: 0,
+        };
+        let dagger = w(vec![z(0, 280, Contact::Edged, true)]);
+        assert_eq!(lead(&dagger, 280, 900, 900, 820), Lead::Point);
+        assert_eq!(lead(&dagger, 280, 900, 819, 820), Lead::Edge);
+        assert_eq!(lead(&dagger, 280, 1000, 820, 820), Lead::Point);
+        let spear = w(vec![
+            z(0, 1300, Contact::Blunt, false),
+            z(1300, 1600, Contact::Piercing, true),
+        ]);
+        assert_eq!(lead(&spear, 1600, 950, 1000, 820), Lead::Point);
+        assert_eq!(lead(&spear, 1600, 950, 0, 820), Lead::Blunt);
+        assert_eq!(lead(&spear, 1600, 500, 1000, 820), Lead::Blunt);
+        let sword = w(vec![z(0, 900, Contact::Edged, false)]);
+        assert_eq!(lead(&sword, 900, 500, 0, 820), Lead::Edge);
+        assert_eq!(lead(&sword, 900, 500, 1000, 820), Lead::Edge);
+        let mace = w(vec![
+            z(0, 520, Contact::Blunt, false),
+            z(520, 700, Contact::Blunt, false),
+        ]);
+        assert_eq!(lead(&mace, 700, 900, 1000, 820), Lead::Blunt);
+    }
+
+    /// A clash with no bite prints as the derived `Debug` printed it
+    /// before stage 3D-3 (the recorded replies' fingerprints hash it); a
+    /// bite is printed last.
+    #[test]
+    fn a_clash_without_a_bite_prints_as_before() {
+        let c = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: Outcome::Through { left_pm: 640 },
+            at_pm: 412,
+            left_pm: 640,
+            dir: [0, -6, 1000],
+            guard: None,
+            parry: None,
+            bite_ms: 0,
+        };
+        assert_eq!(
+            format!("{c:?}"),
+            "Clash { attacker: 1, defender: 2, outcome: Through { left_pm: 640 }, at_pm: 412, \
+             left_pm: 640, dir: [0, -6, 1000], guard: None, parry: None }"
+        );
+        let c = Clash { bite_ms: 23, ..c };
+        assert!(format!("{c:?}").ends_with("parry: None, bite_ms: 23 }"));
     }
 }

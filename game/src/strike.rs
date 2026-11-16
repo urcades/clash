@@ -1782,6 +1782,8 @@ pub fn apply_winded(
                 .map(|h| Ok((h.clone(), crate::arms::weight_in(&r, &h.weapon)?)))
                 .collect::<fold3::Result<Vec<_>>>()?;
             let guarders = guard::guarders(&weighed);
+            // (deliberate: a body holding nothing lowers its guard on any
+            // strike, as before this stage; not the shield rule)
             guarders.is_empty()
                 || guarders
                     .iter()
@@ -1891,6 +1893,26 @@ pub fn apply_winded(
                 } else {
                     clash::resolve(blow, brought, &ck)
                 };
+                // the face's material (stage 3D-3): a plate's face that the
+                // steel (or whatever) leading the blow cuts holds an edge
+                // it stopped and lets a point through with more of its
+                // blow; carried, raised or swinging alike, and nothing of
+                // it is stored
+                let (result, bite_ms) = faced(&r, &weapon, &holding.weapon, &m, &ck)?.map_or(
+                    (result, 0),
+                    |(lead, sk)| match (lead, result) {
+                        (clash::Lead::Point, clash::Outcome::Through { left_pm }) => (
+                            clash::Outcome::Through {
+                                left_pm: clash::pierced(left_pm, sk.pierce_pm),
+                            },
+                            0,
+                        ),
+                        (clash::Lead::Edge, clash::Outcome::Stopped | clash::Outcome::Both) => {
+                            (result, clash::bite_ms(blow, brought, sk.bite_ms))
+                        }
+                        _ => (result, 0),
+                    },
+                );
                 let left_pm = match result {
                     clash::Outcome::Through { left_pm } => Some(left_pm),
                     _ => None,
@@ -1926,8 +1948,12 @@ pub fn apply_winded(
                             stop_hand_of_met(&holding),
                         )
                     });
+                    // (an edge held in a yielding face, longer by its bite)
                     let mine = matches!(result, clash::Outcome::Stopped | clash::Outcome::Both)
-                        .then(|| (after(attack.recover_ms), strike_hand));
+                        .then(|| {
+                            let bite = u64::try_from(bite_ms.max(0)).unwrap_or(0);
+                            (after(attack.recover_ms).saturating_add(bite), strike_hand)
+                        });
                     // a guard takes what it took off the blow as load; a
                     // parrying one takes nothing, pushes nobody, stays up
                     // and is no longer fresh
@@ -1970,6 +1996,7 @@ pub fn apply_winded(
                             back_mm: i32::try_from(pk.back_mm.max(0)).unwrap_or(i32::MAX),
                             open_ms: i32::try_from(ms).unwrap_or(i32::MAX),
                         }),
+                        bite_ms: i32::try_from(bite_ms).unwrap_or(i32::MAX),
                     };
                     let guard_row = guarded.map(|(row, _)| row);
                     let opened_until = opening
@@ -2364,6 +2391,46 @@ fn parts_g(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<Vec<(i32, i32, i
 /// zone's end ([`clash::meeting`]).
 fn blade_length(weapon: &Weapon) -> i32 {
     weapon.zones.iter().map(|z| z.to_mm).max().unwrap_or(0)
+}
+
+/// Whether the face of `met`'s plate yields to the blow of `weapon` (the
+/// shape it strikes with) at meeting `m` (stage 3D-3), and if so what
+/// leads the blow there ([`clash::lead`]: its point or its edge) and the
+/// `shield.*` knobs as committed in `r`: `met` has a plate whose `face`
+/// is a row of `item_materials`, the blow leads with a point or an edge,
+/// the part of `weapon` at the meeting point along its blade
+/// ([`clash::part_at`]) is of a material with a row, and that material
+/// cuts the face ([`clash::cuts`]). `None` otherwise: a weapon's guard, a
+/// blunt blow, the bare fist (no parts), iron against steel.
+fn faced(
+    r: &ArenaRead<'_>,
+    weapon: &Weapon,
+    met: &Weapon,
+    m: &clash::Meeting,
+    ck: &clash::Knobs,
+) -> fold3::Result<Option<(clash::Lead, clash::ShieldKnobs)>> {
+    let Some(plate) = met.plate() else {
+        return Ok(None);
+    };
+    let length = blade_length(weapon);
+    let lead = clash::lead(weapon, length, m.blade_pm, m.axis_cos_pm, ck.thrust_cos);
+    if lead == clash::Lead::Blunt {
+        return Ok(None);
+    }
+    let Some(face) = r.item_materials.get(&plate.face)? else {
+        return Ok(None);
+    };
+    let at_mm = i64::from(m.blade_pm.clamp(0, 1000)) * i64::from(length.max(0)) / 1000;
+    let Some(part) = clash::part_at(weapon, at_mm as i32) else {
+        return Ok(None);
+    };
+    let Some(material) = r.item_materials.get(&part.material)? else {
+        return Ok(None);
+    };
+    if !clash::cuts(&material, &face) {
+        return Ok(None);
+    }
+    Ok(Some((lead, clash::ShieldKnobs::read(r)?)))
 }
 
 /// The force of `weapon`'s default-grip `light` row (0 when it has none).
@@ -17094,6 +17161,44 @@ mod apply_tests {
             guard_row(&db, CLONE),
             Some(raised(&spawned_arena(), CLONE, UP))
         );
+        // whatever it weighs: a round shield with a board a fifth as thick
+        // (a test row), lighter than the morning star in the other hand,
+        // guards, and the morning star does not
+        let lightened = || {
+            let db = spawned_arena();
+            db.write(|tx| {
+                let name = "round-shield".to_string();
+                let mut w = tx.weapons.get(&name)?.unwrap();
+                for p in &mut w.parts {
+                    p.thickness_mm /= 5;
+                }
+                tx.weapons.upsert(name, w)
+            })
+            .unwrap();
+            clone_with(&db, Some(8), Some(4));
+            raised(&db, CLONE, UP);
+            db
+        };
+        let db = lightened();
+        let (shield_g, star_g) = db
+            .read(|r| -> fold3::Result<_> {
+                let g = |n: &str| -> fold3::Result<i64> {
+                    crate::arms::weight_in(r, &r.weapons.get(&n.to_string())?.unwrap())
+                };
+                Ok((g("round-shield")?, g("morning-star")?))
+            })
+            .unwrap();
+        assert!(shield_g < star_g, "{shield_g} {star_g}");
+        let solids = clone_solids(&db, &clone_pose());
+        assert!(solids[0].plate.is_some() && solids[1].plate.is_none());
+        let s = apply(&db, &light(across(&solids[0], 0.5, 33)), T0, 1000).unwrap();
+        let c = s.clash.expect("met the light shield");
+        assert!(c.guard.is_some(), "{c:?}");
+        let db = lightened();
+        let s = apply(&db, &light(across(&solids[1], 0.5, 33)), T0, 1000).unwrap();
+        let c = s.clash.expect("met the morning star");
+        assert_eq!(c.defender, CLONE);
+        assert_eq!(c.guard, None, "{c:?}");
     }
 
     /// The clone thrusts its sword from behind its raised shield, naming
@@ -17380,6 +17485,8 @@ mod apply_tests {
 
     /// The heavy kite stops (or meets near even) what the round shield
     /// does not: the same blow goes through the round and not the kite.
+    /// (This holds only in the regime [`fast_heavy`] chooses, span 20 ms
+    /// and met 150 mm from the blade's base; tuning is a later task.)
     #[test]
     fn the_kite_stops_what_the_round_shield_does_not() {
         let round = fast_heavy_on(8);
@@ -17421,6 +17528,319 @@ mod apply_tests {
             panic!("{round:?}")
         };
         assert!(left_pm > past_round, "{left_pm} {past_round}");
+    }
+
+    // --- the face's material (stage 3D-3, Task 6) ---
+
+    /// The clone with `item` (8 the round shield, 9 the kite) alone in its
+    /// left hand, raised a second before `T0` (fully risen, not fresh),
+    /// and that shield placed at rest; the player holds `weapon` in its
+    /// default grip (its own sword going to rack place 0, and the clone's
+    /// sword to the place the player's weapon left, or to place 0 when the
+    /// player keeps its sword).
+    fn shield_scene(item: schema::ItemId, weapon: &str) -> (Db<Arena>, wield::Solid) {
+        let db = spawned_arena();
+        let free = if weapon == "broadsword" {
+            0
+        } else {
+            holding(&db, weapon);
+            let home = db
+                .read(|r| -> fold3::Result<i32> {
+                    for row in r.items.iter() {
+                        let (_, i) = row?;
+                        if i.weapon == weapon {
+                            return Ok(i.home);
+                        }
+                    }
+                    Ok(-1)
+                })
+                .unwrap();
+            u8::try_from(home).unwrap()
+        };
+        db.write(|tx| {
+            bodies::move_item(tx, 2, schema::Place::Rack(free))?;
+            bodies::move_item(tx, 8, schema::Place::Rack(6))?;
+            bodies::move_item(
+                tx,
+                item,
+                schema::Place::Held {
+                    body: CLONE,
+                    hand: bodies::LEFT,
+                },
+            )
+        })
+        .unwrap();
+        raised(&db, CLONE, UP);
+        let shield = clone_solids(&db, &clone_pose()).remove(0);
+        assert!(shield.plate.is_some(), "{shield:?}");
+        (db, shield)
+    }
+
+    /// [`shield_scene`] with `shield.bite_ms` and `shield.pierce_pm` at
+    /// 0: the face's material does nothing.
+    fn plain_scene(item: schema::ItemId, weapon: &str) -> (Db<Arena>, wield::Solid) {
+        let (db, shield) = shield_scene(item, weapon);
+        tuning::set(&db, "shield.bite_ms", 0).unwrap();
+        tuning::set(&db, "shield.pierce_pm", 0).unwrap();
+        (db, shield)
+    }
+
+    /// A thrust of the player's `weapon` `attack` charged `charge_pm`
+    /// straight into the middle of `shield`'s face, along +x (into the
+    /// clone's left side), its point from 300 mm short of the face to 500
+    /// mm past it over `span_ms`.
+    fn thrust_into(
+        db: &Db<Arena>,
+        shield: &wield::Solid,
+        weapon: &str,
+        attack: &str,
+        charge_pm: i32,
+        span_ms: i32,
+    ) -> Request {
+        let entry: V3 = [0, 1, 2]
+            .map(|k| f64::from(shield.base[k]) + f64::from(shield.tip[k] - shield.base[k]) * 0.5);
+        Request {
+            span_ms,
+            ..thrust_at(
+                db,
+                &clone_pose(),
+                entry,
+                [1.0, 0.0, 0.0],
+                weapon,
+                attack,
+                charge_pm,
+                300.0,
+                500.0,
+            )
+        }
+    }
+
+    /// The clash `req` makes on `db` at `T0`, roll 1000, and the reply.
+    fn met_shield(db: &Db<Arena>, req: &Request) -> (Clash, Struck) {
+        let s = apply(db, req, T0, 1000).unwrap();
+        let c = s.clash.expect("met the shield");
+        assert!(c.guard.is_some(), "{c:?}");
+        (c, s)
+    }
+
+    /// When the stopped attacker's `clashes` row ends: the meeting plus its
+    /// attack's recovery (`recover_ms`) plus the bite.
+    fn held_until(c: &Clash, span_ms: i32, recover_ms: u64) -> u64 {
+        T0 + u64::try_from(c.at_pm).unwrap() * u64::try_from(span_ms).unwrap() / 1000
+            + recover_ms
+            + u64::try_from(c.bite_ms).unwrap()
+    }
+
+    /// A sword heavy across the middle of a raised shield.
+    fn sword_cut(shield: &wield::Solid) -> Request {
+        heavy(across(shield, 0.5, 33))
+    }
+
+    /// The sword's steel edge stopped by the round shield's wooden face
+    /// bites in: the attacker's `clashes` row runs `k` longer than the
+    /// meeting plus its heavy's recovery, `k` the bite of the blow over
+    /// what the shield brought; the same cut stopped by the kite ends at
+    /// the meeting plus the recovery alone.
+    #[test]
+    fn a_sword_cut_stopped_by_the_round_shield_is_held_in_it() {
+        let (db, shield) = shield_scene(8, "broadsword");
+        let (round, _) = met_shield(&db, &sword_cut(&shield));
+        println!("the round shield: {round:?}");
+        assert!(
+            matches!(
+                round.outcome,
+                clash::Outcome::Stopped | clash::Outcome::Both
+            ),
+            "{round:?}"
+        );
+        assert!(round.bite_ms > 0, "{round:?}");
+        assert!(round.bite_ms <= 300, "{round:?}");
+        let round_until = clash_row(&db, PLAYER).unwrap();
+        assert_eq!(round_until, held_until(&round, 400, 480));
+        // the same cut with no bite: the row ends `k` sooner
+        let (plain, shield) = plain_scene(8, "broadsword");
+        let (p, _) = met_shield(&plain, &sword_cut(&shield));
+        assert_eq!(
+            Clash {
+                bite_ms: round.bite_ms,
+                ..p
+            },
+            round
+        );
+        assert_eq!(
+            clash_row(&plain, PLAYER).unwrap() + u64::try_from(round.bite_ms).unwrap(),
+            round_until
+        );
+        // the kite stops it with no bite
+        let (db, shield) = shield_scene(9, "broadsword");
+        let (kite, _) = met_shield(&db, &sword_cut(&shield));
+        println!("the kite: {kite:?}");
+        assert!(
+            matches!(kite.outcome, clash::Outcome::Stopped | clash::Outcome::Both),
+            "{kite:?}"
+        );
+        assert_eq!(kite.bite_ms, 0);
+        let kite_until = clash_row(&db, PLAYER).unwrap();
+        assert_eq!(kite_until, held_until(&kite, 400, 480));
+        assert_eq!(
+            round_until - held_until(&round, 400, 480) + u64::try_from(round.bite_ms).unwrap(),
+            kite_until - held_until(&kite, 400, 480) + u64::try_from(round.bite_ms).unwrap()
+        );
+        assert!(
+            round_until - T0 - u64::try_from(round.at_pm).unwrap() * 400 / 1000
+                > kite_until - T0 - u64::try_from(kite.at_pm).unwrap() * 400 / 1000
+        );
+    }
+
+    /// Steel does not cut iron: the sword's edge on the kite skids off,
+    /// exactly as with the face's knobs at 0.
+    #[test]
+    fn a_sword_cut_on_the_kite_skids_off() {
+        let (db, shield) = shield_scene(9, "broadsword");
+        let (c, s) = met_shield(&db, &sword_cut(&shield));
+        assert_eq!(c.bite_ms, 0);
+        assert!(!crate::wire::clash(&c).contains(" k "), "{c:?}");
+        let (plain, shield) = plain_scene(9, "broadsword");
+        let (p, t) = met_shield(&plain, &sword_cut(&shield));
+        assert_eq!(c, p);
+        assert_eq!(Struck { id: 0, ..s }, Struck { id: 0, ..t });
+        assert_eq!(clash_row(&db, PLAYER), clash_row(&plain, PLAYER));
+    }
+
+    /// A spear heavy thrust charged all the way that beats the round
+    /// shield (its point, in line, as fast as these spans make it).
+    const SPEAR_SPAN_MS: i32 = 30;
+
+    /// The spear's steel point through the round shield's wooden face
+    /// keeps half of what it lost (`clash::pierced` of what it keeps with
+    /// `shield.pierce_pm` at 0), and wounds the arm behind it.
+    #[test]
+    fn a_spear_point_that_beats_the_round_shield_punches_through() {
+        let (plain, shield) = plain_scene(8, "spear");
+        let req = thrust_into(&plain, &shield, "spear", "heavy", 1000, SPEAR_SPAN_MS);
+        let (p, _) = met_shield(&plain, &req);
+        println!("with no pierce: {p:?}");
+        let clash::Outcome::Through { left_pm: kept } = p.outcome else {
+            panic!("{p:?}")
+        };
+        let (db, shield) = shield_scene(8, "spear");
+        let req = thrust_into(&db, &shield, "spear", "heavy", 1000, SPEAR_SPAN_MS);
+        let before = voxels_of(&db, CLONE);
+        let (c, s) = met_shield(&db, &req);
+        println!("the round shield: {c:?} {s:?}");
+        let want = clash::pierced(kept, 500);
+        assert!(want > kept);
+        assert_eq!(c.outcome, clash::Outcome::Through { left_pm: want });
+        assert_eq!(c.left_pm, want);
+        assert_eq!(c.bite_ms, 0);
+        // what it carries on wounds what is behind
+        assert!(s.removed > 0, "{s:?}");
+        assert_ne!(voxels_of(&db, CLONE), before);
+        assert!(!wounds_of(&db, CLONE).is_empty());
+    }
+
+    /// The same thrust on the kite's iron face is turned: stopped or
+    /// both stop, and nothing behind it is touched.
+    #[test]
+    fn a_spear_point_is_turned_by_the_kite() {
+        let (db, shield) = shield_scene(9, "spear");
+        let req = thrust_into(&db, &shield, "spear", "heavy", 1000, SPEAR_SPAN_MS);
+        let before = voxels_of(&db, CLONE);
+        let (c, s) = met_shield(&db, &req);
+        println!("the kite: {c:?} {s:?}");
+        assert!(
+            matches!(c.outcome, clash::Outcome::Stopped | clash::Outcome::Both),
+            "{c:?}"
+        );
+        assert_eq!(c.bite_ms, 0);
+        assert_eq!(s.removed, 0, "{s:?}");
+        assert_eq!(voxels_of(&db, CLONE), before);
+        assert!(wounds_of(&db, CLONE).is_empty());
+    }
+
+    /// A mace's blunt head meets wood and iron alike: on either shield,
+    /// its cut and its thrust give exactly the clash and reply they give
+    /// with the face's knobs at 0.
+    #[test]
+    fn a_mace_meets_wood_and_iron_alike() {
+        for item in [8, 9] {
+            let blows: [(&str, fn(&Db<Arena>, &wield::Solid) -> Request); 2] = [
+                ("cut", |_, shield| Request {
+                    weapon: "mace".into(),
+                    ..heavy(across_by(shield, 0.5, 33, 600.0))
+                }),
+                ("thrust", |db, shield| {
+                    thrust_into(db, shield, "mace", "heavy", 1000, 20)
+                }),
+            ];
+            for (what, blow) in blows {
+                let (db, shield) = shield_scene(item, "mace");
+                let (c, s) = met_shield(&db, &blow(&db, &shield));
+                let (plain, shield) = plain_scene(item, "mace");
+                let (p, t) = met_shield(&plain, &blow(&plain, &shield));
+                println!("{item} {what}: {c:?}");
+                assert_eq!(c.bite_ms, 0, "{item} {what}");
+                assert_eq!(c, p, "{item} {what}");
+                assert_eq!(
+                    Struck { id: 0, ..s },
+                    Struck { id: 0, ..t },
+                    "{item} {what}"
+                );
+                assert_eq!(clash_row(&db, PLAYER), clash_row(&plain, PLAYER));
+            }
+        }
+    }
+
+    /// The dagger's one zone is pointed and edged: its heavy slash across
+    /// the round shield is an edge, stopped and held in the wood; its
+    /// stab straight in is a point, which a stop does not hold.
+    #[test]
+    fn a_dagger_slash_is_an_edge_and_its_stab_a_point() {
+        let slash = |_: &Db<Arena>, shield: &wield::Solid| Request {
+            weapon: "dagger".into(),
+            ..heavy(across_by(shield, 0.5, 33, 150.0))
+        };
+        let (db, shield) = shield_scene(8, "dagger");
+        let (c, _) = met_shield(&db, &slash(&db, &shield));
+        println!("the slash: {c:?}");
+        assert!(
+            matches!(c.outcome, clash::Outcome::Stopped | clash::Outcome::Both),
+            "{c:?}"
+        );
+        assert!(c.bite_ms > 0, "{c:?}");
+        let (db, shield) = shield_scene(8, "dagger");
+        let stab = thrust_into(&db, &shield, "dagger", "heavy", 0, 400);
+        let (c, _) = met_shield(&db, &stab);
+        println!("the stab: {c:?}");
+        assert!(
+            matches!(c.outcome, clash::Outcome::Stopped | clash::Outcome::Both),
+            "{c:?}"
+        );
+        assert_eq!(c.bite_ms, 0, "{c:?}");
+        let (plain, shield) = plain_scene(8, "dagger");
+        let (p, _) = met_shield(
+            &plain,
+            &thrust_into(&plain, &shield, "dagger", "heavy", 0, 400),
+        );
+        assert_eq!(c, p);
+    }
+
+    /// A weapon's guard has no face: the sword cut stopped by the clone's
+    /// raised sword is not held, its row the meeting plus the recovery.
+    #[test]
+    fn a_weapon_guard_never_bites() {
+        let db = arena();
+        raised(&db, CLONE, UP);
+        let sword = clone_solids(&db, &clone_pose()).remove(0);
+        assert!(sword.plate.is_none());
+        let (c, _) = met_shield(&db, &heavy(across(&sword, 0.5, 33)));
+        println!("the sword guard: {c:?}");
+        assert!(
+            matches!(c.outcome, clash::Outcome::Stopped | clash::Outcome::Both),
+            "{c:?}"
+        );
+        assert_eq!(c.bite_ms, 0);
+        assert_eq!(clash_row(&db, PLAYER), Some(held_until(&c, 400, 480)));
     }
 
     /// The player's recorded strike lines (`player-strike-lines.json`)
@@ -18052,6 +18472,38 @@ mod apply_tests {
         db.write(|tx| tx.guards.upsert(PLAYER, mine)).unwrap();
         assert!(apply(&db, &miss(), T0 + 1, 1000).is_err());
         assert_eq!(guard_row(&db, PLAYER), Some(mine));
+    }
+
+    /// A body that holds nothing has its raised guard lowered by any
+    /// strike it makes (its bare fist's), as before stage 3D-3: with no
+    /// item that guards, nothing is told apart by hand.
+    #[test]
+    fn an_empty_handed_strike_lowers_the_guard() {
+        let db = arena();
+        unarmed(&db);
+        let mine = Guard {
+            load: 300_000,
+            fresh: true,
+            ..raised(&db, PLAYER, UP)
+        };
+        db.write(|tx| tx.guards.upsert(PLAYER, mine)).unwrap();
+        let jab = Request {
+            weapon: arms::BARE.into(),
+            attack: "light".into(),
+            variant: "jab".into(),
+            hand: Some(bodies::LEFT),
+            ..light(miss().path)
+        };
+        apply(&db, &jab, T0, 1000).unwrap();
+        assert_eq!(
+            guard_row(&db, PLAYER),
+            Some(Guard {
+                since_ms: 0,
+                down_ms: T0,
+                fresh: false,
+                ..mine
+            })
+        );
     }
 
     /// A near-even meeting with a guard gives the guarding body no
