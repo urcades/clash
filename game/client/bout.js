@@ -607,6 +607,73 @@ window.Bout = (() => {
     byKey.set(key, most);
     return most;
   }
+  // Stage 3E-2, the clever clone's blade (design 6.1, trying the blow): the
+  // blade of weapon `w` ({ row, style, grip, hand, rig }: Bout.view's
+  // `self.blade`) swung as `kind` in `variant`, aimed at `height` m above
+  // the feet, over its active stage (TRIAL_SAMPLES samples, the game's own
+  // swing and path, Attack.path, as `reach` measures), for a body at the
+  // origin facing −z; cached per rig, row and blow, the height in
+  // TRIAL_STEP buckets. `trial` answers how near (m) that blade comes to the
+  // spot `fwd` m ahead, `right` m to its right
+  // (default 0) and `height` m up; Infinity when it cannot swing at all.
+  const TRIAL_SAMPLES = 16, TRIAL_STEP = 0.05, trialPaths = new WeakMap();
+  function trialPath(w, kind, variant, height) {
+    const { Attack, Motion, Rig } = window;
+    if (!w || !w.row || !w.rig) return null;
+    let byRow = trialPaths.get(w.rig);
+    if (!byRow) trialPaths.set(w.rig, (byRow = new WeakMap()));
+    let byKey = byRow.get(w.row);
+    if (!byKey) byRow.set(w.row, (byKey = new Map()));
+    const h = Math.round(height / TRIAL_STEP) * TRIAL_STEP;
+    const key = `${w.style}|${w.grip}|${w.hand}|${kind}|${variant}|${h.toFixed(2)}`;
+    if (byKey.has(key)) return byKey.get(key);
+    const def = { windup_ms: 100, active_ms: 100, recover_ms: 100, base_momentum: 0 };
+    const held = { weapon: "trial", row: w.row, def, hand: w.hand, grip: w.grip, attack: kind };
+    let samples = null;
+    try {
+      const s = begin(fighter(0, 0), held, kind, variant, 0, null, { height: h, feet: 0 }, w.rig);
+      if (s) {
+        const root = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+        const pose = { ...root, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
+        const angles = Motion.angles(w.rig, pose, Rig.zero(w.rig));
+        samples = Attack.path(w.rig, root, angles, w.row, s, 0, TRIAL_SAMPLES).map((p) => ({ base: p.base, tip: p.tip }));
+      }
+    } catch (e) {
+      samples = null;
+    }
+    byKey.set(key, samples);
+    return samples;
+  }
+  function trial(w, kind, variant, height, fwd, right = 0) {
+    const samples = trialPath(w, kind, variant, height);
+    if (!samples || !samples.length) return Infinity;
+    const P = [right, height, -fwd];
+    let best = Infinity;
+    for (const { base, tip } of samples) {
+      const d = [tip[0] - base[0], tip[1] - base[1], tip[2] - base[2]], q = [P[0] - base[0], P[1] - base[1], P[2] - base[2]];
+      const dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      const t = dd > 0 ? Math.max(0, Math.min(1, (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]) / dd)) : 0;
+      best = Math.min(best, Math.hypot(q[0] - t * d[0], q[1] - t * d[1], q[2] - t * d[2]));
+    }
+    return best;
+  }
+  // What a body `id` shows of its hands (Net's `holds`, the arms' rows):
+  // { armed (a weapon, not a plate nor the gloves, in a hand), hand (that
+  // hand, the right first; null), gloves, shield (the hand holding a plate;
+  // null) }. What a person standing there sees.
+  function handsOf(arms, holds, id) {
+    const { Attack } = window, out = { armed: false, hand: null, gloves: false, shield: null };
+    if (!arms || !holds) return out;
+    for (const [hand, n] of [["right", 1], ["left", 0]]) {
+      const h = holds.get(`${id}:${n}`), row = h && arms.weapons ? arms.weapons[h.weapon] : null;
+      if (!row) continue;
+      const st = Attack.style(row);
+      if (st === "shield") { if (!out.shield) out.shield = hand; }
+      else if (st === "fists") out.gloves = true;
+      else if (!out.armed) { out.armed = true; out.hand = hand; }
+    }
+    return out;
+  }
   // The view Mind.decide takes, for fighter `f` (its grasp, swing and
   // order) fighting its foe, `fighting` whether the mind is on:
   //   me = { pos, yaw, posture (its place: Clone.create's), caps (its caps
@@ -698,6 +765,8 @@ window.Bout = (() => {
         readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
         wind: Number.isFinite(me.wind) ? me.wind : 1000, capacity: Number.isFinite(me.capacity) ? me.capacity : 1000,
         body: me.body || null,
+        // (stage 3E-2: what its blade trials swing, told the holds and rig)
+        blade: held && me.holds && me.arms && rig ? { row: held.row, style: Attack.style(held.row, held.grip), grip: held.grip || 1, hand: held.hand === "left" ? "left" : "right", rig } : null,
       },
       other: {
         pos: you.pos, radius: you.radius, alive: st(you.caps) !== "dead", awake: st(you.caps) === "alive",
@@ -711,6 +780,11 @@ window.Bout = (() => {
         yaw: Number.isFinite(you.yaw) ? you.yaw : null,
         // (stage 3E-3: a swing of theirs running, the cowering clone's flinch)
         swinging: !!you.swinging,
+        // (stage 3E-2: what its hands show, told the holds; and what else
+        // can be seen of it, `you.look`, main.js's: guard, opened, a swing
+        // recovering, wounds, legs: passed as told, null when not)
+        hands: me.holds && me.arms && Number.isFinite(you.id) ? handsOf(me.arms, me.holds, you.id) : null,
+        look: you.look || null,
       },
       // (a shield is not a weapon to take up: stage 3D-3)
       items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield", two: twoOnly(me.arms, it.rowId, it.row) })),
@@ -1061,7 +1135,7 @@ window.Bout = (() => {
   }
 
   return {
-    fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
+    fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,

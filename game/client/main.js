@@ -1188,6 +1188,8 @@
         else if (key === "clone.eye_out_deg" || key === "clone.eye_in_deg") mindKnobs[key === "clone.eye_out_deg" ? "eyeOut" : "eyeIn"] = Math.max(0, value / 1000) * Math.PI / 180;
         else if (key === "clone.memory_ms") mindKnobs.memoryMs = Math.max(0, value / 1000);
         else if (key === "clone.hear_pm") mindKnobs.hear = Math.max(0, value / 1000);
+        else if (key === "clone.blade") mindKnobs.blade = value > 0 ? 1 : 0; // (stage 3E-2: Blade)
+        else if (key === "clone.read_pm") mindKnobs.read = Math.max(0, value / 1000);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -1590,7 +1592,9 @@
   function cloneSwing(kind, now) {
     const order = fc.order, o = order && swingOf(CLONE, kind, cloneHandFor(order.hand), fc.grasp), held = heldOf(o);
     if (!held) return null;
-    const variant = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
+    // (stage 3E-2: the blade's chosen movement gives its variant, `order.move`; else the plain standing one)
+    const mv = order.move || { fwd: 0, side: 0 };
+    const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
     const s = Bout.begin(fc, Wind.tired(held, windStrength(CLONE, now), windKnobs), kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop), feet: clonePose.pos[1] }, rig, o.grasp);
     if (s) {
       const c = held.bare ? null : wears(CLONE) ? carriedBy(CLONE) : carriedBy(CLONE, held.hand);
@@ -2149,10 +2153,30 @@
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
       head: playerHeadAt(null),
+      look: playerLook(), // (stage 3E-2: what can be seen of the player, for the blade)
     };
     // (a weapon it can take up lies on the floor: not one still falling)
     const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null, rowId: it.weapon }));
     return Bout.view(fc, fighting, me, you, items, rig, rack); // (and the rack's: 3E, it re-arms there too)
+  }
+  // What can be seen of the player (stage 3E-2, the clone's blade, through
+  // its senses): the guard raised and its level (Guard.aim, −1 low .. 1
+  // high; null: lowered), knocked open, a swing of theirs recovering, the
+  // parts its wounds are on (anatomy ids), the leg it limps on (a broken
+  // or failing leg), an eye gone. Never a key.
+  function playerLook() {
+    const now = performance.now();
+    const caps = playerRec.caps ? playerRec.caps.caps : null, has = (bit) => caps === null || ((caps >> bit) & 1) === 1;
+    const names = anatomyParts ? anatomyParts.map((p) => p.id) : [];
+    const wounds = [];
+    for (const [, rec] of blood.wounds) if (rec.w.body === PLAYER && names[rec.w.part] && !wounds.includes(names[rec.w.part])) wounds.push(names[rec.w.part]);
+    const legBroken = (side) => breaks.some((b) => b.body === PLAYER && (b.level | 0) >= 2 && (names[b.part] === `${side}-leg` || names[b.part] === `${side}-foot`));
+    const limp = !has(2) || legBroken("left") ? "left" : !has(3) || legBroken("right") ? "right" : null;
+    const eyeGone = !has(6) ? "left" : !has(7) ? "right" : null;
+    let guard = null;
+    if (playerGuard.up) guard = Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look ? playerPose.look.yaw : 0, hover, feet: player.p[1] - playerLow }).level;
+    const recovering = !!fp.swing && Attack.phase(fp.swing, now).stage === "recover";
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone };
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -3027,7 +3051,7 @@
       cloneMode = decision.mode;
     }
     // (clone.show: what it believes, a line on the HUD while it fights)
-    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}`, since: now };
+    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}${decision.say ? ` · ${decision.say}` : ""}`, since: now };
     // (helpless, cowering or pleading: its poses eased toward the mode, Cower)
     Cower.step(cower, fighting ? decision.mode : null, decision.flinch || 0, frameMs);
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
@@ -3043,7 +3067,7 @@
       const a = decision.attack, held = heldOf(swingOf(CLONE, a.kind, cloneHandFor(a.hand), fc.grasp));
       // (a charge is held past the windup, stretched when tired (R6): its holdMs is the swing's)
       const holdMs = held ? Mind.chargeHold(Wind.windup(held.def, windStrength(CLONE, now), windKnobs), a.holdMs) : 0;
-      if (held) Bout.give(fc, { kind: a.kind, holdUntil: now + holdMs, height: a.height, hand: a.hand });
+      if (held) Bout.give(fc, a.move ? { kind: a.kind, holdUntil: now + holdMs, height: a.height, hand: a.hand, move: a.move } : { kind: a.kind, holdUntil: now + holdMs, height: a.height, hand: a.hand });
     }
     // its crouch: only to strike a downed player (Crouch.cloneWants), while
     // it stands (its posture settled there); its swings aim from the drop it

@@ -79,7 +79,15 @@ window.Feet = (() => {
   const RACK_KEEP = 1.5, RACK_SIDE = 0.6;
   const WALL_Z = -12; // the rack's wall (Rack's WALL_Z)
 
-  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null, help: null });
+  // Stage 3E-2 (design 6.5): boldness each weakening of the player it sees
+  // adds, for its feet; at PRESS_BOLD it stops stepping out and presses
+  // (at the default 0.4, two weakenings)
+  const WEAK_BOLD = 0.2, PRESS_BOLD = 0.8;
+  // m from its place beside a lying body at which it strikes
+  const DOWN_ARRIVE = 0.2;
+  // ms a blow chosen for a player who walked in is kept before it chooses again
+  const REPLAN_MS = 400;
+  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null, help: null, blow: null, near: null });
 
   // The dials in play: skill 0..10, boldness 0..1, and the factors they set.
   function dials(knobs) {
@@ -535,13 +543,20 @@ window.Feet = (() => {
       waiting = true; // (the player stands over it: it holds off, never stepping in)
     } else f.want = null;
     f.refuge = null;
-    // (a downed foe: the plain mind's)
+    // (a downed foe: the plain mind's; the blade on, struck from the side, 3E-2)
+    const blade = window.Blade && window.Blade.on(knobs);
     if (you.down) {
       f.phase = "hold";
       f.until = null;
+      if (blade) return downed(f, m, plain, view, knobs, now, rng, strikeAt);
       return plain;
     }
-    const d = dials(knobs), at = you.pos, k = figures(c);
+    // (stage 3E-2, taking its chances: each weakening it sees adds
+    // WEAK_BOLD to its boldness, for its feet; with enough it presses)
+    const weak = blade ? window.Blade.weakness(window.Blade.seen(view)) : 0;
+    const boldNow = blade ? Math.min(1, dials(knobs).bold + WEAK_BOLD * weak) : 0;
+    const d = blade ? dials({ ...knobs, bold: boldNow }) : dials(knobs), at = you.pos, k = figures(c);
+    const presses = blade && weak > 0 && boldNow >= PRESS_BOLD;
     const dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dist = Math.hypot(dx, dz);
     const u = dist > 1e-9 ? [dx / dist, dz / dist] : [Math.sin(me.yaw), Math.cos(me.yaw)];
     // (waiting on a weapon the player stands over: outside their danger distance)
@@ -560,7 +575,12 @@ window.Feet = (() => {
     // (hurt past OPEN_CARE, only while the player faces away; waiting on
     // a weapon, never)
     const F = forward(you), open = !!F && (F[0] * u[0] + F[1] * u[1]) < 0;
-    if (me.swinging) f.phase = "out";
+    if (me.swinging) {
+      f.blow = null; // (one plan a blow: the next step-in chooses again)
+      // (pressing a weakened player, it stays in for the next blow)
+      f.phase = presses ? "in" : "out";
+      if (presses && f.inAt < now - 1) f.inAt = now;
+    }
     if (f.phase === "out" && !me.swinging && dist >= holdAt - band - 1e-9) {
       f.phase = "hold";
       f.until = null;
@@ -569,10 +589,23 @@ window.Feet = (() => {
     if (f.phase === "hold" && now >= f.until && now >= m.nextAt && !me.swinging && !waiting && (!k.openOnly || open)) {
       f.phase = "in";
       f.inAt = now;
+      f.blow = null;
     }
     if (f.phase === "in" && now - f.inAt > IN_MS) f.phase = "out";
-    let goal, pace = null, attack = null;
-    if (f.phase === "in") {
+    // (stage 3E-2: the blade chooses where and how once a step-in is
+    // decided, not every frame; nothing it holds reaches: no step-in)
+    if (blade && f.phase === "in" && !me.swinging && !f.blow) {
+      f.blow = window.Blade.plan(view, knobs, rng, strikeAt);
+      if (!f.blow) { f.phase = "hold"; f.until = null; }
+    }
+    let goal, pace = null, attack = null, crouch = plain.crouch, say = null;
+    if (f.phase === "in" && blade && f.blow) {
+      const b = f.blow;
+      goal = keep([at[0] + u[0] * b.stand, at[2] + u[1] * b.stand]);
+      crouch = !!b.crouch;
+      say = b.say;
+      if (dist <= b.stand + STRIKE_SLACK && now >= m.nextAt && !me.swinging && Math.abs(wrapA(b.face - me.yaw)) <= window.Mind.FACING) attack = bladeAttack(b, me);
+    } else if (f.phase === "in") {
       goal = keep([at[0] + u[0] * strikeAt, at[2] + u[1] * strikeAt]);
       if (dist <= strikeAt + STRIKE_SLACK) attack = plain.attack;
     } else if (f.phase === "out") {
@@ -583,13 +616,50 @@ window.Feet = (() => {
       else if (dist > holdAt + FAR) pace = null; // (far off: it closes)
       else pace = dist > holdAt + band ? FOLLOW_PACE : CIRCLE_PACE;
       if (dist <= strikeAt) attack = plain.attack; // (come inside its striking distance: struck)
+      // (the blade on: struck with a blow it chose then, or none that reaches)
+      if (attack && blade) {
+        // (chosen once, then kept REPLAN_MS: never a choice every frame)
+        if (!f.near || now - f.near.at > REPLAN_MS) f.near = { at: now, b: window.Blade.plan(view, knobs, rng, Math.max(dist, me.radius + you.radius)) };
+        const b = f.near.b;
+        attack = b && Math.abs(wrapA(b.face - me.yaw)) <= window.Mind.FACING ? bladeAttack(b, me) : null;
+        if (b) say = b.say;
+      }
     }
     // (hurt: its hurt side turned away, but not while it steps in to strike)
     let face = plain.face;
+    if (f.phase === "in" && blade && f.blow) face = f.blow.face;
     if (c > 0 && body.side && f.phase !== "in" && Number.isFinite(face)) face = wrapA(face + (body.side === "left" ? 1 : -1) * HURT_TURN * Math.min(1, 2 * c));
     const mode = waiting ? "rearm" : c > 0 ? "evade" : "fight";
-    return { ...plain, goal, face, attack, pace, intent: waiting ? "rearm" : c > 0 && f.phase !== "in" ? "evade" : f.phase, mode };
+    const out = { ...plain, goal, face, attack, pace, intent: waiting ? "rearm" : c > 0 && f.phase !== "in" ? "evade" : f.phase, mode };
+    if (blade) { out.crouch = crouch; out.say = say; out.weak = weak; }
+    return out;
   }
 
-  return { create, decide, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  // Stage 3E-2: the order for a blow the blade chose (Blade.plan's `b`):
+  // the plain order's keys and the movement its variant comes from
+  // (`move`), its target for the HUD.
+  const bladeAttack = (b, me) => ({ kind: b.kind, holdMs: b.holdMs, height: b.height, hand: me.hand === "left" ? "left" : "right", move: b.move, target: b.target });
+
+  // Stage 3E-2, a downed player (design 6.4): it walks to the side of the
+  // lying body and strikes down into it, by the blade's order (Blade.downed);
+  // nothing it holds reaches a lying body: it stands off at its holding
+  // distance, never swinging at air. Its pause and its rest are the plain
+  // mind's (a rest is returned before this).
+  function downed(f, m, plain, view, knobs, now, rng, strikeAt) {
+    const me = view.self, you = view.other;
+    if (me.swinging) f.blow = null;
+    else if (!f.blow || !f.blow.goal) f.blow = window.Blade.downed(view, knobs, rng, strikeAt);
+    const b = f.blow;
+    if (!b) {
+      const at = you.centre || you.pos, dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dd = Math.hypot(dx, dz) || 1;
+      const off = hold(Number.isFinite(you.reach) && you.reach > 0 ? you.reach : me.reach, strikeAt, knobs);
+      return { ...plain, goal: keep([at[0] + (dx / dd) * off, at[2] + (dz / dd) * off]), attack: null, crouch: false, pace: null, intent: "hold", mode: "fight", say: "standing off: nothing reaches you down there", weak: 0 };
+    }
+    const dist = Math.hypot(me.pos[0] - b.goal[0], me.pos[2] - b.goal[1]);
+    let attack = null;
+    if (dist <= DOWN_ARRIVE && now >= m.nextAt && !me.swinging && Math.abs(wrapA(b.face - me.yaw)) <= window.Mind.FACING) attack = bladeAttack(b, me);
+    return { ...plain, goal: keep(b.goal), face: b.face, attack, crouch: plain.crouch, pace: null, intent: "in", mode: "fight", say: b.say, weak: 0 };
+  }
+
+  return { create, decide, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();
