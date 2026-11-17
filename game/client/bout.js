@@ -709,6 +709,8 @@ window.Bout = (() => {
         // `you.id` and the holds are told, else null; and its facing)
         reach: me.holds && me.arms && Number.isFinite(you.id) ? heldReach(weaponSwing(me.arms, me.holds, you.id), rig) : null,
         yaw: Number.isFinite(you.yaw) ? you.yaw : null,
+        // (stage 3E-3: a swing of theirs running, the cowering clone's flinch)
+        swinging: !!you.swinging,
       },
       // (a shield is not a weapon to take up: stage 3D-3)
       items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield", two: twoOnly(me.arms, it.rowId, it.row) })),

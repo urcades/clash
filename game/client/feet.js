@@ -375,7 +375,7 @@ window.Feet = (() => {
   const BACK_HYST = 0.3; // m either side of that before it turns again
   const CLOSE_TAU_MS = 150; // ms over which the player's closing speed is smoothed
 
-  function helpless(f, plain, view, knobs, now) {
+  function helpless(f, plain, view, knobs, now, rng) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]], D = danger(me, you);
     const h = f.help || (f.help = { mode: null, since: now, closing: 0, lastD: null, lastAt: null, dashAt: -Infinity, back: false, tired: false });
     const dist = len(sub(M, P));
@@ -390,8 +390,30 @@ window.Feet = (() => {
     const runAt = D + runPad;
     const wind = Number.isFinite(me.wind) ? me.wind : 1000;
     h.tired = h.tired ? wind < DASH_WIND + TIRED_HYST : wind < DASH_WIND;
-    const mode = "flee";
+    const standing = (me.posture || 0) === 0;
+    // cornered: the player within its run distance (and RUN_LEAVE more to
+    // leave it) and no wall point it can reach without passing them that
+    // takes it CORNER_GAIN farther off (CORNER_GAIN + CORNER_HYST to leave)
+    const gain = standing ? wallGain(M, P, D, dist) : -Infinity;
+    h.cornered = h.cornered ? dist < runAt + RUN_LEAVE && gain < CORNER_GAIN + CORNER_HYST : dist < runAt && gain < CORNER_GAIN;
+    // caught: out of wind (tired) with the player within its run distance
+    const caught = h.tired && dist < runAt;
+    let mode = !standing || h.cornered || caught ? "cower" : "flee";
+    // (between fleeing and cowering only after MODE_HOLD_MS in the one it
+    // shows; off its feet, at once)
+    if (standing && (h.mode === "flee" || h.mode === "cower") && mode !== h.mode && now - h.since < MODE_HOLD_MS) mode = h.mode;
     if (mode !== h.mode) { h.mode = mode; h.since = now; }
+    if (h.side === undefined) h.side = rng() < 0.5 ? 1 : -1;
+    if (mode === "cower") {
+      // it stops where it is, crouched (standing), its shoulder turned a
+      // little to the player, flinching as they come on: by how fast they
+      // close past FLINCH_FROM (fully FLINCH_SPAN faster), within its run
+      // distance; their swing starting, fully
+      const near = dist < runAt;
+      const flinch = !near ? 0 : you.swinging ? 1 : Math.max(0, Math.min(1, (h.closing - FLINCH_FROM) / FLINCH_SPAN));
+      const at = dist > 1e-9 ? wrapA(yawTo(M, P) + h.side * COWER_TURN) : me.yaw;
+      return { ...plain, goal: standing ? keep(M) : M, face: at, attack: null, take: null, crouch: standing, pace: 0, dash: false, flinch, intent: "helpless", mode };
+    }
     const out = flee(f, plain, view);
     // its facing: its back turned only while the player is well off
     h.back = h.back ? dist > runAt + BACK_PAD - BACK_HYST : dist > runAt + BACK_PAD + BACK_HYST;
@@ -406,14 +428,45 @@ window.Feet = (() => {
     return { ...out, face, dash, mode };
   }
   const GOAL_FACE = 0.3; // m: a goal nearer than this gives no way to face
+  // cowering (see `helpless`)
+  const CORNER_GAIN = 1; // m farther from the player a way along the walls must take it, or it is cornered
+  const CORNER_HYST = 1; // m more gain before it leaves a corner
+  const RUN_LEAVE = 0.5; // m past its run distance before it is no longer cornered
+  const MODE_HOLD_MS = 600; // ms it keeps to fleeing or cowering before changing
+  const FLINCH_FROM = 0.3, FLINCH_SPAN = 1.7; // m/s: the closing speed the flinch starts at, and how much faster is a full one
+  const COWER_TURN = 0.35; // rad its shoulder is turned to the player
+  // The most a wall point (REFUGE_STEP apart, inside, its straight way from
+  // M not within D of the player at P) takes it farther from the player.
+  function wallGain(M, P, D, dist) {
+    const r = room();
+    let best = -Infinity;
+    for (let t = -r; t <= r + 1e-9; t += REFUGE_STEP) {
+      for (const p of [[t, r], [t, -r], [r, t], [-r, t]]) {
+        if (!inside(p) || segDist(P, M, p) < D) continue;
+        best = Math.max(best, len(sub(p, P)) - dist);
+      }
+    }
+    return best;
+  }
 
   function decide(f, m, view, knobs, now, rng) {
     const plain = window.Mind.decide(m, view, knobs, now, rng);
     if (!told(knobs)) return plain;
     const me = view && view.self, you = view && view.other;
+    // (stage 3E-3: off its feet, awake and helpless by slice 2's rule, a
+    // foe awake: it cowers or pleads where it is)
+    if (view && view.fighting && me && you && me.alive && me.awake && you.alive && you.awake && (me.posture || 0) !== 0) {
+      const g = !!(me.grasp && (me.grasp.left || me.grasp.right));
+      if (!g || (!me.armed && arsenal(view, me).length === 0 && hurt(me.body).hurt >= HELPLESS_HURT)) {
+        f.phase = "hold";
+        f.until = null;
+        return helpless(f, plain, view, knobs, now, rng);
+      }
+    }
     // (the plain mind's alone: passive, dead or out, a foe dead or out,
     // resting, taking up a weapon, or itself off its feet)
     if (!view || !view.fighting || !me || !you || !me.alive || !me.awake || !you.alive || !you.awake || plain.resting || (me.posture || 0) !== 0) {
+      f.help = null;
       f.phase = "hold";
       f.until = null;
       return plain;
@@ -437,7 +490,7 @@ window.Feet = (() => {
     if (!grasps || (!me.armed && kit.length === 0 && body.hurt >= HELPLESS_HURT)) {
       f.phase = "hold";
       f.until = null;
-      return helpless(f, plain, view, knobs, now);
+      return helpless(f, plain, view, knobs, now, rng);
     }
     f.help = null;
     let waiting = false;
@@ -507,5 +560,5 @@ window.Feet = (() => {
     return { ...plain, goal, face, attack, pace, intent: waiting ? "rearm" : c > 0 && f.phase !== "in" ? "evade" : f.phase, mode };
   }
 
-  return { create, decide, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

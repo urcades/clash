@@ -117,3 +117,54 @@ test("not_helpless_or_the_plain_mind_nothing_of_this", () => {
   const plain = Feet.decide(Feet.create(), Mind.create(), v, { ...CLEVER, mind: 0 }, 0, () => 0.5);
   assert.deepEqual(plain, Mind.decide(Mind.create(), v, { ...CLEVER, mind: 0 }, 0, () => 0.5));
 });
+
+// one decision after `frames` of the player at `at` (the feet's memory kept)
+function settle(self, other, frames = 60, knobs = CLEVER) {
+  const f = Feet.create(), m = Mind.create();
+  let r;
+  for (let i = 0; i < frames; i++) r = Feet.decide(f, m, view({ ...NO_HANDS, ...self }, { yaw: 0, ...(typeof other === "function" ? other(i) : other) }), knobs, i * 1000 / 60, () => 0.5);
+  return r;
+}
+
+test("cornered_unable_to_stand_or_caught_winded_it_cowers", () => {
+  const r = Clone.LIMIT - 0.3;
+  // in a corner, the player 1.8 m off across it
+  const corner = settle({ pos: [r, 0, r] }, { pos: [r - 1.3, 0, r - 1.3], yaw: -Math.PI * 0.75 });
+  assert.equal(corner.mode, "cower");
+  assert.ok(corner.crouch === true && corner.pace === 0 && corner.attack === null && corner.take === null && corner.dash === false && Feet.inside(corner.goal));
+  assert.ok(!("guard" in corner), "a cower is not a guard");
+  // in the open with the player as near: it flees
+  assert.equal(settle({ pos: [0, 0, 0] }, { pos: [0, 0, -1.8] }).mode, "flee");
+  // unable to stand (kneeling), helpless: it cowers where it is, no crouch
+  const knee = settle({ pos: [0, 0, 0], posture: 1 }, { pos: [0, 0, -5] });
+  assert.equal(knee.mode, "cower");
+  assert.ok(knee.crouch === false && knee.pace === 0 && knee.intent === "helpless");
+  // kneeling but armed: the plain mind's, as before
+  const armedKnee = Feet.decide(Feet.create(), Mind.create(), view({ pos: [0, 0, 0], posture: 1 }, { pos: [0, 0, -5] }), CLEVER, 0, () => 0.5);
+  assert.deepEqual(armedKnee, Mind.decide(Mind.create(), view({ pos: [0, 0, 0], posture: 1 }, { pos: [0, 0, -5] }), CLEVER, 0, () => 0.5));
+  // out of wind with the player within its run distance: caught
+  assert.equal(settle({ pos: [0, 0, 0], wind: 300 }, { pos: [0, 0, -2] }).mode, "cower");
+  // out of wind with the player far: it still flees (at its walk)
+  assert.equal(settle({ pos: [0, 0, 0], wind: 300 }, { pos: [0, 0, -6] }).mode, "flee");
+});
+
+test("cowering_it_flinches_as_the_player_comes_on", () => {
+  const r = Clone.LIMIT - 0.3;
+  const still = settle({ pos: [r, 0, r] }, { pos: [r - 1.3, 0, r - 1.3] });
+  assert.equal(still.flinch, 0);
+  // the player closing at 2 m/s
+  const rush = settle({ pos: [r, 0, r] }, (i) => ({ pos: [r - 2 + i * 0.02 / Math.SQRT2, 0, r - 2 + i * 0.02 / Math.SQRT2] }), 40);
+  assert.equal(rush.mode, "cower");
+  assert.ok(rush.flinch > 0.5, `${rush.flinch}`);
+  // their swing starting: full
+  const swing = settle({ pos: [r, 0, r] }, { pos: [r - 1.3, 0, r - 1.3], swinging: true });
+  assert.equal(swing.flinch, 1);
+});
+
+test("fleeing_and_cowering_do_not_flicker", () => {
+  const frames = run(60, { player: chaser(1.5) });
+  const runs = [];
+  for (const x of frames) if (!runs.length || runs[runs.length - 1].mode !== x.r.mode) runs.push({ mode: x.r.mode, from: x.now, to: x.now }); else runs[runs.length - 1].to = x.now;
+  for (const r of runs.slice(0, -1)) if (r.mode === "flee" || r.mode === "cower") assert.ok(r.to - r.from >= Feet.MODE_HOLD_MS - 20, JSON.stringify(r));
+  console.log(`# chased at 1.5 m/s for 60 s: ${runs.map((r) => `${r.mode} ${((r.to - r.from) / 1000).toFixed(1)}s`).join(", ")}`);
+});

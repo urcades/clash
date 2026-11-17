@@ -431,6 +431,7 @@
   // clone.bold_pm as skill and bold: none until the tuning frame tells
   // them, and until then the plain mind alone); made afresh with the mind
   let feet = Feet.create();
+  let cower = Cower.create(Math.random() * 1000); // (its helpless body's poses: 3E-3)
   let cloneMode = null; // its feet's last state (decision.mode), for the HUD's note
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
@@ -2128,6 +2129,7 @@
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       id: PLAYER, yaw: bodyYaw(), // (what it holds measures its reach; where it faces: the feet's)
+      swinging: !!fp.swing, // (a swing of the player's running: the cowering clone flinches, 3E-3)
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
       head: playerHeadAt(null),
@@ -2638,6 +2640,7 @@
     cloneDeadAt = null;
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
     feet = Feet.create();
+    cower = Cower.create(Math.random() * 1000);
     mindSwing = cloneTake = null;
     cloneCrouch = Crouch.create();
     cloneAimDrop = clonePose.crouch = cloneDashDrop = 0;
@@ -2721,6 +2724,7 @@
     // waiting a pause before it attacks
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
     feet = Feet.create();
+    cower = Cower.create(Math.random() * 1000);
     mindSwing = cloneTake = null;
     // and both stand up at once
     playerCrouch = Crouch.create();
@@ -2961,6 +2965,7 @@
       modeNote = { text: fighting ? "clone fighting" : "clone passive", since: now };
       mind = Mind.rested(now, mindKnobs, Math.random);
       feet = Feet.create();
+      cower = Cower.create(Math.random() * 1000);
     }
     // the clone's swing, the same way, by its order (K, L, or its mind's):
     // its grasp, posture and lock from its own caps, as the player's
@@ -2979,6 +2984,8 @@
       if (cloneMode !== null || decision.mode !== "fight") modeNote = { text: `clone: ${decision.mode}`, since: now };
       cloneMode = decision.mode;
     }
+    // (helpless, cowering or pleading: its poses eased toward the mode, Cower)
+    Cower.step(cower, fighting ? decision.mode : null, decision.flinch || 0, frameMs);
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
     // press; a fresh press of B is a press, `guard 2 2`: Guard.key, every
     // frame); knocked open or parried, its orders are dropped; while it
@@ -3379,6 +3386,10 @@
           });
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
+          // (stage 3E-3: helpless, cowering or pleading, its free working
+          // arms, waist and head, Cower.pose: a pose only, never a guard; a
+          // held item stays carried; on the floor, its posture's own)
+          if (fighting && !fc.swing) Cower.pose(rig, cloneAngles, cower, { works: clonePose.armsWork, held: [0, 1].map((n) => !!(holds && holds.get(`${CLONE}:${n}`))), lying: lies || fc.locked, t });
         }
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);
