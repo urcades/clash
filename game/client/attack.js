@@ -2893,89 +2893,106 @@ window.Attack = (() => {
     }
     return cells.length ? { lo, hi } : { lo: [0, 0, 0], hi: [0, 0, 0] };
   }
-  // A body's fit for stowed items, from its voxels (`voxels`, iterable of
-  // { part, x, y, z }: part cells, `voxelMetres` per cell) at rest: the
-  // boxes of its torso, hips and legs (each part's cells with half a voxel
-  // round them, put where the rest pose has them, body frame), as
-  // { side (the furthest any reaches out at either side, m), back (the
-  // furthest behind, a negative z), hipTop (the hips' top), hipMidZ (the
-  // hips' middle, front to back), torsoMid (the torso's middle height) },
-  // each relative to its bone's rest origin: side, back and torsoMid to
-  // the torso's, hipTop and hipMidZ to the hips'. Null without a torso
-  // or hips.
-  const STOW_PARTS = ["torso", "hips", "left-leg", "right-leg"];
-  function stowFit(voxels, rig, voxelMetres) {
-    const ix = STOW_PARTS.map((id) => rig.parts.findIndex((p) => p.id === id));
-    if (ix[0] < 0 || ix[1] < 0) return null;
-    const restAt = (i) => {
-      const at = [0, 0, 0];
-      for (let p = rig.parts[i]; p; p = p.parent === null ? null : rig.parts[p.parent]) for (let k = 0; k < 3; k++) at[k] += p.pivot[k];
-      return at;
-    };
-    const lo = ix.map(() => [Infinity, Infinity, Infinity]), hi = ix.map(() => [-Infinity, -Infinity, -Infinity]);
-    for (const v of voxels) {
-      const n = ix.indexOf(v.part);
-      if (n < 0) continue;
-      const c = [v.x, v.y, v.z];
-      for (let k = 0; k < 3; k++) { lo[n][k] = Math.min(lo[n][k], c[k]); hi[n][k] = Math.max(hi[n][k], c[k]); }
-    }
-    if (!Number.isFinite(lo[0][0]) || !Number.isFinite(lo[1][0])) return null;
-    const half = voxelMetres / 2, at = ix.map((i) => (i < 0 ? null : restAt(i)));
-    let side = 0, back = 0;
-    for (let n = 0; n < ix.length; n++) {
-      if (!at[n] || !Number.isFinite(lo[n][0])) continue;
-      side = Math.max(side, Math.abs(at[n][0] + lo[n][0] * voxelMetres - half), Math.abs(at[n][0] + hi[n][0] * voxelMetres + half));
-      back = Math.min(back, at[n][2] + lo[n][2] * voxelMetres - half);
-    }
-    const [torso, hips] = at;
-    return {
-      side: side - torso[0], back: back - torso[2],
-      hipTop: hi[1][1] * voxelMetres + half, hipMidZ: ((lo[1][2] + hi[1][2]) / 2) * voxelMetres,
-      torsoMid: ((lo[0][1] + hi[0][1]) / 2) * voxelMetres,
-      hipsToTorso: [0, 1, 2].map((k) => torso[k] - hips[k]),
-    };
-  }
-  // How a stowed item is laid (STOW_*): a hip item's blade hangs down,
-  // its tip turned back by STOW_HIP_TILT (rad), its hilt STOW_HIP_AHEAD
-  // forward of the hips' middle; a back item's middle at the torso's
-  // middle height, a long one turned from upright by STOW_BACK_TILT (its
-  // tip over the right shoulder); every item STOW_GAP clear of the body.
-  const STOW_GAP = 0.015, STOW_HIP_TILT = 0.45, STOW_HIP_AHEAD = 0.07, STOW_BACK_TILT = 0.6;
-  // The world matrix (Float32Array(16), column-major) that draws a stowed
-  // item's model (Weapons.model, `box` its cellsBox) at `voxelMetres` per
-  // cell on the body posed by `bones`, by `fit` (stowFit): at the left hip,
-  // in the hips' frame, its flat against the body; or on the back, in the
-  // torso's frame (it follows a bend), a plate's face outward. Null when
-  // the row is not stowed (stowSpot) or there is no fit.
-  function stowMatrix(rig, bones, weapon, voxelMetres, fit, box, out) {
+  // Where a stowed item rests (stage 3D-4, slice 3): one rule, the
+  // server's too (wield.rs `stow_place`, the same STOW_* figures by the
+  // same names), from the pose's torso and hips bones and the row's own
+  // figures only, so the solid the server meets is where it is drawn. In
+  // the bone's frame, mm (x the body's left, y up, z its front):
+  // - at the hip (the hips' frame): the item's line (Attack.blade's base
+  //   to tip) starts at STOW_HIP_TOP_MM high, STOW_HIP_FORE_MM forward,
+  //   out at the left side, STOW_SIDE_MM + STOW_GAP_MM + STOW_HILT_MM +
+  //   its thickest zone's half thickness, and runs down and back,
+  //   STOW_HIP_TILT_MRAD from straight down; its width (the model's x)
+  //   fore and aft, its flat against the thigh.
+  // - on the back (the torso's frame), STOW_GAP_MM behind STOW_BACK_MM:
+  //   a plate's middle plane its half thickness further back, its
+  //   outline's box centred STOW_BACK_MID_MM high on the spine, its along
+  //   up, its face outward; a long item's line STOW_HILT_MM + its thickest
+  //   half thickness further back, turned STOW_BACK_TILT_MRAD from upright
+  //   (its tip over the right shoulder), the middle of all of it (from
+  //   grip_mm behind its base to its tip) STOW_BACK_MID_MM high.
+  // The body figures are the spawned body's (measured from its voxels at
+  // 20 mm: its torso, hips and legs reach STOW_SIDE_MM out to either
+  // side and STOW_BACK_MM behind the torso's origin; the hips' top is
+  // STOW_HIP_TOP_MM above theirs).
+  const STOW_GAP_MM = 15, STOW_HILT_MM = 30, STOW_SIDE_MM = 170, STOW_HIP_TOP_MM = 110, STOW_HIP_FORE_MM = 50;
+  const STOW_HIP_TILT_MRAD = 450, STOW_BACK_MM = -150, STOW_BACK_MID_MM = 210, STOW_BACK_TILT_MRAD = 600;
+  // A stowed row's place on the body posed by `bones`, in its bone's frame
+  // (mm) and the world (metres): { spot, bone (its part's index), line:
+  // { base, tip } world metres, plate ({ corners, half } as Attack.plate's,
+  // for a row with one), X, Y, Z (the model's axes, world), origin (where
+  // the model's (0, 0, 0) goes, metres, at `voxelMetres` per cell) }, or
+  // null for a row never stowed.
+  function stowPlace(rig, bones, weapon, voxelMetres) {
     const spot = stowSpot(weapon);
-    if (!spot || !fit || !box) return null;
-    out = out || new Float32Array(16);
-    const name = spot === "hip" ? "hips" : "torso", o = 16 * rig.parts.findIndex((p) => p.id === name);
-    const V = voxelMetres, mid = (k) => ((box.lo[k] + box.hi[k]) / 2) * V, inner = (box.lo[2] - 0.5) * V;
-    let Y, Z, P, T;
+    if (!spot || !rig || !bones) return null;
+    const bone = rig.parts.findIndex((p) => p.id === (spot === "hip" ? "hips" : "torso"));
+    if (bone < 0) return null;
+    const o = 16 * bone, pl = plateOf(weapon);
+    const thick = Math.max(0, ...Weapons_zones(weapon).map((z) => Number(z.half_thickness_mm) || 0));
+    const len = Number(weapon.length_mm ?? weapon.blade_mm) || 0, grip = Number(weapon.grip_mm) || 0;
+    // the model's axes and the line's base, bone frame (mm)
+    let Y, Z, base, corners = null, low = 0;
     if (spot === "hip") {
-      Y = [0, -Math.cos(STOW_HIP_TILT), -Math.sin(STOW_HIP_TILT)]; Z = [1, 0, 0];
-      // (the blade's base, its middle across, its inner face) at the hip;
-      // the hips' frame is the torso's moved by hipsToTorso at rest
-      P = [mid(0), 0, inner];
-      T = [fit.side + fit.hipsToTorso[0] + STOW_GAP, fit.hipTop, fit.hipMidZ + STOW_HIP_AHEAD];
+      const t = STOW_HIP_TILT_MRAD / 1000;
+      Y = [0, -Math.cos(t), -Math.sin(t)]; Z = [1, 0, 0];
+      base = [STOW_SIDE_MM + STOW_GAP_MM + STOW_HILT_MM + thick, STOW_HIP_TOP_MM, STOW_HIP_FORE_MM];
+    } else if (pl) {
+      Y = [0, 1, 0]; Z = [0, 0, -1];
+      const as = pl.outline.map((q) => q[0]), ca = (Math.min(...as) + Math.max(...as)) / 2, cl = (pl.low + pl.high) / 2;
+      const X = cross(Y, Z), mid = [0, STOW_BACK_MID_MM, STOW_BACK_MM - STOW_GAP_MM - pl.halfMm];
+      const at = (a, l) => [0, 1, 2].map((k) => mid[k] + X[k] * (a - ca) + Y[k] * (l - cl));
+      corners = pl.outline.map((q) => at(q[0], q[1]));
+      base = at(0, pl.low); low = pl.low;
     } else {
-      const b = plateOf(weapon) ? 0 : STOW_BACK_TILT;
+      const b = STOW_BACK_TILT_MRAD / 1000;
       Y = [-Math.sin(b), Math.cos(b), 0]; Z = [0, 0, -1];
-      P = [mid(0), mid(1), inner];
-      T = [0, fit.torsoMid, fit.back - STOW_GAP];
+      const half = (len - grip) / 2, mid = [0, STOW_BACK_MID_MM, STOW_BACK_MM - STOW_GAP_MM - STOW_HILT_MM - thick];
+      base = [0, 1, 2].map((k) => mid[k] - Y[k] * half);
     }
-    const X = [Y[1] * Z[2] - Y[2] * Z[1], Y[2] * Z[0] - Y[0] * Z[2], Y[0] * Z[1] - Y[1] * Z[0]];
-    const local = [0, 1, 2].map((k) => T[k] - (X[k] * P[0] + Y[k] * P[1] + Z[k] * P[2]));
+    const X = cross(Y, Z);
     const turn = (v) => [0, 1, 2].map((r) => bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
-    const x = turn(X), y = turn(Y), z = turn(Z), at = turn(local);
+    const world = (p) => turn(p.map((v) => v / 1000)).map((v, r) => v + bones[o + 12 + r]);
+    const span = pl ? pl.high - pl.low : len;
+    const out = { spot, bone, line: { base: world(base), tip: world(base.map((v, k) => v + Y[k] * span)) }, X: turn(X), Y: turn(Y), Z: turn(Z) };
+    const V = voxelMetres || 0;
+    if (pl) {
+      out.plate = { corners: corners.map(world), half: pl.half };
+      // the model: cell (x, y) at the outline's (x, y) voxels, layers outward centred on the middle plane
+      const zero = world(base.map((v, k) => v - Y[k] * low)), back = ((plateLayers(pl, V * 1000) - 1) / 2) * V;
+      out.origin = zero.map((v, r) => v - out.Z[r] * back);
+    } else {
+      // the model's line runs at x −½, z 0 from y −½ cell (swordMatrix's)
+      out.origin = out.line.base.map((v, r) => v + (out.X[r] + out.Y[r]) * (V / 2));
+    }
+    return out;
+  }
+  const Weapons_zones = (weapon) => (window.Weapons && window.Weapons.zones ? window.Weapons.zones(weapon) : weapon.zones || []);
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  // The world matrix (Float32Array(16), column-major) that draws a stowed
+  // item's model (Weapons.model) at `voxelMetres` per cell where it rests
+  // on the body posed by `bones` (stowPlace), or null when the row is not
+  // stowed.
+  function stowMatrix(rig, bones, weapon, voxelMetres, out) {
+    const p = stowPlace(rig, bones, weapon, voxelMetres);
+    if (!p) return null;
+    out = out || new Float32Array(16);
     for (let r = 0; r < 3; r++) {
-      out[r] = x[r]; out[4 + r] = y[r]; out[8 + r] = z[r];
-      out[12 + r] = bones[o + 12 + r] + at[r];
+      out[r] = p.X[r]; out[4 + r] = p.Y[r]; out[8 + r] = p.Z[r];
+      out[12 + r] = p.origin[r];
     }
     out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
     return out;
+  }
+  // A stowed item as a solid (Bout.solids' shape, world metres): { base,
+  // tip, zones, hands 0, plate? }, from stowPlace; null when not stowed.
+  // `zones` is Bout's solidZones of the row.
+  function stowSolid(rig, bones, weapon, zones) {
+    const p = stowPlace(rig, bones, weapon, 0);
+    if (!p) return null;
+    const s = { base: p.line.base, tip: p.line.tip, zones, hands: 0, stowed: true };
+    if (p.plate) s.plate = p.plate;
+    return s;
   }
 
   // ---- the stow and draw move (stage 3D-4, slice 2) ----
@@ -3583,5 +3600,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowFit, stowMatrix, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

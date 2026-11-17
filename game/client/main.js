@@ -701,10 +701,8 @@
   // starts from is its hand's last item's place (lastHeld, dropFrom).
   let holds = null;
   // What each body has stowed (3D-4: the `holds` frame's, Net's: body →
-  // { item, weapon }), shown at once; each body's fit for it (Attack.stowFit,
-  // from its voxels when first drawn); each model's cell box (Attack.cellsBox)
+  // { item, weapon }), shown at once, where Attack.stowPlace puts it
   let stowed = new Map();
-  const stowFits = new Map(), stowBoxes = new WeakMap();
   const playerStowedBones = new Float32Array(16), cloneStowedBones = new Float32Array(16);
   // Body `id`'s stowed item, drawn as `drawId` on its body posed by
   // `bones` (into `out`), or its drawn body freed when nothing is stowed.
@@ -714,16 +712,7 @@
       if (itemShown.has(drawId)) dropSet(drawId);
       return;
     }
-    const metres = (voxelMm || 25) / 1000;
-    let fit = stowFits.get(id);
-    if (!fit) {
-      const set = sets.get(id);
-      fit = set ? Attack.stowFit(set.voxels.values(), rig, metres) : null;
-      if (!fit) return;
-      stowFits.set(id, fit);
-    }
-    if (!stowBoxes.has(model)) stowBoxes.set(model, Attack.cellsBox(model.cells));
-    const m = Attack.stowMatrix(rig, bones, row, metres, fit, stowBoxes.get(model), out);
+    const m = Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, out);
     if (m && showWeapon(drawId, s.weapon, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
   }
   const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
@@ -1750,8 +1739,12 @@
   // The held weapons of fighter `o` as solids posed this frame
   // (Bout.solids: none when it is not posed or holds nothing).
   const heldSolids = (o) => (o && o.bones && rig ? Bout.solids(o, rig, o.bones, Bout.wielded(arms, holds, o.id)) : []);
-  // The held weapons of the body fighter `f` fights (heldSolids).
-  const foeSolids = (f) => heldSolids(foeOf(f));
+  // The held weapons of the body fighter `f` fights (heldSolids), then its
+  // stowed item where the server has it (3D-4: solid too, Bout.stowedSolid)
+  const foeSolids = (f) => {
+    const o = foeOf(f), list = heldSolids(o), s = o && o.bones && rig ? Bout.stowedSolid(rig, o.bones, arms, stowed, o.id) : null;
+    return s ? [...list, s] : list;
+  };
   // Each fighter's held solids followed every frame (Bout.track, 3D-2 call
   // 7): `travels` by fighter id, each solid's travel this frame (mm/s), for
   // the `V` entry of a strike that meets its swing (foeOfStrike).

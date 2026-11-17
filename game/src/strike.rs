@@ -1941,6 +1941,8 @@ pub fn apply_winded(
                     };
                     let records = match result {
                         _ if guarding.is_some() => false,
+                        // (a stowed item is in no hand: nothing to recover)
+                        _ if holding.grip == 0 => false,
                         clash::Outcome::Both => true,
                         clash::Outcome::Through { .. } => swing.is_some(),
                         clash::Outcome::Stopped => false,
@@ -2551,7 +2553,11 @@ fn defence(
         )),
         _ => None,
     };
+    // (stage 3D-4: a stowed item, in no hand, is neither swung nor raised:
+    // what a carried one brings)
+    let stowed = holding.grip == 0;
     let swing = match swung {
+        _ if stowed => None,
         Some((attack, charge_pm, travel)) if !stopped => {
             row(attack)?.map(|a| (a, charge_pm, travel))
         }
@@ -2576,7 +2582,11 @@ fn defence(
         || guard::moving(r, defender, held, holding, now_ms)?;
     let guard = match r.guards.get(&defender)? {
         Some(g)
-            if g.since_ms != 0 && now_ms >= g.open_until_ms && !stopped_it && !named_swinging =>
+            if !stowed
+                && g.since_ms != 0
+                && now_ms >= g.open_until_ms
+                && !stopped_it
+                && !named_swinging =>
         {
             let (_, caps_held) = caps::read(r, defender)?;
             let able =
@@ -2772,7 +2782,20 @@ fn first_weapon_met(
     for (body, pose) in posed {
         let holding = wield::held_by(tx, *body)?;
         let held: Vec<wield::Held<'_>> = holding.iter().map(wield::Holding::held).collect();
-        for (h, solid) in holding.iter().zip(wield::solids(pose, &held)) {
+        let mut placed: Vec<(wield::Holding, wield::Solid)> = holding
+            .iter()
+            .cloned()
+            .zip(wield::solids(pose, &held))
+            .collect();
+        // (stage 3D-4: its stowed item too, where it rests, after what it
+        // holds; never the striker's own)
+        if *body != req.attacker
+            && let Some(h) = wield::stowed_by(tx, *body)?
+            && let Some(solid) = wield::stow_place(pose, &h.weapon)
+        {
+            placed.push((h, solid));
+        }
+        for (h, solid) in placed {
             let Some(m) = clash::meeting(&req.path, req.span_ms, &blade, &solid) else {
                 continue;
             };
@@ -2780,7 +2803,7 @@ fn first_weapon_met(
                 .as_ref()
                 .is_none_or(|f| (m.instant, m.sample_pm) < (f.3.instant, f.3.sample_pm));
             if earlier {
-                first = Some((*body, h.clone(), solid, m));
+                first = Some((*body, h, solid, m));
             }
         }
     }
@@ -16982,6 +17005,207 @@ mod apply_tests {
         let s = clone_solids(db, &clone_pose()).remove(0);
         assert!(s.plate.is_some(), "{s:?}");
         s
+    }
+
+    // --- a stowed item is solid (stage 3D-4, slice 3) ---
+
+    /// The arena with the clone's sword in its right hand and `item` (if
+    /// any) stowed on it; the shields start on the rack.
+    fn stowing(item: Option<schema::ItemId>) -> Db<Arena> {
+        let db = arena();
+        if let Some(item) = item {
+            db.write(|tx| bodies::move_item(tx, item, Place::Stowed { body: CLONE }))
+                .unwrap();
+        }
+        db
+    }
+
+    /// Where `item`'s row rests on the clone posed at rest.
+    fn stowed_solid(db: &Db<Arena>, item: schema::ItemId) -> wield::Solid {
+        db.write(|tx| {
+            let h = wield::stowed_by(tx, CLONE)?.expect("stowed");
+            assert_eq!(tx.items.get(&item)?.unwrap().weapon, h.name);
+            Ok(wield::stow_place(&clone_pose(), &h.weapon).expect("placed"))
+        })
+        .unwrap()
+    }
+
+    /// A blade lying across the body (along x), its middle at `at` (its
+    /// height, its x) moved along z from `from` to `to` mm.
+    fn sweep_z(at: [f32; 3], from: f32, to: f32) -> Vec<Sample> {
+        (0..33)
+            .map(|i| {
+                let z = from + (to - from) * i as f32 / 32.0;
+                Sample {
+                    base: [at[0] + 450.0, at[1], z],
+                    tip: [at[0] - 450.0, at[1], z],
+                }
+            })
+            .collect()
+    }
+
+    /// The round shield's place on the clone's back: its plate's middle,
+    /// and which way along z is behind the clone (+1 or −1).
+    fn back_of(db: &Db<Arena>) -> ([f32; 3], f32) {
+        let plate = stowed_solid(db, 8).plate.expect("a plate");
+        let n = plate.corners.len() as f32;
+        let mid = [0, 1, 2].map(|k| plate.corners.iter().map(|c| c[k] as f32).sum::<f32>() / n);
+        let torso = rig::matrices(&clone_pose())[usize::from(TORSO)];
+        (mid, (mid[2] - torso[14]).signum())
+    }
+
+    /// A heavy cut coming at the clone's back, from 400 mm behind its
+    /// stowed round shield to 250 mm past it (into the torso).
+    fn at_the_back(db: &Db<Arena>) -> Request {
+        let (mid, behind) = back_of(db);
+        heavy(sweep_z(
+            mid,
+            mid[2] + 400.0 * behind,
+            mid[2] - 250.0 * behind,
+        ))
+    }
+
+    /// A shield stowed on the back stops a heavy cut from behind, or lets
+    /// it on with less, at each roll; with nothing stowed the same cut
+    /// cuts the back. Stopped, it cuts nothing.
+    #[test]
+    fn a_shield_on_the_back_meets_a_blow_from_behind() {
+        let req = at_the_back(&stowing(Some(8)));
+        for roll in [850, 1000, 1150] {
+            let bare = apply(&stowing(None), &req, T0, roll).unwrap();
+            assert!(bare.removed > 0 && bare.clash.is_none(), "{roll}: {bare:?}");
+            for item in [8, 9, BUCKLER] {
+                let s = apply(&stowing(Some(item)), &req, T0, roll).unwrap();
+                let c = s
+                    .clash
+                    .unwrap_or_else(|| panic!("{item} {roll}: not met {s:?}"));
+                assert_eq!((c.defender, c.guard, c.parry), (CLONE, None, None), "{c:?}");
+                match c.outcome {
+                    clash::Outcome::Stopped | clash::Outcome::Both => {
+                        assert_eq!(s.removed, 0, "{item} {roll}: stopped, cut nothing {s:?}")
+                    }
+                    clash::Outcome::Through { left_pm } => {
+                        assert!(left_pm < 1000, "{item} {roll}: {c:?}");
+                        assert!(s.removed <= bare.removed, "{item} {roll}: {s:?} {bare:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The stowed shield brings what a carried one brings (the light cut
+    /// at roll 1000: `meets_as_carried`), never a guard's: with the guard
+    /// raised, it is still carried.
+    #[test]
+    fn a_stowed_shield_brings_what_a_carried_one_does() {
+        let db = stowing(Some(8));
+        let (mid, behind) = back_of(&db);
+        let req = light(sweep_z(
+            mid,
+            mid[2] + 400.0 * behind,
+            mid[2] - 250.0 * behind,
+        ));
+        let solid = stowed_solid(&db, 8);
+        let c = meets_as_carried(&db, &req, &solid, "round-shield", 0);
+        assert_eq!((c.guard, c.parry), (None, None));
+        let raised = stowing(Some(8));
+        crate::guard::set(&raised, CLONE, true, T0 - 1000).unwrap();
+        let c = apply(&raised, &req, T0, 1000).unwrap().clash.expect("met");
+        assert_eq!((c.guard, c.parry), (None, None), "{c:?}");
+    }
+
+    /// A blow at the front of the clone is the same with a shield on its
+    /// back as with nothing stowed, at each roll.
+    #[test]
+    fn a_blow_at_the_front_is_unchanged_by_a_stowed_shield() {
+        let db = stowing(Some(8));
+        let (mid, behind) = back_of(&db);
+        let torso = rig::matrices(&clone_pose())[usize::from(TORSO)];
+        // (as far in front of the torso's origin as the plate is behind it)
+        let front = 2.0 * torso[14] - mid[2];
+        let req = heavy(sweep_z(mid, front - 400.0 * behind, front + 250.0 * behind));
+        for roll in [850, 1000, 1150] {
+            let bare = apply(&stowing(None), &req, T0, roll).unwrap();
+            let s = apply(&stowing(Some(8)), &req, T0, roll).unwrap();
+            assert!(bare.removed > 0, "{bare:?}");
+            assert_eq!(
+                (
+                    s.removed,
+                    s.crushed,
+                    s.stopped_pm,
+                    s.momentum,
+                    s.absorbed,
+                    s.clash
+                ),
+                (
+                    bare.removed,
+                    bare.crushed,
+                    bare.stopped_pm,
+                    bare.momentum,
+                    bare.absorbed,
+                    bare.clash
+                ),
+                "{roll}"
+            );
+        }
+    }
+
+    /// A sword stowed at the left hip is met by a blow that passes through
+    /// it (a blade lying fore and aft, swept in from the clone's left onto
+    /// it) and brings what a carried sword brings.
+    #[test]
+    fn a_sword_at_the_hip_is_met_as_a_carried_one() {
+        let db = stowing(Some(2));
+        let solid = stowed_solid(&db, 2);
+        assert_eq!(solid.hands, 0);
+        let at = [0, 1, 2].map(|k| (solid.base[k] + solid.tip[k]) as f32 / 2.0);
+        // (from the side the sword is on, 400 mm out, to 30 mm past its line)
+        let out =
+            (at[0] - rig::matrices(&clone_pose())[usize::from(crate::anatomy::HIPS)][12]).signum();
+        let path: Vec<Sample> = (0..33)
+            .map(|i| {
+                let x = at[0] + out * (400.0 - 430.0 * i as f32 / 32.0);
+                Sample {
+                    base: [x, at[1], at[2] - 450.0],
+                    tip: [x, at[1], at[2] + 450.0],
+                }
+            })
+            .collect();
+        let c = meets_as_carried(&db, &light(path), &solid, "broadsword", 0);
+        assert_eq!((c.guard, c.parry), (None, None));
+    }
+
+    /// The striker's own stowed item is never met by its own blow: the
+    /// player with the round shield stowed cuts the clone's back exactly as
+    /// with nothing stowed, and the clone's stowed shield is not the
+    /// player's to meet when the clone strikes.
+    #[test]
+    fn a_body_never_meets_its_own_stowed_item() {
+        let req = at_the_back(&stowing(Some(8)));
+        for roll in [850, 1000, 1150] {
+            let mine = stowing(None);
+            mine.write(|tx| bodies::move_item(tx, 8, Place::Stowed { body: PLAYER }))
+                .unwrap();
+            let bare = apply(&stowing(None), &req, T0, roll).unwrap();
+            let s = apply(&mine, &req, T0, roll).unwrap();
+            assert_eq!((s.removed, s.clash), (bare.removed, bare.clash), "{roll}");
+        }
+        // and in the search itself: the attacker's stowed item is skipped
+        let db = stowing(Some(8));
+        let mut req = at_the_back(&db);
+        req.attacker = CLONE;
+        req.targets = vec![posed(CLONE, clone_pose())];
+        let met = db
+            .write(|tx| {
+                let posed = vec![(CLONE, clone_pose())];
+                let sword = tx.weapons.get(&"broadsword".to_string())?.unwrap();
+                first_weapon_met(tx, &req, &posed, &sword)
+            })
+            .unwrap();
+        assert!(
+            met.as_ref().is_none_or(|(_, h, _, _)| h.grip != 0),
+            "{met:?}"
+        );
     }
 
     /// The clone with its shield hanging, no guard: a blow that comes to

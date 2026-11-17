@@ -16,7 +16,7 @@
 //! Positions are world millimetres, rounded to whole mm; the maths is f64
 //! and nothing here is stored.
 
-use crate::anatomy::{LEFT_HAND, RIGHT_HAND};
+use crate::anatomy::{HIPS, LEFT_HAND, RIGHT_HAND, TORSO};
 use crate::bodies;
 use crate::pose::Pose;
 use crate::rig::{self, BONES};
@@ -198,6 +198,165 @@ pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>>
         });
     }
     Ok(out)
+}
+
+// ---- where a stowed item rests (stage 3D-4, slice 3) ----
+// One rule, the browser's too (attack.js `stowPlace`, the same STOW_*
+// figures by the same names): from the pose's torso and hips bones and the
+// row's own figures only. In the bone's frame, mm (x the body's left, y
+// up, z its front). The body figures are the spawned body's, measured from
+// its voxels at 20 mm.
+
+/// A row longer in all (grip_mm + length_mm) than this rests on the back.
+const STOW_HIP_MM: i32 = 1500;
+/// Clear of the body, mm.
+const STOW_GAP_MM: f64 = 15.0;
+/// A hilt's guard (or a haft's butt) reaches this far either side of the
+/// item's line, mm.
+const STOW_HILT_MM: f64 = 30.0;
+/// The torso, hips and legs reach this far out to either side, mm (the
+/// hips' frame).
+const STOW_SIDE_MM: f64 = 170.0;
+/// The hips' top above their origin, mm.
+const STOW_HIP_TOP_MM: f64 = 110.0;
+/// A hip item's line starts this far forward of the hips' origin, mm.
+const STOW_HIP_FORE_MM: f64 = 50.0;
+/// A hip item hangs down and back, this far from straight down, mrad.
+const STOW_HIP_TILT_MRAD: f64 = 450.0;
+/// The torso, hips and legs reach this far behind the torso's origin, mm
+/// (negative: behind).
+const STOW_BACK_MM: f64 = -150.0;
+/// A back item's middle, this high on the torso's frame, mm.
+const STOW_BACK_MID_MM: f64 = 210.0;
+/// A long item on the back is turned this far from upright, its tip over
+/// the right shoulder, mrad.
+const STOW_BACK_TILT_MRAD: f64 = 600.0;
+
+/// Where a row is stowed: on the back (a plate, or longer in all than
+/// [`STOW_HIP_MM`]), at the left hip (any other), or never (a worn one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StowSpot {
+    Hip,
+    Back,
+}
+
+/// [`StowSpot`] of `weapon` (attack.js `stowSpot`), None for a worn row.
+pub fn stow_spot(weapon: &Weapon) -> Option<StowSpot> {
+    if weapon.plate().is_some() {
+        return Some(StowSpot::Back);
+    }
+    if is_fists(weapon) {
+        return None;
+    }
+    if weapon.grip_mm.saturating_add(weapon.length_mm) > STOW_HIP_MM {
+        Some(StowSpot::Back)
+    } else {
+        Some(StowSpot::Hip)
+    }
+}
+
+/// A stowed `weapon` as a solid where it rests on a body posed `pose`
+/// (used as given: clamp it first), world mm, `hands` 0 (none on it):
+/// at the hip (the hips' frame) its line (base to tip, as held) starts
+/// `STOW_HIP_TOP_MM` high, `STOW_HIP_FORE_MM` forward, out at the left
+/// side by `STOW_SIDE_MM + STOW_GAP_MM + STOW_HILT_MM` + its thickest
+/// zone's half thickness, and runs down and back `STOW_HIP_TILT_MRAD` from
+/// straight down; on the back (the torso's frame) a plate's middle plane is
+/// `STOW_GAP_MM` + its half thickness behind `STOW_BACK_MM`, its outline's
+/// box centred `STOW_BACK_MID_MM` high on the spine, its along up and its
+/// across the body's right (the browser's model x); a long item's line
+/// `STOW_GAP_MM + STOW_HILT_MM` + its thickest half thickness behind
+/// `STOW_BACK_MM`, turned `STOW_BACK_TILT_MRAD` from upright toward the
+/// right shoulder, the middle of all of it (from `grip_mm` behind its base
+/// to its tip) `STOW_BACK_MID_MM` high. None for a row never stowed.
+pub fn stow_place(pose: &Pose, weapon: &Weapon) -> Option<Solid> {
+    let spot = stow_spot(weapon)?;
+    let bones = rig::matrices(pose);
+    let m = &bones[usize::from(if spot == StowSpot::Hip { HIPS } else { TORSO })];
+    let col = |c: usize| -> [f64; 3] { [0, 1, 2].map(|r| f64::from(m[4 * c + r])) };
+    let (x, y, z, origin) = (col(0), col(1), col(2), col(3));
+    let world =
+        |p: [f64; 3]| [0, 1, 2].map(|r| origin[r] + x[r] * p[0] + y[r] * p[1] + z[r] * p[2]);
+    let thick = f64::from(
+        weapon
+            .zones
+            .iter()
+            .map(|z| z.half_thickness_mm)
+            .max()
+            .unwrap_or(0)
+            .max(0),
+    );
+    let len = f64::from(weapon.length_mm);
+    let along = |base: [f64; 3], d: [f64; 3], mm: f64| [0, 1, 2].map(|k| base[k] + d[k] * mm);
+    let (base, tip, plate) = match (spot, weapon.plate()) {
+        (StowSpot::Hip, _) => {
+            let t = STOW_HIP_TILT_MRAD / 1000.0;
+            let d = [0.0, -t.cos(), -t.sin()];
+            let base = [
+                STOW_SIDE_MM + STOW_GAP_MM + STOW_HILT_MM + thick,
+                STOW_HIP_TOP_MM,
+                STOW_HIP_FORE_MM,
+            ];
+            (base, along(base, d, len), None)
+        }
+        (StowSpot::Back, Some(p)) => {
+            let across = p.outline.iter().map(|q| q[0]);
+            let ca = f64::from(across.clone().min().unwrap_or(0) + across.max().unwrap_or(0)) / 2.0;
+            let (low, high) = along_ends(p);
+            let cl = f64::from(low + high) / 2.0;
+            let back = STOW_BACK_MM - STOW_GAP_MM - f64::from(p.half_thickness_mm);
+            // (the across is the body's −x: the browser's model x, Y × Z)
+            let at = |a: f64, l: f64| [-(a - ca), STOW_BACK_MID_MM + (l - cl), back];
+            let placed = has_area(&p.outline).then(|| PlateAt {
+                corners: p
+                    .outline
+                    .iter()
+                    .map(|q| world(at(f64::from(q[0]), f64::from(q[1]))).map(|v| v.round() as i32))
+                    .collect(),
+                half_mm: p.half_thickness_mm,
+            });
+            (at(0.0, f64::from(low)), at(0.0, f64::from(high)), placed)
+        }
+        (StowSpot::Back, None) => {
+            let b = STOW_BACK_TILT_MRAD / 1000.0;
+            let d = [-b.sin(), b.cos(), 0.0];
+            let half = (len - f64::from(weapon.grip_mm)) / 2.0;
+            let mid = [
+                0.0,
+                STOW_BACK_MID_MM,
+                STOW_BACK_MM - STOW_GAP_MM - STOW_HILT_MM - thick,
+            ];
+            let base = along(mid, d, -half);
+            (base, along(base, d, len), None)
+        }
+    };
+    Some(Solid {
+        base: world(base).map(|v| v.round() as i32),
+        tip: world(tip).map(|v| v.round() as i32),
+        zones: weapon
+            .zones
+            .iter()
+            .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
+            .collect(),
+        hands: 0,
+        plate,
+    })
+}
+
+/// What `body` has stowed (stage 3D-4), read with this transaction's
+/// writes, as a [`Holding`] in no hand (`grip` 0; `hand` the left, where a
+/// hip item hangs; nothing asks it): its own weapon row. None when nothing
+/// is stowed or its rows are missing.
+pub fn stowed_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<Holding>> {
+    let Some((_, row)) = bodies::item_at(tx, &crate::schema::Place::Stowed { body })? else {
+        return Ok(None);
+    };
+    Ok(tx.weapons.get(&row.weapon)?.map(|weapon| Holding {
+        hand: Hand::Left,
+        weapon,
+        grip: 0,
+        name: row.weapon.clone(),
+    }))
 }
 
 /// The fists' rule applies (`style` "fists"): a soft zone.
@@ -973,5 +1132,129 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- where a stowed item rests (stage 3D-4, slice 3) ---
+
+    /// The two poses of the browser's agreement test (stowed-solid.test.mjs),
+    /// as the strike line carries them: standing, moved and turned; and
+    /// crouched (lowered 300 mm, the torso bent 30°, legs and knees bent).
+    fn stow_poses() -> [(&'static str, Pose); 2] {
+        let stand: Vec<i64> = [700, 0, -1200, 1300, 0, 0, 0]
+            .into_iter()
+            .chain(std::iter::repeat_n(0, 35))
+            .collect();
+        let mut crouch = stand.clone();
+        crouch[4] = -300;
+        crouch[8] = 3000;
+        crouch[30] = 6000;
+        crouch[35] = 6000;
+        crouch[40] = 9000;
+        crouch[41] = 9000;
+        [
+            ("stand", parse_pose(&stand).unwrap().clamped()),
+            ("crouch", parse_pose(&crouch).unwrap().clamped()),
+        ]
+    }
+
+    type Figure = (&'static str, [i32; 3], [i32; 3], Option<[i32; 3]>);
+
+    /// (row, line base, line tip, a plate's first corner), world mm: the
+    /// browser's `Attack.stowPlace` figures, computed once and pasted here
+    /// and into stowed-solid.test.mjs.
+    const STAND: [Figure; 8] = [
+        ("broadsword", [594, 1060, -1004], [971, 250, -900], None),
+        ("dagger", [594, 1060, -1004], [711, 808, -972], None),
+        ("mace", [582, 1060, -963], [876, 430, -881], None),
+        ("morning-star", [581, 1060, -958], [937, 295, -859], None),
+        ("spear", [842, 950, -926], [1084, 2270, -1797], None),
+        (
+            "round-shield",
+            [866, 980, -1154],
+            [866, 1580, -1154],
+            Some([946, 1280, -1443]),
+        ),
+        (
+            "kite-shield",
+            [864, 730, -1155],
+            [864, 1830, -1155],
+            Some([864, 730, -1155]),
+        ),
+        (
+            "buckler",
+            [861, 1120, -1155],
+            [861, 1440, -1155],
+            Some([904, 1280, -1309]),
+        ),
+    ];
+    const CROUCH: [Figure; 8] = [
+        ("broadsword", [594, 760, -1004], [971, -50, -900], None),
+        ("dagger", [594, 760, -1004], [711, 508, -972], None),
+        ("mace", [582, 760, -963], [876, 130, -881], None),
+        ("morning-star", [581, 760, -958], [937, -5, -859], None),
+        ("spear", [873, 771, -918], [478, 1915, -1965], None),
+        (
+            "round-shield",
+            [887, 778, -1148],
+            [598, 1298, -1228],
+            Some([823, 1038, -1477]),
+        ),
+        (
+            "kite-shield",
+            [1006, 561, -1115],
+            [476, 1513, -1262],
+            Some([1006, 561, -1115]),
+        ),
+        (
+            "buckler",
+            [815, 897, -1168],
+            [661, 1174, -1211],
+            Some([781, 1035, -1344]),
+        ),
+    ];
+
+    /// The server's stowed solid is where the browser draws the item,
+    /// within 5 mm, for every stowable row, standing and crouched.
+    #[test]
+    fn a_stowed_item_rests_where_the_browser_draws_it() {
+        let db = arena();
+        let near = |got: [i32; 3], want: [i32; 3], what: String| {
+            let d = (0..3)
+                .map(|k| f64::from(got[k] - want[k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            assert!(d <= 5.0, "{what}: {got:?} vs {want:?} ({d:.1} mm)");
+        };
+        for ((name, pose), figures) in stow_poses().into_iter().zip([STAND, CROUCH]) {
+            for (id, base, tip, corner) in figures {
+                let s = stow_place(&pose, &weapon(&db, id)).unwrap();
+                assert_eq!(s.hands, 0);
+                near(s.base, base, format!("{name} {id} base"));
+                near(s.tip, tip, format!("{name} {id} tip"));
+                match (corner, &s.plate) {
+                    (Some(c), Some(p)) => near(p.corners[0], c, format!("{name} {id} corner")),
+                    (None, None) => {}
+                    _ => panic!("{name} {id}: {s:?}"),
+                }
+            }
+        }
+        // the gloves are never stowed
+        assert_eq!(stow_spot(&weapon(&db, "gloves")), None);
+        assert!(stow_place(&Pose::rest([0, 0, 0], 0), &weapon(&db, "gloves")).is_none());
+    }
+
+    /// What a body has stowed, as a holding in no hand.
+    #[test]
+    fn the_stowed_item_is_read_in_no_hand() {
+        let db = arena();
+        db.write(|tx| {
+            assert_eq!(stowed_by(tx, CLONE)?, None);
+            bodies::move_item(tx, SPEAR, Place::Stowed { body: CLONE })?;
+            let h = stowed_by(tx, CLONE)?.unwrap();
+            assert_eq!((h.grip, h.name.as_str()), (0, "spear"));
+            assert_eq!(stowed_by(tx, PLAYER)?, None);
+            Ok(())
+        })
+        .unwrap();
     }
 }

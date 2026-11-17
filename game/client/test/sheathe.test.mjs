@@ -115,7 +115,6 @@ const inBox = (bones, b, p) => {
 const apply = (m, p) => [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
 
 test("a_stowed_item_rests_clear_of_the_torso_hips_and_legs", () => {
-  const fit = Attack.stowFit(VOXELS, rig, V);
   const standing = Rig.clamp(rig, Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 }));
   for (const root of [{ pos: [0, 0, 0], yaw: 0 }, { pos: [1.5, 0, -2], yaw: 0.7 }]) {
     const bones = Rig.matrices(rig, root, standing);
@@ -125,7 +124,7 @@ test("a_stowed_item_rests_clear_of_the_torso_hips_and_legs", () => {
     for (const id of ["broadsword", "dagger", "mace", "morning-star", "spear", "round-shield", "kite-shield", "buckler"]) {
       const row = ROWS[id], cells = Weapons.model(row, VOXEL_MM);
       assert.ok(cells.length > 0, id);
-      const m = Attack.stowMatrix(rig, bones, row, V, fit, Attack.cellsBox(cells));
+      const m = Attack.stowMatrix(rig, bones, row, V);
       const pts = cells.map((c) => apply(m, [c.x * V, c.y * V, c.z * V]));
       for (const p of pts) for (const b of boxes) assert.ok(!inBox(bones, b, p), `${id}: a cell inside the ${b.id}`);
       // where it is: the hip items out at the left hip, the back items behind
@@ -141,9 +140,9 @@ test("a_stowed_item_rests_clear_of_the_torso_hips_and_legs", () => {
 });
 
 test("a_stowed_item_follows_the_body", () => {
-  const fit = Attack.stowFit(VOXELS, rig, V), row = ROWS.broadsword, box = Attack.cellsBox(Weapons.model(row, VOXEL_MM));
+  const row = ROWS.broadsword;
   const a = Rig.zero(rig);
-  const at = (root) => Attack.stowMatrix(rig, Rig.matrices(rig, root, a), row, V, fit, box);
+  const at = (root) => Attack.stowMatrix(rig, Rig.matrices(rig, root, a), row, V);
   const m0 = at({ pos: [0, 0, 0], yaw: 0 }), m1 = at({ pos: [2, 0, 1], yaw: 0 });
   assert.ok(Math.abs(m1[12] - m0[12] - 2) < 1e-6 && Math.abs(m1[14] - m0[14] - 1) < 1e-6, "moved with the body");
   // a right-handed matrix: the model is not drawn inside out

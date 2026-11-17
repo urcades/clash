@@ -66,7 +66,6 @@ test("the_item_is_in_the_hand_then_at_rest_for_a_stow_and_the_other_way_for_a_dr
 });
 
 test("the_arm_goes_to_the_resting_place_and_back_inside_its_limits", () => {
-  const fit = Attack.stowFit(VOXELS, rig, V);
   const root = { pos: [0, 0, 0], yaw: 0 };
   for (const id of STOWABLE) for (const hand of ["right", "left"]) {
     const row = ROWS[id], box = Attack.cellsBox(Weapons.model(row, VOXEL_MM));
@@ -88,7 +87,7 @@ test("the_arm_goes_to_the_resting_place_and_back_inside_its_limits", () => {
     }
     // at the middle the palm is at the item where it rests
     const a = Attack.stowPose(rig, standing(), m, 1250), bones = Rig.matrices(rig, root, a);
-    const sm = Attack.stowMatrix(rig, bones, row, V, fit, box), mid = (k) => ((box.lo[k] + box.hi[k]) / 2) * V;
+    const sm = Attack.stowMatrix(rig, bones, row, V), mid = (k) => ((box.lo[k] + box.hi[k]) / 2) * V;
     const spot = Attack.stowSpot(row);
     // (a hip item by its grip, from the hilt up; a back item anywhere along its middle)
     const top = spot === "hip" ? Math.min(0, box.hi[1]) : box.hi[1];

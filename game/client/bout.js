@@ -190,6 +190,15 @@ window.Bout = (() => {
     });
   }
 
+  // Body `id`'s stowed item (3D-4: `stowed`, Net's body → { item, weapon },
+  // as the server has it: not the shown copy of a move) as a solid where
+  // it rests on the body posed by `bones` (Attack.stowSolid: the server's
+  // rule), hands 0 (none on it), or null when nothing is stowed.
+  function stowedSolid(rig, bones, arms, stowed, id) {
+    const s = stowed && stowed.get(id), row = s && arms && arms.weapons ? arms.weapons[s.weapon] : null;
+    return row && rig && bones ? window.Attack.stowSolid(rig, bones, row, solidZones(row)) : null;
+  }
+
   // The closest points of segments p0–p1 and q0–q1: [s, t, squared distance].
   function closest(p0, p1, q0, q1) {
     const d1 = [0, 1, 2].map((k) => p1[k] - p0[k]), d2 = [0, 1, 2].map((k) => q1[k] - q0[k]), r = [0, 1, 2].map((k) => p0[k] - q0[k]);
@@ -1019,7 +1028,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
