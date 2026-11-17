@@ -263,13 +263,14 @@ window.Clone = (() => {
   // m/s standing }; the mind's) it does not evade: it turns toward `face` at
   // its posture's turn rate and walks to `goal` (at `walk` standing, its
   // posture's SPEEDS down), easing in and out, stopping within GOAL_NEAR.
-  // `order` (optional; T's): { dash (start the test dash), boostScale, down }
+  // `order` (optional; T's): { dash (start the test dash), boostScale, down,
+  // toward (stage 3E-4: at the player, not away) }
   // (see the header); absent, or asking nothing, the step is as before.
   function step(s, dt, player, posture, knobs, env, order) {
     const limit = env && Number.isFinite(env.limit) ? env.limit : LIMIT;
     s.posture = posture;
     if (s.dash && (posture !== STANDING || (order && order.down))) endDash(s, false);
-    if (order && order.dash && !order.down && !s.dash && posture === STANDING) startDash(s, player, order.boostScale);
+    if (order && order.dash && !order.down && !s.dash && posture === STANDING) startDash(s, player, order.boostScale, order.toward);
     if (s.dash) return dashing(s, dt, player, posture, knobs, limit);
     if ("goal" in knobs) return approach(s, dt, posture, knobs, limit);
     const on = !!knobs.evade && !!player;
@@ -360,10 +361,12 @@ window.Clone = (() => {
   // (its speed, length and exit are the player's dash's: Move.dashSpeed,
   // dashLeft, dashOver, dashExit)
   const SLID = 0.01; // m/s: slower, its slide is over
-  function startDash(s, player, boostScale) {
+  function startDash(s, player, boostScale, toward) {
     const px = player ? s.pos[0] - player[0] : 0, pz = player ? s.pos[2] - player[2] : 0, d = Math.hypot(px, pz);
-    // away from the player; none (or on it): straight back from its facing
-    const dir = d > 1e-6 ? [px / d, pz / d] : [Math.sin(s.yaw), Math.cos(s.yaw)];
+    // away from the player; none (or on it): straight back from its facing;
+    // `toward` (stage 3E-4, the clever clone's lunge): at the player instead
+    const k = toward && d > 1e-6 ? -1 : 1;
+    const dir = d > 1e-6 ? [k * px / d, k * pz / d] : [Math.sin(s.yaw), Math.cos(s.yaw)];
     s.dash = { elapsed: 0, dir, speed: window.Move.dashSpeed(boostScale), prior: Number.isFinite(s.speed) ? s.speed : 0 };
     s.dashes++;
     s.v = 0;

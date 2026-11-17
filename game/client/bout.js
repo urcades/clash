@@ -644,10 +644,12 @@ window.Bout = (() => {
     byKey.set(key, samples);
     return samples;
   }
-  function trial(w, kind, variant, height, fwd, right = 0) {
+  // (`at`, stage 3E-4: the spot's own height when it is not the aim's: a
+  // blow aimed at `height` tried against a crouched head)
+  function trial(w, kind, variant, height, fwd, right = 0, at = height) {
     const samples = trialPath(w, kind, variant, height);
     if (!samples || !samples.length) return Infinity;
-    const P = [right, height, -fwd];
+    const P = [right, at, -fwd];
     let best = Infinity;
     for (const { base, tip } of samples) {
       const d = [tip[0] - base[0], tip[1] - base[1], tip[2] - base[2]], q = [P[0] - base[0], P[1] - base[1], P[2] - base[2]];
@@ -745,6 +747,11 @@ window.Bout = (() => {
       return { place: s.place, item: rack.get(s.place).item, pos: at.get(s.place), weapon: isWeapon(row), two: twoOnly(arms, s.weapon, row) };
     });
   }
+  // (stage 3E-4) { blade } of a held swing, as `self.blade` is made; {} for none
+  function bladeOf(held, rig) {
+    if (!held || !rig) return {};
+    return { blade: { row: held.row, style: window.Attack.style(held.row, held.grip), grip: held.grip || 1, hand: held.hand === "left" ? "left" : "right", rig } };
+  }
   function view(f, fighting, me, you, items, rig, rack) {
     const { Attack, Mortal, Weapons } = window;
     const st = (caps) => Mortal.state(caps === undefined ? null : caps);
@@ -788,6 +795,9 @@ window.Bout = (() => {
         // recovering, wounds, legs: passed as told, null when not)
         hands: me.holds && me.arms && Number.isFinite(you.id) ? handsOf(me.arms, me.holds, you.id) : null,
         look: you.look || null,
+        // (stage 3E-4: the blade its hands show, as its own `blade`, for the
+        // trial of a duck under its swing; only told the holds and rig)
+        ...(you.blade === undefined && me.holds && me.arms && rig && Number.isFinite(you.id) ? bladeOf(weaponSwing(me.arms, me.holds, you.id), rig) : {}),
       },
       // (a shield is not a weapon to take up: stage 3D-3)
       items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield", two: twoOnly(me.arms, it.rowId, it.row) })),

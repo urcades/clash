@@ -443,6 +443,10 @@
   // guard is raised to while the mind raises it, the parry knobs it times by)
   const ward = Ward.create();
   let wardAim = null, parryWindowMs = 240, parryRestMs = 300;
+  // (stage 3E-4: its wind and dash, Pace: its memory; clone.run_mm_s, its
+  // run (m/s); whether it ran last frame, paid as a run by Wind.step)
+  const pace = Pace.create();
+  let cloneRunSpeed = 6, cloneRan = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1196,6 +1200,8 @@
         else if (key === "clone.read_pm") mindKnobs.read = Math.max(0, value / 1000);
         else if (key === "clone.guard") mindKnobs.guard = value > 0 ? 1 : 0; // (stage 3E-3: Ward)
         else if (key === "clone.parry_pm") mindKnobs.parry = Math.max(0, value / 1000);
+        else if (key === "clone.pace") mindKnobs.pace = value > 0 ? 1 : 0; // (stage 3E-4: Pace)
+        else if (key === "clone.run_mm_s") cloneRunSpeed = Math.max(0, value / 1e6);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -2203,7 +2209,10 @@
     let guard = null;
     if (playerGuard.up) guard = Guard.aim({ over: Input.over(input), pitch: input.pitch, lookYaw: playerPose.look ? playerPose.look.yaw : 0, hover, feet: player.p[1] - playerLow }).level;
     const recovering = !!fp.swing && Attack.phase(fp.swing, now).stage === "recover";
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone };
+    // (stage 3E-4: how its body is seen to breathe, from the breath as
+    // drawn: easy, hard or gasping; never the wind figure)
+    const breath = Pace.breathOf(playerPose.breath);
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath };
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -3067,15 +3076,20 @@
     if (sensesPrime) {
       Senses.prime(senses, truth.other, now);
       Ward.reset(ward); // (a new clone answers no swing it has not seen)
+      Pace.reset(pace);
       sensesPrime = false;
     }
     const cloneEyes = { left: Sight.blind(sightState, CLONE, cloneCaps, 0, now, sight), right: Sight.blind(sightState, CLONE, cloneCaps, 1, now, sight) };
     const seen = Senses.perceive(senses, truth, cloneEyes, mindKnobs, now, Math.random);
-    const steered = Senses.steer(senses, Feet.decide(feet, mind, seen, mindKnobs, now, Math.random), seen, mind, now);
+    // (stage 3E-4: pacing on, the plain mind's rest rule is off: Pace.knobs)
+    const steered = Senses.steer(senses, Feet.decide(feet, mind, seen, Pace.knobs(mindKnobs), now, Math.random), seen, mind, now);
     // (stage 3E-3: its guard, Ward, on what it perceives: it may step out,
     // raise its guard, time a parry or strike first; off, `steered` as it is)
     const warded = Ward.decide(ward, seen, steered, senses.belief, cloneGear(seen, now), mindKnobs, now, Math.random);
-    const decision = warded.decision;
+    // (stage 3E-4: its wind and dash, Pace: it paces itself, presses a
+    // gasping player, dashes out or in, ducks, runs; off, Ward's as it is)
+    const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: windKnobs, gasping: Wind.gasping(cloneWind, now), ready: now >= mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs }, mindKnobs, now, Math.random);
+    const decision = paced.decision;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
@@ -3083,7 +3097,7 @@
       cloneMode = decision.mode;
     }
     // (clone.show: what it believes, a line on the HUD while it fights)
-    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}${decision.say ? ` · ${decision.say}` : ""}${warded.say ? ` · ${warded.say}` : ""}`, since: now };
+    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}${decision.say ? ` · ${decision.say}` : ""}${warded.say ? ` · ${warded.say}` : ""}${paced.say ? ` · ${paced.say}` : ""}`, since: now };
     // (helpless, cowering or pleading: its poses eased toward the mode, Cower)
     Cower.step(cower, fighting ? decision.mode : null, decision.flinch || 0, frameMs);
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
@@ -3093,7 +3107,7 @@
     // (stage 3E-3: its mind's guard, Ward's, goes the same way as B: a
     // raise from down is its key going down, so its first line is a press,
     // `guard 2 2`; B held is the owner's hand and overrides it, aimed by the look)
-    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && warded.guard;
+    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && paced.guard;
     if (bHeld) wardAim = null;
     else if (mindGuard) wardAim = warded.aim;
     Guard.key(cloneGuard, bHeld || mindGuard, now);
@@ -3126,7 +3140,11 @@
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
       fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
-    cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: cloneDashAsk.boostScale, down: !!cloneDashAsk.down };
+    // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
+    // at its striking distance, a tired dash shorter still)
+    const paceDash = fighting && !cloneDashAsked && decision.dash && Number.isFinite(decision.dashScale);
+    const dashScale = paceDash ? (Number.isFinite(cloneDashAsk.boostScale) ? cloneDashAsk.boostScale : 1) * decision.dashScale : cloneDashAsk.boostScale;
+    cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: dashScale, down: !!cloneDashAsk.down, toward: fighting && !cloneDashAsked && !!decision.dashIn };
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
     const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running(), decision.takeHand, decision.takeFrom); // (into the empty hand it names: 3D-1; at the rack: 3E)
@@ -3152,7 +3170,7 @@
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
-    else Wind.step(cloneWind, frameMs, { running: false, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs);
+    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs); // (its run, 3E-4: paid as the player's)
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
@@ -3415,7 +3433,10 @@
         // clone.walk_mm_s standing; passive: today's knobs, evading)
         // (crouched, at most the crouch's pace)
         // (its feet's pace, when they set one: circling, following)
-        const walk0 = Number.isFinite(decision.pace) ? Math.min(mindKnobs.walk, decision.pace) : mindKnobs.walk;
+        // (stage 3E-4: running, at clone.run_mm_s, slower tired and a walk
+        // gasping, as the player's run: Wind.moveInput's rule)
+        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunSpeed > mindKnobs.walk;
+        const walk0 = runs ? mindKnobs.walk + (cloneRunSpeed - mindKnobs.walk) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(mindKnobs.walk, decision.pace) : mindKnobs.walk;
         const walk = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
@@ -3423,6 +3444,7 @@
         // (T's dash order, either mode: R4, R5)
         const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs, undefined, cloneDashOrder);
         cloneDashOrder = undefined;
+        cloneRan = runs && moved.speed > mindKnobs.walk + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (a gasp one leaves due
         // starts once it is over), its duck and lean as the player's
         clonePaid = Wind.paid(cloneWind, { dashes: cloneState.dashes, hops: 0 }, clonePaid, now, windKnobs);
