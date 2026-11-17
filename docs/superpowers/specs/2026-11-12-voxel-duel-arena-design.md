@@ -2091,3 +2091,13 @@ What to try, with which keys (each step was tried as written in Task 12 unless m
 ### For 3D-4
 
 Sheathing can read: a shield is a row with a plate (`Weapon::plate`, `parry_ms`), never a name; a carried plate is already a solid on both sides, so a shield stowed on the back or hip is one more place for the same plate; the `clashes` row already carries the hand whose swing it stopped. Every held shield guards; a stowed one should not.
+
+## 32. Sheathing (stage 3D-4, 2026-11-16)
+
+Built from section 8 of `2026-11-15-stage-3d-per-hand-and-shields-design.md`
+in five playable slices under the owner's live-playtest method: `stow` and
+`draw` (`Q` + a hand's click, `Q` with both hands full), a 500 ms move per
+hand (`stow.move_ms`), the stowed item a solid at the hip or on the back, a
+stowed shield meeting a blow at its full weight, and takes that never move
+the stowed item. Format 44, schema 16, 133 knobs. Not merged. What was
+built, the owner's words and what is left: `docs/HANDOFF.md` section 14.

@@ -552,3 +552,42 @@ the list above where they differ):
   Plan Task 5 (a scripted play check and the master design's section 31b)
   is replaced by the owner's own play.
 - **What remains in 3D:** 3D-4 sheathing.
+
+## 14. Update: 3D-4 (sheathing) built in playable slices, not merged (2026-11-16)
+
+- **The owner's words**, all 2026-11-16: "Start sheathing"; "Stow and draw
+  moves"; "Stowed shield blocks"; on a shield on the back, "Yes, full
+  weight"; "Build the last part". **Not merged, and the owner has not yet
+  said these slices feel right.**
+- **As built:** `stow [<body>] <0|1>` puts that hand's item away (one per
+  body, a weapon in two hands whole), `draw [<body>] <0|1>` draws it into an
+  empty hand as a take would hold it; the `holds` frame gains one
+  `<body> stowed <item> <weapon>` line. In play: `Q` + a hand's click; `Q`
+  alone with both hands full stows the other item and takes the weapon in
+  two (`client/sheathe.js`), `Q` again draws it back. Each move takes 500 ms
+  (knob `stow.move_ms`, a `moves` row per body); that hand neither strikes
+  nor guards, and the body's stow, draw, grip, take and put-down wait for
+  it. Hip or back is decided by the row's data (a plate or a row over
+  1500 mm goes on the back); the stowed item is a solid placed by one rule
+  on both sides (`wield::stow_place` / `Attack.stowPlace`); a stowed plate
+  meets a blow at its full weight but never guards or parries. A take never
+  moves the stowed item (section 8's call, pinned against the same take
+  with nothing stowed).
+- **Versions:** `FORMAT_VERSION` 44, `SCHEMA_VERSION` 16, 133 knobs.
+- **Commits after e867bf6:** 6d0c248 (stow and draw), ae8ea64 (the moves),
+  a26dc7f (the stowed solid), 742a5fe (a back shield at full weight),
+  61cb48b (`Q` with both hands full), d4b0cbc (takes beside a stowed item),
+  then this docs commit.
+- **Suites, run once at d4b0cbc:** lib 825 passed + 31 ignored, server 77,
+  client 1160 (five timing benchmarks failed under load and pass alone);
+  `swing-keys.mjs check` all pass. Fixtures untouched.
+- **Method:** built in playable slices with focused tests only, under the
+  owner's live-playtest method; NOTHING was checked in a browser by any
+  builder after slice 1. The owner's play is the test.
+- **Known and left:** the item comes back into the left hand after `Q`; the
+  buckler on the back stops a sword sweep that a raised buckler does not
+  stop from the front (cause unchecked); a clash on a stowed item sounds at
+  the weapon hand; the clone has no stow key; the resting place does not
+  change when the torso is cut away; the two-handed spear's stow moves only
+  the clicking arm. Ledger and slice reports:
+  `.superpowers/sdd/2026-11-16-stage-3d4-sheathing/`.
