@@ -455,6 +455,52 @@ window.Attack = (() => {
     "jab-right": { start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
     "draw-thrust": { start: { light: 0.3, heavy: 0.22 }, full: 0, drop: 0 },
     "plunge": { start: { light: 0.49, heavy: 0.4 }, full: 0.3, drop: 0.45 },
+    "crouch-plunge": { family: "down", start: { light: 0.45, heavy: 0.4 }, full: 0.3, drop: 0 },
+  };
+
+  // The finishing blow crouched (`crouch-plunge`, SPEAR_VARIANTS family
+  // "down"): one path, the rear palm driven from the hip forward and down
+  // along a shaft pitched 8° down on the centre line (the wrist will not lay
+  // it steeper from so low a rear hand, nor the lead hand hold it), the
+  // waist turning and leaning in all the way; posed with the down blow's
+  // drop (Crouch.BLOW_DROP) the point reaches 0.15 m above the floor some
+  // 1.9 m ahead. Found by trial against the arm's miss along it (the palm
+  // gives way up to 71 mm, the point within 17 mm) and the lead hand's hold
+  // (tools/swing-keys.mjs check, test/spear.test.mjs). Its reference arm as
+  // SPEAR_REF's.
+  const SPEAR_DOWN_PATHS = { down: { from: [0.03, 0.94, -0.492], to: [0.03, 0.82, 0.36], pitch: -8, yaw: 0, waist: [[-35, 0], [16, 30]] } };
+  const SPEAR_DOWN_REF = {
+    down: [
+      [-52.9, 1.4, -46, 0, 18.2, -12.7],
+      [-44.7, -7.9, -42.9, 0, 11.7, -12.7],
+      [-35.9, -16.3, -38.1, 0, 5.3, -11.4],
+      [-26.2, -23.5, -31.5, 0, -0.9, -8.4],
+      [-16, -28.7, -24.4, 1.8, -7.7, -8.1],
+      [-8.4, -30, -20.8, 10.1, -16.8, -19.3],
+      [4.7, -30, -11.8, 9.8, -22.3, -20],
+      [18.1, -30, -2.3, 9.5, -28.2, -20],
+      [33.1, -30, 8.6, 6.4, -33, -20],
+      [47.3, -25.7, 18, 3, -38.1, -20],
+      [60, -18.6, 25.2, 0, -44.3, -20],
+    ],
+  };
+  // In one hand the same (the travel SPEAR1_REACH of it, the palm missing
+  // up to 27 mm, the point 1 mm): 0.18 m above the floor some 1.5 m ahead.
+  const SPEAR1_DOWN_PATHS = { down: { from: [-0.15, 0.89, -0.289], to: [-0.15, 0.8, 0.35], pitch: -8, yaw: 0, waist: [[-25, 5], [20, 30]] } };
+  const SPEAR1_DOWN_REF = {
+    down: [
+      [-27.6, -2.3, -25.7, 9.8, -4.4, 6.6],
+      [-22.6, -7.2, -20.6, 12.7, -10.1, 12.4],
+      [-17, -11.1, -16, 15.4, -15.6, 13.9],
+      [-10.9, -13.6, -12.3, 18.1, -21.1, 10.2],
+      [-4.4, -14.3, -10.2, 19.9, -25.7, -2.3],
+      [2.4, -13.3, -9.1, 21.2, -29, -19.9],
+      [10.6, -13.7, -3.4, 20.4, -32.9, -19.9],
+      [19.8, -12.7, 2.4, 17.7, -35.9, -19.9],
+      [29.6, -10.3, 8.1, 13.1, -38.1, -19.9],
+      [40, -6.2, 13.2, 6.5, -39.5, -19.9],
+      [49.9, -0.7, 17.1, 0, -41.8, -19.9],
+    ],
   };
 
   const SPEAR_LENGTH = 1.6; // metres, a row without one
@@ -569,6 +615,12 @@ window.Attack = (() => {
     "hook-right": { level: { from: [-0.66, 1.176, 0.104], via: [-0.516, 1.167, 0.325], to: [-0.328, 1.165, 0.384], pitch0: 2.3, yaw0: 7.8, pitch: 12, yaw: 60.9, turn: 0.6, waist: [[-25.8, 10.8], [25, 15]] } },
     "hook-left": { level: { from: [-0.05, 0.935, 0.185], via: [0.156, 0.784, 0.226], to: [0.067, 1.162, 0.64], pitch0: 37.4, yaw0: 25.4, pitch: 39.8, yaw: -13.3, turn: 0.2, waist: [[34, 5.3], [17.1, 24.2]] } },
     plunge: { level: { from: [-0.371, 1.856, 0.256], to: [-0.198, 1.47, 0.722], pitch: -54.3, yaw: 13.8, waist: [[3.8, 2], [30, 20]] } },
+    // (the finishing blow, crouched: from beside the right shoulder down and
+    // in across the body to a point some 0.4 m ahead of the feet, the waist
+    // turning and leaning into it; posed with the down blow's drop,
+    // Crouch.BLOW_DROP, the point reaches 0.14 m above the floor: found by
+    // a local search of the arm's miss along it)
+    "crouch-plunge": { level: { from: [-0.677, 1.279, 0.12], to: [-0.4, 0.878, 0.28], pitch: -51.4, yaw: 60, waist: [[-10.1, 13], [24.2, 30]] } },
   };
   // The reference arms along each path (as SPEAR_REF; tools/swing-keys.mjs
   // `dagger-refs`).
@@ -672,6 +724,21 @@ window.Attack = (() => {
         [-57.7, 133.3, 4.6, 9.4, -46.1, -20],
       ],
     },
+    "crouch-plunge": {
+      "level": [ // the palm and point miss at most 33 mm
+        [-56.7, 90.3, 1.5, 43.6, -21, 20],
+        [-54.3, 84.8, -0.8, 51.3, -30.2, 20],
+        [-47.3, 79, -7.6, 57.1, -38.8, 20],
+        [-38.4, 72.8, -15.7, 59.7, -45.7, 20],
+        [-28.5, 66, -23.7, 57.9, -50, 20],
+        [-18.3, 57.7, -30.6, 50.3, -50, 20],
+        [-10.9, 49.6, -34, 42.3, -50, 20],
+        [-4.4, 41.6, -35.4, 34, -50, 20],
+        [1.8, 33.8, -35.5, 25.2, -50, 20],
+        [8.4, 26.5, -35.5, 15.8, -49.9, 16.9],
+        [15.8, 21.5, -42.4, 6.1, -49, -8.9],
+      ],
+    },
   };
 
   const DAGGER_VARIANTS = {
@@ -681,6 +748,7 @@ window.Attack = (() => {
     "hook-stab-right": { family: "hook-right", start: { light: 0.3, heavy: 0.25 }, full: 0.2, drop: 0, aim: 6 },
     "hook-stab-left": { family: "hook-left", start: { light: 0.1, heavy: 0.05 }, full: 0.05, drop: 0, aim: 6 },
     "plunge": { family: "plunge", start: { light: 0.15, heavy: 0.05 }, full: 0.05, drop: 0, aim: 4 },
+    "crouch-plunge": { family: "crouch-plunge", start: { light: 0.15, heavy: 0.05 }, full: 0.05, drop: 0, aim: 4 },
   };
 
   const DAGGER_AHEAD = 0.65; // metres: where the dagger's aim line is judged
@@ -1010,7 +1078,15 @@ window.Attack = (() => {
   // grounded heavy that is not the lunge is the cleave.
   // With `style` "shield" (a row with a plate): the shove for a light, the
   // rim blow for a heavy, whatever the movement.
+  // Crouched on the ground (`move.crouch`), the finishing blow, thrown down
+  // at the floor ahead (DOWN_VARIANTS): the dagger's and the spear's
+  // `crouch-plunge`, a shield's heavy `rim-down` (its light still the
+  // shove); any other weapon's as standing.
   function variant(move, style, kind) {
+    if (move.crouch && move.ground !== false) {
+      if (style === "dagger" || style === "spear" || style === "spear1") return "crouch-plunge";
+      if (style === "shield" && kind === "heavy") return "rim-down";
+    }
     if (style === "shield") return kind === "heavy" ? "rim" : "shove";
     if (style === "fists") {
       if (!move.ground) return "hammer";
@@ -1165,6 +1241,11 @@ window.Attack = (() => {
 
   // Where the swing is at `t`: the stage and how far through it (0..1); a
   // hold's `u` is its charge.
+  // The finishing blows (`variant`, crouched): thrown down at the floor
+  // ahead, the body sinking into them (Crouch.blowDrop).
+  const DOWN_VARIANTS = Object.freeze(["crouch-plunge", "rim-down", "stomp"]);
+  const isDown = (v) => DOWN_VARIANTS.includes(v);
+
   function phase(swing, t) {
     let e = Math.max(0, t - swing.t0);
     if (e < swing.windup) return { stage: "windup", u: e / swing.windup };
@@ -1907,8 +1988,8 @@ window.Attack = (() => {
   // the spear row's length ahead of the rear hand (metres)
   const spearLength = (weapon) => { const l = Number(weapon && (weapon.length_mm ?? weapon.blade_mm)); return l > 0 ? l / 1000 : SPEAR_LENGTH; };
   const STROKES = {
-    spear: { families: { thrust: SPEAR_PATHS }, refs: { thrust: SPEAR_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
-    spear1: { families: { thrust: SPEAR1_PATHS }, refs: { thrust: SPEAR1_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
+    spear: { families: { thrust: SPEAR_PATHS, down: SPEAR_DOWN_PATHS }, refs: { thrust: SPEAR_REF, down: SPEAR_DOWN_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
+    spear1: { families: { thrust: SPEAR1_PATHS, down: SPEAR1_DOWN_PATHS }, refs: { thrust: SPEAR1_REF, down: SPEAR1_DOWN_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
     dagger: { families: DAGGER_PATHS, refs: DAGGER_REF, variants: DAGGER_VARIANTS, fallback: "stab", lever: (w) => daggerLever(w), aim: 6, ahead: DAGGER_AHEAD },
   };
   // the dagger row's point ahead of the palm (metres): its grip and length
@@ -3600,5 +3681,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { DOWN_VARIANTS, isDown, carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

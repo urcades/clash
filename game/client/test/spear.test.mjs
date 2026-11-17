@@ -63,9 +63,9 @@ function poseAt(swing, t, weapon = SPEAR, state, from = base) {
 
 test("every_input_gives_a_thrust_variant", () => {
   const seen = new Set();
-  for (const ground of [true, false]) for (const boost of [true, 0, 100, 400, null]) for (const fwd of [-1, 0, 1]) for (const side of [-1, 0, 1]) {
-    const v = Attack.variant({ fwd, side, ground, boost }, "spear");
-    assert.ok(SPEAR_VARIANTS.includes(v), `${JSON.stringify({ fwd, side, ground, boost })}: ${v}`);
+  for (const crouch of [false, true]) for (const ground of [true, false]) for (const boost of [true, 0, 100, 400, null]) for (const fwd of [-1, 0, 1]) for (const side of [-1, 0, 1]) {
+    const v = Attack.variant({ fwd, side, ground, boost, crouch }, "spear");
+    assert.ok(SPEAR_VARIANTS.includes(v), `${JSON.stringify({ fwd, side, ground, boost, crouch })}: ${v}`);
     seen.add(v);
   }
   assert.deepEqual([...seen].sort(), [...SPEAR_VARIANTS].sort(), "every variant is reachable");

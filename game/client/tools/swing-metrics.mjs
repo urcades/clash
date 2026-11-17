@@ -114,10 +114,11 @@ export const stabText = (f) => `off the line ${f.off.toFixed(3)} m, ${(100 * f.s
 // travels: an uncharged light or heavy thrust within `jab` (a quick short
 // jab), a fully charged one at least `full` (the thrust, lunge,
 // draw-thrust: the jabs strafing and the plunge draw back less).
-export const SPEAR_VARIANTS = ["thrust", "lunge", "jab-left", "jab-right", "draw-thrust", "plunge"];
+// The finishing blow crouched (`crouch-plunge`) is judged as the plunge.
+export const SPEAR_VARIANTS = ["thrust", "lunge", "jab-left", "jab-right", "draw-thrust", "plunge", "crouch-plunge"];
 export const SPEAR_LIMITS = { off: 0.04, share: 0.92, cos: 0.9, server: 0.9, near: 0.05, plungeOff: 0.06, plungeNear: 0.15, jab: [0.4, 0.55], full: 0.85 };
 export const SPEAR_FULL = new Set(["thrust", "lunge", "draw-thrust"]);
-export const SPEAR_JAB = new Set(["thrust", "lunge", "jab-left", "jab-right", "plunge"]);
+export const SPEAR_JAB = new Set(["thrust", "lunge", "jab-left", "jab-right", "plunge", "crouch-plunge"]);
 // `env` = { rig, Attack, row (the spear's), defs ({ light, heavy }) };
 // `opts` = { pitch, charge (0..1), base (motion's angles; standing when
 // not given), n (samples) }.
@@ -161,7 +162,7 @@ export function thrustFigures(st, spot) {
 // Where a thrust's figures miss their limits (`charge` 0..1, `aimed`
 // whether the spot is judged), as messages.
 export function thrustMisses(variant, f, { charge = null, aimed = true, margin = 0 } = {}) {
-  const L = SPEAR_LIMITS, out = [], plunge = variant === "plunge";
+  const L = SPEAR_LIMITS, out = [], plunge = variant === "plunge" || variant === "crouch-plunge";
   if (f.off > (plunge ? L.plungeOff : L.off) - margin) out.push(`the point leaves its line by ${f.off.toFixed(3)} m`);
   if (f.share < L.share + margin) out.push(`${(100 * f.share).toFixed(1)}% of the point's motion is along the shaft`);
   if (f.cos < L.cos + margin) out.push(`a step of the point is only ${f.cos.toFixed(3)} along the shaft`);
@@ -184,8 +185,13 @@ export const thrustText = (f) => `travels ${f.travel.toFixed(2)} m, off its line
 // travelling at least `travel` m; a hook arriving from its side (the
 // point's first travel at least `lateral` sideways, toward the centre);
 // the plunge at least `down` downward.
-export const DAGGER_VARIANTS = ["stab", "lunge", "draw-stab", "hook-stab-left", "hook-stab-right", "plunge"];
-export const DAGGER_LIMITS = { server: 0.9, tail: 0.6, hookTail: 0.4, near: 0.05, travel: 0.45, lateral: 0.5, down: 0.5, jump: 12 };
+// The finishing blow crouched (`crouch-plunge`) as the plunge, and its
+// point's lowest, with the body sunk to the blow's drop (BLOW_DROP, as
+// Crouch has it), at most `floor` above the floor.
+export const DAGGER_VARIANTS = ["stab", "lunge", "draw-stab", "hook-stab-left", "hook-stab-right", "plunge", "crouch-plunge"];
+export const DAGGER_LIMITS = { server: 0.9, tail: 0.6, hookTail: 0.4, near: 0.05, travel: 0.45, lateral: 0.5, down: 0.5, jump: 12, floor: 0.2 };
+export const BLOW_DROP = 0.45;
+const DOWNS = new Set(["plunge", "crouch-plunge"]);
 export const DAGGER_STRAIGHT = new Set(["stab", "lunge"]);
 export const DAGGER_TS = [0.25, 0.5, 0.75, 1]; // (fractions of base → tip where the server judges the point: the dagger's one zone)
 export function daggerRun(env, kind, variant, opts = {}) {
@@ -206,7 +212,8 @@ export function stabFiguresOf(variant, run) {
   const d0 = unit(sub(st[2].tip, first)), all = unit(sub(last, first));
   // (sideways toward the centre plane: from the hook's own side)
   const lateral = variant === "hook-stab-right" ? d0[0] : variant === "hook-stab-left" ? -d0[0] : Math.abs(d0[0]);
-  return { variant, server: run.server, near, travel: Math.hypot(...sub(last, first)), lateral, down: -all[1], reach, from: first, to: last };
+  const low = Math.min(...st.map((o) => o.tip[1])) - (variant === "crouch-plunge" ? BLOW_DROP : 0);
+  return { variant, server: run.server, near, travel: Math.hypot(...sub(last, first)), lateral, down: -all[1], reach, from: first, to: last, low };
 }
 export function stabMissesOf(f, { aimed = true } = {}) {
   const L = DAGGER_LIMITS, out = [];
@@ -214,10 +221,11 @@ export function stabMissesOf(f, { aimed = true } = {}) {
   if (aimed && f.near > L.near) out.push(`the point passes ${f.near.toFixed(3)} m from the spot`);
   if (DAGGER_STRAIGHT.has(f.variant) && f.travel < L.travel) out.push(`the point travels ${f.travel.toFixed(2)} m`);
   if (f.variant.startsWith("hook") && f.lateral < L.lateral) out.push(`the point comes in only ${(100 * f.lateral).toFixed(0)}% from its side`);
-  if (f.variant === "plunge" && f.down < L.down) out.push(`the point comes only ${(100 * f.down).toFixed(0)}% down`);
+  if (DOWNS.has(f.variant) && f.down < L.down) out.push(`the point comes only ${(100 * f.down).toFixed(0)}% down`);
+  if (f.variant === "crouch-plunge" && f.low > L.floor) out.push(`the point gets only to ${f.low.toFixed(2)} m above the floor`);
   return out;
 }
-export const stabTextOf = (f) => `travels ${f.travel.toFixed(2)} m, the server's ≥ ${f.server.toFixed(3)}, passes ${f.near.toFixed(3)} m from the spot, reaches ${f.reach.toFixed(2)} m, from the side ${(100 * f.lateral).toFixed(0)}%, down ${(100 * f.down).toFixed(0)}%, point ${f.to.map((v) => v.toFixed(2)).join(", ")}`;
+export const stabTextOf = (f) => `travels ${f.travel.toFixed(2)} m, the server's ≥ ${f.server.toFixed(3)}, passes ${f.near.toFixed(3)} m from the spot, reaches ${f.reach.toFixed(2)} m, from the side ${(100 * f.lateral).toFixed(0)}%, down ${(100 * f.down).toFixed(0)}%, point ${f.to.map((v) => v.toFixed(2)).join(", ")}${f.variant === "crouch-plunge" ? `, lowest ${f.low.toFixed(2)} m above the floor sunk ${BLOW_DROP} m` : ""}`;
 
 // The least cosine the server finds between a thrust's point travel and its
 // shaft (game/src/strike.rs meetings_in) for the blade samples a strike

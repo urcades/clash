@@ -22,6 +22,11 @@
 //   Crouch.dashFrame(was, { boost, alpha, tickMs, totalMs, depth, travel,
 //     frameMs }) → the dash's drop this frame (m), from last frame's `was`
 //   Crouch.lower(crouchDrop, dashDrop) → the drop the body is posed with
+//   Crouch.BLOW_DROP: how low a body sinks into a finishing blow (m)
+//   Crouch.DOWN: the finishing blows' variants (Attack.variant, crouched)
+//   Crouch.blowDrop(swing, t) → the drop a running finishing blow asks for
+//   Crouch.dropFor(variant, drop) → the drop a blow of `variant` is thrown
+//     from by a body crouched `drop`
 //
 // The dash (stage 3C) lowers the body through this same layer: its drop
 // eases in over the dash's first quarter, holds, and eases out over its
@@ -122,5 +127,28 @@ window.Crouch = (() => {
   // the drop a body is posed with: the larger of the crouch's and the dash's
   const lower = (crouchDrop, dashDropM) => Math.max(Number(crouchDrop) || 0, Number(dashDropM) || 0);
 
-  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight, DASH_DROP, dashDrop, dashDepth, dashFrame, lower };
+  // The finishing blow (a downward blow thrown crouched, Attack.variant):
+  // the body sinks into it below the crouch, to BLOW_DROP (the deepest a
+  // standing body's legs lower it with the toes kept, measured on the
+  // sculpted rig through Motion.crouch: 0.45 m keeps the toes within 2 mm,
+  // 0.5 m does not), eased in over the windup, held through any hold and
+  // the active stage, eased out over the recovery. Not a knob: a measured
+  // limit. It only deepens (`lower` takes the larger).
+  const BLOW_DROP = 0.45;
+  const DOWN = Object.freeze(["crouch-plunge", "rim-down", "stomp"]);
+  function blowDrop(swing, t) {
+    if (!swing || !DOWN.includes(swing.variant)) return 0;
+    const w = Math.max(1, Number(swing.windup) || 1), a = Math.max(1, Number(swing.active) || 1), r = Math.max(1, Number(swing.recover) || 1);
+    let e = Math.max(0, (Number(t) || 0) - (Number(swing.t0) || 0));
+    if (e < w) return BLOW_DROP * smooth(e / w);
+    e -= w;
+    if (swing.held || e < (Number(swing.holdMs) || 0)) return BLOW_DROP;
+    e -= Number(swing.holdMs) || 0;
+    if (e < a) return BLOW_DROP;
+    e -= a;
+    return e < r ? BLOW_DROP * (1 - smooth(e / r)) : 0;
+  }
+  const dropFor = (variant, drop) => (DOWN.includes(variant) ? Math.max(BLOW_DROP, Number(drop) || 0) : Number(drop) || 0);
+
+  return { DEFAULTS, knob, create, wants, step, moveInput, cloneWants, aimHeight, DASH_DROP, dashDrop, dashDepth, dashFrame, lower, BLOW_DROP, DOWN, blowDrop, dropFor };
 })();

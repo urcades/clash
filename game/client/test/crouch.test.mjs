@@ -166,3 +166,21 @@ test("a_dash_cut_short_rises_at_its_own_depths_pace", () => {
   // nothing left, nothing to do
   assert.equal(Crouch.dashFrame(0, { boost: null, totalMs: T, depth: 0.35, travel: [0, 1], frameMs: 16 }), 0);
 });
+
+// ---- the finishing blow: crouched, the body sinks into a downward blow ----
+test("a_finishing_blow_sinks_the_body_over_its_windup_and_rises_over_its_recovery", () => {
+  assert.equal(Crouch.BLOW_DROP, 0.45);
+  const s = { variant: "crouch-plunge", t0: 1000, windup: 100, holdMs: 0, active: 100, recover: 200 };
+  assert.equal(Crouch.blowDrop(s, 1000), 0, "at its start");
+  near(Crouch.blowDrop(s, 1050), 0.225, "halfway through the windup");
+  assert.equal(Crouch.blowDrop(s, 1100), 0.45, "down by the active stage");
+  assert.equal(Crouch.blowDrop(s, 1199), 0.45, "held through it");
+  near(Crouch.blowDrop(s, 1300), 0.225, "halfway up through the recovery");
+  assert.equal(Crouch.blowDrop(s, 1400), 0, "up after it");
+  // a held (charging) one stays down; any other swing sinks nothing
+  assert.equal(Crouch.blowDrop({ ...s, held: true }, 5000), 0.45);
+  assert.equal(Crouch.blowDrop({ ...s, variant: "plunge" }, 1150), 0);
+  assert.equal(Crouch.blowDrop(null, 1150), 0);
+  for (const v of ["crouch-plunge", "rim-down", "stomp"]) assert.equal(Crouch.dropFor(v, 0.3), 0.45, v);
+  assert.equal(Crouch.dropFor("slash", 0.3), 0.3);
+});

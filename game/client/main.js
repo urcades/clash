@@ -1530,7 +1530,7 @@
     let fwd = axis("KeyW", "KeyS"), side = axis("KeyD", "KeyA");
     if (Input.over(input)) ({ fwd, side } = lastAxes = Overhead.snapAxes(Overhead.axes(fwd, side, playerPose.yaw), lastAxes));
     return Attack.variant({
-      fwd, side, ground: player.ground,
+      fwd, side, ground: player.ground, crouch: playerCrouch.drop > 0, // (crouched: the finishing blow)
       boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
     }, gripStyle(hand ? heldOf(swingOf(PLAYER, kind, hand, graspNow())) : Weapons.swingFor(arms, holds, PLAYER, kind)), kind); // (holding nothing: the bare fist's)
   }
@@ -3305,7 +3305,7 @@
       // the sword arm's pose on top (the carried pose when no swing runs),
       // then the limits, the root kept off the floor (a swing from the
       // knees or the ground)
-      playerPose.crouch = playerLow; // (Motion.angles: the root lowered, the feet kept; the crouch's or the dash's)
+      playerPose.crouch = Crouch.lower(playerLow, Crouch.blowDrop(fp.swing, now)); // (Motion.angles: the root lowered, the feet kept; the crouch's or the dash's, or sunk into a finishing blow)
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       downAndLimp(playerRec, now);
       Motion.posture(rig, playerPose, playerGoal, dt, playerAngles);
@@ -3519,7 +3519,7 @@
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? sensedHead(eye) : eye); // (fighting: at the player's head, not the camera; with its senses, where it thinks it is)
-          clonePose.crouch = Crouch.lower(cloneCrouch.drop, cloneDashDrop); // (Motion.angles, as the player's: its crouch or its dash's duck)
+          clonePose.crouch = Crouch.lower(Crouch.lower(cloneCrouch.drop, cloneDashDrop), Crouch.blowDrop(fc.swing, now)); // (Motion.angles, as the player's: its crouch or its dash's duck, or sunk into a finishing blow)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
           Motion.posture(rig, clonePose, posture, dt, cloneAngles);

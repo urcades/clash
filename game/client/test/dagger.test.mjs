@@ -142,3 +142,21 @@ test("the_carried_dagger_is_the_short_guard_and_swings_ease_back_to_it", () => {
     for (const j of ["upper-right-arm", "lower-right-arm", "right-hand"]) for (let d = 0; d < a0[j].length; d++) assert.ok(Math.abs(a0[j][d] - guard[j][d]) < 1e-6, `${variant}: starts from the guard`);
   }
 });
+
+test("crouched_every_dagger_and_spear_input_is_the_finishing_plunge_and_the_rest_are_as_standing", () => {
+  const v = (m, style, kind = "light") => Attack.variant({ fwd: 0, side: 0, ground: true, boost: null, crouch: true, ...m }, style, kind);
+  for (const style of ["dagger", "spear", "spear1"]) for (const m of [{}, { fwd: 1 }, { side: 1 }, { fwd: -1 }, { boost: true }]) {
+    assert.equal(v(m, style), "crouch-plunge", `${style} ${JSON.stringify(m)}`);
+    assert.equal(v(m, style, "heavy"), "crouch-plunge", `${style} heavy ${JSON.stringify(m)}`);
+  }
+  // a shield's heavy drives the rim down, its light is still the shove
+  assert.equal(v({}, "shield", "heavy"), "rim-down");
+  assert.equal(v({}, "shield", "light"), "shove");
+  // the sword, the mace and the morning star swing as standing (they reach)
+  assert.equal(v({}, "blade"), "slash");
+  assert.equal(v({ side: 1 }, "blade"), "sweep");
+  assert.equal(v({}, "blade2", "heavy"), "cleave");
+  // not crouched: as before
+  assert.equal(Attack.variant({ fwd: 0, side: 0, ground: true, boost: null, crouch: false }, "dagger"), "stab");
+  assert.equal(Attack.variant({ fwd: 0, side: 0, ground: true, boost: null }, "spear"), "thrust");
+});
