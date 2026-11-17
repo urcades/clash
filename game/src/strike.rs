@@ -2646,6 +2646,15 @@ fn defence(
         State::Swinging { .. } => swing_strength,
         State::Carried => 1000,
     };
+    // (stage 3D-4, the owner's call "full weight": a stowed item with a
+    // plate brings what a fully raised plate's weight brings, met as
+    // squarely as the blow crosses it; it is still no guard: no parry, no
+    // load, no rise, no push. One without a plate stays carried.)
+    let carried = if stowed && holding.weapon.plate().is_some() {
+        guard::own(guard::weight(weight_g, gk), carried, 1000, m.across_pm, gk)
+    } else {
+        carried
+    };
     let brought = scaled(
         clash::brings(state, carried, hands, m.along_pm, ck),
         strength,
@@ -16874,6 +16883,21 @@ mod apply_tests {
         weapon: &str,
         hands: u8,
     ) -> Clash {
+        meets_bringing(db, req, solid, weapon, hands, false)
+    }
+
+    /// As [`meets_as_carried`], but with `full` the struck item brings
+    /// what a fully raised plate's weight brings ([`guard::own`] of
+    /// [`guard::weight`], risen all the way, met as squarely as the blow
+    /// crosses it): a stowed shield (stage 3D-4, the owner's "full weight").
+    fn meets_bringing(
+        db: &Db<Arena>,
+        req: &Request,
+        solid: &wield::Solid,
+        weapon: &str,
+        hands: u8,
+        full: bool,
+    ) -> Clash {
         assert_eq!(solid.hands, hands);
         let m = clash::meeting(&req.path, req.span_ms, &[(0, 900, 2)], solid).expect("on the path");
         // stage 3D-2: the struck item's grams × `clash.carried_pm`; the
@@ -16883,7 +16907,14 @@ mod apply_tests {
             .read(|r| -> fold3::Result<_> {
                 let knobs = clash::Knobs::read(r)?;
                 let shape = r.weapons.get(&weapon.to_string())?.unwrap();
-                let carried = clash::carried(crate::arms::weight_in(r, &shape)?, &knobs);
+                let weight_g = crate::arms::weight_in(r, &shape)?;
+                let carried = clash::carried(weight_g, &knobs);
+                let carried = if full {
+                    let gk = guard::Knobs::read(r)?;
+                    guard::own(guard::weight(weight_g, &gk), carried, 1000, m.across_pm, &gk)
+                } else {
+                    carried
+                };
                 let sword = r.weapons.get(&"broadsword".to_string())?.unwrap();
                 let parts = parts_g(r, &sword)?;
                 let w = clash::Wielded {
@@ -17065,9 +17096,11 @@ mod apply_tests {
         ))
     }
 
-    /// A shield stowed on the back stops a heavy cut from behind, or lets
-    /// it on with less, at each roll; with nothing stowed the same cut
-    /// cuts the back. Stopped, it cuts nothing.
+    /// A shield stowed on the back meets a heavy cut from behind at each
+    /// roll, at its full weight (the owner's call): the round shield and
+    /// the kite stop it (or both stop) and nothing behind them is cut; the
+    /// buckler, light, lets it on with less. With nothing stowed the same
+    /// cut cuts the back.
     #[test]
     fn a_shield_on_the_back_meets_a_blow_from_behind() {
         let req = at_the_back(&stowing(Some(8)));
@@ -17080,24 +17113,31 @@ mod apply_tests {
                     .clash
                     .unwrap_or_else(|| panic!("{item} {roll}: not met {s:?}"));
                 assert_eq!((c.defender, c.guard, c.parry), (CLONE, None, None), "{c:?}");
-                match c.outcome {
-                    clash::Outcome::Stopped | clash::Outcome::Both => {
-                        assert_eq!(s.removed, 0, "{item} {roll}: stopped, cut nothing {s:?}")
-                    }
-                    clash::Outcome::Through { left_pm } => {
-                        assert!(left_pm < 1000, "{item} {roll}: {c:?}");
-                        assert!(s.removed <= bare.removed, "{item} {roll}: {s:?} {bare:?}");
-                    }
-                }
+                // (as run: all three plates stop it at every roll)
+                assert_eq!(c.outcome, clash::Outcome::Stopped, "{item} {roll}: {c:?}");
+                assert_eq!(s.removed, 0, "{item} {roll}: stopped, cut nothing {s:?}");
+                // (no hand on it: no row to recover)
+                assert!(
+                    db_clashes_empty(&stowing(Some(item)), &req, roll),
+                    "{item} {roll}"
+                );
             }
         }
     }
 
-    /// The stowed shield brings what a carried one brings (the light cut
-    /// at roll 1000: `meets_as_carried`), never a guard's: with the guard
-    /// raised, it is still carried.
+    /// After `req` at `roll` on `db`, the clone has no `clashes` row.
+    fn db_clashes_empty(db: &Db<Arena>, req: &Request, roll: i32) -> bool {
+        apply(db, req, T0, roll).unwrap();
+        db.read(|r| r.clashes.get(&CLONE)).unwrap().is_none()
+    }
+
+    /// The stowed shield brings its full weight, as a fully raised plate's
+    /// weight does (the light cut at roll 1000: `meets_bringing`), but it
+    /// is never a guard: with the guard raised, there is no guard and no
+    /// parry in the clash, and the guard row is untouched (no load, no
+    /// push).
     #[test]
-    fn a_stowed_shield_brings_what_a_carried_one_does() {
+    fn a_stowed_shield_brings_its_full_weight_but_no_guard() {
         let db = stowing(Some(8));
         let (mid, behind) = back_of(&db);
         let req = light(sweep_z(
@@ -17106,12 +17146,14 @@ mod apply_tests {
             mid[2] - 250.0 * behind,
         ));
         let solid = stowed_solid(&db, 8);
-        let c = meets_as_carried(&db, &req, &solid, "round-shield", 0);
+        let c = meets_bringing(&db, &req, &solid, "round-shield", 0, true);
         assert_eq!((c.guard, c.parry), (None, None));
         let raised = stowing(Some(8));
         crate::guard::set(&raised, CLONE, true, T0 - 1000).unwrap();
+        let before = raised.read(|r| r.guards.get(&CLONE)).unwrap();
         let c = apply(&raised, &req, T0, 1000).unwrap().clash.expect("met");
         assert_eq!((c.guard, c.parry), (None, None), "{c:?}");
+        assert_eq!(raised.read(|r| r.guards.get(&CLONE)).unwrap(), before);
     }
 
     /// A blow at the front of the clone is the same with a shield on its
