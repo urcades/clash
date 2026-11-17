@@ -2495,7 +2495,7 @@
   // button pressed while E is held, taken every frame) asks at once, into
   // that hand; with nothing in reach it puts that hand's item down
   // (Rack.putLine: on its rack place near the rack, else at the feet).
-  function swapFrame(dt, take) {
+  function swapFrame(dt, take, moving) {
     // (none while locked: no target, no hint, and holding E counts nothing)
     // (nor while neither hand can grasp; a weapon the hands cannot take,
     // the spear with one, is named and not asked for: Rack.offer)
@@ -2512,6 +2512,7 @@
     const choice = Rack.frameChoice({
       take, grasp: fp.grasp, ask, target: swapTarget, holding: !!Weapons.items(holds, PLAYER, arms).length, locked: fp.locked,
       allowed: Rack.allowed(input.panel, !!fp.swing, !!net && net.connected()), holdsIn: (hand) => !!Weapons.heldIn(holds, PLAYER, hand, arms),
+      moving, // (3D-4: E waits for a stow or draw to be made)
     });
     take = choice.take;
     const putHand = choice.put;
@@ -3369,7 +3370,7 @@
       if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
-      swapFrame(frameMs / 1000, takeAsked);
+      swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
     }
     {
       // whole-arena frames held too long by overlapping cuts (Bout.staleWhole)

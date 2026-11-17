@@ -120,14 +120,15 @@ window.Rack = (() => {
   // How the page treats a server error line: "swap" (a refused swap: shown
   // over the HUD for SWAP_ERROR_MS), "hidden" (a harmless race: a `rest:`
   // for a piece already gone, too many swaps, a swap refused while the last
-  // strike still recovers, right after a swing ends), else "shown" (the
-  // panel's error line and the console).
+  // strike still recovers, right after a swing ends; or, 3D-4, while a
+  // stow or draw is still being made, at the move's very end), else
+  // "shown" (the panel's error line and the console).
   const SWAP_ERROR_MS = 2000;
   function errorKind(message) {
     if (/^rest:/.test(message)) return "hidden";
-    if (/^swap:/.test(message)) return /^swap: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    if (/^swap:/.test(message)) return /^swap: slow down/.test(message) || /still (recovering|stowing or drawing)/.test(message) ? "hidden" : "swap";
     // a refused put-down (3D-1): as a refused swap
-    if (/^put:/.test(message)) return /^put: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    if (/^put:/.test(message)) return /^put: slow down/.test(message) || /still (recovering|stowing or drawing)/.test(message) ? "hidden" : "swap";
     // a refused grip change: the same line over the HUD, for the same time
     if (/^grip:/.test(message)) return /^grip: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     // a refused stow or draw (3D-4): as a refused put-down
@@ -224,12 +225,15 @@ window.Rack = (() => {
   // the panel shut, connected), and that hand holding (`holdsIn(hand)`);
   // else null), allowed (what `hold` may fire: a take that may be asked,
   // `ask`, or a put-down), mayPut (a put-down may be offered: the HUD's
-  // hint while E is held) }.
-  function frameChoice({ take, grasp, ask, target, holding, locked, allowed, holdsIn }) {
+  // hint while E is held) }. `moving` (stage 3D-4: the player's stow or
+  // draw is being made, Attack.stowRunning): nothing may fire, so E alone
+  // waits for the move to end (the server refuses a take or put-down
+  // meanwhile, for the whole body); the hint stays.
+  function frameChoice({ take, grasp, ask, target, holding, locked, allowed, holdsIn, moving }) {
     const hand = take && grasp && grasp[take] ? take : null;
     const mayPut = !target && !!holding && !locked && !!allowed;
     const put = mayPut && hand && holdsIn(hand) ? hand : null;
-    return { take: hand, put, allowed: !!ask || !!put, mayPut };
+    return { take: hand, put: moving ? null : put, allowed: !moving && (!!ask || !!put), mayPut };
   }
 
   // Holding E: { t (seconds held toward a swap), fired (this hold has

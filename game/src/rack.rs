@@ -231,8 +231,14 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// the clone; `body` is dead or unconscious (the texts `grip` uses); the
 /// place is not on the rack, or empty; the floor id is not an item body;
 /// the body has not recovered from its last strike
-/// ([`strike::recovered_at`]); the hands cannot take it ([`hand_for`]'s
-/// texts).
+/// ([`strike::recovered_at`]); its last stow or draw is still being made
+/// (`body <b> is still stowing or drawing for <n> ms`, stage 3D-4: one rule
+/// for the whole body, as `stow`, `draw` and `grip` have it); the hands
+/// cannot take it ([`hand_for`]'s texts).
+///
+/// A stowed item (stage 3D-4) is in no hand: a take never gives it up,
+/// moves it or counts it; it swaps with a hand exactly as with nothing
+/// stowed.
 pub fn swap(
     db: &Db<Arena>,
     body: BodyId,
@@ -284,6 +290,8 @@ pub fn swap(
                 ready - now_ms
             ));
         }
+        // (stage 3D-4: nor while a stow or draw is being made, as `grip`)
+        still_moving(&r, body, now_ms)?;
         let Some(weapon) = r.weapons.get(&taken_row.weapon)? else {
             return refuse(format!("there is no weapon {:?}", taken_row.weapon));
         };
@@ -420,7 +428,9 @@ fn give_up(
 /// Refused, with nothing written, in this order: `body` is neither the
 /// player nor the clone; `hand` is not 0 or 1; `body` is dead or
 /// unconscious (`swap`'s texts); the hand holds nothing; the body has not
-/// recovered from its last strike ([`strike::recovered_at`]).
+/// recovered from its last strike ([`strike::recovered_at`]); its last stow
+/// or draw is still being made (stage 3D-4, `swap`'s text). A stowed item
+/// is in no hand and is never put down.
 pub fn put(db: &Db<Arena>, body: BodyId, hand: u8, to: PutTo, now_ms: u64) -> Result<(), String> {
     if body != PLAYER && body != CLONE {
         return Err(format!(
@@ -450,6 +460,7 @@ pub fn put(db: &Db<Arena>, body: BodyId, hand: u8, to: PutTo, now_ms: u64) -> Re
                 ready - now_ms
             ));
         }
+        still_moving(&r, body, now_ms)?;
         give_up(tx, body, item, to, now_ms)
     })
     .map_err(|e| match e.rejected::<Refused>() {
@@ -2323,6 +2334,8 @@ mod tests {
         Floor(Option<u8>),
         Put(u8, PutTo),
         Grip(u8),
+        Stow(u8),
+        Draw(u8),
     }
 
     #[test]
@@ -2332,8 +2345,17 @@ mod tests {
         const R: Option<u8> = Some(RIGHT);
         const H: PutTo = PutTo::Home;
         const F: PutTo = PutTo::Feet;
-        // sword 0, mace 1, spear 3, dagger 4, gloves 5
-        let table: [&[Op]; 20] = [
+        // sword 0, mace 1, spear 3, dagger 4, gloves 5, kite 7; each step
+        // half a second after the last (a stow or draw is made by then)
+        let table: [&[Op]; 26] = [
+            // stage 3D-4: with something stowed, takes and put-downs of
+            // every kind; the stowed item stays where it is
+            &[Stow(1), Rack(1, L), Rack(4, R), Rack(3, None), Rack(5, L), Draw(0)],
+            &[Stow(1), Rack(3, None), Rack(4, L), Rack(1, None), Put(1, F), Floor(R), Draw(1)],
+            &[Rack(7, L), Stow(0), Rack(4, L), Rack(5, None), Put(0, H), Draw(0), Draw(1)],
+            &[Rack(3, R), Stow(1), Rack(1, L), Rack(4, R), Put(0, F), Floor(None), Rack(5, R)],
+            &[Stow(1), Rack(5, None), Rack(1, R), Put(1, F), Floor(L), Grip(2), Put(0, H)],
+            &[Rack(4, L), Stow(1), Stow(0), Draw(1), Rack(7, L), Put(1, F), Floor(None), Draw(0)],
             &[Rack(4, None), Rack(1, None), Rack(3, None), Rack(5, None)],
             &[Rack(4, L), Rack(3, R), Put(1, F), Floor(L), Put(0, H)],
             &[Rack(3, None), Rack(4, L), Rack(1, R), Rack(0, None)],
@@ -2428,15 +2450,24 @@ mod tests {
             let count = places(&db).items.len();
             for (i, op) in ops.iter().enumerate() {
                 let before = places(&db);
+                let now = T0 + 500 * i as u64;
+                let stowed_before = db.write(|tx| stowed_of(tx, PLAYER)).unwrap();
                 let got = match *op {
-                    Rack(p, h) => swap(&db, PLAYER, Take::Rack(p), h, T0),
+                    Rack(p, h) => swap(&db, PLAYER, Take::Rack(p), h, now),
                     Floor(h) => match loose(&db).last() {
-                        Some(&id) => swap(&db, PLAYER, Take::Floor(id), h, T0),
+                        Some(&id) => swap(&db, PLAYER, Take::Floor(id), h, now),
                         None => Err("nothing lies".into()),
                     },
-                    Put(h, to) => put(&db, PLAYER, h, to, T0),
-                    Grip(g) => grip(&db, PLAYER, g, T0),
+                    Put(h, to) => put(&db, PLAYER, h, to, now),
+                    Grip(g) => grip(&db, PLAYER, g, now),
+                    Stow(h) => stow(&db, PLAYER, h, now),
+                    Draw(h) => draw(&db, PLAYER, h, now),
                 };
+                // (no take, put-down or grip moves the stowed item)
+                if !matches!(op, Stow(_) | Draw(_)) {
+                    let after = db.write(|tx| stowed_of(tx, PLAYER)).unwrap();
+                    assert_eq!(after, stowed_before, "sequence {n} step {i} {op:?}");
+                }
                 match got {
                     Ok(()) => ok += 1,
                     Err(_) => {
@@ -2449,7 +2480,7 @@ mod tests {
             }
         }
         // the table goes through more than refusals
-        assert!(ok > 80 && no > 5, "{ok} ok, {no} refused");
+        assert!(ok > 110 && no > 5, "{ok} ok, {no} refused");
     }
 
     // ---- stage 3D-4: stow and draw ----
@@ -2541,7 +2572,8 @@ mod tests {
         let db = arena();
         swap_ok(&db, Take::Rack(3), Some(RIGHT));
         stow(&db, PLAYER, RIGHT, T0).unwrap();
-        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        // (a take waits for the stow to be made)
+        swap(&db, PLAYER, Take::Rack(4), Some(LEFT), T0 + 500).unwrap();
         draw(&db, PLAYER, RIGHT, T0 + 500).unwrap();
         assert_eq!(
             player_holds(&db),
@@ -2578,7 +2610,7 @@ mod tests {
         // one stowed already
         let db = arena();
         stow(&db, PLAYER, RIGHT, T0).unwrap();
-        swap_ok(&db, Take::Rack(1), Some(RIGHT));
+        swap(&db, PLAYER, Take::Rack(1), Some(RIGHT), T0 + 500).unwrap();
         sheathe_refused(
             &db,
             false,
@@ -2776,9 +2808,10 @@ mod tests {
         let db = arena();
         swap_ok(&db, Take::Rack(4), Some(LEFT));
         stow(&db, PLAYER, LEFT, T0).unwrap();
-        swap_ok(&db, Take::Rack(1), Some(LEFT));
-        put_ok(&db, LEFT, PutTo::Feet);
-        put_ok(&db, RIGHT, PutTo::Home);
+        // (once the stow is made)
+        swap(&db, PLAYER, Take::Rack(1), Some(LEFT), T0 + 500).unwrap();
+        put(&db, PLAYER, LEFT, PutTo::Feet, T0 + 500).unwrap();
+        put(&db, PLAYER, RIGHT, PutTo::Home, T0 + 500).unwrap();
         assert_eq!(at(&db, 6), Some(stowed(PLAYER)));
         // the clone stows too (by the wire alone)
         stow(&db, CLONE, RIGHT, T0).unwrap();
@@ -2788,6 +2821,100 @@ mod tests {
         assert_eq!(at(&db, 6), Some(Place::Rack(4)));
         assert_eq!(at(&db, 2), Some(held(CLONE)));
         assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        each_item_in_one_place(&db);
+    }
+
+    /// Stage 3D-4, design section 8's call: a third item taken with
+    /// something stowed swaps with a hand exactly as with nothing stowed,
+    /// and the stowed item is never displaced. Each case is made twice from
+    /// the spawn: once with the sword stowed, once with it put back on its
+    /// rack place instead; then the same hands are filled (both, one, none,
+    /// the spear in two, the gloves) and the same take made (the rack, the
+    /// floor, the gloves' pair; no hand, the left, the right). The answer,
+    /// the holds, every other item's place and the floor are the same both
+    /// ways, and the sword is still stowed.
+    #[test]
+    fn a_take_never_displaces_the_stowed_item() {
+        const L: Option<u8> = Some(LEFT);
+        const R: Option<u8> = Some(RIGHT);
+        // mace 1, spear 3, dagger 4, gloves 5, kite 7
+        let hands: [(&str, &[(u8, Option<u8>)]); 7] = [
+            ("both full", &[(1, R), (4, L)]),
+            ("a shield and a weapon", &[(1, R), (7, L)]),
+            ("the right full", &[(1, R)]),
+            ("the left full", &[(4, L)]),
+            ("both empty", &[]),
+            ("the spear in two", &[(3, R)]),
+            ("the gloves", &[(5, None)]),
+        ];
+        let takes: [Option<u8>; 6] = [Some(1), Some(3), Some(4), Some(5), Some(7), None];
+        let mut cases = 0;
+        for (what, setup) in hands {
+            for take in takes {
+                for hand in [None, L, R] {
+                    let made = |stowing: bool| {
+                        let db = arena();
+                        let floor = drop_clone_sword(&db);
+                        if stowing {
+                            stow(&db, PLAYER, RIGHT, T0).unwrap();
+                        } else {
+                            put(&db, PLAYER, RIGHT, PutTo::Home, T0).unwrap();
+                        }
+                        for &(place, h) in setup {
+                            swap(&db, PLAYER, Take::Rack(place), h, T0 + 500).unwrap();
+                        }
+                        let t = match take {
+                            Some(place) => Take::Rack(place),
+                            None => Take::Floor(floor),
+                        };
+                        let got = swap(&db, PLAYER, t, hand, T0 + 1000);
+                        each_item_in_one_place(&db);
+                        (got, places(&db), db)
+                    };
+                    let (got, with, db) = made(true);
+                    let (want, without, _) = made(false);
+                    let case = format!("{what}, take {take:?} into {hand:?}");
+                    assert_eq!(got, want, "{case}");
+                    assert_eq!(at(&db, 1), Some(stowed(PLAYER)), "{case}");
+                    assert_eq!(with.holds, without.holds, "{case}");
+                    assert_eq!(with.pieces, without.pieces, "{case}");
+                    let others = |p: &Places| -> Vec<(ItemId, ItemRow)> {
+                        p.items.iter().filter(|(i, _)| *i != 1).cloned().collect()
+                    };
+                    assert_eq!(others(&with), others(&without), "{case}");
+                    cases += usize::from(got.is_ok());
+                }
+            }
+        }
+        assert!(cases > 60, "{cases} takes made");
+    }
+
+    /// Stage 3D-4: while a body's stow or draw is being made, neither a take
+    /// nor a put-down is made by it (one rule for the whole body, as for a
+    /// second stow, a draw and a grip change), with nothing written; the
+    /// other body is not held up, and once the move is made both go.
+    #[test]
+    fn a_take_or_put_down_waits_for_a_stow_or_draw() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        stow(&db, PLAYER, RIGHT, T0).unwrap();
+        let why = "body 1 is still stowing or drawing for 1 ms";
+        for hand in [None, Some(LEFT), Some(RIGHT)] {
+            refused(&db, PLAYER, Take::Rack(1), T0 + 499, why);
+            refused_in(&db, PLAYER, Take::Rack(1), hand, T0 + 499, why);
+        }
+        put_refused(&db, PLAYER, LEFT, T0 + 499, why);
+        // the clone is not held up
+        swap(&db, CLONE, Take::Rack(1), Some(LEFT), T0 + 499).unwrap();
+        swap(&db, PLAYER, Take::Rack(7), Some(RIGHT), T0 + 500).unwrap();
+        assert_eq!(at(&db, 1), Some(stowed(PLAYER)));
+        // a draw: the same
+        put(&db, PLAYER, RIGHT, PutTo::Home, T0 + 500).unwrap();
+        draw(&db, PLAYER, RIGHT, T0 + 600).unwrap();
+        put_refused(&db, PLAYER, RIGHT, T0 + 1000, "body 1 is still stowing or drawing for 100 ms");
+        refused(&db, PLAYER, Take::Rack(7), T0 + 1000, "body 1 is still stowing or drawing for 100 ms");
+        put(&db, PLAYER, RIGHT, PutTo::Home, T0 + 1100).unwrap();
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
         each_item_in_one_place(&db);
     }
 }

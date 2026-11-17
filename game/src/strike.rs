@@ -9601,6 +9601,29 @@ mod apply_tests {
         bodies::each_item_in_one_place(&db);
     }
 
+    /// A stowed item (stage 3D-4) stays on a body whose hand is cut off:
+    /// the clone's sword is stowed and the mace put in its right hand;
+    /// cutting off that hand drops the mace and leaves the sword stowed.
+    #[test]
+    fn a_stowed_item_stays_when_the_hand_is_cut_off() {
+        let db = arena();
+        crate::rack::stow(&db, CLONE, bodies::RIGHT, T0).unwrap();
+        holding_item(&db, CLONE, 3);
+        let s = apply(&db, &right_forearm(&db), T0 + 1000, 1000).unwrap();
+        assert!(s.pieces.len() >= 2, "{s:?}");
+        let stowed = Some(schema::Place::Stowed { body: CLONE });
+        assert_eq!(db.read(|r| r.items.get(&2)).unwrap().map(|i| i.at), stowed);
+        assert!(
+            matches!(
+                db.read(|r| r.items.get(&3)).unwrap().map(|i| i.at),
+                Some(schema::Place::Floor(_))
+            ),
+            "the mace drops"
+        );
+        assert!(!holds_rows(&db).iter().any(|((b, _), _)| *b == CLONE));
+        bodies::each_item_in_one_place(&db);
+    }
+
     /// The clone with its head off is dead: even with a sword put back in
     /// its hand, its strike is refused and changes nothing.
     #[test]
