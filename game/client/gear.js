@@ -62,7 +62,11 @@ window.Gear = (() => {
   const REACH_W = 0.5, REACH_CAP = 0.6; // the reach's weight in the score, and its most (m)
   const TRIP_MS = 9000; // ms a trip to the rack is given up after
   const SEEN_MS = 10000; // ms the player's change of weapon is a reason to go
-  const SHOVE_IN = 0.8, SHOVE_SLACK = 0.15; // × the shield's reach (plus its radius) it shoves from, and the slack
+  const SHOVE_IN = 0.8; // × the shield's reach (plus its radius): the shove's distance when its path cannot be tried
+  const SHOVE_SLACK = 0.08; // m inside the farthest the shove meets the guard it shoves from (its senses err a few cm)
+  const SHOVE_AIM = 1.3; // m: the shove aimed at the chest, before the guard
+  const SHOVE_STEP = 0.01; // m: the stands tried for the shove's reach
+  const SHOVE_GRACE_MS = 150; // ms its shove is held to before its swing shows (the order's frame or two)
   const MEASURE = 1.2; // m: the measure it comes back to (the sim's report of the round trip only)
   const OUTREACH = 0.2; // m: out-reached by this, it comes in behind its shield
   const UP_MS = 700; // ms the player is up and closed before it draws its shield again
@@ -74,7 +78,7 @@ window.Gear = (() => {
   const HAND_N = { left: 0, right: 1 };
 
   const on = (k) => !!k && k.gear > 0;
-  const create = () => ({ lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0 });
+  const create = () => ({ shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0 });
   const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
@@ -105,6 +109,24 @@ window.Gear = (() => {
     const share = tried ? open / tried : 0;
     const r = Number.isFinite(youReach) ? Math.max(-REACH_CAP, Math.min(REACH_CAP, reach - youReach)) : 0;
     return REACH_W * r + share;
+  }
+
+  // The farthest the player's middle may be (m, from its own) for the
+  // shield's light (the shove, aimed `aim` m up, straight ahead) to meet
+  // the body there, by the blade's own rule (Bout.trial within Blade.HIT of
+  // a spot Blade.DEPTH nearer than the middle); 0: nowhere past `least`.
+  const shoveFar = new WeakMap();
+  function shoveReach(w, aim, least) {
+    if (!w || !w.row) return 0;
+    const key = `${w.hand}|${w.style}|${aim}|${least.toFixed(3)}`;
+    let byRow = shoveFar.get(w.row);
+    if (!byRow) shoveFar.set(w.row, (byRow = new Map()));
+    if (byRow.has(key)) return byRow.get(key);
+    const { Bout, Attack, Blade } = window, v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, w.style, "light");
+    let far = 0;
+    for (let d = least; d <= least + 1.5; d += SHOVE_STEP) if (Bout.trial(w, "light", v, aim, Math.max(0.05, d - Blade.DEPTH), 0) <= Blade.HIT) far = d;
+    byRow.set(key, far);
+    return far;
   }
 
   // its weapon hand (the right first) and the other
@@ -218,22 +240,45 @@ window.Gear = (() => {
       if (why && now - g.youChangedAt > SEEN_MS) g.youChangedAt = -Infinity;
     }
 
+    // ---- its shove running: it keeps in at its distance till the shove
+    // is over (it does not step out of its own shove, as after a blow) ----
+    if (g.shove) {
+      if (ctx.swinging || now - g.shove.at < SHOVE_GRACE_MS) {
+        const dist = Math.hypot(P[0] - M[0], P[1] - M[1]), k = dist > 1e-6 ? Math.max(0, (dist - g.shove.stand) / dist) : 0;
+        out = { ...out, attack: null, goal: [M[0] + (P[0] - M[0]) * k, M[1] + (P[1] - M[1]) * k], face: yawTo(M, P), intent: "in", run: false, dash: false, pace: null };
+        return { decision: out, guard, line, say: say || "the shove" };
+      }
+      g.shove = null;
+    }
+
     // ---- the blow: which hand, the shove ----
     if ((out.attack || (h.shieldHand && g.guardStops >= SHOVE_AFTER && fight && !you.down)) && !ctx.swinging) {
       const a = out.attack || { kind: "light", height: 1.3 };
       if (h.shieldHand && h.weaponHand && g.guardStops >= SHOVE_AFTER && !g.two) {
-        // (the shove reaches less than its weapon: in to its own distance first)
-        const sr = ctx.reach(ctx.mine[h.shieldHand].weapon, h.shieldHand, 1), dist = Math.hypot(P[0] - M[0], P[1] - M[1]);
-        const at = Math.max(me.radius + you.radius, SHOVE_IN * sr + me.radius);
-        if (dist > at + SHOVE_SLACK) {
-          const k = (dist - at) / dist;
+        // (the shove reaches less than its weapon: in to its own distance
+        // first, the farthest the plate's own path (Bout.trial) still meets
+        // the guard there, less SHOVE_SLACK; never nearer than the bodies allow)
+        const radii = me.radius + you.radius, dist = Math.hypot(P[0] - M[0], P[1] - M[1]);
+        const sw = ctx.blade(ctx.mine[h.shieldHand].weapon, h.shieldHand, 1);
+        // (its path not to be had, no rig yet: the old estimate, SHOVE_IN of the plate's reach past its own radius)
+        const far = sw ? shoveReach(sw, SHOVE_AIM, radii) : SHOVE_IN * ctx.reach(ctx.mine[h.shieldHand].weapon, h.shieldHand, 1) + me.radius + SHOVE_SLACK;
+        const at = Math.max(radii, far - SHOVE_SLACK);
+        // (it shoves once that near, or once against them: the bodies stop
+        // it at `radii`, its senses a few cm off)
+        // (no shove that meets them past the bodies' touch (far 0): none,
+        // its blows go on as they were)
+        if (far <= 0) { /* (nothing) */ } else if (dist > Math.max(at + SHOVE_STEP, Math.min(far, radii + SHOVE_SLACK))) {
+          // (walking in as far as the bodies allow: it shoves on the way, once near enough)
+          const k = Math.max(0, (dist - radii) / dist);
           out = { ...out, attack: null, goal: [M[0] + (P[0] - M[0]) * k, M[1] + (P[1] - M[1]) * k], face: yawTo(M, P), intent: "in", pace: null };
           guard = true;
           say = "in behind the shield to shove";
         } else {
-          out.attack = { ...a, hand: h.shieldHand, kind: "light", holdMs: 0, move: { fwd: 0, side: 0 } };
+          out.attack = { ...a, hand: h.shieldHand, kind: "light", holdMs: 0, move: { fwd: 0, side: 0 }, height: SHOVE_AIM };
           g.guardStops = 0;
           g.shoves++;
+          g.shove = { at: now, stand: at };
+          guard = false; // (the shove is the shield's own blow: its guard comes down for it, never gating it)
           say = "the shove: to load your guard";
         }
       } else if (h.both && out.attack) {
@@ -260,5 +305,5 @@ window.Gear = (() => {
     return { decision: out, guard, line, say };
   }
 
-  return { create, reset, on, decide, blow, score, hands, guardSeen, STOPPED_N, SHOVE_AFTER, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+  return { create, reset, on, decide, blow, score, hands, guardSeen, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
 })();

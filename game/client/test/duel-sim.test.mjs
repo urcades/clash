@@ -94,3 +94,13 @@ test("at_a_downed_player_it_strikes_the_lying_body_again_and_again", () => {
   }
   for (const lo of ["dagger", "spear", "gloves"]) for (const r of runs(lo, "downed", 12, [1, 2])) assert.equal(r.gear.blowsDown, 0, `${lo}: swung at a body it cannot reach`);
 });
+
+// Clone fix 4: its shove is thrown from where the plate's own path meets
+// the guard, and it keeps in through it: most shoves touch.
+test("its_shield_shove_at_a_guard_touches", () => {
+  for (const lo of ["sword+round", "sword+buckler"]) {
+    const rs = runs(lo, "guard", 40, [1, 2]), met = rs.reduce((x, r) => x + r.gear.shoveMet, 0), missed = rs.reduce((x, r) => x + r.gear.shoveMissed, 0);
+    assert.ok(met + missed >= 4, `${lo}: ${met + missed} shoves`);
+    assert.ok(met >= 0.5 * (met + missed), `${lo}: ${met} of ${met + missed} shoves touched`);
+  }
+});
