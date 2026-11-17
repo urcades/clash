@@ -2915,7 +2915,7 @@ fn a_strike_naming_a_travelling_weapon_is_accepted_over_the_socket() {
 
 /// Stage 3E: a `spawn` while the clone lives is refused, labelled; once it
 /// has lain dead past `spawn.delay_ms`, the line stands a new clone up
-/// (fresh items in its hands, no death row) and the dead one lies as a
+/// (fresh items, new ids, in its hands; no death row) and the dead one lies as a
 /// corpse (a `pieces` line of kind 0 from the clone, at rest).
 #[test]
 fn a_spawn_brings_a_new_clone_after_a_kill() {
@@ -2954,8 +2954,13 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
             Frame::Text(t) => t,
             Frame::Binary(_) => continue,
         };
-        holds |= t == "holds\n1 1 1 broadsword\n2 0 11 round-shield\n2 1 12 broadsword\n"
-            || t == "holds\n1 1 1 broadsword\n2 0 12 round-shield\n2 1 11 broadsword\n";
+        // (stage 3E's second piece: a random loadout, so its items' ids
+        // past the seed's ten are what is checked)
+        holds |= t.starts_with("holds\n1 1 1 broadsword\n")
+            && t.lines().any(|l| {
+                let w: Vec<&str> = l.split(' ').collect();
+                w[0] == "2" && w[2].parse::<u32>().is_ok_and(|id| id > 10)
+            });
         death |= t == "death\n";
         corpse |= t.starts_with("pieces\n")
             && t.lines().skip(1).any(|l| {

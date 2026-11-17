@@ -48,6 +48,17 @@ impl Rolls {
         Rolls((nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1)
     }
 
+    /// The next raw draw (stage 3E: a new clone's loadout is drawn from
+    /// it, `respawn::random_loadout`).
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
     fn next_pm(&mut self) -> i32 {
         let mut x = self.0;
         x ^= x << 13;
@@ -663,12 +674,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // once the dead one has lain for `spawn.delay_ms`
             Ok(ClientMsg::Spawn(spawn)) => {
                 if spawn_rate.allow(Instant::now()) {
-                    crate::respawn::spawn(
-                        &db,
-                        &spawn,
-                        &crate::respawn::starting_loadout(),
-                        now_ms(),
-                    )
+                    // (a random loadout from every kind of item, drawn from
+                    // this session's rolls)
+                    let seed = rolls.next_u64();
+                    db.read(|r| crate::respawn::random_loadout(r, seed))
+                        .map_err(|e| format!("could not draw a loadout: {e}"))
+                        .and_then(|loadout| {
+                            crate::respawn::spawn(&db, &spawn, &loadout, now_ms())
+                        })
                 } else {
                     Err("slow down".into())
                 }

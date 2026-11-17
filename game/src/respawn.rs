@@ -68,6 +68,121 @@ pub fn starting_loadout() -> Vec<Carried> {
     out
 }
 
+/// The kinds of item the game has: every weapon row an item of the seed
+/// data names (`SPAWN_ITEMS`), once each, in the seed's order.
+pub fn item_kinds() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, weapon, ..) in SPAWN_ITEMS {
+        if !out.iter().any(|w| w == weapon) {
+            out.push(weapon.to_string());
+        }
+    }
+    out
+}
+
+/// How a row may be carried, from its data alone: worn (a soft zone: the
+/// gloves, on both hands, alone), in both hands (its default grip is two:
+/// the spear, alone), a shield (it has a plate: in the left hand, beside a
+/// one-handed weapon in the right), or one-handed (in the right hand,
+/// with nothing, another one-handed row or a shield in the left).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Worn,
+    TwoHanded,
+    Shield,
+    OneHanded,
+}
+
+pub fn class_of(weapon: &crate::schema::Weapon) -> Class {
+    if crate::rack::is_worn(weapon) {
+        Class::Worn
+    } else if bodies::default_grip(Some(weapon)) >= 2 {
+        Class::TwoHanded
+    } else if weapon.plate().is_some() {
+        Class::Shield
+    } else {
+        Class::OneHanded
+    }
+}
+
+/// A xorshift64 step (never zero once seeded non-zero), as the strike
+/// rolls are drawn.
+fn next(seed: &mut u64) -> u64 {
+    let mut x = *seed;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *seed = x;
+    x
+}
+
+/// A random loadout drawn from every kind of item (`item_kinds`, each
+/// classed by its row: [`class_of`]), by `seed` (the session's rolls; a
+/// test's own). The first item is any kind, evenly; then:
+/// - worn or two-handed: alone;
+/// - a shield: in the left hand, with a one-handed row in the right (the
+///   clone always has something to strike with; two shields never);
+/// - one-handed: in the right hand, and in the left, evenly, nothing,
+///   another one-handed row (never the same row), or a shield.
+///
+/// Kinds with no row are left out; with none at all, nothing.
+pub fn random_loadout(
+    r: &crate::schema::ArenaRead<'_>,
+    seed: u64,
+) -> fold3::Result<Vec<Carried>> {
+    let mut seed = seed | 1;
+    let mut kinds: Vec<(String, Class)> = Vec::new();
+    for name in item_kinds() {
+        if let Some(w) = r.weapons.get(&name)? {
+            kinds.push((name, class_of(&w)));
+        }
+    }
+    let of = |class: Class| -> Vec<String> {
+        kinds
+            .iter()
+            .filter(|(_, c)| *c == class)
+            .map(|(n, _)| n.clone())
+            .collect()
+    };
+    let (ones, shields) = (of(Class::OneHanded), of(Class::Shield));
+    fn pick(seed: &mut u64, list: &[String]) -> Option<String> {
+        (!list.is_empty()).then(|| list[(next(seed) % list.len() as u64) as usize].clone())
+    }
+    let Some(first) = pick(&mut seed, &kinds.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>()) else {
+        return Ok(Vec::new());
+    };
+    let class = kinds.iter().find(|(n, _)| *n == first).map(|(_, c)| *c);
+    let carried = |weapon: String, hold: Hold| Carried { weapon, hold };
+    Ok(match class {
+        Some(Class::Worn) => vec![carried(first, Hold::Worn)],
+        Some(Class::TwoHanded) => vec![carried(first, Hold::Both)],
+        Some(Class::Shield) => match pick(&mut seed, &ones) {
+            Some(weapon) => vec![
+                carried(weapon, Hold::Hand(RIGHT)),
+                carried(first, Hold::Hand(LEFT)),
+            ],
+            None => vec![carried(first, Hold::Hand(LEFT))],
+        },
+        _ => {
+            let mut out = vec![carried(first.clone(), Hold::Hand(RIGHT))];
+            let left = match next(&mut seed) % 3 {
+                0 => None,
+                // (never two of one kind: a pair of the same row is not
+                // reached by play, 3D-1's known and left)
+                1 => pick(
+                    &mut seed,
+                    &ones.iter().filter(|w| **w != first).cloned().collect::<Vec<_>>(),
+                ),
+                _ => pick(&mut seed, &shields),
+            };
+            if let Some(weapon) = left {
+                out.push(carried(weapon, Hold::Hand(LEFT)));
+            }
+            out
+        }
+    })
+}
+
 /// Where a corpse's items are put down, mm above the floor: they fall from
 /// there in the browser and come to rest.
 const ITEM_DROP_MM: i32 = 600;
@@ -665,5 +780,107 @@ mod tests {
         };
         assert_eq!(state(&db), state(&fresh));
         each_item_in_one_place(&db);
+    }
+}
+
+#[cfg(test)]
+mod loadout_tests {
+    use super::*;
+    use crate::bodies::each_item_in_one_place;
+    use crate::schema;
+
+    fn arena() -> Db<Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db
+    }
+
+    #[test]
+    fn the_kinds_are_the_seeds_items_once_each() {
+        assert_eq!(item_kinds().len(), 9);
+        let db = arena();
+        let classes: Vec<Class> = db
+            .read(|r| -> fold3::Result<Vec<Class>> {
+                item_kinds()
+                    .iter()
+                    .map(|k| Ok(class_of(&r.weapons.get(k)?.unwrap())))
+                    .collect()
+            })
+            .unwrap();
+        for c in [Class::Worn, Class::TwoHanded, Class::Shield, Class::OneHanded] {
+            assert!(classes.contains(&c), "{c:?}");
+        }
+    }
+
+    /// Over many seeds every kind comes up, and every loadout is
+    /// holdable: worn or two-handed alone; a shield only in the left
+    /// beside a one-handed weapon; never two shields; always something to
+    /// strike with; the same seed gives the same loadout.
+    #[test]
+    fn every_kind_comes_up_and_every_loadout_is_holdable() {
+        let db = arena();
+        let mut seen = std::collections::BTreeSet::new();
+        db.read(|r| -> fold3::Result<()> {
+            let class = |w: &str| -> fold3::Result<Class> {
+                Ok(class_of(&r.weapons.get(&w.to_string())?.unwrap()))
+            };
+            for seed in 0..2000u64 {
+                let l = random_loadout(r, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))?;
+                assert_eq!(l, random_loadout(r, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))?);
+                let classes: Vec<(Class, Hold)> = l
+                    .iter()
+                    .map(|c| Ok((class(&c.weapon)?, c.hold)))
+                    .collect::<fold3::Result<_>>()?;
+                match classes.as_slice() {
+                    [(Class::Worn, Hold::Worn)] | [(Class::TwoHanded, Hold::Both)] => {}
+                    [(Class::OneHanded, Hold::Hand(RIGHT))] => {}
+                    [(Class::OneHanded, Hold::Hand(RIGHT)), (Class::OneHanded | Class::Shield, Hold::Hand(LEFT))] => {
+                        assert_ne!(l[0].weapon, l[1].weapon, "seed {seed}: two of one kind");
+                    }
+                    other => panic!("seed {seed}: {other:?} {l:?}"),
+                }
+                for c in l {
+                    seen.insert(c.weapon);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>().len(), item_kinds().len());
+    }
+
+    /// Each loadout a spawn gives is held as the server holds a take: every
+    /// item in exactly one place, over many spawns in a row.
+    #[test]
+    fn spawns_with_random_loadouts_keep_every_item_in_one_place() {
+        let db = arena();
+        for n in 0..12u64 {
+            let t = 1_000_000 + n * 10_000;
+            db.write(|tx| {
+                tx.deaths.upsert(
+                    CLONE,
+                    schema::Death {
+                        attacker: bodies::PLAYER,
+                        weapon: "broadsword".into(),
+                        attack: "heavy".into(),
+                        variant: "stab".into(),
+                        cause: schema::Cause::Heart,
+                        contact: schema::Contact::Edged,
+                        eye: false,
+                        at_ms: t,
+                    },
+                )
+            })
+            .unwrap();
+            let loadout = db.read(|r| random_loadout(r, 0xA5A5 + n * 7919)).unwrap();
+            let s = Spawn {
+                at_mm: [0, 4000],
+                yaw_mrad: 0,
+                corpse: Pose::rest([0, 200, 0], 0),
+            };
+            spawn(&db, &s, &loadout, t + 3000).unwrap();
+            each_item_in_one_place(&db);
+        }
     }
 }
