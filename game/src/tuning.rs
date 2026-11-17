@@ -135,6 +135,20 @@ pub const KNOBS: &[Knob] = &[
     // injuries change nothing in its feet; its boldness offsets it)
     knob("clone.fear_pm", 600, 0, 1000),
     knob("clone.flee_mm", 1000, 0, 5000),
+    // read by the browser only (stage 3E, the clever clone's fourth slice:
+    // its senses): on (1000: it knows only what its eyes and ears give it,
+    // a moment late; 0: it is told the truth, as before); the HUD line of
+    // what it believes (0 off); its reaction time's trim (per mille, never
+    // under 180 ms); each eye's field to its own side and across (degrees,
+    // in thousandths); how long it remembers where it last saw or heard
+    // the player (ms, in thousandths); its hearing's reach (per mille)
+    knob("clone.senses", 1000, 0, 1000),
+    knob("clone.show", 0, 0, 1000),
+    knob("clone.react_pm", 1000, 0, 5000),
+    knob("clone.eye_out_deg", 100000, 0, 180000),
+    knob("clone.eye_in_deg", 60000, 0, 180000),
+    knob("clone.memory_ms", 3000000, 0, 30000000),
+    knob("clone.hear_pm", 1000, 0, 5000),
     // The sight.* knobs are in their own units, NOT thousandths: unlike
     // every other `_ms` knob (stored in thousandths of a ms, so
     // `blood.fade_ms` 14000000 is 14 s), `sight.*_ms` are plain
@@ -380,7 +394,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 139);
+        assert_eq!(KNOBS.len(), 146);
     }
 
     #[test]
@@ -601,6 +615,23 @@ mod tests {
         assert_eq!((k.default, k.min, k.max), (1000, 0, 5000));
     }
 
+    /// Stage 3E, the clever clone's fourth slice: its senses.
+    #[test]
+    fn clone_senses_knobs_are_seeded() {
+        for (key, default, min, max) in [
+            ("clone.senses", 1000, 0, 1000),
+            ("clone.show", 0, 0, 1000),
+            ("clone.react_pm", 1000, 0, 5000),
+            ("clone.eye_out_deg", 100000, 0, 180000),
+            ("clone.eye_in_deg", 60000, 0, 180000),
+            ("clone.memory_ms", 3000000, 0, 30000000),
+            ("clone.hear_pm", 1000, 0, 5000),
+        ] {
+            let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
+        }
+    }
+
     /// Stage 3D-4: a stow or a draw takes 500 ms (stored in thousandths
     /// of a ms), read where it is used.
     #[test]
@@ -625,7 +656,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 139);
+        assert_eq!(effective(&db).unwrap().len(), 146);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -644,7 +675,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 139);
+        assert_eq!(all.len(), 146);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -709,7 +740,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 139);
+        assert_eq!(all.len(), 146);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

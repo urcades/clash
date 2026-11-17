@@ -214,7 +214,9 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
 
 - Stage 3E: `spawn.delay_ms`, how long the dead clone lies before a new one comes, 3000 ms (stored 3 000 000, 0 to 600 000 000; the browser reads it and asks then, the server refuses a `spawn` sooner).
 
-There are 139 knobs in all.
+- Stage 3E, the clever clone's fourth slice (its senses), read by the browser: `clone.senses`, 1000 on (0 to 1000; 0: it is told where you are and what you do every frame, as before); `clone.show`, 0 (1000: a HUD line saying what it believes, beside its mode); `clone.react_pm`, 1000 ‰, its reaction time's trim (0 to 5000; 450 ms at skill 0, 250 at 5, 180 at 10, never under 180); `clone.eye_out_deg` 100° and `clone.eye_in_deg` 60° (stored in thousandths, 0 to 180), how far each eye sees to its own side and across: two eyes see 100° to each side of where it faces, one eye 100° on its side and 60° on the lost side, none nothing; `clone.memory_ms`, 3000 ms (stored 3 000 000, 0 to 30 000), how long it goes on after where it last saw or heard you before it has lost you and turns round searching; `clone.hear_pm`, 1000 ‰ (0 to 5000), how far it hears (each noise's own reach, a step 2 m, 6 m running, a swing 2.5 m, a blow 8 m; × 0.8 at skill 0, 1.2 at 10). It acts on what it saw a reaction time ago, not on what is behind it; out of sight it walks to where it guesses you are and turns to look, never striking; a noise or a blow turns it. With one eye it sees less on the lost side and notices there later, and misjudges distance twice as much; blind, it goes to the last noise and swings at one heard within its reach.
+
+There are 146 knobs in all.
 
 The knobs added in stage 2B-2 (eleven; real units again). The first two groups are what a player is most likely to move.
 

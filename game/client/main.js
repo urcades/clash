@@ -433,6 +433,12 @@
   let feet = Feet.create();
   let cower = Cower.create(Math.random() * 1000); // (its helpless body's poses: 3E-3)
   let cloneMode = null; // its feet's last state (decision.mode), for the HUD's note
+  // Its senses (Senses, stage 3E's fourth slice): what its eyes and ears
+  // give it, a moment late; on with clone.senses (and clone.mind). Primed
+  // (it knows where the player is, as if it walked in facing them) at the
+  // start, on R, on P and when a new clone comes. `sensed`: the view it
+  // last acted on; `cloneShow`: clone.show, the HUD line of what it believes.
+  let senses = Senses.create(), sensesPrime = true, sensed = null, cloneShow = false, playerRunning = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1146,7 +1152,11 @@
       if (c.at) noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt));
       // the clone leans from the blow; the player only learns which way it
       // would fall (no hit indicator)
-      if (c.targets.has(CLONE)) flinch = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now) || flinch;
+      if (c.targets.has(CLONE)) {
+        const felt = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now);
+        flinch = felt || flinch;
+        if (felt && owner && owner.id !== CLONE) Senses.struck(senses, c.at, cloneState, now); // (it feels the blow, on that side: 3E)
+      }
       if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
     },
     tuning(msg) {
@@ -1172,6 +1182,12 @@
         else if (key === "clone.bold_pm") mindKnobs.bold = value / 1000;
         else if (key === "clone.fear_pm") mindKnobs.fear = value / 1000;
         else if (key === "clone.flee_mm") mindKnobs.fleeRun = Math.max(0, value / 1000);
+        else if (key === "clone.senses") mindKnobs.senses = value > 0 ? 1 : 0;
+        else if (key === "clone.show") cloneShow = value > 0;
+        else if (key === "clone.react_pm") mindKnobs.react = Math.max(0, value / 1000);
+        else if (key === "clone.eye_out_deg" || key === "clone.eye_in_deg") mindKnobs[key === "clone.eye_out_deg" ? "eyeOut" : "eyeIn"] = Math.max(0, value / 1000) * Math.PI / 180;
+        else if (key === "clone.memory_ms") mindKnobs.memoryMs = Math.max(0, value / 1000);
+        else if (key === "clone.hear_pm") mindKnobs.hear = Math.max(0, value / 1000);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -1290,7 +1306,7 @@
     rec.aware = r.aware;
     if (r.fell) {
       rec.downAt = now;
-      if (!rec.settle) noiseAt("fall", rec.pose.pos); // (a connect's posture is not a fall)
+      if (!rec.settle) noiseAt("fall", rec.pose.pos, undefined, rec === cloneRec ? CLONE : PLAYER); // (a connect's posture is not a fall)
     }
   }
   // The broken bones, now: each body's hinges are remade with its voxels.
@@ -2149,6 +2165,14 @@
       breaks: breaks.filter((b) => b.body === CLONE), wounds, lungsPm: lungsOf.get(CLONE),
     };
   }
+  // Where the fighting clone's head looks: the player's head, or with its
+  // senses on (stage 3E) where it thinks that head is (its middle, else 1.6
+  // m above where it thinks they stand).
+  function sensedHead(fallback) {
+    if (!sensed) return playerHeadAt(fallback);
+    const o = sensed.other;
+    return o.head || o.centre || [o.pos[0], o.pos[1] + 1.6, o.pos[2]];
+  }
   // The player's head (world, as last posed), or `fallback` while unknown.
   function playerHeadAt(fallback) {
     if (!playerBones || head < 0) return fallback;
@@ -2581,18 +2605,22 @@
       if (!net.send(Rack.line(swapTarget, undefined, take))) return;
       swapSentAt = performance.now();
       Rack.swapSent(swaps, PLAYER, Rack.targetItem(swapTarget), swapSentAt);
-      noiseAt("swap", player.p);
+      noiseAt("swap", player.p, undefined, PLAYER);
     } else if (net.send(Rack.putLine(putHand, near))) {
       swapSentAt = performance.now(); // (what it puts at the feet falls there, not from the hand: Mortal.fromHand)
-      noiseAt("swap", player.p);
+      noiseAt("swap", player.p, undefined, PLAYER);
     }
   }
 
   // A noise of `kind` at `pos` (world, metres), `reach` metres out (its
   // kind's when not given): recorded only while one of the player's eyes
   // does not see.
-  function noiseAt(kind, pos, reach) {
+  // (stage 3E: the clone hears it too, when it carries to it: `by` the
+  // body that made it, 0 none; `loud` its reach's factor for the clone's
+  // ears, a running body's steps, Senses.RUN_LOUD)
+  function noiseAt(kind, pos, reach, by = 0, loud = 1) {
     const t = performance.now();
+    if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.KINDS[kind] ?? 0) * loud, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
   }
@@ -2601,7 +2629,7 @@
   function breathNoise(w, bones, now) {
     const n = Wind.heard(w, now, windKnobs), y = Bout.chestOf(bones, torsoBone, neckBone);
     if (y === null) return;
-    for (let i = 0; i < n; i++) noiseAt("breath", [bones[16 * torsoBone + 12], y, bones[16 * torsoBone + 14]]);
+    for (let i = 0; i < n; i++) noiseAt("breath", [bones[16 * torsoBone + 12], y, bones[16 * torsoBone + 14]], undefined, w === cloneWind ? CLONE : PLAYER);
   }
   // The footfalls of body `id` (its walker record and bones) since the last frame.
   function footfallNoise(id, walker, bones) {
@@ -2610,7 +2638,7 @@
     heardLands.set(id, lands);
     if (!prev || !(lands[0] > prev[0] || lands[1] > prev[1])) return;
     const feet = footBones.map((b) => (b >= 0 ? [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]] : null));
-    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p);
+    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1);
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -2641,6 +2669,7 @@
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
     feet = Feet.create();
     cower = Cower.create(Math.random() * 1000);
+    sensesPrime = true;
     mindSwing = cloneTake = null;
     cloneCrouch = Crouch.create();
     cloneAimDrop = clonePose.crouch = cloneDashDrop = 0;
@@ -2725,6 +2754,7 @@
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
     feet = Feet.create();
     cower = Cower.create(Math.random() * 1000);
+    sensesPrime = true;
     mindSwing = cloneTake = null;
     // and both stand up at once
     playerCrouch = Crouch.create();
@@ -2873,7 +2903,7 @@
     // A stow or draw line by `hand` ("left" | "right") sent: its move
     // begins (Attack.stowMove)
     const sheatheSent = (line, hand) => {
-      noiseAt("swap", player.p);
+      noiseAt("swap", player.p, undefined, PLAYER);
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
       const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
@@ -2954,6 +2984,7 @@
     const pw = Wind.swung(playerWind, fp.swing, fp.swing ? Attack.phase(fp.swing, now).stage : "done", playerSwingPaid, now, windKnobs);
     playerSwingPaid = pw.paid;
     const playerRuns = !!playerMoved && !playerMoved.walk && (playerMoved.fwd !== 0 || playerMoved.side !== 0) && player.ground && !player.boost;
+    playerRunning = playerRuns; // (its steps carry further to the clone's ears: Senses.RUN_LOUD)
     if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
     else Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging, guarding: !!playerGuard.up }, now, windKnobs);
     // and how it breathes, shown on the body (Motion.angles, the carried
@@ -2966,6 +2997,7 @@
       mind = Mind.rested(now, mindKnobs, Math.random);
       feet = Feet.create();
       cower = Cower.create(Math.random() * 1000);
+      sensesPrime = true;
     }
     // the clone's swing, the same way, by its order (K, L, or its mind's):
     // its grasp, posture and lock from its own caps, as the player's
@@ -2978,12 +3010,24 @@
     // walks and faces (Clone.step, below), an attack (an order for its
     // fighter, unless one is already given or a swing runs), a weapon on
     // the floor to take up (a swap for body 2: Bout.takeLine)
-    const seen = mindView(cloneCaps), decision = Feet.decide(feet, mind, seen, mindKnobs, now, Math.random);
+    // (stage 3E: through its senses, the one place the truth is read for
+    // it: what it perceives, a moment late; off, the truth as before)
+    const truth = mindView(cloneCaps);
+    if (sensesPrime) {
+      Senses.prime(senses, truth.other, now);
+      sensesPrime = false;
+    }
+    const cloneEyes = { left: Sight.blind(sightState, CLONE, cloneCaps, 0, now, sight), right: Sight.blind(sightState, CLONE, cloneCaps, 1, now, sight) };
+    const seen = Senses.perceive(senses, truth, cloneEyes, mindKnobs, now, Math.random);
+    const decision = Senses.steer(senses, Feet.decide(feet, mind, seen, mindKnobs, now, Math.random), seen, mind, now);
+    sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
       if (cloneMode !== null || decision.mode !== "fight") modeNote = { text: `clone: ${decision.mode}`, since: now };
       cloneMode = decision.mode;
     }
+    // (clone.show: what it believes, a line on the HUD while it fights)
+    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}`, since: now };
     // (helpless, cowering or pleading: its poses eased toward the mode, Cower)
     Cower.step(cower, fighting ? decision.mode : null, decision.flinch || 0, frameMs);
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
@@ -3229,7 +3273,7 @@
         if (step > 0) Guard.shove(player.p, player.prev, [back[0] * step, back[1] * step], LIMIT);
       }
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
-      if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]]);
+      if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], undefined, PLAYER);
       fp.heard = false;
       breathNoise(playerWind, bones, now); // (gasping: heard at its chest)
       // Third person looks at the head; first person keeps the steady
@@ -3315,7 +3359,7 @@
         // held inside its own walk's limit)
         Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
         // (T's dash order, either mode: R4, R5)
-        const moved = Clone.step(cloneState, dt, player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs, undefined, cloneDashOrder);
+        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs, undefined, cloneDashOrder);
         cloneDashOrder = undefined;
         // its test dashes paid for as the player's (a gasp one leaves due
         // starts once it is over), its duck and lean as the player's
@@ -3347,7 +3391,7 @@
             const k = Math.min(1, LOOK_EASE * dt);
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
-          } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? playerHeadAt(eye) : eye); // (fighting: at the player's head, not the camera)
+          } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? sensedHead(eye) : eye); // (fighting: at the player's head, not the camera; with its senses, where it thinks it is)
           clonePose.crouch = Crouch.lower(cloneCrouch.drop, cloneDashDrop); // (Motion.angles, as the player's: its crouch or its dash's duck)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
@@ -3411,7 +3455,7 @@
         fc.angles = cloneAngles; // (its cut's, below)
         fc.bones = cloneBones;
         const chb = fc.swing && fc.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
-        if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]]);
+        if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]], undefined, CLONE);
         fc.heard = false;
         breathNoise(cloneWind, cloneBones, now);
         const cv = cuttable.get(CLONE);
