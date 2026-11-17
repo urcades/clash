@@ -447,6 +447,11 @@
   // run (m/s); whether it ran last frame, paid as a run by Wind.step)
   const pace = Pace.create();
   let cloneRunSpeed = 6, cloneRan = false;
+  // Its gear (stage 3E-5: Gear, over Pace): its memory, clone.regear_ms, and
+  // whether its swing running met the player's guard or a parry (a clash)
+  const kit = Gear.create();
+  let regearMs = 20000, kitStopped = false, kitLineAt = -Infinity;
+  const KIT_LINE_MS = 600; // ms a stow, draw or grip it sent is waited on before the next
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1105,6 +1110,7 @@
       // (a stopped blow, blocked or parried, costs the guard's body wind by
       // what its guard took: Wind.blocked)
       const gw = out.guard && windOf(out.guard.id);
+      if (msg.attacker === CLONE && ((out.guard && out.guard.id === PLAYER) || (out.parry && out.parry.id === PLAYER))) kitStopped = true; // (its blow stopped: Gear.blow)
       if (gw) Wind.blocked(gw, out.guard.taken, now, windKnobs);
       if (out.parry) {
         const pf = fighters.find((f) => f.id === out.parry.id), yaw = pf && pf.root ? pf.root.yaw : NaN;
@@ -1202,6 +1208,8 @@
         else if (key === "clone.parry_pm") mindKnobs.parry = Math.max(0, value / 1000);
         else if (key === "clone.pace") mindKnobs.pace = value > 0 ? 1 : 0; // (stage 3E-4: Pace)
         else if (key === "clone.run_mm_s") cloneRunSpeed = Math.max(0, value / 1e6);
+        else if (key === "clone.gear") mindKnobs.gear = value > 0 ? 1 : 0; // (stage 3E-5: Gear)
+        else if (key === "clone.regear_ms") regearMs = Math.max(0, value);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -2173,6 +2181,27 @@
       own: light && light.def ? { windup: Number(light.def.windup_ms) || 0, active: Number(light.def.active_ms) || 0 } : null,
     };
   }
+  // What its gear works with (stage 3E-5, Gear.decide's ctx): what each
+  // hand holds and its grip, what is stowed, the rack's filled places,
+  // the trial's blade and reach of a weapon, its run, the pace the player
+  // has been seen moving (at least their walk), what the player holds.
+  function gearCtx(view, guard, now) {
+    const hd = (n) => { const e = holds && holds.get(`${CLONE}:${n}`); return e ? { ...e, row: arms && arms.weapons[e.weapon] || null } : null; };
+    const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
+    const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
+    const list = arms ? Rack.shown(rack, holds).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
+    const rowOf = (w) => (arms && arms.weapons[w]) || null;
+    const seenSpeed = Math.hypot(senses.vel[0], senses.vel[1]);
+    return {
+      guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
+      blade: (w, h, g) => { const row = rowOf(w); return row && rig ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
+      reach: (w, h, g) => { const row = rowOf(w); return row && rig ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
+      grips: (w) => (arms ? Weapons.grips(arms, w) : [1]),
+      speed: Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now)),
+      youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, seenSpeed), you: yours ? yours.weapon : null,
+      swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
+    };
+  }
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
@@ -3077,6 +3106,7 @@
       Senses.prime(senses, truth.other, now);
       Ward.reset(ward); // (a new clone answers no swing it has not seen)
       Pace.reset(pace);
+      Gear.reset(kit);
       sensesPrime = false;
     }
     const cloneEyes = { left: Sight.blind(sightState, CLONE, cloneCaps, 0, now, sight), right: Sight.blind(sightState, CLONE, cloneCaps, 1, now, sight) };
@@ -3089,7 +3119,12 @@
     // (stage 3E-4: its wind and dash, Pace: it paces itself, presses a
     // gasping player, dashes out or in, ducks, runs; off, Ward's as it is)
     const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: windKnobs, gasping: Wind.gasping(cloneWind, now), ready: now >= mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs }, mindKnobs, now, Math.random);
-    const decision = paced.decision;
+    // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
+    // shield used, two hands on a downed player, each hand's blow; off,
+    // Pace's as it is)
+    const geared = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    if (geared.line && fighting && net && !cloneTake && !fc.swing && net.send(geared.line)) kitLineAt = now;
+    const decision = geared.decision;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
@@ -3097,7 +3132,7 @@
       cloneMode = decision.mode;
     }
     // (clone.show: what it believes, a line on the HUD while it fights)
-    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}${decision.say ? ` · ${decision.say}` : ""}${warded.say ? ` · ${warded.say}` : ""}${paced.say ? ` · ${paced.say}` : ""}`, since: now };
+    if (cloneShow && fighting) modeNote = { text: `clone: ${decision.mode || "plain"} · ${Senses.note(senses, cloneState, now)}${decision.say ? ` · ${decision.say}` : ""}${warded.say ? ` · ${warded.say}` : ""}${paced.say ? ` · ${paced.say}` : ""}${geared.say ? ` · ${geared.say}` : ""}`, since: now };
     // (helpless, cowering or pleading: its poses eased toward the mode, Cower)
     Cower.step(cower, fighting ? decision.mode : null, decision.flinch || 0, frameMs);
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
@@ -3107,7 +3142,7 @@
     // (stage 3E-3: its mind's guard, Ward's, goes the same way as B: a
     // raise from down is its key going down, so its first line is a press,
     // `guard 2 2`; B held is the owner's hand and overrides it, aimed by the look)
-    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && paced.guard;
+    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && geared.guard;
     if (bHeld) wardAim = null;
     else if (mindGuard) wardAim = warded.aim;
     Guard.key(cloneGuard, bHeld || mindGuard, now);
@@ -3176,6 +3211,7 @@
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
+    if (mindSwing && fc.swing !== mindSwing) { Gear.blow(kit, kitStopped ? "guarded" : "landed"); kitStopped = false; }
     if (mindSwing && fc.swing !== mindSwing) Mind.swung(mind, Math.min(now, Attack.activeEnd(mindSwing) + mindSwing.recover), mindKnobs, Math.random);
     mindSwing = fc.swing;
     // (stage 3E: the clone dead for spawn.delay_ms, and the player not

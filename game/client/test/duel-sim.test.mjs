@@ -52,3 +52,22 @@ test("a_player_strafing_across_it_or_circling_it_is_tracked_and_struck", () => {
     for (const r of rs) assert.ok(r.blowsPerMin >= 8, `${lo} ${sc}: ${r.blowsPerMin} blows a minute`);
   }
 });
+
+// Stage 3E-5, gear: by the rack against a guard nothing gets through it
+// goes and changes weapon, but does not live at the rack; at a downed
+// player it puts its shield on its back for two hands and draws it again.
+test("against_a_guard_it_cannot_get_through_it_changes_weapon_at_the_rack_but_seldom", () => {
+  for (const r of runs("sword", "rackguard", 40, [1, 2])) {
+    assert.ok(r.gear.takes >= 1, `took ${r.gear.takes}`);
+    assert.ok(r.gear.tripsPerMin <= 3, `${r.gear.tripsPerMin} trips a minute`);
+    assert.ok(r.blowsPerMin >= 10, `${r.blowsPerMin} blows a minute`);
+  }
+});
+
+test("at_a_downed_player_a_shield_goes_on_its_back_for_two_hands_and_comes_back", () => {
+  for (const r of runs("sword+round", "downed", 20, [1, 2])) {
+    assert.deepEqual(r.gear.lines.slice(0, 2), ["stow 2 0", "grip 2 2"], r.gear.lines.join(", "));
+    assert.ok(r.gear.lines.includes("draw 2 0"), r.gear.lines.join(", "));
+    assert.equal(r.gear.stowed, null);
+  }
+});

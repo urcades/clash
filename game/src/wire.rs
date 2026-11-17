@@ -719,9 +719,10 @@ pub enum ClientMsg {
     /// A body draws its stowed item into its hand (stage 3D-4), not yet
     /// checked.
     Draw(BodyId, u8),
-    /// The player holds its weapon in this many hands (1 or 2), not yet
-    /// checked.
-    Grip(u8),
+    /// A body holds its weapon in this many hands (1 or 2), not yet
+    /// checked: `grip <n>` the player's, `grip <body> <n>` either body's
+    /// (stage 3E-5: the clone two-hands its weapon).
+    Grip(BodyId, u8),
     /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
     /// on to its next state, seeing -> shut -> gone -> seeing.
     Eye(u8),
@@ -947,8 +948,12 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["stow" | "draw", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
         ["spawn", ..] => parse_spawn(line),
-        ["grip", "1"] => Ok(ClientMsg::Grip(1)),
-        ["grip", "2"] => Ok(ClientMsg::Grip(2)),
+        ["grip", "1"] => Ok(ClientMsg::Grip(PLAYER, 1)),
+        ["grip", "2"] => Ok(ClientMsg::Grip(PLAYER, 2)),
+        ["grip", "1", "1"] => Ok(ClientMsg::Grip(PLAYER, 1)),
+        ["grip", "1", "2"] => Ok(ClientMsg::Grip(PLAYER, 2)),
+        ["grip", "2", "1"] => Ok(ClientMsg::Grip(CLONE, 1)),
+        ["grip", "2", "2"] => Ok(ClientMsg::Grip(CLONE, 2)),
         ["grip", ..] => Err("a grip line is `grip 1` or `grip 2`".into()),
         ["eye", "left"] => Ok(ClientMsg::Eye(0)),
         ["eye", "right"] => Ok(ClientMsg::Eye(1)),
@@ -2141,14 +2146,18 @@ mod tests {
         assert!(parse(&long).unwrap_err().len() < 200);
     }
 
-    /// `grip 1` and `grip 2`: exactly two words. Whether the held weapon
-    /// has that grip is `rack::grip`'s to say.
+    /// `grip 1` and `grip 2`: two words, the player's; three with the body
+    /// named first (`1` or `2`, stage 3E-5). Whether the held weapon has
+    /// that grip is `rack::grip`'s to say.
     #[test]
     fn parses_a_grip_line() {
-        assert_eq!(parse("grip 1"), Ok(ClientMsg::Grip(1)));
-        assert_eq!(parse(" grip\t2 "), Ok(ClientMsg::Grip(2)));
+        assert_eq!(parse("grip 1"), Ok(ClientMsg::Grip(PLAYER, 1)));
+        assert_eq!(parse(" grip\t2 "), Ok(ClientMsg::Grip(PLAYER, 2)));
+        assert_eq!(parse("grip 1 2"), Ok(ClientMsg::Grip(PLAYER, 2)));
+        assert_eq!(parse("grip 2 2"), Ok(ClientMsg::Grip(CLONE, 2)));
+        assert_eq!(parse("grip 2 1"), Ok(ClientMsg::Grip(CLONE, 1)));
         for bad in [
-            "grip 3", "grip", "grip 1 2", "grip 0", "grip x", "grip -1", "grip 01",
+            "grip 3", "grip", "grip 3 2", "grip 2 3", "grip 0", "grip x", "grip -1", "grip 01", "grip 2 2 2",
         ] {
             assert_eq!(
                 parse(bad),

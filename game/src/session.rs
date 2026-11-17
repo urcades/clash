@@ -646,10 +646,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
-            // only the player grips: a browser plays the player
-            Ok(ClientMsg::Grip(n)) => {
+            // either body grips (the clone's, stage 3E-5: its page's mind)
+            Ok(ClientMsg::Grip(body, n)) => {
                 if grip_rate.allow(Instant::now()) {
-                    rack::grip(&db, bodies::PLAYER, n, now_ms())
+                    rack::grip(&db, body, n, now_ms())
                 } else {
                     Err("slow down".into())
                 }

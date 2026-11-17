@@ -1,0 +1,255 @@
+// The clever clone's gear (stage 3E-5, the eighth slice; design section
+// 10): over Pace, the last layer. It changes weapons at a rack by its own
+// choice, uses its shield (behind it in, the shove against a guard it has
+// not got through), puts the shield on its back to take its weapon in two
+// hands at a downed or knocked-open player and draws it again after, and
+// with two weapons strikes with the hand its trials favour. Pure but for
+// its own small memory `g`; chance from nowhere (it is deterministic).
+//
+//   Gear.create() → g;  Gear.reset(g);  Gear.on(knobs) (clone.gear)
+//   Gear.score(ctx, weapon, hand, grip, s, youReach) → how well that item
+//     does against the player as last seen: REACH_W × its reach over
+//     theirs (± REACH_CAP m) + the share of its blows (Bout.trial: each
+//     kind, the variants a few movements give, at the heights of the
+//     player's head, chest, belly and thigh, from its striking distance)
+//     that meet a part their guard (and shield) does not cover
+//   Gear.blow(g, result) → its blow judged: "guarded" (met the guard or a
+//     parry), "missed" (touched nothing) or "landed"
+//   Gear.decide(g, view, d, ctx, knobs, now) → { decision, guard, line, say }
+//     off: `d` itself, ctx.guard, no line.
+//     `line`: a wire line to send now (`stow 2 <h>`, `draw 2 <h>`,
+//     `grip 2 <n>`), or null. A take at the rack goes as the feet's
+//     (`take`, `takeFrom` "rack", `takeHand`, `takeItem`: Bout.takeLine).
+//     ctx: { guard (Pace's), mine: { right, left } (each { weapon, row,
+//     item } or null), grip (1|2: its weapon hand's), stowed (a weapon
+//     id or null), rack ([{ place, item, weapon, row, pos }]: the filled
+//     places it knows of), blade(weapon, hand, grip) (Bout.trial's `w` or
+//     null), reach(weapon, hand, grip) (m), grips(weapon) ([1, 2]: the
+//     grips that row has), speed (m/s: its run, or its walk when it cannot run), youSpeed (m/s: the fastest
+//     the player has been seen moving lately, at least their walk), you (the player's
+//     weapon id or null), swinging, pending (a line still unanswered),
+//     regearMs (clone.regear_ms) }
+//
+// Changing weapons (10): it goes to a rack only from the fight (not
+// re-arming, evading or helpless: the feet's), at most once each regearMs,
+// when either (a) the player took up another weapon since it last looked,
+// or (b) STOPPED_N of its blows in a row were stopped by their guard or
+// missed (Gear.blow); and
+// only when it has the time: getting to the rack (at its run while it has
+// the wind) and the take (TAKE_S) is quicker than the player can come
+// within their reach of it there at the pace they have been seen moving
+// (at least their walk: ctx.youSpeed). (The way back to the measure is not
+// counted: it comes back facing them with the new weapon in hand.) What it takes is
+// the rack item whose score beats what it holds by MARGIN. On the way it
+// turns its back (the player may punish that); it gives up after TRIP_MS
+// or when the item is gone.
+// The shield: with a shield and a weapon, out-reached (the player's reach
+// over its own by OUTREACH) and not striking, it raises the shield and
+// comes in to its striking distance behind it; SHOVE_AFTER blows in a row
+// stopped by the guard, its next blow is the shield's light (the shove),
+// which loads that guard. At a player down or knocked open, with a shield
+// in one hand and a weapon that has a two-handed grip in the other, it
+// stows the shield (`stow`), takes two hands (`grip 2 2`), and once the
+// player has been up and closed UP_MS, goes back to one hand and draws
+// the shield; a step not answered in STEP_MS is given up.
+// Two weapons: the blow goes in the hand whose item scores better against
+// the guard as seen (ties: the hands in turn).
+window.Gear = (() => {
+  const STOPPED_N = 3; // blows in a row stopped or short: plainly not working
+  const SHOVE_AFTER = 2; // blows in a row into the guard before a shove
+  const TAKE_S = 0.5; // s a take at the rack costs it
+  const MARGIN = 0.15; // a rack item's score over what it holds
+  const REACH_W = 0.5, REACH_CAP = 0.6; // the reach's weight in the score, and its most (m)
+  const TRIP_MS = 9000; // ms a trip to the rack is given up after
+  const SEEN_MS = 10000; // ms the player's change of weapon is a reason to go
+  const SHOVE_IN = 0.8, SHOVE_SLACK = 0.15; // × the shield's reach (plus its radius) it shoves from, and the slack
+  const OUTREACH = 0.2; // m: out-reached by this, it comes in behind its shield
+  const UP_MS = 700; // ms the player is up and closed before it draws its shield again
+  const STEP_MS = 1500; // ms a stow, draw or grip asked is waited for
+    const HEIGHTS = [0.92, 0.72, 0.55, 0.3]; // the head, chest, belly and thigh, of the height
+  const MOVES = [{ fwd: 0, side: 0 }, { fwd: 1, side: 0 }, { fwd: 0, side: 1 }, { fwd: 0, side: -1 }, { fwd: -1, side: 0 }];
+  const TALL = 1.8, BODY_PAD = 0.1; // a 1.8 m body; m of body round the spot a blade still meets
+  const WALL_Z = -12; // the rack's wall (Rack's)
+  const HAND_N = { left: 0, right: 1 };
+
+  const on = (k) => !!k && k.gear > 0;
+  const create = () => ({ lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0 });
+  const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows });
+
+  const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
+  const isWeapon = (e) => !!e && !!e.row && !["shield", "fists"].includes(window.Weapons.style(e.row));
+  const level = (g) => (g === null || g === undefined ? null : typeof g === "string" ? g : g < -0.33 ? "low" : g > 0.33 ? "high" : "mid");
+  const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
+
+  // The player's guard as last seen: { guard, shield } as Blade.guarded takes it.
+  function guardSeen(view) {
+    const o = view.other || {}, look = o.look || {};
+    return { guard: level(look.guard), shield: o.hands ? o.hands.shield : null };
+  }
+
+  function score(ctx, weapon, hand, grip, s, youReach) {
+    const { Bout, Attack, Blade } = window, w = ctx.blade(weapon, hand, grip), reach = ctx.reach(weapon, hand, grip);
+    let open = 0, tried = 0;
+    if (w) {
+      const at = Math.max(0.5, 0.9 * reach);
+      for (const kind of ["light", "heavy"]) {
+        const vs = new Set(MOVES.map((m) => Attack.variant({ ...m, ground: true, boost: false }, w.style, kind)));
+        for (const v of vs) for (const f of HEIGHTS) {
+          tried++;
+          const d = Bout.trial(w, kind, v, f * TALL, at, 0);
+          if (d <= Blade.HIT + BODY_PAD && !Blade.guarded(s, f, 0)) open++;
+        }
+      }
+    }
+    const share = tried ? open / tried : 0;
+    const r = Number.isFinite(youReach) ? Math.max(-REACH_CAP, Math.min(REACH_CAP, reach - youReach)) : 0;
+    return REACH_W * r + share;
+  }
+
+  // its weapon hand (the right first) and the other
+  function hands(mine) {
+    const r = mine.right, l = mine.left;
+    const weaponHand = isWeapon(r) ? "right" : isWeapon(l) ? "left" : null;
+    const shieldHand = isShield(r) ? "right" : isShield(l) ? "left" : null;
+    return { weaponHand, shieldHand, both: isWeapon(r) && isWeapon(l) && r.item !== l.item };
+  }
+
+  // A blow of its own judged (the host's: "guarded" when it met the
+  // player's guard or parry, "missed" when it touched nothing, else
+  // "landed"): blows in a row stopped or short, and into the guard, counted.
+  function blow(g, result) {
+    g.stopped = result === "guarded" || result === "missed" ? g.stopped + 1 : 0;
+    g.guardStops = result === "guarded" ? g.guardStops + 1 : 0;
+  }
+
+  // The best rack item for its weapon hand, or null; with the time it would take.
+  function choose(g, view, ctx, h, now) {
+    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
+    const s = guardSeen(view), youReach = Number.isFinite(you.reach) ? you.reach : 0;
+    const cur = ctx.mine[h.weaponHand], cs = cur ? score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, s, youReach) : 0;
+    const other = ctx.mine[h.weaponHand === "right" ? "left" : "right"];
+    const keep = window.Feet ? window.Feet.RACK_KEEP : 0.9, reachR = window.Rack ? window.Rack.REACH : 1.6;
+    let best = null;
+    for (const r of ctx.rack || []) {
+      if (!isWeapon(r) || (cur && r.weapon === cur.weapon)) continue;
+      const grips = ctx.grips(r.weapon);
+      const grip = grips.includes(1) ? 1 : 2;
+      if (grip === 2 && other) continue; // (held only in two hands: the other hand is full)
+      const sc = score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
+      if (sc < cs + MARGIN || (best && sc <= best.score)) continue;
+      const stand = [r.pos[0], WALL_Z + keep];
+      const there = Math.hypot(stand[0] - M[0], stand[1] - M[1]) / Math.max(0.1, ctx.speed);
+      const trip = there + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
+      const yours = Math.max(0, Math.hypot(stand[0] - P[0], stand[1] - P[1]) - youReach - me.radius - you.radius) / Math.max(0.1, ctx.youSpeed);
+      if (trip > yours) continue;
+      best = { ...r, score: sc, was: cs, stand, reachR, hand: h.weaponHand, trip, yours };
+    }
+    return best;
+  }
+
+  function decide(g, view, d, ctx, knobs, now) {
+    const off = { decision: d, guard: ctx ? ctx.guard : false, line: null, say: null };
+    if (!on(knobs) || !ctx || !view || !view.self || !view.other) return off;
+    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
+    const h = hands(ctx.mine);
+    let out = { ...d }, guard = ctx.guard, line = null, say = null;
+    // what the player holds: a change seen
+    if (g.you === undefined) g.you = ctx.you;
+    else if (ctx.you !== g.you) { g.you = ctx.you; if (ctx.you) g.youChangedAt = now; }
+    const fight = !d.mode || d.mode === "fight";
+
+    // ---- the trip to the rack ----
+    if (g.trip) {
+      const t = g.trip, held = ctx.mine[t.hand];
+      const there = (ctx.rack || []).find((r) => r.place === t.place && r.item === t.item);
+      if (held && held.item === t.item) { g.trip = null; g.lastChange = now; g.stopped = 0; g.guardStops = 0; say = `took up the ${t.weapon}`; }
+      else if (!there || now - t.at > TRIP_MS || !fight) { g.trip = null; g.lastChange = now; say = "gave up the rack"; }
+      else {
+        const near = Math.hypot(t.pos[0] - M[0], t.pos[2] - M[1]);
+        out = { ...out, attack: null, crouch: false, dash: false, intent: "regear", mode: "regear", goal: t.stand, run: near > 1.5, pace: null };
+        out.face = near < 1.5 ? yawTo(M, [t.pos[0], t.pos[2]]) : yawTo(M, t.stand);
+        if (near <= t.reachR - 0.1 && !ctx.swinging && !ctx.pending) Object.assign(out, { take: t.place, takeFrom: "rack", takeHand: t.hand, takeItem: t.item });
+        return { decision: out, guard: false, line: null, say: say || `to the rack for the ${t.weapon}` };
+      }
+    }
+
+    // ---- the shield on its back for two hands, and back again ----
+    const openNow = !!you.down || !!(you.look && you.look.opened);
+    if (openNow) g.upSince = null; else if (g.upSince === null) g.upSince = now;
+    const wh = h.weaponHand || (g.two && g.two.hand);
+    if (!g.two && openNow && fight && h.shieldHand && h.weaponHand && !ctx.stowed && !ctx.swinging && !ctx.pending && ctx.grips(ctx.mine[h.weaponHand].weapon).includes(2)) {
+      g.two = { step: "stow", at: now, hand: h.weaponHand, shieldHand: h.shieldHand };
+      g.stows++;
+      line = `stow 2 ${HAND_N[h.shieldHand]}`;
+      say = "shield on its back: two hands";
+    } else if (g.two) {
+      const t = g.two, late = now - t.at > STEP_MS, closed = g.upSince !== null && now - g.upSince >= UP_MS;
+      const step = (s, l) => { t.step = s; t.at = now; line = l; };
+      if (!ctx.pending && !ctx.swinging) {
+        if (t.step === "stow" && ctx.stowed && !ctx.mine[t.shieldHand]) step(closed ? "grip1" : "grip2", closed ? null : "grip 2 2");
+        else if (t.step === "grip2" && (ctx.grip === 2 || late)) step(closed || late ? "grip1" : "two", null);
+        else if (t.step === "two" && closed) step("grip1", ctx.grip === 2 ? "grip 2 1" : null);
+        else if (t.step === "grip1" && (ctx.grip !== 2 || late)) step("draw", ctx.stowed && !ctx.mine[t.shieldHand] ? `draw 2 ${HAND_N[t.shieldHand]}` : null);
+        else if (t.step === "draw" && (!ctx.stowed || late)) { g.two = null; say = ctx.stowed ? null : "shield drawn again"; }
+        else if (t.step === "stow" && late) g.two = null;
+      }
+    }
+
+    // ---- choosing to change at a rack ----
+    if (!g.two && fight && h.weaponHand && !ctx.swinging && !ctx.pending && now - g.lastChange >= ctx.regearMs) {
+      const why = now - g.youChangedAt <= SEEN_MS && g.youChangedAt > g.lastChange ? "you changed weapons" : g.stopped >= STOPPED_N ? "it is not getting through" : null;
+      const best = why ? choose(g, view, ctx, h, now) : null;
+      if (best) {
+        g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now };
+        g.trips++;
+        g.stopped = 0;
+        out = { ...out, attack: null, intent: "regear", mode: "regear", goal: best.stand, face: yawTo(M, best.stand), run: true };
+        return { decision: out, guard: false, line, say: `${why}: to the rack for the ${best.weapon} (${best.score.toFixed(2)} over ${best.was.toFixed(2)})` };
+      }
+      if (why && now - g.youChangedAt > SEEN_MS) g.youChangedAt = -Infinity;
+    }
+
+    // ---- the blow: which hand, the shove ----
+    if ((out.attack || (h.shieldHand && g.guardStops >= SHOVE_AFTER && fight && !you.down)) && !ctx.swinging) {
+      const a = out.attack || { kind: "light", height: 1.3 };
+      if (h.shieldHand && h.weaponHand && g.guardStops >= SHOVE_AFTER && !g.two) {
+        // (the shove reaches less than its weapon: in to its own distance first)
+        const sr = ctx.reach(ctx.mine[h.shieldHand].weapon, h.shieldHand, 1), dist = Math.hypot(P[0] - M[0], P[1] - M[1]);
+        const at = Math.max(me.radius + you.radius, SHOVE_IN * sr + me.radius);
+        if (dist > at + SHOVE_SLACK) {
+          const k = (dist - at) / dist;
+          out = { ...out, attack: null, goal: [M[0] + (P[0] - M[0]) * k, M[1] + (P[1] - M[1]) * k], face: yawTo(M, P), intent: "in", pace: null };
+          guard = true;
+          say = "in behind the shield to shove";
+        } else {
+          out.attack = { ...a, hand: h.shieldHand, kind: "light", holdMs: 0, move: { fwd: 0, side: 0 } };
+          g.guardStops = 0;
+          g.shoves++;
+          say = "the shove: to load your guard";
+        }
+      } else if (h.both && out.attack) {
+        const s = guardSeen(view), yr = Number.isFinite(you.reach) ? you.reach : 0;
+        const sr = score(ctx, ctx.mine.right.weapon, "right", 1, s, yr), sl = score(ctx, ctx.mine.left.weapon, "left", 1, s, yr);
+        const hand = Math.abs(sr - sl) < 0.05 ? (g.turn++ % 2 ? "left" : "right") : sr > sl ? "right" : "left";
+        out.attack = { ...a, hand };
+      }
+    }
+
+    // ---- in behind the shield against a longer weapon ----
+    if (!out.attack && h.shieldHand && h.weaponHand && !g.two && fight && !you.down) {
+      const reach = Number.isFinite(me.reach) ? me.reach : 0, yr = Number.isFinite(you.reach) ? you.reach : 0;
+      if (yr > reach + OUTREACH && (d.intent === "out" || d.intent === "hold")) {
+        const dist = Math.hypot(P[0] - M[0], P[1] - M[1]), stand = window.Feet ? window.Feet.strike(reach, me.radius + you.radius) : reach * 0.85;
+        if (dist > stand) {
+          const k = (dist - stand) / dist;
+          out = { ...out, goal: [M[0] + (P[0] - M[0]) * k, M[1] + (P[1] - M[1]) * k], face: yawTo(M, P), intent: "in", run: false, dash: false };
+          guard = true;
+          say = say || "in behind the shield";
+        }
+      }
+    }
+    return { decision: out, guard, line, say };
+  }
+
+  return { create, reset, on, decide, blow, score, hands, guardSeen, STOPPED_N, SHOVE_AFTER, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+})();
