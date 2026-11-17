@@ -591,3 +591,112 @@ the list above where they differ):
   change when the torso is cut away; the two-handed spear's stow moves only
   the clicking arm. Ledger and slice reports:
   `.superpowers/sdd/2026-11-16-stage-3d4-sheathing/`.
+
+## 15. Update: 3D merged; 3E (the respawn, the clever clone, the finishing blow) built and merged (2026-11-17)
+
+- **3D is on `main`:** sheathing was merged on the owner's word ("Merge it")
+  at b9e9a09.
+- **The owner's words for 3E**, 2026-11-16 and 17: "I meant explicitly a new
+  enemy is spawned into the existing game state after the current enemy is
+  dispatched, not multi-enemy fighting" (trigger "automatically, after a
+  delay"; "randomize the enemy loadout with all available items every time
+  one spawns in"; the dead "should all persist"); "Smarter clone"; on a
+  desperate clone, "it should always seek to regain a weapon if possible, or
+  if it's totally injured/disarmed/dismembered, eventually I want the clone
+  to exhibit cowering or pleading or flee-like behavior" and, of the
+  flee / cower / plead proposal, "These are all perfect"; "The blade"; "The
+  guard"; "Wind and dash"; "Start gear"; "Build the rack"; on the finishing
+  blow, "Crouch + attack, and stomp". To close: "merge everything and just
+  basically tie 3E up in a nice bow".
+- **The respawn** (merged first, at 1505159): the browser sends
+  `spawn <x> <z> <yaw> <pose>` `spawn.delay_ms` (3000) after the enemy dies.
+  The enemy is always body 2; the corpse becomes a `pieces` row of kind
+  `Body` named `corpse`, never evicted; the new enemy's items are fresh
+  copies with new ids, its loadout random by data (gloves alone; the spear
+  alone; a one-handed weapon in the right with nothing, another weapon or a
+  shield in the left). The strike line has an optional last tail ` e <n>`
+  (the enemy's count, the number of the clone's corpses): a strike naming an
+  older enemy is refused quietly, so a blow sent at the dead never lands on
+  its successor. `R` resets everything.
+- **The clone's mind** is in the browser, a stack of modules each wrapping
+  the one before, each with an off knob that gives the layer below exactly:
+  `mind.js` (the old `Mind.decide`, untouched) → `feet.js` (the measure from
+  both reaches, circling, stepping in and out, re-arming when disarmed, a
+  "how hurt" figure 0-1000; modes fight / evade / rearm / helpless) →
+  `cower.js` (flee along the walls, cower when cornered or off its feet,
+  plead when helpless and stood over; behaviour only, no yield rule) →
+  `senses.js` (a field of 100° each side, a reaction time 450 / 250 / 180 ms
+  at skill 0 / 5 / 10, memory, hearing, blindness; the player's velocity
+  from its own late sightings, led by skill in distance and bearing) →
+  `blade.js` (targets in the owner-approved order: the killing blow, the
+  disarm, what the guard leaves open, what is hurt, the chest; `Bout.trial`
+  tries a blow's path) → `ward.js` (reads a seen swing; steps out, parries,
+  guards or strikes first by boldness; guards only a blow that is coming or
+  a player coming in on it) → `pace.js` (a wind floor, breathing, the dash
+  out and the lunge in, the crouch-duck, running; the player's breath read
+  from the body) → `gear.js` (changes weapon at a rack by trial at most once
+  per `clone.regear_ms`, comes in behind a shield, shoves a guard it cannot
+  pass, stows the shield to two-hand on a downed or open player, picks each
+  hand's blow). The design is on branch `cc/pensive-mclean-d9b1ef`
+  (`docs/superpowers/specs/2026-11-15-stage-3e-clever-clone-design.md`);
+  where this section and that text differ, this section is what was built.
+- **The duel simulator — use it on every change to the clone.** Seven slices
+  were built with unit tests per layer and no browser; together they did not
+  fight (the owner's recording: 16 s behind a raised shield, circling,
+  swinging at the floor). `game/client/tools/duel-sim.mjs` runs the whole
+  stack as `main.js` wires it, headless, against scripted players (still,
+  turned away, walking away, strafing, circling, guarding, swinging, downed,
+  at the racks): `node game/client/tools/duel-sim.mjs 40 8` (seconds,
+  seeds). A blow lands when the real swing path touches the player's body
+  (cylinders standing; `tools/lying-body.mjs` poses the real crumpled body's
+  voxels). Loose pins in `game/client/test/duel-sim.test.mjs`. It models the
+  server's judging, it is not the server: the player's blows are not
+  resolved and the weapon rows are test values.
+- **The clone's rack:** the rack has 18 places; 9-17 are a second rack on
+  the +z wall, mirrored, place 9+p holding a copy of place p's item (items
+  11-19). Either fighter takes from either. `grip [<body>] <1|2>` takes a
+  body like `stow` and `draw`.
+- **The finishing blow:** attacking while crouched throws a downward blow, so
+  every weapon reaches a body on the floor (before, only the sword and the
+  mace did, for either fighter). Variants `crouch-plunge` (dagger, spear),
+  `rim-down` (a shield's heavy; the kite by its own keys), `stomp` (gloves
+  and bare fists: the body rises onto its standing leg and drives the heel
+  down). The plunge and the rim sink the body from 0.3 to 0.45 m over the
+  windup (`Crouch.BLOW_DROP`). The server judges the path the page sends;
+  the variant name is only checked and echoed. The existing swings' figures
+  in `swing-keys.mjs check` are byte-identical.
+- **Versions:** `FORMAT_VERSION` 45 (the second rack; an arena stored at 44
+  is moved aside to `data/arena.v44-<unix seconds>` and a fresh one
+  started), `SCHEMA_VERSION` 16, 154 knobs (the clone's are `clone.*`;
+  `spawn.delay_ms`).
+- **Commits after b9e9a09:** eca2518, ba4a2f0, 2b54ed5, 7f6e3c9, 520def2,
+  1505159 (the respawn and its fixes); 0d8a385 (feet), 75082b0 (re-arm,
+  evade), a259621, 1ec3315, 208dc51 (flee, cower, plead), a9357aa (senses),
+  4ca33fe (blade), 57e8d56 (guard), 0951adf (wind and dash); 73d1ea5,
+  97e8476, c3bf7ab (it fights: no resting guard, leads a mover, tracks a
+  strafer); 849df88 (gear), ed0419e (the second rack), 5a3adbf, f02cf7d (a
+  lying player, the shove); 32ff6a4, df7af4d, 4ec86b9, bede593 (the
+  finishing blow); then this docs commit.
+- **Method:** playable slices to the try-out copy on 8095, focused tests
+  only, no browser check by any builder; the owner's play and, since
+  73d1ea5, the duel simulator are the tests. The try-out worktree is
+  `.claude/worktrees/try-8095` (git-ignored; it was under `/private/tmp`
+  until a restart wiped it with the stored arena).
+- **Known and left:** dagger and gloves are weak against a player who keeps
+  moving (30-50 % landing on a strafer, nothing on one who circles); slow
+  strafing lands 67 % for the sword; the clone always picks the spear when it
+  changes weapon; after a shove its blows still land nothing on a held
+  guard; the rack-trip time rule counts one way only (the design's there and
+  back never fits); the stomp is sent as the body's punch (`fist` or
+  `gloves`) with the heel's path, so a body with no grasping hand cannot
+  stomp; the spear's finishing blow is a low thrust along the floor; a clone
+  with a one-handed spear still waits over a lying player; hits on a lying
+  body nearly all report "torso"; the camera does not follow the extra sink
+  or the stomp's rise; the player's knees, shins and back have no guard
+  against the clone's low aims; the server's guard has no level (the
+  clone's is drawn only); dropped items still vanish past `sever.max_pieces`
+  (64), against "it should all persist"; the cause of a new enemy once
+  wearing the last one's wounds was never reproduced (three faults fixed).
+  Not seen in a browser by anyone but the owner: the second rack, the
+  two-handed clone, the finishing blows. Ledger and reports:
+  `.superpowers/sdd/2026-11-16-stage-3e-respawn/`.
