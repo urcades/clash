@@ -426,6 +426,11 @@
   const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
   let fighting = true, mind = Mind.rested(performance.now(), mindKnobs, Math.random), modeNote = null;
+  // Its feet (Feet, stage 3E-1): the clever footwork over the plain mind,
+  // on while clone.mind is (mindKnobs.mind, with clone.skill and
+  // clone.bold_pm as skill and bold: none until the tuning frame tells
+  // them, and until then the plain mind alone); made afresh with the mind
+  let feet = Feet.create();
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1160,6 +1165,9 @@
         else if (key === "clone.pause_min_ms") mindKnobs.pauseMin = Math.max(0, value / 1000);
         else if (key === "clone.pause_max_ms") mindKnobs.pauseMax = Math.max(0, value / 1000);
         else if (key === "clone.walk_mm_s") mindKnobs.walk = Math.max(0, value / 1e6);
+        else if (key === "clone.mind") mindKnobs.mind = value > 0 ? 1 : 0;
+        else if (key === "clone.skill") mindKnobs.skill = value / 1000;
+        else if (key === "clone.bold_pm") mindKnobs.bold = value / 1000;
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -2116,6 +2124,7 @@
     const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity };
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
+      id: PLAYER, yaw: bodyYaw(), // (what it holds measures its reach; where it faces: the feet's)
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
       head: playerHeadAt(null),
@@ -2614,6 +2623,7 @@
     Motion.settle(clonePose, 0);
     cloneDeadAt = null;
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
+    feet = Feet.create();
     mindSwing = cloneTake = null;
     cloneCrouch = Crouch.create();
     cloneAimDrop = clonePose.crouch = cloneDashDrop = 0;
@@ -2696,6 +2706,7 @@
     // and the clone's mind starts afresh, fighting or passive as it was,
     // waiting a pause before it attacks
     mind = Mind.rested(performance.now(), mindKnobs, Math.random);
+    feet = Feet.create();
     mindSwing = cloneTake = null;
     // and both stand up at once
     playerCrouch = Crouch.create();
@@ -2935,6 +2946,7 @@
       fighting = !fighting;
       modeNote = { text: fighting ? "clone fighting" : "clone passive", since: now };
       mind = Mind.rested(now, mindKnobs, Math.random);
+      feet = Feet.create();
     }
     // the clone's swing, the same way, by its order (K, L, or its mind's):
     // its grasp, posture and lock from its own caps, as the player's
@@ -2947,7 +2959,7 @@
     // walks and faces (Clone.step, below), an attack (an order for its
     // fighter, unless one is already given or a swing runs), a weapon on
     // the floor to take up (a swap for body 2: Bout.takeLine)
-    const seen = mindView(cloneCaps), decision = Mind.decide(mind, seen, mindKnobs, now, Math.random);
+    const seen = mindView(cloneCaps), decision = Feet.decide(feet, mind, seen, mindKnobs, now, Math.random);
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
     // press; a fresh press of B is a press, `guard 2 2`: Guard.key, every
     // frame); knocked open or parried, its orders are dropped; while it
@@ -3268,7 +3280,9 @@
         // (fighting: walking to its mind's goal, facing where it says, at
         // clone.walk_mm_s standing; passive: today's knobs, evading)
         // (crouched, at most the crouch's pace)
-        const walk = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(mindKnobs.walk, crouchKnobs.speed) : mindKnobs.walk;
+        // (its feet's pace, when they set one: circling, following)
+        const walk0 = Number.isFinite(decision.pace) ? Math.min(mindKnobs.walk, decision.pace) : mindKnobs.walk;
+        const walk = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
         Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);

@@ -123,6 +123,13 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.charged", 150, 0, 1000),
     knob("clone.pause_min_ms", 600000, 0, 10000000),
     knob("clone.pause_max_ms", 1200000, 0, 10000000),
+    // read by the browser only (stage 3E-1, the clever clone's feet): its
+    // mind (0 the plain mind of 3A-3, exactly; else the clever feet over
+    // it), its skill (0 to 10, stored in thousandths) and its boldness (per
+    // mille: 0 the coward's end, 1000 the berserker's)
+    knob("clone.mind", 1000, 0, 1000),
+    knob("clone.skill", 5000, 0, 10000),
+    knob("clone.bold_pm", 400, 0, 1000),
     // The sight.* knobs are in their own units, NOT thousandths: unlike
     // every other `_ms` knob (stored in thousandths of a ms, so
     // `blood.fade_ms` 14000000 is 14 s), `sight.*_ms` are plain
@@ -368,7 +375,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 134);
+        assert_eq!(KNOBS.len(), 137);
     }
 
     #[test]
@@ -564,6 +571,15 @@ mod tests {
         }
     }
 
+    /// Stage 3E-1: the clever clone's mind, skill and boldness dials.
+    #[test]
+    fn clever_clone_knobs_are_seeded() {
+        for (key, default, min, max) in [("clone.mind", 1000, 0, 1000), ("clone.skill", 5000, 0, 10000), ("clone.bold_pm", 400, 0, 1000)] {
+            let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
+            assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
+        }
+    }
+
     /// Stage 3D-4: a stow or a draw takes 500 ms (stored in thousandths
     /// of a ms), read where it is used.
     #[test]
@@ -588,7 +604,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 134);
+        assert_eq!(effective(&db).unwrap().len(), 137);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -607,7 +623,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 134);
+        assert_eq!(all.len(), 137);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -672,7 +688,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 134);
+        assert_eq!(all.len(), 137);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

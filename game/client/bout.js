@@ -617,7 +617,8 @@ window.Bout = (() => {
   //   you = { pos (feet, world), posture (0 standing), caps, radius, chest
   //     (world y of the middle of its chest, or null), top (world y of its
   //     highest point, or null), centre (world, the middle of its placed
-  //     body, or null: unknown) }
+  //     body, or null: unknown), id (its body, optional: its `reach` is
+  //     measured from what it holds), yaw (optional: its facing) }
   //   items = [{ id, pos, row (its weapon's row, or null) }]: what lies on
   //     the floor; the gloves (a "fists" row) are not a weapon to take up.
   // `rig` measures the reach (reach). Unknown chest and top heights are
@@ -653,6 +654,8 @@ window.Bout = (() => {
     if (heldBodies(cuts).has(f.id)) return null;
     return window.Rack.line({ kind: "floor", id: take }, f.id, hand);
   }
+  // The reach of a held swing (weaponSwing's; null: 0), as `reach` measures it.
+  const heldReach = (held, rig) => (held ? reach(held.row, window.Attack.style(held.row, held.grip), rig, held.grip, held.hand) : 0);
   function view(f, fighting, me, you, items, rig) {
     const { Attack, Mortal, Weapons } = window;
     const st = (caps) => Mortal.state(caps === undefined ? null : caps);
@@ -667,7 +670,7 @@ window.Bout = (() => {
         // hands that hold nothing, where a take may go)
         grasp: { left: !!f.grasp.left, right: !!f.grasp.right }, armed: !!held && !held.bare && !Attack.plateOf(held.row),
         empty: emptyHands(me.holds, f.id),
-        reach: held ? reach(held.row, Attack.style(held.row, held.grip), rig, held.grip, held.hand) : 0,
+        reach: heldReach(held, rig),
         style: held ? Attack.style(held.row, held.grip) : null, hand: held && held.hand === "left" ? "left" : "right",
         radius: me.radius, swinging: !!swing || !!f.order,
         readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
@@ -678,6 +681,11 @@ window.Bout = (() => {
         down: (you.posture || 0) !== 0, chest, top: Number.isFinite(you.top) ? you.top : chest,
         centre: Array.isArray(you.centre) && you.centre.every(Number.isFinite) ? you.centre : null,
         head: Array.isArray(you.head) && you.head.every(Number.isFinite) ? you.head : null,
+        // (stage 3E-1, the clever clone's feet: the reach of what the foe
+        // holds, by the same rule and measure as its own, when its body
+        // `you.id` and the holds are told, else null; and its facing)
+        reach: me.holds && me.arms && Number.isFinite(you.id) ? heldReach(weaponSwing(me.arms, me.holds, you.id), rig) : null,
+        yaw: Number.isFinite(you.yaw) ? you.yaw : null,
       },
       // (a shield is not a weapon to take up: stage 3D-3)
       items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield" })),

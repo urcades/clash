@@ -207,9 +207,11 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
 
 - Stage 3D-4: `stow.move_ms`, how long putting an item away or drawing it takes, 500 ms (stored 500 000, 0 to 2000; the browser reads it too). Meanwhile that hand neither strikes nor guards (the server refuses both; the other hand is free), a second stow or draw is refused, and the browser draws the arm going to the hip or over the shoulder and back, the item changing places at the middle.
 
+- Stage 3E-1, read by the browser: `clone.mind`, 1000 the clever clone's feet over the plain mind, 0 the plain mind of 3A-3 exactly (0 to 1000); `clone.skill`, its skill dial, 5 (stored 5000, 0 to 10); `clone.bold_pm`, its boldness, 400 ‰ (0 the coward's end, 1000 the berserker's). Fighting a standing player it holds just outside the reach of what the player holds (that reach plus 0.2 m at the defaults, or its own striking distance, 0.7 of its reach, if longer), circles slowly toward the player's back, gives ground when they come in and follows unhurried when they back off, and steps in to strike and out again. A bolder or more skilled clone holds nearer and steps in sooner; a bolder one lets you further in before it gives ground, a skilled one less far.
+
 - Stage 3E: `spawn.delay_ms`, how long the dead clone lies before a new one comes, 3000 ms (stored 3 000 000, 0 to 600 000 000; the browser reads it and asks then, the server refuses a `spawn` sooner).
 
-There are 134 knobs in all.
+There are 137 knobs in all.
 
 The knobs added in stage 2B-2 (eleven; real units again). The first two groups are what a player is most likely to move.
 
