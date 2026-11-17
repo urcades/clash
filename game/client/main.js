@@ -3114,7 +3114,9 @@
     const cloneOpened = Guard.opened(cloneGuard, now), cloneGuardKey = Guard.testKey(cloneGuard, bHeld, now) || mindGuard;
     if (cloneOpened) fc.order = null;
     const cloneWantsGuard = () => Guard.wants(cloneGuard, { held: cloneGuardKey, swinging: !!fc.swing && swingLowers(CLONE, fc.swing.hand), pressed: !!fc.order && swingLowers(CLONE, cloneHandFor(fc.order.hand)), locked: fc.locked, crumpled: fc.crumpled }, now);
-    if (decision.attack && !cloneOpened && !cloneWantsGuard() && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
+    // (a blow of a hand that does not lower its guard, a sword behind a
+    // raised shield, goes with the guard up, as the player's does: 3D-3)
+    if (decision.attack && !cloneOpened && !(cloneWantsGuard() && swingLowers(CLONE, cloneHandFor(decision.attack.hand))) && !fc.order && !fc.swing && !fc.locked && rig && playerPose.pos && sets.has(CLONE)) {
       // (in its weapon hand, the mind's `hand`: 3D-1)
       const a = decision.attack, held = heldOf(swingOf(CLONE, a.kind, cloneHandFor(a.hand), fc.grasp));
       // (a charge is held past the windup, stretched when tired (R6): its holdMs is the swing's)

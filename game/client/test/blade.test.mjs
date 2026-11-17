@@ -106,11 +106,12 @@ test("which_blow_spear_thrusts_shield_shoves_gloves_punch_heavy_only_with_time_a
   assert.equal(Blade.plan(sceneView(LOADOUTS.sword, SCENES["knocked open"]), ON, () => 0, 0.923).kind, "heavy");
   const tired = viewOf(LOADOUTS.sword, [["right", "broadsword"]], [0, 0, 1.2], { look: { opened: true } }, { wind: 400 });
   assert.equal(Blade.plan(tired, ON, () => 0, 0.923).kind, "light");
-  // a charge only at an opening that lasts (turned away), not a brief one (knocked open)
+  // a charge only at an opening that lasts (a body down: blade's downed tests), not a brief one
+  // (knocked open), nor a back turned that may walk off in the charge's time (clone fix 1)
   assert.equal(Blade.plan(sceneView(LOADOUTS.sword, SCENES["knocked open"]), ON, () => 0, 0.923).holdMs, 0);
   const back = Blade.plan(sceneView(LOADOUTS.sword, SCENES["turned away"]), ON, () => 0, 0.923);
   assert.equal(back.target, "back");
-  if (back.kind === "heavy") assert.ok(back.holdMs > 0);
+  assert.equal(back.holdMs, 0);
   // a low target the spear cannot reach standing: from a crouch
   const low = Blade.plan(viewOf(LOADOUTS["spear 2h"], [], [0, 0, 1.2], { look: { guard: 1 } }), ON, () => 0, 1.12);
   assert.equal(low.target, "right-leg");

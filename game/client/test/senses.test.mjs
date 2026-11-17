@@ -206,10 +206,11 @@ test("one_eyed_it_notices_late_on_its_blind_side_and_misjudges_distance_twice_as
     return most;
   };
   const two = spread(TWO), one = spread(LEFT_LOST);
-  assert.ok(two <= 0.18 + 1e-9 && two > 0.15, `two eyes ${two}`);
-  assert.ok(one <= 0.36 + 1e-9 && one > 0.3, `one eye ${one}`);
+  // (clone fix 1: the error is its aim, ±0.06 m at skill 5, no longer 3 × that)
+  assert.ok(two <= 0.06 + 1e-9 && two > 0.05, `two eyes ${two}`);
+  assert.ok(one <= 0.12 + 1e-9 && one > 0.1, `one eye ${one}`);
   // skill narrows it
-  assert.ok(Math.abs(Senses.figures({ skill: 0 }).rangeErr - 0.36) < 1e-9 && Math.abs(Senses.figures({ skill: 10 }).rangeErr - 0.06) < 1e-9);
+  assert.ok(Math.abs(Senses.figures({ skill: 0 }).rangeErr - 0.12) < 1e-9 && Math.abs(Senses.figures({ skill: 10 }).rangeErr - 0.02) < 1e-9);
 });
 
 test("blind_it_never_starts_a_blow_but_swings_at_a_noise_in_its_reach_or_a_blow_felt", () => {
@@ -324,8 +325,10 @@ test("a_player_who_runs_the_same_arc_is_heard_and_turned_to", () => {
 
 test("with_the_player_out_of_its_field_and_silent_where_they_truly_are_changes_nothing", () => {
   const knobs = { ...SENSING, memoryMs: 60000 }; // (it never turns round searching here)
-  const still = bout(5, () => at(150 * DEG, 4), { knobs });
-  const moving = bout(5, (now) => at((150 + 20 * Math.sin(now / 300)) * DEG, 4 + Math.sin(now / 500)), { knobs });
+  // (4.5 s: with clone fix 1's smaller range error its circling of where it
+  // remembers them turns its field onto the true player at about 5 s)
+  const still = bout(4.5, () => at(150 * DEG, 4), { knobs });
+  const moving = bout(4.5, (now) => at((150 + 20 * Math.sin(now / 300)) * DEG, 4 + Math.sin(now / 500)), { knobs });
   // (both stay out of its field all along)
   for (const fr of [...still, ...moving].filter((f) => f.now > PRIMED_MS)) assert.ok(fr.kind !== "sees" && fr.kind !== "heard", `${fr.kind} at ${fr.now}`);
   assert.deepEqual(moving.map((f) => f.d), still.map((f) => f.d));

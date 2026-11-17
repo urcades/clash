@@ -58,6 +58,9 @@ window.Senses = (() => {
   const MAX_SHOTS = 600; // copies kept at most (a long reaction at 60 Hz, and room)
   const REACT = [450, 250, 180], AIM = [0.12, 0.06, 0.02]; // skill 0, 5, 10 (design 5)
   const REACT_FLOOR = 180; // ms: the floor for a person (design 5)
+  // its error on how far the player is, × its aim (plan call 7 had 3: ±0.18
+  // m at skill 5, more than a dagger's margin; a duel playtest, clone fix 1)
+  const RANGE_ERR = 1;
   const NONE = Object.freeze({ left: 0, right: 0 });
 
   const create = () => ({ shots: [], seen: null, vel: [0, 0], heard: null, struck: null, err: 0, errUntil: -Infinity, belief: null, lostAt: null, lostYaw: 0 });
@@ -79,7 +82,7 @@ window.Senses = (() => {
     const aimM = lerp3(AIM, skill);
     return {
       reactMs: Math.max(REACT_FLOOR, lerp3(REACT, skill) * Math.max(0, num(knobs && knobs.react, 1))),
-      aimM, rangeErr: 3 * aimM, hear: (2 - sf) * Math.max(0, num(knobs && knobs.hear, 1)), place: PLACE * sf,
+      aimM, rangeErr: RANGE_ERR * aimM, hear: (2 - sf) * Math.max(0, num(knobs && knobs.hear, 1)), place: PLACE * sf,
     };
   }
 

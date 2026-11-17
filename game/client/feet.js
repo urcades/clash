@@ -73,6 +73,8 @@ window.Feet = (() => {
   const IN_MS = 1500;
   // m past its striking distance a blow still goes while stepping in
   const STRIKE_SLACK = 0.15;
+  // of its reach, the most a blade's blow goes past the stand it chose
+  const STAND_SLACK = 0.06;
   // m inside Clone.LIMIT its goals stay (it never steps into a wall)
   const WALL_KEEP = 0.5;
   // m off the rack's wall, and past the rack's ends, its goals stay
@@ -87,7 +89,7 @@ window.Feet = (() => {
   const DOWN_ARRIVE = 0.2;
   // ms a blow chosen for a player who walked in is kept before it chooses again
   const REPLAN_MS = 400;
-  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null, help: null, blow: null, near: null });
+  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null, help: null, blow: null, near: null, struck: null });
 
   // The dials in play: skill 0..10, boldness 0..1, and the factors they set.
   function dials(knobs) {
@@ -575,11 +577,18 @@ window.Feet = (() => {
     // (hurt past OPEN_CARE, only while the player faces away; waiting on
     // a weapon, never)
     const F = forward(you), open = !!F && (F[0] * u[0] + F[1] * u[1]) < 0;
+    // (its own blow still to land, `self.strikeEnd`: it stays planted where
+    // it struck from, facing as it struck, and steps out only once the blow
+    // is over; stepping back in its windup carried the blade off the body)
+    const landing = me.swinging && Number.isFinite(me.strikeEnd) && now < me.strikeEnd;
+    if (me.swinging && f.blow) f.struck = { face: f.blow.face, stand: f.blow.stand };
+    else if (me.swinging && !f.struck) f.struck = { face: null, stand: Math.max(Math.min(dist, strikeAt), me.radius + you.radius) };
+    if (!me.swinging) f.struck = null;
     if (me.swinging) {
       f.blow = null; // (one plan a blow: the next step-in chooses again)
       // (pressing a weakened player, it stays in for the next blow)
-      f.phase = presses ? "in" : "out";
-      if (presses && f.inAt < now - 1) f.inAt = now;
+      f.phase = presses || landing ? "in" : "out";
+      if ((presses || landing) && f.inAt < now - 1) f.inAt = now;
     }
     if (f.phase === "out" && !me.swinging && dist >= holdAt - band - 1e-9) {
       f.phase = "hold";
@@ -599,12 +608,22 @@ window.Feet = (() => {
       if (!f.blow) { f.phase = "hold"; f.until = null; }
     }
     let goal, pace = null, attack = null, crouch = plain.crouch, say = null;
-    if (f.phase === "in" && blade && f.blow) {
+    if (landing && !presses && f.struck) {
+      // (kept at the distance it struck from: a player still, planted; one
+      // walking off, followed until the blow is over)
+      const st = f.struck.stand;
+      goal = keep([at[0] + u[0] * st, at[2] + u[1] * st]);
+    } else if (f.phase === "in" && blade && f.blow) {
       const b = f.blow;
-      goal = keep([at[0] + u[0] * b.stand, at[2] + u[1] * b.stand]);
+      // (its goal a little inside the stand, so it walks onto it rather than
+      // easing to a stop short of it behind a player who moves)
+      const to = Math.max(me.radius + you.radius, b.stand - STRIKE_SLACK);
+      goal = keep([at[0] + u[0] * to, at[2] + u[1] * to]);
       crouch = !!b.crouch;
       say = b.say;
-      if (dist <= b.stand + STRIKE_SLACK && now >= m.nextAt && !me.swinging && Math.abs(wrapA(b.face - me.yaw)) <= window.Mind.FACING) attack = bladeAttack(b, me);
+      // (the blade's stand is already the farthest that reaches: a short
+      // weapon has little slack past it, STAND_SLACK of its reach at most)
+      if (dist <= b.stand + Math.min(STRIKE_SLACK, STAND_SLACK * me.reach) && now >= m.nextAt && !me.swinging && Math.abs(wrapA(b.face - me.yaw)) <= window.Mind.FACING) attack = bladeAttack(b, me);
     } else if (f.phase === "in") {
       goal = keep([at[0] + u[0] * strikeAt, at[2] + u[1] * strikeAt]);
       if (dist <= strikeAt + STRIKE_SLACK) attack = plain.attack;
@@ -628,6 +647,7 @@ window.Feet = (() => {
     // (hurt: its hurt side turned away, but not while it steps in to strike)
     let face = plain.face;
     if (f.phase === "in" && blade && f.blow) face = f.blow.face;
+    if (landing && f.struck && Number.isFinite(f.struck.face)) face = f.struck.face;
     if (c > 0 && body.side && f.phase !== "in" && Number.isFinite(face)) face = wrapA(face + (body.side === "left" ? 1 : -1) * HURT_TURN * Math.min(1, 2 * c));
     const mode = waiting ? "rearm" : c > 0 ? "evade" : "fight";
     const out = { ...plain, goal, face, attack, pace, intent: waiting ? "rearm" : c > 0 && f.phase !== "in" ? "evade" : f.phase, mode };

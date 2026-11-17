@@ -39,8 +39,10 @@
 // rested down parry.rest_ms first); strike first (bold ≥ STRIKE_BOLD, the
 // player in its reach and its own light landing STRIKE_LEAD before
 // theirs). None: too late.
-// Held guard (8): with no swing to answer, while the player stands inside
-// their reach + radii with a blow ready (not recovering, not knocked open),
+// Held guard (8): with no swing to answer, while the player comes in on it
+// (closing CLOSING m/s or faster, kept CLOSE_KEEP_MS) inside their reach +
+// its radius + HELD_PAD with a blow ready (not recovering, not knocked open;
+// a weapon merely held at rest is no threat: clone fix 1),
 // it holds its guard toward the player's weapon side (its hurt side or
 // hurt level first); it lowers it to strike unless the striking item is
 // not a guarding one (a shield stays up), after HOLD_MS (a shield
@@ -72,6 +74,7 @@ window.Ward = (() => {
   const HELD_SIDE = 0.4; // the held guard's side toward the player's weapon
   const BLIND_PAD = 0.5, BLIND_NEAR = 500, BLIND_MS = 600; // blind: a swing heard this near, this fresh, guarded this long
   const MIN_UP_MS = 250; // a guard raised stays up at least this long (no flicker of lines)
+  const CLOSING = 0.5, CLOSE_TAU_MS = 150, CLOSE_KEEP_MS = 600, HELD_PAD = 0.15; // the held guard: m/s coming in, smoothing, ms kept, m past reach + its radius
   // the orders its boldness sets (8): careful, middling (the default 0.4), bold
   const ORDER = [[0.3, ["step", "guard", "parry"]], [0.6, ["step", "parry", "guard"]], [Infinity, ["strike", "parry", "guard", "step"]]];
   const LEVEL_WORD = { "-1": "low", 0: "middle", 1: "high" };
@@ -295,11 +298,26 @@ window.Ward = (() => {
     const wind = num(me.wind, 1000) / Math.max(1, num(me.capacity, 1000));
     if (wind < LOW_WIND) w.tired = true;
     else if (wind >= OK_WIND) w.tired = false;
+    // (a weapon merely held is no threat: the player must be coming in on
+    // it, inside their reach of its body, CLOSING m/s or faster, and it
+    // keeps the guard CLOSE_KEEP_MS after; a weapon's guard never while it
+    // strikes or steps in itself; a shield's stays up while its sword swings)
+    // (the player's own movement toward it, not its own: a lunge of its own is no threat)
+    const gap = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]);
+    if (w.lastAt !== undefined && now > w.lastAt && w.lastYou && gap > 1e-6) {
+      const ux = (me.pos[0] - you.pos[0]) / gap, uz = (me.pos[2] - you.pos[2]) / gap;
+      const raw = (((you.pos[0] - w.lastYou[0]) * ux + (you.pos[2] - w.lastYou[1]) * uz) / (now - w.lastAt)) * 1000;
+      w.closing = (w.closing || 0) + (raw - (w.closing || 0)) * Math.min(1, (now - w.lastAt) / CLOSE_TAU_MS);
+    }
+    w.lastYou = [you.pos[0], you.pos[2]];
+    w.lastAt = now;
+    if ((w.closing || 0) >= CLOSING) w.comingUntil = now + CLOSE_KEEP_MS;
     if (!guard && !(r && r.plan) && !open && gear.guards && !rearm && sees) {
-      const dist = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]);
-      const inReach = dist <= num(you.reach, 1.3) + (me.radius || 0) + (you.radius || 0);
+      const dist = gap;
+      const inReach = dist <= num(you.reach, 1.3) + (me.radius || 0) + HELD_PAD;
       const look = you.look || {};
-      const ready = you.alive !== false && you.awake !== false && !you.down && !look.recovering && !look.opened;
+      const coming = now < (w.comingUntil || -Infinity);
+      const ready = you.alive !== false && you.awake !== false && !you.down && !look.recovering && !look.opened && coming;
       const striking = (!!out.attack || me.swinging || d.intent === "in") && gear.lowers;
       if (inReach && ready && !striking && !w.tired && now >= w.restUntil) {
         if (w.heldSince === null) w.heldSince = now;

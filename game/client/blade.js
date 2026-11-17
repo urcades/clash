@@ -274,7 +274,9 @@ window.Blade = (() => {
 
   function order(take, s, knobs, rng, skill) {
     const err = (2 * rng() - 1) * lerp3(AIM, skill);
-    const lasting = (s.down || s.turned) && !s.busy; // (as far as it can see, the opening lasts)
+    // (as far as it can see, the opening lasts: a body down; a back turned
+    // may walk off in the charge's time, so it gets a heavy, uncharged)
+    const lasting = s.down && !s.busy;
     const holdMs = take.kind === "heavy" && lasting ? (Number(knobs.chargeMs) || 0) * CHARGE_SHARE : 0;
     const t = take.target;
     const word = t.id === "disarm" ? "going for" : THRUSTS.test(take.variant) ? "thrust at" : take.variant === "shove" || take.variant === "rim" ? "shield at" : PUNCHES.test(take.variant) ? "punch at" : "cut at";

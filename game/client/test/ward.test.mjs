@@ -192,31 +192,35 @@ test("the_buckler_parries_a_blow_the_swords_window_misses", () => {
   assert.ok(at(10) > at(0));
 });
 
+// (the held guard answers a player coming in on it: a ward that has seen them close)
+const comingIn = () => Object.assign(Ward.create(), { comingUntil: Infinity });
 test("the_held_guard_rises_in_reach_and_comes_down_to_strike_rest_and_breathe", () => {
-  const w = Ward.create();
-  // in the player's reach, a blow ready: held, toward their weapon side
+  // a player standing still with a weapon at rest: no guard (clone fix 1)
+  assert.equal(frame(Ward.create(), null, 0, {}).guard, false);
+  const w = comingIn();
+  // in the player's reach, coming in, a blow ready: held, toward their weapon side
   let r = frame(w, null, 0, {});
   assert.equal(r.guard, true);
   assert.match(r.say, /holding its guard/);
   // out of reach: down
-  assert.equal(frame(Ward.create(), null, 0, { at: [0, 0, 3] }).guard, false);
+  assert.equal(frame(comingIn(), null, 0, { at: [0, 0, 3] }).guard, false);
   // the player recovering: down
-  assert.equal(frame(Ward.create(), null, 0, { you: { look: { recovering: true } } }).guard, false);
+  assert.equal(frame(comingIn(), null, 0, { you: { look: { recovering: true } } }).guard, false);
   // wind low: lowered to breathe, and up again only once it has recovered past OK_WIND
-  const t = Ward.create();
+  const t = comingIn();
   frame(t, null, 0, {});
   assert.equal(frame(t, null, 400, { me: { wind: 300 } }).guard, false);
   assert.equal(frame(t, null, 800, { me: { wind: 450 } }).guard, false);
   assert.equal(frame(t, null, 1200, { me: { wind: 600 } }).guard, true);
   // not for ever: a weapon guard down after HOLD_MS for REST_MS; a shield's far longer
-  const hold = (mine) => { const h = Ward.create(); let last = 0; for (let ms = 0; ms <= 12000; ms += 50) { if (frame(h, null, ms, { mine, gear: gearOf(mine) }).guard) last = ms; else break; } return last; };
+  const hold = (mine) => { const h = comingIn(); let last = 0; for (let ms = 0; ms <= 12000; ms += 50) { if (frame(h, null, ms, { mine, gear: gearOf(mine) }).guard) last = ms; else break; } return last; };
   assert.ok(hold(SWORD) >= Ward.HOLD_MS - 50 && hold(SWORD) <= Ward.HOLD_MS + 50);
   assert.ok(hold(SHIELD) >= Ward.HOLD_MS * Ward.SHIELD_HOLD - 50);
   // to strike: a weapon guard comes down; a shield stays up while the sword swings
   const atk = { ...DECISION, attack: { kind: "light", holdMs: 0, height: 1.3, hand: "right" } };
-  const ws = frame(Ward.create(), null, 0, { d: atk });
+  const ws = frame(comingIn(), null, 0, { d: atk });
   assert.deepEqual([ws.guard, !!ws.decision.attack], [false, true]);
-  const sh = frame(Ward.create(), null, 0, { d: atk, mine: SHIELD, gear: gearOf(SHIELD) });
+  const sh = frame(comingIn(), null, 0, { d: atk, mine: SHIELD, gear: gearOf(SHIELD) });
   assert.deepEqual([sh.guard, !!sh.decision.attack], [true, true]);
 });
 
@@ -250,11 +254,11 @@ test("it_keeps_its_hurt_side_and_level_covered", () => {
   // a broken left leg: held guard low and to its left; a doubtful reading falls on the low guard
   const names = ["left-leg", "left-foot", "right-leg", "right-foot"];
   const body = { caps: null, names, parts: 0b1111, breaks: [{ part: 0, level: 2 }], wounds: [] };
-  const r = frame(Ward.create(), null, 0, { me: { body } });
+  const r = frame(comingIn(), null, 0, { me: { body } });
   assert.equal(r.aim.level, -1);
   assert.match(r.say, /what is hurt/);
   const eye = { caps: 0xffff & ~(1 << 6), names: [], breaks: [], wounds: [] }; // the left eye gone
-  const e = frame(Ward.create(), null, 0, { me: { body: eye } });
+  const e = frame(comingIn(), null, 0, { me: { body: eye } });
   assert.deepEqual([e.aim.level, e.aim.side > 0], [1, true]);
   // a middle blow misread: the neighbour it guards is the hurt (low) level
   const m = frame(Ward.create(), swingOf("heavy", 0), 300, wallOpts({ rng: () => 0.99, me: { body }, gear: gearOf(SWORD, { up: true }) }));
@@ -317,11 +321,11 @@ test("every_loadout_guards_with_what_guards", () => {
   for (const mine of [SWORD, [["right", "dagger"]], [["right", "spear"], ["left", "spear"]], [["right", "mace"]], [["right", "morning-star"]], [["right", "gloves"], ["left", "gloves"]], SHIELD, BUCKLER, KITE]) {
     const g = gearOf(mine);
     assert.ok(g.guards, JSON.stringify(mine));
-    const r = frame(Ward.create(), null, 0, { mine, gear: g });
+    const r = frame(comingIn(), null, 0, { mine, gear: g });
     assert.equal(r.guard, true, JSON.stringify(mine));
   }
   // bare-handed: nothing guards, no guard
-  assert.equal(frame(Ward.create(), null, 0, { mine: [], gear: gearOf([]) }).guard, gearOf([]).guards);
+  assert.equal(frame(comingIn(), null, 0, { mine: [], gear: gearOf([]) }).guard, gearOf([]).guards);
 });
 
 test("reading_is_cheap", () => {

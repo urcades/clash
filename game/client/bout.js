@@ -770,6 +770,8 @@ window.Bout = (() => {
         style: held ? Attack.style(held.row, held.grip) : null, hand: held && held.hand === "left" ? "left" : "right",
         radius: me.radius, swinging: !!swing || !!f.order,
         readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
+        // (when its blow is over: the end of the active stage; only while a swing runs)
+        ...(swing ? { strikeEnd: Attack.activeEnd(swing) } : {}),
         wind: Number.isFinite(me.wind) ? me.wind : 1000, capacity: Number.isFinite(me.capacity) ? me.capacity : 1000,
         body: me.body || null,
         // (stage 3E-2: what its blade trials swing, told the holds and rig)
