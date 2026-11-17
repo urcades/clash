@@ -90,6 +90,11 @@ window.Blade = (() => {
   // rad its facing may be turned off the part for a blow (Mind.DOWN_TURN's
   // reason: a slash's low end comes down on one side)
   const TURNS = [0, 0.45, -0.45];
+  // rad: a stomp (the fists' finishing blow) lands under the hip of its own
+  // side, some 0.1 m off the middle at 0.45 m: it turns that much more
+  // either way to bring the heel over the spot
+  const STOMP_TURNS = [0.22, -0.22];
+  const turnsFor = (list) => (list.some((b) => b.variant === "stomp") ? [...TURNS, ...STOMP_TURNS] : TURNS);
   // a lying body: m beside it it may stand at most (its striking distance or this)
   const DOWN_SIDE_MAX = 1.2;
   // hooks for what the game cannot show yet (design 6.5): healing, a hand out at a rack
@@ -223,9 +228,10 @@ window.Blade = (() => {
       const to = Math.atan2(at[0] - spot[0], at[1] - spot[1]);
       for (const crouch of modes) {
         let best = null;
-        for (const turn of TURNS) {
+        for (const turn of turnsFor(list)) {
           const y = to + turn, fwd = -(rx * Math.sin(y) + rz * Math.cos(y)), right = rx * Math.cos(y) - rz * Math.sin(y);
           for (const b of list) {
+            if (!TURNS.includes(turn) && b.variant !== "stomp") continue;
             // (a finishing blow sinks the body further: Crouch.dropFor)
             const aim = crouch ? h + (window.Crouch ? window.Crouch.dropFor(b.variant, drop) : drop) : h;
             const gap = window.Bout.trial(me.blade, b.kind, b.variant, aim, Math.max(0.05, fwd - DEPTH), right);
@@ -293,7 +299,7 @@ window.Blade = (() => {
     const lasting = s.down && !s.busy;
     const holdMs = take.kind === "heavy" && lasting ? (Number(knobs.chargeMs) || 0) * CHARGE_SHARE : 0;
     const t = take.target;
-    const word = t.id === "disarm" ? "going for" : THRUSTS.test(take.variant) ? "thrust at" : take.variant === "shove" || take.variant === "rim" ? "shield at" : PUNCHES.test(take.variant) ? "punch at" : "cut at";
+    const word = t.id === "disarm" ? "going for" : THRUSTS.test(take.variant) ? "thrust at" : take.variant === "shove" || take.variant === "rim" || take.variant === "rim-down" ? "shield at" : take.variant === "stomp" ? "stamp on" : PUNCHES.test(take.variant) ? "punch at" : "cut at";
     return {
       target: t.part, rank: t.rank, kind: take.kind, holdMs, move: take.move, variant: take.variant, crouch: take.crouch,
       height: take.height + err, stand: take.stand, face: take.face, say: s.down ? `finishing you: ${t.say}` : `${word} ${t.say}`,

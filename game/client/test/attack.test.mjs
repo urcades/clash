@@ -1514,3 +1514,28 @@ test("crouched_a_shields_heavy_drives_its_rim_down_to_the_floor", () => {
   assert.equal(I.plateLong(Attack.plateOf(W["round-shield"])), false);
   assert.equal(I.plateLong(Attack.plateOf(W.buckler)), false);
 });
+
+test("crouched_the_fists_stamp_the_heel_down_to_the_floor", () => {
+  // (the finishing blow of the gloves and bare fists) the body risen to
+  // Crouch's stomp drop (0.1 m), the kind's own foot (light the left, heavy
+  // the right) lifted and its heel driven down to the floor ahead: the
+  // strike's path is the heel's, never below the floor, every joint in its
+  // limits, the arms in the fists' guard
+  const W = TOOL_ARMS.weapons, base = Motion.angles(rig, { ...standing, crouch: 0.1 });
+  for (const id of ["gloves", "fist"]) for (const kind of KINDS) {
+    const row = W[id];
+    const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false, crouch: true }, Attack.style(row), kind);
+    assert.equal(v, "stomp", `${id} ${kind}`);
+    const s = Attack.wield(Attack.start(TOOL_ARMS.attacks[`${id}/${kind}`], kind, v, 0, { pitch: 0 }), row);
+    assert.equal(s.hand, kind === "heavy" ? "right" : "left");
+    const p = Attack.path(rig, root, base, row, s, 0, 12), y = p.map((o) => o.base[1]);
+    for (let i = 1; i < y.length; i++) assert.ok(y[i] < y[i - 1] + 1e-9, `${id} ${kind}: the heel comes down (${y.map((x) => x.toFixed(2))})`);
+    assert.ok(y[0] - y[y.length - 1] >= 0.25 && y[y.length - 1] >= 0 && y[y.length - 1] <= 0.06, `${id} ${kind}: ${y[0].toFixed(3)} → ${y[y.length - 1].toFixed(3)}`);
+    for (let t = 0; t <= Attack.activeEnd(s) + s.recover; t += 1000 / 60) {
+      const a = Attack.apply(rig, copy(base), s, t), c = Rig.clamp(rig, copy(a));
+      for (const k of Object.keys(rig.joints)) for (let d = 0; d < a[k].length; d++) assert.ok(Math.abs(c[k][d] - a[k][d]) < 1e-6, `${id} ${kind} at ${t}: ${k} past its limit`);
+      const h = Attack.heel(rig, Rig.matrices(rig, root, a), row, s.hand);
+      assert.ok(h.base[1] >= -0.005, `${id} ${kind} at ${t.toFixed(0)}: the heel ${h.base[1].toFixed(3)} below the floor`);
+    }
+  }
+});

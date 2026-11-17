@@ -1070,6 +1070,30 @@ mod tests {
         pose
     }
 
+    // The finishing blows (thrown crouched, the page's Attack.variant): their
+    // variants are names like any other, the path the page's own (a heel's
+    // for the stomp), so the server judges them as every strike.
+    #[test]
+    fn parses_the_finishing_blows() {
+        for (weapon, attack, variant) in [
+            ("dagger", "light", "crouch-plunge"),
+            ("spear", "heavy", "crouch-plunge"),
+            ("round-shield", "heavy", "rim-down"),
+            ("gloves", "light", "stomp"),
+            ("fist", "heavy", "stomp"),
+        ] {
+            let named = format!("{weapon} {attack} {variant}");
+            let head = HEAD.replacen("broadsword heavy backhand", &named, 1);
+            assert_ne!(head, HEAD);
+            let msg = parse(&line(&head, "2", &two(), &clone_target())).unwrap();
+            let ClientMsg::Strike(req, _) = msg else {
+                panic!("{variant}: {msg:?}")
+            };
+            let got = (req.weapon.as_str(), req.attack.as_str(), req.variant.as_str());
+            assert_eq!(got, (weapon, attack, variant));
+        }
+    }
+
     #[test]
     fn parses_a_strike_line() {
         let msg = parse(&line(HEAD, "2", &two(), &clone_target())).unwrap();

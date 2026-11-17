@@ -82,18 +82,17 @@ test("with_its_own_rack_behind_it_it_changes_weapon_there", () => {
 // Clone fix 4: at a lying player (the sim's body now lies as Motion poses a
 // fallen one, tools/lying-body.mjs) it finishes the fight: the first blow
 // soon after the walk over, then blow on blow into the body, not one walked
-// out of. The finishing blow (crouched, the body sunk into it): the dagger
-// and the spear plunge down into it as the sword and the mace cut; what
-// reaches nothing lying (the gloves, until the stomp) throws nothing at it.
+// out of. The finishing blow (crouched): the dagger and the spear plunge
+// down into it, the body sunk into the blow, and the gloves stamp on it,
+// the body risen onto its standing leg, as the sword and the mace cut.
 test("at_a_downed_player_it_strikes_the_lying_body_again_and_again", () => {
-  for (const [lo, least] of [["sword", 3], ["sword+round", 3], ["mace", 2], ["dagger", 3], ["spear", 2]]) {
+  for (const [lo, least] of [["sword", 3], ["sword+round", 3], ["mace", 2], ["dagger", 3], ["spear", 2], ["gloves", 3]]) {
     for (const r of runs(lo, "downed", 10, [1, 2])) {
       assert.ok(r.firstBlowS !== null && r.firstBlowS <= 3, `${lo}: first blow at ${r.firstBlowS} s`);
       assert.ok(r.gear.landedDown >= least, `${lo}: ${r.gear.landedDown} of ${r.gear.blowsDown} blows landed on the lying body`);
       assert.ok(r.gear.landedDown >= 0.8 * r.gear.blowsDown, `${lo}: ${r.gear.landedDown} of ${r.gear.blowsDown} landed`);
     }
   }
-  for (const lo of ["gloves"]) for (const r of runs(lo, "downed", 12, [1, 2])) assert.equal(r.gear.blowsDown, 0, `${lo}: swung at a body it cannot reach`);
 });
 
 // Clone fix 4: its shove is thrown from where the plate's own path meets

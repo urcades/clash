@@ -746,6 +746,51 @@ function search2(v, x0, iters) {
   return x;
 }
 // The check of every two-handed variant (see the header): whether all pass.
+// The stomp's check (the fists' finishing blow, crouched: attack.js
+// STOMP_KEYS): light (the left foot) and heavy (the right), with the gloves
+// and bare, uncharged and fully charged, the body at the stomp's drop
+// (STOMP_DROP, as Crouch has it), at 60 frames a second: no joint past its
+// limits, the foot's sole (heel to toe) never below the floor, the heel
+// (the strike path's base, Attack.path) coming down at least `down` m over
+// the active stage to within `floor` m of the floor, landing at least
+// `ahead` m ahead.
+const STOMP_DROP = 0.1, STOMP_LIMITS = { down: 0.25, floor: 0.06, ahead: 0.35 };
+const FIST_ROW = { contact: "blunt", grip_mm: 0, length_mm: 90, blade_mm: 90, hands: 1, zones: [{ from_mm: 0, to_mm: 90, contact: "blunt", half_thickness_mm: 38, contact_area: 300, soft: true }] };
+function checkStomp() {
+  let ok = true;
+  const base = globalThis.Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3, crouch: STOMP_DROP }), R = { pos: [0, 0, 0], yaw: Math.PI };
+  for (const [name, row] of [["gloves", GLOVES_ROW], ["fist", FIST_ROW]]) for (const kind of ["light", "heavy"]) {
+    const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false, crouch: true }, Attack.style(row), kind);
+    const lines = [], misses = [];
+    for (const charge of [0, 1]) {
+      const s = Attack.wield(Attack.start(FIST_DEFS[kind], kind, v, 0, { pitch: 0 }, { chargeMs: 1000, quicken: 0.25 }), row);
+      Attack.release(s, s.windup + charge * 1000);
+      let past = 0, sole = Infinity;
+      for (let t = 0; t <= Attack.activeEnd(s) + s.recover; t += 1000 / 60) {
+        const a = {};
+        for (const k in rig.joints) a[k] = Float64Array.from(base[k]);
+        a.lift = base.lift; a.speed = base.speed;
+        Attack.apply(rig, a, s, t);
+        for (const k in rig.joints) rig.joints[k].dofs.forEach((d, i) => { past = Math.max(past, d.lo - a[k][i], a[k][i] - d.hi); });
+        const m = Rig.matrices(rig, R, a), hb = Attack.heel(rig, m, row, s.hand);
+        const toe = [0, 1, 2].map((r) => hb.base[r] + (hb.tip[r] - hb.base[r]) * (0.21 / (row.length_mm / 1000)));
+        sole = Math.min(sole, hb.base[1], toe[1]);
+      }
+      const p = Attack.path(rig, R, base, row, s, 0, 24), first = p[0].base, last = p[p.length - 1].base;
+      const f = { down: first[1] - last[1], low: Math.min(...p.map((o) => o.base[1])), ahead: Math.hypot(last[0], last[2]), sole, past };
+      if (f.past > 0) misses.push(`charge ${charge}: a joint ${f.past.toFixed(2)}° past its limit`);
+      if (f.sole < -0.005) misses.push(`charge ${charge}: the sole ${f.sole.toFixed(3)} m below the floor`);
+      if (f.down < STOMP_LIMITS.down) misses.push(`charge ${charge}: the heel comes down only ${f.down.toFixed(3)} m`);
+      if (f.low > STOMP_LIMITS.floor) misses.push(`charge ${charge}: the heel gets only to ${f.low.toFixed(3)} m above the floor`);
+      if (f.ahead < STOMP_LIMITS.ahead) misses.push(`charge ${charge}: it lands ${f.ahead.toFixed(2)} m ahead`);
+      if (charge === 0) lines.push(`the ${s.hand} heel comes down ${f.down.toFixed(3)} m to ${f.low.toFixed(3)} m above the floor, ${f.ahead.toFixed(2)} m ahead of the body's middle; the sole's lowest ${f.sole.toFixed(3)} m; joints ≤ ${f.past.toFixed(2)}° past`);
+    }
+    console.log(`  stomp:${name} ${kind} ${v}: ${lines.join(" | ")}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    ok = ok && !misses.length;
+  }
+  return ok;
+}
+
 // The shields' check (stage 3D-3: attack.js SHIELD_KEYS, style "shield"):
 // each shield, light (the shove) and heavy (the rim blow), in each hand,
 // standing, through Attack.apply and Attack.plate (the figures
@@ -924,6 +969,7 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   }
   ok = checkTwo() && ok;
   ok = checkShields() && ok;
+  ok = checkStomp() && ok;
   console.log(ok ? "all keyed swings pass" : "some keyed swings miss");
   process.exit(ok ? 0 : 1);
 } else if (cmd === "search" && VARIANTS.includes(variant)) {

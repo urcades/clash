@@ -152,6 +152,10 @@ test("crouched_every_dagger_and_spear_input_is_the_finishing_plunge_and_the_rest
   // a shield's heavy drives the rim down, its light is still the shove
   assert.equal(v({}, "shield", "heavy"), "rim-down");
   assert.equal(v({}, "shield", "light"), "shove");
+  // the gloves and bare fists stamp (both kinds; in the air still the hammer)
+  assert.equal(v({}, "fists"), "stomp");
+  assert.equal(v({ fwd: 1 }, "fists", "heavy"), "stomp");
+  assert.equal(v({ ground: false }, "fists"), "hammer");
   // the sword, the mace and the morning star swing as standing (they reach)
   assert.equal(v({}, "blade"), "slash");
   assert.equal(v({ side: 1 }, "blade"), "sweep");

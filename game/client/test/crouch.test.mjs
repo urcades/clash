@@ -181,6 +181,17 @@ test("a_finishing_blow_sinks_the_body_over_its_windup_and_rises_over_its_recover
   assert.equal(Crouch.blowDrop({ ...s, held: true }, 5000), 0.45);
   assert.equal(Crouch.blowDrop({ ...s, variant: "plunge" }, 1150), 0);
   assert.equal(Crouch.blowDrop(null, 1150), 0);
-  for (const v of ["crouch-plunge", "rim-down", "stomp"]) assert.equal(Crouch.dropFor(v, 0.3), 0.45, v);
+  for (const v of ["crouch-plunge", "rim-down"]) assert.equal(Crouch.dropFor(v, 0.3), 0.45, v);
+  assert.equal(Crouch.dropFor("stomp", 0.3), 0.1);
   assert.equal(Crouch.dropFor("slash", 0.3), 0.3);
+  // posed: the larger of the crouch and the sink; a stomp rises from the crouch to 0.1 and back
+  near(Crouch.posed(0.3, s, 1050), 0.3, "the crouch, while the sink is shallower");
+  assert.equal(Crouch.posed(0.3, s, 1150), 0.45);
+  const st = { ...s, variant: "stomp" };
+  assert.equal(Crouch.blowDrop(st, 1150), 0, "a stomp sinks nothing");
+  near(Crouch.posed(0.3, st, 1000), 0.3, "a stomp starts crouched");
+  near(Crouch.posed(0.3, st, 1050), 0.2, "halfway up through the windup");
+  near(Crouch.posed(0.3, st, 1150), 0.1, "on the standing leg");
+  near(Crouch.posed(0.3, st, 1400), 0.3, "crouched again after it");
+  assert.equal(Crouch.posed(0.3, null, 1150), 0.3);
 });

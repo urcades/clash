@@ -3307,7 +3307,7 @@
       // the sword arm's pose on top (the carried pose when no swing runs),
       // then the limits, the root kept off the floor (a swing from the
       // knees or the ground)
-      playerPose.crouch = Crouch.lower(playerLow, Crouch.blowDrop(fp.swing, now)); // (Motion.angles: the root lowered, the feet kept; the crouch's or the dash's, or sunk into a finishing blow)
+      playerPose.crouch = Crouch.posed(playerLow, fp.swing, now); // (Motion.angles: the root lowered, the feet kept; the crouch's or the dash's, sunk into a finishing blow or risen into a stomp)
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       downAndLimp(playerRec, now);
       Motion.posture(rig, playerPose, playerGoal, dt, playerAngles);
@@ -3521,7 +3521,7 @@
             clonePose.look.yaw -= clonePose.look.yaw * k;
             clonePose.look.pitch -= clonePose.look.pitch * k;
           } else if (cloneHead) lookAt(clonePose, cloneHead, fighting ? sensedHead(eye) : eye); // (fighting: at the player's head, not the camera; with its senses, where it thinks it is)
-          clonePose.crouch = Crouch.lower(Crouch.lower(cloneCrouch.drop, cloneDashDrop), Crouch.blowDrop(fc.swing, now)); // (Motion.angles, as the player's: its crouch or its dash's duck, or sunk into a finishing blow)
+          clonePose.crouch = Crouch.posed(Crouch.lower(cloneCrouch.drop, cloneDashDrop), fc.swing, now); // (Motion.angles, as the player's: its crouch or its dash's duck, sunk into a finishing blow or risen into a stomp)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
           Motion.posture(rig, clonePose, posture, dt, cloneAngles);

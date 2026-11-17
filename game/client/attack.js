@@ -970,7 +970,8 @@ window.Attack = (() => {
   const isStab = (swing) => styleOf(swing).stabs.has(swing.variant);
   // whether the swing's variant is one there is: a keyed path, or the
   // sword's chop
-  const known = (swing) => !!keysOf(swing) || (swing.variant === "chop" && styleOf(swing) === STYLES.blade);
+  const known = (swing) => !!keysOf(swing) || (swing.variant === "chop" && styleOf(swing) === STYLES.blade) || isStomp(swing);
+  const isStomp = (swing) => !!swing && swing.style === "fists" && swing.variant === "stomp";
   // of a heavy windup, when it is drawn back (`via`); of its recovery, how
   // long it follows through
   const DRAW_AT = 0.55, FOLLOW_FOR = 0.35;
@@ -1126,7 +1127,8 @@ window.Attack = (() => {
   // Crouched on the ground (`move.crouch`), the finishing blow, thrown down
   // at the floor ahead (DOWN_VARIANTS): the dagger's and the spear's
   // `crouch-plunge`, a shield's heavy `rim-down` (its light still the
-  // shove); any other weapon's as standing.
+  // shove); the fists' (the gloves, bare hands) `stomp`, a leg's blow;
+  // any other weapon's as standing.
   function variant(move, style, kind) {
     if (move.crouch && move.ground !== false) {
       if (style === "dagger" || style === "spear" || style === "spear1") return "crouch-plunge";
@@ -1135,6 +1137,7 @@ window.Attack = (() => {
     if (style === "shield") return kind === "heavy" ? "rim" : "shove";
     if (style === "fists") {
       if (!move.ground) return "hammer";
+      if (move.crouch) return "stomp";
       const b = move.boost;
       if (b === true || (typeof b === "number" && b >= 0 && b <= LUNGE_WINDOW)) return "lunging-straight";
       // (either way: the kind's fist hooks inward from its own side, `wield`)
@@ -2287,6 +2290,7 @@ window.Attack = (() => {
   // motion's. A left punch is the right arm's mirrored (see FIST_KEYS).
   const FQ = new Array(6), FQ0 = new Array(6);
   function fists(rig, angles, swing, t) {
+    if (isStomp(swing)) return stomp(rig, angles, swing, t);
     const c = cache(rig), tw = angles.torso, d = c.joint.torso.dofs;
     const left = !!(swing && swing.hand === "left");
     const base = clamp(tw[0] + FIST_GUARD_TWIST, d[0].lo, d[0].hi);
@@ -2319,6 +2323,76 @@ window.Attack = (() => {
     if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = FIST_CURL;
     return angles;
   }
+  // ---- the stomp (the fists' finishing blow, crouched) ----
+  // The gloves and bare fists finish a body on the floor with the foot: the
+  // body rises out of the crouch onto the standing leg (Crouch.posed: the
+  // root at STOMP_DROP, Crouch.STOMP_DROP), lifts the other knee (the
+  // swing's own side, `swing.hand`: a light the left foot, a heavy the
+  // right, as the punches) and drives the heel straight down onto the floor
+  // some 0.44 m ahead of the hip. Keyed in that leg's joints ([hip flex,
+  // abd, twist, knee bend, foot pitch, roll], degrees; the left leg the
+  // same numbers, the rig mirrors them): the windup eases from motion's
+  // leg to `lift` (a light's knee to the hip, the heel 0.30 m up; a heavy's
+  // higher, 0.44 m, the hip near its limit), a hold keeps it there, the
+  // active stage drives on to `plant` at an even pace in the joints (the
+  // heel coming down 0.27 m / 0.41 m and 0.06 m on, the toes up: heel
+  // first), the recovery eases back to motion's. The arms stay in the
+  // fists' guard. Found by a grid over the joints on the sculpted rig (the
+  // heel 0.03 m above the floor at the plant, never below it). It does not
+  // follow the aim: it lands where the foot comes down.
+  const STOMP_KEYS = {
+    lift: { light: [88, 0, 0, 90, 10, 0], heavy: [107, 0, 0, 107, 10, 0] },
+    plant: [38, 0, 0, 7, -10, 0],
+  };
+  const STOMP_STEP = [15, 35]; // degrees: [hip flex, knee bend] added at the middle of the recovery
+  const SQ0 = new Array(6), SQ1 = new Array(6), SQL = new Array(6);
+  function stomp(rig, angles, swing, t) {
+    putArm(angles, ARM, FIST_GUARD);
+    putArm(angles, LEFT, FIST_GUARD);
+    if (angles[FINGERS]) angles[FINGERS][0] = FIST_CURL;
+    if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = FIST_CURL;
+    const side = swing.hand === "left" ? "left" : "right", hip = angles[`${side}-leg`], knee = angles[`${side}-knee`], foot = angles[`${side}-foot`];
+    if (!hip || !knee || !foot) return angles;
+    // motion's leg, as it is under the swing
+    SQL[0] = hip[0]; SQL[1] = hip[1]; SQL[2] = hip[2]; SQL[3] = knee[0]; SQL[4] = foot[0]; SQL[5] = foot[1];
+    const lift = STOMP_KEYS.lift[swing.kind === "heavy" ? "heavy" : "light"], plant = STOMP_KEYS.plant, ph = phase(swing, t);
+    let q;
+    if (ph.stage === "windup") q = mixQ(SQL, lift, smoothstep(ph.u), SQ0);
+    else if (ph.stage === "hold") q = lift;
+    else if (ph.stage === "active") q = mixQ(lift, plant, ph.u, SQ0);
+    else if (ph.stage === "recover") {
+      // (the foot taken back up and over: the knee and hip bent a little
+      // more on the way, STOMP_STEP at the middle, so it never scrapes
+      // through the floor)
+      const st = stopped(swing), w = smoothstep(ph.u), up = Math.sin(Math.PI * w);
+      q = mixQ(mixQ(lift, plant, st === null ? 1 : st, SQ1), SQL, w, SQ0);
+      q[0] += STOMP_STEP[0] * up; q[3] += STOMP_STEP[1] * up;
+    } else return angles;
+    hip[0] = q[0]; hip[1] = q[1]; hip[2] = q[2]; knee[0] = q[3]; foot[0] = q[4]; foot[1] = q[5];
+    return angles;
+  }
+  // The striking heel for bone matrices `bones` (Rig.matrices): `base` the
+  // back of the heel on the sole of the `hand` side's foot, `tip` the
+  // weapon row's length (the fist's 90 mm, a glove's 110) on along the
+  // sole toward the toes; the foot's sole lies the ankle's height below its
+  // bone (`footSole`, measured once per rig at rest).
+  const HEEL_BACK = 0.04, SOLES = new WeakMap();
+  function footSole(rig) {
+    if (!SOLES.has(rig)) {
+      const R = window.Rig, bones = R.pose(rig, { pos: [0, 0, 0], yaw: 0, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0 });
+      const i = rig.parts.findIndex((p) => p.id === "right-foot");
+      SOLES.set(rig, i >= 0 ? bones[16 * i + 13] : 0.09);
+    }
+    return SOLES.get(rig);
+  }
+  function heel(rig, bones, weapon, hand) {
+    const i = rig.parts.findIndex((p) => p.id === `${hand === "left" ? "left" : "right"}-foot`);
+    if (i < 0) return blade(rig, bones, weapon, hand);
+    const o = 16 * i, h = footSole(rig), len = (Number(weapon && (weapon.length_mm ?? weapon.blade_mm)) || 90) / 1000;
+    const at = (z) => [0, 1, 2].map((r) => bones[o + 12 + r] - bones[o + 4 + r] * h + bones[o + 8 + r] * z);
+    return { base: at(-HEEL_BACK), tip: at(-HEEL_BACK + len) };
+  }
+
   // The guarding arm while the waist turns for a punch: its upper arm kept
   // turned as it is in the guard (the waist at `base`, motion's lean), in
   // the body's frame, so the guarding fist moves only as far as its
@@ -2807,7 +2881,8 @@ window.Attack = (() => {
       const u = n === 1 ? fromU : fromU + ((1 - fromU) * i) / (n - 1);
       for (const key in rig.joints) a[key] = Float64Array.from(baseAngles[key]);
       apply(rig, a, at, activeStart(at) + u * at.active);
-      out.push(blade(rig, window.Rig.matrices(rig, root, window.Rig.clamp(rig, a), bones), weapon, at.hand));
+      const m = window.Rig.matrices(rig, root, window.Rig.clamp(rig, a), bones);
+      out.push(isStomp(at) ? heel(rig, m, weapon, at.hand) : blade(rig, m, weapon, at.hand));
     }
     return out;
   }
@@ -3726,5 +3801,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { DOWN_VARIANTS, isDown, carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { DOWN_VARIANTS, isDown, isStomp, heel, STOMP_KEYS, carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

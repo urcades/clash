@@ -137,10 +137,12 @@ test("a_downed_player_is_struck_from_the_side_or_stood_off", () => {
     assert.equal(p.crouch, true);
     assert.match(p.say, /finishing you/);
   }
-  // the gloves reach nothing lying: the feet stand off, no blow
+  // the gloves stamp on it
   const g = viewOf(LOADOUTS.gloves, [["right", "broadsword"]], [0, 0, 1.2], down);
-  assert.equal(Blade.downed(g, ON, () => 0, strikeOf(g)), null);
-  assert.equal(Feet.decide(Feet.create(), Mind.create(), g, ON, 5000, () => 0).attack, null);
+  const st = Blade.downed(g, ON, () => 0, strikeOf(g));
+  assert.ok(st && st.goal);
+  assert.equal(st.variant, "stomp");
+  assert.equal(st.crouch, true);
 });
 
 test("taking_its_chances_a_weakened_player_is_pressed", () => {
