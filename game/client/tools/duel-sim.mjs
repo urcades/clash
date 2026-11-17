@@ -29,6 +29,7 @@
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS } from "./record-clash-lines.mjs";
 import { load } from "../test/load.mjs";
+import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
 load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js"]);
 const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack } = globalThis;
@@ -151,7 +152,7 @@ export function bladeToBody(p0, p1, at, R) {
   return best;
 }
 
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2 } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length] } = {}) {
   const K = { ...KNOBS, ...knobs };
   const rng = lcg(seed * 7919 + 13);
   const holds = holdsOf(LOADOUTS[loadout]);
@@ -165,7 +166,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const rackList = () => [...rack].filter(([, v]) => v).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place) }));
   let stowed = null; const acts = []; // (the server modelled: a line's effect, due at `at`)
   const kit = Gear.create(); // (its gear's memory: `gear` below is Ward's)
-  const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0 };
+  const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0, shoveMet: 0, shoveMissed: 0 };
   const worn = loadout === "gloves";
   const dt = 1 / 60, frameMs = 1000 / 60;
   const P = { pos: [0, 0, rackside && nearPlayers ? 2 : 0], yaw: 0, swing: null, guard: null, weapon: "broadsword", openUntil: -Infinity, down: false };
@@ -190,9 +191,13 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const ps = pswing(now);
     if (holds.get(`${PLAYER}:1`).weapon !== P.weapon) holds.set(`${PLAYER}:1`, { item: 91, weapon: P.weapon });
     for (let i = acts.length - 1; i >= 0; i--) if (now >= acts[i].at) { acts[i].run(); acts.splice(i, 1); }
+    // (a lying player: its own body settled crumpled, read as main.js reads
+    // it: the middle of its voxels, its head bone, its top and chest; see
+    // lying-body.mjs. Standing: a 1.8 m body's.)
+    const lie = P.down ? placeLying(lying(fall), P.pos, P.yaw) : null;
     const you = {
+      ...(lie || { chest: 1.3, top: 1.8, centre: [P.pos[0], 0.95, P.pos[2]], head: [P.pos[0], 1.65, P.pos[2]] }),
       pos: P.pos.slice(), posture: P.down ? Clone.CRUMPLED : 0, caps: null, id: PLAYER, yaw: P.yaw, swinging: !!ps, swing: Ward.seen(ps, now), radius: Move.BODY_RADIUS,
-      chest: 1.3, top: 1.8, centre: [P.pos[0], 0.95, P.pos[2]], head: [P.pos[0], 1.65, P.pos[2]],
       look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy" },
     };
     const truth = Bout.view(fc, true, self(now), you, [], rig, rackside ? rack : null);
@@ -282,7 +287,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const blade = { row: held.row, style, grip: held.grip || 1, hand: held.hand === "left" ? "left" : "right", rig };
         // (crouched: it asks its aim plus the drop, from a root the drop lower: Crouch.aimHeight)
         const drop = d.crouch ? CROUCH.drop : 0, height = Crouch.aimHeight(a.height ?? 1.3, drop);
-        fc.swing = { t0: now, kind: a.kind, variant, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false };
+        fc.swing = { t0: now, kind: a.kind, variant, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down };
         st.blows++;
         if (P.down) gst.blowsDown++;
         if (st.firstBlowAt === null) st.firstBlowAt = now;
@@ -305,7 +310,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           const down = (q) => [q[0], q[1] - s.drop, q[2]];
           // the player's right, in the clone's frame (a body at yaw y has its right at (cos y, −sin y))
           const wr = [Math.cos(P.yaw), -Math.sin(P.yaw)], Rl = [wr[0] * Math.cos(y) - wr[1] * Math.sin(y), wr[0] * Math.sin(y) + wr[1] * Math.cos(y)];
-          const hit = bladeToBody(down(path[i].base), down(path[i].tip), [right, -fwd], Rl);
+          // (lying: the blade, put in the world, against the lying body's voxels)
+          const world = (q) => [C.pos[0] + q[0] * Math.cos(y) + q[2] * Math.sin(y), q[1], C.pos[2] - q[0] * Math.sin(y) + q[2] * Math.cos(y)];
+          const hit = P.down ? bladeToLying(lying(fall), P.pos, P.yaw, world(down(path[i].base)), world(down(path[i].tip))) : bladeToBody(down(path[i].base), down(path[i].tip), [right, -fwd], Rl);
           if (hit.d < s.best.d) s.best = hit;
         }
       }
@@ -320,8 +327,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           // load at its most, the guard knocked open SHOVE_OPEN_MS)
           if (g && s.blade.style === "shield") P.openUntil = now + SHOVE_OPEN_MS;
           Gear.blow(kit, g ? "guarded" : "landed");
-          if (g) st.guarded++; else { st.landed++; if (P.down) gst.landedDown++; if (st.firstLandAt === null) st.firstLandAt = now; }
-        } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); }
+          if (s.blade.style === "shield") gst.shoveMet++;
+          if (g) st.guarded++; else { st.landed++; if (s.down) gst.landedDown++; if (st.firstLandAt === null) st.firstLandAt = now; }
+        } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); if (s.blade.style === "shield") gst.shoveMissed++; }
         if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${b.y.toFixed(2)}`);
         mindSwing = fc.swing;
         fc.swing = null;
@@ -365,7 +373,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log,
-    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
+    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
 

@@ -681,13 +681,27 @@ window.Feet = (() => {
   // mind's (a rest is returned before this).
   function downed(f, m, plain, view, knobs, now, rng, strikeAt) {
     const me = view.self, you = view.other;
-    if (me.swinging) f.blow = null;
-    else if (!f.blow || !f.blow.goal) f.blow = window.Blade.downed(view, knobs, rng, strikeAt);
+    // (its blow running: it stays where it struck from, facing it, till the
+    // blow is over, never walking out of its own swing; the next blow is
+    // chosen after)
+    if (me.swinging) {
+      f.downSwung = true;
+      if (f.blow && f.blow.goal) return { ...plain, goal: keep(f.blow.goal), face: f.blow.face, attack: null, crouch: plain.crouch, pace: null, intent: "in", mode: "fight", say: f.blow.say, weak: 0 };
+      return { ...plain, goal: keep([me.pos[0], me.pos[2]]), attack: null, pace: null, intent: "hold", mode: "fight", weak: 0 };
+    }
+    if (f.downSwung) { f.downSwung = false; f.blow = null; }
+    if (!f.blow || !f.blow.goal) f.blow = window.Blade.downed(view, knobs, rng, strikeAt);
     const b = f.blow;
     if (!b) {
-      const at = you.centre || you.pos, dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dd = Math.hypot(dx, dz) || 1;
-      const off = hold(Number.isFinite(you.reach) && you.reach > 0 ? you.reach : me.reach, strikeAt, knobs);
-      return { ...plain, goal: keep([at[0] + (dx / dd) * off, at[2] + (dz / dd) * off]), attack: null, crouch: false, pace: null, intent: "hold", mode: "fight", say: "standing off: nothing reaches you down there", weak: 0 };
+      // (nothing it holds reaches a lying body, crouched or not: no blow the
+      // game has comes that low with this weapon, for the player either. A
+      // lying body swings nothing, so it waits over them at its striking
+      // distance, clear of the head, to strike as they rise, not off at
+      // its holding distance)
+      const at = you.centre || you.pos, dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dd = Math.hypot(dx, dz) || 1, u = [dx / dd, dz / dd];
+      let off = Math.max(strikeAt, me.radius + you.radius);
+      if (Array.isArray(you.head)) off = Math.max(off, window.Mind.headClearOff(at, u, you.head, me.radius + window.Mortal.HEAD_MARGIN + window.Mind.HEAD_SLACK));
+      return { ...plain, goal: keep([at[0] + u[0] * off, at[2] + u[1] * off]), attack: null, crouch: false, pace: null, intent: "hold", mode: "fight", say: "over you: nothing reaches you down there", weak: 0 };
     }
     const dist = Math.hypot(me.pos[0] - b.goal[0], me.pos[2] - b.goal[1]);
     let attack = null;

@@ -78,3 +78,19 @@ test("with_its_own_rack_behind_it_it_changes_weapon_there", () => {
   const rs = runs("sword", "rackswap", 30, [1, 2]);
   for (const r of rs) assert.ok(r.gear.took && r.gear.took.place >= 9, `took from ${JSON.stringify(r.gear.took)}`);
 });
+
+// Clone fix 4: at a lying player (the sim's body now lies as Motion poses a
+// fallen one, tools/lying-body.mjs) it finishes the fight: the first blow
+// soon after the walk over, then blow on blow into the body, not one walked
+// out of; what reaches nothing lying (the dagger, the spear, the gloves:
+// no blow of theirs comes below ~0.44 m even crouched) throws nothing at it.
+test("at_a_downed_player_it_strikes_the_lying_body_again_and_again", () => {
+  for (const [lo, least] of [["sword", 3], ["sword+round", 3], ["mace", 2]]) {
+    for (const r of runs(lo, "downed", 10, [1, 2])) {
+      assert.ok(r.firstBlowS !== null && r.firstBlowS <= 3, `${lo}: first blow at ${r.firstBlowS} s`);
+      assert.ok(r.gear.landedDown >= least, `${lo}: ${r.gear.landedDown} of ${r.gear.blowsDown} blows landed on the lying body`);
+      assert.ok(r.gear.landedDown >= 0.8 * r.gear.blowsDown, `${lo}: ${r.gear.landedDown} of ${r.gear.blowsDown} landed`);
+    }
+  }
+  for (const lo of ["dagger", "spear", "gloves"]) for (const r of runs(lo, "downed", 12, [1, 2])) assert.equal(r.gear.blowsDown, 0, `${lo}: swung at a body it cannot reach`);
+});
