@@ -79,7 +79,7 @@ window.Feet = (() => {
   const RACK_KEEP = 1.5, RACK_SIDE = 0.6;
   const WALL_Z = -12; // the rack's wall (Rack's WALL_Z)
 
-  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null });
+  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null, help: null });
 
   // The dials in play: skill 0..10, boldness 0..1, and the factors they set.
   function dials(knobs) {
@@ -351,6 +351,62 @@ window.Feet = (() => {
     return { ...plain, goal, face: len(sub(M, P)) > 1e-9 ? yawTo(M, P) : me.yaw, attack: null, take: null, crouch: false, pace: null, intent: "helpless", mode: "helpless" };
   }
 
+  // ---- stage 3E, the third slice: fleeing, cowering, pleading ----
+  //
+  // Helpless (slice 2's rule), its `intent` stays "helpless" and its `mode`
+  // says which of three it shows (the HUD's note; "helpless" itself is not
+  // shown any more):
+  //   "flee": standing and able to get away, it keeps to the walls away
+  //     from the player (slice 2's refuge and way round); once the player
+  //     is within its run distance (danger + clone.flee_mm, knobs.fleeRun
+  //     metres) it dashes straight away from them (the T dash: `dash` true,
+  //     at most one each DASH_GAP_MS, only with DASH_WIND wind and the dash's
+  //     length clear of the walls), between dashes at its full walk. It
+  //     turns its back to go only while the player is beyond BACK_PAD past
+  //     its run distance; nearer it backs off facing them.
+  // The memory: f.help { mode, since, closing (m/s, the player's closing
+  // speed, smoothed over CLOSE_TAU_MS), lastD, lastAt, dashAt, back, tired }.
+  const RUN_PAD = 1; // m past the danger distance it runs (clone.flee_mm's default)
+  const DASH_GAP_MS = 1500; // ms between its dashes (a dash is 0.2 s; it walks between)
+  const DASH_WIND = 400; // of its wind (of 1000): two dashes' worth (180 each) and some, so a dash does not leave it gasping
+  const TIRED_HYST = 100; // wind past DASH_WIND before it is fresh again
+  const DASH_M = 2.5; // m a dash carries it (Move: 12.5 m/s for 0.2 s)
+  const BACK_PAD = 1.5; // m past its run distance beyond which it turns its back to go
+  const BACK_HYST = 0.3; // m either side of that before it turns again
+  const CLOSE_TAU_MS = 150; // ms over which the player's closing speed is smoothed
+
+  function helpless(f, plain, view, knobs, now) {
+    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]], D = danger(me, you);
+    const h = f.help || (f.help = { mode: null, since: now, closing: 0, lastD: null, lastAt: null, dashAt: -Infinity, back: false, tired: false });
+    const dist = len(sub(M, P));
+    // the player's closing speed (m/s, toward it +), smoothed
+    if (h.lastAt !== null && now > h.lastAt) {
+      const dt = now - h.lastAt, raw = ((h.lastD - dist) / dt) * 1000;
+      h.closing += (raw - h.closing) * Math.min(1, dt / CLOSE_TAU_MS);
+    }
+    h.lastD = dist;
+    h.lastAt = now;
+    const runPad = knobs.fleeRun != null && Number.isFinite(Number(knobs.fleeRun)) ? Math.max(0, Number(knobs.fleeRun)) : RUN_PAD;
+    const runAt = D + runPad;
+    const wind = Number.isFinite(me.wind) ? me.wind : 1000;
+    h.tired = h.tired ? wind < DASH_WIND + TIRED_HYST : wind < DASH_WIND;
+    const mode = "flee";
+    if (mode !== h.mode) { h.mode = mode; h.since = now; }
+    const out = flee(f, plain, view);
+    // its facing: its back turned only while the player is well off
+    h.back = h.back ? dist > runAt + BACK_PAD - BACK_HYST : dist > runAt + BACK_PAD + BACK_HYST;
+    const face = h.back && len(sub(out.goal, M)) > GOAL_FACE ? yawTo(M, out.goal) : out.face;
+    // the dash: the player within its run distance, its wind enough, the
+    // last one DASH_GAP_MS ago, and its length straight away clear
+    let dash = false;
+    if (dist < runAt && !h.tired && now - h.dashAt >= DASH_GAP_MS && dist > 1e-9) {
+      const u = [(M[0] - P[0]) / dist, (M[1] - P[1]) / dist];
+      if (inside([M[0] + u[0] * DASH_M, M[1] + u[1] * DASH_M])) { dash = true; h.dashAt = now; }
+    }
+    return { ...out, face, dash, mode };
+  }
+  const GOAL_FACE = 0.3; // m: a goal nearer than this gives no way to face
+
   function decide(f, m, view, knobs, now, rng) {
     const plain = window.Mind.decide(m, view, knobs, now, rng);
     if (!told(knobs)) return plain;
@@ -381,8 +437,9 @@ window.Feet = (() => {
     if (!grasps || (!me.armed && kit.length === 0 && body.hurt >= HELPLESS_HURT)) {
       f.phase = "hold";
       f.until = null;
-      return flee(f, plain, view);
+      return helpless(f, plain, view, knobs, now);
     }
+    f.help = null;
     let waiting = false;
     if (kit.length) {
       const r = rearm(f, m, plain, view, kit, now, strikeAt);
@@ -450,5 +507,5 @@ window.Feet = (() => {
     return { ...plain, goal, face, attack, pace, intent: waiting ? "rearm" : c > 0 && f.phase !== "in" ? "evade" : f.phase, mode };
   }
 
-  return { create, decide, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

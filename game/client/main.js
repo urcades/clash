@@ -1170,6 +1170,7 @@
         else if (key === "clone.skill") mindKnobs.skill = value / 1000;
         else if (key === "clone.bold_pm") mindKnobs.bold = value / 1000;
         else if (key === "clone.fear_pm") mindKnobs.fear = value / 1000;
+        else if (key === "clone.flee_mm") mindKnobs.fleeRun = Math.max(0, value / 1000);
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -3001,13 +3002,15 @@
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
+    // (stage 3E-3: a helpless clone fleeing asks for the same dash, its
+    // feet's `dash`, through the same refusals and paid the same way)
     // T (one press): the clone's test dash, asked as a backward dash (the
     // boost a double tap of S would ask) through the player's own refusals
     // (crouched, guarding, opened, off its feet or locked, gasping: none;
     // tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
     const cloneDashAsk = Wind.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
-      { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
+      { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
       fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
     cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: cloneDashAsk.boostScale, down: !!cloneDashAsk.down };
