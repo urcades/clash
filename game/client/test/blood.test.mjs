@@ -566,3 +566,27 @@ test("blood with 20 resting corpses costs little more than with none (timing)", 
   const none = bloodFrameMs(0), twenty = bloodFrameMs(20);
   assert.ok(twenty < 1 + 8 * none, `20 corpses: ${twenty.toFixed(3)} ms a frame, none: ${none.toFixed(3)} ms`);
 });
+
+test("a wound moved to a corpse keeps its age: no fresh bleeding, no burst", () => {
+  const w = wound({ size: 20, atMs: 0 }), state = Blood.create();
+  Blood.wounds(state, new Map(), 0);
+  Blood.wounds(state, new Map([["2:1", w]]), 1000);
+  // the spawn, 4 s on: the wound is the corpse's now (same seq, cell, time)
+  const moved = new Map([["1500:1", { ...w, body: 1500 }]]);
+  Blood.wounds(state, moved, 5000);
+  assert.equal(Blood.ageOf(state, "1500:1", 5000), 4000);
+  // the same when the page dropped the dead clone's wounds first (its death frame came first)
+  const other = Blood.create();
+  Blood.wounds(other, new Map(), 0);
+  Blood.wounds(other, new Map([["2:1", w]]), 1000);
+  Blood.dropBody(other, 2);
+  Blood.wounds(other, moved, 5000);
+  assert.equal(Blood.ageOf(other, "1500:1", 5000), 4000);
+  // a corpse at 4 s, on a piece: past piece_dry_ms, it bleeds nothing
+  let drops = 0;
+  Blood.emit(other, 1 / 60, 5000, () => { drops++; return { p: [0, 1, 0], d: [0, 1, 0], v: [0, 0, 0] }; }, K);
+  assert.equal(Blood.drops(other).count, 0);
+  // a wound truly new still starts fresh
+  Blood.wounds(other, new Map([...moved, ["1500:2", { ...w, body: 1500, seq: 2 }]]), 6000);
+  assert.equal(Blood.ageOf(other, "1500:2", 6000), 0);
+});

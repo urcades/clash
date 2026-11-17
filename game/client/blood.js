@@ -73,6 +73,7 @@ window.Blood = (() => {
     return {
       random: generator(opts.seed ?? 1),
       wounds: new Map(), // key → { w (the decoded wound), seenMs (−Infinity: old), acc (drops owed) }
+      gone: new Map(), // lineage → seenMs of wounds gone since the last frame (`wounds`)
       connected: false,
       count: 0, capacity: 0, next: 0, // next: the slot replaced next at the cap
       pos: new Float32Array(0), vel: new Float32Array(0), age: new Float32Array(0),
@@ -109,13 +110,26 @@ window.Blood = (() => {
   // Takes the server's wounds (Net's map: key → wound), seen at `nowMs`
   // (the browser's clock). Wounds gone from the map bleed no more; drops
   // already in the air, and landings not yet painted, are kept.
+  //
+  // A wound that only moved to another body (stage 3E: the dead clone's,
+  // copied to its corpse with the same seq, part, cell and time) keeps the
+  // age it had: it does not bleed afresh or burst again. Wounds gone here
+  // or by `dropBody` are remembered for the next frame to find them.
+  const lineage = (w) => `${w.seq}|${w.part}|${w.cell}|${w.atMs}`;
   function wounds(state, map, nowMs) {
     const first = !state.connected;
     state.connected = true;
-    for (const key of state.wounds.keys()) if (!map.has(key)) state.wounds.delete(key);
+    const gone = state.gone;
+    state.gone = new Map();
+    for (const [key, rec] of state.wounds) {
+      if (map.has(key)) continue;
+      gone.set(lineage(rec.w), rec.seenMs);
+      state.wounds.delete(key);
+    }
     for (const [key, w] of map) {
       const had = state.wounds.get(key);
-      if (!had) state.wounds.set(key, { w, seenMs: first ? -Infinity : nowMs, acc: 0 });
+      const seen = gone.get(lineage(w));
+      if (!had) state.wounds.set(key, { w, seenMs: first ? -Infinity : seen !== undefined ? seen : nowMs, acc: 0 });
       else {
         if (w.atMs !== had.w.atMs && w.size > had.w.size) had.seenMs = nowMs; // merged with a new cut
         had.w = w;
@@ -132,6 +146,7 @@ window.Blood = (() => {
   // reset, at once).
   function clear(state) {
     state.wounds.clear();
+    state.gone.clear();
     state.count = 0;
     state.next = 0;
     state.landings.length = 0;
@@ -140,7 +155,11 @@ window.Blood = (() => {
   // Body `body`'s wounds, the drops in the air that came from it and its
   // landings not yet painted, gone (it was made anew).
   function dropBody(state, body) {
-    for (const [key, rec] of state.wounds) if (rec.w.body === body) state.wounds.delete(key);
+    for (const [key, rec] of state.wounds) {
+      if (rec.w.body !== body) continue;
+      state.gone.set(lineage(rec.w), rec.seenMs); // (its corpse may carry it on)
+      state.wounds.delete(key);
+    }
     for (let i = state.count - 1; i >= 0; i--) if (state.from[i] === body) remove(state, i);
     if (state.next >= state.count) state.next = 0;
     state.landings = state.landings.filter((l) => l.body !== body);
