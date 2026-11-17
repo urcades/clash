@@ -68,15 +68,26 @@ function holdsOf(mine) {
 // The player's scripts: each frame, where it stands and faces, its swing, its guard.
 const TURN_RATE = 3; // rad/s a scripted player turns
 function turnTo(P, want, dt) { P.yaw = wrap(P.yaw + Math.max(-TURN_RATE * dt, Math.min(TURN_RATE * dt, wrap(want - P.yaw)))); }
+// away from the clone at `speed`, back turned, sliding along the walls
+function away(P, C, dt, speed) {
+  turnTo(P, yawFacing(P.pos, C.pos) + Math.PI, dt);
+  const f = [-Math.sin(P.yaw), -Math.cos(P.yaw)], lim = 10;
+  P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + f[0] * speed * dt));
+  P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + f[1] * speed * dt));
+}
 export const SCENARIOS = {
   still: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
   away: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos) + Math.PI, dt),
-  walkaway: (P, C, t, dt) => {
-    turnTo(P, yawFacing(P.pos, C.pos) + Math.PI, dt);
-    const f = [-Math.sin(P.yaw), -Math.cos(P.yaw)], lim = 10;
-    P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + f[0] * 1.0 * dt));
-    P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + f[1] * 1.0 * dt));
+  walkaway: (P, C, t, dt) => away(P, C, dt, 1.0),
+  // (strafing at the player's walk, Move's sv_maxspeed × WALK, facing the clone, turning back every 3 s)
+  across: (P, C, t, dt) => {
+    turnTo(P, yawFacing(P.pos, C.pos), dt);
+    const k = Math.floor(t / 3000) % 2 ? -1 : 1, R = [Math.cos(P.yaw), -Math.sin(P.yaw)], v = Move.C.sv_maxspeed * Move.C.WALK, lim = 10;
+    P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + k * R[0] * v * dt));
+    P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + k * R[1] * v * dt));
   },
+  // (running, sv_maxspeed, back turned)
+  runaway: (P, C, t, dt) => away(P, C, dt, Move.C.sv_maxspeed),
   guard: (P, C, t, dt) => { turnTo(P, yawFacing(P.pos, C.pos), dt); P.guard = 0; },
   swing: (P, C, t, dt) => {
     turnTo(P, yawFacing(P.pos, C.pos), dt);
@@ -258,7 +269,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const ran = runs && moved.speed > K.walk + 0.05;
     if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing, guarding: guard.up }, now, Wind.DEFAULTS);
     st.frames++;
-    if (trace && fr % 30 === 0) st.log.push(`${(now / 1000).toFixed(2)} d=${trueDist.toFixed(2)} wind=${Math.round(wind.wind)} mode=${d.mode} intent=${d.intent} guard=${guard.up ? 1 : 0} ${sayAll}`);
+    if (trace && trace.from !== undefined && now >= trace.from && now <= trace.to && fr % 3 === 0) st.log.push(`  ${(now / 1000).toFixed(2)} C=${C.pos[0].toFixed(2)},${C.pos[2].toFixed(2)} P=${P.pos[0].toFixed(2)},${P.pos[2].toFixed(2)} seenP=${seen.other.pos[0].toFixed(2)},${seen.other.pos[2].toFixed(2)} goal=${d.goal ? d.goal.map((x) => x.toFixed(2)).join(",") : "-"} pace=${d.pace} run=${!!d.run} intent=${d.intent} att=${!!fed.attack} next=${(mind.nextAt / 1000).toFixed(2)}`);
+    if (trace && fr % 30 === 0) st.log.push(`${(now / 1000).toFixed(2)} d=${trueDist.toFixed(2)} seen=${Math.hypot(C.pos[0] - seen.other.pos[0], C.pos[2] - seen.other.pos[2]).toFixed(2)}${feet.blow ? ` stand=${feet.blow.stand.toFixed(2)} faceErr=${wrap(feet.blow.face - C.yaw).toFixed(2)}` : ""} wind=${Math.round(wind.wind)} mode=${d.mode} intent=${d.intent} guard=${guard.up ? 1 : 0} ${sayAll}`);
   }
   const min = seconds / 60;
   const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);

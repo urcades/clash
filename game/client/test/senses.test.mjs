@@ -68,7 +68,7 @@ test("it_sees_only_inside_its_field_from_its_facing", () => {
 test("it_acts_on_the_player_as_they_were_a_reaction_time_ago", () => {
   for (const [skill, react] of [[0, 450], [5, 250], [10, 180]]) {
     assert.equal(Senses.figures({ skill }).reactMs, react);
-    const s = Senses.create(), knobs = { ...SENSING, skill };
+    const s = Senses.create(), knobs = { ...SENSING, skill, lead: 0 }; // (lead 0: the lateness itself, not its leading: clone fix 2)
     for (let i = 0; i <= 150; i++) {
       const now = i * 1000 / 60, x = -1 + now / 1000; // (walking along x at 1 m/s, 3 m ahead)
       const p = Senses.perceive(s, view({ yaw: 0 }, { pos: [x, 0, -3] }), TWO, knobs, now, half);
@@ -80,6 +80,25 @@ test("it_acts_on_the_player_as_they_were_a_reaction_time_ago", () => {
   // the trim, never under the floor
   assert.equal(Senses.figures({ skill: 10, react: 0.1 }).reactMs, 180);
   assert.equal(Senses.figures({ skill: 5, react: 2 }).reactMs, 500);
+});
+
+// clone fix 2: seeing them move it leads them, by its skill, from its own late copies
+test("it_leads_a_moving_player_by_its_skill_and_never_a_still_one", () => {
+  const ahead = (skill, speed) => {
+    const s = Senses.create();
+    let p, x;
+    for (let i = 0; i <= 120; i++) {
+      const now = i * 1000 / 60;
+      x = -1 + speed * now / 1000;
+      p = Senses.perceive(s, view({ yaw: 0 }, { pos: [x, 0, -3] }), TWO, { ...SENSING, skill }, now, half);
+    }
+    return p.other.pos[0] - x; // (m past where they truly are)
+  };
+  assert.equal(ahead(5, 0), 0);
+  const lo = ahead(0, 1), mid = ahead(5, 1), hi = ahead(10, 1);
+  assert.ok(lo < 0 && mid > lo && hi > mid, `skill 0 ${lo}, 5 ${mid}, 10 ${hi}`);
+  // skill 10: about where they will be its STRIKE time on (its own lateness made up)
+  assert.ok(hi > 0.1 && hi < 0.3, `skill 10 ${hi}`);
 });
 
 test("what_is_newer_than_its_reaction_time_cannot_change_what_it_decides", () => {
@@ -189,7 +208,7 @@ test("one_eyed_it_notices_late_on_its_blind_side_and_misjudges_distance_twice_as
     let p;
     for (let i = 0; i <= 90; i++) {
       const now = i * 1000 / 60;
-      p = Senses.perceive(s, view({ yaw: 0 }, { pos: [at(b, 3)[0] + now / 1000, 0, -2.4] }), LEFT_LOST, SENSING, now, half);
+      p = Senses.perceive(s, view({ yaw: 0 }, { pos: [at(b, 3)[0] + now / 1000, 0, -2.4] }), LEFT_LOST, { ...SENSING, lead: 0 }, now, half);
     }
     return (at(b, 3)[0] + 1.5 - p.other.pos[0]) * 1000;
   };

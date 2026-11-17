@@ -34,3 +34,12 @@ test("a_turned_back_is_struck_soon_and_the_blows_land", () => {
     assert.ok(land(rs) >= 0.8, `${lo}: lands ${land(rs)}`);
   }
 });
+
+test("a_player_walking_away_is_led_chased_and_struck_in_the_back", () => {
+  // (clone fix 2: it judges their velocity from its late sight and stands where they will be)
+  for (const lo of ["sword", "mace"]) {
+    const rs = runs(lo, "walkaway");
+    assert.ok(land(rs) >= 0.65, `${lo}: lands ${land(rs)}`);
+    for (const r of rs) assert.ok(r.blowsPerMin >= 8, `${lo}: ${r.blowsPerMin} blows a minute`);
+  }
+});

@@ -595,6 +595,9 @@ window.Feet = (() => {
       f.until = null;
     }
     if (f.phase === "hold" && f.until === null) f.until = now + d.dwell * k.dwell * (DWELL_MS[0] + (DWELL_MS[1] - DWELL_MS[0]) * rng());
+    // (a back turned to it, seen moving off or not: no dwell, it goes in at
+    // once, its pause still kept: clone fix 2)
+    if (f.phase === "hold" && blade && open && f.until !== null && f.until > now) f.until = now;
     if (f.phase === "hold" && now >= f.until && now >= m.nextAt && !me.swinging && !waiting && (!k.openOnly || open)) {
       f.phase = "in";
       f.inAt = now;

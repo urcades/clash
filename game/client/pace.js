@@ -71,6 +71,10 @@ window.Pace = (() => {
   const DUCK_PAD = 0.04; // m more than HIT the crouched head and neck must be clear by
   const RUN_FAR = 1.5; // m: a way this long is run
   const RUN_SPARE = 100; // wind over its floor it needs to run
+  // the chase (clone fix 2): a player it sees moving at CHASE_SPEED of its
+  // walk, or more than CHASE_AWAY of their speed straight away from it, is
+  // run after while its goal is over CHASE_NEAR m off
+  const CHASE_SPEED = 0.9, CHASE_AWAY = 0.5, CHASE_NEAR = 0.3;
   const RACK_NEAR = 2.5, RACK_SIDE = 0.6; // m off the rack's wall, and past its ends, a player is "at the rack"
   const WALL_Z = -12;
   const SLIDE_DT = 1 / 60;
@@ -261,6 +265,16 @@ window.Pace = (() => {
         word = "running";
         say = say || (S.turned ? "you turned away: running in" : "you are at the rack: running in");
       }
+    }
+    // (stepping in on a player it sees moving faster than it walks, or away
+    // from it: it runs to its stand rather than trail them: clone fix 2)
+    const vel = Array.isArray(you.vel) ? you.vel : null, yourSpeed = vel ? Math.hypot(vel[0], vel[1]) : 0;
+    const along = vel && yourSpeed > 1e-6 ? (vel[0] * u[0] + vel[1] * u[1]) / yourSpeed : 0; // (−1: straight away from it)
+    const chasing = sees && vel && (yourSpeed >= num(k.walk, 1.6) * CHASE_SPEED || along <= -CHASE_AWAY) && d.intent === "in";
+    if (chasing && !out.run && !dash && !crouch && !p.breathing && !c.gasping && !rearm && !you.down && judged >= floor && out.goal && Math.hypot(out.goal[0] - me.pos[0], out.goal[1] - me.pos[2]) > CHASE_NEAR) {
+      out = { ...out, run: true, pace: null };
+      word = word || "running";
+      say = say || "you are getting away: running after you";
     }
     if (pressing && dist - strikeAt > RUN_FAR && !out.run && !c.gasping && judged >= lightCost + RUN_SPARE) out = { ...out, run: true };
 
