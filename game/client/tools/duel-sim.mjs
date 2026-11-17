@@ -9,7 +9,9 @@
 //
 // What is real: every layer of the clone's mind (mind, feet, senses, blade,
 // ward, pace) with main.js's default knobs; its walk, turn, dash and run
-// (Clone.step, Move's dash); its swings' rows and timings (Weapons.swingFor
+// (Clone.step, Move's dash; out of its own swing it turns at the player's
+// body's limit, Overhead's over_turn, as main.js tells it; the bodies held
+// apart by their radii); its swings' rows and timings (Weapons.swingFor
 // on the test arms, Wind.tired); its wind (Wind.spend / Wind.step, the
 // costs, the rest and the regain, a guard's share); its guard's rise
 // (Guard.raiseMs, Wind.raise) and the gate main.js puts on its attacks (no
@@ -28,8 +30,8 @@ import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS } from "./record-clash-lines.mjs";
 import { load } from "../test/load.mjs";
 
-load(["rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js"]);
-const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch } = globalThis;
+load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js"]);
+const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead } = globalThis;
 
 export const KNOBS = Object.freeze({
   light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6,
@@ -67,6 +69,7 @@ function holdsOf(mine) {
 
 // The player's scripts: each frame, where it stands and faces, its swing, its guard.
 const TURN_RATE = 3; // rad/s a scripted player turns
+const ORBIT_IN = 1; // m/s: the most a circling player steps in or out to keep its 2 m
 function turnTo(P, want, dt) { P.yaw = wrap(P.yaw + Math.max(-TURN_RATE * dt, Math.min(TURN_RATE * dt, wrap(want - P.yaw)))); }
 // away from the clone at `speed`, back turned, sliding along the walls
 function away(P, C, dt, speed) {
@@ -75,16 +78,30 @@ function away(P, C, dt, speed) {
   P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + f[0] * speed * dt));
   P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + f[1] * speed * dt));
 }
+// sideways at `v`, facing the clone, turning back every 3 s
+function strafe(P, C, t, dt, v) {
+  turnTo(P, yawFacing(P.pos, C.pos), dt);
+  const k = Math.floor(t / 3000) % 2 ? -1 : 1, R = [Math.cos(P.yaw), -Math.sin(P.yaw)], lim = 10;
+  P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + k * R[0] * v * dt));
+  P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + k * R[1] * v * dt));
+}
 export const SCENARIOS = {
   still: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
   away: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos) + Math.PI, dt),
   walkaway: (P, C, t, dt) => away(P, C, dt, 1.0),
   // (strafing at the player's walk, Move's sv_maxspeed × WALK, facing the clone, turning back every 3 s)
-  across: (P, C, t, dt) => {
+  across: (P, C, t, dt) => strafe(P, C, t, dt, Move.C.sv_maxspeed * Move.C.WALK),
+  // (the same at half the walk)
+  acrossSlow: (P, C, t, dt) => strafe(P, C, t, dt, Move.C.sv_maxspeed * Move.C.WALK / 2),
+  // (orbiting the clone at its walk, facing it, steering back toward 2 m
+  // from it at most ORBIT_IN m/s: a body walking round it, not glued to it)
+  circling: (P, C, t, dt) => {
+    const dx = P.pos[0] - C.pos[0], dz = P.pos[2] - C.pos[2], d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
+    const v = Move.C.sv_maxspeed * Move.C.WALK, radial = Math.max(-ORBIT_IN, Math.min(ORBIT_IN, (2 - d) / Math.max(dt, 1e-3)));
+    const tang = Math.sqrt(Math.max(0, v * v - radial * radial)), lim = 10;
+    P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + (ux * radial - uz * tang) * dt));
+    P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + (uz * radial + ux * tang) * dt));
     turnTo(P, yawFacing(P.pos, C.pos), dt);
-    const k = Math.floor(t / 3000) % 2 ? -1 : 1, R = [Math.cos(P.yaw), -Math.sin(P.yaw)], v = Move.C.sv_maxspeed * Move.C.WALK, lim = 10;
-    P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + k * R[0] * v * dt));
-    P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + k * R[1] * v * dt));
   },
   // (running, sv_maxspeed, back turned)
   runaway: (P, C, t, dt) => away(P, C, dt, Move.C.sv_maxspeed),
@@ -221,7 +238,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         if (st.firstBlowAt === null) st.firstBlowAt = now;
         if (lastBlowAt !== null) st.gaps.push(now - lastBlowAt);
         lastBlowAt = now;
-        if (trace) st.log.push(`${(now / 1000).toFixed(2)} blow ${a.kind} ${variant} ${a.target || ""} d=${trueDist.toFixed(2)} reach=${reach.toFixed(2)} ${sayAll}`);
+        if (trace) st.log.push(`${(now / 1000).toFixed(2)} blow ${a.kind} ${variant} ${a.target || ""} bearErr=${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d=${trueDist.toFixed(2)} reach=${reach.toFixed(2)} ${sayAll}`);
       }
     }
     // the swing runs: the blade over its active stage against the true body
@@ -251,7 +268,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           const g = Blade.guarded({ guard: sGuard, shield: null }, f, b.side);
           if (g) st.guarded++; else { st.landed++; if (st.firstLandAt === null) st.firstLandAt = now; }
         } else { st.missed++; st.misses.push(b.d); }
-        if (trace) st.log.push(`${(now / 1000).toFixed(2)}   -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${b.y.toFixed(2)}`);
+        if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${b.y.toFixed(2)}`);
         mindSwing = fc.swing;
         fc.swing = null;
       }
@@ -263,8 +280,19 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", null, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
     const runs = !!d.run && !Wind.gasping(wind, now) && RUN > K.walk;
     const walk = runs ? K.walk + (RUN - K.walk) * strength : Number.isFinite(d.pace) ? Math.min(K.walk, d.pace) : K.walk;
-    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk }, undefined,
+    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
       dashAsk ? { dash: true, boostScale: Number.isFinite(d.dashScale) ? d.dashScale : 1, down: false, toward: !!d.dashIn } : undefined);
+    // (the bodies do not pass through each other: the clone is held off the
+    // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
+    {
+      const ox = C.pos[0] - P.pos[0], oz = C.pos[2] - P.pos[2], od = Math.hypot(ox, oz), least = 2 * Move.BODY_RADIUS;
+      if (od < least) {
+        const ux = od > 1e-6 ? ox / od : Math.sin(C.yaw), uz = od > 1e-6 ? oz / od : Math.cos(C.yaw);
+        C.pos[0] = P.pos[0] + ux * least;
+        C.pos[2] = P.pos[2] + uz * least;
+        if (C.dash) C.dash = null;
+      }
+    }
     if (!C.dash) Wind.dashEnded(wind, now, Wind.DEFAULTS);
     const ran = runs && moved.speed > K.walk + 0.05;
     if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing, guarding: guard.up }, now, Wind.DEFAULTS);

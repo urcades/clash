@@ -65,7 +65,8 @@ window.Senses = (() => {
   // from its own late copies (VEL_MS apart, so a turn is known only a
   // reaction late), off by up to VEL_ERR of it (skill 0, 5, 10), and
   // takes them to be where that velocity carries them by the time its blow
-  // would land: the age of its copy plus STRIKE_MS, × LEAD (skill 0, 5,
+  // would land (in range and in bearing from itself: clone fix 3): the age
+  // of its copy plus STRIKE_MS, × LEAD (skill 0, 5,
   // 10) × knobs.lead (not told: 1; 0: it never leads). Slower than
   // LEAD_FROM m/s, nothing (a player standing still is where it sees them).
   const LEAD = [0.1, 0.8, 1], VEL_ERR = [0.5, 0.2, 0.05], STRIKE_MS = 200, LEAD_FROM = 0.3;
@@ -223,7 +224,18 @@ window.Senses = (() => {
     if (kind === "sees" && f.lead > 0 && speed >= LEAD_FROM) {
       const t = f.lead * (1 + (s.velErr || 0)) * (now - seen.t + STRIKE_MS) / 1000;
       const lim = window.Clone ? window.Clone.LIMIT : Infinity, p = other.pos;
-      const gx = Math.max(-lim, Math.min(lim, p[0] + s.vel[0] * t)), gz = Math.max(-lim, Math.min(lim, p[2] + s.vel[1] * t));
+      // (in range and in bearing from itself, not along a straight line: a
+      // player going round it stays round it, clone fix 3)
+      const rx = p[0] - me.pos[0], rz = p[2] - me.pos[2], r = Math.hypot(rx, rz);
+      let gx = p[0] + s.vel[0] * t, gz = p[2] + s.vel[1] * t;
+      if (r > 1e-6) {
+        const ux = rx / r, uz = rz / r, vr = s.vel[0] * ux + s.vel[1] * uz, vt = -s.vel[0] * uz + s.vel[1] * ux;
+        const r2 = Math.max((me.radius || 0) + (other.radius || 0), r + vr * t), a = Math.atan2(uz, ux) + (vt / r) * t;
+        gx = me.pos[0] + r2 * Math.cos(a);
+        gz = me.pos[2] + r2 * Math.sin(a);
+      }
+      gx = Math.max(-lim, Math.min(lim, gx));
+      gz = Math.max(-lim, Math.min(lim, gz));
       const sw = other.swinging, swing = other.swing;
       other = moved(other, gx - p[0], gz - p[2]);
       other.swinging = sw;

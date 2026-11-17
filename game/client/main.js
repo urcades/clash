@@ -3443,8 +3443,11 @@
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
         Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
+        // (fighting, it turns no faster nor slower than the player's body,
+        // Overhead's over_turn; within its own swing at its old rate, so a
+        // slash is not swept wider by a spin: clone fix 3)
         // (T's dash order, either mode: R4, R5)
-        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk } : cloneKnobs, undefined, cloneDashOrder);
+        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, cloneDashOrder);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > mindKnobs.walk + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (a gasp one leaves due

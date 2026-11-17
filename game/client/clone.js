@@ -322,7 +322,9 @@ window.Clone = (() => {
   function approach(s, dt, posture, knobs, limit) {
     const yaw0 = s.yaw;
     if (Number.isFinite(knobs.face)) {
-      const most = TURNS[posture] * dt;
+      // (standing, `turn` rad/s when told: the fighting clone's, the body the
+      // player drives's turn limit, Overhead's over_turn: clone fix 3)
+      const most = (posture === STANDING && Number.isFinite(knobs.turn) ? knobs.turn : TURNS[posture]) * dt;
       s.yaw = wrap(s.yaw + clamp(wrap(knobs.face - s.yaw), -most, most));
     }
     s.backing = false;
@@ -400,7 +402,7 @@ window.Clone = (() => {
   // goal; to the player evading), moved along the dash for what is left of
   // BOOST_MS in this frame, held off the walls.
   function dashing(s, dt, player, posture, knobs, limit) {
-    const yaw0 = s.yaw, most = TURNS[posture] * dt;
+    const yaw0 = s.yaw, most = ("goal" in knobs && posture === STANDING && Number.isFinite(knobs.turn) ? knobs.turn : TURNS[posture]) * dt;
     let want = null;
     if ("goal" in knobs) want = Number.isFinite(knobs.face) ? knobs.face : null;
     else if (knobs.evade && player && Math.hypot(s.pos[0] - player[0], s.pos[2] - player[2]) > 1e-6) want = Math.atan2(s.pos[0] - player[0], s.pos[2] - player[2]);

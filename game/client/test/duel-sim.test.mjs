@@ -43,3 +43,12 @@ test("a_player_walking_away_is_led_chased_and_struck_in_the_back", () => {
     for (const r of rs) assert.ok(r.blowsPerMin >= 8, `${lo}: ${r.blowsPerMin} blows a minute`);
   }
 });
+
+test("a_player_strafing_across_it_or_circling_it_is_tracked_and_struck", () => {
+  // (clone fix 3: the angle led, the blow's facing kept off the line to them, the player's turn rate)
+  for (const [lo, sc] of [["sword", "across"], ["mace", "across"], ["sword", "circling"]]) {
+    const rs = runs(lo, sc, 30, [1, 2, 3]);
+    assert.ok(land(rs) >= 0.45, `${lo} ${sc}: lands ${land(rs)}`);
+    for (const r of rs) assert.ok(r.blowsPerMin >= 8, `${lo} ${sc}: ${r.blowsPerMin} blows a minute`);
+  }
+});
