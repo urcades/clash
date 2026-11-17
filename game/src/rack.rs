@@ -707,6 +707,9 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
                 ready - now_ms
             ));
         }
+        // (stage 3D-4: nor while a stow or draw is being made, so `Q` with
+        // both hands full is a stow, then this, each its own transaction)
+        still_moving(&r, body, now_ms)?;
         let grasps = |cap: u8| held & (1 << cap) != 0;
         let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
         if grip == 2 && !(left && right) {
@@ -2632,6 +2635,40 @@ mod tests {
             hurt_brain(&db, pm);
             sheathe_refused(&db, true, PLAYER, RIGHT, T0, why);
         }
+    }
+
+    /// Stage 3D-4, `Q` with both hands full: the browser stows the other
+    /// hand's item, then asks for the two-handed grip once the move is
+    /// made (refused while it is); `Q` again is the one-handed grip, then
+    /// the draw into the freed hand. Each is its own transaction, and the
+    /// body is whole after each (stowed, one-handed, if the grip never
+    /// comes).
+    #[test]
+    fn q_with_both_hands_full_is_a_stow_then_a_grip() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        let left = db.read(|r| r.holds.get(&(PLAYER, LEFT))).unwrap().unwrap();
+        grip_refused(&db, 2, T0, "the other hand is not free");
+        stow(&db, PLAYER, LEFT, T0).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(at(&db, left), Some(Place::Stowed { body: PLAYER }));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 1)]);
+        grip_refused(&db, 2, T0 + 499, "body 1 is still stowing or drawing for 1 ms");
+        grip(&db, PLAYER, 2, T0 + 500).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 1), ((PLAYER, RIGHT), 1)]
+        );
+        // and back: one hand, then the draw into the hand let go
+        grip(&db, PLAYER, 1, T0 + 600).unwrap();
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 1)]);
+        draw(&db, PLAYER, LEFT, T0 + 600).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), left), ((PLAYER, RIGHT), 1)]
+        );
     }
 
     /// Stage 3D-4: an accepted stow or draw makes that hand busy for

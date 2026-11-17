@@ -486,6 +486,9 @@
   // (Attack.stowMove, or null): that hand neither swings nor guards
   // meanwhile, and its arm goes to the resting place and back
   let stowMs = 0, playerMove = null;
+  // Q with both hands full (3D-4): the item a Q stowed and the step still
+  // to come (Sheathe); lost with the page, so after a reload Q only grips
+  const playerQ = Sheathe.create();
   const playerGuard = Guard.create(PLAYER), cloneGuard = Guard.create(CLONE), guards = [playerGuard, cloneGuard];
   // the swaps this socket sent and not yet answered, the player's and the
   // clone's, oldest first (Rack.swaps: a `swap:` error is the oldest's, a
@@ -1179,6 +1182,7 @@
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(stow|draw):/.test(msg.message)) playerMove = null; // (refused: no move)
+      Sheathe.refused(playerQ, msg.message, performance.now()); // (Q's next step dropped, or asked again)
       if (/^(swap|put|grip|stow|draw):/.test(msg.message)) return;
       // (a refused guard line: that body's record down a moment; the console only)
       if (/^guard:/.test(msg.message)) {
@@ -2570,6 +2574,7 @@
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords and the clone's shield back (the rack's frame follows)
     stowed = new Map(); // (nothing stowed at spawn)
     playerMove = null;
+    Sheathe.forget(playerQ); // (Q's memory and next step)
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
@@ -2762,20 +2767,43 @@
     const sheatheAsked = Input.takeSheathe(input);
     // (3D-4: not while a move runs, which the server would refuse; the move
     // begins as the line goes: Attack.stowMove)
+    // A stow or draw line by `hand` ("left" | "right") sent: its move
+    // begins (Attack.stowMove)
+    const sheatheSent = (line, hand) => {
+      noiseAt("swap", player.p);
+      const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
+      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
+      const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
+      playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
+    };
+    // A Q step (Sheathe.press / step) sent: a stow or draw's move, or a
+    // grip asked for
+    const qSent = (q) => {
+      if (!(net && net.send(q.line))) return Panel.error(panel, "not connected: nothing was put away or drawn");
+      if (q.move) sheatheSent(q.line, q.move.hand);
+      if (q.grip) gripPending = { grip: q.grip.grip, item: q.grip.item, since: now };
+    };
     if (sheatheAsked && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now)) {
       const line = Rack.sheatheLine(holds, stowed, sheatheAsked);
       if (line && net && net.send(line)) {
-        noiseAt("swap", player.p);
-        const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${sheatheAsked === "left" ? 0 : 1}`;
-        const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
-        const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
-        playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand: sheatheAsked, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
+        Sheathe.forget(playerQ); // (put away or drawn by hand: a plain Q only grips)
+        sheatheSent(line, sheatheAsked);
       }
     }
     if (Input.takeLoadout(input) && !fp.locked) cloneLoadout(now); // (a testing aid: N, the clone's next loadout)
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
     // it), or why not on the HUD (Hands.gripPress)
-    if (Input.takeGrip(input)) {
+    // (3D-4: with both hands full, Q stows the other hand's item and takes
+    // the weapon in two hands; Q again lets go and draws it: Sheathe)
+    const qState = { arms, holds, stowed, grasp: graspNow(), moving: Attack.stowRunning(playerMove, now), now };
+    const gripAsked = Input.takeGrip(input);
+    const qTwo = gripAsked && !fp.locked && !fp.swing ? Sheathe.press(playerQ, qState) : null;
+    if (qTwo && qTwo.line) qSent(qTwo);
+    else if (!fp.locked && !fp.swing) {
+      const next = Sheathe.step(playerQ, qState);
+      if (next) qSent(next);
+    }
+    if (gripAsked && !qTwo) {
       const q = Hands.gripPress(Weapons.nextGrip(arms, gripHeld()), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
       if (q && q.notice) gripNote = { text: q.notice, since: now };
       else if (q && q.send) {
