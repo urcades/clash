@@ -34,6 +34,17 @@
 // clone holds nearer (the margin), steps in sooner (the dwell); a bolder
 // one lets the player further in before it gives ground, a skilled one
 // less far (the band).
+//
+// Stage 3E, the second slice (see the block above `hurt` below): disarmed
+// with a hand that grasps, it goes round the player for a weapon it can
+// take (the floor's or the rack's) and takes it (`take`, `takeHand`,
+// `takeFrom` "floor"|"rack", `takeItem`); badly hurt (Feet.hurt, ×
+// clone.fear_pm as knobs.fear) it holds farther, gives ground sooner, steps
+// in less and only when the player is open, keeps its hurt side away and
+// avoids corners; helpless (no hand grasps, or disarmed with nothing to
+// take and HELPLESS_HURT hurt) it keeps as far from the player as it can
+// and never strikes. `intent` adds "rearm", "evade", "helpless"; `mode`
+// is "fight", "evade", "rearm" or "helpless" (the HUD's note).
 window.Feet = (() => {
   // of its reach: where its blow lands deep, not at the tip (design 7's start)
   const STRIKE = 0.7;
@@ -68,7 +79,7 @@ window.Feet = (() => {
   const RACK_KEEP = 1.5, RACK_SIDE = 0.6;
   const WALL_Z = -12; // the rack's wall (Rack's WALL_Z)
 
-  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0 });
+  const create = () => ({ phase: "hold", until: null, side: 0, sideUntil: 0, inAt: 0, want: null, round: 0, refuge: null });
 
   // The dials in play: skill 0..10, boldness 0..1, and the factors they set.
   function dials(knobs) {
@@ -136,32 +147,285 @@ window.Feet = (() => {
     return keep([at[0] + u[0] * dist, at[2] + u[1] * dist]);
   }
 
+  // ---- stage 3E, the second slice: re-arming, being hurt, helpless ----
+  //
+  // How hurt (Feet.hurt(body) → { hurt 0..1000, side "left"|"right"|null }),
+  // from what the browser knows of the clone's body (`self.body`, main.js's:
+  // { caps, parts, names, breaks, wounds, lungsPm }, each optional):
+  //   each hand that cannot grasp HURT_HAND; each eye lost HURT_EYE; each
+  //   leg that cannot stand HURT_LEG, else its worst break (a segment of the
+  //   leg or foot) HURT_LEG_BROKEN broken, HURT_LEG_CRACKED cracked; each of
+  //   the head, neck, torso and hips disabled HURT_TRUNK; the wounds still
+  //   bleeding, each HURT_BLEED × its size (of BLEED_FULL voxels, at most 1)
+  //   × how fresh it is (exp(−age / BLEED_FADE_MS)), twice for a severing,
+  //   HURT_BLEED_MOST in all; and HURT_LUNGS per mille of lungs lost. At most
+  //   1000. Its hurt side: the side with more of a hand that cannot grasp and
+  //   an eye lost (null: even).
+  const HURT_HAND = 200, HURT_EYE = 120, HURT_LEG = 250, HURT_LEG_BROKEN = 150, HURT_LEG_CRACKED = 60, HURT_TRUNK = 100;
+  const HURT_BLEED = 120, HURT_BLEED_MOST = 300, HURT_LUNGS = 0.25;
+  const BLEED_FULL = 12; // voxels: Blood's FULL_SIZE, a wound this big bleeds its fullest
+  const BLEED_FADE_MS = 14000; // blood.fade_ms's default: a wound bleeds less as it ages
+  const TRUNK = ["head", "neck", "torso", "hips"];
+  // caps bits (Mortal's): the grasps, the legs, the eyes
+  const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, EYE_LEFT = 6, EYE_RIGHT = 7;
+  function hurt(body) {
+    if (!body) return { hurt: 0, side: null };
+    const caps = Number.isInteger(body.caps) ? body.caps : null;
+    const has = (bit) => caps === null || (caps & (1 << bit)) !== 0;
+    const names = Array.isArray(body.names) ? body.names : [];
+    const gone = (id) => { const i = names.indexOf(id); return i >= 0 && Number.isInteger(body.parts) && (body.parts & (1 << i)) === 0; };
+    let h = 0, left = 0, right = 0;
+    if (!has(GRASP_LEFT)) { h += HURT_HAND; left++; }
+    if (!has(GRASP_RIGHT)) { h += HURT_HAND; right++; }
+    if (!has(EYE_LEFT)) { h += HURT_EYE; left++; }
+    if (!has(EYE_RIGHT)) { h += HURT_EYE; right++; }
+    for (const [bit, side] of [[STAND_LEFT, "left"], [STAND_RIGHT, "right"]]) {
+      if (!has(bit)) { h += HURT_LEG; continue; }
+      const legs = [names.indexOf(`${side}-leg`), names.indexOf(`${side}-foot`)].filter((i) => i >= 0);
+      let worst = 0;
+      for (const b of body.breaks || []) if (legs.includes(b.part)) worst = Math.max(worst, b.level | 0);
+      h += worst >= 2 ? HURT_LEG_BROKEN : worst === 1 ? HURT_LEG_CRACKED : 0;
+    }
+    for (const id of TRUNK) if (gone(id)) h += HURT_TRUNK;
+    let bleed = 0;
+    for (const w of body.wounds || []) {
+      const age = Number.isFinite(w.ageMs) ? Math.max(0, w.ageMs) : Infinity;
+      bleed += HURT_BLEED * Math.min(1, Math.max(0, Number(w.size) || 0) / BLEED_FULL) * Math.exp(-age / BLEED_FADE_MS) * (w.severed ? 2 : 1);
+    }
+    h += Math.min(HURT_BLEED_MOST, bleed);
+    if (Number.isFinite(body.lungsPm)) h += HURT_LUNGS * Math.max(0, 1000 - body.lungsPm);
+    return { hurt: Math.min(1000, Math.round(h)), side: left > right ? "left" : right > left ? "right" : null };
+  }
+
+  // How careful being hurt makes it (0..1): nothing below HURT_FLOOR (a
+  // scratch: slice 1's feet exactly), rising to clone.fear_pm (knobs.fear,
+  // 0..1; not told: 0) at 1000 hurt, × (1.4 − boldness) (1 at the default
+  // 0.4; a bold clone is less moved), at most 1.
+  const HURT_FLOOR = 150;
+  function care(h, knobs) {
+    const fear = Math.min(1, Math.max(0, Number(knobs.fear) || 0));
+    if (!(fear > 0) || !(h > HURT_FLOOR)) return 0;
+    const s = Math.min(1, (h - HURT_FLOOR) / (1000 - HURT_FLOOR));
+    return Math.min(1, s * fear * (1.4 - dials(knobs).bold));
+  }
+  // What care does to the feet (c: care's), through slice 1's own figures:
+  // its ring CARE_MARGIN × c farther out; its give-ground band × (1 − c)
+  // (it gives ground sooner); its dwell × (1 + CARE_DWELL × c) (it steps in
+  // less often); past OPEN_CARE it steps in only when the player is open
+  // (facing away from it: the view's `other.yaw`; down is the plain mind's);
+  // its facing turned by up to HURT_TURN (reached at c = 0.5) to keep its
+  // hurt side away (within Mind.FACING, so its blows still go); and it
+  // circles toward the side with more open floor behind it (a corner's
+  // least), switching only past OPEN_HYST.
+  const CARE_MARGIN = 2, CARE_DWELL = 3, OPEN_CARE = 0.25, HURT_TURN = 0.3, OPEN_HYST = 1;
+  const figures = (c) => ({ margin: CARE_MARGIN * c, band: 1 - c, dwell: 1 + CARE_DWELL * c, openOnly: c >= OPEN_CARE });
+  const openness = (p) => 2 * room() - Math.abs(p[0]) - Math.abs(p[1]);
+
+  // Disarmed (it holds nothing it can strike with: Bout.view's `armed`,
+  // a plate or a bare hand is not; the gloves are) with a hand that
+  // grasps, what it could take (`arsenal`): each floor item and rack place
+  // the view marks a weapon, that a grasping hand of its can hold (a row
+  // held only in two hands, `two`, needs both hands grasping and empty),
+  // whose place to stand (`at`: the item itself, kept inside; at the rack,
+  // RACK_KEEP off its wall in front of the place) is within its take's
+  // reach (Rack.ITEM_REACH on the floor, Rack.REACH at the rack). The hand:
+  // an empty grasping one, the right first, else a grasping one holding a
+  // shield (given up for it).
+  function arsenal(view, me) {
+    const g = me.grasp || {}, empty = (h) => !(me.empty && me.empty[h] === false), R = window.Rack;
+    const hand = (two) => {
+      if (two) return g.left && g.right && empty("left") && empty("right") ? "right" : null;
+      for (const h of ["right", "left"]) if (g[h] && empty(h)) return h;
+      for (const h of ["right", "left"]) if (g[h]) return h;
+      return null;
+    };
+    const out = [];
+    for (const it of view.items || []) {
+      const h = it.weapon ? hand(!!it.two) : null, at = keep([it.pos[0], it.pos[2]]);
+      if (h && Math.hypot(at[0] - it.pos[0], at[1] - it.pos[2]) <= R.ITEM_REACH - TAKE_SLACK) out.push({ key: `floor:${it.id}`, from: "floor", id: it.id, item: it.id, pos: [it.pos[0], it.pos[2]], at, reach: R.ITEM_REACH, hand: h });
+    }
+    for (const r of view.rack || []) {
+      const h = r.weapon ? hand(!!r.two) : null;
+      if (h) out.push({ key: `rack:${r.place}`, from: "rack", id: r.place, item: r.item, pos: [r.pos[0], r.pos[2]], at: [r.pos[0], WALL_Z + RACK_KEEP], reach: R.REACH, hand: h });
+    }
+    return out;
+  }
+  // m inside its take's reach it stands, and the slack it allows itself
+  const TAKE_SLACK = 0.1;
+  // m past the player's reach (or the two radii) it keeps going for a
+  // weapon or keeping away; its way round goes ROUND_PAD further out, its
+  // next goal ROUND_STEP (rad) round the player
+  const DANGER_PAD = 0.3, ROUND_PAD = 0.35, ROUND_STEP = 0.6;
+  // × the danger distance within which it faces the player while going
+  const FACE_NEAR = 2;
+  // the choice's cost, in metres: per metre its straight way would pass
+  // inside the danger distance; a weapon nearer the player than to itself;
+  // one the player stands over; the one it already goes for (less)
+  const PASS_W = 2, CLOSER_W = 3, BLOCKED_W = 20, KEEP_W = 1;
+  // round the player's back: metres of cost for a way round in front
+  const BACK_W = 1.5;
+  // helpless: its refuge is a point along the walls (REFUGE_STEP apart, not
+  // within CORNER of two walls), the farthest from the player its way
+  // allows; another only when better by REFUGE_HYST
+  const REFUGE_STEP = 1, CORNER = 2.5, REFUGE_HYST = 1.5;
+  // how hurt a disarmed clone with nothing to take must be to give up the
+  // fight (below it, it fights on bare-handed as slice 1)
+  const HELPLESS_HURT = 500;
+
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+  const len = (v) => Math.hypot(v[0], v[1]);
+  // the least distance from `p` to the segment a → b
+  function segDist(p, a, b) {
+    const ab = sub(b, a), ap = sub(p, a), l2 = ab[0] * ab[0] + ab[1] * ab[1];
+    const t = l2 > 1e-12 ? Math.max(0, Math.min(1, (ap[0] * ab[0] + ap[1] * ab[1]) / l2)) : 0;
+    return len(sub(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]));
+  }
+  const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
+  const wrapA = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+  const danger = (me, you) => Math.max(Number.isFinite(you.reach) && you.reach > 0 ? you.reach : 0, me.radius + you.radius) + DANGER_PAD;
+  const forward = (you) => (Number.isFinite(you.yaw) ? [-Math.sin(you.yaw), -Math.cos(you.yaw)] : null);
+
+  // The next goal on its way from M to T keeping outside D of the player
+  // at P: T when the straight way is clear; else ROUND_STEP round the
+  // player at D + ROUND_PAD, the way round past their back (F: their
+  // facing) unless that goal is outside, kept (f.round) until clear.
+  function route(f, M, T, P, D, F) {
+    if (segDist(P, M, T) >= D) { f.round = 0; return keep(T); }
+    const R = D + ROUND_PAD, a = Math.atan2(M[1] - P[1], M[0] - P[0]), d = wrapA(Math.atan2(T[1] - P[1], T[0] - P[0]) - a);
+    const way = (s) => {
+      const arc = s === Math.sign(d || 1) ? Math.abs(d) : 2 * Math.PI - Math.abs(d), mid = a + (s * arc) / 2;
+      const g = a + s * Math.min(ROUND_STEP, arc), p = [P[0] + R * Math.cos(g), P[1] + R * Math.sin(g)];
+      const front = F ? F[0] * Math.cos(mid) + F[1] * Math.sin(mid) : 0;
+      return { s, p, cost: arc * R + BACK_W * (front + 1), inside: inside(p) };
+    };
+    const ways = [way(1), way(-1)].sort((x, y) => (x.inside !== y.inside ? (x.inside ? -1 : 1) : x.cost - y.cost));
+    const kept = f.round ? ways.find((w) => w.s === f.round && w.inside) : null, w = kept || ways[0];
+    f.round = w.s;
+    return keep(w.p);
+  }
+
+  // Disarmed with something to take (kit: arsenal's): its decision, or
+  // null when the player stands over the one it wants and is not occupied
+  // (not down, not facing away from it): then it holds off (the caller).
+  function rearm(f, m, plain, view, kit, now, strikeAt) {
+    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
+    const D = danger(me, you), F = forward(you), toMe = sub(M, P), dist = len(toMe);
+    const occupied = !!you.down || (!!F && dist > 1e-9 && (F[0] * toMe[0] + F[1] * toMe[1]) / dist < 0);
+    let best = null, bc = Infinity;
+    for (const k of kit) {
+      const mine = len(sub(k.at, M)), theirs = len(sub(k.at, P));
+      const cost = mine + PASS_W * Math.max(0, D - segDist(P, M, k.at)) + (theirs < mine ? CLOSER_W : 0) + (theirs < D ? BLOCKED_W : 0) - (f.want === k.key ? KEEP_W : 0);
+      if (cost < bc) { best = k; bc = cost; }
+    }
+    f.want = best.key;
+    const blocked = len(sub(best.at, P)) < D;
+    const face = dist <= FACE_NEAR * D ? yawTo(M, P) : null;
+    const out = { ...plain, attack: null, take: null, crouch: false, pace: null, intent: "rearm", mode: "rearm" };
+    if (len(sub(best.pos, M)) <= best.reach && !me.swinging && m.tookAt !== now) {
+      m.tookAt = now;
+      return { ...out, goal: M, face: face === null ? me.yaw : face, take: best.id, takeHand: best.hand, takeFrom: best.from, takeItem: best.item };
+    }
+    if (blocked && !occupied) return null;
+    const goal = blocked ? keep(best.at) : route(f, M, best.at, P, D, F);
+    // (cornered inside its bare-hand striking distance: it may punch or shove)
+    const attack = dist <= strikeAt ? plain.attack : null;
+    return { ...out, goal, face: face === null ? yawTo(M, goal) : face, attack };
+  }
+
+  // Helpless: as far from the player as the arena allows, along the walls
+  // and out of the corners, facing them, never striking.
+  function flee(f, plain, view) {
+    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]], D = danger(me, you);
+    const r = room(), score = (p) => len(sub(p, P)) - PASS_W * Math.max(0, D - segDist(P, M, p));
+    let best = null, bs = -Infinity;
+    for (let t = -r; t <= r + 1e-9; t += REFUGE_STEP) {
+      for (const p of [[t, r], [t, -r], [r, t], [-r, t]]) {
+        if (Math.abs(p[0]) > r - CORNER && Math.abs(p[1]) > r - CORNER) continue;
+        if (!inside(p)) continue;
+        const sc = score(p);
+        if (sc > bs) { best = p; bs = sc; }
+      }
+    }
+    if (!f.refuge || !inside(f.refuge) || score(f.refuge) < bs - REFUGE_HYST) f.refuge = best;
+    const goal = route(f, M, f.refuge, P, D, forward(you));
+    return { ...plain, goal, face: len(sub(M, P)) > 1e-9 ? yawTo(M, P) : me.yaw, attack: null, take: null, crouch: false, pace: null, intent: "helpless", mode: "helpless" };
+  }
+
   function decide(f, m, view, knobs, now, rng) {
     const plain = window.Mind.decide(m, view, knobs, now, rng);
     if (!told(knobs)) return plain;
     const me = view && view.self, you = view && view.other;
-    // (the plain mind's alone: passive, dead or out, a foe dead, out or
-    // down, resting, taking up a weapon, or itself off its feet)
-    if (!view || !view.fighting || !me || !you || !me.alive || !me.awake || !you.alive || !you.awake || you.down || plain.resting || plain.take !== null || (me.posture || 0) !== 0) {
+    // (the plain mind's alone: passive, dead or out, a foe dead or out,
+    // resting, taking up a weapon, or itself off its feet)
+    if (!view || !view.fighting || !me || !you || !me.alive || !me.awake || !you.alive || !you.awake || plain.resting || (me.posture || 0) !== 0) {
       f.phase = "hold";
       f.until = null;
       return plain;
     }
-    const d = dials(knobs), at = you.pos;
+    const grasps = !!(me.grasp && (me.grasp.left || me.grasp.right));
+    const kit = me.armed || !grasps ? [] : arsenal(view, me);
+    // (the plain mind's take, of a weapon its hands can hold: as it is;
+    // of one they cannot, a two-handed row with one grasping hand: dropped)
+    if (plain.take !== null) {
+      if (kit.some((k) => k.from === "floor" && k.id === plain.take)) {
+        f.phase = "hold";
+        f.until = null;
+        return plain;
+      }
+      plain.take = null;
+      delete plain.takeHand;
+    }
+    const body = hurt(me.body), c = care(body.hurt, knobs);
+    const strikeAt = strike(me.reach, me.radius + you.radius);
+    // helpless: no hand grasps, or disarmed with nothing to take and too hurt
+    if (!grasps || (!me.armed && kit.length === 0 && body.hurt >= HELPLESS_HURT)) {
+      f.phase = "hold";
+      f.until = null;
+      return flee(f, plain, view);
+    }
+    let waiting = false;
+    if (kit.length) {
+      const r = rearm(f, m, plain, view, kit, now, strikeAt);
+      if (r) {
+        f.phase = "hold";
+        f.until = null;
+        return r;
+      }
+      waiting = true; // (the player stands over it: it holds off, never stepping in)
+    } else f.want = null;
+    f.refuge = null;
+    // (a downed foe: the plain mind's)
+    if (you.down) {
+      f.phase = "hold";
+      f.until = null;
+      return plain;
+    }
+    const d = dials(knobs), at = you.pos, k = figures(c);
     const dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dist = Math.hypot(dx, dz);
     const u = dist > 1e-9 ? [dx / dist, dz / dist] : [Math.sin(me.yaw), Math.cos(me.yaw)];
-    const strikeAt = strike(me.reach, me.radius + you.radius);
-    const holdAt = hold(Number.isFinite(you.reach) && you.reach > 0 ? you.reach : me.reach, strikeAt, knobs);
+    // (waiting on a weapon the player stands over: outside their danger distance)
+    const holdAt = Math.max(hold(Number.isFinite(you.reach) && you.reach > 0 ? you.reach : me.reach, strikeAt, knobs) + k.margin, waiting ? danger(me, you) : 0);
+    const band = d.band * k.band;
     side(f, u, you, now, rng);
+    // (hurt: toward the side with more open floor behind it)
+    if (c > 0) {
+      const s0 = f.side, pa = ring(f, at, u, holdAt, ARC), sa = f.side;
+      f.side = -s0;
+      const pb = ring(f, at, u, holdAt, ARC), sb = f.side;
+      f.side = openness(pb) > openness(pa) + OPEN_HYST ? sb : sa;
+    }
     // the phase: a swing running sends it out; out and recovered at its
     // ring, it holds for a dwell; the dwell and its pause over, it steps in
+    // (hurt past OPEN_CARE, only while the player faces away; waiting on
+    // a weapon, never)
+    const F = forward(you), open = !!F && (F[0] * u[0] + F[1] * u[1]) < 0;
     if (me.swinging) f.phase = "out";
-    if (f.phase === "out" && !me.swinging && dist >= holdAt - d.band - 1e-9) {
+    if (f.phase === "out" && !me.swinging && dist >= holdAt - band - 1e-9) {
       f.phase = "hold";
       f.until = null;
     }
-    if (f.phase === "hold" && f.until === null) f.until = now + d.dwell * (DWELL_MS[0] + (DWELL_MS[1] - DWELL_MS[0]) * rng());
-    if (f.phase === "hold" && now >= f.until && now >= m.nextAt && !me.swinging) {
+    if (f.phase === "hold" && f.until === null) f.until = now + d.dwell * k.dwell * (DWELL_MS[0] + (DWELL_MS[1] - DWELL_MS[0]) * rng());
+    if (f.phase === "hold" && now >= f.until && now >= m.nextAt && !me.swinging && !waiting && (!k.openOnly || open)) {
       f.phase = "in";
       f.inAt = now;
     }
@@ -174,13 +438,17 @@ window.Feet = (() => {
       goal = ring(f, at, u, holdAt, 0);
     } else {
       goal = ring(f, at, u, holdAt, Math.abs(dist - holdAt) < RING ? ARC : 0);
-      if (dist < holdAt - d.band) pace = null; // (giving ground: its full walk)
+      if (dist < holdAt - band) pace = null; // (giving ground: its full walk)
       else if (dist > holdAt + FAR) pace = null; // (far off: it closes)
-      else pace = dist > holdAt + d.band ? FOLLOW_PACE : CIRCLE_PACE;
+      else pace = dist > holdAt + band ? FOLLOW_PACE : CIRCLE_PACE;
       if (dist <= strikeAt) attack = plain.attack; // (come inside its striking distance: struck)
     }
-    return { ...plain, goal, attack, pace, intent: f.phase };
+    // (hurt: its hurt side turned away, but not while it steps in to strike)
+    let face = plain.face;
+    if (c > 0 && body.side && f.phase !== "in" && Number.isFinite(face)) face = wrapA(face + (body.side === "left" ? 1 : -1) * HURT_TURN * Math.min(1, 2 * c));
+    const mode = waiting ? "rearm" : c > 0 ? "evade" : "fight";
+    return { ...plain, goal, face, attack, pace, intent: waiting ? "rearm" : c > 0 && f.phase !== "in" ? "evade" : f.phase, mode };
   }
 
-  return { create, decide, strike, hold, dials, inside, keep, side, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

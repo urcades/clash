@@ -649,14 +649,36 @@ window.Bout = (() => {
   // reveal: until then it may look unarmed with its weapon already taken).
   // `hand` (optional, 3D-1: the mind's `takeHand`) names the empty hand it
   // goes to.
-  function takeLine(f, take, pending, cuts, hand) {
+  // `from` (optional, stage 3E): "rack" when `take` is a rack place.
+  function takeLine(f, take, pending, cuts, hand, from) {
     if (take === null || take === undefined || pending) return null;
     if (heldBodies(cuts).has(f.id)) return null;
-    return window.Rack.line({ kind: "floor", id: take }, f.id, hand);
+    return window.Rack.line(from === "rack" ? { kind: "rack", place: take } : { kind: "floor", id: take }, f.id, hand);
   }
   // The reach of a held swing (weaponSwing's; null: 0), as `reach` measures it.
   const heldReach = (held, rig) => (held ? reach(held.row, window.Attack.style(held.row, held.grip), rig, held.grip, held.hand) : 0);
-  function view(f, fighting, me, you, items, rig) {
+  // Stage 3E, the clever clone's second slice: `me.body` (optional: what
+  // the browser knows of its body, Feet.hurt's facts) is passed through as
+  // `self.body`; each item may name its weapon (`rowId`, the arms' key) and
+  // is then marked `two` when that row is held only in two hands
+  // (Weapons.grips); `rack` (optional: Net's rack map, place → { item,
+  // weapon }) gives `rack`: [{ place, item, pos, weapon, two }], the places
+  // filled and not held (Rack.shown), a weapon as the floor's rule.
+  const isWeapon = (row) => !!row && window.Weapons.style(row) !== "fists" && window.Weapons.style(row) !== "shield";
+  function twoOnly(arms, id, row) {
+    if (!row) return false;
+    const g = arms && id ? window.Weapons.grips(arms, id) : [];
+    return g.length ? !g.includes(1) : Number(row.hands) >= 2;
+  }
+  function rackView(rack, holds, arms) {
+    if (!rack || !arms || !arms.weapons) return [];
+    const at = new Map(window.Rack.places().map((p) => [p.place, p.pos]));
+    return window.Rack.shown(rack, holds).map((s) => {
+      const row = arms.weapons[s.weapon] || null;
+      return { place: s.place, item: rack.get(s.place).item, pos: at.get(s.place), weapon: isWeapon(row), two: twoOnly(arms, s.weapon, row) };
+    });
+  }
+  function view(f, fighting, me, you, items, rig, rack) {
     const { Attack, Mortal, Weapons } = window;
     const st = (caps) => Mortal.state(caps === undefined ? null : caps);
     const held = me.holds && me.arms ? weaponSwing(me.arms, me.holds, f.id) : me.held || null;
@@ -675,6 +697,7 @@ window.Bout = (() => {
         radius: me.radius, swinging: !!swing || !!f.order,
         readyAt: swing ? Attack.activeEnd(swing) + swing.recover : 0,
         wind: Number.isFinite(me.wind) ? me.wind : 1000, capacity: Number.isFinite(me.capacity) ? me.capacity : 1000,
+        body: me.body || null,
       },
       other: {
         pos: you.pos, radius: you.radius, alive: st(you.caps) !== "dead", awake: st(you.caps) === "alive",
@@ -688,7 +711,8 @@ window.Bout = (() => {
         yaw: Number.isFinite(you.yaw) ? you.yaw : null,
       },
       // (a shield is not a weapon to take up: stage 3D-3)
-      items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield" })),
+      items: (items || []).map((it) => ({ id: it.id, pos: it.pos, weapon: !!it.row && Weapons.style(it.row) !== "fists" && Weapons.style(it.row) !== "shield", two: twoOnly(me.arms, it.rowId, it.row) })),
+      rack: rackView(rack, me.holds, me.arms),
     };
   }
 

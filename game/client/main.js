@@ -431,6 +431,7 @@
   // clone.bold_pm as skill and bold: none until the tuning frame tells
   // them, and until then the plain mind alone); made afresh with the mind
   let feet = Feet.create();
+  let cloneMode = null; // its feet's last state (decision.mode), for the HUD's note
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1168,6 +1169,7 @@
         else if (key === "clone.mind") mindKnobs.mind = value > 0 ? 1 : 0;
         else if (key === "clone.skill") mindKnobs.skill = value / 1000;
         else if (key === "clone.bold_pm") mindKnobs.bold = value / 1000;
+        else if (key === "clone.fear_pm") mindKnobs.fear = value / 1000;
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -2121,7 +2123,7 @@
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
     // (its weapon hand's item, read by Bout.view from what it holds: 3D-1)
-    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity };
+    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity, body: cloneBody() };
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       id: PLAYER, yaw: bodyYaw(), // (what it holds measures its reach; where it faces: the feet's)
@@ -2130,8 +2132,19 @@
       head: playerHeadAt(null),
     };
     // (a weapon it can take up lies on the floor: not one still falling)
-    const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null }));
-    return Bout.view(fc, fighting, me, you, items, rig);
+    const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null, rowId: it.weapon }));
+    return Bout.view(fc, fighting, me, you, items, rig, rack); // (and the rack's: 3E, it re-arms there too)
+  }
+  // What the browser knows of the clone's body, for its feet (Feet.hurt):
+  // its caps and part bits, the anatomy's part ids, its broken segments,
+  // its wounds with their age, its lungs.
+  function cloneBody() {
+    const now = performance.now(), wounds = [];
+    for (const [key, rec] of blood.wounds) if (rec.w.body === CLONE) wounds.push({ size: rec.w.size, cls: rec.w.cls, severed: rec.w.severed, ageMs: Blood.ageOf(blood, key, now) });
+    return {
+      caps: cloneRec.caps ? cloneRec.caps.caps : null, parts: cloneRec.caps ? cloneRec.caps.parts : null, names: anatomyParts ? anatomyParts.map((p) => p.id) : [],
+      breaks: breaks.filter((b) => b.body === CLONE), wounds, lungsPm: lungsOf.get(CLONE),
+    };
   }
   // The player's head (world, as last posed), or `fallback` while unknown.
   function playerHeadAt(fallback) {
@@ -2960,6 +2973,11 @@
     // fighter, unless one is already given or a swing runs), a weapon on
     // the floor to take up (a swap for body 2: Bout.takeLine)
     const seen = mindView(cloneCaps), decision = Feet.decide(feet, mind, seen, mindKnobs, now, Math.random);
+    // (its feet's state, said a moment on the HUD when it changes: 3E)
+    if (decision.mode && decision.mode !== cloneMode) {
+      if (cloneMode !== null || decision.mode !== "fight") modeNote = { text: `clone: ${decision.mode}`, since: now };
+      cloneMode = decision.mode;
+    }
     // B: the clone's test guard (held, and at least Guard.TAP_MS from a
     // press; a fresh press of B is a press, `guard 2 2`: Guard.key, every
     // frame); knocked open or parried, its orders are dropped; while it
@@ -2995,10 +3013,10 @@
     cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: cloneDashAsk.boostScale, down: !!cloneDashAsk.down };
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
-    const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running(), decision.takeHand); // (into the empty hand it names: 3D-1)
+    const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running(), decision.takeHand, decision.takeFrom); // (into the empty hand it names: 3D-1; at the rack: 3E)
     if (takeAsk && net && net.send(takeAsk)) {
       cloneTake = { id: decision.take, at: now };
-      Rack.swapSent(swaps, CLONE, decision.take, now);
+      Rack.swapSent(swaps, CLONE, decision.takeItem ?? decision.take, now);
     }
     if (fc.swing) holdClock(fc.swing, prev, now);
     if (fc.locked) {
