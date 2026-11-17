@@ -1810,11 +1810,14 @@
   // floor, the walls and the bodies placed this frame), then the wounds
   // bleed new ones; the landings are painted, paint runs, and the next
   // batch of new paint goes to the server.
+  const bloodGrids = new Map(); // body id → its drop grid while it lies unmoved (Blood.hitter)
   function bloodFrame(dt, now, posed) {
     const metres = (voxelMm || 25) / 1000;
     const placed = placedAll();
-    const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels }));
-    Blood.step(blood, dt, Blood.hitter(bodies, metres));
+    // (`stamp`: a body placed again gets a new one, so a resting corpse's
+    // drop grid is built once and kept: Blood.hitter's cache)
+    const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
+    Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids));
     Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
     for (const l of Blood.takeLandings(blood)) Paint.land(paint, l);
     const running = new Map();
@@ -1983,6 +1986,7 @@
     v.radius = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + half * Math.sqrt(3);
     v.top = y1 + half;
     v.placed = v.rigid.count > 0 && Number.isFinite(v.radius);
+    v.placeSeq = (v.placeSeq || 0) + 1; // (placed again: what was kept of its placement is stale)
   }
 
   // Sends fighter `f`'s strike for the contact at `u` of the active stage

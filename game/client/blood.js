@@ -333,12 +333,29 @@ window.Blood = (() => {
   // Returns hit(p0, p1, skip): the earliest of the arena and the bodies
   // (but `skip`): a body landing is { kind: "body", body, part, x, y, z
   // (the voxel's key), point, t }.
-  function hitter(bodies, voxelMetres) {
+  //
+  // `cache` (optional, a Map kept by the caller from frame to frame) keeps
+  // each body's grid while the body is not placed again: a body given a
+  // `stamp` (any value that changes whenever its `world` positions do) and
+  // the same `world` array as last frame reuses its grid, so a body at rest
+  // (a corpse) is put in its grid once, not every frame a drop comes near.
+  // Entries of bodies no longer listed are dropped.
+  function hitter(bodies, voxelMetres, cache) {
     const reach = 0.75 * voxelMetres, size = 4 * voxelMetres;
     const grids = new Map();
+    if (cache) {
+      const listed = new Set();
+      for (const b of bodies) listed.add(b.id);
+      for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
+    }
     function gridOf(b) {
       let g = grids.get(b.id);
       if (g) return g;
+      const kept = cache && b.stamp !== undefined ? cache.get(b.id) : null;
+      if (kept && kept.world === b.world && kept.stamp === b.stamp && kept.count === b.count) {
+        grids.set(b.id, kept.grid);
+        return kept.grid;
+      }
       const o = [b.centre[0] - b.radius, b.centre[1] - b.radius, b.centre[2] - b.radius];
       const n = Math.max(1, Math.ceil((2 * b.radius) / size) + 1);
       const cells = n * n * n, start = new Int32Array(cells + 1), at = new Int32Array(b.count);
@@ -353,6 +370,7 @@ window.Blood = (() => {
       for (let i = 0; i < b.count; i++) if (at[i] >= 0) items[fill[at[i]]++] = i;
       g = { o, n, start, items };
       grids.set(b.id, g);
+      if (cache && b.stamp !== undefined) cache.set(b.id, { world: b.world, stamp: b.stamp, count: b.count, grid: g });
       return g;
     }
     // the earliest voxel of b the segment comes within reach of, or null

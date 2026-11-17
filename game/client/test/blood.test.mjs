@@ -492,3 +492,77 @@ test("three_thousand_drops_step_in_well_under_a_millisecond", () => {
   }
   assert.ok(best < 5, `${best} ms`); // (a loose bound for a loaded machine; ~0.1 ms measured)
 });
+
+// Stage 3E: corpses pile up on the floor. A lying body of 8600 voxels (a
+// 0.4 × 0.25 × 1.8 m slab, as a corpse's count) at (x, z), unmoved: one
+// `stamp` for good (main.js gives a body a new one each time it is placed).
+function slab(id, x, z) {
+  const M = 0.025, world = new Float32Array(3 * 8600), voxels = [];
+  let i = 0;
+  for (let a = 0; a < 16 && i < 8600; a++) for (let b = 0; b < 10 && i < 8600; b++) for (let c = 0; c < 72 && i < 8600; c++, i++) {
+    world[3 * i] = x + (a - 8) * M; world[3 * i + 1] = 0.02 + b * M; world[3 * i + 2] = z + (c - 36) * M;
+    voxels.push({ part: 0, x: a, y: b, z: c });
+  }
+  return { id, stamp: 1, centre: [x, 0.14, z], radius: 0.95, world, count: 8600, voxels };
+}
+
+test("a resting body's drop grid is kept from frame to frame, and made again once it is placed again", () => {
+  const b = slab(1000, 0, 0), cache = new Map(), p0 = [0, 1, 0], p1 = [0, -1, 0];
+  const first = Blood.hitter([b], 0.025, cache)(p0, p1, -1);
+  const kept = cache.get(1000).grid;
+  assert.equal(first.kind, "body");
+  // the next frame, unmoved: the same grid, the same landing
+  assert.deepEqual(Blood.hitter([b], 0.025, cache)(p0, p1, -1), first);
+  assert.equal(cache.get(1000).grid, kept);
+  // placed again (new stamp) somewhere else: its grid is made anew
+  for (let i = 0; i < b.count; i++) b.world[3 * i] += 5;
+  b.centre = [5, 0.14, 0];
+  b.stamp = 2;
+  assert.equal(Blood.hitter([b], 0.025, cache)(p0, p1, -1).kind, "floor");
+  assert.equal(Blood.hitter([b], 0.025, cache)([5, 1, 0], [5, -1, 0], -1).body, 1000);
+  assert.ok(cache.get(1000).grid !== kept);
+  // a body no longer listed is forgotten
+  Blood.hitter([], 0.025, cache);
+  assert.equal(cache.size, 0);
+});
+
+// A frame of blood (step against the bodies, then emit) with `n` corpses
+// lying round a spraying fighter, each corpse with a wound of its own,
+// every blood knob at the top of its range; ms per frame (best of 3 runs
+// of 2 s after 2 s of bleeding).
+function bloodFrameMs(n) {
+  const knobs = { rate: 10, fade_ms: 60000, piece_dry_ms: 60000, drip: 50, max_drops: 5000, min_rate: 100 };
+  const bodies = [];
+  for (let k = 0; k < n; k++) bodies.push(slab(1000 + k, -3 + (k % 5) * 1.5, -3 + Math.floor(k / 5) * 2));
+  const map = new Map([["2:1", wound({ size: 20, atMs: 0 })]]);
+  for (let k = 0; k < n; k++) map.set(`${1000 + k}:1`, wound({ body: 1000 + k, cls: 1, size: 20, atMs: 0 }));
+  const place = (w) => (w.body === 2 ? { p: [0, 1.5, 0], d: [0, 0.3, 1], v: [0, 0, 0] } : { p: [bodies[w.body - 1000].centre[0], 0.3, bodies[w.body - 1000].centre[2]], d: [0, 1, 0], v: [0, 0, 0] });
+  let best = Infinity;
+  for (let run = 0; run < 3; run++) {
+    const state = Blood.create({ seed: 7 }), cache = new Map();
+    Blood.wounds(state, new Map(), 0);
+    Blood.wounds(state, map, 0);
+    let t = 0;
+    for (let f = 0; f < 240; f++) {
+      const t0 = performance.now();
+      Blood.step(state, 1 / 60, Blood.hitter(bodies, 0.025, cache));
+      Blood.emit(state, 1 / 60, (f * 1000) / 60, place, knobs);
+      Blood.takeLandings(state);
+      if (f >= 120) t += performance.now() - t0;
+    }
+    best = Math.min(best, t / 120);
+  }
+  return best;
+}
+
+// Measured (M-series laptop, node 22): with no cache, 0 / 5 / 20 corpses
+// cost 0.01 / 0.37 / 1.77 ms a frame at these knobs (each corpse's grid
+// made again every frame a drop came near it); with it, 0.01 / 0.09 /
+// 0.60 ms, the rest being the drops themselves (2000 live at 20 corpses
+// against 360 at none, each tested against every body's sphere). The bound
+// (a frame with 20 corpses under 1 ms plus 8 frames with none) holds the
+// cached cost with about 1.5× headroom and fails the uncached one.
+test("blood with 20 resting corpses costs little more than with none (timing)", () => {
+  const none = bloodFrameMs(0), twenty = bloodFrameMs(20);
+  assert.ok(twenty < 1 + 8 * none, `20 corpses: ${twenty.toFixed(3)} ms a frame, none: ${none.toFixed(3)} ms`);
+});
