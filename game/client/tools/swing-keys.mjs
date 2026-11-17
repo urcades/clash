@@ -127,7 +127,7 @@ import path from "node:path";
 import {
   LIMITS, TARGET, segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText,
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
-  DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf,
+  DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf, BLOW_DROP,
   fistRun, fistFigures, fistMisses, fistText,
   TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, edgeFigures, edgeMisses, centreFigure, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
 } from "./swing-metrics.mjs";
@@ -748,14 +748,18 @@ function search2(v, x0, iters) {
 // plane; over the whole swing at 60 frames a second the tip's step under
 // `jump` metres and every joint at most `past`° past its limits.
 const { ARMS: CLASH_ARMS } = await import("./record-clash-lines.mjs");
-const SHIELD_LIMITS = { shove: [0.25, 0.35], off: 20, face: 25, rim: 0.4, plane: 30, jump: 0.08, past: 0 };
+// The finishing blow crouched (`rim-down`): the plate's lower end coming
+// down at least `down[0]` m, moving at most `down[1]` m across, ending at
+// least `down[2]` m ahead, its lowest (the body sunk BLOW_DROP) between the
+// floor and `down[3]` m above it (the buckler, small, at most 0.25 m).
+const SHIELD_LIMITS = { shove: [0.25, 0.35], off: 20, face: 25, rim: 0.4, plane: 30, jump: 0.08, past: 0, down: [0.3, 0.25, 0.3, 0.25] };
 // the shields checked, in this order (each a row with a plate; the
 // buckler, held at its middle, swings attack.js SHIELD_KEYS_MIDDLE, stage
 // 3D-3b, against the same limits)
 const SHIELD_IDS = ["round-shield", "kite-shield", "buckler"];
-function shieldFigures(id, kind, hand) {
+function shieldFigures(id, kind, hand, crouch = false) {
   const row = CLASH_ARMS.weapons[id], R = { pos: [0, 0, 0], yaw: 0 }, FWD = [0, 0, -1];
-  const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false }, Attack.style(row), kind);
+  const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false, crouch }, Attack.style(row), kind);
   const s = Attack.wield(Attack.start(CLASH_ARMS.attacks[`${id}/${kind}`], kind, v, 0, { pitch: 0 }), row, { hand, paired: true });
   const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], len = (a) => Math.hypot(...a);
   const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(a, b) / len(a) / len(b)))) / DEG;
@@ -771,7 +775,8 @@ function shieldFigures(id, kind, hand) {
     let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
     const h = 16 * rig.parts.findIndex((p) => p.id === `${hand}-hand`);
     if (dot(sub(c, [bones[h + 12], bones[h + 13], bones[h + 14]]), n) < 0) n = n.map((x) => -x);
-    return { c, n, tip: Attack.blade(rig, bones, row, hand).tip, past };
+    const bl = Attack.blade(rig, bones, row, hand);
+    return { c, n, tip: bl.tip, base: bl.base, past };
   };
   const t0 = Attack.activeEnd(s) - s.active, act = Array.from({ length: 24 }, (_, i) => at(t0 + (i / 23) * s.active));
   const f = { variant: v, past: 0, jump: 0 };
@@ -785,6 +790,11 @@ function shieldFigures(id, kind, hand) {
   if (v === "shove") {
     const T = sub(act[23].c, act[0].c);
     Object.assign(f, { travel: len(T), off: ang(T, FWD), face: Math.max(...act.map((o) => ang(o.n, T))) });
+  } else if (v === "rim-down") {
+    // (the finishing blow: the plate's lower end, base or tip, driven down;
+    // its lowest with the body sunk BLOW_DROP)
+    const lowEnd = (o) => (o.base[1] < o.tip[1] ? o.base : o.tip), T = sub(lowEnd(act[23]), lowEnd(act[0]));
+    Object.assign(f, { travel: len(T), across: Math.hypot(T[0], T[2]), down: -T[1], ahead: dot(lowEnd(act[23]), FWD), low: Math.min(...act.map((o) => Math.min(o.base[1], o.tip[1]))) - BLOW_DROP, plane: Math.max(...act.map((o) => Math.abs(90 - ang(o.n, T)))) });
   } else {
     const T = sub(act[23].tip, act[0].tip);
     Object.assign(f, { travel: len(T), ahead: dot(T, FWD), down: -T[1], plane: Math.max(...act.map((o) => Math.abs(90 - ang(o.n, T)))) });
@@ -794,9 +804,15 @@ function shieldFigures(id, kind, hand) {
 function checkShields() {
   let ok = true;
   const L = SHIELD_LIMITS;
-  for (const id of SHIELD_IDS) for (const kind of ["light", "heavy"]) for (const hand of ["right", "left"]) {
-    const f = shieldFigures(id, kind, hand), misses = [];
-    if (f.variant === "shove") {
+  for (const id of SHIELD_IDS) for (const kind of ["light", "heavy", "heavy crouched"]) for (const hand of ["right", "left"]) {
+    const f = shieldFigures(id, kind.split(" ")[0], hand, kind.endsWith("crouched")), misses = [];
+    if (f.variant === "rim-down") {
+      if (f.down < L.down[0]) misses.push(`the low end comes down only ${f.down.toFixed(3)} m`);
+      if (f.across > L.down[1]) misses.push(`the low end moves ${f.across.toFixed(3)} m across`);
+      if (f.ahead < L.down[2]) misses.push(`the low end ends only ${f.ahead.toFixed(2)} m ahead`);
+      if (f.low < 0 || f.low > L.down[3]) misses.push(`the low end gets to ${f.low.toFixed(3)} m above the floor`);
+      if (f.plane > L.plane) misses.push(`${f.plane.toFixed(1)}° out of the plate's plane`);
+    } else if (f.variant === "shove") {
       if (f.travel < L.shove[0] || f.travel > L.shove[1]) misses.push(`the middle travels ${f.travel.toFixed(3)} m`);
       if (f.off > L.off) misses.push(`${f.off.toFixed(1)}° off forward`);
       if (f.face > L.face) misses.push(`the face ${f.face.toFixed(1)}° off its travel`);
@@ -807,7 +823,9 @@ function checkShields() {
     }
     if (f.jump >= L.jump) misses.push(`the tip steps ${f.jump.toFixed(3)} m in a frame`);
     if (f.past > L.past) misses.push(`a joint ${f.past.toFixed(2)}° past its limit`);
-    const text = f.variant === "shove"
+    const text = f.variant === "rim-down"
+      ? `low end down ${f.down.toFixed(3)} m (${f.across.toFixed(2)} across), ending ${f.ahead.toFixed(2)} m ahead, lowest ${f.low.toFixed(3)} m above the floor sunk ${BLOW_DROP} m, within ${f.plane.toFixed(1)}° of the plate's plane`
+      : f.variant === "shove"
       ? `middle travels ${f.travel.toFixed(3)} m, ${f.off.toFixed(1)}° off forward, face within ${f.face.toFixed(1)}° of its travel`
       : `tip end travels ${f.travel.toFixed(3)} m (${f.ahead.toFixed(2)} ahead, ${f.down.toFixed(2)} down), within ${f.plane.toFixed(1)}° of the plate's plane`;
     console.log(`  shield:${id} ${kind} ${f.variant} (${hand}): ${text}, tip step ≤ ${f.jump.toFixed(3)} m/frame, joints ≤ ${f.past.toFixed(2)}° past${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);

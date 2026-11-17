@@ -1485,3 +1485,32 @@ test("a_plate_held_at_its_middle_swings_its_own_keys", () => {
     for (const row of I.SHIELD_KEYS_MIDDLE[v]) row.forEach((x, j) => assert.ok(x >= D[j].lo && x <= D[j].hi, `${v}: [${j}] ${x}`));
   }
 });
+
+test("crouched_a_shields_heavy_drives_its_rim_down_to_the_floor", () => {
+  // (the finishing blow) the plate edge-on, its lower end driven down to
+  // the floor ahead: with the body sunk Crouch's blow drop (0.45 m) the
+  // round shield's and the kite's within 0.15 m of the floor, never through
+  // it, the buckler's (small) within 0.25 m; the kite (a long plate) by its
+  // own keys, the buckler (held at its middle) by its own
+  const I = Attack._internals, DROP = 0.45, W = TOOL_ARMS.weapons;
+  const most = { "round-shield": 0.15, "kite-shield": 0.15, buckler: 0.25 };
+  for (const [id, row] of SHIELDS) for (const hand of ["right", "left"]) {
+    const v = Attack.variant({ fwd: 0, side: 0, ground: true, boost: false, crouch: true }, Attack.style(row), "heavy");
+    assert.equal(v, "rim-down", id);
+    const s = Attack.wield(Attack.start(TOOL_ARMS.attacks[`${id}/heavy`], "heavy", v, 1000, { pitch: 0 }), row, { hand, paired: true });
+    const keys = id === "buckler" ? I.SHIELD_KEYS_MIDDLE : id === "kite-shield" ? I.SHIELD_KEYS_LONG : I.SHIELD_KEYS;
+    assert.equal(I.keysOf(s), keys["rim-down"], `${id} ${hand}: its keys`);
+    let low = Infinity;
+    for (const t of activeOf(s)) {
+      const a = Attack.apply(rig, Motion.angles(rig, standing), s, t), b = Attack.blade(rig, Rig.matrices(rig, root, a), row, hand);
+      low = Math.min(low, b.base[1], b.tip[1]);
+    }
+    low -= DROP;
+    assert.ok(low >= 0 && low <= most[id], `${id} ${hand}: its low end gets to ${low.toFixed(3)} m above the floor`);
+  }
+  // its light is still the shove; standing, the heavy still the rim
+  assert.equal(Attack.variant({ fwd: 0, side: 0, ground: true, boost: false, crouch: true }, "shield", "light"), "shove");
+  assert.equal(I.plateLong(Attack.plateOf(W["kite-shield"])), true);
+  assert.equal(I.plateLong(Attack.plateOf(W["round-shield"])), false);
+  assert.equal(I.plateLong(Attack.plateOf(W.buckler)), false);
+});

@@ -871,6 +871,37 @@ window.Attack = (() => {
       [5.3, -11.8, 9.7, 68.2, -20.8, -10.4],
       [-3.8, -2.9, 20.3, 75, -16, -17],
     ],
+    // `rim-down` (its heavy crouched, the finishing blow): the plate edge-on,
+    // raised high at the shield arm's side and driven straight down, its
+    // lower rim first, to the floor some 0.35 m ahead (the body sunk into it,
+    // Crouch.BLOW_DROP: the rim 0.12 m above the floor). Found by a (1+1)-ES
+    // from the rim's keys against: the low rim's lowest, its travel down
+    // (0.36 m) and how little it moves across (0.2 m), the travel within 25°
+    // of the plate's plane, the plate clear of the torso, every joint inside
+    // its limits, the tip's step per frame under 0.07 m.
+    "rim-down": [
+      [1.4, 12.1, 13.6, 145, -14.4, 16.2],
+      [1.8, -4, 12.3, 115.4, 1.5, 3.9],
+      [-13, -11.1, 10.9, 84.2, 17.4, -8.2],
+      [-28, -15.2, 14.7, 51.1, 33.6, -16.2],
+      [16, -9.1, 20.4, 17.7, 50, -20],
+      [65.2, -2.9, 26.4, 32.7, 48, -19.7],
+    ],
+  };
+  // (the finishing blow) a long plate (the kite: an end more than
+  // LONG_PLATE from its hold) drives its point down by its own keys, found
+  // by the same search, so its long end stops 0.03 m above the floor (the
+  // shields' keys would put it through)
+  const LONG_PLATE = 500; // mm
+  const SHIELD_KEYS_LONG = {
+    "rim-down": [
+      [-28.3, 17.4, -3.4, 145, 33.8, 8.7],
+      [-17.1, 9.7, 6.5, 128.3, 34.3, 4.5],
+      [-6.1, 2, 16.4, 111.5, 34.7, 0.5],
+      [5, -5.9, 24.5, 93.2, 35.2, -3.3],
+      [16.1, -15.5, 31.9, 74.4, 35.8, -7],
+      [27.1, -25, 39.3, 55.2, 36.4, -10.6],
+    ],
   };
   // (stage 3D-3b) a plate held at its middle (the buckler: its hold at its
   // outline's middle, `heldAtMiddle`): its own shove and rim, the same
@@ -894,6 +925,16 @@ window.Attack = (() => {
       [4.2, -5.2, 11.4, 79.1, -21.4, -11.3],
       [-5.7, -7.2, 15.5, 74.3, -25.4, -16.3],
     ],
+    // (the finishing blow, as the shields' `rim-down`: the buckler is small,
+    // so its rim gets only to 0.24 m above the floor)
+    "rim-down": [
+      [35.4, 23.1, 22.4, 144.1, 24.6, -0.6],
+      [7, -28.9, 5, 130.9, 5.7, -4.3],
+      [-20.7, -27.9, 0.4, 100.7, 16.5, -8.2],
+      [-20.1, -15.9, -2.1, 55.8, 29.4, -12],
+      [21.6, -11.3, 22.5, 6.4, 49.2, -18.3],
+      [65.3, -12.2, 60, 16.5, 50, -9.6],
+    ],
   };
   // whether plate `p` (plateOf's) is held at its middle: its row names a
   // hold (a row with none is not, whatever plateOf's [0, 0] stand-in says:
@@ -904,7 +945,9 @@ window.Attack = (() => {
     const n = p.outline.length, a = p.outline.reduce((x, q) => x + q[0], 0) / n, l = p.outline.reduce((x, q) => x + q[1], 0) / n;
     return Math.hypot(p.hold[0] - a, p.hold[1] - l) <= 1;
   };
-  const SHIELD_VARIANTS = ["shove", "rim"];
+  const SHIELD_VARIANTS = ["shove", "rim", "rim-down"];
+  // whether plate `p` (plateOf's) reaches more than LONG_PLATE from its hold
+  const plateLong = (p) => !!p && p.outline.some((q) => Math.hypot(q[0] - p.hold[0], q[1] - p.hold[1]) > LONG_PLATE);
   const SHIELD_SPANS = { light: {}, heavy: {} };
   for (const kind of ["light", "heavy"]) for (const v of SHIELD_VARIANTS) SHIELD_SPANS[kind][v] = { a: [-1, 1], w: [-1, 1], waist: [[0, 0], [0, 0], [0, 0]] };
 
@@ -921,7 +964,7 @@ window.Attack = (() => {
   const styleOf = (swing) => (swing && STYLES[swing.style]) || STYLES.blade;
   const keysOf = (swing) => {
     if (swing.style === "fists") return FIST_VARIANTS.includes(swing.variant) ? FIST_KEYS[fistPath(swing.kind, swing.variant)] : null;
-    const k = swing.style === "shield" && swing.plateMiddle ? SHIELD_KEYS_MIDDLE : styleOf(swing).keys;
+    const k = swing.style === "shield" && swing.plateMiddle ? SHIELD_KEYS_MIDDLE : swing.style === "shield" && swing.plateLong && Object.prototype.hasOwnProperty.call(SHIELD_KEYS_LONG, swing.variant) ? SHIELD_KEYS_LONG : styleOf(swing).keys;
     return Object.prototype.hasOwnProperty.call(k, swing.variant) ? k[swing.variant] : null;
   };
   const isStab = (swing) => styleOf(swing).stabs.has(swing.variant);
@@ -983,6 +1026,8 @@ window.Attack = (() => {
     if (swing.style === "spear" || swing.style === "spear1") swing.strokeLever = spearLength(weapon);
     // (a plate held at its middle swings its own keys: SHIELD_KEYS_MIDDLE)
     if (swing.style === "shield") swing.plateMiddle = heldAtMiddle(plateOf(weapon));
+    // (and a long one drives its point down by its own: SHIELD_KEYS_LONG)
+    if (swing.style === "shield") swing.plateLong = plateLong(plateOf(weapon));
     // (the spear's two-handed row held in one hand: its lever is the
     // two-handed hold's; the one-handed shape row (`rowFor`) is what to give)
     if (swing.style === "spear1" && Number(weapon && weapon.hands) >= 2) {
@@ -3677,7 +3722,7 @@ window.Attack = (() => {
     SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     slashCrossing, MEASURED, measuredTable, stabPitches,
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
-    SHIELD_KEYS, SHIELD_KEYS_MIDDLE, heldAtMiddle, SHIELD_VARIANTS, SHIELD_SPANS,
+    SHIELD_KEYS, SHIELD_KEYS_MIDDLE, SHIELD_KEYS_LONG, plateLong, heldAtMiddle, SHIELD_VARIANTS, SHIELD_SPANS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
