@@ -21,6 +21,12 @@
 //     `live`, not a connect's first frame): every page, whoever asked
 //   Respawn.reborn(s, now, playerPos) → where the new clone stands: the
 //     place this page asked for, else Respawn.place's (the server's rule)
+//   Respawn.enemy(known, pieces, cloneDead) → the enemy this page aims at:
+//     the clone's corpses counted (`pieces`: Pieces' records), taken only
+//     while the clone is alive here (a page that has not yet seen the dead
+//     one's death row go keeps the count it had: `known`)
+//   Respawn.tail(line, enemy) → a strike line with its ` e <enemy>` tail:
+//     the server refuses one aimed at a clone since made anew
 //   Respawn.forgetHeld(waiting, body) → whole-arena frames held for a cut
 //     (Bout.holdWhole) lose `body`'s rows: they predate its remake
 window.Respawn = (() => {
@@ -96,5 +102,13 @@ window.Respawn = (() => {
     if (waiting.breaks) waiting.breaks = waiting.breaks.filter((b) => b.body !== body);
   }
 
-  return { create, step, refused, arrived, place, line, note, remade, reborn, forgetHeld, HOME, FAR, NEAR };
+  function enemy(known, pieces, cloneDead) {
+    if (cloneDead) return known;
+    let n = 0;
+    for (const rec of pieces.values()) if (rec.kind === 0 && rec.origin === CLONE) n++;
+    return n;
+  }
+  const tail = (line, n) => `${line} e ${n}`;
+
+  return { create, step, refused, arrived, place, line, note, remade, reborn, forgetHeld, enemy, tail, HOME, FAR, NEAR };
 })();

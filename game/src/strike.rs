@@ -1400,11 +1400,28 @@ pub struct Request {
 /// mille of a whole body's store (0..=1000; a figure outside it is held
 /// there). A body not named has its full wind. The browser keeps the wind;
 /// the server takes these figures as it takes the body's speed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Winds {
     pub attacker_pm: i32,
     /// Struck bodies, each named once (the line's parser sees to that).
     pub bodies: Vec<(BodyId, i32)>,
+    /// Which enemy the line was aimed at (stage 3E: its ` e` tail, the
+    /// number of corpses the clone had left when the page last saw it made
+    /// anew, `enemy_count`); None: not stated, as every line before.
+    pub enemy: Option<u32>,
+}
+
+/// As derived, but `enemy` shown only when stated: a line without the
+/// ` e` tail prints as it did before (recorded digests hash this).
+impl std::fmt::Debug for Winds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Winds");
+        d.field("attacker_pm", &self.attacker_pm).field("bodies", &self.bodies);
+        if let Some(n) = &self.enemy {
+            d.field("enemy", n);
+        }
+        d.finish()
+    }
 }
 
 impl Winds {
@@ -1413,6 +1430,7 @@ impl Winds {
         Winds {
             attacker_pm: 1000,
             bodies: Vec::new(),
+            enemy: None,
         }
     }
 
@@ -1695,6 +1713,17 @@ pub fn apply_winded(
             .is_some_and(|g| now_ms < g.open_until_ms)
         {
             return refuse("opened".into());
+        }
+        // (stage 3E) a line aimed at an enemy since made anew: the clone
+        // it was sent at lies as a corpse; the new one is not struck by it
+        if let Some(aimed) = winds.enemy {
+            let clone = crate::bodies::CLONE;
+            if req.attacker == clone || req.targets.iter().any(|t| t.body == clone) {
+                let now = crate::respawn::enemy_count(&r)?;
+                if aimed < now {
+                    return refuse(format!("aimed at enemy {aimed}; enemy {now} stands now"));
+                }
+            }
         }
         // each target's voxels and bones, and how a piece cut from it starts
         let mut placed_bodies: Vec<(BodyId, Vec<Placed>, Bones, Origin)> = Vec::new();
@@ -7911,6 +7940,76 @@ mod apply_tests {
     fn forearm(db: &Db<Arena>) -> (i16, Request) {
         let (row_y, path) = row_sweep(db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
         (row_y, heavy(path))
+    }
+
+    /// Stage 3E: the clone killed at `at_ms - 5000` and a new one made at
+    /// `at_ms` with nothing in its hands (its corpse lying out of the way).
+    fn respawned(db: &Db<Arena>, at_ms: u64) {
+        db.write(|tx| {
+            tx.deaths.upsert(
+                CLONE,
+                schema::Death {
+                    attacker: PLAYER,
+                    weapon: "broadsword".into(),
+                    attack: "heavy".into(),
+                    variant: "stab".into(),
+                    cause: schema::Cause::Heart,
+                    contact: schema::Contact::Edged,
+                    eye: false,
+                    at_ms: at_ms - 5000,
+                },
+            )
+        })
+        .unwrap();
+        let corpse = Pose::rest([3000, 0, 3000], 0);
+        crate::respawn::spawn(db, &crate::respawn::Spawn { at_mm: [0, 4000], yaw_mrad: 0, corpse }, &[], at_ms).unwrap();
+    }
+
+    /// Stage 3E: a line's ` e` tail names the enemy it was aimed at. One
+    /// aimed at an enemy since made anew is refused and changes nothing of
+    /// the new one; one naming the enemy that stands lands as a line
+    /// without the tail does; three spawns count 1, 2, 3 and `R` 0.
+    #[test]
+    fn a_blow_aimed_at_the_dead_does_not_land_on_its_successor() {
+        let count = |db: &Db<Arena>| db.read(|r| crate::respawn::enemy_count(r)).unwrap();
+        let clone_rows = |db: &Db<Arena>| {
+            db.read(|r| -> fold3::Result<String> {
+                let voxels: Vec<_> = r.voxels.iter().filter(|row| matches!(row, Ok((k, _)) if k.body == CLONE)).collect::<fold3::Result<_>>()?;
+                Ok(format!("{voxels:?} {:?} {:?} {:?}", crate::wounds::of(r, CLONE)?, r.guards.get(&CLONE)?, r.clashes.get(&CLONE)?))
+            })
+            .unwrap()
+        };
+        let aimed = |n: u32| Winds { enemy: Some(n), ..Winds::full() };
+        let db = arena();
+        assert_eq!(count(&db), 0);
+        for n in 1..=3u32 {
+            respawned(&db, T0 + 10_000 * u64::from(n));
+            assert_eq!(count(&db), n);
+        }
+        let (_, req) = forearm(&db);
+        let before = clone_rows(&db);
+        let now = T0 + 40_000;
+        let err = apply_winded(&db, &req, &aimed(2), now, 1000).unwrap_err();
+        assert_eq!(err, "aimed at enemy 2; enemy 3 stands now");
+        assert_eq!(clone_rows(&db), before, "the new clone untouched");
+        // the enemy that stands: lands, as the line without the tail
+        let plain = arena();
+        for n in 1..=3u32 {
+            respawned(&plain, T0 + 10_000 * u64::from(n));
+        }
+        let tailed = apply_winded(&db, &req, &aimed(3), now, 1000).unwrap();
+        let untailed = apply_winded(&plain, &req, &Winds::full(), now, 1000).unwrap();
+        assert!(tailed.removed > 0);
+        assert_eq!(format!("{tailed:?}"), format!("{untailed:?}"));
+        assert_eq!(clone_rows(&db), clone_rows(&plain));
+        // a stale line between other bodies is not the clone's business
+        let mut other = req.clone();
+        other.targets.retain(|t| t.body != CLONE);
+        if !other.targets.is_empty() {
+            assert!(!apply_winded(&db, &other, &aimed(0), now + 2000, 1000).is_err_and(|e| e.starts_with("aimed at")));
+        }
+        bodies::reset(&db).unwrap();
+        assert_eq!(count(&db), 0);
     }
 
     /// A blade swept through empty air far from both bodies.
@@ -23910,6 +24009,7 @@ mod apply_tests {
         Winds {
             attacker_pm: wind,
             bodies: vec![],
+            enemy: None,
         }
     }
 
@@ -23918,6 +24018,7 @@ mod apply_tests {
         Winds {
             attacker_pm: 1000,
             bodies: vec![(CLONE, wind)],
+            enemy: None,
         }
     }
 
@@ -24192,6 +24293,7 @@ mod apply_tests {
             Winds {
                 attacker_pm: 0,
                 bodies: vec![(CLONE, 0)],
+                enemy: None,
             },
         ] {
             for roll in ROLLS {
@@ -24215,6 +24317,7 @@ mod apply_tests {
         let named = Winds {
             attacker_pm: 1000,
             bodies: req.targets.iter().map(|t| (t.body, 1000)).collect(),
+            enemy: None,
         };
         let plain = make();
         let a = apply(&plain, req, T0, roll).map(|s| Struck { id: 0, ..s });
@@ -24330,6 +24433,7 @@ mod apply_tests {
             let winds = |target: BodyId| Winds {
                 attacker_pm: 300,
                 bodies: vec![(target, 300)],
+                enemy: None,
             };
             let a = arena();
             let req_a = blow(&a, PLAYER, CLONE);

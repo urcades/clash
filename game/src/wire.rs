@@ -421,8 +421,9 @@ const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
 /// `m` entries of at most eleven words (`<body> V <hand> <attack>
 /// <charge_pm>` and six velocity words, stage 3D-2); the wind tail (stage
 /// 3C), `b`, the attacker's wind, `m`, and `m` entries of two words
-/// (`<body> <wind>`); the hand tail (stage 3D-1), `h` and the hand.
-const MAX_TAIL_WORDS: usize = 2 + 11 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2;
+/// (`<body> <wind>`); the hand tail (stage 3D-1), `h` and the hand; the
+/// enemy tail (stage 3E), `e` and the enemy count.
+const MAX_TAIL_WORDS: usize = 2 + 11 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2 + 2;
 /// The most words a `strike` line can have.
 const MAX_STRIKE_WORDS: usize =
     STRIKE_HEAD + 1 + 6 * MAX_SAMPLES + 1 + MAX_TARGETS * MAX_TARGET_WORDS + MAX_TAIL_WORDS;
@@ -454,7 +455,12 @@ const MAX_STRIKE_BYTES: usize =
 /// ([`Winds::full`]). Then, optionally (stage 3D-1), the hand tail, the
 /// line's last two words: `h <0|1>`, the hand that strikes (0 left, 1
 /// right); without it the striking item is found by the weapon's name
-/// ([`crate::strike::striking`]). Bounded before anything is allocated
+/// ([`crate::strike::striking`]). Then, optionally (stage 3E), the enemy
+/// tail, last of all: `e <n>`, the enemy the page aimed at (how many
+/// corpses the clone had left when it last saw it made anew,
+/// [`crate::respawn::enemy_count`]); a line that names an older enemy
+/// than stands now and strikes or is struck by the clone is refused;
+/// without it, as before. Bounded before anything is allocated
 /// from the line: its length, its word count, then `n`, then `k`
 /// (1..=`MAX_TARGETS`), then `m`. The charge is any `i32` here; `strike::apply` clamps it. The span
 /// is clamped into 1..=`MAX_SPAN_MS`. A line in an older format does not
@@ -659,6 +665,11 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
             "1" => crate::bodies::RIGHT,
             _ => return Err("a strike's hand is 0 or 1".into()),
         });
+        rest = tail;
+    }
+    // (stage 3E) which enemy it was aimed at: `strike::Winds::enemy`
+    if let ["e", word, tail @ ..] = rest {
+        winds.enemy = Some(num(word, "enemy")?);
         rest = tail;
     }
     if !rest.is_empty() {
@@ -1521,6 +1532,7 @@ mod tests {
             Winds {
                 attacker_pm: 250,
                 bodies: vec![(3, 0), (2, 1000)],
+                enemy: None,
             }
         );
         // the request is the line's without the tail
@@ -1537,6 +1549,7 @@ mod tests {
             Winds {
                 attacker_pm: 0,
                 bodies: vec![],
+                enemy: None,
             }
         );
     }
@@ -1557,7 +1570,8 @@ mod tests {
                 Winds::full(),
                 Winds {
                     attacker_pm: 1000,
-                    bodies: vec![]
+                    bodies: vec![],
+                    enemy: None,
                 }
             );
         }
@@ -1618,6 +1632,7 @@ mod tests {
             Winds {
                 attacker_pm: 120,
                 bodies: vec![(3, 480)],
+                enemy: None,
             }
         );
         // the most: eight posed bodies, the most samples, eight swinging
@@ -1702,6 +1717,7 @@ mod tests {
             Winds {
                 attacker_pm: 400,
                 bodies: vec![(2, 300)],
+                enemy: None,
             }
         );
         for (name, tail) in [
@@ -1743,6 +1759,25 @@ mod tests {
             (req.weapons.len(), w.bodies.len(), req.hand),
             (MAX_TARGETS, MAX_TARGETS, Some(1))
         );
+    }
+
+    /// Stage 3E: the enemy tail comes last, after the hand tail; without it
+    /// the enemy is not stated.
+    #[test]
+    fn an_enemy_tail_comes_last() {
+        let plain = line(HEAD, "2", &two(), &clone_target());
+        let Ok(ClientMsg::Strike(_, w)) = parse(&plain) else { panic!() };
+        assert_eq!(w.enemy, None);
+        let Ok(ClientMsg::Strike(req, w)) = parse(&format!("{plain} w 1 2 C b 400 1 2 300 h 0 e 7")) else {
+            panic!()
+        };
+        assert_eq!((req.hand, w.enemy, w.attacker_pm), (Some(0), Some(7), 400));
+        let Ok(ClientMsg::Strike(_, w)) = parse(&format!("{plain} e 0")) else { panic!() };
+        assert_eq!(w.enemy, Some(0));
+        for (name, tail) in [("before the hand", "e 1 h 0"), ("twice", "e 1 e 2"), ("bare", "e")] {
+            assert!(parse(&format!("{plain} {tail}")).is_err(), "{name}");
+        }
+        assert!(parse(&format!("{plain} e -1")).is_err());
     }
 
     /// A hand is 0 (left) or 1 (right); anything else is refused.
@@ -2820,15 +2855,15 @@ mod tests {
 
     /// The tail's word limit is the eleven-word entry's, and the longest
     /// line (eight posed bodies, the most samples, eight travelling items
-    /// with the longest names and the widest numbers, eight winds and a
-    /// hand) fits the new limits and parses.
+    /// with the longest names and the widest numbers, eight winds, a hand
+    /// and an enemy) fits the new limits and parses.
     #[test]
     fn the_longest_line_fits_the_new_limits() {
         assert_eq!(
             MAX_TAIL_WORDS,
-            2 + 11 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2
+            2 + 11 * MAX_TARGETS + 3 + 2 * MAX_TARGETS + 2 + 2
         );
-        assert_eq!(MAX_TAIL_WORDS, 111);
+        assert_eq!(MAX_TAIL_WORDS, 113); // (111 before the enemy tail, stage 3E)
         let eight: Vec<String> = (2..10)
             .map(|b| format!("{b} A {}", words(&pose_ints())))
             .collect();
@@ -2843,7 +2878,7 @@ mod tests {
             .collect();
         let winds: Vec<String> = (2..10).map(|b| format!("{b} 1000")).collect();
         let most = format!(
-            "{} w 8 {} b 1000 8 {} h 1",
+            "{} w 8 {} b 1000 8 {} h 1 e 4294967295",
             line(
                 HEAD,
                 "64",

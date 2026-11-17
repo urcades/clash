@@ -170,3 +170,30 @@ test("R: the page that sent it and one that did not reset alike; a connect's fir
   assert.equal(fresh2.reborn, null);
   assert.equal(fresh2.blood.wounds.size, 2);
 });
+
+// Stage 3E: which enemy a page's strikes are aimed at. A page counts the
+// clone's corpses only while the clone is alive in its own frames, so one
+// that has the new corpse's record but not yet the death row's going still
+// aims at the dead one (and its strike is refused, not landed on the new
+// clone); every strike line carries the count as its last tail.
+test("a page aims at the enemy it has seen made, and says so on each strike", () => {
+  const corpse = (id) => [id, { kind: Pieces.BODY, origin: 2 }];
+  const piece = (id) => [id, { kind: 1, origin: 2 }];
+  let e = Respawn.enemy(0, new Map([piece(1001)]), false);
+  assert.equal(e, 0);
+  // the first corpse's record, the death row not yet gone: still 0
+  const one = new Map([piece(1001), corpse(1002)]);
+  e = Respawn.enemy(e, one, true);
+  assert.equal(e, 0);
+  assert.equal(Respawn.tail("strike 1 broadsword heavy cut 0 0 1", e), "strike 1 broadsword heavy cut 0 0 1 e 0");
+  // its death row gone: 1; three spawns count 1, 2, 3
+  e = Respawn.enemy(e, one, false);
+  assert.equal(e, 1);
+  e = Respawn.enemy(e, new Map([...one, corpse(1003), corpse(1004)]), false);
+  assert.equal(e, 3);
+  // R: no corpse left
+  assert.equal(Respawn.enemy(e, new Map(), false), 0);
+  // the refusal is quiet (a race the player cannot help)
+  load(["mortal.js"]);
+  assert.equal(window.Mortal.quietRefusal("strike: aimed at enemy 2; enemy 3 stands now"), true);
+});

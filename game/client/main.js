@@ -572,6 +572,9 @@
   // are not known, so a clone found dead is no death; after it a clone
   // with no caps shown is whole, as after R).
   let deaths = new Map(), cloneDeadAt = null, capsKnown = false;
+  // (stage 3E: which enemy this page's strikes are aimed at, Respawn.enemy;
+  // sent as each strike line's ` e` tail)
+  let enemy = 0;
   let deathsLive = false; // (a `death` frame seen on this connection: the next is not a connect's)
   // when R was last sent (ms): a clone's death in a `caps` frame within
   // RESET_QUIET_MS of it was on its way before the reset (no kill is that quick)
@@ -981,6 +984,7 @@
     pieces(msg) {
       const now = performance.now(), before = new Set(pieces.pieces.keys()), connecting = !pieces.connected;
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
+      enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (a corpse new while the clone lives here: the next one stands)
       // (stage 3E: a corpse new in play takes the dead clone's paint, as the
       // server moved it)
       for (const [id, rec] of pieces.pieces) if (!connecting && !before.has(id) && rec.kind === Pieces.BODY && rec.origin === CLONE) Paint.moveBody(paint, CLONE, id);
@@ -1060,6 +1064,7 @@
       // server's rule's)
       if (Respawn.remade(before, deaths, deathsLive)) cloneReborn(Respawn.reborn(respawn, performance.now(), player.p));
       deathsLive = true;
+      enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (the clone alive here: the one now standing)
     },
     eyes(msg) {
       // (the rows of the bodies a cut strikes are shown with it, as their caps are)
@@ -2030,7 +2035,7 @@
     cut.targets = new Set(out.targets.map((t) => t.body));
     const t = Bout.tag(f), struck = mortals.get(f.other);
     if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
-    cut.pending = !!net && net.send(out.line);
+    cut.pending = !!net && net.send(Respawn.tail(out.line, enemy));
     if (cut.pending) Cut.sent(replies, t);
     // (the server lowers a striking body's guard when the striking item is
     // a guarding one: told up again if held; a strike of the other hand
@@ -2161,7 +2166,7 @@
     try {
       const spanMs = Math.max(1, Math.max(1, active) * (samples.length - 1) / (stroke.length - 1));
       // (both bodies' wind, as any strike says it: none written while both are fresh)
-      line = Cut.request(CLONE, held.weapon, held.attack, variant, 0, 0, spanMs, samples, [playerTarget()], undefined, { attacker: windClaim(CLONE, now), bodies: [[PLAYER, windClaim(PLAYER, now)]] }, hand);
+      line = Respawn.tail(Cut.request(CLONE, held.weapon, held.attack, variant, 0, 0, spanMs, samples, [playerTarget()], undefined, { attacker: windClaim(CLONE, now), bodies: [[PLAYER, windClaim(PLAYER, now)]] }, hand), enemy);
     } catch (e) {
       logOnce("test strike", e);
       return;

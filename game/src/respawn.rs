@@ -288,6 +288,21 @@ pub fn spawn(
     })
 }
 
+/// Which enemy stands now (stage 3E): how many corpses the clone has left,
+/// 0 at the start and after `R` (which removes every loose body). Each
+/// spawn lays one; a corpse is never evicted. A strike line's ` e` tail
+/// names the count its page last saw (`strike::Winds::enemy`).
+pub fn enemy_count(r: &crate::schema::ArenaRead<'_>) -> fold3::Result<u32> {
+    let mut n = 0;
+    for row in r.pieces.iter() {
+        let (_, p) = row?;
+        if p.kind == Kind::Body && p.origin == CLONE {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Every voxel key of `body`.
 fn range_of(body: BodyId) -> std::ops::RangeInclusive<VoxelKey> {
     let at = |part: PartIx, c: i16| VoxelKey {
