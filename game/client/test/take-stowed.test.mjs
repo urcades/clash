@@ -81,13 +81,13 @@ test("a_take_waits_while_a_stow_or_draw_is_made", () => {
 test("the_clones_loadout_ignores_a_stowed_item", () => {
   // the clone with its round shield stowed (by the wire) and nothing in its left
   const msg = Net.decode("holds\n1 1 1 broadsword\n2 1 2 broadsword\n2 stowed 8 round-shield\n");
-  const rack = Rack.SPAWN();
+  const rack = new Map([...Rack.SPAWN()].filter(([p]) => p < Rack.PER)); // (the player's rack alone: stage 3E-5's copies would stand in)
   const s = Clone.loadoutStep(msg.holds, rack);
   // the left is empty (the "nothing" loadout): the next, the round shield, is not on the rack, so the kite
   assert.equal(s.line, "swap 2 rack 7 0");
   assert.equal(s.item, 9);
   // the player's kite stowed: the clone's N skips it as not on the rack
-  const r2 = Rack.SPAWN();
+  const r2 = new Map([...Rack.SPAWN()].filter(([p]) => p < Rack.PER));
   r2.set(7, null);
   const msg2 = Net.decode("holds\n1 1 1 broadsword\n1 stowed 9 kite-shield\n2 0 8 round-shield\n2 1 2 broadsword\n");
   const s2 = Clone.loadoutStep(msg2.holds, r2);

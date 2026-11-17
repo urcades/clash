@@ -151,14 +151,16 @@ export function bladeToBody(p0, p1, at, R) {
   return best;
 }
 
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2 } = {}) {
   const K = { ...KNOBS, ...knobs };
   const rng = lcg(seed * 7919 + 13);
   const holds = holdsOf(LOADOUTS[loadout]);
-  // (stage 3E-5: the rack as a fresh arena has it, its places against the
-  // −z wall; the rackside scenarios fight in front of it)
+  // (stage 3E-5: the racks as a fresh arena has them, the player's against
+  // the −z wall, the clone's on the +z; the rackside scenarios fight in the
+  // arena's own layout, the player at the middle, the clone between them
+  // and its own rack, or with `nearPlayers` (the slice-8 layout) in front of the player's)
   const rackside = scenario === "rackguard" || scenario === "rackswap";
-  const rack = new Map([...Rack.SPAWN()].map(([p, v]) => [p, v && { ...v, item: v.item + 200 }]));
+  const rack = new Map([...Rack.SPAWN()].filter(([p]) => racks > 1 || p < Rack.PER).map(([p, v]) => [p, v && { ...v, item: v.item + 200 }]));
   const places = new Map(Rack.places().map((p) => [p.place, p.pos]));
   const rackList = () => [...rack].filter(([, v]) => v).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place) }));
   let stowed = null; const acts = []; // (the server modelled: a line's effect, due at `at`)
@@ -166,10 +168,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0 };
   const worn = loadout === "gloves";
   const dt = 1 / 60, frameMs = 1000 / 60;
-  const P = { pos: [0, 0, rackside ? 2 : 0], yaw: 0, swing: null, guard: null, weapon: "broadsword", openUntil: -Infinity, down: false };
+  const P = { pos: [0, 0, rackside && nearPlayers ? 2 : 0], yaw: 0, swing: null, guard: null, weapon: "broadsword", openUntil: -Infinity, down: false };
   const C = Clone.create();
-  C.pos = rackside ? [0, 0, 2 - start] : [0, 0, start];
-  C.yaw = rackside ? Math.PI : 0; // facing the player (−z; rackside +z)
+  C.pos = rackside && nearPlayers ? [0, 0, 2 - start] : [0, 0, start];
+  C.yaw = rackside && nearPlayers ? Math.PI : 0; // facing the player (−z; near the player's rack +z)
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
   const wind = Wind.create();
@@ -223,6 +225,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
     };
     const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);
+    if (kit.judged && !gst.judged) gst.judged = { ...kit.judged, at: now / 1000 };
+    if (geared.decision.take !== undefined && geared.decision.take !== null && !gst.took) gst.took = { place: geared.decision.take, at: now / 1000 };
     const d = geared.decision;
     if (geared.line) {
       gst.lines.push(geared.line);
@@ -361,7 +365,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log,
-    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines },
+    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
 

@@ -148,7 +148,8 @@ window.Pace = (() => {
     const R = window.Rack;
     if (!R || !you || !you.pos) return false;
     const xs = R.places().map((q) => q.pos[0]);
-    return you.pos[2] < WALL_Z + RACK_NEAR && you.pos[0] >= Math.min(...xs) - RACK_SIDE && you.pos[0] <= Math.max(...xs) + RACK_SIDE;
+    // (either rack: the player's on the −z wall, the clone's on the +z, stage 3E-5)
+    return Math.abs(you.pos[2]) > -WALL_Z - RACK_NEAR && you.pos[0] >= Math.min(...xs) - RACK_SIDE && you.pos[0] <= Math.max(...xs) + RACK_SIDE;
   }
 
   function decide(p, view, d, belief, ctx, k, now, rng) {

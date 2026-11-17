@@ -77,9 +77,10 @@ window.Feet = (() => {
   const STAND_SLACK = 0.06;
   // m inside Clone.LIMIT its goals stay (it never steps into a wall)
   const WALL_KEEP = 0.5;
-  // m off the rack's wall, and past the rack's ends, its goals stay
+  // m off a rack's wall, and past the rack's ends, its goals stay (each
+  // rack's: the player's on the −z wall, the clone's on the +z: stage 3E-5)
   const RACK_KEEP = 1.5, RACK_SIDE = 0.6;
-  const WALL_Z = -12; // the rack's wall (Rack's WALL_Z)
+  const WALL_Z = -12; // the player's rack's wall (Rack's WALL_Z); the clone's is −WALL_Z
 
   // Stage 3E-2 (design 6.5): boldness each weakening of the player it sees
   // adds, for its feet; at PRESS_BOLD it stops stepping out and presses
@@ -103,7 +104,8 @@ window.Feet = (() => {
   const strike = (reach, radii) => Math.max(STRIKE * reach, radii);
   const hold = (yourReach, strikeAt, knobs) => Math.max(yourReach + dials(knobs).margin, strikeAt);
 
-  // the rack's span along its wall (x), from Rack's places
+  // the racks' span along their walls (x), from Rack's places (the two
+  // racks are mirrored: one span)
   function rackSpan() {
     const xs = window.Rack.places().map((p) => p.pos[0]);
     return [Math.min(...xs) - RACK_SIDE, Math.max(...xs) + RACK_SIDE];
@@ -113,13 +115,14 @@ window.Feet = (() => {
     const r = room();
     if (Math.abs(p[0]) > r || Math.abs(p[1]) > r) return false;
     const [x0, x1] = rackSpan();
-    return !(p[0] >= x0 && p[0] <= x1 && p[1] < WALL_Z + RACK_KEEP);
+    return !(p[0] >= x0 && p[0] <= x1 && (p[1] < WALL_Z + RACK_KEEP || p[1] > -WALL_Z - RACK_KEEP));
   }
   // `p` brought inside: into the room, then off the rack
   function keep(p) {
     const r = room(), q = [Math.max(-r, Math.min(r, p[0])), Math.max(-r, Math.min(r, p[1]))];
     const [x0, x1] = rackSpan();
     if (q[0] >= x0 && q[0] <= x1 && q[1] < WALL_Z + RACK_KEEP) q[1] = WALL_Z + RACK_KEEP;
+    if (q[0] >= x0 && q[0] <= x1 && q[1] > -WALL_Z - RACK_KEEP) q[1] = -WALL_Z - RACK_KEEP;
     return q;
   }
   // [x, z] turned by `a` radians (counter-clockwise seen from above, +y up)
@@ -256,7 +259,7 @@ window.Feet = (() => {
     }
     for (const r of view.rack || []) {
       const h = r.weapon ? hand(!!r.two) : null;
-      if (h) out.push({ key: `rack:${r.place}`, from: "rack", id: r.place, item: r.item, pos: [r.pos[0], r.pos[2]], at: [r.pos[0], WALL_Z + RACK_KEEP], reach: R.REACH, hand: h });
+      if (h) out.push({ key: `rack:${r.place}`, from: "rack", id: r.place, item: r.item, pos: [r.pos[0], r.pos[2]], at: R.stand ? R.stand(r.place, RACK_KEEP) : [r.pos[0], WALL_Z + RACK_KEEP], reach: R.REACH, hand: h });
     }
     return out;
   }

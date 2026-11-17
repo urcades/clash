@@ -71,3 +71,10 @@ test("at_a_downed_player_a_shield_goes_on_its_back_for_two_hands_and_comes_back"
     assert.equal(r.gear.stowed, null);
   }
 });
+
+// Stage 3E-5b: with its own rack behind it, it changes weapon there, not
+// across the arena at the player's.
+test("with_its_own_rack_behind_it_it_changes_weapon_there", () => {
+  const rs = runs("sword", "rackswap", 30, [1, 2]);
+  for (const r of rs) assert.ok(r.gear.took && r.gear.took.place >= 9, `took from ${JSON.stringify(r.gear.took)}`);
+});

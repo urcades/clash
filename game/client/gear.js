@@ -63,6 +63,7 @@ window.Gear = (() => {
   const TRIP_MS = 9000; // ms a trip to the rack is given up after
   const SEEN_MS = 10000; // ms the player's change of weapon is a reason to go
   const SHOVE_IN = 0.8, SHOVE_SLACK = 0.15; // × the shield's reach (plus its radius) it shoves from, and the slack
+  const MEASURE = 1.2; // m: the measure it comes back to (the sim's report of the round trip only)
   const OUTREACH = 0.2; // m: out-reached by this, it comes in behind its shield
   const UP_MS = 700; // ms the player is up and closed before it draws its shield again
   const STEP_MS = 1500; // ms a stow, draw or grip asked is waited for
@@ -126,6 +127,7 @@ window.Gear = (() => {
   function choose(g, view, ctx, h, now) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
     const s = guardSeen(view), youReach = Number.isFinite(you.reach) ? you.reach : 0;
+    g.judged = null;
     const cur = ctx.mine[h.weaponHand], cs = cur ? score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, s, youReach) : 0;
     const other = ctx.mine[h.weaponHand === "right" ? "left" : "right"];
     const keep = window.Feet ? window.Feet.RACK_KEEP : 0.9, reachR = window.Rack ? window.Rack.REACH : 1.6;
@@ -136,12 +138,19 @@ window.Gear = (() => {
       const grip = grips.includes(1) ? 1 : 2;
       if (grip === 2 && other) continue; // (held only in two hands: the other hand is full)
       const sc = score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
-      if (sc < cs + MARGIN || (best && sc <= best.score)) continue;
-      const stand = [r.pos[0], WALL_Z + keep];
+      if (sc < cs + MARGIN) continue;
+      const stand = window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
       const there = Math.hypot(stand[0] - M[0], stand[1] - M[1]) / Math.max(0.1, ctx.speed);
       const trip = there + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
       const yours = Math.max(0, Math.hypot(stand[0] - P[0], stand[1] - P[1]) - youReach - me.radius - you.radius) / Math.max(0.1, ctx.youSpeed);
+      // (what the design's round trip would be: on to the measure from the
+      // rack, MEASURE m from the player; kept for the sim's report, never
+      // the rule: g.judged)
+      const back = Math.max(0, Math.hypot(stand[0] - P[0], stand[1] - P[1]) - MEASURE) / Math.max(0.1, ctx.speed);
+      if (!g.judged || sc > g.judged.score || (sc === g.judged.score && trip < g.judged.trip)) g.judged = { place: r.place, weapon: r.weapon, score: sc, trip, round: trip + back, yours };
       if (trip > yours) continue;
+      // (the same weapon on both racks: the nearer)
+      if (best && (sc < best.score || (sc === best.score && trip >= best.trip))) continue;
       best = { ...r, score: sc, was: cs, stand, reachR, hand: h.weaponHand, trip, yours };
     }
     return best;

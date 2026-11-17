@@ -975,21 +975,25 @@ mod tests {
     use crate::pose::Pose;
 
     /// Stage 3D-3: the rack had eight places, the last the kite shield's.
-    /// Stage 3D-3b: nine, the last the buckler's.
+    /// Stage 3D-3b: nine, the last the buckler's. Stage 3E-5: eighteen,
+    /// the clone's rack after the player's.
     #[test]
-    fn the_rack_frame_has_nine_lines() {
-        assert_eq!(RACK_PLACES, 9);
+    fn the_rack_frame_has_eighteen_lines() {
+        assert_eq!(RACK_PLACES, 18);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] = Default::default();
         places[6] = Some((8, "round-shield".into()));
         places[7] = Some((9, "kite-shield".into()));
         *places.get_mut(8).expect("a ninth place") = Some((10, "buckler".into()));
+        places[17] = Some((19, "buckler".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 9, "{text:?}");
+        assert_eq!(lines.len(), 1 + 18, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");
-        assert_eq!(*lines.last().unwrap(), "8 10 buckler");
+        assert_eq!(lines[9], "8 10 buckler");
+        assert_eq!(lines[10], "9 - -");
+        assert_eq!(*lines.last().unwrap(), "17 19 buckler");
     }
 
     #[test]

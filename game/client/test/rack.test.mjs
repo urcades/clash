@@ -11,11 +11,13 @@ const { Rack, Input, Net, Pieces, Paint, Weapons } = window;
 // (the server's spawn rack: nine places from stage 3D-3b, the round
 // shield's place 6 empty while the clone holds it, the kite on place 7, the
 // buckler on place 8)
-const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n";
+const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n";
+// (stage 3E-5: the clone's rack, places 9..17, as the shown list has it)
+const CLONE_SHOWN = ["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, i) => ({ place: 9 + i, body: 120 + i, weapon }));
 const decode = (text) => Net.decode(text);
 // The player standing `back` metres out from place `p`, facing it (or
 // turned `turn` radians away).
-const PLACES = Rack.places();
+const PLACES = Rack.places().slice(0, 9); // (the player's rack; the clone's is places 9..17: stage 3E-5)
 function standAt(p, back, turn = 0) {
   const at = PLACES[p].pos;
   return { pos: [at[0], 0, at[2] + back], yaw: 0 + turn }; // yaw 0 faces −z: the wall
@@ -152,7 +154,7 @@ test("the_rack_draws_what_the_frame_says", () => {
   assert.deepEqual(Rack.shown(spawn), [
     { place: 1, body: 112, weapon: "mace" }, { place: 2, body: 113, weapon: "morning-star" }, { place: 3, body: 114, weapon: "spear" },
     { place: 4, body: 115, weapon: "dagger" }, { place: 5, body: 116, weapon: "gloves" }, { place: 7, body: 118, weapon: "kite-shield" },
-    { place: 8, body: 119, weapon: "buckler" },
+    { place: 8, body: 119, weapon: "buckler" }, ...CLONE_SHOWN,
   ]);
   assert.deepEqual([...Rack.SPAWN()], [...spawn], "the spawn rack as the server sends it");
   assert.deepEqual(Rack.shown(decode("rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n").places), []);
@@ -287,7 +289,7 @@ test("reset_clears_rack_and_hold", () => {
   assert.ok(h.fired);
   ({ rack } = Rack.afterReset());
   Object.assign(h, Rack.afterReset().hold);
-  assert.deepEqual(Rack.shown(rack).map((x) => x.weapon), ["mace", "morning-star", "spear", "dagger", "gloves", "kite-shield", "buckler"]);
+  assert.deepEqual(Rack.shown(rack).map((x) => x.weapon), ["mace", "morning-star", "spear", "dagger", "gloves", "kite-shield", "buckler", ...CLONE_SHOWN.map((x) => x.weapon)]);
   assert.deepEqual(h, Rack.holdState());
   // each call a fresh map: changing one does not change the next
   back.rack.set(1, null);
@@ -604,8 +606,10 @@ test("the_hint_without_a_weight_is_as_before", () => {
 // -- shields (stage 3D-3, Task 7) ---------------------------------------------
 
 test("the_rack_has_nine_places", () => {
-  // (stage 3D-3b: the buckler's place 8; eight from stage 3D-3)
-  assert.equal(Rack.COUNT, 9);
+  // (stage 3D-3b: the buckler's place 8; eight from stage 3D-3; stage
+  // 3E-5: nine more, the clone's rack)
+  assert.equal(Rack.COUNT, 18);
+  assert.equal(Rack.PER, 9);
   assert.equal(PLACES.length, 9);
   for (const [i, p] of PLACES.entries()) {
     assert.equal(p.place, i);
@@ -613,10 +617,12 @@ test("the_rack_has_nine_places", () => {
   }
   assert.ok(Math.abs(PLACES[0].pos[0] + PLACES[8].pos[0]) < 1e-9, "centred");
   assert.ok(Math.abs(PLACES[8].pos[0] - 2.4) < 1e-9);
-  // its bodies: the bar, then one per place, all the rack's own (110–119)
-  assert.ok(Rack.FIRST + Rack.COUNT - 1 <= 119);
-  assert.equal(Rack.FIRST + Rack.COUNT - 1, 119, "the last place's body is the rack's last id");
-  assert.deepEqual(Rack.shown(decode(SPAWN_RACK).places).map((s) => s.body), [112, 113, 114, 115, 116, 118, 119]);
+  // its bodies: the bar, then one per place (110–119); the clone's rack's
+  // places 120–128 and its bar 129
+  assert.equal(Rack.FIRST + Rack.PER - 1, 119, "the player's last place's body is its rack's last id");
+  assert.equal(Rack.FIRST + Rack.COUNT - 1, 128);
+  assert.equal(Rack.BAR2, 129);
+  assert.deepEqual(Rack.shown(decode(SPAWN_RACK).places).map((s) => s.body), [112, 113, 114, 115, 116, 118, 119, ...CLONE_SHOWN.map((x) => x.body)]);
   // the kite faced from in front of the eighth place
   const at = standAt(7, 0.6), t = Rack.nearest(at.pos, at.yaw, decode(SPAWN_RACK).places, []);
   assert.deepEqual({ ...t, d: undefined }, { kind: "rack", place: 7, item: 9, weapon: "kite-shield", d: undefined });
@@ -679,4 +685,37 @@ test("the_bar_fits_a_model_and_spans_every_place", () => {
   // the model is built as the page builds it
   load(["voxels.js"]);
   assert.doesNotThrow(() => { const set = window.Voxels.create(); for (const v of Rack.bar(20)) window.Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb); });
+});
+
+// Stage 3E-5: the clone's rack, mirrored on the +z wall behind its spawn,
+// a copy of each of the player's rack's items, usable by either fighter.
+test("the_clones_rack_mirrors_the_players_on_the_far_wall", () => {
+  const all = Rack.places();
+  for (let p = 0; p < 9; p++) {
+    const a = all[p], b = all[9 + p];
+    assert.equal(b.place, 9 + p);
+    assert.ok(Math.abs(b.pos[0] + a.pos[0]) < 1e-9, "mirrored in x: the left as each faces its own wall");
+    assert.ok(Math.abs(b.pos[2] + a.pos[2]) < 1e-9 && b.pos[2] > 11.8, "on the +z wall");
+    assert.equal(b.pos[1], a.pos[1]);
+    assert.equal(b.yaw, 0);
+    assert.equal(Rack.rackOf(9 + p), 1);
+    assert.equal(Rack.rackOf(p), 0);
+  }
+  const spawn = Rack.SPAWN();
+  for (let p = 1; p < 9; p++) if (spawn.get(p)) assert.equal(spawn.get(9 + p).weapon, spawn.get(p).weapon);
+  assert.equal(spawn.get(9).weapon, "broadsword");
+  assert.equal(spawn.get(15).weapon, "round-shield");
+  // stands in front of it, facing it: offered as the player's rack is
+  const s = Rack.stand(12, 0.6), t = Rack.nearest([s[0], 0, s[1]], Math.PI, spawn, []); // (yaw π faces +z)
+  assert.deepEqual({ ...t, d: undefined }, { kind: "rack", place: 12, item: 14, weapon: "spear", d: undefined });
+  assert.equal(Rack.line(t), "swap rack 12");
+  assert.equal(Rack.line(t, 2, "right"), "swap 2 rack 12 1");
+  assert.ok(Rack.nearRack([s[0], 0, s[1]]));
+  // drawn turned to face into the room: a blade's x and z turned about
+  const blade = Rack.matrix(9, { grip_mm: 120 }, "blade", 20), front = Rack.matrix(0, { grip_mm: 120 }, "blade", 20);
+  assert.equal(blade[0], -front[0]);
+  assert.equal(blade[10], -front[10]);
+  assert.equal(blade[5], front[5], "still point down");
+  const bar = Rack.barMatrix(20, undefined, 1), bar0 = Rack.barMatrix(20);
+  assert.ok(Math.abs(bar[14] + bar0[14]) < 1e-9 && bar[0] === -1 && bar[10] === -1);
 });

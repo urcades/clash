@@ -746,10 +746,11 @@ mod tests {
             // fresh items in its hands, past every id there was
             let right = r.holds.get(&(CLONE, RIGHT))?.unwrap();
             let left = r.holds.get(&(CLONE, LEFT))?.unwrap();
-            assert_eq!((right, left), (11, 12));
-            assert_eq!(r.items.get(&11)?.unwrap().weapon, "broadsword");
-            assert_eq!(r.items.get(&12)?.unwrap().weapon, "round-shield");
-            assert_eq!(r.items.get(&11)?.unwrap().home, -1);
+            // (stage 3E-5: past the clone's rack's copies, 11..20, too)
+            assert_eq!((right, left), (20, 21));
+            assert_eq!(r.items.get(&20)?.unwrap().weapon, "broadsword");
+            assert_eq!(r.items.get(&21)?.unwrap().weapon, "round-shield");
+            assert_eq!(r.items.get(&20)?.unwrap().home, -1);
             Ok(())
         })
         .unwrap();
@@ -830,11 +831,12 @@ mod tests {
             each_item_in_one_place(&db);
         }
         assert_eq!(corpses(&db).len(), 3);
-        // the three dead clones' swords and shields, and the new one's
+        // the three dead clones' swords and shields, and the new one's (and,
+        // stage 3E-5, the clone's rack's copy of each)
         let mut weapons: Vec<String> = items(&db).into_iter().map(|(_, i)| i.weapon).collect();
         weapons.sort();
-        assert_eq!(weapons.iter().filter(|w| *w == "broadsword").count(), 5);
-        assert_eq!(weapons.iter().filter(|w| *w == "round-shield").count(), 4);
+        assert_eq!(weapons.iter().filter(|w| *w == "broadsword").count(), 6);
+        assert_eq!(weapons.iter().filter(|w| *w == "round-shield").count(), 5);
         let floor = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_))).count();
         assert_eq!(floor, 6);
         bodies::reset(&db).unwrap();

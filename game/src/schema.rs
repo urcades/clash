@@ -290,8 +290,11 @@ impl Weapon {
 /// An individual weapon (an item), by number.
 pub type ItemId = u32;
 
-/// How many places the rack has.
-pub const RACK_PLACES: u8 = 9;
+/// How many rack places there are: two racks of nine (stage 3E-5), the
+/// player's on the −z wall (places 0..9) and the clone's, mirrored, on the
+/// +z wall (places 9..18; place 9 + p holds what place p does). Either
+/// fighter takes from either.
+pub const RACK_PLACES: u8 = 18;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -300,7 +303,7 @@ pub enum Place {
     Held { body: BodyId, hand: u8 },
     /// On both hands of a body (the gloves); `holds` has both rows.
     Worn { body: BodyId },
-    /// On the rack, at place 0..`RACK_PLACES`.
+    /// On a rack, at place 0..`RACK_PLACES` (9.. the clone's rack).
     Rack(u8),
     /// Lying loose: the item body (a `pieces` row of kind `Item`).
     Floor(BodyId),
@@ -791,8 +794,10 @@ pub const SCHEMA_VERSION: u64 = 16;
 /// so an old store would keep the old values). 42: the buckler's rows
 /// were seeded and the round shield's `parry_ms` went from 400 to 0
 /// (stage 3D-3b). 43: `Place` gained `Stowed` (stage 3D-4). 44: the
-/// `moves` table came (stage 3D-4, a stow or draw takes a moment).
-pub const FORMAT_VERSION: u64 = 44;
+/// `moves` table came (stage 3D-4, a stow or draw takes a moment). 45:
+/// the clone's rack (stage 3E-5): nine more seed items (11..20) on rack
+/// places 9..18.
+pub const FORMAT_VERSION: u64 = 45;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

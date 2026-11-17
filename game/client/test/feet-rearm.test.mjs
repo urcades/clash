@@ -111,9 +111,12 @@ test("a_shield_alone_is_disarmed_and_gloves_worn_are_armed", () => {
   const rack = Rack.SPAWN();
   const shield = realView([["left", 8, "round-shield"]], rack);
   assert.equal(shield.self.armed, false);
-  // the rack's weapons are its to take (not the gloves, not the shields)
+  // the racks' weapons are its to take (not the gloves, not the shields):
+  // the player's and, stage 3E-5, its own (places 9..13), each stood at
+  // in front of its own wall
   const kit = Feet.arsenal(shield, shield.self);
-  assert.deepEqual(kit.map((k) => k.id).sort(), [1, 2, 3, 4]);
+  assert.deepEqual(kit.map((k) => k.id).sort((x, y) => x - y), [1, 2, 3, 4, 9, 10, 11, 12, 13]);
+  assert.ok(kit.every((k) => (k.id >= 9 ? k.at[1] > 0 : k.at[1] < 0)));
   assert.ok(kit.every((k) => k.from === "rack" && k.hand === "right" && Feet.inside(k.at) && Math.hypot(k.at[0] - k.pos[0], k.at[1] - k.pos[1]) <= Rack.REACH));
   // the shield in its only grasping hand: given up for the weapon
   assert.ok(Feet.arsenal(shield, { ...shield.self, grasp: { left: true, right: false } }).every((k) => k.hand === "left"));

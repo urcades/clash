@@ -20,9 +20,15 @@
 // `swap rack <place>` (or `swap floor <item body id>`); the server answers
 // with `holds`, `rack` and `pieces` frames, or `error\nswap: …`. A hold
 // fires once: E must be let go before it can fire again.
+//
+// The clone's rack (stage 3E-5): a second rack of nine, mirrored on the +z
+// wall behind the clone's spawn, places 9..17 (place 9 + p holds a copy of
+// what place p does, and sits where place p would seen from the clone's
+// side: place 9 at +x, the left as the clone faces its wall), facing into
+// the arena (−z; yaw 0). Either fighter takes from either rack.
 window.Rack = (() => {
-  const COUNT = 9, SPACING = 0.6, HEIGHT = 1.2;
-  const WALL_Z = -12; // Render.ARENA_HALF, the −z wall
+  const PER = 9, COUNT = 2 * PER, SPACING = 0.6, HEIGHT = 1.2;
+  const WALL_Z = -12; // Render.ARENA_HALF, the −z wall (the player's rack's; the clone's on −WALL_Z)
   const OUT = 0.08; // how far the weapons hang off the wall (m)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180, ITEM_REACH = 1.2;
   const HOLD_S = 0.5;
@@ -32,23 +38,37 @@ window.Rack = (() => {
   const SHIELD_BELOW = 1.5, HALF_CELL = 0.5;
   // body ids: the bar, then one per place (110–119 are the rack's)
   const BAR = 110, FIRST = 111;
+  // the clone's rack's bar (its places are FIRST + 9..17: 120..128)
+  const BAR2 = 129;
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
   const BAR_PAST = 0.1; // (m) how far the bar runs past the outer pegs
 
   // Each place: { place, pos (world, metres: where the weapon hangs from),
   // yaw (the way it faces) }.
-  const PLACES = Array.from({ length: COUNT }, (_, p) => ({
-    place: p, pos: [(p - (COUNT - 1) / 2) * SPACING, HEIGHT, WALL_Z + OUT], yaw: Math.PI,
-  }));
+  const PLACES = Array.from({ length: COUNT }, (_, p) => (p < PER
+    ? { place: p, pos: [(p - (PER - 1) / 2) * SPACING, HEIGHT, WALL_Z + OUT], yaw: Math.PI }
+    : { place: p, pos: [-((p - PER) - (PER - 1) / 2) * SPACING, HEIGHT, -WALL_Z - OUT], yaw: 0 }));
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
+  // Which rack place `place` is on (0 the player's, 1 the clone's), that
+  // rack's wall (z), and the way into the room from it (+1 or −1).
+  const rackOf = (place) => (place >= PER ? 1 : 0);
+  const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
+  const inward = (place) => (rackOf(place) ? -1 : 1);
+  // Where a body stands `keep` m off the wall in front of `place`: [x, z].
+  const stand = (place, keep) => [PLACES[place].pos[0], wallOf(place) + inward(place) * keep];
+  // The racks' walls (z).
+  const WALLS = [WALL_Z, -WALL_Z];
 
   // The rack as a fresh arena has it (the server's spawn, game/src/bodies.rs
   // SPAWN_ITEMS): place 0 empty (the player holds its broadsword), place 6
   // empty (the clone holds its round shield, stage 3D-3), the others filled
   // (the buckler at place 8, stage 3D-3b).
+  // The clone's rack (stage 3E-5): places 9..17 full, items 11..19, place
+  // 9 + p a copy of place p's weapon.
   const SPAWN = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
     [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
-    [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }]]);
+    [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }],
+    ...["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, p) => [PER + p, { item: 11 + p, weapon }])]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -326,22 +346,25 @@ window.Rack = (() => {
   // out under it at each place.
   function bar(voxelMm) {
     const m = voxelMm / 1000, cells = [];
-    const half = Math.round((((COUNT - 1) * SPACING) / 2 + BAR_PAST) / m), tall = Math.max(2, Math.round(0.05 / m));
+    const half = Math.round((((PER - 1) * SPACING) / 2 + BAR_PAST) / m), tall = Math.max(2, Math.round(0.05 / m));
     for (let x = -half; x < half; x++) for (let y = 0; y < tall; y++) for (let z = 0; z < 2; z++) cells.push({ part: 0, x, y, z, rgb: BAR_RGB });
-    for (const p of PLACES) {
+    for (const p of PLACES.slice(0, PER)) {
       const x = Math.round(p.pos[0] / m);
       for (let z = 2; z < 2 + Math.max(2, Math.round(0.05 / m)); z++) cells.push({ part: 0, x, y: 0, z, rgb: PEG_RGB });
     }
     return cells;
   }
-  // The bar's world matrix (column-major): its cells' origin on the wall.
-  function barMatrix(voxelMm, out = new Float32Array(16)) {
-    const m = voxelMm / 1000;
+  // The bar's world matrix (column-major): its cells' origin on the wall;
+  // `rack` 1 (stage 3E-5) the clone's, turned half a turn about y on the
+  // +z wall (the pegs stand the same x apart either way).
+  function barMatrix(voxelMm, out = new Float32Array(16), rack = 0) {
+    const m = voxelMm / 1000, s = rack ? -1 : 1;
     out.fill(0);
-    out[0] = out[5] = out[10] = out[15] = 1;
+    out[5] = out[15] = 1;
+    out[0] = out[10] = s;
     out[12] = 0;
     out[13] = HEIGHT - m;
-    out[14] = WALL_Z + m / 2;
+    out[14] = s * (WALL_Z + m / 2);
     return out;
   }
 
@@ -390,6 +413,8 @@ window.Rack = (() => {
       out[0] = out[5] = -1;
       out[13] = p.pos[1] - 2 * m; // the base (guard) just under the bar
     }
+    // (the clone's rack, stage 3E-5: the same hang turned half a turn about y)
+    if (rackOf(place)) for (const i of [0, 1, 2, 8, 9, 10]) out[i] = -out[i] || 0;
     return out;
   }
 
@@ -397,5 +422,6 @@ window.Rack = (() => {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
+    PER, BAR2, WALLS, WALL_Z, rackOf, wallOf, inward, stand,
   };
 })();

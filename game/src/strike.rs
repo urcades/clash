@@ -11154,14 +11154,16 @@ mod apply_tests {
     }
 
     /// The player holds an item of `weapon` in its default grip, in its
-    /// right hand or both (the sword goes to the rack).
+    /// right hand or both (the sword goes to the rack): the player's rack's
+    /// (the first of that weapon; stage 3E-5's clone's rack has copies
+    /// after it).
     fn holding(db: &Db<Arena>, weapon: &str) {
         let item = db
             .read(|r| -> fold3::Result<Option<schema::ItemId>> {
                 let mut item = None;
                 for row in r.items.iter() {
                     let (id, i) = row?;
-                    if i.weapon == weapon {
+                    if i.weapon == weapon && item.is_none_or(|first| id < first) {
                         item = Some(id);
                     }
                 }

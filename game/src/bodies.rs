@@ -32,8 +32,11 @@ pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 3] = [
 /// Every item at spawn, and after a reset: (id, weapon, home rack place or
 /// −1, where it is). The player's broadsword lives on rack place 0 and the
 /// clone's round shield on place 6, both empty at spawn; the clone's sword
-/// has no home. The buckler (stage 3D-3b) lies on place 8.
-pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 10] = [
+/// has no home. The buckler (stage 3D-3b) lies on place 8. The clone's
+/// rack (stage 3E-5), places 9..18, holds a copy of each of the player's
+/// rack's nine items (ids 11..20, after every earlier one, so none moves),
+/// place 9 + p the copy of place p's, every one hanging at spawn.
+pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 19] = [
     (
         1,
         "broadsword",
@@ -68,6 +71,15 @@ pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 10] = [
     ),
     (9, "kite-shield", 7, Place::Rack(7)),
     (10, "buckler", 8, Place::Rack(8)),
+    (11, "broadsword", 9, Place::Rack(9)),
+    (12, "mace", 10, Place::Rack(10)),
+    (13, "morning-star", 11, Place::Rack(11)),
+    (14, "spear", 12, Place::Rack(12)),
+    (15, "dagger", 13, Place::Rack(13)),
+    (16, "gloves", 14, Place::Rack(14)),
+    (17, "round-shield", 15, Place::Rack(15)),
+    (18, "kite-shield", 16, Place::Rack(16)),
+    (19, "buckler", 17, Place::Rack(17)),
 ];
 
 /// The clone's round shield (item 8) put home on rack place 6 and the
@@ -1222,6 +1234,8 @@ mod tests {
 
     /// Stage 3D-3: nine items. The clone holds the round shield (item 8)
     /// in its left hand, its place (6) empty; place 7 holds the kite.
+    /// Stage 3E-5: nineteen, the clone's rack's nine copies (11..20) on
+    /// places 9..18.
     #[test]
     fn ten_items_after_spawn_and_after_reset() {
         let db = memory();
@@ -1245,15 +1259,24 @@ mod tests {
             (5, "gloves"),
             (7, "kite-shield"),
             (8, "buckler"),
+            (9, "broadsword"),
+            (10, "mace"),
+            (11, "morning-star"),
+            (12, "spear"),
+            (13, "dagger"),
+            (14, "gloves"),
+            (15, "round-shield"),
+            (16, "kite-shield"),
+            (17, "buckler"),
         ]
         .map(|(p, w)| (p, w.to_string()))
         .to_vec();
         assert_eq!(items_of(&db), spawn_items());
-        assert_eq!(items_of(&db).len(), 10);
+        assert_eq!(items_of(&db).len(), 19);
         assert_eq!(
             rack(&db),
             want_rack,
-            "places 1-5, 7 and 8 filled, 0 and 6 empty"
+            "places 1-5, 7 and 8 filled, 0 and 6 empty; the clone's rack, 9-17, full"
         );
         // place 8 holds item 10, the buckler, at home
         let buckler = |db: &Db<Arena>| db.read(|r| r.items.get(&10)).unwrap();

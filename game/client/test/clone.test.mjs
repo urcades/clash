@@ -1087,7 +1087,7 @@ test("n_steps_through_five_loadouts", () => {
 
 test("n_skips_a_loadout_whose_item_is_taken", () => {
   load(["rack.js"]);
-  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = new Map([...Rack.SPAWN()].filter(([p]) => p < Rack.PER)); // (the player's rack alone: the clone's copies, stage 3E-5, would stand in)
   // the player has taken the kite: from the round shield, the buckler
   // (stage 3D-3b; the dagger in stage 3D-3)
   rack.set(7, null);
@@ -1113,7 +1113,7 @@ test("n_skips_a_loadout_whose_item_is_taken", () => {
 test("n_skips_the_buckler_when_the_player_has_it", () => {
   // (stage 3D-3b) place 8 empty: after the kite comes the dagger
   load(["rack.js"]);
-  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = Rack.SPAWN();
+  const { Rack } = window, holds = Rack.spawnHolds(1, 2), rack = new Map([...Rack.SPAWN()].filter(([p]) => p < Rack.PER)); // (the player's rack alone: the clone's copies, stage 3E-5, would stand in)
   rack.set(8, null);
   const k = Clone.loadoutStep(holds, rack);
   assert.deepEqual([k.line, k.note], ["swap 2 rack 7 0", "clone: broadsword + kite shield"]);

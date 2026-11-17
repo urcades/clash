@@ -698,7 +698,7 @@
   // and the gloves' small pair, voxel sets; and the matrices it is drawn
   // with (the bar's, then one per place).
   let rackModels = null;
-  const rackBarAt = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
+  const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
   // the wall the rack hangs on, the −z one (Rack), as an index into Render.WALLS
   const RACK_WALL = Render.WALLS.findIndex((w) => w.axis === "z" && w.at === -Render.ARENA_HALF);
   // The swap (Rack): what the player would take now (or null), holding E,
@@ -1484,6 +1484,7 @@
     };
     rackModels = { bar: setOf(Rack.bar(voxelMm)), gloves: setOf(Rack.gloves(voxelMm)), pair: setOf(Weapons.gloves(voxelMm)) };
     Rack.barMatrix(voxelMm, rackBarAt);
+    Rack.barMatrix(voxelMm, rackBarAt2, 1); // (the clone's rack, on the +z wall: stage 3E-5)
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
       try {
@@ -2635,6 +2636,7 @@
   function drawRack(bodies) {
     if (!rackModels || voxelMm === null) return;
     if (showRackModel(Rack.BAR, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR, bones: rackBarAt, rest: swordRest, hide: NO_HIDE });
+    if (showRackModel(Rack.BAR2, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR2, bones: rackBarAt2, rest: swordRest, hide: NO_HIDE });
     // (a place whose weapon some hand holds is drawn empty; an emptied
     // place's body is freed)
     const hung = Rack.shown(rack, holds), on = new Set(hung.map((s) => s.body));

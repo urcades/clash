@@ -811,6 +811,31 @@ mod tests {
         each_item_in_one_place(db);
     }
 
+    /// Stage 3E-5: the clone's rack (places 9..18, a copy of each of the
+    /// player's rack's items) is taken from as the player's is, by either
+    /// body; what goes home goes to its own rack.
+    #[test]
+    fn either_body_takes_from_either_rack() {
+        let db = arena();
+        // the player at the clone's rack: the mace copy (item 12, place 10)
+        swap_ok(&db, Take::Rack(10), Some(RIGHT));
+        assert_eq!(at(&db, 12), Some(held(PLAYER)));
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)), "its own sword home, on its own rack");
+        // put home: the copy back on its place on the clone's rack
+        put(&db, PLAYER, RIGHT, PutTo::Home, T0).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(at(&db, 12), Some(Place::Rack(10)));
+        // the clone at the player's rack: the mace (item 3, place 1)
+        swap(&db, CLONE, Take::Rack(1), Some(RIGHT), T0).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(at(&db, 3), Some(Place::Held { body: CLONE, hand: RIGHT }));
+        // and at its own: the dagger copy (item 15, place 13) for the mace, which goes home
+        swap(&db, CLONE, Take::Rack(13), Some(RIGHT), T0).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(at(&db, 15), Some(Place::Held { body: CLONE, hand: RIGHT }));
+        assert_eq!(at(&db, 3), Some(Place::Rack(1)));
+    }
+
     #[test]
     fn taking_the_mace_puts_the_sword_on_its_own_place() {
         let db = arena();
@@ -1021,7 +1046,7 @@ mod tests {
             T0,
             "only the player or the clone swaps, not body 3",
         );
-        refused(&db, PLAYER, Take::Rack(9), T0, "there is no rack place 9");
+        refused(&db, PLAYER, Take::Rack(18), T0, "there is no rack place 18");
         refused(
             &db,
             PLAYER,
