@@ -263,9 +263,22 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
 /// held item (hand 0 left, 1 right; `weapon` the item's weapon id). With
 /// none it is just `holds\n`; it is always sent on connect, after `paint`.
 pub fn holds(rows: &[((BodyId, u8), ItemId, String)]) -> String {
+    holds_and_stowed(rows, &[])
+}
+
+/// [`holds`] followed by one `<body> stowed <item> <weapon>` line per
+/// stowed item (stage 3D-4), after the held ones. A browser that reads
+/// only numbers in the second word skips them.
+pub fn holds_and_stowed(
+    rows: &[((BodyId, u8), ItemId, String)],
+    stowed: &[(BodyId, ItemId, String)],
+) -> String {
     let mut out = String::from("holds\n");
     for ((body, hand), item, weapon) in rows {
         out.push_str(&format!("{body} {hand} {item} {weapon}\n"));
+    }
+    for (body, item, weapon) in stowed {
+        out.push_str(&format!("{body} stowed {item} {weapon}\n"));
     }
     out
 }
@@ -689,6 +702,12 @@ pub enum ClientMsg {
     /// A body puts down what its hand (0 left, 1 right) holds, at its home
     /// or at the feet (stage 3D-1), not yet checked.
     Put(BodyId, u8, PutTo),
+    /// A body puts away what its hand (0 left, 1 right) holds (stage
+    /// 3D-4), not yet checked.
+    Stow(BodyId, u8),
+    /// A body draws its stowed item into its hand (stage 3D-4), not yet
+    /// checked.
+    Draw(BodyId, u8),
     /// The player holds its weapon in this many hands (1 or 2), not yet
     /// checked.
     Grip(u8),
@@ -789,6 +808,32 @@ fn parse_put(words: &[&str]) -> Result<ClientMsg, String> {
     Ok(ClientMsg::Put(body, hand, to))
 }
 
+/// `stow [<body>] <0|1>` or `draw [<body>] <0|1>` (stage 3D-4): two words
+/// for the player, three with the body named first (`1` or `2`; whether it
+/// may is `rack::stow`'s or `rack::draw`'s to say). The hand is `0` (left)
+/// or `1` (right).
+fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
+    let verb = words[0];
+    let usage = format!("a {verb} line is `{verb} [<body>] <0|1>`");
+    let (body, hand) = match words {
+        [_, hand] => (PLAYER, hand),
+        [_, body, hand] => {
+            let body: BodyId = body.parse().map_err(|_| usage.clone())?;
+            if body != PLAYER && body != CLONE {
+                return Err(format!("only body 1 or 2 {verb}s, not {body}"));
+            }
+            (body, hand)
+        }
+        _ => return Err(usage),
+    };
+    let hand = parse_hand(hand)?;
+    Ok(if verb == "stow" {
+        ClientMsg::Stow(body, hand)
+    } else {
+        ClientMsg::Draw(body, hand)
+    })
+}
+
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
 /// the body a `BodyId`, the six values `i32`, the posture a `u8`. Whether
 /// they are usable is `bodies::set_stance`'s to say.
@@ -859,6 +904,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["stance", ..] => parse_stance(line),
         ["swap", ..] => parse_swap(&words),
         ["put", ..] => parse_put(&words),
+        ["stow" | "draw", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
         ["grip", "1"] => Ok(ClientMsg::Grip(1)),
         ["grip", "2"] => Ok(ClientMsg::Grip(2)),
@@ -1946,6 +1992,48 @@ mod tests {
             parse("put 1 0 feet"),
             Ok(ClientMsg::Put(PLAYER, 0, PutTo::Feet))
         );
+    }
+
+    /// `stow [<body>] <0|1>` and `draw [<body>] <0|1>` (stage 3D-4).
+    #[test]
+    fn parses_a_stow_and_a_draw() {
+        assert_eq!(parse("stow 0"), Ok(ClientMsg::Stow(PLAYER, 0)));
+        assert_eq!(parse(" stow\t1 "), Ok(ClientMsg::Stow(PLAYER, 1)));
+        assert_eq!(parse("stow 2 1"), Ok(ClientMsg::Stow(CLONE, 1)));
+        assert_eq!(parse("draw 1"), Ok(ClientMsg::Draw(PLAYER, 1)));
+        assert_eq!(parse("draw 1 0"), Ok(ClientMsg::Draw(PLAYER, 0)));
+        assert_eq!(parse("draw 2 0"), Ok(ClientMsg::Draw(CLONE, 0)));
+        for bad in [
+            "stow",
+            "draw",
+            "stow 2",
+            "draw 01",
+            "stow -1",
+            "stow left",
+            "stow 3 0",
+            "draw x 1",
+            "stow 2 2",
+            "stow 1 0 1",
+            "draw 0 home",
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The `holds` frame names each stowed item after the held ones.
+    #[test]
+    fn the_holds_frame_names_what_is_stowed() {
+        assert_eq!(
+            holds_and_stowed(
+                &[((CLONE, 1), 2, "broadsword".into())],
+                &[
+                    (PLAYER, 9, "kite-shield".into()),
+                    (CLONE, 8, "round-shield".into())
+                ]
+            ),
+            "holds\n2 1 2 broadsword\n1 stowed 9 kite-shield\n2 stowed 8 round-shield\n"
+        );
+        assert_eq!(holds_and_stowed(&[], &[]), holds(&[]));
     }
 
     #[test]

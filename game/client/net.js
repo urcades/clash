@@ -159,15 +159,21 @@ window.Net = (() => {
     if (kind === "holds") {
       // one `<body> <hand> <item> <weapon>` line per held item (hand 0
       // left, 1 right), decoded as a map "body:hand" → { item, weapon };
-      // bare when none
-      const holds = new Map();
+      // bare when none. Then one `<body> stowed <item> <weapon>` line per
+      // stowed item (stage 3D-4): `stowed`, a map body → { item, weapon }.
+      const holds = new Map(), stowed = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
         if (words.length !== 4) continue;
+        if (words[1] === "stowed") {
+          const n = ints(`${words[0]} ${words[2]}`);
+          if (n && WEAPON_ID.test(words[3]) && words[3] !== "-") stowed.set(n[0], { item: n[1], weapon: words[3] });
+          continue;
+        }
         const n = ints(words.slice(0, 3).join(" "));
         if (n && WEAPON_ID.test(words[3])) holds.set(`${n[0]}:${n[1]}`, { item: n[2], weapon: words[3] === "-" ? null : words[3] });
       }
-      return { type: "holds", holds };
+      return { type: "holds", holds, stowed };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when

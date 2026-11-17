@@ -320,6 +320,9 @@
   // PLAYER_OFF and CLONE_OFF (3D-1): the left hand's item while the other
   // hand holds another (Weapons.pair); SWORD and CLONE_SWORD then the right's
   const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103, PLAYER_OFF = 104, CLONE_OFF = 105;
+  // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
+  // hip or on its back (Attack.stowMatrix)
+  const PLAYER_STOWED = 106, CLONE_STOWED = 107;
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
@@ -692,6 +695,32 @@
   // it, while a hand holds one; where a weapon the server has just dropped
   // starts from is its hand's last item's place (lastHeld, dropFrom).
   let holds = null;
+  // What each body has stowed (3D-4: the `holds` frame's, Net's: body →
+  // { item, weapon }), shown at once; each body's fit for it (Attack.stowFit,
+  // from its voxels when first drawn); each model's cell box (Attack.cellsBox)
+  let stowed = new Map();
+  const stowFits = new Map(), stowBoxes = new WeakMap();
+  const playerStowedBones = new Float32Array(16), cloneStowedBones = new Float32Array(16);
+  // Body `id`'s stowed item, drawn as `drawId` on its body posed by
+  // `bones` (into `out`), or its drawn body freed when nothing is stowed.
+  function drawStowed(bodies, id, drawId, bones, out) {
+    const s = stowed.get(id), row = s && arms.weapons[s.weapon], model = row ? models.get(s.weapon) : null;
+    if (!model || !model.cells.length) {
+      if (itemShown.has(drawId)) dropSet(drawId);
+      return;
+    }
+    const metres = (voxelMm || 25) / 1000;
+    let fit = stowFits.get(id);
+    if (!fit) {
+      const set = sets.get(id);
+      fit = set ? Attack.stowFit(set.voxels.values(), rig, metres) : null;
+      if (!fit) return;
+      stowFits.set(id, fit);
+    }
+    if (!stowBoxes.has(model)) stowBoxes.set(model, Attack.cellsBox(model.cells));
+    const m = Attack.stowMatrix(rig, bones, row, metres, fit, stowBoxes.get(model), out);
+    if (m && showWeapon(drawId, s.weapon, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+  }
   const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
   const SPAWN_HOLDS = () => Rack.spawnHolds(PLAYER, CLONE);
   const playerOffBones = new Float32Array(16);
@@ -984,6 +1013,7 @@
       // once, with the rack frame
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
+      stowed = msg.stowed || new Map(); // (3D-4: shown at once)
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -1153,7 +1183,7 @@
       }
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
-      if (/^(swap|put|grip):/.test(msg.message)) return;
+      if (/^(swap|put|grip|stow|draw):/.test(msg.message)) return;
       // (a refused guard line: that body's record down a moment; the console only)
       if (/^guard:/.test(msg.message)) {
         Guard.refused(guards, msg.message, performance.now());
@@ -2537,6 +2567,7 @@
     Bout.dropEarly(waiting);
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords and the clone's shield back (the rack's frame follows)
+    stowed = new Map(); // (nothing stowed at spawn)
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
@@ -2723,6 +2754,14 @@
     // (a hand's button while E is held: a take or a put-down, read every
     // frame, locked too, so one never read cannot fire later: swapFrame)
     const takeAsked = Input.takeHand(input);
+    // Q held + a hand's button (3D-4): that hand stows its item, or draws
+    // the stowed one when empty (Rack.sheatheLine); not while locked or
+    // swinging; the server's refusal shows over the HUD as a put-down's
+    const sheatheAsked = Input.takeSheathe(input);
+    if (sheatheAsked && !fp.locked && !fp.swing) {
+      const line = Rack.sheatheLine(holds, stowed, sheatheAsked);
+      if (line && net && net.send(line)) noiseAt("swap", player.p);
+    }
     if (Input.takeLoadout(input) && !fp.locked) cloneLoadout(now); // (a testing aid: N, the clone's next loadout)
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
     // it), or why not on the HUD (Hands.gripPress)
@@ -3082,6 +3121,7 @@
           noteHeld(PLAYER, off, Attack.itemMatrix(rig, bones, off.row, (voxelMm || 25) / 1000, playerOffBones, off.held.hand));
           bodies.push({ id: PLAYER_OFF, bones: playerOffBones, rest: swordRest, hide: NO_HIDE });
         }
+        drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
       }
       if (sets.has(CLONE)) {
         // its place: facing the player, edging away when they come close, at
@@ -3214,6 +3254,7 @@
         const rc = cc && lastHeld.get(CLONE)[cc.held.hand], ro = coff && lastHeld.get(CLONE)[coff.held.hand];
         if (rc && rc.at && showWeapon(CLONE_SWORD, cc.model)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
         if (ro && ro.at && showWeapon(CLONE_OFF, coff.model)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
+        drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
     }
     if (rig) {

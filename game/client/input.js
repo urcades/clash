@@ -48,6 +48,11 @@
 // player once (`takeCloneDash`), a flag of its own beside K/L/H's. N,
 // another (stage 3D-1), asks for the clone's next loadout once
 // (`takeLoadout`: its sword alone, or its sword and the dagger).
+// Q (stage 3D-4): held while a hand's button or key goes down, that press
+// puts the hand's item away or draws the stowed one into it
+// (`takeSheathe`: "left" or "right", one-shot), never an attack (E held
+// wins: a take). A plain Q, let go with no hand pressed, asks for the
+// other grip (`takeGrip`), on its release.
 // None of these (the hands, X, F, C and B included) counts with Ctrl, Meta
 // or Alt held (the browser's undo, cut, find, copy, reload and the like) or
 // with the panel open. Losing focus or the pointer lock, or opening the
@@ -67,7 +72,7 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, take: null, reset: false, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
+    attack: null, take: null, sheathe: null, qAlone: false, reset: false, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
   });
   const HAND_KEYS = { KeyZ: "left", KeyG: "right" };
@@ -104,6 +109,7 @@ window.Input = (() => {
   // (not held as an attack), else an attack, heavy when X is down now.
   function press(i, hand, code) {
     if (i.held.has("KeyE")) { i.take = hand; return; }
+    if (i.held.has("KeyQ")) { i.sheathe = hand; i.qAlone = false; return; }
     i.attack = { hand, kind: heavyHeld(i) ? "heavy" : "light" };
     i.down.add(code);
   }
@@ -115,7 +121,7 @@ window.Input = (() => {
     else if (HAND_KEYS[code]) {
       if (!i.panel && !modified) press(i, HAND_KEYS[code], code);
     }
-    else if (code === "KeyQ") { if (!i.panel && !modified) i.grip = true; }
+    else if (code === "KeyQ") { if (!i.panel && !modified) { i.held.add(code); i.qAlone = true; } }
     else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
@@ -136,6 +142,9 @@ window.Input = (() => {
   }
 
   function keyUp(i, code, t) {
+    // (a plain Q, no hand pressed while it was held: the grip)
+    if (code === "KeyQ" && i.held.has(code) && i.qAlone) i.grip = true;
+    if (code === "KeyQ") i.qAlone = false;
     i.held.delete(code);
     if (code === "KeyE") i.take = null; // (a take not read while E was held is not one later)
     i.down.delete(code);
@@ -185,6 +194,14 @@ window.Input = (() => {
   function takeHand(i) {
     const h = i.take;
     i.take = null;
+    return h;
+  }
+
+  // The hand a press asked to stow or draw with while Q was held, since the
+  // last call ("left", "right" or null; stage 3D-4).
+  function takeSheathe(i) {
+    const h = i.sheathe;
+    i.sheathe = null;
     return h;
   }
 
@@ -255,6 +272,8 @@ window.Input = (() => {
     i.cancel = true;
     i.attack = null;
     i.take = null;
+    i.sheathe = null;
+    i.qAlone = false;
     i.boost = null;
     i.taps = taps();
   }
@@ -320,5 +339,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeReset, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

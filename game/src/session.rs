@@ -76,8 +76,9 @@ fn breaks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::breaks(&rows))
 }
 
-/// The `holds` frame for every held item, as committed in `r`. A hold
-/// whose item has no row names the weapon `-`.
+/// The `holds` frame for every held item, then every stowed one (stage
+/// 3D-4), as committed in `r`. A hold whose item has no row names the
+/// weapon `-`.
 fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut rows = Vec::new();
     for row in r.holds.iter() {
@@ -85,7 +86,14 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
         let weapon = r.items.get(&item)?.map_or_else(|| "-".into(), |i| i.weapon);
         rows.push((key, item, weapon));
     }
-    Ok(wire::holds(&rows))
+    let mut stowed = Vec::new();
+    for row in r.items.iter() {
+        let (item, row) = row?;
+        if let Place::Stowed { body } = row.at {
+            stowed.push((body, item, row.weapon));
+        }
+    }
+    Ok(wire::holds_and_stowed(&rows, &stowed))
 }
 
 /// The `rack` frame: what lies on each rack place, as committed in `r`.
@@ -552,8 +560,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // can tell it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
             Some(
-                word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "put" | "grip" | "eye"
-                | "guard"),
+                word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "put" | "stow" | "draw"
+                | "grip" | "eye" | "guard"),
             ) => Some(word),
             _ => None,
         };
@@ -607,6 +615,21 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Put(body, hand, to)) => {
                 if swap_rate.allow(Instant::now()) {
                     rack::put(&db, body, hand, to, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // a stow or a draw counts with the swaps (stage 3D-4)
+            Ok(ClientMsg::Stow(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    rack::stow(&db, body, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Draw(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    rack::draw(&db, body, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }

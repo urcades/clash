@@ -458,6 +458,144 @@ pub fn put(db: &Db<Arena>, body: BodyId, hand: u8, to: PutTo, now_ms: u64) -> Re
     })
 }
 
+/// The item `body` has stowed (stage 3D-4), read with this transaction's
+/// writes.
+fn stowed_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, ItemRow)>> {
+    bodies::item_at(tx, &Place::Stowed { body })
+}
+
+/// The refusals `stow` and `draw` share, in order: `body` is neither the
+/// player nor the clone; `hand` is not 0 or 1 (both before the
+/// transaction); then, in it, dead or unconscious (`swap`'s texts).
+fn sheathe_checks(body: BodyId, hand: u8, verb: &str) -> Result<(), String> {
+    if body != PLAYER && body != CLONE {
+        return Err(format!(
+            "only the player or the clone {verb}s, not body {body}"
+        ));
+    }
+    if hand > RIGHT {
+        return Err(format!("there is no hand {hand}"));
+    }
+    Ok(())
+}
+
+/// [`strike::recovered_at`]'s refusal, as `swap` words it.
+fn recovered(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
+    if let Some(ready) = strike::recovered_at(r, body, now_ms)?
+        && now_ms < ready
+    {
+        return refuse(format!(
+            "body {body} is still recovering for {} ms",
+            ready - now_ms
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `body` is alive and conscious, or the refusal `swap` gives.
+fn awake(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<()> {
+    let (_, alive) = caps::read(r, body)?;
+    if alive & (1 << caps::ALIVE) == 0 {
+        return refuse(format!("body {body} is dead"));
+    }
+    if alive & (1 << caps::CONSCIOUS) == 0 {
+        return refuse(format!("body {body} is unconscious"));
+    }
+    Ok(())
+}
+
+/// `body` puts away what its hand `hand` holds (stage 3D-4): the item goes
+/// to `Place::Stowed { body }` (the hip or the back, as the browser draws
+/// it), in one transaction. A weapon held in two hands is put away whole
+/// from either hand. Nothing else moves; the guard, the clash record and
+/// the wind are not touched.
+///
+/// Refused, with nothing written, in this order: `body` is neither the
+/// player nor the clone; `hand` is not 0 or 1; dead or unconscious; the
+/// hand holds nothing; the item is worn (the gloves: `the gloves are worn,
+/// not stowed`); something is stowed already (`the <name> is stowed
+/// already`); the body has not recovered from its last strike.
+pub fn stow(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
+    sheathe_checks(body, hand, "stow")?;
+    db.write(|tx| {
+        let r = tx.read();
+        awake(&r, body)?;
+        let Some(item) = tx.holds.get(&(body, hand))? else {
+            return refuse(format!("hand {hand} holds nothing"));
+        };
+        let Some(row) = tx.items.get(&item)? else {
+            return refuse(format!("there is no item {item}"));
+        };
+        if matches!(row.at, Place::Worn { .. }) {
+            return refuse(format!("the {} are worn, not stowed", row.weapon));
+        }
+        if let Some((_, there)) = stowed_of(tx, body)? {
+            return refuse(format!("the {} is stowed already", there.weapon));
+        }
+        recovered(&r, body, now_ms)?;
+        bodies::move_item(tx, item, Place::Stowed { body })
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not stow: {e}"),
+    })
+}
+
+/// `body` draws its stowed item into its hand `hand` (stage 3D-4), in one
+/// transaction: held as a take into that hand holds it ([`hand_for`]: a
+/// two-handed weapon in both hands when both grasp and the other is free,
+/// else one-handed when it has that grip).
+///
+/// Refused, with nothing written, in this order: `body` is neither the
+/// player nor the clone; `hand` is not 0 or 1; dead or unconscious;
+/// nothing is stowed (`nothing is stowed`); the hand is full (`hand <h> is
+/// full`); the body has not recovered from its last strike; the hands
+/// cannot take it ([`hand_for`]'s texts, `hand <h> cannot grasp the
+/// <name>` first).
+pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
+    sheathe_checks(body, hand, "draw")?;
+    db.write(|tx| {
+        let r = tx.read();
+        awake(&r, body)?;
+        let Some((item, row)) = stowed_of(tx, body)? else {
+            return refuse("nothing is stowed".into());
+        };
+        if tx.holds.get(&(body, hand))?.is_some() {
+            return refuse(format!("hand {hand} is full"));
+        }
+        recovered(&r, body, now_ms)?;
+        let Some(weapon) = r.weapons.get(&row.weapon)? else {
+            return refuse(format!("there is no weapon {:?}", row.weapon));
+        };
+        let (_, held) = caps::read(&r, body)?;
+        let grasps = |cap: u8| held & (1 << cap) != 0;
+        let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
+        let other = has_grip(&r, &row.weapon, &weapon, arms::other_grip(weapon.hands))?;
+        let placed = match hand_for(
+            &row.weapon,
+            &weapon,
+            other,
+            left,
+            right,
+            in_hands(tx, body)?,
+            Some(hand),
+        ) {
+            Ok(placed) => placed,
+            Err(why) => return refuse(why),
+        };
+        // (the hand is empty, so nothing is given up or regripped; the
+        // gloves are never stowed)
+        if placed.worn {
+            return refuse(format!("the {} are worn, not stowed", row.weapon));
+        }
+        bodies::set_grip(tx, body, item, placed.grip, placed.hand)
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not draw: {e}"),
+    })
+}
+
 /// `body` holds the weapon in its hands in `grip` hands (1 or 2), in one
 /// write transaction: in two, both hands' `holds` rows at `Held { hand:
 /// RIGHT }`; in one, the row of the right hand if it grasps, else the
@@ -2270,5 +2408,259 @@ mod tests {
         }
         // the table goes through more than refusals
         assert!(ok > 80 && no > 5, "{ok} ok, {no} refused");
+    }
+
+    // ---- stage 3D-4: stow and draw ----
+
+    fn stowed(body: BodyId) -> Place {
+        Place::Stowed { body }
+    }
+
+    /// Refuse a stow (`draw` false) or a draw with exactly `why`, writing
+    /// nothing at all.
+    fn sheathe_refused(
+        db: &Db<Arena>,
+        draw_it: bool,
+        body: BodyId,
+        hand: u8,
+        now_ms: u64,
+        why: &str,
+    ) {
+        let before = places(db);
+        let subs = db.read(|r| (r.holds.subscribe(), r.items.subscribe()));
+        let got = if draw_it {
+            draw(db, body, hand, now_ms)
+        } else {
+            stow(db, body, hand, now_ms)
+        };
+        assert_eq!(got, Err(why.to_string()));
+        assert_eq!(places(db), before, "{why}");
+        assert!(subs.0.try_recv().unwrap().is_none(), "{why}");
+        assert!(subs.1.try_recv().unwrap().is_none(), "{why}");
+    }
+
+    /// Each hand: stow the sword, draw it back into that hand; one commit
+    /// each.
+    #[test]
+    fn stow_and_draw_round_trip_in_each_hand() {
+        for hand in [LEFT, RIGHT] {
+            let db = arena();
+            if hand == LEFT {
+                db.write(|tx| bodies::set_grip(tx, PLAYER, 1, 1, LEFT))
+                    .unwrap();
+            }
+            let sub = db.read(|r| r.items.subscribe());
+            stow(&db, PLAYER, hand, T0).unwrap();
+            each_item_in_one_place(&db);
+            assert_eq!(at(&db, 1), Some(stowed(PLAYER)));
+            assert_eq!(player_holds(&db), vec![]);
+            assert!(sub.try_recv().unwrap().is_some());
+            assert!(sub.try_recv().unwrap().is_none(), "one commit");
+            draw(&db, PLAYER, hand, T0).unwrap();
+            each_item_in_one_place(&db);
+            assert_eq!(at(&db, 1), Some(Place::Held { body: PLAYER, hand }));
+            assert_eq!(player_holds(&db), vec![((PLAYER, hand), 1)]);
+            assert!(sub.try_recv().unwrap().is_some());
+            assert!(sub.try_recv().unwrap().is_none(), "one commit");
+            // and drawn into the other hand
+            stow(&db, PLAYER, hand, T0).unwrap();
+            draw(&db, PLAYER, RIGHT - hand, T0).unwrap();
+            assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT - hand), 1)]);
+            each_item_in_one_place(&db);
+        }
+    }
+
+    /// A shield stowed from the left beside the sword in the right, and the
+    /// spear (two hands) stowed from either hand, drawn into both again.
+    #[test]
+    fn a_shield_and_the_spear_stow_and_draw() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(7), Some(LEFT));
+        stow(&db, PLAYER, LEFT, T0).unwrap();
+        assert_eq!(at(&db, 9), Some(stowed(PLAYER)));
+        assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 1)]);
+        draw(&db, PLAYER, LEFT, T0).unwrap();
+        assert_eq!(at(&db, 9), Some(left_held(PLAYER)));
+        each_item_in_one_place(&db);
+        for hand in [LEFT, RIGHT] {
+            let db = arena();
+            swap_ok(&db, Take::Rack(3), Some(RIGHT));
+            assert_eq!(grip_of(&db, 5), 2);
+            stow(&db, PLAYER, hand, T0).unwrap();
+            assert_eq!(at(&db, 5), Some(stowed(PLAYER)));
+            assert_eq!(player_holds(&db), vec![]);
+            each_item_in_one_place(&db);
+            draw(&db, PLAYER, hand, T0).unwrap();
+            assert_eq!(grip_of(&db, 5), 2, "both hands free: two");
+            each_item_in_one_place(&db);
+        }
+        // the spear drawn beside the dagger: one-handed
+        let db = arena();
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        stow(&db, PLAYER, RIGHT, T0).unwrap();
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        draw(&db, PLAYER, RIGHT, T0).unwrap();
+        assert_eq!(
+            player_holds(&db),
+            vec![((PLAYER, LEFT), 6), ((PLAYER, RIGHT), 5)]
+        );
+        each_item_in_one_place(&db);
+    }
+
+    #[test]
+    fn stow_refusals() {
+        let db = arena();
+        sheathe_refused(
+            &db,
+            false,
+            3,
+            RIGHT,
+            T0,
+            "only the player or the clone stows, not body 3",
+        );
+        sheathe_refused(&db, false, PLAYER, 2, T0, "there is no hand 2");
+        sheathe_refused(&db, false, PLAYER, LEFT, T0, "hand 0 holds nothing");
+        // the gloves are worn as a pair
+        swap_ok(&db, Take::Rack(5), Some(RIGHT));
+        for hand in [LEFT, RIGHT] {
+            sheathe_refused(
+                &db,
+                false,
+                PLAYER,
+                hand,
+                T0,
+                "the gloves are worn, not stowed",
+            );
+        }
+        // one stowed already
+        let db = arena();
+        stow(&db, PLAYER, RIGHT, T0).unwrap();
+        swap_ok(&db, Take::Rack(1), Some(RIGHT));
+        sheathe_refused(
+            &db,
+            false,
+            PLAYER,
+            RIGHT,
+            T0,
+            "the broadsword is stowed already",
+        );
+        // dead, unconscious
+        for (pm, why) in [
+            (None, "body 1 is dead"),
+            (Some(600), "body 1 is unconscious"),
+        ] {
+            let db = arena();
+            hurt_brain(&db, pm);
+            sheathe_refused(&db, false, PLAYER, RIGHT, T0, why);
+        }
+    }
+
+    #[test]
+    fn draw_refusals() {
+        let db = arena();
+        sheathe_refused(
+            &db,
+            true,
+            3,
+            RIGHT,
+            T0,
+            "only the player or the clone draws, not body 3",
+        );
+        sheathe_refused(&db, true, PLAYER, 2, T0, "there is no hand 2");
+        sheathe_refused(&db, true, PLAYER, LEFT, T0, "nothing is stowed");
+        // the hand full
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        stow(&db, PLAYER, RIGHT, T0).unwrap();
+        sheathe_refused(&db, true, PLAYER, LEFT, T0, "hand 0 is full");
+        // a hand that cannot grasp
+        signal(&db, RIGHT_HAND, false);
+        sheathe_refused(
+            &db,
+            true,
+            PLAYER,
+            RIGHT,
+            T0,
+            "hand 1 cannot grasp the broadsword",
+        );
+        // dead, unconscious
+        for (pm, why) in [
+            (None, "body 1 is dead"),
+            (Some(600), "body 1 is unconscious"),
+        ] {
+            let db = arena();
+            stow(&db, PLAYER, RIGHT, T0).unwrap();
+            hurt_brain(&db, pm);
+            sheathe_refused(&db, true, PLAYER, RIGHT, T0, why);
+        }
+    }
+
+    /// As takes are: refused until the last strike is recovered.
+    #[test]
+    fn stow_and_draw_wait_for_recovery() {
+        let db = arena();
+        let strike_at = |db: &Db<Arena>, at_ms: u64| {
+            db.write(|tx| {
+                tx.strikes
+                    .push(Strike {
+                        attacker: PLAYER,
+                        targets: vec![CLONE],
+                        weapon: "broadsword".into(),
+                        attack: "heavy".into(),
+                        variant: "sweep".into(),
+                        speed_mm_s: 0,
+                        charge_pm: 0,
+                        momentum: 500,
+                        removed: 0,
+                        crushed: 0,
+                        stopped_pm: -1,
+                        at_ms,
+                    })
+                    .map(|_| ())
+            })
+            .unwrap()
+        };
+        strike_at(&db, T0);
+        sheathe_refused(
+            &db,
+            false,
+            PLAYER,
+            RIGHT,
+            T0 + 479,
+            "body 1 is still recovering for 1 ms",
+        );
+        stow(&db, PLAYER, RIGHT, T0 + 480).unwrap();
+        strike_at(&db, T0 + 1000);
+        sheathe_refused(
+            &db,
+            true,
+            PLAYER,
+            RIGHT,
+            T0 + 1000,
+            "body 1 is still recovering for 480 ms",
+        );
+        draw(&db, PLAYER, RIGHT, T0 + 1480).unwrap();
+        assert_eq!(at(&db, 1), Some(held(PLAYER)));
+    }
+
+    /// `R` puts a stowed item back where it started; a put-down or a take
+    /// leaves it stowed.
+    #[test]
+    fn reset_puts_a_stowed_item_back() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(4), Some(LEFT));
+        stow(&db, PLAYER, LEFT, T0).unwrap();
+        swap_ok(&db, Take::Rack(1), Some(LEFT));
+        put_ok(&db, LEFT, PutTo::Feet);
+        put_ok(&db, RIGHT, PutTo::Home);
+        assert_eq!(at(&db, 6), Some(stowed(PLAYER)));
+        // the clone stows too (by the wire alone)
+        stow(&db, CLONE, RIGHT, T0).unwrap();
+        assert_eq!(at(&db, 2), Some(stowed(CLONE)));
+        each_item_in_one_place(&db);
+        bodies::reset(&db).unwrap();
+        assert_eq!(at(&db, 6), Some(Place::Rack(4)));
+        assert_eq!(at(&db, 2), Some(held(CLONE)));
+        assert_eq!(at(&db, 1), Some(held(PLAYER)));
+        each_item_in_one_place(&db);
     }
 }

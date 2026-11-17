@@ -224,7 +224,7 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
             }
         }
         Place::Worn { body } => vec![(body, LEFT), (body, RIGHT)],
-        Place::Rack(_) | Place::Floor(_) => Vec::new(),
+        Place::Rack(_) | Place::Floor(_) | Place::Stowed { .. } => Vec::new(),
     }
 }
 
@@ -1059,6 +1059,10 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                         .1;
                     assert_eq!(piece.kind, Kind::Item, "item {id}");
                     assert_eq!(piece.item, row.weapon, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                Place::Stowed { body } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
             }

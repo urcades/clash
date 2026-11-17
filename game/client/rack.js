@@ -130,6 +130,8 @@ window.Rack = (() => {
     if (/^put:/.test(message)) return /^put: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     // a refused grip change: the same line over the HUD, for the same time
     if (/^grip:/.test(message)) return /^grip: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    // a refused stow or draw (3D-4): as a refused put-down
+    if (/^(stow|draw):/.test(message)) return /^(stow|draw): slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     return "shown";
   }
 
@@ -156,6 +158,17 @@ window.Rack = (() => {
     if (hand === "left" || hand === 0) return 0;
     if (hand === "right" || hand === 1) return 1;
     throw new Error(`rack: the hand ${hand} is neither left nor right`);
+  }
+  // Q + a hand's button (stage 3D-4): `stow [<body>] <0|1>` when that hand
+  // of body `body` (the player when not given) holds something in `holds`
+  // (Net's), else `draw [<body>] <0|1>` when `stowed` (Net's: body → item)
+  // names one, else null (nothing to do). The server refuses the rest.
+  function sheatheLine(holds, stowed, hand, body) {
+    const who = body === undefined || body === 1 ? "" : `${body} `, h = handWord(hand);
+    const id = body === undefined ? 1 : body;
+    if (holds && holds.has(`${id}:${h}`)) return `stow ${who}${h}`;
+    if (stowed && stowed.has(id)) return `draw ${who}${h}`;
+    return null;
   }
   // The line that puts down what the player's hand `hand` ("left" |
   // "right" | 0 | 1) holds (3D-1 call 6): `home` (back to its own rack
@@ -378,7 +391,7 @@ window.Rack = (() => {
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
-    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
+    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
   };
 })();

@@ -1329,10 +1329,10 @@ mod tests {
     /// `Stopped`, the two shields were seeded (stage 3D-3). Format 42: the
     /// buckler's rows were seeded and the round shield's `parry_ms` went
     /// from 400 to 0 (stage 3D-3b): a seed value changed, and `seed` writes
-    /// only missing rows.
+    /// only missing rows. Format 43: `Place` gained `Stowed` (stage 3D-4).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 42);
+        assert_eq!(FORMAT_VERSION, 43);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

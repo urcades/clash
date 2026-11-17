@@ -141,17 +141,21 @@ test("canSwing_by_grip", () => {
 });
 
 test("Q_is_a_one_shot_grip_change", () => {
+  // (stage 3D-4: on Q's release, so Q held with a hand can stow instead)
   const i = Input.create();
   assert.equal(Input.takeGrip(i), false);
   Input.keyDown(i, "KeyQ", 0, false);
+  Input.keyUp(i, "KeyQ", 5);
   assert.equal(Input.takeGrip(i), true);
   assert.equal(Input.takeGrip(i), false, "taken once");
   Input.keyDown(i, "KeyQ", 10, true);
   assert.equal(Input.takeGrip(i), false, "a repeat asks nothing");
   Input.keyDown(i, "KeyQ", 20, false, true);
+  Input.keyUp(i, "KeyQ", 25);
   assert.equal(Input.takeGrip(i), false, "not with a modifier");
   Input.keyDown(i, "Backquote", 30, false);
   Input.keyDown(i, "KeyQ", 40, false);
+  Input.keyUp(i, "KeyQ", 45);
   assert.equal(Input.takeGrip(i), false, "not with the panel open");
 });
 

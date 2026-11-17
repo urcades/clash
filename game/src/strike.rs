@@ -9539,6 +9539,26 @@ mod apply_tests {
         bodies::each_item_in_one_place(&db);
     }
 
+    /// A stowed item (stage 3D-4) stays on the body that is knocked out or
+    /// killed: it is in no hand, so nothing lets go of it.
+    #[test]
+    fn a_stowed_item_stays_on_a_fallen_body() {
+        let db = arena();
+        crate::rack::stow(&db, CLONE, bodies::RIGHT, T0).unwrap();
+        knock_out_clone(&db);
+        let (_, path) = row_sweep(&db, &clone_pose(), LEFT_LEG, THIGH_MM);
+        apply(&db, &light(path), T0, 1000).unwrap();
+        let stowed = Some(schema::Place::Stowed { body: CLONE });
+        assert_eq!(db.read(|r| r.items.get(&2)).unwrap().map(|i| i.at), stowed);
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0 + 10_000);
+        db.read(|r| {
+            let (_, held) = caps::read(r, CLONE).unwrap();
+            assert!(!holds(held, caps::ALIVE), "{held:b}");
+        });
+        assert_eq!(db.read(|r| r.items.get(&2)).unwrap().map(|i| i.at), stowed);
+        bodies::each_item_in_one_place(&db);
+    }
+
     /// The clone with its head off is dead: even with a sword put back in
     /// its hand, its strike is refused and changes nothing.
     #[test]
@@ -22914,7 +22934,10 @@ mod apply_tests {
             let c = s.clash.expect("the buckler");
             if kept_of(&c).1 == 2 {
                 through += 1;
-                assert!(!wounds_of(&db, CLONE).is_empty(), "{roll}: a wound behind {s:?}");
+                assert!(
+                    !wounds_of(&db, CLONE).is_empty(),
+                    "{roll}: a wound behind {s:?}"
+                );
             }
             let k = met_at("spear-charged-on-kite", roll);
             assert_ne!(kept_of(&k).1, 2, "{roll}: {k:?}");
@@ -26011,7 +26034,10 @@ mod apply_tests {
         let mut cases = recorded_cases();
         let entries = weight_entries();
         assert_eq!(
-            entries.iter().map(|(k, _, _)| k.clone()).collect::<Vec<_>>(),
+            entries
+                .iter()
+                .map(|(k, _, _)| k.clone())
+                .collect::<Vec<_>>(),
             fixture_keys("weight-lines.json")
         );
         assert_eq!(entries.len(), 19);

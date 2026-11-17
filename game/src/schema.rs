@@ -304,6 +304,9 @@ pub enum Place {
     Rack(u8),
     /// Lying loose: the item body (a `pieces` row of kind `Item`).
     Floor(BodyId),
+    /// Put away on a body (stage 3D-4): at its hip or on its back, one
+    /// item per body; no `holds` row.
+    Stowed { body: BodyId },
 }
 
 /// One item: which weapon it is (a `weapons` key), its home place on the
@@ -773,8 +776,8 @@ pub const SCHEMA_VERSION: u64 = 15;
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values). 42: the buckler's rows
 /// were seeded and the round shield's `parry_ms` went from 400 to 0
-/// (stage 3D-3b).
-pub const FORMAT_VERSION: u64 = 42;
+/// (stage 3D-3b). 43: `Place` gained `Stowed` (stage 3D-4).
+pub const FORMAT_VERSION: u64 = 43;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -889,6 +889,28 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
     );
 }
 
+/// Stage 3D-4: `stow 1` puts the sword away and the `holds` frame names it
+/// stowed; `draw 0` draws it into the left hand; a refusal is labelled.
+#[test]
+fn a_stow_and_a_draw_show_in_the_holds_frame() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("stow 1");
+    gets(
+        &mut a,
+        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n"],
+    );
+    a.send("draw 0");
+    gets(&mut a, &["holds\n1 0 1 broadsword\n2 1 2 broadsword\n"]);
+    a.send("draw 1");
+    assert_eq!(a.text(), "error\ndraw: nothing is stowed");
+    a.send("stow 1");
+    assert_eq!(a.text(), "error\nstow: hand 1 holds nothing");
+    assert!(a.quiet());
+}
+
 /// A refused put-down gets `error\nput: <why>` and writes nothing; it
 /// counts with the swaps (four a second).
 #[test]
