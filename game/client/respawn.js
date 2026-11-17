@@ -16,13 +16,21 @@
 //   Respawn.place(playerPos) → { pos [x, 0, z] metres, yaw radians }
 //   Respawn.line(place, corpsePose) → `spawn <x mm> <z mm> <yaw mrad> <pose>`
 //   Respawn.note(holds, body) → the arrival note naming what it carries
+//   Respawn.remade(before, after, live) → whether `death` frames `before`
+//     → `after` say the clone was made anew (its death row gone, in play:
+//     `live`, not a connect's first frame): every page, whoever asked
+//   Respawn.reborn(s, now, playerPos) → where the new clone stands: the
+//     place this page asked for, else Respawn.place's (the server's rule)
+//   Respawn.forgetHeld(waiting, body) → whole-arena frames held for a cut
+//     (Bout.holdWhole) lose `body`'s rows: they predate its remake
 window.Respawn = (() => {
   // The clone's own start (Clone.HOME), facing the player's start (yaw
   // 0), unless the player stands within NEAR metres of it: then the far
   // side, the player's own start, facing the other way.
   const HOME = [0, 0, 4], FAR = [0, 0, -4], NEAR = 2;
 
-  const create = () => ({ deadAt: null, asked: false, place: null, arrivedAt: null });
+  // (`reset`: this page sent R; its clone stands at home, as Clone.reset)
+  const create = () => ({ deadAt: null, asked: false, place: null, arrivedAt: null, reset: false });
 
   function step(s, { cloneDead, playerLocked, connected, now, delayMs }) {
     if (!cloneDead) {
@@ -34,6 +42,7 @@ window.Respawn = (() => {
     if (s.asked || playerLocked || !connected) return false;
     if (now - s.deadAt < delayMs) return false;
     s.asked = true;
+    s.reset = false;
     return true;
   }
 
@@ -72,5 +81,20 @@ window.Respawn = (() => {
     return `new clone: ${names.length ? names.join(" + ") : "nothing"}`;
   }
 
-  return { create, step, refused, arrived, place, line, note, HOME, FAR, NEAR };
+  const CLONE = 2;
+  const remade = (before, after, live) => !!live && !!before && before.has(CLONE) && !after.has(CLONE);
+
+  function reborn(s, now, playerPos) {
+    const at = s.reset ? { pos: HOME.slice(), yaw: 0 } : s.asked && s.place ? s.place : place(playerPos);
+    if (!arrived(s, now)) Object.assign(s, create()); // (another page asked: nothing of ours waits)
+    s.place = null;
+    return at;
+  }
+
+  function forgetHeld(waiting, body) {
+    if (waiting.wounds) waiting.wounds = new Map([...waiting.wounds].filter(([, w]) => w.body !== body));
+    if (waiting.breaks) waiting.breaks = waiting.breaks.filter((b) => b.body !== body);
+  }
+
+  return { create, step, refused, arrived, place, line, note, remade, reborn, forgetHeld, HOME, FAR, NEAR };
 })();

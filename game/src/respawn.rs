@@ -741,6 +741,66 @@ mod tests {
         each_item_in_one_place(&db);
     }
 
+    /// Every row the server keeps of body 2, but its stance and the ids of
+    /// what it holds: after a spawn, those of a fresh arena's clone, however
+    /// the dead one was hurt (a voxel gone, paint, a wound, a break, a shut
+    /// eye, its guard up).
+    #[test]
+    fn after_a_spawn_every_row_of_the_clone_is_a_fresh_ones() {
+        fn rows(db: &Db<Arena>) -> String {
+            db.read(|r| -> fold3::Result<String> {
+                let mut out = String::new();
+                let mut put = |what: &str, v: String| out.push_str(&format!("{what}: {v}\n"));
+                put("voxels", format!("{:?}", r.voxels.range(range_of(CLONE)).collect::<fold3::Result<Vec<_>>>()?));
+                put("paint", format!("{:?}", r.paint_body.range(range_of(CLONE)).collect::<fold3::Result<Vec<_>>>()?));
+                put("wounds", format!("{:?}", crate::wounds::of(r, CLONE)?));
+                put("breaks", format!("{:?}", r.breaks.range((CLONE, 0, 0)..=(CLONE, PartIx::MAX, u8::MAX)).collect::<fold3::Result<Vec<_>>>()?));
+                put("ports", format!("{:?}", r.ports.range((CLONE, 0, 0)..=(CLONE, PartIx::MAX, u8::MAX)).collect::<fold3::Result<Vec<_>>>()?));
+                put("elements", format!("{:?}", r.elements.range((CLONE, 0, 0)..=(CLONE, PartIx::MAX, u16::MAX)).collect::<fold3::Result<Vec<_>>>()?));
+                put("baseline", format!("{:?}", r.baseline.range((CLONE, 0, Tissue::Skin)..=(CLONE, PartIx::MAX, Tissue::LAST)).collect::<fold3::Result<Vec<_>>>()?));
+                put("signal", format!("{:?}", r.signal.range((CLONE, 0)..=(CLONE, PartIx::MAX)).collect::<fold3::Result<Vec<_>>>()?));
+                put("shut", format!("{:?} {:?}", r.shut.get(&(CLONE, 0))?, r.shut.get(&(CLONE, 1))?));
+                put("deaths", format!("{:?}", r.deaths.get(&CLONE)?));
+                put("guards", format!("{:?}", r.guards.get(&CLONE)?));
+                put("clashes", format!("{:?}", r.clashes.get(&CLONE)?));
+                put("moves", format!("{:?}", r.moves.get(&CLONE)?));
+                put("bodies", format!("{:?}", r.bodies.get(&CLONE)?));
+                let mut works = Vec::new();
+                for part in 0..16 {
+                    works.push(r.part_works.get(&(CLONE, part))?);
+                }
+                put("part_works", format!("{works:?}"));
+                let mut caps = Vec::new();
+                for cap in 0..16 {
+                    caps.push(r.caps.get(&(CLONE, cap))?);
+                }
+                put("caps", format!("{caps:?}"));
+                put("lungs", format!("{}", crate::session::lungs_pm(r, CLONE)?));
+                Ok(out)
+            })
+            .unwrap()
+        }
+        let fresh = rows(&arena());
+        let db = arena();
+        crate::guard::set(&db, CLONE, true, T0).unwrap();
+        bodies::cycle_eye(&db, CLONE, 0, T0).unwrap();
+        db.write(|tx| {
+            let k = voxels_of_tx(tx, CLONE)?;
+            tx.voxels.remove(&k)?;
+            tx.paint_body.upsert(VoxelKey { y: k.y + 1, ..k.clone() }, 3)?;
+            tx.breaks.upsert((CLONE, k.part, 0), schema::Break { level: 2, y: k.y })?;
+            tx.wounds.upsert(
+                (CLONE, 4),
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0 },
+            )
+        })
+        .unwrap();
+        kill(&db, T0);
+        assert_ne!(rows(&db), fresh, "hurt before");
+        ask(&db, T0 + DELAY).unwrap();
+        assert_eq!(rows(&db), fresh);
+    }
+
     /// Three kills in a row: three corpses, every item in one place, and
     /// the piece limit never takes a corpse; `R` then puts everything back
     /// exactly as a fresh arena has it.

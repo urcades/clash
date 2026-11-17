@@ -572,6 +572,7 @@
   // are not known, so a clone found dead is no death; after it a clone
   // with no caps shown is whole, as after R).
   let deaths = new Map(), cloneDeadAt = null, capsKnown = false;
+  let deathsLive = false; // (a `death` frame seen on this connection: the next is not a connect's)
   // when R was last sent (ms): a clone's death in a `caps` frame within
   // RESET_QUIET_MS of it was on its way before the reset (no kill is that quick)
   let resetAt = -Infinity;
@@ -1051,10 +1052,14 @@
       capsKnown = true;
     },
     death(msg) {
+      const before = deaths;
       deaths = msg.deaths; // (the player's row gives the death screen its cause)
-      // (stage 3E: the clone alive again after the spawn this browser asked
-      // for: the new one stands at the place the line named)
-      if (!deaths.has(CLONE) && respawn.place && Respawn.arrived(respawn, performance.now())) cloneReborn(respawn.place);
+      // (stage 3E: the clone alive again in play, its death row gone: made
+      // anew by a spawn, this page's or another's, or R; every page forgets
+      // the dead one, the new one at the place asked for, else the
+      // server's rule's)
+      if (Respawn.remade(before, deaths, deathsLive)) cloneReborn(Respawn.reborn(respawn, performance.now(), player.p));
+      deathsLive = true;
     },
     eyes(msg) {
       // (the rows of the bodies a cut strikes are shown with it, as their caps are)
@@ -1224,6 +1229,7 @@
       // nothing sent will be answered, and what the clone could do is
       // re-sent on the next connection
       Bout.closed(replies, fighters);
+      deathsLive = false; // (the next connection's first death frame is a connect's)
       Wind.reset(playerWind); // (and both breathe whole: nothing of wind is kept)
       Wind.reset(cloneWind);
       for (const id of lungsOf.keys()) lungsOf.set(id, 1000); // (the next connection's caps say the lungs)
@@ -2581,12 +2587,21 @@
   // Respawn.place's) in place of the dead one (now a corpse among the
   // pieces): the clone's half of resetHere. The player is not touched.
   function cloneReborn(at) {
+    if (fc.cut) finishCut(fc); // (what its last cut held is shown first)
     fc.swing = fc.early = fc.order = null;
     fc.give = null;
     fc.lastSwing = null;
     flinch = null;
     clearCloneCaps(); // (whole: the server's caps confirm it)
+    // (the dead one's wounds bleed no more from the new one, and held
+    // frames from before the remake bring none of its wounds or breaks
+    // back; its stains go with its corpse: Paint.moveBody)
+    Blood.dropBody(blood, CLONE);
+    Respawn.forgetHeld(waiting, CLONE);
+    breaks = breaks.filter((b) => b.body !== CLONE);
     Rig.clearBreaks(cloneRec.brk);
+    cloneRec.limpAt.fill(0); // (no limp or fall of the dead one's left in its pose)
+    cloneRec.downAt = 0;
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true;
     Clone.restore(cloneState, { pos: at.pos.map((v) => v * 1000), yaw: at.yaw * 1000, pitch: 0, roll: 0, posture: Clone.STANDING });
@@ -2609,7 +2624,7 @@
   // R, sent: the server's whole-body changes follow; nothing held is
   // wanted, and everything here goes back to the start.
   function resetHere() {
-    Object.assign(respawn, Respawn.create()); // (no new clone asked for)
+    Object.assign(respawn, Respawn.create(), { reset: true }); // (no new clone asked for; R's stands at home)
     for (const f of fighters) {
       f.swing = null;
       f.early = null;

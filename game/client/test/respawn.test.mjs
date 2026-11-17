@@ -106,3 +106,67 @@ test("the dead clone's paint goes with its corpse", () => {
   assert.equal(Paint.bodyLevel(p, 1005, k), 3);
   assert.equal(Paint.bodyLevel(p, 1, k), 1, "the player's own stays");
 });
+
+// Two pages on one stream of `death` frames: the one that asked for the
+// spawn and one that did not (an old tab). Each keeps its own Respawn
+// state and its own Blood (the dead clone bleeding from two wounds); a
+// page's reset is what main.js's death handler does: Respawn.remade, then
+// Respawn.reborn for the place, Blood.dropBody and Respawn.forgetHeld.
+function page(asks) {
+  const s = Respawn.create(), blood = window.Blood.create({ seed: 1 });
+  const dead = new Map([[2, { cause: "x" }]]), wound = (seq) => ({ body: 2, seq, part: 1, cell: [0, seq, 0], out: [0, 0, 1000], size: 12, cls: 2, atMs: 100 * seq });
+  window.Blood.wounds(blood, new Map(), 0);
+  window.Blood.wounds(blood, new Map([["2:1", wound(1)], ["2:2", wound(2)]]), 1000);
+  const waiting = { wounds: new Map([["2:1", wound(1)], ["1:1", { ...wound(1), body: 1 }]]), breaks: [{ body: 2, part: 3 }, { body: 1, part: 4 }] };
+  const p = { s, blood, waiting, deaths: dead, live: true, reborn: null };
+  at(s, { now: 0 });
+  if (asks) {
+    at(s, { now: 3000 });
+    s.place = Respawn.place([0, 0, -4]);
+  }
+  return p;
+}
+function deathFrame(p, deaths, now, playerPos) {
+  if (Respawn.remade(p.deaths, deaths, p.live)) {
+    p.reborn = Respawn.reborn(p.s, now, playerPos);
+    window.Blood.dropBody(p.blood, 2);
+    Respawn.forgetHeld(p.waiting, 2);
+  }
+  p.deaths = deaths;
+  p.live = true;
+}
+const fresh = (p) => ({
+  place: p.reborn, asked: p.s.asked, wounds: [...p.blood.wounds.keys()],
+  held: [...p.waiting.wounds.keys()], breaks: p.waiting.breaks.map((b) => b.body),
+});
+
+test("every page resets the new clone from the frames, whoever asked for it", () => {
+  load(["blood.js"]);
+  const asker = page(true), other = page(false);
+  for (const p of [asker, other]) deathFrame(p, new Map(), 5000, [0, 0, -4]);
+  assert.deepEqual(fresh(asker), fresh(other));
+  assert.deepEqual(fresh(asker), { place: { pos: [0, 0, 4], yaw: 0 }, asked: false, wounds: [], held: ["1:1"], breaks: [1] });
+  assert.equal(asker.s.arrivedAt, 5000); // (the note: the asker's only)
+  // a later frame with the clone still alive changes nothing
+  for (const p of [asker, other]) { p.reborn = null; deathFrame(p, new Map(), 6000, [0, 0, -4]); }
+  assert.deepEqual(fresh(asker), fresh(other));
+  assert.equal(asker.reborn, null);
+});
+
+test("R: the page that sent it and one that did not reset alike; a connect's first frame resets nothing", () => {
+  load(["blood.js"]);
+  const sender = page(false), other = page(false);
+  Object.assign(sender.s, Respawn.create(), { reset: true }); // (resetHere)
+  // (the player stands near the clone's home: R's clone is at home all the same)
+  for (const p of [sender, other]) deathFrame(p, new Map(), 5000, [0, 0, 3]);
+  assert.deepEqual(sender.reborn, { pos: [0, 0, 4], yaw: 0 });
+  assert.deepEqual(fresh(sender).wounds, []);
+  assert.deepEqual(fresh(other).wounds, []);
+  assert.equal(sender.s.reset, false);
+  // a connect's first death frame (not live): the clone alive in it is not a remake
+  const fresh2 = page(false);
+  fresh2.live = false;
+  deathFrame(fresh2, new Map(), 5000, [0, 0, -4]);
+  assert.equal(fresh2.reborn, null);
+  assert.equal(fresh2.blood.wounds.size, 2);
+});
