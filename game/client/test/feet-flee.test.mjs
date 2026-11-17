@@ -168,3 +168,39 @@ test("fleeing_and_cowering_do_not_flicker", () => {
   for (const r of runs.slice(0, -1)) if (r.mode === "flee" || r.mode === "cower") assert.ok(r.to - r.from >= Feet.MODE_HOLD_MS - 20, JSON.stringify(r));
   console.log(`# chased at 1.5 m/s for 60 s: ${runs.map((r) => `${r.mode} ${((r.to - r.from) / 1000).toFixed(1)}s`).join(", ")}`);
 });
+
+test("stood_over_by_a_calm_player_facing_it_it_pleads", () => {
+  const r = Clone.LIMIT - 0.3, me = [r, 0, r];
+  const over = [r - 1.2, 0, r - 0.3], faceIt = toward(over, me); // (yaw facing the clone)
+  // within reach + 0.5, facing it, still: after PLEAD_AFTER_MS it pleads
+  const early = settle({ pos: me }, { pos: over, yaw: faceIt }, Math.floor((Feet.PLEAD_AFTER_MS - 100) / (1000 / 60)));
+  assert.notEqual(early.mode, "plead");
+  const p = settle({ pos: me }, { pos: over, yaw: faceIt }, 60);
+  assert.equal(p.mode, "plead");
+  assert.ok(p.crouch === true && p.pace === 0 && p.attack === null && p.take === null && p.intent === "helpless" && !("guard" in p));
+  assert.ok(Math.abs(wrapA(p.face - toward(me, over))) < 1e-6, "it faces the player");
+  // turned away: no plead
+  assert.notEqual(settle({ pos: me }, { pos: over, yaw: faceIt + Math.PI }, 90).mode, "plead");
+  // off its feet (kneeling), it pleads where it is, no crouch
+  const knee = settle({ pos: [0, 0, 0], posture: 1 }, { pos: [0, 0, -1.4], yaw: Math.PI }, 60);
+  assert.equal(knee.mode, "plead");
+  assert.equal(knee.crouch, false);
+  // pleading, then a rush: it cowers at once
+  const f = Feet.create(), m = Mind.create();
+  let x, now = 0;
+  for (let i = 0; i < 60; i++, now += 1000 / 60) x = Feet.decide(f, m, view({ ...NO_HANDS, pos: me }, { pos: over, yaw: faceIt }), CLEVER, now, () => 0.5);
+  assert.equal(x.mode, "plead");
+  const rushAt = over.slice();
+  for (let i = 0; i < 12; i++, now += 1000 / 60) {
+    rushAt[0] += 0.03; // (1.8 m/s toward it)
+    x = Feet.decide(f, m, view({ ...NO_HANDS, pos: me }, { pos: rushAt.slice(), yaw: faceIt }), CLEVER, now, () => 0.5);
+  }
+  assert.equal(x.mode, "cower");
+  // pleading, then the player turns away and steps off: it stops after PLEAD_LEAVE_MS
+  const g = Feet.create();
+  for (let i = 0; i < 60; i++, now += 1000 / 60) x = Feet.decide(g, m, view({ ...NO_HANDS, pos: [0, 0, 0] }, { pos: [0, 0, -1.4], yaw: Math.PI }), CLEVER, now, () => 0.5);
+  assert.equal(x.mode, "plead");
+  const left = now, seen = [];
+  for (let i = 0; i < 90; i++, now += 1000 / 60) { x = Feet.decide(g, m, view({ ...NO_HANDS, pos: [0, 0, 0] }, { pos: [0, 0, -1.4], yaw: 0 }), CLEVER, now, () => 0.5); seen.push([now - left, x.mode]); }
+  assert.ok(seen.every(([t, md]) => (t < Feet.PLEAD_LEAVE_MS - 20 ? md === "plead" : true)) && seen[seen.length - 1][1] !== "plead", JSON.stringify(seen.filter((s, k) => k % 10 === 0)));
+});

@@ -137,3 +137,18 @@ test("the_poses_ease_and_never_weigh_more_than_one", () => {
   // (a pose: no guard asked for anywhere)
   assert.ok(!("guard" in d) && !Object.keys(Cower).some((k) => /guard/i.test(k)));
 });
+
+test("pleading_the_hands_are_open_palms_toward_the_player_forearms_up", () => {
+  for (const name of Object.keys(STATES)) {
+    const a = posed(name, rec(0, 1), { t: 0 }), m = Rig.matrices(rig, BODY, a);
+    for (const side of ["left", "right"]) {
+      const o = 16 * bone(`${side}-hand`), f = 16 * bone(`${side}-fingers`), e = 16 * bone(`lower-${side}-arm`);
+      // (the palm's normal: the hand's x, toward the body's middle hanging; the left's mirrored)
+      const palmZ = (side === "right" ? 1 : -1) * m[o + 2];
+      const up = (m[f + 13] - m[o + 13]) / Math.hypot(m[f + 12] - m[o + 12], m[f + 13] - m[o + 13], m[f + 14] - m[o + 14]);
+      assert.ok(palmZ > 0.5, `${name} ${side}: the palm ${palmZ.toFixed(2)} toward the front`);
+      assert.ok(up > 0.5 && m[o + 13] > m[e + 13], `${name} ${side}: the fingers and forearm up`);
+      assert.ok(a[`${side}-fingers`][0] <= Cower.OPEN_CURL + 1e-9, "open");
+    }
+  }
+});
