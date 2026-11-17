@@ -103,7 +103,7 @@ window.Senses = (() => {
   // `o` moved by (dx, dz) on the floor: what it remembers, carried on
   function moved(o, dx, dz) {
     const sh = (p) => (p ? [p[0] + dx, p[1], p[2] + dz] : null);
-    return { ...o, pos: sh(o.pos), centre: sh(o.centre), head: sh(o.head), swinging: false };
+    return { ...o, pos: sh(o.pos), centre: sh(o.centre), head: sh(o.head), swinging: false, swing: null };
   }
   // a body it has only heard: standing there, whole as far as it knows
   function ghost(self, p, last) {
@@ -219,7 +219,7 @@ window.Senses = (() => {
       if (d > 1e-6) {
         const nd = Math.max(radii, d + err) - d;
         other = moved(other, dx / d * nd, dz / d * nd);
-        if (kind === "sees") other.swinging = seen.other.swinging;
+        if (kind === "sees") { other.swinging = seen.other.swinging; other.swing = seen.other.swing; }
       }
     }
     s.belief = { kind, since, age: Number.isFinite(since) ? now - since : null, heard, oneEye, blind, struck: s.struck };

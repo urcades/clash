@@ -780,6 +780,9 @@ window.Bout = (() => {
         yaw: Number.isFinite(you.yaw) ? you.yaw : null,
         // (stage 3E-3: a swing of theirs running, the cowering clone's flinch)
         swinging: !!you.swinging,
+        // (stage 3E-3: what can be seen of that swing, Ward.seen's, for the
+        // clone's guard; only when told one)
+        ...(you.swing ? { swing: you.swing } : {}),
         // (stage 3E-2: what its hands show, told the holds; and what else
         // can be seen of it, `you.look`, main.js's: guard, opened, a swing
         // recovering, wounds, legs: passed as told, null when not)

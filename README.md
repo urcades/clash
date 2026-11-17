@@ -218,7 +218,9 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
 
 - Stage 3E-2, the clever clone's blade, read by the browser: `clone.blade`, 1000 on (0 to 1000; 0: the plain mind chooses its blow, light / heavy / charged at the chest, as before); `clone.read_pm`, 1000 ‰ (0 to 5000), the trim of its reading, the chance it takes the best target it found rather than the next one down (5 in 10 at skill 0, 7.5 at 5, 9.5 at 10). Before it steps in it tries each blow its weapon gives from where it would stand and goes, in order, for an open head, neck or back, then your weapon hand, then what your guard leaves open, then a wound or the leg you limp on, then the chest; a lying player it strikes from the side, or stands off when nothing it holds reaches.
 
-There are 148 knobs in all.
+- Stage 3E-3, the clever clone's guard, read by the browser: `clone.guard`, 1000 on (0 to 1000; 0: it never raises a guard or steps out of a blow on its own, as before); `clone.parry_pm`, 1000 ‰ (0 to 5000), the trim of its parry timing, how far off the moment it raises a parry (at most 200 ms at skill 0, 90 at 5, 30 at 10). A reaction time after it sees your swing begin it reads its level and side from your aim (right 5 / 7.5 / 9.5 times in 10 at skill 0 / 5 / 10, × `clone.read_pm`; worse one-eyed, on its blind side and hurt) and, in the order its boldness sets, steps out of your reach, guards there, parries a heavy or a held charge (a fresh raise timed into the guarding item's window: the buckler's 400 ms, else `parry.window_ms`), or, bold, strikes first. With no swing to answer it holds its guard up while you stand in reach with a blow ready, a shield far longer, and lowers it to strike with its weapon, to rest, and to breathe. A held charge draws its guard; an aim moved while it watches may fool it, and fooled it answers nothing for a moment. Blind, it guards the middle when it hears a swing close or is struck. `B` still raises its guard by hand.
+
+There are 150 knobs in all.
 
 The knobs added in stage 2B-2 (eleven; real units again). The first two groups are what a player is most likely to move.
 
