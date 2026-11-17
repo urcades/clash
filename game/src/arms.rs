@@ -1330,17 +1330,19 @@ mod tests {
     /// buckler's rows were seeded and the round shield's `parry_ms` went
     /// from 400 to 0 (stage 3D-3b): a seed value changed, and `seed` writes
     /// only missing rows. Format 43: `Place` gained `Stowed` (stage 3D-4).
+    /// Format 44: the `moves` table came (stage 3D-4).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 43);
+        assert_eq!(FORMAT_VERSION, 44);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
     /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14,
-    /// the `clashes` row as a `Stopped` (stage 3D-3) with 15.
+    /// the `clashes` row as a `Stopped` (stage 3D-3) with 15, `moves`
+    /// (stage 3D-4) with 16.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 15);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 16);
     }
 
     #[test]

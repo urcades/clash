@@ -242,6 +242,21 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// Whether `item`, one of `body`'s `held` items, is in a hand still
+/// putting an item away or drawing one at `now_ms` (a live `moves` row
+/// about it, stage 3D-4): it does not guard until the move is made.
+pub fn moving(
+    r: &crate::schema::ArenaRead<'_>,
+    body: BodyId,
+    held: &[Holding],
+    item: &Holding,
+    now_ms: u64,
+) -> fold3::Result<bool> {
+    Ok(r.moves
+        .get(&body)?
+        .is_some_and(|m| now_ms < m.until_ms && about(m.hand, held, item)))
+}
+
 fn refuse<T>(why: String) -> fold3::Result<T> {
     Err(fold3::Error::reject(Refused(why)))
 }
@@ -332,6 +347,24 @@ fn change(
                 .all(|&i| about(s.hand, &held, &weighed[i].0))
             {
                 return refuse(format!("body {body} is recovering"));
+            }
+        }
+        // (stage 3D-4: nor while every item that would guard is in a hand
+        // still putting an item away or drawing one; with nothing held, the
+        // fists wait for it too)
+        if let Some(m) = r.moves.get(&body)?
+            && now_ms < m.until_ms
+        {
+            let held = crate::wield::held_by(tx, body)?;
+            let weighed = held
+                .iter()
+                .map(|h| Ok((h.clone(), crate::arms::weight_in(&r, &h.weapon)?)))
+                .collect::<fold3::Result<Vec<_>>>()?;
+            if guarders(&weighed)
+                .iter()
+                .all(|&i| about(m.hand, &held, &weighed[i].0))
+            {
+                return refuse(format!("body {body} is stowing or drawing"));
             }
         }
         let fresh = |down_ms: u64| -> fold3::Result<bool> {
@@ -1301,6 +1334,35 @@ mod tests {
         assert_eq!(g("buckler"), 272);
         assert!(g("buckler") < SEEDED.raise_g);
         assert_eq!(raise_ms(g("buckler"), &SEEDED), 120_000);
+    }
+
+    /// Stage 3D-4: `F` does not raise a guard whose every guarding item is
+    /// in a hand still drawing it (the clone draws its round shield, left);
+    /// once the move is made (`stow.move_ms`, 500 ms) it does. Drawing the
+    /// sword (right) leaves the shield free to guard at once.
+    #[test]
+    fn a_raise_waits_for_a_draw_of_the_guarding_item() {
+        let shielded = || {
+            let db = schema::memory();
+            bodies::ensure_spawned(&db).unwrap();
+            crate::arms::seed(&db).unwrap();
+            db
+        };
+        let db = shielded();
+        crate::rack::stow(&db, CLONE, bodies::LEFT, T0 - 2000).unwrap();
+        crate::rack::draw(&db, CLONE, bodies::LEFT, T0 - 100).unwrap();
+        assert_eq!(
+            set(&db, CLONE, true, T0),
+            Err("body 2 is stowing or drawing".to_string())
+        );
+        assert!(press(&db, CLONE, T0 + 399).is_err());
+        assert_eq!(row(&db, CLONE), None);
+        assert_eq!(set(&db, CLONE, true, T0 + 400), Ok(()));
+        assert_eq!(row(&db, CLONE), Some(up(T0 + 400)));
+        let db = shielded();
+        crate::rack::stow(&db, CLONE, bodies::RIGHT, T0 - 2000).unwrap();
+        crate::rack::draw(&db, CLONE, bodies::RIGHT, T0 - 100).unwrap();
+        assert_eq!(set(&db, CLONE, true, T0), Ok(()));
     }
 
     /// A raise is refused `recovering` only when every item that would

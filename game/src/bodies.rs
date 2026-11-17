@@ -675,6 +675,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.stance.clear()?;
         tx.clashes.clear()?;
         tx.guards.clear()?;
+        tx.moves.clear()?;
         seed_holds(tx)
     })
 }

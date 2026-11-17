@@ -2978,6 +2978,92 @@ window.Attack = (() => {
     return out;
   }
 
+  // ---- the stow and draw move (stage 3D-4, slice 2) ----
+  // The arm's keys at the resting place, [shoulder ×3, elbow, wrist ×2]
+  // degrees, on the moving hand's own arm (the rig mirrors a left arm's
+  // values): to the hip item's grip (at the left hip: the right hand
+  // reaches across, the left to its own side), over the shoulder to a
+  // plate on the back (one key, mirrored), over the shoulder to a long
+  // item on the back (its tip over the right shoulder: each hand its own).
+  // Found by search against the spawned body (inside every limit, the palm
+  // within STOW_REACH of the item: sheathe-move.test.mjs).
+  const STOW_KEYS = {
+    hip: { right: [-23.5, -28, -59.9, 54.7, 4.9, -18], left: [-37.3, 55.7, -43.6, 119.8, 8, -8] },
+    plate: { right: [169.5, -28, -58, 114, 10, -18], left: [169.5, -28, -58, 114, 10, -18] },
+    long: { right: [52.9, 132.8, 28.1, 71.7, -29.6, -7.4], left: [169.8, -28, -58, 93.4, 4.9, -18] },
+  };
+  const STOW_REACH = 0.15; // metres
+  // The key for moving `weapon` (a row) to or from its resting place with
+  // `hand` ("left" | "right"), or null for a row never stowed.
+  function stowKey(weapon, hand) {
+    const spot = stowSpot(weapon);
+    if (!spot) return null;
+    const keys = STOW_KEYS[spot === "hip" ? "hip" : plateOf(weapon) ? "plate" : "long"];
+    return keys[hand === "left" ? "left" : "right"];
+  }
+  // A move begun at `now`, from `m`: `kind` "stow" | "draw", by `hand`
+  // ("left" | "right"; `both` when the item is in two hands, which are then
+  // both busy), of the item `item` (its id), weapon `id` and row `weapon`;
+  // `entries` the holds entries ([key, value], Net's) it had in hand when a
+  // stow began. It lasts `ms` (stow.move_ms, from the tuning frame).
+  function stowMove(m, now, ms) {
+    return { kind: m.kind, hand: m.hand, weapon: m.weapon, id: m.id, item: m.item, both: !!m.both, entries: m.entries || [], t0: now, ms: Math.max(0, ms || 0) };
+  }
+  const stowU = (move, now) => (move.ms > 0 ? clamp01((now - move.t0) / move.ms) : 1);
+  // Whether `move` is still being made at `now`.
+  const stowRunning = (move, now) => !!move && now >= move.t0 && now < move.t0 + move.ms;
+  // Whether `hand` ("left" | "right") is busy with `move` at `now`: it
+  // neither swings nor guards (the server refuses both).
+  const stowBusy = (move, hand, now) => stowRunning(move, now) && (move.both || move.hand === hand);
+  // Where the moved item is at `now`: "hand" or "rest" (its resting
+  // place). It changes at the middle: a stow's is in the hand for the first
+  // half, a draw's at rest; once the move is made, where the server has it.
+  function stowItemAt(move, now) {
+    const first = stowU(move, now) < 0.5;
+    return (move.kind === "stow") === first ? "hand" : "rest";
+  }
+  // How far the arm is toward the key at `now` (0..1): eased there by the
+  // middle, eased back by the end.
+  function stowWeight(move, now) {
+    if (!stowRunning(move, now)) return 0;
+    const u = stowU(move, now);
+    return smoothstep(clamp01(u < 0.5 ? 2 * u : 2 - 2 * u));
+  }
+  // The moving arm's pose at `now` on `angles`, in place: each of its dofs
+  // eased from the pose it had toward the key by stowWeight (both ends
+  // inside the limits, so every pose between is). Returns `angles`.
+  function stowPose(rig, angles, move, now) {
+    const w = stowWeight(move, now), key = move && stowKey(move.weapon, move.hand);
+    const arm = move && move.hand === "left" ? LEFT : ARM;
+    if (!(w > 0) || !key || !angles[arm[0]] || !angles[arm[1]] || !angles[arm[2]]) return angles;
+    const q = [angles[arm[0]][0], angles[arm[0]][1], angles[arm[0]][2], angles[arm[1]][0], angles[arm[2]][0], angles[arm[2]][1]];
+    putArm(angles, arm, q.map((v, k) => v + (key[k] - v) * w));
+    return angles;
+  }
+  // A press ({ hand, kind }, Input.takeAttack's) as it counts while `move`
+  // runs: none on the busy hand (the server would refuse its strike).
+  const stowPress = (press, move, now) => (press && stowBusy(move, press.hand, now) ? null : press);
+  // Whether F raises nothing while `move` runs: every hand that would guard
+  // (`hands`, Guard.hands) is busy, or none holds anything (the fists'
+  // guard waits too), as the server refuses the raise.
+  const stowGuardBlocked = (move, hands, now) => stowRunning(move, now) && hands.every((h) => stowBusy(move, h, now));
+  // The holds and stowed items to show for `body` at `now` while `move` is
+  // made (Net's maps, new ones when changed): the moved item in the hand
+  // (its `entries`) and not stowed, or stowed (`{ item, weapon }`) and in
+  // no hand, by stowItemAt; as given when no move runs.
+  function stowShown(move, now, holds, stowed, body) {
+    if (!stowRunning(move, now)) return { holds, stowed };
+    const h = new Map(holds || []), st = new Map(stowed || []);
+    if (stowItemAt(move, now) === "hand") {
+      for (const [k, v] of move.entries) h.set(k, v);
+      st.delete(body);
+    } else {
+      for (const [k, v] of h) if (k.startsWith(`${body}:`) && v && v.item === move.item) h.delete(k);
+      st.set(body, { item: move.item, weapon: move.id });
+    }
+    return { holds: h, stowed: st };
+  }
+
   // The gloves' matrices (Float32Array(32): the left hand's bone matrix,
   // then the right's, from bone matrices `bones`), which draw the pair of
   // boxing gloves (Weapons.gloves: the left on part 0, the right on part 1)
@@ -3497,5 +3583,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowFit, stowMatrix, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { carry, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowFit, stowMatrix, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

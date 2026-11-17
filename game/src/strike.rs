@@ -1766,6 +1766,14 @@ pub fn apply_winded(
         if let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)? {
             return refuse(why);
         }
+        // a hand putting an item away or drawing one does not strike until
+        // the move is made (stage 3D-4); the other hand is free
+        if let Some(m) = r.moves.get(&req.attacker)?
+            && now_ms < m.until_ms
+            && (m.hand >= 2 || striking.hands.contains(&m.hand))
+        {
+            return refuse(format!("hand {} is stowing or drawing", m.hand.min(2)));
+        }
         // the hand the striker's own `clashes` row names, and whether this
         // strike lowers its guard: only a strike with an item that guards
         // does (stage 3D-3; with nothing held, as ever)
@@ -2563,7 +2571,9 @@ fn defence(
     let stopped_it = r
         .clashes
         .get(&defender)?
-        .is_some_and(|s| now_ms < s.until_ms && guard::about(s.hand, held, holding));
+        .is_some_and(|s| now_ms < s.until_ms && guard::about(s.hand, held, holding))
+        // (stage 3D-4: nor an item its hand is still drawing)
+        || guard::moving(r, defender, held, holding, now_ms)?;
     let guard = match r.guards.get(&defender)? {
         Some(g)
             if g.since_ms != 0 && now_ms >= g.open_until_ms && !stopped_it && !named_swinging =>
@@ -17288,6 +17298,71 @@ mod apply_tests {
             let c = s.clash.expect("met the shield");
             assert_eq!(c.guard.is_some(), guards, "{hand} {c:?}");
         }
+    }
+
+    /// Stage 3D-4: the clone draws its round shield into its left hand
+    /// (stowed, then drawn 100 ms before the blow): its raised guard does
+    /// not guard with it until the move is made (`stow.move_ms`, 500 ms;
+    /// the blow meets it as a carried shield), then does. Drawing the sword
+    /// (right) leaves the shield guarding throughout.
+    #[test]
+    fn a_shield_being_drawn_does_not_guard() {
+        for (hand, at, guards) in [
+            (bodies::LEFT, T0, false),
+            (bodies::LEFT, T0 + 399, false),
+            (bodies::LEFT, T0 + 400, true),
+            (bodies::RIGHT, T0, true),
+        ] {
+            let db = shield_up();
+            crate::rack::stow(&db, CLONE, hand, T0 - 2000).unwrap();
+            crate::rack::draw(&db, CLONE, hand, T0 - 100).unwrap();
+            let s = apply(&db, &on_the_shield(&db), at, 1000).unwrap();
+            let c = s.clash.expect("met the shield");
+            assert_eq!(c.guard.is_some(), guards, "{hand} {at} {c:?}");
+        }
+    }
+
+    /// Stage 3D-4: a hand still putting its item away or drawing one does
+    /// not strike until the move is made, with nothing written; the other
+    /// hand strikes meanwhile. The clone draws its sword (right) 100 ms
+    /// before `T0`: its sword is refused until `T0 + 400`, its shield's
+    /// shove is not; drawing its shield, the sword strikes at once.
+    #[test]
+    fn a_hand_still_drawing_does_not_strike() {
+        let sword = Request {
+            hand: Some(bodies::RIGHT),
+            ..clone_strikes(miss().path)
+        };
+        let shove = Request {
+            weapon: "round-shield".into(),
+            attack: "light".into(),
+            hand: Some(bodies::LEFT),
+            ..clone_strikes(miss().path)
+        };
+        let drawn = |hand: u8| {
+            let db = shield_up();
+            crate::rack::stow(&db, CLONE, hand, T0 - 2000).unwrap();
+            crate::rack::draw(&db, CLONE, hand, T0 - 100).unwrap();
+            db
+        };
+        let db = drawn(bodies::RIGHT);
+        let count = |db: &Db<Arena>| -> usize { db.read(|r| r.strikes.iter_rev().count()) };
+        let before = count(&db);
+        assert_eq!(
+            apply(&db, &sword, T0 + 399, 1000),
+            Err("hand 1 is stowing or drawing".to_string())
+        );
+        assert_eq!(count(&db), before, "nothing written");
+        apply(&db, &shove, T0 + 399, 1000).unwrap();
+        let db = drawn(bodies::RIGHT);
+        apply(&db, &sword, T0 + 400, 1000).unwrap();
+        let db = drawn(bodies::LEFT);
+        apply(&db, &sword, T0, 1000).unwrap();
+        let db = drawn(bodies::LEFT);
+        assert_eq!(
+            apply(&db, &shove, T0, 1000),
+            Err("hand 0 is stowing or drawing".to_string())
+        );
     }
 
     /// The tail naming the sword's hand swinging (`H 1 …`, `V 1 …`) leaves

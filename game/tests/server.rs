@@ -894,6 +894,9 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
 #[test]
 fn a_stow_and_a_draw_show_in_the_holds_frame() {
     let db = spawned();
+    // (stage 3D-4: no moment between them here; see
+    // a_draw_waits_for_the_stow_to_be_made)
+    duel::tuning::set(&db, "stow.move_ms", 0).unwrap();
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);
@@ -908,6 +911,29 @@ fn a_stow_and_a_draw_show_in_the_holds_frame() {
     assert_eq!(a.text(), "error\ndraw: nothing is stowed");
     a.send("stow 1");
     assert_eq!(a.text(), "error\nstow: hand 1 holds nothing");
+    assert!(a.quiet());
+}
+
+/// Stage 3D-4: a stow takes `stow.move_ms` (500 ms); a draw meanwhile is
+/// refused over the wire, writing nothing.
+#[test]
+fn a_draw_waits_for_the_stow_to_be_made() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    let s = initial(&mut a);
+    assert!(s.tuning.contains(&"stow.move_ms 500000".to_string()));
+    a.send("stow 1");
+    gets(
+        &mut a,
+        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n"],
+    );
+    a.send("draw 0");
+    let t = a.text();
+    assert!(
+        t.starts_with("error\ndraw: body 1 is still stowing or drawing for "),
+        "{t}"
+    );
     assert!(a.quiet());
 }
 
@@ -1035,7 +1061,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 132);
+    assert_eq!(s.tuning.len() - 1, 133);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

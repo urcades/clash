@@ -9,7 +9,7 @@ use crate::arms;
 use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
 use crate::caps;
 use crate::schema::{
-    Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Place, RACK_PLACES, Weapon,
+    Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Moving, Place, RACK_PLACES, Weapon,
 };
 use crate::strike;
 
@@ -492,6 +492,34 @@ fn recovered(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> 
     Ok(())
 }
 
+/// Refused while `body`'s last stow or draw is still being made (its live
+/// `moves` row, stage 3D-4).
+fn still_moving(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
+    if let Some(m) = r.moves.get(&body)?
+        && now_ms < m.until_ms
+    {
+        return refuse(format!(
+            "body {body} is still stowing or drawing for {} ms",
+            m.until_ms - now_ms
+        ));
+    }
+    Ok(())
+}
+
+/// Record that `hand` of `body` (0, 1, or 2 for both) is busy with a stow
+/// or a draw made at `now_ms`, for `stow.move_ms` (stage 3D-4): it neither
+/// strikes nor guards until then.
+fn start_move(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, now_ms: u64) -> fold3::Result<()> {
+    let ms = crate::tuning::value_in(&tx.read(), "stow.move_ms")?.max(0) / 1000;
+    tx.moves.upsert(
+        body,
+        Moving {
+            until_ms: now_ms.saturating_add(ms.unsigned_abs()),
+            hand,
+        },
+    )
+}
+
 /// Whether `body` is alive and conscious, or the refusal `swap` gives.
 fn awake(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<()> {
     let (_, alive) = caps::read(r, body)?;
@@ -514,7 +542,10 @@ fn awake(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<()> {
 /// player nor the clone; `hand` is not 0 or 1; dead or unconscious; the
 /// hand holds nothing; the item is worn (the gloves: `the gloves are worn,
 /// not stowed`); something is stowed already (`the <name> is stowed
-/// already`); the body has not recovered from its last strike.
+/// already`); the body has not recovered from its last strike; its last
+/// stow or draw is still being made (`body <b> is still stowing or drawing
+/// for <n> ms`). Accepted, the hand (both, for an item in two) is busy for
+/// `stow.move_ms` (a `moves` row): it neither strikes nor guards.
 pub fn stow(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
     sheathe_checks(body, hand, "stow")?;
     db.write(|tx| {
@@ -533,7 +564,11 @@ pub fn stow(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
             return refuse(format!("the {} is stowed already", there.weapon));
         }
         recovered(&r, body, now_ms)?;
-        bodies::move_item(tx, item, Place::Stowed { body })
+        still_moving(&r, body, now_ms)?;
+        // (an item in two hands: both hands are busy with it)
+        let both = tx.holds.get(&(body, RIGHT - hand))? == Some(item);
+        bodies::move_item(tx, item, Place::Stowed { body })?;
+        start_move(tx, body, if both { 2 } else { hand }, now_ms)
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
@@ -549,9 +584,11 @@ pub fn stow(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
 /// Refused, with nothing written, in this order: `body` is neither the
 /// player nor the clone; `hand` is not 0 or 1; dead or unconscious;
 /// nothing is stowed (`nothing is stowed`); the hand is full (`hand <h> is
-/// full`); the body has not recovered from its last strike; the hands
-/// cannot take it ([`hand_for`]'s texts, `hand <h> cannot grasp the
-/// <name>` first).
+/// full`); the body has not recovered from its last strike; its last
+/// stow or draw is still being made; the hands cannot take it
+/// ([`hand_for`]'s texts, `hand <h> cannot grasp the <name>` first).
+/// Accepted, the hand it is drawn into (both, for two) is busy for
+/// `stow.move_ms` (a `moves` row): it neither strikes nor guards.
 pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
     sheathe_checks(body, hand, "draw")?;
     db.write(|tx| {
@@ -564,6 +601,7 @@ pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
             return refuse(format!("hand {hand} is full"));
         }
         recovered(&r, body, now_ms)?;
+        still_moving(&r, body, now_ms)?;
         let Some(weapon) = r.weapons.get(&row.weapon)? else {
             return refuse(format!("there is no weapon {:?}", row.weapon));
         };
@@ -588,7 +626,8 @@ pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
         if placed.worn {
             return refuse(format!("the {} are worn, not stowed", row.weapon));
         }
-        bodies::set_grip(tx, body, item, placed.grip, placed.hand)
+        bodies::set_grip(tx, body, item, placed.grip, placed.hand)?;
+        start_move(tx, body, if placed.grip >= 2 { 2 } else { placed.hand }, now_ms)
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
@@ -2456,15 +2495,16 @@ mod tests {
             assert_eq!(player_holds(&db), vec![]);
             assert!(sub.try_recv().unwrap().is_some());
             assert!(sub.try_recv().unwrap().is_none(), "one commit");
-            draw(&db, PLAYER, hand, T0).unwrap();
+            // (stage 3D-4: once the stow is made)
+            draw(&db, PLAYER, hand, T0 + 500).unwrap();
             each_item_in_one_place(&db);
             assert_eq!(at(&db, 1), Some(Place::Held { body: PLAYER, hand }));
             assert_eq!(player_holds(&db), vec![((PLAYER, hand), 1)]);
             assert!(sub.try_recv().unwrap().is_some());
             assert!(sub.try_recv().unwrap().is_none(), "one commit");
             // and drawn into the other hand
-            stow(&db, PLAYER, hand, T0).unwrap();
-            draw(&db, PLAYER, RIGHT - hand, T0).unwrap();
+            stow(&db, PLAYER, hand, T0 + 1000).unwrap();
+            draw(&db, PLAYER, RIGHT - hand, T0 + 1500).unwrap();
             assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT - hand), 1)]);
             each_item_in_one_place(&db);
         }
@@ -2479,7 +2519,7 @@ mod tests {
         stow(&db, PLAYER, LEFT, T0).unwrap();
         assert_eq!(at(&db, 9), Some(stowed(PLAYER)));
         assert_eq!(player_holds(&db), vec![((PLAYER, RIGHT), 1)]);
-        draw(&db, PLAYER, LEFT, T0).unwrap();
+        draw(&db, PLAYER, LEFT, T0 + 500).unwrap();
         assert_eq!(at(&db, 9), Some(left_held(PLAYER)));
         each_item_in_one_place(&db);
         for hand in [LEFT, RIGHT] {
@@ -2490,7 +2530,7 @@ mod tests {
             assert_eq!(at(&db, 5), Some(stowed(PLAYER)));
             assert_eq!(player_holds(&db), vec![]);
             each_item_in_one_place(&db);
-            draw(&db, PLAYER, hand, T0).unwrap();
+            draw(&db, PLAYER, hand, T0 + 500).unwrap();
             assert_eq!(grip_of(&db, 5), 2, "both hands free: two");
             each_item_in_one_place(&db);
         }
@@ -2499,7 +2539,7 @@ mod tests {
         swap_ok(&db, Take::Rack(3), Some(RIGHT));
         stow(&db, PLAYER, RIGHT, T0).unwrap();
         swap_ok(&db, Take::Rack(4), Some(LEFT));
-        draw(&db, PLAYER, RIGHT, T0).unwrap();
+        draw(&db, PLAYER, RIGHT, T0 + 500).unwrap();
         assert_eq!(
             player_holds(&db),
             vec![((PLAYER, LEFT), 6), ((PLAYER, RIGHT), 5)]
@@ -2579,7 +2619,7 @@ mod tests {
             true,
             PLAYER,
             RIGHT,
-            T0,
+            T0 + 500,
             "hand 1 cannot grasp the broadsword",
         );
         // dead, unconscious
@@ -2592,6 +2632,56 @@ mod tests {
             hurt_brain(&db, pm);
             sheathe_refused(&db, true, PLAYER, RIGHT, T0, why);
         }
+    }
+
+    /// Stage 3D-4: an accepted stow or draw makes that hand busy for
+    /// `stow.move_ms` (a `moves` row, in the same commit); a second stow or
+    /// draw by the same body is refused until then, with nothing written.
+    #[test]
+    fn a_stow_or_draw_takes_a_moment() {
+        let moving = |db: &Db<Arena>| db.read(|r| r.moves.get(&PLAYER)).unwrap();
+        let db = arena();
+        let sub = db.read(|r| r.items.subscribe());
+        stow(&db, PLAYER, RIGHT, T0).unwrap();
+        assert_eq!(moving(&db), Some(Moving { until_ms: T0 + 500, hand: RIGHT }));
+        assert!(sub.try_recv().unwrap().is_some());
+        assert!(sub.try_recv().unwrap().is_none(), "one commit");
+        for (draw_it, hand) in [(true, RIGHT), (true, LEFT)] {
+            sheathe_refused(
+                &db,
+                draw_it,
+                PLAYER,
+                hand,
+                T0 + 499,
+                "body 1 is still stowing or drawing for 1 ms",
+            );
+        }
+        draw(&db, PLAYER, LEFT, T0 + 500).unwrap();
+        assert_eq!(moving(&db), Some(Moving { until_ms: T0 + 1000, hand: LEFT }));
+        sheathe_refused(
+            &db,
+            false,
+            PLAYER,
+            LEFT,
+            T0 + 600,
+            "body 1 is still stowing or drawing for 400 ms",
+        );
+        stow(&db, PLAYER, LEFT, T0 + 1000).unwrap();
+        // the other body is not held up
+        stow(&db, CLONE, RIGHT, T0 + 1000).unwrap();
+        // the spear in two hands: both hands busy, stowed and drawn
+        let db = arena();
+        swap_ok(&db, Take::Rack(3), Some(RIGHT));
+        stow(&db, PLAYER, LEFT, T0).unwrap();
+        assert_eq!(moving(&db), Some(Moving { until_ms: T0 + 500, hand: 2 }));
+        draw(&db, PLAYER, RIGHT, T0 + 500).unwrap();
+        assert_eq!(moving(&db), Some(Moving { until_ms: T0 + 1000, hand: 2 }));
+        // the knob sets how long; `R` clears the row
+        crate::tuning::set(&db, "stow.move_ms", 250_000).unwrap();
+        stow(&db, PLAYER, RIGHT, T0 + 1000).unwrap();
+        assert_eq!(moving(&db), Some(Moving { until_ms: T0 + 1250, hand: 2 }));
+        bodies::reset(&db).unwrap();
+        assert_eq!(moving(&db), None);
     }
 
     /// As takes are: refused until the last strike is recovered.

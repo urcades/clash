@@ -410,6 +410,15 @@ pub struct Stopped {
     pub hand: u8,
 }
 
+/// A stow or a draw in progress (stage 3D-4, a `moves` row): until when
+/// (server `now_ms`) the hand that made it neither strikes nor guards, and
+/// which hand: 0 the left, 1 the right, 2 both (an item in two hands).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Moving {
+    pub until_ms: u64,
+    pub hand: u8,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -477,6 +486,11 @@ pub struct Arena {
     /// own strike and by a new connection; cleared by `reset`. No row is a
     /// guard that is down with no load.
     pub guards: Table<BodyId, Guard>,
+    /// A body that has put an item away or drawn one (stage 3D-4) -> until
+    /// when that hand is busy with it ([`Moving`]): written by
+    /// `rack::stow` and `rack::draw`; an expired row is simply no move;
+    /// cleared by `reset`.
+    pub moves: Table<BodyId, Moving>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -769,15 +783,16 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 15;
+pub const SCHEMA_VERSION: u64 = 16;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
 /// when a seed row's value changes (`arms::seed` only writes missing rows,
 /// so an old store would keep the old values). 42: the buckler's rows
 /// were seeded and the round shield's `parry_ms` went from 400 to 0
-/// (stage 3D-3b). 43: `Place` gained `Stowed` (stage 3D-4).
-pub const FORMAT_VERSION: u64 = 43;
+/// (stage 3D-3b). 43: `Place` gained `Stowed` (stage 3D-4). 44: the
+/// `moves` table came (stage 3D-4, a stow or draw takes a moment).
+pub const FORMAT_VERSION: u64 = 44;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

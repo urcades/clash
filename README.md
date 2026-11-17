@@ -204,7 +204,9 @@ The knobs added in stage 2B-1 (shown here in real units; the panel shows thousan
 
 - Stage 3D-3 (design section 31), real units: `guard.raise_g`, the weight at or under which a guard rises in `guard.raise_ms`, heavier in proportion, 2900 g (0 to 50 000; 0 turns it off): the round shield rises in 120 ms, the kite in 231 ms. `guard.walk_g` (read by the browser), the weight past which a raised guard slows the walk to `walk_g ÷ weight`, 4500 g (0 to 50 000): the kite walks at 804 ‰. `shield.bite_ms`, the longest an edge a yielding shield face stopped is held in it, in proportion to the blow over what the shield brought, 499.999 ms (stored 499 999, 0 to 2 000 000). `shield.pierce_pm`, the share of what a point lost going through a yielding face that it keeps, 0.5 (0 to 1). Which face yields: an attacker's edge whose material's `shear_y` is above the face's `shear_f` (steel bites wood, not iron); no table of shield against weapon.
 
-There are 132 knobs in all.
+- Stage 3D-4: `stow.move_ms`, how long putting an item away or drawing it takes, 500 ms (stored 500 000, 0 to 2000; the browser reads it too). Meanwhile that hand neither strikes nor guards (the server refuses both; the other hand is free), a second stow or draw is refused, and the browser draws the arm going to the hip or over the shoulder and back, the item changing places at the middle.
+
+There are 133 knobs in all.
 
 The knobs added in stage 2B-2 (eleven; real units again). The first two groups are what a player is most likely to move.
 

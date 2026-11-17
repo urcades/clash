@@ -481,6 +481,11 @@
   // parry.back_ms in ms: how long a parried fighter's knock-back takes
   // (Guard.parried; the default stands until the server sends it)
   let backMs = 400;
+  // How long a stow or a draw takes (3D-4: `stow.move_ms`, ms, from the
+  // tuning frame; until it comes, none) and the player's move in progress
+  // (Attack.stowMove, or null): that hand neither swings nor guards
+  // meanwhile, and its arm goes to the resting place and back
+  let stowMs = 0, playerMove = null;
   const playerGuard = Guard.create(PLAYER), cloneGuard = Guard.create(CLONE), guards = [playerGuard, cloneGuard];
   // the swaps this socket sent and not yet answered, the player's and the
   // clone's, oldest first (Rack.swaps: a `swap:` error is the oldest's, a
@@ -1153,6 +1158,7 @@
         else if (key === "guard.raise_ms") raiseMs = Math.max(0, value / 1000);
         else if (Guard.knob(guardWeights, key, value)) continue;
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
+        else if (key === "stow.move_ms") stowMs = Math.max(0, value / 1000);
       }
       Panel.update(panel, msg.values);
     },
@@ -1183,6 +1189,7 @@
       }
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
+      if (/^(stow|draw):/.test(msg.message)) playerMove = null; // (refused: no move)
       if (/^(swap|put|grip|stow|draw):/.test(msg.message)) return;
       // (a refused guard line: that body's record down a moment; the console only)
       if (/^guard:/.test(msg.message)) {
@@ -1606,11 +1613,12 @@
   // swing's aim follows the camera's pitch, or in overhead the hover, while
   // the view is the one it began in; after a change of view it keeps the
   // aim it had (a swing let go keeps its aim anyway).
-  function playerInput(f) {
+  function playerInput(f, now) {
     // (in overhead the held swing's own pitch, while its button is down, as
     // Attack.follow sets the camera's)
     const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && pressHeld(f.swing.press), rig);
-    const press = Input.takeAttack(input);
+    // (3D-4: a click on a hand still stowing or drawing does nothing)
+    const press = Attack.stowPress(Input.takeAttack(input), playerMove, now);
     if (press) reticleHand = press.hand; // (the reticle shows the last pressed hand's swing: call 14)
     return {
       pressed: press, down: pressHeld, height: aimed.height,
@@ -2568,6 +2576,7 @@
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords and the clone's shield back (the rack's frame follows)
     stowed = new Map(); // (nothing stowed at spawn)
+    playerMove = null;
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
@@ -2758,9 +2767,17 @@
     // the stowed one when empty (Rack.sheatheLine); not while locked or
     // swinging; the server's refusal shows over the HUD as a put-down's
     const sheatheAsked = Input.takeSheathe(input);
-    if (sheatheAsked && !fp.locked && !fp.swing) {
+    // (3D-4: not while a move runs, which the server would refuse; the move
+    // begins as the line goes: Attack.stowMove)
+    if (sheatheAsked && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now)) {
       const line = Rack.sheatheLine(holds, stowed, sheatheAsked);
-      if (line && net && net.send(line)) noiseAt("swap", player.p);
+      if (line && net && net.send(line)) {
+        noiseAt("swap", player.p);
+        const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${sheatheAsked === "left" ? 0 : 1}`;
+        const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
+        const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
+        playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand: sheatheAsked, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
+      }
     }
     if (Input.takeLoadout(input) && !fp.locked) cloneLoadout(now); // (a testing aid: N, the clone's next loadout)
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
@@ -2783,7 +2800,7 @@
       lockSwing(fp, now);
     } else if (Guard.opened(playerGuard, now)) {
       // knocked open: presses dropped, as under the lock (a swing running goes on)
-      const inp = playerInput(fp);
+      const inp = playerInput(fp, now);
       inp.pressed = null;
       inp.cancel = false;
       fp.early = null;
@@ -2791,19 +2808,22 @@
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now));
     } else {
       loseSwing(fp, now);
-      const inp = playerInput(fp);
+      const inp = playerInput(fp, now);
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
     }
     // F: the guard, wanted (and the server told) as Guard.wants says; a
     // weapon changed under it told down and up again; a fresh press of F
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
-    Guard.key(playerGuard, Input.blockHeld(input), now);
+    // (3D-4: F held raises nothing while every guarding hand is still
+    // stowing or drawing: Attack.stowGuardBlocked)
+    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now);
+    Guard.key(playerGuard, blockHeld, now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
     // (stage 3D-3: only a swing or press of a guarding item lowers it, so a
     // sword swung from behind a raised shield leaves the shield up)
     const playerSwingLowers = !!fp.swing && swingLowers(PLAYER, fp.swing.hand), playerEarlyLowers = !!fp.early && swingLowers(PLAYER, pressedHand(fp, fp.early));
-    tellGuard(playerGuard, Guard.wants(playerGuard, { held: Input.blockHeld(input), swinging: playerSwingLowers, pressed: playerPressed || playerEarlyLowers, locked: fp.locked, crumpled: fp.crumpled }, now), now);
+    tellGuard(playerGuard, Guard.wants(playerGuard, { held: blockHeld, swinging: playerSwingLowers, pressed: playerPressed || playerEarlyLowers, locked: fp.locked, crumpled: fp.crumpled }, now), now);
     // the player's wind: its swing paid for when let go; running (Shift, on
     // the ground, keys down, no dash) and holding a charge trickle; at rest
     // it comes back (Wind.step); locked, whole
@@ -2957,6 +2977,11 @@
     // The player's standing eye height; third person follows the head once
     // the rig is known.
     let eye = [pos[0], pos[1] + Move.eye(), pos[2]];
+    // (3D-4: while a stow or draw is made the moved item is shown in the
+    // hand, then at rest, changing at the middle (Attack.stowShown); the
+    // server's word is put back once the bodies are posed and drawn)
+    const serverHolds = holds, serverStowed = stowed;
+    if (Attack.stowRunning(playerMove, now)) ({ holds, stowed } = Attack.stowShown(playerMove, now, holds, stowed, PLAYER));
     let viewUp = UP; // (first person in a posture: rolled with the body)
     let posed = null;
     fp.angles = fp.bones = null;
@@ -3016,6 +3041,8 @@
         Attack.guard(rig, angles, row || null, held ? held.hand : "right", carried ? carried.grip : undefined, playerAim(), playerGuardW);
         if (fists) Hands.hang(angles, bareKept, playerWorks);
       } else if (playerDrawn === "beside") Attack.guards(rig, angles, Guard.raised(playerGuardHands, playerOf, fp.swing.hand), playerAim(), playerGuardW);
+      // (3D-4: a stow or draw's arm, to the resting place and back, on top)
+      if (playerMove && !crumpled()) Attack.stowPose(rig, angles, playerMove, now);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       // (a clash's give: the weapon arm pushed along the knock, before the
       // left hand follows it; none, not a bit changed: Attack.give; knocked
@@ -3257,6 +3284,8 @@
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
     }
+    holds = serverHolds;
+    stowed = serverStowed;
     if (rig) {
       // the pieces move on (a walk nudges those at rest), and say where they came to rest
       const metres = (voxelMm || 25) / 1000;
