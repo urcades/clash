@@ -1617,8 +1617,10 @@
     if (!held) return null;
     // (stage 3E-2: the blade's chosen movement gives its variant, `order.move`; else the plain standing one)
     const mv = order.move || { fwd: 0, side: 0 };
-    const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false }, Attack.style(held.row, held.grip), kind);
-    const s = Bout.begin(fc, Wind.tired(held, windStrength(CLONE, now), windKnobs), kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop), feet: clonePose.pos[1] }, rig, o.grasp);
+    // (crouched, over a downed player: the finishing blow, the
+    // body sunk further into it, Crouch.dropFor)
+    const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, Attack.style(held.row, held.grip), kind);
+    const s = Bout.begin(fc, Wind.tired(held, windStrength(CLONE, now), windKnobs), kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
     if (s) {
       const c = held.bare ? null : wears(CLONE) ? carriedBy(CLONE) : carriedBy(CLONE, held.hand);
       s.model = c ? c.model : held.weapon;

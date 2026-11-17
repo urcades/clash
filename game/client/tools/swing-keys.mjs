@@ -356,6 +356,8 @@ function spearFigures(kind, variant, pitch, charge) {
   const run = strokeRun(env, kind, variant, { pitch, charge }), f = thrustFigures(run.st, run.spot);
   f.server = 1;
   for (const u of [0, 0.25, 0.5, 0.75, 0.9]) f.server = Math.min(f.server, serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, SPEAR_ROW, run.swing, u, 12), SPEAR_TS));
+  // (the finishing plunge: the point's lowest, the body sunk BLOW_DROP)
+  f.low = Math.min(...run.st.map((o) => o.tip[1])) - BLOW_DROP;
   return f;
 }
 // whether the lead hand holds the shaft (Attack.twoHands, no easing) for
@@ -364,6 +366,9 @@ function leadHolds(swing, t) {
   const a = Rig.clamp(rig, Attack.apply(rig, copyAngles(STAND), swing, t, SPEAR_ROW)), h = Attack.twoHands(rig, a, SPEAR_ROW);
   return h.reach ? h : null;
 }
+// m: the finishing plunge's point (the body sunk BLOW_DROP) at most this
+// far above the floor (the spear's comes in low along its length)
+const SPEAR_FLOOR = 0.25;
 function checkSpear() {
   let ok = true;
   const guard = leadHolds(null, 0);
@@ -376,7 +381,8 @@ function checkSpear() {
       // (aimed high the spot is past the spear's reach: judged level and low)
       const m = thrustMisses(v, f, { charge: pitch === 0 ? charge : null, aimed: pitch <= 0 });
       if (m.length) misses.push(`pitch ${pitch} charge ${charge}: ${m.join("; ")}`);
-      if (pitch === 0 && charge !== 0.5) lines.push(`charge ${charge}: ${thrustText(f)}`);
+      if (pitch === 0 && charge !== 0.5) lines.push(`charge ${charge}: ${thrustText(f)}${v === "crouch-plunge" ? `, lowest ${f.low.toFixed(2)} m above the floor sunk ${BLOW_DROP} m` : ""}`);
+      if (v === "crouch-plunge" && f.low > SPEAR_FLOOR) misses.push(`pitch ${pitch} charge ${charge}: the point gets only to ${f.low.toFixed(2)} m above the floor`);
     }
     // the lead hand through the windup and the hold (every 10% of the charge)
     const s = Attack.wield(Attack.start(SPEAR_DEFS[kind], kind, v, 0, { pitch: 0 }, { chargeMs: 1000, quicken: 0.25 }), SPEAR_ROW);
@@ -502,10 +508,11 @@ function checkSpear1() {
   let ok = true;
   const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); }, d3 = (a, b) => a.map((v, k) => v - b[k]);
   for (const v of SPEAR_VARIANTS) for (const kind of ["light", "heavy"]) {
-    let off = 0, lo = Infinity, hi = 0, server = 1;
+    let off = 0, lo = Infinity, hi = 0, server = 1, low = Infinity;
     for (const pitch of [-0.4, 0, 0.4]) for (const charge of [0, 1]) {
       const one = spear1Run(SPEAR1_ROW, SPEAR1_DEFS, kind, v, pitch, charge), two = spear1Run(SPEAR_ROW, SPEAR_DEFS, kind, v, pitch, charge).st, st = one.st;
       const line = unit(d3(st[st.length - 1].tip, st[0].tip));
+      if (v === "crouch-plunge") low = Math.min(low, ...st.map((o) => o.tip[1] - BLOW_DROP));
       for (const o of st) { const y = unit(d3(o.tip, o.base)); off = Math.max(off, Math.acos(Math.min(1, Math.abs(y.reduce((x, c, k) => x + c * line[k], 0)))) / DEG); }
       const r = Math.hypot(...d3(st[st.length - 1].base, st[0].base)) / Math.hypot(...d3(two[two.length - 1].base, two[0].base));
       lo = Math.min(lo, r); hi = Math.max(hi, r);
@@ -515,7 +522,8 @@ function checkSpear1() {
     if (off > SPEAR1_STRAIGHT) misses.push(`the shaft ${off.toFixed(2)}° off the stroke line`);
     if (lo < I.SPEAR1_REACH - 0.05 || hi > I.SPEAR1_REACH + 0.05) misses.push(`the palm travels ${lo.toFixed(3)}..${hi.toFixed(3)} of the two-handed stroke's`);
     if (server < 0.98) misses.push(`the server finds the point only ${server.toFixed(3)} along the shaft`);
-    console.log(`  spear1:${v} ${kind}: shaft ≤ ${off.toFixed(2)}° off its line, palm travel ×${lo.toFixed(3)}..${hi.toFixed(3)}, the server's ≥ ${server.toFixed(4)}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
+    if (v === "crouch-plunge" && low > SPEAR_FLOOR) misses.push(`the point gets only to ${low.toFixed(2)} m above the floor`);
+    console.log(`  spear1:${v} ${kind}: shaft ≤ ${off.toFixed(2)}° off its line, palm travel ×${lo.toFixed(3)}..${hi.toFixed(3)}, the server's ≥ ${server.toFixed(4)}${v === "crouch-plunge" ? `, lowest ${low.toFixed(2)} m above the floor sunk ${BLOW_DROP} m` : ""}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
     ok = ok && !misses.length;
   }
   return ok;

@@ -166,7 +166,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const rackList = () => [...rack].filter(([, v]) => v).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place) }));
   let stowed = null; const acts = []; // (the server modelled: a line's effect, due at `at`)
   const kit = Gear.create(); // (its gear's memory: `gear` below is Ward's)
-  const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0, shoveMet: 0, shoveMissed: 0 };
+  const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0, partsDown: {}, shoveMet: 0, shoveMissed: 0 };
   const worn = loadout === "gloves";
   const dt = 1 / 60, frameMs = 1000 / 60;
   const P = { pos: [0, 0, rackside && nearPlayers ? 2 : 0], yaw: 0, swing: null, guard: null, weapon: "broadsword", openUntil: -Infinity, down: false };
@@ -283,10 +283,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const def = Wind.tired(held, strength, Wind.DEFAULTS).def;
         const mv = a.move || { fwd: 0, side: 0 };
         const style = Attack.style(held.row, held.grip);
-        const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false }, style, a.kind);
+        // (crouched as main.js crouches it: its mind's crouch, or an order
+        // over a downed player, Crouch.cloneWants)
+        const crouched = Crouch.cloneWants(d, { order: a }, P.down);
+        const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: crouched }, style, a.kind);
         const blade = { row: held.row, style, grip: held.grip || 1, hand: held.hand === "left" ? "left" : "right", rig };
         // (crouched: it asks its aim plus the drop, from a root the drop lower: Crouch.aimHeight)
-        const drop = d.crouch ? CROUCH.drop : 0, height = Crouch.aimHeight(a.height ?? 1.3, drop);
+        // (a finishing blow sinks it further: Crouch.dropFor)
+        const drop = crouched ? Crouch.dropFor(variant, CROUCH.drop) : 0, height = Crouch.aimHeight(a.height ?? 1.3, drop);
         fc.swing = { t0: now, kind: a.kind, variant, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down };
         st.blows++;
         if (P.down) gst.blowsDown++;
@@ -328,9 +332,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           if (g && s.blade.style === "shield") P.openUntil = now + SHOVE_OPEN_MS;
           Gear.blow(kit, g ? "guarded" : "landed");
           if (s.blade.style === "shield") gst.shoveMet++;
-          if (g) st.guarded++; else { st.landed++; if (s.down) gst.landedDown++; if (st.firstLandAt === null) st.firstLandAt = now; }
+          if (g) st.guarded++; else { st.landed++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
         } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); if (s.blade.style === "shield") gst.shoveMissed++; }
-        if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${b.y.toFixed(2)}`);
+        if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${Number.isFinite(b.y) ? b.y.toFixed(2) : "-"}`);
         mindSwing = fc.swing;
         fc.swing = null;
       }
@@ -373,7 +377,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log,
-    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
+    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
 

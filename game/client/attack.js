@@ -463,8 +463,8 @@ window.Attack = (() => {
   // along a shaft pitched 8° down on the centre line (the wrist will not lay
   // it steeper from so low a rear hand, nor the lead hand hold it), the
   // waist turning and leaning in all the way; posed with the down blow's
-  // drop (Crouch.BLOW_DROP) the point reaches 0.15 m above the floor some
-  // 1.9 m ahead. Found by trial against the arm's miss along it (the palm
+  // drop (Crouch.BLOW_DROP) the point reaches 0.21 m above the floor some
+  // 1.95 m ahead (tools/swing-keys.mjs check). Found by trial against the arm's miss along it (the palm
   // gives way up to 71 mm, the point within 17 mm) and the lead hand's hold
   // (tools/swing-keys.mjs check, test/spear.test.mjs). Its reference arm as
   // SPEAR_REF's.
@@ -485,7 +485,7 @@ window.Attack = (() => {
     ],
   };
   // In one hand the same (the travel SPEAR1_REACH of it, the palm missing
-  // up to 27 mm, the point 1 mm): 0.18 m above the floor some 1.5 m ahead.
+  // up to 27 mm, the point 1 mm): 0.19 m above the floor some 1.5 m ahead.
   const SPEAR1_DOWN_PATHS = { down: { from: [-0.15, 0.89, -0.289], to: [-0.15, 0.8, 0.35], pitch: -8, yaw: 0, waist: [[-25, 5], [20, 30]] } };
   const SPEAR1_DOWN_REF = {
     down: [
@@ -618,7 +618,7 @@ window.Attack = (() => {
     // (the finishing blow, crouched: from beside the right shoulder down and
     // in across the body to a point some 0.4 m ahead of the feet, the waist
     // turning and leaning into it; posed with the down blow's drop,
-    // Crouch.BLOW_DROP, the point reaches 0.14 m above the floor: found by
+    // Crouch.BLOW_DROP, the point reaches 0.15 m above the floor: found by
     // a local search of the arm's miss along it)
     "crouch-plunge": { level: { from: [-0.677, 1.279, 0.12], to: [-0.4, 0.878, 0.28], pitch: -51.4, yaw: 60, waist: [[-10.1, 13], [24.2, 30]] } },
   };

@@ -126,13 +126,21 @@ test("a_downed_player_is_struck_from_the_side_or_stood_off", () => {
   // across the body (its axis runs along x): the goal is off to the side in z
   assert.ok(Math.abs(d.goal[1]) > Math.abs(d.goal[0] - 0.5) && d.goal[1] > 0.3);
   assert.match(d.say, /finishing you/);
-  // the dagger and the spear reach nothing lying: the feet stand off, no blow
+  // the dagger and the spear in two hands throw the finishing plunge,
+  // crouched, from the side (the spear in one hand comes no lower than
+  // some 0.23 m: not near enough the neck of this body)
   for (const L of [LOADOUTS.dagger, LOADOUTS["spear 2h"]]) {
     const v = viewOf(L, [["right", "broadsword"]], [0, 0, 1.2], down);
-    assert.equal(Blade.downed(v, ON, () => 0, strikeOf(v)), null);
-    const out = Feet.decide(Feet.create(), Mind.create(), v, ON, 5000, () => 0);
-    assert.equal(out.attack, null);
+    const p = Blade.downed(v, ON, () => 0, strikeOf(v));
+    assert.ok(p && p.goal, JSON.stringify(L));
+    assert.equal(p.variant, "crouch-plunge", JSON.stringify(L));
+    assert.equal(p.crouch, true);
+    assert.match(p.say, /finishing you/);
   }
+  // the gloves reach nothing lying: the feet stand off, no blow
+  const g = viewOf(LOADOUTS.gloves, [["right", "broadsword"]], [0, 0, 1.2], down);
+  assert.equal(Blade.downed(g, ON, () => 0, strikeOf(g)), null);
+  assert.equal(Feet.decide(Feet.create(), Mind.create(), g, ON, 5000, () => 0).attack, null);
 });
 
 test("taking_its_chances_a_weakened_player_is_pressed", () => {

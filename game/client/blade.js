@@ -37,6 +37,17 @@ window.Blade = (() => {
   // m: a blade passing this near the aimed spot meets the part (about a
   // limb's half-thickness)
   const HIT = 0.12;
+  // m: a finishing blow (Crouch.DOWN: driven down at a body on the floor,
+  // only some 0.2 m thick) must pass this near (its point or edge, not its
+  // flat, meets what lies there)
+  const HIT_DOWN = 0.06;
+  // m: the dagger's finishing plunge is aimed this far into a lying body
+  // below the spot's middle, so its point's deepest (the end of the
+  // stroke, which comes down steeply) is at the spot, not over its surface
+  // (the spear's comes in low along its length and needs none: aimed lower
+  // it finds fewer stands)
+  const DOWN_INTO = 0.08;
+  const down = (v) => !!window.Crouch && window.Crouch.DOWN.includes(v);
   // m: how much nearer a part's face is than the line through the body's middle
   const DEPTH = 0.1;
   // m: each nearer stand tried, down to the two radii
@@ -187,11 +198,13 @@ window.Blade = (() => {
     return (s.opened || s.down || s.turned || s.busy) && wind - W.heavy - W.charge >= rest + WIND_SPARE;
   }
 
-  // The blows it can throw, by kind, variant and crouch, for its weapon.
-  function blows(me, kinds) {
+  // The blows it can throw, by kind, variant and crouch, for its weapon
+  // (`crouch`: thrown crouched, the finishing blows where its weapon has
+  // them, Attack.variant).
+  function blows(me, kinds, crouch = false) {
     const A = window.Attack, out = [], seenV = new Set();
     for (const kind of kinds) for (const [fwd, side] of MOVES) {
-      const variant = A.variant({ fwd, side, ground: true, boost: false }, me.blade.style, kind);
+      const variant = A.variant({ fwd, side, ground: true, boost: false, crouch }, me.blade.style, kind);
       if (seenV.has(`${kind}|${variant}`)) continue;
       seenV.add(`${kind}|${variant}`);
       out.push({ kind, variant, move: { fwd, side } });
@@ -209,13 +222,14 @@ window.Blade = (() => {
       const at = places(stand), rx = spot[0] - at[0], rz = spot[1] - at[1];
       const to = Math.atan2(at[0] - spot[0], at[1] - spot[1]);
       for (const crouch of modes) {
-        const aim = crouch ? h + drop : h;
         let best = null;
         for (const turn of TURNS) {
           const y = to + turn, fwd = -(rx * Math.sin(y) + rz * Math.cos(y)), right = rx * Math.cos(y) - rz * Math.sin(y);
           for (const b of list) {
+            // (a finishing blow sinks the body further: Crouch.dropFor)
+            const aim = crouch ? h + (window.Crouch ? window.Crouch.dropFor(b.variant, drop) : drop) : h;
             const gap = window.Bout.trial(me.blade, b.kind, b.variant, aim, Math.max(0.05, fwd - DEPTH), right);
-            if (gap <= HIT && (!best || gap < best.gap - 1e-9)) best = { ...b, gap, stand, crouch, height: h, face: wrap(y) };
+            if (gap <= (down(b.variant) ? HIT_DOWN : HIT) && (!best || gap < best.gap - 1e-9)) best = { ...b, gap, stand, crouch, height: h, face: wrap(y) };
           }
         }
         if (best) return best;
@@ -302,7 +316,8 @@ window.Blade = (() => {
     const skill = Math.min(10, Math.max(0, Number(knobs.skill)));
     const s = { ...seen(view), down: true };
     const kinds = heavyOk(s, me, knobs) ? ["heavy", "light"] : ["light"];
-    const list = blows(me, kinds);
+    // (crouched over it: the dagger's and the spear's finishing plunge)
+    const list = blows(me, kinds, true);
     const drop = Number.isFinite(knobs.crouchDrop) ? knobs.crouchDrop : window.Crouch ? window.Crouch.DEFAULTS.drop : 0.3;
     const radii = me.radius + you.radius;
     const clear = me.radius + window.Mortal.HEAD_MARGIN + window.Mind.HEAD_SLACK;
@@ -313,12 +328,14 @@ window.Blade = (() => {
     ];
     const found = [];
     for (const sp of spots) {
-      const sts = stands(Math.min(DOWN_SIDE_MAX, Math.max(strikeAt, radii)), Math.min(radii, 0.4));
+      // (then farther out to its reach: the spear's finishing plunge lands
+      // its point far ahead)
+      const sts = stands(Math.min(DOWN_SIDE_MAX, Math.max(strikeAt, radii)), Math.min(radii, 0.4), Number(me.reach) || 0);
       // (over a lying body it crouches when it strikes: Crouch.cloneWants)
       // (never within the head's push: main.js pushes a downed body off the clone)
       const place = (stand) => [sp.at[0] + px * stand, sp.at[2] + pz * stand];
       const ok = sts.filter((st) => { const g = place(st); return !head || Math.hypot(g[0] - head[0], g[1] - head[2]) >= clear; });
-      const b = tryBlows(me, list, sp.at[1] - me.pos[1], [sp.at[0], sp.at[2]], place, ok, [true], drop);
+      const b = tryBlows(me, list, sp.at[1] - me.pos[1] - (me.blade.style === "dagger" ? DOWN_INTO : 0), [sp.at[0], sp.at[2]], place, ok, [true], drop);
       if (!b) continue;
       found.push({ ...b, target: { part: sp.part, rank: 1, say: sp.say, id: "down" }, goal: place(b.stand) });
       if (found.length >= 2) break;
@@ -329,5 +346,5 @@ window.Blade = (() => {
     return { ...order(take, s, knobs, rng, skill), goal: take.goal };
   }
 
-  return { on, seen, targets, plan, downed, weakness, guarded, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
+  return { on, seen, targets, plan, downed, weakness, guarded, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
 })();
