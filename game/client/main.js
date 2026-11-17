@@ -486,6 +486,10 @@
   // (Attack.stowMove, or null): that hand neither swings nor guards
   // meanwhile, and its arm goes to the resting place and back
   let stowMs = 0, playerMove = null;
+  // Stage 3E: a new clone a moment after the last one dies (Respawn): the
+  // ask's state, and how long the dead clone lies first (`spawn.delay_ms`)
+  const respawn = Respawn.create();
+  let spawnDelayMs = 3000;
   // Q with both hands full (3D-4): the item a Q stowed and the step still
   // to come (Sheathe); lost with the page, so after a reload Q only grips
   const playerQ = Sheathe.create();
@@ -974,8 +978,11 @@
       } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
-      const now = performance.now(), before = new Set(pieces.pieces.keys());
+      const now = performance.now(), before = new Set(pieces.pieces.keys()), connecting = !pieces.connected;
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
+      // (stage 3E: a corpse new in play takes the dead clone's paint, as the
+      // server moved it)
+      for (const [id, rec] of pieces.pieces) if (!connecting && !before.has(id) && rec.kind === Pieces.BODY && rec.origin === CLONE) Paint.moveBody(paint, CLONE, id);
       // a weapon of the player's new now: dropped by its hand (it falls from
       // there), unless a swap just put it down (at its feet)
       for (const [id, rec] of pieces.pieces) {
@@ -1045,6 +1052,9 @@
     },
     death(msg) {
       deaths = msg.deaths; // (the player's row gives the death screen its cause)
+      // (stage 3E: the clone alive again after the spawn this browser asked
+      // for: the new one stands at the place the line named)
+      if (!deaths.has(CLONE) && respawn.place && Respawn.arrived(respawn, performance.now())) cloneReborn(respawn.place);
     },
     eyes(msg) {
       // (the rows of the bodies a cut strikes are shown with it, as their caps are)
@@ -1151,6 +1161,7 @@
         else if (Guard.knob(guardWeights, key, value)) continue;
         else if (key === "parry.back_ms") backMs = Math.max(0, value / 1000);
         else if (key === "stow.move_ms") stowMs = Math.max(0, value / 1000);
+        else if (key === "spawn.delay_ms") spawnDelayMs = Math.max(0, value / 1000);
       }
       Panel.update(panel, msg.values);
     },
@@ -1182,6 +1193,11 @@
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(stow|draw):/.test(msg.message)) playerMove = null; // (refused: no move)
+      // (stage 3E: a spawn refused, asked again after another delay)
+      if (/^spawn:/.test(msg.message)) {
+        Respawn.refused(respawn, performance.now());
+        return console.warn("spawn refused:", msg.message);
+      }
       Sheathe.refused(playerQ, msg.message, performance.now()); // (Q's next step dropped, or asked again)
       if (/^(swap|put|grip|stow|draw):/.test(msg.message)) return;
       // (a refused guard line: that body's record down a moment; the console only)
@@ -2012,13 +2028,14 @@
     if (cut.pending && swingLowers(f.id, cut.swing ? cut.swing.hand : undefined)) Guard.struck(f.id === PLAYER ? playerGuard : cloneGuard);
   }
   // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
-  // clone or the player as it is drawn now, a piece (kind 1) where it is;
+  // clone or the player as it is drawn now, a piece (kind 1) or a corpse
+  // (kind 0) where it is;
   // null for any other.
   function strikeTarget(v) {
     if (v.id === CLONE) return Clone.target(cloneState, cloneAngles, cloneRoot);
     if (v.id === PLAYER) return playerTarget();
     const rec = pieces.pieces.get(v.id);
-    return rec && rec.kind === 1 ? { body: v.id, at: rec.at } : null;
+    return rec && (rec.kind === 1 || rec.kind === Pieces.BODY) ? { body: v.id, at: rec.at } : null; // (a corpse, stage 3E, is cut as a piece is)
   }
 
   // The player as a strike target (the clone's and H's): its pose as it is
@@ -2326,8 +2343,10 @@
     // (and the grip's notice, the later of it and the clone's death)
     // (and the clone's mode, P's: the latest of the three still showing)
     const dead = cloneDeadAt === null ? null : { text: "CLONE DEAD", since: cloneDeadAt };
+    // (stage 3E: a new clone named with what it carries, as the server's holds say)
+    const arrival = respawn.arrivedAt === null ? null : { text: Respawn.note(holds, CLONE), since: respawn.arrivedAt };
     let note = dead;
-    for (const n of [gripNote, modeNote, loadoutNote]) if (n && (!note || n.since >= note.since) && Hud.notice(n.text, n.since, now) !== null) note = n;
+    for (const n of [gripNote, modeNote, loadoutNote, arrival]) if (n && (!note || n.since >= note.since) && Hud.notice(n.text, n.since, now) !== null) note = n;
     const label = Hud.slot(input.view, viewChangedAt, note, now);
     // (wind.show on: the testing bars, both bodies' wind with a mark at each capacity)
     const wind = windKnobs.show ? { player: playerWind, clone: cloneWind } : undefined;
@@ -2554,9 +2573,39 @@
     for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p);
   }
 
+  // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
+  // Respawn.place's) in place of the dead one (now a corpse among the
+  // pieces): the clone's half of resetHere. The player is not touched.
+  function cloneReborn(at) {
+    fc.swing = fc.early = fc.order = null;
+    fc.give = null;
+    fc.lastSwing = null;
+    flinch = null;
+    clearCloneCaps(); // (whole: the server's caps confirm it)
+    Rig.clearBreaks(cloneRec.brk);
+    const cs = sets.get(CLONE);
+    if (cs) cs.dirty = true;
+    Clone.restore(cloneState, { pos: at.pos.map((v) => v * 1000), yaw: at.yaw * 1000, pitch: 0, roll: 0, posture: Clone.STANDING });
+    clonePose.yaw = cloneState.yaw;
+    Motion.settle(clonePose, 0);
+    cloneDeadAt = null;
+    mind = Mind.rested(performance.now(), mindKnobs, Math.random);
+    mindSwing = cloneTake = null;
+    cloneCrouch = Crouch.create();
+    cloneAimDrop = clonePose.crouch = cloneDashDrop = 0;
+    cloneDashOrder = undefined;
+    Wind.reset(cloneWind);
+    lungsOf.set(CLONE, 1000);
+    clonePaid = { dashes: cloneState.dashes, hops: 0 };
+    cloneSwingPaid = null;
+    Guard.reset(cloneGuard);
+    clonePose.guard = null;
+  }
+
   // R, sent: the server's whole-body changes follow; nothing held is
   // wanted, and everything here goes back to the start.
   function resetHere() {
+    Object.assign(respawn, Respawn.create()); // (no new clone asked for)
     for (const f of fighters) {
       f.swing = null;
       f.early = null;
@@ -2939,6 +2988,20 @@
     // runs from then
     if (mindSwing && fc.swing !== mindSwing) Mind.swung(mind, Math.min(now, Attack.activeEnd(mindSwing) + mindSwing.recover), mindKnobs, Math.random);
     mindSwing = fc.swing;
+    // (stage 3E: the clone dead for spawn.delay_ms, and the player not
+    // locked: one `spawn` line, the new clone at Respawn.place and the dead
+    // one's pose as drawn for its corpse)
+    if (rig && cloneAngles && Respawn.step(respawn, { cloneDead: deaths.has(CLONE), playerLocked: fp.locked, connected: !!net && net.connected(), now, delayMs: spawnDelayMs })) {
+      const at = Respawn.place(player.p);
+      let line = null;
+      try {
+        line = Respawn.line(at, Clone.target(cloneState, cloneAngles, cloneRoot).pose);
+      } catch (e) {
+        logOnce("spawn", e);
+      }
+      if (line && net.send(line)) respawn.place = at;
+      else Respawn.refused(respawn, now);
+    }
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -3362,7 +3425,15 @@
           Pieces.setShape(piece, Cut.place(v.rigid, Pieces.frozenBones(rig, piece)).slice(), metres / 2);
         }
         const bones = Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length)));
-        if (v) placeBody(v, bones);
+        // (a piece asleep lies where it was last placed: placed again only
+        // once it moves or its voxels change, so a corpse, stage 3E, costs
+        // no per-voxel work a frame)
+        if (v && piece.sim && piece.sim.asleep && v.placedFor === v.rigid && v.placedAt === piece.at) v.placed = v.rigid.count > 0 && Number.isFinite(v.radius);
+        else if (v) {
+          placeBody(v, bones);
+          v.placedFor = v.rigid;
+          v.placedAt = piece.at;
+        }
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
       }
       smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);

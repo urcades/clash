@@ -1061,7 +1061,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 133);
+    assert_eq!(s.tuning.len() - 1, 134);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -2911,4 +2911,60 @@ fn a_strike_naming_a_travelling_weapon_is_accepted_over_the_socket() {
         .unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].1.weapon, "broadsword");
+}
+
+/// Stage 3E: a `spawn` while the clone lives is refused, labelled; once it
+/// has lain dead past `spawn.delay_ms`, the line stands a new clone up
+/// (fresh items in its hands, no death row) and the dead one lies as a
+/// corpse (a `pieces` line of kind 0 from the clone, at rest).
+#[test]
+fn a_spawn_brings_a_new_clone_after_a_kill() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let words: Vec<String> = Pose::rest([1500, 200, 2500], 700)
+        .ints()
+        .iter()
+        .map(i32::to_string)
+        .collect();
+    let line = format!("spawn 0 4000 0 {}", words.join(" "));
+    a.send(&line);
+    assert_eq!(a.text(), "error\nspawn: the clone is alive");
+    db.write(|tx| {
+        tx.deaths.upsert(
+            bodies::CLONE,
+            schema::Death {
+                attacker: bodies::PLAYER,
+                weapon: "broadsword".into(),
+                attack: "heavy".into(),
+                variant: "stab".into(),
+                cause: schema::Cause::Heart,
+                contact: schema::Contact::Edged,
+                eye: false,
+                at_ms: 0,
+            },
+        )
+    })
+    .unwrap();
+    a.send(&line);
+    let (mut holds, mut death, mut corpse) = (false, false, false);
+    for _ in 0..40 {
+        let t = match a.frame() {
+            Frame::Text(t) => t,
+            Frame::Binary(_) => continue,
+        };
+        holds |= t == "holds\n1 1 1 broadsword\n2 0 11 round-shield\n2 1 12 broadsword\n"
+            || t == "holds\n1 1 1 broadsword\n2 0 12 round-shield\n2 1 11 broadsword\n";
+        death |= t == "death\n";
+        corpse |= t.starts_with("pieces\n")
+            && t.lines().skip(1).any(|l| {
+                let w: Vec<&str> = l.split(' ').collect();
+                w[1] == "0" && w[2] == "2" && w[5] == "1"
+            });
+        if holds && death && corpse {
+            break;
+        }
+    }
+    assert!(holds && death && corpse, "holds {holds}, death {death}, corpse {corpse}");
 }

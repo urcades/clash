@@ -661,6 +661,23 @@ window.Cut = (() => {
   // undefined or null adds nothing. Throws on a non-finite number (a
   // travel's too), no targets or more than 8, a zero quaternion, or a hand
   // that is none (a travel's too).
+  // A pose ({ pos, yaw, pitch?, roll?, angles }, as `request` takes a
+  // target's) as the wire's integers: position mm ×3, yaw mrad, lift mm,
+  // pitch mrad, roll mrad, then every angle in JOINT_ORDER in centidegrees
+  // (stage 3E: a `spawn` line sends the dead clone's this way). Throws on a
+  // number that is not finite.
+  function poseWords({ pos, yaw, pitch, roll, angles }) {
+    const words = [];
+    for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
+    words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"),
+      int(wrapYaw(pitch || 0) * 1000, "pitch"), int(wrapYaw(roll || 0) * 1000, "roll"));
+    for (const [key, count] of JOINT_ORDER) {
+      const v = angles[key];
+      for (let d = 0; d < count; d++) words.push(v && d < v.length ? int(v[d] * 100, `${key} angle`) : 0);
+    }
+    return words;
+  }
+
   function request(attacker, weaponId, kind, variant, speed, charge, spanMs, samples, targets, weapons, winds, hand) {
     const words = ["strike", int(attacker, "attacker"), weaponId, kind, variant,
       Math.max(0, int(speed * 1000, "speed")), Math.min(1000, Math.max(0, int(charge * 1000, "charge"))),
@@ -676,15 +693,7 @@ window.Cut = (() => {
     for (const t of targets) {
       words.push(int(t.body, "target"));
       if (t.pose) {
-        const { pos, yaw, pitch, roll, angles } = t.pose;
-        words.push("A");
-        for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
-        words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"),
-          int(wrapYaw(pitch || 0) * 1000, "pitch"), int(wrapYaw(roll || 0) * 1000, "roll"));
-        for (const [key, count] of JOINT_ORDER) {
-          const v = angles[key];
-          for (let d = 0; d < count; d++) words.push(v && d < v.length ? int(v[d] * 100, `${key} angle`) : 0);
-        }
+        words.push("A", ...poseWords(t.pose));
       } else {
         const at = t.at, q = at.slice(3, 7), len = Math.hypot(...q);
         if (!(len > 0)) throw new Error(`strike: body ${t.body}: the quaternion is zero`);
@@ -900,7 +909,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

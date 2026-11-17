@@ -14,6 +14,7 @@ pub mod parry;
 pub mod pose;
 pub mod rack;
 pub mod rate;
+pub mod respawn;
 pub mod rig;
 pub mod schema;
 pub mod sculpt;

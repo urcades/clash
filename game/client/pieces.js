@@ -37,6 +37,7 @@ window.Pieces = (() => {
   const create = () => ({ pieces: new Map(), connected: false, early: new Map(), queue: [] });
   const EARLY_FRAMES = 5; // an early release waits this many `pieces` frames for its record
   const ITEM = 2; // a `pieces` line's kind for an item
+  const BODY = 0; // a `pieces` line's kind for a corpse (stage 3E: a dead clone)
   // the server's transform for an item no browser has placed: at the origin, unturned
   const zeroAt = (at) => at[0] === 0 && at[1] === 0 && at[2] === 0 && at[3] === 0 && at[4] === 0 && at[5] === 0;
 
@@ -58,11 +59,16 @@ window.Pieces = (() => {
     for (const [id, d] of decoded) {
       let rec = state.pieces.get(id);
       if (!rec) {
-        rec = { id, sim: null, shape: null, seenAt: now, loaded: !state.connected, go: !state.connected || state.early.has(id) };
+        // (a corpse, kind 0, stage 3E: lies at rest where the body fell, as
+        // one found at rest on connecting does)
+        rec = { id, sim: null, shape: null, seenAt: now, loaded: !state.connected || d.kind === BODY, go: !state.connected || state.early.has(id) };
         state.early.delete(id);
         // an item: a new one is in the clone's hand until released; one
         // loaded that never reported a rest has nowhere yet (placeItems)
+        // (stage 3E: one new that the server placed, a dead body's laid
+        // beside its corpse, falls from there at once)
         rec.placed = d.kind !== ITEM || (rec.loaded && (!!d.rested || !zeroAt(d.at)));
+        if (d.kind === ITEM && !rec.loaded && !zeroAt(d.at)) rec.placed = rec.go = true;
       }
       if (rec.frozen !== d.frozen && String(rec.frozen) !== String(d.frozen)) rec.bones = null;
       Object.assign(rec, { kind: d.kind, origin: d.origin, bornMs: d.bornMs, item: d.item, live: true, frozen: d.frozen });
@@ -531,6 +537,6 @@ window.Pieces = (() => {
 
   return {
     create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
-    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM,
+    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY,
   };
 })();

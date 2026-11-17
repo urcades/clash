@@ -1,0 +1,669 @@
+//! Stage 3E: a new enemy after a kill. There is only ever one live enemy,
+//! the clone (body 2). Once it has lain dead for `spawn.delay_ms`, the
+//! browser asks for a new one (`spawn`): the dead body is turned into a
+//! corpse that lies where it fell (a loose body of kind `Body`, kept by the
+//! piece machinery and never evicted by the piece limit), everything it
+//! still held, wore or had stowed is put on the floor beside it, and body 2
+//! is made whole again at the place the browser chose, holding fresh items
+//! (new ids). The player, the rack and every other floor item are not
+//! touched. `R` (`bodies::reset`) still puts everything back as at the
+//! start: the corpses and the extra items go.
+
+use fold3::schema::Db;
+
+use crate::bodies::{self, CLONE, LEFT, RIGHT, SPAWN_HOLDS, SPAWN_ITEMS};
+use crate::pose::{self, Pose};
+use crate::schema::{
+    Arena, ArenaWrite, BodyId, BodyRow, ItemId, ItemRow, Kind, PartIx, PieceRow, Place, Stance,
+    VoxelKey, VoxelRow,
+};
+
+/// The most `spawn` lines one connection may send in a second.
+pub const PER_SECOND: u32 = 2;
+
+/// What a `spawn` line asks for: where the new clone stands (x and z, mm;
+/// it stands on the floor) and which way it faces (mrad), and the pose the
+/// dead clone is drawn in now (its corpse keeps it, as a cut piece keeps
+/// the pose it was cut in).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spawn {
+    pub at_mm: [i32; 2],
+    pub yaw_mrad: i32,
+    pub corpse: Pose,
+}
+
+/// How a fresh item is held: in one hand, in both (a two-handed row), or
+/// worn on both (the gloves).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Hand(u8),
+    Both,
+    Worn,
+}
+
+/// One fresh item of a loadout: its weapon row and how it is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Carried {
+    pub weapon: String,
+    pub hold: Hold,
+}
+
+/// The clone's starting loadout, read from the seed data (`SPAWN_HOLDS`
+/// and `SPAWN_ITEMS`): what the clone holds in each hand at the start, the
+/// right hand first.
+pub fn starting_loadout() -> Vec<Carried> {
+    let mut out = Vec::new();
+    for hand in [RIGHT, LEFT] {
+        let Some((_, item)) = SPAWN_HOLDS.iter().find(|((b, h), _)| *b == CLONE && *h == hand)
+        else {
+            continue;
+        };
+        if let Some((_, weapon, ..)) = SPAWN_ITEMS.iter().find(|(id, ..)| id == item) {
+            out.push(Carried {
+                weapon: weapon.to_string(),
+                hold: Hold::Hand(hand),
+            });
+        }
+    }
+    out
+}
+
+/// Where a corpse's items are put down, mm above the floor: they fall from
+/// there in the browser and come to rest.
+const ITEM_DROP_MM: i32 = 600;
+/// How far apart the corpse's items are laid along x, mm.
+const ITEM_SPREAD_MM: i32 = 250;
+/// The turn they start with (70° off upright about z, as the browser
+/// drops an item): a unit quaternion × 10000.
+const ITEM_TURN: [i32; 4] = [0, 0, 5736, 8192];
+
+/// Why a spawn was refused, carried out of its transaction.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(Refused(why)))
+}
+
+/// The new clone after a kill, with `loadout`, in one transaction.
+///
+/// Refused, with nothing written: the place or the corpse's pose fails
+/// `pose::check`; the clone is not dead (`the clone is alive`: it has no
+/// `deaths` row); it died less than `spawn.delay_ms` before `now_ms` (`the
+/// clone has lain dead <n> ms of <d>`).
+///
+/// Accepted:
+/// - the dead clone's voxels, their paint and its wounds move to a new
+///   loose body (a `bodies` row named `corpse` and a `pieces` row of kind
+///   `Body`, origin the clone, frozen in `spawn.corpse`, at the identity,
+///   at rest), drawn where it lay;
+/// - every item still on the clone (held, worn or stowed) is put on the
+///   floor beside the corpse (a new item body each, placed above the
+///   corpse's root, falling from there in the browser); items already on
+///   the floor stay where they are;
+/// - body 2 is made whole (as `R` makes it: its breaks, eyes, death,
+///   wounds and paint gone), stands at `spawn.at_mm` facing
+///   `spawn.yaw_mrad` (its stance), and holds `loadout` as new items (ids
+///   past every item there is; no home on the rack);
+/// - its guard, clash record and stow move are cleared.
+///
+/// The player, the rack and every other loose body are not touched.
+pub fn spawn(
+    db: &Db<Arena>,
+    spawn: &Spawn,
+    loadout: &[Carried],
+    now_ms: u64,
+) -> Result<(), String> {
+    let [x, z] = spawn.at_mm;
+    pose::check(&Pose::rest([x, 0, z], spawn.yaw_mrad))?;
+    pose::check(&spawn.corpse)?;
+    let corpse = spawn.corpse.clone().clamped();
+    let yaw_mrad = Pose::rest([x, 0, z], spawn.yaw_mrad).clamped().yaw_mrad;
+    db.write(|tx| {
+        let r = tx.read();
+        let Some(death) = r.deaths.get(&CLONE)? else {
+            return refuse("the clone is alive".into());
+        };
+        let delay_ms = crate::tuning::value_in(&r, "spawn.delay_ms")?.max(0) / 1000;
+        let dead_ms = now_ms.saturating_sub(death.at_ms);
+        if dead_ms < delay_ms.unsigned_abs() {
+            return refuse(format!(
+                "the clone has lain dead {dead_ms} ms of {delay_ms}"
+            ));
+        }
+        let id = bodies::new_body(tx)?;
+        lay_corpse(tx, id, &corpse, now_ms)?;
+        drop_belongings(tx, &corpse, now_ms)?;
+        // whole again, as `R` makes it (written over: see `bodies::reset`)
+        bodies::remake(tx, CLONE, "clone")?;
+        arm(tx, loadout)?;
+        tx.stance.upsert(
+            CLONE,
+            Stance {
+                pos_mm: [x, 0, z],
+                yaw_mrad,
+                pitch_mrad: 0,
+                roll_mrad: 0,
+                posture: bodies::STANDING,
+            },
+        )?;
+        let r = tx.read();
+        if r.guards.get(&CLONE)?.is_some() {
+            tx.guards.remove(&CLONE)?;
+        }
+        if r.clashes.get(&CLONE)?.is_some() {
+            tx.clashes.remove(&CLONE)?;
+        }
+        if r.moves.get(&CLONE)?.is_some() {
+            tx.moves.remove(&CLONE)?;
+        }
+        Ok(())
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not spawn: {e}"),
+    })
+}
+
+/// Every voxel key of `body`.
+fn range_of(body: BodyId) -> std::ops::RangeInclusive<VoxelKey> {
+    let at = |part: PartIx, c: i16| VoxelKey {
+        body,
+        part,
+        x: c,
+        y: c,
+        z: c,
+    };
+    at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)
+}
+
+/// The clone's voxels (as committed), their paint and its wounds copied to
+/// loose body `id`, with its `bodies` and `pieces` rows. The clone's own
+/// rows are left for `bodies::remake` to clear.
+fn lay_corpse(tx: &mut ArenaWrite<'_>, id: BodyId, frozen: &Pose, now_ms: u64) -> fold3::Result<()> {
+    let r = tx.read();
+    let voxels: Vec<(VoxelKey, VoxelRow)> =
+        r.voxels.range(range_of(CLONE)).collect::<fold3::Result<_>>()?;
+    let paint: Vec<(VoxelKey, u8)> = r
+        .paint_body
+        .range(range_of(CLONE))
+        .collect::<fold3::Result<_>>()?;
+    let wounds = crate::wounds::of(&r, CLONE)?;
+    let mut count = [0u32; 16];
+    for (k, row) in voxels {
+        if let Some(n) = count.get_mut(k.part as usize) {
+            *n += 1;
+        }
+        tx.voxels.upsert(VoxelKey { body: id, ..k }, row)?;
+    }
+    for (k, s) in paint {
+        tx.paint_body.upsert(VoxelKey { body: id, ..k }, s)?;
+    }
+    for (seq, w) in wounds {
+        tx.wounds.upsert((id, seq), w)?;
+    }
+    // the part it holds most of (the first of equals), as a cut piece's
+    let root = (0..count.len())
+        .max_by_key(|&p| (count[p], std::cmp::Reverse(p)))
+        .unwrap_or(0) as PartIx;
+    tx.bodies.upsert(
+        id,
+        BodyRow {
+            name: "corpse".into(),
+            root,
+        },
+    )?;
+    tx.pieces.upsert(
+        id,
+        PieceRow {
+            kind: Kind::Body,
+            origin: CLONE,
+            born_ms: now_ms,
+            item: String::new(),
+            frozen: frozen.ints(),
+            vel: [0; 6],
+            at: bodies::STILL,
+            rested: true,
+        },
+    )
+}
+
+/// Every item still on the clone (held, worn or stowed), in id order, put
+/// on the floor above the corpse's root, side by side.
+fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
+    let items: Vec<ItemId> = tx
+        .read()
+        .items
+        .iter()
+        .filter_map(|row| match row {
+            Ok((
+                id,
+                ItemRow {
+                    at:
+                        Place::Held { body: CLONE, .. }
+                        | Place::Worn { body: CLONE }
+                        | Place::Stowed { body: CLONE },
+                    ..
+                },
+            )) => Some(Ok(id)),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<fold3::Result<_>>()?;
+    let [x, _, z] = corpse.pos_mm;
+    for (i, item) in items.into_iter().enumerate() {
+        let id = bodies::put_on_floor(tx, item, CLONE, now_ms, [0; 6])?;
+        let Some(row) = tx.pieces.get(&id)? else {
+            continue;
+        };
+        let along = (i as i32).saturating_mul(ITEM_SPREAD_MM);
+        let [qx, qy, qz, qw] = ITEM_TURN;
+        tx.pieces.upsert(
+            id,
+            PieceRow {
+                at: [x.saturating_add(along), ITEM_DROP_MM, z, qx, qy, qz, qw],
+                ..row
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The next item id: one past every item there is (and past the seed's).
+fn next_item(tx: &ArenaWrite<'_>) -> fold3::Result<ItemId> {
+    let mut top = SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0);
+    for row in tx.read().items.iter() {
+        top = top.max(row?.0);
+    }
+    Ok(top.saturating_add(1))
+}
+
+/// The clone (its hands empty) given `loadout` as new items.
+fn arm(tx: &mut ArenaWrite<'_>, loadout: &[Carried]) -> fold3::Result<()> {
+    let mut id = next_item(tx)?;
+    for c in loadout {
+        let (at, hands) = match c.hold {
+            Hold::Hand(hand) => (Place::Held { body: CLONE, hand }, vec![hand]),
+            Hold::Both => (
+                Place::Held {
+                    body: CLONE,
+                    hand: RIGHT,
+                },
+                vec![LEFT, RIGHT],
+            ),
+            Hold::Worn => (Place::Worn { body: CLONE }, vec![LEFT, RIGHT]),
+        };
+        tx.items.upsert(
+            id,
+            ItemRow {
+                weapon: c.weapon.clone(),
+                home: -1,
+                at,
+            },
+        )?;
+        for hand in hands {
+            tx.holds.upsert((CLONE, hand), id)?;
+        }
+        id = id.saturating_add(1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{PLAYER, each_item_in_one_place};
+    use crate::rack::{self, Take};
+    use crate::schema::{self, Cause, Contact, Death, Tissue, Wound};
+    use crate::{arms, caps};
+
+    const T0: u64 = 1_000_000;
+    const DELAY: u64 = 3000;
+
+    fn arena() -> Db<Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        arms::seed(&db).unwrap();
+        db
+    }
+
+    /// The clone killed at `at_ms` as a strike kills it: its heart gone
+    /// and a `deaths` row (what it holds is left as it is).
+    fn kill(db: &Db<Arena>, at_ms: u64) {
+        db.write(|tx| {
+            let hearts: Vec<VoxelKey> = tx
+                .read()
+                .voxels
+                .range(range_of(CLONE))
+                .filter_map(|row| match row {
+                    Ok((k, v)) if v.tissue == Tissue::Heart => Some(Ok(k)),
+                    Ok(_) => None,
+                    Err(e) => Some(Err(e)),
+                })
+                .collect::<fold3::Result<_>>()?;
+            for k in &hearts {
+                tx.voxels.remove(k)?;
+            }
+            tx.deaths.upsert(
+                CLONE,
+                Death {
+                    attacker: PLAYER,
+                    weapon: "broadsword".into(),
+                    attack: "heavy".into(),
+                    variant: "stab".into(),
+                    cause: Cause::Heart,
+                    contact: Contact::Edged,
+                    eye: false,
+                    at_ms,
+                },
+            )
+        })
+        .unwrap();
+    }
+
+    fn lying() -> Pose {
+        let mut p = Pose::rest([1500, 200, 2500], 700);
+        p.pitch_mrad = -1500;
+        p
+    }
+
+    fn ask(db: &Db<Arena>, now_ms: u64) -> Result<(), String> {
+        let s = Spawn {
+            at_mm: [0, 4000],
+            yaw_mrad: 0,
+            corpse: lying(),
+        };
+        spawn(db, &s, &starting_loadout(), now_ms)
+    }
+
+    fn alive(db: &Db<Arena>, body: BodyId) -> bool {
+        let (_, held) = db.read(|r| caps::read(r, body)).unwrap();
+        held & (1 << caps::ALIVE) != 0
+    }
+
+    fn voxels_of(db: &Db<Arena>, body: BodyId) -> Vec<(VoxelKey, VoxelRow)> {
+        db.read(|r| r.voxels.range(range_of(body)).collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    fn items(db: &Db<Arena>) -> Vec<(ItemId, ItemRow)> {
+        db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    fn pieces(db: &Db<Arena>) -> Vec<(BodyId, PieceRow)> {
+        db.read(|r| r.pieces.iter().collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+    }
+
+    fn corpses(db: &Db<Arena>) -> Vec<(BodyId, PieceRow)> {
+        pieces(db)
+            .into_iter()
+            .filter(|(_, p)| p.kind == Kind::Body)
+            .collect()
+    }
+
+    #[test]
+    fn the_starting_loadout_is_the_seeds() {
+        let names: Vec<(String, Hold)> = starting_loadout()
+            .into_iter()
+            .map(|c| (c.weapon, c.hold))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("broadsword".to_string(), Hold::Hand(RIGHT)),
+                ("round-shield".to_string(), Hold::Hand(LEFT))
+            ]
+        );
+    }
+
+    #[test]
+    fn refused_while_the_clone_lives_and_before_the_delay() {
+        let db = arena();
+        assert_eq!(ask(&db, T0), Err("the clone is alive".into()));
+        kill(&db, T0);
+        assert_eq!(
+            ask(&db, T0 + DELAY - 1),
+            Err("the clone has lain dead 2999 ms of 3000".into())
+        );
+        assert!(corpses(&db).is_empty(), "nothing written");
+        assert_eq!(ask(&db, T0 + DELAY), Ok(()));
+        assert!(alive(&db, CLONE));
+        // a second ask finds it alive
+        assert_eq!(ask(&db, T0 + 2 * DELAY), Err("the clone is alive".into()));
+        // the knob moves it
+        kill(&db, T0 + 10_000);
+        crate::tuning::set(&db, "spawn.delay_ms", 500_000).unwrap();
+        assert_eq!(ask(&db, T0 + 10_500), Ok(()));
+    }
+
+    /// Everything the player is, holds, has stowed and its wounds and
+    /// guard: the same before and after a spawn.
+    #[test]
+    fn the_player_is_not_touched() {
+        let db = arena();
+        rack::swap(&db, PLAYER, Take::Rack(4), Some(LEFT), T0).unwrap();
+        rack::stow(&db, PLAYER, LEFT, T0 + 100).unwrap();
+        rack::swap(&db, PLAYER, Take::Rack(1), Some(LEFT), T0 + 2000).unwrap();
+        crate::guard::set(&db, PLAYER, true, T0 + 2100).unwrap();
+        db.write(|tx| {
+            let k = voxels_of_tx(tx, PLAYER)?;
+            tx.voxels.remove(&k)?;
+            tx.paint_body.upsert(VoxelKey { y: k.y + 1, ..k.clone() }, 2)?;
+            tx.wounds.upsert(
+                (PLAYER, 0),
+                Wound {
+                    part: k.part,
+                    cell: [k.x, k.y, k.z],
+                    out: [0, 0, 1000],
+                    size: 1,
+                    class: 0,
+                    severed: false,
+                    at_ms: T0,
+                },
+            )
+        })
+        .unwrap();
+        let player = |db: &Db<Arena>| {
+            db.read(|r| -> fold3::Result<_> {
+                let held: Vec<_> = r
+                    .holds
+                    .iter()
+                    .filter(|row| matches!(row, Ok(((PLAYER, _), _))))
+                    .collect::<fold3::Result<_>>()?;
+                let items: Vec<_> = r
+                    .items
+                    .iter()
+                    .filter(|row| {
+                        matches!(row, Ok((_, ItemRow { at: Place::Held { body: PLAYER, .. } | Place::Stowed { body: PLAYER } | Place::Worn { body: PLAYER }, .. })))
+                    })
+                    .collect::<fold3::Result<_>>()?;
+                Ok((
+                    r.voxels.range(range_of(PLAYER)).collect::<fold3::Result<Vec<_>>>()?,
+                    r.paint_body.range(range_of(PLAYER)).collect::<fold3::Result<Vec<_>>>()?,
+                    crate::wounds::of(r, PLAYER)?,
+                    held,
+                    items,
+                    r.guards.get(&PLAYER)?,
+                    r.stance.get(&PLAYER)?,
+                    r.deaths.get(&PLAYER)?,
+                    r.breaks.range((PLAYER, 0, 0)..=(PLAYER, PartIx::MAX, u8::MAX)).collect::<fold3::Result<Vec<_>>>()?,
+                ))
+            })
+            .unwrap()
+        };
+        let before = player(&db);
+        assert_eq!(before.4.len(), 3, "sword, mace and the stowed dagger");
+        kill(&db, T0 + 3000);
+        ask(&db, T0 + 6000).unwrap();
+        assert_eq!(player(&db), before);
+        each_item_in_one_place(&db);
+    }
+
+    fn voxels_of_tx(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<VoxelKey> {
+        Ok(tx
+            .read()
+            .voxels
+            .range(range_of(body))
+            .next()
+            .expect("a voxel")?
+            .0)
+    }
+
+    /// Held (sword), dropped (the shield, on the floor before), stowed (a
+    /// dagger) and worn (in another arena, the gloves): all on the floor
+    /// after, and each can be taken up as any floor item.
+    #[test]
+    fn what_the_dead_clone_had_lies_on_the_floor_and_can_be_taken() {
+        let db = arena();
+        rack::swap(&db, CLONE, Take::Rack(4), Some(LEFT), T0).unwrap(); // the dagger (the shield goes home)
+        rack::stow(&db, CLONE, LEFT, T0 + 100).unwrap();
+        rack::swap(&db, CLONE, Take::Rack(6), Some(LEFT), T0 + 2000).unwrap(); // the shield back
+        let dropped = db
+            .write(|tx| bodies::put_on_floor(tx, 8, CLONE, T0, [0; 6]))
+            .unwrap();
+        kill(&db, T0 + 3000);
+        ask(&db, T0 + 6000).unwrap();
+        let at = |id: ItemId| items(&db).into_iter().find(|(i, _)| *i == id).unwrap().1.at;
+        assert_eq!(at(8), Place::Floor(dropped), "dropped before: where it lay");
+        for id in [2, 6] {
+            assert!(matches!(at(id), Place::Floor(_)), "item {id}: {:?}", at(id));
+        }
+        // laid above the corpse's root, side by side
+        let Place::Floor(sword) = at(2) else { unreachable!() };
+        let row = pieces(&db).into_iter().find(|(b, _)| *b == sword).unwrap().1;
+        assert_eq!((row.at[0], row.at[1], row.at[2]), (1500, ITEM_DROP_MM, 2500));
+        assert!(!row.rested);
+        each_item_in_one_place(&db);
+        // the player takes each up
+        for (n, id) in [2, 6, 8].into_iter().enumerate() {
+            let Place::Floor(body) = at(id) else { unreachable!() };
+            rack::swap(&db, PLAYER, Take::Floor(body), Some(RIGHT), T0 + 10_000 + 3000 * n as u64)
+                .unwrap();
+            assert_eq!(at(id), Place::Held { body: PLAYER, hand: RIGHT });
+            each_item_in_one_place(&db);
+        }
+
+        let db = arena();
+        rack::swap(&db, CLONE, Take::Rack(5), None, T0).unwrap(); // the gloves, worn
+        kill(&db, T0 + 3000);
+        ask(&db, T0 + 6000).unwrap();
+        let Place::Floor(gloves) = items(&db).into_iter().find(|(i, _)| *i == 7).unwrap().1.at else {
+            panic!("the gloves are not on the floor")
+        };
+        each_item_in_one_place(&db);
+        rack::swap(&db, PLAYER, Take::Floor(gloves), None, T0 + 10_000).unwrap();
+        each_item_in_one_place(&db);
+    }
+
+    /// The new clone is whole, alive, at its place, with fresh items; the
+    /// dead one lies as a corpse with its voxels, paint and wounds.
+    #[test]
+    fn the_new_clone_is_whole_and_the_corpse_keeps_the_dead() {
+        let db = arena();
+        let whole = voxels_of(&db, CLONE);
+        db.write(|tx| {
+            let k = voxels_of_tx(tx, CLONE)?;
+            tx.voxels.remove(&k)?;
+            tx.paint_body.upsert(VoxelKey { y: k.y + 1, ..k.clone() }, 3)?;
+            tx.wounds.upsert(
+                (CLONE, 4),
+                Wound {
+                    part: k.part,
+                    cell: [k.x, k.y, k.z],
+                    out: [0, 0, 1000],
+                    size: 1,
+                    class: 0,
+                    severed: false,
+                    at_ms: T0,
+                },
+            )
+        })
+        .unwrap();
+        kill(&db, T0);
+        let dead = voxels_of(&db, CLONE);
+        assert!(!alive(&db, CLONE));
+        ask(&db, T0 + DELAY).unwrap();
+        assert!(alive(&db, CLONE));
+        assert_eq!(voxels_of(&db, CLONE), whole);
+        let [(corpse, row)] = corpses(&db).try_into().unwrap();
+        assert_eq!(row.origin, CLONE);
+        assert_eq!(row.frozen, lying().ints());
+        assert_eq!((row.at, row.rested, row.vel), (bodies::STILL, true, [0; 6]));
+        let moved: Vec<(VoxelKey, VoxelRow)> = dead
+            .into_iter()
+            .map(|(k, v)| (VoxelKey { body: corpse, ..k }, v))
+            .collect();
+        assert_eq!(voxels_of(&db, corpse), moved);
+        db.read(|r| -> fold3::Result<()> {
+            assert_eq!(r.paint_body.range(range_of(CLONE)).count(), 0);
+            assert_eq!(r.paint_body.range(range_of(corpse)).count(), 1);
+            assert!(crate::wounds::of(r, CLONE)?.is_empty());
+            assert_eq!(crate::wounds::of(r, corpse)?.keys().copied().collect::<Vec<_>>(), [4]);
+            assert_eq!(r.deaths.get(&CLONE)?, None);
+            assert_eq!(r.bodies.get(&corpse)?.map(|b| b.name), Some("corpse".into()));
+            let stance = r.stance.get(&CLONE)?.unwrap();
+            assert_eq!((stance.pos_mm, stance.posture), ([0, 0, 4000], bodies::STANDING));
+            // fresh items in its hands, past every id there was
+            let right = r.holds.get(&(CLONE, RIGHT))?.unwrap();
+            let left = r.holds.get(&(CLONE, LEFT))?.unwrap();
+            assert_eq!((right, left), (11, 12));
+            assert_eq!(r.items.get(&11)?.unwrap().weapon, "broadsword");
+            assert_eq!(r.items.get(&12)?.unwrap().weapon, "round-shield");
+            assert_eq!(r.items.get(&11)?.unwrap().home, -1);
+            Ok(())
+        })
+        .unwrap();
+        each_item_in_one_place(&db);
+    }
+
+    /// Three kills in a row: three corpses, every item in one place, and
+    /// the piece limit never takes a corpse; `R` then puts everything back
+    /// exactly as a fresh arena has it.
+    #[test]
+    fn three_kills_leave_three_corpses_and_r_restores_the_start() {
+        let db = arena();
+        crate::tuning::set(&db, "sever.max_pieces", 0).unwrap();
+        for n in 0..3u64 {
+            let t = T0 + n * 10_000;
+            kill(&db, t);
+            ask(&db, t + DELAY).unwrap();
+            each_item_in_one_place(&db);
+        }
+        assert_eq!(corpses(&db).len(), 3);
+        // the three dead clones' swords and shields, and the new one's
+        let mut weapons: Vec<String> = items(&db).into_iter().map(|(_, i)| i.weapon).collect();
+        weapons.sort();
+        assert_eq!(weapons.iter().filter(|w| *w == "broadsword").count(), 5);
+        assert_eq!(weapons.iter().filter(|w| *w == "round-shield").count(), 4);
+        let floor = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_))).count();
+        assert_eq!(floor, 6);
+        bodies::reset(&db).unwrap();
+        let fresh = arena();
+        let state = |db: &Db<Arena>| {
+            db.read(|r| -> fold3::Result<_> {
+                Ok((
+                    r.items.iter().collect::<fold3::Result<Vec<_>>>()?,
+                    r.holds.iter().collect::<fold3::Result<Vec<_>>>()?,
+                    r.pieces.iter().collect::<fold3::Result<Vec<_>>>()?,
+                    r.bodies.iter().collect::<fold3::Result<Vec<_>>>()?,
+                    r.voxels.iter().count(),
+                    r.stance.iter().count(),
+                    r.deaths.iter().count(),
+                ))
+            })
+            .unwrap()
+        };
+        assert_eq!(state(&db), state(&fresh));
+        each_item_in_one_place(&db);
+    }
+}

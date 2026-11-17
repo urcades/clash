@@ -719,6 +719,35 @@ pub enum ClientMsg {
     /// A body raises its guard by a fresh press of its key (stage 3B-3),
     /// not yet checked.
     GuardPress(BodyId),
+    /// A new clone after a kill (stage 3E): where it stands and the dead
+    /// one's pose; whether it may come is `respawn::spawn`'s to say.
+    Spawn(Box<crate::respawn::Spawn>),
+}
+
+/// `spawn <x> <z> <yaw> <pose>`: where the new clone stands (mm), which
+/// way it faces (mrad), then the dead clone's pose as a strike sends one
+/// (`pose::POSE_INTS` integers). Whether it is usable is
+/// `respawn::spawn`'s to say (the pose's own limits are checked here).
+fn parse_spawn(line: &str) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a spawn line is `spawn <x> <z> <yaw>` and a pose";
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() != 4 + crate::pose::POSE_INTS {
+        return Err(USAGE.into());
+    }
+    let mut ints = Vec::with_capacity(words.len() - 1);
+    for w in &words[1..] {
+        let v: i64 = w
+            .parse()
+            .map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+        ints.push(v);
+    }
+    let int = |v: i64| i32::try_from(v).map_err(|_| format!("{v} is out of range"));
+    let corpse = crate::pose::parse_pose(&ints[3..])?;
+    Ok(ClientMsg::Spawn(Box::new(crate::respawn::Spawn {
+        at_mm: [int(ints[0])?, int(ints[1])?],
+        yaw_mrad: int(ints[2])?,
+        corpse,
+    })))
 }
 
 /// `guard <body> <0|1|2>`: the body a `BodyId` (whether it may guard is
@@ -906,6 +935,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["put", ..] => parse_put(&words),
         ["stow" | "draw", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
+        ["spawn", ..] => parse_spawn(line),
         ["grip", "1"] => Ok(ClientMsg::Grip(1)),
         ["grip", "2"] => Ok(ClientMsg::Grip(2)),
         ["grip", ..] => Err("a grip line is `grip 1` or `grip 2`".into()),
@@ -1062,6 +1092,22 @@ mod tests {
         };
         assert_eq!(req.path.len(), MAX_SAMPLES);
         assert_eq!(parse("reset"), Ok(ClientMsg::Reset));
+    }
+
+    /// Stage 3E: `spawn <x> <z> <yaw>` and the dead clone's pose.
+    #[test]
+    fn a_spawn_line_names_the_place_and_the_corpse() {
+        let mut pose = Pose::rest([1500, 200, -300], 700);
+        pose.pitch_mrad = -1500;
+        let words: Vec<String> = pose.ints().iter().map(i32::to_string).collect();
+        let line = format!("spawn 0 -4000 3142 {}", words.join(" "));
+        let Ok(ClientMsg::Spawn(s)) = parse(&line) else {
+            panic!("{:?}", parse(&line))
+        };
+        assert_eq!((s.at_mm, s.yaw_mrad, s.corpse), ([0, -4000], 3142, pose));
+        assert!(parse("spawn 0 0 0").is_err());
+        assert!(parse(&format!("{line} 1")).is_err());
+        assert!(parse(&line.replace("spawn 0", "spawn x")).is_err());
     }
 
     /// k targets after the path: articulated ones by pose (`A`), pieces by

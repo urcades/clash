@@ -784,6 +784,21 @@ window.Paint = (() => {
     state.tints.delete(body);
   }
 
+  // Every painted voxel of body `from` now belongs to body `to` (stage 3E:
+  // the dead clone's paint goes with its corpse, as the server moves it),
+  // and its spots waiting to be sent with it.
+  function moveBody(state, from, to) {
+    const m = state.bodies.get(from);
+    if (!m) return;
+    for (const [k, packed] of m) {
+      if (bodyLevel(state, to, k) < levelOf(packed)) setBody(state, to, k, levelOf(packed), wetOf(packed), false);
+      rekeyOut(state, from, to, k);
+    }
+    for (const k of m.keys()) mark(state.tints, from, k);
+    state.bodies.delete(from);
+    state.active.delete(from);
+  }
+
   // Paints the weapon's voxels `keys` (body 100) at `level`; never sent.
   function paintBlade(state, keys, level = 3) {
     for (const k of keys) if (bodyLevel(state, BLADE, k) < level) setBody(state, BLADE, k, level, 0, false);
@@ -816,7 +831,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, paintBlade,
+    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, arenaLevel, tint, shape, removed, added, dropBody, moveBody, paintBlade,
     smear, smearFloor, smearWall, sole, plant, print, rect, patch, track, moved,
     SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
     takeTints, takeTexels, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, POOL_WALK, POOL_FILM, WALL_WALK, WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,

@@ -680,6 +680,12 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     })
 }
 
+/// [`write_body`] inside a caller's transaction (stage 3E: the clone made
+/// whole again for a new enemy).
+pub(crate) fn remake(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
+    write_body(tx, body, name)
+}
+
 /// Remove every row `body` has, then write it fresh from the anatomy.
 ///
 /// Voxels the fresh body also has are not removed but written over: in

@@ -553,6 +553,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
+    let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -561,7 +562,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "put" | "stow" | "draw"
-                | "grip" | "eye" | "guard"),
+                | "grip" | "eye" | "guard" | "spawn"),
             ) => Some(word),
             _ => None,
         };
@@ -654,6 +655,20 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::GuardPress(body)) => {
                 if guard_rate.allow(Instant::now()) {
                     guard::press(&db, body, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // a new clone after a kill (stage 3E), asked for by the browser
+            // once the dead one has lain for `spawn.delay_ms`
+            Ok(ClientMsg::Spawn(spawn)) => {
+                if spawn_rate.allow(Instant::now()) {
+                    crate::respawn::spawn(
+                        &db,
+                        &spawn,
+                        &crate::respawn::starting_loadout(),
+                        now_ms(),
+                    )
                 } else {
                     Err("slow down".into())
                 }
