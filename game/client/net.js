@@ -76,13 +76,15 @@ window.Net = (() => {
       return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {} };
     }
     if (kind === "error") return { type: "error", message: rest };
-    if (kind === "struck") {
+    if (kind === "struck" || kind === "lived") {
+      // (`lived`, the force model's slice 1: a live contact's reply, the
+      // same figures under its own word)
       const n = ints(rest);
       if (!n || n.length < 6) return null;
       const p = n.length === 6 ? 0 : n[6];
       if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
-      return { type: "struck", id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+      return { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
     }
     if (kind === "clash") {
       // `<attacker> <defender> <T|S|B> <at_pm> <left_pm> <dx> <dy> <dz>`:

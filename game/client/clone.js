@@ -168,6 +168,11 @@ window.Clone = (() => {
         if (fists) window.Hands.hang(angles, s.guardKept, s.armsWork || [true, true]);
       }
     }
+    // (the live weapon, the force model's slice 1: `s.live` = { hand, yaw,
+    // pitch } (Live.lag), the weapon arm turned by how far its weapon
+    // trails, with no swing running and not crumpled: Attack.lagArm;
+    // absent, not a bit changed)
+    if (s.live && !swing && to !== CRUMPLED && row) window.Attack.lagArm(rig, angles, s.live.hand, s.live.yaw, s.live.pitch);
     // (a clash's give, `s.give` = { dir, amount (Bout.giving's), metres
     // (clash.give_mm) }: the weapon arm pushed along the knock, before a
     // second hand follows it; none, not a bit changed: Attack.give; not

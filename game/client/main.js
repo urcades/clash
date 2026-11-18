@@ -814,8 +814,16 @@
   function followHeld(id, bones) {
     for (const r of Object.values(lastHeld.get(id))) {
       if (!r || !r.c || !r.c.row) continue;
-      placeHeld(r, Attack.itemMatrix(rig, bones, r.c.row, (voxelMm || 25) / 1000, r.bones, r.c.held.hand));
+      placeHeld(r, liveRoll(id, r.c.row, Attack.itemMatrix(rig, bones, r.c.row, (voxelMm || 25) / 1000, r.bones, r.c.held.hand)));
     }
+  }
+  // The edge leads (the force model, slice 1): item matrix `m` of body
+  // `id`'s carried `row` turned about the weapon's own axis by its live
+  // weapon's wrist turn (Live.edgeTurn, last frame's), in place; any other
+  // as it is.
+  function liveRoll(id, row, m) {
+    const L = liveStates.get(id);
+    return L && L.row === row && L.s.edge ? Live.rollMatrix(m, L.s.edge, (voxelMm || 25) / 2000) : m;
   }
   // Where dropped item `piece` (a Pieces record: its weapon `item`) of body
   // `id` starts (Pieces.dropRecord over that body's hands' last records):
@@ -1169,6 +1177,24 @@
       noiseAt("clash", where, Noise.KINDS.blow, 0, 1, facts, false);
       if (where) clashesHeard.push({ attacker: msg.attacker, at: where.slice(), facts, t: now });
     },
+    // a live contact's reply (the force model, slice 1): the oldest sent;
+    // what it freed goes now, its blow is heard as a swing's, the struck
+    // body flinches from it
+    lived(msg) {
+      for (const id of msg.pieces) Pieces.release(pieces, id);
+      const c = liveSent.shift();
+      if (!c) return;
+      const now = performance.now(), part = SoundEvents.strikingPart(rowOf(c.weapon), c.contact);
+      const facts = { by: c.by, weapon: c.weapon, charge: 0, blunt: c.blunt, own: c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(c.weapon) };
+      const waits = blowStruck(c, msg, facts, now);
+      noiseAt("blow", c.at, Noise.blowReach(0, c.blunt), 0, 1, facts, !waits);
+      if (c.targets.has(CLONE)) {
+        const felt = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now);
+        flinch = felt || flinch;
+        if (felt && c.by !== CLONE) Senses.struck(senses, c.at, cloneState, now);
+      }
+      if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
+    },
     struck(msg) {
       const sid = Cut.answered(replies);
       if (Bout.isTest(sid)) {
@@ -1289,6 +1315,13 @@
       // (how each is shown: Rack.errorKind; a refused swap or grip said a
       // moment over the HUD, harmless races not at all; neither answers a
       // strike)
+      // (a live contact refused, the force model's slice 1: the oldest
+      // sent; a brush or a pass too soon, the console only)
+      if (/^live:/.test(msg.message)) {
+        const c = liveSent.shift(), i = c ? blowsHeard.findIndex((b) => b.cut === c) : -1;
+        if (i >= 0) blowsHeard.splice(i, 1);
+        return console.warn("live contact refused:", msg.message);
+      }
       const how = Rack.errorKind(msg.message);
       // (a refused swap is the oldest unanswered one's, Rack.swapRefused;
       // the clone's goes to the console only)
@@ -1338,6 +1371,7 @@
       for (const id of lungsOf.keys()) lungsOf.set(id, 1000); // (the next connection's caps say the lungs)
       cloneTake = null;
       swaps.length = 0; // (nothing sent will be answered)
+      liveSent.length = 0; // (nor any live contact)
       clearCloneCaps();
       clearHeld(PLAYER); // (the next connection's frames say)
       Bout.dropEarly(waiting);
@@ -1805,6 +1839,70 @@
   // frame, null when the rig is not known (the angles with the swing
   // applied: in the active stage that is the swing's own arm and waist,
   // which Attack.path replaces anyway).
+  // ---- the live weapon (the force model, slice 1; see live.js) ----
+  // Per fighter id: its carried weapon's trailing state (Live.create) and
+  // what it is for ({ s, row, grip, hand, weapon, elev }); its contacts'
+  // bookkeeping (Live.tracker); and the live contacts sent and not yet
+  // answered, oldest first (each answered in order by a `lived` frame or a
+  // `live:` refusal).
+  const liveStates = new Map(), liveTrackers = new Map(), liveSent = [], liveEdgeM = new Float32Array(16);
+  // The lag of fighter `id`'s carried weapon (`c`: { row, grip, hand,
+  // weapon }) behind its body's heading `yaw` this frame (Live.lag), stepped
+  // by `dt`, by the arm's push at its wind now; null (and its state dropped,
+  // so that it is taken up again at its carried pose) with no `c`: a swing,
+  // a raised guard, a move or a posture owns the arm. The view is never an
+  // output: only the weapon trails.
+  function liveLag(id, c, yaw, now, dt) {
+    const fig = c && c.row ? Live.inertia(c.row, arms && arms.materials) : null;
+    if (!fig) { liveStates.delete(id); return null; }
+    let L = liveStates.get(id);
+    if (!L || L.row !== c.row) liveStates.set(id, (L = { s: Live.create(yaw, 0), elev: 0.4 }));
+    Object.assign(L, { row: c.row, grip: c.grip, hand: c.grip >= 2 ? "right" : c.hand, weapon: c.weapon });
+    Live.step(L.s, { yaw, pitch: 0 }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
+    return Live.lag(L.s);
+  }
+  // Fighter `f`'s live weapon this frame: when it meets the other body
+  // with real speed (relative to it: Live.relative), once per pass through
+  // it (Live.may), a `live` line goes (the strike line's words: the bodies
+  // as drawn now) and its blow is awaited and heard as a swing's is.
+  function liveFrame(f, now, dt) {
+    let tr = liveTrackers.get(f.id);
+    if (!tr) liveTrackers.set(f.id, (tr = Live.tracker()));
+    const L = liveStates.get(f.id);
+    if (!L || !f.bones || f.swing || !rig) return Live.keep(tr, null, null);
+    const blade = Attack.blade(rig, f.bones, L.row, L.hand), d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]);
+    if (!(len > 0)) return Live.keep(tr, null, null);
+    const axis = d.map((x) => x / len);
+    L.elev = Math.asin(Math.max(-1, Math.min(1, axis[1]))); // (gravity's pull on it, next frame)
+    const otherAt = (f.other === CLONE ? cloneRoot : playerRoot).pos;
+    const rel = otherAt ? Live.relative(tr, L.row, blade, otherAt, dt) : null;
+    Live.keep(tr, blade, otherAt);
+    // (the wrist turns the edge into the head's travel: drawn next frame, liveRoll)
+    const im = Attack.itemMatrix(rig, f.bones, L.row, (voxelMm || 25) / 1000, liveEdgeM, L.hand);
+    Live.edgeTurn(L.s, [im[0], im[1], im[2]], axis, rel ? rel.v : [0, 0, 0], dt);
+    if (!rel || !net || !net.connected()) return;
+    const v = placedBodies(f).find((b) => b.id === f.other);
+    if (!v || !v.placed) return;
+    const reach = Cut.reach(L.row, voxelMm || 25, false);
+    const touching = Bout.firstTouch(rel.samples[0], rel.samples[1], [v], reach, [], L.row) >= 0;
+    if (!Live.may(tr, v.id, touching, rel.speed, now)) return;
+    const target = strikeTarget(v);
+    if (!target) return;
+    const kind = Live.contact(L.row, rel.v, axis), hand = Weapons.pair(holds, f.id) ? L.hand : null;
+    let line = null;
+    try {
+      line = Live.line(Cut.request(f.id, L.weapon, "live", kind, rel.speed, 0, dt * 1000, rel.samples, [target], undefined,
+        { attacker: windClaim(f.id, now), bodies: target.pose ? [[v.id, windClaim(v.id, now)]] : [] }, hand));
+    } catch (e) {
+      logOnce("live", e);
+    }
+    if (!line || !net.send(Respawn.tail(line, enemy))) return;
+    Live.sent(tr, v.id, now);
+    const c = { targets: new Set([v.id]), at: Live.headAt(L.row, blade.base, blade.tip), charge: 0, blunt: kind === "blunt", contact: kind, travel: rel.v, by: f.id, weapon: L.weapon };
+    liveSent.push(c);
+    awaitBlow(c, now); // (heard when its reply and what it did are in: hearBlow)
+  }
+
   function cutFrame(f, now) {
     const cut = f.cut, swing = f.swing, posed = !!f.bones;
     const weapon = cut.swing.row;
@@ -3867,6 +3965,13 @@
       // (3D-4: a stow or draw's arm, to the resting place and back, on top)
       if (playerMove && !crumpled()) Attack.stowPose(rig, angles, playerMove, now);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
+      // (the live weapon, the force model's slice 1: with no swing, guard,
+      // move or posture, the carried weapon trails the body's turn by its
+      // weight, Live.step, its arm turned by the lag, Attack.lagArm; the
+      // view never waits for it. One item only: a pair is carried as before)
+      const playerLiveC = !crumpled() && playerUpright && !playerPair && row && held && !fp.swing && !Attack.stowRunning(playerMove, now) && !(playerGuardW > 0) ? { row, grip: carried.grip, hand: held.hand, weapon: held.weapon } : null;
+      const playerLive = liveLag(PLAYER, playerLiveC, playerPose.yaw, now, dt);
+      if (playerLive) Attack.lagArm(rig, angles, liveStates.get(PLAYER).hand, playerLive.yaw, playerLive.pitch);
       // (a clash's give: the weapon arm pushed along the knock, before the
       // left hand follows it; none, not a bit changed: Attack.give; knocked
       // open, thrown along the blow instead, or parried, thrown wide to its
@@ -3964,7 +4069,7 @@
           rewear();
         }
         if (weapon && showWeapon(SWORD, main.model)) {
-          noteHeld(PLAYER, main, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand));
+          noteHeld(PLAYER, main, liveRoll(PLAYER, weapon, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand)));
           bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
         }
         const off = playerPair ? carriedBy(PLAYER, "left") : null;
@@ -4066,6 +4171,11 @@
             aim: wardAim || Guard.aim({ over: false, pitch: clonePose.look.pitch, lookYaw: clonePose.look.yaw, hover: null, feet: 0 }), weight: cloneGuardW, at: guardAt, also,
             swinging: !!fc.swing, pair: clonePair, lowered: !!fc.swing && swingLowers(CLONE, fc.swing.hand),
           });
+          // (the live weapon, slice 1: its carried weapon trails its own
+          // turning as the player's does; Clone.finish turns its arm)
+          const cloneLiveC = !clonePair && !lies && sc && sc.held && !fc.swing && !(cloneGuardW > 0) && (!clonePose.posture || clonePose.posture.to === Clone.STANDING) ? { row: sc.row, grip: sc.grip, hand: sc.hand, weapon: sc.held.weapon } : null;
+          const cloneLive = liveLag(CLONE, cloneLiveC, clonePose.yaw, now, dt);
+          clonePose.live = cloneLive ? { hand: liveStates.get(CLONE).hand, yaw: cloneLive.yaw, pitch: cloneLive.pitch } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
           // (stage 3E-3: helpless, cowering or pleading, its free working
@@ -4214,6 +4324,9 @@
     trackHeld(now); // (each fighter's held solids as posed this frame: their travel)
     if (fp.cut) cutFrame(fp, now);
     if (fc.cut) cutFrame(fc, now);
+    // (the live weapons' contacts, the force model's slice 1)
+    liveFrame(fp, now, Math.min(0.1, frameMs / 1000));
+    liveFrame(fc, now, Math.min(0.1, frameMs / 1000));
     aimFrame(now, posed);
     paintFrame();
 
