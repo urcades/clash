@@ -37,10 +37,12 @@ window.Live = (() => {
   // Two hands on a weapon push this many times as hard (a couple, two
   // places).
   const TWO_HANDS = 2;
-  // Momentum units per kg·m/s: calibrated so that the broadsword's keyed
-  // heavy slash, by its real speed at its head and the mass it presents
-  // there, comes out near its authored 500 (see the slice-1 report).
-  const UNITS_PER_NS = 42;
+  // Momentum units per kg·m/s: the game's one conversion, derived on the
+  // server (force::units_per_kns, 37 699 thousandths): the broadsword's
+  // keyed heavy slash by the swung model carries its stored 500. The
+  // server judges every live blow with it; this copy is for the browser's
+  // own estimates (a Rust test holds the two equal). Slice 1 had 42.
+  const UNITS_PER_NS = 37.699;
   // What of the body is behind a weapon driven along its own length (a
   // braced spear, a walked-in point), kg.
   const BODY_SHARE_KG = 2;

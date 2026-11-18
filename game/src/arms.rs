@@ -731,7 +731,29 @@ fn weapons() -> [(&'static str, Weapon); 20] {
 /// A seed weapon row by its id, as [`seed`] writes it (for tests).
 #[cfg(test)]
 pub(crate) fn seed_weapon(id: &str) -> Option<Weapon> {
+    seed_row(id)
+}
+
+/// A seed weapon row by its id, as [`seed`] writes it (the stored rows
+/// never change, so this is what the arena holds).
+pub(crate) fn seed_row(id: &str) -> Option<Weapon> {
     weapons().into_iter().find(|(w, _)| *w == id).map(|(_, w)| w)
+}
+
+/// A seed attack row, as [`seed`] writes it.
+pub(crate) fn seed_attack(weapon: &str, attack: &str) -> Option<Attack> {
+    ATTACKS
+        .iter()
+        .find(|(w, a, _)| *w == weapon && *a == attack)
+        .map(|(_, _, a)| a.clone())
+}
+
+/// A seed item material's density (kg/m³).
+pub(crate) fn seed_density(name: &str) -> Option<i32> {
+    ITEM_MATERIALS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, m)| m.density)
 }
 
 /// Write the rows that are missing; never overwrite an existing row.
@@ -881,7 +903,10 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     }
     let mut attacks = Vec::new();
     for row in r.attacks.iter() {
-        let ((weapon, attack), a) = row?;
+        let ((weapon, attack), stored) = row?;
+        // (the clicked attack as every reader sees it: derived from the
+        // weapon's matter, `force::effective`)
+        let a = crate::force::effective(r, &weapon, &attack)?.unwrap_or(stored);
         attacks.push((
             format!("{weapon}/{attack}"),
             obj(vec![
@@ -1867,11 +1892,13 @@ mod tests {
         seed(&db).unwrap();
         let json = db.read(|r| arms_json(r)).unwrap();
         let attacks = member(&json, "attacks");
+        // (the force model's slice 2: the rows the browser gets are the
+        // derived ones, `force::effective`; stored 1047, 1000 and 183)
         let heavy = member(attacks, "mace/heavy-2h");
-        assert_eq!(member(heavy, "base_momentum"), &Json::Int(1047));
-        assert_eq!(member(heavy, "recover_ms"), &Json::Int(1000));
+        assert_eq!(member(heavy, "base_momentum"), &Json::Int(753));
+        assert_eq!(member(heavy, "recover_ms"), &Json::Int(1157));
         let spear = member(attacks, "spear/light-1h");
-        assert_eq!(member(spear, "windup_ms"), &Json::Int(183));
+        assert_eq!(member(spear, "windup_ms"), &Json::Int(311));
         let one = member(member(&json, "weapons"), "spear-1h");
         assert_eq!(member(one, "hands"), &Json::Int(1));
         assert_eq!(member(one, "grip_mm"), &Json::Int(1200));

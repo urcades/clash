@@ -7,6 +7,7 @@
 // reads it.
 //
 //   node game/client/tools/swing-physics.mjs            -> the tables (markdown)
+//   node game/client/tools/swing-physics.mjs derived    -> slice 2's rows as built
 //   import { measure, model, WEAPONS } from "./swing-physics.mjs"
 //
 // The keyed path: each attack's swing (Attack.start → Attack.wield, the
@@ -55,6 +56,7 @@ import { rig } from "./record-strike-lines.mjs";
 import { ARMS } from "./record-clash-lines.mjs";
 import { TARGET, segmentGap, TWO_BODY } from "./swing-metrics.mjs";
 import { load } from "../test/load.mjs";
+import { derivedArms } from "./force-rows.mjs";
 
 load(["weapons.js", "live.js"]);
 const { Attack, Motion, Rig, Live } = globalThis;
@@ -101,6 +103,9 @@ const SECOND = {
 const ROWS = { ...ARMS.weapons, ...SECOND.weapons };
 const DEFS = { ...ARMS.attacks, ...SECOND.attacks };
 const MATERIALS = ARMS.materials;
+// Both rows' arms, authored, in the arms JSON's shape (force-rows.mjs's
+// `derivedArms` makes the server's slice-2 rows of it).
+export const ALL_ARMS = { weapons: ROWS, attacks: DEFS, materials: MATERIALS };
 // Every weapon on the racks (the first row, then the second), and the
 // items on them that are not live (their attacks are out of the model).
 export const WEAPONS = ["broadsword", "dagger", "spear", "mace", "morning-star", ...Object.keys(SECOND.weapons)];
@@ -306,4 +311,22 @@ export function tables(rows = all()) {
   return L.join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) console.log(tables());
+// Slice 2 as built (game/src/force.rs; its copy, force-rows.mjs): each
+// clicked row authored and as the server now derives it, with click to
+// impact (the wind-up and the impact's share of the active stage, as
+// "today" above, the share kept).
+export function derivedTable(rows = all()) {
+  const D = derivedArms(ALL_ARMS).attacks, L = [];
+  L.push("| weapon | attack | authored force | wind-up / active / recover ms | click→impact ms | derived force | wind-up / active / recover ms | click→impact ms |");
+  L.push("|---|---|---|---|---|---|---|---|");
+  for (const r of rows) {
+    const a = r.m.def, d = D[`${r.id}/${r.a.key}`], share = (r.m.todayImpactMs - a.windup_ms) / a.active_ms;
+    L.push(`| ${r.id} | ${r.a.key} | ${a.base_momentum} | ${a.windup_ms} / ${a.active_ms} / ${a.recover_ms} | ${f0(r.m.todayImpactMs)} | ${d.base_momentum} | ${d.windup_ms} / ${d.active_ms} / ${d.recover_ms} | ${f0(d.windup_ms + share * d.active_ms)} |`);
+  }
+  return L.join("\n");
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  if (process.argv[2] === "derived") console.log(derivedTable());
+  else console.log(tables());
+}

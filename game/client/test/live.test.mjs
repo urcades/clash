@@ -79,8 +79,10 @@ test("momentum is mass by real speed", () => {
   assert.equal(Live.momentum(spear, spear.head, [0, 0, 0], axis), 0);
   // walked in point first at 1.4 m/s: (M + the body's share) × v × units
   near(Live.momentum(spear, spear.head, [0, 0, 1.4], axis), (spear.mass + Live.BODY_SHARE_KG) * 1.4 * Live.UNITS_PER_NS, 1e-9);
-  // the calibration: the sword's head straight across at 12.2 m/s, near 500
-  near(Live.momentum(sword, sword.head, [12.2, 0, 0], axis), 500, 10);
+  // the calibration (slice 2, the server's force::units_per_kns): the
+  // sword's head straight across at 13.56 m/s (its keyed heavy slash by the
+  // swung model), near its stored 500
+  near(Live.momentum(sword, sword.head, [13.56, 0, 0], axis), 500, 5);
   // a blade presents less than its mass at its head, a hammer nearly all
   const hammer = fig("sledgehammer");
   assert.ok(Live.momentum(sword, sword.head, [1, 0, 0], axis) / Live.UNITS_PER_NS < sword.mass);

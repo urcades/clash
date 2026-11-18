@@ -22,9 +22,10 @@
 //! velocity `v` (relative to the body met: the browser sends the path
 //! moved with that body), `v_ax` of it along the weapon toward the tip and
 //! `v_perp` across it; the starting momentum is the most of
-//! `((M + BODY_SHARE_G) × max(v_ax, 0) + min(M, I / r²) × v_perp) ×
-//! UNITS_PER_NS` over the steps (a turning weapon presents `I / r²` at
-//! `r`: a hammer's head nearly all its mass, a blade's middle less).
+//! `((M + BODY_SHARE_G) × max(v_ax, 0) + min(M, I / r²) × v_perp)` in
+//! units ([`units_per_kns`]) over the steps (a turning weapon presents
+//! `I / r²` at `r`: a hammer's head nearly all its mass, a blade's middle
+//! less).
 //!
 //! These constants are plain code in this slice, not tuning knobs.
 
@@ -35,14 +36,12 @@ use crate::strike::Sample;
 pub const ARM_PUSH_NMM: i64 = 40_000;
 /// Two hands on a weapon push this many times as hard as one.
 pub const TWO_HANDS: i64 = 2;
-/// Momentum units per kg·m/s. Calibrated on the broadsword's keyed heavy
-/// slash (its active stage as the browser poses it, 200 ms): the most its
-/// head carries by this module's rule is 11.9 kg·m/s (the head near 12.5
-/// m/s, presenting 0.98 kg of the sword's 1169 g), which is its authored
-/// 500 at 42 a unit (the light slash, faster over 160 ms, peaks at 13.5
-/// kg·m/s: 568 by the same rule, against its authored 88; slice 2's to
-/// settle).
-pub const UNITS_PER_NS: i64 = 42;
+/// Momentum units per kg·m/s, thousandths: the game's one conversion
+/// ([`crate::force::units_per_kns`], 37 699: the broadsword's keyed heavy
+/// slash by the swung model is its stored 500). Slice 1 had 42.
+pub fn units_per_kns() -> i64 {
+    crate::force::units_per_kns()
+}
 /// What of the body is behind a weapon driven along its own length (a
 /// braced spear, a walked-in point), grams.
 pub const BODY_SHARE_G: i64 = 2000;
@@ -226,7 +225,7 @@ pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u
         return Err(format!("too slow to hurt: {head_mm_s} mm/s"));
     }
     Ok(Judged {
-        momentum_pm: (best * UNITS_PER_NS as f64 * 1000.0).round() as i64,
+        momentum_pm: (best * units_per_kns() as f64).round() as i64,
         head_mm_s,
     })
 }
@@ -310,16 +309,16 @@ mod tests {
         // walked in along its length at 1.4 m/s: (M + the body's share) × v
         let walked = moved([0.0, 1200.0, 0.0], 1600.0, [0.0, 0.0, 22.4], 3);
         let j = judge(&walked, 32, s.length_mm, &spear, 2).unwrap();
-        let want = (spear.mass + 2.0) * 1.4 * 42.0 * 1000.0;
+        let want = (spear.mass + 2.0) * 1.4 * units_per_kns() as f64;
         assert!((j.momentum_pm as f64 - want).abs() < 2000.0, "{j:?} {want}");
         assert_eq!(j.head_mm_s, 1400);
-        // the calibration: the broadsword's head straight across at 12.2
-        // m/s (the keyed heavy slash's most, 11.9 kg·m/s) gives near 500
-        // units
+        // the calibration (slice 2, `force::units_per_kns`): the
+        // broadsword's head straight across at 13.56 m/s (its keyed heavy
+        // slash by the swung model, 13.27 kg·m/s) gives near 500 units
         let sword = figs("broadsword");
-        let across = moved([0.0, 1200.0, 0.0], 900.0, [195.2, 0.0, 0.0], 2);
+        let across = moved([0.0, 1200.0, 0.0], 900.0, [216.96, 0.0, 0.0], 2);
         let j = judge(&across, 16, 900, &sword, 1).unwrap();
-        assert!((490_000..=510_000).contains(&j.momentum_pm), "{j:?}");
+        assert!((495_000..=505_000).contains(&j.momentum_pm), "{j:?}");
     }
 
     #[test]

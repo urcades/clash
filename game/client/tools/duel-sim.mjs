@@ -37,7 +37,8 @@
 // player's weapon (Live.wary: it creeps, Live.CREEP, and does not dash in).
 // The player's own clicked blows are still not resolved.
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
-import { ARMS } from "./record-clash-lines.mjs";
+import { ARMS as AUTHORED } from "./record-clash-lines.mjs";
+import { derivedArms } from "./force-rows.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
@@ -97,6 +98,11 @@ export const KNOBS = Object.freeze({
   mind: 1, skill: 5, bold: 0.4, fear: 0.6, fleeRun: 1, senses: 1, react: 1, eyeOut: (100 * Math.PI) / 180, eyeIn: (60 * Math.PI) / 180,
   memoryMs: 3000, hear: 1, blade: 1, read: 1, guard: 1, parry: 1, pace: 1, gear: 1, regearMs: 20000,
 });
+// The arms as the server serves them (the force model's slice 2: every
+// clicked row derived from the weapon's matter, force-rows.mjs), from the
+// recorders' authored copy; DUEL_SIM_AUTHORED=1 runs on the authored rows
+// (as before slice 2), for a before/after.
+const ARMS = process.env.DUEL_SIM_AUTHORED === "1" ? AUTHORED : derivedArms(AUTHORED);
 const SHOVE_OPEN_MS = 600;
 const RUN = 6.0, RAISE_MS = 120, RAISE_G = 2900, PARRY_WINDOW = 240, PARRY_REST = 300, CROUCH = { drop: 0.3, ms: 150 };
 

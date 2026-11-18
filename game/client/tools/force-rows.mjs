@@ -1,0 +1,126 @@
+// The force model's slice 2, the tools' copy: every clicked attack row as
+// the server derives it (game/src/force.rs, `force::effective`), for the
+// offline tools that run on a copy of the arms (duel-sim.mjs) and for the
+// check that swing-physics.mjs agrees with the server. The game's browser
+// does not use it: it reads the derived rows from the server's arms JSON.
+// The same integer arithmetic as the server (BigInt), so the rows are the
+// server's to the unit and the millisecond.
+//
+//   import { derivedArms, effective, family, matter } from "./force-rows.mjs"
+//
+// The rule (the owner's): the broadsword's rows are the swung weapons'
+// reference, the two-handed spear's the thrusting ones'; every other
+// weapon's light/heavy row (and its other grip's) is the reference's row of
+// that kind and grip scaled by the weapon's matter:
+// - swung: force × min(M r², I) / (r √I), timing × √I (each against the
+//   reference's own);
+// - thrust: force × √(τ m), timing × √(m / τ), m = M + THRUST_BODY_SHARE_G,
+//   τ 2 with two hands, 1 with one.
+// Fists, gloves and shields (a soft zone, a plate) are their stored rows.
+
+export const SWUNG_REFERENCE = "broadsword";
+export const THRUST_REFERENCE = "spear";
+export const THRUST_REFERENCE_GRIP = 2;
+export const THRUST_BODY_SHARE_G = 156n;
+export const SHORT_MM = 400;
+
+const isqrt = (n) => {
+  if (n < 0n) throw new Error("isqrt of a negative");
+  if (n < 2n) return n;
+  let x = BigInt(Math.floor(Math.sqrt(Number(n))));
+  while (x * x > n) x -= 1n;
+  while ((x + 1n) * (x + 1n) <= n) x += 1n;
+  return x;
+};
+const divRound = (n, d) => (n + d / 2n) / d;
+const max1 = (x) => (x < 1n ? 1n : x);
+
+// "swung" | "thrust" | null (not derived: a plate, a soft zone, no parts).
+export function family(w) {
+  if (!w || w.plate || (w.zones || []).some((z) => z.soft) || !(w.parts || []).length) return null;
+  const last = w.zones[w.zones.length - 1];
+  if (!last) return null;
+  if (last.pointed && last.contact === "piercing") return "thrust";
+  if (w.zones.length === 1 && last.pointed && last.contact === "edged" && w.length_mm > 0 && w.length_mm < SHORT_MM) return "thrust";
+  return "swung";
+}
+
+// live.rs hand_mm / head_mm.
+const handMm = (w) => { const l = w.zones[w.zones.length - 1]; return l && l.pointed && l.contact === "piercing" ? 0 : -w.grip_mm; };
+const headMm = (w) => { const l = w.zones[w.zones.length - 1]; return l ? Math.trunc((l.from_mm + l.to_mm) / 2) : Math.trunc(w.length_mm / 2); };
+const partG = (p, density) => BigInt(Math.floor(((p.to_mm - p.from_mm) * p.width_mm * p.thickness_mm * density) / 1_000_000));
+
+// { mass_g, turn (g·mm²), head_mm } as BigInt, or null.
+export function matter(w, materials) {
+  const h = BigInt(handMm(w));
+  let mass = 0n, turn3 = 0n;
+  for (const p of w.parts) {
+    const m = materials[p.material];
+    if (!m) continue;
+    const g = partG(p, m.density);
+    if (g <= 0n) continue;
+    const r1 = BigInt(p.from_mm) - h, r2 = BigInt(p.to_mm) - h;
+    mass += g; turn3 += g * (r1 * r1 + r1 * r2 + r2 * r2);
+  }
+  const turn = turn3 / 3n, head = BigInt(headMm(w)) - h;
+  return mass > 0n && turn > 0n && head > 0n ? { mass_g: mass, turn, head_mm: head } : null;
+}
+
+const rootTurn = (m) => max1(isqrt(m.turn * 1_000_000n));
+const shownX = (m) => { const a = m.mass_g * m.head_mm * m.head_mm; return a < m.turn ? a : m.turn; };
+const push = (grip) => (grip >= 2 ? 2n : 1n);
+const scaled = (t, num, den) => Number(divRound(BigInt(Math.max(0, t)) * num, max1(den)));
+
+export function derive(fam, w, grip, ref, rm, refGrip) {
+  let fn, fd, tn, td;
+  if (fam === "swung") {
+    const sw = rootTurn(w), sr = rootTurn(rm);
+    fn = shownX(w) * rm.head_mm * sr; fd = shownX(rm) * w.head_mm * sw; tn = sw; td = sr;
+  } else {
+    const S = 1_000_000_000_000n, mw = w.mass_g + THRUST_BODY_SHARE_G, mr = rm.mass_g + THRUST_BODY_SHARE_G;
+    const pw = push(grip), pr = push(refGrip);
+    fn = isqrt(pw * mw * S); fd = max1(isqrt(pr * mr * S)); tn = isqrt(mw * pr * S); td = max1(isqrt(mr * pw * S));
+  }
+  return {
+    base_momentum: scaled(ref.base_momentum, fn, fd),
+    windup_ms: scaled(ref.windup_ms, tn, td),
+    active_ms: scaled(ref.active_ms, tn, td),
+    recover_ms: scaled(ref.recover_ms, tn, td),
+  };
+}
+
+const baseKind = (a) => a.replace(/-[12]h$/, "");
+const gripAttack = (kind, grip, def) => (grip === def ? kind : `${kind}-${grip}h`);
+const gripOf = (a, def) => (a.endsWith("-2h") ? 2 : a.endsWith("-1h") ? 1 : def);
+
+// The row `weapon`/`attack` as the server serves it (`arms` in the shape of
+// the server's arms JSON or record-clash-lines' ARMS), or null.
+export function effective(arms, weapon, attack) {
+  const stored = arms.attacks[`${weapon}/${attack}`];
+  if (!stored) return null;
+  const kind = baseKind(attack);
+  const row = arms.weapons[weapon], fam = family(row);
+  if ((kind !== "light" && kind !== "heavy") || !fam) return stored;
+  const def = row.hands >= 2 ? 2 : 1, grip = gripOf(attack, def);
+  const [ref, refGrip] = fam === "swung" ? [SWUNG_REFERENCE, grip] : [THRUST_REFERENCE, THRUST_REFERENCE_GRIP];
+  if (weapon === ref && grip === refGrip) return stored;
+  const refRow = arms.weapons[ref];
+  if (!refRow) return stored;
+  const refDef = refRow.hands >= 2 ? 2 : 1;
+  const refStored = arms.attacks[`${ref}/${gripAttack(kind, refGrip, refDef)}`];
+  if (!refStored) return stored;
+  const shape = (name, w, g, d) => arms.weapons[gripAttack(name, g, d)] || w;
+  const w = matter(shape(weapon, row, grip, def), arms.materials), rm = matter(shape(ref, refRow, refGrip, refDef), arms.materials);
+  if (!w || !rm) return stored;
+  return derive(fam, w, grip, refStored, rm, refGrip);
+}
+
+// A copy of `arms` with every attack row the server's derived one.
+export function derivedArms(arms) {
+  const attacks = {};
+  for (const key of Object.keys(arms.attacks)) {
+    const [weapon, attack] = key.split("/");
+    attacks[key] = effective(arms, weapon, attack);
+  }
+  return { ...arms, attacks };
+}

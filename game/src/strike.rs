@@ -1927,7 +1927,7 @@ fn apply_as(
                 active_ms: 0,
                 recover_ms: 0,
             },
-            None => match r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? {
+            None => match crate::force::effective(&r, &req.weapon, &req.attack)? {
                 Some(a) => a,
                 None => {
                     return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
@@ -2609,9 +2609,7 @@ fn faced(
 
 /// The force of `weapon`'s default-grip `light` row (0 when it has none).
 fn light_force(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<i32> {
-    Ok(r.attacks
-        .get(&(weapon.to_string(), "light".to_string()))?
-        .map_or(0, |a| a.base_momentum))
+    Ok(crate::force::effective(r, weapon, "light")?.map_or(0, |a| a.base_momentum))
 }
 
 /// [`Defence`] for `defender`'s weapon `holding` (placed as `solid`, in
@@ -2667,7 +2665,7 @@ fn defence(
         ),
         ..*gk
     };
-    let row = |name: &str| r.attacks.get(&(holding.name.clone(), name.to_string()));
+    let row = |name: &str| crate::force::effective(r, &holding.name, name);
     let light = row("light")?.unwrap_or(Attack {
         base_momentum: 0,
         windup_ms: 0,
@@ -4016,9 +4014,7 @@ fn ready_at(
             continue;
         }
         // a row deleted since counts as no recovery
-        let recover = r
-            .attacks
-            .get(&(last.weapon.clone(), last.attack.clone()))?
+        let recover = crate::force::effective(r, &last.weapon, &last.attack)?
             .map_or(0, |a| a.recover_ms.max(0));
         let wait =
             u64::from(recover.unsigned_abs()) + u64::from(attack.windup_ms.max(0).unsigned_abs());
@@ -30454,8 +30450,9 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
         // walked in at 1.4 m/s (22.4 mm a 16 ms step): it goes in
         let s = apply_live(&db, &spear_in(-1360.0, 22.4), &Winds::full(), T0).unwrap();
         assert!(s.removed > 0, "{s:?}");
-        // (M + the body's share) × 1.4 m/s × 42: 1529 g + 2 kg, 207 units
-        assert!((190..=225).contains(&s.momentum), "{s:?}");
+        // (M + the body's share) × 1.4 m/s × 37.7 (slice 2's one unit
+        // conversion; 42 before: 207 units): 1528 g + 2 kg, 186 units
+        assert!((170..=200).contains(&s.momentum), "{s:?}");
         let row = db
             .read(|r| r.strikes.iter_rev().next().transpose())
             .unwrap()
