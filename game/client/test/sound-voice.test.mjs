@@ -103,6 +103,58 @@ test("every blow's layers and every voice build their sounds", () => {
   // (no node left connected: the last test checks)
 });
 
+// (slices 3 and 4) every material, outcome, weight and cause branch
+const ITEM = {
+  sword: { weapon: "broadsword", material: "steel", part: "blade", length: 900, weight: 1170 },
+  dagger: { weapon: "dagger", material: "steel", part: "blade", length: 280, weight: 250 },
+  mace: { weapon: "mace", material: "iron", part: "head", length: 180, weight: 1487 },
+  haft: { weapon: "mace", material: "wood", part: "haft", length: 680, weight: 1487 },
+  glove: { weapon: "gloves", material: "leather", part: "shell", length: 190 },
+  round: { weapon: "round-shield", material: "wood", part: "face", length: 600, shield: true },
+  kite: { weapon: "kite-shield", material: "iron", part: "face", length: 1100, shield: true },
+  buckler: { weapon: "buckler", material: "wood", part: "face", length: 320, shield: true },
+};
+const clashes = [];
+for (const a of Object.values(ITEM)) {
+  for (const b of Object.values(ITEM)) {
+    for (const o of [{ outcome: "parried", momentum: 300 }, { outcome: "guarded", momentum: 900, beaten: true, bite: true }, { outcome: "met" }]) clashes.push({ items: [a, b], ...o });
+  }
+}
+clashes.push({ items: [null, ITEM.kite] }, { items: [{ material: "padding" }, { material: "flesh" }] });
+const stuff = [
+  ...["steel", "iron", "wood", "leather", "padding", "flesh", undefined].flatMap((material) => [{ contact: "blunt", material, weight: 1500 }, { contact: "edge", material, weight: 300 }, { contact: "point", material }]),
+];
+const steps = [{ weight: 2.5 }, { landing: true, crouched: true }, { foot: "left", limp: "left" }, { foot: "right", limp: "left", dashing: true, running: true }];
+const drops = [
+  { pieceKind: 1, weight: 400 }, { pieceKind: 1, weight: 14000 }, { pieceKind: 1 }, { pieceKind: 0 },
+  ...["steel", "iron", "wood", "leather"].flatMap((material) => [{ pieceKind: 2, material, weight: 1200 }, { pieceKind: 2, material, shield: true }]),
+];
+const swaps = ["take", "put", "stow", "draw"].flatMap((action) => ["steel", "iron", "wood", "leather", undefined].flatMap((material) => [{ action, material }, { action, material, shield: true }]));
+const falls = ["dead", "unconscious", "legless", null].map((cause) => ({ cause }));
+const deathVoices = [];
+for (const speaker of ["player", "clone"]) {
+  for (const style of ["cut", "rattle", null]) for (const intensity of [0.35, 0.7]) deathVoices.push({ speaker, gesture: "death", style, intensity, breathy: 0.3 });
+  for (const light of [true, false]) deathVoices.push({ speaker, gesture: "effort", light, intensity: 0.25 });
+}
+
+test("every clash pair, material blow, weighted step, drop, swap, fall and death builds its sound", () => {
+  const each = (kind, list) => {
+    for (const f of list) {
+      for (let i = 0; i < 2; i++) assert.equal(Sound.play(SoundEvents.describe(kind, [0, 1, -1], 1, 0, f), view), true, `${kind} ${JSON.stringify(f)}`);
+      tick();
+    }
+  };
+  each("clash", clashes);
+  each("blow", stuff.map((f) => ({ ...f, tissue: T({ skin: 2, muscle: 8, removed: 10 }), momentum: 400 })));
+  each("blow", stuff.map((f) => ({ ...f, tissue: T({ crushed: 6 }) })));
+  each("step", steps);
+  each("drop", drops);
+  each("swap", swaps);
+  each("fall", falls);
+  // (a light effort is mostly silent: it still plays, of nothing, and lets its nodes go)
+  for (let i = 0; i < 6; i++) each("voice", deathVoices);
+});
+
 test("muted, nothing plays", () => {
   Sound.setMuted(true);
   assert.equal(Sound.play(SoundEvents.describe("blow", [0, 1, -1], 1, 0), view), false);

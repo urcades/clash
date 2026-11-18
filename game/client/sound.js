@@ -234,13 +234,40 @@ window.Sound = (() => {
     v.nodes.push(osc);
   }
 
+  // A metal's ring: a few inharmonic partials (a bar's: 1, 2.76, 5.4,
+  // 8.93) from `f0`, each dying at its own rate within `decay` s; `n` of
+  // them (fewer: duller), `gain` the first's.
+  const RING = [[1, 1, 1], [2.76, 0.6, 0.67], [5.4, 0.35, 0.45], [8.93, 0.2, 0.28]];
+  function ring(v, { delay = 0, f0, decay, gain, n = 4 }) {
+    for (const [ratio, g, k] of RING.slice(0, n)) tone(v, { delay, dur: Math.max(0.02, decay * k * vary(0.15)), freq: f0 * ratio * vary(0.01), gain: gain * g * vary(0.15), attack: 0.001 });
+  }
+  // (slice 3) How hard each material is to the ear: how much of the other
+  // item's ring it lets live (steel on wood: the steel barely rings).
+  const HARD = { steel: 1, iron: 0.8, wood: 0.35, leather: 0.12, padding: 0.06, flesh: 0.08 };
+  const hardOf = (m) => HARD[m] ?? 1;
+  // A weight in grams as 0..1 against `ref` (half at `ref`); 0.5 unknown.
+  const heft = (g, ref) => (Number.isFinite(g) && g > 0 ? g / (g + ref) : 0.5);
+
   // ---- one function per kind ----
   // A footfall: a scuff on stone and a soft heel thump; a run's harder,
   // sharper and a touch louder. Kept quiet: steps must not dominate.
+  // (slice 3) The weight on the foot (`weight`, 1 plain: a landing, a
+  // dash, a crouch, a limp's good foot more) makes the thump heavier and
+  // lower; a crouched step's scuff is lower; a landing adds the second
+  // foot and the body settling; the limping foot drags (a scuff, no tread).
   function step(v, d) {
-    const run = !!d.running;
-    noise(v, { dur: (run ? 0.05 : 0.07) * vary(0.2), freq: (run ? 1500 : 950) * vary(0.15), q: 1.1, gain: (run ? 0.11 : 0.06) * vary(0.2) });
-    tone(v, { dur: 0.08 * vary(0.15), freq: 115 * vary(0.1), to: 55, gain: (run ? 0.09 : 0.055) * vary(0.2) });
+    const run = !!d.running, w = Math.min(2.2, Number.isFinite(d.weight) && d.weight > 0 ? d.weight : 1);
+    if (d.drag) {
+      noise(v, { dur: 0.12 * vary(0.2), freq: [[0, 700 * vary(0.15)], [0.12, 500]], q: 0.9, gain: 0.05 * vary(0.2), attack: 0.02 });
+      tone(v, { delay: 0.05, dur: 0.05 * vary(0.15), freq: 95 * vary(0.1), to: 50, gain: 0.025 * vary(0.2) });
+      return;
+    }
+    noise(v, { dur: (run ? 0.05 : 0.07) * vary(0.2), freq: (run ? 1500 : 950) * (d.crouched ? 0.8 : 1) * vary(0.15), q: 1.1, gain: (run ? 0.11 : 0.06) * (0.8 + 0.2 * w) * vary(0.2) });
+    tone(v, { dur: 0.08 * (0.9 + 0.12 * w) * vary(0.15), freq: (115 / Math.pow(w, 0.3)) * vary(0.1), to: 55 / Math.pow(w, 0.2), gain: (run ? 0.09 : 0.055) * Math.pow(w, 1.1) * vary(0.2) });
+    if (d.landing) {
+      tone(v, { delay: (0.03 + Math.random() * 0.03), dur: 0.09 * vary(0.15), freq: 100 * vary(0.1), to: 48, gain: 0.06 * vary(0.2) });
+      noise(v, { delay: 0.02, dur: 0.08 * vary(0.2), type: "lowpass", freq: 450 * vary(0.15), q: 0.7, gain: 0.04 * vary(0.2), attack: 0.01 });
+    }
   }
   // A swing's whoosh as the blade moves (after its windup): air rising and
   // falling; heavier, longer and lower for a heavy or charged swing.
@@ -283,13 +310,20 @@ window.Sound = (() => {
     const severed = !!d.severed || d.pieceVoxels > 0;
     if (soft + bone + crushed === 0 && !severed) return graze(v, contact, m);
     const before = d.partBefore || "intact", opened = before !== "intact";
-    // 1. the weapon's own contact
+    // 1. the weapon's own contact, in the striking part's material and by
+    // its weight (slice 3): an iron head thuds lower and gives a short dull
+    // ring, a wooden shaft knocks, a glove's padding only thumps; a steel
+    // edge or point ticks, with a faint shiver of the blade
+    const mt = d.material, wt = heft(d.weight, 1200), metal = mt === "steel" || mt === "iron", padded = mt === "leather" || mt === "padding" || mt === "flesh";
     if (blunt) {
-      tone(v, { dur: (0.12 + 0.1 * m) * vary(0.12), freq: (100 - 25 * m) * vary(0.1), to: 42, gain: (0.12 + 0.22 * m) * vary(0.12) });
-      noise(v, { dur: 0.06 * vary(0.2), type: "lowpass", freq: 700 * vary(0.2), q: 0.8, gain: (0.06 + 0.1 * m) * vary(0.15) });
+      tone(v, { dur: (0.12 + 0.1 * m) * (0.9 + 0.2 * wt) * vary(0.12), freq: (100 - 25 * m) * (1.15 - 0.3 * wt) * vary(0.1), to: 42, gain: (0.12 + 0.22 * m) * (0.85 + 0.3 * wt) * vary(0.12) });
+      noise(v, { dur: 0.06 * vary(0.2), type: "lowpass", freq: (padded ? 420 : 700) * vary(0.2), q: 0.8, gain: (0.06 + 0.1 * m) * vary(0.15) });
+      if (metal) ring(v, { f0: (mt === "iron" ? 820 : 1100) * (1.1 - 0.3 * wt) * vary(0.06), decay: 0.07 + 0.06 * m, gain: (0.02 + 0.025 * m) * vary(0.2), n: 3 });
+      else if (mt === "wood") tone(v, { dur: 0.04 * vary(0.2), type: "triangle", freq: 520 * vary(0.1), to: 380, gain: (0.035 + 0.04 * m) * vary(0.2), attack: 0.001 });
     } else {
       noise(v, { dur: (point ? 0.014 : 0.022) * vary(0.2), freq: (point ? 3200 : 2400) * vary(0.15), q: point ? 3 : 2, gain: (0.04 + 0.07 * m) * vary(0.2) });
-      tone(v, { dur: (0.07 + 0.05 * m) * vary(0.15), freq: 120 * vary(0.1), to: 50, gain: (0.06 + 0.12 * m) * vary(0.15) });
+      tone(v, { dur: (0.07 + 0.05 * m) * vary(0.15), freq: 120 * (1.1 - 0.2 * wt) * vary(0.1), to: 50, gain: (0.06 + 0.12 * m) * (0.85 + 0.3 * wt) * vary(0.15) });
+      if (metal) ring(v, { delay: 0.004, f0: (1900 - 600 * wt) * vary(0.05), decay: 0.12 + 0.08 * m, gain: (0.008 + 0.012 * m) * vary(0.2), n: 3 });
     }
     // 2. the tear through soft tissue
     const wet = 1 - Math.exp(-soft / 30);
@@ -458,11 +492,29 @@ window.Sound = (() => {
   // swing's release (stronger heavy or charged, breathier winded); a hit's
   // choked grunt, a yelp when it took much; a severing's longer cry.
   // Kept under the impacts.
+  // (slice 4) A death: a cry cut off short (the head taken), or a failing
+  // breath going out, falling in pitch, with a rattle in it; never more
+  // than one (main.js), and quieter than the fall it comes with.
+  // The effort of a light swing, neither held nor charged: heard on about
+  // `chance` of them, at `level` of a full effort's loudness (a "hah" on
+  // every light swing wears; heavy and charged swings always have it).
+  const LIGHT_EFFORT = { chance: 1 / 3, level: 0.35 };
   function utter(v, d) {
     const throat = THROATS[d.speaker] || THROATS.other, k = d.intensity, breathy = d.breathy || 0;
     if (d.gesture === "effort") {
+      if (d.light && Math.random() >= LIGHT_EFFORT.chance) return;
       vocal(v, { throat, dur: (0.1 + 0.08 * k) * vary(0.15), contour: [[0, 1.2 + 0.2 * k], [0.4, 1.3 + 0.2 * k], [1, 0.85]], vowel: VOWELS.hh, to: VOWELS.uh,
-        breathy: Math.min(1, breathy + 0.2), gain: (0.02 + 0.035 * k) * vary(0.15), attack: 0.012 });
+        breathy: Math.min(1, breathy + 0.2), gain: (0.02 + 0.035 * k) * (d.light ? LIGHT_EFFORT.level : 1) * vary(0.15), attack: 0.012 });
+    } else if (d.gesture === "death") {
+      if (d.style === "cut") {
+        vocal(v, { throat, dur: (0.12 + 0.08 * k) * vary(0.15), contour: [[0, 1.5], [0.4, 2 + 0.2 * k], [1, 1.9]], vowel: VOWELS.eh, to: VOWELS.ah,
+          breathy: Math.min(1, breathy * 0.4 + 0.1), gain: (0.03 + 0.03 * k) * vary(0.12), attack: 0.008, choke: true });
+      } else {
+        const dur = (0.75 + 0.45 * k) * vary(0.12);
+        vocal(v, { throat, dur, contour: [[0, 1.05], [0.3, 0.88], [1, 0.55]], vowel: VOWELS.ah, to: VOWELS.uh,
+          breathy: Math.max(0.7, breathy), gain: (0.02 + 0.025 * k) * vary(0.12), attack: 0.07 });
+        clicks(v, { delay: dur * 0.3, n: Math.round(6 + 6 * k * vary(0.2)), gap: 0.05, spread: 0.4, freq: 320, gain: 0.01 + 0.01 * k, dur: 0.02 });
+      }
     } else if (d.gesture === "hit") {
       const yelp = k >= 0.5;
       vocal(v, { throat, dur: (yelp ? 0.18 + 0.15 * k : 0.1 + 0.08 * k) * vary(0.15),
@@ -474,46 +526,157 @@ window.Sound = (() => {
         vowel: VOWELS.ah, to: VOWELS.oh, breathy: Math.min(1, breathy * 0.5 + 0.12), gain: (0.04 + 0.04 * k) * vary(0.12), attack: 0.02, vibrato: 0.03 });
     }
   }
-  // A clash: steel on steel, a short bright click and a ring of a few
-  // inharmonic partials dying at their own rates; a parry rings brighter,
-  // a guard taking it a little duller.
+  // A clash (slice 3: what met what): a click of the meeting, as bright as
+  // the harder of the two, then each item answering in its own material,
+  // its ring damped by how soft the other is: steel a bright ring of
+  // inharmonic partials (lower and longer for a longer, heavier blade),
+  // iron a duller, shorter one with a thunk, wood a knock with no ring, a
+  // shield's face a low hollow boom (wood) or a clang over it (iron),
+  // leather or padding a soft thump. A parry is sharper and brighter; a
+  // held guard a little duller; a guard beaten (knocked open, gone
+  // through) heavier and lower, with a push under it. All of it scales
+  // with the momentum at the meeting. Without items (not known), steel on
+  // steel.
   function clash(v, d) {
-    const f0 = (560 + Math.random() * 180) * (d.outcome === "parried" ? 1.15 : d.outcome === "guarded" ? 0.92 : 1);
-    noise(v, { dur: 0.03 * vary(0.2), type: "highpass", freq: 3500 * vary(0.1), q: 0.7, gain: 0.16 * vary(0.15) });
-    const parts = [[1, 0.1, 0.9], [2.76, 0.06, 0.6], [5.4, 0.035, 0.4], [8.93, 0.02, 0.25]];
-    for (const [ratio, g, decay] of parts) tone(v, { dur: decay * vary(0.15), freq: f0 * ratio * vary(0.01), gain: g * vary(0.15), attack: 0.001 });
+    const items = Array.isArray(d.items) ? d.items : [];
+    const a = items[0] || { material: "steel" }, b = items[1] || { material: "steel" };
+    const am = a.material || "steel", bm = b.material || "steel";
+    const m = Number.isFinite(d.momentum) && d.momentum > 0 ? d.momentum / (d.momentum + 300) : 0.35;
+    const parried = d.outcome === "parried", guarded = d.outcome === "guarded", beaten = !!d.beaten;
+    const bright = parried ? 1.18 : beaten ? 0.82 : guarded ? 0.93 : 1;
+    const level = (0.55 + 0.75 * m) * (beaten ? 1.15 : 1);
+    const hard = Math.max(hardOf(am), hardOf(bm));
+    noise(v, { dur: (parried ? 0.02 : 0.03) * vary(0.2), type: "highpass", freq: (1400 + 2400 * hard) * bright * vary(0.1), q: 0.7, gain: (0.05 + 0.1 * hard) * level * (parried ? 1.2 : 1) * vary(0.15) });
+    sounding(v, a, hardOf(bm), bright, level);
+    sounding(v, b, hardOf(am), bright, level);
+    if (beaten) tone(v, { delay: 0.008, dur: 0.13 * vary(0.15), freq: 140 * vary(0.1), to: 60, gain: 0.1 * level * vary(0.15) });
+    if (d.bite) noise(v, { delay: 0.012, dur: 0.05 * vary(0.2), type: "lowpass", freq: 650 * vary(0.15), q: 1.4, gain: 0.06 * level * vary(0.2) });
+  }
+  // One item's answer at a clash (`it`: an item's facts), its ring let live
+  // by `other` (the other's hardness, 0..1).
+  function sounding(v, it, other, bright, level) {
+    const mt = it.material || "steel", w = heft(it.weight, 1000), len = Number.isFinite(it.length) && it.length > 0 ? it.length : 600;
+    if (it.shield) {
+      const size = Math.max(0.5, Math.min(1.8, len / 600));
+      // the board's hollow boom (an iron face's board too, under its clang)
+      tone(v, { dur: (0.2 + 0.1 * size) * vary(0.12), freq: (130 / Math.sqrt(size)) * bright * vary(0.08), to: 70 / Math.sqrt(size), gain: (mt === "wood" ? 0.18 : 0.1) * level * vary(0.15) });
+      noise(v, { dur: 0.12 * vary(0.2), type: "lowpass", freq: 350 * vary(0.15), q: 1, gain: 0.07 * level * vary(0.2), attack: 0.004 });
+      if (mt === "iron" || mt === "steel") ring(v, { f0: (300 / Math.sqrt(size)) * bright * vary(0.06), decay: 0.5 * (0.4 + 0.6 * other), gain: 0.07 * level * (0.4 + 0.6 * other), n: 4 });
+      else tone(v, { dur: 0.035 * vary(0.2), type: "triangle", freq: 420 * bright * vary(0.1), to: 300, gain: 0.05 * level * vary(0.2), attack: 0.001 });
+      return;
+    }
+    if (mt === "steel") {
+      const f0 = (560 + Math.random() * 180) * Math.pow(700 / Math.max(150, len), 0.3) * (1.05 - 0.15 * w) * bright;
+      ring(v, { f0, decay: (0.35 + 0.5 * Math.min(1.5, len / 900) + 0.3 * w) * (0.25 + 0.75 * other), gain: 0.1 * level * (0.35 + 0.65 * other), n: 4 });
+    } else if (mt === "iron") {
+      ring(v, { f0: (330 + Math.random() * 80) * (1.1 - 0.25 * w) * bright, decay: (0.12 + 0.12 * w) * (0.4 + 0.6 * other), gain: 0.08 * level * (0.4 + 0.6 * other), n: 3 });
+      tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: 260 * vary(0.1), to: 180, gain: 0.05 * level * vary(0.2), attack: 0.001 });
+    } else if (mt === "wood") {
+      tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: (380 + Math.random() * 80) * (1.1 - 0.25 * w) * bright, to: 270, gain: 0.1 * level * vary(0.2), attack: 0.001 });
+      noise(v, { dur: 0.025 * vary(0.2), freq: 1100 * bright * vary(0.15), q: 2, gain: 0.06 * level * Math.sqrt(other) * vary(0.2) });
+    } else {
+      tone(v, { dur: 0.06 * vary(0.2), freq: 180 * vary(0.1), to: 90, gain: 0.07 * level * vary(0.2) });
+      noise(v, { dur: 0.04 * vary(0.2), type: "lowpass", freq: 500 * vary(0.15), q: 0.8, gain: 0.04 * level * vary(0.2) });
+    }
   }
   // A body going down: a heavy floor thump with cloth and gear, and a
-  // smaller one as it settles.
+  // smaller one as it settles. (slice 4) By its `cause`: dead, heavier and
+  // final (a lower, longer settle, and nothing of it after: no voice
+  // follows from main.js); unconscious, limp (a little softer, a loose
+  // limb flopping after); legless, the knees first, then the body.
   function fall(v, d, scale = 1) {
-    tone(v, { dur: 0.35 * vary(0.12), freq: 75 * vary(0.1), to: 32, gain: 0.36 * scale * vary(0.1) });
-    noise(v, { dur: 0.3 * vary(0.15), type: "lowpass", freq: 420 * vary(0.15), q: 0.7, gain: 0.16 * scale * vary(0.15), attack: 0.01 });
-    noise(v, { delay: 0.01, dur: 0.12 * vary(0.2), freq: 1800 * vary(0.2), q: 1.2, gain: 0.035 * scale * vary(0.2) });
-    tone(v, { delay: (0.1 + Math.random() * 0.06), dur: 0.18 * vary(0.15), freq: 90 * vary(0.1), to: 40, gain: 0.15 * scale * vary(0.15) });
+    const dead = d.cause === "dead", limp = d.cause === "unconscious", knees = d.cause === "legless" ? 0.12 : 0;
+    const s = scale * (dead ? 1.2 : limp ? 0.9 : 1);
+    if (knees) {
+      tone(v, { dur: 0.08 * vary(0.15), freq: 120 * vary(0.1), to: 60, gain: 0.12 * scale * vary(0.15) });
+      noise(v, { dur: 0.05 * vary(0.2), type: "lowpass", freq: 600 * vary(0.15), q: 0.8, gain: 0.05 * scale * vary(0.2) });
+    }
+    tone(v, { delay: knees, dur: 0.35 * (dead ? 1.2 : 1) * vary(0.12), freq: (dead ? 65 : 75) * vary(0.1), to: dead ? 28 : 32, gain: 0.36 * s * vary(0.1) });
+    noise(v, { delay: knees, dur: 0.3 * vary(0.15), type: "lowpass", freq: 420 * vary(0.15), q: 0.7, gain: 0.16 * s * vary(0.15), attack: 0.01 });
+    noise(v, { delay: knees + 0.01, dur: 0.12 * vary(0.2), freq: 1800 * vary(0.2), q: 1.2, gain: 0.035 * s * vary(0.2) });
+    tone(v, { delay: knees + (0.1 + Math.random() * 0.06), dur: (dead ? 0.28 : 0.18) * vary(0.15), freq: (dead ? 75 : 90) * vary(0.1), to: dead ? 34 : 40, gain: 0.15 * s * vary(0.15) });
+    if (limp) tone(v, { delay: knees + 0.24 + Math.random() * 0.08, dur: 0.07 * vary(0.15), freq: 130 * vary(0.1), to: 60, gain: 0.06 * scale * vary(0.2) });
+    if (dead) noise(v, { delay: knees + 0.2, dur: 0.35 * vary(0.15), type: "lowpass", freq: [[0, 380], [0.35, 200]], q: 0.6, gain: 0.04 * scale * vary(0.2), attack: 0.06 });
   }
-  // Something loose coming down: a lighter thud; an item adds a hard knock
-  // and a small bounce, a cut-off part is softer and fleshier, a corpse is
-  // a fall.
+  // Something loose coming down (slice 3: by what it is and its weight): a
+  // corpse is a fall; a cut-off part a soft slap for a hand, a heavy thud
+  // for a leg; an item a clatter in its material: steel rings and skitters
+  // in a few bounces, iron clunks, wood knocks hollow, a shield's face
+  // rolls to rest (wood knocking, iron clanging), leather or padding
+  // flops. Without the facts, slice 1's lighter thud.
   function drop(v, d) {
-    if (d.what === "body") return fall(v, d, 0.8);
-    const part = d.what === "part";
-    tone(v, { dur: 0.1 * vary(0.15), freq: (part ? 120 : 165) * vary(0.1), to: part ? 55 : 75, gain: (part ? 0.17 : 0.13) * vary(0.15) });
-    noise(v, { dur: 0.06 * vary(0.2), type: "lowpass", freq: (part ? 550 : 1000) * vary(0.15), q: 0.8, gain: (part ? 0.12 : 0.08) * vary(0.15) });
-    if (!part) {
+    if (d.what === "body") return fall(v, { cause: "dead" }, 0.8);
+    if (d.what === "part") {
+      const size = Number.isFinite(d.weight) && d.weight > 0 ? Math.min(1, Math.sqrt(d.weight / 12000)) : 0.45;
+      noise(v, { dur: (0.035 + 0.03 * size) * vary(0.2), freq: (1100 - 500 * size) * vary(0.15), q: 0.9, gain: (0.08 - 0.03 * size) * vary(0.15), attack: 0.002 });
+      tone(v, { dur: (0.07 + 0.12 * size) * vary(0.15), freq: (170 - 100 * size) * vary(0.1), to: 45 + 15 * (1 - size), gain: (0.05 + 0.2 * size) * vary(0.15) });
+      noise(v, { dur: (0.05 + 0.08 * size) * vary(0.2), type: "lowpass", freq: 550 * vary(0.15), q: 0.8, gain: (0.05 + 0.08 * size) * vary(0.15) });
+      return;
+    }
+    const mt = d.material, w = heft(d.weight, 1200);
+    if (!mt) {
+      tone(v, { dur: 0.1 * vary(0.15), freq: 165 * vary(0.1), to: 75, gain: 0.13 * vary(0.15) });
+      noise(v, { dur: 0.06 * vary(0.2), type: "lowpass", freq: 1000 * vary(0.15), q: 0.8, gain: 0.08 * vary(0.15) });
       const f = 330 * vary(0.12);
       tone(v, { dur: 0.06 * vary(0.2), type: "triangle", freq: f, gain: 0.06 * vary(0.2) });
       tone(v, { delay: 0.08 + Math.random() * 0.04, dur: 0.05, type: "triangle", freq: f * 1.04, gain: 0.03 * vary(0.2) });
+      return;
+    }
+    // the first landing: a thud by its weight
+    tone(v, { dur: 0.08 * vary(0.15), freq: (190 - 70 * w) * vary(0.1), to: 70, gain: (0.06 + 0.08 * w) * vary(0.15) });
+    if (d.shield) {
+      // a shield rolls to rest: knocks or clangs coming faster and fainter
+      const iron = mt === "iron" || mt === "steel";
+      let at = 0, gap = 0.16 * vary(0.15), g = 1;
+      for (let i = 0; i < 4 + Math.floor(Math.random() * 3); i++) {
+        if (iron) ring(v, { delay: at, f0: 300 * vary(0.05), decay: 0.25 * g + 0.05, gain: 0.05 * g, n: 3 });
+        else tone(v, { delay: at, dur: 0.05 * vary(0.2), type: "triangle", freq: 240 * vary(0.1), to: 170, gain: 0.07 * g * vary(0.2), attack: 0.001 });
+        tone(v, { delay: at, dur: 0.06, freq: 110 * vary(0.1), to: 60, gain: 0.05 * g * vary(0.2) });
+        at += gap;
+        gap *= 0.7;
+        g *= 0.65;
+      }
+      return;
+    }
+    // a weapon clatters: a few bounces, each fainter and sooner
+    const bounces = mt === "steel" ? 3 + Math.floor(Math.random() * 2) : mt === "iron" || mt === "wood" ? 1 + Math.floor(Math.random() * 2) : 0;
+    let at = 0, g = 1;
+    for (let i = 0; i <= bounces; i++) {
+      if (mt === "steel") ring(v, { delay: at, f0: (1000 + Math.random() * 300) * (1.1 - 0.3 * w), decay: (0.35 - 0.06 * i) * g + 0.04, gain: 0.05 * g, n: 4 });
+      else if (mt === "iron") {
+        ring(v, { delay: at, f0: 520 * (1.1 - 0.3 * w) * vary(0.06), decay: 0.1 * g + 0.03, gain: 0.04 * g, n: 3 });
+        tone(v, { delay: at, dur: 0.05 * vary(0.2), type: "triangle", freq: 220 * vary(0.1), to: 150, gain: 0.07 * g * vary(0.2), attack: 0.001 });
+      } else if (mt === "wood") tone(v, { delay: at, dur: 0.045 * vary(0.2), type: "triangle", freq: (420 - 80 * w) * vary(0.12), to: 300, gain: 0.08 * g * vary(0.2), attack: 0.001 });
+      else noise(v, { delay: at, dur: 0.05 * vary(0.2), type: "lowpass", freq: 600 * vary(0.15), q: 0.8, gain: 0.07 * vary(0.2) });
+      at += (0.06 + 0.06 * Math.random()) * (1 - 0.15 * i);
+      g *= 0.55;
     }
   }
   // Handling a weapon: a small click and a short scrape, rising as a blade
   // is drawn, falling as it is stowed; a take or a put-down a click and a
-  // soft knock.
+  // soft knock. (slice 3) In the item's material: a steel blade's scrape
+  // is bright and narrow, an iron or wooden haft's lower and rougher, a
+  // shield on its strap a leather creak and a soft knock; the take's or
+  // the put-down's knock is the item's own (wood low and hollow, steel
+  // with a small ring), so the rack never sounds like a sheath.
   function swap(v, d) {
+    const mt = d.material;
     noise(v, { dur: 0.018 * vary(0.2), type: "highpass", freq: 2800 * vary(0.1), q: 0.7, gain: 0.08 * vary(0.2) });
     if (d.action === "stow" || d.action === "draw") {
-      const a = 2200 * vary(0.1), b = d.action === "draw" ? a * 1.6 : a * 0.65, dur = 0.15 * vary(0.15);
-      noise(v, { delay: 0.02, dur, freq: [[0, a], [dur, b]], q: 3, gain: 0.04 * vary(0.2), attack: 0.03 });
-    } else tone(v, { delay: 0.015, dur: 0.04 * vary(0.2), type: "triangle", freq: 420 * vary(0.1), gain: 0.035 * vary(0.2) });
+      const draw = d.action === "draw", dur = 0.15 * vary(0.15);
+      if (d.shield || mt === "leather" || mt === "padding") {
+        noise(v, { delay: 0.02, dur: dur * 0.8, freq: [[0, 650 * vary(0.1)], [dur * 0.8, draw ? 800 : 520]], q: 4, gain: 0.035 * vary(0.2), attack: 0.02 });
+        if (d.shield) tone(v, { delay: 0.02 + dur * 0.7, dur: 0.05 * vary(0.2), type: "triangle", freq: 210 * vary(0.1), to: 150, gain: 0.04 * vary(0.2), attack: 0.002 });
+        return;
+      }
+      const a = (mt === "wood" ? 900 : mt === "iron" ? 1300 : 2200) * vary(0.1), b = draw ? a * 1.6 : a * 0.65;
+      noise(v, { delay: 0.02, dur, freq: [[0, a], [dur, b]], q: mt === "wood" ? 1.2 : mt === "iron" ? 2 : 3, gain: (mt === "wood" ? 0.05 : 0.04) * vary(0.2), attack: 0.03 });
+      if (draw && (mt === "steel" || !mt)) ring(v, { delay: 0.02 + dur, f0: 1500 * vary(0.05), decay: 0.15, gain: 0.008, n: 3 }); // (a blade clearing its sheath)
+      return;
+    }
+    const knock = mt === "wood" ? 300 : mt === "iron" ? 380 : mt === "leather" || mt === "padding" ? 200 : 420;
+    tone(v, { delay: 0.015, dur: 0.04 * vary(0.2), type: "triangle", freq: knock * (d.shield ? 0.7 : 1) * vary(0.1), gain: 0.035 * vary(0.2) });
+    if (mt === "steel") ring(v, { delay: 0.015, f0: 1200 * vary(0.06), decay: 0.12, gain: 0.01, n: 3 });
   }
   // A gasp: a breathy rush of air, a soft swell and fall.
   function breath(v, d) {

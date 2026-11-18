@@ -20,11 +20,24 @@
 // notePiece, tissueOf), a part's state before the blow (census, peakOf,
 // partState), its momentum (momentumOf), and a body's voice (cryOf,
 // effortOf, voiceDue).
+//
+// Slices 3 and 4 add what met what (strikingPart, metPart, itemFacts: the
+// part and material of an item that strikes or is met, read from its
+// `arms` row; clashOf, clashMomentum), the weight on a foot (stepWeight)
+// and of loose flesh (fleshGrams), and how a body went down and died
+// (fallCause, deathOf).
 window.SoundEvents = (() => {
   const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
-  const GESTURES = ["effort", "hit", "severed"];
+  const GESTURES = ["effort", "hit", "severed", "death"];
+  // (slice 3) the materials an item's parts are made of, as the `arms`
+  // frame names them (game/src/arms.rs), and "flesh" for a bare fist
+  const MATERIALS = ["steel", "iron", "wood", "leather", "padding", "flesh"];
+  // (slice 4) how a body went down, and how a death is voiced: a cry cut
+  // off (the head taken) or a failing breath with a rattle
+  const FALLS = ["dead", "unconscious", "legless"];
+  const DEATH_STYLES = ["cut", "rattle"];
   // (horizontal m/s above which a body's steps are a run when the call site
   // does not say: the clone's standing walk is 1.6, a run several times it;
   // the voice's reading only, not a rule of the game)
@@ -34,19 +47,41 @@ window.SoundEvents = (() => {
 
   const num = (v) => (Number.isFinite(v) ? v : null);
   const str = (v) => (typeof v === "string" && v ? v : null);
+  const mat = (v) => (MATERIALS.includes(v) ? v : null);
   const unit = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : null);
 
-  // A footfall. running: the call site's word, else from `speed`.
-  // (later: which foot, a landing from a jump, the weight on the foot)
+  // A footfall. running: the call site's word, else from `speed`; `foot`
+  // left | right; `landing` (from a jump), `dashing`, `crouched`, `limp`
+  // (the leg it limps on: left | right, null none); `drag` (this is the
+  // limping foot: a scuff, not a tread); `weight` on the foot (1 a plain
+  // step; stepWeight's unless said).
   function step(d) {
     const speed = num(d.speed);
-    return {
+    const foot = d.foot === "left" || d.foot === "right" ? d.foot : null;
+    const limp = d.limp === "left" || d.limp === "right" ? d.limp : null;
+    const f = {
       running: typeof d.running === "boolean" ? d.running : speed !== null && speed > RUN_SPEED,
       speed,
-      foot: str(d.foot),
+      foot,
       landing: !!d.landing,
-      weight: num(d.weight),
+      dashing: !!d.dashing,
+      crouched: !!d.crouched,
+      limp,
+      drag: !!limp && foot === limp,
     };
+    f.weight = num(d.weight) ?? stepWeight(f);
+    return f;
+  }
+  // The weight a footfall puts down (1 a plain step): a landing from a
+  // jump most, a dash's stamp, a crouched step, the good foot of a limp
+  // (it takes the body) heavier; the limping foot itself lighter (dragged).
+  function stepWeight(f) {
+    let w = 1;
+    if (f.landing) w *= 1.8;
+    if (f.dashing) w *= 1.4;
+    if (f.crouched) w *= 1.2;
+    if (f.limp) w *= f.foot === f.limp ? 0.6 : 1.35;
+    return Math.round(w * 1000) / 1000;
   }
   // A swing begun: the weapon (its row name), light or heavy, held to
   // charge, its windup (ms: the whoosh comes as the blade moves), its
@@ -79,6 +114,9 @@ window.SoundEvents = (() => {
     const pieceVoxels = num(d.pieceVoxels);
     return {
       weapon: str(d.weapon),
+      // (slice 3) the striking part's material and the weapon's weight (g)
+      material: mat(d.material),
+      weight: num(d.weight),
       blunt,
       contact,
       charge: unit(d.charge),
@@ -98,7 +136,10 @@ window.SoundEvents = (() => {
   // ears or the outlines): `body` (its id), `speaker` player | clone (its
   // own pitch and throat), `gesture` effort (a swing let go) | hit (a blow
   // that hurt it) | severed (a piece of it came off), `intensity` 0..1,
-  // `breathy` 0..1 (winded: more air than voice).
+  // `breathy` 0..1 (winded: more air than voice). An effort's `light` (a
+  // light swing, neither held nor charged: the voice keeps most of those
+  // quiet). A death's `style` (cut | rattle) and `cause` (the server's:
+  // head | brain | heart, null not known).
   function voice(d) {
     return {
       body: Number.isInteger(d.body) ? d.body : null,
@@ -106,40 +147,68 @@ window.SoundEvents = (() => {
       gesture: GESTURES.includes(d.gesture) ? d.gesture : null,
       intensity: unit(d.intensity) ?? 0.5,
       breathy: unit(d.breathy) ?? 0,
+      light: !!d.light,
+      style: DEATH_STYLES.includes(d.style) ? d.style : null,
+      cause: str(d.cause),
     };
   }
   // Two weapons met: the attacker's weapon, the outcome (parried | guarded
   // | met: a swing stopped on a weapon with no guard up), what the guard
-  // took. (slice 3: both items' materials where they met, the momentum)
+  // took; (slice 3) `items` [the attacker's, the met one's], each as
+  // itemFacts has it (its material where it met, which part, its length
+  // and weight), `materials` theirs; `momentum` at the meeting (whole
+  // units), `kept` (the share of it the attacker kept going, 0..1),
+  // `beaten` (a guard knocked open or gone through: heavier, lower),
+  // `through` (the blade went on past the met weapon), `bite` (an edge
+  // bitten into a wooden shield). Whether an edge or a flat met is not
+  // known to the browser and is not guessed.
   function clash(d) {
     const outcome = d.outcome === "parried" || d.outcome === "guarded" ? d.outcome : "met";
+    const items = Array.isArray(d.items) ? d.items.map(item) : null;
     return {
       weapon: str(d.weapon),
       outcome,
       taken: num(d.taken),
-      materials: Array.isArray(d.materials) ? d.materials.slice() : null,
+      items,
+      materials: items ? items.map((i) => i && i.material) : Array.isArray(d.materials) ? d.materials.map(mat) : null,
       momentum: num(d.momentum),
+      kept: unit(d.kept),
+      beaten: !!d.beaten && outcome !== "parried",
+      through: !!d.through,
+      bite: !!d.bite,
     };
   }
-  // A body went down. (slice 4: dead, unconscious or legless)
+  // An item's facts as a clash, a drop or a swap carries them.
+  function item(i) {
+    if (!i || typeof i !== "object") return null;
+    return { weapon: str(i.weapon), material: mat(i.material), part: str(i.part), length: num(i.length), weight: num(i.weight), shield: !!i.shield };
+  }
+  // A body went down: `cause` dead | unconscious | legless (fallCause), or
+  // null not known.
   function fall(d) {
-    return { cause: str(d.cause) };
+    return { cause: FALLS.includes(d.cause) ? d.cause : null };
   }
   // A loose piece came down: what it is (body | part | item, from the
-  // pieces line's kind or said), the item's name. (slice 3: its weight,
-  // what it landed on)
+  // pieces line's kind or said), the item's name; (slice 3) its weight
+  // (g: an item's row's, flesh's from its voxels), the item's `material`
+  // (its main part's: a shield's face) and whether it is a `shield`, the
+  // body `part` a piece mostly is.
   function drop(d) {
     return {
       what: str(d.what) || DROPPED[d.pieceKind] || null,
       item: str(d.item),
       weight: num(d.weight),
+      material: mat(d.material),
+      shield: !!d.shield,
+      part: str(d.part),
       surface: str(d.surface),
     };
   }
-  // A weapon taken, put down, stowed or drawn. (later: the item)
+  // A weapon taken, put down, stowed or drawn; (slice 3) the item, its
+  // main part's `material`, whether it is a `shield`, its `weight` (g).
   function swap(d) {
     const action = ["take", "put", "stow", "draw"].includes(d.action) ? d.action : null;
-    return { action, item: str(d.item) };
+    return { action, item: str(d.item), material: mat(d.material), shield: !!d.shield, weight: num(d.weight) };
   }
   // A body heard breathing: today only a gasp is heard (Wind.heard).
   function breath(d) {
@@ -310,14 +379,129 @@ window.SoundEvents = (() => {
   // The effort of a swing let go (a swing's facts: heavy, charge) by a
   // body whose wind is `wind` (0..`capacity`, a Wind record's) and
   // `strength` (Wind.strength, 0..1; 0 gasping): { gesture effort,
-  // intensity, breathy }.
+  // intensity, breathy, light (a light swing neither held nor charged) }.
+  const CHARGED = 0.1; // (a charge above this is a charged swing's, for the effort)
   function effortOf(f, wind, capacity, strength) {
-    const intensity = Math.min(1, 0.25 + (f && f.heavy ? 0.35 : 0) + 0.4 * ((f && unit(f.charge)) || 0));
+    const charge = (f && unit(f.charge)) || 0;
+    const intensity = Math.min(1, 0.25 + (f && f.heavy ? 0.35 : 0) + 0.4 * charge);
     const full = Number.isFinite(capacity) && capacity > 0 ? capacity : 1000;
     const low = Number.isFinite(wind) ? 1 - Math.max(0, Math.min(1, wind / full)) : 0;
     const tired = Number.isFinite(strength) ? 1 - Math.max(0, Math.min(1, strength)) : 0;
-    return { gesture: "effort", intensity, breathy: Math.min(1, 0.15 + 0.45 * low + 0.6 * tired) };
+    const light = !(f && (f.heavy || f.held)) && charge <= CHARGED;
+    return { gesture: "effort", intensity, breathy: Math.min(1, 0.15 + 0.45 * low + 0.6 * tired), light };
   }
+  // ---- slice 3: what met what ----
+  // A weapon row (the `arms` frame's: `parts` with name, from_mm, to_mm,
+  // material; `zones` with from_mm, to_mm, contact, pointed; a shield's
+  // `plate` with its `face`) read for the part of it that sounds.
+  const partsOf = (row) => (row && Array.isArray(row.parts) ? row.parts.filter((p) => p && Number.isFinite(p.from_mm) && Number.isFinite(p.to_mm)) : []);
+  const zonesOf = (row) => (row && Array.isArray(row.zones) ? row.zones.filter((z) => z && Number.isFinite(z.from_mm) && Number.isFinite(z.to_mm)) : []);
+  const lengthOf = (row) => Math.max(0, ...zonesOf(row).map((z) => z.to_mm));
+  const facts = (p) => ({ part: str(p.name), material: mat(p.material), length: p.to_mm - p.from_mm, shield: false });
+  // The part of `row` at `mm` from its base: of those covering it, the
+  // shortest (a head over the end of its haft); null when none does.
+  function partAt(row, mm) {
+    let best = null;
+    for (const p of partsOf(row)) if (p.from_mm <= mm && mm <= p.to_mm && (!best || p.to_mm - p.from_mm < best.to_mm - best.from_mm)) best = p;
+    return best ? facts(best) : null;
+  }
+  // A shield's face: its plate's material (wood for the round shield and
+  // the buckler, iron for the kite), its extent along.
+  const faceOf = (row) => ({ part: "face", material: mat(row.plate.face) || mat((partsOf(row)[0] || {}).material), length: lengthOf(row) || null, shield: true });
+  // The part of `row` that strikes with contact `contact` (edge | point |
+  // blunt; null: any): the middle of the tip-most zone of that contact (a
+  // spear's blunt zone is its wooden shaft, its point its steel head; a
+  // mace's blunt tip its iron head; a sword's edge its blade), or of the
+  // tip-most zone when none matches. A shield strikes with its face.
+  // { part, material, length (mm), shield }, or null (no parts: the bare
+  // fist, or an older server's row).
+  const ZONE_OF = { edge: (z) => z.contact === "edged", point: (z) => z.contact === "piercing" || !!z.pointed, blunt: (z) => z.contact === "blunt" };
+  function strikingPart(row, contact = null) {
+    if (!row) return null;
+    if (row.plate && typeof row.plate === "object") return faceOf(row);
+    const parts = partsOf(row);
+    if (!parts.length) return null;
+    const all = zonesOf(row), want = ZONE_OF[contact], some = want ? all.filter(want) : [];
+    const zones = some.length ? some : all;
+    if (!zones.length) return facts(parts.reduce((a, b) => (b.to_mm > a.to_mm ? b : a)));
+    const z = zones.reduce((a, b) => (b.to_mm > a.to_mm ? b : a));
+    return partAt(row, (z.from_mm + z.to_mm) / 2) || facts(parts.reduce((a, b) => (b.to_mm > a.to_mm ? b : a)));
+  }
+  // The part of `row` another weapon met `along` (0 base .. 1 tip, by its
+  // zones' length: Bout.weaponTouch's) of it: a shield's face whatever
+  // the place; a weapon's part there (a spear or a mace met on its wooden
+  // shaft, a sword on its blade); its striking part when `along` is not
+  // known.
+  function metPart(row, along) {
+    if (!row) return null;
+    if (row.plate && typeof row.plate === "object") return faceOf(row);
+    const len = lengthOf(row);
+    if (Number.isFinite(along) && len > 0) {
+      const p = partAt(row, Math.max(0, Math.min(1, along)) * len);
+      if (p) return p;
+    }
+    return strikingPart(row);
+  }
+  // An item's facts for a sound: weapon `weapon` (its row name), the part
+  // `part` (strikingPart's or metPart's), its weight `weight` (g).
+  const itemFacts = (weapon, part, weight) => ({ weapon: str(weapon), material: part ? part.material : null, part: part ? part.part : null, length: part ? part.length : null, weight: num(weight), shield: !!(part && part.shield) });
+  // A `clash` frame's facts for its sound (Net's: outcome T went through,
+  // S stopped, B both; `leftPm` the momentum the attacker kept; `guard`
+  // { openMs (knocked open from the meeting), taken (whole units) };
+  // `parry`; `bite`): { outcome parried | guarded | met, beaten (a guard
+  // knocked open, or gone through), through, kept 0..1, taken, bite }.
+  function clashOf(msg) {
+    const m = msg || {}, g = m.guard || null, outcome = m.parry ? "parried" : g ? "guarded" : "met";
+    const taken = g && Number.isFinite(g.taken) ? g.taken : null;
+    return {
+      outcome, taken,
+      beaten: outcome === "guarded" && ((Number(g.openMs) || 0) > 0 || m.outcome === "T"),
+      through: m.outcome === "T",
+      kept: Number.isFinite(m.leftPm) ? Math.max(0, Math.min(1, m.leftPm / 1000)) : null,
+      bite: Number(m.bite) > 0,
+    };
+  }
+  // The momentum at a clash's meeting (whole units): what the guard took
+  // (`taken`, a parry's too), else the strike's own at its start (its
+  // `struck` reply's, which follows the clash: `struckMomentum`); null
+  // when neither is known.
+  function clashMomentum(taken, struckMomentum) {
+    if (Number.isFinite(taken) && taken > 0) return taken;
+    return Number.isFinite(struckMomentum) && struckMomentum > 0 ? struckMomentum : null;
+  }
+  // What `n` voxels of flesh `voxelMm` across weigh, grams (a body is
+  // about as dense as water).
+  const FLESH_G_CM3 = 1.05;
+  function fleshGrams(n, voxelMm) {
+    if (!(n > 0) || !(voxelMm > 0)) return null;
+    return Math.round(n * Math.pow(voxelMm / 10, 3) * FLESH_G_CM3);
+  }
+
+  // ---- slice 4: falls and deaths ----
+  // How a body with capability bits `caps` (Mortal's: STAND_LEFT 2,
+  // STAND_RIGHT 3, CONSCIOUS 4, ALIVE 5) is down: dead, unconscious (alive
+  // but not), legless (awake, no leg stands), or null (not down).
+  function fallCause(caps) {
+    if (!Number.isInteger(caps)) return null;
+    const has = (b) => ((caps >> b) & 1) === 1;
+    if (!has(5)) return "dead";
+    if (!has(4)) return "unconscious";
+    if (!has(2) && !has(3)) return "legless";
+    return null;
+  }
+  // The voice of a body's death, from its `death` row (Net's: `cause` head
+  // | brain | heart; null: not come) and whether it was `aware` (awake) as
+  // it died: { gesture death, style, intensity, cause }, or null for
+  // silence. A head taken cuts a cry off (silence when it was not awake);
+  // a brain killed is silent; a heart, or a death of a cause not known,
+  // goes out as a failing breath with a rattle (fainter when not awake).
+  function deathOf(row, aware = true) {
+    const cause = row && typeof row.cause === "string" ? row.cause : null;
+    if (cause === "brain") return null;
+    if (cause === "head") return aware ? { gesture: "death", style: "cut", intensity: 0.7, cause } : null;
+    return { gesture: "death", style: "rattle", intensity: aware ? 0.6 : 0.35, cause };
+  }
+
   // Whether body `body` may make a `gesture` sound at `t` (ms), given
   // `last` (a Map the caller keeps: body:channel → ms): cries (hit,
   // severed) share one channel, efforts another; at most one per channel
@@ -362,7 +546,8 @@ window.SoundEvents = (() => {
   }
 
   return {
-    KINDS, RUN_SPEED, VOICE_GAP_MS, describe, place,
+    KINDS, RUN_SPEED, VOICE_GAP_MS, MATERIALS, FALLS, describe, place,
     tally, noteChange, notePiece, tissueOf, census, peakOf, partState, momentumOf, cryOf, effortOf, voiceDue,
+    stepWeight, partAt, strikingPart, metPart, itemFacts, clashOf, clashMomentum, fleshGrams, fallCause, deathOf,
   };
 })();

@@ -128,7 +128,7 @@ test("a blow's description carries every new fact, checked", () => {
 
 test("the voice kind: body, speaker, gesture, intensity, breathy", () => {
   const d = S.describe("voice", [0, 1.6, 0], 2, 5, { body: 2, speaker: "clone", gesture: "hit", intensity: 1.4, breathy: 0.3 });
-  assert.deepEqual(d, { kind: "voice", pos: [0, 1.6, 0], by: 2, t: 5, body: 2, speaker: "clone", gesture: "hit", intensity: 1, breathy: 0.3 });
+  assert.deepEqual(d, { kind: "voice", pos: [0, 1.6, 0], by: 2, t: 5, body: 2, speaker: "clone", gesture: "hit", intensity: 1, breathy: 0.3, light: false, style: null, cause: null });
   const bare = S.describe("voice", [0, 1.6, 0], 1, 0, { gesture: "sing", speaker: "bard" });
   assert.equal(bare.gesture, null);
   assert.equal(bare.speaker, null);

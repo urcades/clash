@@ -494,6 +494,14 @@
   // SoundEvents.peakOf's, its state before a blow); each body's last cry
   // and effort (SoundEvents.voiceDue)
   const blowsHeard = [], earlyPieceChanges = new Map(), partPeaks = new Map(), voiceLast = new Map();
+  // (slices 3 and 4) the clashes heard once their strike's reply is in
+  // (clashHeard: { attacker, at, facts, t }); the deaths waiting for their
+  // `death` row (body → { pos, aware, t }: deathsDue); the bodies whose
+  // death has been voiced (never again until alive); when each body was
+  // last in the air (a landing's step)
+  const clashesHeard = [], deathsHeard = new Map(), deathVoiced = new Set(), airAt = new Map();
+  const AIR_MS = 120;
+  let playerAirFrom = null;
   const windClaim = (id, now) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; };
   // (a tired body's guard rises slower: guard.raise_ms stretched, as the
   // server credits it; a heavy guard slower still, before that stretch:
@@ -1143,7 +1151,12 @@
       if (att && att.give && att.give.since === now && att.swing && Weapons.pair(holds, att.id)) att.give.hand = att.swing.hand;
       const hand = d && d.bones && hb >= 0 ? [d.bones[16 * hb + 12], d.bones[16 * hb + 13], d.bones[16 * hb + 14]] : null;
       const attSwing = att ? att.swing || att.lastSwing : null;
-      noiseAt("clash", out.at || hand, Noise.KINDS.blow, 0, 1, { by: msg.attacker, weapon: attSwing && attSwing.weapon, outcome: out.parry ? "parried" : out.guard ? "guarded" : "met", taken: out.guard ? out.guard.taken : undefined });
+      // (its sound waits a moment for the strike's reply, which carries the
+      // momentum a clash with no guard does not: clashHeard)
+      const facts = clashFacts(msg, att, attSwing);
+      const where = out.at || hand;
+      noiseAt("clash", where, Noise.KINDS.blow, 0, 1, facts, false);
+      if (where) clashesHeard.push({ attacker: msg.attacker, at: where.slice(), facts, t: now });
     },
     struck(msg) {
       const sid = Cut.answered(replies);
@@ -1161,6 +1174,7 @@
       // (its stains, if its fighter's weapon takes them, and the hinges its
       // pieces leave from, even after its cut)
       const owner = Bout.ownerOf(fighters, sid), key = sid && Bout.key(sid);
+      if (owner) clashHeard(owner.id, msg, performance.now()); // (a clash of this strike's: heard now, with its momentum)
       if (owner && owner.paints) {
         const keys = Paint.stainReply(stains, key, msg.removed);
         if (keys.length) Paint.paintBlade(paint, keys);
@@ -1178,7 +1192,8 @@
         return;
       }
       if (c.at) {
-        const facts = { by: owner ? owner.id : 0, weapon: c.swing && c.swing.weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER) };
+        const weapon = c.swing && c.swing.weapon, part = SoundEvents.strikingPart(rowOf(weapon), c.contact || (c.blunt ? "blunt" : null));
+        const facts = { by: owner ? owner.id : 0, weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(weapon) };
         // (its sound waits for what it did, the voxel changes around this
         // reply: blowStruck; heard at once when nothing waits for them)
         const waits = blowStruck(c, msg, facts, now);
@@ -1344,13 +1359,20 @@
     const now = performance.now();
     // (its notice: shown caps from alive to dead; none shown is whole once known)
     // (not from a frame sent before R reached the server: within RESET_QUIET_MS of it)
-    if (rec === cloneRec && now - resetAt >= RESET_QUIET_MS && Mortal.died(capsKnown ? (rec.caps ? rec.caps.caps : WHOLE_CAPS) : null, entry.caps)) cloneDeadAt = now;
+    const was = capsKnown ? (rec.caps ? rec.caps.caps : WHOLE_CAPS) : null, id = rec === cloneRec ? CLONE : PLAYER;
+    const died = now - resetAt >= RESET_QUIET_MS && Mortal.died(was, entry.caps);
+    if (rec === cloneRec && died) cloneDeadAt = now;
+    const awake = rec.aware; // (as it was before this line: a death's voice)
     rec.caps = entry;
     const r = Mortal.showCaps(rec.pose, rec.limpAt, entry, now);
     rec.aware = r.aware;
+    // (the sound project, slice 4: alive again, its next death is voiced;
+    // a death heard by its voice, once, from the dying body)
+    if (!rec.pose.dead) deathVoiced.delete(id);
+    else if (died && !rec.settle) awaitDeath(id, awake, now);
     if (r.fell) {
       rec.downAt = now;
-      if (!rec.settle) noiseAt("fall", rec.pose.pos, undefined, rec === cloneRec ? CLONE : PLAYER); // (a connect's posture is not a fall)
+      if (!rec.settle) noiseAt("fall", rec.pose.pos, undefined, id, 1, fallFacts(entry.caps)); // (a connect's posture is not a fall)
     }
   }
   // The broken bones, now: each body's hinges are remade with its voxels.
@@ -2108,7 +2130,9 @@
     cut.spanMs = out.spanMs; // (a clash's meeting: Bout.clashed)
     // (which of the other's held items its path meets first: a clash gives
     // and sounds at that one's hand, Bout.metSolid)
-    cut.met = foe ? Bout.metSolid(out.samples, foe.solids, weapon) : null;
+    const metAt = foe ? Bout.metWhere(out.samples, foe.solids, weapon) : null;
+    cut.met = metAt ? metAt.solid : null;
+    cut.metAlong = metAt ? metAt.along : null; // (where along it: which part of it sounds, the sound project)
     cut.targets = new Set(out.targets.map((t) => t.body));
     // (how it meets, for its sound: a point where its first contact thrusts)
     cut.contact = out.blunt ? "blunt" : out.samples[0] && out.samples[0].thrust ? "point" : "edge";
@@ -2723,10 +2747,11 @@
       if (!net.send(Rack.line(swapTarget, undefined, take))) return;
       swapSentAt = performance.now();
       Rack.swapSent(swaps, PLAYER, Rack.targetItem(swapTarget), swapSentAt);
-      noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "take" });
+      noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts("take", swapTarget && swapTarget.weapon));
     } else if (net.send(Rack.putLine(putHand, near))) {
       swapSentAt = performance.now(); // (what it puts at the feet falls there, not from the hand: Mortal.fromHand)
-      noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "put" });
+      const put = holds.get(`${PLAYER}:${putHand === "left" || putHand === 0 ? 0 : 1}`);
+      noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts("put", put && put.weapon));
     }
   }
 
@@ -2762,14 +2787,27 @@
     heardLands.set(id, lands);
     if (!prev || !(lands[0] > prev[0] || lands[1] > prev[1])) return;
     const feet = footBones.map((b) => (b >= 0 ? [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]] : null));
-    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id));
+    // (a body down, falling or dead makes no step sound: its noise for the
+    // clone's ears and the outlines is as it was)
+    const rec = mortals.get(id), silent = !!rec && (rec.pose.down || rec.pose.dead);
+    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id, feet.indexOf(p)), !silent);
   }
 
-  // The facts of body `id`'s footfall for its sound (SoundEvents): the
-  // player's run as its keys say, either body's speed (m/s, horizontal).
-  function stepFacts(id) {
-    if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]) };
-    return { speed: cloneState.speed };
+  // The facts of body `id`'s footfall (foot `n`: 0 left, 1 right) for its
+  // sound (SoundEvents): the player's run as its keys say, either body's
+  // speed (m/s, horizontal); (slice 3) a landing (in the air within
+  // LANDING_MS), a dash, a crouch, the leg it limps on (a leg that does not
+  // stand, or broken through).
+  const LANDING_MS = 150;
+  function stepFacts(id, n) {
+    const now = performance.now(), rec = mortals.get(id);
+    const names = anatomyParts ? anatomyParts.map((p) => p.id) : [];
+    const broken = (side) => breaks.some((b) => b.body === id && (b.level | 0) >= 2 && (names[b.part] === `${side}-leg` || names[b.part] === `${side}-foot`));
+    const stand = rec ? rec.pose.stand : [true, true];
+    const limp = !stand[0] || broken("left") ? "left" : !stand[1] || broken("right") ? "right" : null;
+    const foot = n === 0 ? "left" : n === 1 ? "right" : undefined, landing = now - (airAt.get(id) ?? -Infinity) < LANDING_MS;
+    if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]), foot, limp, landing, dashing: !!player.boost, crouched: playerCrouch.drop > 0 };
+    return { speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0 };
   }
   // The facts of swing `s` begun, at `now`, for its sound (SoundEvents):
   // its weapon, heavy or light, held to charge, its windup and charge.
@@ -2872,6 +2910,7 @@
   // Each frame: the blows whose facts are all in (or waited long enough)
   // are heard; strikes never answered and stray pieces' changes forgotten.
   function blowsDue(now) {
+    soundsDue(now); // (slices 3 and 4: clashes and deaths whose facts are late)
     for (const [id, e] of earlyPieceChanges) if (now - e.t > 1000) earlyPieceChanges.delete(id);
     for (let i = blowsHeard.length - 1; i >= 0; i--) {
       const b = blowsHeard[i];
@@ -2898,7 +2937,11 @@
       severed: m.pieces.length ? name(piecePart) || "piece" : null, pieceVoxels: b.tally.pieceVoxels, pieceShare: total ? b.tally.pieceVoxels / total : 0,
     });
     Sound.play(desc, listenerView);
-    const body = b.body, cry = (body === PLAYER || body === CLONE) && !deaths.has(body) ? SoundEvents.cryOf(desc) : null;
+    // (no voice after death, slice 4: a body dead, its death voiced, or its
+    // caps waiting for the cut's reveal saying it is dead: the blow killed it)
+    const body = b.body, rec = mortals.get(body), kept = waiting.caps.get(body);
+    const dead = deaths.has(body) || deathVoiced.has(body) || !!(rec && rec.pose.dead) || SoundEvents.fallCause(kept ? kept.caps : null) === "dead";
+    const cry = (body === PLAYER || body === CLONE) && !dead ? SoundEvents.cryOf(desc) : null;
     if (cry && SoundEvents.voiceDue(voiceLast, body, cry.gesture, now)) speak(body, cry, now);
   }
   // Body `id`'s voice (`g`: SoundEvents.cryOf's or effortOf's), from its
@@ -2908,7 +2951,101 @@
     if (!bones || neckBone < 0) return;
     const w = windOf(id), breathy = Number.isFinite(g.breathy) ? g.breathy : w ? SoundEvents.effortOf(null, w.wind, w.capacity, windStrength(id, now)).breathy : 0;
     const pos = [bones[16 * neckBone + 12], bones[16 * neckBone + 13] + 0.08, bones[16 * neckBone + 14]];
-    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, breathy }), listenerView);
+    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, breathy, light: g.light, style: g.style, cause: g.cause }), listenerView);
+  }
+
+  // ---- the sound project, slice 3: what met what ----
+  // Weapon `weapon`'s row (its row name; null: none) and weight (g:
+  // Weapons.weight, the parts' own; null not known).
+  const rowOf = (weapon) => (weapon && arms && arms.weapons ? arms.weapons[weapon] || null : null);
+  const gramsOf = (weapon) => (weapon && arms ? Weapons.weight(arms, weapon) : null);
+  // An item's facts for its sound, by its striking part (contact
+  // `contact`, or its main one).
+  const itemSound = (weapon, contact = null) => SoundEvents.itemFacts(weapon, SoundEvents.strikingPart(rowOf(weapon), contact), gramsOf(weapon));
+  // The facts of clash `msg` for its sound: the attacker's item (swing
+  // `attSwing`'s weapon, by its striking part: where along its own blade it
+  // met is not known), the met item (the defender's held one its sent path
+  // met first, Bout.metWhere, at the part where it met; else its stowed
+  // one; else its first held, by its main part), the outcome, the share
+  // kept, what a guard took. The momentum comes with the strike's reply
+  // (clashHeard).
+  function clashFacts(msg, att, attSwing) {
+    const cf = SoundEvents.clashOf(msg), weapon = attSwing && attSwing.weapon;
+    const cut = att && att.cut, idx = cut && Number.isInteger(cut.met) ? cut.met : null;
+    const held = Bout.wielded(arms, holds, msg.defender);
+    let met = null;
+    if (idx !== null && held[idx]) met = SoundEvents.itemFacts(held[idx].weapon, SoundEvents.metPart(held[idx].row, cut.metAlong), gramsOf(held[idx].weapon));
+    else if (idx !== null && idx === held.length && stowed.get(msg.defender)) met = itemSound(stowed.get(msg.defender).weapon);
+    else if (held.length) met = SoundEvents.itemFacts(held[0].weapon, SoundEvents.metPart(held[0].row, null), gramsOf(held[0].weapon));
+    return {
+      by: msg.attacker, weapon, outcome: cf.outcome, taken: cf.taken ?? undefined, beaten: cf.beaten, through: cf.through, kept: cf.kept, bite: cf.bite,
+      items: [itemSound(weapon), met], momentum: SoundEvents.clashMomentum(cf.taken, null),
+    };
+  }
+  // Strike `msg` (its owner `attacker`) answered: a clash of its waiting is
+  // heard now, with the momentum at the meeting (SoundEvents.clashMomentum).
+  const CLASH_WAIT_MS = 60;
+  function clashHeard(attacker, msg, now) {
+    const i = clashesHeard.findIndex((c) => c.attacker === attacker);
+    if (i < 0) return;
+    const c = clashesHeard.splice(i, 1)[0];
+    hearClash(c, SoundEvents.clashMomentum(c.facts.taken, msg && msg.momentum), now);
+  }
+  function hearClash(c, momentum, now) {
+    Sound.play(SoundEvents.describe("clash", c.at, 0, now, { ...c.facts, momentum: momentum ?? c.facts.momentum }), listenerView);
+  }
+  // Each frame: a clash whose reply has not come in CLASH_WAIT_MS is heard
+  // without it; a death whose row has not come in DEATH_WAIT_MS is voiced
+  // without its cause.
+  function soundsDue(now) {
+    for (let i = clashesHeard.length - 1; i >= 0; i--) {
+      if (now - clashesHeard[i].t < CLASH_WAIT_MS) continue;
+      hearClash(clashesHeard.splice(i, 1)[0], null, now);
+    }
+    for (const [id, w] of deathsHeard) {
+      const row = deaths.get(id) || null;
+      if (!row && now - w.t < DEATH_WAIT_MS) continue;
+      deathsHeard.delete(id);
+      const g = SoundEvents.deathOf(row, w.aware);
+      if (g) speak(id, g, now);
+    }
+  }
+  // The facts of loose piece `id` (landing record `l`: { kind }) for its
+  // drop's sound: an item's weapon, material and weight; a cut-off part's
+  // or a body's weight from its voxels and the part it mostly is.
+  function dropFacts(l) {
+    const piece = pieces.pieces.get(l.id);
+    if (l.kind === Pieces.ITEM) {
+      const weapon = piece && piece.item, it = itemSound(weapon);
+      return { pieceKind: l.kind, item: weapon, material: it.material, shield: it.shield, weight: it.weight };
+    }
+    const set = sets.get(l.id), n = set ? set.voxels.size : 0, per = new Map();
+    if (set) for (const v of set.voxels.values()) per.set(v.part, (per.get(v.part) || 0) + 1);
+    let main = null, most = 0;
+    for (const [p, k] of per) if (k > most) [main, most] = [p, k];
+    const part = rig && Number.isInteger(main) && rig.parts[main] ? rig.parts[main].id : null;
+    return { pieceKind: l.kind, weight: SoundEvents.fleshGrams(n, voxelMm), part };
+  }
+  // The facts of an item handled (`weapon`, its row name) for a swap's sound.
+  function swapFacts(action, weapon) {
+    const it = itemSound(weapon);
+    return { action, item: weapon || undefined, material: it.material, shield: it.shield, weight: it.weight };
+  }
+
+  // ---- the sound project, slice 4: falls and deaths ----
+  // Body `id` (record `rec`) went down with caps `caps`: its fall, by
+  // cause (SoundEvents.fallCause), at its place.
+  function fallFacts(caps) {
+    return { cause: SoundEvents.fallCause(caps) };
+  }
+  // Body `id` died at `now` (`aware` it was awake as it died): its death
+  // voice waits for its `death` row (the cause), at most DEATH_WAIT_MS;
+  // once per death.
+  const DEATH_WAIT_MS = 250;
+  function awaitDeath(id, aware, now) {
+    if (deathVoiced.has(id) || (id !== PLAYER && id !== CLONE)) return;
+    deathVoiced.add(id);
+    deathsHeard.set(id, { aware, t: now });
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -3017,6 +3154,9 @@
     // and no death, lock or notice (the server's `death` frame follows)
     resetAt = performance.now();
     deaths = new Map();
+    deathsHeard.clear(); // (the sound project: no death waits to be voiced, every body may die again)
+    deathVoiced.clear();
+    clashesHeard.length = 0;
     fp.locked = false;
     cloneDeadAt = null;
     // and the clone's mind starts afresh, fighting or passive as it was,
@@ -3174,9 +3314,9 @@
     // A stow or draw line by `hand` ("left" | "right") sent: its move
     // begins (Attack.stowMove)
     const sheatheSent = (line, hand) => {
-      noiseAt("swap", player.p, undefined, PLAYER, 1, { action: line.startsWith("stow") ? "stow" : "draw" });
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
       const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
+      noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts(kind, it && it.weapon));
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
       playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
     };
@@ -3256,6 +3396,13 @@
     playerSwingPaid = pw.paid;
     const playerRuns = !!playerMoved && !playerMoved.walk && (playerMoved.fwd !== 0 || playerMoved.side !== 0) && player.ground && !player.boost;
     playerRunning = playerRuns; // (its steps carry further to the clone's ears: Senses.RUN_LOUD)
+    // (the sound project: a step within LANDING_MS of a real time in the
+    // air, AIR_MS or more, is a landing; a moment off the ground is not)
+    if (player.ground) playerAirFrom = null;
+    else {
+      if (playerAirFrom === null) playerAirFrom = now;
+      if (now - playerAirFrom >= AIR_MS) airAt.set(PLAYER, now);
+    }
     if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
     else Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging, guarding: !!playerGuard.up }, now, windKnobs);
     // and how it breathes, shown on the body (Motion.angles, the carried
@@ -3811,7 +3958,7 @@
         if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
       }
       Pieces.nudge(pieces, player.p, player.v);
-      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now })) noiseAt("drop", l.at, undefined, 0, 1, { pieceKind: l.kind });
+      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l));
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {

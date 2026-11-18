@@ -38,9 +38,9 @@ test("a step: the call site's run, else read from its speed", () => {
   const d = SoundEvents.describe("step", [0, 0, 0], 2, 0);
   assert.equal(d.running, false);
   assert.equal(d.speed, null);
-  assert.equal(d.foot, null, "later: which foot");
+  assert.equal(d.foot, null, "not said: no foot");
   assert.equal(d.landing, false);
-  assert.equal(d.weight, null);
+  assert.equal(d.weight, 1, "a plain step's weight");
 });
 
 test("a swing carries its weapon, weight, hold, windup and charge", () => {

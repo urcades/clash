@@ -140,7 +140,7 @@ window.Bout = (() => {
     const { Weapons } = window, out = [];
     for (const e of Weapons.items(holds, id, arms)) {
       const h = Weapons.swingFor(arms, holds, id, "light", e.hand);
-      if (h && !h.bare && h.row) out.push({ row: h.row, hand: e.hand, grip: e.grip });
+      if (h && !h.bare && h.row) out.push({ row: h.row, hand: e.hand, grip: e.grip, weapon: e.weapon }); // (weapon: the item's row name, for its sound)
     }
     return out;
   }
@@ -430,12 +430,19 @@ window.Bout = (() => {
   // path) meets first (its index, weaponTouch's `solid`), or null: the
   // item a clash on that strike gives and sounds at (3D-1, Bout.weaponHand).
   function metSolid(samples, solidList, weapon) {
+    const w = metWhere(samples, solidList, weapon);
+    return w ? w.solid : null;
+  }
+  // metSolid's meeting with where along the met solid it is: { solid,
+  // along (0 base .. 1 tip; 0 for a plate) }, or null (the sound project:
+  // which part of the met item sounds).
+  function metWhere(samples, solidList, weapon) {
     if (!samples || !samples.length || !solidList || !solidList.length) return null;
     const w0 = weaponTouch(null, samples[0], solidList, weapon);
-    if (w0) return w0.solid;
+    if (w0) return { solid: w0.solid, along: w0.along };
     for (let k = 1; k < samples.length; k++) {
       const w = weaponTouch(samples[k - 1], samples[k], solidList, weapon);
-      if (w) return w.solid;
+      if (w) return { solid: w.solid, along: w.along };
     }
     return null;
   }
@@ -1151,7 +1158,7 @@ window.Bout = (() => {
 
   return {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
