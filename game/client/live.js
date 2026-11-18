@@ -111,6 +111,16 @@ window.Live = (() => {
   // A new trailing state: the weapon where the target is, at rest.
   const create = (yaw = 0, pitch = 0) => ({ yaw, pitch, wy: 0, wp: 0, ty: yaw, tp: pitch, edge: 0 });
 
+  // The weapon follows the view up and down too (slice 1b): its pitch is
+  // the carried pose's turned up (+) or down (−) about the shoulder by the
+  // view's pitch, held to the arm's reach: LIFT_MOST up (the blade stands
+  // above the shoulder, beside the head, not back over it) and DROP_MOST
+  // down (the longest weapon's point, the spear's 1.6 m, stays above the
+  // floor in front of the feet). Radians.
+  const LIFT_MOST = 0.9, DROP_MOST = 0.6;
+  // The pitch the arm aims a carried weapon at for a view pitch `p` (+ up).
+  const aim = (p) => Math.max(-DROP_MOST, Math.min(LIFT_MOST, finite(p) ? p : 0));
+
   // One step of the trailing weapon, `dt` seconds (in place; returns `s`):
   // `target` { yaw, pitch } (radians, world: where the carried pose would
   // put it now), `fig` (inertia), `tau` (push), `elev` (the weapon's
@@ -129,12 +139,19 @@ window.Live = (() => {
     const vty = wrap(target.yaw - s.ty) / dt, vtp = (target.pitch - s.tp) / dt;
     const I = fig.turn, alpha = tau / I, most = whirl(fig, tau);
     const grav = (fig.mass * G * fig.balance * Math.cos(elev)) / I; // (rad/s², pulling the pitch down)
-    // (what of the push is left to turn it once it is held up: what the
-    // stop is planned with)
-    const free = Math.sqrt(Math.max(alpha * alpha - grav * grav, alpha * alpha * 0.04));
     for (let i = 1; i <= n; i++) {
       const ty = s.ty + vty * h * i, tp = s.tp + vtp * h * i;
       const ey = wrap(ty - s.yaw), ep = tp - s.pitch, e = Math.hypot(ey, ep);
+      // (what of the push can stop it on the way there once it is held up:
+      // the stop is planned with it. Along a unit way u (u_p of it up), the
+      // arm's turn −k u + gravity's hold, at most alpha: k = u_p grav +
+      // √(alpha² − grav² (1 − u_p²)). Level, √(alpha² − grav²); on the way
+      // down gravity fights the stop, down to alpha − grav. On the way up
+      // it would help, but the stop is planned as level's (the weapon's
+      // travel need not be along u: the plan must not count on gravity it
+      // may not get). Never under a fifth of the push)
+      const up = e > 0 ? Math.min(0, ep / e) : 0;
+      const free = Math.max(up * grav + Math.sqrt(Math.max(alpha * alpha - grav * grav * (1 - up * up), 0)), alpha * 0.2);
       // the speed wanted toward the target: what can still be stopped there
       const toward = e > 0 ? Math.min(Math.sqrt(2 * free * e), e / h) : 0;
       const dy = e > 0 ? (ey / e) * toward + vty : vty, dp = e > 0 ? (ep / e) * toward + vtp : vtp;
@@ -148,7 +165,11 @@ window.Live = (() => {
       const w = Math.hypot(s.wy, s.wp);
       if (w > most) { s.wy *= most / w; s.wp *= most / w; }
       s.yaw = wrap(s.yaw + s.wy * h);
-      s.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, s.pitch + s.wp * h));
+      // (the arm's reach stops it: no further up than LIFT_MOST, down than
+      // DROP_MOST)
+      s.pitch += s.wp * h;
+      if (s.pitch > LIFT_MOST) { s.pitch = LIFT_MOST; s.wp = Math.min(0, s.wp); }
+      if (s.pitch < -DROP_MOST) { s.pitch = -DROP_MOST; s.wp = Math.max(0, s.wp); }
     }
     s.ty = wrap(target.yaw); s.tp = target.pitch;
     return s;
@@ -156,14 +177,23 @@ window.Live = (() => {
   // How far behind its target the weapon is (radians, the body's sense of
   // yaw: + toward the body's left), { yaw, pitch }.
   const lag = (s) => ({ yaw: wrap(s.yaw - s.ty), pitch: s.pitch - s.tp });
+  // How far the arm turns the weapon from its carried pose (radians,
+  // Attack.lagArm's): across, its lag behind the body's heading (the
+  // carried pose already follows the heading); up and down, its whole
+  // pitch (the carried pose does not follow the view's pitch).
+  const offset = (s) => ({ yaw: wrap(s.yaw - s.ty), pitch: s.pitch });
 
   // How long (s) the weapon takes to come round `turn` radians when its
   // target jumps that far, to within `within` radians, stepping `dt`.
-  function comeRound(fig, tau, turn = Math.PI / 2, within = 0.05, dt = 1 / 240) {
-    const s = create(0, 0);
+  // With `pitch` ({ from, to }, radians) the jump is up or down instead,
+  // gravity pulling on it as on a weapon carried `elev0` above level
+  // (0.4, main.js's first guess) turned by its pitch (a turn across is
+  // timed level, as slice 1 timed it).
+  function comeRound(fig, tau, turn = Math.PI / 2, within = 0.05, dt = 1 / 240, pitch = null, elev0 = 0.4) {
+    const s = create(0, pitch ? pitch.from : 0), to = pitch ? { yaw: 0, pitch: pitch.to } : { yaw: turn, pitch: 0 };
     for (let t = dt, i = 0; i < 100000; i++, t += dt) {
-      step(s, { yaw: turn, pitch: 0 }, fig, tau, dt);
-      if (Math.abs(wrap(turn - s.yaw)) <= within && Math.hypot(s.wy, s.wp) < 0.5) return t;
+      step(s, to, fig, tau, dt, pitch ? elev0 + s.pitch : 0);
+      if (Math.hypot(wrap(to.yaw - s.yaw), to.pitch - s.pitch) <= within && Math.hypot(s.wy, s.wp) < 0.5) return t;
     }
     return Infinity;
   }
@@ -307,8 +337,8 @@ window.Live = (() => {
 
   return {
     WARY_M, CREEP, BODY_REACH, wary,
-    ARM_PUSH_NM, TWO_HANDS, UNITS_PER_NS, BODY_SHARE_KG, MIN_SPEED, REPEAT_MS, WHIRL, G,
-    handMm, headMm, lives, inertia, push, whirl, create, step, lag, comeRound, momentum, headAt,
+    ARM_PUSH_NM, TWO_HANDS, UNITS_PER_NS, BODY_SHARE_KG, MIN_SPEED, REPEAT_MS, WHIRL, G, LIFT_MOST, DROP_MOST,
+    handMm, headMm, lives, inertia, push, whirl, create, step, lag, offset, aim, comeRound, momentum, headAt,
     tracker, relative, may, sent, keep, line, contact, edgeTurn, rollMatrix, wrap,
   };
 })();

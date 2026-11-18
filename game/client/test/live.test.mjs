@@ -126,3 +126,95 @@ test("the clone is wary of a weapon held at it, and creeps under a brush", () =>
   assert.equal(Live.wary([1.2, 0, -1], spear), false); // (beside it)
   assert.equal(Live.wary([0, 0, -1.8], { base: [0, 2.5, 0], tip: [0, 2.6, -1.6] }), false); // (over its head)
 });
+
+// ---- slice 1b: the weapon follows the view up and down ----
+
+test("the weapon follows the view's pitch, and the view is never moved", () => {
+  for (const id of ["katana", "broadsword", "spear", "sledgehammer"]) {
+    const f = fig(id), tau = Live.push(ROWS[id].hands, 1), s = Live.create(0, 0);
+    // looking up: the weapon rises after it, and is held there
+    const up = Object.freeze({ yaw: 0, pitch: Live.aim(0.6) });
+    for (let t = 0; t < 2; t += 1 / 60) Live.step(s, up, f, tau, 1 / 60, 0.4 + s.pitch);
+    near(s.pitch, 0.6, 0.02);
+    near(s.wp, 0, 0.1);
+    assert.deepEqual(up, { yaw: 0, pitch: 0.6 });
+    // the drawn turn from the carried pose is its whole pitch (the
+    // carried pose itself is level), across only its lag
+    near(Live.offset(s).pitch, 0.6, 0.02);
+    near(Live.lag(s).pitch, 0, 0.02);
+    // looking down: it comes down after it
+    for (let t = 0; t < 2; t += 1 / 60) Live.step(s, { yaw: 0, pitch: Live.aim(-0.5) }, f, tau, 1 / 60, 0.4 + s.pitch);
+    near(s.pitch, -0.5, 0.02);
+  }
+  // a nod is followed at its own speed (a light weapon), and a heavy one lags it
+  const k = Live.create(0, -0.4), h = Live.create(0, -0.4);
+  let p = -0.4, mostK = 0, mostH = 0;
+  for (let i = 0; i < 30; i++) {
+    p += 1.5 / 60; // 1.5 rad/s up
+    Live.step(k, { yaw: 0, pitch: p }, fig("katana"), Live.push(1, 1), 1 / 60, 0.4 + k.pitch);
+    Live.step(h, { yaw: 0, pitch: p }, fig("sledgehammer"), Live.push(2, 1), 1 / 60, 0.4 + h.pitch);
+    mostK = Math.max(mostK, Math.abs(Live.lag(k).pitch)); mostH = Math.max(mostH, Math.abs(Live.lag(h).pitch));
+  }
+  assert.ok(mostK < 0.06 && mostH > 2 * mostK, `${mostK} ${mostH}`);
+});
+
+test("the arm's reach holds the weapon's pitch", () => {
+  assert.equal(Live.aim(1.55), Live.LIFT_MOST);
+  assert.equal(Live.aim(-1.55), -Live.DROP_MOST);
+  assert.equal(Live.aim(0.3), 0.3);
+  assert.equal(Live.aim(NaN), 0);
+  assert.ok(Live.LIFT_MOST <= 1 && Live.DROP_MOST <= 0.7);
+  // a tired sledgehammer's sag stops where the arm stops, and a fast
+  // downward sweep is stopped at the arm's reach, not past it
+  const f = fig("sledgehammer"), s = Live.create(0, 0);
+  for (let t = 0; t < 3; t += 1 / 60) {
+    Live.step(s, { yaw: 0, pitch: 0 }, f, Live.push(2, 0.3), 1 / 60, 0.4 + s.pitch);
+    assert.ok(s.pitch >= -Live.DROP_MOST - 1e-12 && s.pitch <= Live.LIFT_MOST + 1e-12, `${s.pitch}`);
+  }
+  near(s.pitch, -Live.DROP_MOST, 1e-9);
+});
+
+test("gravity brings a weapon down quicker than the arm lifts it", () => {
+  // over the same 0.6 rad (elevations 0.7 to 0.1 above level): when it first
+  // arrives, and the most speed it gathers on the way (stopping it is
+  // another matter: going down the arm must also hold it up, so a weak arm
+  // on a heavy head brakes late and slowly, and the settle can be later)
+  const down = { from: 0.3, to: -0.3 }, up = { from: -0.3, to: 0.3 };
+  function go(id, hands, strength, way) {
+    const f = fig(id), tau = Live.push(hands, strength), s = Live.create(0, way.from);
+    let most = 0;
+    for (let t = 1 / 1000; t < 3; t += 1 / 1000) {
+      Live.step(s, { yaw: 0, pitch: way.to }, f, tau, 1 / 1000, 0.4 + s.pitch);
+      most = Math.max(most, Math.abs(s.wp));
+      if (Math.abs(way.to - s.pitch) <= 0.05) return { at: t, most };
+    }
+    return { at: Infinity, most };
+  }
+  for (const [id, hands] of [["katana", 1], ["broadsword", 1], ["spear", 2], ["sledgehammer", 2], ["sledgehammer", 1]]) {
+    const d = go(id, hands, 1, down), u = go(id, hands, 1, up);
+    assert.ok(Number.isFinite(u.at), `${id} never lifted`);
+    assert.ok(d.at < u.at && d.most > u.most, `${id}: down ${JSON.stringify(d)} up ${JSON.stringify(u)}`);
+  }
+  // the heavier and the weaker the arm, the more it shows
+  const gap = (id, hands, strength) => go(id, hands, strength, up).at / go(id, hands, strength, down).at;
+  assert.ok(gap("sledgehammer", 2, 1) > gap("katana", 1, 1), `${gap("sledgehammer", 2, 1)} ${gap("katana", 1, 1)}`);
+  assert.ok(gap("sledgehammer", 2, 0.6) > gap("sledgehammer", 2, 1));
+  // both settle, and a turn across is as it was (level: no gravity's help either way)
+  for (const way of [down, up]) assert.ok(Live.comeRound(fig("sledgehammer"), Live.push(2, 1), 0, 0.05, 1 / 240, way) < 1);
+  near(Live.comeRound(fig("broadsword"), Live.push(1, 1)), 0.225, 0.02);
+});
+
+test("a weapon brought down across a body cuts by its vertical speed", () => {
+  const sword = fig("broadsword"), axis = [0, 0, -1];
+  // the head swept down at 6 m/s across the weapon: as much as swept across
+  near(Live.momentum(sword, sword.head, [0, -6, 0], axis), Live.momentum(sword, sword.head, [6, 0, 0], axis), 1e-9);
+  assert.ok(Live.momentum(sword, sword.head, [0, -6, 0], axis) > 20);
+  // never faster than the whirl, up or down, at any frame length
+  for (const dt of [1 / 240, 1 / 30, 0.2]) {
+    const s = Live.create(0, Live.LIFT_MOST), f = fig("sledgehammer"), tau = Live.push(2, 1);
+    for (let t = 0; t < 1; t += dt) {
+      Live.step(s, { yaw: 0, pitch: -Live.DROP_MOST }, f, tau, dt, 0.4 + s.pitch);
+      assert.ok(Math.hypot(s.wy, s.wp) <= Live.whirl(f, tau) + 1e-9);
+    }
+  }
+});

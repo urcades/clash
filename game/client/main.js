@@ -1846,20 +1846,22 @@
   // answered, oldest first (each answered in order by a `lived` frame or a
   // `live:` refusal).
   const liveStates = new Map(), liveTrackers = new Map(), liveSent = [], liveEdgeM = new Float32Array(16);
-  // The lag of fighter `id`'s carried weapon (`c`: { row, grip, hand,
-  // weapon }) behind its body's heading `yaw` this frame (Live.lag), stepped
-  // by `dt`, by the arm's push at its wind now; null (and its state dropped,
-  // so that it is taken up again at its carried pose) with no `c`: a swing,
-  // a raised guard, a move or a posture owns the arm. The view is never an
-  // output: only the weapon trails.
-  function liveLag(id, c, yaw, now, dt) {
+  // How far fighter `id`'s carried weapon (`c`: { row, grip, hand,
+  // weapon }) is turned from its carried pose this frame (Live.offset):
+  // trailing its body's heading `yaw` and its view's pitch `pitch` (+ up,
+  // held to the arm's reach: Live.aim), stepped by `dt`, by the arm's push
+  // at its wind now; null (and its state dropped, so that it is taken up
+  // again at its carried pose) with no `c`: a swing, a raised guard, a move
+  // or a posture owns the arm. The view is never an output: only the weapon
+  // trails.
+  function liveLag(id, c, yaw, pitch, now, dt) {
     const fig = c && c.row ? Live.inertia(c.row, arms && arms.materials) : null;
     if (!fig) { liveStates.delete(id); return null; }
     let L = liveStates.get(id);
     if (!L || L.row !== c.row) liveStates.set(id, (L = { s: Live.create(yaw, 0), elev: 0.4 }));
     Object.assign(L, { row: c.row, grip: c.grip, hand: c.grip >= 2 ? "right" : c.hand, weapon: c.weapon });
-    Live.step(L.s, { yaw, pitch: 0 }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
-    return Live.lag(L.s);
+    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
+    return Live.offset(L.s);
   }
   // Fighter `f`'s live weapon this frame: when it meets the other body
   // with real speed (relative to it: Live.relative), once per pass through
@@ -3966,11 +3968,13 @@
       if (playerMove && !crumpled()) Attack.stowPose(rig, angles, playerMove, now);
       Rig.clamp(rig, angles); // (in every case, as the clone's are)
       // (the live weapon, the force model's slice 1: with no swing, guard,
-      // move or posture, the carried weapon trails the body's turn by its
-      // weight, Live.step, its arm turned by the lag, Attack.lagArm; the
-      // view never waits for it. One item only: a pair is carried as before)
+      // move or posture, the carried weapon trails the body's turn and the
+      // view's pitch by its weight, Live.step, its arm turned by it,
+      // Attack.lagArm; the view never waits for it. Overhead, the view's
+      // pitch is not the fighter's: level. One item only: a pair is carried
+      // as before)
       const playerLiveC = !crumpled() && playerUpright && !playerPair && row && held && !fp.swing && !Attack.stowRunning(playerMove, now) && !(playerGuardW > 0) ? { row, grip: carried.grip, hand: held.hand, weapon: held.weapon } : null;
-      const playerLive = liveLag(PLAYER, playerLiveC, playerPose.yaw, now, dt);
+      const playerLive = liveLag(PLAYER, playerLiveC, playerPose.yaw, Input.over(input) ? 0 : input.pitch, now, dt);
       if (playerLive) Attack.lagArm(rig, angles, liveStates.get(PLAYER).hand, playerLive.yaw, playerLive.pitch);
       // (a clash's give: the weapon arm pushed along the knock, before the
       // left hand follows it; none, not a bit changed: Attack.give; knocked
@@ -4178,9 +4182,10 @@
             swinging: !!fc.swing, pair: clonePair, lowered: !!fc.swing && swingLowers(CLONE, fc.swing.hand),
           });
           // (the live weapon, slice 1: its carried weapon trails its own
-          // turning as the player's does; Clone.finish turns its arm)
+          // turning, and its look's pitch (at the player's head), as the
+          // player's does; Clone.finish turns its arm)
           const cloneLiveC = !clonePair && !lies && sc && sc.held && !fc.swing && !(cloneGuardW > 0) && (!clonePose.posture || clonePose.posture.to === Clone.STANDING) ? { row: sc.row, grip: sc.grip, hand: sc.hand, weapon: sc.held.weapon } : null;
-          const cloneLive = liveLag(CLONE, cloneLiveC, clonePose.yaw, now, dt);
+          const cloneLive = liveLag(CLONE, cloneLiveC, clonePose.yaw, clonePose.look.pitch, now, dt);
           clonePose.live = cloneLive ? { hand: liveStates.get(CLONE).hand, yaw: cloneLive.yaw, pitch: cloneLive.pitch } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);

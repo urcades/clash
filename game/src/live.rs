@@ -179,8 +179,10 @@ pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u
         return Err("a live path has at least 2 samples".into());
     }
     let dt = f64::from(span_ms.max(1)) / 1000.0 / (path.len() - 1) as f64;
+    // (the head's place along the samples, base 0 to tip 1: its distance
+    // from the base, which is `f.base` ahead of the hand)
     let k = if length_mm > 0 {
-        (f.head + f.base) / (f64::from(length_mm) / 1000.0)
+        (f.head - f.base) / (f64::from(length_mm) / 1000.0)
     } else {
         1.0
     };
@@ -333,5 +335,62 @@ mod tests {
         assert!(judge(&fast, 16, 880, &hammer, 2).is_err());
         let fair = moved([0.0, 1200.0, 0.0], 880.0, [128.0, 0.0, 0.0], 2);
         assert!(judge(&fair, 16, 880, &hammer, 2).is_ok());
+    }
+
+    /// Slice 1b: the browser's weapon follows the view up and down, so a
+    /// live path may sweep down or up. The bound is on each point's speed
+    /// whichever way it goes, by the same strength and inertia, gravity
+    /// counted in (`whirl`'s `M g |d|`: the most it can add over the half
+    /// turn, a fall's), so it covers a downward sweep and is no looser for
+    /// an upward one; a sweep down cuts as one across does.
+    #[test]
+    fn a_sweep_up_or_down_is_bounded_and_judged_as_one_across() {
+        let hammer = figs("sledgehammer");
+        let sword = figs("broadsword");
+        // gravity is in the bound: more than the push alone would give
+        let push_only = (2.0 * push(2) / hammer.turn * std::f64::consts::PI).sqrt();
+        assert!(whirl(&hammer, push(2)) > push_only * 1.05, "{} {push_only}", whirl(&hammer, push(2)));
+        // the weapon turned about its hand (at the origin) by `turn` rad
+        // a 16 ms frame, from level, in the upright plane (`up`) or the
+        // level one
+        let swept = |f: &Figures, turn: f64, up: bool| -> Vec<Sample> {
+            (0..2)
+                .map(|i| {
+                    let a = turn * f64::from(i);
+                    let d = if up { [0.0, a.sin(), a.cos()] } else { [a.sin(), 0.0, a.cos()] };
+                    let at = |r: f64| -> [f32; 3] { std::array::from_fn(|k| (d[k] * r * 1000.0) as f32) };
+                    Sample { base: at(f.base), tip: at(f.reach) }
+                })
+                .collect()
+        };
+        for (id, f, len, grip) in [("sledgehammer", hammer, 880, 2u8), ("broadsword", sword, 900, 1)] {
+            // the turn a frame that puts the tip at its bound
+            let most = (whirl(&f, push(grip)) * f.reach + BODIES_MM_S as f64 / 1000.0) * SLACK_PM as f64 / 1000.0;
+            let turn = most * 0.016 / f.reach;
+            for dir in [-1.0, 1.0] {
+                let v = judge(&swept(&f, dir * turn * 0.9, true), 16, len, &f, grip);
+                let v = v.unwrap_or_else(|e| panic!("{id} {dir}: {e}"));
+                let h = judge(&swept(&f, dir * turn * 0.9, false), 16, len, &f, grip).unwrap();
+                assert_eq!(v, h, "{id} {dir}");
+                assert!(
+                    judge(&swept(&f, dir * turn * 1.1, true), 16, len, &f, grip)
+                        .unwrap_err()
+                        .contains("cannot move that fast"),
+                    "{id} {dir}"
+                );
+            }
+        }
+        // the head is judged where it is (its middle, `f.head` from the
+        // hand; slice 1 read it `2 f.base` too far out, past the tip of a
+        // hammer): turned at 10 rad/s, the head goes 10 × f.head m/s
+        for (f, len, grip) in [(hammer, 880, 2u8), (sword, 900, 1)] {
+            let j = judge(&swept(&f, 0.16, true), 16, len, &f, grip).unwrap();
+            let want = 2.0 * (0.08f64).sin() / 0.016 * f.head * 1000.0;
+            assert!((j.head_mm_s as f64 - want).abs() < 10.0, "{j:?} {want}");
+        }
+        // a sword brought down across a body at 6 m/s at its head cuts
+        let down = moved([0.0, 1200.0, 0.0], 900.0, [0.0, -96.0, 0.0], 2);
+        let j = judge(&down, 16, 900, &sword, 1).unwrap();
+        assert!(j.momentum_pm > 20_000, "{j:?}");
     }
 }

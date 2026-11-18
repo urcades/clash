@@ -28,7 +28,7 @@
 // clone hears nothing (it sees the player in every scenario but behind it).
 // The live weapon (the force model, slice 1), as main.js has it: with no
 // swing running (and the clone's guard down), each fighter's carried
-// weapon trails its body's turning (Live.step, its arm turned by the lag:
+// weapon trails its body's turning and its look's pitch (Live.step, its arm turned by it:
 // Attack.lagArm, posed on the rig from the true root); when it meets the
 // other's capsules with its head faster than Live.MIN_SPEED relative to
 // that body, once per pass (Live.may), a live contact is counted, and it
@@ -58,15 +58,16 @@ function carriedAngles(row, grip, hand) {
 }
 // A fighter's live weapon record: { s (Live state), tr (Live.tracker), row, grip, hand, fig }.
 const liveRec = () => ({ s: null, tr: Live.tracker(), row: null, fig: null });
-// Its blade this frame (world), the weapon trailing `yaw` by its lag; null
-// when `held` ({ row, grip, hand }) is not live or `idle` is false.
-function liveBlade(L, held, pos, yaw, strength, idle, dt) {
+// Its blade this frame (world), the weapon trailing `yaw` and the view's
+// `pitch` (+ up; Live.aim) as main.js has it; null when `held` ({ row,
+// grip, hand }) is not live or `idle` is false.
+function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0) {
   const fig = idle && held && held.row ? Live.inertia(held.row, ARMS.materials) : null;
   if (!fig) { L.s = null; L.row = null; return null; }
   if (!L.s || L.row !== held.row) { L.s = Live.create(yaw, 0); L.row = held.row; }
   L.fig = fig;
-  Live.step(L.s, { yaw, pitch: 0 }, fig, Live.push(held.grip, strength), dt, 0.4);
-  const lag = Live.lag(L.s), a = {}, base = carriedAngles(held.row, held.grip, held.hand);
+  Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength), dt, 0.4 + L.s.pitch);
+  const lag = Live.offset(L.s), a = {}, base = carriedAngles(held.row, held.grip, held.hand);
   for (const k in base) a[k] = base[k] instanceof Float64Array || Array.isArray(base[k]) ? Float64Array.from(base[k]) : base[k];
   Attack.lagArm(rig, a, held.grip >= 2 ? "right" : held.hand, lag.yaw, lag.pitch);
   const bones = Rig.matrices(rig, { pos: pos.slice(), yaw, pitch: 0, roll: 0, lift: 0 }, a);
@@ -434,7 +435,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving);
       const ch = Weapons.swingFor(ARMS, holds, CLONE, "light");
       const cheld = ch && !ch.bare && ch.row ? { row: ch.row, grip: ch.grip || 1, hand: ch.hand === "left" ? "left" : "right" } : null;
-      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt);
+      // (its weapon follows its look's pitch, main.js's lookAt from its head
+      // to the player's: both heads 1.65 m up here, the scripted player
+      // neither crouching nor leaping, so level)
+      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0);
       liveContact(cLive, cBlade, P.pos, P.yaw, now, dt, live.onPlayer, false);
     }
     const ran = runs && moved.speed > K.walk + 0.05;
