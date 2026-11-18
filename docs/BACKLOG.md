@@ -42,7 +42,7 @@ clever clone, the second rack and finishing blows.
 | # | Project | Needs first | State |
 |---|---|---|---|
 | 1 | Sound | nothing | not designed |
-| 2 | Weapon variety | nothing | not designed |
+| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing; re-records the sword pins | named in the 3D design, not designed |
 | 4 | Stats | the force model | owner's rulings recorded, not designed |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
@@ -74,6 +74,25 @@ Absorbs: FEEDBACK 2026-11-15 idea 3.
 ### 2. Weapon variety
 
 New weapons on the rack. Most need no change to the physics.
+
+**Built 2026-11-18 (first batch):** scimitar, falchion, machete, katana,
+rapier, Zweihänder, executioner's sword, sledgehammer and axe, on a second row
+beside each rack (save format 46), each drawn as itself. The owner played them
+and judged the look and feel right. The clone ignores the second row.
+
+Left for later, by the owner's agreement:
+
+- **Sharpness.** There is no value for how keen an edge is; a slicer is only
+  lighter with a thinner edge. Waits for the force model (3) and items as
+  matter (6).
+- **The great weapons' own swings.** They use the sword's two-handed swings,
+  never made for a 1.6 m reach. All attack numbers are starting points.
+- **Drawn against hit.** The looks are drawing only: a blow lands along the
+  straight centre line, so a curved tip or an axe's beard is drawn a little
+  off where it hits. Waits for items as matter (6).
+- **Not yet built:** épée, ice pick, pickaxe (the shape rule would read the
+  last two as one-handed spears), glaive, and the rows below that need other
+  projects.
 
 | Group | Weapons | Needs |
 |---|---|---|
@@ -272,8 +291,8 @@ From 3E:
 
 Found in play, 2026-11-17 (owner: fix after the sound pass):
 
-- **Blunt damage does not build: fixed 2026-11-18** (branch `blunt-builds`,
-  awaiting the owner's play). Any blow that bruises now deepens a bruise one
+- **Blunt damage does not build: fixed 2026-11-18** (played by the owner:
+  "feels right"). Any blow that bruises now deepens a bruise one
   level, to 3; fully bruised skin splits under a further blow from a hard head
   (fists never split skin); split skin and fat burst open under the next blow.
   Left as it was: crushed muscle, organs and bone still burst only under one
