@@ -246,6 +246,17 @@ window.Sound = (() => {
   // falling; heavier, longer and lower for a heavy or charged swing.
   function swing(v, d) {
     const weight = Math.min(1, (d.heavy ? 0.6 : 0) + (d.charge || 0) * 0.5);
+    if (d.stage === "windup") {
+      // drawn back: a soft, low stir of cloth and air, well under the swing itself
+      noise(v, { dur: (0.11 + 0.05 * weight) * vary(0.15), type: "lowpass", freq: (420 - 120 * weight) * vary(0.15), q: 0.7, gain: 0.022 * vary(0.2), attack: 0.04 });
+      return;
+    }
+    if (d.stage === "active") {
+      // let go: the blade's whoosh, now, the loudest part of a swing
+      const dur = (0.2 + 0.14 * weight) * vary(0.12), lo = (720 - 320 * weight) * vary(0.12), hi = lo * (2.2 - 0.3 * weight);
+      noise(v, { dur, freq: [[0, lo], [dur * 0.4, hi], [dur, lo * 0.7]], q: 1.4, gain: (0.15 + 0.1 * weight) * vary(0.15), attack: dur * 0.4 });
+      return;
+    }
     const delay = Math.min(0.6, Math.max(0, (d.windupMs || 0) / 1000)) * vary(0.05);
     const dur = (0.2 + 0.14 * weight) * vary(0.12), lo = (720 - 320 * weight) * vary(0.12), hi = lo * (2.2 - 0.3 * weight);
     noise(v, { delay, dur, freq: [[0, lo], [dur * 0.45, hi], [dur, lo * 0.7]], q: 1.4, gain: (0.1 + 0.07 * weight) * vary(0.15), attack: dur * 0.45 });

@@ -43,6 +43,7 @@ window.SoundEvents = (() => {
   function swing(d) {
     return {
       weapon: str(d.weapon),
+      stage: str(d.stage), // "windup" (the swing begun) | "active" (let go: the blade moves)
       heavy: !!d.heavy,
       held: !!d.held,
       windupMs: num(d.windupMs),

@@ -2754,7 +2754,18 @@
   // its weapon, heavy or light, held to charge, its windup and charge.
   function swingFacts(s, now) {
     if (!s) return undefined;
-    return { weapon: s.weapon, heavy: s.kind === "heavy", held: !!s.held, windupMs: s.windup, charge: Attack.charge(s, now) };
+    return { weapon: s.weapon, heavy: s.kind === "heavy", held: !!s.held, windupMs: s.windup, charge: Attack.charge(s, now), stage: "windup" };
+  }
+  // The swing of fighter `f` let go: as its active stage starts, the blade's
+  // own whoosh, once a swing, from the swinging hand in `bones` (`hb` its
+  // bone). Sound only: the swing's noise (the outlines, the clone's ears)
+  // was made when it began.
+  function swingLoosed(f, bones, hb, by, now) {
+    const s = f.swing;
+    if (!s || f.loosed === s || !bones || hb < 0 || Attack.phase(s, now).stage !== "active") return;
+    f.loosed = s;
+    const facts = { ...swingFacts(s, now), stage: "active", windupMs: 0 };
+    Sound.play(SoundEvents.describe("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], by, now, facts), listenerView);
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -3420,6 +3431,7 @@
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
       if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], undefined, PLAYER, 1, swingFacts(fp.swing, now));
       fp.heard = false;
+      swingLoosed(fp, bones, hb, PLAYER, now);
       breathNoise(playerWind, bones, now); // (gasping: heard at its chest)
       // Third person looks at the head; first person keeps the steady
       // standing eye, with only a small footfall bob, leaning forward and
@@ -3609,6 +3621,7 @@
         const chb = fc.swing && fc.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
         if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]], undefined, CLONE, 1, swingFacts(fc.swing, now));
         fc.heard = false;
+        swingLoosed(fc, cloneBones, chb, CLONE, now);
         breathNoise(cloneWind, cloneBones, now);
         const cv = cuttable.get(CLONE);
         if (cv) {
