@@ -793,9 +793,19 @@ pub(crate) fn resolve_halted(
                 // intact tissue (and costs half), so repeated blows reach
                 // deeper; it bursts under a hard enough blow
                 let keep = i64::from(1000 - mat.absorb_pm / 2);
+                // (blows build: split skin and fat burst under any further
+                // blow hard enough to crush them, opening the wound; muscle,
+                // organs and bone still need `burst` times that, or a mace
+                // would take an arm off in three blows)
+                let again = skin_like && m >= impact;
                 if !z.soft && m >= impact * knobs.burst / 1000 {
                     push(Effect::Removed, Contact::Blunt, &p.key);
                     (i64::from(mat.impact_f) * knobs.crush_cost, keep)
+                } else if !z.soft && again {
+                    // (it charges the blow what it did before it burst, so
+                    // all beneath fares as it did)
+                    push(Effect::Removed, Contact::Blunt, &p.key);
+                    (i64::from(mat.impact_f) * knobs.crush_cost / 2, keep)
                 } else if m >= impact {
                     (i64::from(mat.impact_f) * knobs.crush_cost / 2, keep)
                 } else {
@@ -811,9 +821,19 @@ pub(crate) fn resolve_halted(
                     push(Effect::Dented(dent.max(1)), Contact::Blunt, &p.key);
                     (i64::from(mat.impact_f) * knobs.crush_cost, keep)
                 } else {
+                    // (blows build: a blow that bruises at all deepens a
+                    // bruise it does not exceed by one level, to 3; skin
+                    // and fat already at 3 split under a further such blow
+                    // from a hard zone, never a soft one)
                     let level = knobs.bruise.iter().filter(|&&b| m >= b).count() as u8;
-                    if level > p.row.mark {
+                    // (either way it charges the blow what bruising always
+                    // did, so all beneath fares as it did)
+                    if level > 0 && p.row.mark >= 3 && !z.soft {
+                        push(Effect::Dented(dent.max(1)), Contact::Blunt, &p.key);
+                    } else if level > p.row.mark {
                         push(Effect::Bruised(level), Contact::Blunt, &p.key);
+                    } else if level > 0 && p.row.mark < 3 {
+                        push(Effect::Bruised(p.row.mark + 1), Contact::Blunt, &p.key);
                     }
                     (
                         i64::from(mat.impact_f) * knobs.crush_cost * knobs.skin_cost / 1000,
@@ -4848,18 +4868,47 @@ mod carve_tests {
             e
         };
         assert_eq!(hit(&mut placed, k.bruise[1]), Some(Effect::Bruised(2)));
-        assert_eq!(hit(&mut placed, k.bruise[0]), None, "lighter: stays 2");
-        assert_eq!(placed[0].row.mark, 2);
-        assert_eq!(hit(&mut placed, k.bruise[1]), None, "the same: stays 2");
-        assert_eq!(hit(&mut placed, k.bruise[2]), Some(Effect::Bruised(3)));
-        let split = threshold(Tissue::Skin) * k.split / 1000;
-        assert_eq!(hit(&mut placed, split - 1), None, "3 is the cap");
-        assert_eq!(placed[0].row.state, VoxelState::Intact);
+        assert_eq!(hit(&mut placed, k.bruise[0] - 1), None, "too light to bruise");
+        assert_eq!(placed[0].row.mark, 2, "never lighter");
+        assert_eq!(
+            hit(&mut placed, k.bruise[0]),
+            Some(Effect::Bruised(3)),
+            "a lighter blow that bruises deepens it one level"
+        );
+        // at 3 a soft zone changes nothing more; a hard one splits the skin
+        let mut soft = club();
+        soft.zones[0].soft = true;
+        let o = blow(&placed, &soft, k.bruise[2], &k);
+        assert_eq!(effect_on(&o, &placed, 0), None, "a fist never splits skin");
+        assert_eq!(hit(&mut placed, k.bruise[0] - 1), None, "too light to split");
+        assert!(matches!(
+            hit(&mut placed, k.bruise[0]),
+            Some(Effect::Dented(_))
+        ));
+        assert_eq!(placed[0].row.state, VoxelState::Crushed);
     }
 
-    /// Rule: crushed flesh hit again hard enough (3× its threshold)
+    /// Rule: equal blows build from nothing: 1, 2, 3, then the skin splits.
+    #[test]
+    fn equal_blows_build_a_bruise_then_split_the_skin() {
+        let k = Knobs {
+            split: 8000,
+            ..blunt_knobs()
+        };
+        let mut placed = layers(&[Tissue::Skin]);
+        for want in 1..=3u8 {
+            let o = blow(&placed, &club(), k.bruise[0], &k);
+            assert_eq!(effect_on(&o, &placed, 0), Some(Effect::Bruised(want)));
+            placed[0].row = Effect::Bruised(want).after(&placed[0].row).unwrap();
+        }
+        let o = blow(&placed, &club(), k.bruise[0], &k);
+        assert!(matches!(effect_on(&o, &placed, 0), Some(Effect::Dented(_))));
+    }
+
+    /// Rule: crushed flesh hit again hard enough (`burst` × its threshold)
     /// bursts: it is removed, with a blunt contact. Under that it takes
-    /// the blow at half cost, as before, and stays.
+    /// the blow at half cost, as before, and stays. Split skin and fat
+    /// burst under any further blow that reaches their threshold.
     #[test]
     fn a_blow_on_crushed_flesh_bursts_it() {
         let k = blunt_knobs();
@@ -4873,6 +4922,13 @@ mod carve_tests {
         assert_eq!(o.contacts[0], Contact::Blunt);
         let o = blow(&placed, &club(), burst - 1, &k);
         assert!(o.effects.is_empty(), "{:?}", o.effects);
+        let mut skin = layers(&[Tissue::Skin]);
+        skin[0].row.state = VoxelState::Crushed;
+        let again = threshold(Tissue::Skin);
+        let o = blow(&skin, &club(), again - 1, &k);
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+        let o = blow(&skin, &club(), again, &k);
+        assert_eq!(effect_on(&o, &skin, 0), Some(Effect::Removed));
         // a soft zone never bursts
         let mut soft = club();
         soft.zones[0].soft = true;
@@ -15758,7 +15814,8 @@ mod apply_tests {
         holding(&db, "gloves");
         apply(&db, &jab_under_the_left_eye(&db, "light", 0), T0, 1000).unwrap();
         let marks = voxels_of(&db, CLONE);
-        // the same blow a second later: no mark rises, the time restarts
+        // the same blow a second later: the bruises it made deepen one
+        // level (blows build), nothing else changes, and the time restarts
         apply(
             &db,
             &jab_under_the_left_eye(&db, "light", 0),
@@ -15766,7 +15823,21 @@ mod apply_tests {
             1000,
         )
         .unwrap();
-        assert_eq!(voxels_of(&db, CLONE), marks, "no mark changes");
+        let after = voxels_of(&db, CLONE);
+        assert!(marks.values().any(|r| r.mark == 1));
+        for (key, was) in &marks {
+            let now = &after[key];
+            assert_eq!((now.tissue, now.state), (was.tissue, was.state), "{key:?}");
+            assert!(
+                now.mark == was.mark || (was.mark < 3 && now.mark == was.mark + 1),
+                "{key:?}: {} to {}",
+                was.mark,
+                now.mark
+            );
+            if was.mark == 1 {
+                assert_eq!(now.mark, 2, "{key:?}");
+            }
+        }
         let one = shut_ms(&db, 1);
         assert_eq!(shut_rows(&db)[&(CLONE, 0)], T0 + 1000 + one);
         // a harder shut (a fully charged heavy fist across the face at the

@@ -272,16 +272,13 @@ From 3E:
 
 Found in play, 2026-11-17 (owner: fix after the sound pass):
 
-- **Blunt damage does not build.** Hitting one spot again and again with the
-  mace or the fists changes nothing after the first blows. A bruise's level is
-  set by one blow's momentum (`strike.rs`, `Effect::Bruised`: raised only when
-  this blow's level is above the mark), and crushed flesh bursts only under a
-  single blow of `blunt.burst` times its threshold. Proposed: an equal blow
-  raises a bruise one step, to 3; fully bruised skin splits under a further
-  blow from a hard head (fists still never split skin, unless the owner says
-  otherwise); crushed flesh bursts under a repeat crushing blow. Only tissue
-  already bruised or crushed changes, so first blows and the pins should hold;
-  the test `bruises_deepen_and_never_lighten` is rewritten.
+- **Blunt damage does not build: fixed 2026-11-18** (branch `blunt-builds`,
+  awaiting the owner's play). Any blow that bruises now deepens a bruise one
+  level, to 3; fully bruised skin splits under a further blow from a hard head
+  (fists never split skin); split skin and fat burst open under the next blow.
+  Left as it was: crushed muscle, organs and bone still burst only under one
+  blow of `blunt.burst` times their threshold. Bursting muscle on any repeat
+  blow was tried and took a forearm off with three mace blows.
 
 From earlier stages (full list in the inventory, section 4):
 
