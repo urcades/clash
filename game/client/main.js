@@ -363,6 +363,11 @@
   // are the overhead view's (Overhead).
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity);
+  // (the sound: audio wakes on the first key or press; M mutes, not while
+  // the panel has the keys; the volume control in the corner. `listenerView`:
+  // the camera's last view matrix, where sounds are heard from)
+  Sound.attach({ ignore: () => !!input.panel });
+  let listenerView = null;
   input.yaw = Math.PI; // at z = −4, facing the clone along +z
 
   // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
@@ -1129,7 +1134,8 @@
       if (two && d.give && d.give.since === now && metHand) d.give.hand = metHand;
       if (att && att.give && att.give.since === now && att.swing && Weapons.pair(holds, att.id)) att.give.hand = att.swing.hand;
       const hand = d && d.bones && hb >= 0 ? [d.bones[16 * hb + 12], d.bones[16 * hb + 13], d.bones[16 * hb + 14]] : null;
-      noiseAt("clash", out.at || hand, Noise.KINDS.blow);
+      const attSwing = att ? att.swing || att.lastSwing : null;
+      noiseAt("clash", out.at || hand, Noise.KINDS.blow, 0, 1, { by: msg.attacker, weapon: attSwing && attSwing.weapon, outcome: out.parry ? "parried" : out.guard ? "guarded" : "met", taken: out.guard ? out.guard.taken : undefined });
     },
     struck(msg) {
       const sid = Cut.answered(replies);
@@ -1163,7 +1169,7 @@
         for (const id of msg.pieces) Pieces.release(pieces, id);
         return;
       }
-      if (c.at) noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt));
+      if (c.at) noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, { by: owner ? owner.id : 0, weapon: c.swing && c.swing.weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER) });
       // the clone leans from the blow; the player only learns which way it
       // would fall (no hit indicator)
       if (c.targets.has(CLONE)) {
@@ -2698,10 +2704,10 @@
       if (!net.send(Rack.line(swapTarget, undefined, take))) return;
       swapSentAt = performance.now();
       Rack.swapSent(swaps, PLAYER, Rack.targetItem(swapTarget), swapSentAt);
-      noiseAt("swap", player.p, undefined, PLAYER);
+      noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "take" });
     } else if (net.send(Rack.putLine(putHand, near))) {
       swapSentAt = performance.now(); // (what it puts at the feet falls there, not from the hand: Mortal.fromHand)
-      noiseAt("swap", player.p, undefined, PLAYER);
+      noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "put" });
     }
   }
 
@@ -2711,8 +2717,12 @@
   // (stage 3E: the clone hears it too, when it carries to it: `by` the
   // body that made it, 0 none; `loud` its reach's factor for the clone's
   // ears, a running body's steps, Senses.RUN_LOUD)
-  function noiseAt(kind, pos, reach, by = 0, loud = 1) {
+  // (the sound project: every noise is also played, from where it is to the
+  // camera, whether or not the player sees; `detail` its facts for the
+  // sound's description, SoundEvents.describe, which nothing else reads)
+  function noiseAt(kind, pos, reach, by = 0, loud = 1, detail = undefined) {
     const t = performance.now();
+    if (pos) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
     if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.KINDS[kind] ?? 0) * loud, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
@@ -2731,7 +2741,20 @@
     heardLands.set(id, lands);
     if (!prev || !(lands[0] > prev[0] || lands[1] > prev[1])) return;
     const feet = footBones.map((b) => (b >= 0 ? [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]] : null));
-    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1);
+    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id));
+  }
+
+  // The facts of body `id`'s footfall for its sound (SoundEvents): the
+  // player's run as its keys say, either body's speed (m/s, horizontal).
+  function stepFacts(id) {
+    if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]) };
+    return { speed: cloneState.speed };
+  }
+  // The facts of swing `s` begun, at `now`, for its sound (SoundEvents):
+  // its weapon, heavy or light, held to charge, its windup and charge.
+  function swingFacts(s, now) {
+    if (!s) return undefined;
+    return { weapon: s.weapon, heavy: s.kind === "heavy", held: !!s.held, windupMs: s.windup, charge: Attack.charge(s, now) };
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -2996,7 +3019,7 @@
     // A stow or draw line by `hand` ("left" | "right") sent: its move
     // begins (Attack.stowMove)
     const sheatheSent = (line, hand) => {
-      noiseAt("swap", player.p, undefined, PLAYER);
+      noiseAt("swap", player.p, undefined, PLAYER, 1, { action: line.startsWith("stow") ? "stow" : "draw" });
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
       const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
@@ -3395,7 +3418,7 @@
         if (step > 0) Guard.shove(player.p, player.prev, [back[0] * step, back[1] * step], LIMIT);
       }
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
-      if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], undefined, PLAYER);
+      if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], undefined, PLAYER, 1, swingFacts(fp.swing, now));
       fp.heard = false;
       breathNoise(playerWind, bones, now); // (gasping: heard at its chest)
       // Third person looks at the head; first person keeps the steady
@@ -3584,7 +3607,7 @@
         fc.angles = cloneAngles; // (its cut's, below)
         fc.bones = cloneBones;
         const chb = fc.swing && fc.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
-        if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]], undefined, CLONE);
+        if (fc.heard && chb >= 0) noiseAt("swing", [cloneBones[16 * chb + 12], cloneBones[16 * chb + 13], cloneBones[16 * chb + 14]], undefined, CLONE, 1, swingFacts(fc.swing, now));
         fc.heard = false;
         breathNoise(cloneWind, cloneBones, now);
         const cv = cuttable.get(CLONE);
@@ -3631,7 +3654,7 @@
         if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
       }
       Pieces.nudge(pieces, player.p, player.v);
-      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now })) noiseAt("drop", l.at);
+      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now })) noiseAt("drop", l.at, undefined, 0, 1, { pieceKind: l.kind });
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {
@@ -3711,6 +3734,7 @@
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
     const viewM = view(eye, viewUp);
+    listenerView = viewM;
     const reach = !!aim.contact;
     // what the player cannot see: the blind side of the plane through the
     // eye along the camera in first person (its edge the screen's centre
