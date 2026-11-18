@@ -485,7 +485,7 @@ window.Sound = (() => {
   // (VOICE_LEVEL: every utterance's loudness; with BODY_LEVEL below, the
   // figures to tune the bodies' own sounds by ear. The owner found the first
   // pass far too quiet, 2026-11-18)
-  const VOICE_LEVEL = 5;
+  const VOICE_LEVEL = 10;
   function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain: asked, attack = 0.015, vibrato = 0, choke = false }) {
     const ctx = st.ctx, at = v.at + delay, end = at + dur, gain = asked * VOICE_LEVEL;
     const sc = throat.fmt * vary(0.04), f0 = throat.f0 * vary(0.07);
@@ -875,7 +875,7 @@ window.Sound = (() => {
   // Never throws.
   // What a body makes besides its voice, each kind's loudness over its
   // recipe's own (the voice's is VOICE_LEVEL, in `vocal`).
-  const BODY_LEVEL = { breath: 4, heartbeat: 3, rustle: 3, step: 1.8 };
+  const BODY_LEVEL = { breath: 7, heartbeat: 3, rustle: 3, step: 1.8 };
   function play(desc, view) {
     if (!desc || !st.ctx || st.muted || st.voices >= MAX_VOICES) return false;
     if (background(desc) && st.voices >= MAX_VOICES - BACKGROUND_ROOM) return false;
