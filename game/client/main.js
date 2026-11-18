@@ -4093,7 +4093,13 @@
         // gasping, as the player's run: Wind.moveInput's rule)
         const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunSpeed > mindKnobs.walk;
         const walk0 = runs ? mindKnobs.walk + (cloneRunSpeed - mindKnobs.walk) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(mindKnobs.walk, decision.pace) : mindKnobs.walk;
-        const walk = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
+        const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
+        // (the force model, slice 1: near the player's live weapon, held
+        // where it would walk onto it, it creeps and does not dash in: Live.wary)
+        const playerBlade = liveTrackers.get(PLAYER) && liveTrackers.get(PLAYER).prev;
+        const wary = fighting && Live.wary(cloneState.pos, playerBlade, Live.BODY_REACH, decision && decision.goal ? [decision.goal[0], 0, decision.goal[1]] : null);
+        const walk = wary ? Math.min(walk1, Live.CREEP) : walk1;
+        const dashOrder = wary && cloneDashOrder && cloneDashOrder.toward ? undefined : cloneDashOrder;
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
         Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
@@ -4101,7 +4107,7 @@
         // Overhead's over_turn; within its own swing at its old rate, so a
         // slash is not swept wider by a spin: clone fix 3)
         // (T's dash order, either mode: R4, R5)
-        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, cloneDashOrder);
+        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > mindKnobs.walk + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (a gasp one leaves due

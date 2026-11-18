@@ -90,7 +90,10 @@ test("momentum is mass by real speed", () => {
 test("one contact per pass through a body, and a brush is nothing", () => {
   const tr = Live.tracker();
   assert.equal(Live.may(tr, 2, true, 0.3, 0), false); // (a brush)
-  assert.equal(Live.may(tr, 2, true, 2, 0), true);
+  // eased in, then dragged or drawn out fast: still the brush's pass
+  assert.equal(Live.may(tr, 2, true, 2, 16), false);
+  assert.equal(Live.may(tr, 2, false, 2, 32), false); // (out: armed again)
+  assert.equal(Live.may(tr, 2, true, 2, 48), true);
   Live.sent(tr, 2, 0);
   // still in it: never again, however long and fast
   assert.equal(Live.may(tr, 2, true, 5, 1000), false);
@@ -110,4 +113,16 @@ test("the path is the weapon's travel relative to the body met", () => {
   near(r.speed, 1.6, 1e-9);
   assert.equal(Live.contact(row, r.v, [0, 0, -1]), "point");
   assert.equal(Live.line("strike 1 spear live point 0 0 16 2"), "live 1 spear live point 0 0 16 2");
+});
+
+test("the clone is wary of a weapon held at it, and creeps under a brush", () => {
+  assert.ok(Live.CREEP < Live.MIN_SPEED);
+  const spear = { base: [0, 1.2, 0], tip: [0, 1.2, -1.6] };
+  assert.equal(Live.wary([0, 0, -2.0], spear), true); // (just short of the point)
+  assert.equal(Live.wary([0, 0, -1.8], spear), false); // (eased past it: free)
+  assert.equal(Live.wary([0, 0, -1.95], spear, 0.3, [0, 0, -1.5]), true); // (walking onto it)
+  assert.equal(Live.wary([0, 0, -1.95], spear, 0.3, [0.5, 0, -2.4]), false); // (stepping back and aside: free)
+  assert.equal(Live.wary([0, 0, -2.6], spear), false); // (well clear of it)
+  assert.equal(Live.wary([1.2, 0, -1], spear), false); // (beside it)
+  assert.equal(Live.wary([0, 0, -1.8], { base: [0, 2.5, 0], tip: [0, 2.6, -1.6] }), false); // (over its head)
 });

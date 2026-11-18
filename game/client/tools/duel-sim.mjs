@@ -26,13 +26,69 @@
 // main.js's does; its own blows are not resolved. The clone's order starts
 // its swing the same frame (main.js: a frame or so later). No noise: the
 // clone hears nothing (it sees the player in every scenario but behind it).
+// The live weapon (the force model, slice 1), as main.js has it: with no
+// swing running (and the clone's guard down), each fighter's carried
+// weapon trails its body's turning (Live.step, its arm turned by the lag:
+// Attack.lagArm, posed on the rig from the true root); when it meets the
+// other's capsules with its head faster than Live.MIN_SPEED relative to
+// that body, once per pass (Live.may), a live contact is counted, and it
+// "hurts" when its momentum (Live.momentum) reaches skin's shear (20
+// units; a blunt head skin's impact, 15). The clone is wary of the
+// player's weapon (Live.wary: it creeps, Live.CREEP, and does not dash in).
+// The player's own clicked blows are still not resolved.
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS } from "./record-clash-lines.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js"]);
-const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack } = globalThis;
+load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js"]);
+const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig } = globalThis;
+
+// ---- the live weapon (see the header) ----
+const CARRIED = new Map(); // (row, grip, hand) -> the carried arm's angles, standing
+function carriedAngles(row, grip, hand) {
+  const key = `${Object.keys(ARMS.weapons).find((k) => ARMS.weapons[k] === row)}|${grip}|${hand}`;
+  if (!CARRIED.has(key)) {
+    const a = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3 });
+    Attack.carry(rig, a, row, hand, grip);
+    if (grip >= 2) Attack.twoHands(rig, a, row, {}, 0);
+    CARRIED.set(key, Rig.clamp(rig, a));
+  }
+  return CARRIED.get(key);
+}
+// A fighter's live weapon record: { s (Live state), tr (Live.tracker), row, grip, hand, fig }.
+const liveRec = () => ({ s: null, tr: Live.tracker(), row: null, fig: null });
+// Its blade this frame (world), the weapon trailing `yaw` by its lag; null
+// when `held` ({ row, grip, hand }) is not live or `idle` is false.
+function liveBlade(L, held, pos, yaw, strength, idle, dt) {
+  const fig = idle && held && held.row ? Live.inertia(held.row, ARMS.materials) : null;
+  if (!fig) { L.s = null; L.row = null; return null; }
+  if (!L.s || L.row !== held.row) { L.s = Live.create(yaw, 0); L.row = held.row; }
+  L.fig = fig;
+  Live.step(L.s, { yaw, pitch: 0 }, fig, Live.push(held.grip, strength), dt, 0.4);
+  const lag = Live.lag(L.s), a = {}, base = carriedAngles(held.row, held.grip, held.hand);
+  for (const k in base) a[k] = base[k] instanceof Float64Array || Array.isArray(base[k]) ? Float64Array.from(base[k]) : base[k];
+  Attack.lagArm(rig, a, held.grip >= 2 ? "right" : held.hand, lag.yaw, lag.pitch);
+  const bones = Rig.matrices(rig, { pos: pos.slice(), yaw, pitch: 0, roll: 0, lift: 0 }, a);
+  return Attack.blade(rig, bones, held.row, held.grip >= 2 ? "right" : held.hand);
+}
+// A live contact of `L`'s blade on the body at `pos` facing `yaw` (moved
+// `moved` since the last frame): counted into `out` ({ n, hurt, moving }).
+function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
+  const tr = L.tr;
+  if (!blade) { Live.keep(tr, null, null); return; }
+  const rel = Live.relative(tr, L.row, blade, pos, dt);
+  Live.keep(tr, blade, pos);
+  if (!rel) return;
+  const hit = bladeToBody(blade.base, blade.tip, [pos[0], pos[2]], [Math.cos(yaw), -Math.sin(yaw)]);
+  if (!Live.may(tr, 1, hit.d <= 0, rel.speed, now)) return;
+  Live.sent(tr, 1, now);
+  const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
+  const zones = L.row.zones || [], blunt = zones.length && zones[zones.length - 1].contact === "blunt";
+  out.n++;
+  if (Live.momentum(L.fig, L.fig.head, rel.v, axis) >= (blunt ? 15 : 20)) out.hurt++;
+  if (mover) out.moving++;
+}
 
 export const KNOBS = Object.freeze({
   light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6,
@@ -185,6 +241,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
   const pswing = (now) => (P.swing && now - P.swing.t0 < P.swing.windup + P.swing.active + P.swing.recover ? P.swing : null);
   let lastBlowAt = null;
+  const pLive = liveRec(), cLive = liveRec(), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0 };
+  let pBlade = null, cMovedAt = C.pos.slice();
   for (let fr = 0; fr < seconds * 60; fr++) {
     const now = fr * frameMs;
     SCENARIOS[scenario](P, C, now, dt);
@@ -342,10 +400,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (mindSwing && fc.swing !== mindSwing) { Mind.swung(mind, Math.min(now, mindSwing.t0 + mindSwing.windup + mindSwing.holdMs + mindSwing.active + mindSwing.recover), K, rng); }
     mindSwing = fc.swing;
     // the dash and the walk (Clone.step), paying the dash and the run
-    const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0;
+    // (wary of the player's live weapon: it creeps and does not dash in, Live.wary)
+    const wary = Live.wary(C.pos, pBlade, Live.BODY_REACH, d.goal ? [d.goal[0], 0, d.goal[1]] : null);
+    if (wary) live.waryS += dt;
+    const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0 && !(wary && d.dashIn);
     if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", null, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
     const runs = !!d.run && !Wind.gasping(wind, now) && RUN > K.walk;
-    const walk = runs ? K.walk + (RUN - K.walk) * strength : Number.isFinite(d.pace) ? Math.min(K.walk, d.pace) : K.walk;
+    const walk0 = runs ? K.walk + (RUN - K.walk) * strength : Number.isFinite(d.pace) ? Math.min(K.walk, d.pace) : K.walk;
+    const walk = wary ? Math.min(walk0, Live.CREEP) : walk0;
     const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
       dashAsk ? { dash: true, boostScale: Number.isFinite(d.dashScale) ? d.dashScale : 1, down: false, toward: !!d.dashIn } : undefined);
     // (the bodies do not pass through each other: the clone is held off the
@@ -360,6 +422,21 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       }
     }
     if (!C.dash) Wind.dashEnded(wind, now, Wind.DEFAULTS);
+    // the live weapons this frame (see the header): the player's (one
+    // item, no swing running) on the clone, the clone's (no swing, guard
+    // down) on the player
+    {
+      const prow = ARMS.weapons[P.weapon] || null;
+      const pheld = prow && !P.down ? { row: prow, grip: Number(prow.hands) === 2 ? 2 : 1, hand: "right" } : null;
+      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt);
+      const cMoving = Math.hypot(C.pos[0] - cMovedAt[0], C.pos[2] - cMovedAt[2]) > 0.002;
+      cMovedAt = C.pos.slice();
+      liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving);
+      const ch = Weapons.swingFor(ARMS, holds, CLONE, "light");
+      const cheld = ch && !ch.bare && ch.row ? { row: ch.row, grip: ch.grip || 1, hand: ch.hand === "left" ? "left" : "right" } : null;
+      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt);
+      liveContact(cLive, cBlade, P.pos, P.yaw, now, dt, live.onPlayer, false);
+    }
     const ran = runs && moved.speed > K.walk + 0.05;
     if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing, guarding: guard.up }, now, Wind.DEFAULTS);
     st.frames++;
@@ -376,7 +453,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     inReachS: st.firstInReachAt === null ? null : st.firstInReachAt / 1000,
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
-    modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log,
+    modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
@@ -393,6 +470,7 @@ export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(S
       gap: avg((r) => r.meanGapS), guard: avg((r) => r.guardShare), dist: avg((r) => r.holdDist), reach: rs[0].reach,
       why: rs.reduce((o, r) => { for (const [k, v] of Object.entries(r.why)) o[k] = (o[k] || 0) + v / 1000 / rs.length; return o; }, {}),
       modes: rs.reduce((o, r) => { for (const [k, v] of Object.entries(r.modes)) o[k] = (o[k] || 0) + v / 1000 / rs.length; return o; }, {}),
+      live: rs.reduce((o, r) => { for (const w of ["onClone", "onPlayer"]) for (const k of ["n", "hurt", "moving"]) o[w][k] += r.live[w][k]; o.waryS += r.live.waryS / rs.length; return o; }, { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0 }),
     });
   }
   return rows;

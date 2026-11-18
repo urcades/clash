@@ -207,14 +207,20 @@ window.Live = (() => {
   }
   // Whether a contact with body `id` may be sent now (`touching`: the
   // weapon meets it this frame; `speed` its head's relative speed): it
-  // touches, fast enough, armed (it has left the body since the last one)
-  // and REPEAT_MS after the last. A weapon out of the body re-arms it.
+  // touches, armed (it has left the body since it last touched it) and
+  // REPEAT_MS after the last contact sent; a pass is judged where it comes
+  // in: fast enough, it is sent, else it is a brush, and either way the
+  // body is disarmed until the weapon leaves it (a point eased in and then
+  // dragged is not sent; nor is one drawn back out). A weapon out of the
+  // body re-arms it.
   function may(tr, id, touching, speed, now) {
     if (!touching) { tr.armed.set(id, true); return false; }
     if (tr.armed.get(id) === false) return false;
-    if (!(speed >= MIN_SPEED)) return false;
     const last = tr.last.get(id);
-    return !(last !== undefined && now - last < REPEAT_MS);
+    if (last !== undefined && now - last < REPEAT_MS) return false;
+    tr.armed.set(id, false);
+    if (!(speed >= MIN_SPEED)) return false;
+    return true;
   }
   // A contact with body `id` was sent at `now`: disarmed until the weapon
   // leaves it.
@@ -269,7 +275,38 @@ window.Live = (() => {
     return m;
   }
 
+  // The clone's care near a live weapon (the minimum it needs: it neither
+  // walks onto a point held at it nor freezes before one): whether the
+  // other's weapon `blade` ({ base, tip }, world) comes within `radius` +
+  // WARY_M of a body standing at `pos` (across the floor, where the blade
+  // is at a body's height) and its `goal` (optional, [x, y, z]: where it
+  // walks) is nearer the blade's base (the hand that holds it: onto the
+  // point, along the edge toward its holder) than it is. Wary, it closes no faster than
+  // CREEP (m/s, under MIN_SPEED: a point it meets so is a brush) and does
+  // not dash in; stepping back, aside or round, it goes as it would; once
+  // its body is within `radius` of the blade it has eased past it.
+  // (BODY_REACH: how far out from its middle a standing body meets a
+  // blade, its arms' outside, m)
+  const WARY_M = 0.1, CREEP = 0.45, BODY_LOW = 0.1, BODY_HIGH = 1.9, BODY_REACH = 0.35;
+  function gap(pos, blade) {
+    const a = blade.base, b = blade.tip, dx = b[0] - a[0], dz = b[2] - a[2], dd = dx * dx + dz * dz;
+    const t = dd > 0 ? Math.max(0, Math.min(1, ((pos[0] - a[0]) * dx + (pos[2] - a[2]) * dz) / dd)) : 0;
+    return Math.hypot(pos[0] - (a[0] + dx * t), pos[2] - (a[2] + dz * t));
+  }
+  function wary(pos, blade, radius = BODY_REACH, goal = null) {
+    if (!pos || !blade) return false;
+    const a = blade.base, b = blade.tip;
+    if (Math.max(a[1], b[1]) < BODY_LOW || Math.min(a[1], b[1]) > BODY_HIGH) return false;
+    // (only on the way in: once the body is past the edge or point, the
+    // pass was eased in as a brush and is over, Live.may)
+    const now = gap(pos, blade);
+    if (!(now < radius + WARY_M) || now < radius) return false;
+    const toBase = (p) => Math.hypot(p[0] - a[0], p[2] - a[2]);
+    return !goal || toBase(goal) < toBase(pos) - 1e-3;
+  }
+
   return {
+    WARY_M, CREEP, BODY_REACH, wary,
     ARM_PUSH_NM, TWO_HANDS, UNITS_PER_NS, BODY_SHARE_KG, MIN_SPEED, REPEAT_MS, WHIRL, G,
     handMm, headMm, lives, inertia, push, whirl, create, step, lag, comeRound, momentum, headAt,
     tracker, relative, may, sent, keep, line, contact, edgeTurn, rollMatrix, wrap,
