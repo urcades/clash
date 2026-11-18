@@ -364,10 +364,15 @@ fn is_fists(weapon: &Weapon) -> bool {
     weapon.zones.iter().any(|z| z.soft)
 }
 
-/// The two-handed spear's row (`style` "spear"): two hands and a pointed
-/// last zone.
+/// The two-handed spear's row (`style` "spear"): two hands and a pointed,
+/// piercing last zone (a two-handed blade's edged point, the zweihander's,
+/// is a blade's: "blade2").
 fn is_spear(weapon: &Weapon) -> bool {
-    weapon.hands == 2 && weapon.zones.last().is_some_and(|z| z.pointed)
+    weapon.hands == 2
+        && weapon
+            .zones
+            .last()
+            .is_some_and(|z| z.pointed && z.contact == Contact::Piercing)
 }
 
 /// The one-handed spear's row (`style` "spear1"): one hand and a pointed,
@@ -969,6 +974,12 @@ mod tests {
         // (the rows without a plate as before)
         assert_eq!(palm_mm(&weapon(&db, "broadsword")), -120);
         assert_eq!(palm_mm(&weapon(&db, "spear")), 0);
+        // the second row's two-handed blades are held as blades, their
+        // base `grip_mm` ahead of the palm (the zweihander's point is edged)
+        assert_eq!(palm_mm(&weapon(&db, "zweihander")), -300);
+        assert_eq!(palm_mm(&weapon(&db, "executioners-sword")), -250);
+        assert_eq!(palm_mm(&weapon(&db, "sledgehammer")), -150);
+        assert_eq!(palm_mm(&weapon(&db, "rapier")), -110);
     }
 
     #[test]

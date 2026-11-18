@@ -292,9 +292,11 @@ pub type ItemId = u32;
 
 /// How many rack places there are: two racks of nine (stage 3E-5), the
 /// player's on the −z wall (places 0..9) and the clone's, mirrored, on the
-/// +z wall (places 9..18; place 9 + p holds what place p does). Either
+/// +z wall (places 9..18; place 9 + p holds what place p does), then each
+/// rack's second row of nine the same way (the player's 18..27, the
+/// clone's 27..36; place 27 + p holds what place 18 + p does). Either
 /// fighter takes from either.
-pub const RACK_PLACES: u8 = 18;
+pub const RACK_PLACES: u8 = 36;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -796,8 +798,10 @@ pub const SCHEMA_VERSION: u64 = 16;
 /// (stage 3D-3b). 43: `Place` gained `Stowed` (stage 3D-4). 44: the
 /// `moves` table came (stage 3D-4, a stow or draw takes a moment). 45:
 /// the clone's rack (stage 3E-5): nine more seed items (11..20) on rack
-/// places 9..18.
-pub const FORMAT_VERSION: u64 = 45;
+/// places 9..18. 46: the rack's second row: nine more weapons (their
+/// `weapons` and `attacks` rows) and eighteen more seed items (20..37) on
+/// rack places 18..36.
+pub const FORMAT_VERSION: u64 = 46;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

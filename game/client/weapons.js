@@ -23,6 +23,8 @@
 //   that zone, as wide either side of the centre line as the zone's half
 //   thickness: flanged (the mace), or a ball with one-voxel spikes when the
 //   zone has spikes (the morning star);
+// - an edged zone last after a blunt one (the axe): as the mace, its head
+//   the edged zone's;
 // - a soft zone (the gloves): no model in the hand's grip; they are drawn
 //   on the hands instead (`glove`: a boxing glove on each);
 // - a plate (a shield, stage 3D-3: Attack.plateOf): not laid out as the
@@ -124,6 +126,8 @@ window.Weapons = (() => {
     if (list.length === 1 && last.contact === "edged") return last.pointed ? "dagger" : "sword";
     if (last.contact === "piercing") return "spear";
     if (last.contact === "blunt" && list.length > 1) return last.spikes > 0 ? "star" : "mace";
+    // (an edged head on a blunt haft, the axe: a haft and a steel head, as the mace's)
+    if (last.contact === "edged" && list.length > 1 && list[0].contact === "blunt") return "mace";
     return "bar";
   }
 

@@ -119,7 +119,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 28] = [
+const ATTACKS: [(&str, &str, Attack); 48] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(80, 120, 110, 180)),
@@ -157,6 +157,33 @@ const ATTACKS: [(&str, &str, Attack); 28] = [
     // the buckler's (stage 3D-3b): starting points
     ("buckler", "light", attack(90, 130, 120, 240)),
     ("buckler", "heavy", attack(160, 240, 140, 340)),
+    // the second row's nine (starting points). The slicers are lighter
+    // than the sword and swing a little quicker for about its force (their
+    // thin edges cut as well; their lightness is what loses clashes and
+    // guards, from their parts); the katana in two hands by the rule above
+    ("scimitar", "light", attack(88, 160, 150, 230)),
+    ("scimitar", "heavy", attack(480, 380, 190, 440)),
+    ("falchion", "light", attack(95, 170, 155, 245)),
+    ("falchion", "heavy", attack(520, 400, 195, 460)),
+    ("machete", "light", attack(80, 140, 130, 200)),
+    ("machete", "heavy", attack(400, 330, 170, 380)),
+    ("katana", "light", attack(90, 165, 150, 240)),
+    ("katana", "heavy", attack(500, 400, 190, 460)),
+    ("katana", "light-2h", attack(120, 138, 125, 400)),
+    ("katana", "heavy-2h", attack(667, 333, 158, 767)),
+    // the rapier's force is low (its cut is weak); its keen point
+    // (`pierce_pm`) is what makes its thrust
+    ("rapier", "light", attack(70, 150, 150, 230)),
+    ("rapier", "heavy", attack(280, 360, 190, 420)),
+    // the great weapons and the sledgehammer: two hands, slow, much force
+    ("zweihander", "light", attack(200, 240, 165, 580)),
+    ("zweihander", "heavy", attack(1100, 500, 210, 1050)),
+    ("executioners-sword", "light", attack(170, 230, 165, 540)),
+    ("executioners-sword", "heavy", attack(950, 480, 200, 1000)),
+    ("sledgehammer", "light", attack(220, 300, 180, 650)),
+    ("sledgehammer", "heavy", attack(1300, 600, 230, 1200)),
+    ("axe", "light", attack(110, 220, 170, 300)),
+    ("axe", "heavy", attack(600, 460, 210, 540)),
 ];
 
 /// The other grip: one hand becomes two and two becomes one.
@@ -229,8 +256,9 @@ fn part(
     }
 }
 
-/// The eleven weapons, the bare fist, the one-handed spear's shape and the
-/// three shields among them. The broadsword is one
+/// The twenty weapons, the bare fist, the one-handed spear's shape and the
+/// three shields among them (the last nine the rack's second row). The
+/// broadsword is one
 /// plain edged zone, exactly the single-contact sword of before; the
 /// others' numbers are starting points.
 ///
@@ -239,7 +267,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 11] {
+fn weapons() -> [(&'static str, Weapon); 20] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -513,6 +541,173 @@ fn weapons() -> [(&'static str, Weapon); 11] {
                 [0, 0],
                 "wood",
                 400,
+            ),
+        ),
+        // ---- the second row (nine weapons). Edges are 1 mm half thick (the
+        // sword's 2): a thinner edge meets fewer voxels at once and binds
+        // less. Their weights follow from their parts (`weight_g`).
+        (
+            // a curved sabre, drawn straight: 0.80 m blade, 854 g
+            "scimitar",
+            parts(
+                weapon(115, 800, 1, 1000, vec![zone(0, 800, Edged, 1, 45)]),
+                vec![
+                    part("pommel", -140, -115, 24, 24, "steel"),
+                    part("grip", -115, -8, 28, 22, "wood"),
+                    part("guard", -8, 0, 110, 8, "steel"),
+                    part("blade", 0, 800, 34, 3, "steel"),
+                ],
+            ),
+        ),
+        (
+            // a short, broad, single-edged blade that widens toward its
+            // tip (the weight forward): 0.72 m, 895 g
+            "falchion",
+            parts(
+                weapon(115, 720, 1, 1000, vec![zone(0, 720, Edged, 1, 50)]),
+                vec![
+                    part("pommel", -140, -115, 26, 26, "steel"),
+                    part("grip", -115, -8, 28, 22, "wood"),
+                    part("guard", -8, 0, 130, 8, "steel"),
+                    part("blade", 0, 450, 34, 3, "steel"),
+                    part("belly", 450, 720, 46, 3, "steel"),
+                ],
+            ),
+        ),
+        (
+            // a wide, thin chopping blade on a wooden grip, no guard:
+            // 0.46 m, 547 g
+            "machete",
+            parts(
+                weapon(120, 460, 1, 1000, vec![zone(0, 460, Edged, 1, 50)]),
+                vec![
+                    part("grip", -130, 0, 30, 22, "wood"),
+                    part("blade", 0, 460, 45, 3, "steel"),
+                ],
+            ),
+        ),
+        (
+            // a 0.70 m blade with a point, a long grip for one hand or
+            // two (its `-2h` attacks): 908 g
+            "katana",
+            parts(
+                weapon(
+                    120,
+                    700,
+                    1,
+                    1000,
+                    vec![Zone {
+                        pointed: true,
+                        ..zone(0, 700, Edged, 1, 40)
+                    }],
+                ),
+                vec![
+                    part("grip", -270, -8, 32, 25, "wood"),
+                    part("guard", -8, 0, 75, 8, "steel"),
+                    part("blade", 0, 700, 33, 4, "steel"),
+                ],
+            ),
+        ),
+        (
+            // a long narrow blade, a keen point (pierce_pm under the
+            // dagger's 590) and little force behind its edge: 1.05 m,
+            // 946 g. An edged zone, as the dagger's: not a spear's
+            // piercing one
+            "rapier",
+            parts(
+                weapon(
+                    110,
+                    1050,
+                    1,
+                    1000,
+                    vec![Zone {
+                        pointed: true,
+                        pierce_pm: 450,
+                        ..zone(0, 1050, Edged, 1, 20)
+                    }],
+                ),
+                vec![
+                    part("pommel", -140, -110, 30, 30, "steel"),
+                    part("grip", -110, -12, 26, 22, "wood"),
+                    part("guard", -12, 0, 110, 10, "steel"),
+                    part("blade", 0, 1050, 18, 4, "steel"),
+                ],
+            ),
+        ),
+        (
+            // the great sword: two hands, a 1.3 m blade with a point and
+            // a 0.4 m grip, 1.76 m in all, 2864 g
+            "zweihander",
+            parts(
+                weapon(
+                    300,
+                    1300,
+                    2,
+                    1000,
+                    vec![Zone {
+                        pointed: true,
+                        ..zone(0, 1300, Edged, 2, 45)
+                    }],
+                ),
+                vec![
+                    part("pommel", -440, -400, 38, 38, "steel"),
+                    part("grip", -400, -15, 34, 30, "wood"),
+                    part("guard", -15, 0, 300, 12, "steel"),
+                    part("blade", 0, 1300, 42, 4, "steel"),
+                ],
+            ),
+        ),
+        (
+            // two hands, a wide 0.9 m blade with a square end: no point,
+            // so no thrust pierces. 2061 g
+            "executioners-sword",
+            parts(
+                weapon(250, 900, 2, 1000, vec![zone(0, 900, Edged, 2, 60)]),
+                vec![
+                    part("pommel", -340, -300, 34, 34, "steel"),
+                    part("grip", -300, -12, 32, 28, "wood"),
+                    part("guard", -12, 0, 220, 12, "steel"),
+                    part("blade", 0, 900, 60, 3, "steel"),
+                ],
+            ),
+        ),
+        (
+            // two hands: a wooden haft, 1.03 m, and an iron head 130 mm
+            // across, 3 kg of the 3573 g
+            "sledgehammer",
+            parts(
+                weapon(
+                    150,
+                    880,
+                    2,
+                    250,
+                    vec![
+                        zone(0, 820, Blunt, 15, 1900),
+                        zone(820, 880, Blunt, 65, 1700),
+                    ],
+                ),
+                vec![
+                    part("haft", -150, 820, 30, 28, "wood"),
+                    part("head", 820, 880, 130, 50, "iron"),
+                ],
+            ),
+        ),
+        (
+            // one hand: a wooden haft and a steel head with an edge, its
+            // 80 mm bit the last zone: 901 g
+            "axe",
+            parts(
+                weapon(
+                    120,
+                    600,
+                    1,
+                    250,
+                    vec![zone(0, 520, Blunt, 12, 1900), zone(520, 600, Edged, 3, 60)],
+                ),
+                vec![
+                    part("haft", -120, 520, 30, 25, "wood"),
+                    part("head", 520, 600, 100, 9, "steel"),
+                ],
             ),
         ),
         (
@@ -824,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_gives_eleven_weapons_with_zones() {
+    fn seed_gives_twenty_weapons_with_zones() {
         let db = memory();
         seed(&db).unwrap();
         db.read(|r| {
@@ -833,17 +1028,26 @@ mod tests {
             assert_eq!(
                 ids,
                 [
+                    "axe",
                     "broadsword",
                     "buckler",
                     "dagger",
+                    "executioners-sword",
+                    "falchion",
                     "fist",
                     "gloves",
+                    "katana",
                     "kite-shield",
                     "mace",
+                    "machete",
                     "morning-star",
+                    "rapier",
                     "round-shield",
+                    "scimitar",
+                    "sledgehammer",
                     "spear",
-                    "spear-1h"
+                    "spear-1h",
+                    "zweihander"
                 ]
             );
             for (id, w) in &rows {
@@ -855,7 +1059,10 @@ mod tests {
                     assert_eq!(pair[0].to_mm, pair[1].from_mm, "{id}");
                 }
                 assert!(w.zones.iter().all(|z| z.from_mm < z.to_mm), "{id}");
-                let hands = if matches!(id.as_str(), "spear" | "gloves") {
+                let hands = if matches!(
+                    id.as_str(),
+                    "spear" | "gloves" | "zweihander" | "executioners-sword" | "sledgehammer"
+                ) {
                     2
                 } else {
                     1
@@ -903,6 +1110,65 @@ mod tests {
                     ..zone(0, 90, Contact::Blunt, 38, 300)
                 }]
             );
+        });
+    }
+
+    /// The second row's nine: each seeds with its light and heavy (the
+    /// katana its two-handed pair too, no other one a second grip), weighs
+    /// what its parts make, and has the shape its family needs.
+    #[test]
+    fn the_second_row_weapons_seed_with_attacks_and_weights() {
+        let db = memory();
+        seed(&db).unwrap();
+        db.read(|r| {
+            let get = |id: &str| r.weapons.get(&id.to_string()).unwrap().unwrap();
+            let attack = |w: &str, a: &str| r.attacks.get(&(w.to_string(), a.to_string())).unwrap();
+            for (id, hands, grams) in [
+                ("scimitar", 1, 854),
+                ("falchion", 1, 895),
+                ("machete", 1, 547),
+                ("katana", 1, 908),
+                ("rapier", 1, 946),
+                ("zweihander", 2, 2864),
+                ("executioners-sword", 2, 2061),
+                ("sledgehammer", 2, 3573),
+                ("axe", 1, 901),
+            ] {
+                let w = get(id);
+                assert_eq!(w.hands, hands, "{id}");
+                assert_eq!(weight_in(r, &w).unwrap(), grams, "{id}");
+                assert!(w.plate.is_none() && w.parry_ms == 0, "{id}");
+                assert!(w.zones.iter().all(|z| !z.soft), "{id}");
+                for a in ["light", "heavy"] {
+                    assert!(attack(id, a).is_some(), "{id}/{a}");
+                }
+                let two = id == "katana";
+                for a in ["light-2h", "heavy-2h"] {
+                    assert_eq!(attack(id, a).is_some(), two, "{id}/{a}");
+                }
+                for a in ["light-1h", "heavy-1h"] {
+                    assert_eq!(attack(id, a), None, "{id}/{a}");
+                }
+            }
+            let sword = weight_in(r, &get("broadsword")).unwrap();
+            for id in ["scimitar", "falchion", "machete", "katana", "rapier"] {
+                assert!(weight_in(r, &get(id)).unwrap() < sword, "{id} lighter than the sword");
+            }
+            // no point is a spear's (piercing): the rapier's and the
+            // zweihander's are edged, as the dagger's
+            for id in ["rapier", "katana", "zweihander"] {
+                let tip = get(id).zones.last().unwrap().clone();
+                assert_eq!((tip.contact, tip.pointed), (Contact::Edged, true), "{id}");
+            }
+            assert_eq!(get("rapier").zones[0].pierce_pm, 450);
+            // the executioner's sword has a square end: no point
+            assert!(!get("executioners-sword").zones[0].pointed);
+            let hammer = get("sledgehammer");
+            assert_eq!(hammer.zone_at(850).unwrap().contact, Contact::Blunt);
+            assert_eq!(hammer.zone_at(850).unwrap().half_thickness_mm, 65);
+            let axe = get("axe");
+            assert_eq!(axe.zone_at(100).unwrap().contact, Contact::Blunt);
+            assert_eq!(axe.zone_at(560).unwrap().contact, Contact::Edged);
         });
     }
 
@@ -1331,10 +1597,11 @@ mod tests {
     /// from 400 to 0 (stage 3D-3b): a seed value changed, and `seed` writes
     /// only missing rows. Format 43: `Place` gained `Stowed` (stage 3D-4).
     /// Format 44: the `moves` table came (stage 3D-4). Format 45: the
-    /// clone's rack's nine seed items (stage 3E-5).
+    /// clone's rack's nine seed items (stage 3E-5). Format 46: the rack's
+    /// second row, nine weapons and their attacks, eighteen seed items.
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 45);
+        assert_eq!(FORMAT_VERSION, 46);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1607,7 +1874,7 @@ mod tests {
         };
         assert_eq!(zones.len(), 2);
         let Json::Obj(a) = attacks else { panic!() };
-        assert_eq!(a.len(), 28);
+        assert_eq!(a.len(), 48);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -1902,7 +2169,7 @@ mod tests {
         seed(&db).unwrap();
         db.read(|r| {
             let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
-            assert_eq!(rows.len(), 11);
+            assert_eq!(rows.len(), 20);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2001,7 +2268,7 @@ mod tests {
                     assert_eq!(attack(w, a), None, "{w}/{a}");
                 }
             }
-            assert_eq!(r.attacks.len().unwrap(), 28);
+            assert_eq!(r.attacks.len().unwrap(), 48);
         });
     }
 }

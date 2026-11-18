@@ -107,7 +107,7 @@ window.Feet = (() => {
   // the racks' span along their walls (x), from Rack's places (the two
   // racks are mirrored: one span)
   function rackSpan() {
-    const xs = window.Rack.places().map((p) => p.pos[0]);
+    const xs = window.Rack.places().filter((p) => p.place < window.Rack.ROW).map((p) => p.pos[0]); // (the first row's: the second row's came after)
     return [Math.min(...xs) - RACK_SIDE, Math.max(...xs) + RACK_SIDE];
   }
   const room = () => window.Clone.LIMIT - WALL_KEEP;

@@ -1072,16 +1072,23 @@ window.Attack = (() => {
   // hand (its `spear-1h` row, or its own row asked with grip 1) is
   // "spear1"; a "blade" in two hands is "blade2". The dagger, gloves and
   // fist ignore the grip; `grip` absent answers as without it (but for
-  // the one-handed spear row, always "spear1").
+  // the one-handed spear row, always "spear1"; and a blade made for two
+  // hands, `hands` 2, answers as in its own grip: "blade2").
+  // The second row's weapons are all blades: the two-handed ones (the
+  // zweihander, pointed but edged, not a spear; the executioner's sword;
+  // the sledgehammer) "blade2", the katana in two hands "blade2" though
+  // pointed, the rest "blade" (the rapier's point is edged, the dagger's
+  // kind: not "spear1").
   function style(weapon, grip) {
     if (plateOf(weapon)) return "shield";
     const zones = zonesOf(weapon), last = zones[zones.length - 1];
     if (zones.some((z) => z.soft)) return "fists";
-    if (weapon && weapon.hands === 2 && last && last.pointed) return grip === 1 ? "spear1" : "spear";
+    if (weapon && weapon.hands === 2 && last && last.pointed && last.contact === "piercing") return grip === 1 ? "spear1" : "spear";
     if (weapon && Number(weapon.hands) === 1 && last && last.pointed && last.contact === "piercing") return grip === 2 ? "spear" : "spear1";
     const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
     if (zones.length === 1 && last && last.pointed && last.contact === "edged" && len > 0 && len < SHORT_MM) return "dagger";
-    return grip === 2 && !(last && last.pointed) ? "blade2" : "blade";
+    const g = grip === 1 || grip === 2 ? grip : weapon && Number(weapon.hands) === 2 ? 2 : grip;
+    return g === 2 ? "blade2" : "blade";
   }
   // The weapon row's carried pose (see CARRIES): the spear's (in one hand,
   // "spear1": SPEAR1_GUARD), a short weapon's (under SHORT_MM long), else

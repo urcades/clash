@@ -729,7 +729,7 @@
   // and the gloves' small pair, voxel sets; and the matrices it is drawn
   // with (the bar's, then one per place).
   let rackModels = null;
-  const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
+  const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackBarAt3 = new Float32Array(16), rackBarAt4 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
   // the wall the rack hangs on, the −z one (Rack), as an index into Render.WALLS
   const RACK_WALL = Render.WALLS.findIndex((w) => w.axis === "z" && w.at === -Render.ARENA_HALF);
   // The swap (Rack): what the player would take now (or null), holding E,
@@ -1538,6 +1538,8 @@
     rackModels = { bar: setOf(Rack.bar(voxelMm)), gloves: setOf(Rack.gloves(voxelMm)), pair: setOf(Weapons.gloves(voxelMm)) };
     Rack.barMatrix(voxelMm, rackBarAt);
     Rack.barMatrix(voxelMm, rackBarAt2, 1); // (the clone's rack, on the +z wall: stage 3E-5)
+    Rack.barMatrix(voxelMm, rackBarAt3, 0, 1); // (each rack's second row)
+    Rack.barMatrix(voxelMm, rackBarAt4, 1, 1);
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
       try {
@@ -2255,7 +2257,8 @@
     const hd = (n) => { const e = holds && holds.get(`${CLONE}:${n}`); return e ? { ...e, row: arms && arms.weapons[e.weapon] || null } : null; };
     const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
     const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
-    const list = arms ? Rack.shown(rack, holds).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
+    // (the first row only: the second row is not the clone's to choose from)
+    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
     const seenSpeed = Math.hypot(senses.vel[0], senses.vel[1]);
     return {
@@ -2702,10 +2705,12 @@
     if (!rackModels || voxelMm === null) return;
     if (showRackModel(Rack.BAR, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR, bones: rackBarAt, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR2, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR2, bones: rackBarAt2, rest: swordRest, hide: NO_HIDE });
+    if (showRackModel(Rack.BAR3, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR3, bones: rackBarAt3, rest: swordRest, hide: NO_HIDE });
+    if (showRackModel(Rack.BAR4, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR4, bones: rackBarAt4, rest: swordRest, hide: NO_HIDE });
     // (a place whose weapon some hand holds is drawn empty; an emptied
     // place's body is freed)
     const hung = Rack.shown(rack, holds), on = new Set(hung.map((s) => s.body));
-    for (let p = 0; p < Rack.COUNT; p++) if (!on.has(Rack.FIRST + p) && itemShown.has(Rack.FIRST + p)) dropSet(Rack.FIRST + p);
+    for (let p = 0; p < Rack.COUNT; p++) if (!on.has(Rack.bodyOf(p)) && itemShown.has(Rack.bodyOf(p))) dropSet(Rack.bodyOf(p));
     for (const s of hung) {
       const row = arms.weapons[s.weapon] || null, style = row ? Weapons.style(row) : "fists";
       const model = models.get(s.weapon);

@@ -26,8 +26,23 @@
 // what place p does, and sits where place p would seen from the clone's
 // side: place 9 at +x, the left as the clone faces its wall), facing into
 // the arena (−z; yaw 0). Either fighter takes from either rack.
+//
+// The second row (the nine second-row weapons): each rack goes on along its
+// wall with nine more places, the player's 18..26 and the clone's 27..35
+// (place 27 + p a copy of place 18 + p, mirrored as the first row is),
+// ROW_SHIFT further along (+x on the player's wall, the same 0.6 m apart,
+// so the two rows read as one rack of eighteen) and hung higher, at
+// HEIGHT2: the zweihander's 1.3 m blade hangs clear of the floor and its
+// grip under 2.1 m. It stands beside the first row, not above it: a take
+// is aimed by where the body stands and faces (horizontally), so two
+// places one above the other could not be told apart. Its bars are BAR3
+// (the player's) and BAR4 (the clone's), its places' bodies from FIRST2
+// (`bodyOf`). The clone's own choices (its gear, its re-arming, its keeping
+// off the racks) see only the first row (places 0..ROW): it fights as it
+// did before the second row came.
 window.Rack = (() => {
-  const PER = 9, COUNT = 2 * PER, SPACING = 0.6, HEIGHT = 1.2;
+  const PER = 9, ROW = 2 * PER, COUNT = 2 * ROW, SPACING = 0.6, HEIGHT = 1.2;
+  const HEIGHT2 = 1.75, ROW_SHIFT = PER * SPACING; // (m) the second row's height, and how far along it starts
   const WALL_Z = -12; // Render.ARENA_HALF, the −z wall (the player's rack's; the clone's on −WALL_Z)
   const OUT = 0.08; // how far the weapons hang off the wall (m)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180, ITEM_REACH = 1.2;
@@ -40,18 +55,24 @@ window.Rack = (() => {
   const BAR = 110, FIRST = 111;
   // the clone's rack's bar (its places are FIRST + 9..17: 120..128)
   const BAR2 = 129;
+  // the second row's bars (the player's, the clone's) and its places' bodies (FIRST2 + 0..17: 132..149)
+  const BAR3 = 130, BAR4 = 131, FIRST2 = 132;
+  // The body a rack place's weapon is drawn as.
+  const bodyOf = (place) => (place < ROW ? FIRST + place : FIRST2 + place - ROW);
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
   const BAR_PAST = 0.1; // (m) how far the bar runs past the outer pegs
 
   // Each place: { place, pos (world, metres: where the weapon hangs from),
   // yaw (the way it faces) }.
-  const PLACES = Array.from({ length: COUNT }, (_, p) => (p < PER
+  const FIRST_ROW = Array.from({ length: ROW }, (_, p) => (p < PER
     ? { place: p, pos: [(p - (PER - 1) / 2) * SPACING, HEIGHT, WALL_Z + OUT], yaw: Math.PI }
     : { place: p, pos: [-((p - PER) - (PER - 1) / 2) * SPACING, HEIGHT, -WALL_Z - OUT], yaw: 0 }));
+  // (the second row: place ROW + q where first-row place q is, ROW_SHIFT further along its wall, at HEIGHT2)
+  const PLACES = [...FIRST_ROW, ...FIRST_ROW.map((f) => ({ place: ROW + f.place, pos: [f.pos[0] + (f.place < PER ? ROW_SHIFT : -ROW_SHIFT), HEIGHT2, f.pos[2]], yaw: f.yaw }))];
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
-  const rackOf = (place) => (place >= PER ? 1 : 0);
+  const rackOf = (place) => (place % ROW >= PER ? 1 : 0);
   const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
   const inward = (place) => (rackOf(place) ? -1 : 1);
   // Where a body stands `keep` m off the wall in front of `place`: [x, z].
@@ -65,10 +86,13 @@ window.Rack = (() => {
   // (the buckler at place 8, stage 3D-3b).
   // The clone's rack (stage 3E-5): places 9..17 full, items 11..19, place
   // 9 + p a copy of place p's weapon.
+  const SECOND = ["scimitar", "falchion", "machete", "katana", "rapier", "zweihander", "executioners-sword", "sledgehammer", "axe"];
   const SPAWN = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
     [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
     [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }],
-    ...["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, p) => [PER + p, { item: 11 + p, weapon }])]);
+    ...["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, p) => [PER + p, { item: 11 + p, weapon }]),
+    // (the second row: places 18..26 items 20..28, the clone's 27..35 items 29..37)
+    ...SECOND.map((weapon, p) => [ROW + p, { item: 20 + p, weapon }]), ...SECOND.map((weapon, p) => [ROW + PER + p, { item: 29 + p, weapon }])]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -334,7 +358,7 @@ window.Rack = (() => {
     const out = [];
     for (const p of PLACES) {
       const r = rack && rack.get(p.place);
-      if (r && r.weapon && !held.has(r.item)) out.push({ place: p.place, body: FIRST + p.place, weapon: r.weapon });
+      if (r && r.weapon && !held.has(r.item)) out.push({ place: p.place, body: bodyOf(p.place), weapon: r.weapon });
     }
     return out;
   }
@@ -356,14 +380,15 @@ window.Rack = (() => {
   }
   // The bar's world matrix (column-major): its cells' origin on the wall;
   // `rack` 1 (stage 3E-5) the clone's, turned half a turn about y on the
-  // +z wall (the pegs stand the same x apart either way).
-  function barMatrix(voxelMm, out = new Float32Array(16), rack = 0) {
+  // +z wall (the pegs stand the same x apart either way); `row` 1 the
+  // second row's bar, ROW_SHIFT along and at HEIGHT2.
+  function barMatrix(voxelMm, out = new Float32Array(16), rack = 0, row = 0) {
     const m = voxelMm / 1000, s = rack ? -1 : 1;
     out.fill(0);
     out[5] = out[15] = 1;
     out[0] = out[10] = s;
-    out[12] = 0;
-    out[13] = HEIGHT - m;
+    out[12] = row ? s * ROW_SHIFT : 0;
+    out[13] = (row ? HEIGHT2 : HEIGHT) - m;
     out[14] = s * (WALL_Z + m / 2);
     return out;
   }
@@ -423,5 +448,6 @@ window.Rack = (() => {
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, WALL_Z, rackOf, wallOf, inward, stand,
+    ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND,
   };
 })();

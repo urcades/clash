@@ -749,7 +749,8 @@ window.Bout = (() => {
   function rackView(rack, holds, arms) {
     if (!rack || !arms || !arms.weapons) return [];
     const at = new Map(window.Rack.places().map((p) => [p.place, p.pos]));
-    return window.Rack.shown(rack, holds).map((s) => {
+    // (the first row only: the clone fights as it did before the second row)
+    return window.Rack.shown(rack, holds).filter((s) => s.place < window.Rack.ROW).map((s) => {
       const row = arms.weapons[s.weapon] || null;
       return { place: s.place, item: rack.get(s.place).item, pos: at.get(s.place), weapon: isWeapon(row), two: twoOnly(arms, s.weapon, row) };
     });

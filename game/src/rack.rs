@@ -836,6 +836,35 @@ mod tests {
         assert_eq!(at(&db, 3), Some(Place::Rack(1)));
     }
 
+    /// The second row: its weapons are taken as the first row's are. The
+    /// katana (item 23, place 21) in one hand, the sword going home; then
+    /// the zweihander (item 25, place 23) fills both hands and the katana
+    /// goes home; and the clone's copy of the axe (item 37, place 35).
+    #[test]
+    fn the_second_row_is_taken_from() {
+        let db = arena();
+        swap_ok(&db, Take::Rack(21), Some(RIGHT));
+        assert_eq!(at(&db, 23), Some(held(PLAYER)));
+        assert_eq!(at(&db, 1), Some(Place::Rack(0)));
+        swap_ok(&db, Take::Rack(23), Some(RIGHT));
+        assert_eq!(at(&db, 23), Some(Place::Rack(21)));
+        assert_eq!(
+            holds(&db),
+            vec![
+                ((PLAYER, LEFT), 25),
+                ((PLAYER, RIGHT), 25),
+                ((CLONE, RIGHT), 2)
+            ]
+        );
+        swap_ok(&db, Take::Rack(35), Some(RIGHT));
+        assert_eq!(at(&db, 37), Some(held(PLAYER)));
+        assert_eq!(at(&db, 25), Some(Place::Rack(23)));
+        // home again: the axe copy back on the clone's second row
+        put(&db, PLAYER, RIGHT, PutTo::Home, T0).unwrap();
+        each_item_in_one_place(&db);
+        assert_eq!(at(&db, 37), Some(Place::Rack(35)));
+    }
+
     #[test]
     fn taking_the_mace_puts_the_sword_on_its_own_place() {
         let db = arena();
@@ -1046,7 +1075,7 @@ mod tests {
             T0,
             "only the player or the clone swaps, not body 3",
         );
-        refused(&db, PLAYER, Take::Rack(18), T0, "there is no rack place 18");
+        refused(&db, PLAYER, Take::Rack(36), T0, "there is no rack place 36");
         refused(
             &db,
             PLAYER,

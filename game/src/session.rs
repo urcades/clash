@@ -109,7 +109,8 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// The `rack` frame: what lies on each rack place, as committed in `r`.
 fn rack_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
-    let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] = Default::default();
+    let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
+        std::array::from_fn(|_| None);
     for row in r.items.iter() {
         let (item, row) = row?;
         if let Place::Rack(place) = row.at

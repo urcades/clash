@@ -35,8 +35,11 @@ pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 3] = [
 /// has no home. The buckler (stage 3D-3b) lies on place 8. The clone's
 /// rack (stage 3E-5), places 9..18, holds a copy of each of the player's
 /// rack's nine items (ids 11..20, after every earlier one, so none moves),
-/// place 9 + p the copy of place p's, every one hanging at spawn.
-pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 19] = [
+/// place 9 + p the copy of place p's, every one hanging at spawn. The
+/// second row (the nine second-row weapons): the player's on places
+/// 18..27 (items 20..28), the clone's on 27..36 (items 29..37), place
+/// 27 + p a copy of place 18 + p's, all hanging at spawn.
+pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 37] = [
     (
         1,
         "broadsword",
@@ -80,6 +83,24 @@ pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 19] = [
     (17, "round-shield", 15, Place::Rack(15)),
     (18, "kite-shield", 16, Place::Rack(16)),
     (19, "buckler", 17, Place::Rack(17)),
+    (20, "scimitar", 18, Place::Rack(18)),
+    (21, "falchion", 19, Place::Rack(19)),
+    (22, "machete", 20, Place::Rack(20)),
+    (23, "katana", 21, Place::Rack(21)),
+    (24, "rapier", 22, Place::Rack(22)),
+    (25, "zweihander", 23, Place::Rack(23)),
+    (26, "executioners-sword", 24, Place::Rack(24)),
+    (27, "sledgehammer", 25, Place::Rack(25)),
+    (28, "axe", 26, Place::Rack(26)),
+    (29, "scimitar", 27, Place::Rack(27)),
+    (30, "falchion", 28, Place::Rack(28)),
+    (31, "machete", 29, Place::Rack(29)),
+    (32, "katana", 30, Place::Rack(30)),
+    (33, "rapier", 31, Place::Rack(31)),
+    (34, "zweihander", 32, Place::Rack(32)),
+    (35, "executioners-sword", 33, Place::Rack(33)),
+    (36, "sledgehammer", 34, Place::Rack(34)),
+    (37, "axe", 35, Place::Rack(35)),
 ];
 
 /// The clone's round shield (item 8) put home on rack place 6 and the
@@ -1235,7 +1256,9 @@ mod tests {
     /// Stage 3D-3: nine items. The clone holds the round shield (item 8)
     /// in its left hand, its place (6) empty; place 7 holds the kite.
     /// Stage 3E-5: nineteen, the clone's rack's nine copies (11..20) on
-    /// places 9..18.
+    /// places 9..18. The second row: thirty-seven, the nine second-row
+    /// weapons on places 18..27 (items 20..28) and their copies on 27..36
+    /// (items 29..37).
     #[test]
     fn ten_items_after_spawn_and_after_reset() {
         let db = memory();
@@ -1268,15 +1291,33 @@ mod tests {
             (15, "round-shield"),
             (16, "kite-shield"),
             (17, "buckler"),
+            (18, "scimitar"),
+            (19, "falchion"),
+            (20, "machete"),
+            (21, "katana"),
+            (22, "rapier"),
+            (23, "zweihander"),
+            (24, "executioners-sword"),
+            (25, "sledgehammer"),
+            (26, "axe"),
+            (27, "scimitar"),
+            (28, "falchion"),
+            (29, "machete"),
+            (30, "katana"),
+            (31, "rapier"),
+            (32, "zweihander"),
+            (33, "executioners-sword"),
+            (34, "sledgehammer"),
+            (35, "axe"),
         ]
         .map(|(p, w)| (p, w.to_string()))
         .to_vec();
         assert_eq!(items_of(&db), spawn_items());
-        assert_eq!(items_of(&db).len(), 19);
+        assert_eq!(items_of(&db).len(), 37);
         assert_eq!(
             rack(&db),
             want_rack,
-            "places 1-5, 7 and 8 filled, 0 and 6 empty; the clone's rack, 9-17, full"
+            "places 1-5, 7 and 8 filled, 0 and 6 empty; the clone's rack, 9-17, and both second rows, 18-35, full"
         );
         // place 8 holds item 10, the buckler, at home
         let buckler = |db: &Db<Arena>| db.read(|r| r.items.get(&10)).unwrap();

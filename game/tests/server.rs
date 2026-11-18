@@ -457,12 +457,12 @@ fn too_many_paint_messages_are_refused() {
 /// back on its place, 6.
 const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n";
 
-const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n";
+const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n";
 
 /// The holds and the rack after a reset: the spawn, the clone's round
 /// shield in its left hand (stage 3D-3).
 const SPAWN_HOLDS: &str = "holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n";
-const SPAWN_RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n";
+const SPAWN_RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n";
 
 #[test]
 fn holds_layout() {
@@ -520,39 +520,43 @@ fn breaks_are_sent_on_connect_and_when_they_change() {
 #[test]
 fn rack_layout() {
     assert_eq!(
-        wire::rack(&Default::default()),
-        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n6 - -\n7 - -\n8 - -\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n"
+        wire::rack(&std::array::from_fn(|_| None)),
+        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n6 - -\n7 - -\n8 - -\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n18 - -\n19 - -\n20 - -\n21 - -\n22 - -\n23 - -\n24 - -\n25 - -\n26 - -\n27 - -\n28 - -\n29 - -\n30 - -\n31 - -\n32 - -\n33 - -\n34 - -\n35 - -\n"
     );
-    let mut places: [Option<(u32, String)>; 18] = Default::default();
+    let mut places: [Option<(u32, String)>; 36] = std::array::from_fn(|_| None);
     places[2] = Some((4, "morning-star".into()));
     places[5] = Some((7, "gloves".into()));
     places[7] = Some((9, "kite-shield".into()));
     places[8] = Some((10, "buckler".into()));
     assert_eq!(
         wire::rack(&places),
-        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n"
+        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n18 - -\n19 - -\n20 - -\n21 - -\n22 - -\n23 - -\n24 - -\n25 - -\n26 - -\n27 - -\n28 - -\n29 - -\n30 - -\n31 - -\n32 - -\n33 - -\n34 - -\n35 - -\n"
     );
 }
 
 /// Stage 3D-3: the `rack` frame had eight lines, the last the kite
 /// shield; stage 3D-3b: nine, the last the buckler; stage 3E-5:
 /// eighteen, the clone's rack (places 9..18, items 11..20) after the
-/// player's, full at spawn. At spawn the clone holds the round shield
+/// player's, full at spawn; the second row: thirty-six, each rack's
+/// second row (the player's 18..27, items 20..28; the clone's 27..36,
+/// items 29..37) after the first rows, full at spawn. At spawn the clone holds the round shield
 /// (`2 0 8`) and its place, 6, is empty; put back, it lies there.
 #[test]
-fn the_rack_frame_has_eighteen_places() {
+fn the_rack_frame_has_thirty_six_places() {
     let db = Arc::new(schema::memory());
     bodies::ensure_spawned(&db).unwrap();
     arms::seed(&db).unwrap();
     let addr = start(db.clone());
     let first = initial(&mut Client::connect(addr));
     let lines: Vec<&str> = first.rack.lines().collect();
-    assert_eq!(lines.len(), 1 + 18, "{:?}", first.rack);
+    assert_eq!(lines.len(), 1 + 36, "{:?}", first.rack);
     assert_eq!(lines[7], "6 - -");
     assert_eq!(lines[8], "7 9 kite-shield");
     assert_eq!(lines[9], "8 10 buckler");
     assert_eq!(lines[16], "15 17 round-shield");
-    assert_eq!(*lines.last().unwrap(), "17 19 buckler");
+    assert_eq!(lines[18], "17 19 buckler");
+    assert_eq!(lines[19], "18 20 scimitar");
+    assert_eq!(*lines.last().unwrap(), "35 37 axe");
     assert_eq!(
         (first.holds.as_str(), first.rack.as_str()),
         (SPAWN_HOLDS, SPAWN_RACK)
@@ -563,7 +567,7 @@ fn the_rack_frame_has_eighteen_places() {
     assert!(
         fresh
             .rack
-            .ends_with("\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n")
+            .ends_with("\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n")
     );
 }
 
@@ -583,7 +587,7 @@ fn the_rack_is_sent_on_connect_and_when_it_changes() {
     .unwrap();
     assert_eq!(
         a.text(),
-        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n"
+        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n"
     );
     bodies::reset(&db).unwrap();
     let got = frames_until(
@@ -683,7 +687,7 @@ fn swaps_send_holds_rack_and_pieces() {
         &mut a,
         &[
             "holds\n1 1 3 mace\n2 1 2 broadsword\n",
-            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n",
+            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
     // the spear: both hands
@@ -692,7 +696,7 @@ fn swaps_send_holds_rack_and_pieces() {
         &mut a,
         &[
             "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
     // the gloves: worn on both hands
@@ -701,7 +705,7 @@ fn swaps_send_holds_rack_and_pieces() {
         &mut a,
         &[
             "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
     // the clone's sword dropped (as a strike that frees its hand does)
@@ -751,7 +755,7 @@ fn swaps_send_holds_rack_and_pieces() {
         "holds\n1 1 3 mace\n",
         "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n\
          1002 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
-        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n",
+        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
     ];
     gets(&mut a, &want);
     gets(&mut b, &want);
@@ -837,7 +841,7 @@ fn swap_refusals_are_labelled() {
     let mut a = Client::connect(addr);
     initial(&mut a);
     for (line, why) in [
-        ("swap rack 18", "there is no rack place 18"),
+        ("swap rack 36", "there is no rack place 36"),
         (
             "swap",
             "a swap line is `swap rack <place>` or `swap floor <item body id>`",
@@ -876,7 +880,7 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
         &mut a,
         &[
             "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n",
-            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n",
+            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
     a.send("put 0 home");

@@ -68,12 +68,15 @@ pub fn starting_loadout() -> Vec<Carried> {
     out
 }
 
-/// The kinds of item the game has: every weapon row an item of the seed
-/// data names (`SPAWN_ITEMS`), once each, in the seed's order.
+/// The kinds of item the clone is armed from: every weapon row an item of
+/// the seed data names (`SPAWN_ITEMS`), once each, in the seed's order;
+/// but not the racks' second row (homes from place 18 on: the nine
+/// second-row weapons), so a new clone is armed as it was before them.
 pub fn item_kinds() -> Vec<String> {
+    let first_row = i32::from(crate::schema::RACK_PLACES / 2);
     let mut out: Vec<String> = Vec::new();
-    for (_, weapon, ..) in SPAWN_ITEMS {
-        if !out.iter().any(|w| w == weapon) {
+    for (_, weapon, home, _) in SPAWN_ITEMS {
+        if home < first_row && !out.iter().any(|w| w == weapon) {
             out.push(weapon.to_string());
         }
     }
@@ -746,11 +749,12 @@ mod tests {
             // fresh items in its hands, past every id there was
             let right = r.holds.get(&(CLONE, RIGHT))?.unwrap();
             let left = r.holds.get(&(CLONE, LEFT))?.unwrap();
-            // (stage 3E-5: past the clone's rack's copies, 11..20, too)
-            assert_eq!((right, left), (20, 21));
-            assert_eq!(r.items.get(&20)?.unwrap().weapon, "broadsword");
-            assert_eq!(r.items.get(&21)?.unwrap().weapon, "round-shield");
-            assert_eq!(r.items.get(&20)?.unwrap().home, -1);
+            // (stage 3E-5: past the clone's rack's copies, 11..20, too;
+            // and the second row's, 20..38)
+            assert_eq!((right, left), (38, 39));
+            assert_eq!(r.items.get(&38)?.unwrap().weapon, "broadsword");
+            assert_eq!(r.items.get(&39)?.unwrap().weapon, "round-shield");
+            assert_eq!(r.items.get(&38)?.unwrap().home, -1);
             Ok(())
         })
         .unwrap();
