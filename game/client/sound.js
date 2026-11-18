@@ -652,7 +652,7 @@ window.Sound = (() => {
   // long wail; a howl that starts at the top and falls.
   // (SCREAM: the figures to tune by ear. `from`: the pain at which a hit's
   // cry becomes a scream; `hurt`: how much an already maimed body adds)
-  const SCREAM = { from: 0.62, hurt: 0.6, level: [0.075, 0.13], pitch: [3, 4.6] };
+  const SCREAM = { from: 0.62, hurt: 0.6, level: [0.055, 0.095], pitch: [3, 4.6] };
   function scream(v, d, throat, p, long, breathy) {
     const top = (SCREAM.pitch[0] + (SCREAM.pitch[1] - SCREAM.pitch[0]) * p) * vary(0.06) * (long ? 1 : 0.92);
     const g = (SCREAM.level[0] + (SCREAM.level[1] - SCREAM.level[0]) * p) * (long ? 1 : 0.85) * vary(0.1);
