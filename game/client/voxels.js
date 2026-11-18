@@ -395,5 +395,5 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { create, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

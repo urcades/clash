@@ -8,14 +8,14 @@ load(["mat.js", "sound-events.js", "sound.js"]);
 const { SoundEvents, Sound, Mat } = window;
 
 test("every kind noiseAt raises has a description with the common fields", () => {
-  for (const kind of ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath"]) {
+  for (const kind of ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice"]) {
     const d = SoundEvents.describe(kind, [1, 2, 3], 2, 500);
     assert.equal(d.kind, kind);
     assert.deepEqual(d.pos, [1, 2, 3]);
     assert.equal(d.by, 2);
     assert.equal(d.t, 500);
   }
-  assert.deepEqual(SoundEvents.KINDS, ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath"]);
+  assert.deepEqual(SoundEvents.KINDS, ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice"]);
 });
 
 test("no position, no description; the position is copied", () => {
@@ -27,7 +27,7 @@ test("no position, no description; the position is copied", () => {
 });
 
 test("a kind with no facts keeps the common fields only", () => {
-  assert.deepEqual(SoundEvents.describe("voice", [0, 0, 0], 1, 3), { kind: "voice", pos: [0, 0, 0], by: 1, t: 3 });
+  assert.deepEqual(SoundEvents.describe("hum", [0, 0, 0], 1, 3), { kind: "hum", pos: [0, 0, 0], by: 1, t: 3 });
 });
 
 test("a step: the call site's run, else read from its speed", () => {

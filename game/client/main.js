@@ -487,6 +487,13 @@
   const lungsOf = new Map([[PLAYER, 1000], [CLONE, 1000]]);
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
+  // (the sound project, slice 2) the strikes whose blows are heard once
+  // what they did has arrived (awaitBlow, blowChanges, blowStruck,
+  // blowsDue); the pieces' changes come before their strike's reply
+  // (body → { changes, t }); the most of each body part seen (body:part →
+  // SoundEvents.peakOf's, its state before a blow); each body's last cry
+  // and effort (SoundEvents.voiceDue)
+  const blowsHeard = [], earlyPieceChanges = new Map(), partPeaks = new Map(), voiceLast = new Map();
   const windClaim = (id, now) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; };
   // (a tired body's guard rises slower: guard.raise_ms stretched, as the
   // server credits it; a heavy guard slower still, before that stretch:
@@ -989,6 +996,7 @@
       sets.set(msg.body, set);
     },
     changes(msg) {
+      blowChanges(msg.body, msg.changes); // (a strike's: tallied for its sound, before they are applied)
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels"; // (the reset's: counted once remade)
       if (!sets.has(msg.body)) {
         if (msg.body < Pieces.FIRST_LOOSE) return; // its snapshot will carry these
@@ -1169,7 +1177,13 @@
         for (const id of msg.pieces) Pieces.release(pieces, id);
         return;
       }
-      if (c.at) noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, { by: owner ? owner.id : 0, weapon: c.swing && c.swing.weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER) });
+      if (c.at) {
+        const facts = { by: owner ? owner.id : 0, weapon: c.swing && c.swing.weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER) };
+        // (its sound waits for what it did, the voxel changes around this
+        // reply: blowStruck; heard at once when nothing waits for them)
+        const waits = blowStruck(c, msg, facts, now);
+        noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, facts, !waits);
+      }
       // the clone leans from the blow; the player only learns which way it
       // would fall (no hit indicator)
       if (c.targets.has(CLONE)) {
@@ -2096,10 +2110,15 @@
     // and sounds at that one's hand, Bout.metSolid)
     cut.met = foe ? Bout.metSolid(out.samples, foe.solids, weapon) : null;
     cut.targets = new Set(out.targets.map((t) => t.body));
+    // (how it meets, for its sound: a point where its first contact thrusts)
+    cut.contact = out.blunt ? "blunt" : out.samples[0] && out.samples[0].thrust ? "point" : "edge";
     const t = Bout.tag(f), struck = mortals.get(f.other);
     if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
     cut.pending = !!net && net.send(Respawn.tail(out.line, enemy));
-    if (cut.pending) Cut.sent(replies, t);
+    if (cut.pending) {
+      Cut.sent(replies, t);
+      awaitBlow(cut, now);
+    }
     // (the server lowers a striking body's guard when the striking item is
     // a guarding one: told up again if held; a strike of the other hand
     // leaves it as it is, stage 3D-3)
@@ -2720,9 +2739,11 @@
   // (the sound project: every noise is also played, from where it is to the
   // camera, whether or not the player sees; `detail` its facts for the
   // sound's description, SoundEvents.describe, which nothing else reads)
-  function noiseAt(kind, pos, reach, by = 0, loud = 1, detail = undefined) {
+  // (`sounds` false: heard later, by its caller, Sound.play; a blow whose
+  // facts are still arriving, blowStruck)
+  function noiseAt(kind, pos, reach, by = 0, loud = 1, detail = undefined, sounds = true) {
     const t = performance.now();
-    if (pos) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
+    if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
     if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.KINDS[kind] ?? 0) * loud, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
@@ -2766,6 +2787,128 @@
     f.loosed = s;
     const facts = { ...swingFacts(s, now), stage: "active", windupMs: 0 };
     Sound.play(SoundEvents.describe("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], by, now, facts), listenerView);
+    // (and the swinger's effort, its breath as its wind is)
+    const w = windOf(by);
+    if (w && SoundEvents.voiceDue(voiceLast, by, "effort", now)) speak(by, SoundEvents.effortOf(facts, w.wind, w.capacity, windStrength(by, now)), now);
+  }
+
+  // ---- the sound project, slice 2: a blow heard as what it did ----
+  // A strike's blow is heard once its reply (`struck`) and the voxel
+  // changes it made have come: the server sends the reply at once and the
+  // changes from its commit a moment later (or, rarely, first), body by
+  // body. The changes of a body the strike names are tallied, before they
+  // are applied (their tissue is read from the body's voxels as they
+  // were), with the state of each part they touch; the changes of the
+  // pieces its reply names take their voxels back out (they came off
+  // whole). Heard when all of it is in, or BLOW_WAIT_MS after the reply.
+  const BLOW_WAIT_MS = 120;
+  // Cut `cut` has just sent its strike.
+  function awaitBlow(cut, now) {
+    for (let i = blowsHeard.length - 1; i >= 0; i--) if (blowsHeard[i].cut === cut) blowsHeard.splice(i, 1);
+    blowsHeard.push({ cut, targets: new Set(cut.targets), sentAt: now, msg: null, tally: SoundEvents.tally(), before: new Map(), total: new Map(), seen: new Set(), body: null, lastAt: now });
+    while (blowsHeard.length > 8) blowsHeard.shift();
+  }
+  // Voxel changes `changes` of body `body` have come (before anything
+  // else reads them).
+  function blowChanges(body, changes) {
+    if (!blowsHeard.length || !Array.isArray(changes)) return;
+    const now = performance.now();
+    // a piece a strike cut loose: its voxels left the body whole
+    const freed = blowsHeard.find((b) => b.msg && b.msg.pieces.includes(body));
+    if (freed) {
+      for (const c of changes) SoundEvents.notePiece(freed.tally, c);
+      freed.seen.add(body);
+      freed.lastAt = now;
+      return;
+    }
+    if (body >= Pieces.FIRST_LOOSE && !sets.has(body)) {
+      earlyPieceChanges.set(body, { changes, t: now }); // (a new piece, before its strike's reply)
+      return;
+    }
+    let b = null;
+    for (let i = blowsHeard.length - 1; i >= 0 && !b; i--) if (blowsHeard[i].targets.has(body)) b = blowsHeard[i];
+    const set = b && sets.get(body);
+    if (!set) return;
+    // the state of each part it touches, before the blow
+    const parts = new Set();
+    for (const c of changes) if (!b.before.has(`${body}:${c.part}`)) parts.add(c.part);
+    if (parts.size) {
+      for (const [p, cen] of SoundEvents.census(set.voxels, parts)) {
+        const k = `${body}:${p}`, peak = SoundEvents.peakOf(partPeaks.get(k) || null, cen);
+        partPeaks.set(k, peak);
+        b.before.set(k, SoundEvents.partState(cen, peak));
+      }
+    }
+    if (!b.total.has(body)) b.total.set(body, set.voxels.size);
+    if (b.body === null) b.body = body;
+    for (const c of changes) {
+      let v = null;
+      try {
+        v = set.voxels.get(Voxels.key(c.part, c.x, c.y, c.z)) || null;
+      } catch {
+        v = null;
+      }
+      SoundEvents.noteChange(b.tally, v, c);
+    }
+    b.lastAt = now;
+  }
+  // Cut `c`'s strike was answered (`msg`, the blow's first facts `facts`):
+  // whether its sound waits for its changes (false: no strike of this
+  // page's waits, heard at once by the caller).
+  function blowStruck(c, msg, facts, now) {
+    const b = blowsHeard.find((r) => r.cut === c && !r.msg);
+    if (!b || !c.at) return false;
+    Object.assign(b, { msg, facts, at: c.at.slice(), struckAt: now, contact: c.contact || null });
+    for (const id of msg.pieces) {
+      const e = earlyPieceChanges.get(id);
+      if (!e) continue;
+      for (const ch of e.changes) SoundEvents.notePiece(b.tally, ch);
+      b.seen.add(id);
+      earlyPieceChanges.delete(id);
+    }
+    blowsDue(now);
+    return true;
+  }
+  // Each frame: the blows whose facts are all in (or waited long enough)
+  // are heard; strikes never answered and stray pieces' changes forgotten.
+  function blowsDue(now) {
+    for (const [id, e] of earlyPieceChanges) if (now - e.t > 1000) earlyPieceChanges.delete(id);
+    for (let i = blowsHeard.length - 1; i >= 0; i--) {
+      const b = blowsHeard[i];
+      if (!b.msg) {
+        if (now - b.sentAt > 2000) blowsHeard.splice(i, 1);
+        continue;
+      }
+      const m = b.msg, quiet = m.removed === 0 && m.crushed === 0 && !m.pieces.length;
+      const all = b.seen.size >= m.pieces.length && b.tally.cut.size >= m.removed && b.body !== null;
+      if (!(quiet || (all && now - b.lastAt >= 8) || now - b.struckAt >= BLOW_WAIT_MS)) continue;
+      blowsHeard.splice(i, 1);
+      hearBlow(b, now);
+    }
+  }
+  // The blow of strike `b`, heard from its facts; the struck body cries.
+  function hearBlow(b, now) {
+    const m = b.msg, { tissue, part, piecePart } = SoundEvents.tissueOf(b.tally), mo = SoundEvents.momentumOf(m);
+    const name = (p) => (rig && Number.isInteger(p) && rig.parts[p] ? rig.parts[p].id : null);
+    const was = part !== null && b.body !== null ? b.before.get(`${b.body}:${part}`) : null;
+    const total = b.body !== null ? b.total.get(b.body) || 0 : 0;
+    const desc = SoundEvents.describe("blow", b.at, 0, now, {
+      ...b.facts, contact: b.contact, momentum: mo.momentum, left: mo.left, stopped: mo.stopped,
+      tissue, part: name(part), partBefore: was ? was.state : null,
+      severed: m.pieces.length ? name(piecePart) || "piece" : null, pieceVoxels: b.tally.pieceVoxels, pieceShare: total ? b.tally.pieceVoxels / total : 0,
+    });
+    Sound.play(desc, listenerView);
+    const body = b.body, cry = (body === PLAYER || body === CLONE) && !deaths.has(body) ? SoundEvents.cryOf(desc) : null;
+    if (cry && SoundEvents.voiceDue(voiceLast, body, cry.gesture, now)) speak(body, cry, now);
+  }
+  // Body `id`'s voice (`g`: SoundEvents.cryOf's or effortOf's), from its
+  // throat. Sound only: no noise for the clone's ears or the outlines.
+  function speak(id, g, now) {
+    const bones = id === PLAYER ? playerBones : id === CLONE ? cloneBones : null;
+    if (!bones || neckBone < 0) return;
+    const w = windOf(id), breathy = Number.isFinite(g.breathy) ? g.breathy : w ? SoundEvents.effortOf(null, w.wind, w.capacity, windStrength(id, now)).breathy : 0;
+    const pos = [bones[16 * neckBone + 12], bones[16 * neckBone + 13] + 0.08, bones[16 * neckBone + 14]];
+    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, breathy }), listenerView);
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -2907,6 +3050,7 @@
   function frame(now) {
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
+    blowsDue(performance.now()); // (blows heard once what they did has come)
     // the clone stands in the player's way, unless they already overlap
     const other = sets.has(CLONE) && cloneTop !== null ? { pos: cloneState.pos, top: Math.max(BLOCK_MIN_TOP, cloneTop) } : null;
     blocker = other && !Move.blocks(player.p, Move.C.HEIGHT, other) ? other : null;

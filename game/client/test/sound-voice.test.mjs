@@ -64,7 +64,43 @@ test("once unlocked, every kind with every set of facts makes its sound", () => 
     }
     tick();
   }
-  assert.equal(Sound.play(SoundEvents.describe("voice", [0, 0, -1], 1, 0), view), false, "no voice for an unknown kind");
+  assert.equal(Sound.play(SoundEvents.describe("hum", [0, 0, -1], 1, 0), view), false, "no voice for an unknown kind");
+});
+
+// (slice 2) every branch of the blow's layers and of the body's voice
+const T = (o) => ({ skin: 0, fat: 0, muscle: 0, bone: 0, nerve: 0, organ: 0, armor: 0, crushed: 0, crushedBone: 0, removed: 0, ...o });
+const blows = [
+  { tissue: T({}), contact: "edge", momentum: 90 }, // nothing cut: a graze
+  { tissue: T({}), contact: "blunt" },
+  { tissue: T({ skin: 4, fat: 3, muscle: 12, removed: 19 }), contact: "edge", momentum: 300, left: 120, partBefore: "intact" },
+  { tissue: T({ skin: 2, muscle: 30, nerve: 2, organ: 4, removed: 38 }), contact: "point", momentum: 80, stopped: true, partBefore: "opened" },
+  { tissue: T({ muscle: 20, bone: 12, removed: 32 }), contact: "edge", momentum: 667, stopped: true, partBefore: "bone", own: true },
+  { tissue: T({ bone: 2, removed: 2 }), contact: "edge", partBefore: "nearly" },
+  { tissue: T({ crushed: 30, crushedBone: 8 }), contact: "blunt", momentum: 1047, blunt: true },
+  { tissue: T({ crushed: 5 }), contact: "blunt", charge: 1 },
+  { tissue: T({ skin: 6, muscle: 40, bone: 10, removed: 56 }), contact: "edge", momentum: 500, severed: "left-leg", pieceVoxels: 700, pieceShare: 0.18 },
+  { tissue: T({ crushedBone: 3, crushed: 3 }), contact: "blunt", momentum: 785, severed: "left-hand", pieceVoxels: 60, pieceShare: 0.02 },
+  { tissue: T({}), contact: "edge", severed: "piece", pieceVoxels: 5, pieceShare: 0.001 },
+  { tissue: T({ skin: 1, removed: 1 }) }, // contact not said
+  { tissue: null, charge: 0.5 }, // not known: the plain blow
+];
+const voices = [];
+for (const speaker of ["player", "clone", null]) {
+  for (const gesture of ["effort", "hit", "severed", null]) {
+    for (const [intensity, breathy] of [[0, 0], [0.3, 1], [0.7, 0.4], [1, 0]]) voices.push({ speaker, gesture, intensity, breathy });
+  }
+}
+
+test("every blow's layers and every voice build their sounds", () => {
+  for (const f of blows) {
+    for (let i = 0; i < 3; i++) assert.equal(Sound.play(SoundEvents.describe("blow", [0, 1, -1], 0, 0, { by: 1, ...f }), view), true, JSON.stringify(f));
+    tick();
+  }
+  for (const f of voices) {
+    assert.equal(Sound.play(SoundEvents.describe("voice", [0, 1.6, -2], 2, 0, { body: 2, ...f }), view), true, JSON.stringify(f));
+    tick();
+  }
+  // (no node left connected: the last test checks)
 });
 
 test("muted, nothing plays", () => {
