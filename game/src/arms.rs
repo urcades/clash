@@ -1893,10 +1893,11 @@ mod tests {
         let json = db.read(|r| arms_json(r)).unwrap();
         let attacks = member(&json, "attacks");
         // (the force model's slice 2: the rows the browser gets are the
-        // derived ones, `force::effective`; stored 1047, 1000 and 183)
+        // derived ones, `force::effective`: the mace's are a reference's,
+        // stored; the one-handed spear's stored wind-up was 183)
         let heavy = member(attacks, "mace/heavy-2h");
-        assert_eq!(member(heavy, "base_momentum"), &Json::Int(753));
-        assert_eq!(member(heavy, "recover_ms"), &Json::Int(1157));
+        assert_eq!(member(heavy, "base_momentum"), &Json::Int(1047));
+        assert_eq!(member(heavy, "recover_ms"), &Json::Int(1000));
         let spear = member(attacks, "spear/light-1h");
         assert_eq!(member(spear, "windup_ms"), &Json::Int(311));
         let one = member(member(&json, "weapons"), "spear-1h");

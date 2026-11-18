@@ -4,9 +4,11 @@
 //! weapons."
 //!
 //! - The references' rows are the stored rows, untouched: the broadsword's
-//!   for every swung weapon (one- and two-handed rows each against its own
-//!   grip's), the two-handed spear's for every thrusting one (the dagger,
-//!   the spear in one hand).
+//!   for every blade (one- and two-handed rows each against its own
+//!   grip's), the mace's for every hafted head (follow-up ruling: a compact
+//!   head on a haft delivers more than a long blade of its mass, and the
+//!   owner's mace rulings were made on the mace's rows), the two-handed
+//!   spear's for the spear in one hand.
 //! - Every other weapon's clicked `light` or `heavy` (and its other grip's)
 //!   is the reference's row of that kind and grip scaled by what the
 //!   strength-limited arm gives that weapon's matter over the same keyed
@@ -14,7 +16,7 @@
 //!   the reference rows say; what differs is the weapon's matter):
 //!   - force: `base(w) = base(ref) × P(w) ÷ P(ref)`;
 //!   - timing: wind-up, active and recover each `× T(w) ÷ T(ref)`.
-//! - A cut ([`Family::Swung`]): the arm's push τ turns the weapon about the
+//! - A cut ([`Family::Swung`], [`Family::Hafted`]): the arm's push τ turns the weapon about the
 //!   hand through the arc θ from rest, `½ I ω² = τ θ`, so `ω ∝ 1/√I` and the
 //!   time `∝ √I`; the momentum at the head (`r` from the hand) is
 //!   `min(M, I/r²) × ω r` (the live weapon's rule, [`crate::live`]).
@@ -27,7 +29,8 @@
 //!   d: `P = √(2 F d m)`, `T = √(2 d m / F)`. d and the lever cancel; the
 //!   grip does not (a one-handed thrust is pushed by one arm).
 //! - Not derived, stored rows as authored: the fists and the gloves (a
-//!   soft zone: a body, not a swung mass), the shields (a plate), anything
+//!   soft zone: a body, not a swung mass), the shields (a plate), the
+//!   dagger (follow-up ruling: it keeps its own rows), anything
 //!   with no parts, any attack other than `light`/`heavy` and their grip
 //!   rows, and any row whose reference is missing.
 //!
@@ -38,8 +41,16 @@
 use crate::arms;
 use crate::schema::{ArenaRead, Attack, Contact, Weapon};
 
-/// The swung weapons' reference (its rows are the stored rows).
+/// The blades' reference (its rows are the stored rows).
 pub const SWUNG_REFERENCE: &str = "broadsword";
+/// The hafted heads' reference (its rows are the stored rows).
+pub const HAFTED_REFERENCE: &str = "mace";
+/// Weapons of a derived family that keep their stored rows by the owner's
+/// ruling. The morning star (follow-up fallback): derived from the mace it
+/// would be light 145, heavy 811 (wind-up 644), and a heavy click at roll
+/// 1150 would no longer free the forearm as `a_mace_click_frees_nothing_
+/// anywhere_on_the_arm` pins.
+pub const KEEPS_ITS_ROWS: [&str; 1] = ["morning-star"];
 /// The thrusting weapons' reference, in its own two hands.
 pub const THRUST_REFERENCE: &str = "spear";
 /// The grip the thrust reference's rows are read in.
@@ -64,20 +75,24 @@ pub const SPEAR_HEAVY_STROKE_MM: i64 = 482;
 /// With the arm's push it sets the unit conversion ([`units_per_kns`]).
 pub const REFERENCE_HEAVY_ARC_MRAD: i64 = 2248;
 /// A weapon shorter than this with one pointed edged zone is a dagger
-/// (as the browser's `Attack.style` has it).
+/// (as the browser's `Attack.style` has it): not derived.
 pub const SHORT_MM: i32 = 400;
 
 /// How a weapon's clicked blow is driven.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
-    /// Turned about the hand (blades, blunt weapons): the broadsword's.
+    /// A blade turned about the hand: the broadsword's.
     Swung,
-    /// Driven along its length (the spear, the dagger): the spear's.
+    /// A head on a haft turned about the hand (more than one zone, a blunt
+    /// haft first: the mace, the morning star, the sledgehammer, the axe):
+    /// the mace's.
+    Hafted,
+    /// Driven along its length (the spear): the two-handed spear's.
     Thrust,
 }
 
 /// `weapon`'s family, or `None` when its clicked attacks are not derived
-/// (a plate, a soft zone, no parts).
+/// (a plate, a soft zone, no parts, a dagger).
 pub fn family(weapon: &Weapon) -> Option<Family> {
     if weapon.plate.is_some() || weapon.zones.iter().any(|z| z.soft) || weapon.parts.is_empty() {
         return None;
@@ -92,7 +107,10 @@ pub fn family(weapon: &Weapon) -> Option<Family> {
         && weapon.length_mm > 0
         && weapon.length_mm < SHORT_MM
     {
-        return Some(Family::Thrust);
+        return None;
+    }
+    if weapon.zones.len() > 1 && weapon.zones[0].contact == Contact::Blunt {
+        return Some(Family::Hafted);
     }
     Some(Family::Swung)
 }
@@ -169,7 +187,7 @@ fn thrust_mass(m: &Matter) -> u128 {
 /// `ref_grip` hands (see the module).
 pub fn derive(family: Family, w: &Matter, grip: u8, reference: &Attack, rm: &Matter, ref_grip: u8) -> Attack {
     let (force_num, force_den, time_num, time_den) = match family {
-        Family::Swung => {
+        Family::Swung | Family::Hafted => {
             // P ∝ min(M r², I) / (r √I); T ∝ √I
             let (sw, sr) = (root_turn(w), root_turn(rm));
             (
@@ -229,10 +247,14 @@ pub fn effective(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result
     let Some(fam) = family(&row) else {
         return Ok(Some(stored));
     };
+    if KEEPS_ITS_ROWS.contains(&weapon) {
+        return Ok(Some(stored));
+    }
     let default = if row.hands >= 2 { 2 } else { 1 };
     let grip = grip_of(attack, default);
     let (reference, ref_grip) = match fam {
         Family::Swung => (SWUNG_REFERENCE, grip),
+        Family::Hafted => (HAFTED_REFERENCE, grip),
         Family::Thrust => (THRUST_REFERENCE, THRUST_REFERENCE_GRIP),
     };
     if weapon == reference && grip == ref_grip {
@@ -333,6 +355,9 @@ mod tests {
         for a in ["light", "heavy", "light-2h", "heavy-2h"] {
             assert_eq!(eff(&db, "broadsword", a), stored(&db, "broadsword", a), "broadsword/{a}");
         }
+        for a in ["light", "heavy", "light-2h", "heavy-2h"] {
+            assert_eq!(eff(&db, "mace", a), stored(&db, "mace", a), "mace/{a}");
+        }
         for a in ["light", "heavy"] {
             assert_eq!(eff(&db, "spear", a), stored(&db, "spear", a), "spear/{a}");
         }
@@ -341,9 +366,9 @@ mod tests {
     }
 
     #[test]
-    fn fists_gloves_and_shields_are_untouched() {
+    fn fists_gloves_shields_the_dagger_and_the_morning_star_are_untouched() {
         let db = arena();
-        for w in [arms::BARE, "gloves", "round-shield", "kite-shield", "buckler"] {
+        for w in [arms::BARE, "gloves", "round-shield", "kite-shield", "buckler", "dagger", "morning-star"] {
             for a in ["light", "heavy"] {
                 assert_eq!(eff(&db, w, a), stored(&db, w, a), "{w}/{a}");
             }
@@ -362,11 +387,16 @@ mod tests {
         for (w, a) in all {
             let row = arms::seed_row(&w).unwrap();
             let Some(fam) = family(&row) else { continue };
+            if KEEPS_ITS_ROWS.contains(&w.as_str()) {
+                assert_eq!(eff(&db, &w, &a), stored(&db, &w, &a), "{w}/{a}");
+                continue;
+            }
             let default = if row.hands >= 2 { 2 } else { 1 };
             let grip = grip_of(&a, default);
             let kind = arms::base_kind(&a);
             let (rname, rgrip) = match fam {
                 Family::Swung => ("broadsword", grip),
+                Family::Hafted => ("mace", grip),
                 Family::Thrust => ("spear", 2),
             };
             if w == rname && grip == rgrip {
@@ -378,7 +408,7 @@ mod tests {
             let mw = matter(&shape(&w, grip, default), &arms::seed_density).unwrap();
             let mr = matter(&shape(rname, rgrip, if rname == "spear" { 2 } else { 1 }), &arms::seed_density).unwrap();
             let (pf, tf) = match fam {
-                Family::Swung => {
+                Family::Swung | Family::Hafted => {
                     let p = |m: &Matter| {
                         let (mm, i, r) = (m.mass_g as f64, m.turn as f64, m.head_mm as f64);
                         (mm * r * r).min(i) / (r * i.sqrt())
@@ -402,8 +432,8 @@ mod tests {
             assert!(near(got.recover_ms, f64::from(reference.recover_ms) * tf), "{w}/{a} {got:?}");
             seen += 1;
         }
-        // 15 swung weapons' rows and the dagger's and the spear's one-handed
-        assert!(seen >= 30, "{seen}");
+        // the blades' and hafted heads' rows and the spear's one-handed
+        assert_eq!(seen, 22, "{seen}");
     }
 
     #[test]
@@ -425,12 +455,41 @@ mod tests {
             }
         }
         // the same keys: light still the lesser blow for every weapon
-        for w in ["mace", "morning-star", "axe", "rapier", "dagger"] {
+        for w in ["mace", "morning-star", "sledgehammer", "axe", "rapier"] {
             assert!(eff(&db, w, "light").base_momentum < eff(&db, w, "heavy").base_momentum, "{w}");
         }
         // the one-handed spear: one arm drives it, weaker and slower
         let (s1, s2) = (eff(&db, "spear", "heavy-1h"), eff(&db, "spear", "heavy"));
         assert!(s1.base_momentum < s2.base_momentum && s1.windup_ms > s2.windup_ms);
+    }
+
+    /// The follow-up's shape rule: a hafted head is more than one zone with
+    /// a blunt haft first (and not a spear's piercing point last). Exactly
+    /// the mace, the morning star, the sledgehammer and the axe; the
+    /// dagger, the fists, the gloves and the shields are not derived.
+    #[test]
+    fn the_families_by_shape() {
+        let db = arena();
+        let ids: Vec<String> = db
+            .read(|r| r.weapons.iter().map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>())
+            .unwrap();
+        let mut hafted = vec![];
+        let mut none = vec![];
+        let mut thrust = vec![];
+        for id in &ids {
+            match family(&arms::seed_row(id).unwrap()) {
+                Some(Family::Hafted) => hafted.push(id.as_str()),
+                Some(Family::Thrust) => thrust.push(id.as_str()),
+                None => none.push(id.as_str()),
+                Some(Family::Swung) => {}
+            }
+        }
+        hafted.sort();
+        none.sort();
+        thrust.sort();
+        assert_eq!(hafted, ["axe", "mace", "morning-star", "sledgehammer"]);
+        assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "kite-shield", "round-shield"]);
+        assert_eq!(thrust, ["spear", "spear-1h"]);
     }
 
     #[test]
@@ -473,20 +532,20 @@ mod tests {
             ("broadsword", "light-2h", [117, 150, 133, 433]),
             ("broadsword", "heavy", [500, 420, 200, 480]),
             ("broadsword", "heavy-2h", [667, 350, 167, 800]),
-            ("dagger", "light", [30, 163, 133, 222]),
-            ("dagger", "heavy", [33, 341, 163, 386]),
+            ("dagger", "light", [80, 120, 110, 180]),
+            ("dagger", "heavy", [220, 280, 140, 320]),
             ("spear", "light", [80, 220, 180, 300]),
             ("spear", "light-1h", [57, 311, 255, 424]),
             ("spear", "heavy", [90, 460, 220, 520]),
             ("spear", "heavy-1h", [64, 651, 311, 735]),
-            ("mace", "light", [99, 260, 231, 376]),
-            ("mace", "light-2h", [132, 217, 192, 626]),
-            ("mace", "heavy", [565, 608, 289, 694]),
-            ("mace", "heavy-2h", [753, 506, 242, 1157]),
-            ("morning-star", "light", [103, 323, 287, 466]),
-            ("morning-star", "light-2h", [137, 269, 238, 776]),
-            ("morning-star", "heavy", [584, 753, 358, 860]),
-            ("morning-star", "heavy-2h", [779, 627, 299, 1433]),
+            ("mace", "light", [140, 260, 180, 340]),
+            ("mace", "light-2h", [187, 217, 150, 567]),
+            ("mace", "heavy", [785, 520, 220, 600]),
+            ("mace", "heavy-2h", [1047, 433, 183, 1000]),
+            ("morning-star", "light", [160, 300, 190, 380]),
+            ("morning-star", "light-2h", [213, 250, 158, 633]),
+            ("morning-star", "heavy", [780, 580, 230, 660]),
+            ("morning-star", "heavy-2h", [1040, 483, 192, 1100]),
             ("scimitar", "light", [78, 144, 128, 209]),
             ("scimitar", "heavy", [444, 337, 161, 385]),
             ("falchion", "light", [82, 140, 125, 203]),
@@ -503,10 +562,10 @@ mod tests {
             ("zweihander", "heavy", [962, 841, 401, 1923]),
             ("executioners-sword", "light", [144, 227, 201, 655]),
             ("executioners-sword", "heavy", [822, 530, 253, 1211]),
-            ("sledgehammer", "light", [211, 475, 421, 1370]),
-            ("sledgehammer", "heavy", [1203, 1108, 528, 2532]),
-            ("axe", "light", [73, 177, 157, 256]),
-            ("axe", "heavy", [412, 413, 197, 472]),
+            ("sledgehammer", "light", [299, 475, 328, 1240]),
+            ("sledgehammer", "heavy", [1672, 947, 400, 2187]),
+            ("axe", "light", [102, 177, 122, 231]),
+            ("axe", "heavy", [573, 354, 150, 408]),
         ];
         for (w, a, [b, wu, ac, re]) in table {
             let got = eff(&db, w, a);

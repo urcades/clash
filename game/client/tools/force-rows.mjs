@@ -8,17 +8,21 @@
 //
 //   import { derivedArms, effective, family, matter } from "./force-rows.mjs"
 //
-// The rule (the owner's): the broadsword's rows are the swung weapons'
-// reference, the two-handed spear's the thrusting ones'; every other
-// weapon's light/heavy row (and its other grip's) is the reference's row of
-// that kind and grip scaled by the weapon's matter:
-// - swung: force × min(M r², I) / (r √I), timing × √I (each against the
-//   reference's own);
+// The rule (the owner's): the broadsword's rows are the blades' reference,
+// the mace's the hafted heads' (more than one zone, a blunt haft first),
+// the two-handed spear's the one-handed spear's; every other weapon's
+// light/heavy row (and its other grip's) is the reference's row of that
+// kind and grip scaled by the weapon's matter:
+// - swung or hafted: force × min(M r², I) / (r √I), timing × √I (each
+//   against the reference's own);
 // - thrust: force × √(τ m), timing × √(m / τ), m = M + THRUST_BODY_SHARE_G,
 //   τ 2 with two hands, 1 with one.
-// Fists, gloves and shields (a soft zone, a plate) are their stored rows.
+// Fists, gloves, shields (a soft zone, a plate), the dagger and the
+// morning star (KEEPS_ITS_ROWS, the owner's rulings) are their stored rows.
 
 export const SWUNG_REFERENCE = "broadsword";
+export const HAFTED_REFERENCE = "mace";
+export const KEEPS_ITS_ROWS = ["morning-star"];
 export const THRUST_REFERENCE = "spear";
 export const THRUST_REFERENCE_GRIP = 2;
 export const THRUST_BODY_SHARE_G = 156n;
@@ -35,13 +39,15 @@ const isqrt = (n) => {
 const divRound = (n, d) => (n + d / 2n) / d;
 const max1 = (x) => (x < 1n ? 1n : x);
 
-// "swung" | "thrust" | null (not derived: a plate, a soft zone, no parts).
+// "swung" | "hafted" | "thrust" | null (not derived: a plate, a soft zone,
+// no parts, a dagger).
 export function family(w) {
   if (!w || w.plate || (w.zones || []).some((z) => z.soft) || !(w.parts || []).length) return null;
   const last = w.zones[w.zones.length - 1];
   if (!last) return null;
   if (last.pointed && last.contact === "piercing") return "thrust";
-  if (w.zones.length === 1 && last.pointed && last.contact === "edged" && w.length_mm > 0 && w.length_mm < SHORT_MM) return "thrust";
+  if (w.zones.length === 1 && last.pointed && last.contact === "edged" && w.length_mm > 0 && w.length_mm < SHORT_MM) return null;
+  if (w.zones.length > 1 && w.zones[0].contact === "blunt") return "hafted";
   return "swung";
 }
 
@@ -73,7 +79,7 @@ const scaled = (t, num, den) => Number(divRound(BigInt(Math.max(0, t)) * num, ma
 
 export function derive(fam, w, grip, ref, rm, refGrip) {
   let fn, fd, tn, td;
-  if (fam === "swung") {
+  if (fam === "swung" || fam === "hafted") {
     const sw = rootTurn(w), sr = rootTurn(rm);
     fn = shownX(w) * rm.head_mm * sr; fd = shownX(rm) * w.head_mm * sw; tn = sw; td = sr;
   } else {
@@ -100,9 +106,9 @@ export function effective(arms, weapon, attack) {
   if (!stored) return null;
   const kind = baseKind(attack);
   const row = arms.weapons[weapon], fam = family(row);
-  if ((kind !== "light" && kind !== "heavy") || !fam) return stored;
+  if ((kind !== "light" && kind !== "heavy") || !fam || KEEPS_ITS_ROWS.includes(weapon)) return stored;
   const def = row.hands >= 2 ? 2 : 1, grip = gripOf(attack, def);
-  const [ref, refGrip] = fam === "swung" ? [SWUNG_REFERENCE, grip] : [THRUST_REFERENCE, THRUST_REFERENCE_GRIP];
+  const [ref, refGrip] = fam === "swung" ? [SWUNG_REFERENCE, grip] : fam === "hafted" ? [HAFTED_REFERENCE, grip] : [THRUST_REFERENCE, THRUST_REFERENCE_GRIP];
   if (weapon === ref && grip === refGrip) return stored;
   const refRow = arms.weapons[ref];
   if (!refRow) return stored;

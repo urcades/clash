@@ -13,20 +13,20 @@ const TABLE = [
   ["broadsword", "light-2h", [117, 150, 133, 433]],
   ["broadsword", "heavy", [500, 420, 200, 480]],
   ["broadsword", "heavy-2h", [667, 350, 167, 800]],
-  ["dagger", "light", [30, 163, 133, 222]],
-  ["dagger", "heavy", [33, 341, 163, 386]],
+  ["dagger", "light", [80, 120, 110, 180]],
+  ["dagger", "heavy", [220, 280, 140, 320]],
   ["spear", "light", [80, 220, 180, 300]],
   ["spear", "light-1h", [57, 311, 255, 424]],
   ["spear", "heavy", [90, 460, 220, 520]],
   ["spear", "heavy-1h", [64, 651, 311, 735]],
-  ["mace", "light", [99, 260, 231, 376]],
-  ["mace", "light-2h", [132, 217, 192, 626]],
-  ["mace", "heavy", [565, 608, 289, 694]],
-  ["mace", "heavy-2h", [753, 506, 242, 1157]],
-  ["morning-star", "light", [103, 323, 287, 466]],
-  ["morning-star", "light-2h", [137, 269, 238, 776]],
-  ["morning-star", "heavy", [584, 753, 358, 860]],
-  ["morning-star", "heavy-2h", [779, 627, 299, 1433]],
+  ["mace", "light", [140, 260, 180, 340]],
+  ["mace", "light-2h", [187, 217, 150, 567]],
+  ["mace", "heavy", [785, 520, 220, 600]],
+  ["mace", "heavy-2h", [1047, 433, 183, 1000]],
+  ["morning-star", "light", [160, 300, 190, 380]],
+  ["morning-star", "light-2h", [213, 250, 158, 633]],
+  ["morning-star", "heavy", [780, 580, 230, 660]],
+  ["morning-star", "heavy-2h", [1040, 483, 192, 1100]],
   ["scimitar", "light", [78, 144, 128, 209]],
   ["scimitar", "heavy", [444, 337, 161, 385]],
   ["falchion", "light", [82, 140, 125, 203]],
@@ -43,10 +43,10 @@ const TABLE = [
   ["zweihander", "heavy", [962, 841, 401, 1923]],
   ["executioners-sword", "light", [144, 227, 201, 655]],
   ["executioners-sword", "heavy", [822, 530, 253, 1211]],
-  ["sledgehammer", "light", [211, 475, 421, 1370]],
-  ["sledgehammer", "heavy", [1203, 1108, 528, 2532]],
-  ["axe", "light", [73, 177, 157, 256]],
-  ["axe", "heavy", [412, 413, 197, 472]],
+  ["sledgehammer", "light", [299, 475, 328, 1240]],
+  ["sledgehammer", "heavy", [1672, 947, 400, 2187]],
+  ["axe", "light", [102, 177, 122, 231]],
+  ["axe", "heavy", [573, 354, 150, 408]],
 ];
 
 test("the_tools_rows_are_the_servers", () => {
@@ -57,8 +57,8 @@ test("the_tools_rows_are_the_servers", () => {
   }
 });
 
-test("fists_gloves_and_shields_keep_their_rows", () => {
-  for (const w of ["fist", "gloves", "round-shield", "kite-shield", "buckler"]) for (const a of ["light", "heavy"]) {
+test("fists_gloves_shields_the_dagger_and_the_morning_star_keep_their_rows", () => {
+  for (const w of ["fist", "gloves", "round-shield", "kite-shield", "buckler", "dagger", "morning-star", "mace", "broadsword"]) for (const a of ["light", "heavy"]) {
     assert.deepEqual(effective(ARMS, w, a), ARMS.attacks[`${w}/${a}`], `${w}/${a}`);
   }
 });
