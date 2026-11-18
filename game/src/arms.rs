@@ -728,6 +728,12 @@ fn weapons() -> [(&'static str, Weapon); 20] {
     ]
 }
 
+/// A seed weapon row by its id, as [`seed`] writes it (for tests).
+#[cfg(test)]
+pub(crate) fn seed_weapon(id: &str) -> Option<Weapon> {
+    weapons().into_iter().find(|(w, _)| *w == id).map(|(_, w)| w)
+}
+
 /// Write the rows that are missing; never overwrite an existing row.
 pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {

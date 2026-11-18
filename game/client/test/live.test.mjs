@@ -1,0 +1,113 @@
+// The live weapon (the force model, slice 1): the figures from the parts,
+// the trailing step, momentum from real speed, the contact's rate limit.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["weapons.js", "live.js"]);
+const { Live } = globalThis;
+
+// The seed's rows (game/src/arms.rs), their parts and materials.
+const MATS = { steel: { density: 7850 }, iron: { density: 7700 }, wood: { density: 700 } };
+const p = (name, from_mm, to_mm, width_mm, thickness_mm, material) => ({ name, from_mm, to_mm, width_mm, thickness_mm, material });
+const zone = (from_mm, to_mm, contact, extra = {}) => ({ from_mm, to_mm, contact, half_thickness_mm: 2, contact_area: 40, pointed: false, soft: false, spikes: 0, ...extra });
+export const ROWS = {
+  broadsword: { grip_mm: 120, length_mm: 900, hands: 1, zones: [zone(0, 900, "edged")], parts: [p("pommel", -150, -120, 28, 28, "steel"), p("grip", -120, -10, 30, 24, "wood"), p("guard", -10, 0, 160, 10, "steel"), p("blade", 0, 900, 38, 3, "steel")] },
+  katana: { grip_mm: 120, length_mm: 700, hands: 1, zones: [zone(0, 700, "edged", { pointed: true })], parts: [p("grip", -270, -8, 32, 25, "wood"), p("guard", -8, 0, 75, 8, "steel"), p("blade", 0, 700, 33, 4, "steel")] },
+  sledgehammer: { grip_mm: 150, length_mm: 880, hands: 2, zones: [zone(0, 820, "blunt"), zone(820, 880, "blunt")], parts: [p("haft", -150, 820, 30, 28, "wood"), p("head", 820, 880, 130, 50, "iron")] },
+  spear: { grip_mm: 800, length_mm: 1600, hands: 2, zones: [zone(0, 1300, "blunt"), zone(1300, 1600, "piercing", { pointed: true })], parts: [p("shaft", -800, 1300, 28, 28, "wood"), p("head", 1300, 1600, 32, 5, "steel")] },
+};
+const fig = (id) => Live.inertia(ROWS[id], MATS);
+const near = (a, b, d) => assert.ok(Math.abs(a - b) <= d, `${a} not within ${d} of ${b}`);
+
+test("the figures come from the parts", () => {
+  const sword = fig("broadsword"), katana = fig("katana"), hammer = fig("sledgehammer"), spear = fig("spear");
+  near(sword.mass, 1.169, 0.002); near(sword.balance, 0.405, 0.002); near(sword.turn, 0.318, 0.002);
+  near(katana.mass, 0.908, 0.002);
+  near(hammer.mass, 3.573, 0.005);
+  near(spear.mass, 1.529, 0.002);
+  // the sledgehammer far harder to turn than the katana
+  assert.ok(hammer.turn > 10 * katana.turn, `${hammer.turn} ${katana.turn}`);
+  // the spear's hand is its base (the rear hand), any other's grip_mm behind
+  assert.equal(Live.handMm(ROWS.spear), 0);
+  assert.equal(Live.handMm(ROWS.broadsword), -120);
+  near(spear.reach, 1.6, 1e-9);
+  // the fists and a shield are not live
+  assert.equal(Live.inertia({ grip_mm: 0, length_mm: 90, zones: [zone(0, 90, "blunt", { soft: true })], parts: [p("x", 0, 90, 80, 80, "wood")] }, MATS), null);
+  assert.equal(Live.inertia({ ...ROWS.broadsword, plate: { outline: [] } }, MATS), null);
+});
+
+test("a light weapon comes round long before a heavy one", () => {
+  const katana = Live.comeRound(fig("katana"), Live.push(1, 1));
+  const sword = Live.comeRound(fig("broadsword"), Live.push(1, 1));
+  const hammer = Live.comeRound(fig("sledgehammer"), Live.push(2, 1));
+  const spear = Live.comeRound(fig("spear"), Live.push(2, 1));
+  assert.ok(katana < 0.25, `katana ${katana}`);
+  assert.ok(katana < sword && sword < hammer && spear < hammer, `${katana} ${sword} ${spear} ${hammer}`);
+  assert.ok(hammer > 2 * katana, `${hammer} ${katana}`);
+  // two hands push harder; tired, weaker
+  assert.ok(Live.comeRound(fig("sledgehammer"), Live.push(1, 1)) > hammer);
+  assert.ok(Live.comeRound(fig("katana"), Live.push(1, 0.3)) > katana);
+});
+
+test("the trailing step never flings the weapon, and never moves the target", () => {
+  const f = fig("sledgehammer"), tau = Live.push(2, 1);
+  for (const dt of [1 / 240, 1 / 60, 0.1, 0.5]) {
+    const s = Live.create(0, 0), target = Object.freeze({ yaw: Math.PI / 2, pitch: 0 });
+    let most = 0;
+    for (let t = 0; t < 3; t += dt) {
+      Live.step(s, target, f, tau, dt);
+      most = Math.max(most, Live.wrap(s.yaw));
+      assert.ok(Math.hypot(s.wy, s.wp) <= Live.whirl(f, tau) + 1e-9);
+    }
+    // a small overshoot at most, and there in the end
+    assert.ok(most < Math.PI / 2 + 0.2, `dt ${dt}: ${most}`);
+    near(s.yaw, Math.PI / 2, 0.02);
+    near(s.pitch, 0, 0.02);
+    assert.deepEqual(target, { yaw: Math.PI / 2, pitch: 0 });
+  }
+  // a turning target is followed at its own speed
+  const s = Live.create(0, 0), f2 = fig("katana");
+  let yaw = 0;
+  for (let i = 0; i < 240; i++) { yaw += 2 / 60; Live.step(s, { yaw, pitch: 0 }, f2, Live.push(1, 1), 1 / 60); }
+  near(Live.lag(s).yaw, 0, 0.1);
+  near(s.wy, 2, 0.2);
+});
+
+test("momentum is mass by real speed", () => {
+  const spear = fig("spear"), sword = fig("broadsword"), axis = [0, 0, 1];
+  assert.equal(Live.momentum(spear, spear.head, [0, 0, 0], axis), 0);
+  // walked in point first at 1.4 m/s: (M + the body's share) × v × units
+  near(Live.momentum(spear, spear.head, [0, 0, 1.4], axis), (spear.mass + Live.BODY_SHARE_KG) * 1.4 * Live.UNITS_PER_NS, 1e-9);
+  // the calibration: the sword's head straight across at 12.2 m/s, near 500
+  near(Live.momentum(sword, sword.head, [12.2, 0, 0], axis), 500, 10);
+  // a blade presents less than its mass at its head, a hammer nearly all
+  const hammer = fig("sledgehammer");
+  assert.ok(Live.momentum(sword, sword.head, [1, 0, 0], axis) / Live.UNITS_PER_NS < sword.mass);
+  assert.ok(Live.momentum(hammer, hammer.head, [1, 0, 0], axis) / Live.UNITS_PER_NS > 0.85 * hammer.mass);
+});
+
+test("one contact per pass through a body, and a brush is nothing", () => {
+  const tr = Live.tracker();
+  assert.equal(Live.may(tr, 2, true, 0.3, 0), false); // (a brush)
+  assert.equal(Live.may(tr, 2, true, 2, 0), true);
+  Live.sent(tr, 2, 0);
+  // still in it: never again, however long and fast
+  assert.equal(Live.may(tr, 2, true, 5, 1000), false);
+  // out of it, then in again: after the gap only
+  assert.equal(Live.may(tr, 2, false, 5, 1010), false);
+  Live.sent(tr, 2, 1000);
+  Live.may(tr, 2, false, 5, 1100);
+  assert.equal(Live.may(tr, 2, true, 5, 1100), false);
+  assert.equal(Live.may(tr, 2, true, 5, 1300), true);
+});
+
+test("the path is the weapon's travel relative to the body met", () => {
+  const tr = Live.tracker(), row = ROWS.spear;
+  // the weapon still, the other body walking onto it at 1.6 m/s
+  Live.keep(tr, { base: [0, 1.2, 0], tip: [0, 1.2, -1.6] }, [0, 0, -2]);
+  const r = Live.relative(tr, row, { base: [0, 1.2, 0], tip: [0, 1.2, -1.6] }, [0, 0, -2 + 1.6 / 60], 1 / 60);
+  near(r.speed, 1.6, 1e-9);
+  assert.equal(Live.contact(row, r.v, [0, 0, -1]), "point");
+  assert.equal(Live.line("strike 1 spear live point 0 0 16 2"), "live 1 spear live point 0 0 16 2");
+});

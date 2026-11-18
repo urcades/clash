@@ -1710,8 +1710,54 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
+    apply_as(db, req, winds, now_ms, roll_pm, false)
+}
+
+/// A live contact (the force model, slice 1; see [`crate::live`]): the
+/// attacker's held weapon, outside any clicked swing, met `req`'s targets
+/// along `req.path` (its travel relative to them, over `span_ms`). As
+/// [`apply_winded`] but:
+/// - the attack is [`crate::live::ATTACK`], the variant one of
+///   [`crate::live::VARIANTS`] and the charge 0, else refused; the grip's
+///   attack, the cadence and the charge are not consulted;
+/// - the weapon (its grip's shape row) must be live (not a shield, not
+///   the fists: `not live`), and the path is judged by
+///   [`crate::live::judge`] (refused too fast or too slow);
+/// - the attacker's last live contact on any of these bodies must be
+///   [`crate::live::REPEAT_MS`] gone (`again too soon`);
+/// - the starting momentum is the judged one, in whole units (an opened
+///   target's `parry.force_pm` on top; the wind is not counted twice: it
+///   slowed the weapon already); no roll;
+/// - a path that meets a held weapon is refused (`met a weapon`: meetings
+///   of weapons wait for slice 3);
+/// - the attacker's guard is left as it is.
+///
+/// The `strikes` row keeps the attack `live`; the cadence of clicked
+/// strikes ([`ready_at`]) passes over such rows.
+pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> Result<Struck, String> {
+    if req.attack != crate::live::ATTACK {
+        return Err(format!("a live contact's attack is {:?}", crate::live::ATTACK));
+    }
+    if !crate::live::VARIANTS.contains(&req.variant.as_str()) {
+        return Err(format!("{:?} is not edge, point or blunt", clip(&req.variant)));
+    }
+    if req.charge_pm != 0 {
+        return Err("a live contact has no charge".into());
+    }
+    apply_as(db, req, winds, now_ms, 1000, true)
+}
+
+/// [`apply_winded`], or with `live` [`apply_live`].
+fn apply_as(
+    db: &Db<Arena>,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    roll_pm: i32,
+    live: bool,
+) -> Result<Struck, String> {
     check(req)?;
-    let roll_pm = roll_pm.clamp(850, 1150);
+    let roll_pm = if live { 1000 } else { roll_pm.clamp(850, 1150) };
     db.write(|tx| {
         let r = tx.read();
         if !r.bodies.contains(&req.attacker)? {
@@ -1854,7 +1900,7 @@ pub fn apply_winded(
                 let default = bodies::default_grip(Some(&weapon));
                 let grip = striking.grip;
                 let kind = crate::arms::base_kind(&req.attack);
-                if req.attack != crate::arms::grip_attack(kind, grip, default) {
+                if !live && req.attack != crate::arms::grip_attack(kind, grip, default) {
                     let hands = if grip >= 2 { "two hands" } else { "one hand" };
                     return refuse(format!("the {} is held in {hands}", req.weapon));
                 }
@@ -1867,10 +1913,32 @@ pub fn apply_winded(
             }
             _ => (weapon, 1),
         };
-        let Some(attack) = r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? else {
-            return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
+        // (a live contact: its blow from the path's own speed, the gap
+        // since its last on these bodies, no cadence)
+        let judged = if live {
+            Some(live_blow(&r, req, &weapon, grip, now_ms)?)
+        } else {
+            None
         };
-        let previous = ready_at(&r, req.attacker, &attack, now_ms)?;
+        let attack = match judged {
+            Some(units) => Attack {
+                base_momentum: units,
+                windup_ms: 0,
+                active_ms: 0,
+                recover_ms: 0,
+            },
+            None => match r.attacks.get(&(req.weapon.clone(), req.attack.clone()))? {
+                Some(a) => a,
+                None => {
+                    return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
+                }
+            },
+        };
+        let previous = if live {
+            None
+        } else {
+            ready_at(&r, req.attacker, &attack, now_ms)?
+        };
         let ready = previous.unwrap_or(0);
         if now_ms < ready {
             return refuse(format!(
@@ -1887,10 +1955,14 @@ pub fn apply_winded(
         let wk = WindKnobs::read(&r)?;
         let mut knobs = knobs_in(&r)?;
         // and a tired attacker's with less (stage 3C)
-        knobs.force_pm = scaled(
-            opened_force(&r, &posed, now_ms, &pk)?,
-            strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm),
-        );
+        knobs.force_pm = if live {
+            opened_force(&r, &posed, now_ms, &pk)?
+        } else {
+            scaled(
+                opened_force(&r, &posed, now_ms, &pk)?,
+                strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm),
+            )
+        };
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
             .iter()
@@ -1920,6 +1992,9 @@ pub fn apply_winded(
         // the first struck weapon the blade meets, and the clash there:
         // what it did, and the defender's `clashes` deadline if it gets one
         let met = first_weapon_met(tx, req, &posed, &weapon)?;
+        if live && met.is_some() {
+            return refuse("met a weapon".into());
+        }
         let (outcome, clash) = match met {
             None => (carve(None).0, None),
             Some((defender, holding, solid, m)) => {
@@ -2362,7 +2437,7 @@ pub fn apply_winded(
         if let Some(until) = opened_until {
             striker = Some(parry::opened(striker, until));
         }
-        if lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
+        if !live && lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
             striker = striker.map(|g| Guard {
                 since_ms: 0,
                 down_ms: now_ms,
@@ -2390,6 +2465,46 @@ pub fn apply_winded(
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     })
+}
+
+/// A live contact's starting momentum, whole units ([`apply_live`]):
+/// `weapon` (the grip's shape row) held in `grip` hands must be live, the
+/// attacker's last live contact on any of `req`'s targets
+/// [`crate::live::REPEAT_MS`] gone, and the path what
+/// [`crate::live::judge`] accepts. Refusals are carried out as
+/// [`Refused`].
+fn live_blow(
+    r: &ArenaRead<'_>,
+    req: &Request,
+    weapon: &Weapon,
+    grip: u8,
+    now_ms: u64,
+) -> fold3::Result<i32> {
+    let mut densities: HashMap<String, i32> = HashMap::new();
+    for p in &weapon.parts {
+        if let Some(m) = r.item_materials.get(&p.material)? {
+            densities.insert(p.material.clone(), m.density);
+        }
+    }
+    let Some(f) = crate::live::figures(weapon, &|m: &str| densities.get(m).copied()) else {
+        return refuse(format!("the {} is not live", req.weapon));
+    };
+    for row in r.strikes.iter_rev() {
+        let (_, last) = row?;
+        if last.attacker != req.attacker || last.attack != crate::live::ATTACK {
+            continue;
+        }
+        if last.at_ms.saturating_add(crate::live::REPEAT_MS) <= now_ms {
+            break;
+        }
+        if last.at_ms <= now_ms && req.targets.iter().any(|t| last.targets.contains(&t.body)) {
+            return refuse("again too soon".into());
+        }
+    }
+    match crate::live::judge(&req.path, req.span_ms, weapon.length_mm, &f, grip) {
+        Ok(j) => Ok(i32::try_from((j.momentum_pm + 500) / 1000).unwrap_or(i32::MAX)),
+        Err(why) => refuse(why),
+    }
 }
 
 /// The server time of a meeting at `sample_pm` of a path covering
@@ -3896,7 +4011,8 @@ fn ready_at(
 ) -> fold3::Result<Option<u64>> {
     for row in r.strikes.iter_rev() {
         let (_, last) = row?;
-        if last.attacker != attacker {
+        // (a live contact is no swing: the cadence passes over it)
+        if last.attacker != attacker || last.attack == crate::live::ATTACK {
             continue;
         }
         // a row deleted since counts as no recovery
@@ -30297,4 +30413,104 @@ da883663a1d37558 pair-lines|punch|light|1150
 1567bf084513d951 pair-lines|punch|heavy|1000
 d8a47c2b44d11bbf pair-lines|punch|heavy|1150
 ";
+
+    // ---- the live weapon (the force model, slice 1) ----
+
+    /// A live contact of the player's spear on the clone's back (the clone
+    /// at rest at z −1500 facing −z), the point driven along −z at
+    /// `mm_per_16ms` a step over three samples, its tip from z `from`.
+    fn spear_in(from: f32, mm_per_16ms: f32) -> Request {
+        let path = (0..3)
+            .map(|i| {
+                let z = from - mm_per_16ms * i as f32;
+                Sample {
+                    base: [0.0, 1200.0, z + 1600.0],
+                    tip: [0.0, 1200.0, z],
+                }
+            })
+            .collect();
+        Request {
+            attacker: PLAYER,
+            weapon: "spear".into(),
+            attack: crate::live::ATTACK.into(),
+            variant: "point".into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms: 32,
+            path,
+            targets: vec![posed(CLONE, clone_pose())],
+            weapons: Vec::new(),
+            hand: None,
+        }
+    }
+
+    #[test]
+    fn a_walked_in_spear_pierces_and_a_still_one_does_not() {
+        let db = arena();
+        holding(&db, "spear");
+        // still: a brush, refused, nothing written
+        let still = apply_live(&db, &spear_in(-1360.0, 0.0), &Winds::full(), T0).unwrap_err();
+        assert!(still.contains("too slow"), "{still}");
+        // walked in at 1.4 m/s (22.4 mm a 16 ms step): it goes in
+        let s = apply_live(&db, &spear_in(-1360.0, 22.4), &Winds::full(), T0).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        // (M + the body's share) × 1.4 m/s × 42: 1529 g + 2 kg, 207 units
+        assert!((190..=225).contains(&s.momentum), "{s:?}");
+        let row = db
+            .read(|r| r.strikes.iter_rev().next().transpose())
+            .unwrap()
+            .unwrap()
+            .1;
+        assert_eq!((row.attack.as_str(), row.variant.as_str()), ("live", "point"));
+        // a live row is no swing: the cadence of a clicked strike passes over it
+        let heavy = attack_row(&db, "spear", "heavy");
+        assert_eq!(db.read(|r| ready_at(&r, PLAYER, &heavy, T0)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_live_contact_waits_its_gap_and_needs_a_possible_speed() {
+        let db = arena();
+        holding(&db, "spear");
+        apply_live(&db, &spear_in(-1360.0, 22.4), &Winds::full(), T0).unwrap();
+        let soon = apply_live(&db, &spear_in(-1360.0, 22.4), &Winds::full(), T0 + 100).unwrap_err();
+        assert!(soon.contains("again too soon"), "{soon}");
+        apply_live(&db, &spear_in(-1360.0, 22.4), &Winds::full(), T0 + 260).unwrap();
+        // the point at 125 m/s: no arm drives a spear so fast
+        let flung = apply_live(&db, &spear_in(-1360.0, 2000.0), &Winds::full(), T0 + 600).unwrap_err();
+        assert!(flung.contains("cannot move that fast"), "{flung}");
+        // not a live line's attack, variant or charge
+        let mut wrong = spear_in(-1360.0, 22.4);
+        wrong.attack = "heavy".into();
+        assert!(apply_live(&db, &wrong, &Winds::full(), T0 + 900).is_err());
+        let mut wrong = spear_in(-1360.0, 22.4);
+        wrong.charge_pm = 500;
+        assert!(apply_live(&db, &wrong, &Winds::full(), T0 + 900).is_err());
+    }
+
+    #[test]
+    fn the_fists_are_not_live() {
+        let db = arena();
+        holding(&db, "gloves");
+        let mut req = spear_in(-1360.0, 22.4);
+        req.weapon = "gloves".into();
+        let why = apply_live(&db, &req, &Winds::full(), T0).unwrap_err();
+        assert!(why.contains("not live"), "{why}");
+    }
+
+    #[test]
+    fn a_clicked_swings_start_momentum_is_unchanged() {
+        // the broadsword's heavy, as today: the authored 500 × the roll,
+        // the speed's share, the charge
+        let db = arena();
+        let knobs = db.read(|r| knobs_in(&r)).unwrap();
+        let sword = weapon_row(&db, "broadsword");
+        let heavy = attack_row(&db, "broadsword", "heavy");
+        assert_eq!(start_momentum(&sword, &heavy, 0, 1000, 0, &knobs), 500_000);
+        let swung = 500 * 1150 + 2500 * knobs.speed_gain / 1000 * 1000 / 1000;
+        let charged = i128::from(swung) * (1_000_000 + i128::from(knobs.charge_gain) * 400) / 1_000_000;
+        assert_eq!(
+            start_momentum(&sword, &heavy, 2500, 1150, 400, &knobs),
+            charged as i64
+        );
+    }
 }

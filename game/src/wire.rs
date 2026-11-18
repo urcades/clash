@@ -109,6 +109,13 @@ pub fn struck(s: &Struck) -> String {
     out
 }
 
+/// The `lived` text frame, the reply to a live contact (the force model,
+/// slice 1): [`struck`]'s figures under its own word, so a live reply is
+/// never taken for a strike's.
+pub fn lived(s: &Struck) -> String {
+    format!("lived{}", &struck(s)["struck".len()..])
+}
+
 /// The `clash` text frame, to a strike's sender before its `struck`:
 /// `<attacker> <defender> <outcome T|S|B> <at_pm> <left_pm> <dx> <dy>
 /// <dz>`: through, stopped or both; the meeting's place in the path's
@@ -698,6 +705,11 @@ pub enum ClientMsg {
     /// A strike and the wind its line's `b` tail gives (stage 3C;
     /// [`Winds::full`] without it).
     Strike(Box<Request>, Winds),
+    /// A live contact (the force model, slice 1): `live` and then exactly
+    /// a strike line's words after `strike` (attack `live`, variant `edge`,
+    /// `point` or `blunt`, charge 0: `strike::apply_live` says), not yet
+    /// checked.
+    Live(Box<Request>, Winds),
     Reset,
     /// A loose body came to rest: its id and transform (position mm,
     /// quaternion × 10000), not yet checked.
@@ -940,6 +952,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
     let words: Vec<&str> = line.split_whitespace().take(6).collect();
     match words.as_slice() {
         ["strike", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Strike(Box::new(r), w)),
+        // (the force model, slice 1: a live contact, the strike line's
+        // shape under its own word; `strike::apply_live` judges it)
+        ["live", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Live(Box::new(r), w)),
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
@@ -1073,6 +1088,31 @@ mod tests {
         (pose.lift_mm, pose.pitch_mrad, pose.roll_mrad) = (-40, 300, -200);
         pose.angles_cdeg[12] = 4500;
         pose
+    }
+
+    /// The force model, slice 1: a `live` line is the strike line's words
+    /// under its own word, parsed as a strike's and kept apart from one;
+    /// its reply is `lived`, the `struck` figures under that word.
+    #[test]
+    fn parses_a_live_line_apart_from_a_strike() {
+        let strike = line(HEAD, "2", &two(), &clone_target());
+        let live = format!("live{}", &strike["strike".len()..]);
+        let (Ok(ClientMsg::Strike(a, wa)), Ok(ClientMsg::Live(b, wb))) = (parse(&strike), parse(&live)) else {
+            panic!("{live}");
+        };
+        assert_eq!((a, wa), (b, wb));
+        let s = Struck {
+            id: 7,
+            removed: 3,
+            crushed: 1,
+            stopped_pm: -1,
+            momentum: 207_000,
+            absorbed: 20_000,
+            pieces: vec![40],
+            clash: None,
+        };
+        assert_eq!(lived(&s), "lived\n7 3 1 -1 207000 20000 1 40");
+        assert_eq!(struck(&s), "struck\n7 3 1 -1 207000 20000 1 40");
     }
 
     // The finishing blows (thrown crouched, the page's Attack.variant): their

@@ -573,8 +573,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // can tell it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
             Some(
-                word @ ("strike" | "rest" | "paint" | "stance" | "swap" | "put" | "stow" | "draw"
-                | "grip" | "eye" | "guard" | "spawn"),
+                word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
+                | "draw" | "grip" | "eye" | "guard" | "spawn"),
             ) => Some(word),
             _ => None,
         };
@@ -589,6 +589,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                         out.text(&wire::clash(c));
                     }
                     out.text(&wire::struck(&s));
+                })
+            }
+            // (the force model, slice 1: a live contact; its own reply)
+            Ok(ClientMsg::Live(req, winds)) => {
+                strike::apply_live(&db, &req, &winds, now_ms()).map(|s| {
+                    out.text(&wire::lived(&s));
                 })
             }
             Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
