@@ -270,6 +270,19 @@ From 3E:
 - Knees, shins and the back cannot be guarded; the server's guard has no level.
 - A wound-carryover bug was reported and never reproduced.
 
+Found in play, 2026-11-17 (owner: fix after the sound pass):
+
+- **Blunt damage does not build.** Hitting one spot again and again with the
+  mace or the fists changes nothing after the first blows. A bruise's level is
+  set by one blow's momentum (`strike.rs`, `Effect::Bruised`: raised only when
+  this blow's level is above the mark), and crushed flesh bursts only under a
+  single blow of `blunt.burst` times its threshold. Proposed: an equal blow
+  raises a bruise one step, to 3; fully bruised skin splits under a further
+  blow from a hard head (fists still never split skin, unless the owner says
+  otherwise); crushed flesh bursts under a repeat crushing blow. Only tissue
+  already bruised or crushed changes, so first blows and the pins should hold;
+  the test `bruises_deepen_and_never_lighten` is rewritten.
+
 From earlier stages (full list in the inventory, section 4):
 
 - The clone's carried sword gets in the way of frontal cuts.
