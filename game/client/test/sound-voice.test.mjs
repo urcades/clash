@@ -13,7 +13,7 @@ class Param {
   linearRampToValueAtTime(v) { this.check(v); }
   exponentialRampToValueAtTime(v) { this.check(v); if (!(v > 0)) throw new RangeError("exponential ramp to a value not above 0"); }
   setTargetAtTime(v) { this.check(v); }
-  check(v) { if (!Number.isFinite(v)) throw new TypeError("non-finite value"); }
+  check(v) { if (!Number.isFinite(v)) throw new TypeError("non-finite value"); this.last = v; }
 }
 class Node {
   constructor() { this.out = new Set(); this.gone = false; made.push(this); }
@@ -153,6 +153,112 @@ test("every clash pair, material blow, weighted step, drop, swap, fall and death
   each("fall", falls);
   // (a light effort is mostly silent: it still plays, of nothing, and lets its nodes go)
   for (let i = 0; i < 6; i++) each("voice", deathVoices);
+});
+
+// (extra layers) every new kind and every new voice branch
+const layerSounds = {
+  drip: [{ size: 0 }, { size: 0.3, surface: "floor" }, { size: 1, surface: "floor" }, { size: 0.8, surface: "wall" }],
+  withdraw: [{ depth: 0 }, { depth: 1, material: "steel", bone: true }, { depth: 0.5, material: "iron" }, { depth: 0.3, material: "wood" }],
+  rustle: ["dash", "turn", "posture", "recover", null].flatMap((cause) => [{ cause, strength: 0 }, { cause, strength: 1 }]),
+  scrape: ["steel", "iron", "wood", "leather", "padding", "flesh", undefined].flatMap((material) => [{ material, speed: 0.5, surface: "floor" }, { material, speed: 20, surface: "wall", weight: 1500 }]),
+  heartbeat: [{ strain: 0.35, bpm: 72 }, { strain: 1, bpm: 150 }, { strain: 0.6, bpm: 300 }, {}],
+};
+const layerVoices = [];
+for (const speaker of ["player", "clone", null]) {
+  for (const gesture of ["effort", "hit", "severed", "death"]) {
+    for (const shape of [0, 1, 2, 3, 4]) for (const intensity of [0.2, 0.8]) layerVoices.push({ speaker, gesture, shape, intensity, breathy: 0.3 });
+  }
+  for (const gesture of ["whimper", "shiver", "pant"]) {
+    for (const [intensity, breathy, inhale] of [[0, 0, true], [1, 1, false], [0.5, 0.2, false], [0.5, 0.2, true]]) layerVoices.push({ speaker, gesture, intensity, breathy, inhale });
+  }
+}
+
+test("every extra layer's kind and every new voice shape and gesture builds its sound", () => {
+  for (const [kind, list] of Object.entries(layerSounds)) {
+    for (const f of list) {
+      for (let i = 0; i < 2; i++) assert.equal(Sound.play(SoundEvents.describe(kind, [0, 0.5, -1], 1, 0, f), view), true, `${kind} ${JSON.stringify(f)}`);
+      tick();
+    }
+  }
+  for (const f of layerVoices) {
+    for (let i = 0; i < 3; i++) assert.equal(Sound.play(SoundEvents.describe("voice", [0, 1.6, -2], 2, 0, { body: 2, ...f }), view), true, JSON.stringify(f));
+    tick();
+  }
+  // the heartbeat is centred (no view)
+  assert.equal(Sound.play(SoundEvents.describe("heartbeat", [0, 0, 0], 1, 0, { strain: 0.5, bpm: 90 }), null), true);
+  tick();
+});
+
+// The shared graph's master (into the limiter), its bus (into the muffle's
+// low-pass) and that low-pass, found among the nodes made at unlock.
+const graph = () => {
+  const limiter = shared.find((n) => n.threshold), lowpass = shared.find((n) => n.frequency && n.Q && !n.start);
+  const master = shared.find((n) => n.gain && n.out.has(limiter)), bus = shared.find((n) => n.gain && n.out.has(lowpass));
+  const dry = shared.find((n) => n.gain && n !== bus && bus.out.has(n)), wet = shared.find((n) => n.gain && lowpass.out.has(n));
+  return { limiter, lowpass, master, bus, dry, wet };
+};
+// Where the panner of the sound just played goes.
+const into = (desc, v = view) => {
+  const before = made.length;
+  assert.equal(Sound.play(desc, v), true);
+  const pan = made.slice(before).find((n) => n.pan);
+  return pan ? [...pan.out] : [];
+};
+
+test("the listener's own heartbeat and voice go past the muffle; everything else through it", () => {
+  const g = graph();
+  assert.ok(g.master && g.bus && g.dry && g.wet && g.lowpass, "the graph");
+  assert.ok(into(SoundEvents.describe("heartbeat", [0, 0, 0], 1, 0, { strain: 0.5, bpm: 90 }), null).includes(g.master));
+  assert.ok(into(SoundEvents.describe("voice", [0, 1.6, 0], 1, 0, { body: 1, speaker: "player", gesture: "hit", intensity: 0.5 })).includes(g.master));
+  for (const d of [
+    SoundEvents.describe("voice", [0, 1.6, -2], 2, 0, { body: 2, speaker: "clone", gesture: "hit", intensity: 0.5 }),
+    SoundEvents.describe("blow", [0, 1, -1], 2, 0, {}),
+    SoundEvents.describe("drip", [0, 0, -1], 0, 0, { size: 0.5 }),
+  ]) {
+    const out = into(d);
+    assert.ok(out.includes(g.bus) && !out.includes(g.master), d.kind);
+  }
+  // (the echo returns into the bus too)
+  assert.ok(shared.some((n) => n.gain && n.out.has(g.bus) && n !== g.master));
+  tick();
+});
+
+test("the muffle: open is exactly the plain mix; it closes, moves smoothly and opens again; mute and volume untouched", () => {
+  const g = graph();
+  assert.equal(Sound.muffle(), 0);
+  assert.equal(g.dry.gain.value, 1);
+  assert.equal(g.wet.gain.value, 0);
+  const volume = Sound.volume();
+  Sound.setMuffle(1);
+  assert.equal(Sound.muffle(), 1);
+  assert.equal(g.dry.gain.last, 0);
+  assert.equal(g.wet.gain.last, 1);
+  assert.ok(g.lowpass.frequency.last < 400);
+  Sound.setMuffle(0.1); // (part way: some of the plain mix still in)
+  assert.ok(g.dry.gain.last > 0 && g.dry.gain.last < 1);
+  assert.ok(g.lowpass.frequency.last > 4000);
+  Sound.setMuffle(0);
+  assert.equal(g.dry.gain.last, 1, "back to the plain mix, exactly");
+  assert.equal(g.wet.gain.last, 0);
+  Sound.setMuffle(NaN);
+  assert.equal(Sound.muffle(), 0);
+  assert.equal(Sound.volume(), volume);
+  Sound.setMuffle(0.6);
+  Sound.setMuted(true);
+  assert.equal(Sound.play(SoundEvents.describe("heartbeat", [0, 0, 0], 1, 0, { strain: 1, bpm: 120 }), null), false, "muted: no heartbeat either");
+  assert.equal(g.master.gain.last, 0);
+  Sound.setMuted(false);
+  Sound.setMuffle(0);
+});
+
+test("the background layers give way first, before the cap", () => {
+  let played = 0;
+  for (let i = 0; i < 60; i++) played += Sound.play(SoundEvents.describe("drip", [0, 0, -1], 0, 0, { size: 0.5 }), view) ? 1 : 0;
+  assert.ok(played > 0 && played <= 24, `${played}`);
+  assert.equal(Sound.play(SoundEvents.describe("rustle", [0, 1, -1], 1, 0, {}), view), false, "no rustle with the room taken");
+  assert.equal(Sound.play(SoundEvents.describe("voice", [0, 1.6, -2], 2, 0, { body: 2, speaker: "clone", gesture: "whimper" }), view), false);
+  assert.equal(Sound.play(SoundEvents.describe("blow", [0, 1, -1], 1, 0, {}), view), true, "a blow still plays");
+  tick();
 });
 
 test("muted, nothing plays", () => {

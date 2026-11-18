@@ -500,6 +500,17 @@
   // death has been voiced (never again until alive); when each body was
   // last in the air (a landing's step)
   const clashesHeard = [], deathsHeard = new Map(), deathVoiced = new Set(), airAt = new Map();
+  // (the sound project, extra layers; sound only, never noises: layersFrame)
+  // the run of drops after a deep cut (SoundEvents.bleed), the lodged
+  // blades waiting to come out (attacker → { swing, depth, bone, material,
+  // pos, t }), each layer's rate limits (key → ms: SoundEvents.due), each
+  // body's last yaw, posture, swing stage, dash and tip positions (for its
+  // rustles and scrapes), the player's strain and heartbeat, the clone's
+  // pleading, each body's laboured breathing, each body's last cry shapes
+  const layers = {
+    bleed: SoundEvents.bleed(), lodged: new Map(), last: new Map(), was: new Map(), tips: new Map(),
+    strain: 0, heart: SoundEvents.heart(), plead: SoundEvents.plead(), breathing: new Map(), shapes: new Map(), muffle: 0, peak: 0,
+  };
   const AIR_MS = 120;
   let playerAirFrom = null;
   const windClaim = (id, now) => { const w = windOf(id); return w ? Wind.claim(w, now, windKnobs) : null; };
@@ -1929,7 +1940,10 @@
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
     Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids));
     Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
-    for (const l of Blood.takeLandings(blood)) Paint.land(paint, l);
+    for (const l of Blood.takeLandings(blood)) {
+      Paint.land(paint, l);
+      dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
+    }
     const running = new Map();
     for (const v of placed) if (v.shape) running.set(v.id, { world: v.rigid.world, shape: v.shape, half: metres / 2 });
     // nothing is taken from the queue while the socket is closed; a batch
@@ -2943,6 +2957,17 @@
     const dead = deaths.has(body) || deathVoiced.has(body) || !!(rec && rec.pose.dead) || SoundEvents.fallCause(kept ? kept.caps : null) === "dead";
     const cry = (body === PLAYER || body === CLONE) && !dead ? SoundEvents.cryOf(desc) : null;
     if (cry && SoundEvents.voiceDue(voiceLast, body, cry.gesture, now)) speak(body, cry, now);
+    blowLayers(desc, b, now);
+  }
+  // (extra layers) A blow heard: a deep cut opens a run of drops (heard as
+  // the blood module's drops land: dripLanded), and a blade that lodged
+  // waits to come out (layersFrame).
+  function blowLayers(desc, b, now) {
+    SoundEvents.bleedOpen(layers.bleed, SoundEvents.bleedDepth(desc), now, desc.pos);
+    const by = desc.by, f = fighters.find((x) => x.id === by);
+    if (desc.stopped && desc.contact !== "blunt" && f && f.swing) {
+      layers.lodged.set(by, { swing: f.swing, depth: SoundEvents.lodgedDepth(desc), bone: !!(desc.tissue && desc.tissue.bone > 0), material: desc.material, pos: desc.pos.slice(), t: now });
+    }
   }
   // Body `id`'s voice (`g`: SoundEvents.cryOf's or effortOf's), from its
   // throat. Sound only: no noise for the clone's ears or the outlines.
@@ -2951,7 +2976,8 @@
     if (!bones || neckBone < 0) return;
     const w = windOf(id), breathy = Number.isFinite(g.breathy) ? g.breathy : w ? SoundEvents.effortOf(null, w.wind, w.capacity, windStrength(id, now)).breathy : 0;
     const pos = [bones[16 * neckBone + 12], bones[16 * neckBone + 13] + 0.08, bones[16 * neckBone + 14]];
-    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, breathy, light: g.light, style: g.style, cause: g.cause }), listenerView);
+    const shape = SoundEvents.shapeOf(layers.shapes, id, g.gesture); // (extra layers: never the same cry twice running)
+    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
   }
 
   // ---- the sound project, slice 3: what met what ----
@@ -3048,6 +3074,149 @@
     deathsHeard.set(id, { aware, t: now });
   }
 
+  // ---- the sound project, extra layers ----
+  // Sound only (Sound.play, never noiseAt: the clone's ears and the
+  // outlines get what they always did): drips after a deep cut and a lodged
+  // blade's drag as it comes out; cloth rustling with fast moves and a
+  // weapon's tip scraping stone; the player's own heartbeat and a duller,
+  // closer mix as it is hurt or winded; the pleading clone's whimpers and
+  // either body's laboured breathing. Run each frame from plain state
+  // (`layers`), nothing when muted or before audio is unlocked; R clears
+  // it all (layersReset), a reborn clone its own (layersForget).
+  const RUSTLE_GAP_MS = 300; // per body, at most one rustle this often
+  const TURN_RUSTLE = 5; // rad/s: a turn crossing this rate rustles (once, as it crosses)
+  const SCRAPE_GAP_MS = 110; // per hand, at most one scrape this often
+  const LODGED_MAX_MS = 2500; // a lodged blade not seen to come out by then is forgotten, silently
+  const DRIP_FALLBACK_MS = 450; // a deep cut's run with no real drop landed by then ticks under the wound itself
+  const DRIP_SPREAD = 0.25; // m: how far from under the wound those ticks fall
+  // A drop of blood landed (Blood's landing `l`): a tick, while a run
+  // after a deep cut lets one through (SoundEvents.bleedTick).
+  function dripLanded(l, now) {
+    if (!l || !l.point || (l.kind !== "floor" && l.kind !== "wall") || !(layers.bleed.until > now)) return;
+    const size = SoundEvents.bleedTick(layers.bleed, now);
+    if (size > 0) Sound.play(SoundEvents.describe("drip", l.point, 0, now, { size, surface: l.kind }), listenerView);
+  }
+  function layersFrame(now, frameMs, playerState) {
+    if (!Sound.ready() || Sound.muted()) {
+      layers.tips.clear(); // (no scrape from a tip seen before the silence)
+      return;
+    }
+    try {
+      dripsDue(now);
+      lodgedDue(now);
+      for (const f of fighters) moving(f, now, frameMs);
+      ownBody(now, frameMs, playerState);
+      voicesDue(now);
+    } catch {
+      // (a sound layer never stops the game)
+    }
+  }
+  function dripsDue(now) {
+    const b = layers.bleed;
+    if (!(b.until > now) || !b.pos) return;
+    if (!b.fake && !(b.heard === 0 && now - b.from > DRIP_FALLBACK_MS)) return;
+    b.fake = true;
+    const size = SoundEvents.bleedTick(b, now);
+    if (size > 0) Sound.play(SoundEvents.describe("drip", [b.pos[0] + (Math.random() * 2 - 1) * DRIP_SPREAD, 0, b.pos[2] + (Math.random() * 2 - 1) * DRIP_SPREAD], 0, now, { size, surface: "floor" }), listenerView);
+  }
+  // A lodged blade comes out as its swing recovers, ends or is dropped.
+  function lodgedDue(now) {
+    for (const [by, r] of layers.lodged) {
+      const f = fighters.find((x) => x.id === by);
+      const out = !f || f.swing !== r.swing || (f.swing && Attack.phase(f.swing, now).stage === "recover");
+      if (!out && now - r.t <= LODGED_MAX_MS) continue;
+      layers.lodged.delete(by);
+      if (out) Sound.play(SoundEvents.describe("withdraw", r.pos, by, now, { depth: r.depth, material: r.material, bone: r.bone }), listenerView);
+    }
+  }
+  // Fighter `f`'s rustles (a dash begun, a posture changing, a swing's
+  // recovery begun, a quick turn) and its held weapons' scrapes.
+  function moving(f, now, frameMs) {
+    const id = f.id, bones = f.bones, rec = mortals.get(id);
+    if (!bones || (rec && rec.pose.dead) || torsoBone < 0) {
+      layers.was.delete(id);
+      return;
+    }
+    const pose = id === PLAYER ? playerPose : clonePose;
+    const now1 = {
+      yaw: pose.yaw, posture: pose.posture ? pose.posture.to : null,
+      dash: id === PLAYER ? !!player.boost : !!cloneState.dash,
+      stage: f.swing ? Attack.phase(f.swing, now).stage : null,
+    };
+    const was = layers.was.get(id);
+    layers.was.set(id, now1);
+    if (was) {
+      const rate = SoundEvents.turnRate(was.yaw, now1.yaw, frameMs), wasRate = was.rate || 0;
+      now1.rate = rate;
+      const cause = now1.dash && !was.dash ? ["dash", 0.8]
+        : now1.posture !== was.posture ? ["posture", 0.7]
+          : now1.stage === "recover" && was.stage !== "recover" ? ["recover", 0.45]
+            : rate >= TURN_RUSTLE && wasRate < TURN_RUSTLE ? ["turn", Math.min(1, rate / 12)] : null;
+      if (cause && SoundEvents.due(layers.last, `rustle:${id}`, now, RUSTLE_GAP_MS)) {
+        Sound.play(SoundEvents.describe("rustle", [bones[16 * torsoBone + 12], bones[16 * torsoBone + 13], bones[16 * torsoBone + 14]], id, now, { cause: cause[0], strength: cause[1] }), listenerView);
+      }
+    }
+    if (!arms || !rig) return;
+    for (const w of Bout.wielded(arms, holds, id)) {
+      if (Attack.style(w.row) === "fists" || w.row.plate) continue;
+      const { tip } = Attack.blade(rig, bones, w.row, w.hand), key = `${id}:${w.hand}`, prev = layers.tips.get(key);
+      if (!tip) continue;
+      layers.tips.set(key, { tip: tip.slice(), t: now, weapon: w.weapon });
+      if (!prev || prev.weapon !== w.weapon) continue;
+      const sc = SoundEvents.scrapeOf(tip, prev.tip, now - prev.t, Render.ARENA_HALF);
+      if (!sc || !SoundEvents.due(layers.last, `scrape:${key}`, now, SCRAPE_GAP_MS)) continue;
+      const part = SoundEvents.strikingPart(w.row);
+      Sound.play(SoundEvents.describe("scrape", tip, id, now, { material: part && part.material, speed: sc.speed, surface: sc.surface, weight: gramsOf(w.weapon) }), listenerView);
+    }
+  }
+  // The player's own body: its strain (SoundEvents.strainOf: the share of
+  // its voxels gone against the most seen, its capabilities lost, its
+  // wind), eased; the mix closed by it (and further out cold or dead); its
+  // heartbeat by it, never once dead. Heard centred: it is the listener's.
+  function ownBody(now, frameMs, playerState) {
+    const set = sets.get(PLAYER), n = set ? set.voxels.size : 0;
+    layers.peak = Math.max(layers.peak, n);
+    const lost = layers.peak > 0 ? 1 - n / layers.peak : 0;
+    const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now) });
+    layers.strain = SoundEvents.ease(layers.strain, target, frameMs);
+    Sound.setMuffle(SoundEvents.muffleOf(layers.strain, playerState));
+    if (playerState === "dead") {
+      layers.heart.nextAt = 0;
+      return;
+    }
+    const bpm = SoundEvents.heartDue(layers.heart, layers.strain, now);
+    if (bpm) Sound.play(SoundEvents.describe("heartbeat", [0, 0, 0], PLAYER, now, { strain: layers.strain, bpm }), null);
+  }
+  // The pleading clone's whimpers; either body's laboured breathing.
+  function voicesDue(now) {
+    const crec = mortals.get(CLONE);
+    const alive = sets.has(CLONE) && cloneDeadAt === null && !deathVoiced.has(CLONE) && !(crec && crec.pose.dead);
+    const g = SoundEvents.pleadDue(layers.plead, Math.max(cower.plead || 0, cower.cower || 0), alive, now);
+    if (g) speak(CLONE, { gesture: g, intensity: Math.max(cower.plead || 0, cower.cower || 0) }, now);
+    for (const id of [PLAYER, CLONE]) {
+      const w = windOf(id), pose = id === PLAYER ? playerPose : clonePose, rec = mortals.get(id);
+      const br = layers.breathing.get(id) || layers.breathing.set(id, SoundEvents.breathing()).get(id);
+      if (!pose.breath || !w || !w.breath || (rec && rec.pose.dead) || (id === CLONE && !alive)) {
+        br.phase = null;
+        continue;
+      }
+      const r = SoundEvents.breathingDue(br, pose.breath.phase, w.breath.effort, Wind.gasping(w, now), now);
+      if (r) speak(id, { gesture: "pant", intensity: r.intensity, inhale: r.inhale, breathy: 1 }, now);
+    }
+  }
+  function layersReset() {
+    Object.assign(layers, { bleed: SoundEvents.bleed(), strain: 0, heart: SoundEvents.heart(), plead: SoundEvents.plead() });
+    for (const k of ["lodged", "last", "was", "tips", "breathing", "shapes"]) layers[k].clear();
+    Sound.setMuffle(0);
+  }
+  function layersForget(id) {
+    layers.lodged.delete(id);
+    layers.was.delete(id);
+    layers.breathing.delete(id);
+    for (const m of [layers.tips, layers.shapes, layers.last]) for (const k of [...m.keys()]) if (k.startsWith(`${id}:`) || k.endsWith(`:${id}`) || k.includes(`:${id}:`)) m.delete(k);
+    if (id === CLONE) layers.plead = SoundEvents.plead();
+  }
+
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
   // Respawn.place's) in place of the dead one (now a corpse among the
   // pieces): the clone's half of resetHere. The player is not touched.
@@ -3083,6 +3252,7 @@
     cloneDashOrder = undefined;
     Wind.reset(cloneWind);
     lungsOf.set(CLONE, 1000);
+    layersForget(CLONE); // (the dead one's pleading, breath and lodged blade go with it)
     clonePaid = { dashes: cloneState.dashes, hops: 0 };
     cloneSwingPaid = null;
     Guard.reset(cloneGuard);
@@ -3157,6 +3327,7 @@
     deathsHeard.clear(); // (the sound project: no death waits to be voiced, every body may die again)
     deathVoiced.clear();
     clashesHeard.length = 0;
+    layersReset(); // (no drips, drags, heartbeat, muffle, whimper or breath carried over)
     fp.locked = false;
     cloneDeadAt = null;
     // and the clone's mind starts afresh, fighting or passive as it was,
@@ -3939,6 +4110,7 @@
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
     }
+    layersFrame(now, frameMs, playerState); // (the sound project, extra layers)
     holds = serverHolds;
     stowed = serverStowed;
     if (rig) {

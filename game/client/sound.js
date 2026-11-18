@@ -22,8 +22,19 @@ window.Sound = (() => {
   const MAX_VOICES = 32; // sounds playing at once; more are dropped
   const ECHO = 0.2; // the room echo's share, near (more of it far away)
 
+  // (extra layers) the background layers (drips, rustles, scrapes, the
+  // heartbeat, whimpers, breathing) give way first: they play only while
+  // fewer than MAX_VOICES − BACKGROUND_ROOM sounds are playing
+  const BACKGROUND_ROOM = 8;
+  // the duller, closer mix (setMuffle): the low-pass's corner at a muffle of
+  // 1 (MUFFLE_FLOOR_HZ; open at MUFFLE_OPEN_HZ), the muffle at which the mix
+  // is wholly through the low-pass (MUFFLE_FULL_WET: below it the plain mix
+  // is crossfaded in, so at 0 it is exactly the plain mix), and how fast it
+  // moves (MUFFLE_TC, s: a time constant)
+  const MUFFLE_OPEN_HZ = 16000, MUFFLE_FLOOR_HZ = 320, MUFFLE_FULL_WET = 0.25, MUFFLE_TC = 0.35;
+
   const st = {
-    ctx: null, master: null, verb: null, noise: null,
+    ctx: null, master: null, verb: null, noise: null, bus: null, dry: null, wet: null, mlp: null, muffle: 0,
     volume: DEFAULT_VOLUME, muted: false, voices: 0,
     attached: false, control: null,
   };
@@ -79,15 +90,31 @@ window.Sound = (() => {
     limit.release.value = 0.15;
     master.connect(limit);
     limit.connect(ctx.destination);
+    // (extra layers) every sound but the listener's own (its heartbeat and
+    // its voice) comes through `bus`: plain (`dry`) or low-passed (`wet`)
+    // into master, crossfaded by setMuffle; at rest dry 1, wet 0
+    const bus = ctx.createGain(), dry = ctx.createGain(), wet = ctx.createGain(), mlp = ctx.createBiquadFilter();
+    bus.gain.value = 1;
+    mlp.type = "lowpass";
+    mlp.Q.value = 0.6;
+    bus.connect(dry);
+    dry.connect(master);
+    bus.connect(mlp);
+    mlp.connect(wet);
+    wet.connect(master);
     const verb = ctx.createConvolver();
     verb.buffer = roomImpulse(ctx);
     const back = ctx.createGain();
     back.gain.value = 1;
     verb.connect(back);
-    back.connect(master);
+    back.connect(bus);
     const len = Math.floor(ctx.sampleRate * 2), noise = ctx.createBuffer(1, len, ctx.sampleRate), data = noise.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    Object.assign(st, { ctx, master, verb, noise });
+    Object.assign(st, { ctx, master, verb, noise, bus, dry, wet, mlp });
+    const m = muffleParams(st.muffle);
+    dry.gain.value = m.dry;
+    wet.gain.value = m.wet;
+    mlp.frequency.value = m.hz;
     return true;
   }
   // A stone room's short echo: a few early reflections, then a bright tail
@@ -146,12 +173,35 @@ window.Sound = (() => {
     applyLevel();
   }
   const toggleMute = () => setMuted(!st.muted);
+  // (extra layers) The duller, closer mix: `a` 0 (open: exactly the plain
+  // mix) .. 1 (closed), SoundEvents.muffleOf's. Moves smoothly there
+  // (MUFFLE_TC), and lands exactly on it. Not on the listener's own
+  // heartbeat or voice; mute and volume (master) are untouched.
+  function muffleParams(a) {
+    const wet = Math.min(1, a / MUFFLE_FULL_WET);
+    return { dry: 1 - wet, wet, hz: MUFFLE_OPEN_HZ * Math.pow(MUFFLE_FLOOR_HZ / MUFFLE_OPEN_HZ, a) };
+  }
+  function setMuffle(a) {
+    if (!Number.isFinite(a)) return;
+    a = clamp01(a);
+    if (Math.abs(a - st.muffle) < 0.005 && !(a === 0 && st.muffle !== 0)) return;
+    st.muffle = a;
+    if (!st.ctx) return;
+    const now = st.ctx.currentTime, m = muffleParams(a), settle = now + MUFFLE_TC * 6;
+    for (const [p, v] of [[st.dry.gain, m.dry], [st.wet.gain, m.wet], [st.mlp.frequency, m.hz]]) {
+      if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(now); // (from where it is, not from where it was headed)
+      else if (p.cancelScheduledValues) p.cancelScheduledValues(now);
+      p.setTargetAtTime(v, now, MUFFLE_TC);
+      p.setValueAtTime(v, settle); // (exactly there once settled: open is the plain mix)
+    }
+  }
+  const muffle = () => st.muffle;
 
   // ---- building blocks ----
   // A voice: one sound's chain, placed (SoundEvents.place) and sent to the
   // echo; `dull` (0..1) takes off more of its top. Its nodes are let go
   // once its last part has ended (`v.end`, set by the parts).
-  function voice(where, dull = 0) {
+  function voice(where, dull = 0, near = false) {
     const ctx = st.ctx, at = ctx.currentTime + 0.004 + Math.random() * 0.012;
     const input = ctx.createGain();
     input.gain.value = where.gain;
@@ -167,7 +217,7 @@ window.Sound = (() => {
       lp.connect(pan);
       last = pan;
     }
-    last.connect(st.master);
+    last.connect(near ? st.master : st.bus || st.master); // (the listener's own: past the muffle)
     const send = ctx.createGain();
     send.gain.value = ECHO * (0.7 + Math.min(where.dist, 10) * 0.08);
     last.connect(send);
@@ -430,9 +480,10 @@ window.Sound = (() => {
   // differ a little (pitch and formant scale), and every utterance is
   // varied.
   const THROATS = { player: { f0: 128, fmt: 1 }, clone: { f0: 104, fmt: 0.9 }, other: { f0: 116, fmt: 0.95 } };
-  const VOWELS = { ah: [760, 1220, 2550], uh: [560, 1050, 2400], eh: [620, 1750, 2600], oh: [520, 880, 2450], hh: [700, 1300, 2600] };
-  function vocal(v, { throat, dur, contour, vowel, to = vowel, breathy, gain, attack = 0.015, vibrato = 0, choke = false }) {
-    const ctx = st.ctx, at = v.at, end = at + dur;
+  const VOWELS = { ah: [760, 1220, 2550], uh: [560, 1050, 2400], eh: [620, 1750, 2600], oh: [520, 880, 2450], hh: [700, 1300, 2600],
+    ae: [700, 1650, 2500], ih: [400, 2000, 2700], oo: [380, 900, 2300] };
+  function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain, attack = 0.015, vibrato = 0, choke = false }) {
+    const ctx = st.ctx, at = v.at + delay, end = at + dur;
     const sc = throat.fmt * vary(0.04), f0 = throat.f0 * vary(0.07);
     const mix = ctx.createGain();
     mix.gain.value = 1;
@@ -501,8 +552,12 @@ window.Sound = (() => {
   const LIGHT_EFFORT = { chance: 1 / 3, level: 0.35 };
   function utter(v, d) {
     const throat = THROATS[d.speaker] || THROATS.other, k = d.intensity, breathy = d.breathy || 0;
+    if (d.gesture === "effort" && d.light && Math.random() >= LIGHT_EFFORT.chance) return;
+    // (extra layers) the other shapes of a cry (shape 1..3; 0 or none is
+    // slice 2's, below), and the pleading clone's and the laboured breath
+    if (d.shape > 0 && shaped(v, d, throat, k, breathy)) return;
+    if (d.gesture === "whimper" || d.gesture === "shiver" || d.gesture === "pant") return breathe(v, d, throat, k, breathy);
     if (d.gesture === "effort") {
-      if (d.light && Math.random() >= LIGHT_EFFORT.chance) return;
       vocal(v, { throat, dur: (0.1 + 0.08 * k) * vary(0.15), contour: [[0, 1.2 + 0.2 * k], [0.4, 1.3 + 0.2 * k], [1, 0.85]], vowel: VOWELS.hh, to: VOWELS.uh,
         breathy: Math.min(1, breathy + 0.2), gain: (0.02 + 0.035 * k) * (d.light ? LIGHT_EFFORT.level : 1) * vary(0.15), attack: 0.012 });
     } else if (d.gesture === "death") {
@@ -526,6 +581,124 @@ window.Sound = (() => {
         vowel: VOWELS.ah, to: VOWELS.oh, breathy: Math.min(1, breathy * 0.5 + 0.12), gain: (0.04 + 0.04 * k) * vary(0.12), attack: 0.02, vibrato: 0.03 });
     }
   }
+  // (extra layers) A cry's other shapes, so no two in a row match: shape
+  // 1..3 of an effort (a sharp "hah", a low push, a clipped "hep"), a hit
+  // (a falling groan or a cry breaking, a gasped "ae", a double grunt) and
+  // a severing (a rising scream, a broken one, a shriek). Their levels are
+  // slice 2's for the gesture. False: no such shape (slice 2's plays).
+  function shaped(v, d, throat, k, breathy) {
+    const s = d.shape;
+    if (d.gesture === "effort") {
+      const g = (0.02 + 0.035 * k) * (d.light ? LIGHT_EFFORT.level : 1) * vary(0.15), b = Math.min(1, breathy + 0.2);
+      if (s === 1) vocal(v, { throat, dur: (0.08 + 0.05 * k) * vary(0.15), contour: [[0, 1.3 + 0.2 * k], [0.3, 1.45 + 0.2 * k], [1, 0.9]], vowel: VOWELS.hh, to: VOWELS.ah, breathy: b, gain: g, attack: 0.008, choke: true });
+      else if (s === 2) vocal(v, { throat, dur: (0.14 + 0.09 * k) * vary(0.15), contour: [[0, 1.0], [0.5, 1.15 + 0.15 * k], [1, 0.8]], vowel: VOWELS.uh, to: VOWELS.oh, breathy: b, gain: g * 0.9, attack: 0.02 });
+      else if (s === 3) vocal(v, { throat, dur: (0.07 + 0.04 * k) * vary(0.15), contour: [[0, 1.4 + 0.2 * k], [0.5, 1.6 + 0.2 * k], [1, 1.3]], vowel: VOWELS.eh, to: VOWELS.eh, breathy: b, gain: g, attack: 0.006, choke: true });
+      else return false;
+      return true;
+    }
+    if (d.gesture === "hit") {
+      const yelp = k >= 0.5, g = (0.025 + 0.045 * k) * vary(0.15), b = Math.min(1, breathy * 0.6 + 0.1);
+      if (s === 1) {
+        if (yelp) vocal(v, { throat, dur: (0.22 + 0.16 * k) * vary(0.15), contour: [[0, 1.7], [0.25, 2.1 + 0.3 * k], [0.6, 1.5], [1, 1.25]], vowel: VOWELS.ah, to: VOWELS.eh, breathy: b, gain: g, attack: 0.008, vibrato: 0.02 });
+        else vocal(v, { throat, dur: (0.2 + 0.12 * k) * vary(0.15), contour: [[0, 1.3], [0.3, 1.2], [1, 0.75]], vowel: VOWELS.oh, to: VOWELS.uh, breathy: b, gain: g * 0.9, attack: 0.015 });
+      } else if (s === 2) vocal(v, { throat, dur: (0.12 + 0.1 * k) * vary(0.15), contour: [[0, 1.8 + 0.3 * k], [0.4, 1.3], [1, 0.9]], vowel: VOWELS.ae, to: VOWELS.uh, breathy: Math.min(1, b + 0.15), gain: g, attack: 0.004, choke: true });
+      else if (s === 3) {
+        const one = (0.07 + 0.04 * k) * vary(0.15);
+        vocal(v, { throat, dur: one, contour: [[0, 1.2], [1, 0.95]], vowel: VOWELS.uh, breathy: b, gain: g * 0.85, attack: 0.005, choke: true });
+        vocal(v, { delay: one + 0.04 * vary(0.3), throat, dur: one * 1.3, contour: [[0, 1.1 + 0.4 * k], [1, 0.8]], vowel: VOWELS.uh, to: VOWELS.oh, breathy: b, gain: g, attack: 0.005, choke: true });
+      } else return false;
+      return true;
+    }
+    if (d.gesture === "severed") {
+      const g = (0.04 + 0.04 * k) * vary(0.12), b = Math.min(1, breathy * 0.5 + 0.12);
+      if (s === 1) vocal(v, { throat, dur: (0.7 + 0.4 * k) * vary(0.12), contour: [[0, 1.5], [0.25, 2.2 + 0.3 * k], [0.7, 2.0], [1, 1.2]], vowel: VOWELS.ae, to: VOWELS.uh, breathy: b, gain: g, attack: 0.03, vibrato: 0.05 });
+      else if (s === 2) {
+        const first = (0.12 + 0.06 * k) * vary(0.15);
+        vocal(v, { throat, dur: first, contour: [[0, 1.6], [1, 2.0 + 0.2 * k]], vowel: VOWELS.ah, breathy: b, gain: g * 0.8, attack: 0.01, choke: true });
+        vocal(v, { delay: first + 0.07 * vary(0.2), throat, dur: (0.5 + 0.35 * k) * vary(0.12), contour: [[0, 2.0 + 0.2 * k], [0.4, 1.7], [1, 1.0]], vowel: VOWELS.oh, to: VOWELS.uh, breathy: Math.min(1, b + 0.1), gain: g, attack: 0.02, vibrato: 0.04 });
+      } else if (s === 3) vocal(v, { throat, dur: (0.5 + 0.3 * k) * vary(0.12), contour: [[0, 1.8], [0.2, 2.6 + 0.3 * k], [0.7, 2.2], [1, 1.4]], vowel: VOWELS.eh, to: VOWELS.ih, breathy: b, gain: g * 0.85, attack: 0.015, vibrato: 0.035 });
+      else return false;
+      return true;
+    }
+    return false;
+  }
+  // (extra layers) Breath and whimpers, never words: the pleading clone's
+  // whimper (a thin, trembling high "ih→uh", a little broken) and shaky
+  // breath (three to five stuttering breathy pulls); and laboured breathing
+  // that carries on at low wind (a breath in, rising, or out, falling, all
+  // air), by its intensity. Far quieter than a cry or the gasp.
+  const PLEAD_LEVEL = 0.022, PANT_LEVEL = [0.006, 0.022];
+  function breathe(v, d, throat, k, breathy) {
+    if (d.gesture === "whimper") {
+      const dur = (0.25 + 0.2 * Math.random()) * vary(0.1);
+      vocal(v, { throat, dur, contour: [[0, 1.9], [0.3, 2.25], [0.7, 1.9], [1, 1.5]], vowel: VOWELS.ih, to: VOWELS.uh, breathy: Math.max(0.45, breathy), gain: PLEAD_LEVEL * (0.7 + 0.5 * k) * vary(0.2), attack: 0.04, vibrato: 0.07 });
+      if (Math.random() < 0.5) vocal(v, { delay: dur + 0.08 * vary(0.3), throat, dur: dur * 0.6, contour: [[0, 1.8], [1, 1.4]], vowel: VOWELS.ih, to: VOWELS.oo, breathy: Math.max(0.55, breathy), gain: PLEAD_LEVEL * 0.6 * vary(0.2), attack: 0.03, vibrato: 0.08 });
+    } else if (d.gesture === "shiver") {
+      let at = 0;
+      for (let i = 0, n = 3 + Math.floor(Math.random() * 3); i < n; i++) {
+        const dur = (0.09 + 0.05 * Math.random()) * vary(0.15);
+        vocal(v, { delay: at, throat, dur, contour: [[0, 1.4], [1, 1.5]], vowel: VOWELS.hh, to: VOWELS.ih, breathy: 0.95, gain: PLEAD_LEVEL * 0.7 * (1 - 0.1 * i) * vary(0.25), attack: dur * 0.4 });
+        at += dur + 0.025 * vary(0.5);
+      }
+    } else {
+      const g = (PANT_LEVEL[0] + (PANT_LEVEL[1] - PANT_LEVEL[0]) * k) * vary(0.15);
+      if (d.inhale) vocal(v, { throat, dur: (0.22 + 0.12 * k) * vary(0.12), contour: [[0, 1], [1, 1.1]], vowel: VOWELS.hh, to: VOWELS.ih, breathy: 1, gain: g * 0.75, attack: 0.08 });
+      else vocal(v, { throat, dur: (0.28 + 0.14 * k) * vary(0.12), contour: [[0, 1.1], [1, 0.9]], vowel: VOWELS.hh, to: VOWELS.uh, breathy: Math.max(0.85, breathy), gain: g, attack: 0.04 });
+    }
+  }
+
+  // ---- (extra layers) blood, movement, the listener's own body ----
+  // A drop landing: a tiny wet tick, a little lower and fuller for a bigger
+  // drop; on a wall, drier. Every one varied.
+  const DRIP_LEVEL = 0.03;
+  function drip(v, d) {
+    const s = d.size, wall = d.surface === "wall";
+    noise(v, { dur: (0.004 + 0.004 * s) * vary(0.3), freq: (wall ? 4200 : 3400 - 1200 * s) * vary(0.25), q: 4, gain: DRIP_LEVEL * (0.35 + 0.65 * s) * vary(0.3), attack: 0.0008 });
+    if (!wall && s > 0.4) tone(v, { delay: 0.002, dur: 0.012 * vary(0.2), freq: (1500 - 400 * s) * vary(0.2), to: 900, gain: DRIP_LEVEL * 0.3 * s * vary(0.3), attack: 0.001 });
+  }
+  // A lodged blade pulled out: a short wet drag, falling, longer and fuller
+  // the deeper it was, a scrape of bone on its way if it grated; the blade
+  // clear at the end with the faintest ring for steel.
+  const WITHDRAW_LEVEL = 0.07;
+  function withdraw(v, d) {
+    const k = d.depth, dur = (0.1 + 0.18 * k) * vary(0.12);
+    noise(v, { dur, type: "lowpass", freq: [[0, 900 + 300 * k], [dur, 380]], q: 1.3, gain: WITHDRAW_LEVEL * (0.5 + 0.5 * k) * vary(0.15), attack: dur * 0.25 });
+    tear(v, { delay: dur * 0.1, dur: dur * 0.8, level: WITHDRAW_LEVEL * 0.5 * (0.4 + 0.6 * k), freq: 700, grains: Math.round(3 + 6 * k) });
+    if (d.bone) noise(v, { delay: dur * 0.3, dur: 0.05 * vary(0.2), freq: 1600 * vary(0.15), q: 3, gain: WITHDRAW_LEVEL * 0.35 * vary(0.2), attack: 0.004 });
+    if (d.material === "steel") ring(v, { delay: dur, f0: 1700 * vary(0.05), decay: 0.08, gain: 0.004, n: 2 });
+  }
+  // Cloth and body moving fast: a soft, short brush of low-mid noise, a
+  // dash's a little longer, a turn's a little brighter; never a hiss.
+  const RUSTLE_LEVEL = 0.028;
+  function rustle(v, d) {
+    const k = d.strength, long = d.cause === "dash" || d.cause === "posture", dur = (long ? 0.16 : 0.1) * (0.8 + 0.4 * k) * vary(0.2);
+    const f = (d.cause === "turn" ? 1300 : 900) * vary(0.2);
+    noise(v, { dur, freq: [[0, f * 0.8], [dur * 0.5, f * 1.2], [dur, f * 0.7]], q: 0.8, gain: RUSTLE_LEVEL * (0.4 + 0.6 * k) * vary(0.2), attack: dur * 0.35 });
+    noise(v, { delay: dur * 0.2, dur: dur * 0.6, type: "lowpass", freq: 380 * vary(0.2), q: 0.7, gain: RUSTLE_LEVEL * 0.5 * k * vary(0.2), attack: dur * 0.3 });
+  }
+  // A weapon's tip dragged on stone: a short gritty scrape in its
+  // material (steel bright and singing a little, iron lower and rougher,
+  // wood a dull rasp, leather or padding barely a brush), faster louder and
+  // brighter; on a wall the same, a touch higher.
+  const SCRAPE_LEVEL = 0.05;
+  function scrape(v, d) {
+    const mt = d.material || "steel", sp = Math.min(1, d.speed / 6), wall = d.surface === "wall" ? 1.15 : 1;
+    const base = (mt === "steel" ? 2600 : mt === "iron" ? 1500 : mt === "wood" ? 800 : 500) * wall * (0.8 + 0.4 * sp), dur = (0.07 + 0.06 * sp) * vary(0.2);
+    const level = SCRAPE_LEVEL * (0.35 + 0.65 * sp) * (mt === "leather" || mt === "padding" || mt === "flesh" ? 0.3 : mt === "wood" ? 0.7 : 1);
+    noise(v, { dur, freq: [[0, base * vary(0.1)], [dur, base * 0.85]], q: mt === "steel" ? 2.5 : 1.4, gain: level * vary(0.2), attack: 0.006 });
+    clicks(v, { n: 3 + Math.round(4 * sp), gap: dur / 6, spread: 0.8, freq: base * 1.3, gain: level * 0.5, dur: 0.004 }); // (the grit)
+    if (mt === "steel") ring(v, { delay: 0.01, f0: (2300 + 400 * sp) * vary(0.05), decay: 0.06, gain: level * 0.08, n: 2 });
+  }
+  // The listener's own heartbeat: a soft low double thump ("lub-dub"),
+  // the second softer, closer together as it speeds, louder with strain.
+  const HEART_LEVEL = [0.035, 0.09];
+  function heartbeat(v, d) {
+    const k = d.strain, g = HEART_LEVEL[0] + (HEART_LEVEL[1] - HEART_LEVEL[0]) * k, gap = Math.max(0.12, Math.min(0.3, 0.3 * 72 / d.bpm));
+    tone(v, { dur: 0.1 * vary(0.08), freq: 58 * vary(0.05), to: 38, gain: g * vary(0.08), attack: 0.008 });
+    noise(v, { dur: 0.06, type: "lowpass", freq: 140, q: 0.8, gain: g * 0.25, attack: 0.006 });
+    tone(v, { delay: gap, dur: 0.085 * vary(0.08), freq: 50 * vary(0.05), to: 34, gain: g * 0.65 * vary(0.08), attack: 0.008 });
+  }
+
   // A clash (slice 3: what met what): a click of the meeting, as bright as
   // the harder of the two, then each item answering in its own material,
   // its ring damped by how soft the other is: steel a bright ring of
@@ -684,7 +857,12 @@ window.Sound = (() => {
     noise(v, { dur, freq: [[0, f], [dur, f * 1.4]], q: 0.6, gain: 0.06 * vary(0.2), attack: dur * 0.35 });
     noise(v, { dur: dur * 0.8, type: "highpass", freq: 2600, q: 0.5, gain: 0.018 * vary(0.2), attack: dur * 0.3 });
   }
-  const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter };
+  const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat };
+  // (extra layers) the background kinds, which give way first; and what is
+  // the listener's own, heard past the muffle: its heartbeat, the player's voice
+  const BACKGROUND = new Set(["drip", "rustle", "scrape", "heartbeat"]);
+  const background = (d) => BACKGROUND.has(d.kind) || (d.kind === "voice" && (d.gesture === "whimper" || d.gesture === "shiver" || d.gesture === "pant"));
+  const own = (d) => d.kind === "heartbeat" || (d.kind === "voice" && d.speaker === "player");
 
   // Plays description `desc` (SoundEvents.describe's) for the listener
   // whose view matrix is `view` (the camera's; none: centred). Returns
@@ -693,12 +871,13 @@ window.Sound = (() => {
   // Never throws.
   function play(desc, view) {
     if (!desc || !st.ctx || st.muted || st.voices >= MAX_VOICES) return false;
+    if (background(desc) && st.voices >= MAX_VOICES - BACKGROUND_ROOM) return false;
     const make = KINDS[desc.kind];
     if (!make || !window.SoundEvents) return false;
     try {
       const where = window.SoundEvents.place(desc.pos, view);
       if (where.gain < 0.02) return false;
-      const v = voice(where, desc.own ? 0.5 : 0); // (into one's own body: closer and duller)
+      const v = voice(where, desc.own ? 0.5 : 0, own(desc)); // (into one's own body: closer and duller)
       make(v, desc);
       release(v);
       return true;
@@ -768,5 +947,5 @@ window.Sound = (() => {
     st.control.slider.value = String(Math.round(st.volume * 100));
   }
 
-  return { MUTE_KEY, DEFAULT_VOLUME, play, attach, unlock, ready, volume, setVolume, muted, setMuted, toggleMute };
+  return { MUTE_KEY, DEFAULT_VOLUME, play, attach, unlock, ready, volume, setVolume, muted, setMuted, toggleMute, setMuffle, muffle };
 })();

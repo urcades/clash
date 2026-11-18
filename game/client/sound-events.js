@@ -26,11 +26,19 @@
 // `arms` row; clashOf, clashMomentum), the weight on a foot (stepWeight)
 // and of loose flesh (fleshGrams), and how a body went down and died
 // (fallCause, deathOf).
+//
+// The extra layers add sound-only kinds (never noises: played straight
+// from main.js's layersFrame): drip, withdraw, rustle, scrape, heartbeat,
+// and the voice's whimper, shiver and pant and its cry shapes; with the
+// pure timing each is driven by (due, bleed*, scrapeOf, strainOf, ease,
+// muffleOf, heartDue, pleadDue, breathingDue, shapeOf).
 window.SoundEvents = (() => {
-  const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice"];
+  const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
-  const GESTURES = ["effort", "hit", "severed", "death"];
+  // (extra layers) whimper and shiver: the pleading clone; pant: laboured
+  // breathing that carries on at low wind
+  const GESTURES = ["effort", "hit", "severed", "death", "whimper", "shiver", "pant"];
   // (slice 3) the materials an item's parts are made of, as the `arms`
   // frame names them (game/src/arms.rs), and "flesh" for a bare fist
   const MATERIALS = ["steel", "iron", "wood", "leather", "padding", "flesh"];
@@ -150,6 +158,10 @@ window.SoundEvents = (() => {
       light: !!d.light,
       style: DEATH_STYLES.includes(d.style) ? d.style : null,
       cause: str(d.cause),
+      // (extra layers) which of the gesture's shapes (shapeOf; null: the
+      // first, slice 2's), and a pant's breath in (`inhale`) or out
+      shape: Number.isInteger(d.shape) && d.shape >= 0 ? d.shape : null,
+      inhale: !!d.inhale,
     };
   }
   // Two weapons met: the attacker's weapon, the outcome (parried | guarded
@@ -215,7 +227,36 @@ window.SoundEvents = (() => {
     return { effort: str(d.effort) || "gasp" };
   }
 
-  const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice };
+  // ---- the extra layers (sound only: never noises) ----
+  // A drop of blood landing after a deep cut: its `size` 0..1 (louder,
+  // lower for the first of a run, a deeper cut), the `surface` it landed
+  // on (floor | wall; null not said).
+  const SURFACES = ["floor", "wall"];
+  function drip(d) {
+    return { size: unit(d.size) ?? 0.5, surface: SURFACES.includes(d.surface) ? d.surface : null };
+  }
+  // A lodged blade pulled from the body: how `depth` 0..1 it was in, the
+  // blade's `material`, whether it grated on `bone`.
+  function withdraw(d) {
+    return { depth: unit(d.depth) ?? 0.5, material: mat(d.material), bone: !!d.bone };
+  }
+  // Cloth and body moving fast between blows: `strength` 0..1, its `cause`
+  // (dash | turn | posture | recover; null not said).
+  const RUSTLES = ["dash", "turn", "posture", "recover"];
+  function rustle(d) {
+    return { strength: unit(d.strength) ?? 0.5, cause: RUSTLES.includes(d.cause) ? d.cause : null };
+  }
+  // A held weapon's tip dragged on stone: the tip's `material`, its
+  // `speed` (m/s), the `surface` (floor | wall), the weapon's `weight` (g).
+  function scrape(d) {
+    return { material: mat(d.material), speed: num(d.speed) ?? 1, surface: SURFACES.includes(d.surface) ? d.surface : null, weight: num(d.weight) };
+  }
+  // The listener's own heartbeat: its `strain` 0..1 (strainOf), `bpm`.
+  function heartbeat(d) {
+    return { strain: unit(d.strain) ?? 0.5, bpm: num(d.bpm) ?? 80 };
+  }
+
+  const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,
@@ -514,6 +555,200 @@ window.SoundEvents = (() => {
     return true;
   }
 
+  // ---- the extra layers: when they sound (pure; the caller keeps the state) ----
+  // A plain rate limit: whether `key` may sound at `t` (ms) with at most
+  // one per `gap` ms (`last`: a Map the caller keeps, key → ms).
+  function due(last, key, t, gap) {
+    const prev = last.get(key);
+    if (Number.isFinite(prev) && t - prev < gap) return false;
+    last.set(key, t);
+    return true;
+  }
+
+  // 1. Blood. How deep a blow (its description) cut, for the drips after
+  // it: 0 below DEEP_SOFT voxels of soft tissue cut and nothing severed;
+  // up to 1 with more flesh, bone and a piece off (a stump bleeds most).
+  const DEEP_SOFT = 12, DEEP_FULL = 60;
+  function bleedDepth(desc) {
+    const t = desc && desc.tissue;
+    const soft = t ? (t.skin || 0) + (t.fat || 0) + (t.muscle || 0) + (t.nerve || 0) + (t.organ || 0) : 0;
+    const severed = !!desc && (!!desc.severed || desc.pieceVoxels > 0);
+    if (soft < DEEP_SOFT && !severed) return 0;
+    const flesh = Math.min(1, (soft + 0.5 * ((t && t.bone) || 0)) / DEEP_FULL);
+    return Math.min(1, severed ? Math.max(0.6, flesh) + 0.3 + 2 * (desc.pieceShare || 0) : flesh);
+  }
+  // A run of drops after a cut: open for BLEED_MS (+ BLEED_MORE_MS × depth)
+  // from `t`; within it a tick is let through at most every gap, the gap
+  // widening from DRIP_GAP_MS[0] to [1] as the run ages, each tick smaller
+  // (a decaying patter). A deeper cut reopening an older run takes over.
+  const BLEED_MS = 900, BLEED_MORE_MS = 1600, DRIP_GAP_MS = [45, 340];
+  // (`fake`: no real drop has landed in DRIP_FALLBACK_MS, so the caller
+  // ticks the run itself under the wound, `pos`)
+  const bleed = () => ({ from: 0, until: 0, depth: 0, lastAt: -Infinity, heard: 0, pos: null, fake: false });
+  function bleedOpen(b, depth, t, pos = null) {
+    if (!(depth > 0)) return false;
+    const left = b.until > t ? b.depth * (b.until - t) / (b.until - b.from) : 0;
+    if (left > depth) return false;
+    Object.assign(b, { from: t, until: t + BLEED_MS + BLEED_MORE_MS * depth, depth, lastAt: -Infinity, heard: 0, pos: Array.isArray(pos) ? pos.slice() : null, fake: false });
+    return true;
+  }
+  // The size (0..1) of a drop allowed to tick at `t`, or 0 (none: no run,
+  // or too soon after the last).
+  function bleedTick(b, t) {
+    if (!(b.until > t) || t < b.from) return 0;
+    const u = (t - b.from) / (b.until - b.from), gap = DRIP_GAP_MS[0] + (DRIP_GAP_MS[1] - DRIP_GAP_MS[0]) * u * (1.2 - 0.4 * b.depth);
+    if (t - b.lastAt < gap) return 0;
+    b.lastAt = t;
+    b.heard++;
+    return Math.max(0.05, (0.4 + 0.6 * b.depth) * (1 - 0.8 * u));
+  }
+  // How deep a lodged blade was in (its blow's description), 0..1: soft
+  // tissue and bone cut, for the drag as it comes out.
+  function lodgedDepth(desc) {
+    const t = desc && desc.tissue;
+    if (!t) return 0.3;
+    const soft = (t.skin || 0) + (t.fat || 0) + (t.muscle || 0) + (t.nerve || 0) + (t.organ || 0);
+    return Math.min(1, 0.15 + (soft + 2 * (t.bone || 0)) / 50);
+  }
+
+  // 2. Movement. The turn rate (rad/s) between yaws `a` and `b` `dtMs` apart.
+  function turnRate(a, b, dtMs) {
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !(dtMs > 0)) return 0;
+    let d = (b - a) % (2 * Math.PI);
+    if (d > Math.PI) d -= 2 * Math.PI;
+    if (d < -Math.PI) d += 2 * Math.PI;
+    return Math.abs(d) / (dtMs / 1000);
+  }
+  // A weapon's tip (world m) on stone: `tip` now and `prev` `dtMs` before:
+  // { surface floor | wall, speed m/s } when it is at or below SCRAPE_FLOOR
+  // or within SCRAPE_WALL of a wall `half` m out (below the wall's top)
+  // and moving at SCRAPE_SPEED or more; else null.
+  const SCRAPE_FLOOR = 0.02, SCRAPE_WALL = 0.03, SCRAPE_SPEED = 0.5, WALL_TOP = 4;
+  function scrapeOf(tip, prev, dtMs, half = 12) {
+    if (!Array.isArray(tip) || !Array.isArray(prev) || !(dtMs > 0)) return null;
+    if (![0, 1, 2].every((k) => Number.isFinite(tip[k]) && Number.isFinite(prev[k]))) return null;
+    const speed = Math.hypot(tip[0] - prev[0], tip[1] - prev[1], tip[2] - prev[2]) / (dtMs / 1000);
+    if (speed < SCRAPE_SPEED || speed > 60) return null; // (a jump of a frame's pose is no scrape)
+    if (tip[1] <= SCRAPE_FLOOR) return { surface: "floor", speed };
+    if (tip[1] < WALL_TOP && Math.max(Math.abs(tip[0]), Math.abs(tip[2])) >= half - SCRAPE_WALL) return { surface: "wall", speed };
+    return null;
+  }
+
+  // 3. The listener's own body. Its strain, 0..1: the worse of how hurt it
+  // is and how winded. Hurt: the share of its voxels gone (`lost`, 0..1,
+  // against the most seen) past LOST_FROM, full at LOST_FULL, plus each
+  // capability lost (`caps`, Mortal's bits: a hand that does not grasp
+  // CAP_GRASP, a leg that does not stand CAP_STAND). Winded: 1 − `strength`
+  // (Wind.strength: 0 gasping), × WINDED. No pain system feeds it.
+  const LOST_FROM = 0.02, LOST_FULL = 0.22, CAP_GRASP = 0.15, CAP_STAND = 0.25, WINDED = 0.8;
+  function strainOf({ lost = 0, caps = null, strength = 1 } = {}) {
+    let hurt = Number.isFinite(lost) ? Math.max(0, Math.min(1, (lost - LOST_FROM) / (LOST_FULL - LOST_FROM))) : 0;
+    if (Number.isInteger(caps)) {
+      const gone = (b) => ((caps >> b) & 1) === 0;
+      hurt += (gone(0) ? CAP_GRASP : 0) + (gone(1) ? CAP_GRASP : 0) + (gone(2) ? CAP_STAND : 0) + (gone(3) ? CAP_STAND : 0);
+    }
+    const winded = Number.isFinite(strength) ? WINDED * (1 - Math.max(0, Math.min(1, strength))) : 0;
+    return Math.min(1, Math.max(hurt, winded));
+  }
+  // `prev` eased toward `target` over `dtMs`: rising within about RISE_MS,
+  // falling within about FALL_MS (a heart slows after the fight, not at once).
+  const STRAIN_RISE_MS = 500, STRAIN_FALL_MS = 3000;
+  function ease(prev, target, dtMs) {
+    const p = Number.isFinite(prev) ? prev : 0, ms = Math.max(0, Math.min(200, dtMs || 0));
+    const k = 1 - Math.exp(-ms / (target > p ? STRAIN_RISE_MS : STRAIN_FALL_MS));
+    const v = p + (target - p) * k;
+    return Math.abs(v - target) < 1e-4 ? target : v;
+  }
+  // How closed the mix is (0 open .. 1 closed) at `strain` for a listener
+  // whose state is `state` (Mortal.state's: alive | unconscious | dead):
+  // nothing until MUFFLE_FROM, then up to MUFFLE_MOST at full strain; out
+  // cold MUFFLE_OUT, dead MUFFLE_DEAD.
+  const MUFFLE_FROM = 0.3, MUFFLE_MOST = 0.5, MUFFLE_OUT = 0.8, MUFFLE_DEAD = 0.9;
+  function muffleOf(strain, state = "alive") {
+    if (state === "dead") return MUFFLE_DEAD;
+    const s = Number.isFinite(strain) ? strain : 0;
+    const a = s <= MUFFLE_FROM ? 0 : MUFFLE_MOST * Math.min(1, (s - MUFFLE_FROM) / (1 - MUFFLE_FROM));
+    return state === "unconscious" ? Math.max(MUFFLE_OUT, a) : a;
+  }
+  // The heartbeat: whether one is due at `t` (ms) at `strain` (`h`, the
+  // caller's: { nextAt }), and its bpm; 0 silent (below HEART_FROM, or not
+  // yet). From HEART_BPM[0] at HEART_FROM to [1] at full strain.
+  const HEART_FROM = 0.35, HEART_BPM = [72, 150];
+  const heart = () => ({ nextAt: 0 });
+  function heartDue(h, strain, t) {
+    if (!(strain >= HEART_FROM)) {
+      h.nextAt = 0;
+      return 0;
+    }
+    const bpm = HEART_BPM[0] + (HEART_BPM[1] - HEART_BPM[0]) * Math.min(1, (strain - HEART_FROM) / (1 - HEART_FROM));
+    if (h.nextAt && t < h.nextAt) return 0;
+    h.nextAt = t + 60000 / bpm;
+    return bpm;
+  }
+
+  // 4. More voice. The pleading clone: a whimper or a shaky breath now
+  // and then while its plead (or cower) weight is PLEAD_FROM or more and
+  // it is `alive`: the first PLEAD_FIRST_MS (+ up to as much again) in,
+  // then every PLEAD_GAP_MS (+ up to PLEAD_MORE_MS). `rand` () → 0..1.
+  // Returns the gesture (whimper | shiver) or null.
+  const PLEAD_FROM = 0.4, PLEAD_FIRST_MS = 350, PLEAD_GAP_MS = 1300, PLEAD_MORE_MS = 2200, SHIVER_SHARE = 0.4;
+  const plead = () => ({ nextAt: 0 });
+  function pleadDue(p, weight, alive, t, rand = Math.random) {
+    if (!alive || !(weight >= PLEAD_FROM)) {
+      p.nextAt = 0;
+      return null;
+    }
+    if (!p.nextAt) {
+      p.nextAt = t + PLEAD_FIRST_MS * (1 + rand());
+      return null;
+    }
+    if (t < p.nextAt) return null;
+    p.nextAt = t + PLEAD_GAP_MS + PLEAD_MORE_MS * rand();
+    return rand() < SHIVER_SHARE ? "shiver" : "whimper";
+  }
+  // Laboured breathing that carries on: a breath in as the body's breath
+  // cycle (Wind.breath's `phase`, 0..1) wraps, out as it passes half,
+  // while its `effort` (the breath's, following the wind) is PANT_FROM or
+  // more, never while it `gasping` (the gasp has its own sound) nor within
+  // PANT_AFTER_GASP_MS after, nor sooner than PANT_GAP_MS after the last.
+  // (`br`: the caller's { phase, lastAt, gaspAt }.) Returns { inhale,
+  // intensity 0..1 } or null.
+  const PANT_FROM = 0.35, PANT_AFTER_GASP_MS = 700, PANT_GAP_MS = 260;
+  const breathing = () => ({ phase: null, lastAt: -Infinity, gaspAt: -Infinity });
+  function breathingDue(br, phase, effort, gasping, t) {
+    const prev = br.phase;
+    br.phase = Number.isFinite(phase) ? phase : null;
+    if (gasping) {
+      br.gaspAt = t;
+      return null;
+    }
+    if (prev === null || br.phase === null || !(effort >= PANT_FROM) || t - br.gaspAt < PANT_AFTER_GASP_MS || t - br.lastAt < PANT_GAP_MS) return null;
+    const inhale = br.phase < prev, exhale = prev < 0.5 && br.phase >= 0.5;
+    if (!inhale && !exhale) return null;
+    br.lastAt = t;
+    return { inhale, intensity: Math.min(1, (effort - PANT_FROM) / (1 - PANT_FROM)) };
+  }
+  // Which shape of a cry (`gesture` effort | hit | severed) body `body`
+  // makes: weighted (SHAPES), never the one it made last for that gesture
+  // (`last`: a Map the caller keeps). Other gestures: null.
+  const SHAPES = { effort: [4, 3, 2, 2], hit: [4, 3, 2, 2], severed: [4, 3, 2, 2] };
+  function shapeOf(last, body, gesture, rand = Math.random) {
+    const w = SHAPES[gesture];
+    if (!w) return null;
+    const k = `${body}:${gesture}`, prev = last.get(k);
+    let sum = 0;
+    for (let i = 0; i < w.length; i++) if (i !== prev) sum += w[i];
+    let r = rand() * sum, pick = w.length - 1;
+    for (let i = 0; i < w.length; i++) {
+      if (i === prev) continue;
+      if (r < w[i]) { pick = i; break; }
+      r -= w[i];
+    }
+    if (pick === prev) pick = (prev + 1) % w.length;
+    last.set(k, pick);
+    return pick;
+  }
+
   // The description of a `kind` noise at `pos` made by body `by` at `t`,
   // with the call site's `detail` facts (an object, or nothing). `detail.by`,
   // when given, names the body that made it where the noise's own `by` does
@@ -549,5 +784,9 @@ window.SoundEvents = (() => {
     KINDS, RUN_SPEED, VOICE_GAP_MS, MATERIALS, FALLS, describe, place,
     tally, noteChange, notePiece, tissueOf, census, peakOf, partState, momentumOf, cryOf, effortOf, voiceDue,
     stepWeight, partAt, strikingPart, metPart, itemFacts, clashOf, clashMomentum, fleshGrams, fallCause, deathOf,
+    // (extra layers)
+    due, bleedDepth, bleed, bleedOpen, bleedTick, lodgedDepth, turnRate, scrapeOf, strainOf, ease, muffleOf, heart, heartDue,
+    plead, pleadDue, breathing, breathingDue, shapeOf, SHAPES,
+    DEEP_SOFT, HEART_FROM, PLEAD_FROM, PANT_FROM, MUFFLE_FROM,
   };
 })();
