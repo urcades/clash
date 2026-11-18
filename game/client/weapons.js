@@ -144,7 +144,7 @@ window.Weapons = (() => {
   // tip. Drawing only: what a weapon hits with is its row's zones, as ever.
   // The cutting edge of a single-edged blade is on EDGE_SIDE of x, its back
   // on the other (flip the sign if a blade is seen swung back-first).
-  const EDGE_SIDE = 1;
+  const EDGE_SIDE = -1;
   const BRASS = [176, 141, 72], COPPER = [168, 112, 78], WRAP = [38, 36, 40], WRAP_PALE = [206, 200, 182], LEATHER = [58, 44, 34];
   const FULLER = [150, 156, 168], EDGE_RGB = [226, 230, 236];
   function looked(id, weapon, voxelMm) {
