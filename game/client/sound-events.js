@@ -154,6 +154,9 @@ window.SoundEvents = (() => {
       speaker: d.speaker === "player" || d.speaker === "clone" ? d.speaker : null,
       gesture: GESTURES.includes(d.gesture) ? d.gesture : null,
       intensity: unit(d.intensity) ?? 0.5,
+      // how badly hurt the body already is, 0..1 (strainOf without wind):
+      // a cry from a maimed body is a scream
+      hurt: unit(d.hurt) ?? 0,
       breathy: unit(d.breathy) ?? 0,
       light: !!d.light,
       style: DEATH_STYLES.includes(d.style) ? d.style : null,

@@ -13,6 +13,7 @@ class Param {
   linearRampToValueAtTime(v) { this.check(v); }
   exponentialRampToValueAtTime(v) { this.check(v); if (!(v > 0)) throw new RangeError("exponential ramp to a value not above 0"); }
   setTargetAtTime(v) { this.check(v); }
+  cancelScheduledValues(t) { if (!Number.isFinite(t)) throw new TypeError("cancel"); }
   check(v) { if (!Number.isFinite(v)) throw new TypeError("non-finite value"); this.last = v; }
 }
 class Node {

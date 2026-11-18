@@ -486,13 +486,36 @@ window.Sound = (() => {
   // figures to tune the bodies' own sounds by ear. The owner found the first
   // pass far too quiet, 2026-11-18)
   const VOICE_LEVEL = 10;
-  function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain: asked, attack = 0.015, vibrato = 0, choke = false }) {
+  function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain: asked, attack = 0.015, vibrato = 0, choke = false, rough = 0, bright = 0, hold = 0 }) {
     const ctx = st.ctx, at = v.at + delay, end = at + dur, gain = asked * VOICE_LEVEL;
     const sc = throat.fmt * vary(0.04), f0 = throat.f0 * vary(0.07);
     const mix = ctx.createGain();
     mix.gain.value = 1;
     const env = envelope(v, at, attack, dur, gain);
+    // (a scream is held at full voice for `hold` of its length before it
+    // dies away, not fading from its first instant)
+    if (hold > 0) {
+      const a = Math.min(attack, dur * 0.9);
+      env.gain.cancelScheduledValues(at + a);
+      env.gain.setValueAtTime(Math.max(0.0002, gain), at + a);
+      env.gain.setValueAtTime(Math.max(0.0002, gain), at + Math.max(a, dur * hold));
+      env.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    }
     v.nodes.push(mix);
+    // rough: the tearing of a scream, the whole voice shaken 50 to 90 times
+    // a second, and its pitch unsteady
+    if (rough > 0) {
+      const am = ctx.createOscillator(), depth = ctx.createGain();
+      am.type = "sawtooth";
+      am.frequency.setValueAtTime((55 + 35 * Math.random()), at);
+      am.frequency.linearRampToValueAtTime((55 + 35 * Math.random()), end);
+      depth.gain.value = 0.55 * rough;
+      am.connect(depth);
+      depth.connect(mix.gain);
+      am.start(at);
+      am.stop(end + 0.05);
+      v.nodes.push(am, depth);
+    }
     // the source: a sawtooth along the contour ([fraction of dur, × f0])
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
@@ -505,6 +528,17 @@ window.Sound = (() => {
     osc.start(at);
     osc.stop(end + 0.05);
     v.nodes.push(osc, voiced);
+    if (rough > 0) {
+      const jit = ctx.createOscillator(), depth = ctx.createGain();
+      jit.type = "triangle";
+      jit.frequency.value = 17 * vary(0.3);
+      depth.gain.value = f0 * contour[0][1] * 0.035 * rough;
+      jit.connect(depth);
+      depth.connect(osc.frequency);
+      jit.start(at);
+      jit.stop(end + 0.05);
+      v.nodes.push(jit, depth);
+    }
     if (vibrato > 0) {
       const lfo = ctx.createOscillator(), depth = ctx.createGain();
       lfo.frequency.value = 5.5 * vary(0.15);
@@ -527,7 +561,20 @@ window.Sound = (() => {
     src.stop(end + 0.05);
     v.nodes.push(src, air);
     // the formants, in parallel
-    const weights = [1, 0.5, 0.22], qs = [5, 9, 12];
+    // (bright: a scream's upper formants as loud as its first, and a fourth
+    // band high up, the piercing part)
+    const weights = [1, 0.5 + 0.5 * bright, 0.22 + 0.5 * bright], qs = [5, 9, 12];
+    if (bright > 0) {
+      const f = ctx.createBiquadFilter(), g = ctx.createGain();
+      f.type = "bandpass";
+      f.Q.value = 6;
+      f.frequency.value = 3400 * sc;
+      g.gain.value = 1.6 * bright;
+      mix.connect(f);
+      f.connect(g);
+      g.connect(env);
+      v.nodes.push(f, g);
+    }
     for (let i = 0; i < 3; i++) {
       const f = ctx.createBiquadFilter(), g = ctx.createGain();
       f.type = "bandpass";
@@ -555,8 +602,19 @@ window.Sound = (() => {
   // every light swing wears; heavy and charged swings always have it).
   const LIGHT_EFFORT = { chance: 1 / 3, level: 0.35 };
   function utter(v, d) {
-    const throat = THROATS[d.speaker] || THROATS.other, k = d.intensity, breathy = d.breathy || 0;
+    const throat = THROATS[d.speaker] || THROATS.other, breathy = d.breathy || 0;
+    let k = d.intensity;
     if (d.gesture === "effort" && d.light && Math.random() >= LIGHT_EFFORT.chance) return;
+    // a cry by pain: what this blow took and how badly hurt the body
+    // already is. A severing always screams; a hit screams once the pain
+    // is high (a heavy blow, or a lesser one into a maimed body)
+    const hurt = d.hurt || 0;
+    if (d.gesture === "severed") return scream(v, d, throat, Math.min(1, Math.max(0.55, k) + SCREAM.hurt * hurt), true, breathy);
+    if (d.gesture === "hit") {
+      const pain = Math.min(1, k + SCREAM.hurt * hurt);
+      if (pain >= SCREAM.from) return scream(v, d, throat, (pain - SCREAM.from) / (1 - SCREAM.from), false, breathy);
+      k = pain;
+    }
     // (extra layers) the other shapes of a cry (shape 1..3; 0 or none is
     // slice 2's, below), and the pleading clone's and the laboured breath
     if (d.shape > 0 && shaped(v, d, throat, k, breathy)) return;
@@ -583,6 +641,45 @@ window.Sound = (() => {
     } else if (d.gesture === "severed") {
       vocal(v, { throat, dur: (0.55 + 0.4 * k) * vary(0.12), contour: [[0, 1.4], [0.15, 2 + 0.3 * k], [0.6, 1.8], [1, 1.1]],
         vowel: VOWELS.ah, to: VOWELS.oh, breathy: Math.min(1, breathy * 0.5 + 0.12), gain: (0.04 + 0.04 * k) * vary(0.12), attack: 0.02, vibrato: 0.03 });
+    }
+  }
+  // A scream: the voice thrown far above its speaking pitch (three to five
+  // times), held at full voice, rough and piercing, on an open "ae"/"eh".
+  // `p` 0..1 how far gone (longer, higher, rougher); `long`: a severing's
+  // (a second or more, and sometimes a sobbing breath after), else a hit's
+  // short shriek. Four shapes (d.shape), so no two running match: a shriek
+  // rising and held; one whose voice cracks upward; a short shriek then a
+  // long wail; a howl that starts at the top and falls.
+  // (SCREAM: the figures to tune by ear. `from`: the pain at which a hit's
+  // cry becomes a scream; `hurt`: how much an already maimed body adds)
+  const SCREAM = { from: 0.62, hurt: 0.6, level: [0.075, 0.13], pitch: [3, 4.6] };
+  function scream(v, d, throat, p, long, breathy) {
+    const top = (SCREAM.pitch[0] + (SCREAM.pitch[1] - SCREAM.pitch[0]) * p) * vary(0.06) * (long ? 1 : 0.92);
+    const g = (SCREAM.level[0] + (SCREAM.level[1] - SCREAM.level[0]) * p) * (long ? 1 : 0.85) * vary(0.1);
+    const len = (long ? 0.85 + 0.75 * p : 0.32 + 0.35 * p) * vary(0.12);
+    const b = Math.min(1, breathy * 0.3 + 0.12), rough = 0.45 + 0.55 * p, bright = 0.6 + 0.4 * p;
+    const s = d.shape || 0, o = { throat, breathy: b, rough, bright, vibrato: long ? 0.04 : 0 };
+    if (s === 1) {
+      // the voice cracks: up to the top, a break above it, back
+      vocal(v, { ...o, dur: len, contour: [[0, top * 0.6], [0.08, top], [0.42, top * 0.97], [0.45, top * 1.32], [0.6, top * 1.28], [0.63, top * 0.98], [1, top * 0.6]],
+        vowel: VOWELS.ae, to: VOWELS.eh, gain: g, attack: 0.012, hold: 0.7 });
+    } else if (s === 2) {
+      const first = (0.14 + 0.08 * p) * vary(0.15);
+      vocal(v, { ...o, dur: first, contour: [[0, top * 0.7], [1, top * 1.1]], vowel: VOWELS.eh, gain: g * 0.9, attack: 0.006, hold: 0.8, choke: true });
+      vocal(v, { ...o, delay: first + 0.06 * vary(0.2), dur: len, contour: [[0, top * 0.9], [0.12, top * 1.08], [0.6, top * 0.92], [1, top * 0.5]],
+        vowel: VOWELS.ae, to: VOWELS.ah, gain: g, attack: 0.015, hold: 0.6 });
+    } else if (s === 3) {
+      vocal(v, { ...o, dur: len * 1.1, contour: [[0, top * 1.12], [0.3, top], [0.75, top * 0.7], [1, top * 0.4]],
+        vowel: VOWELS.eh, to: VOWELS.ah, gain: g, attack: 0.008, hold: 0.55 });
+    } else {
+      vocal(v, { ...o, dur: len, contour: [[0, top * 0.55], [0.1, top * 0.95], [0.5, top * 1.08], [0.8, top], [1, top * 0.65]],
+        vowel: VOWELS.ae, to: VOWELS.ih, gain: g, attack: 0.012, hold: 0.75 });
+    }
+    // after a severing's scream, often a sobbing, shaking breath out
+    if (long && Math.random() < 0.4 + 0.4 * p) {
+      const at = len * (s === 2 ? 1.25 : 1) + 0.12 * vary(0.3);
+      vocal(v, { delay: at, throat, dur: (0.35 + 0.25 * p) * vary(0.15), contour: [[0, 1.9], [0.3, 1.5], [1, 1.0]], vowel: VOWELS.ah, to: VOWELS.uh,
+        breathy: Math.min(1, b + 0.45), gain: g * 0.35, attack: 0.03, vibrato: 0.06, rough: 0.3 });
     }
   }
   // (extra layers) A cry's other shapes, so no two in a row match: shape

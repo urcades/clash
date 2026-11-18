@@ -509,7 +509,7 @@
   // pleading, each body's laboured breathing, each body's last cry shapes
   const layers = {
     bleed: SoundEvents.bleed(), lodged: new Map(), last: new Map(), was: new Map(), tips: new Map(),
-    strain: 0, heart: SoundEvents.heart(), plead: SoundEvents.plead(), breathing: new Map(), shapes: new Map(), muffle: 0, peak: 0,
+    strain: 0, heart: SoundEvents.heart(), plead: SoundEvents.plead(), breathing: new Map(), shapes: new Map(), muffle: 0, peak: 0, peaks: new Map(),
   };
   const AIR_MS = 120;
   let playerAirFrom = null;
@@ -2977,7 +2977,12 @@
     const w = windOf(id), breathy = Number.isFinite(g.breathy) ? g.breathy : w ? SoundEvents.effortOf(null, w.wind, w.capacity, windStrength(id, now)).breathy : 0;
     const pos = [bones[16 * neckBone + 12], bones[16 * neckBone + 13] + 0.08, bones[16 * neckBone + 14]];
     const shape = SoundEvents.shapeOf(layers.shapes, id, g.gesture); // (extra layers: never the same cry twice running)
-    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
+    // how badly hurt it already is (its voxels gone against the most seen,
+    // its capabilities lost; not its wind): a maimed body screams
+    const set = sets.get(id), peak = id === PLAYER ? layers.peak : layers.peaks.get(id) || 0, rec = mortals.get(id);
+    const caps = id === PLAYER ? playerCaps : rec && rec.caps ? rec.caps.caps : null;
+    const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null });
+    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
   }
 
   // ---- the sound project, slice 3: what met what ----
@@ -3176,6 +3181,8 @@
   function ownBody(now, frameMs, playerState) {
     const set = sets.get(PLAYER), n = set ? set.voxels.size : 0;
     layers.peak = Math.max(layers.peak, n);
+    const other = sets.get(CLONE);
+    if (other) layers.peaks.set(CLONE, Math.max(layers.peaks.get(CLONE) || 0, other.voxels.size));
     const lost = layers.peak > 0 ? 1 - n / layers.peak : 0;
     const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now) });
     layers.strain = SoundEvents.ease(layers.strain, target, frameMs);
