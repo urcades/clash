@@ -43,7 +43,7 @@ clever clone, the second rack and finishing blows.
 |---|---|---|---|
 | 1 | Sound | nothing | not designed |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
-| 3 | The force model | nothing; re-records the sword pins | named in the 3D design, not designed |
+| 3 | The force model | nothing; re-records the sword pins | designed 2026-11-18, awaiting approval |
 | 4 | Stats | the force model | owner's rulings recorded, not designed |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
 | 6 | Items as matter | the force model | design approved, no plan |
@@ -128,6 +128,15 @@ authored number that ignores weight.
 - Re-records the pinned sword strikes, with the owner's approval.
 - Kept separate from stats, and built so the two intertwine: stats feed it
   strength and mass.
+- **Designed 2026-11-18** (awaiting approval):
+  `docs/superpowers/specs/2026-11-18-force-model-design.md`. A held weapon is
+  always live: it trails the view by its real inertia and hurts by its real
+  speed, clicked or not; every meeting of weapons counts, with guard and parry
+  kept as the deliberate defence.
+- **Owner on armour (2026-11-18):** the katana is superior when neither fighter
+  is armoured and close to useless against armour unless the opponent is an
+  unclothed monster or in plain cloth; heavy weapons become viable with armour.
+  So heavy weapons are not propped up in the force model.
 
 Absorbs: "physical blows" (3D design section 11), Dwarf Fortress proposal 5,
 the force half of the strength and size stats.
@@ -154,6 +163,16 @@ tool for making different characters and opponents.
   and clotting into blood; endurance into wind; grit into pain; reflexes and
   balance into the guard and parry; perception into the eyes and the clone's
   senses.
+
+- **The force model is built to receive them (2026-11-18).** A weapon's feel
+  there is computed, never authored: the arm pushes with a limited strength
+  against the weapon's real resistance to turning. So strength is the size of
+  that push and of the legs' drive, mass is the body's share behind a thrust
+  and its resistance to being knocked back, and endurance is how long the push
+  stays strong. A stronger body handles every weapon faster with no
+  per-weapon work, and the "extreme" ruling falls out of the same equation.
+  Until stats exist both fighters share one strength figure. Design:
+  `docs/superpowers/specs/2026-11-18-force-model-design.md`.
 
 Absorbs: FEEDBACK 2026-11-17 "stats that change the physics".
 
