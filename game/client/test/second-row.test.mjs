@@ -152,3 +152,25 @@ test("a_second_row_place_is_taken_from_in_front_of_it", () => {
   assert.equal(Rack.offer({ kind: "rack", place: 23, weapon: "zweihander" }, ROWS, { left: true, right: false }, att).take, false);
   assert.equal(Rack.offer({ kind: "rack", place: 21, weapon: "katana" }, ROWS, { left: true, right: false }, att).take, true);
 });
+
+// (the looks) Each second-row weapon is drawn as its own model when asked by
+// id: never past the tip, its grip below the base, and no two alike; asked
+// without an id, a row draws as before.
+test("each second-row weapon has a look of its own", () => {
+  const ids = ["scimitar", "falchion", "machete", "katana", "rapier", "zweihander", "executioners-sword", "sledgehammer", "axe"];
+  const row = (length_mm, grip_mm) => ({ grip_mm, length_mm, hands: 1, zones: [{ from_mm: 0, to_mm: length_mm, contact: "edged", pointed: false, soft: false, spikes: 0 }] });
+  const seen = new Set();
+  for (const id of ids) {
+    const w = row(800, 120), cells = window.Weapons.model(w, 20, id);
+    assert.ok(cells.length > 40, id);
+    assert.ok(cells.every((c) => c.part === 0 && Number.isInteger(c.x) && Number.isInteger(c.y) && Number.isInteger(c.z) && c.rgb.length === 3), id);
+    assert.ok(Math.max(...cells.map((c) => c.y)) <= 39, `${id}: past the tip`);
+    assert.ok(Math.min(...cells.map((c) => c.y)) <= -6, `${id}: no grip`);
+    assert.equal(new Set(cells.map((c) => `${c.x},${c.y},${c.z}`)).size, cells.length, `${id}: a cell twice`);
+    const key = cells.map((c) => `${c.x},${c.y},${c.z}`).sort().join(";");
+    assert.ok(!seen.has(key), `${id}: the same as another`);
+    seen.add(key);
+  }
+  const w = row(800, 120);
+  assert.deepEqual(window.Weapons.model(w, 20, "broadsword"), window.Weapons.model(w, 20));
+});

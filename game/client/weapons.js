@@ -137,8 +137,156 @@ window.Weapons = (() => {
   // How many rows the model has: the whole voxels in its length (at least 3).
   const rowsOf = (weapon, voxelMm) => Math.max(3, Math.floor(lengthOf(weapon) / voxelMm + 1e-9));
 
-  // The weapon's voxels: [{ part: 0, x, y, z, rgb }] (see the header).
-  function model(weapon, voxelMm) {
+  // ---- a weapon's own look (drawing only) ----
+  // The second row's weapons each have a model of their own, by id (LOOKS),
+  // laid out as every model is (the base at y = 0, the tip at row n − 1, the
+  // grip below, the centre line between columns −1 and 0) and never past the
+  // tip. Drawing only: what a weapon hits with is its row's zones, as ever.
+  // The cutting edge of a single-edged blade is on EDGE_SIDE of x, its back
+  // on the other (flip the sign if a blade is seen swung back-first).
+  const EDGE_SIDE = 1;
+  const BRASS = [176, 141, 72], COPPER = [168, 112, 78], WRAP = [38, 36, 40], WRAP_PALE = [206, 200, 182], LEATHER = [58, 44, 34];
+  const FULLER = [150, 156, 168], EDGE_RGB = [226, 230, 236];
+  function looked(id, weapon, voxelMm) {
+    const draw = LOOKS[id];
+    if (!draw) return null;
+    const out = [], cells = new Map(), v = voxelMm;
+    const n = rowsOf(weapon, v), g = Math.max(2, Math.round(weapon.grip_mm / v)), len = lengthOf(weapon);
+    const put = (x, y, z, rgb) => {
+      if (y > n - 1) return;
+      const k = `${x},${y},${z}`;
+      if (cells.has(k)) out[cells.get(k)].rgb = rgb;
+      else { cells.set(k, out.length); out.push({ part: 0, x, y, z, rgb }); }
+    };
+    const col = (mm) => Math.round(mm / v);
+    // a span of columns from `lo` to `hi` mm across (x, the edge's side positive), at least one
+    const span = (y, lo, hi, rgb, zh = 0) => {
+      const a = EDGE_SIDE > 0 ? lo : -hi, b = EDGE_SIDE > 0 ? hi : -lo;
+      const x0 = col(a), x1 = Math.max(x0, col(b) - 1);
+      for (let x = x0; x <= x1; x++) for (let z = -zh; z <= zh; z++) put(x, y, z, rgb);
+    };
+    // rows y0..y1, each spanned as `at(t, y)` says (t 0..1 along them): [lo, hi] mm, or null for none
+    const run = (y0, y1, at, rgb, zh = 0) => {
+      for (let y = y0; y <= y1; y++) {
+        const r = at(y1 > y0 ? (y - y0) / (y1 - y0) : 0, y);
+        if (r) span(y, r[0], r[1], typeof rgb === "function" ? rgb(y) : rgb, zh);
+      }
+    };
+    const grip = (rgb, half = 15) => run(-g, -1, () => [-half, half], rgb);
+    const guard = (half, rgb, y = -1, zh = 1) => span(y, -half, half, rgb, zh);
+    const pommel = (rgb, half = 30) => { span(-g - 1, -half, half, rgb, 1); span(-g - 2, -half + v, half - v, rgb, 0); };
+    draw({ put, span, run, grip, guard, pommel, n, g, v, len, row: (mm) => Math.max(0, Math.min(n - 1, Math.round(mm / v))) });
+    return out;
+  }
+  const LOOKS = {
+    // a sabre: a deep curve back from the edge, the blade swelling before a clipped point, a short guard, a hooked pommel
+    scimitar: (d) => {
+      d.grip(HILT);
+      d.guard(55, BRASS);
+      d.span(-d.g - 1, -15, 35, BRASS, 1);
+      d.span(-d.g - 2, 5, 45, BRASS, 0);
+      d.run(0, d.n - 1, (t) => {
+        const back = -17 - 190 * t * t, w = t < 0.72 ? 34 + 26 * (t / 0.72) : 60 * (1 - (t - 0.72) / 0.28) + 4;
+        return [back, back + Math.max(d.v, w)];
+      }, STEEL);
+    },
+    // a straight back and an edge that swells to a broad belly, then clipped to a point at the back; a cross and a round pommel
+    falchion: (d) => {
+      d.grip(LEATHER);
+      d.guard(70, COPPER);
+      d.span(0, -80, -60, COPPER, 0);
+      d.span(-2, 60, 80, COPPER, 0);
+      d.pommel(COPPER, 32);
+      d.run(0, d.n - 1, (t) => {
+        const hi = t < 0.8 ? 17 + 80 * (t / 0.8) : 97 - 96 * ((t - 0.8) / 0.2);
+        return [-17, Math.max(-17 + d.v, hi)];
+      }, STEEL);
+      d.run(1, d.row(d.len * 0.6), () => [-17, -17 + d.v], FULLER);
+    },
+    // a plain wooden handle with no guard, a broad blade widening to a rounded end
+    machete: (d) => {
+      d.run(-d.g, -1, (t) => [-16 - 6 * (1 - t), 16 + 6 * (1 - t)], WOOD);
+      d.span(-d.g - 1, -22, 30, WOOD, 0);
+      d.run(0, d.n - 1, (t) => [-20, t < 0.85 ? 24 + 46 * t : 63 - 60 * ((t - 0.85) / 0.15)], STEEL);
+      d.run(0, d.n - 1, (t) => (t < 0.85 ? [24 + 46 * t - d.v, 24 + 46 * t] : null), EDGE_RGB);
+    },
+    // a long wrapped grip, a small round guard, a slim blade in a strong even curve to a slanted point
+    katana: (d) => {
+      d.run(-d.g, -1, () => [-16, 16], (y) => ((y & 1) ? WRAP : WRAP_PALE));
+      d.span(-d.g - 1, -16, 16, WRAP, 0);
+      for (const z of [-2, -1, 0, 1, 2]) for (let x = -3; x <= 2; x++) if (Math.abs(x + 0.5) + Math.abs(z) <= 3.5) d.put(x, -1, z, WRAP);
+      d.span(0, -16, 16, BRASS, 0);
+      const bend = (t) => -190 * t * t;
+      d.run(1, d.n - 1, (t) => (t > 0.96 ? [bend(t) - 16, bend(t) - 16 + d.v] : [bend(t) - 16, bend(t) + 18]), STEEL);
+      d.run(1, d.n - 1, (t) => (t > 0.96 ? null : [bend(t) + 18 - d.v * 0.6, bend(t) + 18]), EDGE_RGB);
+    },
+    // a needle of a blade behind a cup guard, long quillons and a knuckle bow down to the pommel
+    rapier: (d) => {
+      d.grip(WRAP, 11);
+      for (let y = -2; y <= 0; y++) {
+        const r = 3.6 + y; // (a cup, open toward the hand)
+        for (let x = -5; x <= 4; x++) for (let z = -4; z <= 4; z++) {
+          const q = Math.hypot(x + 0.5, z);
+          if (q <= r && (y === -2 || q > r - 1.2)) d.put(x, y, z, BRASS);
+        }
+      }
+      d.span(-3, -110, 110, BRASS, 0);
+      for (let y = -d.g; y <= -3; y++) d.span(y, 70, 70 + d.v, BRASS, 0);
+      d.span(-d.g - 1, -12, 70 + d.v, BRASS, 0);
+      d.pommel(BRASS, 20);
+      d.run(1, d.n - 1, () => [0, d.v], EDGE_RGB);
+    },
+    // a great sword: a very long grip and a heavy pommel, a wide cross with turned ends, a leather-bound ricasso under two lugs, then the long blade
+    zweihander: (d) => {
+      d.grip(LEATHER, 18);
+      d.pommel(IRON, 36);
+      d.guard(170, IRON);
+      for (const sgn of [-1, 1]) { d.span(0, sgn > 0 ? 150 : -170, sgn > 0 ? 170 : -150, IRON, 0); }
+      const lug = d.row(200);
+      d.run(0, lug - 1, () => [-22, 22], LEATHER);
+      for (let i = 0; i < 3; i++) d.span(lug + i, -80 + 22 * i, 80 - 22 * i, STEEL, 0);
+      d.run(lug + 3, d.n - 1, (t) => { const h = t > 0.93 ? 30 * (1 - (t - 0.93) / 0.07) + 2 : 30; return [-h, h]; }, STEEL);
+      d.run(lug + 3, d.row(d.len * 0.7), () => [-d.v / 2, d.v / 2], FULLER);
+    },
+    // a broad, heavy blade cut off square, a fuller down its middle, a plain cross and a two-handed grip
+    "executioners-sword": (d) => {
+      d.grip(WRAP, 17);
+      d.pommel(BRASS, 34);
+      d.guard(120, BRASS);
+      d.run(0, d.n - 1, () => [-50, 50], STEEL);
+      d.run(1, d.row(d.len * 0.55), () => [-d.v / 2, d.v / 2], FULLER);
+      for (const y of [d.n - 4, d.n - 3]) d.span(y, -d.v / 2, d.v / 2, WRAP, 0); // (the hole near the end)
+    },
+    // a long haft and a great block of iron across it
+    sledgehammer: (d) => {
+      d.run(-d.g, d.n - 1, () => [-15, 15], WOOD);
+      d.span(-d.g - 1, -18, 18, DARK_WOOD, 1);
+      for (let y = d.n - 5; y <= d.n - 1; y++) {
+        const rim = y === d.n - 5 || y === d.n - 1;
+        d.span(y, -90, 90, IRON, 2);
+        d.span(y, -110, -90, rim ? IRON : STEEL, 2);
+        d.span(y, 90, 110, rim ? IRON : STEEL, 2);
+      }
+    },
+    // a haft and a broad bearded blade to one side, a bright edge, a short poll behind
+    axe: (d) => {
+      d.run(-d.g, d.n - 1, () => [-15, 15], WOOD);
+      d.span(-d.g - 1, -18, 18, DARK_WOOD, 0);
+      const top = d.n - 1, reach = 190;
+      for (let x = 0; x * d.v < reach; x++) {
+        const t = (x * d.v) / reach, lo = Math.round(top - 4 - 9 * t * t - 2 * t), hi = top - (t < 0.15 ? 1 : 0);
+        for (let y = lo; y <= hi; y++) d.span(y, x * d.v, (x + 1) * d.v, (x + 1) * d.v >= reach ? EDGE_RGB : STEEL, t < 0.2 ? 1 : 0);
+      }
+      for (let y = top - 4; y <= top - 1; y++) d.span(y, -50, 0, IRON, 1);
+    },
+  };
+
+  // The weapon's voxels: [{ part: 0, x, y, z, rgb }] (see the header). With
+  // `id` (the row's name), a weapon that has a look of its own (LOOKS) is
+  // drawn as that.
+  function model(weapon, voxelMm, id) {
+    const own = id ? looked(id, weapon, voxelMm) : null;
+    if (own) return own;
     const kind = shape(weapon), c = COLOURS[kind];
     if (kind === "none") return [];
     if (kind === "shield") return plateModel(window.Attack.plateOf(weapon), voxelMm, c);

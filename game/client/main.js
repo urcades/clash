@@ -1543,7 +1543,7 @@
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
       try {
-        const cells = Weapons.model(weapon, voxelMm), set = Voxels.create(), points = [];
+        const cells = Weapons.model(weapon, voxelMm, id), set = Voxels.create(), points = [];
         for (const v of cells) {
           Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
           points.push(v.x * metres, v.y * metres, v.z * metres);
