@@ -482,8 +482,12 @@ window.Sound = (() => {
   const THROATS = { player: { f0: 128, fmt: 1 }, clone: { f0: 104, fmt: 0.9 }, other: { f0: 116, fmt: 0.95 } };
   const VOWELS = { ah: [760, 1220, 2550], uh: [560, 1050, 2400], eh: [620, 1750, 2600], oh: [520, 880, 2450], hh: [700, 1300, 2600],
     ae: [700, 1650, 2500], ih: [400, 2000, 2700], oo: [380, 900, 2300] };
-  function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain, attack = 0.015, vibrato = 0, choke = false }) {
-    const ctx = st.ctx, at = v.at + delay, end = at + dur;
+  // (VOICE_LEVEL: every utterance's loudness; with BODY_LEVEL below, the
+  // figures to tune the bodies' own sounds by ear. The owner found the first
+  // pass far too quiet, 2026-11-18)
+  const VOICE_LEVEL = 5;
+  function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain: asked, attack = 0.015, vibrato = 0, choke = false }) {
+    const ctx = st.ctx, at = v.at + delay, end = at + dur, gain = asked * VOICE_LEVEL;
     const sc = throat.fmt * vary(0.04), f0 = throat.f0 * vary(0.07);
     const mix = ctx.createGain();
     mix.gain.value = 1;
@@ -869,6 +873,9 @@ window.Sound = (() => {
   // whether it played: false before the first input, muted, without an
   // AudioContext, too many already playing, or a kind with no voice.
   // Never throws.
+  // What a body makes besides its voice, each kind's loudness over its
+  // recipe's own (the voice's is VOICE_LEVEL, in `vocal`).
+  const BODY_LEVEL = { breath: 4, heartbeat: 3, rustle: 3, step: 1.8 };
   function play(desc, view) {
     if (!desc || !st.ctx || st.muted || st.voices >= MAX_VOICES) return false;
     if (background(desc) && st.voices >= MAX_VOICES - BACKGROUND_ROOM) return false;
@@ -878,6 +885,7 @@ window.Sound = (() => {
       const where = window.SoundEvents.place(desc.pos, view);
       if (where.gain < 0.02) return false;
       const v = voice(where, desc.own ? 0.5 : 0, own(desc)); // (into one's own body: closer and duller)
+      v.input.gain.value *= BODY_LEVEL[desc.kind] || 1;
       make(v, desc);
       release(v);
       return true;
