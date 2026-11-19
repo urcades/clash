@@ -525,6 +525,22 @@ mod tests {
         assert!(js.contains(&want), "{want}");
     }
 
+    /// Slice 2: the ` menu (panel.js) holds the named bodies and the
+    /// ranges as here.
+    #[test]
+    fn the_menu_holds_the_named_bodies_and_ranges() {
+        let js = include_str!("../client/panel.js");
+        for (name, b) in NAMED {
+            let [f, m, fat, e, s] = b.values();
+            let want = format!("[\"{name}\", [{f}, {m}, {fat}, {e}, {s}]]");
+            assert!(js.contains(&want), "{want}");
+        }
+        for (name, (lo, hi)) in NAMES.iter().zip([FRAME, MUSCLE, FAT, ENDURANCE, SPEED]) {
+            let want = format!("{name}: [{lo}, {hi}]");
+            assert!(js.contains(&want), "{want}");
+        }
+    }
+
     #[test]
     fn the_named_bodies_are_in_range() {
         for (name, b) in NAMED {

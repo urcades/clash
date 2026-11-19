@@ -1,0 +1,184 @@
+// Stats and builds, slice 2: choosing a body. At the start of a fresh
+// arena (the server says `life 0`) and after `R` (a fresh start: today's
+// way on from a death, "YOU DIED — press R"), the six named bodies stand
+// in a row, each drawn from its own sculpted voxels as the server makes
+// them (front view, shaded as the game shades it: Voxels.exposed with its
+// look), with its name, its five figures and its weight as numbers. The
+// player picks one; nothing else happens until it does (main.js locks the
+// player and holds the clone).
+//
+//   Chooser.create() → state { open, bodies: [{ index, name, figures,
+//     voxels }], sel, asked }
+//   Chooser.lineup(s, bodies): the `lineup` frame's names and figures
+//   Chooser.body(s, index, voxels): one named body's voxels (kind 4)
+//   Chooser.ready(s) → whether every body has its voxels
+//   Chooser.key(s, code) → { pick: index } for a choice, else null (the
+//     selection moves): ←/→ or A/D move, 1..6 pick that body, Enter or
+//     Space pick the selected one
+//   Chooser.project(voxels, origins, look) → the body's front view:
+//     { cells: [{ x, y, z, rgb }] (body-space cells, nearest last), lo, hi }
+//   Chooser.text(body) → its label lines: name; figures; weight
+//   Chooser.mount(s, { origins, onPick }) / Chooser.draw(s) /
+//     Chooser.setOpen(s, open): the DOM overlay (browser only)
+window.Chooser = (() => {
+  const create = () => ({ open: false, bodies: [], sel: 0, asked: false, dom: null, drawn: false });
+
+  function lineup(s, bodies) {
+    const had = new Map(s.bodies.map((b) => [b.index, b.voxels]));
+    s.bodies = bodies.slice().sort((a, b) => a.index - b.index).map((b) => ({ ...b, voxels: had.get(b.index) || null }));
+    s.drawn = false;
+  }
+  function body(s, index, voxels) {
+    let b = s.bodies.find((x) => x.index === index);
+    if (!b) s.bodies.push((b = { index, name: `body ${index}`, figures: null, voxels: null }));
+    b.voxels = voxels;
+    s.drawn = false;
+  }
+  const ready = (s) => s.bodies.length > 0 && s.bodies.every((b) => b.voxels && b.figures);
+
+  function key(s, code) {
+    const n = s.bodies.length;
+    if (!n) return null;
+    if (code === "ArrowLeft" || code === "KeyA") { s.sel = (s.sel + n - 1) % n; return null; }
+    if (code === "ArrowRight" || code === "KeyD") { s.sel = (s.sel + 1) % n; return null; }
+    const digit = /^Digit([1-9])$/.exec(code);
+    if (digit && Number(digit[1]) <= n) { s.sel = Number(digit[1]) - 1; return { pick: s.sel }; }
+    if (code === "Enter" || code === "Space" || code === "NumpadEnter") return { pick: s.sel };
+    return null;
+  }
+
+  // The front view (the body faces +z, the viewer; its left, +x, on the
+  // viewer's right): every exposed voxel at its body-space cell with its
+  // drawn colour, lit from the front and above by its smooth normal and
+  // darkened by its ambient occlusion, as the game draws it.
+  function project(voxels, origins, look) {
+    const V = window.Voxels, set = V.create();
+    for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
+    const ex = V.exposed(set, origins, null, undefined, look);
+    const L = [0.35, 0.55, 0.76], cells = [];
+    const lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+    for (let i = 0; i < ex.count; i++) {
+      if (i >= ex.count - ex.caps) break; // (joint caps hide inside the rest pose)
+      const o = origins[ex.parts[i]] || [0, 0, 0];
+      const x = o[0] + ex.positions[3 * i], y = o[1] + ex.positions[3 * i + 1], z = o[2] + ex.positions[3 * i + 2];
+      const n = [0, 1, 2].map((c) => ex.normals[3 * i + c] / 127);
+      const lit = (0.42 + 0.58 * Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2])) * (0.55 + 0.45 * (ex.ao[i] / 255));
+      const rgb = [0, 1, 2].map((c) => Math.min(255, Math.round(ex.colors[3 * i + c] * lit)));
+      cells.push({ x, y, z, rgb });
+      lo[0] = Math.min(lo[0], x); hi[0] = Math.max(hi[0], x);
+      lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y);
+    }
+    cells.sort((a, b) => a.z - b.z);
+    return { cells, lo, hi };
+  }
+
+  function text(b) {
+    const f = b.figures || {};
+    const kg = Number.isFinite(f.weight) ? (f.weight / 1000).toFixed(1) : "?";
+    return [
+      b.name,
+      `frame ${f.frame}  muscle ${f.muscle}  fat ${f.fat}`,
+      `endurance ${f.endurance}  speed ${f.speed}`,
+      `${kg} kg`,
+    ];
+  }
+
+  const api = { create, lineup, body, ready, key, project, text };
+  if (typeof document === "undefined") return api;
+
+  // The overlay: a dark full-window layer, a title, one column per body
+  // (a canvas and its label), clicked to pick; the selected one framed.
+  function mount(s, { onPick }) {
+    const root = document.createElement("div");
+    root.style.cssText = "position:fixed;inset:0;z-index:20;display:none;background:rgba(10,11,14,0.93);color:#e8eaed;" +
+      "font:13px/1.45 system-ui,-apple-system,'Segoe UI',sans-serif;flex-direction:column;align-items:center;justify-content:center;";
+    const title = document.createElement("div");
+    title.style.cssText = "font-size:20px;font-weight:600;margin-bottom:6px;";
+    title.textContent = "Choose a body";
+    const hint = document.createElement("div");
+    hint.style.cssText = "opacity:0.7;margin-bottom:16px;";
+    hint.textContent = "← → or A D to look along the row · 1–6 or Enter to choose · or click a body";
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:10px;align-items:flex-end;justify-content:center;max-width:100vw;";
+    root.append(title, hint, row);
+    document.body.appendChild(root);
+    s.dom = { root, row, cols: [], hint };
+    s.onPick = onPick;
+    // keys while open are the chooser's alone
+    const keys = (e) => {
+      if (!s.open) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (e.type !== "keydown" || e.repeat) return;
+      const r = key(s, e.code);
+      draw(s);
+      if (r && s.onPick) s.onPick(r.pick);
+    };
+    window.addEventListener("keydown", keys, true);
+    window.addEventListener("keyup", keys, true);
+  }
+
+  function columns(s) {
+    const d = s.dom;
+    d.row.textContent = "";
+    d.cols = s.bodies.map((b, i) => {
+      const col = document.createElement("div");
+      col.style.cssText = "display:flex;flex-direction:column;align-items:center;cursor:pointer;padding:8px;border-radius:6px;border:2px solid transparent;";
+      const canvas = document.createElement("canvas");
+      const label = document.createElement("div");
+      label.style.cssText = "text-align:center;white-space:pre;font-variant-numeric:tabular-nums;margin-top:6px;";
+      col.append(canvas, label);
+      col.addEventListener("mouseenter", () => { s.sel = i; draw(s); });
+      col.addEventListener("click", (e) => { e.stopPropagation(); s.sel = i; draw(s); if (s.onPick) s.onPick(i); });
+      d.row.appendChild(col);
+      return { col, canvas, label };
+    });
+  }
+
+  function draw(s) {
+    const d = s.dom;
+    if (!d || !s.open) return;
+    if (d.cols.length !== s.bodies.length) { columns(s); s.drawn = false; }
+    if (!s.drawn && ready(s) && s.origins) {
+      // one scale for all, so sizes compare: the tallest fits 60% of the
+      // window's height, the widest a sixth of its width
+      const views = s.bodies.map((b) => project(b.voxels, s.origins, window.Voxels.look(b.figures)));
+      const tall = Math.max(...views.map((v) => v.hi[1] - v.lo[1] + 1));
+      const wide = Math.max(...views.map((v) => v.hi[0] - v.lo[0] + 1));
+      const px = Math.max(1, Math.floor(Math.min((window.innerHeight * 0.6) / tall, (window.innerWidth / s.bodies.length - 30) / wide)));
+      const floor = Math.min(...views.map((v) => v.lo[1]));
+      views.forEach((v, i) => {
+        const c = d.cols[i].canvas;
+        c.width = wide * px; c.height = (tall + 1) * px;
+        const g = c.getContext("2d");
+        const cx = c.width / 2 - ((v.lo[0] + v.hi[0]) / 2) * px;
+        for (const q of v.cells) {
+          g.fillStyle = `rgb(${q.rgb[0]},${q.rgb[1]},${q.rgb[2]})`;
+          g.fillRect(Math.round(cx + q.x * px - px / 2), Math.round((floor + tall - q.y) * px), px, px);
+        }
+      });
+      s.drawn = true;
+    }
+    d.cols.forEach((c, i) => {
+      c.label.textContent = text(s.bodies[i]).join("\n");
+      c.col.style.borderColor = i === s.sel ? "#e8c46a" : "transparent";
+      c.col.style.background = i === s.sel ? "rgba(232,196,106,0.08)" : "transparent";
+    });
+    d.hint.textContent = ready(s)
+      ? "← → or A D to look along the row · 1–6 or Enter to choose · or click a body"
+      : "bringing the bodies…";
+  }
+
+  function setOpen(s, open, origins) {
+    s.open = !!open;
+    if (origins) s.origins = origins;
+    if (!s.dom) return;
+    s.dom.root.style.display = s.open ? "flex" : "none";
+    if (s.open) {
+      if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+      draw(s);
+    }
+  }
+
+  return { ...api, mount, draw, setOpen };
+})();

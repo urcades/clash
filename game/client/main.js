@@ -510,6 +510,38 @@
   };
   showStats();
   const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
+  // (stats and builds, slice 2) Choosing a body: at a fresh arena's first
+  // connect (the server answers `life 0`) and after R (a fresh start: from a
+  // death, "press R"), the six named bodies stand in a row (Chooser) until
+  // one is picked (`choose <name>`). Meanwhile the player is locked and the
+  // clone holds still and orders nothing (its `fighting` held, given back
+  // with a fresh mind on the pick). A reconnect into a life in progress is
+  // answered `life 1` and asks nothing.
+  const chooser = Chooser.create();
+  let chooserFighting = null;
+  function openChooser() {
+    if (chooser.open) return;
+    chooserFighting = fighting;
+    fighting = false;
+    Chooser.setOpen(chooser, true, origins || null);
+    if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
+  }
+  function closeChooser(now) {
+    if (!chooser.open) return;
+    Chooser.setOpen(chooser, false);
+    fighting = chooserFighting === null ? true : chooserFighting;
+    chooserFighting = null;
+    mind = Mind.rested(now, mindKnobs, Math.random);
+    feet = Feet.create();
+    sensesPrime = true;
+  }
+  function pickBody(i) {
+    const b = chooser.bodies[i];
+    if (!b) return;
+    if (!(net && net.send(`choose ${b.name}`))) { Panel.error(panel, "not connected: no body was chosen"); return; }
+    closeChooser(performance.now());
+  }
+  Chooser.mount(chooser, { onPick: pickBody });
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -1007,6 +1039,7 @@
 
   let net = null;
   const panel = Panel.create((text) => net && net.send(text));
+  Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   let panelOpen = false;
 
   const handlers = {
@@ -1075,6 +1108,9 @@
     },
     pieces(msg) {
       const now = performance.now(), before = new Set(pieces.pieces.keys()), connecting = !pieces.connected;
+      // (stats and builds 2: the pieces frame ends a connect's snapshots:
+      // ask whether a life is in progress, to choose a body if not)
+      if (connecting && net) net.send("life");
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (a corpse new while the clone lives here: the next one stands)
       // (stage 3E: a corpse new in play takes the dead clone's paint, as the
@@ -1098,8 +1134,22 @@
       }
       sweepSets(now);
     },
+    life(msg) {
+      if (!msg.on) openChooser();
+    },
+    lineup(msg) {
+      Chooser.lineup(chooser, msg.bodies);
+      if (origins) chooser.origins = origins;
+      Chooser.draw(chooser);
+    },
+    lineupBody(msg) {
+      Chooser.body(chooser, msg.index, msg.voxels);
+      if (origins) chooser.origins = origins;
+      Chooser.draw(chooser);
+    },
     figures(msg) {
       bodyFigures = msg.figures;
+      Panel.updateBodies(panel, bodyFigures, Move.DEFAULT_BODY_G); // (the ` menu's bodies: stats and builds 2)
       showStats();
       // (1b: a body whose figures changed is shaded anew)
       for (const id of [PLAYER, CLONE]) { const set = sets.get(id); if (set) set.dirty = true; }
@@ -3775,7 +3825,7 @@
     if (playerRec.settle) playerGoal = playerPose.posture ? playerPose.posture.to : Clone.STANDING;
     // dead or unconscious: locked, still as crumpled whatever its posture says
     let playerState = Mortal.state(playerCaps);
-    fp.locked = Mortal.locks(playerState);
+    fp.locked = Mortal.locks(playerState) || chooser.open; // (choosing a body: nothing moves it)
     const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerGoal);
     // C: the crouch, held, on the ground and standing (its posture settled
     // there); locked, stood up at once
@@ -3853,6 +3903,7 @@
         resetHere();
         playerGoal = Clone.STANDING; // (this frame's, counted before the reset)
         playerState = "alive"; // (and unlocked at once: resetHere)
+        openChooser(); // (stats and builds 2: a fresh start chooses a body)
       }
     }
     // (the eye and test keys are taken while locked too, and do nothing)
@@ -4026,7 +4077,9 @@
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
     if (cloneShy && now >= cloneShy.until) cloneShy = null;
-    const decision = cloneShy || stuckBy.has(CLONE) ? { ...geared.decision, attack: null, goal: cloneShy ? Live.shyGoal(geared.decision.goal, cloneShy.normal) : geared.decision.goal } : geared.decision;
+    const decision0 = cloneShy || stuckBy.has(CLONE) ? { ...geared.decision, attack: null, goal: cloneShy ? Live.shyGoal(geared.decision.goal, cloneShy.normal) : geared.decision.goal } : geared.decision;
+    // (stats and builds 2: while the player chooses a body, no blow, dash or run)
+    const decision = chooser.open ? { ...decision0, attack: null, dash: false, run: false, dashIn: false } : decision0;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {

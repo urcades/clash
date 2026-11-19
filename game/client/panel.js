@@ -29,7 +29,41 @@ window.Panel = (() => {
     return out;
   }
 
-  const api = { parseField, formatValue, fieldTexts };
+  // Stats and builds, slice 2: the bodies' section, above the knobs and
+  // not one of them (nothing here is a `set` line or counted with the
+  // knobs). Each body's five figures, per mille (whole numbers, within
+  // RANGES: the server holds them there), and its weight, read only; a
+  // change sends `figures <body> <frame> <muscle> <fat> <endurance>
+  // <speed>` (the shape's figures re-form the body); each named body a
+  // button that sends its five. NAMED and RANGES are build.rs's (a Rust
+  // test reads them here).
+  const FIGURES = ["frame", "muscle", "fat", "endurance", "speed"];
+  const RANGES = { frame: [800, 1250], muscle: [139, 7200], fat: [0, 2000], endurance: [500, 2000], speed: [800, 1250] };
+  const NAMED = [
+    ["default", [1000, 1000, 1000, 1000, 1000]],
+    ["slight", [850, 600, 500, 1300, 1120]],
+    ["emaciated", [1000, 300, 50, 700, 1150]],
+    ["muscled", [1000, 2000, 500, 1150, 1060]],
+    ["herculean", [1200, 7200, 500, 800, 950]],
+    ["pudgy", [1200, 1000, 2000, 750, 880]],
+  ];
+  const DEFAULT_FIGURES = { frame: 1000, muscle: 1000, fat: 1000, endurance: 1000, speed: 1000 };
+  // The line that sets body `body`'s figure `name` to `text` (whole per
+  // mille) from its figures `now`, or null when `text` is not a whole
+  // number; held to the figure's range.
+  function figuresLine(body, now, name, text) {
+    const t = String(text).trim();
+    if (!/^-?\d+$/.test(t)) return null;
+    const [lo, hi] = RANGES[name];
+    const f = { ...DEFAULT_FIGURES, ...(now || {}), [name]: Math.min(hi, Math.max(lo, Number(t))) };
+    return `figures ${body} ${FIGURES.map((k) => f[k]).join(" ")}`;
+  }
+  const namedLine = (body, name) => {
+    const n = NAMED.find(([k]) => k === name);
+    return n ? `figures ${body} ${n[1].join(" ")}` : null;
+  };
+
+  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine };
   if (typeof document === "undefined") return api;
 
   const STYLE = {
@@ -59,7 +93,8 @@ window.Panel = (() => {
     const rows = make("div", "");
     const reset = make("button", STYLE.reset, "Reset to defaults");
     reset.type = "button";
-    root.append(errorLine, rows, reset);
+    const bodies = make("div", "margin:0 0 14px;padding-bottom:10px;border-bottom:1px solid #3a3f47;");
+    root.append(errorLine, bodies, rows, reset);
     document.body.appendChild(root);
 
     // Typing in the panel must never reach the game's window key handlers.
@@ -69,7 +104,9 @@ window.Panel = (() => {
     root.addEventListener("keyup", stop);
     root.addEventListener("keypress", (e) => e.stopPropagation());
 
-    const panel = { root, errorLine, rows, fields: new Map(), last: new Map(), editing: null, send };
+    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send };
+    for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
+    updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
   }
@@ -109,6 +146,58 @@ window.Panel = (() => {
     });
   }
 
+  // One body's block in the bodies' section.
+  function addBody(panel, body, title) {
+    const head = make("div", "font-weight:600;margin:6px 0 2px;", `${title} body`);
+    panel.bodies.appendChild(head);
+    const fields = {};
+    for (const name of FIGURES) {
+      const row = make("label", STYLE.row);
+      const field = make("input", STYLE.field);
+      field.type = "text";
+      field.inputMode = "numeric";
+      field.autocomplete = "off";
+      field.spellcheck = false;
+      row.append(make("span", STYLE.label, `${name} (${RANGES[name][0]}–${RANGES[name][1]})`), field);
+      panel.bodies.appendChild(row);
+      fields[name] = field;
+      const send = () => {
+        const line = figuresLine(body, panel.figures.get(body), name, field.value);
+        const was = (panel.figures.get(body) || DEFAULT_FIGURES)[name];
+        if (line && Number(field.value) !== was) panel.send(line);
+        else field.value = String(was);
+      };
+      field.addEventListener("keydown", (e) => {
+        if (e.code === "Enter") field.blur();
+        else if (e.code === "Backquote") e.preventDefault();
+      });
+      field.addEventListener("blur", send);
+    }
+    const weight = make("div", "opacity:0.75;margin:2px 0;", "");
+    panel.bodies.appendChild(weight);
+    const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    for (const [name] of NAMED) {
+      const b = make("button", "padding:2px 6px;background:#2b3038;color:#e8eaed;border:1px solid #4a5059;border-radius:3px;font:inherit;cursor:pointer;", name);
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(namedLine(body, name)));
+      buttons.appendChild(b);
+    }
+    panel.bodies.appendChild(buttons);
+    panel.bodyFields.set(body, { fields, weight });
+  }
+
+  // The bodies' figures as the figures frame last said (a Map body →
+  // { frame, …, weight }; a body it does not name is the default body).
+  function updateBodies(panel, figures, defaultWeight) {
+    if (!panel.bodyFields) return;
+    panel.figures = new Map(figures);
+    for (const [body, { fields, weight }] of panel.bodyFields) {
+      const f = figures.get(body) || { ...DEFAULT_FIGURES, weight: defaultWeight };
+      for (const name of FIGURES) if (document.activeElement !== fields[name]) fields[name].value = String(f[name]);
+      weight.textContent = Number.isFinite(f.weight) ? `weight ${(f.weight / 1000).toFixed(1)} kg (read only)` : "weight —";
+    }
+  }
+
   function update(panel, values) {
     for (const [key, value] of values) {
       if (!panel.fields.has(key)) addRow(panel, key);
@@ -130,5 +219,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, error, setOpen };
+  return { ...api, create, update, updateBodies, error, setOpen };
 })();
