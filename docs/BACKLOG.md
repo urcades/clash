@@ -44,7 +44,7 @@ clever clone, the second rack and finishing blows.
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
-| 4 | Stats | the force model | designed 2026-11-19, awaiting approval: `docs/superpowers/specs/2026-11-19-stats-design.md` |
+| 4 | Stats | the force model | designed and approved 2026-11-19, being built on branch `stats`: `docs/superpowers/specs/2026-11-19-stats-design.md` |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
 | 6 | Items as matter | the force model | design approved, no plan |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |

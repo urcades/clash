@@ -1,6 +1,6 @@
 # Stats and builds: design
 
-2026-11-19. Backlog project 4. Status: awaiting the owner's approval.
+2026-11-19. Backlog project 4. Status: approved by the owner 2026-11-19.
 
 ## Why
 
