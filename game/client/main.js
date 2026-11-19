@@ -1869,6 +1869,57 @@
   // answered, oldest first (each answered in order by a `lived` frame or a
   // `live:` refusal).
   const liveStates = new Map(), liveTrackers = new Map(), liveSent = [], liveEdgeM = new Float32Array(16);
+  // ---- walls and floor (the force model, slice 5; see live.js) ----
+  // Per fighter id: its weapon stuck in a wall or the floor ({ at (the
+  // point, world), sh (its shoulder then), yaw (world: the weapon's then),
+  // pullAt (ms, null until the pull begins), pullMs, swing (the clicked
+  // swing that stuck it; null: its live weapon), hand }); while one is
+  // there its holder neither swings nor guards. And the clone's care by a
+  // wall after a swing of its was stopped there before it met anyone ({
+  // until, normal }: Live.shyGoal).
+  const stuckBy = new Map();
+  let cloneShy = null;
+  // Where fighter `id`'s body is (its feet, world m): what a trailing
+  // weapon's hold counts the body's own moves by (Live.against).
+  const bodyAt = (id) => (id === PLAYER ? player.p : cloneState.pos);
+  // The shoulder of the arm that carries the weapon in `hand` (world m),
+  // from bones `bones`.
+  const shoulderParts = new Map();
+  function shoulderAt(bones, hand) {
+    const key = hand === "left" ? "upper-left-arm" : "upper-right-arm";
+    if (!shoulderParts.has(key)) shoulderParts.set(key, rig ? rig.parts.findIndex((p) => p.id === key) : -1);
+    const i = shoulderParts.get(key);
+    return i >= 0 ? [bones[16 * i + 12], bones[16 * i + 13], bones[16 * i + 14]] : null;
+  }
+  // A weapon met a wall or the floor: heard as its scrape on stone
+  // (SoundEvents' scrape, as fast as it came in), at most once per hand
+  // as often as a scrape.
+  function wallHeard(id, hand, at, speed, surface, weapon, row) {
+    if (!(speed > 0) || !SoundEvents.due(layers.last, `scrape:${id}:${hand}`, performance.now(), SCRAPE_GAP_MS)) return;
+    const part = SoundEvents.strikingPart(row);
+    Sound.play(SoundEvents.describe("scrape", at, id, performance.now(), { material: part && part.material, speed, surface, weight: gramsOf(weapon) }), listenerView);
+  }
+  // The pull of fighter `id`'s stuck weapon begins at `now` (a click, a
+  // look or a step away; the clone's at once): a stuck swing's clock runs
+  // again once the pull has taken its time (its pause, Bout's).
+  function startPull(id, now) {
+    const st = stuckBy.get(id);
+    if (!st || st.pullAt !== null) return;
+    st.pullAt = now;
+    if (st.swing && st.swing.pause) st.swing.pause.until = now + st.pullMs;
+  }
+  // Fighter `f`'s stuck weapon this frame (posed): the pull begun when its
+  // holder looks or steps away (Live.pulls), let go when the pull has run
+  // (Live.freed) or when what stuck it is gone (its swing dropped, its
+  // live weapon taken over by a swing, guard or move).
+  function stuckFrame(f, now) {
+    const st = stuckBy.get(f.id);
+    if (!st) return;
+    if (st.swing ? f.swing !== st.swing : !liveStates.get(f.id)) { stuckBy.delete(f.id); return; }
+    const sh = f.bones ? shoulderAt(f.bones, st.hand) : null, root = f.id === PLAYER ? playerRoot : cloneRoot;
+    if (Live.pulls(st, { lookYaw: st.swing ? root.yaw : liveStates.get(f.id).s.ty, sh })) startPull(f.id, now);
+    if (Live.freed(st, now)) stuckBy.delete(f.id);
+  }
   // How far fighter `id`'s carried weapon (`c`: { row, grip, hand,
   // weapon }) is turned from its carried pose this frame (Live.offset):
   // trailing its body's heading `yaw` and its view's pitch `pitch` (+ up,
@@ -1883,7 +1934,20 @@
     let L = liveStates.get(id);
     if (!L || L.row !== c.row) liveStates.set(id, (L = { s: Live.create(yaw, 0), elev: 0.4 }));
     Object.assign(L, { row: c.row, grip: c.grip, hand: c.grip >= 2 ? "right" : c.hand, weapon: c.weapon });
+    // (slice 5: stuck in a wall or the floor, it does not follow: it is
+    // held where it stuck, Live.holdAt's turn from last frame, and its
+    // target is still the view's, so its holder looks freely)
+    const st = stuckBy.get(id);
+    if (st && !st.swing) {
+      if (L.hold) { L.s.yaw = Live.wrap(L.s.yaw + L.hold.yaw); L.s.pitch += L.hold.pitch; L.hold = null; }
+      L.s.wy = L.s.wp = 0;
+      L.s.ty = Live.wrap(yaw); L.s.tp = Live.aim(pitch);
+      return Live.offset(L.s);
+    }
     Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
+    // (slice 5: near a wall or the floor, its arm stops it there: it does
+    // not go in, its turning into it is lost and a little comes back)
+    L.hit = L.wall ? Live.against(L.s, L.wall, bodyAt(id)) : null;
     return Live.offset(L.s);
   }
   // A meeting of weapons `msg` (a clash or a live `met` frame; the force
@@ -1927,6 +1991,35 @@
   // with real speed (relative to it: Live.relative), once per pass through
   // it (Live.may), a `live` line goes (the strike line's words: the bodies
   // as drawn now) and its blow is awaited and heard as a swing's is.
+  // Fighter `f`'s live weapon `L` against the walls and the floor this
+  // frame (slice 5), its `blade` as drawn: what its arm knows of the
+  // surface it is near for next frame's hold (Live.wallOf, Live.against);
+  // a meeting heard, and a point driven in along it fast enough stuck
+  // (Live.sticks: from its tip's speed before it met the surface); stuck,
+  // the turn that holds it where it stuck (Live.holdAt).
+  function liveWalls(f, L, blade, axis, now, dt) {
+    const sh = shoulderAt(f.bones, L.hand), tip = blade.tip;
+    const vel = L.prevTip && dt > 0 ? [0, 1, 2].map((k) => (tip[k] - L.prevTip[k]) / dt) : [0, 0, 0];
+    const before = L.vel || vel; // (its speed before this frame's meeting)
+    L.prevTip = tip.slice();
+    L.vel = vel;
+    if (!sh) { L.wall = null; return; }
+    const st = stuckBy.get(f.id);
+    if (st && !st.swing) { L.hold = Live.holdAt(tip, st.at, sh, L.s.ty); L.wall = null; return; }
+    const was = L.wall;
+    L.wall = Live.wallOf(L.s, blade, sh, L.s.ty, bodyAt(f.id));
+    if (!L.wall) return;
+    const o = L.wall, met = (L.hit && L.hit.speed > 0) || (o.depth > 0 && !(was && was.depth > 0));
+    if (!met) return;
+    const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
+    wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
+    if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
+    const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
+    const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
+    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now))), swing: null, hand: L.hand });
+    L.s.wy = L.s.wp = 0;
+    if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
+  }
   function liveFrame(f, now, dt) {
     let tr = liveTrackers.get(f.id);
     if (!tr) liveTrackers.set(f.id, (tr = Live.tracker()));
@@ -1936,6 +2029,7 @@
     if (!(len > 0)) return Live.keep(tr, null, null);
     const axis = d.map((x) => x / len);
     L.elev = Math.asin(Math.max(-1, Math.min(1, axis[1]))); // (gravity's pull on it, next frame)
+    liveWalls(f, L, blade, axis, now, dt);
     const otherAt = (f.other === CLONE ? cloneRoot : playerRoot).pos;
     const rel = otherAt ? Live.relative(tr, L.row, blade, otherAt, dt) : null;
     Live.keep(tr, blade, otherAt);
@@ -1989,6 +2083,36 @@
     awaitBlow(c, now); // (heard when its reply and what it did are in: hearBlow)
   }
 
+  // Fighter `f`'s clicked swing meeting a wall or the floor on this
+  // frame's sweep (slice 5), from `cut.prevBlade` to `blade` (its active
+  // stage at `ph`): the share of the sweep where it meets it (Live.crossing),
+  // or −1. Met, the swing stops there (`stoppedAt`, as a clash stops it:
+  // held there to the end of its active stage, then its recovery) and is
+  // heard; a point driven in along it fast enough sticks (Live.sticks):
+  // the swing's clock is held until it is pulled free (its pause, without
+  // end until the pull begins: startPull). A swing stopped before it met
+  // anyone is the clone's care by that wall (cloneShy).
+  function swingWall(f, cut, swing, weapon, blade, ph, now) {
+    if (!cut.prevBlade || !Live.lives(weapon)) return -1;
+    const g = Live.crossing(cut.prevBlade, blade);
+    if (g < 0) return -1;
+    swing.stoppedAt = cut.prevU + (ph.u - cut.prevU) * g;
+    const met = Live.blend(cut.prevBlade, blade, g), deeper = Live.outOf(Live.blend(cut.prevBlade, blade, Math.min(1, g + 1e-3)));
+    const dt = Number.isFinite(cut.prevAt) && now > cut.prevAt ? (now - cut.prevAt) / 1000 : 1 / 60;
+    const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
+    const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
+    wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]), deeper.surface, swing.weapon, weapon);
+    if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
+    if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
+      const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
+      const sh = f.bones ? shoulderAt(f.bones, swing.hand === "left" ? "left" : "right") : null;
+      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now))), swing, hand: swing.hand === "left" ? "left" : "right" });
+      swing.pause = { from: swing.pause ? swing.pause.from : now, until: Infinity };
+      if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
+    }
+    return g;
+  }
+
   function cutFrame(f, now) {
     const cut = f.cut, swing = f.swing, posed = !!f.bones;
     const weapon = cut.swing.row;
@@ -2005,16 +2129,21 @@
       if (!cut.thrust) cut.thrust = {};
       const ahead = cut.thrust.at ? null : Attack.path(rig, f.root, f.angles, weapon, swing, ph.u, 21)[1];
       Cut.thrustAt(cut.thrust, blade, reach, thrustCos, voxelMm || 25, ahead);
+      // (slice 5: a wall or the floor met on this frame's sweep stops the
+      // swing there, Live.crossing: a body met before it is still struck,
+      // its path cut at the stop, Bout.strikeLine; nothing beyond it is)
+      const gw = ours && swing.stoppedAt === null ? swingWall(f, cut, swing, weapon, blade, ph, now) : -1;
       // (a swing a clash halted sends nothing: Bout.showClash)
-      if (cut.sentAt === null && swing.stoppedAt === null) {
+      if (cut.sentAt === null && (swing.stoppedAt === null || gw >= 0)) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
         // (and the other fighter's held weapons: a blade meeting only one still strikes)
         const g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon);
-        if (g0 >= 0) sendStrike(f, now, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * g0 : ph.u, !cut.prevBlade);
+        if (g0 >= 0 && (gw < 0 || g0 < gw)) sendStrike(f, now, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * g0 : ph.u, !cut.prevBlade);
       }
       if (cut.sentAt !== null) paintBlade(f, cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
       cut.prevBlade = blade;
       cut.prevU = ph.u;
+      cut.prevAt = now;
     } else {
       // the active stage ended between two frames: the last stretch, to
       // where it ends (u 1), is tested too, as the reticle's path has it
@@ -2025,7 +2154,9 @@
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
         const u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
-        if (u >= 0) {
+        // (slice 5: not past a wall or the floor met on the way)
+        const gw = Live.lives(weapon) ? Live.crossing(cut.prevBlade, end) : -1;
+        if (u >= 0 && (gw < 0 || u < cut.prevU + (1 - cut.prevU) * gw)) {
           sendStrike(f, now, weapon, u, false);
           blade = end; // (on the reveal's trail: its changes come in step)
         }
@@ -3437,6 +3568,7 @@
   function cloneReborn(at) {
     if (fc.cut) finishCut(fc); // (what its last cut held is shown first)
     fc.swing = fc.early = fc.order = null;
+    stuckBy.delete(CLONE); cloneShy = null; // (slice 5)
     fc.give = null;
     fc.lastSwing = null;
     flinch = null;
@@ -3764,6 +3896,13 @@
     } else {
       loseSwing(fp, now);
       const inp = playerInput(fp, now);
+      // (slice 5: a weapon stuck in a wall or the floor swings nothing; a
+      // click pulls it free)
+      if (stuckBy.has(PLAYER)) {
+        if (inp.pressed) startPull(PLAYER, now);
+        inp.pressed = null;
+        fp.early = null;
+      }
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
     }
@@ -3772,7 +3911,7 @@
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
     // (3D-4: F held raises nothing while every guarding hand is still
     // stowing or drawing: Attack.stowGuardBlocked)
-    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now);
+    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER); // (stuck: no guard, slice 5)
     Guard.key(playerGuard, blockHeld, now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
     // (stage 3D-3: only a swing or press of a guarding item lowers it, so a
@@ -3845,7 +3984,11 @@
     // Pace's as it is)
     const geared = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
     if (geared.line && fighting && net && !cloneTake && !fc.swing && net.send(geared.line)) kitLineAt = now;
-    const decision = geared.decision;
+    // (slice 5: by a wall that stopped its last swing before it met anyone,
+    // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
+    // orders none until its weapon is free)
+    if (cloneShy && now >= cloneShy.until) cloneShy = null;
+    const decision = cloneShy || stuckBy.has(CLONE) ? { ...geared.decision, attack: null, goal: cloneShy ? Live.shyGoal(geared.decision.goal, cloneShy.normal) : geared.decision.goal } : geared.decision;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
@@ -3863,10 +4006,10 @@
     // (stage 3E-3: its mind's guard, Ward's, goes the same way as B: a
     // raise from down is its key going down, so its first line is a press,
     // `guard 2 2`; B held is the owner's hand and overrides it, aimed by the look)
-    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && geared.guard;
+    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && geared.guard && !stuckBy.has(CLONE);
     if (bHeld) wardAim = null;
     else if (mindGuard) wardAim = warded.aim;
-    Guard.key(cloneGuard, bHeld || mindGuard, now);
+    Guard.key(cloneGuard, bHeld || mindGuard, now); // (stuck: no guard of its mind's, slice 5)
     const cloneOpened = Guard.opened(cloneGuard, now), cloneGuardKey = Guard.testKey(cloneGuard, bHeld, now) || mindGuard;
     if (cloneOpened) fc.order = null;
     const cloneWantsGuard = () => Guard.wants(cloneGuard, { held: cloneGuardKey, swinging: !!fc.swing && swingLowers(CLONE, fc.swing.hand), pressed: !!fc.order && swingLowers(CLONE, cloneHandFor(fc.order.hand)), locked: fc.locked, crumpled: fc.crumpled }, now);
@@ -4453,6 +4596,8 @@
     // (the live weapons' contacts, the force model's slice 1)
     liveFrame(fp, now, Math.min(0.1, frameMs / 1000));
     liveFrame(fc, now, Math.min(0.1, frameMs / 1000));
+    stuckFrame(fp, now); // (slice 5: a weapon stuck in a wall pulled, let go)
+    stuckFrame(fc, now);
     aimFrame(now, posed);
     paintFrame();
 

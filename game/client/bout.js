@@ -76,6 +76,14 @@ window.Bout = (() => {
     if (first && Attack.drivesIn(swing, weapon)) samples = Cut.fromSkin(samples, near.map((v) => v.rigid), reach);
     const before = samples.length - stroke.length - after;
     if (before) near = Cut.nearby(samples, env.bodies, reach);
+    // (the force model, slice 5: a live weapon's path is cut where it
+    // meets a wall or the floor, Live.cutAtWalls: the swing stops there,
+    // and nothing past the stop is sent to be judged)
+    const walls = window.Live && window.Live.lives(weapon) ? window.Live.cutAtWalls(samples) : null;
+    if (walls && walls.cut) {
+      samples = walls.samples;
+      near = Cut.nearby(samples, env.bodies, reach);
+    }
     // the other fighter is struck whenever its weapon is met on the path,
     // its body in reach or not: the server places its weapon from its pose
     const foe = env.foe;
@@ -98,7 +106,7 @@ window.Bout = (() => {
     // the stroke's samples run from the contact to the end of the active
     // stage (already shortened by the charge); added ones take as long each
     const per = (1 - u) / (stroke.length - 1);
-    const uAt = u - before * per, uEnd = 1 + after * per;
+    const uAt = u - before * per, uEnd = walls && walls.cut ? uAt + (samples.length - 1) * per : 1 + after * per;
     const spanMs = Math.max(1, (1 - u) * swing.active * (samples.length - 1) / (stroke.length - 1));
     // (what the other fighter's weapon is doing, when it is struck posed:
     // the tail, sent only when it swings)

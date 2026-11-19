@@ -426,7 +426,225 @@ window.Live = (() => {
     return { hand: hand === "left" ? "left" : "right", live: { base, tip } };
   }
 
+  // ---- walls and floor (the force model, slice 5) ----
+  // The arena is a box: the floor at y = 0 and four walls at ±ARENA_HALF m
+  // across x and z (render.js's ARENA_HALF, Blood's LIMIT), WALL_TOP high.
+  // A held weapon meets them: an edge or a blunt face is stopped there (it
+  // does not pass through, its turning into the surface is lost and it
+  // comes back WALL_BOUNCE of it), and a point driven in along the weapon
+  // faster than STICK_SPEED sticks until it is pulled free. Nothing marks
+  // or harms the walls. Plain constants, as slices 1-4's.
+  const ARENA_HALF = 12, WALL_TOP = 4;
+  // The weapon's half-thickness (m): a surface is met this far before the
+  // weapon's line reaches it (a voxel's half).
+  const SKIN = 0.01;
+  // What of the speed into a wall or the floor comes back (a dull knock,
+  // less than steel on steel's BOUNCE).
+  const WALL_BOUNCE = 0.2;
+  // A point sticks when it goes in along the weapon (its travel within
+  // STICK_COS of the axis, the axis into the surface as much) at least this
+  // fast (m/s): a thrust or a run sticks it, a walk or a slow touch does not.
+  const STICK_SPEED = 3.5, STICK_COS = 0.82;
+  // How deep a stuck point is held in (m: seen to be in, not on).
+  const EMBED = 0.03;
+  // Pulling it free (s): PULL_LEAST, and PULL_PER for each STICK_SPEED it
+  // went in with, against one fresh hand's push (two hands, or a stronger
+  // arm, take that much less), held to PULL_LEAST..PULL_MOST: a punishment,
+  // not a lockout.
+  const PULL_LEAST = 0.3, PULL_PER = 0.25, PULL_MOST = 1.2;
+  // While stuck its holder may turn its look this far from the weapon
+  // (radians) and step this far further from it than when it stuck (m);
+  // past either, or at a click, the pull begins.
+  const LOOK_PULL = 0.9, REACH_PULL = 0.25;
+  // A trailing weapon nearer a surface than this (m) is watched by its
+  // holder's arm (`against`): it is stopped before it goes in.
+  const NEAR_WALL = 0.3;
+  // The most one frame's hold turns the weapon back (radians): a point
+  // pressed straight at a wall skids aside rather than flicking round.
+  const HOLD_MOST = 0.3;
+
+  // How far a point `p` is out of the arena (m: + out, − clear): its
+  // deepest past a wall (below WALL_TOP) or under the floor, the surface's
+  // outward normal and name.
+  function outPoint(p) {
+    let best = { depth: SKIN - p[1], normal: [0, -1, 0], surface: "floor" };
+    const lim = ARENA_HALF - SKIN;
+    if (p[1] < WALL_TOP) {
+      for (const [k, sg] of [[0, 1], [0, -1], [2, 1], [2, -1]]) {
+        const d = sg * p[k] - lim;
+        if (d > best.depth) best = { depth: d, normal: k === 0 ? [sg, 0, 0] : [0, 0, sg], surface: "wall" };
+      }
+    }
+    return best;
+  }
+  // How far the weapon `blade` ({ base, tip }, world m) is out of the
+  // arena: the deeper of its two ends (the box is convex: a straight
+  // weapon is in when both are). { depth, end ("tip" | "base"), at (that
+  // end), normal, surface }.
+  function outOf(blade) {
+    const a = outPoint(blade.tip), b = outPoint(blade.base);
+    return a.depth >= b.depth ? { ...a, end: "tip", at: blade.tip.slice() } : { ...b, end: "base", at: blade.base.slice() };
+  }
+  // Where between blades `b0` and `b1` (each end moving straight between
+  // them) the weapon first goes out: the share 0..1 of the way, or −1
+  // when it does not, or when `b0` is already out (a weapon that starts in
+  // a wall is not stopped by it: only one that comes in from the arena).
+  function crossing(b0, b1) {
+    if (!b0 || !b1 || outOf(b0).depth > 0) return -1;
+    let g = Infinity;
+    for (const end of ["tip", "base"]) {
+      const p0 = b0[end], p1 = b1[end];
+      if (outPoint(p1).depth <= 0) continue;
+      // (each surface's depth is straight along the way: the first that
+      // passes 0)
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 20; i++) {
+        const m = (lo + hi) / 2, q = [0, 1, 2].map((k) => p0[k] + (p1[k] - p0[k]) * m);
+        if (outPoint(q).depth > 0) hi = m; else lo = m;
+      }
+      g = Math.min(g, hi);
+    }
+    return g === Infinity ? -1 : g;
+  }
+  // The blade between `b0` and `b1`, `g` of the way.
+  const blend = (b0, b1, g) => ({ base: [0, 1, 2].map((k) => b0.base[k] + (b1.base[k] - b0.base[k]) * g), tip: [0, 1, 2].map((k) => b0.tip[k] + (b1.tip[k] - b0.tip[k]) * g) });
+  // A path's samples (a strike's, in order) cut short where the weapon
+  // first goes out of the arena from inside it: the samples before, and
+  // the one where it meets the surface; the rest is past the stop and is
+  // not sent (the server never judges a blow beyond a wall). Returns the
+  // samples (the same array when nothing is cut) and `kept`, how many of
+  // the path's intervals remain (a share of them: the last one partly).
+  function cutAtWalls(samples) {
+    if (!Array.isArray(samples) || samples.length < 2) return { samples, kept: samples ? samples.length - 1 : 0, cut: false };
+    for (let i = 1; i < samples.length; i++) {
+      const g = crossing(samples[i - 1], samples[i]);
+      if (g < 0) continue;
+      const at = blend(samples[i - 1], samples[i], g);
+      const out = samples.slice(0, i).concat([{ ...samples[i], base: at.base, tip: at.tip }]);
+      return { samples: out, kept: i - 1 + g, cut: true, at: i };
+    }
+    return { samples, kept: samples.length - 1, cut: false };
+  }
+  // Whether a point meeting a surface sticks: the weapon has a pointed head
+  // (its last zone), the end met is its tip, and it goes in along its own
+  // length: its tip's velocity `v` (m/s, world) at least STICK_SPEED along
+  // the weapon's `axis` (unit, toward the tip) within STICK_COS of it, the
+  // axis into the surface (outward `normal`) as much.
+  function sticks(row, end, v, axis, normal) {
+    const z = lastZone(row);
+    if (!z || !z.pointed || end !== "tip") return false;
+    const sp = Math.hypot(v[0], v[1], v[2]), along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2];
+    const into = axis[0] * normal[0] + axis[1] * normal[1] + axis[2] * normal[2];
+    return along >= STICK_SPEED && sp > 0 && along / sp >= STICK_COS && into >= STICK_COS;
+  }
+  // How long (ms) pulling a point free takes: in at `speed` m/s, the arm's
+  // push `tau` (N·m, `push`: two hands push twice as hard, a tired arm
+  // less).
+  function pullMs(speed, tau) {
+    const t = PULL_LEAST + (PULL_PER * Math.max(0, speed) / STICK_SPEED) * (ARM_PUSH_NM / Math.max(1e-6, tau));
+    return Math.round(1000 * Math.max(PULL_LEAST, Math.min(PULL_MOST, t)));
+  }
+  // How a point `p` (world) of a weapon turned about its holder's shoulder
+  // `sh` moves for each radian of the trailing state's yaw and pitch (the
+  // arm's turn, Attack.lagArm: yaw about up, + to the body's left; pitch
+  // about the body's right, + up), the body facing `yaw` (its forward
+  // −(sin, 0, cos), its right (cos, 0, −sin)): { dy, dp } (m per radian).
+  function turnGrad(p, sh, yaw) {
+    const r = [p[0] - sh[0], p[1] - sh[1], p[2] - sh[2]];
+    const a = [Math.cos(yaw), 0, -Math.sin(yaw)];
+    return {
+      dy: [r[2], 0, -r[0]],
+      dp: [-a[2] * r[1], a[2] * r[0] - a[0] * r[2], a[0] * r[1]],
+    };
+  }
+  // What a trailing weapon's arm knows of the surface it is near, from
+  // this frame's `blade` (as drawn from the state `s`), its holder's
+  // shoulder `sh` and facing `yaw`, and the body's place `pos`: { depth
+  // (m: + in the surface), g ([yaw, pitch]: m outward per radian), normal,
+  // surface, end, at, yaw, pitch (the state's), pos }; null when the
+  // weapon is clear of every surface by NEAR_WALL.
+  function wallOf(s, blade, sh, yaw, pos) {
+    const o = outOf(blade);
+    if (!(o.depth > -NEAR_WALL)) return null;
+    const { dy, dp } = turnGrad(o.at, sh, yaw), n = o.normal;
+    const g = [dy[0] * n[0] + dy[1] * n[1] + dy[2] * n[2], dp[0] * n[0] + dp[1] * n[1] + dp[2] * n[2]];
+    return { depth: o.depth, g, normal: n, surface: o.surface, end: o.end, at: o.at, yaw: s.yaw, pitch: s.pitch, pos: pos ? pos.slice() : null };
+  }
+  // The trailing state `s` (just stepped) held out of the surface `wall`
+  // (wallOf's, last frame's), the body now at `pos`: where it would now be
+  // in the surface (last frame's depth, what the body has moved toward it
+  // and what the state has turned), it is turned back to the surface
+  // (along its gradient, at most HOLD_MOST), its turning into it lost and
+  // WALL_BOUNCE of it given back. In place. Returns { depth (before the
+  // hold), speed (m/s it came in at; 0 when it was not coming in) } or
+  // null when nothing was held.
+  function against(s, wall, pos) {
+    if (!s || !wall) return null;
+    const [gy, gp] = wall.g, g2 = gy * gy + gp * gp, n = wall.normal;
+    const moved = pos && wall.pos ? (pos[0] - wall.pos[0]) * n[0] + (pos[1] - wall.pos[1]) * n[1] + (pos[2] - wall.pos[2]) * n[2] : 0;
+    const d = wall.depth + moved + gy * wrap(s.yaw - wall.yaw) + gp * (s.pitch - wall.pitch);
+    if (!(d > 0) || !(g2 > 1e-6)) return null;
+    let ty = (gy * d) / g2, tp = (gp * d) / g2;
+    const t = Math.hypot(ty, tp);
+    if (t > HOLD_MOST) { ty *= HOLD_MOST / t; tp *= HOLD_MOST / t; }
+    s.yaw = wrap(s.yaw - ty);
+    s.pitch -= tp;
+    const vin = s.wy * gy + s.wp * gp; // (m/s outward, of the end that meets it)
+    if (vin > 0) {
+      const k = ((1 + WALL_BOUNCE) * vin) / g2;
+      s.wy -= k * gy;
+      s.wp -= k * gp;
+    }
+    return { depth: d, speed: Math.max(0, vin) };
+  }
+  // The turn (radians, { yaw, pitch }) that best brings point `p` (the
+  // stuck weapon's tip as drawn) to `want` (where it stuck), turning
+  // about the shoulder `sh` with the body facing `yaw` (least squares on
+  // turnGrad), at most HOLD_MOST: a stuck weapon is held where it stuck
+  // while its holder moves within reach.
+  function holdAt(p, want, sh, yaw) {
+    const { dy, dp } = turnGrad(p, sh, yaw), e = [want[0] - p[0], want[1] - p[1], want[2] - p[2]];
+    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    const A = dot(dy, dy), B = dot(dy, dp), C = dot(dp, dp), u = dot(dy, e), v = dot(dp, e), det = A * C - B * B;
+    if (!(Math.abs(det) > 1e-9)) return { yaw: 0, pitch: 0 };
+    let y = (C * u - B * v) / det, q = (A * v - B * u) / det;
+    const t = Math.hypot(y, q);
+    if (t > HOLD_MOST) { y *= HOLD_MOST / t; q *= HOLD_MOST / t; }
+    return { yaw: y, pitch: q };
+  }
+  // A stuck weapon (`stuck`: { at (the stuck point), sh (the shoulder
+  // then), yaw (the state's yaw then), pullAt (ms: the pull begun; null
+  // not yet), pullMs }) is let go of at `now` when its pull has run.
+  // `pulls`: whether its holder pulls now: a click (`click`), a look more
+  // than LOOK_PULL from it (`lookYaw` against `stuck.yaw`, world), or the
+  // shoulder `sh` REACH_PULL further from the point than when it stuck.
+  function pulls(stuck, { click = false, lookYaw = null, sh = null } = {}) {
+    if (!stuck || stuck.pullAt !== null) return false;
+    if (click) return true;
+    if (Number.isFinite(lookYaw) && Number.isFinite(stuck.yaw) && Math.abs(wrap(lookYaw - stuck.yaw)) > LOOK_PULL) return true;
+    if (sh && stuck.sh) {
+      const d = (p) => Math.hypot(p[0] - stuck.at[0], p[1] - stuck.at[1], p[2] - stuck.at[2]);
+      if (d(sh) > d(stuck.sh) + REACH_PULL) return true;
+    }
+    return false;
+  }
+  const freed = (stuck, now) => !!stuck && stuck.pullAt !== null && now >= stuck.pullAt + stuck.pullMs;
+  // Where a point sticks: met at `at` (world), held EMBED in along `axis`.
+  const embedAt = (at, axis) => [0, 1, 2].map((k) => at[k] + axis[k] * EMBED);
+  // The clone's care by a wall (its mind is not trapped there): for
+  // SHY_MS after a swing of its was stopped by a surface before it met
+  // anyone, it orders no blow and its goal (`goal`, [x, z]) is moved
+  // SHY_M off that wall (`normal`, outward), held inside the arena.
+  const SHY_MS = 1200, SHY_M = 0.8;
+  function shyGoal(goal, normal, limit = ARENA_HALF - 0.6) {
+    if (!goal || !normal) return goal;
+    const c = (x) => Math.max(-limit, Math.min(limit, x));
+    return [c(goal[0] - normal[0] * SHY_M), c(goal[1] - normal[2] * SHY_M)];
+  }
+
   return {
+    ARENA_HALF, WALL_TOP, SKIN, WALL_BOUNCE, STICK_SPEED, STICK_COS, EMBED, PULL_LEAST, PULL_PER, PULL_MOST, LOOK_PULL, REACH_PULL, NEAR_WALL, HOLD_MOST, SHY_MS, SHY_M,
+    outPoint, outOf, crossing, blend, cutAtWalls, sticks, pullMs, turnGrad, wallOf, against, holdAt, pulls, freed, embedAt, shyGoal,
     BOUNCE, presented, exchange, knock, comeBack, closest, tail,
     WARY_M, CREEP, BODY_REACH, wary,
     ARM_PUSH_NM, TWO_HANDS, UNITS_PER_NS, BODY_SHARE_KG, MIN_SPEED, REPEAT_MS, WHIRL, G, LIFT_MOST, DROP_MOST,
