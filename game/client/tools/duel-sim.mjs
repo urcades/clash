@@ -63,17 +63,47 @@ const liveRec = () => ({ s: null, tr: Live.tracker(), row: null, fig: null });
 // Its blade this frame (world), the weapon trailing `yaw` and the view's
 // `pitch` (+ up; Live.aim) as main.js has it; null when `held` ({ row,
 // grip, hand }) is not live or `idle` is false.
-function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0) {
+// (slice 5, as main.js: near a wall or the floor its arm holds it out,
+// Live.against / Live.wallOf; a point driven in fast enough sticks,
+// Live.sticks, held there until `L.stuck.until`: the clone pulls at once,
+// Live.pullMs. `now` (ms) for the stuck weapon's time; `out` counts)
+function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, out = null) {
   const fig = idle && held && held.row ? Live.inertia(held.row, ARMS.materials) : null;
-  if (!fig) { L.s = null; L.row = null; return null; }
-  if (!L.s || L.row !== held.row) { L.s = Live.create(yaw, 0); L.row = held.row; }
+  if (!fig) { L.s = null; L.row = null; L.wall = null; L.stuck = null; L.prevTip = null; return null; }
+  if (!L.s || L.row !== held.row) { L.s = Live.create(yaw, 0); L.row = held.row; L.wall = null; L.stuck = null; L.prevTip = null; }
   L.fig = fig;
-  Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength), dt, 0.4 + L.s.pitch);
+  if (L.stuck && now >= L.stuck.until) L.stuck = null;
+  let hit = null;
+  if (L.stuck) { L.s.wy = L.s.wp = 0; L.s.ty = yaw; L.s.tp = Live.aim(pitch); }
+  else {
+    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength), dt, 0.4 + L.s.pitch);
+    if (!SIM_NO_WALLS && L.wall) hit = Live.against(L.s, L.wall, pos);
+  }
+  const hand = held.grip >= 2 ? "right" : held.hand;
   const lag = Live.offset(L.s), a = {}, base = carriedAngles(held.row, held.grip, held.hand);
   for (const k in base) a[k] = base[k] instanceof Float64Array || Array.isArray(base[k]) ? Float64Array.from(base[k]) : base[k];
-  Attack.lagArm(rig, a, held.grip >= 2 ? "right" : held.hand, lag.yaw, lag.pitch);
+  Attack.lagArm(rig, a, hand, lag.yaw, lag.pitch);
   const bones = Rig.matrices(rig, { pos: pos.slice(), yaw, pitch: 0, roll: 0, lift: 0 }, a);
-  return Attack.blade(rig, bones, held.row, held.grip >= 2 ? "right" : held.hand);
+  const blade = Attack.blade(rig, bones, held.row, hand);
+  if (!SIM_NO_WALLS && !L.stuck) {
+    const si = rig.parts.findIndex((p) => p.id === (hand === "left" ? "upper-left-arm" : "upper-right-arm"));
+    const sh = [bones[16 * si + 12], bones[16 * si + 13], bones[16 * si + 14]];
+    const vel = L.prevTip && dt > 0 ? [0, 1, 2].map((k) => (blade.tip[k] - L.prevTip[k]) / dt) : [0, 0, 0], before = L.vel || vel;
+    const was = L.wall;
+    L.wall = Live.wallOf(L.s, blade, sh, yaw, pos);
+    if (L.wall && ((hit && hit.speed > 0) || (L.wall.depth > 0 && !(was && was.depth > 0)))) {
+      if (out) out.wallMet++;
+      const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
+      if (Live.sticks(held.row, L.wall.end, before, axis, L.wall.normal)) {
+        const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
+        L.stuck = { until: now + Live.pullMs(along, Live.push(held.grip, strength)) };
+        if (out) out.stuck++;
+      }
+    }
+    L.vel = vel;
+  }
+  L.prevTip = blade.tip.slice();
+  return blade;
 }
 // A live contact of `L`'s blade on the body at `pos` facing `yaw` (moved
 // `moved` since the last frame): counted into `out` ({ n, hurt, moving }).
@@ -109,6 +139,8 @@ const TOUCH_M = 0.035;
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
 const SIM_UNBURDENED = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_UNBURDENED === "1";
 const SIM_NO_MEETINGS = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_NO_MEETINGS === "1";
+// (DUEL_SIM_NO_WALLS=1: as before slice 5, the weapons pass through the walls and the floor)
+const SIM_NO_WALLS = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_NO_WALLS === "1";
 function liveMeeting(A, aBlade, aPrev, B, bBlade, bPrev, now, dt, tr, out) {
   if (!aBlade || !bBlade || !aPrev || !bPrev || !A.s || !B.s) { Live.may(tr, "w", false, 0, now); return; }
   const lerp = (p, q, u) => [0, 1, 2].map((k) => p[k] + (q[k] - p[k]) * u);
@@ -234,6 +266,15 @@ export const SCENARIOS = {
   // (stage 3E-5, gear: the fight by the rack, the player between the
   // clone and the open floor; `rackguard` holds a middle guard the whole
   // time; `rackswap` takes up a spear at 5 s; `downed` lies the first 8 s)
+  // (slice 5: by the walls; the player stands, turning to face the clone,
+  // with its back to the −z wall (`wallback`), along the +x wall with the
+  // clone coming along it (`wallside`: its blows sweep across the wall), or
+  // the clone starts with its own back to the +z wall (`pinned`), or the
+  // player stands in the +x −z corner (`corner`); PLACES)
+  wallback: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
+  wallside: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
+  pinned: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
+  corner: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
   rackguard: (P, C, t, dt) => { turnTo(P, yawFacing(P.pos, C.pos), dt); P.guard = t < P.openUntil ? null : 0; },
   rackswap: (P, C, t, dt) => { turnTo(P, yawFacing(P.pos, C.pos), dt); if (t >= 5000) P.weapon = "spear"; },
   downed: (P, C, t, dt) => { P.down = t < 8000; if (!P.down) turnTo(P, yawFacing(P.pos, C.pos), dt); },
@@ -244,6 +285,15 @@ export const SCENARIOS = {
       P.swing = { t0: t, holdMs: 0, windup: 180, active: 160, recover: 260, baseActive: 160, held: false, aim: { height: 1.3 }, kind: "light", variant: v, hand: "right" };
     }
   },
+};
+
+// Where a scenario starts the two (slice 5's by the walls): { P, C } [x, z];
+// any other: the player at the middle and the clone `start` m along +z.
+const PLACES = {
+  wallback: (start) => ({ P: [0, -11.2], C: [0, -11.2 + start] }),
+  wallside: (start) => ({ P: [11.5, 0], C: [11.0, start] }),
+  corner: (start) => ({ P: [11.4, -11.4], C: [11.4 - start * 0.7, -11.4 + start * 0.7] }),
+  pinned: (start) => ({ P: [0, 11.0 - start], C: [0, 11.0] }),
 };
 
 // The player's body as capsules (a 1.8 m body, Blade.PARTS' heights): each
@@ -296,6 +346,11 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const C = Clone.create();
   C.pos = rackside && nearPlayers ? [0, 0, 2 - start] : [0, 0, start];
   C.yaw = rackside && nearPlayers ? Math.PI : 0; // facing the player (−z; near the player's rack +z)
+  if (PLACES[scenario]) {
+    const pl = PLACES[scenario](start);
+    P.pos = [pl.P[0], 0, pl.P[1]]; C.pos = [pl.C[0], 0, pl.C[1]];
+    C.yaw = yawFacing(C.pos, P.pos);
+  }
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
   const wind = Wind.create();
@@ -311,6 +366,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   let lastBlowAt = null;
   const pLive = liveRec(), cLive = liveRec(), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
   const meetTr = Live.tracker();
+  // (slice 5: the walls and the floor: its swings stopped there, its points
+  // stuck, its care by a wall after a stop that met no one: Live.shyGoal)
+  const walls = { swingStops: 0, swingStuck: 0, shy: 0, wallMet: 0, stuck: 0, stuckMs: 0 };
+  let shy = null;
   let pPrev = null, cPrev = null;
   let pBlade = null, cMovedAt = C.pos.slice();
   for (let fr = 0; fr < seconds * 60; fr++) {
@@ -368,7 +427,12 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);
     if (kit.judged && !gst.judged) gst.judged = { ...kit.judged, at: now / 1000 };
     if (geared.decision.take !== undefined && geared.decision.take !== null && !gst.took) gst.took = { place: geared.decision.take, at: now / 1000 };
-    const d = geared.decision;
+    let d = geared.decision;
+    // (slice 5, as main.js: by a wall that stopped its last swing before it
+    // met anyone it orders no blow and steps off it a while; stuck, none)
+    if (shy && now >= shy.until) shy = null;
+    if (shy || (cLive.stuck && now < cLive.stuck.until)) d = { ...d, attack: null, goal: shy ? Live.shyGoal(d.goal, shy.normal) : d.goal };
+    if (cLive.stuck && now < cLive.stuck.until) walls.stuckMs += frameMs;
     if (geared.line) {
       gst.lines.push(geared.line);
       const [verb, , n] = geared.line.split(" "), key = `${CLONE}:${n === "1" || n === "2" ? (verb === "grip" ? 0 : n) : n}`;
@@ -384,7 +448,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       acts.push({ at: now + 300, run: () => { const v = rack.get(place); if (!v) return; const old = holds.get(`${CLONE}:${n}`); holds.set(`${CLONE}:${n}`, v); rack.set(place, old || null); } });
     }
     // the guard and the attack gate (main.js: Guard.key / Guard.wants)
-    const mindGuard = !!geared.guard;
+    const mindGuard = !!geared.guard && !(cLive.stuck && now < cLive.stuck.until);
     const lowersNow = (!!fc.swing && Guard.swingLowers(ARMS, holds, CLONE, fc.swing.hand, worn));
     const wants = mindGuard && !lowersNow;
     if (wants && !guard.up) { guard.up = true; guard.upAt = now; }
@@ -452,7 +516,24 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           const wr = [Math.cos(P.yaw), -Math.sin(P.yaw)], Rl = [wr[0] * Math.cos(y) - wr[1] * Math.sin(y), wr[0] * Math.sin(y) + wr[1] * Math.cos(y)];
           // (lying: the blade, put in the world, against the lying body's voxels)
           const world = (q) => [C.pos[0] + q[0] * Math.cos(y) + q[2] * Math.sin(y), q[1], C.pos[2] - q[0] * Math.sin(y) + q[2] * Math.cos(y)];
-          const hit = P.down ? bladeToLying(lying(fall), P.pos, P.yaw, world(down(path[i].base)), world(down(path[i].tip))) : bladeToBody(down(path[i].base), down(path[i].tip), [right, -fwd], Rl);
+          // (slice 5: a wall or the floor met on the way stops it there:
+          // nothing after counts; a point driven in fast enough sticks, held
+          // until its pull is done, the clone pulling at once)
+          const wb = { base: world(down(path[i].base)), tip: world(down(path[i].tip)) };
+          const g = !SIM_NO_WALLS && !s.wall && s.prevWB ? Live.crossing(s.prevWB, wb) : -1;
+          if (g >= 0) {
+            const o = Live.outOf(Live.blend(s.prevWB, wb, Math.min(1, g + 1e-3)));
+            s.wall = { normal: o.normal };
+            walls.swingStops++;
+            const ax = [0, 1, 2].map((k) => wb.tip[k] - wb.base[k]), al = Math.hypot(...ax), axis = ax.map((x) => x / al);
+            const v = [0, 1, 2].map((k) => (wb[o.end][k] - s.prevWB[o.end][k]) / dt);
+            if (Live.sticks(s.blade.row, o.end, v, axis, o.normal)) {
+              const pull = Live.pullMs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], Live.push(s.blade.grip, strength));
+              s.recover += pull; walls.swingStuck++; walls.stuckMs += pull;
+            }
+          }
+          s.prevWB = wb;
+          const hit = s.wall ? { d: Infinity } : P.down ? bladeToLying(lying(fall), P.pos, P.yaw, wb.base, wb.tip) : bladeToBody(down(path[i].base), down(path[i].tip), [right, -fwd], Rl);
           if (hit.d < s.best.d) s.best = hit;
         }
       }
@@ -471,6 +552,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           if (g) st.guarded++; else { st.landed++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
         } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); if (s.blade.style === "shield") gst.shoveMissed++; }
         if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${Number.isFinite(b.y) ? b.y.toFixed(2) : "-"}`);
+        if (s.wall && !(b.d <= 0)) { shy = { until: now + Live.SHY_MS, normal: s.wall.normal }; walls.shy++; }
         mindSwing = fc.swing;
         fc.swing = null;
       }
@@ -510,14 +592,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     {
       const prow = ARMS.weapons[P.weapon] || null;
       const pheld = prow && !P.down ? { row: prow, grip: Number(prow.hands) === 2 ? 2 : 1, hand: "right" } : null;
-      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt);
+      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt, 0, now);
       if (pheld) pLive.grip = pheld.grip;
       const ch = Weapons.swingFor(ARMS, holds, CLONE, "light");
       const cheld = ch && !ch.bare && ch.row ? { row: ch.row, grip: ch.grip || 1, hand: ch.hand === "left" ? "left" : "right" } : null;
       // (its weapon follows its look's pitch, main.js's lookAt from its head
       // to the player's: both heads 1.65 m up here, the scripted player
       // neither crouching nor leaping, so level)
-      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0);
+      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0, now, walls);
       if (cheld) cLive.grip = cheld.grip;
       // (slice 3: the two live weapons meeting, before either's body contact)
       if (!SIM_NO_MEETINGS) liveMeeting(pLive, pBlade, pPrev, cLive, cBlade, cPrev, now, dt, meetTr, live.met);
@@ -545,7 +627,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     wind: { mean: wst.sum / Math.max(1, st.frames), min: wst.min, gasps: wst.gasps, gaspS: wst.gaspMs / 1000 },
-    modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live,
+    modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live, walls,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
