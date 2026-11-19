@@ -154,7 +154,10 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
 
 /// Write a fresh body in one transaction, replacing any rows it had.
 pub fn spawn(db: &Db<Arena>, body: BodyId, name: &str) -> fold3::Result<()> {
-    db.write(|tx| write_body(tx, body, name))
+    db.write(|tx| {
+        let build = crate::build::of(&tx.read(), body)?;
+        write_body(tx, body, name, &build)
+    })
 }
 
 /// Spawn `PLAYER` and `CLONE` (in one transaction), with `SPAWN_HOLDS` and
@@ -168,8 +171,8 @@ fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
     if !tx.read().bodies.is_empty()? {
         return Ok(false);
     }
-    write_body(tx, PLAYER, "player")?;
-    write_body(tx, CLONE, "clone")?;
+    write_body(tx, PLAYER, "player", &crate::build::DEFAULT)?;
+    write_body(tx, CLONE, "clone", &crate::build::DEFAULT)?;
     seed_holds(tx)?;
     Ok(true)
 }
@@ -698,10 +701,11 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         // round); piece ids sort after both bodies.
         // (every body back to the default figures: stats and builds)
         crate::build::clear_all(tx)?;
-        clear_body(tx, PLAYER)?;
-        clear_body(tx, CLONE)?;
-        fill_body(tx, PLAYER, "player")?;
-        fill_body(tx, CLONE, "clone")?;
+        let d = crate::build::DEFAULT;
+        clear_body(tx, PLAYER, &d)?;
+        clear_body(tx, CLONE, &d)?;
+        fill_body(tx, PLAYER, "player", &d)?;
+        fill_body(tx, CLONE, "clone", &d)?;
         // items are put back whole by `seed_holds` below
         for id in loose {
             remove_loose(tx, id)?;
@@ -725,7 +729,7 @@ pub(crate) fn remake(
     build: &crate::build::Build,
 ) -> fold3::Result<()> {
     crate::build::write(tx, body, build)?;
-    write_body(tx, body, name)
+    write_body(tx, body, name, build)
 }
 
 /// Remove every row `body` has, then write it fresh from the anatomy.
@@ -735,14 +739,21 @@ pub(crate) fn remake(
 /// hundreds of times more than writing it over itself (about 460 ms
 /// against 1 ms for a body, release build), and the net change is the
 /// same.
-fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
-    clear_body(tx, body)?;
-    fill_body(tx, body, name)
+fn write_body(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    name: &str,
+    build: &crate::build::Build,
+) -> fold3::Result<()> {
+    clear_body(tx, body, build)?;
+    fill_body(tx, body, name, build)
 }
 
 /// The voxel keys a freshly spawned `body` of its figures has.
-fn fresh_keys(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashSet<VoxelKey>> {
-    let fills = voxels::fills_for(&crate::build::of(&tx.read(), body)?);
+/// (`build` is passed, not read: a transaction's reads see what was
+/// committed before it, not the figures it has just written.)
+fn fresh_keys(body: BodyId, build: &crate::build::Build) -> fold3::Result<HashSet<VoxelKey>> {
+    let fills = voxels::fills_for(build);
     Ok(fills
         .iter()
         .enumerate()
@@ -760,14 +771,19 @@ fn fresh_keys(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashSet<VoxelK
 
 /// The first half of [`write_body`]: remove every row of `body` that the
 /// fresh body will not write over.
-fn clear_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
-    let keep = fresh_keys(tx, body)?;
+fn clear_body(tx: &mut ArenaWrite<'_>, body: BodyId, build: &crate::build::Build) -> fold3::Result<()> {
+    let keep = fresh_keys(body, build)?;
     remove_body(tx, body, &keep)
 }
 
 /// The second half of [`write_body`]: write `body` fresh from the anatomy.
-fn fill_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
-    let fills = voxels::fills_for(&crate::build::of(&tx.read(), body)?);
+fn fill_body(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    name: &str,
+    build: &crate::build::Build,
+) -> fold3::Result<()> {
+    let fills = voxels::fills_for(build);
     let fills = &*fills;
     // the voxels it has now, as committed: a voxel already as it should be
     // is not written again

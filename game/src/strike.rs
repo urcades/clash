@@ -1934,8 +1934,17 @@ fn apply_as(
                 recover_ms: 0,
             },
             None => match crate::force::effective(&r, &req.weapon, &req.attack)? {
-                // (stats and builds: a stronger arm swings it sooner)
-                Some(a) => quickened(a, crate::build::of(&r, req.attacker)?.swing_pm()),
+                // (stats and builds: a stronger arm swings it sooner; a
+                // heavier body behind a thrust drives it later, 1b)
+                Some(a) => {
+                    let mut pace = crate::build::of(&r, req.attacker)?.swing_pm();
+                    if pace != 1000 && crate::force::is_thrust(&weapon, &req.variant) {
+                        let m = thrust_mass_pm(&r, req.attacker, &weapon)?;
+                        let root = ((m * 1000) as u64).isqrt() as i64;
+                        pace = (pace * 1000 + root / 2) / root.max(1);
+                    }
+                    quickened(a, pace)
+                }
                 None => {
                     return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
                 }
@@ -1979,7 +1988,15 @@ fn apply_as(
             // (stats and builds: and a stronger arm's with more, × √ of
             // its push; exactly as before for the default body)
             let swing = crate::build::of(&r, req.attacker)?.swing_pm();
-            if swing == 1000 { force } else { scaled(force, swing) }
+            if swing == 1000 {
+                force
+            } else if crate::force::is_thrust(&weapon, &req.variant) {
+                // (1b: a thrust drives the body's share too: × √ of its mass)
+                let m = thrust_mass_pm(&r, req.attacker, &weapon)?;
+                scaled(scaled(force, swing), ((m * 1000) as u64).isqrt() as i64)
+            } else {
+                scaled(force, swing)
+            }
         };
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
@@ -2145,6 +2162,7 @@ fn apply_as(
                     } else {
                         None
                     };
+                    let knocked = knocked_mm(&r, req.attacker, pk.back_mm)?;
                     let clash = Clash {
                         attacker: req.attacker,
                         defender,
@@ -2154,7 +2172,9 @@ fn apply_as(
                         dir: m.dir,
                         guard: guarded.map(|(_, hit)| hit),
                         parry: opening.map(|ms| clash::ParryHit {
-                            back_mm: i32::try_from(pk.back_mm.max(0)).unwrap_or(i32::MAX),
+                            // (stats and builds, 1b: a lighter attacker is
+                            // knocked further, a heavier less)
+                            back_mm: i32::try_from(knocked).unwrap_or(i32::MAX),
                             open_ms: i32::try_from(ms).unwrap_or(i32::MAX),
                         }),
                         bite_ms: i32::try_from(bite_ms).unwrap_or(i32::MAX),
@@ -2534,6 +2554,41 @@ pub fn might_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<crate::live::M
     Ok(crate::live::Might::of(&build, crate::build::spawn_weight_g(r, body)?))
 }
 
+/// How far a parry knocks `body` back (stats and builds, 1b): `back_mm` ×
+/// the default body's weight ÷ its own at spawn. Exactly `back_mm` (held
+/// at 0 and above) for a default body.
+fn knocked_mm(r: &ArenaRead<'_>, body: BodyId, back_mm: i64) -> fold3::Result<i64> {
+    let back = back_mm.max(0);
+    if crate::build::of(r, body)? == crate::build::DEFAULT {
+        return Ok(back);
+    }
+    let w = crate::build::spawn_weight_g(r, body)?.max(1);
+    Ok((back * crate::build::default_weight_g() + w / 2) / w)
+}
+
+/// A clicked thrust's body share for `body` (stats and builds, 1b): the
+/// mass it drives, `M + share` with the share × its weight ÷ the default's
+/// ([`crate::force::THRUST_BODY_SHARE_G`]), against the default body's,
+/// per mille: force × √ of it, timing × √ of it. 1000 for a default body
+/// or a weapon with no matter.
+fn thrust_mass_pm(r: &ArenaRead<'_>, body: BodyId, weapon: &Weapon) -> fold3::Result<i64> {
+    if crate::build::of(r, body)? == crate::build::DEFAULT {
+        return Ok(1000);
+    }
+    let mut densities: HashMap<String, i32> = HashMap::new();
+    for p in &weapon.parts {
+        if let Some(m) = r.item_materials.get(&p.material)? {
+            densities.insert(p.material.clone(), m.density);
+        }
+    }
+    let Some(m) = crate::force::matter(weapon, &|n: &str| densities.get(n).copied()) else {
+        return Ok(1000);
+    };
+    let share = crate::force::THRUST_BODY_SHARE_G;
+    let mine = crate::build::share_g(share, crate::build::spawn_weight_g(r, body)?);
+    Ok(((m.mass_g + mine) * 1000 + (m.mass_g + share) / 2) / (m.mass_g + share).max(1))
+}
+
 /// A clicked attack row for an attacker whose swing is `swing_pm` of the
 /// default body's ([`crate::build::Build::swing_pm`]): its timing ÷ that
 /// (its force is × that, on `Knobs::force_pm`). Exactly `a` at 1000.
@@ -2733,6 +2788,12 @@ fn defence(
     let wind = winds.of(defender);
     let guard_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.guard_floor_pm));
     let swing_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.force_floor_pm));
+    // (stats and builds, 1b: the defender's own arm, √ of its push, as a
+    // clicked swing's: its swing met, its guard's hold and what a carried
+    // weapon holds; exactly 1000 for the default body)
+    let arm_pm = crate::build::of(r, defender)?.swing_pm();
+    let guard_strength = scaled(guard_strength, arm_pm);
+    let swing_strength = scaled(swing_strength, arm_pm);
     let weight_g = crate::arms::weight_in(r, &holding.weapon)?;
     // (stage 3D-3: a heavier guard rises slower, before the wind
     // stretches it)
@@ -2884,7 +2945,7 @@ fn defence(
     let strength = match state {
         State::Guarding { .. } => guard_strength,
         State::Swinging { .. } => swing_strength,
-        State::Carried => 1000,
+        State::Carried => arm_pm,
     };
     // (stage 3D-4, the owner's call "full weight": a stowed item with a
     // plate brings what a fully raised plate's weight brings, met as
@@ -31075,5 +31136,28 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
             // apart from the other
             assert!(h_largest * 3 >= before, "{weapon}: {h:?}");
         }
+    }
+
+    /// Stats and builds, 1b: a parry knocks a lighter body further and a
+    /// heavier one less (the default body exactly `parry.back_mm`); a
+    /// heavier body behind a clicked thrust drives more mass.
+    #[test]
+    fn knock_back_and_the_thrusts_share_follow_the_body() {
+        let db = arena();
+        let named = |n: &str| crate::build::named(n).unwrap();
+        // the clone re-made in each body (its baseline is its weight)
+        let as_body = |b: &crate::build::Build| {
+            db.write(|tx| crate::bodies::remake(tx, CLONE, "clone", b)).unwrap();
+            db.read(|r| {
+                let spear = r.weapons.get(&"spear".to_string())?.unwrap();
+                Ok::<_, fold3::Error>((knocked_mm(r, CLONE, 700)?, thrust_mass_pm(r, CLONE, &spear)?))
+            })
+            .unwrap()
+        };
+        assert_eq!(as_body(&crate::build::DEFAULT), (700, 1000));
+        let (light, light_mass) = as_body(&named("emaciated"));
+        let (heavy, heavy_mass) = as_body(&named("herculean"));
+        assert!(light > 700 && heavy < 700, "{light} {heavy}");
+        assert!(light_mass < 1000 && heavy_mass > 1000, "{light_mass} {heavy_mass}");
     }
 }

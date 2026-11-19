@@ -135,7 +135,8 @@ function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
 // and its body contact this approach is not counted (the blade never gets
 // there); either way both weapons take the exchange's impulse
 // (Live.exchange, Live.knock) on their trailing states. Counted into
-// `out` ({ n, stopped, through }).
+// `out` ({ n, stopped, through }). (Stats and builds, 1b: a record's
+// `armPm`, its body's √ push per mille, scales its hold.)
 const TOUCH_M = 0.035;
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
 const SIM_UNBURDENED = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_UNBURDENED === "1";
@@ -167,7 +168,8 @@ function liveMeeting(A, aBlade, aPrev, B, bBlade, bPrev, now, dt, tr, out) {
   const u = sv[0] * dir[0] + sv[1] * dir[1] + sv[2] * dir[2], w = dv[0] * dir[0] + dv[1] * dir[1] + dv[2] * dir[2];
   // the server's sum (see above)
   const blow = ms * 1000 * Math.max(0, u) * 1000 / 100;
-  const hold = Math.max(0, D.fig.mass * 1000 * 11 * (D.grip >= 2 ? 1.3 : 1) * (1 - 0.5 * td) - md * 1000 * w * 1000 / 100);
+  const hold0 = Math.max(0, D.fig.mass * 1000 * 11 * (D.grip >= 2 ? 1.3 : 1) * (1 - 0.5 * td) - md * 1000 * w * 1000 / 100);
+  const hold = D.armPm ? (hold0 * D.armPm) / 1000 : hold0;
   const stopped = Math.abs(blow - hold) <= 0.25 * Math.max(blow, hold) || blow < hold;
   out.n++;
   if (stopped) { out.stopped++; Live.sent(S.tr, 1, now); } else out.through++;
@@ -382,7 +384,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
   const pswing = (now) => (P.swing && now - P.swing.t0 < P.swing.windup + P.swing.active + P.swing.recover ? P.swing : null);
   let lastBlowAt = null;
-  const pLive = liveRec(), cLive = liveRec(), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
+  // (stats and builds, 1b: the clone's arm holds a met weapon by √ of its
+  // push, as the server's defence; the player's is the default's)
+  const pLive = liveRec(), cLive = Object.assign(liveRec(), build ? { armPm: Math.floor(Math.sqrt(build.muscle * 1000)) } : {}), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
   const meetTr = Live.tracker();
   // (slice 5: the walls and the floor: its swings stopped there, its points
   // stuck, its care by a wall after a stop that met no one: Live.shyGoal)
