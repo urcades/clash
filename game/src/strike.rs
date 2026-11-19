@@ -2646,10 +2646,6 @@ fn carry_through(
     first: &Outcome,
     knobs: &Knobs,
 ) -> Option<(Vec<Sample>, usize)> {
-    #[cfg(test)]
-    if NO_CARRY.load(std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
     if first.stopped_pm != -1 || first.left_pm < knobs.floor.max(1) {
         return None;
     }
@@ -2700,11 +2696,6 @@ fn carry_through(
         .collect();
     Some((beyond, inside))
 }
-
-/// Tests only: no carry-through, to show what a blow did before it (set
-/// only by the ignored `carry_report`, run alone).
-#[cfg(test)]
-pub(crate) static NO_CARRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The farthest a cut is carried through a body past its path's end, mm
 /// (slice 1e; a body is under a metre across any way but its height).
@@ -31619,26 +31610,5 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
         let (s, _, largest, _) = one_handed("default", "broadsword", &down("broadsword", "heavy"), 1000);
         println!("default: {s:?} largest {largest}");
         assert!(s.stopped_pm >= 0 && largest == 0, "{s:?}");
-    }
-
-    /// Slice 1e, reported: the recorded cases whose replies the carry-
-    /// through changes, before (no carry) and after
-    /// (`cargo test -p duel carry_report -- --ignored --nocapture`).
-    #[test]
-    #[ignore]
-    fn carry_report() {
-        let cases = recorded_cases_before_shields();
-        let after = recorded_replies(&cases);
-        NO_CARRY.store(true, std::sync::atomic::Ordering::Relaxed);
-        let before = recorded_replies(&cases);
-        NO_CARRY.store(false, std::sync::atomic::Ordering::Relaxed);
-        let mut n = 0;
-        for ((c, a), b) in cases.iter().zip(&after).zip(&before) {
-            if format!("{a:?}") != format!("{b:?}") {
-                n += 1;
-                println!("{}\n  before {b:?}\n  after  {a:?}", c.key);
-            }
-        }
-        println!("{n} of {} recorded cases change", cases.len());
     }
 }
