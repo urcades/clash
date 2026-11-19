@@ -1387,7 +1387,7 @@ mod builds {
         for (name, b) in NAMED {
             let f = fills_for(&b);
             let n: usize = f.iter().map(Vec::len).sum();
-            assert!((5000..16000).contains(&n), "{name}: {n} voxels");
+            assert!((5000..18000).contains(&n), "{name}: {n} voxels");
             for (i, part) in f.iter().enumerate() {
                 assert!(!part.is_empty(), "{name}: part {i} is empty");
             }

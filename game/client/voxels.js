@@ -43,7 +43,7 @@ window.Voxels = (() => {
   // or both 0) is drawn exactly as before.
   const BONE = 3, DEFINE_GAIN = 0.55, BONE_SHOW = [236, 214, 186], BONE_MIX = [0.55, 0.3];
   // A body's look from its figures (the server's figures frame, per mille):
-  // define = 0.6 m + 0.4 f held to 0..1, m = ln(muscle/1000)/ln(7.2) (0 at
+  // define = 0.6 m + 0.4 f held to 0..1, m = ln(muscle/1000)/ln(11) (0 at
   // the default, 1 at the herculean body), f = (1000 − fat)/1000; gaunt =
   // lowMuscle × lowFat, lowMuscle = −ln(muscle/1000)/ln(1000/300) and
   // lowFat = (1000 − fat)/950, each held to 0..1 (1 and 1 for the
@@ -53,7 +53,7 @@ window.Voxels = (() => {
     const muscle = Number(fig.muscle) > 0 ? Number(fig.muscle) : 1000, fat = Number.isFinite(Number(fig.fat)) ? Number(fig.fat) : 1000;
     if (muscle === 1000 && fat === 1000) return null;
     const c01 = (v) => Math.min(1, Math.max(0, v));
-    const m = Math.log(muscle / 1000) / Math.log(7.2), f = (1000 - fat) / 1000;
+    const m = Math.log(muscle / 1000) / Math.log(11), f = (1000 - fat) / 1000;
     const define = c01(0.6 * m + 0.4 * f);
     const gaunt = c01(-Math.log(muscle / 1000) / Math.log(1000 / 300)) * c01((1000 - fat) / 950);
     return define > 0 || gaunt > 0 ? { define, gaunt } : null;

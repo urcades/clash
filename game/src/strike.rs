@@ -1985,17 +1985,21 @@ fn apply_as(
                     strength
                 },
             );
-            // (stats and builds: and a stronger arm's with more, × √ of
-            // its push; exactly as before for the default body)
-            let swing = crate::build::of(&r, req.attacker)?.swing_pm();
-            if swing == 1000 {
+            // (stats and builds: and a stronger arm's with more. 1d, the
+            // owner's demigod: × its push itself, not √ of it: a strong arm
+            // does not only throw the weapon, it keeps driving it through
+            // the cut (the timing stays on √ push: `quickened`); exactly as
+            // before for the default body)
+            let build = crate::build::of(&r, req.attacker)?;
+            let drive = build.drive_blow_pm();
+            if drive == 1000 {
                 force
             } else if crate::force::is_thrust(&weapon, &req.variant) {
                 // (1b: a thrust drives the body's share too: × √ of its mass)
                 let m = thrust_mass_pm(&r, req.attacker, &weapon)?;
-                scaled(scaled(force, swing), ((m * 1000) as u64).isqrt() as i64)
+                scaled(scaled(force, drive), ((m * 1000) as u64).isqrt() as i64)
             } else {
-                scaled(force, swing)
+                scaled(force, drive)
             }
         };
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
@@ -2793,7 +2797,8 @@ fn defence(
     // weapon holds; exactly 1000 for the default body)
     let arm_pm = crate::build::of(r, defender)?.swing_pm();
     let guard_strength = scaled(guard_strength, arm_pm);
-    let swing_strength = scaled(swing_strength, arm_pm);
+    // (1d: its own swing met drives as its clicked blow does: × its push)
+    let swing_strength = scaled(swing_strength, crate::build::of(r, defender)?.drive_blow_pm());
     let weight_g = crate::arms::weight_in(r, &holding.weapon)?;
     // (stage 3D-3: a heavier guard rises slower, before the wind
     // stretches it)
@@ -31200,5 +31205,168 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
         // the two-handed name is refused in one hand
         let req2 = Request { attack: "heavy".into(), ..req };
         assert!(apply(&db, &req2, T0 + 20_000, 1000).unwrap_err().contains("held in one hand"));
+    }
+
+    // --- Stats and builds, slice 1d: the demigod's force ---
+
+    /// A straight sweep through the standing clone (at rest, facing −z at
+    /// z −1500): the blade lying front to back through the body (its
+    /// point `along` mm from the base at the body's middle), moved from
+    /// `from` to `to` (x, y mm), over the time a realistic swing takes.
+    fn sweep_through(db: &Db<Arena>, weapon: &str, attack: &str, from: [f64; 2], to: [f64; 2]) -> Request {
+        let w = weapon_row(db, weapon);
+        let length = f64::from(w.length_mm);
+        let along = length * 0.6;
+        let n = 41;
+        let path: Vec<Sample> = (0..n)
+            .map(|i| {
+                let t = i as f64 / (n - 1) as f64;
+                let (x, y) = (from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t);
+                Sample {
+                    base: [x as f32, y as f32, (-1500.0 + along) as f32],
+                    tip: [x as f32, y as f32, (-1500.0 + along - length) as f32],
+                }
+            })
+            .collect();
+        let d = (to[0] - from[0]).hypot(to[1] - from[1]);
+        let span_ms = (d / swing_mm_s(w.grip_mm, along) * 1000.0).round().max(1.0) as i32;
+        Request {
+            attacker: PLAYER,
+            weapon: weapon.into(),
+            attack: attack.into(),
+            variant: "slash".into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms,
+            path,
+            targets: vec![posed(CLONE, clone_pose())],
+            weapons: Vec::new(),
+            hand: None,
+        }
+    }
+
+    /// The player in `body`, holding `weapon` in one hand (through the
+    /// grip line's own path, `rack::grip`, for a great weapon its strength
+    /// unlocks), strikes with `req`: the reply, the clone's voxels before,
+    /// the largest piece cut free and which parts it holds.
+    fn one_handed(body: &str, weapon: &str, req: &dyn Fn(&Db<Arena>) -> Request, roll: i32) -> (Struck, usize, usize, Vec<PartIx>) {
+        let db = arena();
+        holding(&db, weapon);
+        db.write(|tx| crate::build::write(tx, PLAYER, &crate::build::named(body).unwrap())).unwrap();
+        if weapon_row(&db, weapon).hands >= 2 {
+            crate::rack::grip(&db, PLAYER, 1, T0).unwrap_or_else(|e| panic!("{weapon}: {e}"));
+        }
+        let before = voxels_of(&db, CLONE).len();
+        let s = apply(&db, &req(&db), T0 + 10_000, roll).unwrap_or_else(|e| panic!("{weapon}: {e}"));
+        let mut best = (0, Vec::new());
+        for (id, _) in pieces_rows(&db) {
+            let v = voxels_of(&db, id);
+            if v.len() > best.0 {
+                let mut parts: Vec<PartIx> = v.keys().map(|k| k.part).collect();
+                parts.dedup();
+                parts.sort();
+                parts.dedup();
+                best = (v.len(), parts);
+            }
+        }
+        (s, before, best.0, best.1)
+    }
+
+    /// The three lines through the body: across the waist, shoulder to
+    /// the opposite hip, crown to crotch.
+    const LINES: [(&str, [f64; 2], [f64; 2]); 3] = [
+        ("waist", [420.0, 1062.0], [-420.0, 1062.0]),
+        ("diagonal", [360.0, 1560.0], [-300.0, 780.0]),
+        ("vertical", [0.0, 1920.0], [0.0, 860.0]),
+    ];
+
+    /// The owner's demigod (slice 1d): the herculean body, one hand, an
+    /// ordinary uncharged heavy with the Zweihänder or the executioner's
+    /// sword parts a standing default body in two along each line, at
+    /// every roll. (Straight swept paths, as the two-handed measure's.)
+    #[test]
+    fn the_demigod_cleaves_one_handed_uncharged() {
+        for weapon in ["zweihander", "executioners-sword"] {
+            for (line, from, to) in LINES {
+                for roll in [850, 1000, 1150] {
+                    let (s, before, largest, _) =
+                        one_handed("herculean", weapon, &|db| sweep_through(db, weapon, "heavy-1h", from, to), roll);
+                    println!("{weapon} heavy-1h {line} roll {roll}: momentum {} absorbed {} stopped_pm {} removed {} largest piece {largest} of {before}", s.momentum, s.absorbed, s.stopped_pm, s.removed);
+                    assert!(largest * 4 >= before, "{weapon} {line} {roll}: {s:?} largest {largest}");
+                }
+            }
+        }
+    }
+
+    /// The herculean body's one-handed light slash with those blades severs
+    /// an arm and a leg outright (a piece holding the hand or the foot),
+    /// and cuts deep into the torso (printed).
+    #[test]
+    fn the_demigods_light_slash_severs_a_limb() {
+        for weapon in ["zweihander", "executioners-sword"] {
+            for (part, y, beyond) in [(UPPER_LEFT_ARM, upper_arm_mid(), LEFT_HAND), (LEFT_LEG, THIGH_MM, crate::anatomy::LEFT_FOOT)] {
+                let (s, _, largest, parts) = one_handed(
+                    "herculean",
+                    weapon,
+                    &|db| Request { weapon: weapon.into(), attack: "light-1h".into(), ..heavy(row_sweep(db, &clone_pose(), part, y).1) },
+                    1000,
+                );
+                println!("{weapon} light-1h through part {part}: momentum {} removed {} piece {largest} {parts:?}", s.momentum, s.removed);
+                assert!(parts.contains(&beyond), "{weapon} {part}: {s:?} {parts:?}");
+            }
+            let (s, ..) = one_handed("herculean", weapon, &|db| sweep_through(db, weapon, "light-1h", LINES[0].1, LINES[0].2), 1000);
+            println!("{weapon} light-1h across the waist: momentum {} absorbed {} stopped_pm {} removed {}", s.momentum, s.absorbed, s.stopped_pm, s.removed);
+        }
+    }
+
+    /// Reported, not pinned (slice 1d): the herculean body's broadsword and
+    /// katana in one hand, light and heavy, along the three lines; the
+    /// muscled body's broadsword heavy; and the real keyed one-handed heavy
+    /// slash (the recorded `sword-heavy|0` line, its blade lengthened to
+    /// each great weapon) by the herculean body
+    /// (`cargo test -p duel demigod_report -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn the_demigod_report() {
+        for (body, weapon, attack) in [
+            ("herculean", "broadsword", "light"),
+            ("herculean", "broadsword", "heavy"),
+            ("herculean", "katana", "light"),
+            ("herculean", "katana", "heavy"),
+            ("muscled", "broadsword", "heavy"),
+            ("default", "broadsword", "heavy"),
+        ] {
+            for (line, from, to) in LINES {
+                let (s, before, largest, _) = one_handed(body, weapon, &|db| sweep_through(db, weapon, attack, from, to), 1000);
+                println!("| {body} | {weapon} {attack} | {line} | {} | {} | {} | {largest} of {before} |", s.momentum, s.stopped_pm, s.removed);
+            }
+        }
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("client/test/fixtures/player-strike-lines.json"),
+        )
+        .unwrap();
+        let line = text.lines().find(|l| l.contains("\"sword-heavy|0\"")).unwrap().split('"').nth(3).unwrap().to_string();
+        let crate::wire::ClientMsg::Strike(recorded, _) = crate::wire::parse(&line).unwrap() else { panic!() };
+        for weapon in ["broadsword", "zweihander", "executioners-sword"] {
+            let (s, before, largest, parts) = one_handed(
+                "herculean",
+                weapon,
+                &|db| {
+                    let len = f64::from(weapon_row(db, weapon).length_mm) / 900.0;
+                    let mut r = (*recorded).clone();
+                    r.weapon = weapon.into();
+                    r.attack = if weapon == "broadsword" { "heavy".into() } else { "heavy-1h".into() };
+                    for p in &mut r.path {
+                        for k in 0..3 {
+                            p.tip[k] = p.base[k] + ((p.tip[k] - p.base[k]) as f64 * len) as f32;
+                        }
+                    }
+                    r
+                },
+                1000,
+            );
+            let ys: Vec<f32> = recorded.path.iter().map(|p| p.base[1]).collect();
+            println!("keyed heavy slash, {weapon}: momentum {} absorbed {} stopped_pm {} removed {} piece {largest} of {before} {parts:?}; the hand from y {} to {}", s.momentum, s.absorbed, s.stopped_pm, s.removed, ys[0], ys[ys.len() - 1]);
+        }
     }
 }

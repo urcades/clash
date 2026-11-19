@@ -3009,7 +3009,7 @@ fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
     assert_eq!(until_text(&mut a, "life "), "life 0");
     a.send("choose herculean");
     let f = until_text(&mut a, "figures\n");
-    assert!(f.contains("\n1 1200 7200 500 800 950 "), "{f}");
+    assert!(f.contains("\n1 1200 11000 500 800 950 "), "{f}");
     a.send("life");
     assert_eq!(until_text(&mut a, "life "), "life 1");
     // the Zweihänder from the player's rack (item 25, place 23), then one hand
@@ -3022,7 +3022,7 @@ fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
     // a page connecting now gets the usual frames, and then the figures
     let mut b = Client::connect(addr);
     initial(&mut b);
-    assert!(b.text().starts_with("figures\n1 1200 7200"));
+    assert!(b.text().starts_with("figures\n1 1200 11000"));
     b.send("life");
     assert_eq!(until_text(&mut b, "life "), "life 1");
     a.send("reset");

@@ -10,7 +10,7 @@
 //!   voxels;
 //! - **muscle** [`MUSCLE`]: the arm's push ([`Build::push_pm`]; the live
 //!   weapon's `ARM_PUSH_NMM` × muscle ÷ 1000, a clicked swing's force ×
-//!   √ and its timing ÷ √ of that) and the legs' drive
+//!   that (slice 1d; √ before) and its timing ÷ √ of it) and the legs' drive
 //!   ([`Build::drive_pm`]); seen as the muscle layer's thickness, by
 //!   [`MUSCLE_LOOK`] of it;
 //! - **fat** [`FAT`]: softness over the muscle, weight; no strength;
@@ -57,7 +57,7 @@ pub const DEFAULT: Build = Build {
 /// geometric middle of frame, muscle, endurance and speed (each scales
 /// what it drives), and the plain middle of fat (layers laid on).
 pub const FRAME: (i32, i32) = (800, 1250);
-pub const MUSCLE: (i32, i32) = (139, 7200);
+pub const MUSCLE: (i32, i32) = (91, 11000);
 pub const FAT: (i32, i32) = (0, 2000);
 pub const ENDURANCE: (i32, i32) = (500, 2000);
 pub const SPEED: (i32, i32) = (800, 1250);
@@ -67,11 +67,11 @@ pub const SPEED: (i32, i32) = (800, 1250);
 pub const NAMES: [&str; 5] = ["frame", "muscle", "fat", "endurance", "speed"];
 
 /// How much of the muscle figure shows as muscle thickness: the muscle
-/// radii grow as (muscle ÷ 1000)^this (herculean ×1.43, muscled ×1.13,
+/// radii grow as (muscle ÷ 1000)^this (herculean ×1.54, muscled ×1.13,
 /// emaciated ×0.81).
 pub const MUSCLE_LOOK: f64 = 0.18;
 /// How much of the push the legs' drive takes: the feet's pace × (muscle
-/// ÷ 1000)^this (herculean ×1.34, emaciated ×0.83).
+/// ÷ 1000)^this (herculean ×1.43, emaciated ×0.83).
 pub const LEG_DRIVE: f64 = 0.15;
 
 /// The six named bodies (the design's table; endurance and speed the
@@ -116,7 +116,7 @@ pub const NAMED: [(&str, Build); 6] = [
         "herculean",
         Build {
             frame: 1200,
-            muscle: 7200,
+            muscle: 11000,
             fat: 500,
             endurance: 800,
             speed: 950,
@@ -199,6 +199,14 @@ impl Build {
     /// same stroke has `P ∝ √F`, `T ∝ 1/√F`). Exactly 1000 by default.
     pub fn swing_pm(&self) -> i64 {
         ((self.push_pm() * 1000) as u64).isqrt() as i64
+    }
+
+    /// What the arm puts into a clicked blow's force, per mille (slice 1d,
+    /// the owner's demigod): its push itself, the muscle figure, where the
+    /// swing's timing takes √ of it ([`Build::swing_pm`]): a strong arm
+    /// keeps driving the weapon through the cut. Exactly 1000 by default.
+    pub fn drive_blow_pm(&self) -> i64 {
+        self.push_pm()
     }
 
     /// The legs' drive, per mille: (muscle ÷ 1000)^[`LEG_DRIVE`].
@@ -646,7 +654,7 @@ mod tests {
         choose(&db, "herculean").unwrap();
         assert!(db.read(life_in_progress).unwrap());
         assert_eq!(read(&db, player).unwrap(), named("herculean").unwrap());
-        assert_eq!(voxels(player), 15252);
+        assert_eq!(voxels(player), 16900);
         crate::bodies::reset(&db).unwrap();
         assert!(!db.read(life_in_progress).unwrap());
         assert_eq!(read(&db, player).unwrap(), DEFAULT);

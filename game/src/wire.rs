@@ -1290,7 +1290,7 @@ mod tests {
         assert!(l.starts_with("lineup\n0 default 1000 1000 1000 1000 1000 76705\n"), "{l}");
         assert_eq!(l.lines().count(), 7);
         let b = lineup(4, &crate::voxels::fills_for(&crate::build::named("herculean").unwrap()));
-        assert_eq!((b[0], b.len()), (4, 9 + VOXEL_RECORD * 15252));
+        assert_eq!((b[0], b.len()), (4, 9 + VOXEL_RECORD * 16900));
     }
 
     /// Stage 3E: `spawn <x> <z> <yaw>` and the dead clone's pose.

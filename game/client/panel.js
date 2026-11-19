@@ -38,13 +38,13 @@ window.Panel = (() => {
   // button that sends its five. NAMED and RANGES are build.rs's (a Rust
   // test reads them here).
   const FIGURES = ["frame", "muscle", "fat", "endurance", "speed"];
-  const RANGES = { frame: [800, 1250], muscle: [139, 7200], fat: [0, 2000], endurance: [500, 2000], speed: [800, 1250] };
+  const RANGES = { frame: [800, 1250], muscle: [91, 11000], fat: [0, 2000], endurance: [500, 2000], speed: [800, 1250] };
   const NAMED = [
     ["default", [1000, 1000, 1000, 1000, 1000]],
     ["slight", [850, 600, 500, 1300, 1120]],
     ["emaciated", [1000, 300, 50, 700, 1150]],
     ["muscled", [1000, 2000, 500, 1150, 1060]],
-    ["herculean", [1200, 7200, 500, 800, 950]],
+    ["herculean", [1200, 11000, 500, 800, 950]],
     ["pudgy", [1200, 1000, 2000, 750, 880]],
   ];
   const DEFAULT_FIGURES = { frame: 1000, muscle: 1000, fat: 1000, endurance: 1000, speed: 1000 };

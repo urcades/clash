@@ -351,7 +351,7 @@ export const BUILDS = {
   slight: { frame: 850, muscle: 600, fat: 500, endurance: 1300, speed: 1120, weight: 59793 },
   emaciated: { frame: 1000, muscle: 300, fat: 50, endurance: 700, speed: 1150, weight: 63320 },
   muscled: { frame: 1000, muscle: 2000, fat: 500, endurance: 1150, speed: 1060, weight: 79102 },
-  herculean: { frame: 1200, muscle: 7200, fat: 500, endurance: 800, speed: 950, weight: 134764 },
+  herculean: { frame: 1200, muscle: 11000, fat: 500, endurance: 800, speed: 950, weight: 148808 },
   pudgy: { frame: 1200, muscle: 1000, fat: 2000, endurance: 750, speed: 880, weight: 108345 },
 };
 let SIM_MUSCLE = 1000;
