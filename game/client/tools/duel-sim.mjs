@@ -211,6 +211,16 @@ export const LOADOUTS = {
   sledgehammer: [["right", "sledgehammer"], ["left", "sledgehammer"]],
 };
 
+// (stats and builds, 1c) loadouts only a strong body may hold: a great
+// weapon in one hand, alone or with a shield (Weapons.grips unlocks it for
+// the clone's muscle). Not in the default table.
+export const STRONG_LOADOUTS = {
+  "zweihander-1h": [["right", "zweihander"]],
+  "zweihander+round": [["right", "zweihander"], ["left", "round-shield"]],
+  "executioner-1h": [["right", "executioners-sword"]],
+  "executioner+round": [["right", "executioners-sword"], ["left", "round-shield"]],
+};
+
 const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 const yawFacing = (from, to) => Math.atan2(from[0] - to[0], from[2] - to[2]); // (from faces to)
 const lcg = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -346,9 +356,10 @@ let SIM_MUSCLE = 1000;
 export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null } = {}) {
   const K = { ...KNOBS, ...knobs };
   SIM_MUSCLE = build ? build.muscle : 1000;
+  Weapons.setMuscle(CLONE, SIM_MUSCLE);
   Weapons.setSwing(CLONE, build ? Math.floor(Math.sqrt(build.muscle * 1000)) : 1000);
   const rng = lcg(seed * 7919 + 13);
-  const holds = holdsOf(LOADOUTS[loadout]);
+  const holds = holdsOf(LOADOUTS[loadout] || STRONG_LOADOUTS[loadout]);
   // (stage 3E-5: the racks as a fresh arena has them, the player's against
   // the −z wall, the clone's on the +z; the rackside scenarios fight in the
   // arena's own layout, the player at the middle, the clone between them
@@ -443,7 +454,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       rack: rackside ? rackList() : [],
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
-      grips: (w) => Weapons.grips(ARMS, w), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
+      grips: (w) => Weapons.grips(ARMS, w, CLONE), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
     };
     const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);

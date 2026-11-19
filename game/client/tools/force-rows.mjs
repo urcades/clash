@@ -147,12 +147,42 @@ function derivation(arms, weapon, attack) {
   return { fam, w, grip, refStored, rm, refGrip };
 }
 
-// A copy of `arms` with every attack row the server's derived one.
+// A copy of `arms` with every attack row the server's derived one (and,
+// stats and builds 1c, each great weapon's `one_hand`, as the server's
+// arms frame carries it: oneHand).
 export function derivedArms(arms) {
   const attacks = {};
   for (const key of Object.keys(arms.attacks)) {
     const [weapon, attack] = key.split("/");
     attacks[key] = { ...effective(arms, weapon, attack), wind_pm: windPm(arms, weapon, attack) };
   }
-  return { ...arms, attacks };
+  const weapons = { ...arms.weapons };
+  for (const id of Object.keys(weapons)) {
+    const one = oneHand(arms, id);
+    if (one) weapons[id] = { ...weapons[id], one_hand: one };
+  }
+  return { ...arms, weapons, attacks };
+}
+
+// Stats and builds, 1c (force::one_handable, build::one_hand_push_pm and
+// the derived `-1h` rows): a great weapon's one-handed unlock, or null:
+// two-handed by default, swung or hafted, not kept to its rows, with no
+// stored light-1h row; push_pm = ⌈1000 × I ÷ I_broadsword⌉; its light-1h
+// and heavy-1h the one-handed reference's rows scaled by its matter.
+export function oneHand(arms, id) {
+  const row = arms.weapons[id], fam = row && family(row);
+  if (!row || !(row.hands >= 2) || KEEPS_ITS_ROWS.includes(id) || (fam !== "swung" && fam !== "hafted")) return null;
+  if (arms.attacks[`${id}/light-1h`]) return null;
+  const w = matter(row, arms.materials), sword = arms.weapons[SWUNG_REFERENCE], sm = sword && matter(sword, arms.materials);
+  if (!w || !sm) return null;
+  const out = { push_pm: Number((1000n * w.turn + sm.turn - 1n) / sm.turn) };
+  const ref = fam === "hafted" ? HAFTED_REFERENCE : SWUNG_REFERENCE, refRow = arms.weapons[ref];
+  if (!refRow) return out;
+  const refDef = refRow.hands >= 2 ? 2 : 1, rm = matter(arms.weapons[gripAttack(ref, 1, refDef)] || refRow, arms.materials);
+  for (const kind of ["light", "heavy"]) {
+    const refStored = arms.attacks[`${ref}/${gripAttack(kind, 1, refDef)}`];
+    if (!refStored || !rm) continue;
+    out[`${kind}-1h`] = { ...derive(fam, w, 1, refStored, rm, 1), wind_pm: windRatio(fam, w, 1, rm, 1) };
+  }
+  return out;
 }

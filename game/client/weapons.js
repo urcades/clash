@@ -453,12 +453,35 @@ window.Weapons = (() => {
   // the row's own `hands` is its default grip; the other grip exists exactly
   // when its `light-<g>h` attack row does. `[]` for the gloves and the fist
   // (a soft zone: they take no grip) and for a weapon `arms` lacks.
-  function grips(arms, id) {
+  // (stats and builds, 1c) With `body` (optional), a great weapon that
+  // body's push unlocks (its row's `one_hand.push_pm`, the arms frame's;
+  // the body's muscle from setMuscle) has its one-handed grip too. Without
+  // a body, or for a default body, today's grips.
+  function grips(arms, id, body) {
     const row = arms && arms.weapons && arms.weapons[id];
     if (!row || id === BARE || zones(row).some((z) => z.soft)) return [];
     const d = Number(row.hands) >= 2 ? 2 : 1, o = 3 - d;
-    const out = arms.attacks && arms.attacks[`${id}/light-${o}h`] ? [d, o] : [d];
+    const out = (arms.attacks && arms.attacks[`${id}/light-${o}h`]) || (o === 1 && unlocked(row, body)) ? [d, o] : [d];
     return out.sort();
+  }
+  // Each body's arm, per mille of the default's (the figures frame's
+  // muscle; unset: the default body's), and whether it unlocks `row`.
+  const muscleOf = new Map();
+  function setMuscle(body, pm) {
+    if (Number(pm) > 0 && Number(pm) !== 1000) muscleOf.set(body, Number(pm));
+    else muscleOf.delete(body);
+  }
+  function unlocked(row, body) {
+    const one = row && row.one_hand, m = muscleOf.get(body);
+    return !!(one && m && Number(one.push_pm) > 0 && m >= Number(one.push_pm));
+  }
+  // An attack row by its wire name: the arms frame's, else a great
+  // weapon's derived one-handed row (`one_hand`).
+  function attackRow(arms, id, name) {
+    const stored = arms.attacks && arms.attacks[`${id}/${name}`];
+    if (stored) return stored;
+    const row = arms.weapons && arms.weapons[id];
+    return (row && row.one_hand && row.one_hand[name]) || undefined;
   }
 
   // The request line that asks for grip `n` (1 or 2).
@@ -466,8 +489,8 @@ window.Weapons = (() => {
 
   // The grip `Q` asks for: the other of the held weapon's two (`h`: from
   // `held`), or null when it has only one or nothing is held.
-  function nextGrip(arms, h) {
-    if (!h || grips(arms, h.weapon).length < 2) return null;
+  function nextGrip(arms, h, body) {
+    if (!h || grips(arms, h.weapon, body).length < 2) return null;
     return h.hands >= 2 ? 1 : 2;
   }
 
@@ -522,8 +545,8 @@ window.Weapons = (() => {
     const id = h ? h.weapon : BARE;
     let row = arms.weapons && arms.weapons[id], def = arms.attacks && arms.attacks[`${id}/${kind}`], attack = kind;
     if (!row || !def) return null;
-    if (h && grips(arms, id).length > 1 && h.hands !== (Number(row.hands) >= 2 ? 2 : 1)) {
-      const name = `${kind}-${h.hands}h`, other = arms.attacks[`${id}/${name}`];
+    if (h && grips(arms, id, body).length > 1 && h.hands !== (Number(row.hands) >= 2 ? 2 : 1)) {
+      const name = `${kind}-${h.hands}h`, other = attackRow(arms, id, name);
       if (other) {
         def = other;
         attack = name;
@@ -545,8 +568,8 @@ window.Weapons = (() => {
       const other = heldIn(holds, body, hand === "left" ? "right" : "left", arms);
       return { weapon: id, row, def, item: null, hands: 1, hand, bare: true, ...(other ? { oneArm: true } : {}), grip: 1, attack };
     }
-    if (grips(arms, id).length > 1 && e.grip !== (Number(row.hands) >= 2 ? 2 : 1)) {
-      const name = `${kind}-${e.grip}h`, other = arms.attacks[`${id}/${name}`];
+    if (grips(arms, id, body).length > 1 && e.grip !== (Number(row.hands) >= 2 ? 2 : 1)) {
+      const name = `${kind}-${e.grip}h`, other = attackRow(arms, id, name);
       if (other) {
         def = other;
         attack = name;
@@ -610,8 +633,8 @@ window.Weapons = (() => {
     };
     const r = of("right"), l = of("left");
     if (pending) return [r, l].find((x) => x && x.id === pending.item) || held(holds, body);
-    if (r && grips(arms, r.weapon).length > 1) return r;
-    if (l && grips(arms, l.weapon).length > 1) return l;
+    if (r && grips(arms, r.weapon, body).length > 1) return r;
+    if (l && grips(arms, l.weapon, body).length > 1) return l;
     return held(holds, body);
   }
 
@@ -680,5 +703,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { setSwing, quickened, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

@@ -338,11 +338,13 @@ window.Rack = (() => {
   // `attacks` (the `arms` frame's, optional): a weapon with a `light-1h`
   // row has a one-handed grip and is offered to one hand. `materials` (the
   // frame's, optional) lets the hint name the weight (`hint`).
-  function offer(target, weapons, grasp, attacks, materials) {
+  // `oneHand` (optional, 1c): the taker's own grips include one hand
+  // (a great weapon its push unlocks: Weapons.grips with the body).
+  function offer(target, weapons, grasp, attacks, materials, oneHandToo) {
     if (!target || !grasp || !(grasp.left || grasp.right)) return null;
     const row = weapons && weapons[target.weapon];
     if (!row) return null;
-    const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]);
+    const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]) || oneHandToo === true;
     if (Number(row && row.hands) >= 2 && !oneHand && !(grasp.left && grasp.right)) return { text: `the ${name(target.weapon)} needs both hands`, take: false };
     return { text: hint(target, { weapons, materials }), take: true };
   }

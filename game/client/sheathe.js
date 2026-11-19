@@ -63,7 +63,7 @@ window.Sheathe = (() => {
     // one hand, the other's item one that can be stowed, both hands grasp
     if (!Weapons.pair(holds, body) || stowedItem(stowed, body) !== null) return null;
     const w = Weapons.gripTarget(arms, holds, body);
-    if (!w || w.hands !== 1 || !Weapons.grips(arms, w.weapon).includes(2)) return null;
+    if (!w || w.hands !== 1 || !Weapons.grips(arms, w.weapon, body).includes(2)) return null;
     if (!(o.grasp && o.grasp.left && o.grasp.right)) return null;
     const hand = otherHand(w.hand), it = at(holds, body, hand);
     const row = it && arms && arms.weapons && arms.weapons[it.weapon];

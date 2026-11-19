@@ -1913,6 +1913,29 @@ mod tests {
         });
     }
 
+    /// Stats and builds, 1c: the arms frame tells the browser which great
+    /// weapons a strong arm may hold in one hand, the push it takes and
+    /// the derived one-handed rows (the tools' copy, force-rows.mjs
+    /// `oneHand`, gives the same: client/test/figures.test.mjs); no other
+    /// weapon carries it, and the attack rows are as before.
+    #[test]
+    fn the_arms_frame_carries_the_one_hand_unlock() {
+        let db = memory();
+        seed(&db).unwrap();
+        let json = db.read(arms_json).unwrap();
+        let weapons = member(&json, "weapons");
+        let zw = member(member(weapons, "zweihander"), "one_hand");
+        assert_eq!(member(zw, "push_pm"), &Json::Int(5780));
+        assert_eq!(member(member(zw, "heavy-1h"), "windup_ms"), &Json::Int(1010));
+        assert_eq!(member(member(member(weapons, "executioners-sword"), "one_hand"), "push_pm"), &Json::Int(2291));
+        let Json::Obj(all) = weapons else { panic!() };
+        for (id, w) in all {
+            let Json::Obj(fields) = w else { panic!() };
+            let has = fields.iter().any(|(k, _)| k == "one_hand");
+            assert_eq!(has, ["zweihander", "executioners-sword", "sledgehammer"].contains(&id.as_str()), "{id}");
+        }
+    }
+
     #[test]
     fn arms_json_lists_the_other_grip() {
         let db = memory();

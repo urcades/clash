@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["net.js", "movement.js", "wind.js", "weapons.js", "live.js"]);
+load(["net.js", "movement.js", "wind.js", "attack.js", "weapons.js", "live.js"]);
 const { Net, Move, Wind, Weapons, Live } = window;
 
 const HERCULEAN = { frame: 1200, muscle: 7200, fat: 500, endurance: 800, speed: 950, weight: 134764 };
@@ -65,4 +65,38 @@ test("muscle_is_the_arms_push_and_the_swings_timing", () => {
   assert.equal(Weapons.quickened(7, def), q, "the same row each time");
   Weapons.setSwing(7, 1000);
   assert.equal(Weapons.quickened(7, def), def);
+});
+
+// Stats and builds, 1c: a great weapon in one hand, by strength.
+test("a_strong_enough_body_unlocks_a_great_weapons_one_hand", async () => {
+  const { oneHand } = await import("../tools/force-rows.mjs");
+  const { ALL_ARMS } = await import("../tools/swing-physics.mjs");
+  const { ARMS } = await import("../tools/record-clash-lines.mjs");
+  const every = { ...ARMS, weapons: { ...ALL_ARMS.weapons, ...ARMS.weapons }, attacks: { ...ALL_ARMS.attacks, ...ARMS.attacks } };
+  // the tools' copy agrees with the server's (build.rs, arms.rs tests)
+  const zw = oneHand(every, "zweihander");
+  assert.equal(zw.push_pm, 5780);
+  assert.equal(zw["heavy-1h"].windup_ms, 1010);
+  assert.equal(oneHand(every, "executioners-sword").push_pm, 2291);
+  assert.equal(oneHand(every, "broadsword"), null);
+  assert.equal(oneHand(every, "spear"), null);
+  const arms = { weapons: { ...every.weapons, zweihander: { ...every.weapons.zweihander, one_hand: zw } }, attacks: every.attacks };
+  // the default body: today's grips; a body without figures likewise
+  Weapons.setMuscle(31, 1000);
+  assert.deepEqual(Weapons.grips(arms, "zweihander", 31), [2]);
+  assert.deepEqual(Weapons.grips(arms, "zweihander"), [2]);
+  // a muscled body (2000) does not reach it; the herculean (7200) does
+  Weapons.setMuscle(31, 2000);
+  assert.deepEqual(Weapons.grips(arms, "zweihander", 31), [2]);
+  Weapons.setMuscle(31, 7200);
+  assert.deepEqual(Weapons.grips(arms, "zweihander", 31), [1, 2]);
+  assert.equal(Weapons.attackRow(arms, "zweihander", "heavy-1h"), zw["heavy-1h"]);
+  // held in one hand, its swing is the one-handed sword family's, with the derived row
+  const holds = new Map([["31:1", { item: 5, weapon: "zweihander" }]]);
+  const h = Weapons.swingFor(arms, holds, 31, "heavy");
+  assert.equal(h.attack, "heavy-1h");
+  assert.equal(h.def.windup_ms, zw["heavy-1h"].windup_ms);
+  assert.equal(h.hands, 1);
+  assert.equal(window.Attack.style(h.row, 1), "blade");
+  Weapons.setMuscle(31, 1000);
 });

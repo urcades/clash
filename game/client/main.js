@@ -1091,6 +1091,7 @@
         const f = bodyFigures.get(id), muscle = f ? f.muscle : 1000;
         Wind.setEndurance(windOf(id), f ? f.endurance : 1000);
         Weapons.setSwing(id, Math.floor(Math.sqrt(muscle * 1000)));
+        Weapons.setMuscle(id, muscle); // (1c: a great weapon its push unlocks, in one hand)
       }
     },
     wounds(msg) {
@@ -2619,7 +2620,7 @@
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
       blade: (w, h, g) => { const row = rowOf(w); return row && rig ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = rowOf(w); return row && rig ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
-      grips: (w) => (arms ? Weapons.grips(arms, w) : [1]),
+      grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
       speed: burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now))),
       youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, seenSpeed), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
@@ -3099,7 +3100,7 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
-    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
+    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
     // (a put-down has no target: nothing in reach, a hand holding something,
@@ -3891,7 +3892,7 @@
       if (next) qSent(next);
     }
     if (gripAsked && !qTwo) {
-      const q = Hands.gripPress(Weapons.nextGrip(arms, gripHeld()), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
+      const q = Hands.gripPress(Weapons.nextGrip(arms, gripHeld(), PLAYER), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
       if (q && q.notice) gripNote = { text: q.notice, since: now };
       else if (q && q.send) {
         if (net && net.send(Weapons.gripLine(q.send))) gripPending = { grip: q.send, item: gripHeld().id, since: now };
