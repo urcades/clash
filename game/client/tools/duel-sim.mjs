@@ -91,7 +91,8 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
     const vel = L.prevTip && dt > 0 ? [0, 1, 2].map((k) => (blade.tip[k] - L.prevTip[k]) / dt) : [0, 0, 0], before = L.vel || vel;
     const was = L.wall;
     L.wall = Live.wallOf(L.s, blade, sh, yaw, pos);
-    if (L.wall && ((hit && hit.speed > 0) || (L.wall.depth > 0 && !(was && was.depth > 0)))) {
+    const inSpeed = L.wall ? Math.max(hit ? hit.speed : 0, before[0] * L.wall.normal[0] + before[1] * L.wall.normal[1] + before[2] * L.wall.normal[2]) : 0;
+    if (L.wall && ((hit && hit.speed > 0) || (L.wall.depth > 0 && !(was && was.depth > 0))) && inSpeed >= Live.MIN_SPEED) {
       if (out) out.wallMet++;
       const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
       if (Live.sticks(held.row, L.wall.end, before, axis, L.wall.normal)) {

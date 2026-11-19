@@ -2011,7 +2011,10 @@
     if (!L.wall) return;
     const o = L.wall, met = (L.hit && L.hit.speed > 0) || (o.depth > 0 && !(was && was.depth > 0));
     if (!met) return;
+    // (an arm leaning it on the wall, or a slow touch, is no meeting: under
+    // Live.MIN_SPEED, a brush)
     const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
+    if (!(speed >= Live.MIN_SPEED)) return;
     wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
     if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
