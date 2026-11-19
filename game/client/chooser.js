@@ -99,7 +99,7 @@ window.Chooser = (() => {
     hint.style.cssText = "opacity:0.7;margin-bottom:16px;";
     hint.textContent = "← → or A D to look along the row · 1–6 or Enter to choose · or click a body";
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:10px;align-items:flex-end;justify-content:center;max-width:100vw;";
+    row.style.cssText = "display:flex;gap:0;align-items:flex-end;justify-content:center;width:100vw;box-sizing:border-box;padding:0 6px;";
     root.append(title, hint, row);
     document.body.appendChild(root);
     s.dom = { root, row, cols: [], hint };
@@ -116,6 +116,8 @@ window.Chooser = (() => {
     };
     window.addEventListener("keydown", keys, true);
     window.addEventListener("keyup", keys, true);
+    // a resized window draws the row anew at its new scale
+    window.addEventListener("resize", () => { s.drawn = false; draw(s); });
   }
 
   function columns(s) {
@@ -123,10 +125,10 @@ window.Chooser = (() => {
     d.row.textContent = "";
     d.cols = s.bodies.map((b, i) => {
       const col = document.createElement("div");
-      col.style.cssText = "display:flex;flex-direction:column;align-items:center;cursor:pointer;padding:8px;border-radius:6px;border:2px solid transparent;";
+      col.style.cssText = "display:flex;flex-direction:column;align-items:center;cursor:pointer;padding:8px 2px;border-radius:6px;border:2px solid transparent;flex:1 1 0;min-width:0;box-sizing:border-box;overflow:hidden;";
       const canvas = document.createElement("canvas");
       const label = document.createElement("div");
-      label.style.cssText = "text-align:center;white-space:pre;font-variant-numeric:tabular-nums;margin-top:6px;";
+      label.style.cssText = "text-align:center;white-space:pre-wrap;font-size:12px;font-variant-numeric:tabular-nums;margin-top:6px;max-width:100%;";
       col.append(canvas, label);
       col.addEventListener("mouseenter", () => { s.sel = i; draw(s); });
       col.addEventListener("click", (e) => { e.stopPropagation(); s.sel = i; draw(s); if (s.onPick) s.onPick(i); });
@@ -145,11 +147,14 @@ window.Chooser = (() => {
       const views = s.bodies.map((b) => project(b.voxels, s.origins, window.Voxels.look(b.figures)));
       const tall = Math.max(...views.map((v) => v.hi[1] - v.lo[1] + 1));
       const wide = Math.max(...views.map((v) => v.hi[0] - v.lo[0] + 1));
-      const px = Math.max(1, Math.floor(Math.min((window.innerHeight * 0.6) / tall, (window.innerWidth / s.bodies.length - 30) / wide)));
+      // (the title and the labels keep about 250 px of the height)
+      const px = Math.max(1, Math.floor(Math.min(Math.max(window.innerHeight * 0.35, window.innerHeight - 250) / (tall + 1), (window.innerWidth / s.bodies.length - 24) / wide)));
       const floor = Math.min(...views.map((v) => v.lo[1]));
       views.forEach((v, i) => {
         const c = d.cols[i].canvas;
         c.width = wide * px; c.height = (tall + 1) * px;
+        // (the page styles every canvas to fill the window: this one keeps its own size)
+        c.style.cssText = `width:${c.width}px;height:${c.height}px;flex:none;display:block;image-rendering:pixelated;`;
         const g = c.getContext("2d");
         const cx = c.width / 2 - ((v.lo[0] + v.hi[0]) / 2) * px;
         for (const q of v.cells) {
