@@ -123,10 +123,23 @@ window.Wind = (() => {
   // sag, each following the wind smoothly, the gasp's ease 0..1 and which
   // of a gasp's noises have been heard)
   const create = () => ({ wind: WHOLE, capacity: WHOLE, restUntil: 0, gaspUntil: 0, gaspDue: false, breath: { phase: 0, effort: 0, sag: 0, gaspU: 0, heard: 0 } });
+  // (a body's endurance, setEndurance, outlasts a reset: it is the body's)
   function reset(w) {
+    const e = w.endurance;
     Object.assign(w, create());
+    if (e !== undefined) w.endurance = e;
     return w;
   }
+  // Stats and builds, slice 1: body `w`'s endurance (its figures frame's,
+  // per mille): every cost and trickle ÷ it, its recovery × it, so its
+  // wind is that much bigger and returns that much sooner. 1000 or none:
+  // exactly as before.
+  function setEndurance(w, pm) {
+    if (Number(pm) > 0 && Number(pm) !== 1000) w.endurance = Number(pm) / 1000;
+    else delete w.endurance;
+    return w;
+  }
+  const endOf = (w) => (Number(w.endurance) > 0 ? Number(w.endurance) : 1);
 
   const num = (v, or = 0) => (Number.isFinite(Number(v)) ? Number(v) : or);
   const clamp01 = (v) => Math.min(1, Math.max(0, num(v)));
@@ -156,7 +169,7 @@ window.Wind = (() => {
   // A cost is the same fresh or tired; what is left pays what it can, and
   // the action still happens (at the strength the wind left gave it).
   function spend(w, c, now, knobs, { defer } = {}) {
-    const amount = num(c);
+    const amount = w.endurance === undefined ? num(c) : num(c) / endOf(w);
     if (!(amount > 0)) return w;
     const before = w.wind;
     w.wind = Math.max(0, before - Math.min(amount, before));
@@ -187,7 +200,8 @@ window.Wind = (() => {
     const dt = Math.min(MAX_FRAME_MS, Math.max(0, num(frameMs))) / 1000;
     if (!(dt > 0)) return w;
     const d = doing || {};
-    const trickle = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)) * dt;
+    const trickle0 = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)) * dt;
+    const trickle = w.endurance === undefined ? trickle0 : trickle0 / endOf(w);
     if (trickle > 0) {
       w.wind = Math.max(0, w.wind - trickle);
       rest(w, now, knobs);
@@ -195,7 +209,8 @@ window.Wind = (() => {
       return w;
     }
     if (num(now) < w.restUntil || d.running || d.air || d.dashing || d.holding || d.swinging) return w;
-    const rate = k(knobs, "regen_per_s") * w.capacity / WHOLE * (d.guarding ? k(knobs, "guard_regen") : 1);
+    const rate0 = k(knobs, "regen_per_s") * w.capacity / WHOLE * (d.guarding ? k(knobs, "guard_regen") : 1);
+    const rate = w.endurance === undefined ? rate0 : rate0 * endOf(w);
     w.wind = Math.min(w.capacity, w.wind + rate * dt);
     return w;
   }
@@ -346,5 +361,5 @@ window.Wind = (() => {
   const blocked = (w, taken, now, knobs) => spend(w, cost("block", { taken }, knobs), now, knobs);
   const refill = (w, lungPm, knobs) => setLungs(reset(w), lungPm, knobs);
 
-  return { THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
+  return { setEndurance, THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
 })();

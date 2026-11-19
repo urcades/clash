@@ -231,6 +231,17 @@ window.Net = (() => {
       }
       return { type: "death", deaths };
     }
+    if (kind === "figures") {
+      // stats and builds: one `<body> <frame> <muscle> <fat> <endurance>
+      // <speed> <weight_g>` line per standing body (figures per mille)
+      const figures = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (!n || n.length !== 7) continue;
+        figures.set(n[0], { frame: n[1], muscle: n[2], fat: n[3], endurance: n[4], speed: n[5], weight: n[6] });
+      }
+      return { type: "figures", figures };
+    }
     if (kind === "eyes") {
       const eyes = new Map();
       for (const line of rest.split("\n")) {

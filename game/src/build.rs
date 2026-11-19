@@ -397,6 +397,15 @@ pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, Build, i64)>>
     Ok(out)
 }
 
+/// Whether a `figures` frame names only default bodies (or none).
+pub fn frame_rows_all_default(frame: &str) -> bool {
+    let w0 = default_weight_g();
+    frame.lines().skip(1).all(|line| {
+        let n: Vec<i64> = line.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        n.len() == 7 && n[1..6].iter().all(|&v| v == 1000) && n[6] == w0
+    })
+}
+
 /// What of a body of `weight_g` stands behind a weapon driven along its
 /// length, from the default body's `share_g`: × weight ÷ the default
 /// body's whole weight. Exactly `share_g` at the default weight.
@@ -424,6 +433,15 @@ mod tests {
         assert_eq!(DEFAULT.push_pm(), 1000);
         assert_eq!(DEFAULT.shape(), crate::sculpt::Shape::DEFAULT);
         assert_eq!(share_g(2000, default_weight_g()), 2000);
+    }
+
+    /// The browser holds the default body's weight (movement.js
+    /// `DEFAULT_BODY_G`) and the legs' drive as here.
+    #[test]
+    fn the_browser_holds_the_default_weight() {
+        let js = include_str!("../client/movement.js");
+        let want = format!("const DEFAULT_BODY_G = {}, BODY_BURDEN = 0.05, LEG_DRIVE = {LEG_DRIVE};", default_weight_g());
+        assert!(js.contains(&want), "{want}");
     }
 
     #[test]

@@ -487,6 +487,14 @@
   const lungsOf = new Map([[PLAYER, 1000], [CLONE, 1000]]);
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
+  // (stats and builds, slice 1) each standing body's figures and weight as
+  // the server's figures frame last said ({ frame, muscle, fat, endurance,
+  // speed, weight }); none known: the default body's. Its muscle is its
+  // arm's push (Live.push), its endurance its wind (Wind.setEndurance),
+  // its weight, speed and muscle its feet (Move.burden), and its swings'
+  // timing follows its push (Weapons.setSwing, the server's swing_pm).
+  let bodyFigures = new Map();
+  const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -525,7 +533,7 @@
   const guardGrams = (id) => Guard.grams(arms, holds, id);
   // (the force model, slice 4) The burden on body `id`'s feet: what both its
   // hands carry against the broadsword alone (Move.burden).
-  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null);
+  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
   // Whether body `id`'s swing (or press) of `hand` lowers its guard
   // (Guard.swingLowers: the server lowers it only for a guarding item's).
   const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
@@ -1074,6 +1082,14 @@
         } else applyChanges(id, r.changes);
       }
       sweepSets(now);
+    },
+    figures(msg) {
+      bodyFigures = msg.figures;
+      for (const id of [PLAYER, CLONE]) {
+        const f = bodyFigures.get(id), muscle = f ? f.muscle : 1000;
+        Wind.setEndurance(windOf(id), f ? f.endurance : 1000);
+        Weapons.setSwing(id, Math.floor(Math.sqrt(muscle * 1000)));
+      }
     },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
@@ -1944,7 +1960,7 @@
       L.s.ty = Live.wrap(yaw); L.s.tp = Live.aim(pitch);
       return Live.offset(L.s);
     }
-    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
+    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now), muscleOf(id)), dt, L.elev);
     // (slice 5: near a wall or the floor, its arm stops it there: it does
     // not go in, its turning into it is lost and a little comes back)
     L.hit = L.wall ? Live.against(L.s, L.wall, bodyAt(id)) : null;
@@ -2019,7 +2035,7 @@
     if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
-    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now))), swing: null, hand: L.hand });
+    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now), muscleOf(f.id))), swing: null, hand: L.hand });
     L.s.wy = L.s.wp = 0;
     if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
   }
@@ -2109,7 +2125,7 @@
     if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
       const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
       const sh = f.bones ? shoulderAt(f.bones, swing.hand === "left" ? "left" : "right") : null;
-      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now))), swing, hand: swing.hand === "left" ? "left" : "right" });
+      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now), muscleOf(f.id))), swing, hand: swing.hand === "left" ? "left" : "right" });
       swing.pause = { from: swing.pause ? swing.pause.from : now, until: Infinity };
       if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
     }

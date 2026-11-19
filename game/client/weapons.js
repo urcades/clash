@@ -486,7 +486,36 @@ window.Weapons = (() => {
   // (null when not told what is held). Null too when `able` ({ left,
   // right }: the hand is on the body and can grasp; all able when not
   // given) says that hand cannot. Without `hand`, the answer above.
+  // Stats and builds, slice 1: how quick body `id`'s clicked swings are,
+  // per mille of the default body's (the server's Build::swing_pm, √ of
+  // its push: its figures frame's muscle); a swing's windup, active and
+  // recover are ÷ it, as the server times its cadence. Unset or 1000: the
+  // row itself (the same object, so a swing compared by its row is not
+  // made anew).
+  const swingPmOf = new Map();
+  const quickRows = new Map();
+  function setSwing(body, pm) {
+    if (Number(pm) > 0 && Number(pm) !== 1000) swingPmOf.set(body, Number(pm));
+    else swingPmOf.delete(body);
+  }
+  function quickened(body, def) {
+    const pm = swingPmOf.get(body);
+    if (!def || !pm) return def;
+    let rows = quickRows.get(pm);
+    if (!rows) quickRows.set(pm, (rows = new WeakMap()));
+    let q = rows.get(def);
+    if (!q) {
+      const t = (ms) => Math.round((Number(ms) * 1000) / pm);
+      q = { ...def, windup_ms: t(def.windup_ms), active_ms: t(def.active_ms), recover_ms: t(def.recover_ms) };
+      rows.set(def, q);
+    }
+    return q;
+  }
   function swingFor(arms, holds, body, kind, hand, able) {
+    const out = swingForAny(arms, holds, body, kind, hand, able);
+    return out && swingPmOf.has(body) ? { ...out, def: quickened(body, out.def) } : out;
+  }
+  function swingForAny(arms, holds, body, kind, hand, able) {
     if (!arms) return null;
     if (hand === "left" || hand === "right") return swingIn(arms, holds, body, kind, hand, able);
     const h = held(holds, body);
@@ -651,5 +680,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { setSwing, quickened, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

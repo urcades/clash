@@ -67,7 +67,7 @@ const liveRec = () => ({ s: null, tr: Live.tracker(), row: null, fig: null });
 // Live.against / Live.wallOf; a point driven in fast enough sticks,
 // Live.sticks, held there until `L.stuck.until`: the clone pulls at once,
 // Live.pullMs. `now` (ms) for the stuck weapon's time; `out` counts)
-function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, out = null) {
+function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, out = null, pushPm = 1000) {
   const fig = idle && held && held.row ? Live.inertia(held.row, ARMS.materials) : null;
   if (!fig) { L.s = null; L.row = null; L.wall = null; L.stuck = null; L.prevTip = null; return null; }
   if (!L.s || L.row !== held.row) { L.s = Live.create(yaw, 0); L.row = held.row; L.wall = null; L.stuck = null; L.prevTip = null; }
@@ -76,7 +76,7 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
   let hit = null;
   if (L.stuck) { L.s.wy = L.s.wp = 0; L.s.ty = yaw; L.s.tp = Live.aim(pitch); }
   else {
-    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength), dt, 0.4 + L.s.pitch);
+    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength, pushPm), dt, 0.4 + L.s.pitch);
     if (!SIM_NO_WALLS && L.wall) hit = Live.against(L.s, L.wall, pos);
   }
   const hand = held.grip >= 2 ? "right" : held.hand;
@@ -97,7 +97,7 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
       const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
       if (Live.sticks(held.row, L.wall.end, before, axis, L.wall.normal)) {
         const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
-        L.stuck = { until: now + Live.pullMs(along, Live.push(held.grip, strength)) };
+        L.stuck = { until: now + Live.pullMs(along, Live.push(held.grip, strength, pushPm)) };
         if (out) out.stuck++;
       }
     }
@@ -326,8 +326,25 @@ export function bladeToBody(p0, p1, at, R) {
   return best;
 }
 
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length] } = {}) {
+// (stats and builds, slice 1) `build`: the clone's figures ({ frame,
+// muscle, fat, endurance, speed, weight }, the server's figures frame;
+// none: the default body), as main.js has them: its arm's push (Live.push),
+// its swings' timing (Weapons.setSwing), its wind (Wind.setEndurance) and
+// its feet (Move.burden). BUILDS: the six named bodies (build.rs NAMED,
+// weights from build::build_weight_g).
+export const BUILDS = {
+  default: null,
+  slight: { frame: 850, muscle: 600, fat: 500, endurance: 1300, speed: 1120, weight: 59793 },
+  emaciated: { frame: 1000, muscle: 300, fat: 50, endurance: 700, speed: 1150, weight: 63320 },
+  muscled: { frame: 1000, muscle: 2000, fat: 500, endurance: 1150, speed: 1060, weight: 79102 },
+  herculean: { frame: 1200, muscle: 7200, fat: 500, endurance: 800, speed: 950, weight: 134764 },
+  pudgy: { frame: 1200, muscle: 1000, fat: 2000, endurance: 750, speed: 880, weight: 108345 },
+};
+let SIM_MUSCLE = 1000;
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null } = {}) {
   const K = { ...KNOBS, ...knobs };
+  SIM_MUSCLE = build ? build.muscle : 1000;
+  Weapons.setSwing(CLONE, build ? Math.floor(Math.sqrt(build.muscle * 1000)) : 1000);
   const rng = lcg(seed * 7919 + 13);
   const holds = holdsOf(LOADOUTS[loadout]);
   // (stage 3E-5: the racks as a fresh arena has them, the player's against
@@ -354,7 +371,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   }
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
-  const wind = Wind.create();
+  const wind = Wind.setEndurance(Wind.create(), build ? build.endurance : 1000);
   let mind = Mind.rested(0, K, rng);
   const feet = Feet.create(), senses = Senses.create(), ward = Ward.create(), pace = Pace.create();
   const guard = { up: false, upAt: -Infinity, downAt: -Infinity, risen: 0 };
@@ -411,7 +428,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const mv = a.move || { fwd: 0, side: 0 }, style = Attack.style(h.row, h.grip);
       return { style, variant: Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: false }, style, a.kind), windPm: h.def && h.def.wind_pm };
     };
-    const burdenNow = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"));
+    const burdenNow = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build);
     const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: Wind.DEFAULTS, gasping: Wind.gasping(wind, now), ready: now >= mind.nextAt, crouchDrop: CROUCH.drop, crouchMs: CROUCH.ms, chargeMs: K.chargeMs, swing: planSwing, burden: burdenNow }, K, now, rng);
     // (stage 3E-5: its gear, over Pace; the lines it sends modelled below)
     const hd = (n) => { const e = holds.get(`${CLONE}:${n}`); return e ? { ...e, row: ARMS.weapons[e.weapon] || null } : null; };
@@ -422,7 +439,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       rack: rackside ? rackList() : [],
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
-      grips: (w) => Weapons.grips(ARMS, w), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword")).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
+      grips: (w) => Weapons.grips(ARMS, w), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
     };
     const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);
@@ -529,7 +546,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
             const ax = [0, 1, 2].map((k) => wb.tip[k] - wb.base[k]), al = Math.hypot(...ax), axis = ax.map((x) => x / al);
             const v = [0, 1, 2].map((k) => (wb[o.end][k] - s.prevWB[o.end][k]) / dt);
             if (Live.sticks(s.blade.row, o.end, v, axis, o.normal)) {
-              const pull = Live.pullMs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], Live.push(s.blade.grip, strength));
+              const pull = Live.pullMs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], Live.push(s.blade.grip, strength, SIM_MUSCLE));
               s.recover += pull; walls.swingStuck++; walls.stuckMs += pull;
             }
           }
@@ -566,7 +583,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (wary) live.waryS += dt;
     // (slice 4: what it carries burdens its feet, as main.js: Move.burden;
     // DUEL_SIM_UNBURDENED=1 leaves it out, for a before/after)
-    const bd = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"));
+    const bd = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build);
     const walkK = K.walk * bd.step, runK = RUN * bd.step;
     const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0 && !(wary && d.dashIn);
     if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", { scale: bd.dashCost }, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
@@ -600,7 +617,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       // (its weapon follows its look's pitch, main.js's lookAt from its head
       // to the player's: both heads 1.65 m up here, the scripted player
       // neither crouching nor leaping, so level)
-      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0, now, walls);
+      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0, now, walls, SIM_MUSCLE);
       if (cheld) cLive.grip = cheld.grip;
       // (slice 3: the two live weapons meeting, before either's body contact)
       if (!SIM_NO_MEETINGS) liveMeeting(pLive, pBlade, pPrev, cLive, cBlade, cPrev, now, dt, meetTr, live.met);
@@ -633,10 +650,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   };
 }
 
-export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}) {
+export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}, build = null) {
   const rows = [];
   for (const sc of scenarios) for (const lo of loadouts) {
-    const rs = seeds.map((seed) => simulate({ loadout: lo, scenario: sc, seed, seconds, knobs }));
+    const rs = seeds.map((seed) => simulate({ loadout: lo, scenario: sc, seed, seconds, knobs, build }));
     const avg = (f) => rs.reduce((x, r) => x + (f(r) ?? NaN), 0) / rs.length;
     const firsts = rs.map((r) => r.firstLandS).filter((x) => x !== null);
     rows.push({
@@ -669,5 +686,7 @@ export function print(rows, detail = false) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const only = process.argv[4] ? process.argv[4].split(",") : undefined;
-  console.log(print(table(seconds, seeds, only), true));
+  // (a fifth word: the clone's named body, BUILDS; a sixth: loadouts)
+  const build = process.argv[5] ? BUILDS[process.argv[5]] : null, loadouts = process.argv[6] ? process.argv[6].split(",") : undefined;
+  console.log(print(table(seconds, seeds, only, loadouts, {}, build), true));
 }

@@ -395,9 +395,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&eyes_now);
     // the blow that killed each dead body; sent again whenever it changes
     out.text(&death_now);
-    // each standing body's figures and weight (stats and builds); sent
-    // again whenever they change (a respawn)
-    out.text(&figures_now);
+    // each standing body's figures and weight (stats and builds), only
+    // when one is not the default body (the browser takes no frame for
+    // all default); sent again whenever they change (a respawn, `R`)
+    if !crate::build::frame_rows_all_default(&figures_now) {
+        out.text(&figures_now);
+    }
 
     // Each forwarder polls with a timeout and stops when `closed` is set
     // (the reading loop below ended), when its outbox is gone, or when the
