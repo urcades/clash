@@ -339,3 +339,78 @@ test("a dash running when the body goes down ends at once, at the cap", () => {
   assert.equal(s.boost, null);
   assert.ok(speed(s) <= 0.45 + 1e-9, `speed ${speed(s)}`);
 });
+
+// ---- the force model, slice 4: the burden on the feet ----
+{
+  const { load: _l } = await import("./load.mjs");
+  _l(["weapons.js"]);
+}
+const SWORD_G = 1169;
+const nearB = (a, b, what, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${what}: ${a} vs ${b}`);
+
+test("the_broadsword_alone_moves_as_before", () => {
+  const b = Move.burden(SWORD_G, SWORD_G);
+  assert.deepEqual([b.step, b.dash, b.dashCost], [1, 1, 1]);
+  // unknown weights: unburdened
+  for (const g of [null, undefined, NaN, "1169"]) assert.deepEqual(Move.burden(g, SWORD_G), { step: 1, dash: 1, dashCost: 1 }, String(g));
+  assert.deepEqual(Move.burden(500, null), { step: 1, dash: 1, dashCost: 1 });
+  // and the input under it is the input itself
+  const input = { yaw: 0, fwd: 1, side: 0, jump: false, walk: false, boost: null };
+  assert.equal(Move.burdened(input, Move.burden(SWORD_G, SWORD_G)), input);
+});
+
+test("lighter_is_quicker_heavier_slower_by_the_rule_and_bounded", () => {
+  const rule = (g, p, lo, hi) => (g <= 0 ? hi : Math.min(hi, Math.max(lo, Math.pow(SWORD_G / g, p))));
+  // machete 547, katana 908, spear 1528, zweihander 2864, sledgehammer 3573, sword + round shield 4060
+  for (const g of [0, 272, 547, 908, 1169, 1528, 2864, 3573, 4060, 6762, 50000]) {
+    const b = Move.burden(g, SWORD_G);
+    nearB(b.step, rule(g, 0.3, 0.65, 1.25), `step ${g}`);
+    nearB(b.dash, rule(g, 0.6, 0.55, 1.5), `dash ${g}`);
+    nearB(b.dashCost, 1 / b.step, `dash cost ${g}`);
+    assert.ok(b.step >= 0.65 && b.step <= 1.25 && b.dash >= 0.55 && b.dash <= 1.5, `${g} bounded`);
+  }
+  const k = Move.burden(908, SWORD_G), m = Move.burden(547, SWORD_G), z = Move.burden(2864, SWORD_G), h = Move.burden(3573, SWORD_G);
+  assert.ok(m.step > k.step && k.step > 1.07 && k.dash > 1.15, "the katana and machete fleet");
+  assert.ok(h.step < z.step && z.step < 0.8 && h.dash < 0.6, "the zweihander and sledgehammer heavy-footed");
+  assert.ok(h.dashCost > 1.3 && m.dashCost <= 0.8, "the dash's cost follows");
+  // carrying nothing: the quickest
+  assert.deepEqual([Move.burden(0, SWORD_G).step, Move.burden(0, SWORD_G).dash], [1.25, 1.5]);
+});
+
+test("the_burden_moves_the_body", () => {
+  const runFor = (b, input, ms) => {
+    const s = fresh();
+    for (let t = 0; t < ms; t += 15) Move.step(s, Move.burdened(input, b), floor);
+    return Math.hypot(s.v[0], s.v[2]);
+  };
+  const run = { yaw: 0, fwd: 1, side: 0, jump: false, walk: false, boost: null };
+  const walk = { ...run, walk: true };
+  const ref = Move.burden(SWORD_G, SWORD_G), light = Move.burden(547, SWORD_G), heavy = Move.burden(3573, SWORD_G);
+  nearB(runFor(ref, run, 3000), Move.C.sv_maxspeed, "run as before", 1e-6);
+  nearB(runFor(light, run, 3000), Move.C.sv_maxspeed * light.step, "machete run", 1e-6);
+  nearB(runFor(heavy, walk, 3000), Move.C.sv_maxspeed * Move.C.WALK * heavy.step, "hammer walk", 1e-6);
+  // the dash: its speed × the burden's dash, on a tired scale
+  const dashed = Move.burdened({ ...run, boostScale: 0.8 }, light);
+  nearB(Move.dashSpeed(dashed.boostScale), Move.C.BOOST_SPEED * 0.8 * light.dash, "tired machete dash");
+});
+
+test("carried_sums_both_hands_and_a_shield_bare_hands_and_gloves_nothing", () => {
+  const W = window.Weapons;
+  const part = (to, w, t) => ({ name: "p", from_mm: 0, to_mm: to, width_mm: w, thickness_mm: t, material: "steel" });
+  const arms = {
+    materials: { steel: { density: 8000 } },
+    weapons: {
+      sword: { hands: 1, zones: [{ contact: "edged" }], parts: [part(1000, 30, 5)] }, // 1200 g
+      shield: { hands: 1, zones: [{ contact: "blunt" }], plate: {}, parts: [part(500, 500, 1)] }, // 2000 g
+      pole: { hands: 2, zones: [{ contact: "piercing", pointed: true }], parts: [part(2000, 25, 5)] }, // 2000 g
+      gloves: { hands: 2, zones: [{ contact: "blunt", soft: true }], parts: [part(100, 100, 3)] },
+    },
+  };
+  const holds = (...hs) => new Map(hs.map(([n, item, weapon]) => [`7:${n}`, { item, weapon }]));
+  assert.equal(W.carried(arms, holds(), 7), 0);
+  assert.equal(W.carried(arms, holds([1, 1, "sword"]), 7), 1200);
+  assert.equal(W.carried(arms, holds([1, 1, "sword"], [0, 2, "shield"]), 7), 3200);
+  assert.equal(W.carried(arms, holds([1, 3, "pole"], [0, 3, "pole"]), 7), 2000);
+  assert.equal(W.carried(arms, holds([1, 4, "gloves"], [0, 5, "gloves"]), 7), 0);
+  assert.equal(W.carried({ ...arms, materials: {} }, holds([1, 1, "sword"]), 7), null);
+});

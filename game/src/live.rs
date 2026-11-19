@@ -52,8 +52,16 @@ pub const MIN_SPEED_MM_S: i64 = 600;
 /// last (ms).
 pub const REPEAT_MS: u64 = 250;
 /// The most both bodies' own motion may add to a weapon's speed (mm/s:
-/// two dashes closing).
-pub const BODIES_MM_S: i64 = 25_000;
+/// two dashes closing, each at the browser's dash speed, [`DASH_MM_S`],
+/// at its quickest under the lightest burden, [`DASH_MOST_PM`]: the force
+/// model, slice 4; 25 000 before it).
+pub const BODIES_MM_S: i64 = 2 * DASH_MM_S * DASH_MOST_PM / 1000;
+/// The browser's dash speed unburdened, mm/s (movement.js `BOOST_SPEED`,
+/// 12.5 blocks a second, a block a metre).
+pub const DASH_MM_S: i64 = 12_500;
+/// The quickest a burden lets a dash go, per mille of [`DASH_MM_S`]
+/// (movement.js `BURDEN.dash.most`, carrying nothing).
+pub const DASH_MOST_PM: i64 = 1500;
 /// The slack on the claimed speed's bound (per mille): frame timing.
 pub const SLACK_PM: i64 = 1250;
 /// The attack a live line names, and its strikes rows keep.
@@ -266,7 +274,9 @@ mod tests {
         let e = bound_met(&katana, 1, [0, 0, 0], [120_000, 0, 0]).unwrap_err();
         assert!(e.contains("met weapon cannot move that fast"), "{e}");
         let hammer = figs("sledgehammer");
-        assert!(bound_met(&hammer, 2, [0; 3], [60_000, 0, 0]).is_err());
+        // (slice 4: the bodies' share is two of the quickest dashes, 37.5
+        // m/s, so 80 m/s, not 60, is past it)
+        assert!(bound_met(&hammer, 2, [0; 3], [80_000, 0, 0]).is_err());
     }
 
     fn densities(m: &str) -> Option<i32> {
@@ -426,5 +436,15 @@ mod tests {
         let down = moved([0.0, 1200.0, 0.0], 900.0, [0.0, -96.0, 0.0], 2);
         let j = judge(&down, 16, 900, &sword, 1).unwrap();
         assert!(j.momentum_pm > 20_000, "{j:?}");
+    }
+
+    /// Slice 4: the bodies' share of the bound allows two of the quickest
+    /// dashes closing, the figures movement.js holds.
+    #[test]
+    fn the_bodies_bound_is_two_of_the_quickest_dashes() {
+        assert_eq!(BODIES_MM_S, 37_500);
+        let js = include_str!("../client/movement.js");
+        assert!(js.contains("BOOST_SPEED: 12.5,"), "movement.js's BOOST_SPEED");
+        assert!(js.contains("dash: Object.freeze({ power: 0.6, least: 0.55, most: 1.5 })"), "movement.js's BURDEN.dash");
     }
 }

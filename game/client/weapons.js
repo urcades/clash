@@ -613,6 +613,21 @@ window.Weapons = (() => {
     }
     return sum;
   }
+  // What body `body` carries in its hands, whole grams (the force model,
+  // slice 4: Move.burden's `grams`): the sum of each held item's `weight`
+  // (an item in both hands once; a shield counts), the worn gloves and
+  // bare hands nothing. Null when an item's weight cannot be known.
+  function carried(arms, holds, body) {
+    let sum = 0;
+    for (const e of items(holds, body, arms)) {
+      const row = arms && arms.weapons && arms.weapons[e.weapon];
+      if (row && zones(row).some((z) => z.soft)) continue;
+      const g = weight(arms, e.weapon);
+      if (g === null) return null;
+      sum += g;
+    }
+    return sum;
+  }
   // Whether weapon `id`'s row is worn on both hands, one on each (a soft
   // zone, two hands: the gloves).
   const wornPair = (arms, id) => {
@@ -632,5 +647,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

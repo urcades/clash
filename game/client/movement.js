@@ -107,6 +107,41 @@ window.Move = (() => {
     C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
   }
 
+  // The burden on the feet (the force model, slice 4): what a body carries
+  // in its hands slows its steps and its dash, by one smooth rule from the
+  // real weights, the same for the player and the clone. `grams` is the
+  // weight in both hands (Weapons.carried: a shield counts; bare hands and
+  // the gloves are nothing), `refGrams` the reference's, the broadsword
+  // alone (Weapons.weight(arms, "broadsword")): carrying exactly that, every
+  // figure is 1 and the body moves as before. Otherwise each is
+  // (refGrams ÷ grams)^power, held to [least, most]: lighter quicker,
+  // heavier slower, never unable to move; carrying nothing, `most`.
+  //   step: the walk's and the run's speed (input.speedScale; the clone's
+  //     walk and run) — power 0.3, 0.65..1.25
+  //   dash: the dash's speed, its time the same (× input.boostScale; the
+  //     clone's dash order) — power 0.6, 0.55..1.5
+  //   dashCost: what a dash costs in wind, × the `wind.dash` knob (Wind.paid)
+  //     — 1 ÷ step
+  // With no weight known (a frame with no materials) every figure is 1.
+  const BURDEN = Object.freeze({
+    step: Object.freeze({ power: 0.3, least: 0.65, most: 1.25 }),
+    dash: Object.freeze({ power: 0.6, least: 0.55, most: 1.5 }),
+  });
+  const UNBURDENED = Object.freeze({ step: 1, dash: 1, dashCost: 1 });
+  function burden(grams, refGrams) {
+    if (typeof grams !== "number" || !Number.isFinite(grams) || !(Number(refGrams) > 0)) return UNBURDENED;
+    const g = Math.max(0, grams), by = (b) => (g <= 0 ? b.most : Math.min(b.most, Math.max(b.least, Math.pow(Number(refGrams) / g, b.power))));
+    const step = by(BURDEN.step);
+    return { step, dash: by(BURDEN.dash), dashCost: 1 / step };
+  }
+  // The movement input under burden `b` (Move.burden's): its walk and run ×
+  // b.step (`speedScale`), its dash × b.dash (on whatever `boostScale` the
+  // wind left it). Unburdened, the input itself.
+  function burdened(input, b) {
+    if (!b || (b.step === 1 && b.dash === 1)) return input;
+    return { ...input, speedScale: scale(input.speedScale) * b.step, boostScale: scale(input.boostScale) * b.dash };
+  }
+
   // an optional scale (boostScale, jumpScale): a number at or above 0, else 1
   const scale = (k) => (k === undefined || !(Number(k) >= 0) ? 1 : Number(k));
   // The dash's rule, one for every body (the player's here, the clone's
@@ -224,7 +259,7 @@ window.Move = (() => {
     const v = [f[0] * input.fwd + r[0] * input.side, 0, f[2] * input.fwd + r[2] * input.side];
     const len = hlen(v);
     if (len < 1e-6) return { dir: [0, 0, 0], speed: 0 };
-    const speed = C.sv_maxspeed * (input.walk ? C.WALK : 1) * Math.min(1, len);
+    const speed = C.sv_maxspeed * (input.walk ? C.WALK : 1) * Math.min(1, len) * scale(input.speedScale);
     return { dir: [v[0] / len, 0, v[2] / len], speed: input.cap === undefined ? speed : Math.min(speed, input.cap) };
   }
 
@@ -377,5 +412,5 @@ window.Move = (() => {
     if (dx * dx + dz * dz >= r * r) return false;
     return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
   }
-  return { C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
+  return { BURDEN, burden, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
 })();

@@ -523,6 +523,9 @@
   // (Guard.grams; null: none known), for body `id`.
   const guardHands = (id) => Guard.hands(arms, holds, id);
   const guardGrams = (id) => Guard.grams(arms, holds, id);
+  // (the force model, slice 4) The burden on body `id`'s feet: what both its
+  // hands carry against the broadsword alone (Move.burden).
+  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null);
   // Whether body `id`'s swing (or press) of `hand` lowers its guard
   // (Guard.swingLowers: the server lowers it only for a guarding item's).
   const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
@@ -2456,7 +2459,7 @@
       blade: (w, h, g) => { const row = rowOf(w); return row && rig ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = rowOf(w); return row && rig ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
       grips: (w) => (arms ? Weapons.grips(arms, w) : [1]),
-      speed: Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now)),
+      speed: burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now))),
       youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, seenSpeed), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
     };
@@ -3611,10 +3614,15 @@
     // (tired: a shorter dash, a lower jump, a run sinking to a walk; gasping,
     // at the crouch's pace with no run, dash or jump: Wind.moveInput, outermost)
     const windSpeeds = { run: Move.C.sv_maxspeed, walk: Move.C.sv_maxspeed * Move.C.WALK, slow: crouchKnobs.speed };
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Wind.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), playerWind, now, windKnobs, windSpeeds)), env);
-    // the dashes and hops Move started are paid for; a gasp a dash left due
-    // starts once no dash runs
-    playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs);
+    // (the force model, slice 4: what it carries burdens its feet, outermost:
+    // its walk and run × the burden's step, its dash × its dash, the tired
+    // run's cap following its burdened speeds; Move.burden)
+    const playerBurden = burdenOf(PLAYER);
+    const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    // the dashes and hops Move started are paid for (a dash at its burden's
+    // cost); a gasp a dash left due starts once no dash runs
+    playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
     if (!player.boost) Wind.dashEnded(playerWind, now, windKnobs);
     // the dash's duck, at the time the drawn place is, as deep as the
     // dash's way allows; a dash cut short (knocked open) rises at the
@@ -3881,8 +3889,12 @@
       fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
+    // (slice 4: its dash × its burden's, Move.burden; a paced dash, planned
+    // on the unburdened dash, reaches its gap unless the burden cannot carry
+    // it that far)
     const paceDash = fighting && !cloneDashAsked && decision.dash && Number.isFinite(decision.dashScale);
-    const dashScale = paceDash ? (Number.isFinite(cloneDashAsk.boostScale) ? cloneDashAsk.boostScale : 1) * decision.dashScale : cloneDashAsk.boostScale;
+    const cloneBurden = burdenOf(CLONE), tiredDash = Number.isFinite(cloneDashAsk.boostScale) ? cloneDashAsk.boostScale : 1;
+    const dashScale = paceDash ? tiredDash * Math.min(decision.dashScale, cloneBurden.dash) : tiredDash * cloneBurden.dash;
     cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: dashScale, down: !!cloneDashAsk.down, toward: fighting && !cloneDashAsked && !!decision.dashIn };
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
@@ -4185,8 +4197,10 @@
         // (its feet's pace, when they set one: circling, following)
         // (stage 3E-4: running, at clone.run_mm_s, slower tired and a walk
         // gasping, as the player's run: Wind.moveInput's rule)
-        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunSpeed > mindKnobs.walk;
-        const walk0 = runs ? mindKnobs.walk + (cloneRunSpeed - mindKnobs.walk) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(mindKnobs.walk, decision.pace) : mindKnobs.walk;
+        // (slice 4: its walk and run × its burden's step, Move.burden, as the player's)
+        const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
+        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK;
+        const walk0 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
         const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (the force model, slice 1: near the player's live weapon, held
         // where it would walk onto it, it creeps and does not dash in: Live.wary)
@@ -4203,10 +4217,11 @@
         // (T's dash order, either mode: R4, R5)
         const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
         cloneDashOrder = undefined;
-        cloneRan = runs && moved.speed > mindKnobs.walk + 0.05; // (faster than its walk: a run, paid next frame)
-        // its test dashes paid for as the player's (a gasp one leaves due
-        // starts once it is over), its duck and lean as the player's
-        clonePaid = Wind.paid(cloneWind, { dashes: cloneState.dashes, hops: 0 }, clonePaid, now, windKnobs);
+        cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
+        // its test dashes paid for as the player's (at its burden's cost; a
+        // gasp one leaves due starts once it is over), its duck and lean as
+        // the player's
+        clonePaid = Wind.paid(cloneWind, { dashes: cloneState.dashes, hops: 0 }, clonePaid, now, windKnobs, burdenOf(CLONE).dashCost);
         if (!cloneState.dash) Wind.dashEnded(cloneWind, now, windKnobs);
         cloneDashDrop = Crouch.dashFrame(cloneDashDrop, { boost: cloneState.dash, alpha: 1, tickMs: 0, totalMs: Move.C.BOOST_MS, depth: dashDropM, travel: clonePose.travel, frameMs: dt * 1000 });
         clonePose.boost = toward(clonePose.boost, cloneState.dash ? 1 : 0, BOOST_RAMP * dt);
