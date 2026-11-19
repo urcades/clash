@@ -43,7 +43,7 @@ clever clone, the second rack and finishing blows.
 |---|---|---|---|
 | 1 | Sound | nothing | not designed |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
-| 3 | The force model | nothing; re-records the sword pins | designed 2026-11-18, awaiting approval |
+| 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | owner's rulings recorded, not designed |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
 | 6 | Items as matter | the force model | design approved, no plan |
@@ -128,7 +128,7 @@ authored number that ignores weight.
 - Re-records the pinned sword strikes, with the owner's approval.
 - Kept separate from stats, and built so the two intertwine: stats feed it
   strength and mass.
-- **Designed 2026-11-18** (awaiting approval):
+- **Designed 2026-11-18, approved and built:**
   `docs/superpowers/specs/2026-11-18-force-model-design.md`. A held weapon is
   always live: it trails the view by its real inertia and hurts by its real
   speed, clicked or not; every meeting of weapons counts, with guard and parry
@@ -137,6 +137,27 @@ authored number that ignores weight.
   is armoured and close to useless against armour unless the opponent is an
   unclothed monster or in plain cloth; heavy weapons become viable with armour.
   So heavy weapons are not propped up in the force model.
+
+- **Built and merged to main 2026-11-19** in five slices (the live weapon;
+  clicked swings from real mass and speed; every meeting of weapons; wind cost
+  and the burden on the feet; walls and floor). Builders' reports:
+  `.superpowers/sdd/2026-11-18-force-model/`. The owner played slices 1 to 4;
+  slice 5 was merged before being played. Nine recorded cases (a tired charged
+  spear thrust) were re-recorded on the owner's word.
+- **Left open, for play to decide:**
+  - The server does not know the walls; the browser cuts a swing short itself.
+  - A point never stuck in the simulator; stick speed 3.5 m/s, pull 0.3 to
+    1.2 s and rebound 0.2 are unplayed. A stuck clicked thrust moves with the
+    body. A blade that starts inside a wall is not stopped by it.
+  - Shields burden the feet at a quarter of their weight (a tenth restores the
+    clone's old rate when circled, 17.3 blows a minute against 12.0).
+  - The katana is only modestly fleet (run 8% and dash 16% over the
+    broadsword); a sledgehammer clone cannot catch a circling player.
+  - Idle weapons stop almost nothing; a brush knocks a weapon a few degrees.
+  - Great weapons recover slowly (sledgehammer about 2.2 s). The morning star
+    and the dagger keep their own rows.
+  - The arm's strength and the other figures are plain constants; making any a
+    tuning knob needs the owner's word.
 
 Absorbs: "physical blows" (3D design section 11), Dwarf Fortress proposal 5,
 the force half of the strength and size stats.
