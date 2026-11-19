@@ -365,9 +365,22 @@ pub fn set(db: &Db<Arena>, key: &str, value: i64) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Drop every override.
+/// Drop every override. (A body's figures kept in the same table,
+/// `crate::build`, are not overrides and stay.)
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
-    db.write(|tx| tx.tuning.clear())
+    db.write(|tx| {
+        let kept: Vec<(String, i64)> = tx
+            .read()
+            .tuning
+            .iter()
+            .filter(|row| row.as_ref().map_or(true, |(k, _)| crate::build::is_figure_key(k)))
+            .collect::<fold3::Result<_>>()?;
+        tx.tuning.clear()?;
+        for (k, v) in kept {
+            tx.tuning.upsert(k, v)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

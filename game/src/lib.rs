@@ -5,6 +5,7 @@ pub mod anatomy;
 pub mod arms;
 pub mod bodies;
 pub mod breaks;
+pub mod build;
 pub mod caps;
 pub mod clash;
 pub mod force;

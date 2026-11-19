@@ -1,0 +1,420 @@
+//! Stats and builds, slice 1 (docs/superpowers/specs/2026-11-19-stats-
+//! design.md): a body is a handful of figures, and the figures are both how
+//! it looks and how it fights.
+//!
+//! Each figure is per mille of the default body's, which is 1000 for all
+//! five and sits at the middle of each range (the geometric middle of the
+//! four that scale, the plain middle of fat):
+//! - **frame** [`FRAME`]: the cladding's breadth and the limb bones'
+//!   thickness ([`crate::sculpt::Shape`]); its weight follows from the
+//!   voxels;
+//! - **muscle** [`MUSCLE`]: the arm's push ([`Build::push_pm`]; the live
+//!   weapon's `ARM_PUSH_NMM` × muscle ÷ 1000, a clicked swing's force ×
+//!   √ and its timing ÷ √ of that) and the legs' drive
+//!   ([`Build::drive_pm`]); seen as the muscle layer's thickness, by
+//!   [`MUSCLE_LOOK`] of it;
+//! - **fat** [`FAT`]: softness over the muscle, weight; no strength;
+//! - **endurance** [`ENDURANCE`]: the wind's size and how fast it returns
+//!   (the browser's wind);
+//! - **speed** [`SPEED`]: step, run and dash pace before the burden.
+//!
+//! Weight is not a figure: it is the mass of the body's voxels by tissue
+//! ([`weight_g`]). Where the force model counted a fixed share of the
+//! body (`live::BODY_SHARE_G`, standing behind a thrust or a braced
+//! point), the share is × weight ÷ the default body's ([`share_g`]).
+//!
+//! The server owns each body's figures. They are kept in the `tuning`
+//! table under `body.<id>.<figure>` (thousandths, as every row of it) and
+//! only for a body that is not default; they are not tuning knobs (not in
+//! `tuning::KNOBS`, not counted, not sent as knobs), and no stored row
+//! type changes. The browser gets them in the `figures` frame
+//! ([`crate::wire::figures`]).
+
+use fold3::schema::Db;
+
+use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, Tissue};
+
+/// A body's figures, per mille of the default body's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Build {
+    pub frame: i32,
+    pub muscle: i32,
+    pub fat: i32,
+    pub endurance: i32,
+    pub speed: i32,
+}
+
+/// The default body: today's body, voxel for voxel, and today's fight.
+pub const DEFAULT: Build = Build {
+    frame: 1000,
+    muscle: 1000,
+    fat: 1000,
+    endurance: 1000,
+    speed: 1000,
+};
+
+/// The ranges, per mille, `(least, most)`. The default 1000 is the
+/// geometric middle of frame, muscle, endurance and speed (each scales
+/// what it drives), and the plain middle of fat (layers laid on).
+pub const FRAME: (i32, i32) = (800, 1250);
+pub const MUSCLE: (i32, i32) = (250, 4000);
+pub const FAT: (i32, i32) = (0, 2000);
+pub const ENDURANCE: (i32, i32) = (500, 2000);
+pub const SPEED: (i32, i32) = (800, 1250);
+
+/// The figures' names, in [`Build::values`] order (the stored keys' and
+/// the `figures` frame's).
+pub const NAMES: [&str; 5] = ["frame", "muscle", "fat", "endurance", "speed"];
+
+/// How much of the muscle figure shows as muscle thickness: the muscle
+/// radii grow as (muscle ÷ 1000)^this (herculean ×1.32, emaciated ×0.79).
+pub const MUSCLE_LOOK: f64 = 0.2;
+/// How much of the push the legs' drive takes: the feet's pace × (muscle
+/// ÷ 1000)^this (herculean ×1.23, emaciated ×0.83).
+pub const LEG_DRIVE: f64 = 0.15;
+
+/// The six named bodies (the design's table; endurance and speed the
+/// builder's, so each has a cost and a use: the herculean body tires
+/// sooner than the muscled one and is a little slower; the emaciated body
+/// is quick, light and easily knocked back, with little wind; the slight
+/// body is quick and long-winded but weak; the pudgy body is heavy, slow
+/// and short of wind, and stands its ground).
+pub const NAMED: [(&str, Build); 6] = [
+    ("default", DEFAULT),
+    (
+        "slight",
+        Build {
+            frame: 850,
+            muscle: 600,
+            fat: 500,
+            endurance: 1300,
+            speed: 1120,
+        },
+    ),
+    (
+        "emaciated",
+        Build {
+            frame: 1000,
+            muscle: 300,
+            fat: 50,
+            endurance: 700,
+            speed: 1150,
+        },
+    ),
+    (
+        "muscled",
+        Build {
+            frame: 1000,
+            muscle: 2000,
+            fat: 500,
+            endurance: 1150,
+            speed: 1060,
+        },
+    ),
+    (
+        "herculean",
+        Build {
+            frame: 1200,
+            muscle: 4000,
+            fat: 500,
+            endurance: 800,
+            speed: 950,
+        },
+    ),
+    (
+        "pudgy",
+        Build {
+            frame: 1200,
+            muscle: 1000,
+            fat: 2000,
+            endurance: 750,
+            speed: 880,
+        },
+    ),
+];
+
+/// A named body's figures.
+pub fn named(name: &str) -> Option<Build> {
+    NAMED.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
+
+impl Build {
+    /// The figures in [`NAMES`] order.
+    pub fn values(&self) -> [i32; 5] {
+        [self.frame, self.muscle, self.fat, self.endurance, self.speed]
+    }
+
+    pub fn from_values(v: [i32; 5]) -> Build {
+        Build {
+            frame: v[0],
+            muscle: v[1],
+            fat: v[2],
+            endurance: v[3],
+            speed: v[4],
+        }
+    }
+
+    /// Each figure held to its range.
+    pub fn clamped(&self) -> Build {
+        let c = |v: i32, (lo, hi): (i32, i32)| v.clamp(lo, hi);
+        Build {
+            frame: c(self.frame, FRAME),
+            muscle: c(self.muscle, MUSCLE),
+            fat: c(self.fat, FAT),
+            endurance: c(self.endurance, ENDURANCE),
+            speed: c(self.speed, SPEED),
+        }
+    }
+
+    /// The figures that shape the body.
+    pub fn shape_key(&self) -> [i32; 3] {
+        [self.frame, self.muscle, self.fat]
+    }
+
+    pub fn is_default_shape(&self) -> bool {
+        self.shape_key() == DEFAULT.shape_key()
+    }
+
+    /// The sculpt's factors: exactly 1 each for the default body.
+    pub fn shape(&self) -> crate::sculpt::Shape {
+        if self.is_default_shape() {
+            return crate::sculpt::Shape::DEFAULT;
+        }
+        crate::sculpt::Shape {
+            frame: f64::from(self.frame) / 1000.0,
+            muscle: (f64::from(self.muscle.max(1)) / 1000.0).powf(MUSCLE_LOOK),
+            fat: f64::from(self.fat) / 1000.0,
+        }
+    }
+
+    /// The arm's push, per mille of the default body's: the muscle figure.
+    pub fn push_pm(&self) -> i64 {
+        i64::from(self.muscle.max(1))
+    }
+
+    /// What the push does to a clicked swing, per mille: its force ×
+    /// √(push) and its timing ÷ √(push) (the force model: a cut turned
+    /// through the same arc by τ has `ω ∝ √τ`; a thrust driven over the
+    /// same stroke has `P ∝ √F`, `T ∝ 1/√F`). Exactly 1000 by default.
+    pub fn swing_pm(&self) -> i64 {
+        ((self.push_pm() * 1000) as u64).isqrt() as i64
+    }
+
+    /// The legs' drive, per mille: (muscle ÷ 1000)^[`LEG_DRIVE`].
+    pub fn drive_pm(&self) -> i64 {
+        if self.muscle == 1000 {
+            return 1000;
+        }
+        ((f64::from(self.muscle.max(1)) / 1000.0).powf(LEG_DRIVE) * 1000.0).round() as i64
+    }
+}
+
+/// A xorshift64 step (as the strike rolls and `respawn`'s loadout).
+fn next(seed: &mut u64) -> u64 {
+    let mut x = *seed;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *seed = x;
+    x
+}
+
+/// A figure anywhere in `(lo, hi)`: evenly on a log scale for the figures
+/// that scale (so the default is as likely below as above), evenly for
+/// fat.
+fn draw(seed: &mut u64, (lo, hi): (i32, i32), log: bool) -> i32 {
+    let u = (next(seed) >> 11) as f64 / (1u64 << 53) as f64;
+    let v = if log {
+        let (a, b) = (f64::from(lo).ln(), f64::from(hi).ln());
+        (a + (b - a) * u).exp()
+    } else {
+        f64::from(lo) + f64::from(hi - lo) * u
+    };
+    (v.round() as i32).clamp(lo, hi)
+}
+
+/// A new opponent's figures, rolled by `seed` (the session's rolls; a
+/// test's own): each anywhere in its whole range, independently.
+pub fn roll(seed: u64) -> Build {
+    let mut seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    Build {
+        frame: draw(&mut seed, FRAME, true),
+        muscle: draw(&mut seed, MUSCLE, true),
+        fat: draw(&mut seed, FAT, false),
+        endurance: draw(&mut seed, ENDURANCE, true),
+        speed: draw(&mut seed, SPEED, true),
+    }
+}
+
+fn key(body: BodyId, name: &str) -> String {
+    format!("body.{body}.{name}")
+}
+
+/// Whether a `tuning` row's key is a body's figure (kept by
+/// `tuning::reset`, which drops only the knobs' overrides).
+pub fn is_figure_key(k: &str) -> bool {
+    k.starts_with("body.")
+}
+
+/// `body`'s figures as `r` holds them: the default for a body with none.
+pub fn of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
+    let mut v = DEFAULT.values();
+    for (i, name) in NAMES.iter().enumerate() {
+        if let Some(x) = r.tuning.get(&key(body, name))? {
+            v[i] = i32::try_from(x).unwrap_or(v[i]);
+        }
+    }
+    Ok(Build::from_values(v))
+}
+
+/// [`of`], in its own read.
+pub fn read(db: &Db<Arena>, body: BodyId) -> fold3::Result<Build> {
+    db.read(|r| of(r, body))
+}
+
+/// Keep `build` as `body`'s figures (nothing stored for the default).
+pub fn write(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Result<()> {
+    for (name, v) in NAMES.iter().zip(build.values()) {
+        let k = key(body, name);
+        if *build == DEFAULT {
+            if tx.read().tuning.get(&k)?.is_some() {
+                tx.tuning.remove(&k)?;
+            }
+        } else {
+            tx.tuning.upsert(k, i64::from(v))?;
+        }
+    }
+    Ok(())
+}
+
+/// The grams one voxel (20 mm a side, 8 cm³) of `tissue` weighs, in
+/// thousandths: its density (kg/m³) × 8. Armour is not body.
+pub fn voxel_mg(tissue: Tissue) -> i64 {
+    let density = match tissue {
+        Tissue::Skin => 1100,
+        Tissue::Fat => 900,
+        Tissue::Muscle => 1060,
+        Tissue::Bone => 1850,
+        Tissue::Nerve => 1040,
+        Tissue::Brain => 1040,
+        Tissue::Heart => 1060,
+        Tissue::Lung => 400,
+        Tissue::Gut => 1040,
+        Tissue::Armor => 0,
+        Tissue::EyeLeft | Tissue::EyeRight => 1000,
+    };
+    density * 8
+}
+
+/// The weight of a body of these voxels, grams.
+pub fn weight_g(tissues: impl IntoIterator<Item = Tissue>) -> i64 {
+    tissues.into_iter().map(voxel_mg).sum::<i64>() / 1000
+}
+
+/// The weight of a body of `build`'s shape, whole, grams.
+pub fn build_weight_g(build: &Build) -> i64 {
+    weight_g(crate::voxels::fills_for(build).iter().flatten().map(|(_, t)| *t))
+}
+
+/// The default body's weight, whole, grams.
+pub fn default_weight_g() -> i64 {
+    use std::sync::OnceLock;
+    static W: OnceLock<i64> = OnceLock::new();
+    *W.get_or_init(|| weight_g(crate::voxels::fills().iter().flatten().map(|(_, t)| *t)))
+}
+
+/// `body`'s weight now: its voxels as `r` holds them, grams.
+pub fn body_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
+    use crate::schema::{PartIx, VoxelKey};
+    let at = |part: PartIx, c: i16| VoxelKey {
+        body,
+        part,
+        x: c,
+        y: c,
+        z: c,
+    };
+    let mut mg = 0i64;
+    for row in r.voxels.range(at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)) {
+        mg += voxel_mg(row?.1.tissue);
+    }
+    Ok(mg / 1000)
+}
+
+/// What of a body of `weight_g` stands behind a weapon driven along its
+/// length, from the default body's `share_g`: × weight ÷ the default
+/// body's whole weight. Exactly `share_g` at the default weight.
+pub fn share_g(share: i64, weight_g: i64) -> i64 {
+    let w0 = default_weight_g();
+    if weight_g == w0 {
+        return share;
+    }
+    (share * weight_g + w0 / 2) / w0.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_is_the_middle_of_every_range() {
+        for (lo, hi) in [FRAME, MUSCLE, ENDURANCE, SPEED] {
+            let mid = (f64::from(lo) * f64::from(hi)).sqrt();
+            assert!((mid - 1000.0).abs() < 1.0, "{lo}..{hi}: {mid}");
+        }
+        assert_eq!((FAT.0 + FAT.1) / 2, 1000);
+        assert_eq!(DEFAULT.swing_pm(), 1000);
+        assert_eq!(DEFAULT.drive_pm(), 1000);
+        assert_eq!(DEFAULT.push_pm(), 1000);
+        assert_eq!(DEFAULT.shape(), crate::sculpt::Shape::DEFAULT);
+        assert_eq!(share_g(2000, default_weight_g()), 2000);
+    }
+
+    #[test]
+    fn the_named_bodies_are_in_range() {
+        for (name, b) in NAMED {
+            assert_eq!(b, b.clamped(), "{name}");
+            assert_eq!(named(name), Some(b));
+        }
+        assert_eq!(named("default"), Some(DEFAULT));
+    }
+
+    /// The roll: every figure anywhere in its range, plainly varied, the
+    /// same seed the same body.
+    #[test]
+    fn the_roll_covers_the_ranges() {
+        let mut lo = [i32::MAX; 5];
+        let mut hi = [i32::MIN; 5];
+        let mut below = [0; 5];
+        for s in 0..4000u64 {
+            let b = roll(s);
+            assert_eq!(b, roll(s));
+            assert_eq!(b, b.clamped(), "seed {s}");
+            for (i, v) in b.values().into_iter().enumerate() {
+                lo[i] = lo[i].min(v);
+                hi[i] = hi[i].max(v);
+                below[i] += i32::from(v < 1000);
+            }
+        }
+        for (i, (l, h)) in [FRAME, MUSCLE, FAT, ENDURANCE, SPEED].into_iter().enumerate() {
+            // within 3% of each end of the range
+            let span = h - l;
+            assert!(lo[i] - l < span * 3 / 100 && h - hi[i] < span * 3 / 100, "{}: {}..{}", NAMES[i], lo[i], hi[i]);
+            // about half below the default
+            assert!((1700..2300).contains(&below[i]), "{}: {}", NAMES[i], below[i]);
+        }
+    }
+
+    #[test]
+    fn figures_are_kept_per_body_and_only_when_not_default() {
+        let db = crate::schema::memory();
+        let herc = named("herculean").unwrap();
+        db.write(|tx| write(tx, 2, &herc)).unwrap();
+        assert_eq!(read(&db, 2).unwrap(), herc);
+        assert_eq!(read(&db, 1).unwrap(), DEFAULT);
+        // the knobs are not touched, and a tuning reset keeps the figures
+        crate::tuning::reset(&db).unwrap();
+        assert_eq!(read(&db, 2).unwrap(), herc);
+        db.write(|tx| write(tx, 2, &DEFAULT)).unwrap();
+        db.read(|r| assert_eq!(r.tuning.len().unwrap(), 0));
+    }
+}

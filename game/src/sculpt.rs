@@ -68,6 +68,49 @@ pub const LEG_NERVE: [[i32; 3]; 5] = [
     [104, 150, -28],
 ];
 
+/// How a body's figures shape the sculpt (stats and builds, slice 1): each
+/// a factor that is exactly 1 for the default body, so every radius below
+/// is then exactly as written and the body is today's, voxel for voxel.
+/// `frame` widens or narrows the cladding and the limb bones; `muscle`
+/// thickens the muscle most where it shows (shoulders, upper arms, chest,
+/// thighs, calves); `fat` is the fat over it, 1 the default single layer
+/// in the trunk, 0 none, 2 a soft body. Joints never move: what grows on
+/// a limb grows outward from the bone, and the hands, the feet and the
+/// head are as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub frame: f64,
+    pub muscle: f64,
+    pub fat: f64,
+}
+
+impl Shape {
+    pub const DEFAULT: Shape = Shape {
+        frame: 1.0,
+        muscle: 1.0,
+        fat: 1.0,
+    };
+
+    /// A radius `r` grown by the frame, by `wm` of the muscle's growth and
+    /// by `wf` of [`FAT_MM`] for each unit of fat past the default.
+    /// Exactly `r` for the default shape.
+    fn grow(&self, r: f64, wm: f64, wf: f64) -> f64 {
+        r * self.frame * (1.0 + wm * (self.muscle - 1.0)) + wf * (self.fat - 1.0) * FAT_MM
+    }
+
+    /// An ellipsoid's radii grown: across (x) by `lat` of [`Shape::grow`]'s
+    /// change (a trunk that grew its full share sideways would swallow the
+    /// arms, whose joints stay put), front to back (z) by all of it, along
+    /// the body (y) not at all. Exactly `r` for the default shape.
+    fn grow3(&self, r: Point, wm: f64, wf: f64, lat: f64) -> Point {
+        let x = r[0] + lat * (self.grow(r[0], wm, wf) - r[0]);
+        [x, r[1], self.grow(r[2], wm, wf)]
+    }
+}
+
+/// The fat one unit of the fat figure lays on where it gathers, mm.
+pub const FAT_MM: f64 = 20.0;
+
 /// The bounding box of everything above, in mm: [[lo, hi]; 3].
 pub const BOUNDS_MM: [[i32; 2]; 3] = [[-500, 500], [0, 1860], [-260, 260]];
 
@@ -135,11 +178,16 @@ const CROTCH: f64 = 900.0;
 /// The skin: negative inside the body, positive outside, cut flat at the
 /// floor, and open on the midline below the crotch.
 pub fn skin(p: Point) -> f64 {
+    skin_of(p, &Shape::DEFAULT)
+}
+
+/// [`skin`] for a body of `shape`.
+pub fn skin_of(p: Point, shape: &Shape) -> f64 {
     let p = fold(p);
-    let d = smin(head(p), neck(p), 22.0);
-    let d = smin(d, trunk(p), 26.0);
-    let d = smin(d, arm(p), 16.0);
-    let d = smin(d, leg(p), 40.0);
+    let d = smin(head(p), neck(p, shape), 22.0);
+    let d = smin(d, trunk(p, shape), 26.0);
+    let d = smin(d, arm(p, shape), 16.0);
+    let d = smin(d, leg(p, shape), 40.0);
     let d = d.max(-p[1]);
     if p[1] < CROTCH {
         d.max(V / 2.0 - p[0])
@@ -162,23 +210,43 @@ fn head(p: Point) -> f64 {
     smin(d, nose, 8.0)
 }
 
-fn neck(p: Point) -> f64 {
-    capsule(p, [0.0, 1440.0, -2.0], [0.0, 1600.0, -6.0], 64.0, 54.0)
+fn neck(p: Point, s: &Shape) -> f64 {
+    let g = |r: f64| s.grow(r, 0.5, 0.3);
+    capsule(p, [0.0, 1440.0, -2.0], [0.0, 1600.0, -6.0], g(64.0), g(54.0))
 }
 
-fn trunk(p: Point) -> f64 {
-    let chest = ellipsoid(p, [0.0, 1292.0, 6.0], [150.0, 180.0, 124.0]);
-    let girdle = capsule(p, [0.0, 1450.0, -14.0], [176.0, 1378.0, -8.0], 50.0, 40.0);
+/// `p` moved in by `by` mm across (x): a primitive evaluated there stands
+/// `by` further out, so what grows on a limb grows away from the body.
+/// (Only growth moves a primitive: a thinner limb thins about its bone.)
+fn out(p: Point, by: f64) -> Point {
+    [p[0] - by.max(0.0), p[1], p[2]]
+}
+
+/// The least share of its default radius a limb's primitive keeps: the
+/// bone and the nerve must still pass the elbow, wrist and knee buried.
+const ARM_LEAST: f64 = 0.88;
+
+fn trunk(p: Point, s: &Shape) -> f64 {
+    let chest = ellipsoid(p, [0.0, 1292.0, 6.0], s.grow3([150.0, 180.0, 124.0], 0.5, 0.4, 0.5));
+    let gm = |r: f64| s.grow(r, 0.6, 0.2);
+    let girdle = capsule(p, [0.0, 1450.0, -14.0], [176.0, 1378.0, -8.0], gm(50.0), gm(40.0));
     // the upper trapezius: a ridge whose top falls evenly from beside the
     // neck to the deltoid, 1 mm down for every 2 mm out
-    let trapezius = capsule(p, [40.0, 1488.0, -24.0], [230.0, 1393.0, -14.0], 32.0, 28.0);
-    let pec = ellipsoid(p, [64.0, 1320.0, 70.0], [70.0, 56.0, 46.0]);
-    let lat = ellipsoid(p, [112.0, 1236.0, -34.0], [52.0, 110.0, 74.0]);
+    let gt = |r: f64| s.grow(r, 1.0, 0.2);
+    let trapezius = capsule(p, [40.0, 1488.0, -24.0], [230.0, 1393.0, -14.0], gt(32.0), gt(28.0));
+    let pec = ellipsoid(p, [64.0, 1320.0, 70.0], s.grow3([70.0, 56.0, 46.0], 1.0, 0.3, 0.5));
+    let lat = ellipsoid(p, [112.0, 1236.0, -34.0], s.grow3([52.0, 110.0, 74.0], 0.8, 0.3, 0.5));
     // a modest deltoid: a rounded cap a little wider than the arm below
-    let deltoid = ellipsoid(p, [212.0, 1356.0, 0.0], [64.0, 64.0, 62.0]);
-    let abdomen = ellipsoid(p, [0.0, 1090.0, 8.0], [128.0, 160.0, 98.0]);
-    let pelvis = ellipsoid(p, [0.0, 942.0, -4.0], [156.0, 118.0, 104.0]);
-    let glute = ellipsoid(p, [64.0, 892.0, -66.0], [84.0, 100.0, 76.0]);
+    // (it grows round, and outward from the shoulder)
+    let dr = s.grow(64.0, 1.0, 0.2);
+    let deltoid = ellipsoid(
+        out(p, dr - 64.0),
+        [212.0, 1356.0, 0.0],
+        [dr, s.grow(64.0, 1.0, 0.2), s.grow(62.0, 1.0, 0.2)],
+    );
+    let abdomen = ellipsoid(p, [0.0, 1090.0, 8.0], s.grow3([128.0, 160.0, 98.0], 0.3, 1.0, 0.7));
+    let pelvis = ellipsoid(p, [0.0, 942.0, -4.0], s.grow3([156.0, 118.0, 104.0], 0.2, 0.8, 0.7));
+    let glute = ellipsoid(p, [64.0, 892.0, -66.0], s.grow3([84.0, 100.0, 76.0], 0.8, 0.8, 0.7));
     let d = smin(chest, girdle, 36.0);
     let d = smin(d, trapezius, 30.0);
     let d = smin(d, pec, 24.0);
@@ -189,22 +257,33 @@ fn trunk(p: Point) -> f64 {
     smin(d, glute, 30.0)
 }
 
-fn arm(p: Point) -> f64 {
+fn arm(p: Point, sh: &Shape) -> f64 {
     let (s, e, w) = (at(SHOULDER), at(ELBOW), at(WRIST));
     // the upper arm: biceps in front and triceps behind make its belly,
-    // narrowing to a slim elbow
-    let upper = capsule(p, s, e, 44.0, 24.0);
-    let biceps = ellipsoid(p, [218.0, 1240.0, 18.0], [54.0, 70.0, 42.0]);
-    let triceps = ellipsoid(p, [216.0, 1256.0, -26.0], [40.0, 80.0, 44.0]);
+    // narrowing to a slim elbow (each grows outward: its inner side stays
+    // where the arm meets the trunk)
+    let g = |r: f64| sh.grow(r, 1.0, 0.3).max(ARM_LEAST * r);
+    let upper = capsule(out(p, g(44.0) - 44.0), s, e, g(44.0), g(24.0));
+    let limb3 = |r: Point, wm: f64, wf: f64| {
+        let g = |v: f64| sh.grow(v, wm, wf).max(ARM_LEAST * v);
+        [g(r[0]), r[1], g(r[2])]
+    };
+    let bi = limb3([54.0, 70.0, 42.0], 1.0, 0.3);
+    let biceps = ellipsoid(out(p, bi[0] - 54.0), [218.0, 1240.0, 18.0], bi);
+    let tri = limb3([40.0, 80.0, 44.0], 1.0, 0.3);
+    let triceps = ellipsoid(out(p, tri[0] - 40.0), [216.0, 1256.0, -26.0], tri);
     // the forearm: a belly just below the elbow, tapering to a round wrist
-    let forearm = capsule(p, e, w, 24.0, 28.0);
+    let gf = |r: f64| sh.grow(r, 0.6, 0.1).max(ARM_LEAST * r);
+    let forearm = capsule(out(p, gf(24.0) - 24.0), e, w, gf(24.0), gf(28.0));
     // the elbow: narrow across, deep front to back
-    let elbow = ellipsoid(p, e, [24.0, 36.0, 40.0]);
-    let belly = ellipsoid(p, [246.0, 1062.0, -8.0], [48.0, 66.0, 42.0]);
+    let elbow = ellipsoid(p, e, [24.0, 36.0, 40.0].map(|r| r * sh.frame.max(ARM_LEAST)));
+    let be = limb3([48.0, 66.0, 42.0], 0.7, 0.1);
+    let belly = ellipsoid(out(p, be[0] - 48.0), [246.0, 1062.0, -8.0], be);
     // narrow across, but never too thin front to back for the bone and
     // the nerve to pass one behind the other, buried
-    let deep = 30.0_f64.max(1.5 * V);
-    let lower = ellipsoid(p, [268.0, 956.0, -4.0], [32.0, 90.0, deep]);
+    let deep = (30.0 * sh.frame).max(1.5 * V);
+    let lo = [sh.grow(32.0, 0.4, 0.0).max(ARM_LEAST * 32.0), 90.0, deep];
+    let lower = ellipsoid(out(p, lo[0] - 32.0), [268.0, 956.0, -4.0], lo);
     let wrist = ellipsoid(p, w, [30.0, 40.0, deep]);
     // the hand: a paddle broad across, thin front to back; the fingers
     // are its lower half; the thumb bulges on the outer side
@@ -223,14 +302,17 @@ fn arm(p: Point) -> f64 {
     smin(d, thumb, 10.0)
 }
 
-fn leg(p: Point) -> f64 {
+fn leg(p: Point, s: &Shape) -> f64 {
     let (h, k, a) = (at(HIP), at(KNEE), at(ANKLE));
     // the thigh tapers steadily to the knee; the quads add depth in front
-    let thigh = capsule(p, h, k, 86.0, 46.0);
-    let quad = ellipsoid(p, [98.0, 720.0, 40.0], [52.0, 210.0, 60.0]);
-    let knee = ellipsoid(p, [98.0, 500.0, 14.0], [50.0, 50.0, 48.0]);
-    let shin = capsule(p, k, a, 40.0, 40.0);
-    let calf = ellipsoid(p, [108.0, 334.0, -30.0], [68.0, 160.0, 68.0]);
+    let gt = |r: f64| s.grow(r, 0.8, 0.8);
+    let thigh = capsule(p, h, k, gt(86.0), gt(46.0));
+    let limb3 = |r: Point, wm: f64, wf: f64| [s.grow(r[0], wm, wf), r[1], s.grow(r[2], wm, wf)];
+    let quad = ellipsoid(p, [98.0, 720.0, 40.0], limb3([52.0, 210.0, 60.0], 1.0, 0.6));
+    let knee = ellipsoid(p, [98.0, 500.0, 14.0], [50.0, 50.0, 48.0].map(|r| r * s.frame.max(ARM_LEAST)));
+    let gs = |r: f64| s.grow(r, 0.3, 0.2).max(ARM_LEAST * r);
+    let shin = capsule(p, k, a, gs(40.0), gs(40.0));
+    let calf = ellipsoid(p, [108.0, 334.0, -30.0], limb3([68.0, 160.0, 68.0], 1.0, 0.3));
     // the ankle bones stand out either side, so the ankle is short
     let ankle = ellipsoid(p, [106.0, 100.0, -10.0], [46.0, 36.0, 44.0]);
     let heel = capsule(p, [106.0, 48.0, -40.0], [110.0, 34.0, 120.0], 44.0, 36.0);
@@ -253,7 +335,17 @@ fn thick(r: f64) -> f64 {
 /// (at least 14 mm) thick; ribs are every other voxel row of a shell
 /// around heart and lungs, solid near the spine and sternum.
 pub fn bone(p: Point) -> f64 {
+    bone_of(p, &Shape::DEFAULT)
+}
+
+/// [`bone`] for a body of `shape`: the frame thickens or thins the
+/// collarbones and the limbs' long bones (never below what the grid can
+/// show); the skull, spine, ribs, pelvis and the hands' and feet's bones
+/// are as they are.
+pub fn bone_of(p: Point, shape: &Shape) -> f64 {
     let p = fold(p);
+    let f = shape.frame;
+    let tf = |r: f64| thick(r * f);
     let skull = skull_outer(p).max(-brain_sdf(p));
     let jaw = capsule(
         p,
@@ -274,32 +366,32 @@ pub fn bone(p: Point) -> f64 {
         p,
         [14.0, 1450.0, 42.0],
         [166.0, 1430.0, 0.0],
-        thick(12.0),
-        thick(12.0),
+        tf(12.0),
+        tf(12.0),
     );
     let scapula = ellipsoid(p, [100.0, 1340.0, -74.0], [48.0, 66.0, thick(10.0)]);
 
     let (s, e, w) = (at(SHOULDER), at(ELBOW), at(WRIST));
-    let humerus = capsule(p, s, e, thick(14.0), thick(14.0))
-        .min(ellipsoid(p, s, [26.0, 26.0, 26.0]))
-        .min(ellipsoid(p, e, [24.0, 20.0, 22.0]));
-    let forearm = capsule(p, e, w, thick(13.0), thick(14.0));
+    let humerus = capsule(p, s, e, tf(14.0), tf(14.0))
+        .min(ellipsoid(p, s, [26.0, 26.0, 26.0].map(|r| r * f)))
+        .min(ellipsoid(p, e, [24.0, 20.0, 22.0].map(|r| r * f)));
+    let forearm = capsule(p, e, w, tf(13.0), tf(14.0));
     let hand = capsule(p, w, at(PALM), thick(10.0), thick(10.0));
     let finger = capsule(p, at(KNUCKLES), [312.0, 700.0, 0.0], thick(8.0), thick(8.0));
 
     let (h, k, a) = (at(HIP), at(KNEE), at(ANKLE));
-    let femur = capsule(p, h, k, thick(18.0), thick(18.0))
-        .min(ellipsoid(p, h, [28.0, 28.0, 28.0]))
+    let femur = capsule(p, h, k, tf(18.0), tf(18.0))
+        .min(ellipsoid(p, h, [28.0, 28.0, 28.0].map(|r| r * f)))
         .min(capsule(
             p,
             h,
             [130.0, 930.0, -6.0],
-            thick(18.0),
-            thick(18.0),
+            tf(18.0),
+            tf(18.0),
         ))
-        .min(ellipsoid(p, k, [32.0, 24.0, 28.0]));
-    let tibia = capsule(p, k, a, thick(16.0), thick(16.0))
-        .min(ellipsoid(p, [98.0, 478.0, 6.0], [30.0, 18.0, 28.0]))
+        .min(ellipsoid(p, k, [32.0, 24.0, 28.0].map(|r| r * f)));
+    let tibia = capsule(p, k, a, tf(16.0), tf(16.0))
+        .min(ellipsoid(p, [98.0, 478.0, 6.0], [30.0, 18.0, 28.0].map(|r| r * f)))
         .min(ellipsoid(p, a, [22.0, 20.0, 22.0]));
     let foot = capsule(p, a, [106.0, 40.0, -46.0], thick(18.0), thick(18.0)).min(capsule(
         p,
