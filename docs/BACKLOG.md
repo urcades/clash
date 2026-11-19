@@ -377,6 +377,20 @@ Add to it as work goes; nothing here is scheduled.
   muscle weakens the arm directly (stats approach 2, set aside 2026-11-19: it
   would punish wounds twice today and move recorded tests).
 - Reflexes and balance as figures (guard and parry exist to receive them).
+- From stats slice 1 (2026-11-19), not done:
+  - Corpses and cut pieces lose a body's shading (their figures are not sent).
+  - The opponent's mind is not tuned for builds: a pudgy one with sword and
+    shield barely attacks a circling player, an emaciated one chasing nearly
+    never does.
+  - The opponent will not take a great weapon off the rack for one hand, only
+    spawn holding one.
+  - Weight is the body's at spawn, not as it loses parts.
+  - The browser's own body capsules (feet's radius, guard-cover heights) do
+    not follow a body's girth; the server's hits do.
+  - The demigod's cleave clears by about 3% with the executioner's sword at a
+    middling roll.
+  - A debug readout of the player's figures sits at the lower centre edge;
+    remove it when the game leaves the test arena.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
