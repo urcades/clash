@@ -664,3 +664,13 @@ test("a_cut_finishes_as_the_blade_passes_once_answered", () => {
   assert.equal(Cut.finishAt(c), 1350, "answered late: just after the reply");
   assert.equal(Cut.finishAt({ activeEnd: 1150, sentAt: null, replyAt: null }), 1150, "nothing struck");
 });
+
+// --- a weapon moving live (the force model, slice 3) ---
+
+test("a_live_moving_weapon_is_written_as_an_l_entry", () => {
+  const targets = [{ body: 2, pose: knownPose() }];
+  const plain = Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets);
+  assert.equal(Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { hand: "right", live: { base: [10, -20, 30], tip: [400, -500, 600] } } }]),
+    `${plain} w 1 2 L 1 10 -20 30 400 -500 600`);
+  assert.throws(() => Cut.request(1, "broadsword", "heavy", "backhand", 0, 0, 300, twoSamples, targets, [{ body: 2, state: { hand: "right", live: { base: [0, NaN, 0], tip: [0, 0, 0] } } }]), /travel/);
+});

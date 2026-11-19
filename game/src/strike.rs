@@ -30914,4 +30914,41 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
         let why = apply(&db, &clicked, T0, 1000).unwrap_err();
         assert!(why.contains("met weapon cannot move that fast"), "{why}");
     }
+
+    /// The slice-3 report's table, not a check: each of the katana, the
+    /// broadsword, the mace and the sledgehammer swept live across the
+    /// middle of the clone's idle one of each at `MEET_MM_S` (3000 by
+    /// default): what the blow and the met weapon bring, and the outcome
+    /// (`cargo test -p duel meetings_table -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn meetings_table() {
+        let speed: f64 = std::env::var("MEET_MM_S").ok().and_then(|v| v.parse().ok()).unwrap_or(3000.0);
+        let clone_item = |w: &str| match w {
+            "katana" => 32,
+            "broadsword" => 11,
+            "mace" => 12,
+            _ => 36,
+        };
+        for a in ["katana", "broadsword", "mace", "sledgehammer"] {
+            for d in ["katana", "broadsword", "mace", "sledgehammer"] {
+                let db = arena();
+                if a != "broadsword" {
+                    holding(&db, a);
+                }
+                let item = clone_item(d);
+                clone_holding(&db, Some(item));
+                if d == "sledgehammer" {
+                    db.write(|tx| bodies::set_grip(tx, CLONE, item, 2, bodies::RIGHT)).unwrap();
+                }
+                let mut req = live_across(&db, a, 0.5, speed);
+                if a == "mace" || a == "sledgehammer" {
+                    req.variant = "blunt".into();
+                }
+                let (blow, brought, s) = live_figures_of(&db, &req, T0);
+                let c = s.map(|s| s.clash.map(|c| c.outcome));
+                println!("{a}\t{d}\tblow {}\tbrought {}\t{c:?}", blow / 1000, brought / 1000);
+            }
+        }
+    }
 }

@@ -712,7 +712,13 @@ window.Cut = (() => {
       for (const w of tail) {
         words.push(int(w.body, "weapon body"));
         if (w.state === "C") words.push("C");
-        else if (w.state.travel) {
+        // (the force model, slice 3: a weapon in no swing moving live,
+        // Live.tail: `L <0|1> <bx> <by> <bz> <tx> <ty> <tz>`, mm/s)
+        else if (w.state.live) {
+          const { base, tip } = w.state.live;
+          words.push("L", handWord(w.state.hand));
+          for (const end of [base, tip]) for (let k = 0; k < 3; k++) words.push(int(end && end[k], "live travel"));
+        } else if (w.state.travel) {
           const { base, tip } = w.state.travel;
           words.push("V", handWord(w.state.hand), w.state.attack, Math.min(1000, Math.max(0, int(w.state.chargePm, "weapon charge"))));
           for (const end of [base, tip]) for (let k = 0; k < 3; k++) words.push(int(end && end[k], "travel"));

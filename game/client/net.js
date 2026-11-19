@@ -86,7 +86,9 @@ window.Net = (() => {
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
       return { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
     }
-    if (kind === "clash") {
+    // (`met`, the force model's slice 3: a live contact's meeting of
+    // weapons, the clash figures under its own word)
+    if (kind === "clash" || kind === "met") {
       // `<attacker> <defender> <T|S|B> <at_pm> <left_pm> <dx> <dy> <dz>`:
       // the strike's blade met the defender's weapon and went through (T),
       // was stopped (S), or both stopped (B); where along the sent path and
@@ -124,7 +126,7 @@ window.Net = (() => {
       if ((GUARD && !tail) || (parried && !parry)) return null;
       const n = /^[TSB]$/.test(w[2]) ? ints([...w.slice(0, 2), ...w.slice(3, 8)].join(" ")) : null;
       if (!n) return null;
-      const clash = { type: "clash", attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
+      const clash = { type: kind, attacker: n[0], defender: n[1], outcome: w[2], atPm: n[2], leftPm: n[3], dir: n.slice(4, 7) };
       if (tail) clash.guard = tail.length === 3 ? { pushMm: tail[0], openMs: tail[1], taken: tail[2] } : { pushMm: tail[0], openMs: tail[1] };
       if (parry) clash.parry = { backMm: parry[0], openMs: parry[1] };
       if (bite !== null) clash.bite = bite;

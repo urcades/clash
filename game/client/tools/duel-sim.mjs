@@ -92,6 +92,55 @@ function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
   if (mover) out.moving++;
 }
 
+// A meeting of the two live weapons (the force model, slice 3), as main.js
+// and the server have it: between last frame's blades and this frame's
+// (four steps), when the two come within TOUCH_M of each other, once per
+// approach (Live.may on its own key), the one whose weapon closes faster
+// there is the blow. The server's sum is modelled (clash::resolve with a
+// carried weapon's hold: 11 thousandths a gram, ×1.3 in two hands, halved
+// toward its tip; the blow the weight presented there × its speed, both
+// in the clash's unit, g·mm/s ÷ 100): a blow that loses is stopped there,
+// and its body contact this approach is not counted (the blade never gets
+// there); either way both weapons take the exchange's impulse
+// (Live.exchange, Live.knock) on their trailing states. Counted into
+// `out` ({ n, stopped, through }).
+const TOUCH_M = 0.035;
+// (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
+const SIM_NO_MEETINGS = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_NO_MEETINGS === "1";
+function liveMeeting(A, aBlade, aPrev, B, bBlade, bPrev, now, dt, tr, out) {
+  if (!aBlade || !bBlade || !aPrev || !bPrev || !A.s || !B.s) { Live.may(tr, "w", false, 0, now); return; }
+  const lerp = (p, q, u) => [0, 1, 2].map((k) => p[k] + (q[k] - p[k]) * u);
+  let hit = null;
+  for (let i = 1; i <= 4 && !hit; i++) {
+    const u = i / 4, a0 = lerp(aPrev.base, aBlade.base, u), a1 = lerp(aPrev.tip, aBlade.tip, u), b0 = lerp(bPrev.base, bBlade.base, u), b1 = lerp(bPrev.tip, bBlade.tip, u);
+    const c = Live.closest(a0, a1, b0, b1);
+    if (c.d <= TOUCH_M) hit = c;
+  }
+  if (!Live.may(tr, "w", !!hit, Infinity, now)) return;
+  Live.sent(tr, "w", now);
+  const vel = (blade, prev, t) => [0, 1, 2].map((k) => (lerp(blade.base, blade.tip, t)[k] - lerp(prev.base, prev.tip, t)[k]) / dt);
+  const va = vel(aBlade, aPrev, hit.ta), vb = vel(bBlade, bPrev, hit.tb);
+  // (the faster closing one strikes)
+  const [S, sB, sP, sv, ts, D, dB, dv, td] = Math.hypot(...va) >= Math.hypot(...vb) ? [A, aBlade, aPrev, va, hit.ta, B, bBlade, vb, hit.tb] : [B, bBlade, bPrev, vb, hit.tb, A, aBlade, va, hit.ta];
+  const rel = [0, 1, 2].map((k) => sv[k] - dv[k]), rl = Math.hypot(...rel);
+  if (!(rl > 0)) return;
+  const dir = rel.map((x) => x / rl);
+  const lenOf = (L) => Number(L.row.length_mm ?? L.row.blade_mm) || 0;
+  const rOf = (L, t) => (t * lenOf(L) - Live.handMm(L.row)) / 1000;
+  const axisOf = (b) => { const d = [0, 1, 2].map((k) => b.tip[k] - b.base[k]), l = Math.hypot(...d) || 1; return d.map((x) => x / l); };
+  const rs = rOf(S, ts), rd = rOf(D, td), ms = Live.presented(S.fig, rs), md = Live.presented(D.fig, rd);
+  const u = sv[0] * dir[0] + sv[1] * dir[1] + sv[2] * dir[2], w = dv[0] * dir[0] + dv[1] * dir[1] + dv[2] * dir[2];
+  // the server's sum (see above)
+  const blow = ms * 1000 * Math.max(0, u) * 1000 / 100;
+  const hold = Math.max(0, D.fig.mass * 1000 * 11 * (D.grip >= 2 ? 1.3 : 1) * (1 - 0.5 * td) - md * 1000 * w * 1000 / 100);
+  const stopped = Math.abs(blow - hold) <= 0.25 * Math.max(blow, hold) || blow < hold;
+  out.n++;
+  if (stopped) { out.stopped++; Live.sent(S.tr, 1, now); } else out.through++;
+  const ex = Live.exchange({ m: ms, u }, { m: md, w });
+  Live.knock(D.s, D.fig, rd, dir, ex.J, axisOf(dB));
+  Live.knock(S.s, S.fig, rs, dir, -ex.J, axisOf(sB));
+}
+
 export const KNOBS = Object.freeze({
   light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6,
   cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready,
@@ -248,7 +297,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
   const pswing = (now) => (P.swing && now - P.swing.t0 < P.swing.windup + P.swing.active + P.swing.recover ? P.swing : null);
   let lastBlowAt = null;
-  const pLive = liveRec(), cLive = liveRec(), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0 };
+  const pLive = liveRec(), cLive = liveRec(), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
+  const meetTr = Live.tracker();
+  let pPrev = null, cPrev = null;
   let pBlade = null, cMovedAt = C.pos.slice();
   for (let fr = 0; fr < seconds * 60; fr++) {
     const now = fr * frameMs;
@@ -436,15 +487,20 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const prow = ARMS.weapons[P.weapon] || null;
       const pheld = prow && !P.down ? { row: prow, grip: Number(prow.hands) === 2 ? 2 : 1, hand: "right" } : null;
       pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt);
-      const cMoving = Math.hypot(C.pos[0] - cMovedAt[0], C.pos[2] - cMovedAt[2]) > 0.002;
-      cMovedAt = C.pos.slice();
-      liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving);
+      if (pheld) pLive.grip = pheld.grip;
       const ch = Weapons.swingFor(ARMS, holds, CLONE, "light");
       const cheld = ch && !ch.bare && ch.row ? { row: ch.row, grip: ch.grip || 1, hand: ch.hand === "left" ? "left" : "right" } : null;
       // (its weapon follows its look's pitch, main.js's lookAt from its head
       // to the player's: both heads 1.65 m up here, the scripted player
       // neither crouching nor leaping, so level)
       const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0);
+      if (cheld) cLive.grip = cheld.grip;
+      // (slice 3: the two live weapons meeting, before either's body contact)
+      if (!SIM_NO_MEETINGS) liveMeeting(pLive, pBlade, pPrev, cLive, cBlade, cPrev, now, dt, meetTr, live.met);
+      pPrev = pBlade; cPrev = cBlade;
+      const cMoving = Math.hypot(C.pos[0] - cMovedAt[0], C.pos[2] - cMovedAt[2]) > 0.002;
+      cMovedAt = C.pos.slice();
+      liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving);
       liveContact(cLive, cBlade, P.pos, P.yaw, now, dt, live.onPlayer, false);
     }
     const ran = runs && moved.speed > K.walk + 0.05;
@@ -480,7 +536,7 @@ export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(S
       gap: avg((r) => r.meanGapS), guard: avg((r) => r.guardShare), dist: avg((r) => r.holdDist), reach: rs[0].reach,
       why: rs.reduce((o, r) => { for (const [k, v] of Object.entries(r.why)) o[k] = (o[k] || 0) + v / 1000 / rs.length; return o; }, {}),
       modes: rs.reduce((o, r) => { for (const [k, v] of Object.entries(r.modes)) o[k] = (o[k] || 0) + v / 1000 / rs.length; return o; }, {}),
-      live: rs.reduce((o, r) => { for (const w of ["onClone", "onPlayer"]) for (const k of ["n", "hurt", "moving"]) o[w][k] += r.live[w][k]; o.waryS += r.live.waryS / rs.length; return o; }, { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0 }),
+      live: rs.reduce((o, r) => { for (const w of ["onClone", "onPlayer"]) for (const k of ["n", "hurt", "moving"]) o[w][k] += r.live[w][k]; for (const k of ["n", "stopped", "through"]) o.met[k] += r.live.met[k]; o.waryS += r.live.waryS / rs.length; return o; }, { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } }),
     });
   }
   return rows;

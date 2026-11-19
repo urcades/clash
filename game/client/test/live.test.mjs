@@ -220,3 +220,67 @@ test("a weapon brought down across a body cuts by its vertical speed", () => {
     }
   }
 });
+
+// ---- meetings of weapons (the force model, slice 3) ----
+
+// A meeting at each weapon's head, a sweep of `u` m/s into a weapon at rest.
+const meet = (a, d, u, w = 0, braced = false) => {
+  const fa = fig(a), fd = fig(d);
+  return Live.exchange({ m: Live.presented(fa, fa.head), u }, { m: braced ? Infinity : Live.presented(fd, fd.head), w });
+};
+
+test("weapons that meet exchange momentum by mass and closing speed", () => {
+  // light into heavy: the katana stops and comes back off the hammer's head
+  const lh = meet("katana", "sledgehammer", 4);
+  assert.ok(lh.kept < 0, `bounced: ${lh.kept}`);
+  // heavy into light: the hammer bats the katana aside and keeps most of it
+  const hl = meet("sledgehammer", "katana", 4);
+  assert.ok(hl.kept > 0.6, `kept ${hl.kept}`);
+  assert.ok(hl.dvD > 3 * Math.abs(hl.dvA), `${hl.dvD} ${hl.dvA}`);
+  // the same impulse both ways, opposite
+  near(hl.J, Live.presented(fig("katana"), fig("katana").head) * hl.dvD, 1e-9);
+  // two moving weapons: judged on the closing speed, not as if at rest
+  const rest = meet("broadsword", "broadsword", 3), into = meet("broadsword", "broadsword", 3, -3), away = meet("broadsword", "broadsword", 3, 2);
+  near(into.J, 2 * rest.J, 1e-9);
+  near(away.J, rest.J / 3, 1e-9);
+  // parting, nothing is exchanged
+  assert.equal(meet("broadsword", "broadsword", 1, 2).J, 0);
+  // a braced guard: as if far heavier; what hits it bounces off whole
+  const g = meet("katana", "katana", 4, 0, true);
+  assert.equal(g.dvD, 0);
+  near(g.kept, -Live.BOUNCE, 1e-9);
+  assert.ok(g.J > meet("katana", "katana", 4).J);
+});
+
+test("a weapon knocked aside swings by its impulse and comes back by its arm, light quickly, heavy slowly", () => {
+  // one impulse, a hammer's 4 m/s blow, on each weapon at its head
+  const J = meet("sledgehammer", "katana", 4).J;
+  const out = {};
+  for (const [id, grip] of [["katana", 1], ["broadsword", 1], ["sledgehammer", 2]]) {
+    const f = fig(id), s = Live.create(0, 0);
+    // across: the blow travels along +x at a weapon pointing along −z
+    Live.knock(s, f, f.head, [1, 0, 0], J, [0, 0, -1]);
+    near(s.wy, (-J * f.head) / f.turn, 1e-9); // (+x is to the weapon's right: a turn the other way)
+    assert.equal(s.wp, 0);
+    out[id] = Live.comeBack(f, Live.push(grip, 1), s.wy);
+  }
+  // the light blade is batted well aside, the hammer barely moves
+  assert.ok(out.katana.most > 4 * out.sledgehammer.most, JSON.stringify(out));
+  // and each is brought back by its holder's arm in a moment
+  for (const id of Object.keys(out)) assert.ok(out[id].t < 2, `${id} ${JSON.stringify(out[id])}`);
+  assert.ok(out.katana.t > out.sledgehammer.t, JSON.stringify(out));
+  // the same knock (the same turn) takes a heavy weapon longer to undo
+  const same = (id, grip) => Live.comeBack(fig(id), Live.push(grip, 1), 6).t;
+  assert.ok(same("sledgehammer", 2) > 1.5 * same("katana", 1), `${same("sledgehammer", 2)} ${same("katana", 1)}`);
+  // an upward blow lifts it
+  const s = Live.create(0, 0);
+  Live.knock(s, fig("katana"), 0.5, [0, 1, 0], 1, [0, 0, -1]);
+  assert.ok(s.wp > 0 && s.wy === 0);
+});
+
+test("the meeting point of two weapons, and the live tail", () => {
+  const c = Live.closest([0, 0, 0], [1, 0, 0], [0.5, -1, 0.2], [0.5, 1, 0.2]);
+  near(c.ta, 0.5, 1e-9); near(c.tb, 0.5, 1e-9); near(c.d, 0.2, 1e-9);
+  assert.equal(Live.tail("right", { base: [0, 0, 0], tip: [0.2, 0, 0] }), null);
+  assert.deepEqual(Live.tail("left", { base: [1.4, 0, 0], tip: [100.6, -2, 3] }), { hand: "left", live: { base: [1, 0, 0], tip: [101, -2, 3] } });
+});

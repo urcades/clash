@@ -235,7 +235,7 @@ window.Live = (() => {
     const s0 = { base: back(prev.base), tip: back(prev.tip) }, s1 = { base: blade.base.slice(), tip: blade.tip.slice() };
     const h0 = headAt(row, s0.base, s0.tip), h1 = headAt(row, s1.base, s1.tip);
     const v = [0, 1, 2].map((k) => (h1[k] - h0[k]) / dt);
-    return { samples: [s0, s1], v, speed: Math.hypot(v[0], v[1], v[2]) };
+    return { samples: [s0, s1], v, speed: Math.hypot(v[0], v[1], v[2]), moved };
   }
   // Whether a contact with body `id` may be sent now (`touching`: the
   // weapon meets it this frame; `speed` its head's relative speed): it
@@ -337,7 +337,97 @@ window.Live = (() => {
     return !goal || toBase(goal) < toBase(pos) - 1e-3;
   }
 
+  // ---- meetings of weapons (the force model, slice 3) ----
+  // Any two weapons that touch exchange momentum: the server judges who is
+  // stopped and what the blow keeps (game/src/clash.rs, moving_brings);
+  // here, what each weapon's trailing state takes from it, so a weapon
+  // that loses is seen and felt: it swings away by the impulse it got,
+  // against its own resistance to turning, and its holder's arm, no
+  // stronger than ever, brings it back (Live.step).
+  // How much of the closing speed comes back apart (a restitution: steel
+  // on steel, a dull ring rather than a bounce; plain constant).
+  const BOUNCE = 0.3;
+  // What a weapon presents at a point `r` m from the hand (kg): a turning
+  // weapon's I / r², at most all of it (the blow's rule, live and clash).
+  function presented(fig, r) {
+    if (!fig) return 0;
+    const rr = Math.max(Math.abs(r), 1e-3);
+    return Math.min(fig.mass, fig.turn / (rr * rr));
+  }
+  // Two weapons meet: `a` { m (kg presented), u (m/s, its point's speed
+  // along the blow's travel) } and `d` { m (Infinity: braced, a raised
+  // guard), w (m/s, its point's speed along the same travel, signed: −
+  // into the blow) }. Momentum is exchanged by the closing speed (none
+  // when they are parting) and the masses: J = (1 + BOUNCE) μ (u − w), μ
+  // the reduced mass (a braced guard's: the blow's own). Returns { J
+  // (kg·m/s, pushing `d` along the travel and `a` back), dvA, dvD (m/s,
+  // each one's point's change along the travel), kept (the share of `a`'s
+  // speed it goes on with, ≤ 1; negative: bounced back) }.
+  function exchange(a, d) {
+    const ma = Math.max(1e-6, a.m), md = d.m === Infinity ? Infinity : Math.max(1e-6, d.m);
+    const mu = md === Infinity ? ma : (ma * md) / (ma + md);
+    const closing = Math.max(0, (a.u || 0) - (d.w || 0));
+    const J = (1 + BOUNCE) * mu * closing;
+    const dvA = -J / ma, dvD = md === Infinity ? 0 : J / md;
+    return { J, dvA, dvD, kept: a.u > 0 ? (a.u + dvA) / a.u : 1 };
+  }
+  // A weapon's trailing state `s` takes an impulse `J` (kg·m/s) along the
+  // world direction `dir` (unit) at `r` m from the hand, the weapon's axis
+  // `axis` (unit, world): its turning changes by J r / I, across (yaw:
+  // the share of `dir` along the way a turn to the left moves it) and up
+  // (pitch: `dir`'s upward share). In place; returns `s`. The step then
+  // holds it to the fastest it can turn and the arm brings it round.
+  function knock(s, fig, r, dir, J, axis) {
+    if (!s || !fig || !(J !== 0) || !Number.isFinite(J)) return s;
+    const h = Math.hypot(axis[0], axis[2]);
+    const across = h > 1e-6 ? (dir[0] * axis[2] - dir[2] * axis[0]) / h : 0;
+    const k = (J * r) / fig.turn;
+    s.wy += k * across;
+    s.wp += k * dir[1];
+    return s;
+  }
+  // How long (s) a weapon at rest on its target takes, after a knock that
+  // turns it at `w0` rad/s across, to come back within `within` rad of the
+  // target and at rest (its holder's push `tau`), and how far it went
+  // (rad). Level, as comeRound times a turn.
+  function comeBack(fig, tau, w0, within = 0.05, dt = 1 / 240) {
+    const s = create(0, 0), to = { yaw: 0, pitch: 0 };
+    s.wy = w0;
+    let most = 0;
+    for (let t = dt, i = 0; i < 100000; i++, t += dt) {
+      step(s, to, fig, tau, dt, 0);
+      most = Math.max(most, Math.abs(s.yaw));
+      if (Math.abs(wrap(s.yaw)) <= within && Math.hypot(s.wy, s.wp) < 0.5 && t > dt) return { t, most };
+    }
+    return { t: Infinity, most };
+  }
+  // The point of segment a0..a1 and of b0..b1 nearest each other:
+  // { ta, tb (0..1 along each), d (m) }.
+  function closest(a0, a1, b0, b1) {
+    const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    const dot = (p, q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    const u = sub(a1, a0), v = sub(b1, b0), w = sub(a0, b0);
+    const A = dot(u, u), B = dot(u, v), C = dot(v, v), D = dot(u, w), E = dot(v, w), den = A * C - B * B;
+    const clamp = (x) => Math.max(0, Math.min(1, x));
+    let ta = den > 1e-12 ? clamp((B * E - C * D) / den) : 0;
+    let tb = C > 1e-12 ? clamp((B * ta + E) / C) : 0;
+    ta = A > 1e-12 ? clamp((B * tb - D) / A) : 0;
+    const p = [0, 1, 2].map((k) => a0[k] + u[k] * ta), q = [0, 1, 2].map((k) => b0[k] + v[k] * tb);
+    return { ta, tb, d: Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) };
+  }
+  // The `L` weapon tail's state for a met weapon moving live (Cut.request):
+  // its hand and its solid's ends' velocities (mm/s, whole) in the path's
+  // frame; null when it is not moving at all.
+  function tail(hand, travel) {
+    if (!travel || !travel.base || !travel.tip) return null;
+    const r = (v) => v.map((x) => Math.round(x) || 0);
+    const base = r(travel.base), tip = r(travel.tip);
+    if (![...base, ...tip].some((x) => x !== 0)) return null;
+    return { hand: hand === "left" ? "left" : "right", live: { base, tip } };
+  }
+
   return {
+    BOUNCE, presented, exchange, knock, comeBack, closest, tail,
     WARY_M, CREEP, BODY_REACH, wary,
     ARM_PUSH_NM, TWO_HANDS, UNITS_PER_NS, BODY_SHARE_KG, MIN_SPEED, REPEAT_MS, WHIRL, G, LIFT_MOST, DROP_MOST,
     handMm, headMm, lives, inertia, push, whirl, create, step, lag, offset, aim, comeRound, momentum, headAt,

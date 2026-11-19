@@ -405,3 +405,11 @@ test("a_clash_frame_without_one_is_as_before", () => {
   assert.equal("bite" in Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 4"), false);
   assert.equal(Net.decode("clash\n1 2 S 397 0 0 0 1000 g 21 0 4").bite ?? 0, 0);
 });
+
+test("a live contact's meeting of weapons decodes as a met frame (slice 3)", () => {
+  assert.deepEqual(Net.decode("met\n1 2 T 400 890 0 0 1000"), {
+    type: "met", attacker: 1, defender: 2, outcome: "T", atPm: 400, leftPm: 890, dir: [0, 0, 1000],
+  });
+  assert.deepEqual(Net.decode("met\n1 2 S 400 0 0 0 1000 g 8 0 35").guard, { pushMm: 8, openMs: 0, taken: 35 });
+  assert.equal(Net.decode("met\n1 2 X 400 890 0 0 1000"), null);
+});

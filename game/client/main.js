@@ -1169,13 +1169,23 @@
       if (two && d.give && d.give.since === now && metHand) d.give.hand = metHand;
       if (att && att.give && att.give.since === now && att.swing && Weapons.pair(holds, att.id)) att.give.hand = att.swing.hand;
       const hand = d && d.bones && hb >= 0 ? [d.bones[16 * hb + 12], d.bones[16 * hb + 13], d.bones[16 * hb + 14]] : null;
-      const attSwing = att ? att.swing || att.lastSwing : null;
+      // (a live contact's meeting, slice 3: the live weapon is what struck)
+      const liveBy = msg.type === "met" && att ? liveStates.get(att.id) : null;
+      const attSwing = liveBy ? { weapon: liveBy.weapon } : att ? att.swing || att.lastSwing : null;
       // (its sound waits a moment for the strike's reply, which carries the
       // momentum a clash with no guard does not: clashHeard)
       const facts = clashFacts(msg, att, attSwing);
       const where = out.at || hand;
       noiseAt("clash", where, Noise.KINDS.blow, 0, 1, facts, false);
       if (where) clashesHeard.push({ attacker: msg.attacker, at: where.slice(), facts, t: now });
+      knockLive(msg); // (the force model, slice 3: the weapon that lost is knocked aside)
+    },
+    // a live contact's meeting of weapons (the force model, slice 3): as a
+    // clash is shown and heard (a guard pushed or knocked open, a parry,
+    // the met weapon's arm giving, the sound), and either weapon caught
+    // live is knocked by what it took
+    met(msg) {
+      handlers.clash(msg);
     },
     // a live contact's reply (the force model, slice 1): the oldest sent;
     // what it freed goes now, its blow is heard as a swing's, the struck
@@ -1184,6 +1194,7 @@
       for (const id of msg.pieces) Pieces.release(pieces, id);
       const c = liveSent.shift();
       if (!c) return;
+      if (c.met) clashHeard(c.by, msg, performance.now()); // (its meeting's sound, with the momentum: slice 3)
       const now = performance.now(), part = SoundEvents.strikingPart(rowOf(c.weapon), c.contact);
       const facts = { by: c.by, weapon: c.weapon, charge: 0, blunt: c.blunt, own: c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(c.weapon) };
       const waits = blowStruck(c, msg, facts, now);
@@ -1863,6 +1874,43 @@
     Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
     return Live.offset(L.s);
   }
+  // A meeting of weapons `msg` (a clash or a live `met` frame; the force
+  // model, slice 3): the two weapons exchange momentum (Live.exchange) by
+  // what each presents where they touch and their points' speeds along
+  // the blow's travel (each fighter's held solids and their travel this
+  // frame: heldSolids, travels), and each one caught live (liveStates: in
+  // no swing, no guard) takes its share on its trailing state
+  // (Live.knock): a light blade is batted well aside by a hammer and its
+  // holder's arm takes a while to bring it back; the hammer barely moves.
+  // A raised guard is braced (as if far heavier: what hits it bounces off,
+  // and its own push is Guard.hit's); a parry is the parry's, nothing here.
+  function knockLive(msg) {
+    if (msg.parry || !arms) return;
+    const a = fighters.find((f) => f.id === msg.attacker), d = fighters.find((f) => f.id === msg.defender);
+    const sa = heldSolids(a), sd = heldSolids(d), wa = a ? Bout.wielded(arms, holds, a.id) : [], wd = d ? Bout.wielded(arms, holds, d.id) : [];
+    let best = null;
+    for (let i = 0; i < sa.length; i++) for (let j = 0; j < sd.length; j++) {
+      const c = Live.closest(sa[i].base, sa[i].tip, sd[j].base, sd[j].tip);
+      if (!best || c.d < best.c.d) best = { i, j, c };
+    }
+    const n = Math.hypot(msg.dir[0], msg.dir[1], msg.dir[2]);
+    if (!best || !(n > 0) || !wa[best.i] || !wd[best.j]) return;
+    const dir = msg.dir.map((x) => x / n), mats = arms.materials;
+    const side = (f, s, w, t, list) => {
+      const fig = Live.inertia(w.row, mats), len = Number(w.row.length_mm ?? w.row.blade_mm) || 0;
+      const r = (t * len - Live.handMm(w.row)) / 1000, tr = travels.get(f.id), v = tr && tr[list];
+      const at = v ? v.base.map((b, k) => (b + (v.tip[k] - b) * t) / 1000) : [0, 0, 0];
+      const ax = [0, 1, 2].map((k) => s.tip[k] - s.base[k]), al = Math.hypot(ax[0], ax[1], ax[2]) || 1;
+      return { fig, r, speed: at[0] * dir[0] + at[1] * dir[1] + at[2] * dir[2], axis: ax.map((x) => x / al), L: liveStates.get(f.id) };
+    };
+    const A = side(a, sa[best.i], wa[best.i], best.c.ta, best.i), D = side(d, sd[best.j], wd[best.j], best.c.tb, best.j);
+    if (!A.fig || !D.fig) return;
+    const ex = Live.exchange({ m: Live.presented(A.fig, A.r), u: A.speed }, { m: msg.guard ? Infinity : Live.presented(D.fig, D.r), w: D.speed });
+    // (only the weapon the live state is: one in two hands, or its hand's)
+    const isLive = (L, w) => L && (w.grip >= 2 || w.hand === L.hand);
+    if (!msg.guard && isLive(D.L, wd[best.j])) Live.knock(D.L.s, D.fig, D.r, dir, ex.J, D.axis);
+    if (isLive(A.L, wa[best.i])) Live.knock(A.L.s, A.fig, A.r, dir, -ex.J, A.axis);
+  }
   // Fighter `f`'s live weapon this frame: when it meets the other body
   // with real speed (relative to it: Live.relative), once per pass through
   // it (Live.may), a `live` line goes (the strike line's words: the bodies
@@ -1887,20 +1935,44 @@
     if (!v || !v.placed) return;
     const reach = Cut.reach(L.row, voxelMm || 25, false);
     const touching = Bout.firstTouch(rel.samples[0], rel.samples[1], [v], reach, [], L.row) >= 0;
-    if (!Live.may(tr, v.id, touching, rel.speed, now)) return;
+    // (the force model, slice 3: its path meeting the other's held weapon
+    // is a meeting of weapons, sent once per approach, Live.may on its own
+    // key, by the one of the two that closes faster there: the other's
+    // weapon's own travel, relative to its body as this path is, goes in
+    // the line's `L` tail and the server counts it)
+    const foe = foeOf(f), met = foe ? Bout.weaponTouch(rel.samples[0], rel.samples[1], foeSolids(f), L.row) : null;
+    let tailState = null;
+    if (met) {
+      const lt = liveTravel(foe), dtMs = dt * 1000;
+      const body = rel.moved ? rel.moved.map((x) => (x / dtMs) * 1e6) : [0, 0, 0]; // (mm/s)
+      const own = lt && lt.i === met.solid ? { base: lt.travel.base.map((x, k) => x - body[k]), tip: lt.travel.tip.map((x, k) => x - body[k]) } : null;
+      const at = own ? own.base.map((b, k) => b + (own.tip[k] - b) * met.along) : [0, 0, 0];
+      const theirs = Math.hypot(at[0], at[1], at[2]) / 1000;
+      // (the other side sends it when its weapon closes faster)
+      const mine = Live.may(tr, `w${v.id}`, true, rel.speed, now) && rel.speed >= theirs;
+      tailState = own ? Live.tail(lt.hand, own) : null;
+      // (a weapon in its swing is that swing's, Bout.weaponState, its
+      // travel relative to its body as this path is)
+      const sw = Bout.weaponState(foe, now, holds, Bout.swingTravel(arms, holds, foe, travels.get(foe.id)));
+      if (sw !== "C") tailState = sw.travel ? { ...sw, travel: { base: sw.travel.base.map((x, k) => Math.round(x - body[k])), tip: sw.travel.tip.map((x, k) => Math.round(x - body[k])) } } : sw;
+      if (!mine) return;
+    } else Live.may(tr, `w${v.id}`, false, 0, now);
+    if (!met && !Live.may(tr, v.id, touching, rel.speed, now)) return;
     const target = strikeTarget(v);
     if (!target) return;
     const kind = Live.contact(L.row, rel.v, axis), hand = Weapons.pair(holds, f.id) ? L.hand : null;
+    const weapons = tailState ? [{ body: v.id, state: tailState }] : undefined;
     let line = null;
     try {
-      line = Live.line(Cut.request(f.id, L.weapon, "live", kind, rel.speed, 0, dt * 1000, rel.samples, [target], undefined,
+      line = Live.line(Cut.request(f.id, L.weapon, "live", kind, rel.speed, 0, dt * 1000, rel.samples, [target], weapons,
         { attacker: windClaim(f.id, now), bodies: target.pose ? [[v.id, windClaim(v.id, now)]] : [] }, hand));
     } catch (e) {
       logOnce("live", e);
     }
     if (!line || !net.send(Respawn.tail(line, enemy))) return;
-    Live.sent(tr, v.id, now);
-    const c = { targets: new Set([v.id]), at: Live.headAt(L.row, blade.base, blade.tip), charge: 0, blunt: kind === "blunt", contact: kind, travel: rel.v, by: f.id, weapon: L.weapon };
+    Live.sent(tr, met ? `w${v.id}` : v.id, now);
+    if (met) Live.sent(tr, v.id, now); // (the body behind it is passed too, this approach)
+    const c = { targets: new Set([v.id]), at: Live.headAt(L.row, blade.base, blade.tip), charge: 0, blunt: kind === "blunt", contact: kind, travel: rel.v, by: f.id, weapon: L.weapon, met: !!met };
     liveSent.push(c);
     awaitBlow(c, now); // (heard when its reply and what it did are in: hearBlow)
   }
@@ -2001,7 +2073,25 @@
   // when it is not placed this frame.
   function foeOfStrike(f, now) {
     const o = foeOf(f), body = o && placedBodies(f).find((v) => v.id === o.id);
-    return body ? { body, solids: foeSolids(f), state: Bout.weaponState(o, now, holds, Bout.swingTravel(arms, holds, o, travels.get(o.id))) } : undefined;
+    if (!body) return undefined;
+    let state = Bout.weaponState(o, now, holds, Bout.swingTravel(arms, holds, o, travels.get(o.id)));
+    // (the force model, slice 3: a weapon in no swing that its holder is
+    // moving live counts its own motion where the blow meets it, `L`:
+    // world mm/s, as the strike's path is)
+    if (state === "C") {
+      const lt = liveTravel(o), t = lt && Live.tail(lt.hand, lt.travel);
+      if (t) state = t;
+    }
+    return { body, solids: foeSolids(f), state };
+  }
+  // (slice 3) Fighter `o`'s live weapon among its held solids: its index
+  // there, its travel this frame (world mm/s, Bout.track's) and its hand;
+  // null when it has none (a swing, a guard, a move owns the arm).
+  function liveTravel(o) {
+    const L = o && liveStates.get(o.id), tr = o && travels.get(o.id);
+    if (!L || !tr) return null;
+    const i = Bout.wielded(arms, holds, o.id).findIndex((e) => e.grip >= 2 || e.hand === L.hand);
+    return i >= 0 && tr[i] ? { i, travel: tr[i], hand: L.hand } : null;
   }
   // The bodies fighter `f`'s blade can meet this frame: the other body and
   // the pieces (kind 1) placed this frame; other loose bodies cannot be
