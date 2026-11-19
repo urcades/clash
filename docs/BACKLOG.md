@@ -44,7 +44,7 @@ clever clone, the second rack and finishing blows.
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
-| 4 | Stats | the force model | owner's rulings recorded, not designed |
+| 4 | Stats | the force model | designed 2026-11-19, awaiting approval: `docs/superpowers/specs/2026-11-19-stats-design.md` |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
 | 6 | Items as matter | the force model | design approved, no plan |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
@@ -373,6 +373,10 @@ Add to it as work goes; nothing here is scheduled.
   browser cuts the swing short).
 - Height as part of a body's size (stats, first pass, varies bulk only: the
   joints stay where the poses and swings expect them).
+- Strength counted from the muscle voxels actually present, so that cut
+  muscle weakens the arm directly (stats approach 2, set aside 2026-11-19: it
+  would punish wounds twice today and move recorded tests).
+- Reflexes and balance as figures (guard and parry exist to receive them).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
