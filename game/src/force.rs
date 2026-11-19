@@ -345,7 +345,10 @@ pub fn is_thrust(weapon: &Weapon, variant: &str) -> bool {
 /// How `weapon`'s `attack` row is read (see [`effective`]).
 fn derivation(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result<Option<Derivation>> {
     let Some(stored) = r.attacks.get(&(weapon.to_string(), attack.to_string()))? else {
-        return Ok(None);
+        // (stats and builds, 1c: a great weapon's one-handed row, which no
+        // weapon stores, derived for the bodies strong enough to hold it
+        // so: `crate::build::unlocks`)
+        return one_handed(r, weapon, attack);
     };
     let kept = Ok(Some(Derivation::Stored(stored)));
     let kind = arms::base_kind(attack);
@@ -403,6 +406,81 @@ fn derivation(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result<Op
         reference: ref_stored,
         rm,
         ref_grip,
+    }))
+}
+
+/// Stats and builds, 1c: whether `weapon` is a great weapon a strong
+/// enough arm may hold in one hand: two-handed by default, cut with
+/// ([`Family::Swung`] or [`Family::Hafted`]; not the thrust family, whose
+/// spear has its own one-handed rows), not kept to its stored rows, with
+/// no stored `light-1h` row (its grips are then today's), and matter.
+pub fn one_handable(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<Option<(Weapon, Matter)>> {
+    let Some(row) = r.weapons.get(&weapon.to_string())? else {
+        return Ok(None);
+    };
+    if row.hands < 2 || KEEPS_ITS_ROWS.contains(&weapon) {
+        return Ok(None);
+    }
+    if !matches!(family(&row), Some(Family::Swung | Family::Hafted)) {
+        return Ok(None);
+    }
+    if r.attacks.get(&(weapon.to_string(), "light-1h".to_string()))?.is_some() {
+        return Ok(None);
+    }
+    Ok(matter_in(r, &row)?.map(|m| (row, m)))
+}
+
+/// `weapon`'s matter at the densities committed in `r`.
+pub fn matter_in(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<Option<Matter>> {
+    let mut densities = std::collections::BTreeMap::new();
+    for p in &weapon.parts {
+        if !densities.contains_key(&p.material)
+            && let Some(m) = r.item_materials.get(&p.material)?
+        {
+            densities.insert(p.material.clone(), m.density);
+        }
+    }
+    Ok(matter(weapon, &|n: &str| densities.get(n).copied()))
+}
+
+/// A great weapon's `light-1h` / `heavy-1h` row ([`one_handable`]): the
+/// one-handed reference's row of that kind (the broadsword's or the
+/// mace's, in one hand) scaled by the weapon's matter, as every derived
+/// row is. `None` for any other name or weapon.
+fn one_handed(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result<Option<Derivation>> {
+    if !attack.ends_with("-1h") {
+        return Ok(None);
+    }
+    let kind = arms::base_kind(attack);
+    if kind != "light" && kind != "heavy" {
+        return Ok(None);
+    }
+    let Some((row, w)) = one_handable(r, weapon)? else {
+        return Ok(None);
+    };
+    let reference = match family(&row) {
+        Some(Family::Hafted) => HAFTED_REFERENCE,
+        _ => SWUNG_REFERENCE,
+    };
+    let Some(ref_row) = r.weapons.get(&reference.to_string())? else {
+        return Ok(None);
+    };
+    let ref_default = if ref_row.hands >= 2 { 2 } else { 1 };
+    let ref_attack = arms::grip_attack(kind, 1, ref_default);
+    let Some(ref_stored) = r.attacks.get(&(reference.to_string(), ref_attack))? else {
+        return Ok(None);
+    };
+    let shape_r = r.weapons.get(&arms::grip_shape(reference, 1, ref_default))?.unwrap_or(ref_row);
+    let Some(rm) = matter_in(r, &shape_r)? else {
+        return Ok(None);
+    };
+    Ok(Some(Derivation::Derived {
+        family: family(&row).unwrap_or(Family::Swung),
+        w,
+        grip: 1,
+        reference: ref_stored,
+        rm,
+        ref_grip: 1,
     }))
 }
 

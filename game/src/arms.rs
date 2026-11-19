@@ -853,6 +853,17 @@ fn plate_json(p: &Plate) -> Json {
 /// `hold` as `[across, along]`, `face`). `materials` are the item
 /// materials, each with its
 /// `density`, `shear_y`, `shear_f`, `impact_y`, `impact_f`, `absorb_pm`.
+/// An attack row as the `arms` frame carries it.
+fn attack_json(a: &Attack, wind_pm: i64) -> Json {
+    obj(vec![
+        ("base_momentum", Json::Int(a.base_momentum.into())),
+        ("windup_ms", Json::Int(a.windup_ms.into())),
+        ("active_ms", Json::Int(a.active_ms.into())),
+        ("recover_ms", Json::Int(a.recover_ms.into())),
+        ("wind_pm", Json::Int(wind_pm)),
+    ])
+}
+
 pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     let mut item_materials = std::collections::BTreeMap::new();
     for row in r.item_materials.iter() {
@@ -898,6 +909,19 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
         ]);
         if let Some(p) = w.plate() {
             members.push(("plate", plate_json(p)));
+        }
+        // (stats and builds, 1c: a great weapon a strong enough arm may
+        // hold in one hand: the push it takes, per mille of the default
+        // body's, and its one-handed rows, derived; no weapon stores them)
+        if let Some(need) = crate::build::one_hand_push_pm(r, &id)? {
+            let mut one = vec![("push_pm".to_string(), Json::Int(need))];
+            for kind in ["light", "heavy"] {
+                let name = format!("{kind}-1h");
+                if let Some(a) = crate::force::effective(r, &id, &name)? {
+                    one.push((name.clone(), attack_json(&a, crate::force::wind_pm(r, &id, &name)?)));
+                }
+            }
+            members.push(("one_hand", Json::Obj(one)));
         }
         weapons.push((id, obj(members)));
     }

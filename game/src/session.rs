@@ -713,13 +713,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)
                     let seed = rolls.next_u64();
-                    db.read(|r| crate::respawn::random_loadout(r, seed))
+                    // (and its figures, rolled from the same draw: stats
+                    // and builds; no second draw, so the strike rolls after
+                    // it are as before; a great weapon its push unlocks
+                    // may be drawn in one hand, 1c)
+                    let build = crate::build::roll(seed ^ 0x5741_7453_0000_0001);
+                    db.read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                         .map_err(|e| format!("could not draw a loadout: {e}"))
                         .and_then(|loadout| {
-                            // (and its figures, rolled from the same draw:
-                            // stats and builds; no second draw, so the
-                            // strike rolls after it are as before)
-                            let build = crate::build::roll(seed ^ 0x5741_7453_0000_0001);
                             crate::respawn::spawn_built(&db, &spawn, &loadout, &build, now_ms())
                         })
                 } else {

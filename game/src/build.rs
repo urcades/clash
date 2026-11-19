@@ -222,6 +222,42 @@ pub fn one_hands(build: &Build, turn: i64, reference_turn: i64) -> bool {
     i128::from(build.push_pm()) * i128::from(reference_turn) >= 1000 * i128::from(turn)
 }
 
+/// Stats and builds, 1c: the push (per mille of the default body's) at
+/// which a body may hold great weapon `weapon` in one hand
+/// ([`crate::force::one_handable`]), or `None` when it is not one: the
+/// push that turns it in one hand as quickly as the default body's one arm
+/// turns the broadsword ([`one_hands`]: `1000 × I ÷ I_broadsword`, rounded
+/// up). Today's grips are the baseline; this only adds.
+pub fn one_hand_push_pm(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<Option<i64>> {
+    let Some((_, w)) = crate::force::one_handable(r, weapon)? else {
+        return Ok(None);
+    };
+    let Some(sword) = r.weapons.get(&crate::force::SWUNG_REFERENCE.to_string())? else {
+        return Ok(None);
+    };
+    let Some(reference) = crate::force::matter_in(r, &sword)? else {
+        return Ok(None);
+    };
+    let i_ref = reference.turn.max(1);
+    Ok(Some((1000 * w.turn + i_ref - 1) / i_ref))
+}
+
+/// Whether a body of `build` may hold `weapon` in one hand beyond today's
+/// grips ([`unlocks`] for figures not yet stored: a new clone's).
+pub fn unlocks_with(r: &ArenaRead<'_>, build: &Build, weapon: &str) -> fold3::Result<bool> {
+    if build.muscle <= DEFAULT.muscle {
+        return Ok(false);
+    }
+    Ok(one_hand_push_pm(r, weapon)?.is_some_and(|need| build.push_pm() >= need))
+}
+
+/// Whether `body` may hold `weapon` in one hand beyond today's grips (a
+/// great weapon its push unlocks, [`one_hand_push_pm`]). Never for a
+/// default body.
+pub fn unlocks(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool> {
+    unlocks_with(r, &of(r, body)?, weapon)
+}
+
 /// A xorshift64 step (as the strike rolls and `respawn`'s loadout).
 fn next(seed: &mut u64) -> u64 {
     let mut x = *seed;
@@ -479,38 +515,57 @@ mod tests {
         }
     }
 
-    /// One-handing by the push against the weapon's resistance to turning,
-    /// the broadsword in one default hand the reference: the herculean
-    /// body's one hand moves the Zweihänder and the executioner's sword at
-    /// least as the default body's moves the broadsword.
-    ///
-    /// NOT wired into the grips (see the slice 1 report): no single
-    /// threshold on the resistance to turning reproduces today's rule for
-    /// the default body. The executioner's sword (two-handed today) turns
-    /// more easily about its hand than the axe or the morning star (one-
-    /// handed today), so any threshold either lets the default body one-
-    /// hand the executioner's sword or forbids it the axe. This test pins
-    /// that conflict so it stays visible.
+    /// One-handing (the owner's ruling, 1c): today's grips are the
+    /// baseline, and a push that turns a great weapon in one hand as
+    /// quickly as the default body's one arm turns the broadsword unlocks
+    /// it. The default body unlocks nothing; the herculean body unlocks
+    /// the Zweihänder and the executioner's sword; the thresholds and
+    /// what each named body unlocks are printed (and pinned below).
     #[test]
     fn one_handing_follows_from_the_push() {
-        let turn = |id: &str| {
-            crate::force::matter(&crate::arms::seed_row(id).unwrap(), &crate::arms::seed_density)
-                .unwrap()
-                .turn
-        };
-        let reference = turn("broadsword");
-        let herc = named("herculean").unwrap();
-        for id in ["zweihander", "executioners-sword"] {
-            assert!(!one_hands(&DEFAULT, turn(id), reference), "{id}");
-            assert!(one_hands(&herc, turn(id), reference), "{id}");
-        }
-        // the conflict: a two-handed row easier to turn than a one-handed one
-        let one_handed_most = ["broadsword", "katana", "rapier", "mace", "axe", "morning-star", "falchion", "machete", "scimitar"]
-            .iter()
-            .map(|id| turn(id))
-            .max()
-            .unwrap();
-        assert!(turn("executioners-sword") < one_handed_most);
+        let db = crate::schema::memory();
+        crate::arms::seed(&db).unwrap();
+        db.read(|r| {
+            let mut great = Vec::new();
+            for row in r.weapons.iter() {
+                let (id, _) = row?;
+                if let Some(need) = one_hand_push_pm(r, &id)? {
+                    great.push((id, need));
+                }
+            }
+            eprintln!("thresholds: {great:?}");
+            let ids: Vec<&str> = great.iter().map(|(id, _)| id.as_str()).collect();
+            assert!(ids.contains(&"zweihander") && ids.contains(&"executioners-sword"), "{ids:?}");
+            // never a weapon one-handed today, nor the spear (its own rows)
+            for (id, _) in &great {
+                let w = r.weapons.get(id)?.unwrap();
+                assert!(w.hands >= 2 && id != "spear" && id != "gloves", "{id}");
+            }
+            for (name, b) in NAMED {
+                let got: Vec<&str> = great
+                    .iter()
+                    .filter(|(id, _)| unlocks_with(r, &b, id).unwrap())
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                eprintln!("{name}: {got:?}");
+                match name {
+                    "herculean" => {
+                        assert!(got.contains(&"zweihander") && got.contains(&"executioners-sword"), "{got:?}")
+                    }
+                    "default" | "slight" | "emaciated" | "pudgy" => assert!(got.is_empty(), "{name}: {got:?}"),
+                    _ => {}
+                }
+            }
+            // in one hand the herculean arm turns each at least as quickly
+            // as the default arm turns the broadsword: push ÷ I ≥ 1 ÷ I_ref
+            let herc = named("herculean").unwrap();
+            for id in ["zweihander", "executioners-sword"] {
+                let need = great.iter().find(|(g, _)| g == id).unwrap().1;
+                assert!(herc.push_pm() >= need, "{id}: {need}");
+            }
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
     }
 
     #[test]

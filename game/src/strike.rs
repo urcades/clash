@@ -3842,7 +3842,8 @@ fn release(
             let keeper = fates.iter().find(|(_, f)| holds_on(f)).map(|&(h, _)| h);
             if let Some(hand) = keeper
                 && matches!(row.at, Place::Held { body: b, .. } if b == body)
-                && has_one_handed_grip(tx, &row.weapon)?
+                && (has_one_handed_grip(tx, &row.weapon)?
+                    || crate::build::unlocks(&tx.read(), body, &row.weapon)?)
             {
                 bodies::set_grip(tx, body, item, 1, hand)?;
                 continue;
@@ -31159,5 +31160,45 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
         let (heavy, heavy_mass) = as_body(&named("herculean"));
         assert!(light > 700 && heavy < 700, "{light} {heavy}");
         assert!(light_mass < 1000 && heavy_mass > 1000, "{light_mass} {heavy_mass}");
+    }
+
+    /// Stats and builds, 1c: a great weapon in one hand, by strength. The
+    /// default player may not take the Zweihänder into one hand; the
+    /// herculean one may, and its one-handed heavy (a derived row, stored
+    /// nowhere) is accepted and lands, quicker than the broadsword's
+    /// one-handed heavy for the default body.
+    #[test]
+    fn a_strong_enough_arm_one_hands_a_great_weapon() {
+        let db = arena();
+        holding(&db, "zweihander");
+        // the default body: today's grips, refused
+        let e = crate::rack::grip(&db, PLAYER, 1, T0).unwrap_err();
+        assert!(e.contains("no one-handed grip"), "{e}");
+        let herc = crate::build::named("herculean").unwrap();
+        db.write(|tx| crate::build::write(tx, PLAYER, &herc)).unwrap();
+        crate::rack::grip(&db, PLAYER, 1, T0).unwrap();
+        db.read(|r| {
+            let held: Vec<_> = r.holds.range((PLAYER, 0)..=(PLAYER, 1)).collect::<fold3::Result<_>>()?;
+            assert_eq!(held.len(), 1, "{held:?}");
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        let one = db.read(|r| crate::force::effective(r, "zweihander", "heavy-1h")).unwrap().expect("derived");
+        let sword = db.read(|r| crate::force::effective(r, "broadsword", "heavy")).unwrap().unwrap();
+        // for the herculean arm (÷ √7.2 on the timing) quicker than the
+        // default's broadsword
+        let quick = quickened(one, herc.swing_pm());
+        assert!(quick.windup_ms <= sword.windup_ms, "{quick:?} {sword:?}");
+        let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1250);
+        let req = Request {
+            weapon: "zweihander".into(),
+            attack: "heavy-1h".into(),
+            ..heavy(path)
+        };
+        let s = apply(&db, &req, T0 + 10_000, 1000).unwrap();
+        assert!(s.removed > 0, "{s:?}");
+        // the two-handed name is refused in one hand
+        let req2 = Request { attack: "heavy".into(), ..req };
+        assert!(apply(&db, &req2, T0 + 20_000, 1000).unwrap_err().contains("held in one hand"));
     }
 }
