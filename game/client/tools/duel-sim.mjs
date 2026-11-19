@@ -242,14 +242,16 @@ const TURN_RATE = 3; // rad/s a scripted player turns
 const ORBIT_IN = 1; // m/s: the most a circling player steps in or out to keep its 2 m
 function turnTo(P, want, dt) { P.yaw = wrap(P.yaw + Math.max(-TURN_RATE * dt, Math.min(TURN_RATE * dt, wrap(want - P.yaw)))); }
 // away from the clone at `speed`, back turned, sliding along the walls
-function away(P, C, dt, speed) {
+function away(P, C, dt, speed0) {
+  const speed = speed0 * SIM_PLAYER_PACE;
   turnTo(P, yawFacing(P.pos, C.pos) + Math.PI, dt);
   const f = [-Math.sin(P.yaw), -Math.cos(P.yaw)], lim = 10;
   P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + f[0] * speed * dt));
   P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + f[1] * speed * dt));
 }
 // sideways at `v`, facing the clone, turning back every 3 s
-function strafe(P, C, t, dt, v) {
+function strafe(P, C, t, dt, v0) {
+  const v = v0 * SIM_PLAYER_PACE;
   turnTo(P, yawFacing(P.pos, C.pos), dt);
   const k = Math.floor(t / 3000) % 2 ? -1 : 1, R = [Math.cos(P.yaw), -Math.sin(P.yaw)], lim = 10;
   P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + k * R[0] * v * dt));
@@ -267,7 +269,7 @@ export const SCENARIOS = {
   // from it at most ORBIT_IN m/s: a body walking round it, not glued to it)
   circling: (P, C, t, dt) => {
     const dx = P.pos[0] - C.pos[0], dz = P.pos[2] - C.pos[2], d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
-    const v = Move.C.sv_maxspeed * Move.C.WALK, radial = Math.max(-ORBIT_IN, Math.min(ORBIT_IN, (2 - d) / Math.max(dt, 1e-3)));
+    const v = Move.C.sv_maxspeed * Move.C.WALK * SIM_PLAYER_PACE, radial = Math.max(-ORBIT_IN, Math.min(ORBIT_IN, (2 - d) / Math.max(dt, 1e-3)));
     const tang = Math.sqrt(Math.max(0, v * v - radial * radial)), lim = 10;
     P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + (ux * radial - uz * tang) * dt));
     P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + (uz * radial + ux * tang) * dt));
@@ -353,8 +355,15 @@ export const BUILDS = {
   pudgy: { frame: 1200, muscle: 1000, fat: 2000, endurance: 750, speed: 880, weight: 108345 },
 };
 let SIM_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null } = {}) {
+// (stats and builds 2) the player's build (`playerBuild`, BUILDS' shape):
+// its scripted walk and run × its pace (Move.pace: speed × the legs'
+// drive), its live weapon's push and its hold in a meeting by its muscle.
+// None: the default body, exactly as before.
+let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null } = {}) {
   const K = { ...KNOBS, ...knobs };
+  SIM_PLAYER_PACE = playerBuild ? Move.pace(playerBuild) : 1;
+  SIM_PLAYER_MUSCLE = playerBuild ? playerBuild.muscle : 1000;
   SIM_MUSCLE = build ? build.muscle : 1000;
   Weapons.setMuscle(CLONE, SIM_MUSCLE);
   Weapons.setSwing(CLONE, build ? Math.floor(Math.sqrt(build.muscle * 1000)) : 1000);
@@ -397,7 +406,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   let lastBlowAt = null;
   // (stats and builds, 1b: the clone's arm holds a met weapon by √ of its
   // push, as the server's defence; the player's is the default's)
-  const pLive = liveRec(), cLive = Object.assign(liveRec(), build ? { armPm: Math.floor(Math.sqrt(build.muscle * 1000)) } : {}), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
+  const pLive = Object.assign(liveRec(), playerBuild ? { armPm: Math.floor(Math.sqrt(playerBuild.muscle * 1000)) } : {}), cLive = Object.assign(liveRec(), build ? { armPm: Math.floor(Math.sqrt(build.muscle * 1000)) } : {}), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
   const meetTr = Live.tracker();
   // (slice 5: the walls and the floor: its swings stopped there, its points
   // stuck, its care by a wall after a stop that met no one: Live.shyGoal)
@@ -625,7 +634,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     {
       const prow = ARMS.weapons[P.weapon] || null;
       const pheld = prow && !P.down ? { row: prow, grip: Number(prow.hands) === 2 ? 2 : 1, hand: "right" } : null;
-      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt, 0, now);
+      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt, 0, now, null, SIM_PLAYER_MUSCLE);
       if (pheld) pLive.grip = pheld.grip;
       const ch = Weapons.swingFor(ARMS, holds, CLONE, "light");
       const cheld = ch && !ch.bare && ch.row ? { row: ch.row, grip: ch.grip || 1, hand: ch.hand === "left" ? "left" : "right" } : null;
@@ -665,10 +674,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   };
 }
 
-export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}, build = null) {
+export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}, build = null, playerBuild = null) {
   const rows = [];
   for (const sc of scenarios) for (const lo of loadouts) {
-    const rs = seeds.map((seed) => simulate({ loadout: lo, scenario: sc, seed, seconds, knobs, build }));
+    const rs = seeds.map((seed) => simulate({ loadout: lo, scenario: sc, seed, seconds, knobs, build, playerBuild }));
     const avg = (f) => rs.reduce((x, r) => x + (f(r) ?? NaN), 0) / rs.length;
     const firsts = rs.map((r) => r.firstLandS).filter((x) => x !== null);
     rows.push({
@@ -702,6 +711,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const only = process.argv[4] ? process.argv[4].split(",") : undefined;
   // (a fifth word: the clone's named body, BUILDS; a sixth: loadouts)
+  // (and a seventh: the player's named body)
   const build = process.argv[5] ? BUILDS[process.argv[5]] : null, loadouts = process.argv[6] ? process.argv[6].split(",") : undefined;
-  console.log(print(table(seconds, seeds, only, loadouts, {}, build), true));
+  const playerBuild = process.argv[7] ? BUILDS[process.argv[7]] : null;
+  console.log(print(table(seconds, seeds, only, loadouts, {}, build, playerBuild), true));
 }
