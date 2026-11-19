@@ -371,6 +371,12 @@ Add to it as work goes; nothing here is scheduled.
 
 - A server-side check that a blow cannot pass through a wall (today only the
   browser cuts the swing short).
+- Height as part of a body's size (stats, first pass, varies bulk only: the
+  joints stay where the poses and swings expect them).
+- Levelling up, for when the game is more than a test arena. Owner
+  (2026-11-19): "more general experience points can be allocated as part of a
+  leveling up experience, think like elden ring, but the stat increases
+  actually change your body". Builds on growth through use (stats).
 
 ---
 
