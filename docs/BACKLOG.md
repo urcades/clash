@@ -41,7 +41,7 @@ clever clone, the second rack and finishing blows.
 
 | # | Project | Needs first | State |
 |---|---|---|---|
-| 1 | Sound | nothing | not designed |
+| 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | owner's rulings recorded, not designed |
@@ -347,6 +347,30 @@ From earlier stages (full list in the inventory, section 4):
 - The clone walks at 1.6 m/s where the 3E design said 2.8.
 - A dash inside a thrust; mace head weights: parked.
 - The master design has no section for 3E or the buckler.
+
+---
+
+## The side list
+
+Started 2026-11-19 at the owner's request: alternatives set aside while the
+projects above are built in order, and new things that come up along the way.
+Add to it as work goes; nothing here is scheduled.
+
+**Set aside when stats was chosen (2026-11-19):**
+
+- Play slice 5 of the force model (walls and floor), which was merged
+  unplayed, and tune the force model's open items (listed under project 3):
+  the stick speed and pull time, the shield's share of the burden, how fleet
+  the katana is.
+- Items as matter (project 6): sharpness, and weapons that dull, chip or
+  break. Design approved, no plan.
+- The arena (project 10) and the readout and bodies on the ground (project
+  11). Neither is designed.
+
+**Come up since:**
+
+- A server-side check that a blow cannot pass through a wall (today only the
+  browser cuts the swing short).
 
 ---
 
