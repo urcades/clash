@@ -25629,14 +25629,16 @@ mod apply_tests {
     /// [`print_one_item_digests`]). Stage 3D-2: all four re-recorded by
     /// the same printer at e343d78, the clash and the guard being decided
     /// by weight and motion now (the owner's before-and-after table); the
-    /// counts are unchanged.
+    /// counts are unchanged. Force model slice 4: the wind fingerprint
+    /// re-recorded on the owner's word (2026-11-19), a tired charged spear
+    /// thrust keeping more of its force; nine cases, nothing else moved.
     #[test]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
         let want: &[(&str, usize, u64)] = &[
             ("clash", 15, 0x3005777c9e8660f2),
             ("guard", 438, 0x6f1206f568270e36),
             ("parry", 576, 0xb9da59025cb1eb8d),
-            ("wind", 63, 0x91ebee09a7016fc9),
+            ("wind", 63, 0x2818d2f10c07d266),
         ];
         assert_eq!(one_item_digests(), want);
     }
@@ -27176,7 +27178,10 @@ mod apply_tests {
 
     /// The fingerprints of [`a_line_that_meets_no_weapon_replies_as_before_weights`]:
     /// `<FNV-1a of the reply's Debug text, hex> <fixture>|<key>|<roll>`, one
-    /// line per case that meets no weapon, recorded at 7aeb0c0.
+    /// line per case that meets no weapon, recorded at 7aeb0c0. The nine
+    /// tired `wind-lines|attack|spear-charged` cases (wind 400, 250, 0)
+    /// were re-recorded on the owner's word (2026-11-19, force model slice
+    /// 4), as were theirs in `replies-before-3d3.json`.
     const NO_WEAPON_DIGESTS: &str = "
 6cf217c956e2077a player-strike-lines|sword-light|0|850
 e80fd4f77dd8f47c player-strike-lines|sword-light|0|1000
@@ -30457,15 +30462,15 @@ d609480982a31f72 wind-lines|attack|sword-heavy|250|1150
 616e2799ba2cd8b5 wind-lines|attack|spear-charged|1000|850
 a66be741f5c944a7 wind-lines|attack|spear-charged|1000|1000
 cd03d26a4f9f0990 wind-lines|attack|spear-charged|1000|1150
-07f9abed970e0a66 wind-lines|attack|spear-charged|400|850
-5e8f8bb712ace2b2 wind-lines|attack|spear-charged|400|1000
-d1020b979383d20c wind-lines|attack|spear-charged|400|1150
-e4585f6e5300d356 wind-lines|attack|spear-charged|250|850
-de0b3008ed3aa09d wind-lines|attack|spear-charged|250|1000
-f4bc98c92c824ff8 wind-lines|attack|spear-charged|250|1150
-5a5de89e7253f955 wind-lines|attack|spear-charged|0|850
-35e66604e3b5cee5 wind-lines|attack|spear-charged|0|1000
-8b792a4b2a8b0779 wind-lines|attack|spear-charged|0|1150
+0f14b57ef57f23b0 wind-lines|attack|spear-charged|400|850
+f3ba1c09beb9951c wind-lines|attack|spear-charged|400|1000
+e6bb906c4d5ef9d8 wind-lines|attack|spear-charged|400|1150
+c5fc5d9d5b19e52e wind-lines|attack|spear-charged|250|850
+863cadad8a9a4b12 wind-lines|attack|spear-charged|250|1000
+e190476815422da4 wind-lines|attack|spear-charged|250|1150
+0c4aca395751657b wind-lines|attack|spear-charged|0|850
+43e899b7515972de wind-lines|attack|spear-charged|0|1000
+8e58c873096d54f8 wind-lines|attack|spear-charged|0|1150
 47bb5237eb6812dc wind-lines|dash|shins|dashing|850
 5dc59f84f654ae2d wind-lines|dash|shins|dashing|1000
 17bad5f3d7bb785c wind-lines|dash|shins|dashing|1150
