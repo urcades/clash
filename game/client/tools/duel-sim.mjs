@@ -39,6 +39,7 @@
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS as AUTHORED } from "./record-clash-lines.mjs";
 import { derivedArms } from "./force-rows.mjs";
+import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
@@ -106,6 +107,7 @@ function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
 // `out` ({ n, stopped, through }).
 const TOUCH_M = 0.035;
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
+const SIM_UNBURDENED = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_UNBURDENED === "1";
 const SIM_NO_MEETINGS = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_NO_MEETINGS === "1";
 function liveMeeting(A, aBlade, aPrev, B, bBlade, bPrev, now, dt, tr, out) {
   if (!aBlade || !bBlade || !aPrev || !bPrev || !A.s || !B.s) { Live.may(tr, "w", false, 0, now); return; }
@@ -151,7 +153,11 @@ export const KNOBS = Object.freeze({
 // clicked row derived from the weapon's matter, force-rows.mjs), from the
 // recorders' authored copy; DUEL_SIM_AUTHORED=1 runs on the authored rows
 // (as before slice 2), for a before/after.
-const ARMS = process.env.DUEL_SIM_AUTHORED === "1" ? AUTHORED : derivedArms(AUTHORED);
+// (slice 4: with every seeded weapon's row, swing-physics' copy, the
+// recorders' eleven unchanged, so the katana, machete, zweihander and
+// sledgehammer can be carried)
+const EVERY = { ...AUTHORED, weapons: { ...ALL_ARMS.weapons, ...AUTHORED.weapons }, attacks: { ...ALL_ARMS.attacks, ...AUTHORED.attacks } };
+const ARMS = process.env.DUEL_SIM_AUTHORED === "1" ? EVERY : derivedArms(EVERY);
 const SHOVE_OPEN_MS = 600;
 const RUN = 6.0, RAISE_MS = 120, RAISE_G = 2900, PARRY_WINDOW = 240, PARRY_REST = 300, CROUCH = { drop: 0.3, ms: 150 };
 
@@ -163,6 +169,11 @@ export const LOADOUTS = {
   spear: [["right", "spear"], ["left", "spear"]],
   mace: [["right", "mace"]],
   gloves: [["right", "gloves"], ["left", "gloves"]],
+  // (slice 4: the lightest and heaviest blades and the hammer)
+  machete: [["right", "machete"]],
+  katana: [["right", "katana"]],
+  zweihander: [["right", "zweihander"], ["left", "zweihander"]],
+  sledgehammer: [["right", "sledgehammer"], ["left", "sledgehammer"]],
 };
 
 const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
@@ -292,6 +303,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const feet = Feet.create(), senses = Senses.create(), ward = Ward.create(), pace = Pace.create();
   const guard = { up: false, upAt: -Infinity, downAt: -Infinity, risen: 0 };
   let mindSwing = null, primed = false, dashOrder = null, paid = 0;
+  const wst = { sum: 0, min: Infinity, gasps: 0, gasping: false, gaspMs: 0 }; // (slice 4: how winded it gets)
   const st = { frames: 0, blows: 0, landed: 0, guarded: 0, missed: 0, firstBlowAt: null, firstLandAt: null, firstInReachAt: null, modes: {}, guardMs: 0, says: {}, why: {}, couldMs: 0, gaps: [], dist: [], misses: [], log: [] };
   const add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
   const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
@@ -342,7 +354,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       rack: rackside ? rackList() : [],
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
-      grips: (w) => Weapons.grips(ARMS, w), speed: Wind.gasping(wind, now) ? K.walk : RUN, youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
+      grips: (w) => Weapons.grips(ARMS, w), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword")).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
     };
     const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);
@@ -407,7 +419,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         // (crouched: it asks its aim plus the drop, from a root the drop lower: Crouch.aimHeight)
         // (a finishing blow sinks it further: Crouch.dropFor)
         const drop = crouched ? Crouch.dropFor(variant, CROUCH.drop) : 0, height = Crouch.aimHeight(a.height ?? 1.3, drop);
-        fc.swing = { t0: now, kind: a.kind, variant, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down };
+        fc.swing = { t0: now, kind: a.kind, variant, style, windPm: held.def.wind_pm, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down };
         st.blows++;
         if (P.down) gst.blowsDown++;
         if (st.firstBlowAt === null) st.firstBlowAt = now;
@@ -420,7 +432,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (fc.swing) {
       const s = fc.swing, a0 = s.t0 + s.windup + s.holdMs, e = now - a0;
       if (s.holdMs > 0 && now < a0) Wind.step(wind, 0, {}, now, Wind.DEFAULTS); // (held)
-      if (!s.paid && now >= a0) { Wind.spend(wind, Wind.cost(s.kind, { charge: Math.min(1, s.holdMs / K.chargeMs) }, Wind.DEFAULTS), now, Wind.DEFAULTS); s.paid = true; }
+      if (!s.paid && now >= a0) { Wind.spend(wind, Wind.swingCost({ ...s, charge: Math.min(1, s.holdMs / K.chargeMs) }, Wind.DEFAULTS), now, Wind.DEFAULTS); s.paid = true; }
       if (e >= 0 && e <= s.active) {
         const path = Bout.trialPath(s.blade, s.kind, s.variant, s.height);
         if (path && path.length) {
@@ -461,13 +473,17 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     // (wary of the player's live weapon: it creeps and does not dash in, Live.wary)
     const wary = Live.wary(C.pos, pBlade, Live.BODY_REACH, d.goal ? [d.goal[0], 0, d.goal[1]] : null);
     if (wary) live.waryS += dt;
+    // (slice 4: what it carries burdens its feet, as main.js: Move.burden;
+    // DUEL_SIM_UNBURDENED=1 leaves it out, for a before/after)
+    const bd = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"));
+    const walkK = K.walk * bd.step, runK = RUN * bd.step;
     const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0 && !(wary && d.dashIn);
-    if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", null, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
-    const runs = !!d.run && !Wind.gasping(wind, now) && RUN > K.walk;
-    const walk0 = runs ? K.walk + (RUN - K.walk) * strength : Number.isFinite(d.pace) ? Math.min(K.walk, d.pace) : K.walk;
+    if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", { scale: bd.dashCost }, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
+    const runs = !!d.run && !Wind.gasping(wind, now) && runK > walkK;
+    const walk0 = runs ? walkK + (runK - walkK) * strength : Number.isFinite(d.pace) ? Math.min(walkK, d.pace) : walkK;
     const walk = wary ? Math.min(walk0, Live.CREEP) : walk0;
     const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
-      dashAsk ? { dash: true, boostScale: Number.isFinite(d.dashScale) ? d.dashScale : 1, down: false, toward: !!d.dashIn } : undefined);
+      dashAsk ? { dash: true, boostScale: Number.isFinite(d.dashScale) ? Math.min(d.dashScale, bd.dash) : bd.dash, down: false, toward: !!d.dashIn } : undefined);
     // (the bodies do not pass through each other: the clone is held off the
     // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
     {
@@ -503,9 +519,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving);
       liveContact(cLive, cBlade, P.pos, P.yaw, now, dt, live.onPlayer, false);
     }
-    const ran = runs && moved.speed > K.walk + 0.05;
+    const ran = runs && moved.speed > walkK + 0.05;
     if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing, guarding: guard.up }, now, Wind.DEFAULTS);
     st.frames++;
+    { const g = Wind.gasping(wind, now); wst.sum += wind.wind; wst.min = Math.min(wst.min, wind.wind); if (g && !wst.gasping) wst.gasps++; if (g) wst.gaspMs += frameMs; wst.gasping = g; }
     if (trace && trace.from !== undefined && now >= trace.from && now <= trace.to && fr % 3 === 0) st.log.push(`  ${(now / 1000).toFixed(2)} C=${C.pos[0].toFixed(2)},${C.pos[2].toFixed(2)} P=${P.pos[0].toFixed(2)},${P.pos[2].toFixed(2)} seenP=${seen.other.pos[0].toFixed(2)},${seen.other.pos[2].toFixed(2)} goal=${d.goal ? d.goal.map((x) => x.toFixed(2)).join(",") : "-"} pace=${d.pace} run=${!!d.run} intent=${d.intent} att=${!!fed.attack} next=${(mind.nextAt / 1000).toFixed(2)}`);
     if (trace && fr % 30 === 0) st.log.push(`${(now / 1000).toFixed(2)} d=${trueDist.toFixed(2)} seen=${Math.hypot(C.pos[0] - seen.other.pos[0], C.pos[2] - seen.other.pos[2]).toFixed(2)}${feet.blow ? ` stand=${feet.blow.stand.toFixed(2)} faceErr=${wrap(feet.blow.face - C.yaw).toFixed(2)}` : ""} wind=${Math.round(wind.wind)} mode=${d.mode} intent=${d.intent} guard=${guard.up ? 1 : 0} ${sayAll}`);
   }
@@ -519,6 +536,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     inReachS: st.firstInReachAt === null ? null : st.firstInReachAt / 1000,
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
+    wind: { mean: wst.sum / Math.max(1, st.frames), min: wst.min, gasps: wst.gasps, gaspS: wst.gaspMs / 1000 },
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
@@ -533,6 +551,7 @@ export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(S
     rows.push({
       scenario: sc, loadout: lo, bpm: avg((r) => r.blowsPerMin), land: rs.reduce((x, r) => x + r.landed, 0) / Math.max(1, rs.reduce((x, r) => x + r.landed + r.missed + r.guarded, 0)),
       guarded: rs.reduce((x, r) => x + r.guarded, 0), firstLand: firsts.length ? Math.max(...firsts) : null, firstBlow: Math.max(...rs.map((r) => r.firstBlowS ?? Infinity)),
+      wind: avg((r) => r.wind.mean), windMin: Math.min(...rs.map((r) => r.wind.min)), gasps: rs.reduce((x, r) => x + r.wind.gasps, 0),
       gap: avg((r) => r.meanGapS), guard: avg((r) => r.guardShare), dist: avg((r) => r.holdDist), reach: rs[0].reach,
       why: rs.reduce((o, r) => { for (const [k, v] of Object.entries(r.why)) o[k] = (o[k] || 0) + v / 1000 / rs.length; return o; }, {}),
       modes: rs.reduce((o, r) => { for (const [k, v] of Object.entries(r.modes)) o[k] = (o[k] || 0) + v / 1000 / rs.length; return o; }, {}),
@@ -544,9 +563,9 @@ export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(S
 
 const f2 = (x) => (x === null || !Number.isFinite(x) ? "  -  " : x.toFixed(2));
 export function print(rows, detail = false) {
-  const out = ["scenario  loadout        blows/min land%  guarded firstLand(s,worst) firstBlow(s) gap(s) guard%  dist  reach"];
+  const out = ["scenario  loadout        blows/min land%  guarded firstLand(s,worst) firstBlow(s) gap(s) guard%  dist  reach wind(mean,min) gasps"];
   for (const r of rows) {
-    out.push(`${r.scenario.padEnd(9)} ${r.loadout.padEnd(14)} ${r.bpm.toFixed(1).padStart(8)} ${(100 * r.land).toFixed(0).padStart(5)} ${String(r.guarded).padStart(7)} ${f2(r.firstLand).padStart(18)} ${f2(r.firstBlow).padStart(12)} ${f2(r.gap).padStart(6)} ${(100 * r.guard).toFixed(0).padStart(6)} ${f2(r.dist)} ${f2(r.reach)}`);
+    out.push(`${r.scenario.padEnd(9)} ${r.loadout.padEnd(14)} ${r.bpm.toFixed(1).padStart(8)} ${(100 * r.land).toFixed(0).padStart(5)} ${String(r.guarded).padStart(7)} ${f2(r.firstLand).padStart(18)} ${f2(r.firstBlow).padStart(12)} ${f2(r.gap).padStart(6)} ${(100 * r.guard).toFixed(0).padStart(6)} ${f2(r.dist)} ${f2(r.reach)} ${r.wind.toFixed(0).padStart(5)} ${r.windMin.toFixed(0).padStart(4)} ${String(r.gasps).padStart(4)}`);
     if (detail) {
       const top = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v.toFixed(1)}s`).join("; ");
       out.push(`    why not: ${top(r.why)}`);
