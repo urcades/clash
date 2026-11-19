@@ -165,7 +165,8 @@ window.Chooser = (() => {
       s.drawn = true;
     }
     d.cols.forEach((c, i) => {
-      c.label.textContent = text(s.bodies[i]).join("\n");
+      // (a figure and its number never part when a narrow column wraps the line)
+      c.label.textContent = text(s.bodies[i]).map((l) => l.replace(/([a-z]+) (\d)/g, "$1\u00a0$2")).join("\n");
       c.col.style.borderColor = i === s.sel ? "#e8c46a" : "transparent";
       c.col.style.background = i === s.sel ? "rgba(232,196,106,0.08)" : "transparent";
     });
