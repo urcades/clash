@@ -579,3 +579,45 @@ test("a_locked_body_is_refilled_to_what_its_lungs_hold", () => {
   Wind.refill(w, 1000, knobs());
   assert.equal(w.wind, 1000);
 });
+
+// ---- the force model, slice 4: a swing's wind follows its weapon ----
+
+test("a_swing_costs_its_kind_times_its_rows_wind", () => {
+  const k = knobs();
+  const cut = (o) => ({ kind: "light", variant: "slash", style: "blade", charge: 0, ...o });
+  // (no figure, or the references' 1000: today's cost)
+  assert.equal(Wind.swingCost(cut({}), k), 70);
+  assert.equal(Wind.swingCost(cut({ windPm: 1000 }), k), 70);
+  assert.equal(Wind.swingCost(cut({ kind: "heavy", windPm: 1000, charge: 1 }), k), 240);
+  // derived: × wind_pm
+  near(Wind.swingCost(cut({ windPm: 2187 }), k), 70 * 2.187, "sledgehammer light");
+  near(Wind.swingCost(cut({ kind: "heavy", style: "blade2", windPm: 2187, charge: 0.5 }), k), (140 + 50) * 2.187, "sledgehammer heavy half charged");
+  near(Wind.swingCost(cut({ windPm: 464 }), k), 70 * 0.464, "machete light");
+  // a junk figure is today's
+  for (const windPm of [null, undefined, "2000", -1, NaN]) assert.equal(Wind.swingCost(cut({ windPm }), k), 70, String(windPm));
+});
+
+test("a_thrust_costs_a_share_of_a_cut", () => {
+  const k = knobs();
+  assert.equal(Wind.THRUST_WIND, 0.4);
+  const sw = (style, variant, kind = "heavy", windPm = 1000) => ({ kind, variant, style, windPm, charge: 0 });
+  near(Wind.swingCost(sw("blade", "stab"), k), 140 * 0.4, "sword stab");
+  near(Wind.swingCost(sw("blade2", "lunge", "light", 2404), k), 70 * 2.404 * 0.4, "zweihander lunge");
+  near(Wind.swingCost(sw("spear", "thrust"), k), 140 * 0.4, "spear thrust");
+  near(Wind.swingCost(sw("spear1", "jab-left", "light", 707), k), 70 * 0.707 * 0.4, "spear in one hand");
+  near(Wind.swingCost(sw("dagger", "hook-stab-left", "light"), k), 70 * 0.4, "dagger");
+  // never the fists' or a shield's
+  assert.equal(Wind.swingCost(sw("fists", "jab", "light"), k), 70);
+  assert.equal(Wind.swingCost(sw("fists", "lunging-straight", "light"), k), 70);
+  assert.equal(Wind.swingCost(sw("shield", "shove", "light"), k), 70);
+  for (const v of ["slash", "sweep", "backhand", "chop", "cleave"]) assert.equal(Wind.thrust(sw("blade", v)), false, v);
+});
+
+test("swung_pays_the_swings_cost", () => {
+  const k = knobs(), w = Wind.create();
+  const s = { kind: "light", variant: "stab", style: "blade", windPm: 2000, charge: 0 };
+  Wind.swung(w, s, "active", null, 0, k);
+  near(w.wind, 1000 - 70 * 2 * 0.4, "paid once");
+  Wind.swung(w, s, "recover", s, 10, k);
+  near(w.wind, 1000 - 70 * 2 * 0.4, "not twice");
+});

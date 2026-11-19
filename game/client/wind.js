@@ -16,9 +16,10 @@
 //     `value` as the tuning frame has it, put on `knobs`)
 //   Wind.create() → w { wind, capacity, restUntil, gaspUntil, gaspDue }
 //   Wind.reset(w): full again, no wait, no gasp
-//   Wind.cost(kind, detail, knobs) → what "dash" | "jump" | "light" |
-//     "heavy" (detail.charge 0..1) | "block" (detail.taken, whole momentum
-//     units) costs
+//   Wind.cost(kind, detail, knobs) → what "dash" (detail.scale: the
+//     burden's dashCost, Move.burden, slice 4; 1 when absent) | "jump" |
+//     "light" | "heavy" (detail.charge 0..1) | "block" (detail.taken, whole
+//     momentum units) costs
 //   Wind.spend(w, cost, now, knobs, { defer }): the cost taken (at most what
 //     is left), recovery put off; more than was left starts the gasp now, or
 //     (`defer`: a dash) when the dash ends (Wind.dashEnded)
@@ -34,11 +35,23 @@
 //   Wind.moveInput(sample, w, now, knobs, { run, walk, slow }) → the
 //     movement input, tired: a shorter dash, a lower jump, a run that sinks
 //     to a walk; gasping, walking at `slow` with no dash or jump
-//   Wind.paid(w, move, seen, now, knobs) → seen: the dashes and hops Move
-//     started since `seen`, each paid for (the dash's gasp deferred)
+//   Wind.paid(w, move, seen, now, knobs, dashCost) → seen: the dashes and
+//     hops Move started since `seen`, each paid for (the dash's gasp
+//     deferred; each dash × `dashCost`, Move.burden's, 1 when absent)
 //   Wind.swung(w, swing, stage, paid, now, knobs) → { paid, holding,
 //     swinging }: a swing paid for once, when it leaves its windup or hold
-//     (`stage`: Attack.phase's), and what it has the body doing
+//     (`stage`: Attack.phase's), at Wind.swingCost, and what it has the
+//     body doing
+//   Wind.swingCost(swing, knobs) → what a swing costs (the force model,
+//     slice 4): its kind's cost (Wind.cost) × its row's `wind_pm` (the
+//     server's force::wind_pm: the arm's push held for the swing's derived
+//     time against the reference's; `swing.windPm`, 1000 when absent) ×
+//     THRUST_WIND for a thrust (Wind.thrust)
+//   Wind.thrust(swing) → whether a swing is a thrust, driven by the legs:
+//     a stab or lunge of any weapon, any attack of the spear or the dagger
+//     (`swing.style` "spear", "spear1", "dagger"); never the fists' or a
+//     shield's (the server's force::is_thrust)
+//   THRUST_WIND: a thrust's share of a cut's cost (force::THRUST_WIND_PM)
 //   Wind.breath(w, frameMs, now, knobs) → { phase, depth, sag, gasp }: how
 //     the body breathes, for Motion.angles (`s.breath`), the carried
 //     weapon's sag (Hands.carryLow) and the first-person eye
@@ -122,7 +135,7 @@ window.Wind = (() => {
   function cost(kind, detail, knobs) {
     const d = detail || {};
     switch (kind) {
-      case "dash": return k(knobs, "dash");
+      case "dash": return k(knobs, "dash") * (Number(d.scale) > 0 ? Number(d.scale) : 1);
       case "jump": return k(knobs, "jump");
       case "light": return k(knobs, "light");
       case "heavy": return k(knobs, "heavy") + k(knobs, "charge") * clamp01(d.charge);
@@ -220,11 +233,11 @@ window.Wind = (() => {
   // What Move did, not what was asked (call 6): each dash and hop it started
   // since `seen` is paid for. Counts below `seen` (a body made anew) are
   // taken as they are, unpaid.
-  function paid(w, move, seen, now, knobs) {
+  function paid(w, move, seen, now, knobs, dashCost) {
     const was = seen || { dashes: 0, hops: 0 };
     const dashes = Math.max(0, move.dashes - was.dashes), hops = Math.max(0, move.hops - was.hops);
     for (let i = 0; i < hops; i++) spend(w, cost("jump", null, knobs), now, knobs);
-    for (let i = 0; i < dashes; i++) spend(w, cost("dash", null, knobs), now, knobs, { defer: true });
+    for (let i = 0; i < dashes; i++) spend(w, cost("dash", { scale: dashCost }, knobs), now, knobs, { defer: true });
     return { dashes: move.dashes, hops: move.hops };
   }
 
@@ -236,9 +249,26 @@ window.Wind = (() => {
     let p = paidSwing || null;
     if (swing && swing !== p && RELEASED.has(stage)) {
       p = swing;
-      spend(w, cost(swing.kind === "heavy" ? "heavy" : "light", { charge: swing.charge }, knobs), now, knobs);
+      spend(w, swingCost(swing, knobs), now, knobs);
     }
     return { paid: p, holding: !!swing && stage === "hold", swinging: !!swing && stage !== "hold" && stage !== "done" };
+  }
+
+  // (the force model, slice 4) A thrust is driven by the legs: it costs
+  // THRUST_WIND of a cut of the same weapon and kind (the server's
+  // force::THRUST_WIND_PM, the same for every weapon). A swing's own cost
+  // follows its weapon: × its row's wind_pm (force::wind_pm), so the
+  // references (the broadsword, the mace, the spear) and every row not
+  // derived cost what they did.
+  const THRUST_WIND = 0.4;
+  const THRUST_STYLES = new Set(["spear", "spear1", "dagger"]);
+  const THRUST_VARIANTS = new Set(["stab", "lunge"]);
+  const thrust = (swing) => !!swing && swing.style !== "fists" && swing.style !== "shield" && (THRUST_STYLES.has(swing.style) || THRUST_VARIANTS.has(swing.variant));
+  function swingCost(swing, knobs) {
+    if (!swing) return 0;
+    const base = cost(swing.kind === "heavy" ? "heavy" : "light", { charge: swing.charge }, knobs);
+    const pm = typeof swing.windPm === "number" && Number.isFinite(swing.windPm) && swing.windPm >= 0 ? swing.windPm : 1000;
+    return base * (pm / 1000) * (thrust(swing) ? THRUST_WIND : 1);
   }
 
   // How the body breathes, wind shown with no meter (stage 3C Task 5). How
@@ -316,5 +346,5 @@ window.Wind = (() => {
   const blocked = (w, taken, now, knobs) => spend(w, cost("block", { taken }, knobs), now, knobs);
   const refill = (w, lungPm, knobs) => setLungs(reset(w), lungPm, knobs);
 
-  return { tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
+  return { THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
 })();

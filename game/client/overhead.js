@@ -269,6 +269,9 @@ window.Overhead = (() => {
     s.row = held.row;
     s.grip = held.grip;
     s.attack = held.attack || kind;
+    // (the force model, slice 4: what a swing of its row costs in wind
+    // against its reference's, the server's force::wind_pm; Wind.swingCost)
+    if (held.def && typeof held.def.wind_pm === "number") s.windPm = held.def.wind_pm;
     // (its aim follows the view it began in only: Review Focus 3)
     s.aimedOver = !!state.over;
     const pitch = swingPitch(state, s, s.row, rig);

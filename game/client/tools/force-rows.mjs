@@ -99,11 +99,37 @@ const baseKind = (a) => a.replace(/-[12]h$/, "");
 const gripAttack = (kind, grip, def) => (grip === def ? kind : `${kind}-${grip}h`);
 const gripOf = (a, def) => (a.endsWith("-2h") ? 2 : a.endsWith("-1h") ? 1 : def);
 
+// (slice 4) force::wind_ratio: the arm's push held for the derived time
+// against the reference's, per mille (a cut's √I ÷ √I_ref; a thrust's
+// push × √(m / push)).
+export function windRatio(fam, w, grip, rm, refGrip) {
+  let num, den;
+  if (fam === "swung" || fam === "hafted") {
+    num = rootTurn(w); den = rootTurn(rm);
+  } else {
+    const S = 1_000_000_000_000n, mw = w.mass_g + THRUST_BODY_SHARE_G, mr = rm.mass_g + THRUST_BODY_SHARE_G;
+    const pw = push(grip), pr = push(refGrip);
+    num = pw * isqrt(mw * pr * S); den = pr * max1(isqrt(mr * pw * S));
+  }
+  return Number(divRound(1000n * num, max1(den)));
+}
+
 // The row `weapon`/`attack` as the server serves it (`arms` in the shape of
 // the server's arms JSON or record-clash-lines' ARMS), or null.
 export function effective(arms, weapon, attack) {
-  const stored = arms.attacks[`${weapon}/${attack}`];
-  if (!stored) return null;
+  const d = derivation(arms, weapon, attack);
+  return d && (d.stored || derive(d.fam, d.w, d.grip, d.refStored, d.rm, d.refGrip));
+}
+// (slice 4) force::wind_pm: 1000 for a row as stored (or none).
+export function windPm(arms, weapon, attack) {
+  const d = derivation(arms, weapon, attack);
+  return d && !d.stored ? windRatio(d.fam, d.w, d.grip, d.rm, d.refGrip) : 1000;
+}
+// { stored } (read as stored), { fam, w, grip, refStored, rm, refGrip }, or null.
+function derivation(arms, weapon, attack) {
+  const stored0 = arms.attacks[`${weapon}/${attack}`];
+  if (!stored0) return null;
+  const stored = { stored: stored0 };
   const kind = baseKind(attack);
   const row = arms.weapons[weapon], fam = family(row);
   if ((kind !== "light" && kind !== "heavy") || !fam || KEEPS_ITS_ROWS.includes(weapon)) return stored;
@@ -118,7 +144,7 @@ export function effective(arms, weapon, attack) {
   const shape = (name, w, g, d) => arms.weapons[gripAttack(name, g, d)] || w;
   const w = matter(shape(weapon, row, grip, def), arms.materials), rm = matter(shape(ref, refRow, refGrip, refDef), arms.materials);
   if (!w || !rm) return stored;
-  return derive(fam, w, grip, refStored, rm, refGrip);
+  return { fam, w, grip, refStored, rm, refGrip };
 }
 
 // A copy of `arms` with every attack row the server's derived one.
@@ -126,7 +152,7 @@ export function derivedArms(arms) {
   const attacks = {};
   for (const key of Object.keys(arms.attacks)) {
     const [weapon, attack] = key.split("/");
-    attacks[key] = effective(arms, weapon, attack);
+    attacks[key] = { ...effective(arms, weapon, attack), wind_pm: windPm(arms, weapon, attack) };
   }
   return { ...arms, attacks };
 }

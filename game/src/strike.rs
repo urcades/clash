@@ -1964,9 +1964,16 @@ fn apply_as(
         knobs.force_pm = if live {
             opened_force(&r, &posed, now_ms, &pk)?
         } else {
+            // (slice 4: a thrust, driven by the legs, keeps most of its
+            // force tired: `force::thrust_strength_pm`)
+            let strength = strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm);
             scaled(
                 opened_force(&r, &posed, now_ms, &pk)?,
-                strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm),
+                if crate::force::is_thrust(&weapon, &req.variant) {
+                    crate::force::thrust_strength_pm(strength)
+                } else {
+                    strength
+                },
             )
         };
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
@@ -21709,9 +21716,14 @@ mod apply_tests {
                 let pk = parry::Knobs::read(&r)?;
                 let wk = WindKnobs::read(&r)?;
                 let mut knobs = knobs_in(&r)?;
+                let strength = strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm);
                 knobs.force_pm = scaled(
                     opened_force(&r, &posed, T0, &pk)?,
-                    strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm),
+                    if crate::force::is_thrust(&weapon, &req.variant) {
+                        crate::force::thrust_strength_pm(strength)
+                    } else {
+                        strength
+                    },
                 );
                 let a = start_momentum(
                     &weapon,
@@ -24359,7 +24371,8 @@ mod apply_tests {
 
     /// The owner's first clash example: the charged spear thrust goes
     /// through the mace's heavy swing fresh; thrown out of wind (0), it
-    /// starts with 0.6 of that and no longer goes through. (Stage 3D-2:
+    /// starts with 0.88 of that (a thrust's tired share, slice 4; a cut's
+    /// would be 0.6) and no longer goes through. (Stage 3D-2:
     /// the scene as recorded again with the mace's travel,
     /// `weight-lines.json`, call 8; `clash-lines.json`'s line says the
     /// mace is not travelling, so it goes through whatever the wind. The
@@ -24371,7 +24384,9 @@ mod apply_tests {
         let (fresh_a, _, _) = clash_figures(&weight_arena(&req, &met), &req);
         let (tired_a, _, _) =
             clash_figures_winded(&weight_arena(&req, &met), &req, &attacker_at(0));
-        assert_eq!(tired_a, fresh_a * 600 / 1000);
+        // (slice 4: a thrust keeps most of its force tired, 1000 − 400 ×
+        // 0.3 = 880 per mille at no wind, not a cut's 600; still stopped)
+        assert_eq!(tired_a, fresh_a * 880 / 1000);
         let fresh = apply(&weight_arena(&req, &met), &req, T0, 1150)
             .unwrap()
             .clash

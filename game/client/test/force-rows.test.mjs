@@ -62,3 +62,20 @@ test("fists_gloves_shields_the_dagger_and_the_morning_star_keep_their_rows", () 
     assert.deepEqual(effective(ARMS, w, a), ARMS.attacks[`${w}/${a}`], `${w}/${a}`);
   }
 });
+
+// Slice 4: each derived row carries the server's wind figure
+// (force::wind_pm, pinned in force.rs `the_wind_follows_the_matter`); the
+// references and the rows not derived 1000.
+test("the_tools_copy_gives_the_servers_wind", () => {
+  const D = derivedArms(ALL_ARMS).attacks;
+  const WIND = {
+    "broadsword/light": 1000, "broadsword/heavy": 1000, "broadsword/light-2h": 1000, "broadsword/heavy-2h": 1000,
+    "mace/light": 1000, "mace/heavy-2h": 1000, "morning-star/heavy": 1000, "spear/light": 1000, "spear/heavy": 1000,
+    "dagger/light": 1000, "fist/heavy": 1000, "gloves/light": 1000, "round-shield/light": 1000,
+    "machete/light": 464, "machete/heavy": 464, "katana/light": 776, "katana/heavy-2h": 776, "scimitar/light": 803,
+    "falchion/light": 780, "rapier/light": 963, "zweihander/light": 2404, "zweihander/heavy": 2404,
+    "executioners-sword/heavy": 1513, "sledgehammer/light": 2187, "sledgehammer/heavy": 2187, "axe/light": 680,
+    "spear/light-1h": 707, "spear/heavy-1h": 707,
+  };
+  for (const [k, want] of Object.entries(WIND)) assert.equal(D[k].wind_pm, want, k);
+});

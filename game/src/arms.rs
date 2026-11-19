@@ -914,6 +914,9 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
                 ("windup_ms", Json::Int(a.windup_ms.into())),
                 ("active_ms", Json::Int(a.active_ms.into())),
                 ("recover_ms", Json::Int(a.recover_ms.into())),
+                // (slice 4: what a swing of it costs in wind against its
+                // reference's, `force::wind_pm`)
+                ("wind_pm", Json::Int(crate::force::wind_pm(r, &weapon, &attack)?)),
             ]),
         ));
     }

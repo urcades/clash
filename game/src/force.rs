@@ -229,26 +229,137 @@ fn grip_of(attack: &str, default: u8) -> u8 {
     }
 }
 
+/// How an attack row is read: as stored, or derived from a reference.
+enum Derivation {
+    Stored(Attack),
+    Derived {
+        family: Family,
+        w: Matter,
+        grip: u8,
+        reference: Attack,
+        rm: Matter,
+        ref_grip: u8,
+    },
+}
+
 /// The attack `weapon` makes with `attack` (a row name such as `"heavy"`
 /// or `"light-2h"`), as every reader of its force or timing must see it:
 /// the stored row for the references and the rows not derived, else the
 /// derived one (see the module). `None` when there is no such stored row.
 pub fn effective(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result<Option<Attack>> {
+    Ok(derivation(r, weapon, attack)?.map(|d| match d {
+        Derivation::Stored(a) => a,
+        Derivation::Derived {
+            family,
+            w,
+            grip,
+            reference,
+            rm,
+            ref_grip,
+        } => derive(family, &w, grip, &reference, &rm, ref_grip),
+    }))
+}
+
+/// The force model, slice 4: what a swing of `weapon`'s `attack` costs in
+/// wind against the reference's row of that kind, per mille: the arm's
+/// push held for the swing's derived duration, `push(w) × T(w) ÷
+/// (push(ref) × T(ref))` (the same time ratio [`derive`] uses). 1000 for
+/// the references, the rows not derived, and a missing row: those swings
+/// cost what they cost before. A cut's push is the same grip's on both
+/// sides, so its figure is `√I ÷ √I_ref`; a thrust's grip counts (one arm
+/// pushes half as hard, for longer). The browser's `wind_pm` on each
+/// attack row ([`crate::arms::arms_json`]) is this; `Wind.swingCost`
+/// multiplies the kind's `wind.*` cost by it (and a thrust's share,
+/// [`THRUST_WIND_PM`]).
+pub fn wind_pm(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result<i64> {
+    Ok(match derivation(r, weapon, attack)? {
+        Some(Derivation::Derived {
+            family, w, grip, rm, ref_grip, ..
+        }) => wind_ratio(family, &w, grip, &rm, ref_grip),
+        _ => 1000,
+    })
+}
+
+/// [`wind_pm`]'s figure for the matter `w` in `grip` hands against the
+/// reference's `rm` in `ref_grip` hands, per mille, rounded half up.
+pub fn wind_ratio(family: Family, w: &Matter, grip: u8, rm: &Matter, ref_grip: u8) -> i64 {
+    let (num, den) = match family {
+        Family::Swung | Family::Hafted => (root_turn(w), root_turn(rm)),
+        Family::Thrust => {
+            // push × T, T ∝ √(m / push)
+            const S: u128 = 1_000_000_000_000;
+            let (mw, mr) = (thrust_mass(w), thrust_mass(rm));
+            let (pw, pr) = (push(grip), push(ref_grip));
+            (pw * (mw * pr * S).isqrt(), pr * (mr * pw * S).isqrt().max(1))
+        }
+    };
+    i64::try_from(div_round(1000 * num, den.max(1))).unwrap_or(i64::MAX)
+}
+
+/// A thrust (a stab or a lunge of any weapon; every attack of the spear
+/// and the dagger) is driven by the legs, not swung by the arm: it costs
+/// this share of the wind a cut of the same weapon and kind costs, per
+/// mille (slice 4; the same for every weapon). The browser's
+/// `Wind.THRUST_WIND` holds the same figure.
+pub const THRUST_WIND_PM: i64 = 400;
+/// A thrust keeps most of its force tired: it loses this share of what
+/// tiredness takes from a cut, per mille (slice 4; the same for every
+/// weapon): `1000 − (1000 − strength) × share`, [`thrust_strength_pm`].
+pub const THRUST_TIRED_PM: i64 = 300;
+
+/// The strength a tired thrust keeps from a cut's `strength_pm` (the
+/// attacker's, [`crate::strike::strength_pm`]): it loses only
+/// [`THRUST_TIRED_PM`] of what the cut loses, rounded toward the stronger.
+/// Exactly 1000 at 1000.
+pub fn thrust_strength_pm(strength_pm: i64) -> i64 {
+    let lost = (1000 - strength_pm.clamp(0, 1000)) * THRUST_TIRED_PM / 1000;
+    1000 - lost
+}
+
+/// Whether a strike of `weapon` (the grip's shape row) with `variant` is a
+/// thrust ([`THRUST_WIND_PM`], [`THRUST_TIRED_PM`]): a `stab` or `lunge` of
+/// any weapon, or any attack of a pointed piercing weapon (the spear) or
+/// of the dagger's shape (as the browser's `Attack.style` has them:
+/// "spear", "spear1", "dagger"). The fists, the gloves and the shields
+/// never thrust.
+pub fn is_thrust(weapon: &Weapon, variant: &str) -> bool {
+    if weapon.plate.is_some() || weapon.zones.iter().any(|z| z.soft) {
+        return false;
+    }
+    if variant == "stab" || variant == "lunge" {
+        return true;
+    }
+    let Some(last) = weapon.zones.last() else {
+        return false;
+    };
+    if last.pointed && last.contact == Contact::Piercing {
+        return true;
+    }
+    weapon.zones.len() == 1
+        && last.pointed
+        && last.contact == Contact::Edged
+        && weapon.length_mm > 0
+        && weapon.length_mm < SHORT_MM
+}
+
+/// How `weapon`'s `attack` row is read (see [`effective`]).
+fn derivation(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result<Option<Derivation>> {
     let Some(stored) = r.attacks.get(&(weapon.to_string(), attack.to_string()))? else {
         return Ok(None);
     };
+    let kept = Ok(Some(Derivation::Stored(stored)));
     let kind = arms::base_kind(attack);
     if kind != "light" && kind != "heavy" {
-        return Ok(Some(stored));
+        return kept;
     }
     let Some(row) = r.weapons.get(&weapon.to_string())? else {
-        return Ok(Some(stored));
+        return kept;
     };
     let Some(fam) = family(&row) else {
-        return Ok(Some(stored));
+        return kept;
     };
     if KEEPS_ITS_ROWS.contains(&weapon) {
-        return Ok(Some(stored));
+        return kept;
     }
     let default = if row.hands >= 2 { 2 } else { 1 };
     let grip = grip_of(attack, default);
@@ -258,15 +369,15 @@ pub fn effective(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result
         Family::Thrust => (THRUST_REFERENCE, THRUST_REFERENCE_GRIP),
     };
     if weapon == reference && grip == ref_grip {
-        return Ok(Some(stored));
+        return kept;
     }
     let Some(ref_row) = r.weapons.get(&reference.to_string())? else {
-        return Ok(Some(stored));
+        return kept;
     };
     let ref_default = if ref_row.hands >= 2 { 2 } else { 1 };
     let ref_attack = arms::grip_attack(kind, ref_grip, ref_default);
     let Some(ref_stored) = r.attacks.get(&(reference.to_string(), ref_attack))? else {
-        return Ok(Some(stored));
+        return kept;
     };
     let shape = |name: &str, w: Weapon, g: u8, d: u8| -> fold3::Result<Weapon> {
         Ok(r.weapons.get(&arms::grip_shape(name, g, d))?.unwrap_or(w))
@@ -283,9 +394,16 @@ pub fn effective(r: &ArenaRead<'_>, weapon: &str, attack: &str) -> fold3::Result
     }
     let density = |name: &str| densities.get(name).copied();
     let (Some(w), Some(rm)) = (matter(&shape_w, &density), matter(&shape_r, &density)) else {
-        return Ok(Some(stored));
+        return kept;
     };
-    Ok(Some(derive(fam, &w, grip, &ref_stored, &rm, ref_grip)))
+    Ok(Some(Derivation::Derived {
+        family: fam,
+        w,
+        grip,
+        reference: ref_stored,
+        rm,
+        ref_grip,
+    }))
 }
 
 /// The one unit conversion of the game: momentum units (thousandths) per
@@ -575,5 +693,169 @@ mod tests {
                 "{w}/{a}"
             );
         }
+    }
+
+    fn wind(db: &Db<Arena>, w: &str, a: &str) -> i64 {
+        db.read(|r| wind_pm(r, w, a)).unwrap()
+    }
+
+    /// Slice 4: the references and every row not derived cost what they
+    /// cost before (1000), and so does a row that is not there.
+    #[test]
+    fn the_references_swings_cost_what_they_did() {
+        let db = arena();
+        for a in ["light", "heavy", "light-2h", "heavy-2h"] {
+            assert_eq!(wind(&db, "broadsword", a), 1000, "broadsword/{a}");
+            assert_eq!(wind(&db, "mace", a), 1000, "mace/{a}");
+            assert_eq!(wind(&db, "morning-star", a), 1000, "morning-star/{a}");
+        }
+        for a in ["light", "heavy"] {
+            assert_eq!(wind(&db, "spear", a), 1000, "spear/{a}");
+            for w in [arms::BARE, "gloves", "round-shield", "kite-shield", "buckler", "dagger"] {
+                assert_eq!(wind(&db, w, a), 1000, "{w}/{a}");
+            }
+        }
+        assert_eq!(wind(&db, "broadsword", "no-such"), 1000);
+    }
+
+    /// Every derived row's wind is the arm's push held for its derived
+    /// time against the reference's, in floating point: a cut's √I ÷ √I_ref
+    /// (the same grip both sides), a thrust's push × √(m / push).
+    #[test]
+    fn a_derived_swings_wind_is_its_push_held_for_its_time() {
+        let db = arena();
+        let all: Vec<(String, String)> = db
+            .read(|r| r.attacks.iter().map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>())
+            .unwrap();
+        let mut seen = 0;
+        for (w, a) in all {
+            let row = arms::seed_row(&w).unwrap();
+            let kind = arms::base_kind(&a);
+            let Some(fam) = family(&row) else { continue };
+            if KEEPS_ITS_ROWS.contains(&w.as_str()) || (kind != "light" && kind != "heavy") {
+                continue;
+            }
+            let default = if row.hands >= 2 { 2 } else { 1 };
+            let grip = grip_of(&a, default);
+            let (rname, rgrip, rdefault) = match fam {
+                Family::Swung => ("broadsword", grip, 1),
+                Family::Hafted => ("mace", grip, 1),
+                Family::Thrust => ("spear", 2, 2),
+            };
+            if w == rname && grip == rgrip {
+                continue;
+            }
+            let shape = |n: &str, g: u8, d: u8| arms::seed_row(&arms::grip_shape(n, g, d)).unwrap_or_else(|| arms::seed_row(n).unwrap());
+            let mw = matter(&shape(&w, grip, default), &arms::seed_density).unwrap();
+            let mr = matter(&shape(rname, rgrip, rdefault), &arms::seed_density).unwrap();
+            let want = match fam {
+                Family::Swung | Family::Hafted => (mw.turn as f64 / mr.turn as f64).sqrt(),
+                Family::Thrust => {
+                    let p = |g: u8| if g >= 2 { crate::live::TWO_HANDS as f64 } else { 1.0 };
+                    let m = |x: &Matter| (x.mass_g + THRUST_BODY_SHARE_G) as f64;
+                    p(grip) * (m(&mw) / p(grip)).sqrt() / (p(rgrip) * (m(&mr) / p(rgrip)).sqrt())
+                }
+            } * 1000.0;
+            let got = wind(&db, &w, &a);
+            assert!((got as f64 - want).abs() <= 1.0, "{w}/{a}: {got} against {want:.1}");
+            // a cut's wind follows its derived time exactly as its wind-up does
+            if fam != Family::Thrust {
+                let (d, rr) = (eff(&db, &w, &a), stored(&db, rname, &arms::grip_attack(kind, rgrip, rdefault)));
+                let t = f64::from(d.windup_ms) / f64::from(rr.windup_ms) * 1000.0;
+                assert!((got as f64 - t).abs() <= 6.0, "{w}/{a}: {got} against the wind-up's {t:.0}");
+            }
+            seen += 1;
+        }
+        assert!(seen >= 20, "{seen}");
+    }
+
+    /// The heavy weapons cost clearly more a swing than the broadsword, the
+    /// machete and the katana less; the whole table pinned.
+    #[test]
+    fn the_wind_follows_the_matter() {
+        let db = arena();
+        let table: &[(&str, &str, i64)] = &[
+            ("machete", "light", 464),
+            ("machete", "heavy", 464),
+            ("katana", "light", 776),
+            ("katana", "heavy", 776),
+            ("katana", "light-2h", 776),
+            ("katana", "heavy-2h", 776),
+            ("scimitar", "light", 803),
+            ("falchion", "light", 780),
+            ("rapier", "light", 963),
+            ("zweihander", "light", 2404),
+            ("zweihander", "heavy", 2404),
+            ("executioners-sword", "heavy", 1513),
+            ("sledgehammer", "light", 2187),
+            ("sledgehammer", "heavy", 2187),
+            ("axe", "light", 680),
+            ("spear", "light-1h", 707),
+            ("spear", "heavy-1h", 707),
+        ];
+        let mut got = Vec::new();
+        for &(w, a, _) in table {
+            got.push((w, a, wind(&db, w, a)));
+        }
+        println!("{got:?}");
+        for (&(w, a, want), &(_, _, g)) in table.iter().zip(&got) {
+            assert_eq!(g, want, "{w}/{a}");
+        }
+        for (w, a) in [("sledgehammer", "heavy"), ("zweihander", "heavy"), ("zweihander", "light")] {
+            assert!(wind(&db, w, a) >= 1500, "{w}/{a}");
+        }
+        for (w, a) in [("machete", "light"), ("machete", "heavy"), ("katana", "light"), ("katana", "heavy")] {
+            assert!(wind(&db, w, a) < 900, "{w}/{a}");
+        }
+    }
+
+    /// A tired thrust loses only THRUST_TIRED_PM of what a tired cut loses.
+    #[test]
+    fn a_tired_thrust_keeps_most_of_its_force() {
+        assert_eq!(thrust_strength_pm(1000), 1000);
+        assert_eq!(thrust_strength_pm(600), 880);
+        assert_eq!(thrust_strength_pm(800), 940);
+        assert_eq!(thrust_strength_pm(0), 700);
+        assert_eq!(thrust_strength_pm(-5), 700);
+        assert_eq!(thrust_strength_pm(5000), 1000);
+        for s in 0..=1000 {
+            let t = thrust_strength_pm(s);
+            assert!(t >= s && t <= 1000, "{s} {t}");
+            assert_eq!(1000 - t, (1000 - s) * THRUST_TIRED_PM / 1000, "{s}");
+        }
+    }
+
+    /// What is a thrust: the stab and the lunge of any weapon, every attack
+    /// of the spear and the dagger; never a fist, a glove or a shield.
+    #[test]
+    fn the_thrusts_by_shape_and_variant() {
+        let row = |w: &str| arms::seed_row(w).unwrap();
+        for w in ["broadsword", "mace", "katana", "zweihander", "sledgehammer"] {
+            assert!(is_thrust(&row(w), "stab"), "{w}");
+            assert!(is_thrust(&row(w), "lunge"), "{w}");
+            for v in ["slash", "sweep", "backhand", "chop", "cleave"] {
+                assert!(!is_thrust(&row(w), v), "{w} {v}");
+            }
+        }
+        for v in ["thrust", "lunge", "jab-left", "plunge", "crouch-plunge"] {
+            assert!(is_thrust(&row("spear"), v), "spear {v}");
+            assert!(is_thrust(&row("spear-1h"), v), "spear-1h {v}");
+        }
+        for v in ["stab", "hook-stab-left", "draw-stab", "plunge"] {
+            assert!(is_thrust(&row("dagger"), v), "dagger {v}");
+        }
+        for w in [arms::BARE, "gloves", "round-shield", "kite-shield", "buckler"] {
+            for v in ["stab", "lunge", "jab", "shove", "lunging-straight"] {
+                assert!(!is_thrust(&row(w), v), "{w} {v}");
+            }
+        }
+    }
+
+    /// The browser holds the same two thrust figures (wind.js).
+    #[test]
+    fn the_browser_holds_the_thrust_figures() {
+        let js = include_str!("../client/wind.js");
+        assert_eq!((THRUST_WIND_PM, THRUST_TIRED_PM), (400, 300));
+        assert!(js.contains("const THRUST_WIND = 0.4;"), "wind.js's THRUST_WIND");
     }
 }
