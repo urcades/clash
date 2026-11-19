@@ -494,6 +494,21 @@
   // its weight, speed and muscle its feet (Move.burden), and its swings'
   // timing follows its push (Weapons.setSwing, the server's swing_pm).
   let bodyFigures = new Map();
+  // DEBUG, the test arena only (owner, 2026-11-19: "this is just for
+  // debugging"; stats stay invisible in the eventual game): the player's
+  // figures and weight as numbers along the lower centre edge. Remove with
+  // the arena's other debugging aids.
+  const statsReadout = document.createElement("div");
+  statsReadout.style.cssText = "position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:15;pointer-events:none;" +
+    "font:12px/1.2 ui-monospace,Menlo,monospace;color:#e8e8e8;background:rgba(0,0,0,0.45);padding:3px 8px;border-radius:4px;white-space:nowrap";
+  document.body.appendChild(statsReadout);
+  const showStats = () => {
+    const f = bodyFigures.get(PLAYER) || {};
+    const n = (v) => (Number(v) > 0 ? Number(v) : 1000);
+    const kg = ((Number(f.weight) > 0 ? Number(f.weight) : Move.DEFAULT_BODY_G) / 1000).toFixed(1);
+    statsReadout.textContent = `frame ${n(f.frame)}  muscle ${n(f.muscle)}  fat ${n(f.fat)}  endurance ${n(f.endurance)}  speed ${n(f.speed)}  ${kg} kg`;
+  };
+  showStats();
   const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
@@ -1085,6 +1100,7 @@
     },
     figures(msg) {
       bodyFigures = msg.figures;
+      showStats();
       // (1b: a body whose figures changed is shaded anew)
       for (const id of [PLAYER, CLONE]) { const set = sets.get(id); if (set) set.dirty = true; }
       for (const id of [PLAYER, CLONE]) {
