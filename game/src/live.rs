@@ -149,6 +149,51 @@ pub fn push(grip: u8) -> f64 {
     (ARM_PUSH_NMM * hands) as f64 / 1000.0
 }
 
+/// What a body brings to its live weapon (stats and builds): its arm's
+/// push per mille of the default's (the muscle figure), the share of its
+/// weight behind a weapon driven along its length (g; [`BODY_SHARE_G`]
+/// × weight ÷ the default's), and how fast its feet carry it, per mille
+/// (the speed figure × the legs' drive; the bodies' share of the bound,
+/// [`BODIES_MM_S`], grows with the quicker of the two, never shrinks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Might {
+    pub push_pm: i64,
+    pub share_g: i64,
+    pub pace_pm: i64,
+}
+
+impl Might {
+    /// The default body's: exactly the constants above.
+    pub const DEFAULT: Might = Might {
+        push_pm: 1000,
+        share_g: BODY_SHARE_G,
+        pace_pm: 1000,
+    };
+
+    /// A body of `build` weighing `weight_g`.
+    pub fn of(build: &crate::build::Build, weight_g: i64) -> Might {
+        Might {
+            push_pm: build.push_pm(),
+            share_g: crate::build::share_g(BODY_SHARE_G, weight_g),
+            pace_pm: i64::from(build.speed) * build.drive_pm() / 1000,
+        }
+    }
+
+    /// [`push`] by this body's arm.
+    pub fn push(&self, grip: u8) -> f64 {
+        if self.push_pm == 1000 {
+            return push(grip);
+        }
+        push(grip) * self.push_pm as f64 / 1000.0
+    }
+
+    /// [`BODIES_MM_S`] for this body, m/s.
+    fn bodies(&self) -> f64 {
+        let k = self.pace_pm.max(1000);
+        (BODIES_MM_S * k / 1000) as f64 / 1000.0
+    }
+}
+
 /// The fastest the weapon can be turned with push `tau` (N·m), rad/s.
 pub fn whirl(f: &Figures, tau: f64) -> f64 {
     (2.0 * (tau + f.mass * G * f.balance.abs()) / f.turn * std::f64::consts::PI).sqrt()
@@ -157,6 +202,12 @@ pub fn whirl(f: &Figures, tau: f64) -> f64 {
 /// The momentum (kg·m/s) of a blow at `r` m from the hand moving at `v`
 /// (m/s) with the weapon's axis `axis` (unit, toward the tip).
 pub fn momentum(f: &Figures, r: f64, v: [f64; 3], axis: [f64; 3]) -> f64 {
+    momentum_with(f, r, v, axis, BODY_SHARE_G)
+}
+
+/// [`momentum`] with `share_g` of the body behind a weapon driven along
+/// its length (a body's [`Might::share_g`]).
+pub fn momentum_with(f: &Figures, r: f64, v: [f64; 3], axis: [f64; 3], share_g: i64) -> f64 {
     let ax = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2];
     let perp = ((v[0] - ax * axis[0]).powi(2)
         + (v[1] - ax * axis[1]).powi(2)
@@ -164,7 +215,7 @@ pub fn momentum(f: &Figures, r: f64, v: [f64; 3], axis: [f64; 3]) -> f64 {
     .sqrt();
     let rr = r.abs().max(1e-3);
     let shown = f.mass.min(f.turn / (rr * rr));
-    (f.mass + BODY_SHARE_G as f64 / 1000.0) * ax.max(0.0) + shown * perp
+    (f.mass + share_g as f64 / 1000.0) * ax.max(0.0) + shown * perp
 }
 
 /// What [`judge`] found: the starting momentum, thousandths of a unit,
@@ -182,6 +233,19 @@ pub struct Judged {
 /// [`SLACK_PM`]), or its head never reaches [`MIN_SPEED_MM_S`]. The
 /// momentum is the most the head carries over any step (see the module).
 pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u8) -> Result<Judged, String> {
+    judge_as(path, span_ms, length_mm, f, grip, &Might::DEFAULT)
+}
+
+/// [`judge`] for a body of `might`: its push bounds the speed, its share
+/// stands behind a thrust. Exactly [`judge`] for [`Might::DEFAULT`].
+pub fn judge_as(
+    path: &[Sample],
+    span_ms: i32,
+    length_mm: i32,
+    f: &Figures,
+    grip: u8,
+    might: &Might,
+) -> Result<Judged, String> {
     if path.len() < 2 {
         return Err("a live path has at least 2 samples".into());
     }
@@ -198,8 +262,8 @@ pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u
             f64::from(s.base[i]) + (f64::from(s.tip[i]) - f64::from(s.base[i])) * k
         })
     };
-    let most = whirl(f, push(grip));
-    let bodies = BODIES_MM_S as f64 / 1000.0;
+    let most = whirl(f, might.push(grip));
+    let bodies = might.bodies();
     let slack = SLACK_PM as f64 / 1000.0;
     let (mut best, mut fastest) = (0.0f64, 0.0f64);
     for w in path.windows(2) {
@@ -225,7 +289,7 @@ pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u
         let d: [f64; 3] = std::array::from_fn(|i| f64::from(a.tip[i]) - f64::from(a.base[i]));
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if l > 0.0 {
-            best = best.max(momentum(f, f.head, v, [d[0] / l, d[1] / l, d[2] / l]));
+            best = best.max(momentum_with(f, f.head, v, [d[0] / l, d[1] / l, d[2] / l], might.share_g));
         }
     }
     let head_mm_s = (fastest * 1000.0) as i64;
@@ -245,8 +309,19 @@ pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u
 /// the base `f.base` from the hand and the tip `f.reach`. Refused as the
 /// striking weapon's own path is.
 pub fn bound_met(f: &Figures, grip: u8, base_mm_s: [i32; 3], tip_mm_s: [i32; 3]) -> Result<(), String> {
-    let most = whirl(f, push(grip));
-    let bodies = BODIES_MM_S as f64 / 1000.0;
+    bound_met_as(f, grip, base_mm_s, tip_mm_s, &Might::DEFAULT)
+}
+
+/// [`bound_met`] for a holder of `might`.
+pub fn bound_met_as(
+    f: &Figures,
+    grip: u8,
+    base_mm_s: [i32; 3],
+    tip_mm_s: [i32; 3],
+    might: &Might,
+) -> Result<(), String> {
+    let most = whirl(f, might.push(grip));
+    let bodies = might.bodies();
     let slack = SLACK_PM as f64 / 1000.0;
     for (v, r) in [(base_mm_s, f.base), (tip_mm_s, f.reach)] {
         let speed = v.iter().map(|&c| f64::from(c).powi(2)).sum::<f64>().sqrt() / 1000.0;

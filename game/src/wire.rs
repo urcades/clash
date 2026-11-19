@@ -178,6 +178,19 @@ pub fn caps(bodies: &[(BodyId, u16, u8, i64)]) -> String {
     out
 }
 
+/// The `figures` text frame (stats and builds): one line per standing
+/// body, `<body> <frame> <muscle> <fat> <endurance> <speed> <weight_g>`,
+/// the five figures per mille ([`crate::build`]) and the body's weight at
+/// spawn (its voxels by tissue, grams).
+pub fn figures(rows: &[(BodyId, crate::build::Build, i64)]) -> String {
+    let mut out = String::from("figures\n");
+    for (body, b, w) in rows {
+        let [f, m, fat, e, s] = b.values();
+        out.push_str(&format!("{body} {f} {m} {fat} {e} {s} {w}\n"));
+    }
+    out
+}
+
 /// The `pieces` text frame: one line per loose body, `<id> <kind> <origin>
 /// <born_ms> <item or -> <rested 0|1> <7 at ints> <6 vel ints> <n> <n
 /// frozen ints>`. With no pieces it is just `pieces\n`; it is always sent

@@ -1934,7 +1934,8 @@ fn apply_as(
                 recover_ms: 0,
             },
             None => match crate::force::effective(&r, &req.weapon, &req.attack)? {
-                Some(a) => a,
+                // (stats and builds: a stronger arm swings it sooner)
+                Some(a) => quickened(a, crate::build::of(&r, req.attacker)?.swing_pm()),
                 None => {
                     return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
                 }
@@ -1967,14 +1968,18 @@ fn apply_as(
             // (slice 4: a thrust, driven by the legs, keeps most of its
             // force tired: `force::thrust_strength_pm`)
             let strength = strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm);
-            scaled(
+            let force = scaled(
                 opened_force(&r, &posed, now_ms, &pk)?,
                 if crate::force::is_thrust(&weapon, &req.variant) {
                     crate::force::thrust_strength_pm(strength)
                 } else {
                     strength
                 },
-            )
+            );
+            // (stats and builds: and a stronger arm's with more, × √ of
+            // its push; exactly as before for the default body)
+            let swing = crate::build::of(&r, req.attacker)?.swing_pm();
+            if swing == 1000 { force } else { scaled(force, swing) }
         };
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
@@ -2323,7 +2328,8 @@ fn apply_as(
                             })
                             .map(|c| ([c.key.x, c.key.y, c.key.z], c.row.clone()))
                             .collect();
-                        breaks::of(&mine, &breaks::spawn_rows(*part, *segment), partly)
+                        let build = crate::build::of(&tx.read(), *body)?;
+                        breaks::of(&mine, &breaks::spawn_rows_for(*part, *segment, &build), partly)
                     } else {
                         b.clone()
                     };
@@ -2509,9 +2515,38 @@ fn live_blow(
     if live_recent(r, req.attacker, &on, now_ms)? {
         return refuse("again too soon".into());
     }
-    match crate::live::judge(&req.path, req.span_ms, weapon.length_mm, &f, grip) {
+    let might = might_of(r, req.attacker)?;
+    match crate::live::judge_as(&req.path, req.span_ms, weapon.length_mm, &f, grip, &might) {
         Ok(j) => Ok(i32::try_from((j.momentum_pm + 500) / 1000).unwrap_or(i32::MAX)),
         Err(why) => refuse(why),
+    }
+}
+
+/// What `body` brings to a weapon (stats and builds): its figures' push,
+/// its weight's share behind a thrust and its feet's pace
+/// ([`crate::live::Might`]). The default body's exactly
+/// [`crate::live::Might::DEFAULT`].
+pub fn might_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<crate::live::Might> {
+    let build = crate::build::of(r, body)?;
+    if build == crate::build::DEFAULT {
+        return Ok(crate::live::Might::DEFAULT);
+    }
+    Ok(crate::live::Might::of(&build, crate::build::spawn_weight_g(r, body)?))
+}
+
+/// A clicked attack row for an attacker whose swing is `swing_pm` of the
+/// default body's ([`crate::build::Build::swing_pm`]): its timing ÷ that
+/// (its force is × that, on `Knobs::force_pm`). Exactly `a` at 1000.
+fn quickened(a: Attack, swing_pm: i64) -> Attack {
+    if swing_pm == 1000 {
+        return a;
+    }
+    let t = |ms: i32| i32::try_from((i64::from(ms) * 1000 + swing_pm / 2) / swing_pm.max(1)).unwrap_or(i32::MAX);
+    Attack {
+        base_momentum: a.base_momentum,
+        windup_ms: t(a.windup_ms),
+        active_ms: t(a.active_ms),
+        recover_ms: t(a.recover_ms),
     }
 }
 
@@ -2886,7 +2921,7 @@ fn defence(
             let Some(f) = live_figures(r, &holding.weapon)? else {
                 return refuse(format!("the met {} is not live", holding.name));
             };
-            if let Err(why) = crate::live::bound_met(&f, hands, *base_mm_s, *tip_mm_s) {
+            if let Err(why) = crate::live::bound_met_as(&f, hands, *base_mm_s, *tip_mm_s, &might_of(r, defender)?) {
                 return refuse(why);
             }
             let parts = parts_g(r, &holding.weapon)?;
@@ -3279,8 +3314,9 @@ impl Freed<'_> {
         now_ms: u64,
     ) -> fold3::Result<(sever::Split, u32, Vec<(BodyId, Vec<VoxelKey>)>)> {
         let cells = self.cells;
-        // skin holds in a row nothing has been taken from
-        let whole = sever::whole_rows(cells);
+        // skin holds in a row nothing has been taken from (against the
+        // body's own shape at spawn: stats and builds)
+        let whole = sever::whole_rows_for(cells, &crate::build::of(&tx.read(), self.body)?);
         let split = sever::split_with(
             cells,
             self.origin.anchor,
@@ -3328,8 +3364,11 @@ impl Freed<'_> {
             }
         }
         let mut made = Vec::new();
+        let figures = crate::build::of(&tx.read(), self.body)?;
         for group in &split.free {
             let id = bodies::new_body(tx)?;
+            // (a piece keeps the figures of what it was cut from)
+            crate::build::write(tx, id, &figures)?;
             let mut count = [0u32; 16];
             let mut keys = Vec::with_capacity(group.len());
             for &i in group {
@@ -30969,6 +31008,72 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
                 let c = s.map(|s| s.clash.map(|c| c.outcome));
                 println!("{a}\t{d}\tblow {}\tbrought {}\t{c:?}", blow / 1000, brought / 1000);
             }
+        }
+    }
+
+    /// Stats and builds, the demigod's measure: the herculean body (the
+    /// player), with a fully charged overhead cut from the Zweihänder and
+    /// from the executioner's sword, each in its default two hands, parts a
+    /// standing default body (the clone) in two from crown to crotch. The
+    /// blade lies front to back through the body's midline and comes
+    /// straight down from above the head to just below the crotch.
+    /// Prints the default body's same cut beside it.
+    fn cleave(weapon: &str, build: &crate::build::Build) -> (Struck, usize, usize) {
+        let db = arena();
+        holding(&db, weapon);
+        db.write(|tx| crate::build::write(tx, PLAYER, build)).unwrap();
+        let w = weapon_row(&db, weapon);
+        let length = f64::from(w.length_mm);
+        // the blade's middle at the body's middle (z -1500), front to back
+        let along = length * 0.6;
+        let (top, bottom) = (1920.0, 860.0);
+        let n = 41;
+        let path: Vec<Sample> = (0..n)
+            .map(|i| {
+                let y = top + (bottom - top) * i as f64 / (n - 1) as f64;
+                let base = [0.0f32, y as f32, (-1500.0 + along) as f32];
+                let tip = [0.0f32, y as f32, (-1500.0 + along - length) as f32];
+                Sample { base, tip }
+            })
+            .collect();
+        let span_ms = ((top - bottom) / swing_mm_s(w.grip_mm, along) * 1000.0).round() as i32;
+        let req = Request {
+            attacker: PLAYER,
+            weapon: weapon.into(),
+            attack: "heavy".into(),
+            variant: "sweep".into(),
+            speed_mm_s: 0,
+            charge_pm: 1000,
+            span_ms,
+            path,
+            targets: vec![posed(CLONE, clone_pose())],
+            weapons: Vec::new(),
+            hand: None,
+        };
+        let before = voxels_of(&db, CLONE).len();
+        let s = apply(&db, &req, T0, 1000).unwrap_or_else(|e| panic!("{weapon}: {e}"));
+        let largest = pieces_rows(&db)
+            .iter()
+            .map(|(id, _)| db.read(|r| r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == *id).count()))
+            .max()
+            .unwrap_or(0);
+        (s, before, largest)
+    }
+
+    #[test]
+    fn the_demigod_parts_a_body_from_crown_to_crotch() {
+        let herc = crate::build::named("herculean").unwrap();
+        for weapon in ["zweihander", "executioners-sword"] {
+            let (d, before, d_largest) = cleave(weapon, &crate::build::DEFAULT);
+            let (h, _, h_largest) = cleave(weapon, &herc);
+            println!(
+                "{weapon}: default momentum {} removed {} largest piece {d_largest} of {before}; \
+                 herculean momentum {} removed {} largest piece {h_largest}",
+                d.momentum, d.removed, h.momentum, h.removed
+            );
+            // in two: one side of the body (a third of it at least) lies
+            // apart from the other
+            assert!(h_largest * 3 >= before, "{weapon}: {h:?}");
         }
     }
 }

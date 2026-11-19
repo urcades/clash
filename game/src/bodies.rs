@@ -696,6 +696,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         // (about 180 ms to put back the 4300 voxels of a cut-off lower
         // body after removing the piece's, against 2 ms the other way
         // round); piece ids sort after both bodies.
+        // (every body back to the default figures: stats and builds)
+        crate::build::clear_all(tx)?;
         clear_body(tx, PLAYER)?;
         clear_body(tx, CLONE)?;
         fill_body(tx, PLAYER, "player")?;
@@ -714,8 +716,15 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
 }
 
 /// [`write_body`] inside a caller's transaction (stage 3E: the clone made
-/// whole again for a new enemy).
-pub(crate) fn remake(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
+/// whole again for a new enemy), of `build` (stats and builds: its figures
+/// kept, its body shaped by them).
+pub(crate) fn remake(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    name: &str,
+    build: &crate::build::Build,
+) -> fold3::Result<()> {
+    crate::build::write(tx, body, build)?;
     write_body(tx, body, name)
 }
 
@@ -731,9 +740,10 @@ fn write_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Resul
     fill_body(tx, body, name)
 }
 
-/// The voxel keys a freshly spawned `body` has.
-fn fresh_keys(body: BodyId) -> HashSet<VoxelKey> {
-    voxels::fills()
+/// The voxel keys a freshly spawned `body` of its figures has.
+fn fresh_keys(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashSet<VoxelKey>> {
+    let fills = voxels::fills_for(&crate::build::of(&tx.read(), body)?);
+    Ok(fills
         .iter()
         .enumerate()
         .flat_map(|(ix, fill)| {
@@ -745,18 +755,20 @@ fn fresh_keys(body: BodyId) -> HashSet<VoxelKey> {
                 z,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The first half of [`write_body`]: remove every row of `body` that the
 /// fresh body will not write over.
 fn clear_body(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
-    remove_body(tx, body, &fresh_keys(body))
+    let keep = fresh_keys(tx, body)?;
+    remove_body(tx, body, &keep)
 }
 
 /// The second half of [`write_body`]: write `body` fresh from the anatomy.
 fn fill_body(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<()> {
-    let fills = voxels::fills();
+    let fills = voxels::fills_for(&crate::build::of(&tx.read(), body)?);
+    let fills = &*fills;
     // the voxels it has now, as committed: a voxel already as it should be
     // is not written again
     let lo = VoxelKey {

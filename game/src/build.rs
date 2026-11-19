@@ -57,7 +57,7 @@ pub const DEFAULT: Build = Build {
 /// geometric middle of frame, muscle, endurance and speed (each scales
 /// what it drives), and the plain middle of fat (layers laid on).
 pub const FRAME: (i32, i32) = (800, 1250);
-pub const MUSCLE: (i32, i32) = (250, 4000);
+pub const MUSCLE: (i32, i32) = (139, 7200);
 pub const FAT: (i32, i32) = (0, 2000);
 pub const ENDURANCE: (i32, i32) = (500, 2000);
 pub const SPEED: (i32, i32) = (800, 1250);
@@ -67,10 +67,11 @@ pub const SPEED: (i32, i32) = (800, 1250);
 pub const NAMES: [&str; 5] = ["frame", "muscle", "fat", "endurance", "speed"];
 
 /// How much of the muscle figure shows as muscle thickness: the muscle
-/// radii grow as (muscle ÷ 1000)^this (herculean ×1.32, emaciated ×0.79).
-pub const MUSCLE_LOOK: f64 = 0.2;
+/// radii grow as (muscle ÷ 1000)^this (herculean ×1.43, muscled ×1.13,
+/// emaciated ×0.81).
+pub const MUSCLE_LOOK: f64 = 0.18;
 /// How much of the push the legs' drive takes: the feet's pace × (muscle
-/// ÷ 1000)^this (herculean ×1.23, emaciated ×0.83).
+/// ÷ 1000)^this (herculean ×1.34, emaciated ×0.83).
 pub const LEG_DRIVE: f64 = 0.15;
 
 /// The six named bodies (the design's table; endurance and speed the
@@ -115,7 +116,7 @@ pub const NAMED: [(&str, Build); 6] = [
         "herculean",
         Build {
             frame: 1200,
-            muscle: 4000,
+            muscle: 7200,
             fat: 500,
             endurance: 800,
             speed: 950,
@@ -209,6 +210,18 @@ impl Build {
     }
 }
 
+/// Whether a body of `build` may swing in one hand a weapon whose
+/// resistance to turning about the hand is `turn` (g·mm², the one-handed
+/// grip's; [`crate::force::Matter::turn`]): its one arm's push turns it at
+/// least as quickly as the default body's one arm turns the heaviest
+/// weapon it holds in one hand by default, `reference_turn` (the
+/// one-handed rows' most). The force model: `ω ∝ √(τ ÷ I)`, so the rule is
+/// `push_pm × reference_turn ≥ 1000 × turn`. The default body may one-hand
+/// exactly what it may today.
+pub fn one_hands(build: &Build, turn: i64, reference_turn: i64) -> bool {
+    i128::from(build.push_pm()) * i128::from(reference_turn) >= 1000 * i128::from(turn)
+}
+
 /// A xorshift64 step (as the strike rolls and `respawn`'s loadout).
 fn next(seed: &mut u64) -> u64 {
     let mut x = *seed;
@@ -287,6 +300,24 @@ pub fn write(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Res
     Ok(())
 }
 
+/// Every body back to the default figures (`R`: `bodies::reset`).
+pub fn clear_all(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    let keys: Vec<String> = tx
+        .read()
+        .tuning
+        .iter()
+        .filter_map(|row| match row {
+            Ok((k, _)) if is_figure_key(&k) => Some(Ok(k)),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<fold3::Result<_>>()?;
+    for k in keys {
+        tx.tuning.remove(&k)?;
+    }
+    Ok(())
+}
+
 /// The grams one voxel (20 mm a side, 8 cm³) of `tissue` weighs, in
 /// thousandths: its density (kg/m³) × 8. Armour is not body.
 pub fn voxel_mg(tissue: Tissue) -> i64 {
@@ -338,6 +369,32 @@ pub fn body_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
         mg += voxel_mg(row?.1.tissue);
     }
     Ok(mg / 1000)
+}
+
+/// `body`'s weight whole, at its spawn: its `baseline` counts (the voxels
+/// it was made of) by tissue, grams. The default body's weight with none.
+pub fn spawn_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
+    use crate::schema::PartIx;
+    let mut mg = 0i64;
+    let mut any = false;
+    for row in r.baseline.range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::EyeRight)) {
+        let ((_, _, t), n) = row?;
+        mg += voxel_mg(t) * i64::from(n);
+        any = true;
+    }
+    Ok(if any { mg / 1000 } else { default_weight_g() })
+}
+
+/// The `figures` frame's rows: the player's and the clone's figures and
+/// weights, as `r` holds them.
+pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, Build, i64)>> {
+    let mut out = Vec::new();
+    for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
+        if r.bodies.contains(&body)? {
+            out.push((body, of(r, body)?, spawn_weight_g(r, body)?));
+        }
+    }
+    Ok(out)
 }
 
 /// What of a body of `weight_g` stands behind a weapon driven along its
@@ -402,6 +459,40 @@ mod tests {
             // about half below the default
             assert!((1700..2300).contains(&below[i]), "{}: {}", NAMES[i], below[i]);
         }
+    }
+
+    /// One-handing by the push against the weapon's resistance to turning,
+    /// the broadsword in one default hand the reference: the herculean
+    /// body's one hand moves the Zweihänder and the executioner's sword at
+    /// least as the default body's moves the broadsword.
+    ///
+    /// NOT wired into the grips (see the slice 1 report): no single
+    /// threshold on the resistance to turning reproduces today's rule for
+    /// the default body. The executioner's sword (two-handed today) turns
+    /// more easily about its hand than the axe or the morning star (one-
+    /// handed today), so any threshold either lets the default body one-
+    /// hand the executioner's sword or forbids it the axe. This test pins
+    /// that conflict so it stays visible.
+    #[test]
+    fn one_handing_follows_from_the_push() {
+        let turn = |id: &str| {
+            crate::force::matter(&crate::arms::seed_row(id).unwrap(), &crate::arms::seed_density)
+                .unwrap()
+                .turn
+        };
+        let reference = turn("broadsword");
+        let herc = named("herculean").unwrap();
+        for id in ["zweihander", "executioners-sword"] {
+            assert!(!one_hands(&DEFAULT, turn(id), reference), "{id}");
+            assert!(one_hands(&herc, turn(id), reference), "{id}");
+        }
+        // the conflict: a two-handed row easier to turn than a one-handed one
+        let one_handed_most = ["broadsword", "katana", "rapier", "mace", "axe", "morning-star", "falchion", "machete", "scimitar"]
+            .iter()
+            .map(|id| turn(id))
+            .max()
+            .unwrap();
+        assert!(turn("executioners-sword") < one_handed_most);
     }
 
     #[test]

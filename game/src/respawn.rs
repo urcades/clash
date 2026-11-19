@@ -240,6 +240,20 @@ pub fn spawn(
     loadout: &[Carried],
     now_ms: u64,
 ) -> Result<(), String> {
+    spawn_built(db, spawn, loadout, &crate::build::DEFAULT, now_ms)
+}
+
+/// [`spawn`], the new clone of `build`'s figures (stats and builds: the
+/// session rolls one at every respawn, [`crate::build::roll`]); its body
+/// is shaped by them. The corpse keeps the dead clone's figures.
+pub fn spawn_built(
+    db: &Db<Arena>,
+    spawn: &Spawn,
+    loadout: &[Carried],
+    build: &crate::build::Build,
+    now_ms: u64,
+) -> Result<(), String> {
+    let build = build.clamped();
     let [x, z] = spawn.at_mm;
     pose::check(&Pose::rest([x, 0, z], spawn.yaw_mrad))?;
     pose::check(&spawn.corpse)?;
@@ -261,7 +275,7 @@ pub fn spawn(
         lay_corpse(tx, id, &corpse, now_ms)?;
         drop_belongings(tx, &corpse, now_ms)?;
         // whole again, as `R` makes it (written over: see `bodies::reset`)
-        bodies::remake(tx, CLONE, "clone")?;
+        bodies::remake(tx, CLONE, "clone", &build)?;
         arm(tx, loadout)?;
         tx.stance.upsert(
             CLONE,
@@ -330,6 +344,8 @@ fn lay_corpse(tx: &mut ArenaWrite<'_>, id: BodyId, frozen: &Pose, now_ms: u64) -
         .range(range_of(CLONE))
         .collect::<fold3::Result<_>>()?;
     let wounds = crate::wounds::of(&r, CLONE)?;
+    let figures = crate::build::of(&r, CLONE)?;
+    crate::build::write(tx, id, &figures)?;
     let mut count = [0u32; 16];
     for (k, row) in voxels {
         if let Some(n) = count.get_mut(k.part as usize) {

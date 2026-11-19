@@ -305,9 +305,12 @@ fn arm(p: Point, sh: &Shape) -> f64 {
 fn leg(p: Point, s: &Shape) -> f64 {
     let (h, k, a) = (at(HIP), at(KNEE), at(ANKLE));
     // the thigh tapers steadily to the knee; the quads add depth in front
-    let gt = |r: f64| s.grow(r, 0.8, 0.8);
+    let gt = |r: f64| s.grow(r, 0.8, 0.8).max(ARM_LEAST * r);
     let thigh = capsule(p, h, k, gt(86.0), gt(46.0));
-    let limb3 = |r: Point, wm: f64, wf: f64| [s.grow(r[0], wm, wf), r[1], s.grow(r[2], wm, wf)];
+    let limb3 = |r: Point, wm: f64, wf: f64| {
+        let g = |v: f64| s.grow(v, wm, wf).max(ARM_LEAST * v);
+        [g(r[0]), r[1], g(r[2])]
+    };
     let quad = ellipsoid(p, [98.0, 720.0, 40.0], limb3([52.0, 210.0, 60.0], 1.0, 0.6));
     let knee = ellipsoid(p, [98.0, 500.0, 14.0], [50.0, 50.0, 48.0].map(|r| r * s.frame.max(ARM_LEAST)));
     let gs = |r: f64| s.grow(r, 0.3, 0.2).max(ARM_LEAST * r);
