@@ -178,6 +178,40 @@ pub fn caps(bodies: &[(BodyId, u16, u8, i64)]) -> String {
     out
 }
 
+/// Stats and builds, slice 2: a named body's voxels for the choice, a
+/// binary frame of kind 4 laid out as a snapshot (`header`, then each
+/// voxel's record) with the body's place in `build::NAMED` where a
+/// snapshot has its body id. The parts' cells are in each part's own
+/// frame, as a snapshot's.
+pub fn lineup(index: u32, fills: &[crate::voxels::Fill; 16]) -> Vec<u8> {
+    let count = fills.iter().map(Vec::len).sum();
+    let mut out = header(4, index, count);
+    for (part, fill) in fills.iter().enumerate() {
+        for &((x, y, z), t) in fill {
+            let key = VoxelKey {
+                body: index,
+                part: part as crate::schema::PartIx,
+                x,
+                y,
+                z,
+            };
+            push_voxel(&mut out, &key, t as u8, 0, 0);
+        }
+    }
+    out
+}
+
+/// The `lineup` text frame: one `<index> <name> <frame> <muscle> <fat>
+/// <endurance> <speed> <weight_g>` line per named body.
+pub fn lineup_names() -> String {
+    let mut out = String::from("lineup\n");
+    for (i, (name, b)) in crate::build::NAMED.iter().enumerate() {
+        let [f, m, fat, e, sp] = b.values();
+        out.push_str(&format!("{i} {name} {f} {m} {fat} {e} {sp} {}\n", crate::build::build_weight_g(b)));
+    }
+    out
+}
+
 /// The `figures` text frame (stats and builds): one line per standing
 /// body, `<body> <frame> <muscle> <fat> <endurance> <speed> <weight_g>`,
 /// the five figures per mille ([`crate::build`]) and the body's weight at
@@ -738,6 +772,17 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
 
 #[derive(Debug, PartialEq)]
 pub enum ClientMsg {
+    /// Stats and builds, slice 2: whether a life is in progress (replied
+    /// `life 1`, or `life 0`: the player must choose a body).
+    Life,
+    /// The six named bodies to choose from (replied: their voxels and
+    /// their figures, [`lineup`] and [`lineup_names`]).
+    Lineup,
+    /// The player chooses a named body for this life.
+    Choose(String),
+    /// A body (1 the player, 2 the clone) given these five figures (the
+    /// ` menu), not yet checked.
+    Figures(BodyId, [i32; 5]),
     Set(String, i64),
     ResetTuning,
     /// A strike and the wind its line's `b` tail gives (stage 3C;
@@ -985,9 +1030,9 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
 }
 
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
-    // no other request has more than five words (a swap naming a body and
-    // a hand): a sixth makes any unknown
-    let words: Vec<&str> = line.split_whitespace().take(6).collect();
+    // no other request has more than seven words (a `figures` line: body
+    // and five figures); an eighth makes any unknown
+    let words: Vec<&str> = line.split_whitespace().take(8).collect();
     match words.as_slice() {
         ["strike", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Strike(Box::new(r), w)),
         // (the force model, slice 1: a live contact, the strike line's
@@ -1011,6 +1056,20 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["eye", "left"] => Ok(ClientMsg::Eye(0)),
         ["eye", "right"] => Ok(ClientMsg::Eye(1)),
         ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
+        ["life"] => Ok(ClientMsg::Life),
+        ["lineup"] => Ok(ClientMsg::Lineup),
+        ["choose", name] => Ok(ClientMsg::Choose(name.to_string())),
+        ["choose", ..] => Err("a choose line is `choose <body>`".into()),
+        ["figures", body, f, m, fat, e, sp] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| format!("{w:?} is not an integer"));
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a figures line names body 1 or 2".into()),
+            };
+            Ok(ClientMsg::Figures(body, [n(f)?, n(m)?, n(fat)?, n(e)?, n(sp)?]))
+        }
+        ["figures", ..] => Err("a figures line is `figures <body> <frame> <muscle> <fat> <endurance> <speed>`".into()),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
@@ -1219,6 +1278,19 @@ mod tests {
         };
         assert_eq!(req.path.len(), MAX_SAMPLES);
         assert_eq!(parse("reset"), Ok(ClientMsg::Reset));
+        // (stats and builds, slice 2)
+        assert_eq!(parse("life"), Ok(ClientMsg::Life));
+        assert_eq!(parse("lineup"), Ok(ClientMsg::Lineup));
+        assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into())));
+        assert!(parse("choose").is_err());
+        assert_eq!(parse("figures 2 1200 7200 500 800 950"), Ok(ClientMsg::Figures(CLONE, [1200, 7200, 500, 800, 950])));
+        assert!(parse("figures 3 1 1 1 1 1").is_err());
+        assert!(parse("figures 1 x 1 1 1 1").is_err());
+        let l = lineup_names();
+        assert!(l.starts_with("lineup\n0 default 1000 1000 1000 1000 1000 76705\n"), "{l}");
+        assert_eq!(l.lines().count(), 7);
+        let b = lineup(4, &crate::voxels::fills_for(&crate::build::named("herculean").unwrap()));
+        assert_eq!((b[0], b.len()), (4, 9 + VOXEL_RECORD * 15252));
     }
 
     /// Stage 3E: `spawn <x> <z> <yaw>` and the dead clone's pose.

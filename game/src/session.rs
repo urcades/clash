@@ -599,11 +599,30 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn"),
+                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures"),
             ) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
+            // (stats and builds, slice 2: the choice of a body and the `
+            // menu's figures; each answered only to this page)
+            Ok(ClientMsg::Life) => db
+                .read(crate::build::life_in_progress)
+                .map(|on| {
+                    out.text(&format!("life {}", u8::from(on)));
+                })
+                .map_err(|e| e.to_string()),
+            Ok(ClientMsg::Lineup) => {
+                out.text(&wire::lineup_names());
+                for (i, (_, b)) in crate::build::NAMED.iter().enumerate() {
+                    out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
+                }
+                Ok(())
+            }
+            Ok(ClientMsg::Choose(name)) => crate::build::choose(&db, &name),
+            Ok(ClientMsg::Figures(body, v)) => {
+                crate::build::set_body(&db, body, &crate::build::Build::from_values(v))
+            }
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
             Ok(ClientMsg::Strike(req, winds)) => {

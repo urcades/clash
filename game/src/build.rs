@@ -354,6 +354,51 @@ pub fn clear_all(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     Ok(())
 }
 
+/// Stats and builds, slice 2: the `tuning` row that says the player has
+/// chosen a body for the life in progress (1). `R` (`bodies::reset`,
+/// [`clear_all`]) takes it away with the figures: a fresh start, chosen
+/// again. Not a knob, as the figures are not.
+pub const CHOSEN_KEY: &str = "body.1.chosen";
+
+/// Whether a life is in progress: the player has chosen its body since
+/// the arena was last made fresh.
+pub fn life_in_progress(r: &ArenaRead<'_>) -> fold3::Result<bool> {
+    Ok(r.tuning.get(&CHOSEN_KEY.to_string())?.is_some())
+}
+
+/// `body` given `build` (its figures held to their ranges), in one
+/// transaction: when the figures that shape it change, it is re-made in
+/// the new shape (a debugging re-form: whole again, its wounds, breaks
+/// and paint gone; what it holds stays held); endurance and speed alone
+/// only change its figures.
+pub fn set_body(db: &Db<Arena>, body: BodyId, build: &Build) -> Result<(), String> {
+    let build = build.clamped();
+    db.write(|tx| {
+        let was = of(&tx.read(), body)?;
+        if was.shape_key() == build.shape_key() {
+            return write(tx, body, &build);
+        }
+        let name = tx.read().bodies.get(&body)?.map_or_else(|| "body".to_string(), |b| b.name);
+        crate::bodies::remake(tx, body, &name, &build)
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// The player chooses the named body `name` for this life: it is made in
+/// that build (whole: a fresh life) and the life is marked in progress.
+pub fn choose(db: &Db<Arena>, name: &str) -> Result<(), String> {
+    let Some(build) = named(name) else {
+        return Err(format!("there is no body {name:?}"));
+    };
+    let player = crate::bodies::PLAYER;
+    db.write(|tx| {
+        let pname = tx.read().bodies.get(&player)?.map_or_else(|| "player".to_string(), |b| b.name);
+        crate::bodies::remake(tx, player, &pname, &build)?;
+        tx.tuning.upsert(CHOSEN_KEY.to_string(), 1)
+    })
+    .map_err(|e| e.to_string())
+}
+
 /// The grams one voxel (20 mm a side, 8 cm³) of `tissue` weighs, in
 /// thousandths: its density (kg/m³) × 8. Armour is not body.
 pub fn voxel_mg(tissue: Tissue) -> i64 {
@@ -566,6 +611,47 @@ mod tests {
             Ok::<_, fold3::Error>(())
         })
         .unwrap();
+    }
+
+    /// Slice 2: a fresh arena has no life in progress; choosing a body
+    /// makes the player in it and starts the life; `R` makes it fresh
+    /// again (default figures, a choice to make); the ` menu's figures
+    /// re-form a body when its shape changes, keeping what it holds.
+    #[test]
+    fn choosing_a_body_starts_a_life_and_r_ends_it() {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let player = crate::bodies::PLAYER;
+        let voxels = |body| db.read(|r| Ok::<_, fold3::Error>(r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == body).count())).unwrap();
+        let before = voxels(player);
+        assert!(!db.read(life_in_progress).unwrap());
+        assert!(choose(&db, "nobody").is_err());
+        choose(&db, "herculean").unwrap();
+        assert!(db.read(life_in_progress).unwrap());
+        assert_eq!(read(&db, player).unwrap(), named("herculean").unwrap());
+        assert_eq!(voxels(player), 15252);
+        crate::bodies::reset(&db).unwrap();
+        assert!(!db.read(life_in_progress).unwrap());
+        assert_eq!(read(&db, player).unwrap(), DEFAULT);
+        assert_eq!(voxels(player), before);
+        // choosing the default body is today's body
+        choose(&db, "default").unwrap();
+        assert_eq!(voxels(player), before);
+        // the ` menu: the clone made pudgy keeps its sword; its speed alone
+        // changes no voxel
+        let clone = crate::bodies::CLONE;
+        let held = |db: &Db<Arena>| db.read(|r| r.holds.range((clone, 0)..=(clone, 1)).count());
+        let had = held(&db);
+        set_body(&db, clone, &named("pudgy").unwrap()).unwrap();
+        assert_eq!(voxels(clone), 12876);
+        assert_eq!(held(&db), had);
+        set_body(&db, clone, &Build { speed: 1200, ..named("pudgy").unwrap() }).unwrap();
+        assert_eq!(voxels(clone), 12876);
+        assert_eq!(read(&db, clone).unwrap().speed, 1200);
+        // held to the ranges
+        set_body(&db, clone, &Build { muscle: 99_999, ..DEFAULT }).unwrap();
+        assert_eq!(read(&db, clone).unwrap().muscle, MUSCLE.1);
     }
 
     #[test]
