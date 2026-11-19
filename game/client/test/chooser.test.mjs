@@ -59,9 +59,9 @@ test("a_body_is_seen_from_the_front_nearest_last", () => {
 test("the_menu_sends_a_bodys_figures_within_their_ranges", () => {
   const now = { frame: 1200, muscle: 7200, fat: 500, endurance: 800, speed: 950, weight: 134764 };
   assert.equal(Panel.figuresLine(2, now, "fat", "900"), "figures 2 1200 7200 900 800 950");
-  assert.equal(Panel.figuresLine(1, null, "muscle", "99999"), "figures 1 1000 7200 1000 1000 1000");
+  assert.equal(Panel.figuresLine(1, null, "muscle", "99999"), "figures 1 1000 11000 1000 1000 1000");
   assert.equal(Panel.figuresLine(1, null, "frame", "1.2"), null);
-  assert.equal(Panel.namedLine(1, "herculean"), "figures 1 1200 7200 500 800 950");
+  assert.equal(Panel.namedLine(1, "herculean"), "figures 1 1200 11000 500 800 950");
   assert.equal(Panel.namedLine(2, "nobody"), null);
   assert.equal(Panel.NAMED.length, 6);
 });
