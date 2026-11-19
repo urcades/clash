@@ -173,6 +173,30 @@ Endurance and speed for each are the builder's to propose so that every body
 has a cost and a use (for instance the herculean body tires sooner than the
 muscled one; the emaciated body is quick and easily knocked back).
 
+### The demigod's measure
+
+The owner, 2026-11-19: "the demigod should be able to cleanly cut a humanoid
+in half vertically with the larger bladed weapons, and wield them as though
+they are much lighter weapons (i.e., one-handing the executioner sword or
+zweihander)".
+
+This is the test the muscle range is set by, not a special case:
+
+- **How it follows.** In the force model a weapon's turning speed is the arm's
+  push divided by the weapon's resistance to turning. Muscle scales the push,
+  so a body with several times the default push moves a Zweihänder in one hand
+  as the default body moves a broadsword in one. A clicked swing's timing and
+  force scale by the same push, for every weapon, with no per-weapon work.
+- **One-handing.** Whether a weapon may be held and swung in one hand follows
+  from the body's push against that weapon's resistance to turning, not from a
+  fixed rule per weapon. For the default body nothing changes.
+- **The cleave.** With the herculean body, a charged overhead cut with the
+  Zweihänder or the executioner's sword on a standing default body parts it in
+  two from crown to crotch. Slice 1 proves this with a test. If a rule other
+  than force stands in the way (how far one blow may cut, the blade's length,
+  bone), the builder reports it and does not bend the figures to hide it.
+- The default body's own blows are unchanged.
+
 ### The opponent
 
 At each respawn the opponent rolls every figure within bounds, anywhere in the
@@ -248,6 +272,8 @@ The owner plays each slice on 8095 before the next begins.
 - Growth needs resistance; frame never grows; growth lasts one life and is
   bounded.
 - Wounds carry through a re-form.
+- The muscle range is set so the herculean body meets the demigod's measure;
+  one-handing follows from strength, not from a per-weapon rule.
 - The opponent grows by the same rules.
 - No independent review of this document before building, in keeping with the
   playable-slice method.
