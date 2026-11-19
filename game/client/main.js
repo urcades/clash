@@ -1715,6 +1715,15 @@
   // height plus the drop it crouches to: Crouch.aimHeight).
   // (in the order's hand, `order.hand`: its weapon hand, 3D-1; the
   // gloves and bare hands as before)
+  // (slice 4) The swing an order `a` ({ kind, hand, move }) of the clone's
+  // would be, for its pace to cost it (Wind.swingCost): { style, variant,
+  // windPm } as cloneSwing would begin it, or null.
+  function cloneOrderSwing(a) {
+    const o = a && swingOf(CLONE, a.kind, cloneHandFor(a.hand), fc.grasp), held = heldOf(o);
+    if (!held) return null;
+    const mv = a.move || { fwd: 0, side: 0 }, style = Attack.style(held.row, held.grip);
+    return { style, variant: Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, style, a.kind), windPm: held.def && held.def.wind_pm };
+  }
   function cloneSwing(kind, now) {
     const order = fc.order, o = order && swingOf(CLONE, kind, cloneHandFor(order.hand), fc.grasp), held = heldOf(o);
     if (!held) return null;
@@ -3828,7 +3837,9 @@
     const warded = Ward.decide(ward, seen, steered, senses.belief, cloneGear(seen, now), mindKnobs, now, Math.random);
     // (stage 3E-4: its wind and dash, Pace: it paces itself, presses a
     // gasping player, dashes out or in, ducks, runs; off, Ward's as it is)
-    const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: windKnobs, gasping: Wind.gasping(cloneWind, now), ready: now >= mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs }, mindKnobs, now, Math.random);
+    // (slice 4: its pace plans on what its blows and dashes really cost and
+    // on the dash its burden lets it make: cloneOrderSwing, burdenOf)
+    const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: windKnobs, gasping: Wind.gasping(cloneWind, now), ready: now >= mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs, swing: cloneOrderSwing, burden: burdenOf(CLONE) }, mindKnobs, now, Math.random);
     // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
     // shield used, two hands on a downed player, each hand's blow; off,
     // Pace's as it is)
@@ -3889,12 +3900,11 @@
       fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
-    // (slice 4: its dash × its burden's, Move.burden; a paced dash, planned
-    // on the unburdened dash, reaches its gap unless the burden cannot carry
-    // it that far)
+    // (slice 4: its dash × its burden's, Move.burden; a paced dash was
+    // planned on that burdened dash, Pace.dashScale)
     const paceDash = fighting && !cloneDashAsked && decision.dash && Number.isFinite(decision.dashScale);
     const cloneBurden = burdenOf(CLONE), tiredDash = Number.isFinite(cloneDashAsk.boostScale) ? cloneDashAsk.boostScale : 1;
-    const dashScale = paceDash ? tiredDash * Math.min(decision.dashScale, cloneBurden.dash) : tiredDash * cloneBurden.dash;
+    const dashScale = (paceDash ? tiredDash * decision.dashScale : tiredDash) * cloneBurden.dash;
     cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: dashScale, down: !!cloneDashAsk.down, toward: fighting && !cloneDashAsked && !!decision.dashIn };
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);

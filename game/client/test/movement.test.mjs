@@ -394,7 +394,7 @@ test("the_burden_moves_the_body", () => {
   nearB(Move.dashSpeed(dashed.boostScale), Move.C.BOOST_SPEED * 0.8 * light.dash, "tired machete dash");
 });
 
-test("carried_sums_both_hands_and_a_shield_bare_hands_and_gloves_nothing", () => {
+test("carried_sums_both_hands_a_shield_at_its_share_bare_hands_and_gloves_nothing", () => {
   const W = window.Weapons;
   const part = (to, w, t) => ({ name: "p", from_mm: 0, to_mm: to, width_mm: w, thickness_mm: t, material: "steel" });
   const arms = {
@@ -409,8 +409,46 @@ test("carried_sums_both_hands_and_a_shield_bare_hands_and_gloves_nothing", () =>
   const holds = (...hs) => new Map(hs.map(([n, item, weapon]) => [`7:${n}`, { item, weapon }]));
   assert.equal(W.carried(arms, holds(), 7), 0);
   assert.equal(W.carried(arms, holds([1, 1, "sword"]), 7), 1200);
-  assert.equal(W.carried(arms, holds([1, 1, "sword"], [0, 2, "shield"]), 7), 3200);
+  // (follow-up: a shield counts at SHIELD_BURDEN_PM of its weight: 2000 → 500)
+  assert.equal(W.SHIELD_BURDEN_PM, 250);
+  assert.equal(W.carried(arms, holds([1, 1, "sword"], [0, 2, "shield"]), 7), 1700);
+  assert.equal(W.carried(arms, holds([0, 2, "shield"]), 7), 500);
   assert.equal(W.carried(arms, holds([1, 3, "pole"], [0, 3, "pole"]), 7), 2000);
   assert.equal(W.carried(arms, holds([1, 4, "gloves"], [0, 5, "gloves"]), 7), 0);
   assert.equal(W.carried({ ...arms, materials: {} }, holds([1, 1, "sword"]), 7), null);
+});
+
+// Follow-up: the seeded shields at a quarter of their weight, with the
+// seeded broadsword; the resulting burden and speeds.
+test("a_shield_burdens_the_feet_at_a_quarter", async () => {
+  const { ALL_ARMS } = await import("../tools/swing-physics.mjs");
+  const W = window.Weapons, ref = W.weight(ALL_ARMS, "broadsword");
+  assert.equal(ref, 1169);
+  const kit = (...ws) => new Map(ws.map(([n, item, weapon]) => [`7:${n}`, { item, weapon }]));
+  const cases = [
+    // [kit, grams, step, dash]
+    [kit([1, 1, "broadsword"], [0, 2, "round-shield"]), 1169 + 2891 / 4],
+    [kit([1, 1, "broadsword"], [0, 2, "kite-shield"]), 1169 + 5593 / 4],
+    [kit([1, 1, "broadsword"], [0, 2, "buckler"]), 1169 + 272 / 4],
+    [kit([0, 2, "round-shield"]), 2891 / 4],
+    [kit([0, 2, "kite-shield"]), 5593 / 4],
+  ];
+  const got = [];
+  for (const [holds, grams] of cases) {
+    const g = W.carried(ALL_ARMS, holds, 7);
+    nearB(g, grams, "grams");
+    const b = Move.burden(g, ref);
+    nearB(b.step, Math.min(1.25, Math.max(0.65, Math.pow(ref / g, 0.3))), "step");
+    nearB(b.dash, Math.min(1.5, Math.max(0.55, Math.pow(ref / g, 0.6))), "dash");
+    got.push([g, b.step, b.dash].map((x) => Math.round(x * 1000) / 1000));
+  }
+  // sword + round shield: 1891.75 g, walk/run × 0.866, dash × 0.749
+  assert.deepEqual(got[0], [1891.75, 0.866, 0.749]);
+  // sword + kite: 2567.25 g, × 0.790 / 0.624; sword + buckler: 1237 g, × 0.983 / 0.967
+  assert.deepEqual(got[1], [2567.25, 0.79, 0.624]);
+  assert.deepEqual(got[2], [1237, 0.983, 0.967]);
+  // a round shield alone is lighter than the sword: quicker than it
+  assert.ok(got[3][1] > 1 && got[3][2] > 1);
+  const walk = Move.C.sv_maxspeed * Move.C.WALK;
+  nearB(walk * got[0][1], 2.8 * 0.866, "round: walk", 1e-3);
 });

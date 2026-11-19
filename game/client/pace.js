@@ -14,12 +14,21 @@
 //   Pace.breathOf(breath) → "easy" | "hard" | "gasping": what a body's
 //     drawn breath (Wind.breath's { depth, sag, gasp }) shows
 //   Pace.figures(knobs, windKnobs) → { fresh, floor, ready, misjudge }
-//   Pace.cost(attack, windKnobs, chargeMs) → what a blow order costs
+//   Pace.cost(attack, windKnobs, chargeMs, swing) → what a blow order costs:
+//     Wind.swingCost of the swing it would be (`swing`: { style, variant,
+//     windPm } of the weapon that would throw it, ctx.swing's; absent, a
+//     plain cut at the knob cost), the slice-4 cost it pays
+//   Pace.dashLength(scale, dash) / Pace.dashScale(gap, dash): `dash` the
+//     burden's dash factor (Move.burden; 1 when absent), so a planned dash
+//     is planned on the dash the body will make
 //   Pace.decide(p, view, d, belief, ctx, knobs, now, rng) →
 //     { decision, guard, say } (off: `d` itself and ctx.guard)
 //     ctx: { guard (Ward's), ward (Ward's memory: its reading and plan),
 //     wind (Wind's knobs: the costs, the fresh mark), gasping (its own),
-//     ready (its mind's pause over), crouchDrop, crouchMs, chargeMs }
+//     ready (its mind's pause over), crouchDrop, crouchMs, chargeMs,
+//     swing (optional: attack → { style, variant, windPm }, the swing an
+//     order would be, for its real cost), burden (optional: Move.burden's
+//     { dash, dashCost }, the dash it would make and what it costs) }
 //
 // Its wind (9): it knows its own (the view's `self.wind`), but judges it
 // off by a figure drawn now and then (MISJUDGE at skill 0 / 5 / 10, mostly
@@ -104,17 +113,18 @@ window.Pace = (() => {
     const floor = fresh + MARK_PAD - DEEP * bold;
     return { fresh, floor, ready: floor + READY_PAD, misjudge: lerp3(MISJUDGE, skill), bold };
   }
-  function cost(attack, wk, chargeMs) {
+  function cost(attack, wk, chargeMs, swing) {
     const W = window.Wind;
     if (!attack || !W) return 0;
-    if (attack.kind === "heavy") return W.cost("heavy", { charge: chargeMs > 0 ? Math.min(1, num(attack.holdMs, 0) / chargeMs) : 0 }, wk);
-    return W.cost("light", null, wk);
+    const kind = attack.kind === "heavy" ? "heavy" : "light";
+    const charge = kind === "heavy" && chargeMs > 0 ? Math.min(1, num(attack.holdMs, 0) / chargeMs) : 0;
+    return W.swingCost({ ...(swing || {}), kind, charge }, wk);
   }
 
   // m a dash at `scale` carries, its slide after included (Move's rule)
-  function dashLength(scale) {
+  function dashLength(scale, dash = 1) {
     const M = window.Move;
-    const speed = M.dashSpeed(scale), run = speed * M.C.BOOST_MS / 1000;
+    const speed = M.dashSpeed(scale * (Number(dash) > 0 ? Number(dash) : 1)), run = speed * M.C.BOOST_MS / 1000;
     const c = { v: [M.dashExit(speed, 0), 0, 0] };
     let slid = 0;
     for (let i = 0; i < 300 && Math.hypot(c.v[0], c.v[2]) > 0.01; i++) {
@@ -124,12 +134,12 @@ window.Pace = (() => {
     return run + slid;
   }
   // the scale whose dash and slide carry it `gap` m (null: farther than a full one)
-  function dashScale(gap) {
-    if (!(gap > 0) || gap > dashLength(1)) return null;
+  function dashScale(gap, dash = 1) {
+    if (!(gap > 0) || gap > dashLength(1, dash)) return null;
     let lo = 0, hi = 1;
     for (let i = 0; i < 20; i++) {
       const mid = (lo + hi) / 2;
-      if (dashLength(mid) < gap) lo = mid; else hi = mid;
+      if (dashLength(mid, dash) < gap) lo = mid; else hi = mid;
     }
     return lo;
   }
@@ -168,7 +178,11 @@ window.Pace = (() => {
       p.errUntil = now + MISJUDGE_MS;
     }
     const judged = num(me.wind, 1000) + p.err;
-    const dashCost = W ? W.cost("dash", null, wk) : 180, lightCost = W ? W.cost("light", null, wk) : 70;
+    // (slice 4: its dash and blows at what they will really cost, its dash
+    // the one its burden lets it make)
+    const bd = c.burden || {}, dashBy = Number(bd.dash) > 0 ? Number(bd.dash) : 1;
+    const swingOf = (a) => (typeof c.swing === "function" ? c.swing(a) : null);
+    const dashCost = W ? W.cost("dash", { scale: bd.dashCost }, wk) : 180, lightCost = W ? cost({ kind: "light" }, wk, 0, swingOf({ kind: "light" })) : 70;
     const sees = !belief || belief.kind === "sees";
     const look = (sees && you.look) || {};
     const breath = sees ? look.breath || "easy" : "easy";
@@ -206,7 +220,7 @@ window.Pace = (() => {
 
     // --- a blow it cannot afford is not thrown ---
     if (out.attack) {
-      const cst = cost(out.attack, wk, num(c.chargeMs, 900));
+      const cst = cost(out.attack, wk, num(c.chargeMs, 900), swingOf(out.attack));
       const ok = judged - cst >= floor || worth;
       if (!ok) { out = { ...out, attack: null }; say = say || `kept its wind (${Math.round(judged)}): no blow`; }
       else if (p.breathing && !worth && !pressing) out = { ...out, attack: null };
@@ -224,7 +238,7 @@ window.Pace = (() => {
       }
       if (p.duckT0 !== s.t0 && act === "late" && now - p.dashAt >= NEED_GAP_MS && judged >= dashCost) {
         const need = num(you.reach, 1.3) + radii + OUT_PAD - dist;
-        const M = window.Move, speed = M ? M.dashSpeed(1) : 12.5;
+        const M = window.Move, speed = (M ? M.dashSpeed(1) : 12.5) * dashBy;
         if (need > 0 && left >= need / speed * 1000 + DASH_LAG_MS && inside([me.pos[0] + u[0] * 2.5, me.pos[2] + u[1] * 2.5])) {
           dash = true;
           say = "read a blow too late: dashed out";
@@ -237,7 +251,7 @@ window.Pace = (() => {
     const opening = S && (S.opened || S.busy || S.turned) && !you.down;
     if (!dash && !crouch && opening && !p.breathing && !rearm && c.ready && !me.swinging && f.bold >= LUNGE_BOLD && now - p.dashAt >= DASH_GAP_MS) {
       const gap = dist - strikeAt, spare = judged - dashCost - lightCost;
-      const sc = gap >= LUNGE_MIN ? dashScale(gap) : null;
+      const sc = gap >= LUNGE_MIN ? dashScale(gap, dashBy) : null;
       if (sc !== null && sc > 0.2 && (spare >= floor || (worth && spare >= 0))) {
         dash = true; dashIn = true; scale = sc;
         p.lungeUntil = now + LUNGE_MS;

@@ -613,10 +613,14 @@ window.Weapons = (() => {
     }
     return sum;
   }
-  // What body `body` carries in its hands, whole grams (the force model,
-  // slice 4: Move.burden's `grams`): the sum of each held item's `weight`
-  // (an item in both hands once; a shield counts), the worn gloves and
-  // bare hands nothing. Null when an item's weight cannot be known.
+  // What body `body` carries in its hands, as a burden on its feet, grams
+  // (the force model, slice 4: Move.burden's `grams`): the sum of each held
+  // item's `weight` (an item in both hands once), a shield (a row with a
+  // plate) at SHIELD_BURDEN_PM of its weight, strapped to the forearm and
+  // carried close to the body, not held out at arm's length; the worn
+  // gloves and bare hands nothing. Null when an item's weight cannot be
+  // known. (A shield's swing and its wind are its own, untouched.)
+  const SHIELD_BURDEN_PM = 250;
   function carried(arms, holds, body) {
     let sum = 0;
     for (const e of items(holds, body, arms)) {
@@ -624,7 +628,7 @@ window.Weapons = (() => {
       if (row && zones(row).some((z) => z.soft)) continue;
       const g = weight(arms, e.weapon);
       if (g === null) return null;
-      sum += g;
+      sum += row && row.plate ? (g * SHIELD_BURDEN_PM) / 1000 : g;
     }
     return sum;
   }
@@ -647,5 +651,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

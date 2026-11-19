@@ -344,7 +344,15 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       own: light && light.def ? { windup: Number(light.def.windup_ms) || 0, active: Number(light.def.active_ms) || 0 } : null,
     };
     const warded = Ward.decide(ward, seen, steered, senses.belief, gear, K, now, rng);
-    const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: Wind.DEFAULTS, gasping: Wind.gasping(wind, now), ready: now >= mind.nextAt, crouchDrop: CROUCH.drop, crouchMs: CROUCH.ms, chargeMs: K.chargeMs }, K, now, rng);
+    // (slice 4: its pace plans on its blows' real costs and its burdened dash, as main.js)
+    const planSwing = (a) => {
+      const h = a && (Weapons.swingFor(ARMS, holds, CLONE, a.kind, a.hand === "left" ? "left" : "right") || Weapons.swingFor(ARMS, holds, CLONE, a.kind));
+      if (!h) return null;
+      const mv = a.move || { fwd: 0, side: 0 }, style = Attack.style(h.row, h.grip);
+      return { style, variant: Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: false }, style, a.kind), windPm: h.def && h.def.wind_pm };
+    };
+    const burdenNow = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"));
+    const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: Wind.DEFAULTS, gasping: Wind.gasping(wind, now), ready: now >= mind.nextAt, crouchDrop: CROUCH.drop, crouchMs: CROUCH.ms, chargeMs: K.chargeMs, swing: planSwing, burden: burdenNow }, K, now, rng);
     // (stage 3E-5: its gear, over Pace; the lines it sends modelled below)
     const hd = (n) => { const e = holds.get(`${CLONE}:${n}`); return e ? { ...e, row: ARMS.weapons[e.weapon] || null } : null; };
     const R = hd(1), L = hd(0), wHand = R && R.row && !["shield", "fists"].includes(Weapons.style(R.row)) ? R : L;
@@ -483,7 +491,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const walk0 = runs ? walkK + (runK - walkK) * strength : Number.isFinite(d.pace) ? Math.min(walkK, d.pace) : walkK;
     const walk = wary ? Math.min(walk0, Live.CREEP) : walk0;
     const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
-      dashAsk ? { dash: true, boostScale: Number.isFinite(d.dashScale) ? Math.min(d.dashScale, bd.dash) : bd.dash, down: false, toward: !!d.dashIn } : undefined);
+      dashAsk ? { dash: true, boostScale: (Number.isFinite(d.dashScale) ? d.dashScale : 1) * bd.dash, down: false, toward: !!d.dashIn } : undefined);
     // (the bodies do not pass through each other: the clone is held off the
     // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
     {

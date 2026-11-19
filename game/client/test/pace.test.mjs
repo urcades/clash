@@ -231,3 +231,42 @@ test("deciding_is_cheap", () => {
   for (let i = 0; i < 200; i++) Pace.decide(p, v, decisionOf(), SEES, ctxOf(), ON, i * 16, NO_ERR);
   assert.ok((performance.now() - t0) / 200 < 0.5);
 });
+
+// ---- slice 4 follow-up: the pace plans on real costs and its burdened dash ----
+
+test("it_plans_on_its_blows_real_cost", () => {
+  // what it would pay (Wind.swingCost) for a heavy weapon's swing, and a thrust's
+  const heavy = { style: "blade2", variant: "slash", windPm: 2187 };
+  assert.equal(Pace.cost(LIGHT, Wind.DEFAULTS, 800, heavy), Wind.swingCost({ ...heavy, kind: "light", charge: 0 }, Wind.DEFAULTS));
+  assert.ok(Math.abs(Pace.cost({ kind: "heavy", holdMs: 800 }, Wind.DEFAULTS, 800, heavy) - 240 * 2.187) < 1e-9);
+  assert.ok(Math.abs(Pace.cost(LIGHT, Wind.DEFAULTS, 800, { style: "spear", variant: "thrust", windPm: 1000 }) - 28) < 1e-9);
+  // 700 wind: a sword's light (70) leaves 630 over its floor of 500, so it is thrown;
+  // the sledgehammer's light (153) would take it to 547: thrown; at 640, the
+  // sword's is thrown (570) and the hammer's (487) is not
+  const at = (wind, swing) => Pace.decide(Pace.create(), viewOf({ wind }), decisionOf({ attack: LIGHT }), SEES, ctxOf({ swing: () => swing }), ON, 0, NO_ERR).decision.attack;
+  assert.deepEqual(at(640, { style: "blade", variant: "slash", windPm: 1000 }), LIGHT);
+  assert.equal(at(640, heavy), null);
+  // its cheap thrust is thrown lower still
+  assert.deepEqual(at(600, { style: "spear", variant: "thrust", windPm: 1000 }), LIGHT);
+  // with no swing told, as before
+  assert.deepEqual(at(640, null), LIGHT);
+});
+
+test("its_planned_dash_is_its_burdened_dash", () => {
+  const strikeAt = Feet.strike(viewOf().self.reach, 2 * Move.BODY_RADIUS);
+  for (const dash of [0.749, 1, 1.163]) {
+    const r = Pace.decide(Pace.create(), viewOf({ at: [0, 0, 3], look: { opened: true } }), decisionOf(), SEES, ctxOf({ burden: { step: 1, dash, dashCost: 1 } }), ON, 0, NO_ERR);
+    assert.equal(r.decision.dash, true, `dash ${dash}`);
+    // the scale it asks, times the burden's dash it will make, carries it to its striking distance
+    assert.ok(Math.abs(Pace.dashLength(r.decision.dashScale, dash) - (3 - strikeAt)) < 0.01, `dash ${dash}`);
+    assert.ok(Math.abs(Pace.dashLength(r.decision.dashScale * dash) - (3 - strikeAt)) < 0.01, `dash ${dash}: as Move dashes it`);
+  }
+  // a gap past what its burdened dash carries: no lunge
+  assert.ok(Pace.dashLength(1, 0.55) < Pace.dashLength(1));
+  assert.equal(Pace.dashScale(Pace.dashLength(1, 0.55) + 0.05, 0.55), null);
+  // and its dash costs its burden's (at its recovery, not an opening worth its last wind): at 770 a dash of 180 and a light of 70
+  // leave 520 over its floor of 500 (it lunges); a dash costing 234 leaves 466 (it does not)
+  const lunge = (dashCost) => Pace.decide(Pace.create(), viewOf({ at: [0, 0, 3], wind: 770, look: { recovering: true } }), decisionOf(), SEES, ctxOf({ burden: { step: 1, dash: 1, dashCost } }), ON, 0, NO_ERR).decision.dash;
+  assert.equal(lunge(1), true);
+  assert.ok(!lunge(1.3));
+});
