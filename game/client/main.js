@@ -1085,6 +1085,8 @@
     },
     figures(msg) {
       bodyFigures = msg.figures;
+      // (1b: a body whose figures changed is shaded anew)
+      for (const id of [PLAYER, CLONE]) { const set = sets.get(id); if (set) set.dirty = true; }
       for (const id of [PLAYER, CLONE]) {
         const f = bodyFigures.get(id), muscle = f ? f.muscle : 1000;
         Wind.setEndurance(windOf(id), f ? f.endurance : 1000);
@@ -4127,7 +4129,8 @@
           const hs = m && skin ? Rig.hinges(rig, m.brk.list, set.voxels.values(), voxelMm || 25, m.brk.hinges) : null;
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
-          const exposed = Voxels.exposed(set, origins, bodySkin);
+          // (stats and builds, 1b: a standing body's figures shade it)
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, Voxels.look(bodyFigures.get(id)));
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
