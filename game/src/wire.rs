@@ -116,6 +116,13 @@ pub fn lived(s: &Struck) -> String {
     format!("lived{}", &struck(s)["struck".len()..])
 }
 
+/// The `met` text frame (the force model, slice 3): a live contact's
+/// meeting of weapons, sent before its `lived`, [`clash`]'s figures under
+/// its own word (a live contact has no swing for the browser to halt).
+pub fn met(c: &Clash) -> String {
+    format!("met{}", &clash(c)["clash".len()..])
+}
+
 /// The `clash` text frame, to a strike's sender before its `struck`:
 /// `<attacker> <defender> <outcome T|S|B> <at_pm> <left_pm> <dx> <dy>
 /// <dz>`: through, stopped or both; the meeting's place in the path's
@@ -621,6 +628,24 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
                             hand,
                             attack: name(attack)?,
                             charge_pm: num(charge, "weapon charge")?,
+                            base_mm_s: [v(bx)?, v(by)?, v(bz)?],
+                            tip_mm_s: [v(tx)?, v(ty)?, v(tz)?],
+                        },
+                    ));
+                    rest = tail;
+                }
+                // (the force model, slice 3: the item in `hand` moving live)
+                [body, "L", hand, bx, by, bz, tx, ty, tz, tail @ ..] => {
+                    let hand = match *hand {
+                        "0" => crate::bodies::LEFT,
+                        "1" => crate::bodies::RIGHT,
+                        _ => return Err("a live weapon's hand is 0 or 1".into()),
+                    };
+                    let v = |w: &str| num::<i32>(w, "weapon velocity");
+                    weapons.push((
+                        num(body, "weapon body")?,
+                        WeaponState::Live {
+                            hand,
                             base_mm_s: [v(bx)?, v(by)?, v(bz)?],
                             tip_mm_s: [v(tx)?, v(ty)?, v(tz)?],
                         },
@@ -2987,5 +3012,43 @@ mod tests {
         // one word more is refused by the count before anything is parsed
         let over = format!("{most} 0");
         assert!(parse(&over).is_err());
+    }
+
+    /// The force model, slice 3: an `L` weapon tail (the met item in a
+    /// hand moving live, base and tip mm/s) and the `met` frame, a live
+    /// contact's clash under its own word.
+    #[test]
+    fn parses_a_live_weapon_tail_and_writes_met() {
+        let strike = line(HEAD, "2", &two(), &clone_target());
+        let l = format!("{strike} w 1 2 L 1 10 -20 30 400 -500 600");
+        let Ok(ClientMsg::Strike(r, _)) = parse(&l) else {
+            panic!("{l}")
+        };
+        assert_eq!(
+            r.weapons,
+            vec![(
+                2,
+                WeaponState::Live {
+                    hand: crate::bodies::RIGHT,
+                    base_mm_s: [10, -20, 30],
+                    tip_mm_s: [400, -500, 600],
+                }
+            )]
+        );
+        assert!(parse(&format!("{strike} w 1 2 L 3 0 0 0 0 0 0")).is_err());
+        assert!(parse(&format!("{strike} w 1 2 L 1 0 0 0 0 0")).is_err());
+        let c = Clash {
+            attacker: 1,
+            defender: 2,
+            outcome: crate::clash::Outcome::Stopped,
+            at_pm: 400,
+            left_pm: 0,
+            dir: [1000, 0, 0],
+            guard: None,
+            parry: None,
+            bite_ms: 0,
+        };
+        assert_eq!(met(&c), format!("met{}", &clash(&c)["clash".len()..]));
+        assert!(met(&c).starts_with("met\n1 2 S 400 0 1000 0 0"));
     }
 }

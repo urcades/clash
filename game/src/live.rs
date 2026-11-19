@@ -230,9 +230,44 @@ pub fn judge(path: &[Sample], span_ms: i32, length_mm: i32, f: &Figures, grip: u
     })
 }
 
+/// The force model, slice 3: a met weapon's claimed own motion (its
+/// solid's base at `base_mm_s`, its tip at `tip_mm_s`, mm/s), held to what
+/// its holder could turn it at ([`judge`]'s bound: `ω_max × r` at full
+/// strength with `grip` hands, plus [`BODIES_MM_S`], with [`SLACK_PM`]),
+/// the base `f.base` from the hand and the tip `f.reach`. Refused as the
+/// striking weapon's own path is.
+pub fn bound_met(f: &Figures, grip: u8, base_mm_s: [i32; 3], tip_mm_s: [i32; 3]) -> Result<(), String> {
+    let most = whirl(f, push(grip));
+    let bodies = BODIES_MM_S as f64 / 1000.0;
+    let slack = SLACK_PM as f64 / 1000.0;
+    for (v, r) in [(base_mm_s, f.base), (tip_mm_s, f.reach)] {
+        let speed = v.iter().map(|&c| f64::from(c).powi(2)).sum::<f64>().sqrt() / 1000.0;
+        if speed > (most * r.abs() + bodies) * slack {
+            return Err(format!(
+                "the met weapon cannot move that fast: {} mm/s, at most {} mm/s",
+                (speed * 1000.0) as i64,
+                ((most * r.abs() + bodies) * 1000.0) as i64
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_met_weapons_impossible_speed_is_refused() {
+        let katana = figs("katana");
+        // turned at 20 rad/s: tip 0.8 m out at about 16 m/s; fair
+        assert!(bound_met(&katana, 1, [0, 0, 2000], [0, 0, 16_000]).is_ok());
+        // its tip at 120 m/s: no arm turns it so fast
+        let e = bound_met(&katana, 1, [0, 0, 0], [120_000, 0, 0]).unwrap_err();
+        assert!(e.contains("met weapon cannot move that fast"), "{e}");
+        let hammer = figs("sledgehammer");
+        assert!(bound_met(&hammer, 2, [0; 3], [60_000, 0, 0]).is_err());
+    }
 
     fn densities(m: &str) -> Option<i32> {
         match m {

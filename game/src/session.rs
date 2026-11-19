@@ -594,6 +594,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (the force model, slice 1: a live contact; its own reply)
             Ok(ClientMsg::Live(req, winds)) => {
                 strike::apply_live(&db, &req, &winds, now_ms()).map(|s| {
+                    // (slice 3: a meeting of weapons first)
+                    if let Some(c) = &s.clash {
+                        out.text(&wire::met(c));
+                    }
                     out.text(&wire::lived(&s));
                 })
             }

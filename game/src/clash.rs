@@ -93,6 +93,17 @@ pub enum WeaponState {
         base_mm_s: [i32; 3],
         tip_mm_s: [i32; 3],
     },
+    /// The force model, slice 3, `L <hand> <bx> <by> <bz> <tx> <ty> <tz>`:
+    /// the item in `hand` is in no swing but moving live (its holder
+    /// turning or walking it in), its solid's base at `base_mm_s` and tip
+    /// at `tip_mm_s`, mm/s, in the path's own frame (a clicked strike's:
+    /// the world; a live contact's: relative to the struck body, as its
+    /// path is). [`moving_brings`] counts it.
+    Live {
+        hand: u8,
+        base_mm_s: [i32; 3],
+        tip_mm_s: [i32; 3],
+    },
 }
 
 /// What the struck weapon is doing at the meeting (stage 3D-2, call 6):
@@ -815,6 +826,86 @@ pub fn struck_swing(
     };
     let speed = vlen.round().min(i64::MAX as f64) as i64;
     swung_by(w, along_pm, axis_cos_pm, speed, k)
+}
+
+/// The momentum a met weapon `w` that is itself moving (the force model,
+/// slice 3: [`WeaponState::Live`]) carries along a blow's travel `dir`
+/// ([`Meeting::dir`], a unit vector × 1000), thousandths, signed: + with
+/// the blow (moving away from it), − into it. Its point at the meeting
+/// (`along_pm`) moves at `point_mm_s` ([`point_velocity`]); only the share
+/// of that along `dir` meets the blow, and the weight behind that point
+/// ([`swung_by`]: in line when the point travels within
+/// `strike.thrust_cos` of its own `axis`, else the weapon's moment over
+/// r², at most all of it) carries it, with no drive (a live weapon is in
+/// no attack). 0 for a point at rest. Pure.
+pub fn moving_own(
+    w: &Wielded<'_>,
+    along_pm: i32,
+    point_mm_s: [i64; 3],
+    axis: [i32; 3],
+    dir: [i32; 3],
+    k: &Knobs,
+) -> i64 {
+    let dot: i128 = (0..3)
+        .map(|i| i128::from(point_mm_s[i]) * i128::from(dir[i]))
+        .sum();
+    let dd: i128 = (0..3).map(|i| i128::from(dir[i]) * i128::from(dir[i])).sum();
+    if dot == 0 || dd == 0 {
+        return 0;
+    }
+    // (the share along the blow's travel, mm/s: dir is a unit × 1000, but
+    // divide by its own length so a rounded one does not stretch it)
+    let along = dot / isqrt_i128(dd).max(1);
+    let speed = i64::try_from(along.unsigned_abs()).unwrap_or(i64::MAX);
+    let own = struck_swing(
+        &Wielded {
+            attack_force: w.light_force,
+            ..*w
+        },
+        along_pm,
+        point_mm_s,
+        axis,
+        k,
+    );
+    // (struck_swing is at the point's whole speed; scale to the share
+    // along the blow)
+    let whole = {
+        let p = point_mm_s.map(|c| c as f64);
+        (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt()
+    };
+    if whole <= 0.0 {
+        return 0;
+    }
+    let part = (own as f64 * (speed as f64 / whole).min(1.0)).round() as i64;
+    if along > 0 { part } else { -part }
+}
+
+fn isqrt_i128(n: i128) -> i128 {
+    if n <= 0 {
+        return 0;
+    }
+    let mut x = (n as f64).sqrt() as i128;
+    while x * x > n {
+        x -= 1;
+    }
+    while (x + 1) * (x + 1) <= n {
+        x += 1;
+    }
+    x
+}
+
+/// What a carried weapon that is itself moving brings to a blow (the
+/// force model, slice 3; "every meeting of weapons counts"): the blow and
+/// the met weapon exchange momentum, so the met point's own momentum
+/// along the blow (`own_along`, [`moving_own`]: − into the blow) counts
+/// with the hold its holder's arm has on it (`brought`, what it brings at
+/// rest: [`brings`] of a carried one). A weapon swept into the blow brings
+/// more; one moving away with it less (none, past its own hold: it is
+/// simply carried off). At rest (`own_along` 0) it is exactly `brought`.
+/// The sum then is [`resolve`]'s, unchanged: this is the total momentum of
+/// the two along the blow against the hold, the inelastic rule. Pure.
+pub fn moving_brings(brought: i64, own_along: i64) -> i64 {
+    (i128::from(brought.max(0)) - i128::from(own_along)).clamp(0, i128::from(i64::MAX)) as i64
 }
 
 /// The clash sum: within `even_pm` thousandths of the larger the two are

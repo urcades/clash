@@ -1728,8 +1728,14 @@ pub fn apply_winded(
 /// - the starting momentum is the judged one, in whole units (an opened
 ///   target's `parry.force_pm` on top; the wind is not counted twice: it
 ///   slowed the weapon already); no roll;
-/// - a path that meets a held weapon is refused (`met a weapon`: meetings
-///   of weapons wait for slice 3);
+/// - a path that meets a held weapon is a meeting of weapons (slice 3),
+///   resolved as a clicked strike's clash is ([`clash::resolve`]: the blow
+///   at the meeting point's speed in the path, which is already relative
+///   to the struck body, with no drive; the met weapon's hold, braced by a
+///   raised guard, its own live motion counted when the tail names it
+///   `L`), the blow going on with what it kept; one meeting per approach:
+///   refused `again too soon` within [`crate::live::REPEAT_MS`] of the met
+///   body's own live contact on the attacker;
 /// - the attacker's guard is left as it is.
 ///
 /// The `strikes` row keeps the attack `live`; the cadence of clicked
@@ -1992,8 +1998,16 @@ fn apply_as(
         // the first struck weapon the blade meets, and the clash there:
         // what it did, and the defender's `clashes` deadline if it gets one
         let met = first_weapon_met(tx, req, &posed, &weapon)?;
-        if live && met.is_some() {
-            return refuse("met a weapon".into());
+        // (the force model, slice 3: a live path that meets a held weapon
+        // is a meeting of weapons, resolved below as any clash is; one
+        // meeting per approach: the met body's own live contact on this
+        // attacker within REPEAT_MS was this meeting already, seen from
+        // the other side)
+        if live
+            && let Some((defender, ..)) = &met
+            && live_recent(&r, *defender, &[req.attacker], now_ms)?
+        {
+            return refuse("again too soon".into());
         }
         let (outcome, clash) = match met {
             None => (carve(None).0, None),
@@ -2007,6 +2021,7 @@ fn apply_as(
                     arms: grip,
                     roll_pm,
                     force_pm: knobs.force_pm,
+                    live,
                 };
                 let Defence {
                     light,
@@ -2480,31 +2495,48 @@ fn live_blow(
     grip: u8,
     now_ms: u64,
 ) -> fold3::Result<i32> {
+    let Some(f) = live_figures(r, weapon)? else {
+        return refuse(format!("the {} is not live", req.weapon));
+    };
+    let on: Vec<BodyId> = req.targets.iter().map(|t| t.body).collect();
+    if live_recent(r, req.attacker, &on, now_ms)? {
+        return refuse("again too soon".into());
+    }
+    match crate::live::judge(&req.path, req.span_ms, weapon.length_mm, &f, grip) {
+        Ok(j) => Ok(i32::try_from((j.momentum_pm + 500) / 1000).unwrap_or(i32::MAX)),
+        Err(why) => refuse(why),
+    }
+}
+
+/// Whether `by`'s last live contact on any of `on` is within
+/// [`crate::live::REPEAT_MS`] of `now_ms` (slice 1's gap; slice 3 asks it
+/// the other way round too, for a meeting of weapons).
+fn live_recent(r: &ArenaRead<'_>, by: BodyId, on: &[BodyId], now_ms: u64) -> fold3::Result<bool> {
+    for row in r.strikes.iter_rev() {
+        let (_, last) = row?;
+        if last.attacker != by || last.attack != crate::live::ATTACK {
+            continue;
+        }
+        if last.at_ms.saturating_add(crate::live::REPEAT_MS) <= now_ms {
+            break;
+        }
+        if last.at_ms <= now_ms && on.iter().any(|b| last.targets.contains(b)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `weapon`'s live figures ([`crate::live::figures`]) at the densities
+/// committed in `r`; `None` when it is not live.
+fn live_figures(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<Option<crate::live::Figures>> {
     let mut densities: HashMap<String, i32> = HashMap::new();
     for p in &weapon.parts {
         if let Some(m) = r.item_materials.get(&p.material)? {
             densities.insert(p.material.clone(), m.density);
         }
     }
-    let Some(f) = crate::live::figures(weapon, &|m: &str| densities.get(m).copied()) else {
-        return refuse(format!("the {} is not live", req.weapon));
-    };
-    for row in r.strikes.iter_rev() {
-        let (_, last) = row?;
-        if last.attacker != req.attacker || last.attack != crate::live::ATTACK {
-            continue;
-        }
-        if last.at_ms.saturating_add(crate::live::REPEAT_MS) <= now_ms {
-            break;
-        }
-        if last.at_ms <= now_ms && req.targets.iter().any(|t| last.targets.contains(&t.body)) {
-            return refuse("again too soon".into());
-        }
-    }
-    match crate::live::judge(&req.path, req.span_ms, weapon.length_mm, &f, grip) {
-        Ok(j) => Ok(i32::try_from((j.momentum_pm + 500) / 1000).unwrap_or(i32::MAX)),
-        Err(why) => refuse(why),
-    }
+    Ok(crate::live::figures(weapon, &|m: &str| densities.get(m).copied()))
 }
 
 /// The server time of a meeting at `sample_pm` of a path covering
@@ -2541,6 +2573,10 @@ struct Striker<'a> {
     arms: u8,
     roll_pm: i32,
     force_pm: i64,
+    /// A live contact (slice 3): its path is already its travel relative
+    /// to the struck body (the line's speed field is not added again) and
+    /// it is in no attack (no drive beyond its light row's).
+    live: bool,
 }
 
 /// `weapon`'s parts as [`clash::behind_g`] takes them, (from_mm, to_mm,
@@ -2821,6 +2857,47 @@ fn defence(
         clash::brings(state, carried, hands, m.along_pm, ck),
         strength,
     );
+    // (the force model, slice 3: a carried weapon in no swing and no guard
+    // that its holder is moving live, `L`, brings its own momentum along
+    // the blow with its hold: every meeting of weapons counts. A clash
+    // that stopped it, ruling R2, leaves it carried as ever; at rest it is
+    // exactly as before)
+    let brought = match tail {
+        Some((
+            _,
+            WeaponState::Live {
+                hand,
+                base_mm_s,
+                tip_mm_s,
+            },
+        )) if names_it(*hand)
+            && !stowed
+            && !stopped
+            && swing.is_none()
+            && matches!(state, State::Carried) =>
+        {
+            let Some(f) = live_figures(r, &holding.weapon)? else {
+                return refuse(format!("the met {} is not live", holding.name));
+            };
+            if let Err(why) = crate::live::bound_met(&f, hands, *base_mm_s, *tip_mm_s) {
+                return refuse(why);
+            }
+            let parts = parts_g(r, &holding.weapon)?;
+            let w = clash::Wielded {
+                parts: &parts,
+                palm_mm: wield::palm_mm(&holding.weapon),
+                length_mm: blade_length(&holding.weapon),
+                arms: hands,
+                attack_force: light.base_momentum,
+                light_force: light.base_momentum,
+                soft: false,
+            };
+            let axis = [0, 1, 2].map(|i| solid.tip[i] - solid.base[i]);
+            let point = clash::point_velocity(*base_mm_s, *tip_mm_s, m.along_pm);
+            clash::moving_brings(brought, clash::moving_own(&w, m.along_pm, point, axis, m.dir, ck))
+        }
+        _ => brought,
+    };
     // the blow: the weight behind its meeting point times that point's
     // speed (call 6)
     let parts = parts_g(r, striker.weapon)?;
@@ -2829,13 +2906,21 @@ fn defence(
         palm_mm: wield::palm_mm(striker.weapon),
         length_mm: blade_length(striker.weapon),
         arms: striker.arms,
-        attack_force: striker.attack.base_momentum,
+        // (a live contact is in no attack: no drive beyond its light's)
+        attack_force: if striker.live {
+            light_force(r, &req.weapon)?
+        } else {
+            striker.attack.base_momentum
+        },
         light_force: light_force(r, &req.weapon)?,
         // a fist or a shield: the whole of itself and the arm behind it
         // (stage 3D-3)
         soft: striker.weapon.zones.iter().any(|z| z.soft) || striker.weapon.plate().is_some(),
     };
-    let blow = clash::blow(&w, m, req.speed_mm_s, striker.roll_pm, striker.force_pm, ck);
+    // (a live contact's path is already relative to the struck body: its
+    // speed field is not the attacker's own motion to add)
+    let body_speed = if striker.live { 0 } else { req.speed_mm_s };
+    let blow = clash::blow(&w, m, body_speed, striker.roll_pm, striker.force_pm, ck);
     let at = meeting_at(now_ms, m.sample_pm, req.span_ms);
     // (the window is the guarding item's own, stage 3D-3)
     let window = parry::window_ms(&holding.weapon, pk);
@@ -21372,6 +21457,7 @@ mod apply_tests {
                             arms: grip,
                             roll_pm: roll,
                             force_pm: knobs.force_pm,
+                            live: false,
                         };
                         let d = defence(
                             &r,
@@ -21649,6 +21735,7 @@ mod apply_tests {
                             arms: grip,
                             roll_pm: 1000,
                             force_pm: knobs.force_pm,
+                            live: false,
                         };
                         let d = defence(
                             &r, req, body, &holding, &held, &solid, &m, &striker, T0, &ck, &gk,
@@ -22489,6 +22576,7 @@ mod apply_tests {
                 arms: grip,
                 roll_pm: roll,
                 force_pm: knobs.force_pm,
+                live: false,
             };
             let d = defence(
                 &r,
@@ -30509,5 +30597,321 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
             start_momentum(&sword, &heavy, 2500, 1150, 400, &knobs),
             charged as i64
         );
+    }
+
+    // ---- every meeting of weapons counts (the force model, slice 3) ----
+
+    /// A live sweep of the player's `weapon` straight across the clone's
+    /// first held weapon (its `along` share from its base), square to it,
+    /// at `mm_s`: the blade 900 mm long, met a third of the way along.
+    fn live_across(db: &Db<Arena>, weapon: &str, along: f64, mm_s: f64) -> Request {
+        let solid = solids_of(db, CLONE, &clone_pose()).remove(0);
+        let path = square_across(&solid, along, square_to(&solid), 1.0 / 3.0);
+        Request {
+            attacker: PLAYER,
+            weapon: weapon.into(),
+            attack: crate::live::ATTACK.into(),
+            variant: "edge".into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms: (1000.0 / mm_s * 1000.0).round() as i32,
+            path,
+            targets: vec![posed(CLONE, clone_pose())],
+            weapons: Vec::new(),
+            hand: None,
+        }
+    }
+
+    /// The clone's weapon moving live at `v` (mm/s, base and tip alike).
+    fn live_tail(req: &mut Request, v: [i32; 3]) {
+        req.weapons = vec![(
+            CLONE,
+            WeaponState::Live {
+                hand: bodies::RIGHT,
+                base_mm_s: v,
+                tip_mm_s: v,
+            },
+        )];
+    }
+
+    /// The figures of a live contact the way `apply_live` works them out:
+    /// what the blow and the met weapon bring, and the reply.
+    fn live_figures_of(db: &Db<Arena>, req: &Request, now: u64) -> (i64, i64, Result<Struck, String>) {
+        let (blow, brought) = db
+            .write(|tx| {
+                let r = tx.read();
+                let w = r.weapons.get(&req.weapon)?.unwrap();
+                let (weapon, grip) = match held_item(&r, req.attacker, &req.weapon)? {
+                    Some(item) => {
+                        let grip = bodies::grip_of(tx, req.attacker, item)?;
+                        let default = bodies::default_grip(Some(&w));
+                        let shape = crate::arms::grip_shape(&req.weapon, grip, default);
+                        (r.weapons.get(&shape)?.unwrap_or(w), grip)
+                    }
+                    None => (w, 1),
+                };
+                let attack = Attack {
+                    base_momentum: 100,
+                    windup_ms: 0,
+                    active_ms: 0,
+                    recover_ms: 0,
+                };
+                let posed = vec![(CLONE, clone_pose().clamped())];
+                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon)?.unwrap();
+                let held = wield::held_by(tx, body)?;
+                let striker = Striker {
+                    weapon: &weapon,
+                    attack: &attack,
+                    arms: grip,
+                    roll_pm: 1000,
+                    force_pm: 1000,
+                    live: true,
+                };
+                let d = defence(
+                    &r,
+                    req,
+                    body,
+                    &holding,
+                    &held,
+                    &solid,
+                    &m,
+                    &striker,
+                    now,
+                    &clash::Knobs::read(&r)?,
+                    &guard::Knobs::read(&r)?,
+                    &parry::Knobs::read(&r)?,
+                    &Winds::full(),
+                    &WindKnobs::read(&r)?,
+                )?;
+                Ok((d.blow, d.brought))
+            })
+            .unwrap();
+        (blow, brought, apply_live(db, req, &Winds::full(), now))
+    }
+
+    /// The pure exchange: at rest a carried weapon brings exactly its
+    /// hold; swept into the blow more by its own momentum, carried off with
+    /// it less (none past its hold).
+    #[test]
+    fn the_exchange_counts_the_met_weapons_own_motion() {
+        assert_eq!(clash::moving_brings(9_600, 0), 9_600);
+        assert_eq!(clash::moving_brings(9_600, -5_000), 14_600);
+        assert_eq!(clash::moving_brings(9_600, 5_000), 4_600);
+        assert_eq!(clash::moving_brings(9_600, 50_000), 0);
+        let db = arena();
+        let parts = seeded_parts(&db, "broadsword");
+        let ck = db.read(|r| clash::Knobs::read(&r)).unwrap();
+        let w = clash::Wielded {
+            parts: &parts,
+            palm_mm: -120,
+            length_mm: 900,
+            arms: 1,
+            attack_force: 88,
+            light_force: 88,
+            soft: false,
+        };
+        // its middle moving square to its axis, 1 m/s against the blow:
+        // all 1169 g behind it × 1000 mm/s ÷ 100, signed into the blow
+        let axis = [0, 0, 900];
+        let into = clash::moving_own(&w, 300, [0, 0, 0].map(|_: i64| 0), axis, [1000, 0, 0], &ck);
+        assert_eq!(into, 0, "at rest");
+        let into = clash::moving_own(&w, 333, [-1000, 0, 0], axis, [1000, 0, 0], &ck);
+        assert_eq!(into, -11_690);
+        let away = clash::moving_own(&w, 333, [1000, 0, 0], axis, [1000, 0, 0], &ck);
+        assert_eq!(away, 11_690);
+        // only the share along the blow counts: moving square to it, none
+        assert_eq!(clash::moving_own(&w, 333, [0, 1000, 0], axis, [1000, 0, 0], &ck), 0);
+    }
+
+    /// A met weapon at rest resolves exactly as before slice 3: a clicked
+    /// light into the clone's carried sword, with no tail and with an `L`
+    /// tail at rest, gives the same blow, the same hold and the same reply.
+    #[test]
+    fn a_met_weapon_at_rest_resolves_exactly_as_before() {
+        let db = arena();
+        let solid = solids_of(&db, CLONE, &clone_pose()).remove(0);
+        let plain = light(square_across(&solid, 0.5, square_to(&solid), 1.0 / 3.0));
+        let mut still = plain.clone();
+        live_tail(&mut still, [0, 0, 0]);
+        let (a1, d1, c1) = clash_figures(&arena(), &plain);
+        let (a2, d2, c2) = clash_figures(&arena(), &still);
+        assert_eq!((a1, d1, c1), (a2, d2, c2));
+        assert!(c1.is_some());
+    }
+
+    /// A live sweep that meets a held weapon is no longer refused: light
+    /// into heavy (the katana brushed into the clone's sledgehammer in two
+    /// hands) is stopped there; heavy into light (the sledgehammer into the
+    /// clone's katana) beats it aside and goes on with most of its blow.
+    #[test]
+    fn a_live_sweep_into_a_held_weapon_is_a_meeting_of_weapons() {
+        // light into heavy
+        let db = arena();
+        holding(&db, "katana");
+        clone_holding(&db, Some(27));
+        db.write(|tx| bodies::set_grip(tx, CLONE, 27, 2, bodies::RIGHT)).unwrap();
+        // (a katana brushed in by turning, 3 m/s at the meeting: a hard
+        // cut, 6 m/s and more, beats even a hammer's idle hold aside, the
+        // carried hold's rule, `clash.carried_pm`, as for any clash)
+        let req = live_across(&db, "katana", 0.5, 3000.0);
+        let (blow, brought, s) = live_figures_of(&db, &req, T0);
+        let s = s.unwrap();
+        println!("katana into hammer: blow {blow} brought {brought} {:?}", s.clash);
+        let c = s.clash.expect("a meeting of weapons");
+        assert_eq!(c.outcome, clash::Outcome::Stopped);
+        assert_eq!(c.defender, CLONE);
+        // heavy into light
+        let db = arena();
+        holding(&db, "sledgehammer");
+        clone_holding(&db, Some(32));
+        let mut req = live_across(&db, "sledgehammer", 0.5, 4000.0);
+        req.variant = "blunt".into();
+        let (blow, brought, s) = live_figures_of(&db, &req, T0);
+        let s = s.unwrap();
+        println!("hammer into katana: blow {blow} brought {brought} {:?}", s.clash);
+        let c = s.clash.expect("a meeting of weapons");
+        let clash::Outcome::Through { left_pm } = c.outcome else {
+            panic!("{c:?}")
+        };
+        assert!(left_pm > 700, "{c:?}");
+    }
+
+    /// Two moving weapons are judged on both their motions: the same live
+    /// sweep that beats the clone's resting sword aside is stopped when the
+    /// clone sweeps its sword into it, and carries it off easily when the
+    /// clone's sword is moving away with it.
+    #[test]
+    fn two_moving_weapons_are_judged_on_their_relative_motion() {
+        let db = arena();
+        let solid = solids_of(&db, CLONE, &clone_pose()).remove(0);
+        let t = square_to(&solid);
+        let v = |k: f64| t.map(|c| (c * k).round() as i32);
+        let run = |tail: Option<[i32; 3]>| {
+            let db = arena();
+            let mut req = live_across(&db, "broadsword", 0.5, 1500.0);
+            if let Some(vel) = tail {
+                live_tail(&mut req, vel);
+            }
+            let (blow, brought, s) = live_figures_of(&db, &req, T0);
+            (blow, brought, s.unwrap().clash.unwrap().outcome)
+        };
+        let (b0, h0, rest) = run(None);
+        let (b1, h1, into) = run(Some(v(-1500.0)));
+        let (b2, h2, away) = run(Some(v(1500.0)));
+        println!("rest {b0} {h0} {rest:?}; into {b1} {h1} {into:?}; away {b2} {h2} {away:?}");
+        assert_eq!((b0, b1, b2), (b0, b0, b0), "the blow is the blow");
+        assert!(matches!(rest, clash::Outcome::Through { .. }), "{rest:?}");
+        assert_eq!(into, clash::Outcome::Stopped);
+        assert!(h1 > h0 && h2 < h0, "{h0} {h1} {h2}");
+        let (clash::Outcome::Through { left_pm: l0 }, clash::Outcome::Through { left_pm: l2 }) = (rest, away) else {
+            panic!("{rest:?} {away:?}")
+        };
+        assert!(l2 > l0, "{l0} {l2}");
+        // the same holds for a clicked swing: the light cut that beats the
+        // resting sword aside is stopped by one swept into it hard
+        let req = light(square_across(&solid, 0.5, t, 1.0 / 3.0));
+        let (_, d, c) = clash_figures(&arena(), &req);
+        assert!(matches!(c.unwrap().outcome, clash::Outcome::Through { .. }), "{d:?}");
+        let mut swept = req.clone();
+        live_tail(&mut swept, v(-6000.0));
+        let (_, d2, c2) = clash_figures(&arena(), &swept);
+        println!("clicked: {d:?} -> {d2:?} {c2:?}");
+        assert_eq!(c2.unwrap().outcome, clash::Outcome::Stopped);
+    }
+
+    /// A guard is better than chance: the same live sweep that beats the
+    /// clone's idle sword aside is held by its raised guard, and a timed
+    /// one parries it, as any parry does.
+    #[test]
+    fn a_guard_holds_where_an_idle_weapon_is_beaten_aside() {
+        let idle = arena();
+        let req = live_across(&idle, "broadsword", 0.5, 3000.0);
+        let (_, _, s) = live_figures_of(&idle, &req, T0);
+        let c = s.unwrap().clash.unwrap();
+        assert!(matches!(c.outcome, clash::Outcome::Through { .. }), "{c:?}");
+        let guarded = arena();
+        raised(&guarded, CLONE, UP);
+        let (_, brought, s) = live_figures_of(&guarded, &req, T0);
+        let c = s.unwrap().clash.unwrap();
+        println!("guarded: brought {brought} {c:?}");
+        assert_eq!(c.outcome, clash::Outcome::Stopped);
+        assert!(c.guard.is_some() && c.parry.is_none(), "{c:?}");
+        // fresh and timed: a parry, the attacker opened
+        let parried = arena();
+        parried
+            .write(|tx| {
+                tx.guards.upsert(
+                    CLONE,
+                    Guard {
+                        fresh: true,
+                        ..raised_row(T0 - 20)
+                    },
+                )
+            })
+            .unwrap();
+        let s = apply_live(&parried, &req, &Winds::full(), T0).unwrap();
+        let c = s.clash.unwrap();
+        assert_eq!(c.outcome, clash::Outcome::Stopped);
+        assert!(c.parry.is_some(), "{c:?}");
+    }
+
+    fn raised_row(since_ms: u64) -> Guard {
+        Guard {
+            since_ms,
+            load: 0,
+            load_at_ms: since_ms,
+            open_until_ms: 0,
+            down_ms: 0,
+            fresh: false,
+        }
+    }
+
+    /// One meeting per approach: a second live meeting of the same two
+    /// within REPEAT_MS is refused, and so is the met body's own live
+    /// contact on the attacker seen from the other side.
+    #[test]
+    fn a_meeting_of_weapons_is_once_per_approach() {
+        let db = arena();
+        let req = live_across(&db, "broadsword", 0.5, 3000.0);
+        apply_live(&db, &req, &Winds::full(), T0).unwrap();
+        let soon = apply_live(&db, &req, &Winds::full(), T0 + 100).unwrap_err();
+        assert!(soon.contains("again too soon"), "{soon}");
+        // the clone's own live contact on the player a moment ago
+        let db = arena();
+        db.write(|tx| {
+            tx.strikes.push(Strike {
+                attacker: CLONE,
+                targets: vec![PLAYER],
+                weapon: "broadsword".into(),
+                attack: crate::live::ATTACK.into(),
+                variant: "edge".into(),
+                speed_mm_s: 0,
+                charge_pm: 0,
+                momentum: 0,
+                removed: 0,
+                crushed: 0,
+                stopped_pm: 0,
+                at_ms: T0 - 50,
+            })?;
+            Ok(())
+        })
+        .unwrap();
+        let other = apply_live(&db, &req, &Winds::full(), T0).unwrap_err();
+        assert!(other.contains("again too soon"), "{other}");
+        assert!(apply_live(&db, &req, &Winds::full(), T0 + 300).is_ok());
+    }
+
+    /// The met weapon's claimed motion is bounded as the striking one's is.
+    #[test]
+    fn an_impossible_speed_for_the_met_weapon_is_refused() {
+        let db = arena();
+        let mut req = live_across(&db, "broadsword", 0.5, 3000.0);
+        live_tail(&mut req, [200_000, 0, 0]);
+        let why = apply_live(&db, &req, &Winds::full(), T0).unwrap_err();
+        assert!(why.contains("met weapon cannot move that fast"), "{why}");
+        let mut clicked = light(req.path.clone());
+        live_tail(&mut clicked, [200_000, 0, 0]);
+        let why = apply(&db, &clicked, T0, 1000).unwrap_err();
+        assert!(why.contains("met weapon cannot move that fast"), "{why}");
     }
 }
