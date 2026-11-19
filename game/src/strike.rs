@@ -506,6 +506,28 @@ pub(crate) fn resolve_halted(
     knobs: &Knobs,
     halt: Option<Halt>,
 ) -> (Outcome, bool) {
+    resolve_beyond(
+        groups, path, &[], None, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs, halt,
+    )
+}
+
+/// [`resolve_halted`] with the blade carried on past the path's end
+/// through `beyond`, meeting there only group `only` ([`meetings_beyond`]).
+#[allow(clippy::too_many_arguments)]
+fn resolve_beyond(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    beyond: &[Sample],
+    only: Option<usize>,
+    weapon: &Weapon,
+    attack: &Attack,
+    materials: &dyn Fn(Tissue) -> Material,
+    speed_mm_s: i32,
+    roll_pm: i32,
+    charge_pm: i32,
+    knobs: &Knobs,
+    halt: Option<Halt>,
+) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
     debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
@@ -529,7 +551,7 @@ pub(crate) fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos);
+    let (met, instants) = meetings_beyond(groups, path, beyond, only, weapon, knobs.thrust_cos);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -1082,14 +1104,33 @@ fn rotate_into(m: &[f32; 16], d: V3) -> V3 {
 /// next; no travel is no thrust); otherwise with its own contact. A voxel
 /// met with `Piercing` must also have its centre within the zone's half
 /// thickness + `VOXEL_MM / 2` of the axis.
+#[cfg_attr(not(test), allow(dead_code))]
 fn meetings_in(
     groups: &[Group<'_>],
     path: &[Sample],
     weapon: &Weapon,
     thrust_cos: i64,
 ) -> (Vec<Met>, Vec<Instant>) {
+    meetings_beyond(groups, path, &[], None, weapon, thrust_cos)
+}
+
+/// [`meetings_in`] with the blade carried on past the path's end through
+/// `beyond` (slice 1e, the carry-through: [`carry_through`]): its instants
+/// are at the path's end in time (`time_pm` 1000, the last interval), and
+/// there it meets only the voxels of group `only`, first met there. With
+/// no `beyond`, exactly [`meetings_in`].
+fn meetings_beyond(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    beyond: &[Sample],
+    only: Option<usize>,
+    weapon: &Weapon,
+    thrust_cos: i64,
+) -> (Vec<Met>, Vec<Instant>) {
     let v = |a: [f32; 3]| a.map(f64::from);
     let intervals = (path.len() - 1) as i64;
+    let whole: Vec<Sample> = path.iter().chain(beyond.iter()).cloned().collect();
+    let mut first_beyond = usize::MAX;
     // the blade at every instant, and when that instant is
     let mut blades: Vec<(V3, V3)> = vec![(v(path[0].base), v(path[0].tip))];
     let mut instants = vec![Instant {
@@ -1098,20 +1139,32 @@ fn meetings_in(
         interval: 0,
     }];
     let mut travelled = 0.0;
-    for (k, w) in path.windows(2).enumerate() {
+    for (k, w) in whole.windows(2).enumerate() {
         let (a0, a1, b0, b1) = (v(w[0].base), v(w[1].base), v(w[0].tip), v(w[1].tip));
         let travel = distance2(a0, a1, a1).max(distance2(b0, b1, b1)).sqrt();
         let n = substeps(travel);
+        if k as i64 == intervals {
+            first_beyond = blades.len();
+        }
         for j in 1..=n {
             let t = j as f64 / n as f64;
             let lerp = |p: V3, q: V3| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * t);
             blades.push((lerp(a0, a1), lerp(b0, b1)));
             let step = ((travelled + travel * t) / f64::from(VOXEL_MM)).floor() as usize;
             let (k, j, n) = (k as i64, j as i64, n as i64);
-            instants.push(Instant {
-                time_pm: ((k * n + j) * 1000 / (n * intervals)) as i32,
-                step,
-                interval: k as usize,
+            instants.push(if k < intervals {
+                Instant {
+                    time_pm: ((k * n + j) * 1000 / (n * intervals)) as i32,
+                    step,
+                    interval: k as usize,
+                }
+            } else {
+                // (carried through: at the path's end in time)
+                Instant {
+                    time_pm: 1000,
+                    step,
+                    interval: (intervals - 1) as usize,
+                }
             });
         }
         travelled += travel;
@@ -1274,6 +1327,10 @@ fn meetings_in(
         met.extend(first.iter().enumerate().filter_map(|(i, f)| {
             f.map(|(instant, d2, zone, contact, dent)| (instant, d2, g, i, zone, contact, dent))
         }));
+    }
+    // (carried through: past the path's end only the struck body's voxels)
+    if first_beyond != usize::MAX {
+        met.retain(|m| m.0 < first_beyond || Some(m.2) == only);
     }
     let key = |g: usize, i: usize| &groups[g].0[i].key;
     met.sort_by(|x, y| {
@@ -2015,7 +2072,7 @@ fn apply_as(
             .map(|(_, placed, bones, _)| (placed.as_slice(), bones))
             .collect();
         let carve = |halt: Option<Halt>| {
-            resolve_halted(
+            let first = resolve_halted(
                 &groups,
                 &req.path,
                 &weapon,
@@ -2026,7 +2083,31 @@ fn apply_as(
                 charge_pm,
                 &knobs,
                 halt,
-            )
+            );
+            // (slice 1e: a clicked cut that ends its path still inside the
+            // body it cuts, with momentum left, is carried on through it)
+            // (a weapon met that stopped it or met it evenly is no carry: only
+            // a blow that went through what it met, or met none, goes on)
+            if live || halt.is_some_and(|h| h.left_pm.is_none()) {
+                return first;
+            }
+            match carry_through(&groups, &req.path, &weapon, &first.0, &knobs) {
+                Some((beyond, only)) => resolve_beyond(
+                    &groups,
+                    &req.path,
+                    &beyond,
+                    Some(only),
+                    &weapon,
+                    &attack,
+                    &|t| materials[&t].clone(),
+                    req.speed_mm_s,
+                    roll_pm,
+                    charge_pm,
+                    &knobs,
+                    halt,
+                ),
+                None => first,
+            }
         };
         // the first struck weapon the blade meets, and the clash there:
         // what it did, and the defender's `clashes` deadline if it gets one
@@ -2545,6 +2626,80 @@ fn live_blow(
         Err(why) => refuse(why),
     }
 }
+
+/// Slice 1e, the carry-through: a clicked cut (a weapon with an edged
+/// zone) that reached the end of its swept path unstopped, with momentum
+/// left (at least `strike.floor`), while its blade there is still within a
+/// struck body's voxels (a voxel centre within half a voxel and the
+/// thickest zone's half thickness of the blade), is carried on along its
+/// last direction of travel (each end by its own last step, scaled so the
+/// blade's middle moves on) until it has passed every voxel of that body
+/// ahead of it, plus a voxel: at most [`CARRY_MOST_MM`]. The tail is in
+/// chunks the meeting rule can step through without jumping a voxel. The
+/// carried blade meets only that body ([`meetings_beyond`]) and pays for
+/// what it meets as on the path. `None`: no carry (stopped, spent, open
+/// air, not a cut, no travel at the end).
+fn carry_through(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    first: &Outcome,
+    knobs: &Knobs,
+) -> Option<(Vec<Sample>, usize)> {
+    if first.stopped_pm != -1 || first.left_pm < knobs.floor.max(1) {
+        return None;
+    }
+    if !weapon.zones.iter().any(|z| z.contact == Contact::Edged) {
+        return None;
+    }
+    let path = &path[..path.len().min(MAX_SAMPLES)];
+    let (a, b) = (path.get(path.len().wrapping_sub(2))?, path.last()?);
+    let v = |p: [f32; 3]| p.map(f64::from);
+    let (base, tip) = (v(b.base), v(b.tip));
+    let (db, dt) = ([0, 1, 2].map(|k| base[k] - v(a.base)[k]), [0, 1, 2].map(|k| tip[k] - v(a.tip)[k]));
+    let mid = [0, 1, 2].map(|k| (db[k] + dt[k]) / 2.0);
+    let step = (mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]).sqrt();
+    if step < 1e-6 {
+        return None;
+    }
+    let u = mid.map(|c| c / step);
+    let reach = f64::from(VOXEL_MM) / 2.0
+        + f64::from(weapon.zones.iter().map(|z| z.half_thickness_mm).max().unwrap_or(0).max(0));
+    // the body the blade is still inside, and how far its voxels lie ahead
+    let centre = [0, 1, 2].map(|k| (base[k] + tip[k]) / 2.0);
+    let inside = groups.iter().position(|(placed, _)| {
+        placed.iter().any(|p| distance2(v(p.world_mm), base, tip) <= reach * reach)
+    })?;
+    let ahead = groups[inside]
+        .0
+        .iter()
+        .map(|p| {
+            let w = v(p.world_mm);
+            (0..3).map(|k| (w[k] - centre[k]) * u[k]).sum::<f64>()
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !(ahead > 0.0) {
+        return None;
+    }
+    let total = (ahead + f64::from(VOXEL_MM)).min(CARRY_MOST_MM);
+    let chunk = (MAX_SUBSTEPS as f64) * f64::from(VOXEL_MM) / 2.0 * 0.9;
+    let n = (total / chunk).ceil().max(1.0) as usize;
+    let scale = total / step;
+    let beyond = (1..=n)
+        .map(|i| {
+            let s = scale * i as f64 / n as f64;
+            Sample {
+                base: [0, 1, 2].map(|k| (base[k] + db[k] * s) as f32),
+                tip: [0, 1, 2].map(|k| (tip[k] + dt[k] * s) as f32),
+            }
+        })
+        .collect();
+    Some((beyond, inside))
+}
+
+/// The farthest a cut is carried through a body past its path's end, mm
+/// (slice 1e; a body is under a metre across any way but its height).
+pub const CARRY_MOST_MM: f64 = 2000.0;
 
 /// What `body` brings to a weapon (stats and builds): its figures' push,
 /// its weight's share behind a thrust and its feet's pace
@@ -31368,5 +31523,92 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
             let ys: Vec<f32> = recorded.path.iter().map(|p| p.base[1]).collect();
             println!("keyed heavy slash, {weapon}: momentum {} absorbed {} stopped_pm {} removed {} piece {largest} of {before} {parts:?}; the hand from y {} to {}", s.momentum, s.absorbed, s.stopped_pm, s.removed, ys[0], ys[ys.len() - 1]);
         }
+    }
+
+    /// Slice 1e: the real recorded browser line `sword-heavy|0` (the keyed
+    /// one-handed heavy slash), its blade lengthened to each great weapon,
+    /// by the herculean player in one hand. Its blade, held up and forward
+    /// from a hand that stays in front of the body, sweeps only the upper
+    /// body: from the left of the head down across the neck and out under
+    /// the right shoulder, and its path ends in open air (no carry-through:
+    /// it has left the body). It takes the head, the neck and the top of
+    /// the torso off in one piece. The default player's own blow, and the
+    /// muscled and herculean players' with the broadsword, are printed.
+    #[test]
+    fn the_keyed_heavy_slash_takes_the_head_and_shoulders() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("client/test/fixtures/player-strike-lines.json"),
+        )
+        .unwrap();
+        let line = text.lines().find(|l| l.contains("\"sword-heavy|0\"")).unwrap().split('"').nth(3).unwrap().to_string();
+        let crate::wire::ClientMsg::Strike(recorded, _) = crate::wire::parse(&line).unwrap() else { panic!() };
+        let keyed = |db: &Db<Arena>, weapon: &str| {
+            let len = f64::from(weapon_row(db, weapon).length_mm) / 900.0;
+            let mut r = (*recorded).clone();
+            r.weapon = weapon.into();
+            r.attack = if weapon == "broadsword" { "heavy".into() } else { "heavy-1h".into() };
+            for p in &mut r.path {
+                for k in 0..3 {
+                    p.tip[k] = p.base[k] + ((p.tip[k] - p.base[k]) as f64 * len) as f32;
+                }
+            }
+            r
+        };
+        for weapon in ["zweihander", "executioners-sword"] {
+            let (s, before, largest, parts) = one_handed("herculean", weapon, &|db| keyed(db, weapon), 1000);
+            println!("keyed, herculean {weapon}: momentum {} absorbed {} removed {} piece {largest} of {before} {parts:?}", s.momentum, s.absorbed, s.removed);
+            assert_eq!(s.stopped_pm, -1, "{weapon}: {s:?}");
+            assert_eq!(parts, vec![HEAD, NECK, TORSO], "{weapon}: {s:?}");
+            assert!(largest > 500, "{weapon}: {largest}");
+        }
+        for body in ["default", "muscled", "herculean"] {
+            let (s, before, largest, parts) = one_handed(body, "broadsword", &|db| keyed(db, "broadsword"), 1000);
+            println!("keyed, {body} broadsword: momentum {} absorbed {} stopped_pm {} removed {} piece {largest} of {before} {parts:?}", s.momentum, s.absorbed, s.stopped_pm, s.removed);
+        }
+    }
+
+    /// The carry-through only extends: a path that ends in open air, or a
+    /// blow the body stopped, is resolved as before.
+    #[test]
+    fn a_cut_ending_in_open_air_or_stopped_is_not_carried() {
+        let db = arena();
+        // a heavy straight across the waist and out the far side: open air
+        let req = sweep_through(&db, "broadsword", "heavy", [420.0, 1062.0], [-420.0, 1062.0]);
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let bones = rig::matrices(&clone_pose().clamped());
+        let groups: Vec<Group<'_>> = vec![(placed.as_slice(), &bones)];
+        let k = db.read(knobs_in).unwrap();
+        let materials: HashMap<Tissue, Material> = db.read(|r| r.materials.iter().collect::<fold3::Result<_>>()).unwrap();
+        let w = weapon_row(&db, "broadsword");
+        let a = attack_row(&db, "broadsword", "heavy");
+        let mat = |t| materials[&t].clone();
+        let first = resolve_halted(&groups, &req.path, &w, &a, &mat, 0, 1000, 0, &k, None).0;
+        assert!(carry_through(&groups, &req.path, &w, &first, &k).is_none(), "{first:?}");
+        // the same cut ending at the body's middle, unstopped: carried on
+        let half: Vec<Sample> = req.path[..21].to_vec();
+        let mid = resolve_halted(&groups, &half, &w, &Attack { base_momentum: 5000, ..a }, &mat, 0, 1000, 0, &k, None).0;
+        assert_eq!(mid.stopped_pm, -1, "{mid:?}");
+        assert!(carry_through(&groups, &half, &w, &mid, &k).is_some());
+        // a weak one the body stops: not carried
+        let weak = resolve_halted(&groups, &half, &w, &Attack { base_momentum: 30, ..a }, &mat, 0, 1000, 0, &k, None).0;
+        assert!(weak.stopped_pm >= 0, "{weak:?}");
+        assert!(carry_through(&groups, &half, &w, &weak, &k).is_none());
+    }
+
+
+    /// Slice 1e: a cut whose path ends inside the trunk is carried on
+    /// along its last direction: the herculean one-handed Zweihänder's
+    /// heavy brought down from above the head and ending at the chest
+    /// still parts the body crown to crotch; the default body's
+    /// broadsword heavy on the same path is stopped by the body, as before.
+    #[test]
+    fn a_cut_ending_inside_the_trunk_is_carried_through() {
+        let down = |w: &'static str, a: &'static str| move |db: &Db<Arena>| sweep_through(db, w, a, [0.0, 1920.0], [0.0, 1250.0]);
+        let (s, before, largest, _) = one_handed("herculean", "zweihander", &down("zweihander", "heavy-1h"), 1000);
+        println!("carried: {s:?} largest {largest} of {before}");
+        assert!(largest * 4 >= before, "{s:?} {largest}");
+        let (s, _, largest, _) = one_handed("default", "broadsword", &down("broadsword", "heavy"), 1000);
+        println!("default: {s:?} largest {largest}");
+        assert!(s.stopped_pm >= 0 && largest == 0, "{s:?}");
     }
 }
