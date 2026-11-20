@@ -230,29 +230,37 @@ fn voxels_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<std::collections:
     r.voxels.range(at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)).collect()
 }
 
-/// Re-forms `body` to its grown figures, keeping its wounds (slice 3): the
-/// voxels of the new shape ([`crate::voxels::fills_for`] of its figures),
-/// less what it has lost ([`lost`]) mapped onto the new shape:
-/// - a cell the old shape had is kept as it is now (its tissue, state and
-///   mark, its paint), or gone if it was lost;
-/// - a cell only the new shape has (grown) is gone when the old shape's
-///   row of that part (the same part-local y) has lost every cell (a
-///   severed limb's rows), else it comes intact;
+/// Re-forms `body` in the pause after a kill (slices 3 and 4): to its
+/// grown figures, with what it has lost ([`lost`]) mapped onto the new
+/// shape, and the flesh that was cut away grown back as scar:
+/// - a cell the old shape had is kept as it is now (tissue, crushed state,
+///   mark, paint); if it was lost it grows back, of the new shape's tissue
+///   there, intact, marked [`crate::schema::SCAR`] (slice 4), unless the
+///   old shape's row of that part (the same part-local y) lost every cell
+///   (a severed limb's rows stay lost) or it was an eye (an eye lost stays
+///   lost);
+/// - a cell only the new shape has (where it grew) is gone on such a
+///   severed row; else it comes intact, as scar where it touches a cell
+///   growing back (it fills the wound) and as plain flesh elsewhere;
 /// - a cell only the old shape had (the body thinned there) goes with its
 ///   paint.
 ///
-/// Its wounds, breaks (worked out again against the new shape), held
-/// items, signal, eyes and death are kept; its spawn counts, elements and
-/// formed shape become the new shape's. Nothing when its shape has not
-/// grown. Returns whether it re-formed.
+/// A wound whose cell, or a cell next to it, grew back has closed (its row
+/// goes: it bleeds no more). Its other wounds, held items, eyes and death
+/// are kept; its signal (a regrown nerve conducts again) and breaks (a
+/// regrown bone is whole again) are worked out anew; its spawn counts,
+/// elements and formed shape become the new shape's. Nothing when it has
+/// neither grown nor lost a cell that can grow back: a whole body that has
+/// not grown is not touched. Returns whether it re-formed.
 pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
     use std::collections::{BTreeMap, HashMap, HashSet};
+    use crate::schema::{SCAR, VoxelState};
     let r = tx.read();
-    let now = build::of(&r, body)?;
-    let old = formed(&r, body)?;
-    if now.shape_key() == old.shape_key() || !r.bodies.contains(&body)? {
+    if !r.bodies.contains(&body)? {
         return Ok(false);
     }
+    let now = build::of(&r, body)?;
+    let old = formed(&r, body)?;
     let old_fills = crate::voxels::fills_for(&old);
     let new_fills = crate::voxels::fills_for(&now);
     let have = voxels_of(&r, body)?;
@@ -272,8 +280,38 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
             old_cells.insert(k);
         }
     }
+    let severed = |part: PartIx, y: i16| rows.get(&(part, y)).is_some_and(|&(n, left)| n > 0 && left == 0);
+    let is_eye = |t: Tissue| matches!(t, Tissue::EyeLeft | Tissue::EyeRight);
+    // the old shape's lost cells that grow back
+    let mut regrows: HashSet<VoxelKey> = HashSet::new();
+    for (part, fill) in old_fills.iter().enumerate() {
+        let part = part as PartIx;
+        for &((x, y, z), t) in fill {
+            let k = VoxelKey { body, part, x, y, z };
+            if !have.contains_key(&k) && !severed(part, y) && !is_eye(t) {
+                regrows.insert(k);
+            }
+        }
+    }
+    if now.shape_key() == old.shape_key() && regrows.is_empty() {
+        return Ok(false);
+    }
+    let touches_regrowth = |k: &VoxelKey| {
+        (-1i16..=1).any(|dx| {
+            (-1i16..=1).any(|dy| {
+                (-1i16..=1).any(|dz| {
+                    regrows.contains(&VoxelKey { x: k.x + dx, y: k.y + dy, z: k.z + dz, ..k.clone() })
+                })
+            })
+        })
+    };
     let mut keep: HashMap<VoxelKey, VoxelRow> = HashMap::new();
     let mut counts: Vec<BTreeMap<Tissue, u32>> = vec![BTreeMap::new(); 16];
+    let fresh = |t: Tissue, scar: bool| VoxelRow {
+        tissue: t,
+        state: VoxelState::Intact,
+        mark: if scar { SCAR } else { 0 },
+    };
     for (part, fill) in new_fills.iter().enumerate() {
         let ix = part as PartIx;
         for &((x, y, z), t) in fill {
@@ -282,22 +320,24 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
             if old_cells.contains(&k) {
                 if let Some(row) = have.get(&k) {
                     keep.insert(k, row.clone());
+                } else if regrows.contains(&k) && !is_eye(t) {
+                    keep.insert(k, fresh(t, true));
                 }
-            } else {
-                let severed = rows.get(&(ix, y)).is_some_and(|&(n, left)| n > 0 && left == 0);
-                if !severed {
-                    keep.insert(
-                        k,
-                        VoxelRow {
-                            tissue: t,
-                            state: crate::schema::VoxelState::Intact,
-                            mark: 0,
-                        },
-                    );
-                }
+            } else if !severed(ix, y) && !is_eye(t) {
+                let scar = touches_regrowth(&k);
+                keep.insert(k, fresh(t, scar));
             }
         }
     }
+    // wounds on flesh that grew back close
+    let closed: Vec<u32> = crate::wounds::of(&r, body)?
+        .into_iter()
+        .filter(|(_, w)| {
+            let k = VoxelKey { body, part: w.part, x: w.cell[0], y: w.cell[1], z: w.cell[2] };
+            regrows.contains(&k) || touches_regrowth(&k)
+        })
+        .map(|(seq, _)| seq)
+        .collect();
     // voxels and paint: what goes, then what comes
     for k in have.keys() {
         if !keep.contains_key(k) {
@@ -339,6 +379,21 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
         tx.tuning.remove(&k)?;
     }
     crate::bodies::rewrite_elements(tx, body, &new_fills)?;
+    // (those wounds have closed)
+    for seq in closed {
+        tx.wounds.remove(&(body, seq))?;
+    }
+    // signal: a regrown nerve conducts again
+    let origins: [[i32; 3]; 16] =
+        std::array::from_fn(|ix| crate::voxels::cell_of(crate::anatomy::body_pivot(ix as PartIx)));
+    let placed: Vec<(VoxelKey, VoxelRow, [i32; 3])> = keep
+        .iter()
+        .map(|(k, row)| {
+            let o = origins[k.part as usize];
+            (k.clone(), row.clone(), [o[0] + i32::from(k.x), o[1] + i32::from(k.y), o[2] + i32::from(k.z)])
+        })
+        .collect();
+    crate::strike::write_signal(tx, body, crate::strike::signal_of(&placed))?;
     // breaks against the new shape's bones
     let cells: Vec<(VoxelKey, VoxelRow)> = keep.into_iter().collect();
     crate::breaks::recompute_from_as(tx, body, 0..16u8, &cells, partly, true, &now)?;
@@ -454,5 +509,93 @@ mod tests {
         .unwrap();
         // nothing more to do
         assert!(!db.write(|tx| reform(tx, PLAYER)).unwrap());
+    }
+
+    /// Slice 4: flesh cut away grows back as scar in the re-form after a
+    /// kill (no growth needed), of the tissue it was; a whole row lost (a
+    /// severed limb's) stays lost; a wound on it closes; the scars stay
+    /// through a later re-form; a body not cut is not touched; R clears
+    /// them.
+    #[test]
+    fn cut_flesh_grows_back_as_scar() {
+        use crate::schema::{SCAR, Wound};
+        let db = arena();
+        build::choose(&db, "default").unwrap();
+        // nothing lost, nothing grown: not touched
+        assert!(!db.write(|tx| reform(tx, PLAYER)).unwrap());
+        let (torso, hand) = (crate::anatomy::TORSO, crate::anatomy::LEFT_HAND);
+        let whole = db.read(|r| voxels_of(r, PLAYER)).unwrap();
+        // a gash in the torso's front: the cells with z ≥ 4 on rows 6..=8
+        // and x in -2..=2; and the whole left hand
+        let gash: Vec<VoxelKey> = whole
+            .keys()
+            .filter(|k| k.part == torso && (6..=8).contains(&k.y) && (-2..=2).contains(&k.x) && k.z >= 4)
+            .cloned()
+            .collect();
+        assert!(gash.len() > 10, "{}", gash.len());
+        let deepest = gash.iter().min_by_key(|k| k.z).unwrap().clone();
+        db.write(|tx| {
+            for k in &gash {
+                tx.voxels.remove(k)?;
+            }
+            for k in whole.keys().filter(|k| k.part == hand) {
+                tx.voxels.remove(k)?;
+            }
+            // a wound where the gash opened, and one far from it
+            for (seq, cell) in [(0, [deepest.x, deepest.y, deepest.z - 1]), (1, [0, -20, 0])] {
+                tx.wounds.upsert(
+                    (PLAYER, seq),
+                    Wound { part: torso, cell, out: [0, 0, 1000], size: 3, class: 1, severed: false, at_ms: 1 },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(db.write(|tx| reform(tx, PLAYER)).unwrap());
+        db.read(|r| {
+            let now = voxels_of(r, PLAYER)?;
+            for k in &gash {
+                let row = now.get(k).unwrap_or_else(|| panic!("{k:?} grew back"));
+                assert_eq!(row.mark & SCAR, SCAR, "{k:?} is scar");
+                assert_eq!(row.tissue, whole[k].tissue, "{k:?} the tissue it was");
+            }
+            assert!(now.keys().all(|k| k.part != hand), "the hand stays lost");
+            assert_eq!(now.values().filter(|v| v.mark & SCAR != 0).count(), gash.len(), "nothing else is scar");
+            let wounds = crate::wounds::of(r, PLAYER)?;
+            assert!(!wounds.contains_key(&0) && wounds.contains_key(&1), "{wounds:?}");
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        // the scars stay through a later re-form (here with growth)
+        for _ in 0..60 {
+            db.write(|tx| blow(tx, PLAYER)).unwrap();
+        }
+        assert!(db.write(|tx| reform(tx, PLAYER)).unwrap());
+        db.read(|r| {
+            let now = voxels_of(r, PLAYER)?;
+            assert!(gash.iter().all(|k| now.get(k).is_some_and(|v| v.mark & SCAR == SCAR)));
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        // R: whole and unscarred
+        crate::bodies::reset(&db).unwrap();
+        db.read(|r| {
+            assert!(voxels_of(r, PLAYER)?.values().all(|v| v.mark & SCAR == 0));
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+    }
+
+    /// A scar is only a look: a bruise on it rises as on skin, keeping the
+    /// scar.
+    #[test]
+    fn a_bruise_on_scar_is_still_scar() {
+        use crate::schema::{SCAR, VoxelState, bruise_of};
+        let row = VoxelRow { tissue: Tissue::Skin, state: VoxelState::Intact, mark: SCAR | 1 };
+        let after = crate::strike::Effect::Bruised(2).after(&row).unwrap();
+        assert_eq!((after.mark & SCAR, bruise_of(after.mark)), (SCAR, 2));
+        // crushed, it is no longer scar: its mark is a dent
+        let crushed = crate::strike::Effect::Dented(5).after(&row).unwrap();
+        assert_eq!(crushed.mark, 5);
     }
 }

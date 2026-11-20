@@ -217,7 +217,8 @@ impl Effect {
             Effect::Removed => return None,
             Effect::Crushed => (VoxelState::Crushed, 0),
             Effect::Dented(code) => (VoxelState::Crushed, code),
-            Effect::Bruised(level) => (row.state, level),
+            // (a bruise on scar is still scar: slice 4)
+            Effect::Bruised(level) => (row.state, level | (row.mark & crate::schema::SCAR)),
         };
         Some(VoxelRow {
             state,
@@ -696,7 +697,7 @@ pub(crate) fn resolve_halted(
             // bruised skin and fat give way: at bruise level n (before this
             // blow) they absorb (4 − n)/4 of what they would whole
             let keep = if skin_like && !crushed {
-                1000 - i64::from(mat.absorb_pm) * (4 - i64::from(p.row.mark.min(3))) / 4
+                1000 - i64::from(mat.absorb_pm) * (4 - i64::from(crate::schema::bruise_of(p.row.mark).min(3))) / 4
             } else {
                 i64::from(1000 - mat.absorb_pm)
             };
@@ -828,12 +829,14 @@ pub(crate) fn resolve_halted(
                     let level = knobs.bruise.iter().filter(|&&b| m >= b).count() as u8;
                     // (either way it charges the blow what bruising always
                     // did, so all beneath fares as it did)
-                    if level > 0 && p.row.mark >= 3 && !z.soft {
+                    // (the bruise level without the scar bit: slice 4)
+                    let had = crate::schema::bruise_of(p.row.mark);
+                    if level > 0 && had >= 3 && !z.soft {
                         push(Effect::Dented(dent.max(1)), Contact::Blunt, &p.key);
-                    } else if level > p.row.mark {
+                    } else if level > had {
                         push(Effect::Bruised(level), Contact::Blunt, &p.key);
-                    } else if level > 0 && p.row.mark < 3 {
-                        push(Effect::Bruised(p.row.mark + 1), Contact::Blunt, &p.key);
+                    } else if level > 0 && had < 3 {
+                        push(Effect::Bruised(had + 1), Contact::Blunt, &p.key);
                     }
                     (
                         i64::from(mat.impact_f) * knobs.crush_cost * knobs.skin_cost / 1000,
