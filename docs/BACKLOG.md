@@ -404,6 +404,12 @@ Add to it as work goes; nothing here is scheduled.
     opponent (muscle up to 11000) can walk in.
   - The default, slight, emaciated and muscled bodies look alike front-on in
     the chooser.
+- Regrowth with scars: the slice after growth through use (owner's word,
+  2026-11-20). Owner: "it would be cool if we figured out how to regrow the
+  body (after healing, stat increase, etc.) and incorporate scarring so it's
+  clear where damage ocurred". Open: what triggers healing, whether a lost
+  limb grows back or only flesh wounds close, how a scar looks. The wound-
+  keeping re-form of slice 3 keeps the record of lost voxels a scar needs.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
