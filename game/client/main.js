@@ -517,6 +517,16 @@
   // clone holds still and orders nothing (its `fighting` held, given back
   // with a fresh mind on the pick). A reconnect into a life in progress is
   // answered `life 1` and asks nothing.
+  // (stats and builds, slice 3) Growth through use: what each body does
+  // that the server cannot see, tallied here and reported every
+  // GROW_EVERY_MS (`grow <body> <wind> <full_ms> <run_mm> <dashes>`): wind
+  // spent, time held at full charge, distance run and dashes made while
+  // the other body lives (Growth.tally). The server grows the figures
+  // (only in a life) and sends them back in the figures frame; muscle it
+  // grows itself, from blows.
+  const GROW_EVERY_MS = 2000;
+  const efforts = new Map([[PLAYER, Growth.create()], [CLONE, Growth.create()]]);
+  let growSentAt = 0;
   const chooser = Chooser.create();
   let chooserFighting = null;
   function openChooser() {
@@ -4166,6 +4176,20 @@
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
     else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs); // (its run, 3E-4: paid as the player's)
+    // (slice 3: each body's effort this frame, for growth)
+    {
+      const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
+      const otherAlive = (id) => !deaths.has(id === PLAYER ? CLONE : PLAYER);
+      Growth.tally(efforts.get(PLAYER), { wind: playerWind.wind, full: full(fp.swing), running: playerRuns, pos: player.p, dashes: player.dashes, otherAlive: otherAlive(PLAYER) && !chooser.open }, frameMs);
+      Growth.tally(efforts.get(CLONE), { wind: cloneWind.wind, full: full(fc.swing), running: cloneRan, pos: cloneState.pos, dashes: cloneState.dashes, otherAlive: otherAlive(CLONE) && !chooser.open }, frameMs);
+      if (now - growSentAt >= GROW_EVERY_MS && net) {
+        growSentAt = now;
+        for (const [id, e] of efforts) {
+          const line = Growth.line(id, e);
+          if (line) net.send(line);
+        }
+      }
+    }
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then

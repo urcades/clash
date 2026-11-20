@@ -382,7 +382,9 @@ pub fn life_in_progress(r: &ArenaRead<'_>) -> fold3::Result<bool> {
 pub fn set_body(db: &Db<Arena>, body: BodyId, build: &Build) -> Result<(), String> {
     let build = build.clamped();
     db.write(|tx| {
-        let was = of(&tx.read(), body)?;
+        // (the shape it was made in: slice 3's growth may have moved its
+        // figures ahead of its voxels)
+        let was = crate::growth::formed(&tx.read(), body)?;
         if was.shape_key() == build.shape_key() {
             return write(tx, body, &build);
         }
