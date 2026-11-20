@@ -728,8 +728,39 @@ pub(crate) fn remake(
     name: &str,
     build: &crate::build::Build,
 ) -> fold3::Result<()> {
+    crate::growth::reset_life(tx, body)?;
     crate::build::write(tx, body, build)?;
     write_body(tx, body, name, build)
+}
+
+/// `body`'s `elements` rows made anew from `fills` (the tissues each part
+/// holds, outermost first), the old rows gone (slice 3: a re-form).
+pub(crate) fn rewrite_elements(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    fills: &[voxels::Fill; 16],
+) -> fold3::Result<()> {
+    let old: Vec<_> = tx
+        .read()
+        .elements
+        .range((body, 0, 0)..=(body, PartIx::MAX, u16::MAX))
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
+    for k in old {
+        tx.elements.remove(&k)?;
+    }
+    let doll = anatomy::body_of(fills);
+    for (ix, p) in PARTS.iter().enumerate() {
+        for (pos, e) in doll.vessels[p.id].contains.iter().enumerate() {
+            let row = ElementRow {
+                kind: e.kind.clone(),
+                ty: e.ty.clone().unwrap_or_default(),
+                id: e.id.clone().unwrap_or_default(),
+            };
+            tx.elements.upsert((body, ix as PartIx, pos as u16), row)?;
+        }
+    }
+    Ok(())
 }
 
 /// Remove every row `body` has, then write it fresh from the anatomy.

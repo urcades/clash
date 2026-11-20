@@ -591,6 +591,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
+    // (stats and builds, slice 3: a browser reports each body's effort
+    // every couple of seconds; a few a second at most)
+    let mut grow_rate = Rate::per_second(4);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -620,6 +623,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 Ok(())
             }
             Ok(ClientMsg::Choose(name)) => crate::build::choose(&db, &name),
+            Ok(ClientMsg::Grow(body, report)) => {
+                if grow_rate.allow(Instant::now()) {
+                    crate::growth::effort(&db, body, report)
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::Figures(body, v)) => {
                 crate::build::set_body(&db, body, &crate::build::Build::from_values(v))
             }

@@ -311,6 +311,9 @@ pub fn spawn_built(
         drop_belongings(tx, &corpse, now_ms)?;
         // whole again, as `R` makes it (written over: see `bodies::reset`)
         bodies::remake(tx, CLONE, "clone", &build)?;
+        // (slice 3: the killer's body re-forms to what it has grown into,
+        // its wounds kept, while the new one walks in)
+        crate::growth::reform(tx, bodies::PLAYER)?;
         arm(tx, loadout)?;
         tx.stance.upsert(
             CLONE,
@@ -379,7 +382,7 @@ fn lay_corpse(tx: &mut ArenaWrite<'_>, id: BodyId, frozen: &Pose, now_ms: u64) -
         .range(range_of(CLONE))
         .collect::<fold3::Result<_>>()?;
     let wounds = crate::wounds::of(&r, CLONE)?;
-    let figures = crate::build::of(&r, CLONE)?;
+    let figures = crate::growth::formed(&r, CLONE)?;
     crate::build::write(tx, id, &figures)?;
     let mut count = [0u32; 16];
     for (k, row) in voxels {
@@ -566,6 +569,35 @@ mod tests {
             corpse: lying(),
         };
         spawn(db, &s, &starting_loadout(), now_ms)
+    }
+
+    /// Stats and builds, slice 3: in a life, the player's grown muscle
+    /// shapes its body only at the next respawn (the pause after a kill):
+    /// it re-forms then, keeping what it holds; a new clone starts its own
+    /// life with no growth.
+    #[test]
+    fn the_killer_reforms_in_the_pause_after_a_kill() {
+        let db = arena();
+        crate::build::choose(&db, "default").unwrap();
+        let count = |db: &Db<Arena>| voxels_of(db, PLAYER).len();
+        let before = count(&db);
+        for _ in 0..80 {
+            db.write(|tx| crate::growth::blow(tx, PLAYER)).unwrap();
+            db.write(|tx| crate::growth::blow(tx, CLONE)).unwrap();
+        }
+        assert_eq!(crate::build::read(&db, PLAYER).unwrap().muscle, 1400);
+        assert_eq!(count(&db), before, "the body waits for the kill");
+        kill(&db, T0);
+        ask(&db, T0 + DELAY).unwrap();
+        assert!(count(&db) > before, "{} {before}", count(&db));
+        db.read(|r| {
+            assert_eq!(crate::growth::formed(r, PLAYER)?.muscle, 1400);
+            assert!(r.holds.get(&(PLAYER, RIGHT))?.is_some());
+            assert_eq!(crate::growth::tally(r, CLONE)?, [0; 5]);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        assert_eq!(crate::build::read(&db, CLONE).unwrap(), crate::build::DEFAULT);
     }
 
     fn alive(db: &Db<Arena>, body: BodyId) -> bool {

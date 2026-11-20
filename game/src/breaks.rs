@@ -202,8 +202,24 @@ pub fn recompute_from(
     partly_pm: i64,
     add: bool,
 ) -> fold3::Result<()> {
+    // (against the shape the body was made in: stats and builds, slice 3)
+    let build = crate::growth::formed(&tx.read(), body)?;
+    recompute_from_as(tx, body, parts, cells, partly_pm, add, &build)
+}
+
+/// [`recompute_from`] against the spawn bones of a body of `build`'s
+/// shape (slice 3: a re-form, in the transaction that changes the shape).
+pub fn recompute_from_as(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    parts: impl IntoIterator<Item = PartIx>,
+    cells: &[(VoxelKey, VoxelRow)],
+    partly_pm: i64,
+    add: bool,
+    build: &crate::build::Build,
+) -> fold3::Result<()> {
     let parts: BTreeSet<PartIx> = parts.into_iter().collect();
-    let build = crate::build::of(&tx.read(), body)?;
+    let build = *build;
     for part in parts {
         for &segment in segments(part) {
             let mine: Vec<([i16; 3], VoxelRow)> = cells

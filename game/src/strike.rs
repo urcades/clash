@@ -2352,7 +2352,7 @@ fn apply_as(
                             })
                             .map(|c| ([c.key.x, c.key.y, c.key.z], c.row.clone()))
                             .collect();
-                        let build = crate::build::of(&tx.read(), *body)?;
+                        let build = crate::growth::formed(&tx.read(), *body)?;
                         breaks::of(&mine, &breaks::spawn_rows_for(*part, *segment, &build), partly)
                     } else {
                         b.clone()
@@ -2451,6 +2451,15 @@ fn apply_as(
             // the clock as it is: after a step back the cadence runs from here
             at_ms: now_ms,
         })?;
+        // (stats and builds, slice 3: a blow that landed or met a weapon
+        // grows the striker's muscle, and the muscle of the body whose
+        // weapon met it; only in a life, `growth::grow`)
+        if outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some() {
+            crate::growth::blow(tx, req.attacker)?;
+        }
+        if let Some((c, ..)) = &clash {
+            crate::growth::blow(tx, c.defender)?;
+        }
         // the attacker's own clash has run out (it struck); a swing a clash
         // stopped, the defender's or this one, waits out its recovery
         if tx.read().clashes.get(&req.attacker)?.is_some() {
@@ -3382,7 +3391,7 @@ impl Freed<'_> {
         let cells = self.cells;
         // skin holds in a row nothing has been taken from (against the
         // body's own shape at spawn: stats and builds)
-        let whole = sever::whole_rows_for(cells, &crate::build::of(&tx.read(), self.body)?);
+        let whole = sever::whole_rows_for(cells, &crate::growth::formed(&tx.read(), self.body)?);
         let split = sever::split_with(
             cells,
             self.origin.anchor,
@@ -3430,7 +3439,8 @@ impl Freed<'_> {
             }
         }
         let mut made = Vec::new();
-        let figures = crate::build::of(&tx.read(), self.body)?;
+        // (the shape it was made in: slice 3)
+        let figures = crate::growth::formed(&tx.read(), self.body)?;
         for group in &split.free {
             let id = bodies::new_body(tx)?;
             // (a piece keeps the figures of what it was cut from)

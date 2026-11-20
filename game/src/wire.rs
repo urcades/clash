@@ -783,6 +783,11 @@ pub enum ClientMsg {
     /// A body (1 the player, 2 the clone) given these five figures (the
     /// ` menu), not yet checked.
     Figures(BodyId, [i32; 5]),
+    /// Stats and builds, slice 3: what a body (1 or 2) did since the last
+    /// such line, as the browser saw it: wind spent (thousandths), time
+    /// held at full charge (ms), distance run (mm) and dashes made while
+    /// the other body lived (`growth::effort` holds each to its most).
+    Grow(BodyId, [i64; 4]),
     Set(String, i64),
     ResetTuning,
     /// A strike and the wind its line's `b` tail gives (stage 3C;
@@ -1069,6 +1074,16 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             };
             Ok(ClientMsg::Figures(body, [n(f)?, n(m)?, n(fat)?, n(e)?, n(sp)?]))
         }
+        ["grow", body, wind, full, run, dashes] => {
+            let n = |w: &str| w.parse::<i64>().ok().filter(|v| *v >= 0).ok_or_else(|| format!("{w:?} is not a whole number"));
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a grow line names body 1 or 2".into()),
+            };
+            Ok(ClientMsg::Grow(body, [n(wind)?, n(full)?, n(run)?, n(dashes)?]))
+        }
+        ["grow", ..] => Err("a grow line is `grow <body> <wind> <full_ms> <run_mm> <dashes>`".into()),
         ["figures", ..] => Err("a figures line is `figures <body> <frame> <muscle> <fat> <endurance> <speed>`".into()),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
@@ -1286,6 +1301,10 @@ mod tests {
         assert_eq!(parse("figures 2 1200 7200 500 800 950"), Ok(ClientMsg::Figures(CLONE, [1200, 7200, 500, 800, 950])));
         assert!(parse("figures 3 1 1 1 1 1").is_err());
         assert!(parse("figures 1 x 1 1 1 1").is_err());
+        // (slice 3)
+        assert_eq!(parse("grow 1 250 0 3000 1"), Ok(ClientMsg::Grow(PLAYER, [250, 0, 3000, 1])));
+        assert!(parse("grow 1 -5 0 0 0").is_err());
+        assert!(parse("grow 3 0 0 0 0").is_err());
         let l = lineup_names();
         assert!(l.starts_with("lineup\n0 default 1000 1000 1000 1000 1000 76705\n"), "{l}");
         assert_eq!(l.lines().count(), 7);
