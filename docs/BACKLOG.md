@@ -391,6 +391,19 @@ Add to it as work goes; nothing here is scheduled.
     middling roll.
   - A debug readout of the player's figures sits at the lower centre edge;
     remove it when the game leaves the test arena.
+- From the demigod's force (2026-11-20), left as is on the owner's word ("it's
+  fine as is"):
+  - The keyed heavy slash crosses a body high (in beside the neck, out under
+    the far shoulder), so even a demigod's takes the head and the top of the
+    torso and does not part the trunk. On a straight path through the waist
+    or crown to crotch the same blow parts a body. A lower, flatter arc would
+    move the swing-key pins.
+  - A carry-through (a cut that ends inside a body goes on through it) was
+    tried and taken back: it moved recorded cases and did not help.
+  - The opponent's roll covers the whole range, so a demigod-strength
+    opponent (muscle up to 11000) can walk in.
+  - The default, slight, emaciated and muscled bodies look alike front-on in
+    the chooser.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
