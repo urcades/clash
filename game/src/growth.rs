@@ -251,12 +251,15 @@ fn voxels_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<std::collections:
 /// regrown bone is whole again) are worked out anew; its spawn counts,
 /// elements and formed shape become the new shape's. Nothing when it has
 /// neither grown nor lost a cell that can grow back: a whole body that has
-/// not grown is not touched. Returns whether it re-formed.
+/// not grown is not touched, and nothing is outside a life
+/// ([`build::life_in_progress`]). Returns whether it re-formed.
 pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
     use std::collections::{BTreeMap, HashMap, HashSet};
     use crate::schema::{SCAR, VoxelState};
     let r = tx.read();
-    if !r.bodies.contains(&body)? {
+    // (only in a life, as growth: an arena nobody chose a body in heals
+    // nothing at a respawn, as before)
+    if !r.bodies.contains(&body)? || !build::life_in_progress(&r)? {
         return Ok(false);
     }
     let now = build::of(&r, body)?;
