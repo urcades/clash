@@ -44,7 +44,7 @@ clever clone, the second rack and finishing blows.
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
-| 4 | Stats | the force model | designed and approved 2026-11-19, being built on branch `stats`: `docs/superpowers/specs/2026-11-19-stats-design.md` |
+| 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
 | 6 | Items as matter | the force model | design approved, no plan |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
@@ -404,12 +404,21 @@ Add to it as work goes; nothing here is scheduled.
     opponent (muscle up to 11000) can walk in.
   - The default, slight, emaciated and muscled bodies look alike front-on in
     the chooser.
-- Regrowth with scars: the slice after growth through use (owner's word,
-  2026-11-20). Owner: "it would be cool if we figured out how to regrow the
-  body (after healing, stat increase, etc.) and incorporate scarring so it's
-  clear where damage ocurred". Open: what triggers healing, whether a lost
-  limb grows back or only flesh wounds close, how a scar looks. The wound-
-  keeping re-form of slice 3 keeps the record of lost voxels a scar needs.
+- From growth and regrowth (stats slices 3 and 4, built 2026-11-20), not done:
+  - The growth rates and caps are the builder's first guess; the owner found
+    growing an emaciated body by play fun (2026-11-20). Not tuned.
+  - Endurance and speed growth are counted by the browser; the server only
+    bounds what it accepts.
+  - The ` menu's change of frame, muscle or fat is still a full rebuild that
+    wipes wounds and starts the life's growth over.
+  - Fat does not shrink as endurance grows.
+  - A cleanly severed stump bleeds until death or R; a large wound that only
+    partly refilled closes whole.
+  - Scar is one flat colour (no fading, no texture) and only a look.
+  - The opponent never lives through a re-form, so its growth and scars are
+    never seen.
+  - Healing is after each kill (owner's pick). Healing over time, or by rest
+    or bandages, was set aside.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
