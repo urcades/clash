@@ -105,7 +105,9 @@ window.Live = (() => {
   }
 
   // The arm's push on it (N·m): `grip` hands, `strength` 0..1.
-  const push = (grip, strength) => ARM_PUSH_NM * (grip >= 2 ? TWO_HANDS : 1) * Math.max(0, Math.min(1, finite(strength) ? strength : 1));
+  // (stats and builds, slice 1: `pushPm`, the body's arm per mille of the
+  // default's, its figures' muscle; absent or 1000, the default arm)
+  const push = (grip, strength, pushPm) => ARM_PUSH_NM * (grip >= 2 ? TWO_HANDS : 1) * Math.max(0, Math.min(1, finite(strength) ? strength : 1)) * (Number(pushPm) > 0 && Number(pushPm) !== 1000 ? Number(pushPm) / 1000 : 1);
   // The fastest it can be turned (rad/s) with push `tau`.
   const whirl = (fig, tau) => Math.sqrt((2 * (tau + fig.mass * G * Math.abs(fig.balance)) / fig.turn) * WHIRL);
 

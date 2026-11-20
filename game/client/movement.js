@@ -128,11 +128,28 @@ window.Move = (() => {
     dash: Object.freeze({ power: 0.6, least: 0.55, most: 1.5 }),
   });
   const UNBURDENED = Object.freeze({ step: 1, dash: 1, dashCost: 1 });
-  function burden(grams, refGrams) {
+  // Stats and builds, slice 1: `body` (optional; the server's figures
+  // frame: { weight (g), speed and muscle (per mille) }) carries its own
+  // weight: what it weighs past the default body's (DEFAULT_BODY_G, the
+  // server's build::default_weight_g) counts as BODY_BURDEN of it carried
+  // (lighter, less: what the hands carry is lightened, never below none),
+  // and its pace before the burden is its speed × the legs' drive
+  // ((muscle ÷ 1000)^LEG_DRIVE): step and dash × that pace (the dash's
+  // wind cost stays the burden's alone). A default body (or none) moves
+  // exactly as before.
+  const DEFAULT_BODY_G = 76705, BODY_BURDEN = 0.05, LEG_DRIVE = 0.15;
+  const isDefaultBody = (b) => !b || ((!(Number(b.weight) > 0) || Number(b.weight) === DEFAULT_BODY_G) && (!(Number(b.speed) > 0) || Number(b.speed) === 1000) && (!(Number(b.muscle) > 0) || Number(b.muscle) === 1000));
+  function pace(body) {
+    if (isDefaultBody(body)) return 1;
+    const speed = Number(body.speed) > 0 ? Number(body.speed) / 1000 : 1, muscle = Number(body.muscle) > 0 ? Number(body.muscle) / 1000 : 1;
+    return speed * Math.pow(muscle, LEG_DRIVE);
+  }
+  function burden(grams, refGrams, body) {
     if (typeof grams !== "number" || !Number.isFinite(grams) || !(Number(refGrams) > 0)) return UNBURDENED;
-    const g = Math.max(0, grams), by = (b) => (g <= 0 ? b.most : Math.min(b.most, Math.max(b.least, Math.pow(Number(refGrams) / g, b.power))));
-    const step = by(BURDEN.step);
-    return { step, dash: by(BURDEN.dash), dashCost: 1 / step };
+    const own = isDefaultBody(body) || !(Number(body.weight) > 0) ? 0 : (Number(body.weight) - DEFAULT_BODY_G) * BODY_BURDEN;
+    const g = Math.max(0, grams + own), by = (b) => (g <= 0 ? b.most : Math.min(b.most, Math.max(b.least, Math.pow(Number(refGrams) / g, b.power))));
+    const step = by(BURDEN.step), k = pace(body);
+    return { step: step * k, dash: by(BURDEN.dash) * k, dashCost: 1 / step };
   }
   // The movement input under burden `b` (Move.burden's): its walk and run ×
   // b.step (`speedScale`), its dash × b.dash (on whatever `boostScale` the
@@ -412,5 +429,5 @@ window.Move = (() => {
     if (dx * dx + dz * dz >= r * r) return false;
     return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
   }
-  return { BURDEN, burden, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
+  return { BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
 })();

@@ -133,11 +133,33 @@ pub fn random_loadout(
     r: &crate::schema::ArenaRead<'_>,
     seed: u64,
 ) -> fold3::Result<Vec<Carried>> {
+    random_loadout_for(r, seed, &crate::build::DEFAULT)
+}
+
+/// [`random_loadout`] for a clone of `build` (stats and builds, 1c): a
+/// great weapon its push unlocks ([`crate::build::unlocks_with`]) is held,
+/// evenly, in both hands as ever, in the right hand alone, or in the
+/// right with a shield in the left; such weapons from the racks' second
+/// row join the kinds it is armed from. For a body that unlocks nothing
+/// (the default) exactly [`random_loadout`]'s draw.
+pub fn random_loadout_for(
+    r: &crate::schema::ArenaRead<'_>,
+    seed: u64,
+    build: &crate::build::Build,
+) -> fold3::Result<Vec<Carried>> {
     let mut seed = seed | 1;
     let mut kinds: Vec<(String, Class)> = Vec::new();
     for name in item_kinds() {
         if let Some(w) = r.weapons.get(&name)? {
             kinds.push((name, class_of(&w)));
+        }
+    }
+    // (1c: and the great weapons of the racks' second row that its push
+    // unlocks, so a strong clone may come in with one; none for a body
+    // that unlocks nothing, whose kinds are as ever)
+    for (_, weapon, ..) in SPAWN_ITEMS {
+        if !kinds.iter().any(|(n, _)| n == weapon) && crate::build::unlocks_with(r, build, weapon)? {
+            kinds.push((weapon.to_string(), Class::TwoHanded));
         }
     }
     let of = |class: Class| -> Vec<String> {
@@ -158,6 +180,19 @@ pub fn random_loadout(
     let carried = |weapon: String, hold: Hold| Carried { weapon, hold };
     Ok(match class {
         Some(Class::Worn) => vec![carried(first, Hold::Worn)],
+        Some(Class::TwoHanded) if crate::build::unlocks_with(r, build, &first)? => {
+            match next(&mut seed) % 3 {
+                0 => vec![carried(first, Hold::Both)],
+                1 => vec![carried(first, Hold::Hand(RIGHT))],
+                _ => match pick(&mut seed, &shields) {
+                    Some(shield) => vec![
+                        carried(first, Hold::Hand(RIGHT)),
+                        carried(shield, Hold::Hand(LEFT)),
+                    ],
+                    None => vec![carried(first, Hold::Hand(RIGHT))],
+                },
+            }
+        }
         Some(Class::TwoHanded) => vec![carried(first, Hold::Both)],
         Some(Class::Shield) => match pick(&mut seed, &ones) {
             Some(weapon) => vec![
@@ -240,6 +275,20 @@ pub fn spawn(
     loadout: &[Carried],
     now_ms: u64,
 ) -> Result<(), String> {
+    spawn_built(db, spawn, loadout, &crate::build::DEFAULT, now_ms)
+}
+
+/// [`spawn`], the new clone of `build`'s figures (stats and builds: the
+/// session rolls one at every respawn, [`crate::build::roll`]); its body
+/// is shaped by them. The corpse keeps the dead clone's figures.
+pub fn spawn_built(
+    db: &Db<Arena>,
+    spawn: &Spawn,
+    loadout: &[Carried],
+    build: &crate::build::Build,
+    now_ms: u64,
+) -> Result<(), String> {
+    let build = build.clamped();
     let [x, z] = spawn.at_mm;
     pose::check(&Pose::rest([x, 0, z], spawn.yaw_mrad))?;
     pose::check(&spawn.corpse)?;
@@ -261,7 +310,10 @@ pub fn spawn(
         lay_corpse(tx, id, &corpse, now_ms)?;
         drop_belongings(tx, &corpse, now_ms)?;
         // whole again, as `R` makes it (written over: see `bodies::reset`)
-        bodies::remake(tx, CLONE, "clone")?;
+        bodies::remake(tx, CLONE, "clone", &build)?;
+        // (slice 3: the killer's body re-forms to what it has grown into,
+        // its wounds kept, while the new one walks in)
+        crate::growth::reform(tx, bodies::PLAYER)?;
         arm(tx, loadout)?;
         tx.stance.upsert(
             CLONE,
@@ -330,6 +382,8 @@ fn lay_corpse(tx: &mut ArenaWrite<'_>, id: BodyId, frozen: &Pose, now_ms: u64) -
         .range(range_of(CLONE))
         .collect::<fold3::Result<_>>()?;
     let wounds = crate::wounds::of(&r, CLONE)?;
+    let figures = crate::growth::formed(&r, CLONE)?;
+    crate::build::write(tx, id, &figures)?;
     let mut count = [0u32; 16];
     for (k, row) in voxels {
         if let Some(n) = count.get_mut(k.part as usize) {
@@ -515,6 +569,35 @@ mod tests {
             corpse: lying(),
         };
         spawn(db, &s, &starting_loadout(), now_ms)
+    }
+
+    /// Stats and builds, slice 3: in a life, the player's grown muscle
+    /// shapes its body only at the next respawn (the pause after a kill):
+    /// it re-forms then, keeping what it holds; a new clone starts its own
+    /// life with no growth.
+    #[test]
+    fn the_killer_reforms_in_the_pause_after_a_kill() {
+        let db = arena();
+        crate::build::choose(&db, "default").unwrap();
+        let count = |db: &Db<Arena>| voxels_of(db, PLAYER).len();
+        let before = count(&db);
+        for _ in 0..80 {
+            db.write(|tx| crate::growth::blow(tx, PLAYER)).unwrap();
+            db.write(|tx| crate::growth::blow(tx, CLONE)).unwrap();
+        }
+        assert_eq!(crate::build::read(&db, PLAYER).unwrap().muscle, 1400);
+        assert_eq!(count(&db), before, "the body waits for the kill");
+        kill(&db, T0);
+        ask(&db, T0 + DELAY).unwrap();
+        assert!(count(&db) > before, "{} {before}", count(&db));
+        db.read(|r| {
+            assert_eq!(crate::growth::formed(r, PLAYER)?.muscle, 1400);
+            assert!(r.holds.get(&(PLAYER, RIGHT))?.is_some());
+            assert_eq!(crate::growth::tally(r, CLONE)?, [0; 5]);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        assert_eq!(crate::build::read(&db, CLONE).unwrap(), crate::build::DEFAULT);
     }
 
     fn alive(db: &Db<Arena>, body: BodyId) -> bool {
@@ -963,5 +1046,31 @@ mod loadout_tests {
             spawn(&db, &s, &loadout, t + 3000).unwrap();
             each_item_in_one_place(&db);
         }
+    }
+
+    /// Stats and builds, 1c: a herculean clone's draw may hold the
+    /// Zweihänder or the executioner's sword in one hand, alone or with a
+    /// shield; the default body's draw is the default draw.
+    #[test]
+    fn a_strong_clone_may_draw_a_great_weapon_in_one_hand() {
+        let db = arena();
+        let herc = crate::build::named("herculean").unwrap();
+        db.read(|r| {
+            let (mut alone, mut shielded) = (0, 0);
+            for seed in 0..3000u64 {
+                let s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                assert_eq!(random_loadout_for(r, s, &crate::build::DEFAULT)?, random_loadout(r, s)?);
+                let l = random_loadout_for(r, s, &herc)?;
+                if let Some(first) = l.first()
+                    && ["zweihander", "executioners-sword"].contains(&first.weapon.as_str())
+                    && first.hold == Hold::Hand(RIGHT)
+                {
+                    if l.len() == 2 { shielded += 1 } else { alone += 1 }
+                }
+            }
+            assert!(alone > 0 && shielded > 0, "{alone} {shielded}");
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
     }
 }

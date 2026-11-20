@@ -231,6 +231,31 @@ window.Net = (() => {
       }
       return { type: "death", deaths };
     }
+    // stats and builds, slice 2: whether a life is in progress (`life 1`;
+    // `life 0`: choose a body), and the six named bodies to choose from
+    if (kind === "life 0" || kind === "life 1") return { type: "life", on: kind === "life 1" };
+    if (kind === "lineup") {
+      const bodies = [];
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w.length !== 8) continue;
+        const n = ints([w[0], ...w.slice(2)].join(" "));
+        if (!n || !/^[a-z-]+$/.test(w[1])) continue;
+        bodies.push({ index: n[0], name: w[1], figures: { frame: n[1], muscle: n[2], fat: n[3], endurance: n[4], speed: n[5], weight: n[6] } });
+      }
+      return { type: "lineup", bodies };
+    }
+    if (kind === "figures") {
+      // stats and builds: one `<body> <frame> <muscle> <fat> <endurance>
+      // <speed> <weight_g>` line per standing body (figures per mille)
+      const figures = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (!n || n.length !== 7) continue;
+        figures.set(n[0], { frame: n[1], muscle: n[2], fat: n[3], endurance: n[4], speed: n[5], weight: n[6] });
+      }
+      return { type: "figures", figures };
+    }
     if (kind === "eyes") {
       const eyes = new Map();
       for (const line of rest.split("\n")) {
@@ -285,7 +310,7 @@ window.Net = (() => {
     const kind = view.getUint8(0);
     if (kind === 3) return decodePaint(view);
     if (data.byteLength < HEADER) return null;
-    if (kind !== 1 && kind !== 2) return null;
+    if (kind !== 1 && kind !== 2 && kind !== 4) return null;
     const body = view.getUint32(1, true), count = view.getUint32(5, true);
     if (data.byteLength < HEADER + VOXEL * count) return null;
     const voxels = [];
@@ -298,6 +323,9 @@ window.Net = (() => {
       if (kind === 2) v.removed = state === REMOVED;
       voxels.push(v);
     }
+    // (kind 4, stats and builds 2: a named body to choose, its place in
+    // the lineup where a snapshot has its body id)
+    if (kind === 4) return { type: "lineupBody", index: body, voxels };
     return kind === 1 ? { type: "snapshot", body, voxels } : { type: "changes", body, changes: voxels };
   }
 

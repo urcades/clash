@@ -853,6 +853,17 @@ fn plate_json(p: &Plate) -> Json {
 /// `hold` as `[across, along]`, `face`). `materials` are the item
 /// materials, each with its
 /// `density`, `shear_y`, `shear_f`, `impact_y`, `impact_f`, `absorb_pm`.
+/// An attack row as the `arms` frame carries it.
+fn attack_json(a: &Attack, wind_pm: i64) -> Json {
+    obj(vec![
+        ("base_momentum", Json::Int(a.base_momentum.into())),
+        ("windup_ms", Json::Int(a.windup_ms.into())),
+        ("active_ms", Json::Int(a.active_ms.into())),
+        ("recover_ms", Json::Int(a.recover_ms.into())),
+        ("wind_pm", Json::Int(wind_pm)),
+    ])
+}
+
 pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     let mut item_materials = std::collections::BTreeMap::new();
     for row in r.item_materials.iter() {
@@ -898,6 +909,19 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
         ]);
         if let Some(p) = w.plate() {
             members.push(("plate", plate_json(p)));
+        }
+        // (stats and builds, 1c: a great weapon a strong enough arm may
+        // hold in one hand: the push it takes, per mille of the default
+        // body's, and its one-handed rows, derived; no weapon stores them)
+        if let Some(need) = crate::build::one_hand_push_pm(r, &id)? {
+            let mut one = vec![("push_pm".to_string(), Json::Int(need))];
+            for kind in ["light", "heavy"] {
+                let name = format!("{kind}-1h");
+                if let Some(a) = crate::force::effective(r, &id, &name)? {
+                    one.push((name.clone(), attack_json(&a, crate::force::wind_pm(r, &id, &name)?)));
+                }
+            }
+            members.push(("one_hand", Json::Obj(one)));
         }
         weapons.push((id, obj(members)));
     }
@@ -1887,6 +1911,29 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// Stats and builds, 1c: the arms frame tells the browser which great
+    /// weapons a strong arm may hold in one hand, the push it takes and
+    /// the derived one-handed rows (the tools' copy, force-rows.mjs
+    /// `oneHand`, gives the same: client/test/figures.test.mjs); no other
+    /// weapon carries it, and the attack rows are as before.
+    #[test]
+    fn the_arms_frame_carries_the_one_hand_unlock() {
+        let db = memory();
+        seed(&db).unwrap();
+        let json = db.read(arms_json).unwrap();
+        let weapons = member(&json, "weapons");
+        let zw = member(member(weapons, "zweihander"), "one_hand");
+        assert_eq!(member(zw, "push_pm"), &Json::Int(5780));
+        assert_eq!(member(member(zw, "heavy-1h"), "windup_ms"), &Json::Int(1010));
+        assert_eq!(member(member(member(weapons, "executioners-sword"), "one_hand"), "push_pm"), &Json::Int(2291));
+        let Json::Obj(all) = weapons else { panic!() };
+        for (id, w) in all {
+            let Json::Obj(fields) = w else { panic!() };
+            let has = fields.iter().any(|(k, _)| k == "one_hand");
+            assert_eq!(has, ["zweihander", "executioners-sword", "sledgehammer"].contains(&id.as_str()), "{id}");
+        }
     }
 
     #[test]

@@ -487,6 +487,71 @@
   const lungsOf = new Map([[PLAYER, 1000], [CLONE, 1000]]);
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
+  // (stats and builds, slice 1) each standing body's figures and weight as
+  // the server's figures frame last said ({ frame, muscle, fat, endurance,
+  // speed, weight }); none known: the default body's. Its muscle is its
+  // arm's push (Live.push), its endurance its wind (Wind.setEndurance),
+  // its weight, speed and muscle its feet (Move.burden), and its swings'
+  // timing follows its push (Weapons.setSwing, the server's swing_pm).
+  let bodyFigures = new Map();
+  // DEBUG, the test arena only (owner, 2026-11-19: "this is just for
+  // debugging"; stats stay invisible in the eventual game): the player's
+  // figures and weight as numbers along the lower centre edge. Remove with
+  // the arena's other debugging aids.
+  const statsReadout = document.createElement("div");
+  statsReadout.style.cssText = "position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:15;pointer-events:none;" +
+    "font:12px/1.2 ui-monospace,Menlo,monospace;color:#e8e8e8;background:rgba(0,0,0,0.45);padding:3px 8px;border-radius:4px;white-space:nowrap";
+  document.body.appendChild(statsReadout);
+  const showStats = () => {
+    const f = bodyFigures.get(PLAYER) || {};
+    const n = (v) => (Number(v) > 0 ? Number(v) : 1000);
+    const kg = ((Number(f.weight) > 0 ? Number(f.weight) : Move.DEFAULT_BODY_G) / 1000).toFixed(1);
+    statsReadout.textContent = `frame ${n(f.frame)}  muscle ${n(f.muscle)}  fat ${n(f.fat)}  endurance ${n(f.endurance)}  speed ${n(f.speed)}  ${kg} kg`;
+  };
+  showStats();
+  const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
+  // (stats and builds, slice 2) Choosing a body: at a fresh arena's first
+  // connect (the server answers `life 0`) and after R (a fresh start: from a
+  // death, "press R"), the six named bodies stand in a row (Chooser) until
+  // one is picked (`choose <name>`). Meanwhile the player is locked and the
+  // clone holds still and orders nothing (its `fighting` held, given back
+  // with a fresh mind on the pick). A reconnect into a life in progress is
+  // answered `life 1` and asks nothing.
+  // (stats and builds, slice 3) Growth through use: what each body does
+  // that the server cannot see, tallied here and reported every
+  // GROW_EVERY_MS (`grow <body> <wind> <full_ms> <run_mm> <dashes>`): wind
+  // spent, time held at full charge, distance run and dashes made while
+  // the other body lives (Growth.tally). The server grows the figures
+  // (only in a life) and sends them back in the figures frame; muscle it
+  // grows itself, from blows.
+  const GROW_EVERY_MS = 2000;
+  const efforts = new Map([[PLAYER, Growth.create()], [CLONE, Growth.create()]]);
+  let growSentAt = 0;
+  const chooser = Chooser.create();
+  let chooserFighting = null;
+  function openChooser() {
+    if (chooser.open) return;
+    chooserFighting = fighting;
+    fighting = false;
+    Chooser.setOpen(chooser, true, origins || null);
+    if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
+  }
+  function closeChooser(now) {
+    if (!chooser.open) return;
+    Chooser.setOpen(chooser, false);
+    fighting = chooserFighting === null ? true : chooserFighting;
+    chooserFighting = null;
+    mind = Mind.rested(now, mindKnobs, Math.random);
+    feet = Feet.create();
+    sensesPrime = true;
+  }
+  function pickBody(i) {
+    const b = chooser.bodies[i];
+    if (!b) return;
+    if (!(net && net.send(`choose ${b.name}`))) { Panel.error(panel, "not connected: no body was chosen"); return; }
+    closeChooser(performance.now());
+  }
+  Chooser.mount(chooser, { onPick: pickBody });
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -525,7 +590,7 @@
   const guardGrams = (id) => Guard.grams(arms, holds, id);
   // (the force model, slice 4) The burden on body `id`'s feet: what both its
   // hands carry against the broadsword alone (Move.burden).
-  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null);
+  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
   // Whether body `id`'s swing (or press) of `hand` lowers its guard
   // (Guard.swingLowers: the server lowers it only for a guarding item's).
   const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
@@ -984,6 +1049,7 @@
 
   let net = null;
   const panel = Panel.create((text) => net && net.send(text));
+  Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   let panelOpen = false;
 
   const handlers = {
@@ -1052,6 +1118,9 @@
     },
     pieces(msg) {
       const now = performance.now(), before = new Set(pieces.pieces.keys()), connecting = !pieces.connected;
+      // (stats and builds 2: the pieces frame ends a connect's snapshots:
+      // ask whether a life is in progress, to choose a body if not)
+      if (connecting && net) net.send("life");
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (a corpse new while the clone lives here: the next one stands)
       // (stage 3E: a corpse new in play takes the dead clone's paint, as the
@@ -1074,6 +1143,32 @@
         } else applyChanges(id, r.changes);
       }
       sweepSets(now);
+    },
+    life(msg) {
+      if (!msg.on) openChooser();
+    },
+    lineup(msg) {
+      Chooser.lineup(chooser, msg.bodies);
+      if (origins) chooser.origins = origins;
+      Chooser.draw(chooser);
+    },
+    lineupBody(msg) {
+      Chooser.body(chooser, msg.index, msg.voxels);
+      if (origins) chooser.origins = origins;
+      Chooser.draw(chooser);
+    },
+    figures(msg) {
+      bodyFigures = msg.figures;
+      Panel.updateBodies(panel, bodyFigures, Move.DEFAULT_BODY_G); // (the ` menu's bodies: stats and builds 2)
+      showStats();
+      // (1b: a body whose figures changed is shaded anew)
+      for (const id of [PLAYER, CLONE]) { const set = sets.get(id); if (set) set.dirty = true; }
+      for (const id of [PLAYER, CLONE]) {
+        const f = bodyFigures.get(id), muscle = f ? f.muscle : 1000;
+        Wind.setEndurance(windOf(id), f ? f.endurance : 1000);
+        Weapons.setSwing(id, Math.floor(Math.sqrt(muscle * 1000)));
+        Weapons.setMuscle(id, muscle); // (1c: a great weapon its push unlocks, in one hand)
+      }
     },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
@@ -1944,7 +2039,7 @@
       L.s.ty = Live.wrap(yaw); L.s.tp = Live.aim(pitch);
       return Live.offset(L.s);
     }
-    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now)), dt, L.elev);
+    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(c.grip, windStrength(id, now), muscleOf(id)), dt, L.elev);
     // (slice 5: near a wall or the floor, its arm stops it there: it does
     // not go in, its turning into it is lost and a little comes back)
     L.hit = L.wall ? Live.against(L.s, L.wall, bodyAt(id)) : null;
@@ -2019,7 +2114,7 @@
     if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
-    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now))), swing: null, hand: L.hand });
+    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now), muscleOf(f.id))), swing: null, hand: L.hand });
     L.s.wy = L.s.wp = 0;
     if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
   }
@@ -2109,7 +2204,7 @@
     if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
       const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
       const sh = f.bones ? shoulderAt(f.bones, swing.hand === "left" ? "left" : "right") : null;
-      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now))), swing, hand: swing.hand === "left" ? "left" : "right" });
+      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now), muscleOf(f.id))), swing, hand: swing.hand === "left" ? "left" : "right" });
       swing.pause = { from: swing.pause ? swing.pause.from : now, until: Infinity };
       if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
     }
@@ -2601,7 +2696,7 @@
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
       blade: (w, h, g) => { const row = rowOf(w); return row && rig ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = rowOf(w); return row && rig ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
-      grips: (w) => (arms ? Weapons.grips(arms, w) : [1]),
+      grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
       speed: burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now))),
       youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, seenSpeed), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
@@ -3081,7 +3176,7 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
-    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
+    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
     // (a put-down has no target: nothing in reach, a hand holding something,
@@ -3740,7 +3835,7 @@
     if (playerRec.settle) playerGoal = playerPose.posture ? playerPose.posture.to : Clone.STANDING;
     // dead or unconscious: locked, still as crumpled whatever its posture says
     let playerState = Mortal.state(playerCaps);
-    fp.locked = Mortal.locks(playerState);
+    fp.locked = Mortal.locks(playerState) || chooser.open; // (choosing a body: nothing moves it)
     const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerGoal);
     // C: the crouch, held, on the ground and standing (its posture settled
     // there); locked, stood up at once
@@ -3818,6 +3913,7 @@
         resetHere();
         playerGoal = Clone.STANDING; // (this frame's, counted before the reset)
         playerState = "alive"; // (and unlocked at once: resetHere)
+        openChooser(); // (stats and builds 2: a fresh start chooses a body)
       }
     }
     // (the eye and test keys are taken while locked too, and do nothing)
@@ -3873,7 +3969,7 @@
       if (next) qSent(next);
     }
     if (gripAsked && !qTwo) {
-      const q = Hands.gripPress(Weapons.nextGrip(arms, gripHeld()), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
+      const q = Hands.gripPress(Weapons.nextGrip(arms, gripHeld(), PLAYER), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
       if (q && q.notice) gripNote = { text: q.notice, since: now };
       else if (q && q.send) {
         if (net && net.send(Weapons.gripLine(q.send))) gripPending = { grip: q.send, item: gripHeld().id, since: now };
@@ -3991,7 +4087,9 @@
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
     if (cloneShy && now >= cloneShy.until) cloneShy = null;
-    const decision = cloneShy || stuckBy.has(CLONE) ? { ...geared.decision, attack: null, goal: cloneShy ? Live.shyGoal(geared.decision.goal, cloneShy.normal) : geared.decision.goal } : geared.decision;
+    const decision0 = cloneShy || stuckBy.has(CLONE) ? { ...geared.decision, attack: null, goal: cloneShy ? Live.shyGoal(geared.decision.goal, cloneShy.normal) : geared.decision.goal } : geared.decision;
+    // (stats and builds 2: while the player chooses a body, no blow, dash or run)
+    const decision = chooser.open ? { ...decision0, attack: null, dash: false, run: false, dashIn: false } : decision0;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
@@ -4078,6 +4176,20 @@
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
     else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs); // (its run, 3E-4: paid as the player's)
+    // (slice 3: each body's effort this frame, for growth)
+    {
+      const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
+      const otherAlive = (id) => !deaths.has(id === PLAYER ? CLONE : PLAYER);
+      Growth.tally(efforts.get(PLAYER), { wind: playerWind.wind, full: full(fp.swing), running: playerRuns, pos: player.p, dashes: player.dashes, otherAlive: otherAlive(PLAYER) && !chooser.open }, frameMs);
+      Growth.tally(efforts.get(CLONE), { wind: cloneWind.wind, full: full(fc.swing), running: cloneRan, pos: cloneState.pos, dashes: cloneState.dashes, otherAlive: otherAlive(CLONE) && !chooser.open }, frameMs);
+      if (now - growSentAt >= GROW_EVERY_MS && net) {
+        growSentAt = now;
+        for (const [id, e] of efforts) {
+          const line = Growth.line(id, e);
+          if (line) net.send(line);
+        }
+      }
+    }
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
@@ -4111,7 +4223,8 @@
           const hs = m && skin ? Rig.hinges(rig, m.brk.list, set.voxels.values(), voxelMm || 25, m.brk.hinges) : null;
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
-          const exposed = Voxels.exposed(set, origins, bodySkin);
+          // (stats and builds, 1b: a standing body's figures shade it)
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, Voxels.look(bodyFigures.get(id)));
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);

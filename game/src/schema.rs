@@ -73,6 +73,19 @@ pub struct VoxelKey {
     pub z: i16,
 }
 
+/// Stats and builds, slice 4: an intact voxel's `mark` with this bit set
+/// is scar, flesh that grew back where the body was cut ([`crate::growth::
+/// reform`]); the low bits keep their meaning (an intact skin or fat
+/// voxel's bruise level, `mark & !SCAR`). Only a look: it cuts, bleeds and
+/// weighs as its tissue. A crushed voxel's mark is a dent code (it is no
+/// longer scar). No stored type changes: the mark is a `u8` as ever.
+pub const SCAR: u8 = 0x40;
+
+/// An intact voxel's bruise level, its mark without the [`SCAR`] bit.
+pub fn bruise_of(mark: u8) -> u8 {
+    mark & !SCAR
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct VoxelRow {
     pub tissue: Tissue,

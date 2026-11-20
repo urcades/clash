@@ -263,6 +263,11 @@ fn eyes_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     eyes_frame_at(r, now_ms())
 }
 
+/// The `figures` frame: the standing bodies' figures and weights.
+fn figures_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::figures(&crate::build::frame_rows(r)?))
+}
+
 /// The `death` frame: every `deaths` row, in body order.
 fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
@@ -298,6 +303,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let breaks_sub = r.breaks.subscribe();
         let shut_sub = r.shut.subscribe();
         let deaths_sub = r.deaths.subscribe();
+        // a body's figures are kept in `tuning`, its weight in `baseline`
+        let figures_sub = (r.tuning.subscribe(), r.baseline.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -309,7 +316,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Ok((
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
-                holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub,
+                holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -324,6 +331,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             caps_frame(r)?,
             eyes_frame(r)?,
             death_frame(r)?,
+            figures_frame(r)?,
         ))
     });
     let (
@@ -340,6 +348,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             breaks_sub,
             shut_sub,
             deaths_sub,
+            figures_sub,
         ),
         knobs,
         arms_json,
@@ -354,6 +363,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         caps_now,
         eyes_now,
         death_now,
+        figures_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -385,6 +395,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&eyes_now);
     // the blow that killed each dead body; sent again whenever it changes
     out.text(&death_now);
+    // each standing body's figures and weight (stats and builds), only
+    // when one is not the default body (the browser takes no frame for
+    // all default); sent again whenever they change (a respawn, `R`)
+    if !crate::build::frame_rows_all_default(&figures_now) {
+        out.text(&figures_now);
+    }
 
     // Each forwarder polls with a timeout and stops when `closed` is set
     // (the reading loop below ended), when its outbox is gone, or when the
@@ -472,6 +488,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         death_now,
         death_frame,
         "deaths",
+    );
+    forward_frame(
+        figures_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        figures_now,
+        figures_frame,
+        "figures",
     );
     forward_frame(
         wounds_sub,
@@ -566,6 +591,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
+    // (stats and builds, slice 3: a browser reports each body's effort
+    // every couple of seconds; a few a second at most)
+    let mut grow_rate = Rate::per_second(4);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -574,11 +602,37 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn"),
+                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures"),
             ) => Some(word),
             _ => None,
         };
         let result = match wire::parse(&line) {
+            // (stats and builds, slice 2: the choice of a body and the `
+            // menu's figures; each answered only to this page)
+            Ok(ClientMsg::Life) => db
+                .read(crate::build::life_in_progress)
+                .map(|on| {
+                    out.text(&format!("life {}", u8::from(on)));
+                })
+                .map_err(|e| e.to_string()),
+            Ok(ClientMsg::Lineup) => {
+                out.text(&wire::lineup_names());
+                for (i, (_, b)) in crate::build::NAMED.iter().enumerate() {
+                    out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
+                }
+                Ok(())
+            }
+            Ok(ClientMsg::Choose(name)) => crate::build::choose(&db, &name),
+            Ok(ClientMsg::Grow(body, report)) => {
+                if grow_rate.allow(Instant::now()) {
+                    crate::growth::effort(&db, body, report)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Figures(body, v)) => {
+                crate::build::set_body(&db, body, &crate::build::Build::from_values(v))
+            }
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
             Ok(ClientMsg::Strike(req, winds)) => {
@@ -688,10 +742,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)
                     let seed = rolls.next_u64();
-                    db.read(|r| crate::respawn::random_loadout(r, seed))
+                    // (and its figures, rolled from the same draw: stats
+                    // and builds; no second draw, so the strike rolls after
+                    // it are as before; a great weapon its push unlocks
+                    // may be drawn in one hand, 1c)
+                    let build = crate::build::roll(seed ^ 0x5741_7453_0000_0001);
+                    db.read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                         .map_err(|e| format!("could not draw a loadout: {e}"))
                         .and_then(|loadout| {
-                            crate::respawn::spawn(&db, &spawn, &loadout, now_ms())
+                            crate::respawn::spawn_built(&db, &spawn, &loadout, &build, now_ms())
                         })
                 } else {
                     Err("slow down".into())

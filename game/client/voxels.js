@@ -29,6 +29,43 @@ window.Voxels = (() => {
   // voxel along its dent direction (its `mark`, see dentStep), intact skin
   // over crushed tissue inward along its normal (and darkened by OVER_DARK).
   const DENT_PUSH = 5, OVER_PUSH = 3, OVER_DARK = 0.85;
+  // Stats and builds, slice 1b: a body's look (Voxels.look from its
+  // figures) shades its own sculpted surface, drawing only. `define`
+  // (0..1, more muscle and less fat) lights the skin over the bellies of
+  // its muscle groups and darkens it in the grooves between them, by how
+  // much of the 5×5×5 cells round a voxel are solid (a flat skin half; a
+  // belly fewer, a groove more): × (1 + DEFINE_GAIN × define × (½ − fill)
+  // × 2). `gaunt` (0..1, very little muscle and fat) shows the bone where
+  // it lies close under the skin (ribs, collarbones, elbows, knees): a skin
+  // voxel with Bone one or two cells in along −normal is mixed toward
+  // BONE_SHOW by gaunt × BONE_MIX[depth − 1], and its neighbours a little
+  // darker beside it by the same groove rule. A default body (look absent
+  // or both 0) is drawn exactly as before.
+  // Stats and builds, slice 4: scar. An intact skin or fat voxel whose
+  // mark has the SCAR bit (the server's schema::SCAR, 0x40) grew back
+  // where the body was cut: drawn SCAR_RGB, paler and pinker than skin,
+  // in place of its tissue's colour and without the body's shading (no
+  // definition, no bone showing through); a bruise on it still shows, its
+  // level the mark's low bits. Everything else about it is its tissue's.
+  const SCAR = 0x40, SCAR_RGB = [238, 200, 192];
+  const isScar = (v) => !!v && (v.tissue === SKIN || v.tissue === FAT) && v.state !== CRUSHED && !v.rgb && (v.mark & SCAR) !== 0;
+  const BONE = 3, DEFINE_GAIN = 0.55, BONE_SHOW = [236, 214, 186], BONE_MIX = [0.55, 0.3];
+  // A body's look from its figures (the server's figures frame, per mille):
+  // define = 0.6 m + 0.4 f held to 0..1, m = ln(muscle/1000)/ln(11) (0 at
+  // the default, 1 at the herculean body), f = (1000 − fat)/1000; gaunt =
+  // lowMuscle × lowFat, lowMuscle = −ln(muscle/1000)/ln(1000/300) and
+  // lowFat = (1000 − fat)/950, each held to 0..1 (1 and 1 for the
+  // emaciated body). Both exactly 0 for the default body (or none).
+  function look(fig) {
+    if (!fig) return null;
+    const muscle = Number(fig.muscle) > 0 ? Number(fig.muscle) : 1000, fat = Number.isFinite(Number(fig.fat)) ? Number(fig.fat) : 1000;
+    if (muscle === 1000 && fat === 1000) return null;
+    const c01 = (v) => Math.min(1, Math.max(0, v));
+    const m = Math.log(muscle / 1000) / Math.log(11), f = (1000 - fat) / 1000;
+    const define = c01(0.6 * m + 0.4 * f);
+    const gaunt = c01(-Math.log(muscle / 1000) / Math.log(1000 / 300)) * c01((1000 - fat) / 950);
+    return define > 0 || gaunt > 0 ? { define, gaunt } : null;
+  }
   // The 26 neighbour steps, each with its unit direction.
   const STEPS = [];
   for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
@@ -140,7 +177,9 @@ window.Voxels = (() => {
   // joint wins. Caps blend the same way. Clears `dirty`.
   // `wear` (optional): { parts (a Set of part indices), rgb, mix }: the skin
   // of those parts mixed toward `rgb` by `mix` first (gloves on the hands).
-  function exposed(set, origins, skin, wear) {
+  // `look` (optional, Voxels.look's): the body's shading (see BONE).
+  function exposed(set, origins, skin, wear, look) {
+    const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
     const all = Array.from(set.voxels.values());
     let groups = [all];
     if (!origins) {
@@ -152,7 +191,7 @@ window.Voxels = (() => {
       groups = Array.from(byPart.values());
     }
     const shown = [], caps = [];
-    for (const group of groups) surface(group, origins, skin, shown, caps);
+    for (const group of groups) surface(group, origins, skin, shown, caps, tone);
     const out = shown.concat(caps), n = out.length;
     const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
     const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
@@ -167,6 +206,8 @@ window.Voxels = (() => {
       // inside and wears skin. A voxel whose neighbour is gone is open, not a
       // cap, and shows its own tissue: that is a cut face.
       let rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
+      if (!s.cap && isScar(v)) rgb = SCAR_RGB;
+      else if (s.tone) rgb = toned(rgb, s.tone);
       if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
       const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
       const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
@@ -191,18 +232,25 @@ window.Voxels = (() => {
     return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes };
   }
 
+  // A skin colour shaded by `t` ({ lit: −1..1 scaled, bone: 0..1 }).
+  function toned(rgb, t) {
+    const k = 1 + t.lit;
+    return rgb.map((c, i) => Math.min(255, Math.max(0, c * k + (BONE_SHOW[i] - c * k) * t.bone)));
+  }
+
   // The bruise level (1..3) voxel `v` shows, or 0: an intact Skin or Fat
   // voxel's mark, never a cap's or a model's.
   function bruiseOf(v, cap) {
     if (cap || v.rgb || v.state === CRUSHED || (v.tissue !== SKIN && v.tissue !== FAT)) return 0;
-    return v.mark >= 1 && v.mark <= 3 ? v.mark : 0;
+    const level = v.mark & ~SCAR; // (a bruise on scar: slice 4)
+    return level >= 1 && level <= 3 ? level : 0;
   }
 
   // Classifies the voxels of one space (the whole body, or one part) on a
   // dense grid over their bounding box, padded so every neighbourhood lookup
   // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
   // shown or caps.
-  function surface(group, origins, skin, shown, caps) {
+  function surface(group, origins, skin, shown, caps, tone) {
     if (group.length === 0) return;
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
@@ -274,6 +322,26 @@ window.Voxels = (() => {
       return g !== 0 && group[g - 1].state === CRUSHED;
     };
 
+    // (slice 1b) the shade of the skin at cell c, outward `nrm`: its fill
+    // (any part's voxels counted, so a groove between parts reads too), and
+    // the Bone one or two cells in, if any (see BONE)
+    const toneAt = (c, nrm, t) => {
+      let solidN = 0;
+      for (const [d] of cube) if (grid[c + d] !== 0) solidN++;
+      const fill = solidN / cube.length;
+      let lit = DEFINE_GAIN * (t.define + 0.5 * t.gaunt) * (0.5 - fill) * 2;
+      let bone = 0;
+      if (t.gaunt > 0 && (nrm[0] || nrm[1] || nrm[2])) {
+        for (let k = 1; k <= BONE_MIX.length && !bone; k++) {
+          const at = delta(Math.round(-nrm[0] * k), Math.round(-nrm[1] * k), Math.round(-nrm[2] * k));
+          const g = grid[c + at];
+          if (g !== 0 && group[g - 1].tissue === BONE) bone = t.gaunt * BONE_MIX[k - 1];
+        }
+      }
+      lit = Math.max(-0.5, Math.min(0.5, lit));
+      return { lit, bone };
+    };
+
     const isExposed = new Uint8Array(sx * sy * sz);
     const boundary = [], open = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
@@ -293,6 +361,7 @@ window.Voxels = (() => {
         const s = shade(i, -1, false);
         if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
         if (group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb && overCrushed(c, s.normal)) s.over = true;
+        if (tone && group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb) s.tone = toneAt(c, s.normal, tone);
         shown.push(s);
       } else if (cut) boundary.push(i);
     }
@@ -395,5 +464,5 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

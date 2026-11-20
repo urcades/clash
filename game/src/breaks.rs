@@ -64,6 +64,21 @@ fn spawn_bone(part: PartIx) -> &'static BTreeMap<i16, u32> {
     })[part as usize]
 }
 
+/// [`spawn_rows`] for a body of `build` (stats and builds: its own
+/// shape's bones at spawn). Exactly [`spawn_rows`] for the default.
+pub fn spawn_rows_for(part: PartIx, segment: u8, build: &crate::build::Build) -> BTreeMap<i16, u32> {
+    if build.is_default_shape() {
+        return spawn_rows(part, segment);
+    }
+    let mut rows = BTreeMap::new();
+    for &((_, y, _), t) in &crate::voxels::fills_for(build)[part as usize] {
+        if t == Tissue::Bone && segment_of(part, y) == segment {
+            *rows.entry(y).or_insert(0) += 1;
+        }
+    }
+    rows
+}
+
 /// The spawn bone count of each row of `part`'s `segment`.
 pub fn spawn_rows(part: PartIx, segment: u8) -> BTreeMap<i16, u32> {
     spawn_bone(part)
@@ -187,7 +202,24 @@ pub fn recompute_from(
     partly_pm: i64,
     add: bool,
 ) -> fold3::Result<()> {
+    // (against the shape the body was made in: stats and builds, slice 3)
+    let build = crate::growth::formed(&tx.read(), body)?;
+    recompute_from_as(tx, body, parts, cells, partly_pm, add, &build)
+}
+
+/// [`recompute_from`] against the spawn bones of a body of `build`'s
+/// shape (slice 3: a re-form, in the transaction that changes the shape).
+pub fn recompute_from_as(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    parts: impl IntoIterator<Item = PartIx>,
+    cells: &[(VoxelKey, VoxelRow)],
+    partly_pm: i64,
+    add: bool,
+    build: &crate::build::Build,
+) -> fold3::Result<()> {
     let parts: BTreeSet<PartIx> = parts.into_iter().collect();
+    let build = *build;
     for part in parts {
         for &segment in segments(part) {
             let mine: Vec<([i16; 3], VoxelRow)> = cells
@@ -195,7 +227,7 @@ pub fn recompute_from(
                 .filter(|(k, _)| k.part == part && segment_of(part, k.y) == segment)
                 .map(|(k, r)| ([k.x, k.y, k.z], r.clone()))
                 .collect();
-            let b = of(&mine, &spawn_rows(part, segment), partly_pm);
+            let b = of(&mine, &spawn_rows_for(part, segment, &build), partly_pm);
             let key = (body, part, segment);
             let had = tx.breaks.get(&key)?;
             if b.level > 0 {

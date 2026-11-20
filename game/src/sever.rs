@@ -39,6 +39,28 @@ pub fn whole_rows(cells: &[Cell]) -> HashSet<(PartIx, i16)> {
         .collect()
 }
 
+/// [`whole_rows`] for a body of `build` (stats and builds): against its
+/// own shape's rows at spawn. Exactly [`whole_rows`] for the default.
+pub fn whole_rows_for(cells: &[Cell], build: &crate::build::Build) -> HashSet<(PartIx, i16)> {
+    if build.is_default_shape() {
+        return whole_rows(cells);
+    }
+    let mut spawn: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
+    for (part, fill) in voxels::fills_for(build).iter().enumerate() {
+        for &((_, y, _), _) in fill {
+            *spawn.entry((part as PartIx, y)).or_insert(0) += 1;
+        }
+    }
+    let mut have: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
+    for c in cells {
+        *have.entry((c.key.part, c.key.y)).or_insert(0) += 1;
+    }
+    have.into_iter()
+        .filter(|(row, n)| spawn.get(row) == Some(n))
+        .map(|(row, _)| row)
+        .collect()
+}
+
 /// Each part's two rows nearest its proximal end: the end of its spawn
 /// rows nearer its pivot (the joint with its rig parent), and the next
 /// row in.

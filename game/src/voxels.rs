@@ -117,9 +117,37 @@ pub fn tissues_in(fill: &Fill) -> Vec<Tissue> {
 }
 
 /// Every part's voxels, in `PARTS` order. Generated once (deterministic).
+/// The default body's (stats and builds: [`fills_for`] any other's).
 pub fn fills() -> &'static [Fill; 16] {
     static FILLS: OnceLock<[Fill; 16]> = OnceLock::new();
-    FILLS.get_or_init(generate)
+    FILLS.get_or_init(|| generate(&sculpt::Shape::DEFAULT))
+}
+
+/// Every part's voxels for a body of `build`'s shape (its frame, muscle
+/// and fat), in `PARTS` order: the default body's own [`fills`] for the
+/// default shape, else generated once per shape and kept (a body is
+/// re-made at every respawn; a shape is a few figures).
+pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill; 16]> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    static MADE: OnceLock<Mutex<HashMap<[i32; 3], Arc<[Fill; 16]>>>> = OnceLock::new();
+    let key = build.shape_key();
+    let made = MADE.get_or_init(Default::default);
+    if let Some(f) = made.lock().expect("the shapes' lock").get(&key) {
+        return f.clone();
+    }
+    let f = if build.is_default_shape() {
+        Arc::new(fills().clone())
+    } else {
+        Arc::new(generate(&build.shape()))
+    };
+    let mut made = made.lock().expect("the shapes' lock");
+    // (a handful of shapes are kept; past that the oldest are not worth
+    // ordering: start again)
+    if made.len() >= 64 {
+        made.clear();
+    }
+    made.entry(key).or_insert(f).clone()
 }
 
 /// The y of the centre of the lowest row of cells: half a voxel (rounded
@@ -340,18 +368,18 @@ fn mark_mirrored(grid: &Grid, set: &mut [bool], cells: &[Cell]) {
     }
 }
 
-fn generate() -> [Fill; 16] {
-    let mut fills = sculpted();
+fn generate(shape: &sculpt::Shape) -> [Fill; 16] {
+    let mut fills = sculpted(shape);
     set_eyes(&mut fills[crate::anatomy::HEAD as usize]);
     fills
 }
 
 /// The body as sculpted, before the eyes are set in the face.
-fn sculpted() -> [Fill; 16] {
+fn sculpted(shape: &sculpt::Shape) -> [Fill; 16] {
     use crate::anatomy::HEAD;
     let grid = Grid::new();
     let n = grid.len();
-    let sdf: Vec<f64> = (0..n).map(|i| sculpt::skin(centre(grid.cell(i)))).collect();
+    let sdf: Vec<f64> = (0..n).map(|i| sculpt::skin_of(centre(grid.cell(i)), shape)).collect();
     let mut solid: Vec<bool> = sdf.iter().map(|&d| d <= 0.0).collect();
 
     // a cell may be forced solid only within half a voxel of the skin; a
@@ -418,7 +446,7 @@ fn sculpted() -> [Fill; 16] {
         let tissue = if nerve[i] && d > 0 {
             Tissue::Nerve
         } else {
-            tissue_at(part, d, centre(c), bone[i])
+            tissue_at(part, d, centre(c), bone[i], shape)
         };
         let o = cell_of(body_pivot(part));
         let local = [0, 1, 2].map(|a| {
@@ -592,18 +620,23 @@ fn part_at(c: Cell) -> PartIx {
 /// The tissue of a cell that is not on a nerve chain, from its part, its
 /// depth (0 = skin) and its centre; `on_bone_chain` for bone chain cells.
 /// Skin outside; the bone chains (limb bones and the cord's shield); one
-/// layer of Fat under the skin in the torso and hips; then Bone, organs
-/// (each only in its own part) and Muscle.
-fn tissue_at(part: PartIx, depth: u32, p: Point, on_bone_chain: bool) -> Tissue {
-    use crate::anatomy::{HEAD, HIPS, TORSO};
+/// layer of Fat under the skin in the torso and hips (the default body's:
+/// [`fat_layers`] for others); then Bone, organs (each only in its own
+/// part) and Muscle.
+fn tissue_at(part: PartIx, depth: u32, p: Point, on_bone_chain: bool, shape: &sculpt::Shape) -> Tissue {
+    use crate::anatomy::{
+        HEAD, HIPS, LEFT_LEG, RIGHT_LEG, TORSO, UPPER_LEFT_ARM, UPPER_RIGHT_ARM,
+    };
     let trunk = part == TORSO || part == HIPS;
+    let limb = matches!(part, LEFT_LEG | RIGHT_LEG | UPPER_LEFT_ARM | UPPER_RIGHT_ARM);
+    let (in_trunk, in_limbs) = fat_layers(shape);
     if depth == 0 {
         Tissue::Skin
     } else if on_bone_chain {
         Tissue::Bone
-    } else if trunk && depth == 1 {
+    } else if (trunk && depth <= in_trunk) || (limb && depth <= in_limbs) {
         Tissue::Fat
-    } else if sculpt::bone(p) <= 0.0 {
+    } else if sculpt::bone_of(p, shape) <= 0.0 {
         Tissue::Bone
     } else if part == HEAD && sculpt::brain(p) {
         Tissue::Brain
@@ -616,6 +649,16 @@ fn tissue_at(part: PartIx, depth: u32, p: Point, on_bone_chain: bool) -> Tissue 
     } else {
         Tissue::Muscle
     }
+}
+
+/// How many layers of Fat lie under the skin, in the trunk and in the
+/// thighs and upper arms, for `shape`: the default body's one and none;
+/// the trunk's the fat figure rounded (none on a gaunt body, two on a
+/// soft one), the limbs' one for each half unit of fat past the default.
+pub fn fat_layers(shape: &sculpt::Shape) -> (u32, u32) {
+    let trunk = shape.fat.max(0.0).round() as u32;
+    let limbs = ((shape.fat - 1.0) * 2.0).max(0.0).floor() as u32;
+    (trunk, limbs)
 }
 
 #[cfg(test)]
@@ -1215,7 +1258,7 @@ mod tests {
 
     #[test]
     fn eyes_are_the_only_change_to_the_head() {
-        let plain = sculpted();
+        let plain = sculpted(&sculpt::Shape::DEFAULT);
         let eyed = fills();
         let head = ix("head") as usize;
         // the head before and after, by tissue
@@ -1287,5 +1330,94 @@ mod tests {
         assert_eq!(TISSUES.iter().max(), Some(&Tissue::LAST));
         assert_eq!(TISSUES.last(), Some(&Tissue::LAST));
         assert_eq!(Tissue::LAST as usize, TISSUES.len() - 1);
+    }
+}
+
+#[cfg(test)]
+mod builds {
+    use super::*;
+    use crate::build::{self, Build, NAMED};
+
+    /// An FNV-1a digest of every voxel (part, x, y, z, tissue) of `fills`.
+    fn digest(fills: &[Fill; 16]) -> (u64, usize) {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut n = 0usize;
+        for (ix, f) in fills.iter().enumerate() {
+            for &((x, y, z), t) in f {
+                for b in [ix as i64, x as i64, y as i64, z as i64, t as i64] {
+                    for byte in b.to_le_bytes() {
+                        h ^= u64::from(byte);
+                        h = h.wrapping_mul(0x0100_0000_01b3);
+                    }
+                }
+                n += 1;
+            }
+        }
+        (h, n)
+    }
+
+    /// The default body is today's body voxel for voxel: the digest was
+    /// recorded by this same function over `fills()` at 5d8218c, before
+    /// the sculpt took a shape (8614 voxels).
+    #[test]
+    fn the_default_build_is_todays_body() {
+        const AT_5D8218C: (u64, usize) = (0xca57_a57a_4a44_e2f2, 8614);
+        assert_eq!(digest(fills()), AT_5D8218C);
+        assert_eq!(digest(&generate(&sculpt::Shape::DEFAULT)), AT_5D8218C);
+        assert_eq!(digest(&fills_for(&build::DEFAULT)), AT_5D8218C);
+    }
+
+    fn counts(b: &Build) -> BTreeMap<Tissue, usize> {
+        let mut m = BTreeMap::new();
+        for (_, t) in fills_for(b).iter().flatten() {
+            *m.entry(*t).or_insert(0) += 1;
+        }
+        m
+    }
+
+    use std::collections::BTreeMap;
+
+    /// Each named body: a sane voxel count, every part present and in one
+    /// piece with the eyes in place (it generated), and the weights and
+    /// the muscle in the order the design reads them.
+    #[test]
+    fn the_named_bodies_are_ordered_by_weight_and_muscle() {
+        let mut w = BTreeMap::new();
+        let mut muscle = BTreeMap::new();
+        for (name, b) in NAMED {
+            let f = fills_for(&b);
+            let n: usize = f.iter().map(Vec::len).sum();
+            assert!((5000..18000).contains(&n), "{name}: {n} voxels");
+            for (i, part) in f.iter().enumerate() {
+                assert!(!part.is_empty(), "{name}: part {i} is empty");
+            }
+            let c = counts(&b);
+            w.insert(name, build::build_weight_g(&b));
+            muscle.insert(name, c.get(&Tissue::Muscle).copied().unwrap_or(0));
+            eprintln!("{name}: {n} voxels {c:?} {} g", w[name]);
+        }
+        assert!(w["emaciated"] < w["default"] && w["slight"] < w["default"], "{w:?}");
+        assert!(w["default"] < w["muscled"] && w["muscled"] < w["herculean"], "{w:?}");
+        assert!(w["pudgy"] > w["muscled"], "{w:?}");
+        assert!(muscle["emaciated"] < muscle["default"], "{muscle:?}");
+        assert!(muscle["default"] < muscle["muscled"] && muscle["muscled"] < muscle["herculean"], "{muscle:?}");
+        // the gaunt body has no fat under its skin; the soft one twice
+        let fat = |name: &str| counts(&build::named(name).unwrap()).get(&Tissue::Fat).copied().unwrap_or(0);
+        assert!(fat("emaciated") < fat("default") / 4, "{} {}", fat("emaciated"), fat("default"));
+        assert!(fat("pudgy") > 2 * fat("default"), "{} {}", fat("pudgy"), fat("default"));
+    }
+
+    /// The extremes of the roll still make a whole body.
+    #[test]
+    fn the_extremes_of_every_range_make_a_body() {
+        for frame in [build::FRAME.0, build::FRAME.1] {
+            for muscle in [build::MUSCLE.0, build::MUSCLE.1] {
+                for fat in [build::FAT.0, build::FAT.1] {
+                    let b = Build { frame, muscle, fat, ..build::DEFAULT };
+                    let n: usize = fills_for(&b).iter().map(Vec::len).sum();
+                    assert!(n > 4000, "{b:?}: {n}");
+                }
+            }
+        }
     }
 }

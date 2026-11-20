@@ -33,11 +33,14 @@ pub fn is_worn(weapon: &Weapon) -> bool {
 /// `swap`).
 pub const GRIPS_PER_SECOND: u32 = SWAPS_PER_SECOND;
 
-/// [`bodies::has_grip`] read as committed in `r`.
-fn has_grip(r: &ArenaRead<'_>, name: &str, weapon: &Weapon, grip: u8) -> fold3::Result<bool> {
-    bodies::has_grip(name, Some(weapon), grip, |k| {
-        Ok(r.attacks.get(k)?.is_some())
-    })
+/// [`bodies::has_grip`] read as committed in `r`, for `body`: today's
+/// grips, and one hand on a great weapon its push unlocks (stats and
+/// builds, 1c: [`crate::build::unlocks`]; never for a default body).
+fn has_grip(r: &ArenaRead<'_>, body: BodyId, name: &str, weapon: &Weapon, grip: u8) -> fold3::Result<bool> {
+    if bodies::has_grip(name, Some(weapon), grip, |k| Ok(r.attacks.get(k)?.is_some()))? {
+        return Ok(true);
+    }
+    Ok(grip == 1 && crate::build::unlocks(r, body, name)?)
 }
 
 /// Where a taken `weapon` (named `name`) goes, given whether it has its
@@ -300,6 +303,7 @@ pub fn swap(
         let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
         let other = has_grip(
             &r,
+            body,
             &taken_row.weapon,
             &weapon,
             arms::other_grip(weapon.hands),
@@ -370,7 +374,7 @@ fn in_hands(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<[Option<InHand>;
                 let weapon = tx.weapons.get(&row.weapon)?;
                 bodies::has_grip(&row.weapon, weapon.as_ref(), 1, |k| {
                     Ok(tx.attacks.get(k)?.is_some())
-                })?
+                })? || crate::build::unlocks(&tx.read(), body, &row.weapon)?
             }
             None => true,
         };
@@ -619,7 +623,7 @@ pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
         let (_, held) = caps::read(&r, body)?;
         let grasps = |cap: u8| held & (1 << cap) != 0;
         let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
-        let other = has_grip(&r, &row.weapon, &weapon, arms::other_grip(weapon.hands))?;
+        let other = has_grip(&r, body, &row.weapon, &weapon, arms::other_grip(weapon.hands))?;
         let placed = match hand_for(
             &row.weapon,
             &weapon,
@@ -687,7 +691,7 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
         }
         let first_has_both = match found.first() {
             Some((_, row)) => match r.weapons.get(&row.weapon)? {
-                Some(w) => has_grip(&r, &row.weapon, &w, 1)? && has_grip(&r, &row.weapon, &w, 2)?,
+                Some(w) => has_grip(&r, body, &row.weapon, &w, 1)? && has_grip(&r, body, &row.weapon, &w, 2)?,
                 None => false,
             },
             None => false,
@@ -703,7 +707,7 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
         let Some(weapon) = r.weapons.get(&row.weapon)? else {
             return refuse(format!("there is no weapon {:?}", row.weapon));
         };
-        if !has_grip(&r, &row.weapon, &weapon, grip)? {
+        if !has_grip(&r, body, &row.weapon, &weapon, grip)? {
             let n = if grip == 1 { "one" } else { "two" };
             return refuse(format!("the {} has no {n}-handed grip", row.weapon));
         }

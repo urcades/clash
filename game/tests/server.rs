@@ -2980,3 +2980,52 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
     }
     assert!(holds && death && corpse, "holds {holds}, death {death}, corpse {corpse}");
 }
+
+/// Reads frames until a text frame that starts with `prefix` (others,
+/// in whatever order the forwarders send them, are passed over).
+fn until_text(c: &mut Client, prefix: &str) -> String {
+    loop {
+        if let Frame::Text(t) = c.frame()
+            && t.starts_with(prefix)
+        {
+            return t;
+        }
+    }
+}
+
+/// Stats and builds, slice 2: a fresh arena has no life in progress
+/// (`life 0`); the player chooses the herculean body, which is made and
+/// sent (the figures frame), and the life is in progress for every page
+/// that connects after, without a change to what connecting sends. Its
+/// strength unlocks the Zweihänder in one hand through the real lines: a
+/// take from the rack and `grip 1`. `R` makes the arena fresh again.
+#[test]
+fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("life");
+    assert_eq!(until_text(&mut a, "life "), "life 0");
+    a.send("choose herculean");
+    let f = until_text(&mut a, "figures\n");
+    assert!(f.contains("\n1 1200 11000 500 800 950 "), "{f}");
+    a.send("life");
+    assert_eq!(until_text(&mut a, "life "), "life 1");
+    // the Zweihänder from the player's rack (item 25, place 23), then one hand
+    a.send("swap rack 23 1");
+    let h = until_text(&mut a, "holds\n");
+    assert!(h.contains("1 0 25 zweihander\n1 1 25 zweihander\n"), "{h}");
+    a.send("grip 1");
+    let h = until_text(&mut a, "holds\n");
+    assert!(h.contains("1 1 25 zweihander\n") && !h.contains("1 0 25 zweihander"), "{h}");
+    // a page connecting now gets the usual frames, and then the figures
+    let mut b = Client::connect(addr);
+    initial(&mut b);
+    assert!(b.text().starts_with("figures\n1 1200 11000"));
+    b.send("life");
+    assert_eq!(until_text(&mut b, "life "), "life 1");
+    a.send("reset");
+    a.send("life");
+    assert_eq!(until_text(&mut a, "life "), "life 0");
+}

@@ -67,7 +67,7 @@ const liveRec = () => ({ s: null, tr: Live.tracker(), row: null, fig: null });
 // Live.against / Live.wallOf; a point driven in fast enough sticks,
 // Live.sticks, held there until `L.stuck.until`: the clone pulls at once,
 // Live.pullMs. `now` (ms) for the stuck weapon's time; `out` counts)
-function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, out = null) {
+function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, out = null, pushPm = 1000) {
   const fig = idle && held && held.row ? Live.inertia(held.row, ARMS.materials) : null;
   if (!fig) { L.s = null; L.row = null; L.wall = null; L.stuck = null; L.prevTip = null; return null; }
   if (!L.s || L.row !== held.row) { L.s = Live.create(yaw, 0); L.row = held.row; L.wall = null; L.stuck = null; L.prevTip = null; }
@@ -76,7 +76,7 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
   let hit = null;
   if (L.stuck) { L.s.wy = L.s.wp = 0; L.s.ty = yaw; L.s.tp = Live.aim(pitch); }
   else {
-    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength), dt, 0.4 + L.s.pitch);
+    Live.step(L.s, { yaw, pitch: Live.aim(pitch) }, fig, Live.push(held.grip, strength, pushPm), dt, 0.4 + L.s.pitch);
     if (!SIM_NO_WALLS && L.wall) hit = Live.against(L.s, L.wall, pos);
   }
   const hand = held.grip >= 2 ? "right" : held.hand;
@@ -97,7 +97,7 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
       const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
       if (Live.sticks(held.row, L.wall.end, before, axis, L.wall.normal)) {
         const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
-        L.stuck = { until: now + Live.pullMs(along, Live.push(held.grip, strength)) };
+        L.stuck = { until: now + Live.pullMs(along, Live.push(held.grip, strength, pushPm)) };
         if (out) out.stuck++;
       }
     }
@@ -135,7 +135,8 @@ function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
 // and its body contact this approach is not counted (the blade never gets
 // there); either way both weapons take the exchange's impulse
 // (Live.exchange, Live.knock) on their trailing states. Counted into
-// `out` ({ n, stopped, through }).
+// `out` ({ n, stopped, through }). (Stats and builds, 1b: a record's
+// `armPm`, its body's √ push per mille, scales its hold.)
 const TOUCH_M = 0.035;
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
 const SIM_UNBURDENED = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_UNBURDENED === "1";
@@ -167,7 +168,8 @@ function liveMeeting(A, aBlade, aPrev, B, bBlade, bPrev, now, dt, tr, out) {
   const u = sv[0] * dir[0] + sv[1] * dir[1] + sv[2] * dir[2], w = dv[0] * dir[0] + dv[1] * dir[1] + dv[2] * dir[2];
   // the server's sum (see above)
   const blow = ms * 1000 * Math.max(0, u) * 1000 / 100;
-  const hold = Math.max(0, D.fig.mass * 1000 * 11 * (D.grip >= 2 ? 1.3 : 1) * (1 - 0.5 * td) - md * 1000 * w * 1000 / 100);
+  const hold0 = Math.max(0, D.fig.mass * 1000 * 11 * (D.grip >= 2 ? 1.3 : 1) * (1 - 0.5 * td) - md * 1000 * w * 1000 / 100);
+  const hold = D.armPm ? (hold0 * D.armPm) / 1000 : hold0;
   const stopped = Math.abs(blow - hold) <= 0.25 * Math.max(blow, hold) || blow < hold;
   out.n++;
   if (stopped) { out.stopped++; Live.sent(S.tr, 1, now); } else out.through++;
@@ -209,6 +211,16 @@ export const LOADOUTS = {
   sledgehammer: [["right", "sledgehammer"], ["left", "sledgehammer"]],
 };
 
+// (stats and builds, 1c) loadouts only a strong body may hold: a great
+// weapon in one hand, alone or with a shield (Weapons.grips unlocks it for
+// the clone's muscle). Not in the default table.
+export const STRONG_LOADOUTS = {
+  "zweihander-1h": [["right", "zweihander"]],
+  "zweihander+round": [["right", "zweihander"], ["left", "round-shield"]],
+  "executioner-1h": [["right", "executioners-sword"]],
+  "executioner+round": [["right", "executioners-sword"], ["left", "round-shield"]],
+};
+
 const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 const yawFacing = (from, to) => Math.atan2(from[0] - to[0], from[2] - to[2]); // (from faces to)
 const lcg = (seed) => () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -230,14 +242,16 @@ const TURN_RATE = 3; // rad/s a scripted player turns
 const ORBIT_IN = 1; // m/s: the most a circling player steps in or out to keep its 2 m
 function turnTo(P, want, dt) { P.yaw = wrap(P.yaw + Math.max(-TURN_RATE * dt, Math.min(TURN_RATE * dt, wrap(want - P.yaw)))); }
 // away from the clone at `speed`, back turned, sliding along the walls
-function away(P, C, dt, speed) {
+function away(P, C, dt, speed0) {
+  const speed = speed0 * SIM_PLAYER_PACE;
   turnTo(P, yawFacing(P.pos, C.pos) + Math.PI, dt);
   const f = [-Math.sin(P.yaw), -Math.cos(P.yaw)], lim = 10;
   P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + f[0] * speed * dt));
   P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + f[1] * speed * dt));
 }
 // sideways at `v`, facing the clone, turning back every 3 s
-function strafe(P, C, t, dt, v) {
+function strafe(P, C, t, dt, v0) {
+  const v = v0 * SIM_PLAYER_PACE;
   turnTo(P, yawFacing(P.pos, C.pos), dt);
   const k = Math.floor(t / 3000) % 2 ? -1 : 1, R = [Math.cos(P.yaw), -Math.sin(P.yaw)], lim = 10;
   P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + k * R[0] * v * dt));
@@ -255,7 +269,7 @@ export const SCENARIOS = {
   // from it at most ORBIT_IN m/s: a body walking round it, not glued to it)
   circling: (P, C, t, dt) => {
     const dx = P.pos[0] - C.pos[0], dz = P.pos[2] - C.pos[2], d = Math.hypot(dx, dz) || 1, ux = dx / d, uz = dz / d;
-    const v = Move.C.sv_maxspeed * Move.C.WALK, radial = Math.max(-ORBIT_IN, Math.min(ORBIT_IN, (2 - d) / Math.max(dt, 1e-3)));
+    const v = Move.C.sv_maxspeed * Move.C.WALK * SIM_PLAYER_PACE, radial = Math.max(-ORBIT_IN, Math.min(ORBIT_IN, (2 - d) / Math.max(dt, 1e-3)));
     const tang = Math.sqrt(Math.max(0, v * v - radial * radial)), lim = 10;
     P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + (ux * radial - uz * tang) * dt));
     P.pos[2] = Math.max(-lim, Math.min(lim, P.pos[2] + (uz * radial + ux * tang) * dt));
@@ -326,10 +340,35 @@ export function bladeToBody(p0, p1, at, R) {
   return best;
 }
 
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length] } = {}) {
+// (stats and builds, slice 1) `build`: the clone's figures ({ frame,
+// muscle, fat, endurance, speed, weight }, the server's figures frame;
+// none: the default body), as main.js has them: its arm's push (Live.push),
+// its swings' timing (Weapons.setSwing), its wind (Wind.setEndurance) and
+// its feet (Move.burden). BUILDS: the six named bodies (build.rs NAMED,
+// weights from build::build_weight_g).
+export const BUILDS = {
+  default: null,
+  slight: { frame: 850, muscle: 600, fat: 500, endurance: 1300, speed: 1120, weight: 59793 },
+  emaciated: { frame: 1000, muscle: 300, fat: 50, endurance: 700, speed: 1150, weight: 63320 },
+  muscled: { frame: 1000, muscle: 2000, fat: 500, endurance: 1150, speed: 1060, weight: 79102 },
+  herculean: { frame: 1200, muscle: 11000, fat: 500, endurance: 800, speed: 950, weight: 148808 },
+  pudgy: { frame: 1200, muscle: 1000, fat: 2000, endurance: 750, speed: 880, weight: 108345 },
+};
+let SIM_MUSCLE = 1000;
+// (stats and builds 2) the player's build (`playerBuild`, BUILDS' shape):
+// its scripted walk and run × its pace (Move.pace: speed × the legs'
+// drive), its live weapon's push and its hold in a meeting by its muscle.
+// None: the default body, exactly as before.
+let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null } = {}) {
   const K = { ...KNOBS, ...knobs };
+  SIM_PLAYER_PACE = playerBuild ? Move.pace(playerBuild) : 1;
+  SIM_PLAYER_MUSCLE = playerBuild ? playerBuild.muscle : 1000;
+  SIM_MUSCLE = build ? build.muscle : 1000;
+  Weapons.setMuscle(CLONE, SIM_MUSCLE);
+  Weapons.setSwing(CLONE, build ? Math.floor(Math.sqrt(build.muscle * 1000)) : 1000);
   const rng = lcg(seed * 7919 + 13);
-  const holds = holdsOf(LOADOUTS[loadout]);
+  const holds = holdsOf(LOADOUTS[loadout] || STRONG_LOADOUTS[loadout]);
   // (stage 3E-5: the racks as a fresh arena has them, the player's against
   // the −z wall, the clone's on the +z; the rackside scenarios fight in the
   // arena's own layout, the player at the middle, the clone between them
@@ -354,7 +393,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   }
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
-  const wind = Wind.create();
+  const wind = Wind.setEndurance(Wind.create(), build ? build.endurance : 1000);
   let mind = Mind.rested(0, K, rng);
   const feet = Feet.create(), senses = Senses.create(), ward = Ward.create(), pace = Pace.create();
   const guard = { up: false, upAt: -Infinity, downAt: -Infinity, risen: 0 };
@@ -365,7 +404,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
   const pswing = (now) => (P.swing && now - P.swing.t0 < P.swing.windup + P.swing.active + P.swing.recover ? P.swing : null);
   let lastBlowAt = null;
-  const pLive = liveRec(), cLive = liveRec(), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
+  // (stats and builds, 1b: the clone's arm holds a met weapon by √ of its
+  // push, as the server's defence; the player's is the default's)
+  const pLive = Object.assign(liveRec(), playerBuild ? { armPm: Math.floor(Math.sqrt(playerBuild.muscle * 1000)) } : {}), cLive = Object.assign(liveRec(), build ? { armPm: Math.floor(Math.sqrt(build.muscle * 1000)) } : {}), live = { onClone: { n: 0, hurt: 0, moving: 0 }, onPlayer: { n: 0, hurt: 0, moving: 0 }, waryS: 0, met: { n: 0, stopped: 0, through: 0 } };
   const meetTr = Live.tracker();
   // (slice 5: the walls and the floor: its swings stopped there, its points
   // stuck, its care by a wall after a stop that met no one: Live.shyGoal)
@@ -411,7 +452,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const mv = a.move || { fwd: 0, side: 0 }, style = Attack.style(h.row, h.grip);
       return { style, variant: Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: false }, style, a.kind), windPm: h.def && h.def.wind_pm };
     };
-    const burdenNow = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"));
+    const burdenNow = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build);
     const paced = Pace.decide(pace, seen, warded.decision, senses.belief, { guard: warded.guard, ward, wind: Wind.DEFAULTS, gasping: Wind.gasping(wind, now), ready: now >= mind.nextAt, crouchDrop: CROUCH.drop, crouchMs: CROUCH.ms, chargeMs: K.chargeMs, swing: planSwing, burden: burdenNow }, K, now, rng);
     // (stage 3E-5: its gear, over Pace; the lines it sends modelled below)
     const hd = (n) => { const e = holds.get(`${CLONE}:${n}`); return e ? { ...e, row: ARMS.weapons[e.weapon] || null } : null; };
@@ -422,7 +463,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       rack: rackside ? rackList() : [],
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
-      grips: (w) => Weapons.grips(ARMS, w), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword")).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
+      grips: (w) => Weapons.grips(ARMS, w, CLONE), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
     };
     const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);
@@ -529,7 +570,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
             const ax = [0, 1, 2].map((k) => wb.tip[k] - wb.base[k]), al = Math.hypot(...ax), axis = ax.map((x) => x / al);
             const v = [0, 1, 2].map((k) => (wb[o.end][k] - s.prevWB[o.end][k]) / dt);
             if (Live.sticks(s.blade.row, o.end, v, axis, o.normal)) {
-              const pull = Live.pullMs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], Live.push(s.blade.grip, strength));
+              const pull = Live.pullMs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], Live.push(s.blade.grip, strength, SIM_MUSCLE));
               s.recover += pull; walls.swingStuck++; walls.stuckMs += pull;
             }
           }
@@ -566,7 +607,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (wary) live.waryS += dt;
     // (slice 4: what it carries burdens its feet, as main.js: Move.burden;
     // DUEL_SIM_UNBURDENED=1 leaves it out, for a before/after)
-    const bd = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"));
+    const bd = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build);
     const walkK = K.walk * bd.step, runK = RUN * bd.step;
     const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0 && !(wary && d.dashIn);
     if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", { scale: bd.dashCost }, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
@@ -593,14 +634,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     {
       const prow = ARMS.weapons[P.weapon] || null;
       const pheld = prow && !P.down ? { row: prow, grip: Number(prow.hands) === 2 ? 2 : 1, hand: "right" } : null;
-      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt, 0, now);
+      pBlade = liveBlade(pLive, pheld, P.pos, P.yaw, 1, !ps, dt, 0, now, null, SIM_PLAYER_MUSCLE);
       if (pheld) pLive.grip = pheld.grip;
       const ch = Weapons.swingFor(ARMS, holds, CLONE, "light");
       const cheld = ch && !ch.bare && ch.row ? { row: ch.row, grip: ch.grip || 1, hand: ch.hand === "left" ? "left" : "right" } : null;
       // (its weapon follows its look's pitch, main.js's lookAt from its head
       // to the player's: both heads 1.65 m up here, the scripted player
       // neither crouching nor leaping, so level)
-      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0, now, walls);
+      const cBlade = liveBlade(cLive, cheld, C.pos, C.yaw, strength, !fc.swing && !guard.up, dt, 0, now, walls, SIM_MUSCLE);
       if (cheld) cLive.grip = cheld.grip;
       // (slice 3: the two live weapons meeting, before either's body contact)
       if (!SIM_NO_MEETINGS) liveMeeting(pLive, pBlade, pPrev, cLive, cBlade, cPrev, now, dt, meetTr, live.met);
@@ -633,10 +674,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   };
 }
 
-export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}) {
+export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}, build = null, playerBuild = null) {
   const rows = [];
   for (const sc of scenarios) for (const lo of loadouts) {
-    const rs = seeds.map((seed) => simulate({ loadout: lo, scenario: sc, seed, seconds, knobs }));
+    const rs = seeds.map((seed) => simulate({ loadout: lo, scenario: sc, seed, seconds, knobs, build, playerBuild }));
     const avg = (f) => rs.reduce((x, r) => x + (f(r) ?? NaN), 0) / rs.length;
     const firsts = rs.map((r) => r.firstLandS).filter((x) => x !== null);
     rows.push({
@@ -669,5 +710,9 @@ export function print(rows, detail = false) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const only = process.argv[4] ? process.argv[4].split(",") : undefined;
-  console.log(print(table(seconds, seeds, only), true));
+  // (a fifth word: the clone's named body, BUILDS; a sixth: loadouts)
+  // (and a seventh: the player's named body)
+  const build = process.argv[5] ? BUILDS[process.argv[5]] : null, loadouts = process.argv[6] ? process.argv[6].split(",") : undefined;
+  const playerBuild = process.argv[7] ? BUILDS[process.argv[7]] : null;
+  console.log(print(table(seconds, seeds, only, loadouts, {}, build, playerBuild), true));
 }

@@ -44,7 +44,7 @@ clever clone, the second rack and finishing blows.
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
-| 4 | Stats | the force model | owner's rulings recorded, not designed |
+| 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
 | 6 | Items as matter | the force model | design approved, no plan |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
@@ -373,6 +373,52 @@ Add to it as work goes; nothing here is scheduled.
   browser cuts the swing short).
 - Height as part of a body's size (stats, first pass, varies bulk only: the
   joints stay where the poses and swings expect them).
+- Strength counted from the muscle voxels actually present, so that cut
+  muscle weakens the arm directly (stats approach 2, set aside 2026-11-19: it
+  would punish wounds twice today and move recorded tests).
+- Reflexes and balance as figures (guard and parry exist to receive them).
+- From stats slice 1 (2026-11-19), not done:
+  - Corpses and cut pieces lose a body's shading (their figures are not sent).
+  - The opponent's mind is not tuned for builds: a pudgy one with sword and
+    shield barely attacks a circling player, an emaciated one chasing nearly
+    never does.
+  - The opponent will not take a great weapon off the rack for one hand, only
+    spawn holding one.
+  - Weight is the body's at spawn, not as it loses parts.
+  - The browser's own body capsules (feet's radius, guard-cover heights) do
+    not follow a body's girth; the server's hits do.
+  - The demigod's cleave clears by about 3% with the executioner's sword at a
+    middling roll.
+  - A debug readout of the player's figures sits at the lower centre edge;
+    remove it when the game leaves the test arena.
+- From the demigod's force (2026-11-20), left as is on the owner's word ("it's
+  fine as is"):
+  - The keyed heavy slash crosses a body high (in beside the neck, out under
+    the far shoulder), so even a demigod's takes the head and the top of the
+    torso and does not part the trunk. On a straight path through the waist
+    or crown to crotch the same blow parts a body. A lower, flatter arc would
+    move the swing-key pins.
+  - A carry-through (a cut that ends inside a body goes on through it) was
+    tried and taken back: it moved recorded cases and did not help.
+  - The opponent's roll covers the whole range, so a demigod-strength
+    opponent (muscle up to 11000) can walk in.
+  - The default, slight, emaciated and muscled bodies look alike front-on in
+    the chooser.
+- From growth and regrowth (stats slices 3 and 4, built 2026-11-20), not done:
+  - The growth rates and caps are the builder's first guess; the owner found
+    growing an emaciated body by play fun (2026-11-20). Not tuned.
+  - Endurance and speed growth are counted by the browser; the server only
+    bounds what it accepts.
+  - The ` menu's change of frame, muscle or fat is still a full rebuild that
+    wipes wounds and starts the life's growth over.
+  - Fat does not shrink as endurance grows.
+  - A cleanly severed stump bleeds until death or R; a large wound that only
+    partly refilled closes whole.
+  - Scar is one flat colour (no fading, no texture) and only a look.
+  - The opponent never lives through a re-form, so its growth and scars are
+    never seen.
+  - Healing is after each kill (owner's pick). Healing over time, or by rest
+    or bandages, was set aside.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
