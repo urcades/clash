@@ -41,6 +41,14 @@ window.Voxels = (() => {
   // BONE_SHOW by gaunt × BONE_MIX[depth − 1], and its neighbours a little
   // darker beside it by the same groove rule. A default body (look absent
   // or both 0) is drawn exactly as before.
+  // Stats and builds, slice 4: scar. An intact skin or fat voxel whose
+  // mark has the SCAR bit (the server's schema::SCAR, 0x40) grew back
+  // where the body was cut: drawn SCAR_RGB, paler and pinker than skin,
+  // in place of its tissue's colour and without the body's shading (no
+  // definition, no bone showing through); a bruise on it still shows, its
+  // level the mark's low bits. Everything else about it is its tissue's.
+  const SCAR = 0x40, SCAR_RGB = [238, 200, 192];
+  const isScar = (v) => !!v && (v.tissue === SKIN || v.tissue === FAT) && v.state !== CRUSHED && !v.rgb && (v.mark & SCAR) !== 0;
   const BONE = 3, DEFINE_GAIN = 0.55, BONE_SHOW = [236, 214, 186], BONE_MIX = [0.55, 0.3];
   // A body's look from its figures (the server's figures frame, per mille):
   // define = 0.6 m + 0.4 f held to 0..1, m = ln(muscle/1000)/ln(11) (0 at
@@ -198,7 +206,8 @@ window.Voxels = (() => {
       // inside and wears skin. A voxel whose neighbour is gone is open, not a
       // cap, and shows its own tissue: that is a cut face.
       let rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
-      if (s.tone) rgb = toned(rgb, s.tone);
+      if (!s.cap && isScar(v)) rgb = SCAR_RGB;
+      else if (s.tone) rgb = toned(rgb, s.tone);
       if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
       const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
       const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
@@ -233,7 +242,8 @@ window.Voxels = (() => {
   // voxel's mark, never a cap's or a model's.
   function bruiseOf(v, cap) {
     if (cap || v.rgb || v.state === CRUSHED || (v.tissue !== SKIN && v.tissue !== FAT)) return 0;
-    return v.mark >= 1 && v.mark <= 3 ? v.mark : 0;
+    const level = v.mark & ~SCAR; // (a bruise on scar: slice 4)
+    return level >= 1 && level <= 3 ? level : 0;
   }
 
   // Classifies the voxels of one space (the whole body, or one part) on a
@@ -454,5 +464,5 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();
