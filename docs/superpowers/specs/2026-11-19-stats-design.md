@@ -250,6 +250,20 @@ that can be set. Setting a shape figure re-forms that body.
    at each death; the figures as numbers in the ` menu.
 3. **Growth through use,** with the re-form after each kill.
 
+4. **Regrowth with scars** (added 2026-11-20). Owner: "it would be cool if we
+   figured out how to regrow the body (after healing, stat increase, etc.) and
+   incorporate scarring so it's clear where damage ocurred"; trigger, owner:
+   "after each kill seems good".
+   - In the pause after a kill, where the body re-forms, flesh that was cut
+     away grows back. A severed hand, arm, leg or head part stays lost.
+   - Regrown flesh is scar: drawn paler and pinker than skin, without the
+     muscle shading, so every old wound shows. Scars last the life and add up.
+   - Scar is only a look: it cuts and bleeds as ordinary flesh.
+   - The opponent follows the same rules.
+   - Approaches: heal after each kill (picked); heal over time (set aside: it
+     makes backing off a tactic and meets bleeding); a debug key only (set
+     aside).
+
 The owner plays each slice on 8095 before the next begins.
 
 ## Left to the builder
