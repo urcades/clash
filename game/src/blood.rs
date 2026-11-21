@@ -180,7 +180,8 @@ impl Knobs {
             Tissue::Brain => self.brain,
             Tissue::Lung => self.lung,
             Tissue::Gut => self.gut,
-            Tissue::Heart => self.heart,
+            // (the heart itself is counted once, by `drain_of`'s core rate)
+            Tissue::Heart => self.muscle,
             Tissue::Skin
             | Tissue::Fat
             | Tissue::Bone
@@ -203,10 +204,17 @@ impl Knobs {
     }
 
     /// A wound's drain, microlitres a second: each opened voxel's
-    /// vascular value, plus the artery of `run` when it opened one.
+    /// vascular value, plus the artery of `run` when it opened one, plus
+    /// `bleed.heart` once when it opened the heart at all (any heart voxel
+    /// removed is the fastest clock).
     pub fn drain_of(&self, tissues: impl IntoIterator<Item = Tissue>, run: Option<Run>) -> u32 {
-        let flesh: u64 = tissues.into_iter().map(|t| self.vascular(t)).sum();
-        let total = flesh + run.map_or(0, |r| self.artery(r));
+        let mut heart = false;
+        let flesh: u64 = tissues
+            .into_iter()
+            .inspect(|t| heart |= *t == Tissue::Heart)
+            .map(|t| self.vascular(t))
+            .sum();
+        let total = flesh + run.map_or(0, |r| self.artery(r)) + if heart { self.heart } else { 0 };
         u32::try_from(total).unwrap_or(u32::MAX)
     }
 }
@@ -238,15 +246,14 @@ pub fn undead(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
     Ok(r.profiles.get(&body)?.is_some_and(|p| p.undead))
 }
 
-/// Fill `body`'s blood: full, from its weight at spawn (its `baseline`
-/// counts, written first); any `down` row goes. Every spawn calls it
+/// Fill `body`'s blood: full, from its weight at spawn (`weight_g`, its
+/// build's whole weight); any `down` row goes. Every spawn calls it
 /// (`bodies::fill_body`). It is settled at 0: a spawned body has no open
 /// wound, and its first strike or pulse settles it to the clock.
-pub fn fill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+pub fn fill(tx: &mut ArenaWrite<'_>, body: BodyId, weight_g: i64) -> fold3::Result<()> {
     let now_ms = 0;
-    let r = tx.read();
-    let k = Knobs::read(&r)?;
-    let full = capacity_ul(crate::build::spawn_weight_g(&r, body)?, &k);
+    let k = Knobs::read(&tx.read())?;
+    let full = capacity_ul(weight_g, &k);
     tx.blood.upsert(
         body,
         Blood {
@@ -267,13 +274,13 @@ pub fn fill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
 /// limb stays lost, its face no longer bleeds), so the arena can be played
 /// through. Bandages (slice 2) are the game's cure.
 pub fn stub_heal(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
-    let r = tx.read();
-    let Some(b) = r.blood.get(&body)? else {
+    let Some(b) = tx.blood.get(&body)? else {
         return Ok(());
     };
-    if r.deaths.get(&body)?.is_some() {
+    if tx.deaths.get(&body)?.is_some() {
         return Ok(());
     }
+    let r = tx.read();
     tx.blood.upsert(
         body,
         Blood {
@@ -284,7 +291,11 @@ pub fn stub_heal(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     if tx.down.get(&body)?.is_some() {
         tx.down.remove(&body)?;
     }
-    for (seq, w) in crate::wounds::of(&r, body)? {
+    // (the wounds as this transaction left them: a re-form may have closed some)
+    for seq in crate::wounds::of(&r, body)?.into_keys() {
+        let Some(w) = tx.wounds.get(&(body, seq))? else {
+            continue;
+        };
         if w.drain > 0 {
             tx.wounds.upsert((body, seq), Wound { drain: 0, ..w })?;
         }
@@ -307,13 +318,15 @@ pub fn worst<'a>(wounds: impl IntoIterator<Item = &'a Wound>) -> Option<&'a Woun
 /// go of what it holds; at 0 it is dead (a `down` row and a
 /// [`Cause::Bled`] death naming its worst wound). A faint does not wake.
 pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3::Result<()> {
-    let r = tx.read();
-    let Some(b) = r.blood.get(&body)? else {
+    // (read with this transaction's writes: `tx.read()` is what was
+    // committed before it)
+    let Some(b) = tx.blood.get(&body)? else {
         return Ok(());
     };
-    if r.deaths.get(&body)?.is_some() {
+    if tx.deaths.get(&body)?.is_some() {
         return Ok(());
     }
+    let r = tx.read();
     let wounds = crate::wounds::of(&r, body)?;
     let dt = now_ms.saturating_sub(b.settled_ms).min(k.max_step_ms);
     let drain: u64 = wounds.values().map(|w| u64::from(w.drain)).sum();
@@ -326,11 +339,11 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     if now != b {
         tx.blood.upsert(body, now)?;
     }
-    if undead(&r, body)? {
+    if tx.profiles.get(&body)?.is_some_and(|p| p.undead) {
         return Ok(());
     }
     let level = level_at(now.left_ul, left_pm(&now), k);
-    let had = r.down.get(&body)?.unwrap_or(0);
+    let had = tx.down.get(&body)?.unwrap_or(0);
     if level <= had {
         return Ok(());
     }
@@ -410,11 +423,10 @@ pub fn set_left(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, pm: 
         return Err("blood is 0..=1000 thousandths of full".into());
     }
     db.write(|tx| {
-        let r = tx.read();
-        let Some(b) = r.blood.get(&body)? else {
+        let Some(b) = tx.blood.get(&body)? else {
             return Ok(());
         };
-        let left = (u128::from(b.full_ul) * pm as u128 / 1000) as u64;
+        let left = (u128::from(b.full_ul) * pm as u128).div_ceil(1000) as u64;
         tx.blood.upsert(
             body,
             Blood {
@@ -451,4 +463,147 @@ pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, i64, bool)>> 
         out.push((body, left_pm(&b), undead(r, body)?));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{CLONE, PLAYER};
+    use crate::schema::{memory, NO_PART};
+
+    fn spawned() -> fold3::schema::Db<crate::schema::Arena> {
+        let db = memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db
+    }
+
+    fn blood(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId) -> Blood {
+        db.read(|r| r.blood.get(&body)).unwrap().unwrap()
+    }
+
+    fn wound(drain: u32, part: PartIx) -> Wound {
+        Wound {
+            part,
+            cell: [0, 0, 0],
+            out: [0, 0, 1000],
+            size: 5,
+            class: 0,
+            severed: false,
+            at_ms: 0,
+            drain,
+            artery: false,
+            core: false,
+            inner: false,
+            by: PLAYER,
+            weapon: "spear".into(),
+        }
+    }
+
+    fn open(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, w: Wound) {
+        db.write(|tx| tx.wounds.upsert((body, 0), w)).unwrap();
+    }
+
+    #[test]
+    fn capacity_follows_mass() {
+        let db = spawned();
+        let b = blood(&db, CLONE);
+        let k = Knobs::defaults();
+        assert_eq!(b.full_ul, b.left_ul);
+        let g = db.read(|r| crate::build::spawn_weight_g(r, CLONE)).unwrap();
+        assert_eq!(b.full_ul, capacity_ul(g, &k));
+        // about 5.75 litres on the default body
+        assert!((5_500_000..6_000_000).contains(&b.full_ul), "{}", b.full_ul);
+        assert!(capacity_ul(2 * g, &k) > b.full_ul);
+    }
+
+    #[test]
+    fn settle_drains_for_the_time_since_a_second_at_most() {
+        let db = spawned();
+        open(&db, CLONE, wound(100_000, crate::anatomy::LEFT_LEG));
+        pulse(&db, &[CLONE], 10_000).unwrap(); // (from 0: a second counted)
+        let full = blood(&db, CLONE).full_ul;
+        assert_eq!(blood(&db, CLONE).left_ul, full - 100_000);
+        pulse(&db, &[CLONE], 10_500).unwrap();
+        assert_eq!(blood(&db, CLONE).left_ul, full - 150_000);
+        pulse(&db, &[CLONE], 60_000).unwrap(); // the tab was closed: one second
+        assert_eq!(blood(&db, CLONE).left_ul, full - 250_000);
+        assert_eq!(blood(&db, CLONE).settled_ms, 60_000);
+    }
+
+    #[test]
+    fn stages_cross_their_lines_and_the_bled_death_names_the_wound() {
+        let db = spawned();
+        open(&db, CLONE, wound(1_000_000, crate::anatomy::LEFT_LEG));
+        let mut t = 0;
+        let mut fainted = None;
+        while db.read(|r| r.deaths.get(&CLONE)).unwrap().is_none() {
+            t += 250;
+            pulse(&db, &[CLONE], t).unwrap();
+            let (_, held) = db.read(|r| crate::caps::read(r, CLONE)).unwrap();
+            if fainted.is_none() && held & (1 << crate::caps::CONSCIOUS) == 0 {
+                fainted = Some(t);
+                assert!(held & (1 << crate::caps::ALIVE) != 0, "fainted, not dead");
+            }
+        }
+        let full_s = blood(&db, CLONE).full_ul as f64 / 1_000_000.0;
+        assert!((t as f64 / 1000.0 - full_s).abs() < 0.5, "dead at {t} ms");
+        assert!(fainted.is_some_and(|f| f < t));
+        let (_, held) = db.read(|r| crate::caps::read(r, CLONE)).unwrap();
+        assert_eq!(held & (1 << crate::caps::ALIVE), 0);
+        let d = db.read(|r| r.deaths.get(&CLONE)).unwrap().unwrap();
+        assert_eq!((d.cause, d.attacker, d.weapon.as_str(), d.part), (Cause::Bled, PLAYER, "spear", crate::anatomy::LEFT_LEG));
+        // a death with no wound names nothing
+        assert_eq!(bled(None, 5).part, NO_PART);
+    }
+
+    #[test]
+    fn the_undead_never_bleed_out() {
+        let db = spawned();
+        set_undead(&db, CLONE, true).unwrap();
+        open(&db, CLONE, wound(5_000_000, crate::anatomy::NECK));
+        for i in 1..=20 {
+            pulse(&db, &[CLONE], i * 1000).unwrap();
+        }
+        assert_eq!(blood(&db, CLONE).left_ul, 0);
+        assert!(db.read(|r| r.deaths.get(&CLONE)).unwrap().is_none());
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none());
+        let (_, held) = db.read(|r| crate::caps::read(r, CLONE)).unwrap();
+        assert!(held & (1 << crate::caps::CONSCIOUS) != 0);
+    }
+
+    #[test]
+    fn the_stub_refills_and_stops_every_drain() {
+        let db = spawned();
+        open(&db, PLAYER, Wound { severed: true, artery: true, ..wound(200_000, crate::anatomy::LOWER_LEFT_ARM) });
+        pulse(&db, &[PLAYER], 1000).unwrap();
+        assert!(blood(&db, PLAYER).left_ul < blood(&db, PLAYER).full_ul);
+        db.write(|tx| stub_heal(tx, PLAYER)).unwrap();
+        let b = blood(&db, PLAYER);
+        assert_eq!(b.left_ul, b.full_ul);
+        let w = db.read(|r| crate::wounds::of(r, PLAYER)).unwrap();
+        assert!(w.values().all(|w| w.drain == 0) && !w.is_empty());
+    }
+
+    #[test]
+    fn the_test_aid_sets_the_blood_and_a_faint_follows() {
+        let db = spawned();
+        set_left(&db, PLAYER, 420, 5).unwrap();
+        assert_eq!(left_pm(&blood(&db, PLAYER)), 420);
+        assert!(db.read(|r| r.down.get(&PLAYER)).unwrap().is_none());
+        set_left(&db, PLAYER, 200, 6).unwrap();
+        assert_eq!(db.read(|r| r.down.get(&PLAYER)).unwrap(), Some(FAINT));
+    }
+
+    #[test]
+    fn a_stump_bleeds_by_rule_and_heart_wounds_are_fastest() {
+        let k = Knobs::defaults();
+        assert_eq!(run_of(crate::anatomy::LEFT_HAND, 0), Some(Run::Forearm));
+        assert_eq!(run_of(crate::anatomy::LEFT_FINGERS, 0), None);
+        assert!(is_limb(crate::anatomy::LEFT_FOOT) && !is_limb(crate::anatomy::NECK));
+        let heart = k.drain_of([Tissue::Heart], None);
+        assert!(u64::from(heart) >= k.heart);
+        assert!(heart > k.drain_of([Tissue::Muscle], Some(Run::Neck)));
+        assert_eq!(k.drain_of([Tissue::Skin, Tissue::Fat, Tissue::Bone], None), 0);
+    }
 }

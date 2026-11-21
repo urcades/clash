@@ -325,26 +325,27 @@ pub const KNOBS: &[Knob] = &[
     // the woozy and faint lines (thousandths of full); the most time one
     // settle counts (ms); what one opened voxel lets out, by tissue
     // (ml/s; an artery voxel as muscle; skin, fat and bone none); what an
-    // opened artery lets out, by run (ml/s; a limb's stump by rule); and
-    // the share of that crushed flesh bleeds inside (per mille).
+    // opened artery lets out, by run (ml/s; a limb's stump by rule); what a
+    // wound into the heart lets out on top (ml/s, once); and the share of
+    // that crushed flesh bleeds inside (per mille).
     // Calibrated so the design's clocks hold on the default body (the
     // ignored `blood::tests::print_clocks`).
     knob("bleed.ml_per_kg", 75000, 1000, 1000000),
     knob("bleed.woozy_pm", 600000, 0, 1000000),
     knob("bleed.faint_pm", 250000, 0, 1000000),
     knob("bleed.max_step_ms", 1000000, 0, 10000000),
-    knob("bleed.muscle", 2500, 0, 10000000),
-    knob("bleed.nerve", 2500, 0, 10000000),
+    knob("bleed.muscle", 6500, 0, 10000000),
+    knob("bleed.nerve", 6500, 0, 10000000),
     knob("bleed.brain", 2500, 0, 10000000),
     knob("bleed.lung", 8000, 0, 10000000),
     knob("bleed.gut", 6000, 0, 10000000),
-    knob("bleed.heart", 1500000, 0, 100000000),
-    knob("bleed.artery_neck", 575000, 0, 100000000),
-    knob("bleed.artery_trunk", 575000, 0, 100000000),
-    knob("bleed.artery_arm", 190000, 0, 100000000),
-    knob("bleed.artery_forearm", 150000, 0, 100000000),
-    knob("bleed.artery_thigh", 380000, 0, 100000000),
-    knob("bleed.artery_shin", 250000, 0, 100000000),
+    knob("bleed.heart", 1400000, 0, 100000000),
+    knob("bleed.artery_neck", 520000, 0, 100000000),
+    knob("bleed.artery_trunk", 520000, 0, 100000000),
+    knob("bleed.artery_arm", 170000, 0, 100000000),
+    knob("bleed.artery_forearm", 160000, 0, 100000000),
+    knob("bleed.artery_thigh", 250000, 0, 100000000),
+    knob("bleed.artery_shin", 180000, 0, 100000000),
     knob("bleed.crush_pm", 300000, 0, 1000000),
 ];
 

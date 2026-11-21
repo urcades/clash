@@ -885,7 +885,7 @@ fn fill_body(
         }
     }
     // (blood, slice 1) full blood at every spawn, from its weight
-    crate::blood::fill(tx, body)?;
+    crate::blood::fill(tx, body, crate::build::build_weight_g(build))?;
     strike::write_signal(tx, body, [true; 16])
 }
 

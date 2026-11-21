@@ -3792,8 +3792,17 @@ impl Blunt<'_> {
                 Effect::Bruised(_) => {}
             }
         }
-        // parts whose bone this strike broke through
-        for ((_, part, segment), b) in breaks::rows_of(&r, self.body)? {
+        // parts whose bone this strike broke through (read with this
+        // transaction's writes: the strike's breaks are written by now)
+        let mut now_broken = Vec::new();
+        for part in 0..16 as PartIx {
+            for segment in 0..2u8 {
+                if let Some(b) = tx.breaks.get(&(self.body, part, segment))? {
+                    now_broken.push(((self.body, part, segment), b));
+                }
+            }
+        }
+        for ((_, part, segment), b) in now_broken {
             let before = self
                 .broken
                 .iter()
@@ -16986,6 +16995,163 @@ mod apply_tests {
             ..death_by(PLAYER, "spear", "heavy", "stab", schema::Cause::Heart, Contact::Piercing, false)
         };
         assert_eq!(deaths(&db), vec![(CLONE, bled)]);
+    }
+
+    /// Blood, slice 1: one wound alone on the default clone, by a real
+    /// strike, then pulses every 250 ms until it dies (or ten minutes):
+    /// (what, its wounds' total drain µl/s, ms to faint, ms to death; 0 for
+    /// a death in the strike, None for never).
+    #[allow(clippy::type_complexity)]
+    fn clocks() -> Vec<(&'static str, u64, Option<u64>, Option<u64>)> {
+        use crate::anatomy::{LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, UPPER_LEFT_ARM};
+        // (`outer`: one side's artery only, or muscle out past 100 mm)
+        fn centre(db: &Db<Arena>, part: PartIx, tissue: Tissue, y: (f64, f64), outer: bool) -> V3 {
+            let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+            let rest = db.read(|r| pose::place(r, CLONE, &Pose::rest([0; 3], 0))).unwrap();
+            let mine: Vec<[f64; 3]> = placed
+                .iter()
+                .zip(&rest)
+                .filter(|(p, q)| {
+                    p.key.part == part
+                        && p.row.tissue == tissue
+                        && (y.0..=y.1).contains(&f64::from(q.world_mm[1]))
+                        && (!outer || if tissue == Tissue::Artery { q.world_mm[0] > 0.0 } else { f64::from(q.world_mm[0]).abs() >= 100.0 })
+                })
+                .map(|(p, _)| p.world_mm.map(f64::from))
+                .collect();
+            let n = mine.len().max(1) as f64;
+            [0, 1, 2].map(|i| mine.iter().map(|p| p[i]).sum::<f64>() / n)
+        }
+        fn thrust(
+            weapon: &'static str,
+            attack: &'static str,
+            after: f64,
+            at: fn(&Db<Arena>) -> V3,
+        ) -> Box<dyn Fn(&Db<Arena>) -> Request> {
+            Box::new(move |db: &Db<Arena>| {
+                holding(db, weapon);
+                let c = at(db);
+                thrust_at(db, &clone_pose(), [c[0], c[1], c[2] - 160.0], [0.0, 0.0, 1.0], weapon, attack, 1000, 40.0, 160.0 + after)
+            })
+        }
+        let mid = |a: PartIx, b: PartIx| (body_pivot(a)[1] + body_pivot(b)[1]) / 2;
+        let cut = |part: PartIx, y: i32| move |db: &Db<Arena>| charged(heavy(row_sweep(db, &clone_pose(), part, y).1), 1000);
+        let cases: Vec<(&'static str, Box<dyn Fn(&Db<Arena>) -> Request>)> = vec![
+            ("upper arm cut off (30 s)", Box::new(cut(UPPER_LEFT_ARM, mid(UPPER_LEFT_ARM, LOWER_LEFT_ARM)))),
+            ("forearm cut off (30 s)", Box::new(cut(LOWER_LEFT_ARM, forearm_mid()))),
+            ("hand cut off (30 s)", Box::new(cut(LEFT_HAND, body_pivot(LEFT_HAND)[1] - 20))),
+            ("thigh cut through (15 s)", Box::new(cut(LEFT_LEG, 720))),
+            ("shin cut through", Box::new(cut(LEFT_LEG, 300))),
+            ("spear into the thigh's artery (15 s)", thrust("spear", "heavy", 20.0, |db| centre(db, LEFT_LEG, Tissue::Artery, (650.0, 760.0), false))),
+            ("spear into the neck's artery (10 s)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::NECK, Tissue::Artery, (1450.0, 1530.0), true))),
+            ("spear into the heart (a few s)", thrust("spear", "heavy", 100.0, |db| centre_of(db, Tissue::Heart))),
+            ("dagger into the outer thigh's muscle (2-3 min)", thrust("dagger", "light", 40.0, |db| centre(db, LEFT_LEG, Tissue::Muscle, (650.0, 760.0), true))),
+        ];
+        let mut out = Vec::new();
+        for (name, make) in cases {
+            let db = arena();
+            let req = make(&db);
+            apply(&db, &req, T0, 1000).unwrap();
+            let drain: u64 = db
+                .read(|r| crate::wounds::of(r, CLONE))
+                .unwrap()
+                .values()
+                .map(|w| u64::from(w.drain))
+                .sum();
+            if !deaths(&db).is_empty() {
+                out.push((name, drain, Some(0), Some(0)));
+                continue;
+            }
+            let (mut faint, mut dead, mut t) = (None, None, T0);
+            while dead.is_none() && t < T0 + 600_000 {
+                t += 250;
+                crate::blood::pulse(&db, &[CLONE], t).unwrap();
+                let down = db.read(|r| r.down.get(&CLONE)).unwrap();
+                if faint.is_none() && down.is_some() {
+                    faint = Some(t - T0);
+                }
+                if !deaths(&db).is_empty() {
+                    dead = Some(t - T0);
+                }
+            }
+            out.push((name, drain, faint, dead));
+        }
+        out
+    }
+
+    /// The design's clocks table holds roughly on the default body (each
+    /// wound alone, to death), as `print_clocks` measures it.
+    #[test]
+    fn the_clocks_roughly_hold() {
+        for (name, _, _, dead) in clocks() {
+            let s = dead.map_or(f64::INFINITY, |ms| ms as f64 / 1000.0);
+            let (lo, hi) = if name.contains("arm") || name.contains("hand") {
+                (20.0, 40.0)
+            } else if name.contains("thigh cut") || name.contains("thigh's artery") || name.contains("shin") {
+                (10.0, 22.0)
+            } else if name.contains("neck") {
+                (7.0, 14.0)
+            } else if name.contains("heart") {
+                (1.0, 6.0)
+            } else {
+                (120.0, 240.0)
+            };
+            assert!((lo..=hi).contains(&s), "{name}: dead at {s} s, want {lo}..{hi}");
+        }
+    }
+
+    /// Blood, slice 1: a charged mace that breaks the shin through opens
+    /// its artery inside (an inner wound, no spray); the same blow with
+    /// gloves never opens an artery.
+    #[test]
+    fn a_severe_blunt_blow_opens_an_artery_inside_and_fists_never_do() {
+        fn shin_blow(db: &Db<Arena>, weapon: &str, along: f64) -> Request {
+            const FORE: V3 = [0.0, 0.0, 1.0];
+            const ACROSS: V3 = [1.0, 0.0, 0.0];
+            let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+            let mine: Vec<&Placed> = placed
+                .iter()
+                .filter(|p| p.key.part == LEFT_LEG && crate::breaks::segment_of(LEFT_LEG, p.key.y) == 1)
+                .collect();
+            let mut rows: Vec<i16> = mine.iter().map(|p| p.key.y).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            let middle = rows[rows.len() / 2];
+            let in_front = |y: i16| {
+                mine.iter()
+                    .filter(|b| b.key.y == y && b.row.tissue == Tissue::Bone)
+                    .map(|b| {
+                        mine.iter()
+                            .filter(|p| p.key.y == y && p.key.x == b.key.x && p.world_mm[2] < b.world_mm[2])
+                            .count()
+                    })
+                    .min()
+                    .unwrap_or(usize::MAX)
+            };
+            let row = *rows.iter().min_by_key(|&&y| (in_front(y), (y - middle).abs())).unwrap();
+            let site = row_centre(&placed, LEFT_LEG, Some(row)).1;
+            swing_at(db, &spread_pose(), LEFT_LEG, site, weapon, along, ACROSS, FORE, "heavy", 1000)
+        }
+        let h = hit("mace", 1000, &|db: &Db<Arena>| {
+            let head = weapon_row(db, "mace").zones[1].clone();
+            shin_blow(db, "mace", f64::from(head.to_mm) - 60.0)
+        });
+        assert_eq!(h.level(LEFT_LEG, 1), 2, "the shin breaks through");
+        let inner: Vec<&schema::Wound> = h.wounds.iter().filter(|w| w.inner).collect();
+        assert!(inner.iter().any(|w| w.artery && w.part == LEFT_LEG && w.drain > 0), "{inner:?}");
+        let g = hit("gloves", 1000, &|db: &Db<Arena>| shin_blow(db, "gloves", 40.0));
+        assert!(g.wounds.iter().all(|w| !w.artery), "{:?}", g.wounds);
+    }
+
+    /// `cargo test -p duel print_clocks -- --ignored --nocapture`: the
+    /// design's clocks table, measured on the default body.
+    #[test]
+    #[ignore]
+    fn print_clocks() {
+        let s = |v: Option<u64>| v.map_or("never".to_string(), |ms| format!("{:.1} s", ms as f64 / 1000.0));
+        for (name, drain, faint, dead) in clocks() {
+            println!("{name}: drain {:.1} ml/s, faint {}, dead {}", drain as f64 / 1000.0, s(faint), s(dead));
+        }
     }
 
     #[test]
