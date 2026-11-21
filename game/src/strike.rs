@@ -14416,6 +14416,9 @@ mod apply_tests {
                 let was = match v.tissue {
                     Tissue::EyeLeft | Tissue::EyeRight if head => Tissue::Skin,
                     Tissue::Fat if head && orbit.contains(&(key.x, key.y, key.z)) => Tissue::Bone,
+                    // and the arteries (blood slice 1) back to the muscle
+                    // they were laid in
+                    Tissue::Artery => Tissue::Muscle,
                     t => t,
                 };
                 folded
@@ -14476,8 +14479,9 @@ mod apply_tests {
         // EyeLeft/EyeRight) and the orbits behind them (6 head Bone voxels
         // now Fat) changed the stored tissue of both bodies, so field 7 of
         // SWORD_STRIKES was re-recorded (ruling E1). Folding those voxels
-        // back to Skin and Bone must give the field 7 recorded before the
-        // eyes: the strike itself, which never reaches the head, is unchanged.
+        // back to Skin and Bone (and the arteries back to Muscle) must give
+        // the field 7 recorded before the eyes: the strike itself, which
+        // never reaches the head, is unchanged.
         assert_eq!(folded_got, SWORD_VOXELS_BEFORE_EYES.to_vec());
     }
 
@@ -14703,7 +14707,10 @@ mod apply_tests {
             // the stored head tissue; see SWORD_VOXELS_BEFORE_EYES). Was
             // 13665675189093886775. Re-recorded again 2026-11-13, ruling E6
             // (each eye one row of two): was 17387810524545251895.
-            14698147803593961783,
+            // Re-recorded 2026-11-21, the arteries (blood slice 1; owner's
+            // word): muscle cells relabelled Artery, labels only, field 7
+            // only. Was 14698147803593961783.
+            12522840343895007215,
             3545601773112090280,
         ),
         (
@@ -14724,7 +14731,9 @@ mod apply_tests {
             // (the eyes and orbits; see SWORD_VOXELS_BEFORE_EYES): was
             // 13970251836135951817. Re-recorded again 2026-11-13, ruling E6
             // (each eye one row of two): was 2972219561195265225.
-            6560440026065294281,
+            // Re-recorded 2026-11-21, the arteries (labels only): was
+            // 6560440026065294281.
+            13215970773052382205,
             13740806072490505998,
         ),
         (
@@ -14737,8 +14746,9 @@ mod apply_tests {
             // re-recorded 2026-11-13, ruling E1 (the eyes and orbits; see
             // SWORD_VOXELS_BEFORE_EYES). Was 2187017340214475541.
             // Re-recorded again 2026-11-13, ruling E6 (each eye one row of
-            // two): was 1332919292171660321.
-            812785158838086857,
+            // two): was 1332919292171660321. Re-recorded 2026-11-21, the
+            // arteries (labels only): was 812785158838086857.
+            2612808985463192449,
             8337613793765671211,
         ),
     ];
