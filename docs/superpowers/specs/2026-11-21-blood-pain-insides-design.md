@@ -1,7 +1,7 @@
 # Blood, pain and the insides: design
 
 2026-11-21. Backlog project 5. Status: drafted from the owner's interview and
-checked against the code; awaiting two answers and the owner's approval.
+checked against the code; awaiting the owner's approval.
 
 It revises `2026-11-15-bleeding-and-bandages-design.md` (owner-approved
 2026-11-15, never built). Where the two differ, this document wins; where this
@@ -153,13 +153,19 @@ death:
 | Wound | Time to death |
 |---|---|
 | Skin or fat only (a scratch) | never |
-| Cut into muscle (a surface slash) | 2 to 3 min |
+| Cut into muscle (a surface slash) | 2 to 3 min if it did not clot; one usually clots first |
 | Opened artery in an arm, or an arm or hand cut off | about 30 s |
 | Opened thigh artery, or a leg cut off | about 15 s |
 | Neck cut open | about 10 s |
 | Heart pierced | a few seconds: adrenaline, then down |
 | Head off, cut in half, heart destroyed | instant |
 
+- **(owner)** A surface slash "should clot": one left alone closes by itself
+  before it kills; several stacked up drain faster than they clot and can bleed
+  a fighter out. That is the timer on an endless fight.
+- **(owner)** "severe blunt blows should definitely prompt internal bleeding":
+  a bone broken through or flesh burst beside an artery can open it inside,
+  the artery's clock with no spray (see Blood).
 - Wounds add up: drains sum, so two serious wounds go faster than either.
 - The times are for the default body. A heavier body has more blood and lasts
   longer; an emaciated one less.
@@ -182,8 +188,11 @@ death:
   to a severed artery" falls out of the layout.
 - **(call)** Blunt damage bleeds inside: a limb broken through, or crushed or
   burst flesh, opens an inner wound by the same tissue rule, with no spray.
-  The bruise over it darkens and spreads. Fists and gloves never open an
-  artery. (From the 2026-11-15 design, recast by tissue.)
+  The bruise over it darkens and spreads. **(owner)** A severe blow opens an
+  artery inside: when a bone broken through or burst flesh lies against an
+  artery, its voxels there count as opened, at the artery's rate. **(call)**
+  Fists and gloves never open an artery. (From the 2026-11-15 design, recast
+  by tissue.)
 - **(call)** The bleed is worked out from the time passed (the 2026-11-15
   design's section 8, approach 1): a `settle` step drains for the time since,
   in the strike and in a small pulse the browser sends while any body bleeds
@@ -349,8 +358,9 @@ these changes:
 **(owner, "a good start")**
 
 - **Blood volume** comes from mass; no figure.
-- **Clotting**, a figure: muscle wounds slow and close by themselves over a few
-  minutes, faster with more clotting.
+- **Clotting**, a figure: muscle wounds slow and close by themselves, faster
+  with more clotting. **(owner)** At an ordinary figure one surface slash
+  clots before it kills; arteries, the neck and stumps never clot.
 - **Grit**, a figure: the pain past which the wear starts. It grows through
   use (pain taken and survived), as muscle does.
 - Both are invisible, rolled within bounds for each opponent, ordinary for the
