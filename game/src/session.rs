@@ -268,6 +268,11 @@ fn figures_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::figures(&crate::build::frame_rows(r)?))
 }
 
+/// The `blood` frame (blood, slice 1).
+fn blood_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::blood(&crate::blood::frame_rows(r)?))
+}
+
 /// The `death` frame: every `deaths` row, in body order.
 fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
@@ -303,6 +308,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let breaks_sub = r.breaks.subscribe();
         let shut_sub = r.shut.subscribe();
         let deaths_sub = r.deaths.subscribe();
+        // (blood, slice 1) the frame names who is undead, from `profiles`
+        let blood_sub = (r.blood.subscribe(), r.profiles.subscribe());
         // a body's figures are kept in `tuning`, its weight in `baseline`
         let figures_sub = (r.tuning.subscribe(), r.baseline.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
@@ -316,7 +323,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         Ok((
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
-                holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub,
+                holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -332,6 +339,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             eyes_frame(r)?,
             death_frame(r)?,
             figures_frame(r)?,
+            blood_frame(r)?,
         ))
     });
     let (
@@ -349,6 +357,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             shut_sub,
             deaths_sub,
             figures_sub,
+            blood_sub,
         ),
         knobs,
         arms_json,
@@ -364,6 +373,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         eyes_now,
         death_now,
         figures_now,
+        blood_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -395,6 +405,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&eyes_now);
     // the blow that killed each dead body; sent again whenever it changes
     out.text(&death_now);
+    // each body's blood left (blood, slice 1); sent again whenever it moves
+    out.text(&blood_now);
     // each standing body's figures and weight (stats and builds), only
     // when one is not the default body (the browser takes no frame for
     // all default); sent again whenever they change (a respawn, `R`)
@@ -499,6 +511,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         "figures",
     );
     forward_frame(
+        blood_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        blood_now,
+        blood_frame,
+        "blood",
+    );
+    forward_frame(
         wounds_sub,
         db.clone(),
         out.clone(),
@@ -594,6 +615,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // (stats and builds, slice 3: a browser reports each body's effort
     // every couple of seconds; a few a second at most)
     let mut grow_rate = Rate::per_second(4);
+    // (blood, slice 1: the browser pulses about four times a second)
+    let mut pulse_rate = Rate::per_second(8);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -602,7 +625,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures"),
+                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse"),
             ) => Some(word),
             _ => None,
         };
@@ -756,6 +779,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (blood, slice 1) both bodies' blood brought up to now
+            Ok(ClientMsg::Pulse) => {
+                if pulse_rate.allow(Instant::now()) {
+                    crate::blood::pulse(&db, &[bodies::PLAYER, bodies::CLONE], now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
+            Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),
             Err(e) => Err(e),
         };
         match (result, label) {

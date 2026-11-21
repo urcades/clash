@@ -141,6 +141,13 @@ pub struct PieceRow {
 /// how many voxels it opened; `class` how it bleeds (`wounds::DRIP`,
 /// `SPURT`, `SPRAY`); `severed` when it is the face of a cut that freed a
 /// piece; `at_ms` when it was made or last grew.
+///
+/// Blood, slice 1: `drain` is how much blood it lets out, microlitres a
+/// second (`blood::drain_of`; 0 a closed wound); `artery` when it opened an
+/// artery (or is the stump of a limb, by rule); `core` when it opened the
+/// heart; `inner` when a blunt blow opened it under the skin (no spray);
+/// `by` and `weapon` the body and weapon that made it (for a bled-out
+/// death's words; the largest drain's maker when wounds merge).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Wound {
     pub part: PartIx,
@@ -150,6 +157,33 @@ pub struct Wound {
     pub class: u8,
     pub severed: bool,
     pub at_ms: u64,
+    pub drain: u32,
+    pub artery: bool,
+    pub core: bool,
+    pub inner: bool,
+    pub by: BodyId,
+    pub weapon: String,
+}
+
+/// A body's blood (blood, slice 1; a `blood` row): how much it holds when
+/// full and now (microlitres), and when it was last brought up to date
+/// (`settled_ms`, server `now_ms`; `blood::settle`). Full at every spawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Blood {
+    pub full_ul: u64,
+    pub left_ul: u64,
+    pub settled_ms: u64,
+}
+
+/// What kind of body a fighter is (blood, slice 1; a `profiles` row; no
+/// row is the ordinary body). Creature hook: today only `undead`, the
+/// switch in the ` menu; a creature would carry here whether it has blood
+/// and its colour and amount per kilogram, what running out does, whether
+/// it feels pain and its pain per tissue, whether it gets adrenaline, and
+/// its artery layout and organs (see `blood.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Profile {
+    pub undead: bool,
 }
 
 /// Where a body stands and how: its root position (mm), yaw, pitch and
@@ -387,6 +421,11 @@ pub enum Cause {
     Head,
     Brain,
     Heart,
+    /// Blood, slice 1: the blood ran out (`blood::settle`), outside a
+    /// strike; the death names the worst open wound's maker and part.
+    Bled,
+    /// Blood, slice 1: a cut freed the hips or the lower trunk.
+    Halved,
 }
 
 /// The blow that killed a body: who struck it, with what (weapon id,
@@ -404,7 +443,15 @@ pub struct Death {
     pub contact: Contact,
     pub eye: bool,
     pub at_ms: u64,
+    /// Blood, slice 1: the part a bled-out death's worst wound was in, and
+    /// whether that wound was inner (a blow, not a cut); `NO_PART` for the
+    /// other causes, and for a bled death with no wound left to name.
+    pub part: PartIx,
+    pub inner: bool,
 }
+
+/// [`Death::part`] when no part is named.
+pub const NO_PART: PartIx = PartIx::MAX;
 
 /// A body's guard (stage 3B-2): since when it has been raised (server
 /// `now_ms`; 0 while it is down), the load it has taken (thousandths of
@@ -514,6 +561,18 @@ pub struct Arena {
     /// `rack::stow` and `rack::draw`; an expired row is simply no move;
     /// cleared by `reset`.
     pub moves: Table<BodyId, Moving>,
+    /// Blood, slice 1: each spawned body's blood ([`Blood`]), written full
+    /// by every spawn (`bodies::fill_body`), drained by `blood::settle`;
+    /// removed with the body.
+    pub blood: Table<BodyId, Blood>,
+    /// Blood, slice 1: a body that is down from blood loss, present only
+    /// when true: `blood::FAINT` (not conscious) or `blood::DEAD`. The
+    /// capability views read it as they read a lost organ. Removed with
+    /// the body.
+    pub down: Table<BodyId, u8>,
+    /// Blood, slice 1: a fighter's kind ([`Profile`]), by body id (1 the
+    /// player, 2 the clone); kept through `R` and respawns, as tuning is.
+    pub profiles: Table<BodyId, Profile>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -598,7 +657,12 @@ const BRAIN_SOUND_PM: i64 = 270;
 /// A body is alive while it keeps at least this much of its spawn heart,
 /// per mille: intact or crushed (a blow that crushes the heart through the
 /// ribs does not kill; a blade or point that takes it away does).
-const HEART_ALIVE_PM: i64 = 900;
+///
+/// Blood, slice 1: 500, so a body dies at once only when more than half
+/// its heart is gone; a smaller wound to the heart is the fastest clock
+/// (`blood`: the heart's drain). One limit for every body, the undead
+/// included (a view cannot read a body's profile).
+const HEART_ALIVE_PM: i64 = 500;
 
 /// A brain voxel a stopped blade or point crushed: crushed with mark 0
 /// (a blunt crush always stores a dent code 1..=26). It counts as
@@ -790,9 +854,17 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .sum()
         .entries()
         .map(|&(k, m)| (k, m >= 0));
+    // blood, slice 1: a `down` row (present only when true) fails
+    // conscious (a faint) or every capability alive holds up (bled out)
+    let from_down = b.down.entries().flat_map(move |&(body, level)| {
+        let dead = alive_caps(body, false);
+        let faint = [((body, caps::CONSCIOUS), false); 6];
+        if level >= crate::blood::DEAD { dead } else { faint }
+    });
     b.caps.define(
         &from_parts
             .concat(&from_eyes)
+            .concat(&from_down)
             .concat(&from_organs)
             .concat(&from_sound)
             .concat(&from_brain)
@@ -806,7 +878,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 16;
+pub const SCHEMA_VERSION: u64 = 17;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -818,8 +890,10 @@ pub const SCHEMA_VERSION: u64 = 16;
 /// the clone's rack (stage 3E-5): nine more seed items (11..20) on rack
 /// places 9..18. 46: the rack's second row: nine more weapons (their
 /// `weapons` and `attacks` rows) and eighteen more seed items (20..37) on
-/// rack places 18..36.
-pub const FORMAT_VERSION: u64 = 46;
+/// rack places 18..36. 47: blood, slice 1: the Artery tissue, the wound
+/// row's blood fields, the death row's part, the `blood`, `down` and
+/// `profiles` tables and the `bleed.*` seeds of the Artery material.
+pub const FORMAT_VERSION: u64 = 47;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

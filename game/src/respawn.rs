@@ -314,6 +314,10 @@ pub fn spawn_built(
         // (slice 3: the killer's body re-forms to what it has grown into,
         // its wounds kept, while the new one walks in)
         crate::growth::reform(tx, bodies::PLAYER)?;
+        // (blood, slice 1) THE TEST ARENA'S STUB, not a game rule: the
+        // killer's blood is full again and its wounds, a stump's included,
+        // stop draining (`blood::stub_heal`)
+        crate::blood::stub_heal(tx, bodies::PLAYER)?;
         arm(tx, loadout)?;
         tx.stance.upsert(
             CLONE,
@@ -550,6 +554,8 @@ mod tests {
                     contact: Contact::Edged,
                     eye: false,
                     at_ms,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 },
             )
         })
@@ -685,6 +691,12 @@ mod tests {
                     class: 0,
                     severed: false,
                     at_ms: T0,
+                    drain: 0,
+                    artery: false,
+                    core: false,
+                    inner: false,
+                    by: 0,
+                    weapon: String::new(),
                 },
             )
         })
@@ -801,6 +813,12 @@ mod tests {
                     class: 0,
                     severed: false,
                     at_ms: T0,
+                    drain: 0,
+                    artery: false,
+                    core: false,
+                    inner: false,
+                    by: 0,
+                    weapon: String::new(),
                 },
             )
         })
@@ -894,7 +912,7 @@ mod tests {
             tx.breaks.upsert((CLONE, k.part, 0), schema::Break { level: 2, y: k.y })?;
             tx.wounds.upsert(
                 (CLONE, 4),
-                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0 },
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new() },
             )
         })
         .unwrap();
@@ -1033,6 +1051,8 @@ mod loadout_tests {
                         contact: schema::Contact::Edged,
                         eye: false,
                         at_ms: t,
+                        part: crate::schema::NO_PART,
+                        inner: false,
                     },
                 )
             })

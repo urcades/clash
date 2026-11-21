@@ -1768,6 +1768,12 @@ fn apply_as(
     check(req)?;
     let roll_pm = if live { 1000 } else { roll_pm.clamp(850, 1150) };
     db.write(|tx| {
+        // (blood, slice 1) the bodies' blood is brought up to now first:
+        // the attacker and every target (a loose one has none)
+        let bleed = crate::blood::Knobs::read(&tx.read())?;
+        for body in std::iter::once(req.attacker).chain(req.targets.iter().map(|t| t.body)) {
+            crate::blood::settle(tx, body, now_ms, &bleed)?;
+        }
         let r = tx.read();
         if !r.bodies.contains(&req.attacker)? {
             return refuse(format!("there is no body {}", req.attacker));
@@ -2226,6 +2232,7 @@ fn apply_as(
         let values = tuning::effective_in(&r)?;
         let sever_knobs = SeverKnobs::from(&values);
         let mut ledger = wounds::Ledger::new(max_wounds(&values));
+        let bleed = crate::blood::Knobs::from(&values);
         // (body, placed, bones, origin, cut, keeps signal, its cells as
         // committed before this strike less what the blade did)
         let mut struck = Vec::new();
@@ -2260,6 +2267,8 @@ fn apply_as(
         // per struck body, the most head voxels any one piece made from it
         // in this strike holds
         let mut head_off: HashMap<BodyId, usize> = HashMap::new();
+        // (blood, slice 1) the struck bodies cut in half
+        let mut halved: HashSet<BodyId> = HashSet::new();
         let partly = breaks::partly_pm(&values);
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
@@ -2316,7 +2325,15 @@ fn apply_as(
                     split: &split,
                     made: &made,
                 };
-                cut.record_wounds(&mut ledger, &tx.read(), &opened, &blade_of, now_ms)?;
+                cut.record_wounds(
+                    &mut ledger,
+                    &tx.read(),
+                    &opened,
+                    &blade_of,
+                    now_ms,
+                    &bleed,
+                    (req.attacker, &req.weapon),
+                )?;
                 // a stored piece that was cut lies where the strike saw it
                 // and may topple: the browser reports its rest again
                 if origin.anchor == Anchor::Largest
@@ -2371,6 +2388,21 @@ fn apply_as(
                     .max()
                     .unwrap_or(0);
                 head_off.insert(*body, head);
+                // (blood, slice 1) cut in half: a piece made from it holds
+                // more than half its hips or more than half its torso (the
+                // body keeps its root, the hips, so a cut through the
+                // lower trunk frees the torso, and the head with it)
+                for trunk in [crate::anatomy::HIPS, crate::anatomy::TORSO] {
+                    let had = cells.iter().filter(|c| c.key.part == trunk).count();
+                    let off = made
+                        .iter()
+                        .map(|(_, keys)| keys.iter().filter(|k| k.part == trunk).count())
+                        .max()
+                        .unwrap_or(0);
+                    if had > 0 && 2 * off > had {
+                        halved.insert(*body);
+                    }
+                }
                 pieces.extend(made);
                 split.kept
             } else {
@@ -2404,6 +2436,17 @@ fn apply_as(
                 .map(|&i| (cells[i].key.clone(), cells[i].row.clone()))
                 .collect();
             breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
+            if !crate::schema::is_loose(*body) {
+                let soft = weapon.zones.iter().all(|z| z.soft);
+                let blunt = Blunt {
+                    body: *body,
+                    outcome: &outcome,
+                    rows: &rows,
+                    broken: &broken,
+                    soft,
+                };
+                blunt.inner_wounds(tx, &mut ledger, &bleed, (req.attacker, &req.weapon), now_ms)?;
+            }
         }
         let struck_bodies: Vec<BodyId> = placed_bodies
             .iter()
@@ -2419,6 +2462,7 @@ fn apply_as(
             rows: &rows,
             lives: &lives,
             head_off: &head_off,
+            halved: &halved,
             now_ms,
         };
         blow.record_deaths(tx)?;
@@ -3197,6 +3241,9 @@ struct Blow<'a> {
     lives: &'a HashMap<BodyId, usize>,
     /// Per struck body, the most head voxels one piece made from it holds.
     head_off: &'a HashMap<BodyId, usize>,
+    /// Blood, slice 1: the struck bodies a piece holding more than half
+    /// their hips was cut from.
+    halved: &'a HashSet<BodyId>,
     now_ms: u64,
 }
 
@@ -3218,19 +3265,32 @@ impl Blow<'_> {
                 continue;
             };
             let (_, held) = caps::read_in(tx, body)?;
-            if held & (1 << caps::ALIVE) != 0 || tx.deaths.get(&body)?.is_some() {
+            if tx.deaths.get(&body)?.is_some() {
                 continue;
             }
             let head_off = self.head_off.get(&body).copied().unwrap_or(0);
-            let cause = if 2 * head_off > head_before {
+            // (blood, slice 1) cut in half is a death in the strike too: a
+            // `down` row says so to the views, and the body lets go; it
+            // comes before the head, which a cut through the trunk frees too
+            let halved = self.halved.contains(&body);
+            let head = !halved && 2 * head_off > head_before;
+            if halved {
+                tx.down.upsert(body, crate::blood::DEAD)?;
+                crate::blood::let_go(tx, body, self.now_ms)?;
+            } else if held & (1 << caps::ALIVE) != 0 {
+                continue;
+            }
+            let cause = if head {
                 Cause::Head
+            } else if halved {
+                Cause::Halved
             } else if tx.organ_ok.get(&(body, Tissue::Heart))? == Some(false) {
                 Cause::Heart
             } else {
                 Cause::Brain
             };
             let organ = match cause {
-                Cause::Head => None,
+                Cause::Head | Cause::Halved | Cause::Bled => None,
                 Cause::Heart => Some(Tissue::Heart),
                 Cause::Brain => Some(Tissue::Brain),
             };
@@ -3268,6 +3328,8 @@ impl Blow<'_> {
                     contact,
                     eye,
                     at_ms: self.now_ms,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 },
             )?;
         }
@@ -3578,6 +3640,14 @@ impl Cut<'_> {
     /// this body) gets a wound, on the body that holds the voxel nearest
     /// it. `blade_of(part)` is the blade's world velocity where it first
     /// met that part.
+    ///
+    /// Blood, slice 1: every new wound is named for `maker` (the attacker
+    /// and its weapon). A face between a group that holds bone (a limb or
+    /// part of one came off) and the rest, in a limb part
+    /// (`blood::is_limb`), bleeds at least at that limb's artery rate by
+    /// rule (owner, 2026-11-21), whether or not it shows artery voxels:
+    /// the thin forearm and wrist have little muscle to carry one.
+    #[allow(clippy::too_many_arguments)]
     fn record_wounds(
         &self,
         ledger: &mut wounds::Ledger,
@@ -3585,7 +3655,28 @@ impl Cut<'_> {
         opened: &[(VoxelKey, Tissue, Contact)],
         blade_of: &dyn Fn(PartIx) -> V3,
         now_ms: u64,
+        k: &crate::blood::Knobs,
+        maker: (BodyId, &str),
     ) -> fold3::Result<()> {
+        let named = |w: Wound| Wound {
+            by: maker.0,
+            weapon: maker.1.to_string(),
+            ..w
+        };
+        let holds_bone = |g: &[usize]| g.iter().any(|&i| self.cells[i].row.tissue == Tissue::Bone);
+        let stump = |w: Wound, limb_off: bool| {
+            if !(limb_off && crate::blood::is_limb(w.part)) || w.artery {
+                return w;
+            }
+            match crate::blood::run_of(w.part, w.cell[1]) {
+                Some(run) => Wound {
+                    drain: w.drain.saturating_add(u32::try_from(k.artery(run)).unwrap_or(u32::MAX)),
+                    artery: true,
+                    ..w
+                },
+                None => w,
+            }
+        };
         let (cells, split) = (self.cells, self.split);
         let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
         for &i in &split.kept {
@@ -3632,16 +3723,126 @@ impl Cut<'_> {
             .collect();
         for (j, (id, group)) in sides.iter().enumerate().skip(1) {
             for (other, side) in sides[..j].iter() {
-                if let Some((on_other, on_group)) = faces.between(side, group, now_ms) {
-                    ledger.add(r, *other, on_other)?;
-                    ledger.add(r, *id, on_group)?;
+                if let Some((on_other, on_group)) = faces.between(side, group, now_ms, k) {
+                    // (the freed group holds bone: a limb or part of one came off)
+                    let limb_off = holds_bone(group);
+                    ledger.add(r, *other, named(stump(on_other, limb_off)))?;
+                    ledger.add(r, *id, named(stump(on_group, limb_off)))?;
                 }
             }
         }
-        for w in wounds::opened(opened, self.bones, blade_of, now_ms) {
+        for w in wounds::opened(opened, self.bones, blade_of, now_ms, k) {
             if let Some(to) = owner_of(&w) {
-                ledger.add(r, to, w)?;
+                ledger.add(r, to, named(w))?;
             }
+        }
+        Ok(())
+    }
+}
+
+/// What one strike's blunt contacts did to one (not loose) body, for its
+/// inner wounds (blood, slice 1).
+struct Blunt<'a> {
+    body: BodyId,
+    outcome: &'a Outcome,
+    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    /// Its broken bones before the strike.
+    broken: &'a [(breaks::BreakKey, crate::schema::Break)],
+    /// The weapon's zones are all soft (fists, gloves).
+    soft: bool,
+}
+
+impl Blunt<'_> {
+    /// Blunt damage bleeds inside: in each part where this strike's blunt
+    /// contacts crushed blood-carrying tissue, an inner wound drains
+    /// `crush_pm` of what that tissue would cut open. A severe blow (it
+    /// broke the part's bone through, or burst flesh in it) also opens the
+    /// part's artery inside when it crushed an artery voxel, or broke
+    /// through a bone the artery runs beside; never a soft zone (owner:
+    /// fists and gloves never open an artery). Read after the strike's
+    /// breaks are written.
+    fn inner_wounds(
+        &self,
+        tx: &ArenaWrite<'_>,
+        ledger: &mut wounds::Ledger,
+        k: &crate::blood::Knobs,
+        maker: (BodyId, &str),
+        now_ms: u64,
+    ) -> fold3::Result<()> {
+        let r = tx.read();
+        // per part: crushed blood-carrying voxels (cells, tissues), and
+        // whether blunt contact burst any
+        let mut by_part: std::collections::BTreeMap<PartIx, (Vec<[i16; 3]>, Vec<Tissue>, bool)> =
+            std::collections::BTreeMap::new();
+        for ((key, effect), contact) in self.outcome.effects.iter().zip(&self.outcome.contacts) {
+            if key.body != self.body || *contact != Contact::Blunt {
+                continue;
+            }
+            let tissue = self.rows[key].tissue;
+            if !wounds::bleeds(tissue) {
+                continue;
+            }
+            let e = by_part.entry(key.part).or_default();
+            match effect {
+                Effect::Crushed | Effect::Dented(_) => {
+                    e.0.push([key.x, key.y, key.z]);
+                    e.1.push(tissue);
+                }
+                Effect::Removed => e.2 = true,
+                Effect::Bruised(_) => {}
+            }
+        }
+        // parts whose bone this strike broke through
+        for ((_, part, segment), b) in breaks::rows_of(&r, self.body)? {
+            let before = self
+                .broken
+                .iter()
+                .find(|((_, p, s), _)| *p == part && *s == segment)
+                .map_or(0, |(_, b)| b.level);
+            if b.level >= 2 && before < 2 {
+                let e = by_part.entry(part).or_default();
+                if e.0.is_empty() {
+                    // (where it broke, for a wound with no crushed flesh)
+                    e.0.push([0, b.y, 0]);
+                    e.1.push(Tissue::Bone);
+                }
+                e.2 = true;
+            }
+        }
+        for (part, (cells, tissues, severe)) in by_part {
+            let n = cells.len() as i32;
+            let c = [0, 1, 2].map(|i| (cells.iter().map(|p| i32::from(p[i])).sum::<i32>() / n.max(1)) as i16);
+            let crushed_artery = tissues.contains(&Tissue::Artery);
+            let has_artery = r.baseline.get(&(self.body, part, Tissue::Artery))?.unwrap_or(0) > 0;
+            let artery = severe && !self.soft && (crushed_artery || has_artery);
+            let flesh: u64 = tissues.iter().map(|t| k.vascular(*t)).sum::<u64>() * k.crush_pm / 1000;
+            let run = if artery { crate::blood::run_of(part, c[1]) } else { None };
+            let drain = flesh + run.map_or(0, |run| k.artery(run));
+            if drain == 0 {
+                continue;
+            }
+            let out = if c[0] == 0 && c[2] == 0 {
+                [0, 0, 1000]
+            } else {
+                let l = (f64::from(c[0]).powi(2) + f64::from(c[2]).powi(2)).sqrt();
+                [(f64::from(c[0]) / l * 1000.0) as i16, 0, (f64::from(c[2]) / l * 1000.0) as i16]
+            };
+            let w = Wound {
+                part,
+                cell: c,
+                out,
+                size: tissues.iter().filter(|t| **t != Tissue::Bone).count() as u32,
+                class: wounds::DRIP,
+                severed: false,
+                at_ms: now_ms,
+                drain: u32::try_from(drain).unwrap_or(u32::MAX),
+                artery: run.is_some(),
+                core: tissues.contains(&Tissue::Heart),
+                inner: true,
+                by: maker.0,
+                weapon: maker.1.to_string(),
+            };
+            ledger.add(&r, self.body, w)?;
         }
         Ok(())
     }
@@ -5448,7 +5649,7 @@ mod carve_tests {
                 ((*k).clone(), t, Contact::Piercing)
             })
             .collect();
-        let w = crate::wounds::opened(&opened, &flat(), &|_| [1.0, 0.0, 0.0], 0);
+        let w = crate::wounds::opened(&opened, &flat(), &|_| [1.0, 0.0, 0.0], 0, &crate::blood::Knobs::defaults());
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].class, crate::wounds::DRIP + 1);
     }
@@ -8337,6 +8538,8 @@ mod apply_tests {
                     contact: schema::Contact::Edged,
                     eye: false,
                     at_ms: at_ms - 5000,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 },
             )
         })
@@ -9787,6 +9990,12 @@ mod apply_tests {
             class: crate::wounds::DRIP,
             severed: false,
             at_ms: 5,
+            drain: 0,
+            artery: false,
+            core: false,
+            inner: false,
+            by: 0,
+            weapon: String::new(),
         };
         let fingers: Vec<VoxelKey> = voxels_of(&db, CLONE)
             .into_keys()
@@ -12745,7 +12954,7 @@ mod apply_tests {
             ));
         }
         rows.push((
-            "dagger heavy full stab, at the heart: heart reached, a spray wound (kills past a tenth of the heart: reported)",
+            "dagger heavy full stab, at the heart: heart reached, a spray wound (kills past half the heart, else the fastest clock: reported)",
             Box::new(move |roll| {
                 let h = hit("dagger", roll, &|db: &Db<Arena>| {
                     let c = centre_of(db, Tissue::Heart);
@@ -12766,8 +12975,13 @@ mod apply_tests {
                 if h.class() != Some(crate::wounds::SPRAY) {
                     fails.push("no spray");
                 }
-                if (10 * heart > spawn) == h.has(caps::ALIVE) {
+                // (blood, slice 1: dead at once past half the heart; less
+                // is a core wound, the fastest clock)
+                if (2 * heart > spawn) == h.has(caps::ALIVE) {
                     fails.push("alive or dead against the heart rule");
+                }
+                if h.has(caps::ALIVE) && !h.wounds.iter().any(|w| w.core) {
+                    fails.push("no core wound");
                 }
                 verdict(m, fails)
             }),
@@ -13784,10 +13998,12 @@ mod apply_tests {
         }
     }
 
-    /// Ruling Q26: a point or a blade that takes more than a tenth of the
-    /// heart away kills: a fully charged spear thrust into the heart from
-    /// the front, and a fully charged sword heavy across the chest at the
-    /// heart's height.
+    /// Ruling Q26, as blood slice 1 has it: a point or a blade that takes
+    /// more than half the heart away kills at once; one that takes less
+    /// (more than a tenth here: a fully charged spear thrust into the heart
+    /// from the front, and a fully charged sword heavy across the chest at
+    /// the heart's height) leaves a core wound, the fastest clock, that
+    /// drains at least the heart's rate.
     #[test]
     fn a_point_or_blade_through_the_heart_kills() {
         let spear = |db: &Db<Arena>| {
@@ -13819,7 +14035,13 @@ mod apply_tests {
                     "{weapon} @ {roll}: heart {heart:?} {:?}",
                     h.s
                 );
-                assert!(!h.has(caps::ALIVE), "{weapon} @ {roll}: heart {heart:?}");
+                if 2 * heart.2 > heart.0 {
+                    assert!(!h.has(caps::ALIVE), "{weapon} @ {roll}: heart {heart:?}");
+                } else {
+                    let core = h.wounds.iter().filter(|w| w.core).map(|w| w.drain).max();
+                    let rate = crate::blood::Knobs::defaults().heart as u32;
+                    assert!(core.is_some_and(|d| d >= rate), "{weapon} @ {roll}: heart {heart:?} core {core:?}");
+                }
             }
         }
     }
@@ -16596,6 +16818,8 @@ mod apply_tests {
             contact,
             eye,
             at_ms: T0,
+            part: crate::schema::NO_PART,
+            inner: false,
         }
     }
 
@@ -16723,7 +16947,9 @@ mod apply_tests {
     }
 
     /// The spear thrust of `a_point_or_blade_through_the_heart_kills`: fully
-    /// charged, into the heart from the front.
+    /// charged, into the heart from the front. Blood, slice 1: it takes
+    /// less than half the heart, so no death is recorded in the strike; the
+    /// heart wound bleeds the body out (`a_heart_wound_bleeds_out_fast`).
     #[test]
     fn a_thrust_to_the_heart_is_recorded() {
         let db = arena();
@@ -16741,21 +16967,25 @@ mod apply_tests {
             260.0,
         );
         apply(&db, &req, T0, 1000).unwrap();
-        assert_eq!(
-            deaths(&db),
-            vec![(
-                CLONE,
-                death_by(
-                    PLAYER,
-                    "spear",
-                    "heavy",
-                    "stab",
-                    schema::Cause::Heart,
-                    Contact::Piercing,
-                    false
-                )
-            )]
-        );
+        assert_eq!(deaths(&db), vec![]);
+        // then the blood runs out within the fastest clock, and the death
+        // names the spear's wound to the chest
+        let mut t = T0;
+        while deaths(&db).is_empty() && t < T0 + 10_000 {
+            t += 250;
+            crate::blood::pulse(&db, &[CLONE], t).unwrap();
+        }
+        assert!(t <= T0 + 6_000, "bled out at {} ms", t - T0);
+        let bled = schema::Death {
+            cause: schema::Cause::Bled,
+            attack: "-".into(),
+            variant: "-".into(),
+            contact: Contact::Edged,
+            at_ms: t,
+            part: TORSO,
+            ..death_by(PLAYER, "spear", "heavy", "stab", schema::Cause::Heart, Contact::Piercing, false)
+        };
+        assert_eq!(deaths(&db), vec![(CLONE, bled)]);
     }
 
     #[test]
@@ -16908,6 +17138,7 @@ mod apply_tests {
                 rows: &rows,
                 lives: &lives,
                 head_off: &off,
+                halved: &HashSet::new(),
                 now_ms: T0,
             }
             .record_deaths(tx)

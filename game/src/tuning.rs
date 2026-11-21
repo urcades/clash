@@ -321,6 +321,31 @@ pub const KNOBS: &[Knob] = &[
     // for (thousandths of a ms); the browser reads it and asks once that
     // long has passed, the server refuses a `spawn` sooner
     knob("spawn.delay_ms", 3000000, 0, 600000000),
+    // blood, slice 1 (`blood.rs`): blood per kilogram at spawn (ml/kg);
+    // the woozy and faint lines (thousandths of full); the most time one
+    // settle counts (ms); what one opened voxel lets out, by tissue
+    // (ml/s; an artery voxel as muscle; skin, fat and bone none); what an
+    // opened artery lets out, by run (ml/s; a limb's stump by rule); and
+    // the share of that crushed flesh bleeds inside (per mille).
+    // Calibrated so the design's clocks hold on the default body (the
+    // ignored `blood::tests::print_clocks`).
+    knob("bleed.ml_per_kg", 75000, 1000, 1000000),
+    knob("bleed.woozy_pm", 600000, 0, 1000000),
+    knob("bleed.faint_pm", 250000, 0, 1000000),
+    knob("bleed.max_step_ms", 1000000, 0, 10000000),
+    knob("bleed.muscle", 2500, 0, 10000000),
+    knob("bleed.nerve", 2500, 0, 10000000),
+    knob("bleed.brain", 2500, 0, 10000000),
+    knob("bleed.lung", 8000, 0, 10000000),
+    knob("bleed.gut", 6000, 0, 10000000),
+    knob("bleed.heart", 1500000, 0, 100000000),
+    knob("bleed.artery_neck", 575000, 0, 100000000),
+    knob("bleed.artery_trunk", 575000, 0, 100000000),
+    knob("bleed.artery_arm", 190000, 0, 100000000),
+    knob("bleed.artery_forearm", 150000, 0, 100000000),
+    knob("bleed.artery_thigh", 380000, 0, 100000000),
+    knob("bleed.artery_shin", 250000, 0, 100000000),
+    knob("bleed.crush_pm", 300000, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -425,7 +450,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 154);
+        assert_eq!(KNOBS.len(), 171);
     }
 
     #[test]
@@ -695,7 +720,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 154);
+        assert_eq!(effective(&db).unwrap().len(), 171);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -714,7 +739,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 154);
+        assert_eq!(all.len(), 171);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -779,7 +804,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 154);
+        assert_eq!(all.len(), 171);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

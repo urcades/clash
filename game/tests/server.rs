@@ -141,6 +141,8 @@ struct State {
     eyes: String,
     /// The `death` frame after `eyes`.
     death: String,
+    /// The `blood` frame after `death` (blood, slice 1).
+    blood: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -185,6 +187,8 @@ fn initial(c: &mut Client) -> State {
     assert!(eyes.starts_with("eyes\n"), "{eyes:?}");
     let death = c.text();
     assert!(death.starts_with("death\n"), "{death:?}");
+    let blood = c.text();
+    assert!(blood.starts_with("blood\n"), "{blood:?}");
     State {
         scale,
         anatomy,
@@ -201,6 +205,7 @@ fn initial(c: &mut Client) -> State {
         caps,
         eyes,
         death,
+        blood,
     }
 }
 
@@ -315,6 +320,12 @@ fn a_wound(size: u32) -> schema::Wound {
         class: 0,
         severed: true,
         at_ms: 1234,
+        drain: 0,
+        artery: false,
+        core: false,
+        inner: false,
+        by: 0,
+        weapon: String::new(),
     }
 }
 
@@ -331,7 +342,7 @@ fn wounds_layout() {
     };
     assert_eq!(
         wire::wounds(&[((2, 0), a_wound(12)), ((1000, 7), open)]),
-        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234\n"
+        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234 0 0 0 0\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234 0 0 0 0\n"
     );
 }
 
@@ -342,7 +353,7 @@ fn connect_sends_the_stored_wounds() {
     assert_eq!(s.wounds, "wounds\n");
     db.write(|tx| tx.wounds.upsert((2, 3), a_wound(9))).unwrap();
     let s = initial(&mut Client::connect(start(db)));
-    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234\n");
+    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234 0 0 0 0\n");
 }
 
 /// A change to `wounds` sends the whole frame again, once per change, to
@@ -356,7 +367,7 @@ fn wounds_are_forwarded_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234\n");
+        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234 0 0 0 0\n");
     }
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     assert!(a.quiet());
@@ -1068,7 +1079,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 154);
+    assert_eq!(s.tuning.len() - 1, 171);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -2548,7 +2559,7 @@ fn next_death(c: &mut Client) -> String {
     panic!("no death frame in 40 frames");
 }
 
-const NECK_DEATH: &str = "death\n2 1 broadsword heavy sweep head edged 0\n";
+const NECK_DEATH: &str = "death\n2 1 broadsword heavy sweep head edged 0 255 0\n";
 
 #[test]
 fn death_follows_eyes_on_connect() {
@@ -2950,6 +2961,8 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
                 contact: schema::Contact::Edged,
                 eye: false,
                 at_ms: 0,
+                part: duel::schema::NO_PART,
+                inner: false,
             },
         )
     })

@@ -261,9 +261,18 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
         for v in w.cell.iter().chain(&w.out) {
             out.push_str(&format!(" {v}"));
         }
+        // (blood, slice 1: then its drain, µl/s, and whether it opened an
+        // artery, is inner and opened the heart)
         out.push_str(&format!(
-            " {} {} {} {}\n",
-            w.size, w.class, w.severed as u8, w.at_ms
+            " {} {} {} {} {} {} {} {}\n",
+            w.size,
+            w.class,
+            w.severed as u8,
+            w.at_ms,
+            w.drain,
+            w.artery as u8,
+            w.inner as u8,
+            w.core as u8
         ));
     }
     out
@@ -306,16 +315,34 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
             Cause::Head => "head",
             Cause::Brain => "brain",
             Cause::Heart => "heart",
+            Cause::Bled => "bled",
+            Cause::Halved => "halved",
         };
+        // (blood, slice 1: then the part a bled death's wound was in, 255
+        // none, and whether it was inner)
         out.push_str(&format!(
-            "{body} {} {} {} {} {cause} {} {}\n",
+            "{body} {} {} {} {} {cause} {} {} {} {}\n",
             d.attacker,
             d.weapon,
             d.attack,
             d.variant,
             crate::arms::contact_name(d.contact),
-            u8::from(d.eye)
+            u8::from(d.eye),
+            d.part,
+            u8::from(d.inner)
         ));
+    }
+    out
+}
+
+/// The `blood` text frame (blood, slice 1): one `<body> <left_pm>
+/// <undead>` line per body with blood: its blood left, thousandths of full
+/// (never shown as a number: the browser pales, sways and darkens by it),
+/// and 1 when it is undead. Always sent on connect, after `death`.
+pub fn blood(rows: &[(BodyId, i64, bool)]) -> String {
+    let mut out = String::from("blood\n");
+    for (body, pm, undead) in rows {
+        out.push_str(&format!("{body} {pm} {}\n", u8::from(*undead)));
     }
     out
 }
@@ -834,6 +861,14 @@ pub enum ClientMsg {
     /// A new clone after a kill (stage 3E): where it stands and the dead
     /// one's pose; whether it may come is `respawn::spawn`'s to say.
     Spawn(Box<crate::respawn::Spawn>),
+    /// Blood, slice 1: settle both bodies' blood now (`blood::pulse`),
+    /// sent by the browser while a body bleeds.
+    Pulse,
+    /// Blood, slice 1, a test aid (the ` menu): set the player's blood to
+    /// this many thousandths of full.
+    BloodTo(i64),
+    /// Blood, slice 1: a body (1 or 2) is undead or not (the ` menu).
+    Undead(BodyId, bool),
 }
 
 /// `spawn <x> <z> <yaw> <pose>`: where the new clone stands (mm), which
@@ -1085,6 +1120,25 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         }
         ["grow", ..] => Err("a grow line is `grow <body> <wind> <full_ms> <run_mm> <dashes>`".into()),
         ["figures", ..] => Err("a figures line is `figures <body> <frame> <muscle> <fat> <endurance> <speed>`".into()),
+        ["pulse"] => Ok(ClientMsg::Pulse),
+        ["bleed-to", pm] => pm
+            .parse()
+            .ok()
+            .filter(|v| (0..=1000).contains(v))
+            .map(ClientMsg::BloodTo)
+            .ok_or_else(|| "a bleed-to line is `bleed-to <0..=1000>`".into()),
+        ["undead", body, on] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("an undead line names body 1 or 2".into()),
+            };
+            match *on {
+                "0" => Ok(ClientMsg::Undead(body, false)),
+                "1" => Ok(ClientMsg::Undead(body, true)),
+                _ => Err("an undead line is `undead <body> <0|1>`".into()),
+            }
+        }
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
@@ -2408,9 +2462,11 @@ mod tests {
                     contact: Contact::Edged,
                     eye: false,
                     at_ms: 5,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 }
             )]),
-            "death\n1 2 broadsword light slash brain edged 0\n"
+            "death\n1 2 broadsword light slash brain edged 0 255 0\n"
         );
         assert_eq!(death(&[]), "death\n");
     }

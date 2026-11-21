@@ -388,8 +388,9 @@ mod tests {
         assert!(!has(caps, CONSCIOUS));
     }
 
-    /// The limits: 4% of the brain taken away lives, 6% dies; 9% of the
-    /// heart taken away lives, 11% dies; a voxel of either a blunt blow
+    /// The limits: 4% of the brain taken away lives, 6% dies; 49% of the
+    /// heart taken away lives, 51% dies (blood, slice 1: a smaller heart
+    /// wound is the fastest clock, not an instant death); a voxel of either a blunt blow
     /// crushed is still there (the owner: a crushed brain kills only when
     /// little is left intact, `a_crushed_brain_kills_only_when_little_is_left`;
     /// brain a blade crushed is gone, `a_blade_crushed_brain_is_gone`).
@@ -428,15 +429,15 @@ mod tests {
         assert_eq!(at(Tissue::Brain, under(brain, 50), false), (true, true));
         assert_eq!(at(Tissue::Brain, over(brain, 50), false), (false, false));
         assert_eq!(at(Tissue::Brain, over(brain, 50), true), (true, true));
-        assert_eq!(at(Tissue::Heart, under(heart, 100), false), (true, true));
-        assert_eq!(at(Tissue::Heart, over(heart, 100), false), (false, false));
+        assert_eq!(at(Tissue::Heart, under(heart, 500), false), (true, true));
+        assert_eq!(at(Tissue::Heart, over(heart, 500), false), (false, false));
         // ruling Q26: a crushed heart voxel is still there
-        assert_eq!(at(Tissue::Heart, over(heart, 100), true), (true, true));
+        assert_eq!(at(Tissue::Heart, over(heart, 500), true), (true, true));
     }
 
     /// Ruling Q26, at exact counts: the body dies when the brain voxels
     /// still there (intact or crushed) fall below 95% of spawn, or the
-    /// heart voxels still there below 90%. A heart crushed through and
+    /// heart voxels still there below 50% (blood, slice 1; was 90%). A heart crushed through and
     /// through, none taken away, lives. (The brain's crushed share has its
     /// own limit, `a_crushed_brain_kills_only_when_little_is_left`.)
     #[test]
@@ -475,7 +476,7 @@ mod tests {
             )
         };
         let b = most(brain, 950);
-        let h = most(heart, 900);
+        let h = most(heart, 500);
         assert!(b >= 1 && h >= 1, "brain {brain} heart {heart}");
         assert_eq!(
             lose(Tissue::Brain, b, false),

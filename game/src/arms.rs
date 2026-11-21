@@ -1661,18 +1661,21 @@ mod tests {
     /// Format 44: the `moves` table came (stage 3D-4). Format 45: the
     /// clone's rack's nine seed items (stage 3E-5). Format 46: the rack's
     /// second row, nine weapons and their attacks, eighteen seed items.
+    /// Format 47: blood, slice 1 (the Artery tissue and its material, the
+    /// wound and death rows, the blood, down and profiles tables).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 46);
+        assert_eq!(FORMAT_VERSION, 47);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
     /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14,
     /// the `clashes` row as a `Stopped` (stage 3D-3) with 15, `moves`
-    /// (stage 3D-4) with 16.
+    /// (stage 3D-4) with 16, the caps view reading `down` (blood, slice 1)
+    /// with 17.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 16);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 17);
     }
 
     #[test]

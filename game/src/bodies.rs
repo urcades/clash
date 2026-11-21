@@ -625,7 +625,7 @@ pub fn cycle_eye(db: &Db<Arena>, body: BodyId, eye: u8, now_ms: u64) -> Result<(
             // the wound faces out from the head's axis, so the bones and
             // the blade's travel do not decide it
             let bones = crate::rig::matrices(&crate::pose::Pose::rest([0; 3], 0));
-            for w in wounds::opened(&gone, &bones, &|_| [0.0; 3], now_ms) {
+            for w in wounds::opened(&gone, &bones, &|_| [0.0; 3], now_ms, &crate::blood::Knobs::from(&values)) {
                 ledger.add(&tx.read(), body, w)?;
             }
         } else {
@@ -884,6 +884,8 @@ fn fill_body(
             tx.baseline.upsert((body, ix, tissue), n)?;
         }
     }
+    // (blood, slice 1) full blood at every spawn, from its weight
+    crate::blood::fill(tx, body)?;
     strike::write_signal(tx, body, [true; 16])
 }
 
@@ -965,6 +967,13 @@ fn remove_body(
     }
     if r.deaths.get(&body)?.is_some() {
         tx.deaths.remove(&body)?;
+    }
+    // (blood, slice 1; its profile stays, as tuning does)
+    if r.blood.get(&body)?.is_some() {
+        tx.blood.remove(&body)?;
+    }
+    if r.down.get(&body)?.is_some() {
+        tx.down.remove(&body)?;
     }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;
