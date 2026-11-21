@@ -16405,19 +16405,23 @@ mod apply_tests {
     #[test]
     fn a_fist_on_an_eye_costs_what_a_crush_did() {
         use super::carve_tests::Fnv;
+        // Re-recorded 2026-11-21, the arteries (blood slice 1; owner's
+        // word): the hashes only, by tissue labels (muscle cells now Artery;
+        // folded back to Muscle they are the values recorded before). The
+        // crushed bone counts are unchanged.
         const BEFORE: [(&str, i32, i32, u64, usize); 12] = [
-            ("light", 0, 850, 16177851317382371025, 0),
-            ("light", 0, 1000, 12236331715803929425, 0),
-            ("light", 0, 1150, 1601362843248654225, 0),
-            ("light", 1000, 850, 14565485303609464629, 10),
-            ("light", 1000, 1000, 14565485303609464629, 10),
-            ("light", 1000, 1150, 9000947562427338997, 20),
-            ("heavy", 0, 850, 17267436563703529653, 0),
-            ("heavy", 0, 1000, 14565485303609464629, 10),
-            ("heavy", 0, 1150, 9000947562427338997, 20),
-            ("heavy", 1000, 850, 13562393316629504309, 24),
-            ("heavy", 1000, 1000, 14209757960176077270, 24),
-            ("heavy", 1000, 1150, 6239532869457902903, 24),
+            ("light", 0, 850, 18057728334878590241, 0),
+            ("light", 0, 1000, 16333204780028393377, 0),
+            ("light", 0, 1150, 7178695653988253153, 0),
+            ("light", 1000, 850, 18205827838753995525, 10),
+            ("light", 1000, 1000, 18205827838753995525, 10),
+            ("light", 1000, 1150, 13282061014777813701, 20),
+            ("heavy", 0, 850, 2664905593989426821, 0),
+            ("heavy", 0, 1000, 18205827838753995525, 10),
+            ("heavy", 0, 1150, 13282061014777813701, 20),
+            ("heavy", 1000, 850, 17202735851774035205, 24),
+            ("heavy", 1000, 1000, 9795629145635628710, 24),
+            ("heavy", 1000, 1150, 130020148567849991, 24),
         ];
         for (attack, charge, roll, hash, bone) in BEFORE {
             let h = hit("gloves", roll, &|db: &Db<Arena>| {
