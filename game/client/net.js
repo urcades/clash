@@ -220,14 +220,18 @@ window.Net = (() => {
     }
     if (kind === "death") {
       // one `<body> <attacker> <weapon> <attack> <variant> <cause> <contact>
-      // <eye>` line per death; bare when none
+      // <eye>` line per death, and (blood, slice 1) `<part> <inner>` (255:
+      // no part); bare when none
       const deaths = new Map();
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if (w.length !== 8) continue;
+        if (w.length !== 8 && w.length !== 10) continue;
         const n = ints([w[0], w[1], w[7]].join(" "));
         if (!n || (n[2] !== 0 && n[2] !== 1)) continue;
-        deaths.set(n[0], { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 });
+        const d = { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 };
+        const more = w.length === 10 ? ints(`${w[8]} ${w[9]}`) : null;
+        if (more) Object.assign(d, { part: more[0] === 255 ? null : more[0], inner: more[1] === 1 });
+        deaths.set(n[0], d);
       }
       return { type: "death", deaths };
     }
@@ -264,15 +268,26 @@ window.Net = (() => {
       }
       return { type: "eyes", eyes };
     }
+    if (kind === "blood") {
+      // (blood, slice 1) one `<body> <left_pm> <undead>` line per body
+      const blood = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 3 && n[1] >= 0 && n[1] <= 1000) blood.set(n[0], { pm: n[1], undead: n[2] === 1 });
+      }
+      return { type: "blood", blood };
+    }
     if (kind === "wounds") {
       const wounds = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
         if (!n || n.length < 13) continue; // later fields, if any, are not known here
         const [body, seq, part, cx, cy, cz, ox, oy, oz, size, cls, severed, atMs] = n;
-        wounds.set(`${body}:${seq}`, {
-          body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs,
-        });
+        const w = { body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs };
+        // (blood, slice 1: its drain, µl/s, and whether it opened an
+        // artery, is inner and opened the heart)
+        if (n.length >= 17) Object.assign(w, { drain: n[13], artery: n[14] !== 0, inner: n[15] !== 0, core: n[16] !== 0 });
+        wounds.set(`${body}:${seq}`, w);
       }
       return { type: "wounds", wounds };
     }

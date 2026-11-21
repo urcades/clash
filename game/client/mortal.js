@@ -9,6 +9,9 @@ window.Mortal = (() => {
   const TEST = -1; // the id under which the clone's test strike waits for its reply
   const has = (caps, bit) => (caps & (1 << bit)) !== 0;
   const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "punch", fist: "punch" };
+  // A part's place in a bled-out death's words, by part index (the server's
+  // anatomy order), without its side.
+  const PLACES = ["head", "neck", "chest", "hips", "upper arm", "forearm", "hand", "fingers", "upper arm", "forearm", "hand", "fingers", "leg", "foot", "leg", "foot"];
 
   // "alive", "unconscious" or "dead"; unknown caps (null) count as alive.
   function state(caps) {
@@ -127,6 +130,15 @@ window.Mortal = (() => {
       if (edged) return `Brain cut by a ${w}`;
       if (blunt) return `Skull crushed by a ${w}`;
     }
+    // (blood, slice 1) the blood ran out: the worst wound, its part and
+    // its weapon; cut in half in a strike
+    if (death.cause === "bled") {
+      const place = PLACES[death.part];
+      if (death.weapon === "-" || !id) return place ? `Bled out from a wound to the ${place}` : "Bled out";
+      const what = death.inner ? "blow" : "wound";
+      return place ? `Bled out from a ${w} ${what} to the ${place}` : `Bled out from a ${w} ${what}`;
+    }
+    if (death.cause === "halved") return `Cut in half by a ${w}`;
     if (death.cause === "heart") {
       if (piercing) return `Heart pierced by a ${w}`;
       if (edged) return `Heart cut by a ${w}`;
