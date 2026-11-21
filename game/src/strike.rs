@@ -21436,7 +21436,10 @@ mod apply_tests {
     /// are literals recorded from 7aeb0c0's code running that test's own
     /// scene (its armed blow stopped at the sword and the unarmed clone
     /// alike): 21 voxels removed, none crushed, and the forearm's 83 rows
-    /// hashing (`fnv` of their `Debug`) to 0xafdd975cc8e21126.
+    /// hashing (`fnv` of their `Debug`) to 0xafdd975cc8e21126. Re-recorded
+    /// 2026-11-21 for the arteries (owner's word): the forearm's rows now
+    /// hash to 0xeeb5a454fed7120e, by tissue labels only (its muscle cells
+    /// on the forearm's run are Artery; read as Muscle they hash as before).
     #[test]
     fn flesh_before_a_travelling_weapon_is_cut_at_full_force() {
         let db = arena();
@@ -21468,8 +21471,10 @@ mod apply_tests {
                 .collect()
         };
         assert_eq!(forearm(&db).len(), 83);
-        assert_eq!(fnv(&format!("{:?}", forearm(&db))), 0xafdd_975c_c8e2_1126);
-        assert_eq!(fnv(&format!("{:?}", forearm(&bare))), 0xafdd_975c_c8e2_1126);
+        assert_eq!(fnv(&format!("{:?}", forearm(&db))), 0xeeb5_a454_fed7_120e);
+        assert_eq!(fnv(&format!("{:?}", forearm(&bare))), 0xeeb5_a454_fed7_120e);
+        let folded = |db: &Db<Arena>| format!("{:?}", forearm(db)).replace("Artery", "Muscle");
+        assert_eq!(fnv(&folded(&db)), 0xafdd_975c_c8e2_1126);
     }
 
     /// The entries of `weight-lines.json` (stage 3D-2, Task 6): key, the
