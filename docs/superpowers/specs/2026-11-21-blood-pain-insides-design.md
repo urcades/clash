@@ -471,3 +471,26 @@ become `Tissue::LAST` or arteries drop out of the weight.
 
 The earlier build-1 plan (`2026-11-15-bleeding-1-blood-and-stages.md`) is
 replaced by a plan written against this design.
+
+## What was built
+
+### Slice 1, blood and the clock (in progress, branch `blood`)
+
+- **Arteries.** `Tissue::Artery`, appended after `EyeRight`, relabels
+  only Muscle cells along the runs in `sculpt.rs` (`TRUNK_ARTERY` and the
+  rest), laid by `voxels::lay_arteries`; Muscle's material, density and
+  crushed-holds rule. Default body: 236 artery voxels (neck 28, torso 12,
+  each upper arm 23, forearm 3, hand 1, leg 70, foot 1). An artery draws
+  as muscle for now: its own colour would move the pinned look in
+  `bruise.test.mjs`.
+- **A limb's stump bleeds by rule (owner, 2026-11-21).** The forearm and
+  the wrist are mostly bone and nerve, so their run has gaps. A cut that
+  frees a hand, forearm, upper arm, foot or leg part (a freed group that
+  holds bone) leaves a face that drains at least that limb's artery rate,
+  whether or not it shows artery voxels. Artery voxels still decide
+  partial cuts.
+- **The trunk's run has a gap through the gut (accepted).** Below about
+  1180 mm the midline is all gut, which the run passes without
+  relabelling; the gut bleeds heavily by its own vascular value, and a cut
+  that frees the hips or the lower trunk is "cut in half", an instant
+  death.
