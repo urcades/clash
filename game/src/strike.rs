@@ -25579,7 +25579,10 @@ mod apply_tests {
     /// Stage 3D-2 (ruling M4): the 42 player-line fingerprints are those
     /// literals, untouched; the 15 clash-line ones were re-recorded by the
     /// same printer at e343d78, the clash being decided by weight and
-    /// motion now (the owner's before-and-after table).
+    /// motion now (the owner's before-and-after table). Blood, slice 1
+    /// (owner's word, 2026-11-21): the three spear-charged-into-mace-heavy
+    /// ones re-recorded, the clone living through the heart thrust
+    /// (`HEART_ALIVE_PM` 500) and keeping its mace: pieces [1000] -> [].
     #[test]
     fn a_strike_with_no_hand_is_resolved_as_before() {
         for key in player_keys() {
@@ -25628,9 +25631,9 @@ mod apply_tests {
             ("fist-light|0.5 850", 0x0219c426a3614975),
             ("fist-light|0.5 1000", 0xfad657759768ba88),
             ("fist-light|0.5 1150", 0x272b6dc4694e0391),
-            ("spear-charged-into-mace-heavy 850", 0xd28b1d4e9258a8b9),
-            ("spear-charged-into-mace-heavy 1000", 0x320efef8a0ead66a),
-            ("spear-charged-into-mace-heavy 1150", 0xc56f5cdd555de373),
+            ("spear-charged-into-mace-heavy 850", 0xebc357ec9141443a),
+            ("spear-charged-into-mace-heavy 1000", 0xcc4aa6944cedf701),
+            ("spear-charged-into-mace-heavy 1150", 0xaea46515a2c3077c),
             ("dagger-into-mace-heavy 850", 0x07ee266129d8732a),
             ("dagger-into-mace-heavy 1000", 0x76df339616212ca4),
             ("dagger-into-mace-heavy 1150", 0x364355c46143de73),
@@ -26039,10 +26042,14 @@ mod apply_tests {
     /// counts are unchanged. Force model slice 4: the wind fingerprint
     /// re-recorded on the owner's word (2026-11-19), a tired charged spear
     /// thrust keeping more of its force; nine cases, nothing else moved.
+    /// Blood, slice 1: the clash fingerprint re-recorded on the owner's
+    /// word (2026-11-21): a heart thrust no longer kills at once
+    /// (`HEART_ALIVE_PM` 500), so the clone keeps its weapon and the reply
+    /// lists no dropped item; nothing else moved.
     #[test]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
         let want: &[(&str, usize, u64)] = &[
-            ("clash", 15, 0x3005777c9e8660f2),
+            ("clash", 15, 0xaba3_290d_4c10_6d1b),
             ("guard", 438, 0x6f1206f568270e36),
             ("parry", 576, 0xb9da59025cb1eb8d),
             ("wind", 63, 0x2818d2f10c07d266),
@@ -27588,7 +27595,10 @@ mod apply_tests {
     /// line per case that meets no weapon, recorded at 7aeb0c0. The nine
     /// tired `wind-lines|attack|spear-charged` cases (wind 400, 250, 0)
     /// were re-recorded on the owner's word (2026-11-19, force model slice
-    /// 4), as were theirs in `replies-before-3d3.json`.
+    /// 4), as were theirs in `replies-before-3d3.json`. The three
+    /// `pair-lines|pair|left|heavy` cases were re-recorded on the owner's
+    /// word (2026-11-21, blood slice 1: the heart thrust no longer kills at
+    /// once, so the clone drops nothing), as were theirs there.
     const NO_WEAPON_DIGESTS: &str = "
 6cf217c956e2077a player-strike-lines|sword-light|0|850
 e80fd4f77dd8f47c player-strike-lines|sword-light|0|1000
@@ -30887,9 +30897,9 @@ d394fcba35447d28 wind-lines|dash|head|standing|1000
 6efce37f8a307436 pair-lines|pair|left|light|850
 f7e5327c499cf6af pair-lines|pair|left|light|1000
 045c114121345641 pair-lines|pair|left|light|1150
-3717d53088f4a6d4 pair-lines|pair|left|heavy|850
-678c956d6e8a3002 pair-lines|pair|left|heavy|1000
-dc679d67e2d99cf0 pair-lines|pair|left|heavy|1150
+4a995887c314d143 pair-lines|pair|left|heavy|850
+f1bbb7f00ff63421 pair-lines|pair|left|heavy|1000
+8387397a12c746af pair-lines|pair|left|heavy|1150
 a9ba55840255507c pair-lines|pair|right|light|850
 d481aebd00255949 pair-lines|pair|right|light|1000
 239c4f260196553d pair-lines|pair|right|light|1150
