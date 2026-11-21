@@ -1,7 +1,7 @@
 # Blood, pain and the insides: design
 
-2026-11-21. Backlog project 5. Status: drafted from the owner's interview,
-awaiting the builder check and the owner's approval.
+2026-11-21. Backlog project 5. Status: drafted from the owner's interview and
+checked against the code; awaiting two answers and the owner's approval.
 
 It revises `2026-11-15-bleeding-and-bandages-design.md` (owner-approved
 2026-11-15, never built). Where the two differ, this document wins; where this
@@ -186,9 +186,12 @@ death:
   artery. (From the 2026-11-15 design, recast by tissue.)
 - **(call)** The bleed is worked out from the time passed (the 2026-11-15
   design's section 8, approach 1): a `settle` step drains for the time since,
-  first in every transaction that touches the body and in a small pulse the
-  browser sends while any body bleeds. No server thread. One settle counts at
-  most a second: closing the tab pauses the bleeding.
+  in the strike and in a small pulse the browser sends while any body bleeds
+  (not in the high-rate movement messages). No server thread. One settle
+  counts at most a second: closing the tab pauses the bleeding.
+- A wound records which body and which weapon made it, for the bled-out
+  death's words.
+- The wound cap never evicts an artery or core wound; closed wounds go first.
 - **(call)** The drops in the air follow the drain: a wound's drops come from
   its real rate, not a fade over 14 s. An opened artery spurts in pulses; a
   closed wound stops dropping.
@@ -200,8 +203,16 @@ death:
   - neck: one up each side;
   - trunk: one main trunk from the heart down through the torso, splitting at
     the hips;
-  - legs: one down the inside of each thigh to the knee;
-  - arms: one down each upper arm to the elbow, thinning through the forearm.
+  - legs: one down the inside of each thigh, thinning below the knee to the
+    ankle;
+  - arms: one down each upper arm, thinning through the forearm to the wrist.
+- **(call)** They reach the wrist and the ankle so that a hand, forearm, shin
+  or foot cut off shows an artery in its face, as the clocks table asks (a
+  hand off is about 30 s). The thinner run bleeds less than the upper one.
+- **(call)** An artery voxel relabels a muscle cell and keeps Muscle's material
+  and density: carving, weight and the clash are unchanged, and no chain
+  forces extra cells solid. So only tissue digests move (the builder check,
+  below, lists them).
 - The layout is body data (the creature hook): a giant, a dragon or an undead
   can carry its own.
 - **(owner)** Adding them changes every body's voxels. The pinned sword
@@ -220,19 +231,31 @@ death:
 | dead | 0 | a new cause, bled out, naming the worst wound, its part and the weapon |
 
 - Woozy lowers wind's capacity in place of the 2026-11-15 design's separate
-  blow and guard knobs (wind already scales both).
+  blow and guard knobs (wind already scales both). Wind is kept by the
+  browser, so this is browser work, bounded by the server as wind is today.
+- **(call)** Faint and dead are stored as a `down` row present only when true;
+  the capability views read it as they read a lost organ. A body with no row
+  is unchanged, and woozy needs no view.
+- Faints and deaths now happen outside a strike: the browser shows them
+  without a blow, and the clone's bled death starts the respawn as any death.
 - **(call)** A faint from blood loss does not wake: with a wound open no one
   can wrap it. The other fighter can finish a fainted body with a finishing
   blow, as any downed body.
 - **(call)** A heart thrust is no longer instant (the 2026-11-15 rule): dead at
   once only when more than half the heart is gone; any heart voxel removed is
-  the fastest clock.
+  the fastest clock. One heart limit for every body, undead included (a view
+  cannot read a per-body setting).
+- **(call)** "Instant" means a death in the strike, not a fast drain (no blow
+  subtracts blood): head off and the organ deaths as today, plus a new cause,
+  **cut in half**, when a cut frees the hips or the lower trunk. None of these
+  gets a surge.
 
 ### Adrenaline
 
 - **(owner)** Both a surge and a grace period.
 - **(call)** A serious wound starts the surge: an artery, the neck, a cut that
   frees a limb or part of one, a bone broken through, a heart or lung opened.
+  Not the instant deaths above.
   For a few seconds (starting at 6) the body pushes and moves as if fresh:
   pain's wear and the woozy stage are held off, and its arm's push and the
   legs' drive are raised a little (starting at 15 %). Then the crash: wind
@@ -255,15 +278,19 @@ death:
   Wounds that stay open keep a low ache. It fades with time and drops when a
   wound is bandaged.
 - **Flinch:** a blow whose pain is past a threshold breaks the struck body's
-  windup with a short stagger, the parry's recoil reused. Bone bitten or broken
-  always flinches.
+  windup with a short stagger, the parry's knock-back reused. Bone bitten or
+  broken always flinches. It does not reuse the parry's "opened" state, which
+  also makes the next blow taken deeper.
+- A body in no pain multiplies by exactly 1000 wherever pain enters the
+  arithmetic, so the clash and weight pins hold.
 - **Wear:** pain past grit's threshold weakens the grip (a held weapon is
   knocked aside more easily), lowers the arm's push, shakes the aim (the
   player's view and the clone's targeting), and slows recovery from a swing.
   It grows with pain above the threshold.
 - **(call)** Pain replaces the stand-ins: the sound's strain (heartbeat,
-  muffling, screams, laboured breath) and the clone's "how hurt" count read
-  pain and blood instead of voxels lost.
+  muffling, screams, laboured breath; today voxels lost, capabilities and
+  wind) and the clone's "how hurt" figure (today capabilities, breaks and
+  wound sizes fading over 14 s) read pain and blood instead.
 - Adrenaline holds the wear off, not the flinch.
 
 ### Organs
@@ -276,11 +303,19 @@ death:
 | Intestines (new, from the gut) | Retching as above, more slowly; a deep belly cut can spill them (a look, and something to wrap) |
 | Liver (new, from the gut) | A heavy bleeder; no other effect |
 | Spleen (new) | A heavy bleeder, smaller |
-| Lungs (exist) | One holed lung cuts wind, as today; both gone: suffocation, collapse and death in seconds |
+| Lungs (exist) | Wind's capacity follows the share of lung left, as today; both lungs gone: suffocation, collapse and death in seconds |
 | Spinal cord (exists) | A cut high in the neck now stops the breathing: suffocation, as above |
 | Kidneys, pancreas | Left out |
 
 - **(call)** Retching ignores adrenaline.
+- Today there is one lung tissue for both sides. "Both lungs gone" needs a
+  left and right, by the voxel's side or by two tissues as the eyes have; the
+  builder picks.
+- **(call)** The four new organs are carved only out of today's gut cells and
+  keep the gut's material and density, so carving and weight are unchanged.
+  The liver and spleen are one-sided (today's gut shape is mirrored).
+- Retching and suffocation are refusals the server checks, as it checks a
+  winded or opened body today.
 - **(call)** Suffocation is a short clock of its own (starting at 8 s to
   faint, 15 s to death), not blood loss; the grace of a surge applies to it
   as to blood.
@@ -290,10 +325,13 @@ death:
 **(owner)** The canon cure: the 2026-11-15 design's sections 5 and 6, with
 these changes:
 
-- **(call)** The wrap key is a free key picked when this slice is planned (I,
-  M, O, U, Y or a digit not used by the chooser).
-- **(call)** The belt's places sit clear of sheathed items at the hip and back
-  (built since 2026-11-15).
+- **(call)** The wrap key is a free key picked when this slice is planned: I,
+  O, U, Y or a digit (M is mute; the chooser reads digits only while it is
+  open).
+- **(call)** The belt's places sit clear of sheathed items: a hip item hangs at
+  the left hip and a long item or shield on the back, so the 2026-11-15
+  design's left-hip place moves.
+- Rolls are a new item kind the swap refuses.
 - A wrap lowers a wound's drain a step at a time: one roll closes a muscle
   wound, two close a limb artery or a stump, three a neck. Core wounds (heart)
   cannot be wrapped.
@@ -331,6 +369,10 @@ these changes:
   - whether it feels pain, and its pain values per tissue;
   - whether it gets adrenaline;
   - its artery layout and its organs.
+- Today there is no body profile: anatomy is constants (`sculpt.rs`). The
+  builder adds the smallest profile these hooks need, starting with the undead
+  flag, and comments where each later value would go.
+- **(call)** An undead body neither retches nor suffocates.
 - **(call)** A short section in this design's "what was built" and a comment at
   each hook name what a skeleton (no blood), a slime (no insides), a giant
   (mass), a dragon and caustic blood would set.
@@ -341,6 +383,10 @@ these changes:
   re-forms, cut flesh grows back as scar, and wounds close. With blood, the
   re-form also refills the blood and clears pain. It is marked as the stub in
   code and docs.
+- **(call)** Blood is refilled at every spawn, R and respawn, in a life or not.
+- **(call)** The stub also stops a stump bleeding: the limb stays lost, but its
+  face no longer drains. Otherwise a fighter with a stump bleeds out right
+  after every kill and the arena cannot be played through.
 
 ## Build, in playable slices
 
@@ -380,4 +426,39 @@ these changes:
 7. Suffocation as its own short clock (about 8 s to faint, 15 s to death).
 8. Pain replaces the sound's strain and the clone's "how hurt" count.
 9. Fists and gloves never open an artery.
-10. The re-form after a kill refills blood and clears pain (the stub).
+10. The re-form after a kill refills blood and clears pain, and stops a
+    stump bleeding (the stub).
+11. Arteries run to the wrist and ankle, thinner below the elbow and knee.
+12. "Cut in half" is a new instant death in the strike; instant deaths get no
+    surge.
+13. One heart limit for every body, undead included.
+14. An undead body neither retches nor suffocates.
+
+## What the builder check found
+
+A fresh agent read this design against the code on 2026-11-21. Its
+corrections are folded in above: the free keys (M is mute), what the clone's
+hurt figure reads, one lung tissue for both sides, the bisection as its own
+cause, artery voxels as relabelled muscle, the organs carved from the gut,
+one heart limit, the `down` row, settling only in the strike and the pulse,
+wounds recording who made them, the refill at every spawn, and the belt
+clear of the sheaths.
+
+What moves when the arteries go in, for the owner's approval (given): the
+default-body digest (`voxels.rs` `the_default_build_is_todays_body`),
+`game/client/test/fixtures/clone.bin` (read by 23 client tests and tools),
+`wounds.rs` `what_bleeds`, the heart tests (`caps.rs`, `strike.rs` and the
+heart calibration row), the wound-limit test, the version pins, and the
+knob counts. Because an artery keeps Muscle's material, the sword scenes,
+`replies-before-3d3.json`, the clash, guard, parry, shield, weight and wind
+lines and the strike digests are expected to hold. New tissues are appended
+after the last one, since the wire and the browser index tissues by position.
+
+Other costs the builder will meet: two browser copies of today's 14 s fade
+(`blood.fade_ms`, `feet.js`), the duel simulator knowing nothing of blood or
+wrapping, the two new figures rippling through every five-figure list and
+the `figures` frame, and a hard-coded tissue bound in `build.rs` that must
+become `Tissue::LAST` or arteries drop out of the weight.
+
+The earlier build-1 plan (`2026-11-15-bleeding-1-blood-and-stages.md`) is
+replaced by a plan written against this design.
