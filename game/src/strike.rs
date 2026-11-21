@@ -9249,6 +9249,42 @@ mod apply_tests {
     /// `sever.max_speed_mm_s` by default, mm/s.
     const MAX_SPEED: f64 = 9000.0;
 
+    /// `game/client/test/fixtures/clone.bin` is the clone's snapshot frame
+    /// (`wire::snapshot`) as the browser receives it, recorded before the
+    /// eyes: apart from the eyes and the orbits behind them (10 head voxels,
+    /// which it still has as Skin and Bone), it is the fresh clone, its
+    /// arteries included (relabelled in it 2026-11-21 on the owner's word,
+    /// labels only; the eyes were left out because the look pinned in
+    /// `bruise.test.mjs` reads them).
+    #[test]
+    fn clone_bin_is_the_fresh_clone_but_the_eyes() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/client/test/fixtures/clone.bin");
+        let db = arena();
+        let rows: Vec<(VoxelKey, VoxelRow)> = voxels_of(&db, CLONE).into_iter().collect();
+        let fresh = crate::wire::snapshot(CLONE, &rows);
+        let file = std::fs::read(path).unwrap();
+        assert_eq!(file.len(), fresh.len());
+        assert_eq!(file[..9], fresh[..9]);
+        let r = crate::wire::VOXEL_RECORD;
+        let mut eyes = 0;
+        for (a, b) in file[9..].chunks(r).zip(fresh[9..].chunks(r)) {
+            assert_eq!(a[..4], b[..4], "the same cell");
+            let (was, now) = (a[4], b[4]);
+            if was != now {
+                let head = a[0] == HEAD;
+                let eye = matches!(now, t if t == Tissue::EyeLeft as u8 || t == Tissue::EyeRight as u8);
+                assert!(
+                    head && ((was == Tissue::Skin as u8 && eye)
+                        || (was == Tissue::Bone as u8 && now == Tissue::Fat as u8)),
+                    "{a:?} -> {b:?}"
+                );
+                eyes += 1;
+            }
+            assert_eq!(a[5..], b[5..]);
+        }
+        assert_eq!(eyes, 10);
+    }
+
     fn voxels_of(db: &Db<Arena>, body: BodyId) -> BTreeMap<VoxelKey, VoxelRow> {
         state(db)
             .voxels

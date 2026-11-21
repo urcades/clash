@@ -4,12 +4,14 @@
 window.Voxels = (() => {
   // Tissue index (0 Skin ... 11 EyeRight, 12 Artery) to [r, g, b]. An eye is
   // near-black with a warm tint, on every face. An artery (a relabelled muscle
-  // cell, seen only in a cut) is a brighter red than the muscle round it.
+  // cell, seen only in a cut) is drawn as the muscle it is for now: a colour
+  // of its own would move the pinned look (bruise.test.mjs) and waits for
+  // the owner's word.
   const COLORS = [
     [222, 184, 150], [240, 220, 130], [170, 50, 50], [240, 238, 225], [250, 230, 60],
     [200, 170, 215], [120, 10, 20], [220, 130, 140], [150, 100, 70], [140, 145, 155],
     [142, 112, 90], [142, 112, 90], // the eyes: the skin's colour, shaded darker
-    [205, 30, 45], // an artery
+    [170, 50, 50], // an artery: Muscle's colour
   ];
   const SKIN = 0, CRUSHED = 1;
   const EYE_LEFT = 10, EYE_RIGHT = 11;
