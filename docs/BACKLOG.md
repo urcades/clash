@@ -45,7 +45,7 @@ clever clone, the second rack and finishing blows.
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
-| 5 | Blood, pain and the insides | better after stats | bleeding design approved, to be revised |
+| 5 | Blood, pain and the insides | better after stats | revised design approved 2026-11-21: `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; four slices, building |
 | 6 | Items as matter | the force model | design approved, no plan |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
 | 8 | Creatures | stats; blood for undead | not designed |

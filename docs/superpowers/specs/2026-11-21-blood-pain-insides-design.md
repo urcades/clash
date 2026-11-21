@@ -1,7 +1,6 @@
 # Blood, pain and the insides: design
 
-2026-11-21. Backlog project 5. Status: drafted from the owner's interview and
-checked against the code; awaiting the owner's approval.
+2026-11-21. Backlog project 5. Status: approved by the owner 2026-11-21.
 
 It revises `2026-11-15-bleeding-and-bandages-design.md` (owner-approved
 2026-11-15, never built). Where the two differ, this document wins; where this
