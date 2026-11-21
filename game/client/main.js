@@ -485,6 +485,21 @@
   // put back after a locked body's store is refilled), and body `id`'s
   // store, its strength now and what a strike line says of it (Wind.claim)
   const lungsOf = new Map([[PLAYER, 1000], [CLONE, 1000]]);
+  // Blood, slice 1 (Stage): each body's blood left (the `blood` frame:
+  // body → { pm, undead }), the stage lines, the pallor each body was last
+  // shaded with, and when the last `pulse` went
+  let bloodOf = new Map();
+  const stageKnobs = { ...Stage.DEFAULTS };
+  const paleShown = new Map([[PLAYER, 0], [CLONE, 0]]);
+  let pulseAt = -Infinity;
+  const PULSE_MS = 250;
+  // How deep into woozy body `id` is (0 fine or undead), and its pallor
+  // in steps of PALE_STEP (a step reshades the body).
+  const woozyOf = (id) => { const b = bloodOf.get(id); return b ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
+  const PALE_STEP = 0.04;
+  const paleOf = (id) => { const b = bloodOf.get(id); return b ? Math.round(Stage.pallor(b.pm) / PALE_STEP) * PALE_STEP : 0; };
+  // A body's wind store from its lungs, lowered while woozy (Stage.lungs).
+  const setLungsOf = (id) => { const w = windOf(id); if (w) Wind.setLungs(w, Stage.lungs(lungsOf.get(id) ?? 1000, woozyOf(id)), windKnobs); };
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
   // (stats and builds, slice 1) each standing body's figures and weight as
@@ -1170,6 +1185,16 @@
         Weapons.setMuscle(id, muscle); // (1c: a great weapon its push unlocks, in one hand)
       }
     },
+    blood(msg) {
+      // (blood, slice 1) each body's blood left: its pallor, its wind store
+      // and its woozy pace follow; the ` menu's undead switches too
+      bloodOf = msg.blood;
+      Panel.updateBlood(panel, bloodOf);
+      for (const id of [PLAYER, CLONE]) {
+        if (paleOf(id) !== paleShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; }
+        setLungsOf(id);
+      }
+    },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "wounds", msg.wounds, performance.now());
@@ -1366,6 +1391,8 @@
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
         else if (key === "strike.thrust_cos") thrustCos = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
+        else if (key === "bleed.woozy_pm") stageKnobs.woozy = value / 1000;
+        else if (key === "bleed.faint_pm") stageKnobs.faint = value / 1000;
         else if (key === "clone.evade") cloneKnobs.evade = value > 0;
         else if (key === "clone.evade_range_mm") cloneKnobs.range = Math.max(0, value / 1e6);
         else if (key === "clone.light" || key === "clone.heavy" || key === "clone.charged") mindKnobs[key.slice(6)] = Math.max(0, value / 1000);
@@ -1545,7 +1572,7 @@
     const w = windOf(body);
     if (w) {
       lungsOf.set(body, entry.lungsPm ?? 1000);
-      Wind.setLungs(w, lungsOf.get(body), windKnobs);
+      setLungsOf(body); // (blood, slice 1: lowered while woozy)
     }
     if (body === PLAYER) {
       playerCaps = entry.caps;
@@ -3003,7 +3030,9 @@
     const label = Hud.slot(input.view, viewChangedAt, note, now);
     // (wind.show on: the testing bars, both bodies' wind with a mark at each capacity)
     const wind = windKnobs.show ? { player: playerWind, clone: cloneWind } : undefined;
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind });
+    // (blood, slice 1: woozy, the view darkens and closes from the edges)
+    const vignette = Stage.vignette(woozyOf(PLAYER));
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
@@ -3858,7 +3887,7 @@
     // run's cap following its burdened speeds; Move.burden)
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -4138,10 +4167,11 @@
     // (crouched, guarding, opened, off its feet or locked, gasping: none;
     // tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
-    const cloneDashAsk = Wind.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
+    // (blood, slice 1: woozy, it neither dashes nor runs: Stage.moveInput)
+    const cloneDashAsk = Wind.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
-      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
     // (slice 4: its dash × its burden's, Move.burden; a paced dash was
@@ -4210,6 +4240,16 @@
       if (line && net.send(line)) respawn.place = at;
       else Respawn.refused(respawn, now);
     }
+    // (blood, slice 1) while a living body bleeds, the server settles both
+    // bodies' blood about four times a second (its `pulse`)
+    if (net && now - pulseAt >= PULSE_MS) {
+      let bleeding = false;
+      for (const rec of blood.wounds.values()) {
+        const w = rec.w;
+        if (w.drain > 0 && (w.body === PLAYER || w.body === CLONE) && !deaths.has(w.body)) { bleeding = true; break; }
+      }
+      if (bleeding && net.send("pulse")) pulseAt = now;
+    }
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -4224,7 +4264,11 @@
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           // (stats and builds, 1b: a standing body's figures shade it)
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, Voxels.look(bodyFigures.get(id)));
+          // (blood, slice 1: and pales with blood lost, Stage.pallor)
+          const pale = id === PLAYER || id === CLONE ? paleOf(id) : 0;
+          if (id === PLAYER || id === CLONE) paleShown.set(id, pale);
+          const shade = Voxels.look(bodyFigures.get(id));
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 ? { ...(shade || {}), pale } : shade);
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
@@ -4468,8 +4512,11 @@
         // gasping, as the player's run: Wind.moveInput's rule)
         // (slice 4: its walk and run × its burden's step, Move.burden, as the player's)
         const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
-        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK;
-        const walk0 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
+        // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
+        const cloneWoozy = woozyOf(CLONE);
+        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0);
+        const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
+        const walk0 = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
         const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (the force model, slice 1: near the player's live weapon, held
         // where it would walk onto it, it creeps and does not dash in: Live.wary)
@@ -4721,6 +4768,9 @@
     const proj = Input.over(input)
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
+    // (blood, slice 1: woozy, the player's first-person view sways)
+    const playerWoozy = woozyOf(PLAYER);
+    if (playerWoozy > 0 && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
     const reach = !!aim.contact;

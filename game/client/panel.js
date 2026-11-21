@@ -63,7 +63,14 @@ window.Panel = (() => {
     return n ? `figures ${body} ${n[1].join(" ")}` : null;
   };
 
-  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine };
+  // Blood, slice 1: the test aid's buttons, each setting the player's blood
+  // (thousandths of full) just past a stage line at the default lines
+  // (`bleed-to <pm>`): full, just above woozy, deep in woozy, just above
+  // faint, and just past it.
+  const BLOOD_AIDS = [["full", 1000], ["woozy line", 610], ["woozy", 420], ["faint line", 260], ["faint", 240]];
+  const undeadLine = (body, on) => `undead ${body} ${on ? 1 : 0}`;
+
+  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine };
   if (typeof document === "undefined") return api;
 
   const STYLE = {
@@ -104,8 +111,9 @@ window.Panel = (() => {
     root.addEventListener("keyup", stop);
     root.addEventListener("keypress", (e) => e.stopPropagation());
 
-    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send };
+    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
+    addBlood(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -183,7 +191,36 @@ window.Panel = (() => {
       buttons.appendChild(b);
     }
     panel.bodies.appendChild(buttons);
+    // (blood, slice 1: the undead switch; it bleeds but never faints or
+    // dies of it, and dies only when the brain or heart goes)
+    const undeadRow = make("label", STYLE.row);
+    const box = make("input", "");
+    box.type = "checkbox";
+    undeadRow.append(make("span", STYLE.label, "undead"), box);
+    box.addEventListener("change", () => panel.send(undeadLine(body, box.checked)));
+    panel.bodies.appendChild(undeadRow);
+    panel.undead.set(body, box);
     panel.bodyFields.set(body, { fields, weight });
+  }
+
+  // Blood, slice 1: the player's blood test aid (BLOOD_AIDS) under the
+  // bodies.
+  function addBlood(panel) {
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "player's blood (test aid)"));
+    const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    for (const [name, pm] of BLOOD_AIDS) {
+      const b = make("button", "padding:2px 6px;background:#3a2226;color:#e8eaed;border:1px solid #6a4a50;border-radius:3px;font:inherit;cursor:pointer;", name);
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(`bleed-to ${pm}`));
+      buttons.appendChild(b);
+    }
+    panel.bodies.appendChild(buttons);
+  }
+
+  // Blood, slice 1: which bodies are undead, as the `blood` frame says (a
+  // Map body → { pm, undead }); the checkboxes follow it.
+  function updateBlood(panel, blood) {
+    for (const [body, box] of panel.undead) box.checked = !!(blood.get(body) && blood.get(body).undead);
   }
 
   // The bodies' figures as the figures frame last said (a Map body →
@@ -219,5 +256,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, error, setOpen };
+  return { ...api, create, update, updateBodies, updateBlood, error, setOpen };
 })();

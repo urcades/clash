@@ -261,7 +261,20 @@ window.Hud = (() => {
     }
   }
 
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null }) {
+  // Blood, slice 1: a woozy player's view closing in from the edges
+  // (Stage.vignette's { dark, clear }): black at the edges by `dark`, the
+  // middle `clear` of the half-diagonal untouched.
+  function vignette(ctx, width, height, v) {
+    if (!v || !(v.dark > 0) || typeof ctx.createRadialGradient !== "function") return;
+    const cx = width / 2, cy = height / 2, r = Math.hypot(cx, cy);
+    const g = ctx.createRadialGradient(cx, cy, r * Math.max(0, Math.min(1, v.clear)) * 0.6, cx, cy, r);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, `rgba(0,0,0,${Math.min(1, v.dark)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -271,6 +284,7 @@ window.Hud = (() => {
       ctx.fillStyle = `rgba(0,0,0,${screen.dim})`;
       ctx.fillRect(0, 0, width, height);
     }
+    vignette(ctx, width, height, closing);
     if (!seen && points.length) {
       unseenPath(ctx, points, close, reach, look, head);
     } else if (close && points && points.length) {
