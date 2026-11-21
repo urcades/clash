@@ -474,7 +474,7 @@ replaced by a plan written against this design.
 
 ## What was built
 
-### Slice 1, blood and the clock (in progress, branch `blood`)
+### Slice 1, blood and the clock (branch `blood`)
 
 - **Arteries.** `Tissue::Artery`, appended after `EyeRight`, relabels
   only Muscle cells along the runs in `sculpt.rs` (`TRUNK_ARTERY` and the
@@ -494,3 +494,43 @@ replaced by a plan written against this design.
   relabelling; the gut bleeds heavily by its own vascular value, and a cut
   that frees the hips or the lower trunk is "cut in half", an instant
   death.
+- **The pool and the clock.** `blood.rs`: 75 ml/kg of the build's weight
+  (5.75 l on the default body), full at every spawn, `R` and respawn;
+  settled at the top of every strike and by the browser's `pulse` (about
+  four a second while a living body bleeds; at most a second a step).
+  Faint and dead are a `down` row; a faint does not wake. A bled-out death
+  names the worst wound's weapon and part ("Bled out from a spear wound to
+  the leg"; a blunt one is a "blow"). "Cut in half" is a death in the
+  strike when a piece holds more than half the hips or the torso (the body
+  keeps its root, the hips, so a waist cut frees the torso and the head).
+- **Bleeding by tissue.** `bleed.*` knobs: muscle, nerve 6.5 ml/s a voxel,
+  lung 8, gut 6, brain 2.5; skin, fat and bone none; the heart a flat
+  1.4 l/s once any heart voxel is opened; artery runs neck and trunk 520,
+  upper arm 170, forearm and hand 160, thigh 250, shin and foot 180 ml/s.
+  Blunt: crushed flesh bleeds inside at `bleed.crush_pm` (300) of its cut
+  rate; a blow that breaks the bone through or bursts flesh opens the
+  part's artery inside, never fists or gloves.
+- **Clocks measured** (`strike::print_clocks`, default body, one wound
+  alone, to death; faint at about three quarters of it): upper arm off
+  24 s, forearm off 32 s, hand off 35 s, thigh cut through 15 s, shin cut
+  through 20 s, spear into the thigh's artery 18 s, spear into the neck's
+  artery 10.5 s, spear into the heart 4 s, a dagger poke into thigh muscle
+  (5 voxels) 3 min. `the_clocks_roughly_hold` keeps them in bands. A
+  surface slash never clots yet (slice 2).
+- **The heart.** `HEART_ALIVE_PM` 500: dead at once only past half the
+  heart. The four reply pins this moved (the clone keeps its weapon) were
+  re-recorded on the owner's word.
+- **The browser.** `stage.js`: pallor from blood lost on both bodies;
+  woozy (below 600 thousandths) lowers the wind store, takes away run,
+  dash and jump and slows the walk (both bodies), sways the player's
+  first-person view and closes it from the edges. Drops follow each
+  wound's real drain (pulsing from an artery; none from a closed or inner
+  wound). The ` menu has an undead switch per body and the player's blood
+  test aid (full, woozy line, woozy, faint line, faint).
+- **The test arena's stub.** At the clone's respawn the killer's blood is
+  full again and every wound it has stops draining, a stump's included
+  (`blood::stub_heal`, marked in code).
+- **Not built here:** the clone's sway (only its pace and dash change),
+  clotting and bandages (slice 2), pain and adrenaline (slice 3; so no
+  grace), the organs (slice 4). An artery draws as muscle (its own colour
+  would move the pinned look in `bruise.test.mjs`).
