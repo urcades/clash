@@ -415,7 +415,8 @@ pub fn voxel_mg(tissue: Tissue) -> i64 {
     let density = match tissue {
         Tissue::Skin => 1100,
         Tissue::Fat => 900,
-        Tissue::Muscle => 1060,
+        // an artery is a relabelled muscle cell and weighs as one
+        Tissue::Muscle | Tissue::Artery => 1060,
         Tissue::Bone => 1850,
         Tissue::Nerve => 1040,
         Tissue::Brain => 1040,
@@ -468,7 +469,7 @@ pub fn spawn_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     use crate::schema::PartIx;
     let mut mg = 0i64;
     let mut any = false;
-    for row in r.baseline.range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::EyeRight)) {
+    for row in r.baseline.range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::LAST)) {
         let ((_, _, t), n) = row?;
         mg += voxel_mg(t) * i64::from(n);
         any = true;

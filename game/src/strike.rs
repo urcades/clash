@@ -7957,6 +7957,7 @@ mod carve_tests {
             Tissue::Armor => "armor",
             Tissue::EyeLeft => "eye-left",
             Tissue::EyeRight => "eye-right",
+            Tissue::Artery => "artery",
         }
     }
 
@@ -11938,6 +11939,7 @@ mod apply_tests {
         Tissue::Armor,
         Tissue::EyeLeft,
         Tissue::EyeRight,
+        Tissue::Artery,
     ];
 
     /// One row of the weapons table: run at `roll`, `Ok` with what it

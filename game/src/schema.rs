@@ -39,12 +39,17 @@ pub enum Tissue {
     EyeLeft,
     /// The body's own right eye (on the -x side of the face).
     EyeRight,
+    /// An artery (blood, slice 1): a muscle cell relabelled where an
+    /// artery runs (`voxels::lay_arteries`). It cuts, crushes and weighs
+    /// exactly as Muscle; only bleeding tells it apart. Appended last, as
+    /// the wire and the browser index tissues by position.
+    Artery,
 }
 
 impl Tissue {
     /// The last tissue in key order: the upper bound of a range over every
     /// tissue (tied to `voxels::TISSUES` by a test).
-    pub const LAST: Tissue = Tissue::EyeRight;
+    pub const LAST: Tissue = Tissue::Artery;
 }
 
 /// Which eye a tissue is: 0 the left, 1 the right, `None` for any other

@@ -24,7 +24,7 @@ const fn material(
 }
 
 /// The viewer demo's tissue materials, `absorb` in per mille.
-const MATERIALS: [(Tissue, Material); 12] = [
+const MATERIALS: [(Tissue, Material); 13] = [
     (Tissue::Skin, material(20, 40, 15, 50, 100)),
     (Tissue::Fat, material(25, 45, 20, 60, 350)),
     (Tissue::Muscle, material(35, 60, 30, 70, 250)),
@@ -39,6 +39,9 @@ const MATERIALS: [(Tissue, Material); 12] = [
     // the skin it sits in (Skin's absorb)
     (Tissue::EyeLeft, material(25, 45, 20, 60, 100)),
     (Tissue::EyeRight, material(25, 45, 20, 60, 100)),
+    // an artery is a relabelled muscle cell: Muscle's material exactly, so
+    // a blow carves the body as it did before the arteries went in
+    (Tissue::Artery, material(35, 60, 30, 70, 250)),
 ];
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm).
@@ -991,6 +994,7 @@ mod tests {
         db.read(|r| {
             for t in [
                 Skin, Fat, Muscle, Bone, Nerve, Brain, Heart, Lung, Gut, Armor, EyeLeft, EyeRight,
+                Artery,
             ] {
                 assert!(r.materials.get(&t).unwrap().is_some(), "{t:?}");
             }
