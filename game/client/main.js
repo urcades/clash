@@ -323,6 +323,9 @@
   // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
   // hip or on its back (Attack.stowMatrix)
   const PLAYER_STOWED = 106, CLONE_STOWED = 107;
+  // (blood, slice 2) each body's belt rolls, drawn as BELT_DRAW + 5 × (body
+  // − 1) + slot (Belt.matrix)
+  const BELT_DRAW = 110;
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
@@ -855,6 +858,38 @@
   // { item, weapon }), shown at once, where Attack.stowPlace puts it
   let stowed = new Map();
   const playerStowedBones = new Float32Array(16), cloneStowedBones = new Float32Array(16);
+  // (blood, slice 2) the rolls on each belt (the `holds` frame's: body →
+  // [{ item, slot }]), the player's wrap (Belt.create, `wrapState`), and each body's
+  // bands as last shaded
+  let belts = new Map();
+  const wrapState = Belt.create();
+  const tuningValues = {};
+  // The movement sample while the player wraps: a slow walk (Belt.moveInput).
+  const wrapping = (sample) => (wrapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
+  // This frame of the player's wrap (hold O): started, finished or
+  // stopped as Belt.frame says; an attack, a block or a lock abandons it.
+  function wrapFrame(now) {
+    const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
+    const can = !fp.locked && !input.panel && hands > 0 && Belt.canWrap(woundList(), belts.get(PLAYER), PLAYER);
+    const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
+    const line = Belt.frame(wrapState, { held: input.held.has("KeyO"), can, abandon, now, ms: Belt.wrapMs(tuningValues, hands) });
+    if (line && net) net.send(line);
+  }
+  const bandsShown = new Map([[PLAYER, "[]"], [CLONE, "[]"]]);
+  const beltBones = Array.from({ length: 10 }, () => new Float32Array(16));
+  const woundList = () => Array.from(blood.wounds.values(), (rec) => rec.w);
+  // Body `id`'s belt rolls, drawn on its body posed by `bones`; a slot
+  // emptied frees its drawn body.
+  function drawBelt(bodies, id, bones) {
+    const mine = belts.get(id) || [];
+    for (let slot = 0; slot < Belt.SLOTS; slot++) {
+      const drawId = BELT_DRAW + 5 * (id - 1) + slot;
+      const has = mine.some((r) => r.slot === slot);
+      if (!has) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      const m = Belt.matrix(rig, bones, slot, beltBones[5 * (id - 1) + slot]);
+      if (m && showWeapon(drawId, Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
   // Body `id`'s stowed item, drawn as `drawId` on its body posed by
   // `bones` (into `out`), or its drawn body freed when nothing is stowed.
   function drawStowed(bodies, id, drawId, bones, out) {
@@ -1063,7 +1098,10 @@
   }
 
   let net = null;
-  const panel = Panel.create((text) => net && net.send(text));
+  // (blood, slice 2: the ` menu's "wrap now" is the browser's own, for the
+  // clone's mind: Mend, not yet built; never sent)
+  let cloneWrapAsked = false;
+  const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   let panelOpen = false;
 
@@ -1199,6 +1237,8 @@
       // a cut's wounds bleed from its reveal, with the part leaving
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "wounds", msg.wounds, performance.now());
       else Blood.wounds(blood, msg.wounds, performance.now());
+      // (blood, slice 2: a body whose bands changed is shaded anew)
+      for (const id of [PLAYER, CLONE]) if (JSON.stringify(Belt.bands(Array.from(msg.wounds.values()), id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; }
     },
     paint(msg) {
       Paint.load(paint, msg.entries);
@@ -1212,6 +1252,7 @@
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
       stowed = msg.stowed || new Map(); // (3D-4: shown at once)
+      belts = msg.belts || new Map(); // (blood, slice 2: the rolls on each belt)
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -1380,6 +1421,7 @@
       if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
     },
     tuning(msg) {
+      for (const [key, value] of msg.values) tuningValues[key] = value; // (blood, slice 2: Belt.wrapMs reads them)
       for (const [key, value] of msg.values) {
         if (key.startsWith("move.")) Move.applyTuning(key.slice(5), value / 1000);
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
@@ -1710,6 +1752,16 @@
     Rack.barMatrix(voxelMm, rackBarAt2, 1); // (the clone's rack, on the +z wall: stage 3E-5)
     Rack.barMatrix(voxelMm, rackBarAt3, 0, 1); // (each rack's second row)
     Rack.barMatrix(voxelMm, rackBarAt4, 1, 1);
+    {
+      // (blood, slice 2: a bandage roll, the browser's own model: the server
+      // has no weapon row for it)
+      const cells = Belt.model(), set = Voxels.create(), points = [];
+      for (const v of cells) {
+        Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+        points.push(v.x * metres, v.y * metres, v.z * metres);
+      }
+      models.set(Belt.ROLL, { cells, set, points: Float32Array.from(points) });
+    }
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
       try {
@@ -3205,6 +3257,14 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
+    // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
+    if (swapTarget && swapTarget.weapon === Belt.ROLL) {
+      const eHeldRoll = !fp.locked && input.held.has("KeyE");
+      swapOffer = null;
+      putOffer = null;
+      if (Rack.hold(holdE, eHeldRoll, dt, true, `pick:${swapTarget.id}`, null) && net) net.send(`pick 1 ${swapTarget.id}`);
+      return;
+    }
     swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
@@ -3887,7 +3947,7 @@
     // run's cap following its burdened speeds; Move.burden)
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(wrapping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK)), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -4268,7 +4328,10 @@
           const pale = id === PLAYER || id === CLONE ? paleOf(id) : 0;
           if (id === PLAYER || id === CLONE) paleShown.set(id, pale);
           const shade = Voxels.look(bodyFigures.get(id));
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 ? { ...(shade || {}), pale } : shade);
+          // (slice 2: and its bands)
+          const bands = id === PLAYER || id === CLONE ? Belt.bands(woundList(), id) : [];
+          if (id === PLAYER || id === CLONE) bandsShown.set(id, JSON.stringify(bands));
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade);
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
@@ -4497,6 +4560,7 @@
           bodies.push({ id: PLAYER_OFF, bones: playerOffBones, rest: swordRest, hide: NO_HIDE });
         }
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
+        drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
       }
       if (sets.has(CLONE)) {
         // its place: facing the player, edging away when they come close, at
@@ -4662,6 +4726,7 @@
         if (rc && rc.at && showWeapon(CLONE_SWORD, cc.model)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
         if (ro && ro.at && showWeapon(CLONE_OFF, coff.model)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
+        drawBelt(bodies, CLONE, cloneBones); // (blood, slice 2)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
     }
     layersFrame(now, frameMs, playerState); // (the sound project, extra layers)
@@ -4738,6 +4803,7 @@
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
+      wrapFrame(now);
     }
     {
       // whole-arena frames held too long by overlapping cuts (Bout.staleWhole)

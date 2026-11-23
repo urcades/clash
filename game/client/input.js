@@ -65,9 +65,9 @@ window.Input = (() => {
   const SENSITIVITY = 2.2; // milliradians per pixel
   const MOVE_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD"]);
   const HEAVY_KEY = "KeyX"; // held as a press goes down: the press is heavy
-  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB", HEAVY_KEY]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack, and a press then takes; Shift: run; F: block; C: crouch; B: the clone's test guard; X: heavy)
+  const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB", "KeyO", HEAVY_KEY]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack, and a press then takes; Shift: run; F: block; C: crouch; B: the clone's test guard; X: heavy)
   // the held keys taken only plainly and with the panel closed
-  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", HEAVY_KEY]);
+  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", HEAVY_KEY]); // (O: hold to wrap a wound, blood slice 2)
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,

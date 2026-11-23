@@ -69,8 +69,19 @@ window.Panel = (() => {
   // faint, and just past it.
   const BLOOD_AIDS = [["full", 1000], ["woozy line", 610], ["woozy", 420], ["faint line", 260], ["faint", 240]];
   const undeadLine = (body, on) => `undead ${body} ${on ? 1 : 0}`;
+  // Blood, slice 2: a body's clotting figure (per mille, 500..2000) and
+  // its belt's roll count (0..5); `clone-wrap` is the browser's own (the
+  // clone wraps now, Mend), never sent.
+  const CLOTTING = [500, 2000];
+  function clottingLine(body, text) {
+    const t = String(text).trim();
+    if (!/^\d+$/.test(t)) return null;
+    return `clotting ${body} ${Math.min(CLOTTING[1], Math.max(CLOTTING[0], Number(t)))}`;
+  }
+  const rollsLine = (body, n) => `rolls ${body} ${Math.min(5, Math.max(0, n | 0))}`;
+  const CLONE_WRAP = "clone-wrap";
 
-  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine };
+  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP };
   if (typeof document === "undefined") return api;
 
   const STYLE = {
@@ -111,7 +122,7 @@ window.Panel = (() => {
     root.addEventListener("keyup", stop);
     root.addEventListener("keypress", (e) => e.stopPropagation());
 
-    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map() };
+    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map(), clotting: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
     addBlood(panel);
     updateBodies(panel, new Map());
@@ -200,6 +211,35 @@ window.Panel = (() => {
     box.addEventListener("change", () => panel.send(undeadLine(body, box.checked)));
     panel.bodies.appendChild(undeadRow);
     panel.undead.set(body, box);
+    // (blood, slice 2: its clotting figure, and its belt's rolls)
+    const clotRow = make("label", STYLE.row);
+    const clot = make("input", STYLE.field);
+    clot.type = "text";
+    clot.inputMode = "numeric";
+    clot.autocomplete = "off";
+    clotRow.append(make("span", STYLE.label, `clotting (${CLOTTING[0]}–${CLOTTING[1]})`), clot);
+    clot.addEventListener("keydown", (e) => {
+      if (e.code === "Enter") clot.blur();
+      else if (e.code === "Backquote") e.preventDefault();
+    });
+    clot.addEventListener("blur", () => { const line = clottingLine(body, clot.value); if (line) panel.send(line); });
+    panel.bodies.appendChild(clotRow);
+    panel.clotting.set(body, clot);
+    const rolls = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;align-items:center;");
+    rolls.appendChild(make("span", "opacity:0.75;margin-right:4px;", "rolls"));
+    for (let n = 0; n <= 5; n++) {
+      const b = make("button", "padding:2px 6px;background:#2b3038;color:#e8eaed;border:1px solid #4a5059;border-radius:3px;font:inherit;cursor:pointer;", String(n));
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(rollsLine(body, n)));
+      rolls.appendChild(b);
+    }
+    if (body === 2) {
+      const w = make("button", "padding:2px 6px;background:#3a2226;color:#e8eaed;border:1px solid #6a4a50;border-radius:3px;font:inherit;cursor:pointer;", "wrap now");
+      w.type = "button";
+      w.addEventListener("click", () => panel.send(CLONE_WRAP));
+      rolls.appendChild(w);
+    }
+    panel.bodies.appendChild(rolls);
     panel.bodyFields.set(body, { fields, weight });
   }
 
@@ -221,6 +261,7 @@ window.Panel = (() => {
   // Map body → { pm, undead }); the checkboxes follow it.
   function updateBlood(panel, blood) {
     for (const [body, box] of panel.undead) box.checked = !!(blood.get(body) && blood.get(body).undead);
+    for (const [body, field] of panel.clotting) if (document.activeElement !== field && blood.get(body)) field.value = String(blood.get(body).clotting ?? 1000);
   }
 
   // The bodies' figures as the figures frame last said (a Map body →
