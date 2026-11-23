@@ -865,11 +865,12 @@ mod tests {
             let right = r.holds.get(&(CLONE, RIGHT))?.unwrap();
             let left = r.holds.get(&(CLONE, LEFT))?.unwrap();
             // (stage 3E-5: past the clone's rack's copies, 11..20, too;
-            // and the second row's, 20..38)
-            assert_eq!((right, left), (38, 39));
-            assert_eq!(r.items.get(&38)?.unwrap().weapon, "broadsword");
-            assert_eq!(r.items.get(&39)?.unwrap().weapon, "round-shield");
-            assert_eq!(r.items.get(&38)?.unwrap().home, -1);
+            // and the second row's, 20..38; blood, slice 2: and the belts'
+            // rolls of the spawn, 38..41 and 43..46)
+            assert_eq!((right, left), (46, 47));
+            assert_eq!(r.items.get(&46)?.unwrap().weapon, "broadsword");
+            assert_eq!(r.items.get(&47)?.unwrap().weapon, "round-shield");
+            assert_eq!(r.items.get(&46)?.unwrap().home, -1);
             Ok(())
         })
         .unwrap();
@@ -956,8 +957,11 @@ mod tests {
         weapons.sort();
         assert_eq!(weapons.iter().filter(|w| *w == "broadsword").count(), 6);
         assert_eq!(weapons.iter().filter(|w| *w == "round-shield").count(), 5);
-        let floor = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_))).count();
+        let floor = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_)) && i.weapon != crate::bandage::ROLL).count();
         assert_eq!(floor, 6);
+        // (blood, slice 2: and each dead clone's three rolls beside it)
+        let rolls = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_)) && i.weapon == crate::bandage::ROLL).count();
+        assert_eq!(rolls, 9);
         bodies::reset(&db).unwrap();
         let fresh = arena();
         let state = |db: &Db<Arena>| {

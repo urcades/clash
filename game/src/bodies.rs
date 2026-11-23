@@ -130,9 +130,12 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
             tx.holds.upsert(k, item)?;
         }
     }
+    // (blood, slice 2: a roll still on a belt stays; `bandage::stock` fills
+    // the belts after)
     let stale: Vec<ItemId> = r
         .items
         .iter()
+        .filter(|row| !matches!(row, Ok((_, i)) if matches!(i.at, Place::Belt { .. })))
         .map(|row| row.map(|(k, _)| k))
         .filter(|k| !matches!(k, Ok(k) if SPAWN_ITEMS.iter().any(|(s, ..)| s == k)))
         .collect::<fold3::Result<_>>()?;
@@ -175,8 +178,8 @@ fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
     write_body(tx, CLONE, "clone", &crate::build::DEFAULT)?;
     seed_holds(tx)?;
     // (blood, slice 2: each body's belt, after the seed's items)
-    crate::bandage::stock(tx, PLAYER, crate::bandage::START)?;
-    crate::bandage::stock(tx, CLONE, crate::bandage::START)?;
+    crate::bandage::stock_fresh(tx, PLAYER)?;
+    crate::bandage::stock_fresh(tx, CLONE)?;
     Ok(true)
 }
 
@@ -721,8 +724,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.wraps.clear()?;
         seed_holds(tx)?;
         // (blood, slice 2: each body's belt, after the seed's items)
-        crate::bandage::stock(tx, PLAYER, crate::bandage::START)?;
-        crate::bandage::stock(tx, CLONE, crate::bandage::START)
+        crate::bandage::stock_fresh(tx, PLAYER)?;
+        crate::bandage::stock_fresh(tx, CLONE)
     })
 }
 
@@ -1313,9 +1316,14 @@ mod tests {
             .unwrap()
     }
 
+    /// Every item but the belts' rolls (blood, slice 2: `bandage`'s own
+    /// tests count those).
     fn items_of(db: &Db<Arena>) -> Vec<(ItemId, ItemRow)> {
         db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
+            .into_iter()
+            .filter(|(_, i)| i.weapon != crate::bandage::ROLL)
+            .collect()
     }
 
     fn spawn_items() -> Vec<(ItemId, ItemRow)> {

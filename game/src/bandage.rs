@@ -62,37 +62,44 @@ pub fn belt_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId
     Ok(out)
 }
 
-/// The next item id: one past every item there is, the seed's and `taken`.
-fn next_item(r: &ArenaRead<'_>, taken: &[ItemId]) -> fold3::Result<ItemId> {
-    let mut top = crate::bodies::SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0);
-    for row in r.items.iter() {
-        top = top.max(row?.0);
+/// The next item id for a roll: the first past the seed's items and
+/// `taken` that no item has, as this transaction leaves the items (so a
+/// reset, which removed every other item, hands out the same ids as a
+/// fresh spawn).
+fn next_item(tx: &ArenaWrite<'_>, taken: &[ItemId]) -> fold3::Result<ItemId> {
+    let mut id = crate::bodies::SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0) + 1;
+    while taken.contains(&id) || tx.items.get(&id)?.is_some() {
+        id += 1;
     }
-    for t in taken {
-        top = top.max(*t);
-    }
-    Ok(top.saturating_add(1))
+    Ok(id)
 }
 
-/// `body`'s belt made anew with `n` rolls (its old rolls gone), as at every
-/// spawn ([`START`]) or the ` menu's roll count. Reads what was committed:
-/// call it after the transaction's other item writes for the body.
+/// `body`'s belt holds rolls in slots 0..`n` and none past them: a roll it
+/// has stays, one missing is made; at every spawn ([`START`]) and the `
+/// menu's roll count. Call it after the transaction's other item writes for
+/// the body.
 pub fn stock(tx: &mut ArenaWrite<'_>, body: BodyId, n: u8) -> fold3::Result<()> {
     let r = tx.read();
-    for (_, id) in belt_of(&r, body)? {
-        // (still on this belt as this transaction left it: a dead body's
-        // rolls may have just been dropped)
-        if tx.items.get(&id)?.is_some_and(|i| matches!(i.at, Place::Belt { body: b, .. } if b == body)) {
+    // (the rolls still on this belt as this transaction left them: a dead
+    // body's rolls may have just been dropped, a reset's kept)
+    let mut have = Vec::new();
+    for (slot, id) in belt_of(&r, body)? {
+        if tx.items.get(&id)?.is_some_and(|i| i.at == (Place::Belt { body, slot })) {
+            have.push((slot, id));
+        }
+    }
+    // (a belt already as wanted writes nothing)
+    for &(slot, id) in &have {
+        if slot >= n {
             tx.items.remove(&id)?;
         }
     }
     let mut made = Vec::new();
     for slot in 0..n.min(SLOTS) {
-        let mut id = next_item(&r, &made)?;
-        // (past any item this transaction has made: a respawn's loadout)
-        while tx.items.get(&id)?.is_some() {
-            id += 1;
+        if have.iter().any(|(s, _)| *s == slot) {
+            continue;
         }
+        let id = next_item(tx, &made)?;
         tx.items.upsert(
             id,
             ItemRow {
@@ -102,6 +109,32 @@ pub fn stock(tx: &mut ArenaWrite<'_>, body: BodyId, n: u8) -> fold3::Result<()> 
             },
         )?;
         made.push(id);
+    }
+    Ok(())
+}
+
+/// `body`'s belt as a fresh arena has it (at the first spawn and at `R`):
+/// [`START`] rolls with fixed ids past the seed's items (5 a body), any
+/// other roll on its belt gone; a belt already so writes nothing.
+pub fn stock_fresh(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    let base = crate::bodies::SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0) + 1;
+    let first = base + ItemId::from(SLOTS) * ItemId::from(body.saturating_sub(1).min(1));
+    let r = tx.read();
+    for (_, id) in belt_of(&r, body)? {
+        if !(first..first + ItemId::from(START)).contains(&id) && tx.items.get(&id)?.is_some() {
+            tx.items.remove(&id)?;
+        }
+    }
+    for slot in 0..START {
+        let row = ItemRow {
+            weapon: ROLL.into(),
+            home: -1,
+            at: Place::Belt { body, slot },
+        };
+        let id = first + ItemId::from(slot);
+        if tx.items.get(&id)?.as_ref() != Some(&row) {
+            tx.items.upsert(id, row)?;
+        }
     }
     Ok(())
 }
