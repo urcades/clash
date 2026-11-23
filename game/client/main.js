@@ -1101,6 +1101,23 @@
   // (blood, slice 2: the ` menu's "wrap now" is the browser's own, for the
   // clone's mind: Mend, not yet built; never sent)
   let cloneWrapAsked = false;
+  // (blood, slice 2) the clone's wrapping (Mend), when a blow last changed
+  // its voxels (it interrupts the wrap), and what it was told
+  const mend = Mend.create();
+  let cloneWrapping = false, cloneHitAt = -Infinity, mendSeenAt = -Infinity;
+  const mendKnobs = () => {
+    const v = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
+    return { wrapUl: v("clone.wrap_ul_s", 20000000) / 1000, range: v("clone.wrap_range_mm", 3000000) / 1e6, retryMs: v("clone.wrap_retry_ms", 2000000) / 1000 };
+  };
+  function mendCtx(now, caps) {
+    const hands = caps !== null && caps !== undefined ? ((caps & 1) ? 1 : 0) + ((caps & 2) ? 1 : 0) : 2;
+    const struck = cloneHitAt > mendSeenAt;
+    mendSeenAt = now;
+    return {
+      wounds: woundList().filter((w) => w.body === CLONE), rolls: (belts.get(CLONE) || []).length, hands,
+      woozy: woozyOf(CLONE), wrapMs: Belt.wrapMs(tuningValues, hands), struck, force: cloneWrapAsked, down: fc.locked,
+    };
+  }
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   let panelOpen = false;
@@ -1675,6 +1692,7 @@
   function applyChanges(body, changes) {
     const set = sets.get(body);
     if (!set) return;
+    if (body === CLONE && changes.length) cloneHitAt = performance.now(); // (blood, slice 2: a blow ends its wrap)
     for (const c of changes) {
       if (c.removed) {
         Voxels.remove(set, c.part, c.x, c.y, c.z);
@@ -3932,7 +3950,8 @@
     const playerOpened = Guard.opened(playerGuard, now);
     const pp0 = playerPose.posture, playerStands = playerGoal === Clone.STANDING && (!pp0 || (pp0.to === Clone.STANDING && pp0.u >= 1));
     if (fp.locked) playerCrouch = Crouch.create();
-    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input), ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
+    // (blood, slice 2: it wraps crouched, the wrapping pose)
+    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input) || wrapState.since !== null, ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
     // (overhead moves in screen directions: yaw 0 is up the screen; crouched,
     // slowly with no run, dash or jump; guarding, walking; knocked open,
     // slowly; under what a posture allows)
@@ -4170,8 +4189,15 @@
     // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
     // shield used, two hands on a downed player, each hand's blow; off,
     // Pace's as it is)
-    const geared = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
-    if (geared.line && fighting && net && !cloneTake && !fc.swing && net.send(geared.line)) kitLineAt = now;
+    const geared0 = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    if (geared0.line && fighting && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
+    // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
+    // a blow fights a while before it tries again; the ` menu's "wrap now")
+    const mended = fighting && !fc.swing ? Mend.decide(mend, seen, geared0.decision, mendCtx(now, cloneCaps), mendKnobs(), now) : { decision: geared0.decision, line: null, say: null, wrapping: false };
+    cloneWrapAsked = false;
+    cloneWrapping = mended.wrapping;
+    if (mended.line && net) net.send(mended.line);
+    const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
@@ -4216,7 +4242,8 @@
     // it stands (its posture settled there); its swings aim from the drop it
     // crouches to (down before their windup is over: crouch.ms is shorter)
     const cp0 = clonePose.posture, cloneStands = cloneState.posture === Clone.STANDING && (!cp0 || (cp0.to === Clone.STANDING && cp0.u >= 1));
-    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down), ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
+    // (blood, slice 2: it wraps crouched, the wrapping pose)
+    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down) || cloneWrapping, ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;

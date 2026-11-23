@@ -564,4 +564,18 @@ mod tests {
         assert_eq!(db.read(|r| clotting(r, CLONE)).unwrap(), 1800);
         assert!(set_clotting(&db, CLONE, 100).is_err());
     }
+
+    #[test]
+    fn the_bandage_lines_parse() {
+        use crate::wire::{ClientMsg, WRAP_DONE, WRAP_START, WRAP_STOP, parse};
+        assert_eq!(parse("wrap 1"), Ok(ClientMsg::Wrap(PLAYER, WRAP_START)));
+        assert_eq!(parse("wrap-done 2"), Ok(ClientMsg::Wrap(CLONE, WRAP_DONE)));
+        assert_eq!(parse("wrap-stop 1"), Ok(ClientMsg::Wrap(PLAYER, WRAP_STOP)));
+        assert_eq!(parse("pick 1 1004"), Ok(ClientMsg::Pick(PLAYER, 1004)));
+        assert_eq!(parse("rolls 2 5"), Ok(ClientMsg::Rolls(CLONE, 5)));
+        assert_eq!(parse("clotting 2 1300"), Ok(ClientMsg::Clotting(CLONE, 1300)));
+        for bad in ["wrap 3", "rolls 1 6", "clotting 1 100", "pick 1 x"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
 }

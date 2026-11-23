@@ -3,7 +3,7 @@
 
 use kit::http::{Response, fnv};
 
-const FILES: [&str; 47] = [
+const FILES: [&str; 48] = [
     include_str!("../client/movement.js"),
     include_str!("../client/camera.js"),
     include_str!("../client/overhead.js"),
@@ -45,6 +45,7 @@ const FILES: [&str; 47] = [
     include_str!("../client/ward.js"),
     include_str!("../client/pace.js"),
     include_str!("../client/gear.js"),
+    include_str!("../client/mend.js"),
     include_str!("../client/respawn.js"),
     include_str!("../client/sound-events.js"),
     include_str!("../client/sound.js"),
