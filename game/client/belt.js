@@ -14,6 +14,7 @@ window.Belt = (() => {
   const SLOTS = SLOT_MM.length;
   const ROLL = "roll"; // the server's `bandage::ROLL`, a roll's weapon id
   const CREAM = [236, 226, 200], STAINED = [176, 52, 48];
+  const OUT_MM = 45, UP_MM = 40; // the drawn roll off its slot (Belt.matrix)
   const AGAIN_MS = 400; // after a wrap, O held starts another this much later
 
   // A roll's voxels (part 0, x, y, z, rgb), centred: a little cylinder of
@@ -32,9 +33,14 @@ window.Belt = (() => {
     const bone = rig.parts.findIndex((p) => p.id === "hips");
     if (bone < 0) return null;
     const o = 16 * bone;
+    // (the server's slot is where the roll touches the skin; it is drawn
+    // OUT_MM further out from the hips' axis and UP_MM higher, so it hangs
+    // on the belt rather than in the body)
+    const r = Math.hypot(at[0], at[2]) || 1;
+    const p = [at[0] + (at[0] / r) * OUT_MM, at[1] + UP_MM, at[2] + (at[2] / r) * OUT_MM];
     out = out || new Float32Array(16);
     for (let i = 0; i < 12; i++) out[i] = bones[o + i];
-    for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + (bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2]) / 1000;
+    for (let k = 0; k < 3; k++) out[12 + k] = bones[o + 12 + k] + (bones[o + k] * p[0] + bones[o + 4 + k] * p[1] + bones[o + 8 + k] * p[2]) / 1000;
     out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
     return out;
   }
