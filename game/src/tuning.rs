@@ -347,6 +347,25 @@ pub const KNOBS: &[Knob] = &[
     knob("bleed.artery_thigh", 250000, 0, 100000000),
     knob("bleed.artery_shin", 180000, 0, 100000000),
     knob("bleed.crush_pm", 300000, 0, 1000000),
+    // blood, slice 2 (`bandage.rs`): how fast a muscle wound's drain falls
+    // by clotting at an ordinary figure (µl/s a second), the bounds the
+    // clone's clotting figure is rolled in (per mille), and how long blood
+    // takes to return to a whole body once nothing drains (ms)
+    knob("bleed.clot_ul_s2", 540000, 0, 100000000),
+    knob("bleed.clot_min_pm", 700000, 500000, 2000000),
+    knob("bleed.clot_max_pm", 1400000, 500000, 2000000),
+    knob("bleed.refill_ms", 240000000, 0, 3600000000),
+    // a wrap's time with two hands (ms), × this with one (per mille), and
+    // the walk while wrapping (per mille of the walk; the browser's)
+    knob("bandage.wrap_ms", 2500000, 0, 60000000),
+    knob("bandage.one_hand_pm", 1600000, 1000000, 5000000),
+    knob("bandage.walk_pm", 400000, 0, 1000000),
+    // read by the browser only: the clone wraps a wound that drains past
+    // this (µl/s), once the player is this far (mm), and after a blow
+    // interrupts it waits this long before trying again (ms)
+    knob("clone.wrap_ul_s", 20000000, 0, 10000000000),
+    knob("clone.wrap_range_mm", 3000000, 0, 20000000),
+    knob("clone.wrap_retry_ms", 2000000, 0, 60000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -451,7 +470,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 171);
+        assert_eq!(KNOBS.len(), 181);
     }
 
     #[test]
@@ -721,7 +740,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 171);
+        assert_eq!(effective(&db).unwrap().len(), 181);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -740,7 +759,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 171);
+        assert_eq!(all.len(), 181);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -805,7 +824,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 171);
+        assert_eq!(all.len(), 181);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

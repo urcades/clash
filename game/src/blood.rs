@@ -122,6 +122,12 @@ pub struct Knobs {
     /// Crushed flesh bleeds inside at this share of what it would cut
     /// open, per mille.
     pub crush_pm: u64,
+    /// Slice 2: how fast a muscle wound's drain falls by clotting at an
+    /// ordinary clotting figure, µl/s a second.
+    pub clot_ul_s2: u64,
+    /// Slice 2: blood returns over this long for a whole body, ms, once no
+    /// wound drains.
+    pub refill_ms: u64,
 }
 
 impl Knobs {
@@ -153,6 +159,8 @@ impl Knobs {
             thigh: u("bleed.artery_thigh"),
             shin: u("bleed.artery_shin"),
             crush_pm: u("bleed.crush_pm") / 1000,
+            clot_ul_s2: u("bleed.clot_ul_s2") / 1000,
+            refill_ms: u("bleed.refill_ms") / 1000,
         }
     }
 
@@ -308,7 +316,7 @@ pub fn stub_heal(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
 pub fn worst<'a>(wounds: impl IntoIterator<Item = &'a Wound>) -> Option<&'a Wound> {
     wounds
         .into_iter()
-        .max_by_key(|w| (w.drain, w.size, w.at_ms))
+        .max_by_key(|w| (crate::bandage::open_drain(w), w.drain, w.size, w.at_ms))
 }
 
 /// Bring `body`'s blood up to `now_ms`: its open wounds drain for the
@@ -327,12 +335,29 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
         return Ok(());
     }
     let r = tx.read();
-    let wounds = crate::wounds::of(&r, body)?;
+    let mut wounds = crate::wounds::of(&r, body)?;
     let dt = now_ms.saturating_sub(b.settled_ms).min(k.max_step_ms);
-    let drain: u64 = wounds.values().map(|w| u64::from(w.drain)).sum();
-    let lost = drain.saturating_mul(dt) / 1000;
+    // (slice 2) each wound drains its open drain (less its bands' steps),
+    // and a muscle wound clots meanwhile, at the body's clotting figure
+    let rate = k.clot_ul_s2 * u64::from(crate::bandage::clotting(&r, body)?) / 1000;
+    let mut lost = 0u64;
+    for (seq, w) in wounds.iter_mut() {
+        let (after, out) = crate::bandage::clot(w, dt, rate);
+        lost = lost.saturating_add(out);
+        if after != w.drain {
+            w.drain = after;
+            tx.wounds.upsert((body, *seq), w.clone())?;
+        }
+    }
+    // (slice 2) once nothing drains, blood slowly returns
+    let open: u64 = wounds.values().map(crate::bandage::open_drain).sum();
+    let back = if open == 0 && k.refill_ms > 0 {
+        u64::try_from(u128::from(b.full_ul) * u128::from(dt) / u128::from(k.refill_ms)).unwrap_or(u64::MAX)
+    } else {
+        0
+    };
     let now = Blood {
-        left_ul: b.left_ul.saturating_sub(lost),
+        left_ul: b.left_ul.saturating_sub(lost).saturating_add(back).min(b.full_ul),
         settled_ms: b.settled_ms.max(now_ms),
         ..b
     };
@@ -443,24 +468,20 @@ pub fn set_left(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, pm: 
 /// The undead switch (the ` menu): `body` (1 or 2) is undead or not.
 pub fn set_undead(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, on: bool) -> Result<(), String> {
     db.write(|tx| {
-        if on {
-            tx.profiles.upsert(body, Profile { undead: true })
-        } else if tx.profiles.get(&body)?.is_some() {
-            tx.profiles.remove(&body).map(|_| ())
-        } else {
-            Ok(())
-        }
+        let p = tx.profiles.get(&body)?.unwrap_or_default();
+        tx.profiles.upsert(body, Profile { undead: on, ..p })
     })
     .map_err(|e| format!("could not set the profile: {e}"))
 }
 
 /// The `blood` frame's rows: per spawned body with blood, its blood left
-/// (thousandths of full) and whether it is undead.
-pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, i64, bool)>> {
+/// (thousandths of full), whether it is undead, and (slice 2) its clotting
+/// figure (for the ` menu).
+pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, i64, bool, u16)>> {
     let mut out = Vec::new();
     for row in r.blood.iter() {
         let (body, b) = row?;
-        out.push((body, left_pm(&b), undead(r, body)?));
+        out.push((body, left_pm(&b), undead(r, body)?, crate::bandage::clotting(r, body)?));
     }
     Ok(out)
 }
@@ -497,6 +518,7 @@ mod tests {
             inner: false,
             by: PLAYER,
             weapon: "spear".into(),
+            rolls: 0,
         }
     }
 
@@ -520,7 +542,8 @@ mod tests {
     #[test]
     fn settle_drains_for_the_time_since_a_second_at_most() {
         let db = spawned();
-        open(&db, CLONE, wound(100_000, crate::anatomy::LEFT_LEG));
+        // (an artery: it does not clot, slice 2)
+        open(&db, CLONE, Wound { artery: true, ..wound(100_000, crate::anatomy::LEFT_LEG) });
         pulse(&db, &[CLONE], 10_000).unwrap(); // (from 0: a second counted)
         let full = blood(&db, CLONE).full_ul;
         assert_eq!(blood(&db, CLONE).left_ul, full - 100_000);

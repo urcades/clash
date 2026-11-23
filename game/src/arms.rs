@@ -1662,10 +1662,11 @@ mod tests {
     /// clone's rack's nine seed items (stage 3E-5). Format 46: the rack's
     /// second row, nine weapons and their attacks, eighteen seed items.
     /// Format 47: blood, slice 1 (the Artery tissue and its material, the
-    /// wound and death rows, the blood, down and profiles tables).
+    /// wound and death rows, the blood, down and profiles tables). Format
+    /// 48: blood, slice 2 (the belt, bands, clotting, wraps).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 47);
+        assert_eq!(FORMAT_VERSION, 48);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

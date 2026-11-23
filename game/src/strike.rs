@@ -2454,7 +2454,51 @@ fn apply_as(
             .filter(|body| !crate::schema::is_loose(*body))
             .collect();
         swell(tx, &struck_bodies, &outcome.shut, &values, now_ms)?;
-        let items = release(tx, req, &pieces, &kept_parts, now_ms)?;
+        let mut items = release(tx, req, &pieces, &kept_parts, now_ms)?;
+        // (blood, slice 2) the attacker's own wrap ends with its strike, and
+        // a struck body's with any blow that lands; an edge or a point that
+        // removes flesh under a band cuts it; a blow near a belt's roll
+        // knocks it off (blunt) or ruins it
+        crate::bandage::interrupt(tx, req.attacker)?;
+        for body in &struck_bodies {
+            let mine: Vec<(&VoxelKey, Effect, Contact)> = outcome
+                .effects
+                .iter()
+                .zip(&outcome.contacts)
+                .filter(|((k, _), _)| k.body == *body)
+                .map(|((k, e), c)| (k, *e, *c))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            crate::bandage::interrupt(tx, *body)?;
+            for (k, e, c) in &mine {
+                if *e == Effect::Removed && *c != Contact::Blunt {
+                    ledger.cut_bands(&tx.read(), *body, k.part, k.y)?;
+                }
+            }
+            for (slot, roll) in crate::bandage::belt_of(&tx.read(), *body)? {
+                let at = crate::bandage::SLOT_MM[slot as usize].map(|v| (v as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i32);
+                let near: Vec<Contact> = mine
+                    .iter()
+                    .filter(|(k, _, _)| {
+                        k.part == crate::anatomy::HIPS
+                            && (i32::from(k.x) - at[0]).abs() <= crate::bandage::HIT_CELLS
+                            && (i32::from(k.y) - at[1]).abs() <= crate::bandage::HIT_CELLS
+                            && (i32::from(k.z) - at[2]).abs() <= crate::bandage::HIT_CELLS
+                    })
+                    .map(|(_, _, c)| *c)
+                    .collect();
+                if near.is_empty() {
+                    continue;
+                }
+                if near.iter().all(|c| *c == Contact::Blunt) {
+                    items.push(bodies::put_on_floor(tx, roll, *body, now_ms, [0; 6])?);
+                } else {
+                    tx.items.remove(&roll)?;
+                }
+            }
+        }
         let blow = Blow {
             req,
             weapon: &weapon,
@@ -3850,6 +3894,7 @@ impl Blunt<'_> {
                 inner: true,
                 by: maker.0,
                 weapon: maker.1.to_string(),
+                rolls: 0,
             };
             ledger.add(&r, self.body, w)?;
         }
@@ -10005,6 +10050,7 @@ mod apply_tests {
             inner: false,
             by: 0,
             weapon: String::new(),
+            rolls: 0,
         };
         let fingers: Vec<VoxelKey> = voxels_of(&db, CLONE)
             .into_keys()
@@ -17045,7 +17091,7 @@ mod apply_tests {
             ("spear into the thigh's artery (15 s)", thrust("spear", "heavy", 20.0, |db| centre(db, LEFT_LEG, Tissue::Artery, (650.0, 760.0), false))),
             ("spear into the neck's artery (10 s)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::NECK, Tissue::Artery, (1450.0, 1530.0), true))),
             ("spear into the heart (a few s)", thrust("spear", "heavy", 100.0, |db| centre_of(db, Tissue::Heart))),
-            ("dagger into the outer thigh's muscle (2-3 min)", thrust("dagger", "light", 40.0, |db| centre(db, LEFT_LEG, Tissue::Muscle, (650.0, 760.0), true))),
+            ("dagger into the outer thigh's muscle (clots first)", thrust("dagger", "light", 40.0, |db| centre(db, LEFT_LEG, Tissue::Muscle, (650.0, 760.0), true))),
         ];
         let mut out = Vec::new();
         for (name, make) in cases {
@@ -17094,7 +17140,8 @@ mod apply_tests {
             } else if name.contains("heart") {
                 (1.0, 6.0)
             } else {
-                (120.0, 240.0)
+                // (slice 2: a muscle poke clots before it kills)
+                (f64::INFINITY, f64::INFINITY)
             };
             assert!((lo..=hi).contains(&s), "{name}: dead at {s} s, want {lo}..{hi}");
         }

@@ -154,6 +154,7 @@ pub fn vessels(part: PartIx, cell_y: i16, tissues: &[Tissue], k: &blood::Knobs) 
         inner: false,
         by: 0,
         weapon: String::new(),
+        rolls: 0,
     }
 }
 
@@ -480,6 +481,18 @@ impl Ledger {
         Ok(())
     }
 
+    /// Blood, slice 2: an edge or a point removed flesh at part-local row
+    /// `y` of `part`: every band on a wound of that part within two rows is
+    /// cut (its rolls back to 0).
+    pub fn cut_bands(&mut self, r: &ArenaRead<'_>, body: BodyId, part: PartIx, y: i16) -> fold3::Result<()> {
+        for w in self.book(r, body)?.now.values_mut() {
+            if w.part == part && w.rolls > 0 && (w.cell[1] - y).abs() <= 2 {
+                w.rolls = 0;
+            }
+        }
+        Ok(())
+    }
+
     /// Remove wound `seq` of `body`.
     pub fn remove(&mut self, r: &ArenaRead<'_>, body: BodyId, seq: u32) -> fold3::Result<()> {
         self.book(r, body)?.now.remove(&seq);
@@ -538,6 +551,7 @@ mod tests {
             inner: false,
             by: 0,
             weapon: String::new(),
+            rolls: 0,
         }
     }
 

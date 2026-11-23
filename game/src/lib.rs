@@ -3,6 +3,7 @@
 
 pub mod anatomy;
 pub mod arms;
+pub mod bandage;
 pub mod blood;
 pub mod bodies;
 pub mod breaks;

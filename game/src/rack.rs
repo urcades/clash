@@ -199,7 +199,7 @@ pub enum PutTo {
 
 /// A swap refused, with its reason.
 #[derive(Debug)]
-struct Refused(String);
+pub(crate) struct Refused(pub(crate) String);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -295,6 +295,10 @@ pub fn swap(
         }
         // (stage 3D-4: nor while a stow or draw is being made, as `grip`)
         still_moving(&r, body, now_ms)?;
+        // (blood, slice 2: a bandage roll goes on the belt, `pick`)
+        if taken_row.weapon == crate::bandage::ROLL {
+            return refuse("a roll goes on the belt, not in the hand".into());
+        }
         let Some(weapon) = r.weapons.get(&taken_row.weapon)? else {
             return refuse(format!("there is no weapon {:?}", taken_row.weapon));
         };

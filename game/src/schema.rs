@@ -163,6 +163,10 @@ pub struct Wound {
     pub inner: bool,
     pub by: BodyId,
     pub weapon: String,
+    /// Blood, slice 2: how many bandage rolls are tied on it (each takes a
+    /// step of its drain away, `bandage::open_drain`); 0 when none, or when
+    /// an edge cut its bands.
+    pub rolls: u8,
 }
 
 /// A body's blood (blood, slice 1; a `blood` row): how much it holds when
@@ -184,6 +188,20 @@ pub struct Blood {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Profile {
     pub undead: bool,
+    /// Blood, slice 2: how fast its muscle wounds clot, per mille (1000
+    /// ordinary; `bandage::clot`): an invisible figure, rolled for each
+    /// opponent, ordinary for the player's named bodies, settable in the `
+    /// menu. Kept here, not among the five figures, so nothing else ripples.
+    pub clotting: u16,
+}
+
+impl Default for Profile {
+    fn default() -> Profile {
+        Profile {
+            undead: false,
+            clotting: 1000,
+        }
+    }
 }
 
 /// Where a body stands and how: its root position (mm), yaw, pitch and
@@ -364,6 +382,9 @@ pub enum Place {
     /// Put away on a body (stage 3D-4): at its hip or on its back, one
     /// item per body; no `holds` row.
     Stowed { body: BodyId },
+    /// Blood, slice 2: a bandage roll on a body's belt, at slot 0..
+    /// `bandage::SLOTS` (`bandage::SLOT_MM`); no `holds` row.
+    Belt { body: BodyId, slot: u8 },
 }
 
 /// One item: which weapon it is (a `weapons` key), its home place on the
@@ -573,6 +594,10 @@ pub struct Arena {
     /// Blood, slice 1: a fighter's kind ([`Profile`]), by body id (1 the
     /// player, 2 the clone); kept through `R` and respawns, as tuning is.
     pub profiles: Table<BodyId, Profile>,
+    /// Blood, slice 2: a body wrapping a wound -> since when (server
+    /// `now_ms`; `bandage::start`); gone when it finishes, stops, strikes or
+    /// is struck.
+    pub wraps: Table<BodyId, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -892,8 +917,10 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `weapons` and `attacks` rows) and eighteen more seed items (20..37) on
 /// rack places 18..36. 47: blood, slice 1: the Artery tissue, the wound
 /// row's blood fields, the death row's part, the `blood`, `down` and
-/// `profiles` tables and the `bleed.*` seeds of the Artery material.
-pub const FORMAT_VERSION: u64 = 47;
+/// `profiles` tables and the `bleed.*` seeds of the Artery material. 48:
+/// blood, slice 2: `Place::Belt`, the wound's `rolls`, the profile's
+/// `clotting`, the `wraps` table.
+pub const FORMAT_VERSION: u64 = 48;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

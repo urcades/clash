@@ -174,6 +174,9 @@ fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
     write_body(tx, PLAYER, "player", &crate::build::DEFAULT)?;
     write_body(tx, CLONE, "clone", &crate::build::DEFAULT)?;
     seed_holds(tx)?;
+    // (blood, slice 2: each body's belt, after the seed's items)
+    crate::bandage::stock(tx, PLAYER, crate::bandage::START)?;
+    crate::bandage::stock(tx, CLONE, crate::bandage::START)?;
     Ok(true)
 }
 
@@ -260,7 +263,7 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
             }
         }
         Place::Worn { body } => vec![(body, LEFT), (body, RIGHT)],
-        Place::Rack(_) | Place::Floor(_) | Place::Stowed { .. } => Vec::new(),
+        Place::Rack(_) | Place::Floor(_) | Place::Stowed { .. } | Place::Belt { .. } => Vec::new(),
     }
 }
 
@@ -715,7 +718,11 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.clashes.clear()?;
         tx.guards.clear()?;
         tx.moves.clear()?;
-        seed_holds(tx)
+        tx.wraps.clear()?;
+        seed_holds(tx)?;
+        // (blood, slice 2: each body's belt, after the seed's items)
+        crate::bandage::stock(tx, PLAYER, crate::bandage::START)?;
+        crate::bandage::stock(tx, CLONE, crate::bandage::START)
     })
 }
 
@@ -1167,6 +1174,12 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                         .1;
                     assert_eq!(piece.kind, Kind::Item, "item {id}");
                     assert_eq!(piece.item, row.weapon, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                Place::Belt { body, slot } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(slot < crate::bandage::SLOTS, "item {id}");
+                    assert_eq!(row.weapon, crate::bandage::ROLL, "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 Place::Stowed { body } => {

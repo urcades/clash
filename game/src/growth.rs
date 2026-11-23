@@ -548,7 +548,7 @@ mod tests {
             for (seq, cell) in [(0, [deepest.x, deepest.y, deepest.z - 1]), (1, [0, -20, 0])] {
                 tx.wounds.upsert(
                     (PLAYER, seq),
-                    Wound { part: torso, cell, out: [0, 0, 1000], size: 3, class: 1, severed: false, at_ms: 1, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new() },
+                    Wound { part: torso, cell, out: [0, 0, 1000], size: 3, class: 1, severed: false, at_ms: 1, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0 },
                 )?;
             }
             Ok(())

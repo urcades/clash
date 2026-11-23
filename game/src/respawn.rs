@@ -309,6 +309,10 @@ pub fn spawn_built(
         let id = bodies::new_body(tx)?;
         lay_corpse(tx, id, &corpse, now_ms)?;
         drop_belongings(tx, &corpse, now_ms)?;
+        // (blood, slice 2) the dead clone's rolls fall beside its corpse
+        for (_, roll) in crate::bandage::belt_of(&tx.read(), CLONE)? {
+            bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
+        }
         // whole again, as `R` makes it (written over: see `bodies::reset`)
         bodies::remake(tx, CLONE, "clone", &build)?;
         // (slice 3: the killer's body re-forms to what it has grown into,
@@ -319,6 +323,14 @@ pub fn spawn_built(
         // stop draining (`blood::stub_heal`)
         crate::blood::stub_heal(tx, bodies::PLAYER)?;
         arm(tx, loadout)?;
+        // (blood, slice 2) a full belt, after its loadout's items, and a
+        // clotting figure of its own, rolled within bounds
+        crate::bandage::stock(tx, CLONE, crate::bandage::START)?;
+        let lo = crate::tuning::value_in(&tx.read(), "bleed.clot_min_pm")? / 1000;
+        let hi = crate::tuning::value_in(&tx.read(), "bleed.clot_max_pm")? / 1000;
+        let clotting = crate::bandage::roll_clotting(now_ms, lo as u16, hi as u16);
+        let p = tx.profiles.get(&CLONE)?.unwrap_or_default();
+        tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, ..p })?;
         tx.stance.upsert(
             CLONE,
             Stance {
@@ -697,6 +709,7 @@ mod tests {
                     inner: false,
                     by: 0,
                     weapon: String::new(),
+                    rolls: 0,
                 },
             )
         })
@@ -819,6 +832,7 @@ mod tests {
                     inner: false,
                     by: 0,
                     weapon: String::new(),
+                    rolls: 0,
                 },
             )
         })
@@ -912,7 +926,7 @@ mod tests {
             tx.breaks.upsert((CLONE, k.part, 0), schema::Break { level: 2, y: k.y })?;
             tx.wounds.upsert(
                 (CLONE, 4),
-                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new() },
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0 },
             )
         })
         .unwrap();

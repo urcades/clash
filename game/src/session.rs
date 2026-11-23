@@ -98,13 +98,17 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
         rows.push((key, item, weapon));
     }
     let mut stowed = Vec::new();
+    let mut belts = Vec::new();
     for row in r.items.iter() {
         let (item, row) = row?;
-        if let Place::Stowed { body } = row.at {
-            stowed.push((body, item, row.weapon));
+        match row.at {
+            Place::Stowed { body } => stowed.push((body, item, row.weapon)),
+            // (blood, slice 2: the rolls on the belts)
+            Place::Belt { body, slot } => belts.push((body, item, slot)),
+            _ => {}
         }
     }
-    Ok(wire::holds_and_stowed(&rows, &stowed))
+    Ok(wire::holds_stowed_and_belts(&rows, &stowed, &belts))
 }
 
 /// The `rack` frame: what lies on each rack place, as committed in `r`.
@@ -625,7 +629,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse"),
+                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
+                | "wrap-done" | "wrap-stop" | "pick"),
             ) => Some(word),
             _ => None,
         };
@@ -789,6 +794,27 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
             Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),
+            // (blood, slice 2) wrapping, picking up a roll, and the test aids
+            Ok(ClientMsg::Wrap(body, step)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::bandage::start(&db, body, now_ms()),
+                        wire::WRAP_DONE => crate::bandage::finish(&db, body, now_ms()),
+                        _ => crate::bandage::stop(&db, body),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Pick(body, id)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::bandage::pick(&db, body, id)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Rolls(body, n)) => crate::bandage::set_rolls(&db, body, n),
+            Ok(ClientMsg::Clotting(body, pm)) => crate::bandage::set_clotting(&db, body, pm),
             Err(e) => Err(e),
         };
         match (result, label) {

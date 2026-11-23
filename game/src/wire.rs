@@ -263,16 +263,19 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
         }
         // (blood, slice 1: then its drain, µl/s, and whether it opened an
         // artery, is inner and opened the heart)
+        // (slice 2: the drain is its open drain, less its bands' steps;
+        // then the rolls tied on it)
         out.push_str(&format!(
-            " {} {} {} {} {} {} {} {}\n",
+            " {} {} {} {} {} {} {} {} {}\n",
             w.size,
             w.class,
             w.severed as u8,
             w.at_ms,
-            w.drain,
+            crate::bandage::open_drain(w),
             w.artery as u8,
             w.inner as u8,
-            w.core as u8
+            w.core as u8,
+            w.rolls
         ));
     }
     out
@@ -336,13 +339,14 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
 }
 
 /// The `blood` text frame (blood, slice 1): one `<body> <left_pm>
-/// <undead>` line per body with blood: its blood left, thousandths of full
+/// <undead> <clotting>` line per body with blood (the clotting figure,
+/// slice 2, for the ` menu): its blood left, thousandths of full
 /// (never shown as a number: the browser pales, sways and darkens by it),
 /// and 1 when it is undead. Always sent on connect, after `death`.
-pub fn blood(rows: &[(BodyId, i64, bool)]) -> String {
+pub fn blood(rows: &[(BodyId, i64, bool, u16)]) -> String {
     let mut out = String::from("blood\n");
-    for (body, pm, undead) in rows {
-        out.push_str(&format!("{body} {pm} {}\n", u8::from(*undead)));
+    for (body, pm, undead, clotting) in rows {
+        out.push_str(&format!("{body} {pm} {} {clotting}\n", u8::from(*undead)));
     }
     out
 }
@@ -367,6 +371,20 @@ pub fn holds_and_stowed(
     }
     for (body, item, weapon) in stowed {
         out.push_str(&format!("{body} stowed {item} {weapon}\n"));
+    }
+    out
+}
+
+/// [`holds_and_stowed`] followed by one `<body> belt <item> <slot>` line
+/// per bandage roll on a belt (blood, slice 2).
+pub fn holds_stowed_and_belts(
+    rows: &[((BodyId, u8), ItemId, String)],
+    stowed: &[(BodyId, ItemId, String)],
+    belts: &[(BodyId, ItemId, u8)],
+) -> String {
+    let mut out = holds_and_stowed(rows, stowed);
+    for (body, item, slot) in belts {
+        out.push_str(&format!("{body} belt {item} {slot}\n"));
     }
     out
 }
@@ -869,7 +887,21 @@ pub enum ClientMsg {
     BloodTo(i64),
     /// Blood, slice 1: a body (1 or 2) is undead or not (the ` menu).
     Undead(BodyId, bool),
+    /// Blood, slice 2: a body starts (`wrap`), finishes (`wrap-done`) or
+    /// stops (`wrap-stop`) wrapping a wound.
+    Wrap(BodyId, u8),
+    /// Blood, slice 2: a body picks up the roll lying as an item body.
+    Pick(BodyId, BodyId),
+    /// Blood, slice 2, test aids (the ` menu): a body's roll count, its
+    /// clotting figure.
+    Rolls(BodyId, u8),
+    Clotting(BodyId, u16),
 }
+
+/// [`ClientMsg::Wrap`]'s steps.
+pub const WRAP_START: u8 = 0;
+pub const WRAP_DONE: u8 = 1;
+pub const WRAP_STOP: u8 = 2;
 
 /// `spawn <x> <z> <yaw> <pose>`: where the new clone stands (mm), which
 /// way it faces (mrad), then the dead clone's pose as a strike sends one
@@ -1069,6 +1101,15 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
     Ok(ClientMsg::Rest(id, out))
 }
 
+/// Body 1 or 2, by its word.
+fn fighter(word: &str) -> Result<BodyId, String> {
+    match word {
+        "1" => Ok(PLAYER),
+        "2" => Ok(CLONE),
+        _ => Err(format!("{word:?} is not body 1 or 2")),
+    }
+}
+
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
     // no other request has more than seven words (a `figures` line: body
     // and five figures); an eighth makes any unknown
@@ -1139,6 +1180,26 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("an undead line is `undead <body> <0|1>`".into()),
             }
         }
+        [word @ ("wrap" | "wrap-done" | "wrap-stop"), body] => {
+            let step = match *word {
+                "wrap" => WRAP_START,
+                "wrap-done" => WRAP_DONE,
+                _ => WRAP_STOP,
+            };
+            Ok(ClientMsg::Wrap(fighter(body)?, step))
+        }
+        ["pick", body, id] => Ok(ClientMsg::Pick(
+            fighter(body)?,
+            id.parse().map_err(|_| format!("{id:?} is not a body id"))?,
+        )),
+        ["rolls", body, n] => Ok(ClientMsg::Rolls(
+            fighter(body)?,
+            n.parse().ok().filter(|n| *n <= crate::bandage::SLOTS).ok_or("a rolls line is `rolls <body> <0..=5>`")?,
+        )),
+        ["clotting", body, pm] => Ok(ClientMsg::Clotting(
+            fighter(body)?,
+            pm.parse().ok().filter(|v| (500..=2000).contains(v)).ok_or("a clotting line is `clotting <body> <500..=2000>`")?,
+        )),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),
         ["set", key, value] => value
