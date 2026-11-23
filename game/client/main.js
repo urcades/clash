@@ -1692,6 +1692,8 @@
     const set = sets.get(body);
     if (!set) return;
     if (body === CLONE && changes.length) cloneHitAt = performance.now(); // (blood, slice 2: a blow ends its wrap)
+    // (and the player's, as the server ends it: its ring stops, no wrap-done sent)
+    if (body === PLAYER && changes.length && wrapState.since !== null) wrapState.since = null;
     for (const c of changes) {
       if (c.removed) {
         Voxels.remove(set, c.part, c.x, c.y, c.z);
@@ -3101,7 +3103,9 @@
     const wind = windKnobs.show ? { player: playerWind, clone: cloneWind } : undefined;
     // (blood, slice 1: woozy, the view darkens and closes from the edges)
     const vignette = Stage.vignette(woozyOf(PLAYER));
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
+    // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
+    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)));
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
