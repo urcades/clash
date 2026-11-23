@@ -75,3 +75,18 @@ test("the_menu_lines_for_clotting_and_rolls", () => {
   assert.equal(Panel.rollsLine(1, 7), "rolls 1 5");
   assert.equal(Panel.CLONE_WRAP, "clone-wrap");
 });
+
+test("belt_rolls_draw_under_ids_no_other_body_uses", () => {
+  // the racks drew their bar and gloves on the belts when these were 110..
+  const { Rack, Pieces } = load(["rack.js", "pieces.js"]);
+  const taken = new Set([1, 2, 100, 101, 102, 103, 104, 105, 106, 107, Rack.BAR, Rack.BAR2, Rack.BAR3, Rack.BAR4]);
+  for (let p = 0; p < Rack.COUNT; p++) taken.add(Rack.bodyOf(p));
+  for (const body of [1, 2]) {
+    for (let slot = 0; slot < Belt.SLOTS; slot++) {
+      const id = Belt.drawId(body, slot);
+      assert.ok(!taken.has(id), `belt ${body}:${slot} as ${id}`);
+      assert.ok(id < Pieces.FIRST_LOOSE);
+      taken.add(id);
+    }
+  }
+});

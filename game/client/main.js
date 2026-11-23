@@ -323,9 +323,8 @@
   // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
   // hip or on its back (Attack.stowMatrix)
   const PLAYER_STOWED = 106, CLONE_STOWED = 107;
-  // (blood, slice 2) each body's belt rolls, drawn as BELT_DRAW + 5 × (body
-  // − 1) + slot (Belt.matrix)
-  const BELT_DRAW = 110;
+  // (blood, slice 2) each body's belt rolls are drawn as Belt.drawId(body,
+  // slot), 900.. (Belt.matrix): clear of the racks' 110..149
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
@@ -883,7 +882,7 @@
   function drawBelt(bodies, id, bones) {
     const mine = belts.get(id) || [];
     for (let slot = 0; slot < Belt.SLOTS; slot++) {
-      const drawId = BELT_DRAW + 5 * (id - 1) + slot;
+      const drawId = Belt.drawId(id, slot);
       const has = mine.some((r) => r.slot === slot);
       if (!has) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
       const m = Belt.matrix(rig, bones, slot, beltBones[5 * (id - 1) + slot]);

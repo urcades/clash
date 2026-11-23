@@ -15,7 +15,12 @@ window.Belt = (() => {
   const ROLL = "roll"; // the server's `bandage::ROLL`, a roll's weapon id
   const CREAM = [236, 226, 200], STAINED = [176, 52, 48];
   const OUT_MM = 45, UP_MM = 40; // the drawn roll off its slot (Belt.matrix)
-  const AGAIN_MS = 400; // after a wrap, O held starts another this much later
+  const AGAIN_MS = 400;
+  // The drawn bodies' ids: DRAW + 5 × (body − 1) + slot, 900..909, clear of
+  // every other drawn id (the bodies 1, 2; 100..107 the held and stowed
+  // items; 110..149 the racks, Rack.BAR on; pieces from 1000).
+  const DRAW = 900;
+  const drawId = (body, slot) => DRAW + SLOTS * (body - 1) + slot; // after a wrap, O held starts another this much later
 
   // A roll's voxels (part 0, x, y, z, rgb), centred: a little cylinder of
   // three rings of five, about 60 mm across and tall at 20 mm voxels.
@@ -96,5 +101,5 @@ window.Belt = (() => {
     return out;
   }
 
-  return { SLOT_MM, SLOTS, ROLL, CREAM, STAINED, model, matrix, wrapMs, canWrap, create, frame, progress, moveInput, bands };
+  return { DRAW, drawId, SLOT_MM, SLOTS, ROLL, CREAM, STAINED, model, matrix, wrapMs, canWrap, create, frame, progress, moveInput, bands };
 })();
