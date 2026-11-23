@@ -326,6 +326,7 @@ fn a_wound(size: u32) -> schema::Wound {
         inner: false,
         by: 0,
         weapon: String::new(),
+        rolls: 0,
     }
 }
 
@@ -1079,7 +1080,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 171);
+    assert_eq!(s.tuning.len() - 1, 181);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
