@@ -532,3 +532,42 @@ replaced by a plan written against this design.
   clotting and bandages (slice 2), pain and adrenaline (slice 3; so no
   grace), the organs (slice 4). An artery draws as muscle (its own colour
   would move the pinned look in `bruise.test.mjs`).
+
+### Slice 2, bandages (branch `blood`)
+
+- **The belt.** Rolls are items of id `roll` at `Place::Belt { body, slot }`
+  (no `weapons` row: the swap refuses them; `pick` puts one from the floor
+  on the belt), three at every spawn, `R` and respawn, up to five: right
+  hip, front right, front left, small of the back, back right, clear of the
+  sheaths. The browser draws them (`belt.js`), a little out from the skin.
+  A dead clone's rolls fall beside its corpse. Format 48.
+- **Hits on rolls.** A blow that touches the hips within three voxels of a
+  slot hits that roll: blunt knocks it to the floor, edged or piercing
+  ruins it (judged from the blow's own effects; a blade passing a roll
+  without touching the body misses it). The knocked-off roll joins the
+  strike's pieces; the reply pins it moved were re-recorded on the owner's
+  word.
+- **The wrap.** Hold O (owner): `wrap`, then `wrap-done` once
+  `bandage.wrap_ms` (2.5 s; ×1.6 one-handed) has passed on the server's
+  clock; letting go (`wrap-stop`), an attack or a block abandons it, and a
+  blow on the body or its own strike ends it. Meanwhile a slow walk, no
+  run, dash or jump, and the body crouches (the wrapping pose). One roll on
+  the worst wound a working hand not on the wound's own arm can reach;
+  never the heart. A muscle wound takes 1, a limb's artery or stump 2, the
+  neck's artery 3, each a step of its drain. A band shows cream on the
+  part's skin, red while the wound still drains; an edge or point that
+  removes flesh within two rows of it cuts it. Pain's hook (a wrap lowers
+  pain) is a comment in `bandage::finish` for slice 3.
+- **Clotting** is a figure in the body's profile (1000 ordinary; the
+  clone's rolled in `bleed.clot_min_pm`..`max`, 700..1400; settable in the
+  ` menu): a muscle wound's drain falls at `bleed.clot_ul_s2` (0.54 ml/s a
+  second) × it. One dagger poke or slash closes within about a minute
+  having let out under a quarter of the blood; six at once bleed a body
+  out. Arteries, the heart, the neck and stumps never clot.
+- **Blood returns** over `bleed.refill_ms` (240 s whole) once nothing
+  drains; a faint still does not wake.
+- **The clone wraps** (`mend.js`, over Gear): with a roll, a hand and a
+  wound past `clone.wrap_ul_s` (20 ml/s), an artery, or woozy, it backs off
+  to `clone.wrap_range_mm` (3 m) and wraps; a blow interrupts it and it
+  fights `clone.wrap_retry_ms` (2 s) before trying again. The ` menu has
+  "wrap now", each body's roll count and clotting.
