@@ -333,9 +333,7 @@ death:
 **(owner)** The canon cure: the 2026-11-15 design's sections 5 and 6, with
 these changes:
 
-- **(call)** The wrap key is a free key picked when this slice is planned: I,
-  O, U, Y or a digit (M is mute; the chooser reads digits only while it is
-  open).
+- **(owner, 2026-11-23)** The wrap key is O: hold O to wrap.
 - **(call)** The belt's places sit clear of sheathed items: a hip item hangs at
   the left hip and a long item or shield on the back, so the 2026-11-15
   design's left-hip place moves.
