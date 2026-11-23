@@ -571,3 +571,8 @@ replaced by a plan written against this design.
   to `clone.wrap_range_mm` (3 m) and wraps; a blow interrupts it and it
   fights `clone.wrap_retry_ms` (2 s) before trying again. The ` menu has
   "wrap now", each body's roll count and clotting.
+
+- **(owner, after playing)** While O is held, a ring like the charge's
+  fills round the centre dot in the bands' cream, showing how long the wrap
+  has left (`Hud.wrapLook`). A blow on the wrapping player ends the ring with
+  the wrap.
