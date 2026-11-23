@@ -576,3 +576,29 @@ replaced by a plan written against this design.
   fills round the centre dot in the bands' cream, showing how long the wrap
   has left (`Hud.wrapLook`). A blow on the wrapping player ends the ring with
   the wrap.
+
+### Slice 3, pain and adrenaline (branch `blood`)
+
+- **Pain** (`pain.rs`, `pains` table, format 49): per voxel removed or
+  crushed (flesh 30, nerve 80, bone 120), a bruise 5, a bone newly broken
+  400 a level, to 2000; halves every 8 s; open wounds ache under it. A wrap
+  eases it by 150.
+- **Flinch:** a blow of 150 pain, or one that bites or breaks bone: 0.4 s in
+  which the body's strikes are refused (quiet) and the browser drops its
+  windup and pushes it back as a parry, never opened.
+- **Grit** (profile row; 1000 ordinary, the clone's rolled 700..1400,
+  grows with pain taken past it, to 2500; ` menu): wear starts past
+  300 × grit and is whole 600 past it, taking up to 35% of push and grip
+  (exactly 1000 in no pain), trembling the player's view, shaking the
+  clone's blow height and stretching recovery up to +50%.
+- **Adrenaline:** a serious wound on a body that lived through the blow
+  surges it 6 s (no stacking; a new one only after the 8 s crash): push,
+  grip and step ×1.15, wear and woozy held off, the sound at full strain,
+  and no faint from blood until it ends; then the crash takes its wind.
+  Instant deaths and the undead get none. A heart thrust now drops the
+  body when the surge ends (about 6 s).
+- **The stand-ins** (`strainOf`, `Feet.hurt`) read pain and blood.
+- **Not built:** a roaring voice and a rougher gait (the surge shows as a
+  full heart and breath and a quicker step); the crash's slow wind return
+  (the wind is emptied, the gasp does the rest); the duel simulator knows
+  no pain.
