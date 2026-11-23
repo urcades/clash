@@ -279,6 +279,16 @@ window.Net = (() => {
       }
       return { type: "eyes", eyes };
     }
+    if (kind === "pain") {
+      // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
+      // <crash_ms> <grit>` line per body
+      const pain = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 7 && n.slice(1).every((v) => v >= 0)) pain.set(n[0], { pain: n[1], wearPm: n[2], flinchMs: n[3], surgeMs: n[4], crashMs: n[5], grit: n[6] });
+      }
+      return { type: "pain", pain };
+    }
     if (kind === "blood") {
       // (blood, slice 1) one `<body> <left_pm> <undead>` line per body
       const blood = new Map();

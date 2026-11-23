@@ -44,7 +44,7 @@ window.Mortal = (() => {
   // (`clashed`: the other's strike met it first), or that it is knocked
   // open (`opened`: the server ends that on its own clock, so a browser that
   // ends it a frame early is refused): not worth the panel.
-  const quietRefusal = (message) => /^strike: (clashed$|opened$|not holding |hand \d (does not hold |is not empty)|body \d+ (is dead|is unconscious|cannot grasp)|the .* is held in (one hand|two hands)|aimed at enemy \d+;)/.test(message); // (stage 3E: aimed at a clone since made anew)
+  const quietRefusal = (message) => /^strike: (clashed$|opened$|flinched$|not holding |hand \d (does not hold |is not empty)|body \d+ (is dead|is unconscious|cannot grasp)|the .* is held in (one hand|two hands)|aimed at enemy \d+;)/.test(message); // (stage 3E: aimed at a clone since made anew)
 
   // Whether a body's shown caps going from `before` to `after` is its death:
   // ALIVE known set, then clear. `before` unknown (null: a connect or a reset,

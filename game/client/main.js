@@ -491,13 +491,16 @@
   // body → { pm, undead }), the stage lines, the pallor each body was last
   // shaded with, and when the last `pulse` went
   let bloodOf = new Map();
+  // (blood, slice 3) pain and adrenaline (Pain), as the `pain` frame says
+  const painState = Pain.create();
+  const painKnobs = () => Pain.knobs(tuningValues);
   const stageKnobs = { ...Stage.DEFAULTS };
   const paleShown = new Map([[PLAYER, 0], [CLONE, 0]]);
   let pulseAt = -Infinity;
   const PULSE_MS = 250;
   // How deep into woozy body `id` is (0 fine or undead), and its pallor
   // in steps of PALE_STEP (a step reshades the body).
-  const woozyOf = (id) => { const b = bloodOf.get(id); return b ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
+  const woozyOf = (id) => { const b = bloodOf.get(id); return b && !Pain.surging(painState, id, performance.now()) ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
   const PALE_STEP = 0.04;
   const paleOf = (id) => { const b = bloodOf.get(id); return b ? Math.round(Stage.pallor(b.pm) / PALE_STEP) * PALE_STEP : 0; };
   // A body's wind store from its lungs, lowered while woozy (Stage.lungs).
@@ -607,7 +610,14 @@
   const guardGrams = (id) => Guard.grams(arms, holds, id);
   // (the force model, slice 4) The burden on body `id`'s feet: what both its
   // hands carry against the broadsword alone (Move.burden).
-  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  const burdenOf0 = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  // (blood, slice 3: a surging body steps quicker, Pain.pace)
+  const burdenOf = (id) => {
+    const b = burdenOf0(id), k = typeof painState === "undefined" ? 1 : Pain.pace(painState, id, performance.now(), painKnobs());
+    return k === 1 ? b : { ...b, step: b.step * k };
+  };
+  // (blood, slice 3) the clone's aim shaken by its wear: its blow's height, m
+  const cloneAimShake = (now) => { const w = Pain.wear(painState, CLONE, now, painKnobs()); return w > 0 ? (Math.random() - 0.5) * 0.3 * w : 0; };
   // Whether body `id`'s swing (or press) of `hand` lowers its guard
   // (Guard.swingLowers: the server lowers it only for a guarding item's).
   const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
@@ -865,6 +875,18 @@
   const tuningValues = {};
   // The movement sample while the player wraps: a slow walk (Belt.moveInput).
   const wrapping = (sample) => (wrapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
+  // (blood, slice 3) body `id` flinched: its swing still in its windup ends
+  // unstruck, and it is pushed back from the other as a parried body is
+  // (Guard.parried with no open time: not the parry's opened state).
+  const FLINCH_BACK_MM = 120, FLINCH_BACK_MS = 220;
+  function painFlinch(id, now) {
+    const f = id === PLAYER ? fp : id === CLONE ? fc : null;
+    if (!f) return;
+    if (f.swing && !swingSent(f)) lockSwing(f, now);
+    const me = id === PLAYER ? player.p : cloneState.pos, other = id === PLAYER ? cloneState.pos : player.p;
+    if (!me || !other) return;
+    Guard.parried(id === PLAYER ? playerGuard : cloneGuard, { backMm: FLINCH_BACK_MM, openMs: 0 }, [me[0] - other[0], 0, me[2] - other[2]], now, null, FLINCH_BACK_MS);
+  }
   // This frame of the player's wrap (hold O): started, finished or
   // stopped as Belt.frame says; an attack, a block or a lock abandons it.
   function wrapFrame(now) {
@@ -1238,6 +1260,15 @@
         Weapons.setSwing(id, Math.floor(Math.sqrt(muscle * 1000)));
         Weapons.setMuscle(id, muscle); // (1c: a great weapon its push unlocks, in one hand)
       }
+    },
+    pain(msg) {
+      // (blood, slice 3) each body's pain: a flinch breaks its windup and
+      // pushes it back as a parry does (not opened); the ` menu's grit
+      const now = performance.now();
+      Pain.take(painState, msg.pain, now);
+      Panel.updatePain(panel, msg.pain);
+      for (const id of Pain.flinches(painState)) painFlinch(id, now);
+      for (const id of [PLAYER, CLONE]) setLungsOf(id);
     },
     blood(msg) {
       // (blood, slice 1) each body's blood left: its pallor, its wind store
@@ -1894,7 +1925,7 @@
     // (checked before the variant is read, which keeps overhead's snapped axes)
     if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
     // (tired, its windup is slower: Wind.tired, R6; the pressed hand's swing)
-    const s = Bout.begin(f, Wind.tired(held, windStrength(f.id, now), windKnobs), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
+    const s = Bout.begin(f, Pain.tired(Wind.tired(held, windStrength(f.id, now), windKnobs), Pain.wear(painState, f.id, now, painKnobs()), painKnobs()), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
     if (!s) return null;
     // (the model it stains, Paint: the item swung, none for a bare fist)
     const c = held.bare ? null : wears(f.id) ? carriedBy(f.id) : carriedBy(f.id, held.hand);
@@ -1925,7 +1956,7 @@
     // (crouched, over a downed player: the finishing blow, the
     // body sunk further into it, Crouch.dropFor)
     const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, Attack.style(held.row, held.grip), kind);
-    const s = Bout.begin(fc, Wind.tired(held, windStrength(CLONE, now), windKnobs), kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
+    const s = Bout.begin(fc, Pain.tired(Wind.tired(held, windStrength(CLONE, now), windKnobs), Pain.wear(painState, CLONE, now, painKnobs()), painKnobs()), kind, variant, now, charging, { height: Crouch.aimHeight(order.height + cloneAimShake(now), cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
     if (s) {
       const c = held.bare ? null : wears(CLONE) ? carriedBy(CLONE) : carriedBy(CLONE, held.hand);
       s.model = c ? c.model : held.weapon;
@@ -2850,6 +2881,9 @@
     return {
       caps: cloneRec.caps ? cloneRec.caps.caps : null, parts: cloneRec.caps ? cloneRec.caps.parts : null, names: anatomyParts ? anatomyParts.map((p) => p.id) : [],
       breaks: breaks.filter((b) => b.body === CLONE), wounds, lungsPm: lungsOf.get(CLONE),
+      // (blood, slice 3: its pain and blood, Feet.hurt's in place of the stand-ins)
+      pain: painState.bodies.has(CLONE) ? Pain.level(painState, CLONE, now, painKnobs()) : undefined,
+      bloodPm: bloodOf.get(CLONE) ? bloodOf.get(CLONE).pm : undefined,
     };
   }
   // Where the fighting clone's head looks: the player's head, or with its
@@ -3527,7 +3561,9 @@
     // its capabilities lost; not its wind): a maimed body screams
     const set = sets.get(id), peak = id === PLAYER ? layers.peak : layers.peaks.get(id) || 0, rec = mortals.get(id);
     const caps = id === PLAYER ? playerCaps : rec && rec.caps ? rec.caps.caps : null;
-    const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null });
+    // (blood, slice 3: its pain and blood lost, when known: Pain.strain)
+    const painNow = Pain.strain(painState, id, now, bloodOf.get(id) ? bloodOf.get(id).pm : undefined, painKnobs());
+    const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null, pain: painNow });
     Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
   }
 
@@ -3730,7 +3766,7 @@
     const other = sets.get(CLONE);
     if (other) layers.peaks.set(CLONE, Math.max(layers.peaks.get(CLONE) || 0, other.voxels.size));
     const lost = layers.peak > 0 ? 1 - n / layers.peak : 0;
-    const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now) });
+    const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now), pain: Pain.strain(painState, PLAYER, now, bloodOf.get(PLAYER) ? bloodOf.get(PLAYER).pm : undefined, painKnobs()) });
     layers.strain = SoundEvents.ease(layers.strain, target, frameMs);
     Sound.setMuffle(SoundEvents.muffleOf(layers.strain, playerState));
     if (playerState === "dead") {
@@ -4834,6 +4870,8 @@
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
+      // (blood, slice 3) a surge's crash: its wind to nothing
+      for (const id of Pain.crashes(painState, now)) { const w = windOf(id); if (w) w.wind = 0; }
     }
     {
       // whole-arena frames held too long by overlapping cuts (Bout.staleWhole)
@@ -4866,7 +4904,9 @@
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
     // (blood, slice 1: woozy, the player's first-person view sways)
     const playerWoozy = woozyOf(PLAYER);
-    if (playerWoozy > 0 && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll);
+    // (slice 3: and trembles with pain's wear, Pain.shake)
+    const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs());
+    if ((playerWoozy > 0 || playerShake !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
     const reach = !!aim.contact;

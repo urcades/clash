@@ -80,8 +80,21 @@ window.Panel = (() => {
   }
   const rollsLine = (body, n) => `rolls ${body} ${Math.min(5, Math.max(0, n | 0))}`;
   const CLONE_WRAP = "clone-wrap";
+  // Blood, slice 3: a body's pain now (0..100000), a surge, its grit
+  // (500..3000 per mille).
+  function painLine(body, text) {
+    const t = String(text).trim();
+    if (!/^\d+$/.test(t)) return null;
+    return `pain ${body} ${Math.min(100000, Number(t))}`;
+  }
+  const surgeLine = (body) => `surge ${body}`;
+  function gritLine(body, text) {
+    const t = String(text).trim();
+    if (!/^\d+$/.test(t)) return null;
+    return `grit ${body} ${Math.min(3000, Math.max(500, Number(t)))}`;
+  }
 
-  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP };
+  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP, painLine, surgeLine, gritLine };
   if (typeof document === "undefined") return api;
 
   const STYLE = {
@@ -122,7 +135,7 @@ window.Panel = (() => {
     root.addEventListener("keyup", stop);
     root.addEventListener("keypress", (e) => e.stopPropagation());
 
-    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map(), clotting: new Map() };
+    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map(), clotting: new Map(), grit: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
     addBlood(panel);
     updateBodies(panel, new Map());
@@ -240,6 +253,28 @@ window.Panel = (() => {
       rolls.appendChild(w);
     }
     panel.bodies.appendChild(rolls);
+    // (blood, slice 3: its grit, its pain now, and a surge)
+    const field = (label, line, map) => {
+      const row = make("label", STYLE.row);
+      const f = make("input", STYLE.field);
+      f.type = "text";
+      f.inputMode = "numeric";
+      f.autocomplete = "off";
+      row.append(make("span", STYLE.label, label), f);
+      f.addEventListener("keydown", (e) => {
+        if (e.code === "Enter") f.blur();
+        else if (e.code === "Backquote") e.preventDefault();
+      });
+      f.addEventListener("blur", () => { const l = line(body, f.value); if (l) panel.send(l); });
+      panel.bodies.appendChild(row);
+      if (map) map.set(body, f);
+    };
+    field("grit (500–3000)", gritLine, panel.grit);
+    field("set pain (0–100000)", painLine, null);
+    const s = make("button", "padding:2px 6px;background:#3a2226;color:#e8eaed;border:1px solid #6a4a50;border-radius:3px;font:inherit;cursor:pointer;", "surge now");
+    s.type = "button";
+    s.addEventListener("click", () => panel.send(surgeLine(body)));
+    panel.bodies.appendChild(s);
     panel.bodyFields.set(body, { fields, weight });
   }
 
@@ -262,6 +297,11 @@ window.Panel = (() => {
   function updateBlood(panel, blood) {
     for (const [body, box] of panel.undead) box.checked = !!(blood.get(body) && blood.get(body).undead);
     for (const [body, field] of panel.clotting) if (document.activeElement !== field && blood.get(body)) field.value = String(blood.get(body).clotting ?? 1000);
+  }
+
+  // Blood, slice 3: each body's grit as the `pain` frame says.
+  function updatePain(panel, pain) {
+    for (const [body, field] of panel.grit) if (document.activeElement !== field && pain.get(body)) field.value = String(pain.get(body).grit);
   }
 
   // The bodies' figures as the figures frame last said (a Map body →
@@ -297,5 +337,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, error, setOpen };
+  return { ...api, create, update, updateBodies, updateBlood, updatePain, error, setOpen };
 })();
