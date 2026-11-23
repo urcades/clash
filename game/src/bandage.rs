@@ -322,8 +322,8 @@ pub fn finish(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
         tx.items.remove(&roll)?;
         let w = crate::wounds::of(&tx.read(), body)?.remove(&seq).expect("can_wrap found it");
         tx.wounds.upsert((body, seq), Wound { rolls: w.rolls + 1, ..w })?;
-        // (slice 3, pain: a wrap lowers the body's pain a little, here)
-        Ok(())
+        // (slice 3: a wrap eases the body's pain a little)
+        crate::pain::eased(tx, body, now_ms)
     })
     .map_err(refusal)
 }

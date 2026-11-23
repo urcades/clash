@@ -1663,10 +1663,11 @@ mod tests {
     /// second row, nine weapons and their attacks, eighteen seed items.
     /// Format 47: blood, slice 1 (the Artery tissue and its material, the
     /// wound and death rows, the blood, down and profiles tables). Format
-    /// 48: blood, slice 2 (the belt, bands, clotting, wraps).
+    /// 48: blood, slice 2 (the belt, bands, clotting, wraps). Format 49:
+    /// blood, slice 3 (grit, the pains table).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 48);
+        assert_eq!(FORMAT_VERSION, 49);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

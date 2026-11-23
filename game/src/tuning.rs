@@ -366,6 +366,40 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.wrap_ul_s", 20000000, 0, 10000000000),
     knob("clone.wrap_range_mm", 3000000, 0, 20000000),
     knob("clone.wrap_retry_ms", 2000000, 0, 60000000),
+    // blood, slice 3 (`pain.rs`): a blow's pain per voxel removed or
+    // crushed (flesh, nerve, bone), per bruise and per level of a bone
+    // newly broken, and the most pain there is; it halves every fade_ms;
+    // open wounds ache by `ache` a ml/s; a blow of `flinch` (or bone)
+    // flinches for flinch_ms; wear starts past `threshold` × grit and is
+    // whole `wear_span` past it, taking push_pm of the push and grip; grit
+    // grows grit_grow_ppm of the pain past it, to grit_max_pm, the clone's
+    // rolled in grit_min/top_pm; a wrap eases `wrap`. The browser's: the
+    // aim's shake at full wear (mrad) and the recovery's stretch (per mille)
+    knob("pain.flesh", 30000, 0, 10000000),
+    knob("pain.nerve", 80000, 0, 10000000),
+    knob("pain.bone", 120000, 0, 10000000),
+    knob("pain.bruise", 5000, 0, 10000000),
+    knob("pain.break", 400000, 0, 10000000),
+    knob("pain.most", 2000000, 0, 100000000),
+    knob("pain.fade_ms", 8000000, 0, 600000000),
+    knob("pain.ache", 2000, 0, 1000000),
+    knob("pain.flinch", 150000, 0, 10000000),
+    knob("pain.flinch_ms", 400000, 0, 5000000),
+    knob("pain.threshold", 300000, 0, 10000000),
+    knob("pain.wear_span", 600000, 1000, 10000000),
+    knob("pain.push_pm", 350000, 0, 1000000),
+    knob("pain.grit_grow_ppm", 200000, 0, 10000000),
+    knob("pain.grit_max_pm", 2500000, 500000, 3000000),
+    knob("pain.grit_min_pm", 700000, 500000, 3000000),
+    knob("pain.grit_top_pm", 1400000, 500000, 3000000),
+    knob("pain.wrap", 150000, 0, 10000000),
+    knob("pain.aim_mrad", 60000, 0, 1000000),
+    knob("pain.recovery_pm", 500000, 0, 5000000),
+    // adrenaline: a surge's length (ms), its push, grip and pace (per mille
+    // over 1000), and the crash after it (ms; the browser's: wind to none)
+    knob("adren.surge_ms", 6000000, 0, 60000000),
+    knob("adren.boost_pm", 150000, 0, 1000000),
+    knob("adren.crash_ms", 8000000, 0, 60000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -470,7 +504,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 181);
+        assert_eq!(KNOBS.len(), 204);
     }
 
     #[test]
@@ -740,7 +774,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 181);
+        assert_eq!(effective(&db).unwrap().len(), 204);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -759,7 +793,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 181);
+        assert_eq!(all.len(), 204);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -824,7 +858,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 181);
+        assert_eq!(all.len(), 204);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

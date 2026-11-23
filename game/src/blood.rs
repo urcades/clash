@@ -367,6 +367,11 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     if tx.profiles.get(&body)?.is_some_and(|p| p.undead) {
         return Ok(());
     }
+    // (slice 3) the grace: while it surges a body does not faint or die
+    // of blood loss; if its blood ran out it drops when the surge ends
+    if tx.pains.get(&body)?.is_some_and(|p| crate::pain::surging(&p, now_ms)) {
+        return Ok(());
+    }
     let level = level_at(now.left_ul, left_pm(&now), k);
     let had = tx.down.get(&body)?.unwrap_or(0);
     if level <= had {

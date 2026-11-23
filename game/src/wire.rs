@@ -351,6 +351,21 @@ pub fn blood(rows: &[(BodyId, i64, bool, u16)]) -> String {
     out
 }
 
+/// The `pain` text frame (blood, slice 3): one `<body> <pain> <wear_pm>
+/// <flinch_ms> <surge_ms> <crash_ms> <grit>` line per body with blood: its
+/// pain when sent (the browser fades it by `pain.fade_ms`), its wear, the
+/// milliseconds left of its flinch, surge and crash, counted down by the
+/// browser from receipt, and its grit (for the ` menu). Never shown as a
+/// number. Always sent on connect, after `blood`.
+#[allow(clippy::type_complexity)]
+pub fn pain(rows: &[(BodyId, i64, i64, u64, u64, u64, u16)]) -> String {
+    let mut out = String::from("pain\n");
+    for (body, pain, wear, flinch, surge, crash, grit) in rows {
+        out.push_str(&format!("{body} {pain} {wear} {flinch} {surge} {crash} {grit}\n"));
+    }
+    out
+}
+
 /// The `holds` text frame: one `<body> <hand> <item> <weapon>` line per
 /// held item (hand 0 left, 1 right; `weapon` the item's weapon id). With
 /// none it is just `holds\n`; it is always sent on connect, after `paint`.
@@ -896,6 +911,11 @@ pub enum ClientMsg {
     /// clotting figure.
     Rolls(BodyId, u8),
     Clotting(BodyId, u16),
+    /// Blood, slice 3, test aids (the ` menu): a body's pain now, a surge
+    /// now, its grit.
+    PainTo(BodyId, i64),
+    Surge(BodyId),
+    Grit(BodyId, u16),
 }
 
 /// [`ClientMsg::Wrap`]'s steps.
@@ -1199,6 +1219,15 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["clotting", body, pm] => Ok(ClientMsg::Clotting(
             fighter(body)?,
             pm.parse().ok().filter(|v| (500..=2000).contains(v)).ok_or("a clotting line is `clotting <body> <500..=2000>`")?,
+        )),
+        ["pain", body, level] => Ok(ClientMsg::PainTo(
+            fighter(body)?,
+            level.parse().ok().filter(|v| (0..=100_000).contains(v)).ok_or("a pain line is `pain <body> <0..=100000>`")?,
+        )),
+        ["surge", body] => Ok(ClientMsg::Surge(fighter(body)?)),
+        ["grit", body, pm] => Ok(ClientMsg::Grit(
+            fighter(body)?,
+            pm.parse().ok().filter(|v| (500..=3000).contains(v)).ok_or("a grit line is `grit <body> <500..=3000>`")?,
         )),
         ["reset"] => Ok(ClientMsg::Reset),
         ["reset-tuning"] => Ok(ClientMsg::ResetTuning),

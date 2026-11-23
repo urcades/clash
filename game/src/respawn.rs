@@ -329,8 +329,12 @@ pub fn spawn_built(
         let lo = crate::tuning::value_in(&tx.read(), "bleed.clot_min_pm")? / 1000;
         let hi = crate::tuning::value_in(&tx.read(), "bleed.clot_max_pm")? / 1000;
         let clotting = crate::bandage::roll_clotting(now_ms, lo as u16, hi as u16);
+        // (slice 3: and its grit)
+        let glo = crate::tuning::value_in(&tx.read(), "pain.grit_min_pm")? / 1000;
+        let ghi = crate::tuning::value_in(&tx.read(), "pain.grit_top_pm")? / 1000;
+        let grit = crate::bandage::roll_clotting(now_ms.rotate_left(17), glo as u16, ghi as u16);
         let p = tx.profiles.get(&CLONE)?.unwrap_or_default();
-        tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, ..p })?;
+        tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, grit, ..p })?;
         tx.stance.upsert(
             CLONE,
             Stance {

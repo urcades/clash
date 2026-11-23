@@ -189,6 +189,9 @@ fn initial(c: &mut Client) -> State {
     assert!(death.starts_with("death\n"), "{death:?}");
     let blood = c.text();
     assert!(blood.starts_with("blood\n"), "{blood:?}");
+    // (blood, slice 3: then each body's pain)
+    let pain = c.text();
+    assert!(pain.starts_with("pain\n"), "{pain:?}");
     State {
         scale,
         anatomy,
@@ -1080,7 +1083,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 181);
+    assert_eq!(s.tuning.len() - 1, 204);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1474,14 +1477,16 @@ fn strike_round_trip() {
     assert_eq!(clone_caps & 1, 0, "{caps}");
 
     let (mut changes, mut piece, mut pieces, mut caps) = (false, false, false, false);
-    let mut wounds = false;
+    let (mut wounds, mut pain) = (false, false);
     let other = frames_until(&mut b, |f| {
         changes |= is_changes_for(f, 2);
         piece |= is_changes_for(f, 1000);
         pieces |= is_pieces_with(f, 1000);
         caps |= is_caps(f);
         wounds |= matches!(f, Frame::Text(t) if t.starts_with("wounds\n2 "));
-        changes && piece && pieces && caps && wounds
+        // (blood, slice 3: and the clone's pain)
+        pain |= matches!(f, Frame::Text(t) if t.starts_with("pain\n") && t.contains("\n2 ") && !t.contains("\n2 0 "));
+        changes && piece && pieces && caps && wounds && pain
     });
     assert!(
         !other

@@ -1795,6 +1795,10 @@ fn apply_as(
         {
             return refuse("opened".into());
         }
+        // (blood, slice 3) nor a body a blow's pain flinched
+        if crate::pain::flinched(&r, req.attacker, now_ms)? {
+            return refuse("flinched".into());
+        }
         // (stage 3E) a line aimed at an enemy since made anew: the clone
         // it was sent at lies as a corpse; the new one is not struck by it
         if let Some(aimed) = winds.enemy {
@@ -1986,6 +1990,9 @@ fn apply_as(
             // (slice 4: a thrust, driven by the legs, keeps most of its
             // force tired: `force::thrust_strength_pm`)
             let strength = strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm);
+            // (blood, slice 3: pain's wear lowers its push, a surge raises
+            // it; exactly 1000 for a body in no pain)
+            let strength = scaled(strength, crate::pain::fit_pm(&r, req.attacker, now_ms)?);
             let force = scaled(
                 opened_force(&r, &posed, now_ms, &pk)?,
                 if crate::force::is_thrust(&weapon, &req.variant) {
@@ -2269,11 +2276,16 @@ fn apply_as(
         let mut head_off: HashMap<BodyId, usize> = HashMap::new();
         // (blood, slice 1) the struck bodies cut in half
         let mut halved: HashSet<BodyId> = HashSet::new();
+        // (blood, slice 3) the struck bodies a limb or part of one was cut
+        // from, and each struck body's broken bones before the strike
+        let mut limb_off: HashSet<BodyId> = HashSet::new();
+        let mut breaks_before: HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>> = HashMap::new();
         let partly = breaks::partly_pm(&values);
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
             // its broken bones before this strike
             let broken = breaks::rows_of(&tx.read(), *body)?;
+            breaks_before.insert(*body, broken.clone());
             let kept: Vec<usize> = if cut {
                 let freed = Freed {
                     body: *body,
@@ -2403,6 +2415,12 @@ fn apply_as(
                         halved.insert(*body);
                     }
                 }
+                // (blood, slice 3) a freed group holding a limb's bone
+                if split.free.iter().any(|g| {
+                    g.iter().any(|&i| cells[i].row.tissue == Tissue::Bone && crate::blood::is_limb(cells[i].key.part))
+                }) {
+                    limb_off.insert(*body);
+                }
                 pieces.extend(made);
                 split.kept
             } else {
@@ -2510,6 +2528,43 @@ fn apply_as(
             now_ms,
         };
         blow.record_deaths(tx)?;
+        // (blood, slice 3) each struck body's pain, flinch and surge
+        let pk3 = crate::pain::Knobs::from(&values);
+        for body in &struck_bodies {
+            let mut b = crate::pain::Blow::default();
+            for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
+                if k.body != *body {
+                    continue;
+                }
+                let t = rows[k].tissue;
+                match e {
+                    Effect::Removed | Effect::Crushed | Effect::Dented(_) => {
+                        b.pain += pk3.per(t);
+                        b.bone |= t == Tissue::Bone;
+                        b.serious |= *e == Effect::Removed
+                            && (matches!(t, Tissue::Artery | Tissue::Heart | Tissue::Lung)
+                                || (k.part == crate::anatomy::NECK && crate::wounds::bleeds(t)));
+                    }
+                    Effect::Bruised(_) => b.pain += pk3.bruise,
+                }
+            }
+            for part in 0..16 as PartIx {
+                for segment in 0..2u8 {
+                    let now = tx.breaks.get(&(*body, part, segment))?.map_or(0, |x| x.level);
+                    let was = breaks_before
+                        .get(body)
+                        .and_then(|v| v.iter().find(|((_, p, s), _)| *p == part && *s == segment))
+                        .map_or(0, |(_, x)| x.level);
+                    if now > was {
+                        b.pain += pk3.broken * i64::from(now - was);
+                        b.bone = true;
+                        b.serious |= now >= 2;
+                    }
+                }
+            }
+            b.serious |= limb_off.contains(body);
+            crate::pain::take(tx, *body, b, now_ms, &pk3)?;
+        }
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
         // took
@@ -2892,6 +2947,10 @@ fn defence(
     let wind = winds.of(defender);
     let guard_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.guard_floor_pm));
     let swing_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.force_floor_pm));
+    // (blood, slice 3: pain's wear weakens its grip, a surge firms it;
+    // exactly 1000 for a body in no pain)
+    let grip = crate::pain::fit_pm(r, defender, now_ms)?;
+    let (guard_strength, swing_strength) = (scaled(guard_strength, grip), scaled(swing_strength, grip));
     // (stats and builds, 1b: the defender's own arm, √ of its push, as a
     // clicked swing's: its swing met, its guard's hold and what a carried
     // weapon holds; exactly 1000 for the default body)
@@ -17030,7 +17089,9 @@ mod apply_tests {
             t += 250;
             crate::blood::pulse(&db, &[CLONE], t).unwrap();
         }
-        assert!(t <= T0 + 6_000, "bled out at {} ms", t - T0);
+        // (slice 3: the heart wound surges it: it drops when the surge
+        // ends, a few seconds on, adrenaline then down)
+        assert!(t <= T0 + 7_000, "bled out at {} ms", t - T0);
         let bled = schema::Death {
             cause: schema::Cause::Bled,
             attack: "-".into(),
@@ -17138,7 +17199,8 @@ mod apply_tests {
             } else if name.contains("neck") {
                 (7.0, 14.0)
             } else if name.contains("heart") {
-                (1.0, 6.0)
+                // (slice 3: the surge's grace, then down)
+                (1.0, 7.0)
             } else {
                 // (slice 2: a muscle poke clots before it kills)
                 (f64::INFINITY, f64::INFINITY)
@@ -17188,6 +17250,23 @@ mod apply_tests {
         assert!(inner.iter().any(|w| w.artery && w.part == LEFT_LEG && w.drain > 0), "{inner:?}");
         let g = hit("gloves", 1000, &|db: &Db<Arena>| shin_blow(db, "gloves", 40.0));
         assert!(g.wounds.iter().all(|w| !w.artery), "{:?}", g.wounds);
+    }
+
+    /// Blood, slice 3: a cut that frees the forearm hurts the clone and
+    /// starts a surge; a blow that takes the head off is an instant death
+    /// and gets none.
+    #[test]
+    fn a_limb_off_hurts_and_surges_and_an_instant_death_does_not() {
+        let db = arena();
+        let (_, req) = forearm(&db);
+        apply(&db, &req, T0, 1000).unwrap();
+        let p = db.read(|r| r.pains.get(&CLONE)).unwrap().expect("it hurts");
+        assert!(p.level > 0 && p.surge_until > T0, "{p:?}");
+        assert!(db.read(|r| crate::pain::flinched(r, CLONE, T0 + 1)).unwrap(), "bone bitten: a flinch");
+        let db = arena();
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0);
+        assert!(!deaths(&db).is_empty());
+        assert!(db.read(|r| r.pains.get(&CLONE)).unwrap().is_none_or(|p| p.surge_until <= T0));
     }
 
     /// `cargo test -p duel print_clocks -- --ignored --nocapture`: the

@@ -193,6 +193,10 @@ pub struct Profile {
     /// opponent, ordinary for the player's named bodies, settable in the `
     /// menu. Kept here, not among the five figures, so nothing else ripples.
     pub clotting: u16,
+    /// Blood, slice 3: the pain past which wear starts, per mille of
+    /// `pain.threshold` (1000 ordinary; `pain::wear_pm`): invisible, rolled
+    /// for each opponent, grown through use, settable in the ` menu.
+    pub grit: u16,
 }
 
 impl Default for Profile {
@@ -200,8 +204,22 @@ impl Default for Profile {
         Profile {
             undead: false,
             clotting: 1000,
+            grit: 1000,
         }
     }
+}
+
+/// A body's pain and adrenaline (blood, slice 3; a `pains` row): its pain
+/// `level` as of `at_ms` (it fades from then, worked out when read:
+/// `pain::level_at`), and until when (server `now_ms`) it is flinched,
+/// surging and crashing; an earlier deadline is simply over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Pain {
+    pub level: i64,
+    pub at_ms: u64,
+    pub flinch_until: u64,
+    pub surge_until: u64,
+    pub crash_until: u64,
 }
 
 /// Where a body stands and how: its root position (mm), yaw, pitch and
@@ -598,6 +616,9 @@ pub struct Arena {
     /// `now_ms`; `bandage::start`); gone when it finishes, stops, strikes or
     /// is struck.
     pub wraps: Table<BodyId, u64>,
+    /// Blood, slice 3: each body's pain and adrenaline ([`Pain`]); no row
+    /// is none. Removed with the body.
+    pub pains: Table<BodyId, Pain>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -919,8 +940,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// row's blood fields, the death row's part, the `blood`, `down` and
 /// `profiles` tables and the `bleed.*` seeds of the Artery material. 48:
 /// blood, slice 2: `Place::Belt`, the wound's `rolls`, the profile's
-/// `clotting`, the `wraps` table.
-pub const FORMAT_VERSION: u64 = 48;
+/// `clotting`, the `wraps` table. 49: blood, slice 3: the profile's
+/// `grit`, the `pains` table.
+pub const FORMAT_VERSION: u64 = 49;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

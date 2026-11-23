@@ -410,7 +410,7 @@ pub fn choose(db: &Db<Arena>, name: &str) -> Result<(), String> {
         // ordinary body does)
         crate::bandage::stock(tx, player, crate::bandage::START)?;
         let p = tx.profiles.get(&player)?.unwrap_or_default();
-        tx.profiles.upsert(player, crate::schema::Profile { clotting: 1000, ..p })?;
+        tx.profiles.upsert(player, crate::schema::Profile { clotting: 1000, grit: 1000, ..p })?;
         tx.tuning.upsert(CHOSEN_KEY.to_string(), 1)
     })
     .map_err(|e| e.to_string())

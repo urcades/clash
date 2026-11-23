@@ -277,6 +277,11 @@ fn blood_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::blood(&crate::blood::frame_rows(r)?))
 }
 
+/// The `pain` frame (blood, slice 3), timed by the wall clock now.
+fn pain_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::pain(&crate::pain::frame_rows(r, now_ms())?))
+}
+
 /// The `death` frame: every `deaths` row, in body order.
 fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
@@ -314,6 +319,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let deaths_sub = r.deaths.subscribe();
         // (blood, slice 1) the frame names who is undead, from `profiles`
         let blood_sub = (r.blood.subscribe(), r.profiles.subscribe());
+        // (slice 3) pain follows its rows and the wounds (their ache)
+        let pain_sub = (r.pains.subscribe(), r.wounds.subscribe());
         // a body's figures are kept in `tuning`, its weight in `baseline`
         let figures_sub = (r.tuning.subscribe(), r.baseline.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
@@ -328,6 +335,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
+                pain_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -344,6 +352,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             death_frame(r)?,
             figures_frame(r)?,
             blood_frame(r)?,
+            pain_frame(r)?,
         ))
     });
     let (
@@ -362,6 +371,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             deaths_sub,
             figures_sub,
             blood_sub,
+            pain_sub,
         ),
         knobs,
         arms_json,
@@ -378,6 +388,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         death_now,
         figures_now,
         blood_now,
+        pain_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -411,6 +422,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&death_now);
     // each body's blood left (blood, slice 1); sent again whenever it moves
     out.text(&blood_now);
+    // each body's pain (slice 3); sent again whenever it changes
+    out.text(&pain_now);
     // each standing body's figures and weight (stats and builds), only
     // when one is not the default body (the browser takes no frame for
     // all default); sent again whenever they change (a respawn, `R`)
@@ -522,6 +535,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         blood_now,
         blood_frame,
         "blood",
+    );
+    forward_frame(
+        pain_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        pain_now,
+        pain_frame,
+        "pain",
     );
     forward_frame(
         wounds_sub,
@@ -815,6 +837,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Rolls(body, n)) => crate::bandage::set_rolls(&db, body, n),
             Ok(ClientMsg::Clotting(body, pm)) => crate::bandage::set_clotting(&db, body, pm),
+            // (blood, slice 3) test aids: pain, a surge, grit
+            Ok(ClientMsg::PainTo(body, level)) => crate::pain::set_pain(&db, body, level, now_ms()),
+            Ok(ClientMsg::Surge(body)) => crate::pain::surge(&db, body, now_ms()),
+            Ok(ClientMsg::Grit(body, pm)) => crate::pain::set_grit(&db, body, pm),
             Err(e) => Err(e),
         };
         match (result, label) {

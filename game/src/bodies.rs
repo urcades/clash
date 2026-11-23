@@ -985,6 +985,10 @@ fn remove_body(
     if r.down.get(&body)?.is_some() {
         tx.down.remove(&body)?;
     }
+    // (blood, slice 3: its pain goes with it)
+    if r.pains.get(&body)?.is_some() {
+        tx.pains.remove(&body)?;
+    }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;
     paint::remove_all(tx, body)

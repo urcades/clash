@@ -15,6 +15,7 @@ pub mod growth;
 pub mod guard;
 pub mod live;
 pub mod page;
+pub mod pain;
 pub mod paint;
 pub mod parry;
 pub mod pose;
