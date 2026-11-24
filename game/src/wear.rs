@@ -35,6 +35,8 @@ pub struct Knobs {
     pub through_pm: i64,
     /// Thousandths of a mm.
     pub hold_mm: i64,
+    /// Thousandths of mm/s.
+    pub debris_mm_s: i64,
 }
 
 impl Knobs {
@@ -49,6 +51,7 @@ impl Knobs {
             keen_pm: [get("wear.keen_1_pm")?, get("wear.keen_2_pm")?, get("wear.keen_3_pm")?],
             through_pm: get("wear.through_pm")?,
             hold_mm: get("wear.hold_mm")?,
+            debris_mm_s: get("wear.debris_mm_s")?,
         })
     }
 
@@ -65,6 +68,7 @@ impl Knobs {
             keen_pm: [d("wear.keen_1_pm"), d("wear.keen_2_pm"), d("wear.keen_3_pm")],
             through_pm: d("wear.through_pm"),
             hold_mm: d("wear.hold_mm"),
+            debris_mm_s: d("wear.debris_mm_s"),
         }
     }
 }

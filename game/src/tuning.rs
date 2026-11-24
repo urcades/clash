@@ -432,6 +432,8 @@ pub const KNOBS: &[Knob] = &[
     knob("wear.keen_3_pm", 400, 0, 1000),
     knob("wear.through_pm", 100, 0, 1000),
     knob("wear.hold_mm", 100000, 0, 1000000),
+    // how fast what breaks off flies with the blow, thousandths of mm/s
+    knob("wear.debris_mm_s", 2000000, 0, 20000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -536,7 +538,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 223);
+        assert_eq!(KNOBS.len(), 224);
     }
 
     #[test]
@@ -806,7 +808,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 223);
+        assert_eq!(effective(&db).unwrap().len(), 224);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -825,7 +827,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 223);
+        assert_eq!(all.len(), 224);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -890,7 +892,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 223);
+        assert_eq!(all.len(), 224);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

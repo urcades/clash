@@ -435,7 +435,7 @@ pub fn resolve_bodies(
     knobs: &Knobs,
 ) -> Outcome {
     resolve_halted(
-        groups, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs, None,
+        groups, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs, None, None,
     )
     .0
 }
@@ -494,6 +494,13 @@ pub(crate) struct Halt {
 /// flag says whether the halt was reached; when it was not, the outcome is
 /// only good to throw away (the clash never happened: resolve without it).
 /// With no halt it is [`resolve_bodies`] and the flag is false.
+///
+/// Items as matter, slice 2a: `keen`, when given, says how keen the edge
+/// is at a place along the weapon (mm from its base), per mille: an edged
+/// voxel there needs its shear × 1000 / keen and costs × 1000 / keen (at
+/// 1000, exactly as without it); at 0 the edge does not cut there (the
+/// blade stops on it, as on a voxel it could not shear). Points and blunt
+/// zones are as ever.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_halted(
     groups: &[Group<'_>],
@@ -506,6 +513,7 @@ pub(crate) fn resolve_halted(
     charge_pm: i32,
     knobs: &Knobs,
     halt: Option<Halt>,
+    keen: Option<&dyn Fn(i32) -> i64>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -615,6 +623,7 @@ pub(crate) fn resolve_halted(
         zone,
         contact,
         dent,
+        along_mm,
     } in met
     {
         if let Some(h) = halt
@@ -892,15 +901,25 @@ pub(crate) fn resolve_halted(
                 } else {
                     i64::from(mat.shear_y) * 1000
                 };
-                if m >= shear_at {
+                // (slice 2a) a worn edge needs more and costs more; a gone
+                // one does not cut
+                let keen_pm = match (contact, keen) {
+                    (Contact::Edged, Some(k)) => k(along_mm).max(0),
+                    _ => 1000,
+                };
+                let blunted = |x: i64| if keen_pm == 1000 { x } else { x * 1000 / keen_pm.max(1) };
+                let shear_at = blunted(shear_at);
+                if keen_pm > 0 && m >= shear_at {
                     let mut cost = if contact == Contact::Piercing {
                         i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
                             * i64::from(weapon.zones[zone].pierce_pm)
                             / 1000
                     } else {
                         let engaged = width[g][instants[instant].step] - 1;
-                        i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged)
-                            / 1000
+                        blunted(
+                            i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged)
+                                / 1000,
+                        )
                     };
                     if crushed {
                         cost /= 2;
@@ -1030,6 +1049,9 @@ struct Met {
     zone: usize,
     contact: Contact,
     dent: u8,
+    /// Where along the weapon it met, mm from its base (items as matter,
+    /// slice 2a: the edge's keenness there).
+    along_mm: i32,
 }
 
 /// The neighbour step (dx, dy, dz), each −1..=1 and not all 0, of a dent
@@ -1175,7 +1197,7 @@ fn meetings_in(
     // with what, and for a blunt contact the dent direction: (zone,
     // contact, dent)
     let meet =
-        |instant: usize, m: &[f32; 16], la: V3, lb: V3, c: V3| -> Option<(usize, Contact, u8)> {
+        |instant: usize, m: &[f32; 16], la: V3, lb: V3, c: V3| -> Option<(usize, Contact, u8, i32)> {
             let lo = c.map(|c| c - grow);
             let hi = c.map(|c| c + grow);
             let (t0, t1) = clip_segment(la, lb, lo, hi)?;
@@ -1219,15 +1241,15 @@ fn meetings_in(
             } else {
                 0
             };
-            Some((zi, contact, dent))
+            Some((zi, contact, dent, along(t)))
         };
     // per group, the first instant each voxel is met, its centre's
     // squared distance to the blade then, and the zone and contact
-    let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8)> = Vec::new();
+    let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32)> = Vec::new();
     for (g, &(placed, bones)) in groups.iter().enumerate() {
         let grids = BoneGrid::all(placed);
-        // (instant, squared distance, zone, contact, dent)
-        type First = (usize, f64, usize, Contact, u8);
+        // (instant, squared distance, zone, contact, dent, along)
+        type First = (usize, f64, usize, Contact, u8, i32);
         let mut first: Vec<Option<First>> = vec![None; placed.len()];
         for (instant, &(a, b)) in blades.iter().enumerate() {
             for (bone, grid) in grids.iter().enumerate() {
@@ -1262,11 +1284,17 @@ fn meetings_in(
                                     continue;
                                 }
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
-                                if let Some((zone, contact, dent)) =
+                                if let Some((zone, contact, dent, along)) =
                                     meet(instant, &bones[bone], la, lb, c)
                                 {
-                                    first[i] =
-                                        Some((instant, distance2(c, la, lb), zone, contact, dent));
+                                    first[i] = Some((
+                                        instant,
+                                        distance2(c, la, lb),
+                                        zone,
+                                        contact,
+                                        dent,
+                                        along,
+                                    ));
                                 }
                             }
                         }
@@ -1275,7 +1303,9 @@ fn meetings_in(
             }
         }
         met.extend(first.iter().enumerate().filter_map(|(i, f)| {
-            f.map(|(instant, d2, zone, contact, dent)| (instant, d2, g, i, zone, contact, dent))
+            f.map(|(instant, d2, zone, contact, dent, along)| {
+                (instant, d2, g, i, zone, contact, dent, along)
+            })
         }));
     }
     let key = |g: usize, i: usize| &groups[g].0[i].key;
@@ -1286,13 +1316,14 @@ fn meetings_in(
     });
     let met = met
         .into_iter()
-        .map(|(instant, _, group, index, zone, contact, dent)| Met {
+        .map(|(instant, _, group, index, zone, contact, dent, along_mm)| Met {
             instant,
             group,
             index,
             zone,
             contact,
             dent,
+            along_mm,
         })
         .collect();
     (met, instants)
@@ -1939,6 +1970,12 @@ fn apply_as(
             }
             _ => (weapon, 1),
         };
+        // (items as matter, slice 2a: as long as what is left of it; a
+        // whole item's row as it is)
+        let weapon = match striking.item {
+            Some(item) => crate::items::worn_row(&r, item, &req.weapon, weapon)?,
+            None => weapon,
+        };
         // (a live contact: its blow from the path's own speed, the gap
         // since its last on these bodies, no cadence)
         let judged = if live {
@@ -2037,6 +2074,14 @@ fn apply_as(
             .iter()
             .map(|(_, placed, bones, _)| (placed.as_slice(), bones))
             .collect();
+        // (items as matter, slice 2a: a worn edge cuts less keenly; a
+        // whole item exactly as before)
+        let worn_edge = match striking.item {
+            Some(item) => crate::damage::keen_rows(&r, item, &req.weapon, &weapon)?,
+            None => None,
+        };
+        let keen_at = |along_mm: i32| worn_edge.as_ref().map_or(1000, |w| w.at(along_mm));
+        let keen: Option<&dyn Fn(i32) -> i64> = if worn_edge.is_some() { Some(&keen_at) } else { None };
         let carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
@@ -2049,6 +2094,7 @@ fn apply_as(
                 charge_pm,
                 &knobs,
                 halt,
+                keen,
             )
         };
         // the first struck weapon the blade meets, and the clash there:
@@ -2065,6 +2111,9 @@ fn apply_as(
         {
             return refuse("again too soon".into());
         }
+        // (items as matter, slice 2a: the two items a meeting marks, marked
+        // after the carve)
+        let mut wear_sides: Vec<crate::damage::Side> = Vec::new();
         let (outcome, clash) = match met {
             None => (carve(None).0, None),
             Some((defender, holding, solid, m)) => {
@@ -2116,6 +2165,38 @@ fn apply_as(
                         _ => (result, 0),
                     },
                 );
+                // (items as matter, slice 2a) the two items this meeting
+                // marks; a struck item that comes apart at it does not stop
+                // the blow: it goes through, less what cutting it cost
+                let sides = wear_sides_of(
+                    tx,
+                    req,
+                    striking.item,
+                    &weapon,
+                    defender,
+                    &holding,
+                    &solid,
+                    &m,
+                    blow,
+                    brought,
+                    knobs.thrust_cos,
+                )?;
+                let result = match result {
+                    clash::Outcome::Stopped | clash::Outcome::Both => {
+                        let wear_k = crate::wear::Knobs::read(&r)?;
+                        let material = item_materials_of(&r)?;
+                        match sides.iter().find(|s| s.holder == defender) {
+                            Some(s) => match crate::damage::would_break(&r, s, &material, &wear_k)? {
+                                Some(gone) => clash::Outcome::Through {
+                                    left_pm: (1000 - wear_k.through_pm * i64::from(gone)).max(0),
+                                },
+                                None => result,
+                            },
+                            None => result,
+                        }
+                    }
+                    through => through,
+                };
                 let left_pm = match result {
                     clash::Outcome::Through { left_pm } => Some(left_pm),
                     _ => None,
@@ -2190,6 +2271,7 @@ fn apply_as(
                         None
                     };
                     let knocked = knocked_mm(&r, req.attacker, pk.back_mm)?;
+                    wear_sides = sides;
                     let clash = Clash {
                         attacker: req.attacker,
                         defender,
@@ -2216,6 +2298,17 @@ fn apply_as(
                 }
             }
         };
+        // (items as matter, slice 2a) both items marked where they met
+        let mut wear_broke: Vec<&crate::damage::Side> = Vec::new();
+        if !wear_sides.is_empty() {
+            let wear_k = crate::wear::Knobs::read(&r)?;
+            let material = item_materials_of(&r)?;
+            for side in &wear_sides {
+                if crate::damage::mark(tx, side, &material, &wear_k)? > 0 {
+                    wear_broke.push(side);
+                }
+            }
+        }
         let effects: HashMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
         let rows: HashMap<&VoxelKey, &VoxelRow> = placed_bodies
@@ -2548,6 +2641,22 @@ fn apply_as(
                     tx.items.remove(&roll)?;
                     crate::items::forget(tx, roll)?;
                 }
+            }
+        }
+        // (items as matter, slice 2a) an item that lost voxels is walked
+        // from its grip: what is no longer joined comes off as debris
+        if !wear_broke.is_empty() {
+            let wear_k = crate::wear::Knobs::read(&tx.read())?;
+            for side in &wear_broke {
+                let v = side.dir.map(|d| i32::try_from(i64::from(d) * wear_k.debris_mm_s / 1_000_000).unwrap_or(0));
+                items.extend(crate::damage::come_apart(
+                    tx,
+                    side.item,
+                    side.holder,
+                    now_ms,
+                    [v[0], v[1], v[2], 0, 0, 0],
+                    &wear_k,
+                )?);
             }
         }
         let blow = Blow {
@@ -3362,6 +3471,107 @@ fn parried_opening(
 /// then its left hand): the body, what it holds there, where it is placed
 /// (its solid, which says how many hands hold it), and the meeting. The blade's zones are `weapon`'s (the shape
 /// it strikes with).
+/// The item materials by index (`items::MATERIALS`), as committed in `r`.
+fn item_materials_of(
+    r: &ArenaRead<'_>,
+) -> fold3::Result<impl Fn(u8) -> Option<crate::schema::ItemMaterial> + use<>> {
+    let mut mats = Vec::new();
+    for name in crate::items::MATERIALS {
+        mats.push(r.item_materials.get(&name.to_string())?);
+    }
+    Ok(move |i: u8| mats.get(usize::from(i)).cloned().flatten())
+}
+
+/// Items as matter, slice 2a: the two sides of a meeting of weapons (see
+/// [`crate::damage`]): the struck item, feeling the blow, and the
+/// attacker's, feeling what the struck one brought (at most the blow). A
+/// side with no item (the bare fist) is left out.
+#[allow(clippy::too_many_arguments)]
+fn wear_sides_of(
+    tx: &ArenaWrite<'_>,
+    req: &Request,
+    attacker_item: Option<ItemId>,
+    weapon: &Weapon,
+    defender: BodyId,
+    holding: &wield::Holding,
+    solid: &wield::Solid,
+    m: &clash::Meeting,
+    blow: i64,
+    brought: i64,
+    thrust_cos: i64,
+) -> fold3::Result<Vec<crate::damage::Side>> {
+    use crate::damage::{At, Side, Want, own_along};
+    use crate::wear::Lead;
+    let r = tx.read();
+    let mut out = Vec::new();
+    // what led the blow: its zone at the meeting place, thrust or not
+    let blade_mm = f64::from(m.blade_pm) * f64::from(weapon.length_mm) / 1000.0;
+    let zone = weapon.zone_at(blade_mm.round() as i32);
+    let thrust = i64::from(m.axis_cos_pm) >= thrust_cos;
+    let want = match zone {
+        Some(z) if thrust && (z.pointed || z.contact == Contact::Piercing) => Want::Point,
+        Some(z) if z.contact == Contact::Edged => Want::Edge,
+        _ => Want::Face,
+    };
+    let lead = if want == Want::Face { Lead::Blunt } else { Lead::Sharp };
+    // the struck item, its place, and what of it led back
+    let struck = if holding.grip == 0 {
+        bodies::item_at(tx, &crate::schema::Place::Stowed { body: defender })?.map(|(i, _)| i)
+    } else {
+        let hand = match holding.hand {
+            wield::Hand::Left => bodies::LEFT,
+            wield::Hand::Right => bodies::RIGHT,
+        };
+        tx.holds.get(&(defender, hand))?
+    };
+    let own_struck = r.weapons.get(&holding.name)?;
+    let mut back = Lead::Blunt;
+    if let (Some(item), Some(own)) = (struck, own_struck) {
+        let at = match (&solid.plate, own.plate()) {
+            (Some(placed), Some(plate)) => crate::damage::blade_point(&req.path, m.sample_pm, m.blade_pm)
+                .and_then(|p| crate::damage::on_plate(placed, &plate.outline, p))
+                .map(|(a, l)| {
+                    let v = f64::from(crate::items::models().voxel_mm);
+                    At::Cell(a / v, l / v)
+                }),
+            _ => {
+                let along = f64::from(m.along_pm) * f64::from(holding.weapon.length_mm) / 1000.0;
+                if holding
+                    .weapon
+                    .zone_at(along.round() as i32)
+                    .is_some_and(|z| z.contact == Contact::Edged)
+                {
+                    back = Lead::Sharp;
+                }
+                Some(At::Along(own_along(&holding.weapon, &own, along)))
+            }
+        };
+        if let Some(at) = at {
+            out.push(Side {
+                item,
+                holder: defender,
+                dir: m.dir,
+                at,
+                want: Want::Struck,
+                force: blow.max(0),
+                lead,
+            });
+        }
+    }
+    if let (Some(item), Some(own)) = (attacker_item, r.weapons.get(&req.weapon)?) {
+        out.push(Side {
+            item,
+            holder: req.attacker,
+            dir: m.dir,
+            at: At::Along(own_along(weapon, &own, blade_mm)),
+            want,
+            force: brought.min(blow).max(0),
+            lead: back,
+        });
+    }
+    Ok(out)
+}
+
 fn first_weapon_met(
     tx: &ArenaWrite<'_>,
     req: &Request,

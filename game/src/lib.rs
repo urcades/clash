@@ -10,6 +10,7 @@ pub mod breaks;
 pub mod build;
 pub mod caps;
 pub mod clash;
+pub mod damage;
 pub mod force;
 pub mod growth;
 pub mod guard;

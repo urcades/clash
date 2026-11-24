@@ -186,6 +186,8 @@ pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>>
             let shape = crate::arms::grip_shape(&row.weapon, grip, default);
             tx.weapons.get(&shape)?.unwrap_or(weapon)
         };
+        // (items as matter, slice 2a: as short as what is left of it)
+        let weapon = crate::items::worn_row(&tx.read(), item, &row.weapon, weapon)?;
         out.push(Holding {
             hand: if grip >= 2 {
                 Hand::Right

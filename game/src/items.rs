@@ -51,6 +51,11 @@ pub const PURPOSES: [&str; 4] = ["plain", "edge", "point", "face"];
 pub const WHOLE: u8 = 0;
 pub const PUSHED: u8 = 1;
 
+/// Items as matter, slice 2a: the weapon name of what broke off an item
+/// (and of a stub let go): debris, with no `weapons` row, never taken,
+/// struck or wielded, drawn from its voxels.
+pub const DEBRIS: &str = "debris";
+
 /// `ItemVoxel::zone` for a voxel behind the base (the grip, a pommel, a
 /// spear's butt): in no zone.
 pub const NO_ZONE: u8 = u8::MAX;
@@ -364,6 +369,46 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
         return Ok(());
     }
     fresh(tx, item, weapon)
+}
+
+/// Items as matter, slice 2a: shape row `shape` of item `item` (of weapon
+/// `weapon`) as long as what is left of it: its row as it is while the
+/// item keeps a voxel on its model's last row (reach is `length_mm` while
+/// the tip's voxels are there); else its zones cut at the end of the
+/// farthest row it keeps (in the shape's own frame), a zone wholly past it
+/// gone.
+pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) -> fold3::Result<Weapon> {
+    let Some(m) = model(weapon) else {
+        return Ok(shape);
+    };
+    let Some(top) = m.voxels.iter().map(|v| v.y).max() else {
+        return Ok(shape);
+    };
+    let far = r
+        .item_voxels
+        .range((item, 0)..=(item, u16::MAX))
+        .map(|row| row.map(|(_, v)| v.y))
+        .collect::<fold3::Result<Vec<_>>>()?
+        .into_iter()
+        .max();
+    let Some(far) = far else {
+        return Ok(shape);
+    };
+    if far >= top {
+        return Ok(shape);
+    }
+    let Some(own) = r.weapons.get(&weapon.to_string())? else {
+        return Ok(shape);
+    };
+    let v = models().voxel_mm;
+    let end_own = m.centre0_mm + i32::from(far) * v + v / 2;
+    let end = end_own - (shape.grip_mm - own.grip_mm);
+    let mut row = shape;
+    row.zones.retain(|z| z.from_mm < end);
+    if let Some(last) = row.zones.last_mut() {
+        last.to_mm = last.to_mm.min(end);
+    }
+    Ok(row)
 }
 
 /// Tests: every item has exactly a whole item's voxels, and no voxel
