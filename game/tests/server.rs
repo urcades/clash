@@ -1229,7 +1229,7 @@ fn the_arms_frame_names_each_weapons_weight() {
     ));
     assert!(json.contains("\"fist\":{"));
     assert!(json.contains(",\"materials\":{\"iron\":{\"density\":7700,"));
-    assert!(json.ends_with("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":45,\"impact_f\":85,\"absorb_pm\":300}}}"));
+    assert!(json.ends_with("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}}"));
 }
 
 #[test]
