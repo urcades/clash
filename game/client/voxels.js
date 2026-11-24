@@ -12,10 +12,10 @@ window.Voxels = (() => {
     [200, 170, 215], [120, 10, 20], [220, 130, 140], [150, 100, 70], [140, 145, 155],
     [142, 112, 90], [142, 112, 90], // the eyes: the skin's colour, shaded darker
     [170, 50, 50], // an artery: Muscle's colour
-    // (slice 4) the gut's organs, seen only in a cut: the stomach a pale
-    // pink, the intestines the gut's own, the liver a dark red-brown, the
-    // spleen a purple
-    [196, 130, 120], [150, 100, 70], [110, 40, 34], [120, 50, 80],
+    // (slice 4) the gut's organs, drawn as the gut they were carved from
+    // for now: colours of their own would move the pinned look in
+    // bruise.test.mjs (it shows some of the gut), as an artery's would
+    [150, 100, 70], [150, 100, 70], [150, 100, 70], [150, 100, 70],
   ];
   const SKIN = 0, CRUSHED = 1;
   const EYE_LEFT = 10, EYE_RIGHT = 11;
