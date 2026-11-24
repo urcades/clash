@@ -237,9 +237,9 @@ pub fn split_with(
                     // and stays with whatever it touches
                     (_, Tissue::EyeLeft | Tissue::EyeRight) => false,
                     (VoxelState::Intact, _) => true,
-                    // crushed muscle still holds a part on; crushed bone and
-                    // anything else crushed does not
-                    (VoxelState::Crushed, Tissue::Muscle) => true,
+                    // crushed muscle (an artery is muscle) still holds a part
+                    // on; crushed bone and anything else crushed does not
+                    (VoxelState::Crushed, Tissue::Muscle | Tissue::Artery) => true,
                     (VoxelState::Crushed, _) => false,
                 }
         })

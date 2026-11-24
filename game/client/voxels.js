@@ -2,12 +2,20 @@
 // coordinates, and the filter that keeps only those a camera could see, with
 // a smooth normal and an ambient-occlusion value for each.
 window.Voxels = (() => {
-  // Tissue index (0 Skin ... 11 EyeRight) to [r, g, b]. An eye is near-black
-  // with a warm tint, on every face.
+  // Tissue index (0 Skin ... 11 EyeRight, 12 Artery) to [r, g, b]. An eye is
+  // near-black with a warm tint, on every face. An artery (a relabelled muscle
+  // cell, seen only in a cut) is drawn as the muscle it is for now: a colour
+  // of its own would move the pinned look (bruise.test.mjs) and waits for
+  // the owner's word.
   const COLORS = [
     [222, 184, 150], [240, 220, 130], [170, 50, 50], [240, 238, 225], [250, 230, 60],
     [200, 170, 215], [120, 10, 20], [220, 130, 140], [150, 100, 70], [140, 145, 155],
     [142, 112, 90], [142, 112, 90], // the eyes: the skin's colour, shaded darker
+    [170, 50, 50], // an artery: Muscle's colour
+    // (slice 4) the gut's organs, drawn as the gut they were carved from
+    // for now: colours of their own would move the pinned look in
+    // bruise.test.mjs (it shows some of the gut), as an artery's would
+    [150, 100, 70], [150, 100, 70], [150, 100, 70], [150, 100, 70],
   ];
   const SKIN = 0, CRUSHED = 1;
   const EYE_LEFT = 10, EYE_RIGHT = 11;
@@ -25,6 +33,10 @@ window.Voxels = (() => {
   // cool reddening, stays at least 40 away from every sore tint).
   const BRUISE = [[120, 80, 140], [95, 40, 85], [45, 25, 55]], BRUISE_MIX = [0.5, 0.7, 0.85];
   const FAT = 1;
+  // Blood, slice 1: the ashen grey a bloodless skin goes toward.
+  const PALE = [196, 190, 182];
+  // Blood, slice 2: a band's cream, and stained while it bleeds through.
+  const BAND = [236, 226, 200], BAND_STAINED = [176, 52, 48];
   // Dents, in sixteenths of a voxel along the instance's `pushes`: a crushed
   // voxel along its dent direction (its `mark`, see dentStep), intact skin
   // over crushed tissue inward along its normal (and darkened by OVER_DARK).
@@ -180,6 +192,8 @@ window.Voxels = (() => {
   // `look` (optional, Voxels.look's): the body's shading (see BONE).
   function exposed(set, origins, skin, wear, look) {
     const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
+    const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
+    const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
     const all = Array.from(set.voxels.values());
     let groups = [all];
     if (!origins) {
@@ -209,6 +223,15 @@ window.Voxels = (() => {
       if (!s.cap && isScar(v)) rgb = SCAR_RGB;
       else if (s.tone) rgb = toned(rgb, s.tone);
       if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
+      // (blood, slice 1) a body short of blood pales: its skin toward PALE
+      // by `look.pale` (0..1, Stage.pallor), never a meter, only the skin
+      if (pale > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) rgb = rgb.map((k, c) => k + (PALE[c] - k) * pale);
+      // (blood, slice 2) a band: the skin of its part at its rows cream,
+      // reddened while the wound under it still drains (`look.bands`)
+      if (bands && !v.rgb && (s.cap || v.tissue === SKIN)) {
+        const b = bands.find((b) => b.part === v.part && Math.abs(b.y - v.y) <= 1);
+        if (b) rgb = b.red ? BAND_STAINED : BAND;
+      }
       const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
       const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
       for (let c = 0; c < 3; c++) {

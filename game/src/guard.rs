@@ -305,6 +305,10 @@ fn change(
         if r.pieces.get(&body)?.is_some() {
             return refuse(format!("body {body} is loose and cannot guard"));
         }
+        // (blood, slice 4: a body retching cannot raise its guard)
+        if up && crate::organs::retching(&r, body, now_ms)? {
+            return refuse("retching".into());
+        }
         let row = r.guards.get(&body)?;
         if !up {
             if let Some(g) = row

@@ -177,7 +177,8 @@ window.Feet = (() => {
   const HURT_HAND = 200, HURT_EYE = 120, HURT_LEG = 250, HURT_LEG_BROKEN = 150, HURT_LEG_CRACKED = 60, HURT_TRUNK = 100;
   const HURT_BLEED = 120, HURT_BLEED_MOST = 300, HURT_LUNGS = 0.25;
   const BLEED_FULL = 12; // voxels: Blood's FULL_SIZE, a wound this big bleeds its fullest
-  const BLEED_FADE_MS = 14000; // blood.fade_ms's default: a wound bleeds less as it ages
+  const BLEED_FADE_MS = 14000;
+  const HURT_BLOOD = 1.6; // (slice 3) hurt per thousandth of blood lost // blood.fade_ms's default: a wound bleeds less as it ages
   const TRUNK = ["head", "neck", "torso", "hips"];
   // caps bits (Mortal's): the grasps, the legs, the eyes
   const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, EYE_LEFT = 6, EYE_RIGHT = 7;
@@ -198,6 +199,12 @@ window.Feet = (() => {
       let worst = 0;
       for (const b of body.breaks || []) if (legs.includes(b.part)) worst = Math.max(worst, b.level | 0);
       h += worst >= 2 ? HURT_LEG_BROKEN : worst === 1 ? HURT_LEG_CRACKED : 0;
+    }
+    // (blood, slice 3) with its pain known, pain and blood lost are the
+    // hurt, in place of the stand-ins below (the sides still from caps)
+    if (Number.isFinite(body.pain)) {
+      const lost = Number.isFinite(body.bloodPm) ? Math.max(0, 1000 - body.bloodPm) : 0;
+      return { hurt: Math.min(1000, Math.round(Math.max(Math.min(1000, body.pain), lost * HURT_BLOOD))), side: left > right ? "left" : right > left ? "right" : null };
     }
     for (const id of TRUNK) if (gone(id)) h += HURT_TRUNK;
     let bleed = 0;

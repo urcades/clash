@@ -6,6 +6,9 @@
 //
 // A wound's output (`rate`) starts at its class and size and falls with
 // its age: on a body to a slow drip that goes on, on a piece to nothing.
+// Blood, slice 1: a body's wound that carries its drain bleeds by it
+// instead (`drained`), steady while it drains, in pulses from an artery,
+// nothing once closed, and nothing from an inner wound.
 // Spurts and sprays pulse at 1.2 Hz, in how many drops leave and how fast,
 // from full down to PULSE_LOW of it, so a severed neck comes in gushes.
 // A fresh spurt or spray (first seen by this browser, not at connect) also
@@ -98,8 +101,22 @@ window.Blood = (() => {
   // past BURST_MS. `emit` multiplies the wound's rate by it.
   const burst = (ageMs, cls) => (cls > 0 && Number.isFinite(ageMs) && ageMs < BURST_MS ? 1 + (BURST - 1) * (1 - Math.max(0, ageMs) / BURST_MS) : 1);
 
+  // Blood, slice 1: a body's wound that carries its real drain (`w.drain`,
+  // µl/s, from the server) leaves drops by it, not by a fade: DRAIN_BASE
+  // and DRAIN_PER_ML a second for each ml/s, up to the spray's peak; an
+  // opened artery comes in pulses; a closed wound (drain 0) stops.
+  const DRAIN_BASE = 3, DRAIN_PER_ML = 0.6;
+  function drained(w, ageMs, k) {
+    if (!(w.drain > 0)) return 0;
+    const r = Math.min(PEAK[2], DRAIN_BASE + DRAIN_PER_ML * (w.drain / 1000)) * k.rate;
+    return w.artery && Number.isFinite(ageMs) ? r * pulse(ageMs / 1000) : r;
+  }
+
   // Drops per second from wound `w` at `ageMs` (Infinity: an old wound).
   function rate(w, ageMs, onPiece, k) {
+    // (an inner wound bleeds under the skin: no drops)
+    if (!onPiece && w.inner) return 0;
+    if (!onPiece && Number.isFinite(w.drain)) return drained(w, ageMs, k);
     const cls = Math.max(0, Math.min(2, w.cls | 0));
     const peak = Math.max(k.min_rate ?? 0, PEAK[cls] * Math.min(1, w.size / FULL_SIZE) * k.rate);
     const p = pressure(ageMs, onPiece, k);
@@ -217,7 +234,8 @@ window.Blood = (() => {
       if (rec.acc < 1) continue;
       const at = placeWound(w);
       if (!at || cap === 0) { rec.acc = 0; continue; }
-      const cls = Math.max(0, Math.min(2, w.cls | 0));
+      // (blood, slice 1: an opened artery throws its drops at least as a spurt)
+      const cls = Math.max(w.artery && !w.inner ? 1 : 0, Math.min(2, w.cls | 0));
       // a frame around d: two unit vectors across it
       const d = at.d, a = Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
       let e1 = [d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]];
@@ -229,7 +247,7 @@ window.Blood = (() => {
         rec.acc -= 1;
         const back = rnd() * dt; // seconds before now that it left
         const ageThen = age - back * 1000;
-        const p = pressure(ageThen, onPiece, k);
+        const p = !onPiece && Number.isFinite(w.drain) ? (w.drain > 0 ? 1 : 0) : pressure(ageThen, onPiece, k);
         const push = cls > 0 && Number.isFinite(ageThen) ? SPEED[cls] * pulse(ageThen / 1000) : SPEED[cls];
         const speed = (SPEED[0] + (push - SPEED[0]) * p) * (1 + JITTER * (2 * rnd() - 1));
         // a direction in the cone, uniform over its cap

@@ -196,6 +196,17 @@ window.Hud = (() => {
     ctx.stroke();
   }
 
+  // (blood, slice 2, the owner) How the wrap's meter looks at `progress`
+  // (0..1, the share of the wrap's time gone; null when not wrapping): the
+  // charge meter's arc, in the bands' cream, with no halo (a wrap that
+  // completes is done, not held).
+  const WRAPPING = [236, 226, 200];
+  function wrapLook(progress) {
+    if (progress === null || progress === undefined) return null;
+    const c = Math.min(1, Math.max(0, Number(progress) || 0));
+    return { width: PATH_WIDTH, glow: c, color: `rgba(${WRAPPING.join(", ")}, 0.95)`, full: false };
+  }
+
   // The charge meter round the centre (cx, cy): an arc from the top,
   // clockwise, the charge's share of a turn; full, a whole ring and a halo.
   function meter(ctx, cx, cy, look) {
@@ -261,7 +272,22 @@ window.Hud = (() => {
     }
   }
 
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null }) {
+  // Blood, slice 1: a woozy player's view closing in from the edges
+  // (Stage.vignette's { dark, clear }): black at the edges by `dark`, the
+  // middle `clear` of the half-diagonal untouched.
+  function vignette(ctx, width, height, v) {
+    if (!v || !(v.dark > 0) || typeof ctx.createRadialGradient !== "function") return;
+    const cx = width / 2, cy = height / 2, r = Math.hypot(cx, cy);
+    const g = ctx.createRadialGradient(cx, cy, r * Math.max(0, Math.min(1, v.clear)) * 0.6, cx, cy, r);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, `rgba(0,0,0,${Math.min(1, v.dark)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // (blood, slice 2) With `wrap` (0..1 while the player wraps, else null)
+  // the wrap's meter rings the same place the charge meter would.
+  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -271,6 +297,7 @@ window.Hud = (() => {
       ctx.fillStyle = `rgba(0,0,0,${screen.dim})`;
       ctx.fillRect(0, 0, width, height);
     }
+    vignette(ctx, width, height, closing);
     if (!seen && points.length) {
       unseenPath(ctx, points, close, reach, look, head);
     } else if (close && points && points.length) {
@@ -321,9 +348,11 @@ window.Hud = (() => {
       ctx.stroke();
       if (fade) ctx.globalAlpha = 1;
     }
-    if (look && look.glow > 0) {
+    const wrapping = wrapLook(wrap);
+    for (const m of [look, wrapping]) {
+      if (!m || !(m.glow > 0)) continue;
       const at = over && cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y) ? cursor : { x: width / 2, y: height / 2 };
-      meter(ctx, at.x, at.y, look);
+      meter(ctx, at.x, at.y, m);
     }
     if (!over) {
       ctx.beginPath();
@@ -500,5 +529,5 @@ window.Hud = (() => {
     return { text, progress: ring ? progress : 0, ring, error };
   }
 
-  return { project, reticle, discRadius, chargeLook, conditions, viewLabel, notice, slot, windBars, swapBox, draw };
+  return { project, reticle, discRadius, chargeLook, wrapLook, conditions, viewLabel, notice, slot, windBars, swapBox, draw };
 })();

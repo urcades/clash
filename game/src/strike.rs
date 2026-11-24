@@ -1768,6 +1768,15 @@ fn apply_as(
     check(req)?;
     let roll_pm = if live { 1000 } else { roll_pm.clamp(850, 1150) };
     db.write(|tx| {
+        // (blood, slice 1) the bodies' blood is brought up to now first:
+        // the attacker and every target (a loose one has none)
+        let bleed = crate::blood::Knobs::read(&tx.read())?;
+        let breath = crate::organs::Knobs::read(&tx.read())?;
+        for body in std::iter::once(req.attacker).chain(req.targets.iter().map(|t| t.body)) {
+            crate::blood::settle(tx, body, now_ms, &bleed)?;
+            // (slice 4: and its breath)
+            crate::organs::settle(tx, body, now_ms, &breath)?;
+        }
         let r = tx.read();
         if !r.bodies.contains(&req.attacker)? {
             return refuse(format!("there is no body {}", req.attacker));
@@ -1788,6 +1797,14 @@ fn apply_as(
             .is_some_and(|g| now_ms < g.open_until_ms)
         {
             return refuse("opened".into());
+        }
+        // (blood, slice 3) nor a body a blow's pain flinched
+        if crate::pain::flinched(&r, req.attacker, now_ms)? {
+            return refuse("flinched".into());
+        }
+        // (blood, slice 4) nor a body retching
+        if crate::organs::retching(&r, req.attacker, now_ms)? {
+            return refuse("retching".into());
         }
         // (stage 3E) a line aimed at an enemy since made anew: the clone
         // it was sent at lies as a corpse; the new one is not struck by it
@@ -1980,6 +1997,9 @@ fn apply_as(
             // (slice 4: a thrust, driven by the legs, keeps most of its
             // force tired: `force::thrust_strength_pm`)
             let strength = strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm);
+            // (blood, slice 3: pain's wear lowers its push, a surge raises
+            // it; exactly 1000 for a body in no pain)
+            let strength = scaled(strength, crate::pain::fit_pm(&r, req.attacker, now_ms)?);
             let force = scaled(
                 opened_force(&r, &posed, now_ms, &pk)?,
                 if crate::force::is_thrust(&weapon, &req.variant) {
@@ -2226,6 +2246,7 @@ fn apply_as(
         let values = tuning::effective_in(&r)?;
         let sever_knobs = SeverKnobs::from(&values);
         let mut ledger = wounds::Ledger::new(max_wounds(&values));
+        let bleed = crate::blood::Knobs::from(&values);
         // (body, placed, bones, origin, cut, keeps signal, its cells as
         // committed before this strike less what the blade did)
         let mut struck = Vec::new();
@@ -2260,11 +2281,20 @@ fn apply_as(
         // per struck body, the most head voxels any one piece made from it
         // in this strike holds
         let mut head_off: HashMap<BodyId, usize> = HashMap::new();
+        // (blood, slice 1) the struck bodies cut in half
+        let mut halved: HashSet<BodyId> = HashSet::new();
+        // (blood, slice 3) the struck bodies a limb or part of one was cut
+        // from, and each struck body's broken bones before the strike
+        let mut limb_off: HashSet<BodyId> = HashSet::new();
+        // (blood, slice 4) the struck bodies left with neither lung
+        let mut lungs_gone: HashSet<BodyId> = HashSet::new();
+        let mut breaks_before: HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>> = HashMap::new();
         let partly = breaks::partly_pm(&values);
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
             // its broken bones before this strike
             let broken = breaks::rows_of(&tx.read(), *body)?;
+            breaks_before.insert(*body, broken.clone());
             let kept: Vec<usize> = if cut {
                 let freed = Freed {
                     body: *body,
@@ -2316,7 +2346,15 @@ fn apply_as(
                     split: &split,
                     made: &made,
                 };
-                cut.record_wounds(&mut ledger, &tx.read(), &opened, &blade_of, now_ms)?;
+                cut.record_wounds(
+                    &mut ledger,
+                    &tx.read(),
+                    &opened,
+                    &blade_of,
+                    now_ms,
+                    &bleed,
+                    (req.attacker, &req.weapon),
+                )?;
                 // a stored piece that was cut lies where the strike saw it
                 // and may topple: the browser reports its rest again
                 if origin.anchor == Anchor::Largest
@@ -2371,6 +2409,27 @@ fn apply_as(
                     .max()
                     .unwrap_or(0);
                 head_off.insert(*body, head);
+                // (blood, slice 1) cut in half: a piece made from it holds
+                // more than half its hips or more than half its torso (the
+                // body keeps its root, the hips, so a cut through the
+                // lower trunk frees the torso, and the head with it)
+                for trunk in [crate::anatomy::HIPS, crate::anatomy::TORSO] {
+                    let had = cells.iter().filter(|c| c.key.part == trunk).count();
+                    let off = made
+                        .iter()
+                        .map(|(_, keys)| keys.iter().filter(|k| k.part == trunk).count())
+                        .max()
+                        .unwrap_or(0);
+                    if had > 0 && 2 * off > had {
+                        halved.insert(*body);
+                    }
+                }
+                // (blood, slice 3) a freed group holding a limb's bone
+                if split.free.iter().any(|g| {
+                    g.iter().any(|&i| cells[i].row.tissue == Tissue::Bone && crate::blood::is_limb(cells[i].key.part))
+                }) {
+                    limb_off.insert(*body);
+                }
                 pieces.extend(made);
                 split.kept
             } else {
@@ -2383,6 +2442,29 @@ fn apply_as(
                 }
             }
             kept_parts.insert(*body, per_part);
+            // (blood, slice 4) its lungs by side (x > 0 the left), each
+            // against half its spawn lung, after this strike
+            if cut && !crate::schema::is_loose(*body) {
+                let spawn = i64::from(tx.read().baseline.get(&(*body, crate::anatomy::TORSO, Tissue::Lung))?.unwrap_or(0));
+                if spawn > 0 {
+                    let side = |left: bool| {
+                        kept.iter()
+                            .filter(|&&i| {
+                                let c = &cells[i];
+                                c.key.part == crate::anatomy::TORSO
+                                    && c.row.tissue == Tissue::Lung
+                                    && c.row.state == crate::schema::VoxelState::Intact
+                                    && (c.key.x > 0) == left
+                            })
+                            .count() as i64
+                    };
+                    let lung_pm = crate::organs::Knobs::from(&values).lung_pm;
+                    let least = spawn * lung_pm / 2000;
+                    if side(true) < least && side(false) < least {
+                        lungs_gone.insert(*body);
+                    }
+                }
+            }
             if keeps_signal {
                 let kept: Vec<(VoxelKey, VoxelRow, [i32; 3])> = kept
                     .iter()
@@ -2404,6 +2486,17 @@ fn apply_as(
                 .map(|&i| (cells[i].key.clone(), cells[i].row.clone()))
                 .collect();
             breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
+            if !crate::schema::is_loose(*body) {
+                let soft = weapon.zones.iter().all(|z| z.soft);
+                let blunt = Blunt {
+                    body: *body,
+                    outcome: &outcome,
+                    rows: &rows,
+                    broken: &broken,
+                    soft,
+                };
+                blunt.inner_wounds(tx, &mut ledger, &bleed, (req.attacker, &req.weapon), now_ms)?;
+            }
         }
         let struck_bodies: Vec<BodyId> = placed_bodies
             .iter()
@@ -2411,7 +2504,51 @@ fn apply_as(
             .filter(|body| !crate::schema::is_loose(*body))
             .collect();
         swell(tx, &struck_bodies, &outcome.shut, &values, now_ms)?;
-        let items = release(tx, req, &pieces, &kept_parts, now_ms)?;
+        let mut items = release(tx, req, &pieces, &kept_parts, now_ms)?;
+        // (blood, slice 2) the attacker's own wrap ends with its strike, and
+        // a struck body's with any blow that lands; an edge or a point that
+        // removes flesh under a band cuts it; a blow near a belt's roll
+        // knocks it off (blunt) or ruins it
+        crate::bandage::interrupt(tx, req.attacker)?;
+        for body in &struck_bodies {
+            let mine: Vec<(&VoxelKey, Effect, Contact)> = outcome
+                .effects
+                .iter()
+                .zip(&outcome.contacts)
+                .filter(|((k, _), _)| k.body == *body)
+                .map(|((k, e), c)| (k, *e, *c))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            crate::bandage::interrupt(tx, *body)?;
+            for (k, e, c) in &mine {
+                if *e == Effect::Removed && *c != Contact::Blunt {
+                    ledger.cut_bands(&tx.read(), *body, k.part, k.y)?;
+                }
+            }
+            for (slot, roll) in crate::bandage::belt_of(&tx.read(), *body)? {
+                let at = crate::bandage::SLOT_MM[slot as usize].map(|v| (v as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i32);
+                let near: Vec<Contact> = mine
+                    .iter()
+                    .filter(|(k, _, _)| {
+                        k.part == crate::anatomy::HIPS
+                            && (i32::from(k.x) - at[0]).abs() <= crate::bandage::HIT_CELLS
+                            && (i32::from(k.y) - at[1]).abs() <= crate::bandage::HIT_CELLS
+                            && (i32::from(k.z) - at[2]).abs() <= crate::bandage::HIT_CELLS
+                    })
+                    .map(|(_, _, c)| *c)
+                    .collect();
+                if near.is_empty() {
+                    continue;
+                }
+                if near.iter().all(|c| *c == Contact::Blunt) {
+                    items.push(bodies::put_on_floor(tx, roll, *body, now_ms, [0; 6])?);
+                } else {
+                    tx.items.remove(&roll)?;
+                }
+            }
+        }
         let blow = Blow {
             req,
             weapon: &weapon,
@@ -2419,9 +2556,47 @@ fn apply_as(
             rows: &rows,
             lives: &lives,
             head_off: &head_off,
+            halved: &halved,
             now_ms,
         };
         blow.record_deaths(tx)?;
+        // (blood, slice 3) each struck body's pain, flinch and surge
+        let pk3 = crate::pain::Knobs::from(&values);
+        for body in &struck_bodies {
+            let mut b = crate::pain::Blow::default();
+            for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
+                if k.body != *body {
+                    continue;
+                }
+                let t = rows[k].tissue;
+                match e {
+                    Effect::Removed | Effect::Crushed | Effect::Dented(_) => {
+                        b.pain += pk3.per(t);
+                        b.bone |= t == Tissue::Bone;
+                        b.serious |= *e == Effect::Removed
+                            && (matches!(t, Tissue::Artery | Tissue::Heart | Tissue::Lung)
+                                || (k.part == crate::anatomy::NECK && crate::wounds::bleeds(t)));
+                    }
+                    Effect::Bruised(_) => b.pain += pk3.bruise,
+                }
+            }
+            for part in 0..16 as PartIx {
+                for segment in 0..2u8 {
+                    let now = tx.breaks.get(&(*body, part, segment))?.map_or(0, |x| x.level);
+                    let was = breaks_before
+                        .get(body)
+                        .and_then(|v| v.iter().find(|((_, p, s), _)| *p == part && *s == segment))
+                        .map_or(0, |(_, x)| x.level);
+                    if now > was {
+                        b.pain += pk3.broken * i64::from(now - was);
+                        b.bone = true;
+                        b.serious |= now >= 2;
+                    }
+                }
+            }
+            b.serious |= limb_off.contains(body);
+            crate::pain::take(tx, *body, b, now_ms, &pk3)?;
+        }
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
         // took
@@ -2437,6 +2612,45 @@ fn apply_as(
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
             ledger.forget(*id);
+        }
+        // (blood, slice 4) the gut's organs: a wound to the stomach or the
+        // intestines retches the body; a deep cut through the intestines
+        // spills them; both lungs gone or the cord cut in the neck stops
+        // the breath (not for a body this blow killed)
+        let ok4 = crate::organs::Knobs::from(&values);
+        for body in &struck_bodies {
+            if tx.deaths.get(body)?.is_some() {
+                continue;
+            }
+            let (mut stomach, mut intestine, mut spilled, mut cord) = (false, false, 0u32, false);
+            for ((k, e), c) in outcome.effects.iter().zip(&outcome.contacts) {
+                if k.body != *body || matches!(e, Effect::Bruised(_)) {
+                    continue;
+                }
+                match rows[k].tissue {
+                    Tissue::Stomach => stomach = true,
+                    Tissue::Intestine => {
+                        intestine = true;
+                        if *e == Effect::Removed && *c != Contact::Blunt {
+                            spilled += 1;
+                        }
+                    }
+                    Tissue::Nerve if k.part == crate::anatomy::NECK && k.x == 0 && *e == Effect::Removed => cord = true,
+                    _ => {}
+                }
+            }
+            if stomach || intestine {
+                let gut = [crate::anatomy::TORSO, crate::anatomy::HIPS];
+                if let Some(seq) = ledger.newest_in(&tx.read(), *body, &gut)? {
+                    crate::organs::retch(tx, *body, seq, stomach, now_ms, &ok4)?;
+                    if spilled >= ok4.spill_voxels {
+                        ledger.spill(&tx.read(), *body, seq)?;
+                    }
+                }
+            }
+            if cord || lungs_gone.contains(body) {
+                crate::organs::start(tx, *body, now_ms)?;
+            }
         }
         ledger.write(tx)?;
         let id = tx.strikes.push(Strike {
@@ -2804,6 +3018,10 @@ fn defence(
     let wind = winds.of(defender);
     let guard_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.guard_floor_pm));
     let swing_strength = wind.map_or(1000, |w| strength_pm(w, wk.fresh_pm, wk.force_floor_pm));
+    // (blood, slice 3: pain's wear weakens its grip, a surge firms it;
+    // exactly 1000 for a body in no pain)
+    let grip = crate::pain::fit_pm(r, defender, now_ms)?;
+    let (guard_strength, swing_strength) = (scaled(guard_strength, grip), scaled(swing_strength, grip));
     // (stats and builds, 1b: the defender's own arm, √ of its push, as a
     // clicked swing's: its swing met, its guard's hold and what a carried
     // weapon holds; exactly 1000 for the default body)
@@ -3197,6 +3415,9 @@ struct Blow<'a> {
     lives: &'a HashMap<BodyId, usize>,
     /// Per struck body, the most head voxels one piece made from it holds.
     head_off: &'a HashMap<BodyId, usize>,
+    /// Blood, slice 1: the struck bodies a piece holding more than half
+    /// their hips was cut from.
+    halved: &'a HashSet<BodyId>,
     now_ms: u64,
 }
 
@@ -3218,19 +3439,32 @@ impl Blow<'_> {
                 continue;
             };
             let (_, held) = caps::read_in(tx, body)?;
-            if held & (1 << caps::ALIVE) != 0 || tx.deaths.get(&body)?.is_some() {
+            if tx.deaths.get(&body)?.is_some() {
                 continue;
             }
             let head_off = self.head_off.get(&body).copied().unwrap_or(0);
-            let cause = if 2 * head_off > head_before {
+            // (blood, slice 1) cut in half is a death in the strike too: a
+            // `down` row says so to the views, and the body lets go; it
+            // comes before the head, which a cut through the trunk frees too
+            let halved = self.halved.contains(&body);
+            let head = !halved && 2 * head_off > head_before;
+            if halved {
+                tx.down.upsert(body, crate::blood::DEAD)?;
+                crate::blood::let_go(tx, body, self.now_ms)?;
+            } else if held & (1 << caps::ALIVE) != 0 {
+                continue;
+            }
+            let cause = if head {
                 Cause::Head
+            } else if halved {
+                Cause::Halved
             } else if tx.organ_ok.get(&(body, Tissue::Heart))? == Some(false) {
                 Cause::Heart
             } else {
                 Cause::Brain
             };
             let organ = match cause {
-                Cause::Head => None,
+                Cause::Head | Cause::Halved | Cause::Bled | Cause::Suffocated => None,
                 Cause::Heart => Some(Tissue::Heart),
                 Cause::Brain => Some(Tissue::Brain),
             };
@@ -3268,6 +3502,8 @@ impl Blow<'_> {
                     contact,
                     eye,
                     at_ms: self.now_ms,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 },
             )?;
         }
@@ -3578,6 +3814,14 @@ impl Cut<'_> {
     /// this body) gets a wound, on the body that holds the voxel nearest
     /// it. `blade_of(part)` is the blade's world velocity where it first
     /// met that part.
+    ///
+    /// Blood, slice 1: every new wound is named for `maker` (the attacker
+    /// and its weapon). A face between a group that holds bone (a limb or
+    /// part of one came off) and the rest, in a limb part
+    /// (`blood::is_limb`), bleeds at least at that limb's artery rate by
+    /// rule (owner, 2026-11-21), whether or not it shows artery voxels:
+    /// the thin forearm and wrist have little muscle to carry one.
+    #[allow(clippy::too_many_arguments)]
     fn record_wounds(
         &self,
         ledger: &mut wounds::Ledger,
@@ -3585,7 +3829,28 @@ impl Cut<'_> {
         opened: &[(VoxelKey, Tissue, Contact)],
         blade_of: &dyn Fn(PartIx) -> V3,
         now_ms: u64,
+        k: &crate::blood::Knobs,
+        maker: (BodyId, &str),
     ) -> fold3::Result<()> {
+        let named = |w: Wound| Wound {
+            by: maker.0,
+            weapon: maker.1.to_string(),
+            ..w
+        };
+        let holds_bone = |g: &[usize]| g.iter().any(|&i| self.cells[i].row.tissue == Tissue::Bone);
+        let stump = |w: Wound, limb_off: bool| {
+            if !(limb_off && crate::blood::is_limb(w.part)) || w.artery {
+                return w;
+            }
+            match crate::blood::run_of(w.part, w.cell[1]) {
+                Some(run) => Wound {
+                    drain: w.drain.saturating_add(u32::try_from(k.artery(run)).unwrap_or(u32::MAX)),
+                    artery: true,
+                    ..w
+                },
+                None => w,
+            }
+        };
         let (cells, split) = (self.cells, self.split);
         let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
         for &i in &split.kept {
@@ -3632,16 +3897,137 @@ impl Cut<'_> {
             .collect();
         for (j, (id, group)) in sides.iter().enumerate().skip(1) {
             for (other, side) in sides[..j].iter() {
-                if let Some((on_other, on_group)) = faces.between(side, group, now_ms) {
-                    ledger.add(r, *other, on_other)?;
-                    ledger.add(r, *id, on_group)?;
+                if let Some((on_other, on_group)) = faces.between(side, group, now_ms, k) {
+                    // (the freed group holds bone: a limb or part of one came off)
+                    let limb_off = holds_bone(group);
+                    ledger.add(r, *other, named(stump(on_other, limb_off)))?;
+                    ledger.add(r, *id, named(stump(on_group, limb_off)))?;
                 }
             }
         }
-        for w in wounds::opened(opened, self.bones, blade_of, now_ms) {
+        for w in wounds::opened(opened, self.bones, blade_of, now_ms, k) {
             if let Some(to) = owner_of(&w) {
-                ledger.add(r, to, w)?;
+                ledger.add(r, to, named(w))?;
             }
+        }
+        Ok(())
+    }
+}
+
+/// What one strike's blunt contacts did to one (not loose) body, for its
+/// inner wounds (blood, slice 1).
+struct Blunt<'a> {
+    body: BodyId,
+    outcome: &'a Outcome,
+    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    /// Its broken bones before the strike.
+    broken: &'a [(breaks::BreakKey, crate::schema::Break)],
+    /// The weapon's zones are all soft (fists, gloves).
+    soft: bool,
+}
+
+impl Blunt<'_> {
+    /// Blunt damage bleeds inside: in each part where this strike's blunt
+    /// contacts crushed blood-carrying tissue, an inner wound drains
+    /// `crush_pm` of what that tissue would cut open. A severe blow (it
+    /// broke the part's bone through, or burst flesh in it) also opens the
+    /// part's artery inside when it crushed an artery voxel, or broke
+    /// through a bone the artery runs beside; never a soft zone (owner:
+    /// fists and gloves never open an artery). Read after the strike's
+    /// breaks are written.
+    fn inner_wounds(
+        &self,
+        tx: &ArenaWrite<'_>,
+        ledger: &mut wounds::Ledger,
+        k: &crate::blood::Knobs,
+        maker: (BodyId, &str),
+        now_ms: u64,
+    ) -> fold3::Result<()> {
+        let r = tx.read();
+        // per part: crushed blood-carrying voxels (cells, tissues), and
+        // whether blunt contact burst any
+        let mut by_part: std::collections::BTreeMap<PartIx, (Vec<[i16; 3]>, Vec<Tissue>, bool)> =
+            std::collections::BTreeMap::new();
+        for ((key, effect), contact) in self.outcome.effects.iter().zip(&self.outcome.contacts) {
+            if key.body != self.body || *contact != Contact::Blunt {
+                continue;
+            }
+            let tissue = self.rows[key].tissue;
+            if !wounds::bleeds(tissue) {
+                continue;
+            }
+            let e = by_part.entry(key.part).or_default();
+            match effect {
+                Effect::Crushed | Effect::Dented(_) => {
+                    e.0.push([key.x, key.y, key.z]);
+                    e.1.push(tissue);
+                }
+                Effect::Removed => e.2 = true,
+                Effect::Bruised(_) => {}
+            }
+        }
+        // parts whose bone this strike broke through (read with this
+        // transaction's writes: the strike's breaks are written by now)
+        let mut now_broken = Vec::new();
+        for part in 0..16 as PartIx {
+            for segment in 0..2u8 {
+                if let Some(b) = tx.breaks.get(&(self.body, part, segment))? {
+                    now_broken.push(((self.body, part, segment), b));
+                }
+            }
+        }
+        for ((_, part, segment), b) in now_broken {
+            let before = self
+                .broken
+                .iter()
+                .find(|((_, p, s), _)| *p == part && *s == segment)
+                .map_or(0, |(_, b)| b.level);
+            if b.level >= 2 && before < 2 {
+                let e = by_part.entry(part).or_default();
+                if e.0.is_empty() {
+                    // (where it broke, for a wound with no crushed flesh)
+                    e.0.push([0, b.y, 0]);
+                    e.1.push(Tissue::Bone);
+                }
+                e.2 = true;
+            }
+        }
+        for (part, (cells, tissues, severe)) in by_part {
+            let n = cells.len() as i32;
+            let c = [0, 1, 2].map(|i| (cells.iter().map(|p| i32::from(p[i])).sum::<i32>() / n.max(1)) as i16);
+            let crushed_artery = tissues.contains(&Tissue::Artery);
+            let has_artery = r.baseline.get(&(self.body, part, Tissue::Artery))?.unwrap_or(0) > 0;
+            let artery = severe && !self.soft && (crushed_artery || has_artery);
+            let flesh: u64 = tissues.iter().map(|t| k.vascular(*t)).sum::<u64>() * k.crush_pm / 1000;
+            let run = if artery { crate::blood::run_of(part, c[1]) } else { None };
+            let drain = flesh + run.map_or(0, |run| k.artery(run));
+            if drain == 0 {
+                continue;
+            }
+            let out = if c[0] == 0 && c[2] == 0 {
+                [0, 0, 1000]
+            } else {
+                let l = (f64::from(c[0]).powi(2) + f64::from(c[2]).powi(2)).sqrt();
+                [(f64::from(c[0]) / l * 1000.0) as i16, 0, (f64::from(c[2]) / l * 1000.0) as i16]
+            };
+            let w = Wound {
+                part,
+                cell: c,
+                out,
+                size: tissues.iter().filter(|t| **t != Tissue::Bone).count() as u32,
+                class: wounds::DRIP,
+                severed: false,
+                at_ms: now_ms,
+                drain: u32::try_from(drain).unwrap_or(u32::MAX),
+                artery: run.is_some(),
+                core: tissues.contains(&Tissue::Heart),
+                inner: true,
+                by: maker.0,
+                weapon: maker.1.to_string(),
+                rolls: 0,
+                spilled: false,
+            };
+            ledger.add(&r, self.body, w)?;
         }
         Ok(())
     }
@@ -5448,7 +5834,7 @@ mod carve_tests {
                 ((*k).clone(), t, Contact::Piercing)
             })
             .collect();
-        let w = crate::wounds::opened(&opened, &flat(), &|_| [1.0, 0.0, 0.0], 0);
+        let w = crate::wounds::opened(&opened, &flat(), &|_| [1.0, 0.0, 0.0], 0, &crate::blood::Knobs::defaults());
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].class, crate::wounds::DRIP + 1);
     }
@@ -7957,6 +8343,11 @@ mod carve_tests {
             Tissue::Armor => "armor",
             Tissue::EyeLeft => "eye-left",
             Tissue::EyeRight => "eye-right",
+            Tissue::Artery => "artery",
+            Tissue::Stomach => "stomach",
+            Tissue::Intestine => "intestine",
+            Tissue::Liver => "liver",
+            Tissue::Spleen => "spleen",
         }
     }
 
@@ -8336,6 +8727,8 @@ mod apply_tests {
                     contact: schema::Contact::Edged,
                     eye: false,
                     at_ms: at_ms - 5000,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 },
             )
         })
@@ -9248,6 +9641,42 @@ mod apply_tests {
     /// `sever.max_speed_mm_s` by default, mm/s.
     const MAX_SPEED: f64 = 9000.0;
 
+    /// `game/client/test/fixtures/clone.bin` is the clone's snapshot frame
+    /// (`wire::snapshot`) as the browser receives it, recorded before the
+    /// eyes: apart from the eyes and the orbits behind them (10 head voxels,
+    /// which it still has as Skin and Bone), it is the fresh clone, its
+    /// arteries included (relabelled in it 2026-11-21 on the owner's word,
+    /// labels only; the eyes were left out because the look pinned in
+    /// `bruise.test.mjs` reads them).
+    #[test]
+    fn clone_bin_is_the_fresh_clone_but_the_eyes() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/client/test/fixtures/clone.bin");
+        let db = arena();
+        let rows: Vec<(VoxelKey, VoxelRow)> = voxels_of(&db, CLONE).into_iter().collect();
+        let fresh = crate::wire::snapshot(CLONE, &rows);
+        let file = std::fs::read(path).unwrap();
+        assert_eq!(file.len(), fresh.len());
+        assert_eq!(file[..9], fresh[..9]);
+        let r = crate::wire::VOXEL_RECORD;
+        let mut eyes = 0;
+        for (a, b) in file[9..].chunks(r).zip(fresh[9..].chunks(r)) {
+            assert_eq!(a[..4], b[..4], "the same cell");
+            let (was, now) = (a[4], b[4]);
+            if was != now {
+                let head = a[0] == HEAD;
+                let eye = matches!(now, t if t == Tissue::EyeLeft as u8 || t == Tissue::EyeRight as u8);
+                assert!(
+                    head && ((was == Tissue::Skin as u8 && eye)
+                        || (was == Tissue::Bone as u8 && now == Tissue::Fat as u8)),
+                    "{a:?} -> {b:?}"
+                );
+                eyes += 1;
+            }
+            assert_eq!(a[5..], b[5..]);
+        }
+        assert_eq!(eyes, 10);
+    }
+
     fn voxels_of(db: &Db<Arena>, body: BodyId) -> BTreeMap<VoxelKey, VoxelRow> {
         state(db)
             .voxels
@@ -9750,6 +10179,14 @@ mod apply_tests {
             class: crate::wounds::DRIP,
             severed: false,
             at_ms: 5,
+            drain: 0,
+            artery: false,
+            core: false,
+            inner: false,
+            by: 0,
+            weapon: String::new(),
+            rolls: 0,
+            spilled: false,
         };
         let fingers: Vec<VoxelKey> = voxels_of(&db, CLONE)
             .into_keys()
@@ -11938,6 +12375,11 @@ mod apply_tests {
         Tissue::Armor,
         Tissue::EyeLeft,
         Tissue::EyeRight,
+        Tissue::Artery,
+        Tissue::Stomach,
+        Tissue::Intestine,
+        Tissue::Liver,
+        Tissue::Spleen,
     ];
 
     /// One row of the weapons table: run at `roll`, `Ok` with what it
@@ -12707,7 +13149,7 @@ mod apply_tests {
             ));
         }
         rows.push((
-            "dagger heavy full stab, at the heart: heart reached, a spray wound (kills past a tenth of the heart: reported)",
+            "dagger heavy full stab, at the heart: heart reached, a spray wound (kills past half the heart, else the fastest clock: reported)",
             Box::new(move |roll| {
                 let h = hit("dagger", roll, &|db: &Db<Arena>| {
                     let c = centre_of(db, Tissue::Heart);
@@ -12728,8 +13170,13 @@ mod apply_tests {
                 if h.class() != Some(crate::wounds::SPRAY) {
                     fails.push("no spray");
                 }
-                if (10 * heart > spawn) == h.has(caps::ALIVE) {
+                // (blood, slice 1: dead at once past half the heart; less
+                // is a core wound, the fastest clock)
+                if (2 * heart > spawn) == h.has(caps::ALIVE) {
                     fails.push("alive or dead against the heart rule");
+                }
+                if h.has(caps::ALIVE) && !h.wounds.iter().any(|w| w.core) {
+                    fails.push("no core wound");
                 }
                 verdict(m, fails)
             }),
@@ -13746,10 +14193,12 @@ mod apply_tests {
         }
     }
 
-    /// Ruling Q26: a point or a blade that takes more than a tenth of the
-    /// heart away kills: a fully charged spear thrust into the heart from
-    /// the front, and a fully charged sword heavy across the chest at the
-    /// heart's height.
+    /// Ruling Q26, as blood slice 1 has it: a point or a blade that takes
+    /// more than half the heart away kills at once; one that takes less
+    /// (more than a tenth here: a fully charged spear thrust into the heart
+    /// from the front, and a fully charged sword heavy across the chest at
+    /// the heart's height) leaves a core wound, the fastest clock, that
+    /// drains at least the heart's rate.
     #[test]
     fn a_point_or_blade_through_the_heart_kills() {
         let spear = |db: &Db<Arena>| {
@@ -13781,7 +14230,13 @@ mod apply_tests {
                     "{weapon} @ {roll}: heart {heart:?} {:?}",
                     h.s
                 );
-                assert!(!h.has(caps::ALIVE), "{weapon} @ {roll}: heart {heart:?}");
+                if 2 * heart.2 > heart.0 {
+                    assert!(!h.has(caps::ALIVE), "{weapon} @ {roll}: heart {heart:?}");
+                } else {
+                    let core = h.wounds.iter().filter(|w| w.core).map(|w| w.drain).max();
+                    let rate = crate::blood::Knobs::defaults().heart as u32;
+                    assert!(core.is_some_and(|d| d >= rate), "{weapon} @ {roll}: heart {heart:?} core {core:?}");
+                }
             }
         }
     }
@@ -14414,6 +14869,11 @@ mod apply_tests {
                 let was = match v.tissue {
                     Tissue::EyeLeft | Tissue::EyeRight if head => Tissue::Skin,
                     Tissue::Fat if head && orbit.contains(&(key.x, key.y, key.z)) => Tissue::Bone,
+                    // and the arteries (blood slice 1) back to the muscle
+                    // they were laid in
+                    Tissue::Artery => Tissue::Muscle,
+                    // (and slice 4's organs back to the gut they were carved from)
+                    Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => Tissue::Gut,
                     t => t,
                 };
                 folded
@@ -14474,8 +14934,9 @@ mod apply_tests {
         // EyeLeft/EyeRight) and the orbits behind them (6 head Bone voxels
         // now Fat) changed the stored tissue of both bodies, so field 7 of
         // SWORD_STRIKES was re-recorded (ruling E1). Folding those voxels
-        // back to Skin and Bone must give the field 7 recorded before the
-        // eyes: the strike itself, which never reaches the head, is unchanged.
+        // back to Skin and Bone (and the arteries back to Muscle) must give
+        // the field 7 recorded before the eyes: the strike itself, which
+        // never reaches the head, is unchanged.
         assert_eq!(folded_got, SWORD_VOXELS_BEFORE_EYES.to_vec());
     }
 
@@ -14701,7 +15162,12 @@ mod apply_tests {
             // the stored head tissue; see SWORD_VOXELS_BEFORE_EYES). Was
             // 13665675189093886775. Re-recorded again 2026-11-13, ruling E6
             // (each eye one row of two): was 17387810524545251895.
-            14698147803593961783,
+            // Re-recorded 2026-11-21, the arteries (blood slice 1; owner's
+            // word): muscle cells relabelled Artery, labels only, field 7
+            // only. Was 14698147803593961783.
+            // Re-recorded 2026-11-23, the gut's organs (blood slice 4;
+            // labels only, field 7 only): was 12522840343895007215.
+            2216489560188535007,
             3545601773112090280,
         ),
         (
@@ -14722,7 +15188,11 @@ mod apply_tests {
             // (the eyes and orbits; see SWORD_VOXELS_BEFORE_EYES): was
             // 13970251836135951817. Re-recorded again 2026-11-13, ruling E6
             // (each eye one row of two): was 2972219561195265225.
-            6560440026065294281,
+            // Re-recorded 2026-11-21, the arteries (labels only): was
+            // 6560440026065294281.
+            // Re-recorded 2026-11-23, the gut's organs (blood slice 4;
+            // labels only, field 7 only): was 13215970773052382205.
+            6344367528727264365,
             13740806072490505998,
         ),
         (
@@ -14735,8 +15205,11 @@ mod apply_tests {
             // re-recorded 2026-11-13, ruling E1 (the eyes and orbits; see
             // SWORD_VOXELS_BEFORE_EYES). Was 2187017340214475541.
             // Re-recorded again 2026-11-13, ruling E6 (each eye one row of
-            // two): was 1332919292171660321.
-            812785158838086857,
+            // two): was 1332919292171660321. Re-recorded 2026-11-21, the
+            // arteries (labels only): was 812785158838086857.
+            // Re-recorded 2026-11-23, the gut's organs (blood slice 4;
+            // labels only, field 7 only): was 2612808985463192449.
+            8141127662387162145,
             8337613793765671211,
         ),
     ];
@@ -16393,19 +16866,27 @@ mod apply_tests {
     #[test]
     fn a_fist_on_an_eye_costs_what_a_crush_did() {
         use super::carve_tests::Fnv;
+        // Re-recorded 2026-11-21, the arteries (blood slice 1; owner's
+        // word): the hashes only, by tissue labels (muscle cells now Artery;
+        // folded back to Muscle they are the values recorded before). The
+        // crushed bone counts are unchanged.
+        // Re-recorded again 2026-11-23, the gut's organs (blood slice 4;
+        // owner's word): hashes only, by tissue labels (gut cells now the
+        // stomach, intestines, liver and spleen; folded back to Gut they
+        // are the values before). The crushed bone counts are unchanged.
         const BEFORE: [(&str, i32, i32, u64, usize); 12] = [
-            ("light", 0, 850, 16177851317382371025, 0),
-            ("light", 0, 1000, 12236331715803929425, 0),
-            ("light", 0, 1150, 1601362843248654225, 0),
-            ("light", 1000, 850, 14565485303609464629, 10),
-            ("light", 1000, 1000, 14565485303609464629, 10),
-            ("light", 1000, 1150, 9000947562427338997, 20),
-            ("heavy", 0, 850, 17267436563703529653, 0),
-            ("heavy", 0, 1000, 14565485303609464629, 10),
-            ("heavy", 0, 1150, 9000947562427338997, 20),
-            ("heavy", 1000, 850, 13562393316629504309, 24),
-            ("heavy", 1000, 1000, 14209757960176077270, 24),
-            ("heavy", 1000, 1150, 6239532869457902903, 24),
+            ("light", 0, 850, 14912847631755676266, 0),
+            ("light", 0, 1000, 3932244781717007594, 0),
+            ("light", 0, 1150, 7341780166108979498, 0),
+            ("light", 1000, 850, 9527326809974710862, 10),
+            ("light", 1000, 1000, 9527326809974710862, 10),
+            ("light", 1000, 1150, 13258388014868386830, 20),
+            ("heavy", 0, 850, 4803704423315043790, 0),
+            ("heavy", 0, 1000, 9527326809974710862, 10),
+            ("heavy", 0, 1150, 13258388014868386830, 20),
+            ("heavy", 1000, 850, 8524234822994750542, 24),
+            ("heavy", 1000, 1000, 1611661771157156781, 24),
+            ("heavy", 1000, 1150, 15548142928324966092, 24),
         ];
         for (attack, charge, roll, hash, bone) in BEFORE {
             let h = hit("gloves", roll, &|db: &Db<Arena>| {
@@ -16544,6 +17025,8 @@ mod apply_tests {
             contact,
             eye,
             at_ms: T0,
+            part: crate::schema::NO_PART,
+            inner: false,
         }
     }
 
@@ -16671,7 +17154,9 @@ mod apply_tests {
     }
 
     /// The spear thrust of `a_point_or_blade_through_the_heart_kills`: fully
-    /// charged, into the heart from the front.
+    /// charged, into the heart from the front. Blood, slice 1: it takes
+    /// less than half the heart, so no death is recorded in the strike; the
+    /// heart wound bleeds the body out (`a_heart_wound_bleeds_out_fast`).
     #[test]
     fn a_thrust_to_the_heart_is_recorded() {
         let db = arena();
@@ -16689,21 +17174,227 @@ mod apply_tests {
             260.0,
         );
         apply(&db, &req, T0, 1000).unwrap();
-        assert_eq!(
-            deaths(&db),
-            vec![(
-                CLONE,
-                death_by(
-                    PLAYER,
-                    "spear",
-                    "heavy",
-                    "stab",
-                    schema::Cause::Heart,
-                    Contact::Piercing,
-                    false
-                )
-            )]
-        );
+        assert_eq!(deaths(&db), vec![]);
+        // then the blood runs out within the fastest clock, and the death
+        // names the spear's wound to the chest
+        let mut t = T0;
+        while deaths(&db).is_empty() && t < T0 + 10_000 {
+            t += 250;
+            crate::blood::pulse(&db, &[CLONE], t).unwrap();
+        }
+        // (slice 3: the heart wound surges it: it drops when the surge
+        // ends, a few seconds on, adrenaline then down)
+        assert!(t <= T0 + 7_000, "bled out at {} ms", t - T0);
+        let bled = schema::Death {
+            cause: schema::Cause::Bled,
+            attack: "-".into(),
+            variant: "-".into(),
+            contact: Contact::Edged,
+            at_ms: t,
+            part: TORSO,
+            ..death_by(PLAYER, "spear", "heavy", "stab", schema::Cause::Heart, Contact::Piercing, false)
+        };
+        assert_eq!(deaths(&db), vec![(CLONE, bled)]);
+    }
+
+    /// Blood, slice 1: one wound alone on the default clone, by a real
+    /// strike, then pulses every 250 ms until it dies (or ten minutes):
+    /// (what, its wounds' total drain µl/s, ms to faint, ms to death; 0 for
+    /// a death in the strike, None for never).
+    #[allow(clippy::type_complexity)]
+    fn clocks() -> Vec<(&'static str, u64, Option<u64>, Option<u64>)> {
+        use crate::anatomy::{LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, UPPER_LEFT_ARM};
+        // (`outer`: one side's artery only, or muscle out past 100 mm)
+        fn centre(db: &Db<Arena>, part: PartIx, tissue: Tissue, y: (f64, f64), outer: bool) -> V3 {
+            let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+            let rest = db.read(|r| pose::place(r, CLONE, &Pose::rest([0; 3], 0))).unwrap();
+            let mine: Vec<[f64; 3]> = placed
+                .iter()
+                .zip(&rest)
+                .filter(|(p, q)| {
+                    p.key.part == part
+                        && p.row.tissue == tissue
+                        && (y.0..=y.1).contains(&f64::from(q.world_mm[1]))
+                        && (!outer || if tissue == Tissue::Artery { q.world_mm[0] > 0.0 } else { f64::from(q.world_mm[0]).abs() >= 100.0 })
+                })
+                .map(|(p, _)| p.world_mm.map(f64::from))
+                .collect();
+            let n = mine.len().max(1) as f64;
+            [0, 1, 2].map(|i| mine.iter().map(|p| p[i]).sum::<f64>() / n)
+        }
+        fn thrust(
+            weapon: &'static str,
+            attack: &'static str,
+            after: f64,
+            at: fn(&Db<Arena>) -> V3,
+        ) -> Box<dyn Fn(&Db<Arena>) -> Request> {
+            Box::new(move |db: &Db<Arena>| {
+                holding(db, weapon);
+                let c = at(db);
+                thrust_at(db, &clone_pose(), [c[0], c[1], c[2] - 160.0], [0.0, 0.0, 1.0], weapon, attack, 1000, 40.0, 160.0 + after)
+            })
+        }
+        let mid = |a: PartIx, b: PartIx| (body_pivot(a)[1] + body_pivot(b)[1]) / 2;
+        let cut = |part: PartIx, y: i32| move |db: &Db<Arena>| charged(heavy(row_sweep(db, &clone_pose(), part, y).1), 1000);
+        let cases: Vec<(&'static str, Box<dyn Fn(&Db<Arena>) -> Request>)> = vec![
+            ("upper arm cut off (30 s)", Box::new(cut(UPPER_LEFT_ARM, mid(UPPER_LEFT_ARM, LOWER_LEFT_ARM)))),
+            ("forearm cut off (30 s)", Box::new(cut(LOWER_LEFT_ARM, forearm_mid()))),
+            ("hand cut off (30 s)", Box::new(cut(LEFT_HAND, body_pivot(LEFT_HAND)[1] - 20))),
+            ("thigh cut through (15 s)", Box::new(cut(LEFT_LEG, 720))),
+            ("shin cut through", Box::new(cut(LEFT_LEG, 300))),
+            ("spear into the thigh's artery (15 s)", thrust("spear", "heavy", 20.0, |db| centre(db, LEFT_LEG, Tissue::Artery, (650.0, 760.0), false))),
+            ("spear into the neck's artery (10 s)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::NECK, Tissue::Artery, (1450.0, 1530.0), true))),
+            ("spear into the heart (a few s)", thrust("spear", "heavy", 100.0, |db| centre_of(db, Tissue::Heart))),
+            ("spear into the liver (heavy bleeder)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::TORSO, Tissue::Liver, (1000.0, 1300.0), false))),
+            ("spear into the spleen (heavy bleeder)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::TORSO, Tissue::Spleen, (1000.0, 1300.0), false))),
+            ("spear into the stomach (retches)", thrust("spear", "light", 20.0, |db| centre(db, crate::anatomy::TORSO, Tissue::Stomach, (1000.0, 1300.0), false))),
+            ("spear through the cord in the neck (suffocates)", thrust("spear", "heavy", 120.0, |db| centre(db, crate::anatomy::NECK, Tissue::Nerve, (1450.0, 1560.0), false))),
+            ("dagger into the outer thigh's muscle (clots first)", thrust("dagger", "light", 40.0, |db| centre(db, LEFT_LEG, Tissue::Muscle, (650.0, 760.0), true))),
+        ];
+        let mut out = Vec::new();
+        for (name, make) in cases {
+            let db = arena();
+            let req = make(&db);
+            apply(&db, &req, T0, 1000).unwrap();
+            let drain: u64 = db
+                .read(|r| crate::wounds::of(r, CLONE))
+                .unwrap()
+                .values()
+                .map(|w| u64::from(w.drain))
+                .sum();
+            if !deaths(&db).is_empty() {
+                out.push((name, drain, Some(0), Some(0)));
+                continue;
+            }
+            if std::env::var("PRINT_ORGANS").is_ok() {
+                let (retch, breath) = db.read(|r| Ok::<_, fold3::Error>((r.retches.get(&CLONE)?, r.breaths.get(&CLONE)?))).unwrap();
+                println!("  {name}: retch {retch:?} breathless {breath:?}");
+            }
+            let (mut faint, mut dead, mut t) = (None, None, T0);
+            while dead.is_none() && t < T0 + 600_000 {
+                t += 250;
+                crate::blood::pulse(&db, &[CLONE], t).unwrap();
+                let down = db.read(|r| r.down.get(&CLONE)).unwrap();
+                if faint.is_none() && down.is_some() {
+                    faint = Some(t - T0);
+                }
+                if !deaths(&db).is_empty() {
+                    dead = Some(t - T0);
+                }
+            }
+            out.push((name, drain, faint, dead));
+        }
+        out
+    }
+
+    /// The design's clocks table holds roughly on the default body (each
+    /// wound alone, to death), as `print_clocks` measures it.
+    #[test]
+    fn the_clocks_roughly_hold() {
+        for (name, _, _, dead) in clocks() {
+            let s = dead.map_or(f64::INFINITY, |ms| ms as f64 / 1000.0);
+            let (lo, hi) = if name.contains("arm") || name.contains("hand") {
+                (20.0, 40.0)
+            } else if name.contains("thigh cut") || name.contains("thigh's artery") || name.contains("shin") {
+                (10.0, 22.0)
+            } else if name.contains("liver") || name.contains("spleen") {
+                (5.0, 120.0)
+            } else if name.contains("stomach") || name.contains("cord") {
+                (0.0, f64::INFINITY)
+            } else if name.contains("neck") {
+                (7.0, 14.0)
+            } else if name.contains("heart") {
+                // (slice 3: the surge's grace, then down)
+                (1.0, 7.0)
+            } else {
+                // (slice 2: a muscle poke clots before it kills)
+                (f64::INFINITY, f64::INFINITY)
+            };
+            assert!((lo..=hi).contains(&s), "{name}: dead at {s} s, want {lo}..{hi}");
+        }
+    }
+
+    /// Blood, slice 1: a charged mace that breaks the shin through opens
+    /// its artery inside (an inner wound, no spray); the same blow with
+    /// gloves never opens an artery.
+    #[test]
+    fn a_severe_blunt_blow_opens_an_artery_inside_and_fists_never_do() {
+        fn shin_blow(db: &Db<Arena>, weapon: &str, along: f64) -> Request {
+            const FORE: V3 = [0.0, 0.0, 1.0];
+            const ACROSS: V3 = [1.0, 0.0, 0.0];
+            let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+            let mine: Vec<&Placed> = placed
+                .iter()
+                .filter(|p| p.key.part == LEFT_LEG && crate::breaks::segment_of(LEFT_LEG, p.key.y) == 1)
+                .collect();
+            let mut rows: Vec<i16> = mine.iter().map(|p| p.key.y).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            let middle = rows[rows.len() / 2];
+            let in_front = |y: i16| {
+                mine.iter()
+                    .filter(|b| b.key.y == y && b.row.tissue == Tissue::Bone)
+                    .map(|b| {
+                        mine.iter()
+                            .filter(|p| p.key.y == y && p.key.x == b.key.x && p.world_mm[2] < b.world_mm[2])
+                            .count()
+                    })
+                    .min()
+                    .unwrap_or(usize::MAX)
+            };
+            let row = *rows.iter().min_by_key(|&&y| (in_front(y), (y - middle).abs())).unwrap();
+            let site = row_centre(&placed, LEFT_LEG, Some(row)).1;
+            swing_at(db, &spread_pose(), LEFT_LEG, site, weapon, along, ACROSS, FORE, "heavy", 1000)
+        }
+        let h = hit("mace", 1000, &|db: &Db<Arena>| {
+            let head = weapon_row(db, "mace").zones[1].clone();
+            shin_blow(db, "mace", f64::from(head.to_mm) - 60.0)
+        });
+        assert_eq!(h.level(LEFT_LEG, 1), 2, "the shin breaks through");
+        let inner: Vec<&schema::Wound> = h.wounds.iter().filter(|w| w.inner).collect();
+        assert!(inner.iter().any(|w| w.artery && w.part == LEFT_LEG && w.drain > 0), "{inner:?}");
+        let g = hit("gloves", 1000, &|db: &Db<Arena>| shin_blow(db, "gloves", 40.0));
+        assert!(g.wounds.iter().all(|w| !w.artery), "{:?}", g.wounds);
+    }
+
+    /// Blood, slice 3: a cut that frees the forearm hurts the clone and
+    /// starts a surge; a blow that takes the head off is an instant death
+    /// and gets none.
+    #[test]
+    fn a_limb_off_hurts_and_surges_and_an_instant_death_does_not() {
+        let db = arena();
+        let (_, req) = forearm(&db);
+        apply(&db, &req, T0, 1000).unwrap();
+        let p = db.read(|r| r.pains.get(&CLONE)).unwrap().expect("it hurts");
+        assert!(p.level > 0 && p.surge_until > T0, "{p:?}");
+        assert!(db.read(|r| crate::pain::flinched(r, CLONE, T0 + 1)).unwrap(), "bone bitten: a flinch");
+        let db = arena();
+        sever(&db, NECK, between(NECK, HEAD), 1000, T0);
+        assert!(!deaths(&db).is_empty());
+        assert!(db.read(|r| r.pains.get(&CLONE)).unwrap().is_none_or(|p| p.surge_until <= T0));
+    }
+
+    /// `cargo test -p duel print_clocks -- --ignored --nocapture`: the
+    /// design's clocks table, measured on the default body.
+    #[test]
+    #[ignore]
+    fn print_clocks() {
+        let s = |v: Option<u64>| v.map_or("never".to_string(), |ms| format!("{:.1} s", ms as f64 / 1000.0));
+        for (name, drain, faint, dead) in clocks() {
+            println!("{name}: drain {:.1} ml/s, faint {}, dead {}", drain as f64 / 1000.0, s(faint), s(dead));
+        }
+        // (slice 4: suffocation alone, the ` menu's aid on a whole body)
+        let db = arena();
+        crate::organs::suffocate_now(&db, CLONE, T0).unwrap();
+        let (mut faint, mut t) = (None, T0);
+        while deaths(&db).is_empty() && t < T0 + 60_000 {
+            t += 250;
+            crate::blood::pulse(&db, &[CLONE], t).unwrap();
+            if faint.is_none() && db.read(|r| r.down.get(&CLONE)).unwrap().is_some() {
+                faint = Some(t - T0);
+            }
+        }
+        println!("suffocation alone: faint {}, dead {}", s(faint), s(Some(t - T0)));
     }
 
     #[test]
@@ -16856,6 +17547,7 @@ mod apply_tests {
                 rows: &rows,
                 lives: &lives,
                 head_off: &off,
+                halved: &HashSet::new(),
                 now_ms: T0,
             }
             .record_deaths(tx)
@@ -21420,7 +22112,10 @@ mod apply_tests {
     /// are literals recorded from 7aeb0c0's code running that test's own
     /// scene (its armed blow stopped at the sword and the unarmed clone
     /// alike): 21 voxels removed, none crushed, and the forearm's 83 rows
-    /// hashing (`fnv` of their `Debug`) to 0xafdd975cc8e21126.
+    /// hashing (`fnv` of their `Debug`) to 0xafdd975cc8e21126. Re-recorded
+    /// 2026-11-21 for the arteries (owner's word): the forearm's rows now
+    /// hash to 0xeeb5a454fed7120e, by tissue labels only (its muscle cells
+    /// on the forearm's run are Artery; read as Muscle they hash as before).
     #[test]
     fn flesh_before_a_travelling_weapon_is_cut_at_full_force() {
         let db = arena();
@@ -21452,8 +22147,10 @@ mod apply_tests {
                 .collect()
         };
         assert_eq!(forearm(&db).len(), 83);
-        assert_eq!(fnv(&format!("{:?}", forearm(&db))), 0xafdd_975c_c8e2_1126);
-        assert_eq!(fnv(&format!("{:?}", forearm(&bare))), 0xafdd_975c_c8e2_1126);
+        assert_eq!(fnv(&format!("{:?}", forearm(&db))), 0xeeb5_a454_fed7_120e);
+        assert_eq!(fnv(&format!("{:?}", forearm(&bare))), 0xeeb5_a454_fed7_120e);
+        let folded = |db: &Db<Arena>| format!("{:?}", forearm(db)).replace("Artery", "Muscle");
+        assert_eq!(fnv(&folded(&db)), 0xafdd_975c_c8e2_1126);
     }
 
     /// The entries of `weight-lines.json` (stage 3D-2, Task 6): key, the
@@ -25082,7 +25779,13 @@ mod apply_tests {
                 .collect()
         };
         assert_eq!(blows(1000), vec![5, 4, 3]);
-        assert_eq!(blows(0), vec![3, 3, 3]);
+        // (re-recorded 2026-11-23, blood slice 3, on the owner's word: was
+        // [3, 3, 3]. Out of wind at roll 1150 the first heavy gets past the
+        // guard into the defender; its pain's wear then lowers the guard's
+        // push and grip, so the guard brings less, stops less of the next
+        // heavy (it takes 348, not 429) and lets more into the body, and
+        // its load reaches the opening a blow later)
+        assert_eq!(blows(0), vec![3, 3, 4]);
     }
 
     /// E3: the recorded fully charged spear thrust into the clone's left
@@ -25291,7 +25994,10 @@ mod apply_tests {
     /// Stage 3D-2 (ruling M4): the 42 player-line fingerprints are those
     /// literals, untouched; the 15 clash-line ones were re-recorded by the
     /// same printer at e343d78, the clash being decided by weight and
-    /// motion now (the owner's before-and-after table).
+    /// motion now (the owner's before-and-after table). Blood, slice 1
+    /// (owner's word, 2026-11-21): the three spear-charged-into-mace-heavy
+    /// ones re-recorded, the clone living through the heart thrust
+    /// (`HEART_ALIVE_PM` 500) and keeping its mace: pieces [1000] -> [].
     #[test]
     fn a_strike_with_no_hand_is_resolved_as_before() {
         for key in player_keys() {
@@ -25340,9 +26046,9 @@ mod apply_tests {
             ("fist-light|0.5 850", 0x0219c426a3614975),
             ("fist-light|0.5 1000", 0xfad657759768ba88),
             ("fist-light|0.5 1150", 0x272b6dc4694e0391),
-            ("spear-charged-into-mace-heavy 850", 0xd28b1d4e9258a8b9),
-            ("spear-charged-into-mace-heavy 1000", 0x320efef8a0ead66a),
-            ("spear-charged-into-mace-heavy 1150", 0xc56f5cdd555de373),
+            ("spear-charged-into-mace-heavy 850", 0xebc357ec9141443a),
+            ("spear-charged-into-mace-heavy 1000", 0xcc4aa6944cedf701),
+            ("spear-charged-into-mace-heavy 1150", 0xaea46515a2c3077c),
             ("dagger-into-mace-heavy 850", 0x07ee266129d8732a),
             ("dagger-into-mace-heavy 1000", 0x76df339616212ca4),
             ("dagger-into-mace-heavy 1150", 0x364355c46143de73),
@@ -25751,11 +26457,18 @@ mod apply_tests {
     /// counts are unchanged. Force model slice 4: the wind fingerprint
     /// re-recorded on the owner's word (2026-11-19), a tired charged spear
     /// thrust keeping more of its force; nine cases, nothing else moved.
+    /// Blood, slice 1: the clash fingerprint re-recorded on the owner's
+    /// word (2026-11-21): a heart thrust no longer kills at once
+    /// (`HEART_ALIVE_PM` 500), so the clone keeps its weapon and the reply
+    /// lists no dropped item; nothing else moved. Re-recorded again on the
+    /// owner's word (2026-11-23, blood slice 2): the guard fingerprint (not
+    /// the clash one, as first reported): a blunt blow at the hips knocks a
+    /// belt roll off, which joins the reply's pieces.
     #[test]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
         let want: &[(&str, usize, u64)] = &[
-            ("clash", 15, 0x3005777c9e8660f2),
-            ("guard", 438, 0x6f1206f568270e36),
+            ("clash", 15, 0xaba3_290d_4c10_6d1b),
+            ("guard", 438, 0x902b_c298_0e82_70e9),
             ("parry", 576, 0xb9da59025cb1eb8d),
             ("wind", 63, 0x2818d2f10c07d266),
         ];
@@ -27300,7 +28013,13 @@ mod apply_tests {
     /// line per case that meets no weapon, recorded at 7aeb0c0. The nine
     /// tired `wind-lines|attack|spear-charged` cases (wind 400, 250, 0)
     /// were re-recorded on the owner's word (2026-11-19, force model slice
-    /// 4), as were theirs in `replies-before-3d3.json`.
+    /// 4), as were theirs in `replies-before-3d3.json`. The three
+    /// `pair-lines|pair|left|heavy` cases were re-recorded on the owner's
+    /// word (2026-11-21, blood slice 1: the heart thrust no longer kills at
+    /// once, so the clone drops nothing), as were theirs there. The "legs"
+    /// guard-line cases whose blunt blow knocks a belt roll off were
+    /// re-recorded on the owner's word (2026-11-23, blood slice 2: the
+    /// knocked-off roll joins the reply's pieces), as were theirs there.
     const NO_WEAPON_DIGESTS: &str = "
 6cf217c956e2077a player-strike-lines|sword-light|0|850
 e80fd4f77dd8f47c player-strike-lines|sword-light|0|1000
@@ -27434,12 +28153,12 @@ c1a9c7a63980e92a guard-lines|sword|high|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|sword|high|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|sword|high|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|sword|high|mace-heavy|510|chest|1150
-0ee9a36d8bae547a guard-lines|sword|high|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines|sword|high|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines|sword|high|mace-heavy|510|legs|1150
-0ee9a36d8bae547a guard-lines/down|sword|high|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines/down|sword|high|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines/down|sword|high|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines|sword|high|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines|sword|high|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines|sword|high|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines/down|sword|high|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines/down|sword|high|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines/down|sword|high|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|sword|middle|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|sword|middle|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|sword|middle|sword-light|0|head|1150
@@ -27506,12 +28225,12 @@ d2cdeb69c1347758 guard-lines|sword|middle|mace-heavy|0|legs|1000
 a9caed16b225a7ce guard-lines/down|sword|middle|mace-heavy|0|legs|850
 d2cdeb69c1347758 guard-lines/down|sword|middle|mace-heavy|0|legs|1000
 02806111f89c15cc guard-lines/down|sword|middle|mace-heavy|0|legs|1150
-60946e927e6eec93 guard-lines|sword|middle|mace-heavy|510|legs|850
-9bdd17d996284d47 guard-lines|sword|middle|mace-heavy|510|legs|1000
-ccb32e6090f3b09f guard-lines|sword|middle|mace-heavy|510|legs|1150
-60946e927e6eec93 guard-lines/down|sword|middle|mace-heavy|510|legs|850
-9bdd17d996284d47 guard-lines/down|sword|middle|mace-heavy|510|legs|1000
-ccb32e6090f3b09f guard-lines/down|sword|middle|mace-heavy|510|legs|1150
+42b617971a64cba4 guard-lines|sword|middle|mace-heavy|510|legs|850
+6d35e84446350a88 guard-lines|sword|middle|mace-heavy|510|legs|1000
+9ff5adf8bb2363f1 guard-lines|sword|middle|mace-heavy|510|legs|1150
+42b617971a64cba4 guard-lines/down|sword|middle|mace-heavy|510|legs|850
+6d35e84446350a88 guard-lines/down|sword|middle|mace-heavy|510|legs|1000
+9ff5adf8bb2363f1 guard-lines/down|sword|middle|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|sword|low|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|sword|low|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|sword|low|sword-light|0|head|1150
@@ -27662,48 +28381,48 @@ fc226d86819347f7 guard-lines|sword-2h|high|mace-light|0|chest|1000
 fae8a808072fbf7f guard-lines/down|sword-2h|high|mace-light|0|chest|850
 fc226d86819347f7 guard-lines/down|sword-2h|high|mace-light|0|chest|1000
 6deac64fb40175c5 guard-lines/down|sword-2h|high|mace-light|0|chest|1150
-077eca8bbd54a493 guard-lines|sword-2h|high|mace-light|0|legs|850
-fc226d86819347f7 guard-lines|sword-2h|high|mace-light|0|legs|1000
-6db06d6d4b5029a2 guard-lines|sword-2h|high|mace-light|0|legs|1150
-077eca8bbd54a493 guard-lines/down|sword-2h|high|mace-light|0|legs|850
-fc226d86819347f7 guard-lines/down|sword-2h|high|mace-light|0|legs|1000
-6db06d6d4b5029a2 guard-lines/down|sword-2h|high|mace-light|0|legs|1150
+ad882b5385a203a4 guard-lines|sword-2h|high|mace-light|0|legs|850
+27b7e623e1e78338 guard-lines|sword-2h|high|mace-light|0|legs|1000
+786cb451cf3638b1 guard-lines|sword-2h|high|mace-light|0|legs|1150
+ad882b5385a203a4 guard-lines/down|sword-2h|high|mace-light|0|legs|850
+27b7e623e1e78338 guard-lines/down|sword-2h|high|mace-light|0|legs|1000
+786cb451cf3638b1 guard-lines/down|sword-2h|high|mace-light|0|legs|1150
 2dcf53dc6c59a89f guard-lines|sword-2h|high|mace-light|510|chest|850
 6b951517dc0200ff guard-lines|sword-2h|high|mace-light|510|chest|1000
 af7c00e26ef4afc4 guard-lines|sword-2h|high|mace-light|510|chest|1150
 2dcf53dc6c59a89f guard-lines/down|sword-2h|high|mace-light|510|chest|850
 6b951517dc0200ff guard-lines/down|sword-2h|high|mace-light|510|chest|1000
 af7c00e26ef4afc4 guard-lines/down|sword-2h|high|mace-light|510|chest|1150
-2dcf53dc6c59a89f guard-lines|sword-2h|high|mace-light|510|legs|850
-782b379b9226e613 guard-lines|sword-2h|high|mace-light|510|legs|1000
-af7c00e26ef4afc4 guard-lines|sword-2h|high|mace-light|510|legs|1150
-2dcf53dc6c59a89f guard-lines/down|sword-2h|high|mace-light|510|legs|850
-782b379b9226e613 guard-lines/down|sword-2h|high|mace-light|510|legs|1000
-af7c00e26ef4afc4 guard-lines/down|sword-2h|high|mace-light|510|legs|1150
+43e03214ec17b260 guard-lines|sword-2h|high|mace-light|510|legs|850
+66a34f1e08531d24 guard-lines|sword-2h|high|mace-light|510|legs|1000
+8a4c043a2a8efbe3 guard-lines|sword-2h|high|mace-light|510|legs|1150
+43e03214ec17b260 guard-lines/down|sword-2h|high|mace-light|510|legs|850
+66a34f1e08531d24 guard-lines/down|sword-2h|high|mace-light|510|legs|1000
+8a4c043a2a8efbe3 guard-lines/down|sword-2h|high|mace-light|510|legs|1150
 7f1bff9a5ab84051 guard-lines|sword-2h|high|mace-heavy|0|chest|850
 47f025aa4b53f5b2 guard-lines|sword-2h|high|mace-heavy|0|chest|1000
 c37e196abd9d07d2 guard-lines|sword-2h|high|mace-heavy|0|chest|1150
 7f1bff9a5ab84051 guard-lines/down|sword-2h|high|mace-heavy|0|chest|850
 47f025aa4b53f5b2 guard-lines/down|sword-2h|high|mace-heavy|0|chest|1000
 c37e196abd9d07d2 guard-lines/down|sword-2h|high|mace-heavy|0|chest|1150
-8e379f7114ebc0ec guard-lines|sword-2h|high|mace-heavy|0|legs|850
-7af4232aebdb9a04 guard-lines|sword-2h|high|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines|sword-2h|high|mace-heavy|0|legs|1150
-8e379f7114ebc0ec guard-lines/down|sword-2h|high|mace-heavy|0|legs|850
-7af4232aebdb9a04 guard-lines/down|sword-2h|high|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines/down|sword-2h|high|mace-heavy|0|legs|1150
+f22acbd06eef69eb guard-lines|sword-2h|high|mace-heavy|0|legs|850
+d4719a414b3c0223 guard-lines|sword-2h|high|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines|sword-2h|high|mace-heavy|0|legs|1150
+f22acbd06eef69eb guard-lines/down|sword-2h|high|mace-heavy|0|legs|850
+d4719a414b3c0223 guard-lines/down|sword-2h|high|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines/down|sword-2h|high|mace-heavy|0|legs|1150
 56f559e117b382e4 guard-lines|sword-2h|high|mace-heavy|510|chest|850
 45ef28e62d8a8c4e guard-lines|sword-2h|high|mace-heavy|510|chest|1000
 f435ca4c00a4ce49 guard-lines|sword-2h|high|mace-heavy|510|chest|1150
 56f559e117b382e4 guard-lines/down|sword-2h|high|mace-heavy|510|chest|850
 45ef28e62d8a8c4e guard-lines/down|sword-2h|high|mace-heavy|510|chest|1000
 f435ca4c00a4ce49 guard-lines/down|sword-2h|high|mace-heavy|510|chest|1150
-e8849b22c6e28818 guard-lines|sword-2h|high|mace-heavy|510|legs|850
-386d941fbb461c6a guard-lines|sword-2h|high|mace-heavy|510|legs|1000
-4939809087ccb5e8 guard-lines|sword-2h|high|mace-heavy|510|legs|1150
-e8849b22c6e28818 guard-lines/down|sword-2h|high|mace-heavy|510|legs|850
-386d941fbb461c6a guard-lines/down|sword-2h|high|mace-heavy|510|legs|1000
-4939809087ccb5e8 guard-lines/down|sword-2h|high|mace-heavy|510|legs|1150
+38986bc298b1f9a7 guard-lines|sword-2h|high|mace-heavy|510|legs|850
+2220ceb9d5f51039 guard-lines|sword-2h|high|mace-heavy|510|legs|1000
+47649ea9e62a9037 guard-lines|sword-2h|high|mace-heavy|510|legs|1150
+38986bc298b1f9a7 guard-lines/down|sword-2h|high|mace-heavy|510|legs|850
+2220ceb9d5f51039 guard-lines/down|sword-2h|high|mace-heavy|510|legs|1000
+47649ea9e62a9037 guard-lines/down|sword-2h|high|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|sword-2h|middle|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|sword-2h|middle|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|sword-2h|middle|sword-light|0|head|1150
@@ -27758,48 +28477,48 @@ fae8a808072fbf7f guard-lines|sword-2h|middle|mace-light|0|head|850
 fae8a808072fbf7f guard-lines/down|sword-2h|middle|mace-light|0|head|850
 58f5c4861247da5c guard-lines/down|sword-2h|middle|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines/down|sword-2h|middle|mace-light|0|head|1150
-077eca8bbd54a493 guard-lines|sword-2h|middle|mace-light|0|legs|850
-fc226d86819347f7 guard-lines|sword-2h|middle|mace-light|0|legs|1000
-6db06d6d4b5029a2 guard-lines|sword-2h|middle|mace-light|0|legs|1150
-077eca8bbd54a493 guard-lines/down|sword-2h|middle|mace-light|0|legs|850
-fc226d86819347f7 guard-lines/down|sword-2h|middle|mace-light|0|legs|1000
-6db06d6d4b5029a2 guard-lines/down|sword-2h|middle|mace-light|0|legs|1150
+ad882b5385a203a4 guard-lines|sword-2h|middle|mace-light|0|legs|850
+27b7e623e1e78338 guard-lines|sword-2h|middle|mace-light|0|legs|1000
+786cb451cf3638b1 guard-lines|sword-2h|middle|mace-light|0|legs|1150
+ad882b5385a203a4 guard-lines/down|sword-2h|middle|mace-light|0|legs|850
+27b7e623e1e78338 guard-lines/down|sword-2h|middle|mace-light|0|legs|1000
+786cb451cf3638b1 guard-lines/down|sword-2h|middle|mace-light|0|legs|1150
 a6eaabf9f9e4a71a guard-lines|sword-2h|middle|mace-light|510|head|850
 26806c769f664dfa guard-lines|sword-2h|middle|mace-light|510|head|1000
 af7c00e26ef4afc4 guard-lines|sword-2h|middle|mace-light|510|head|1150
 a6eaabf9f9e4a71a guard-lines/down|sword-2h|middle|mace-light|510|head|850
 26806c769f664dfa guard-lines/down|sword-2h|middle|mace-light|510|head|1000
 af7c00e26ef4afc4 guard-lines/down|sword-2h|middle|mace-light|510|head|1150
-2dcf53dc6c59a89f guard-lines|sword-2h|middle|mace-light|510|legs|850
-782b379b9226e613 guard-lines|sword-2h|middle|mace-light|510|legs|1000
-af7c00e26ef4afc4 guard-lines|sword-2h|middle|mace-light|510|legs|1150
-2dcf53dc6c59a89f guard-lines/down|sword-2h|middle|mace-light|510|legs|850
-782b379b9226e613 guard-lines/down|sword-2h|middle|mace-light|510|legs|1000
-af7c00e26ef4afc4 guard-lines/down|sword-2h|middle|mace-light|510|legs|1150
+43e03214ec17b260 guard-lines|sword-2h|middle|mace-light|510|legs|850
+66a34f1e08531d24 guard-lines|sword-2h|middle|mace-light|510|legs|1000
+8a4c043a2a8efbe3 guard-lines|sword-2h|middle|mace-light|510|legs|1150
+43e03214ec17b260 guard-lines/down|sword-2h|middle|mace-light|510|legs|850
+66a34f1e08531d24 guard-lines/down|sword-2h|middle|mace-light|510|legs|1000
+8a4c043a2a8efbe3 guard-lines/down|sword-2h|middle|mace-light|510|legs|1150
 03c227bcc12c6f5d guard-lines|sword-2h|middle|mace-heavy|0|head|850
 7aeac27314b1e2f3 guard-lines|sword-2h|middle|mace-heavy|0|head|1000
 076bd56e75e879a9 guard-lines|sword-2h|middle|mace-heavy|0|head|1150
 03c227bcc12c6f5d guard-lines/down|sword-2h|middle|mace-heavy|0|head|850
 7aeac27314b1e2f3 guard-lines/down|sword-2h|middle|mace-heavy|0|head|1000
 076bd56e75e879a9 guard-lines/down|sword-2h|middle|mace-heavy|0|head|1150
-8e379f7114ebc0ec guard-lines|sword-2h|middle|mace-heavy|0|legs|850
-7af4232aebdb9a04 guard-lines|sword-2h|middle|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines|sword-2h|middle|mace-heavy|0|legs|1150
-8e379f7114ebc0ec guard-lines/down|sword-2h|middle|mace-heavy|0|legs|850
-7af4232aebdb9a04 guard-lines/down|sword-2h|middle|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines/down|sword-2h|middle|mace-heavy|0|legs|1150
+f22acbd06eef69eb guard-lines|sword-2h|middle|mace-heavy|0|legs|850
+d4719a414b3c0223 guard-lines|sword-2h|middle|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines|sword-2h|middle|mace-heavy|0|legs|1150
+f22acbd06eef69eb guard-lines/down|sword-2h|middle|mace-heavy|0|legs|850
+d4719a414b3c0223 guard-lines/down|sword-2h|middle|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines/down|sword-2h|middle|mace-heavy|0|legs|1150
 61f45196964ebddd guard-lines|sword-2h|middle|mace-heavy|510|head|850
 1a56e681b0137308 guard-lines|sword-2h|middle|mace-heavy|510|head|1000
 a4cd24c15fa2599f guard-lines|sword-2h|middle|mace-heavy|510|head|1150
 61f45196964ebddd guard-lines/down|sword-2h|middle|mace-heavy|510|head|850
 1a56e681b0137308 guard-lines/down|sword-2h|middle|mace-heavy|510|head|1000
 a4cd24c15fa2599f guard-lines/down|sword-2h|middle|mace-heavy|510|head|1150
-e8849b22c6e28818 guard-lines|sword-2h|middle|mace-heavy|510|legs|850
-386d941fbb461c6a guard-lines|sword-2h|middle|mace-heavy|510|legs|1000
-4939809087ccb5e8 guard-lines|sword-2h|middle|mace-heavy|510|legs|1150
-e8849b22c6e28818 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|850
-386d941fbb461c6a guard-lines/down|sword-2h|middle|mace-heavy|510|legs|1000
-4939809087ccb5e8 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|1150
+38986bc298b1f9a7 guard-lines|sword-2h|middle|mace-heavy|510|legs|850
+2220ceb9d5f51039 guard-lines|sword-2h|middle|mace-heavy|510|legs|1000
+47649ea9e62a9037 guard-lines|sword-2h|middle|mace-heavy|510|legs|1150
+38986bc298b1f9a7 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|850
+2220ceb9d5f51039 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|1000
+47649ea9e62a9037 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|sword-2h|low|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|sword-2h|low|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|sword-2h|low|sword-light|0|head|1150
@@ -28034,12 +28753,12 @@ c1a9c7a63980e92a guard-lines|dagger|high|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|dagger|high|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|dagger|high|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|dagger|high|mace-heavy|510|chest|1150
-0ee9a36d8bae547a guard-lines|dagger|high|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines|dagger|high|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines|dagger|high|mace-heavy|510|legs|1150
-0ee9a36d8bae547a guard-lines/down|dagger|high|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines/down|dagger|high|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines/down|dagger|high|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines|dagger|high|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines|dagger|high|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines|dagger|high|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines/down|dagger|high|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines/down|dagger|high|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines/down|dagger|high|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|dagger|middle|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|dagger|middle|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|dagger|middle|sword-light|0|head|1150
@@ -28166,12 +28885,12 @@ c1a9c7a63980e92a guard-lines|dagger|middle|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|dagger|middle|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|dagger|middle|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|dagger|middle|mace-heavy|510|chest|1150
-0ee9a36d8bae547a guard-lines|dagger|middle|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines|dagger|middle|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines|dagger|middle|mace-heavy|510|legs|1150
-0ee9a36d8bae547a guard-lines/down|dagger|middle|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines/down|dagger|middle|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines/down|dagger|middle|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines|dagger|middle|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines|dagger|middle|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines|dagger|middle|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines/down|dagger|middle|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines/down|dagger|middle|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines/down|dagger|middle|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|dagger|low|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|dagger|low|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|dagger|low|sword-light|0|head|1150
@@ -28298,12 +29017,12 @@ c1a9c7a63980e92a guard-lines|dagger|low|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|dagger|low|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|dagger|low|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|dagger|low|mace-heavy|510|chest|1150
-0ee9a36d8bae547a guard-lines|dagger|low|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines|dagger|low|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines|dagger|low|mace-heavy|510|legs|1150
-0ee9a36d8bae547a guard-lines/down|dagger|low|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines/down|dagger|low|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines/down|dagger|low|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines|dagger|low|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines|dagger|low|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines|dagger|low|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines/down|dagger|low|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines/down|dagger|low|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines/down|dagger|low|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|spear|high|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|spear|high|sword-light|0|head|1000
 871d9a97445a99b6 guard-lines|spear|high|sword-light|0|head|1150
@@ -28582,12 +29301,12 @@ a39f4fb9d5362cd0 guard-lines|gloves|high|mace-light|0|chest|1000
 02a2df2ee8319304 guard-lines/down|gloves|high|mace-light|0|chest|850
 a39f4fb9d5362cd0 guard-lines/down|gloves|high|mace-light|0|chest|1000
 6db06d6d4b5029a2 guard-lines/down|gloves|high|mace-light|0|chest|1150
-05c116620496a06e guard-lines|gloves|high|mace-light|0|legs|850
-ece18d450e577f92 guard-lines|gloves|high|mace-light|0|legs|1000
-69f53b3ac4f98907 guard-lines|gloves|high|mace-light|0|legs|1150
-05c116620496a06e guard-lines/down|gloves|high|mace-light|0|legs|850
-ece18d450e577f92 guard-lines/down|gloves|high|mace-light|0|legs|1000
-69f53b3ac4f98907 guard-lines/down|gloves|high|mace-light|0|legs|1150
+2653b3224eeefe4d guard-lines|gloves|high|mace-light|0|legs|850
+d1c3410243ce77e1 guard-lines|gloves|high|mace-light|0|legs|1000
+d75b9d5c2352a448 guard-lines|gloves|high|mace-light|0|legs|1150
+2653b3224eeefe4d guard-lines/down|gloves|high|mace-light|0|legs|850
+d1c3410243ce77e1 guard-lines/down|gloves|high|mace-light|0|legs|1000
+d75b9d5c2352a448 guard-lines/down|gloves|high|mace-light|0|legs|1150
 2dcf53dc6c59a89f guard-lines|gloves|high|mace-light|510|head|850
 0ea3c387245bf41d guard-lines|gloves|high|mace-light|510|head|1000
 68620e4b42bba543 guard-lines|gloves|high|mace-light|510|head|1150
@@ -28600,12 +29319,12 @@ f9073c55107e8de8 guard-lines|gloves|high|mace-light|510|chest|1150
 736d41592ee59324 guard-lines/down|gloves|high|mace-light|510|chest|850
 6b951517dc0200ff guard-lines/down|gloves|high|mace-light|510|chest|1000
 f9073c55107e8de8 guard-lines/down|gloves|high|mace-light|510|chest|1150
-736d41592ee59324 guard-lines|gloves|high|mace-light|510|legs|850
-734f4c3ebd03d484 guard-lines|gloves|high|mace-light|510|legs|1000
-68620e4b42bba543 guard-lines|gloves|high|mace-light|510|legs|1150
-736d41592ee59324 guard-lines/down|gloves|high|mace-light|510|legs|850
-734f4c3ebd03d484 guard-lines/down|gloves|high|mace-light|510|legs|1000
-68620e4b42bba543 guard-lines/down|gloves|high|mace-light|510|legs|1150
+55c7c8aefa84e1c3 guard-lines|gloves|high|mace-light|510|legs|850
+cd2c110f6a7b24a3 guard-lines|gloves|high|mace-light|510|legs|1000
+e544736c3e22bad4 guard-lines|gloves|high|mace-light|510|legs|1150
+55c7c8aefa84e1c3 guard-lines/down|gloves|high|mace-light|510|legs|850
+cd2c110f6a7b24a3 guard-lines/down|gloves|high|mace-light|510|legs|1000
+e544736c3e22bad4 guard-lines/down|gloves|high|mace-light|510|legs|1150
 8e379f7114ebc0ec guard-lines|gloves|high|mace-heavy|0|head|850
 4b821b1b35e3eefb guard-lines|gloves|high|mace-heavy|0|head|1000
 65d44b5aab3b8919 guard-lines|gloves|high|mace-heavy|0|head|1150
@@ -28618,12 +29337,12 @@ f9073c55107e8de8 guard-lines/down|gloves|high|mace-light|510|chest|1150
 0cc9f3aef0c9f7c4 guard-lines/down|gloves|high|mace-heavy|0|chest|850
 41f316bb8275cb14 guard-lines/down|gloves|high|mace-heavy|0|chest|1000
 9696228d249c7869 guard-lines/down|gloves|high|mace-heavy|0|chest|1150
-bdda0c872ceb358a guard-lines|gloves|high|mace-heavy|0|legs|850
-3fb089f3719186ee guard-lines|gloves|high|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines|gloves|high|mace-heavy|0|legs|1150
-bdda0c872ceb358a guard-lines/down|gloves|high|mace-heavy|0|legs|850
-3fb089f3719186ee guard-lines/down|gloves|high|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines/down|gloves|high|mace-heavy|0|legs|1150
+db882d53c299fe59 guard-lines|gloves|high|mace-heavy|0|legs|850
+2b4001ea02d18ccd guard-lines|gloves|high|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines|gloves|high|mace-heavy|0|legs|1150
+db882d53c299fe59 guard-lines/down|gloves|high|mace-heavy|0|legs|850
+2b4001ea02d18ccd guard-lines/down|gloves|high|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines/down|gloves|high|mace-heavy|0|legs|1150
 33142a9df07fcc53 guard-lines|gloves|high|mace-heavy|510|head|850
 cce9ae4823ecaf62 guard-lines|gloves|high|mace-heavy|510|head|1000
 21441ccdf8c9659a guard-lines|gloves|high|mace-heavy|510|head|1150
@@ -28636,12 +29355,12 @@ c0a238283a591d70 guard-lines|gloves|high|mace-heavy|510|chest|1000
 97e982c3157910c6 guard-lines/down|gloves|high|mace-heavy|510|chest|850
 c0a238283a591d70 guard-lines/down|gloves|high|mace-heavy|510|chest|1000
 22ec88fc61d15280 guard-lines/down|gloves|high|mace-heavy|510|chest|1150
-aa118da0f36bf641 guard-lines|gloves|high|mace-heavy|510|legs|850
-db027a11a270b7c1 guard-lines|gloves|high|mace-heavy|510|legs|1000
-7e28b413e8d4334b guard-lines|gloves|high|mace-heavy|510|legs|1150
-aa118da0f36bf641 guard-lines/down|gloves|high|mace-heavy|510|legs|850
-db027a11a270b7c1 guard-lines/down|gloves|high|mace-heavy|510|legs|1000
-7e28b413e8d4334b guard-lines/down|gloves|high|mace-heavy|510|legs|1150
+01e8fa3e9e06cba2 guard-lines|gloves|high|mace-heavy|510|legs|850
+974987964d526522 guard-lines|gloves|high|mace-heavy|510|legs|1000
+c7f9d3f944563c7c guard-lines|gloves|high|mace-heavy|510|legs|1150
+01e8fa3e9e06cba2 guard-lines/down|gloves|high|mace-heavy|510|legs|850
+974987964d526522 guard-lines/down|gloves|high|mace-heavy|510|legs|1000
+c7f9d3f944563c7c guard-lines/down|gloves|high|mace-heavy|510|legs|1150
 8456ec777366bb53 guard-lines|gloves|middle|sword-light|0|head|850
 4c63881a65765be2 guard-lines|gloves|middle|sword-light|0|head|1000
 b87cb5dda10c4ece guard-lines|gloves|middle|sword-light|0|head|1150
@@ -28714,12 +29433,12 @@ fc226d86819347f7 guard-lines|gloves|middle|mace-light|0|chest|1000
 fae8a808072fbf7f guard-lines/down|gloves|middle|mace-light|0|chest|850
 fc226d86819347f7 guard-lines/down|gloves|middle|mace-light|0|chest|1000
 6deac64fb40175c5 guard-lines/down|gloves|middle|mace-light|0|chest|1150
-05c116620496a06e guard-lines|gloves|middle|mace-light|0|legs|850
-ece18d450e577f92 guard-lines|gloves|middle|mace-light|0|legs|1000
-69f53b3ac4f98907 guard-lines|gloves|middle|mace-light|0|legs|1150
-05c116620496a06e guard-lines/down|gloves|middle|mace-light|0|legs|850
-ece18d450e577f92 guard-lines/down|gloves|middle|mace-light|0|legs|1000
-69f53b3ac4f98907 guard-lines/down|gloves|middle|mace-light|0|legs|1150
+2653b3224eeefe4d guard-lines|gloves|middle|mace-light|0|legs|850
+d1c3410243ce77e1 guard-lines|gloves|middle|mace-light|0|legs|1000
+d75b9d5c2352a448 guard-lines|gloves|middle|mace-light|0|legs|1150
+2653b3224eeefe4d guard-lines/down|gloves|middle|mace-light|0|legs|850
+d1c3410243ce77e1 guard-lines/down|gloves|middle|mace-light|0|legs|1000
+d75b9d5c2352a448 guard-lines/down|gloves|middle|mace-light|0|legs|1150
 2dcf53dc6c59a89f guard-lines|gloves|middle|mace-light|510|head|850
 6b951517dc0200ff guard-lines|gloves|middle|mace-light|510|head|1000
 b3166e08f09bbb3f guard-lines|gloves|middle|mace-light|510|head|1150
@@ -28732,12 +29451,12 @@ af7c00e26ef4afc4 guard-lines|gloves|middle|mace-light|510|chest|1150
 a6eaabf9f9e4a71a guard-lines/down|gloves|middle|mace-light|510|chest|850
 782b379b9226e613 guard-lines/down|gloves|middle|mace-light|510|chest|1000
 af7c00e26ef4afc4 guard-lines/down|gloves|middle|mace-light|510|chest|1150
-736d41592ee59324 guard-lines|gloves|middle|mace-light|510|legs|850
-734f4c3ebd03d484 guard-lines|gloves|middle|mace-light|510|legs|1000
-68620e4b42bba543 guard-lines|gloves|middle|mace-light|510|legs|1150
-736d41592ee59324 guard-lines/down|gloves|middle|mace-light|510|legs|850
-734f4c3ebd03d484 guard-lines/down|gloves|middle|mace-light|510|legs|1000
-68620e4b42bba543 guard-lines/down|gloves|middle|mace-light|510|legs|1150
+55c7c8aefa84e1c3 guard-lines|gloves|middle|mace-light|510|legs|850
+cd2c110f6a7b24a3 guard-lines|gloves|middle|mace-light|510|legs|1000
+e544736c3e22bad4 guard-lines|gloves|middle|mace-light|510|legs|1150
+55c7c8aefa84e1c3 guard-lines/down|gloves|middle|mace-light|510|legs|850
+cd2c110f6a7b24a3 guard-lines/down|gloves|middle|mace-light|510|legs|1000
+e544736c3e22bad4 guard-lines/down|gloves|middle|mace-light|510|legs|1150
 a9caed16b225a7ce guard-lines|gloves|middle|mace-heavy|0|head|850
 d2cdeb69c1347758 guard-lines|gloves|middle|mace-heavy|0|head|1000
 be59babcff43d8d4 guard-lines|gloves|middle|mace-heavy|0|head|1150
@@ -28750,12 +29469,12 @@ e0c1646992c73a4f guard-lines|gloves|middle|mace-heavy|0|chest|1150
 b547a5d5d5bf86f3 guard-lines/down|gloves|middle|mace-heavy|0|chest|850
 fbb3ec00b91e096d guard-lines/down|gloves|middle|mace-heavy|0|chest|1000
 e0c1646992c73a4f guard-lines/down|gloves|middle|mace-heavy|0|chest|1150
-bdda0c872ceb358a guard-lines|gloves|middle|mace-heavy|0|legs|850
-3fb089f3719186ee guard-lines|gloves|middle|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines|gloves|middle|mace-heavy|0|legs|1150
-bdda0c872ceb358a guard-lines/down|gloves|middle|mace-heavy|0|legs|850
-3fb089f3719186ee guard-lines/down|gloves|middle|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines/down|gloves|middle|mace-heavy|0|legs|1150
+db882d53c299fe59 guard-lines|gloves|middle|mace-heavy|0|legs|850
+2b4001ea02d18ccd guard-lines|gloves|middle|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines|gloves|middle|mace-heavy|0|legs|1150
+db882d53c299fe59 guard-lines/down|gloves|middle|mace-heavy|0|legs|850
+2b4001ea02d18ccd guard-lines/down|gloves|middle|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines/down|gloves|middle|mace-heavy|0|legs|1150
 bc1fcafdaaebec81 guard-lines|gloves|middle|mace-heavy|510|head|850
 fdd42cf5b2883ff8 guard-lines|gloves|middle|mace-heavy|510|head|1000
 01a5290e8d896e55 guard-lines|gloves|middle|mace-heavy|510|head|1150
@@ -28768,12 +29487,12 @@ ee0758e5c253107e guard-lines|gloves|middle|mace-heavy|510|chest|1150
 aa0dd5f588d5efc1 guard-lines/down|gloves|middle|mace-heavy|510|chest|850
 feb1ad2690b6fbc5 guard-lines/down|gloves|middle|mace-heavy|510|chest|1000
 ee0758e5c253107e guard-lines/down|gloves|middle|mace-heavy|510|chest|1150
-aa118da0f36bf641 guard-lines|gloves|middle|mace-heavy|510|legs|850
-db027a11a270b7c1 guard-lines|gloves|middle|mace-heavy|510|legs|1000
-7e28b413e8d4334b guard-lines|gloves|middle|mace-heavy|510|legs|1150
-aa118da0f36bf641 guard-lines/down|gloves|middle|mace-heavy|510|legs|850
-db027a11a270b7c1 guard-lines/down|gloves|middle|mace-heavy|510|legs|1000
-7e28b413e8d4334b guard-lines/down|gloves|middle|mace-heavy|510|legs|1150
+01e8fa3e9e06cba2 guard-lines|gloves|middle|mace-heavy|510|legs|850
+974987964d526522 guard-lines|gloves|middle|mace-heavy|510|legs|1000
+c7f9d3f944563c7c guard-lines|gloves|middle|mace-heavy|510|legs|1150
+01e8fa3e9e06cba2 guard-lines/down|gloves|middle|mace-heavy|510|legs|850
+974987964d526522 guard-lines/down|gloves|middle|mace-heavy|510|legs|1000
+c7f9d3f944563c7c guard-lines/down|gloves|middle|mace-heavy|510|legs|1150
 d02f073a978c3e1c guard-lines|gloves|low|sword-light|0|head|850
 29a7cec7a9e45bca guard-lines|gloves|low|sword-light|0|head|1000
 eea05b783f4c20c6 guard-lines|gloves|low|sword-light|0|head|1150
@@ -28840,12 +29559,12 @@ fc226d86819347f7 guard-lines|gloves|low|mace-light|0|chest|1000
 077eca8bbd54a493 guard-lines/down|gloves|low|mace-light|0|chest|850
 fc226d86819347f7 guard-lines/down|gloves|low|mace-light|0|chest|1000
 6db06d6d4b5029a2 guard-lines/down|gloves|low|mace-light|0|chest|1150
-05c116620496a06e guard-lines|gloves|low|mace-light|0|legs|850
-ece18d450e577f92 guard-lines|gloves|low|mace-light|0|legs|1000
-69f53b3ac4f98907 guard-lines|gloves|low|mace-light|0|legs|1150
-05c116620496a06e guard-lines/down|gloves|low|mace-light|0|legs|850
-ece18d450e577f92 guard-lines/down|gloves|low|mace-light|0|legs|1000
-69f53b3ac4f98907 guard-lines/down|gloves|low|mace-light|0|legs|1150
+2653b3224eeefe4d guard-lines|gloves|low|mace-light|0|legs|850
+d1c3410243ce77e1 guard-lines|gloves|low|mace-light|0|legs|1000
+d75b9d5c2352a448 guard-lines|gloves|low|mace-light|0|legs|1150
+2653b3224eeefe4d guard-lines/down|gloves|low|mace-light|0|legs|850
+d1c3410243ce77e1 guard-lines/down|gloves|low|mace-light|0|legs|1000
+d75b9d5c2352a448 guard-lines/down|gloves|low|mace-light|0|legs|1150
 d3296bc2f13a373d guard-lines|gloves|low|mace-light|510|head|850
 0ea3c387245bf41d guard-lines|gloves|low|mace-light|510|head|1000
 68620e4b42bba543 guard-lines|gloves|low|mace-light|510|head|1150
@@ -28858,12 +29577,12 @@ f9073c55107e8de8 guard-lines|gloves|low|mace-light|510|chest|1150
 d3296bc2f13a373d guard-lines/down|gloves|low|mace-light|510|chest|850
 0ea3c387245bf41d guard-lines/down|gloves|low|mace-light|510|chest|1000
 f9073c55107e8de8 guard-lines/down|gloves|low|mace-light|510|chest|1150
-736d41592ee59324 guard-lines|gloves|low|mace-light|510|legs|850
-734f4c3ebd03d484 guard-lines|gloves|low|mace-light|510|legs|1000
-68620e4b42bba543 guard-lines|gloves|low|mace-light|510|legs|1150
-736d41592ee59324 guard-lines/down|gloves|low|mace-light|510|legs|850
-734f4c3ebd03d484 guard-lines/down|gloves|low|mace-light|510|legs|1000
-68620e4b42bba543 guard-lines/down|gloves|low|mace-light|510|legs|1150
+55c7c8aefa84e1c3 guard-lines|gloves|low|mace-light|510|legs|850
+cd2c110f6a7b24a3 guard-lines|gloves|low|mace-light|510|legs|1000
+e544736c3e22bad4 guard-lines|gloves|low|mace-light|510|legs|1150
+55c7c8aefa84e1c3 guard-lines/down|gloves|low|mace-light|510|legs|850
+cd2c110f6a7b24a3 guard-lines/down|gloves|low|mace-light|510|legs|1000
+e544736c3e22bad4 guard-lines/down|gloves|low|mace-light|510|legs|1150
 b67a4206a255eec5 guard-lines|gloves|low|mace-heavy|0|head|850
 708936d30909b849 guard-lines|gloves|low|mace-heavy|0|head|1000
 8440cd1409d93d39 guard-lines|gloves|low|mace-heavy|0|head|1150
@@ -28876,12 +29595,12 @@ b67a4206a255eec5 guard-lines/down|gloves|low|mace-heavy|0|head|850
 7dc06c2815693b9f guard-lines/down|gloves|low|mace-heavy|0|chest|850
 3e2468b07b9e382a guard-lines/down|gloves|low|mace-heavy|0|chest|1000
 2dc1e9d9ff862d78 guard-lines/down|gloves|low|mace-heavy|0|chest|1150
-bdda0c872ceb358a guard-lines|gloves|low|mace-heavy|0|legs|850
-3fb089f3719186ee guard-lines|gloves|low|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines|gloves|low|mace-heavy|0|legs|1150
-bdda0c872ceb358a guard-lines/down|gloves|low|mace-heavy|0|legs|850
-3fb089f3719186ee guard-lines/down|gloves|low|mace-heavy|0|legs|1000
-668b3df3e5d35587 guard-lines/down|gloves|low|mace-heavy|0|legs|1150
+db882d53c299fe59 guard-lines|gloves|low|mace-heavy|0|legs|850
+2b4001ea02d18ccd guard-lines|gloves|low|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines|gloves|low|mace-heavy|0|legs|1150
+db882d53c299fe59 guard-lines/down|gloves|low|mace-heavy|0|legs|850
+2b4001ea02d18ccd guard-lines/down|gloves|low|mace-heavy|0|legs|1000
+64e47822075d78c8 guard-lines/down|gloves|low|mace-heavy|0|legs|1150
 7be7d0614b77d2a4 guard-lines|gloves|low|mace-heavy|510|head|850
 8ecd475592da4a80 guard-lines|gloves|low|mace-heavy|510|head|1000
 77bb25dbbd1edc2e guard-lines|gloves|low|mace-heavy|510|head|1150
@@ -28894,12 +29613,12 @@ d3b2d16e823d6e31 guard-lines|gloves|low|mace-heavy|510|chest|1150
 ce52edad07058e63 guard-lines/down|gloves|low|mace-heavy|510|chest|850
 1790a0a73c6b205b guard-lines/down|gloves|low|mace-heavy|510|chest|1000
 d3b2d16e823d6e31 guard-lines/down|gloves|low|mace-heavy|510|chest|1150
-aa118da0f36bf641 guard-lines|gloves|low|mace-heavy|510|legs|850
-db027a11a270b7c1 guard-lines|gloves|low|mace-heavy|510|legs|1000
-7e28b413e8d4334b guard-lines|gloves|low|mace-heavy|510|legs|1150
-aa118da0f36bf641 guard-lines/down|gloves|low|mace-heavy|510|legs|850
-db027a11a270b7c1 guard-lines/down|gloves|low|mace-heavy|510|legs|1000
-7e28b413e8d4334b guard-lines/down|gloves|low|mace-heavy|510|legs|1150
+01e8fa3e9e06cba2 guard-lines|gloves|low|mace-heavy|510|legs|850
+974987964d526522 guard-lines|gloves|low|mace-heavy|510|legs|1000
+c7f9d3f944563c7c guard-lines|gloves|low|mace-heavy|510|legs|1150
+01e8fa3e9e06cba2 guard-lines/down|gloves|low|mace-heavy|510|legs|850
+974987964d526522 guard-lines/down|gloves|low|mace-heavy|510|legs|1000
+c7f9d3f944563c7c guard-lines/down|gloves|low|mace-heavy|510|legs|1150
 8163ee6f79f61499 guard-lines|mace|high|sword-light|0|chest|850
 6f4adeee3e4bfde2 guard-lines|mace|high|sword-light|0|chest|1000
 24ece22c80c5f70e guard-lines|mace|high|sword-light|0|chest|1150
@@ -29014,12 +29733,12 @@ c1a9c7a63980e92a guard-lines|mace|high|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|mace|high|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|mace|high|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|mace|high|mace-heavy|510|chest|1150
-0ee9a36d8bae547a guard-lines|mace|high|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines|mace|high|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines|mace|high|mace-heavy|510|legs|1150
-0ee9a36d8bae547a guard-lines/down|mace|high|mace-heavy|510|legs|850
-f762a12ef0bb0112 guard-lines/down|mace|high|mace-heavy|510|legs|1000
-c40da04197c61579 guard-lines/down|mace|high|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines|mace|high|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines|mace|high|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines|mace|high|mace-heavy|510|legs|1150
+d5a6773f72067b89 guard-lines/down|mace|high|mace-heavy|510|legs|850
+2616a2d760c4d161 guard-lines/down|mace|high|mace-heavy|510|legs|1000
+edb930d07932d31b guard-lines/down|mace|high|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|mace|middle|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|mace|middle|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|mace|middle|sword-light|0|head|1150
@@ -29134,12 +29853,12 @@ c1a9c7a63980e92a guard-lines|mace|middle|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|mace|middle|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|mace|middle|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|mace|middle|mace-heavy|510|chest|1150
-60946e927e6eec93 guard-lines|mace|middle|mace-heavy|510|legs|850
-9bdd17d996284d47 guard-lines|mace|middle|mace-heavy|510|legs|1000
-ccb32e6090f3b09f guard-lines|mace|middle|mace-heavy|510|legs|1150
-60946e927e6eec93 guard-lines/down|mace|middle|mace-heavy|510|legs|850
-9bdd17d996284d47 guard-lines/down|mace|middle|mace-heavy|510|legs|1000
-ccb32e6090f3b09f guard-lines/down|mace|middle|mace-heavy|510|legs|1150
+42b617971a64cba4 guard-lines|mace|middle|mace-heavy|510|legs|850
+6d35e84446350a88 guard-lines|mace|middle|mace-heavy|510|legs|1000
+9ff5adf8bb2363f1 guard-lines|mace|middle|mace-heavy|510|legs|1150
+42b617971a64cba4 guard-lines/down|mace|middle|mace-heavy|510|legs|850
+6d35e84446350a88 guard-lines/down|mace|middle|mace-heavy|510|legs|1000
+9ff5adf8bb2363f1 guard-lines/down|mace|middle|mace-heavy|510|legs|1150
 ef60bef04d0942a1 guard-lines|mace|low|sword-light|0|head|850
 9274a2e677a313d4 guard-lines|mace|low|sword-light|0|head|1000
 7958c6c709f64669 guard-lines|mace|low|sword-light|0|head|1150
@@ -29254,12 +29973,12 @@ c1a9c7a63980e92a guard-lines|mace|low|mace-heavy|510|chest|1000
 2f374ac4f6a28883 guard-lines/down|mace|low|mace-heavy|510|chest|850
 c1a9c7a63980e92a guard-lines/down|mace|low|mace-heavy|510|chest|1000
 73b62db1cede552f guard-lines/down|mace|low|mace-heavy|510|chest|1150
-8eedb8ce3f0db865 guard-lines|mace|low|mace-heavy|510|legs|850
-c736def762e974c0 guard-lines|mace|low|mace-heavy|510|legs|1000
-138cec279ca80277 guard-lines|mace|low|mace-heavy|510|legs|1150
-8eedb8ce3f0db865 guard-lines/down|mace|low|mace-heavy|510|legs|850
-c736def762e974c0 guard-lines/down|mace|low|mace-heavy|510|legs|1000
-138cec279ca80277 guard-lines/down|mace|low|mace-heavy|510|legs|1150
+1153511f59664f56 guard-lines|mace|low|mace-heavy|510|legs|850
+3fcdd2a939c2adcf guard-lines|mace|low|mace-heavy|510|legs|1000
+5d6f55390e1b25b8 guard-lines|mace|low|mace-heavy|510|legs|1150
+1153511f59664f56 guard-lines/down|mace|low|mace-heavy|510|legs|850
+3fcdd2a939c2adcf guard-lines/down|mace|low|mace-heavy|510|legs|1000
+5d6f55390e1b25b8 guard-lines/down|mace|low|mace-heavy|510|legs|1150
 55b056691f5b8205 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|850
 81e9a87f1b069739 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|1000
 39c12cbc39deb9d0 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|1150
@@ -30599,9 +31318,9 @@ d394fcba35447d28 wind-lines|dash|head|standing|1000
 6efce37f8a307436 pair-lines|pair|left|light|850
 f7e5327c499cf6af pair-lines|pair|left|light|1000
 045c114121345641 pair-lines|pair|left|light|1150
-3717d53088f4a6d4 pair-lines|pair|left|heavy|850
-678c956d6e8a3002 pair-lines|pair|left|heavy|1000
-dc679d67e2d99cf0 pair-lines|pair|left|heavy|1150
+4a995887c314d143 pair-lines|pair|left|heavy|850
+f1bbb7f00ff63421 pair-lines|pair|left|heavy|1000
+8387397a12c746af pair-lines|pair|left|heavy|1150
 a9ba55840255507c pair-lines|pair|right|light|850
 d481aebd00255949 pair-lines|pair|right|light|1000
 239c4f260196553d pair-lines|pair|right|light|1150

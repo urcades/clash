@@ -321,6 +321,100 @@ pub const KNOBS: &[Knob] = &[
     // for (thousandths of a ms); the browser reads it and asks once that
     // long has passed, the server refuses a `spawn` sooner
     knob("spawn.delay_ms", 3000000, 0, 600000000),
+    // blood, slice 1 (`blood.rs`): blood per kilogram at spawn (ml/kg);
+    // the woozy and faint lines (thousandths of full); the most time one
+    // settle counts (ms); what one opened voxel lets out, by tissue
+    // (ml/s; an artery voxel as muscle; skin, fat and bone none); what an
+    // opened artery lets out, by run (ml/s; a limb's stump by rule); what a
+    // wound into the heart lets out on top (ml/s, once); and the share of
+    // that crushed flesh bleeds inside (per mille).
+    // Calibrated so the design's clocks hold on the default body (the
+    // ignored `blood::tests::print_clocks`).
+    knob("bleed.ml_per_kg", 75000, 1000, 1000000),
+    knob("bleed.woozy_pm", 600000, 0, 1000000),
+    knob("bleed.faint_pm", 250000, 0, 1000000),
+    knob("bleed.max_step_ms", 1000000, 0, 10000000),
+    knob("bleed.muscle", 6500, 0, 10000000),
+    knob("bleed.nerve", 6500, 0, 10000000),
+    knob("bleed.brain", 2500, 0, 10000000),
+    knob("bleed.lung", 8000, 0, 10000000),
+    knob("bleed.gut", 6000, 0, 10000000),
+    // (slice 4: the liver and the spleen, heavy bleeders, ml/s a voxel)
+    knob("bleed.liver", 40000, 0, 10000000),
+    knob("bleed.spleen", 40000, 0, 10000000),
+    knob("bleed.heart", 1400000, 0, 100000000),
+    knob("bleed.artery_neck", 520000, 0, 100000000),
+    knob("bleed.artery_trunk", 520000, 0, 100000000),
+    knob("bleed.artery_arm", 170000, 0, 100000000),
+    knob("bleed.artery_forearm", 160000, 0, 100000000),
+    knob("bleed.artery_thigh", 250000, 0, 100000000),
+    knob("bleed.artery_shin", 180000, 0, 100000000),
+    knob("bleed.crush_pm", 300000, 0, 1000000),
+    // blood, slice 2 (`bandage.rs`): how fast a muscle wound's drain falls
+    // by clotting at an ordinary figure (µl/s a second), the bounds the
+    // clone's clotting figure is rolled in (per mille), and how long blood
+    // takes to return to a whole body once nothing drains (ms)
+    knob("bleed.clot_ul_s2", 540000, 0, 100000000),
+    knob("bleed.clot_min_pm", 700000, 500000, 2000000),
+    knob("bleed.clot_max_pm", 1400000, 500000, 2000000),
+    knob("bleed.refill_ms", 240000000, 0, 3600000000),
+    // a wrap's time with two hands (ms), × this with one (per mille), and
+    // the walk while wrapping (per mille of the walk; the browser's)
+    knob("bandage.wrap_ms", 2500000, 0, 60000000),
+    knob("bandage.one_hand_pm", 1600000, 1000000, 5000000),
+    knob("bandage.walk_pm", 400000, 0, 1000000),
+    // read by the browser only: the clone wraps a wound that drains past
+    // this (µl/s), once the player is this far (mm), and after a blow
+    // interrupts it waits this long before trying again (ms)
+    knob("clone.wrap_ul_s", 20000000, 0, 10000000000),
+    knob("clone.wrap_range_mm", 3000000, 0, 20000000),
+    knob("clone.wrap_retry_ms", 2000000, 0, 60000000),
+    // blood, slice 3 (`pain.rs`): a blow's pain per voxel removed or
+    // crushed (flesh, nerve, bone), per bruise and per level of a bone
+    // newly broken, and the most pain there is; it halves every fade_ms;
+    // open wounds ache by `ache` a ml/s; a blow of `flinch` (or bone)
+    // flinches for flinch_ms; wear starts past `threshold` × grit and is
+    // whole `wear_span` past it, taking push_pm of the push and grip; grit
+    // grows grit_grow_ppm of the pain past it, to grit_max_pm, the clone's
+    // rolled in grit_min/top_pm; a wrap eases `wrap`. The browser's: the
+    // aim's shake at full wear (mrad) and the recovery's stretch (per mille)
+    knob("pain.flesh", 30000, 0, 10000000),
+    knob("pain.nerve", 80000, 0, 10000000),
+    knob("pain.bone", 120000, 0, 10000000),
+    knob("pain.bruise", 5000, 0, 10000000),
+    knob("pain.break", 400000, 0, 10000000),
+    knob("pain.most", 2000000, 0, 100000000),
+    knob("pain.fade_ms", 8000000, 0, 600000000),
+    knob("pain.ache", 2000, 0, 1000000),
+    knob("pain.flinch", 150000, 0, 10000000),
+    knob("pain.flinch_ms", 400000, 0, 5000000),
+    knob("pain.threshold", 300000, 0, 10000000),
+    knob("pain.wear_span", 600000, 1000, 10000000),
+    knob("pain.push_pm", 350000, 0, 1000000),
+    knob("pain.grit_grow_ppm", 200000, 0, 10000000),
+    knob("pain.grit_max_pm", 2500000, 500000, 3000000),
+    knob("pain.grit_min_pm", 700000, 500000, 3000000),
+    knob("pain.grit_top_pm", 1400000, 500000, 3000000),
+    knob("pain.wrap", 150000, 0, 10000000),
+    knob("pain.aim_mrad", 60000, 0, 1000000),
+    knob("pain.recovery_pm", 500000, 0, 5000000),
+    // adrenaline: a surge's length (ms), its push, grip and pace (per mille
+    // over 1000), and the crash after it (ms; the browser's: wind to none)
+    knob("adren.surge_ms", 6000000, 0, 60000000),
+    knob("adren.boost_pm", 150000, 0, 1000000),
+    knob("adren.crash_ms", 8000000, 0, 60000000),
+    // blood, slice 4 (`organs.rs`): a retching wave's length and how often
+    // one comes from the stomach and from the intestines (ms); both lungs
+    // below this share of their spawn (per mille) stop the breath, which
+    // faints at faint_ms and kills at dead_ms; a cut opening this many
+    // intestine voxels spills them
+    knob("retch.ms", 1500000, 0, 30000000),
+    knob("retch.stomach_every_ms", 6000000, 100000, 120000000),
+    knob("retch.intestine_every_ms", 12000000, 100000, 120000000),
+    knob("breath.lung_pm", 300000, 0, 1000000),
+    knob("breath.faint_ms", 8000000, 0, 120000000),
+    knob("breath.dead_ms", 15000000, 0, 120000000),
+    knob("spill.voxels", 6000, 1000, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -425,7 +519,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 154);
+        assert_eq!(KNOBS.len(), 213);
     }
 
     #[test]
@@ -695,7 +789,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 154);
+        assert_eq!(effective(&db).unwrap().len(), 213);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -714,7 +808,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 154);
+        assert_eq!(all.len(), 213);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -779,7 +873,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 154);
+        assert_eq!(all.len(), 213);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

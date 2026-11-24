@@ -141,6 +141,8 @@ struct State {
     eyes: String,
     /// The `death` frame after `eyes`.
     death: String,
+    /// The `blood` frame after `death` (blood, slice 1).
+    blood: String,
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -185,6 +187,14 @@ fn initial(c: &mut Client) -> State {
     assert!(eyes.starts_with("eyes\n"), "{eyes:?}");
     let death = c.text();
     assert!(death.starts_with("death\n"), "{death:?}");
+    let blood = c.text();
+    assert!(blood.starts_with("blood\n"), "{blood:?}");
+    // (blood, slice 3: then each body's pain)
+    let pain = c.text();
+    assert!(pain.starts_with("pain\n"), "{pain:?}");
+    // (blood, slice 4: then retching and breath)
+    let organs = c.text();
+    assert!(organs.starts_with("organs\n"), "{organs:?}");
     State {
         scale,
         anatomy,
@@ -201,6 +211,7 @@ fn initial(c: &mut Client) -> State {
         caps,
         eyes,
         death,
+        blood,
     }
 }
 
@@ -315,6 +326,14 @@ fn a_wound(size: u32) -> schema::Wound {
         class: 0,
         severed: true,
         at_ms: 1234,
+        drain: 0,
+        artery: false,
+        core: false,
+        inner: false,
+        by: 0,
+        weapon: String::new(),
+        rolls: 0,
+        spilled: false,
     }
 }
 
@@ -331,7 +350,7 @@ fn wounds_layout() {
     };
     assert_eq!(
         wire::wounds(&[((2, 0), a_wound(12)), ((1000, 7), open)]),
-        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234\n"
+        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234 0 0 0 0 0 0\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234 0 0 0 0 0 0\n"
     );
 }
 
@@ -342,7 +361,7 @@ fn connect_sends_the_stored_wounds() {
     assert_eq!(s.wounds, "wounds\n");
     db.write(|tx| tx.wounds.upsert((2, 3), a_wound(9))).unwrap();
     let s = initial(&mut Client::connect(start(db)));
-    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234\n");
+    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234 0 0 0 0 0 0\n");
 }
 
 /// A change to `wounds` sends the whole frame again, once per change, to
@@ -356,7 +375,7 @@ fn wounds_are_forwarded_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234\n");
+        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234 0 0 0 0 0 0\n");
     }
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     assert!(a.quiet());
@@ -455,13 +474,13 @@ fn too_many_paint_messages_are_refused() {
 
 /// The holds and the rack of [`spawned`]: the clone's round shield put
 /// back on its place, 6.
-const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n";
+const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n";
 
 const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n";
 
 /// The holds and the rack after a reset: the spawn, the clone's round
 /// shield in its left hand (stage 3D-3).
-const SPAWN_HOLDS: &str = "holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n";
+const SPAWN_HOLDS: &str = "holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n";
 const SPAWN_RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n";
 
 #[test]
@@ -608,14 +627,14 @@ fn holds_are_sent_on_connect_and_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.holds.remove(&(2, 1))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "holds\n1 1 1 broadsword\n");
+        assert_eq!(c.text(), "holds\n1 1 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n");
     }
     assert_eq!(
         initial(&mut Client::connect(addr)).holds,
-        "holds\n1 1 1 broadsword\n"
+        "holds\n1 1 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"
     );
     db.write(|tx| tx.holds.remove(&(1, 1))).unwrap();
-    assert_eq!(a.text(), "holds\n");
+    assert_eq!(a.text(), "holds\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n");
     bodies::reset(&db).unwrap();
     let got = frames_until(
         &mut a,
@@ -637,7 +656,7 @@ fn holds_follow_the_items_table() {
             .map(|_| ())
     })
     .unwrap();
-    assert_eq!(a.text(), "holds\n1 1 1 broadsword\n2 1 2 dagger\n");
+    assert_eq!(a.text(), "holds\n1 1 1 broadsword\n2 1 2 dagger\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n");
     assert!(a.quiet());
 }
 
@@ -686,7 +705,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 1 3 mace\n2 1 2 broadsword\n",
+            "holds\n1 1 3 mace\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
@@ -695,7 +714,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n",
+            "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
@@ -704,7 +723,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n",
+            "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
@@ -731,7 +750,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 7 gloves\n1 1 7 gloves\n",
+            "holds\n1 0 7 gloves\n1 1 7 gloves\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "pieces\n1000 2 2 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
@@ -742,7 +761,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 1 2 broadsword\n",
+            "holds\n1 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
@@ -752,7 +771,7 @@ fn swaps_send_holds_rack_and_pieces() {
     initial(&mut b);
     b.send("swap rack 1 1");
     let want = [
-        "holds\n1 1 3 mace\n",
+        "holds\n1 1 3 mace\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
         "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n\
          1002 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
@@ -879,7 +898,7 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n",
+            "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n",
         ],
     );
@@ -890,7 +909,7 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
     gets(
         &mut a,
         &[
-            "holds\n2 1 2 broadsword\n",
+            "holds\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
             "pieces\n1000 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
@@ -910,10 +929,10 @@ fn a_stow_and_a_draw_show_in_the_holds_frame() {
     a.send("stow 1");
     gets(
         &mut a,
-        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n"],
+        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"],
     );
     a.send("draw 0");
-    gets(&mut a, &["holds\n1 0 1 broadsword\n2 1 2 broadsword\n"]);
+    gets(&mut a, &["holds\n1 0 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"]);
     a.send("draw 1");
     assert_eq!(a.text(), "error\ndraw: nothing is stowed");
     a.send("stow 1");
@@ -933,7 +952,7 @@ fn a_draw_waits_for_the_stow_to_be_made() {
     a.send("stow 1");
     gets(
         &mut a,
-        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n"],
+        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"],
     );
     a.send("draw 0");
     let t = a.text();
@@ -987,7 +1006,7 @@ fn a_grip_change_sends_holds() {
     a.send("grip 2");
     gets(
         &mut a,
-        &["holds\n1 0 1 broadsword\n1 1 1 broadsword\n2 1 2 broadsword\n"],
+        &["holds\n1 0 1 broadsword\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"],
     );
     a.send("grip 2");
     assert!(a.quiet());
@@ -1068,7 +1087,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 154);
+    assert_eq!(s.tuning.len() - 1, 213);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1462,14 +1481,16 @@ fn strike_round_trip() {
     assert_eq!(clone_caps & 1, 0, "{caps}");
 
     let (mut changes, mut piece, mut pieces, mut caps) = (false, false, false, false);
-    let mut wounds = false;
+    let (mut wounds, mut pain) = (false, false);
     let other = frames_until(&mut b, |f| {
         changes |= is_changes_for(f, 2);
         piece |= is_changes_for(f, 1000);
         pieces |= is_pieces_with(f, 1000);
         caps |= is_caps(f);
         wounds |= matches!(f, Frame::Text(t) if t.starts_with("wounds\n2 "));
-        changes && piece && pieces && caps && wounds
+        // (blood, slice 3: and the clone's pain)
+        pain |= matches!(f, Frame::Text(t) if t.starts_with("pain\n") && t.contains("\n2 ") && !t.contains("\n2 0 "));
+        changes && piece && pieces && caps && wounds && pain
     });
     assert!(
         !other
@@ -2548,7 +2569,7 @@ fn next_death(c: &mut Client) -> String {
     panic!("no death frame in 40 frames");
 }
 
-const NECK_DEATH: &str = "death\n2 1 broadsword heavy sweep head edged 0\n";
+const NECK_DEATH: &str = "death\n2 1 broadsword heavy sweep head edged 0 255 0\n";
 
 #[test]
 fn death_follows_eyes_on_connect() {
@@ -2950,10 +2971,16 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
                 contact: schema::Contact::Edged,
                 eye: false,
                 at_ms: 0,
+                part: duel::schema::NO_PART,
+                inner: false,
             },
         )
     })
     .unwrap();
+    // (the dead clone's frame first: sent before the spawn, else a death
+    // written and removed before the forwarder reads it sends nothing, and
+    // the loop below waits for a "death\n" that never comes)
+    until_text(&mut a, "death\n2 ");
     a.send(&line);
     let (mut holds, mut death, mut corpse) = (false, false, false);
     for _ in 0..40 {

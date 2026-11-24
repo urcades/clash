@@ -309,12 +309,32 @@ pub fn spawn_built(
         let id = bodies::new_body(tx)?;
         lay_corpse(tx, id, &corpse, now_ms)?;
         drop_belongings(tx, &corpse, now_ms)?;
+        // (blood, slice 2) the dead clone's rolls fall beside its corpse
+        for (_, roll) in crate::bandage::belt_of(&tx.read(), CLONE)? {
+            bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
+        }
         // whole again, as `R` makes it (written over: see `bodies::reset`)
         bodies::remake(tx, CLONE, "clone", &build)?;
         // (slice 3: the killer's body re-forms to what it has grown into,
         // its wounds kept, while the new one walks in)
         crate::growth::reform(tx, bodies::PLAYER)?;
+        // (blood, slice 1) THE TEST ARENA'S STUB, not a game rule: the
+        // killer's blood is full again and its wounds, a stump's included,
+        // stop draining (`blood::stub_heal`)
+        crate::blood::stub_heal(tx, bodies::PLAYER)?;
         arm(tx, loadout)?;
+        // (blood, slice 2) a full belt, after its loadout's items, and a
+        // clotting figure of its own, rolled within bounds
+        crate::bandage::stock(tx, CLONE, crate::bandage::START)?;
+        let lo = crate::tuning::value_in(&tx.read(), "bleed.clot_min_pm")? / 1000;
+        let hi = crate::tuning::value_in(&tx.read(), "bleed.clot_max_pm")? / 1000;
+        let clotting = crate::bandage::roll_clotting(now_ms, lo as u16, hi as u16);
+        // (slice 3: and its grit)
+        let glo = crate::tuning::value_in(&tx.read(), "pain.grit_min_pm")? / 1000;
+        let ghi = crate::tuning::value_in(&tx.read(), "pain.grit_top_pm")? / 1000;
+        let grit = crate::bandage::roll_clotting(now_ms.rotate_left(17), glo as u16, ghi as u16);
+        let p = tx.profiles.get(&CLONE)?.unwrap_or_default();
+        tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, grit, ..p })?;
         tx.stance.upsert(
             CLONE,
             Stance {
@@ -550,6 +570,8 @@ mod tests {
                     contact: Contact::Edged,
                     eye: false,
                     at_ms,
+                    part: crate::schema::NO_PART,
+                    inner: false,
                 },
             )
         })
@@ -685,6 +707,14 @@ mod tests {
                     class: 0,
                     severed: false,
                     at_ms: T0,
+                    drain: 0,
+                    artery: false,
+                    core: false,
+                    inner: false,
+                    by: 0,
+                    weapon: String::new(),
+                    rolls: 0,
+                    spilled: false,
                 },
             )
         })
@@ -801,6 +831,14 @@ mod tests {
                     class: 0,
                     severed: false,
                     at_ms: T0,
+                    drain: 0,
+                    artery: false,
+                    core: false,
+                    inner: false,
+                    by: 0,
+                    weapon: String::new(),
+                    rolls: 0,
+                    spilled: false,
                 },
             )
         })
@@ -833,11 +871,12 @@ mod tests {
             let right = r.holds.get(&(CLONE, RIGHT))?.unwrap();
             let left = r.holds.get(&(CLONE, LEFT))?.unwrap();
             // (stage 3E-5: past the clone's rack's copies, 11..20, too;
-            // and the second row's, 20..38)
-            assert_eq!((right, left), (38, 39));
-            assert_eq!(r.items.get(&38)?.unwrap().weapon, "broadsword");
-            assert_eq!(r.items.get(&39)?.unwrap().weapon, "round-shield");
-            assert_eq!(r.items.get(&38)?.unwrap().home, -1);
+            // and the second row's, 20..38; blood, slice 2: and the belts'
+            // rolls of the spawn, 38..41 and 43..46)
+            assert_eq!((right, left), (46, 47));
+            assert_eq!(r.items.get(&46)?.unwrap().weapon, "broadsword");
+            assert_eq!(r.items.get(&47)?.unwrap().weapon, "round-shield");
+            assert_eq!(r.items.get(&46)?.unwrap().home, -1);
             Ok(())
         })
         .unwrap();
@@ -894,7 +933,7 @@ mod tests {
             tx.breaks.upsert((CLONE, k.part, 0), schema::Break { level: 2, y: k.y })?;
             tx.wounds.upsert(
                 (CLONE, 4),
-                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0 },
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0, spilled: false },
             )
         })
         .unwrap();
@@ -924,8 +963,11 @@ mod tests {
         weapons.sort();
         assert_eq!(weapons.iter().filter(|w| *w == "broadsword").count(), 6);
         assert_eq!(weapons.iter().filter(|w| *w == "round-shield").count(), 5);
-        let floor = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_))).count();
+        let floor = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_)) && i.weapon != crate::bandage::ROLL).count();
         assert_eq!(floor, 6);
+        // (blood, slice 2: and each dead clone's three rolls beside it)
+        let rolls = items(&db).into_iter().filter(|(_, i)| matches!(i.at, Place::Floor(_)) && i.weapon == crate::bandage::ROLL).count();
+        assert_eq!(rolls, 9);
         bodies::reset(&db).unwrap();
         let fresh = arena();
         let state = |db: &Db<Arena>| {
@@ -1033,6 +1075,8 @@ mod loadout_tests {
                         contact: schema::Contact::Edged,
                         eye: false,
                         at_ms: t,
+                        part: crate::schema::NO_PART,
+                        inner: false,
                     },
                 )
             })

@@ -323,6 +323,8 @@
   // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
   // hip or on its back (Attack.stowMatrix)
   const PLAYER_STOWED = 106, CLONE_STOWED = 107;
+  // (blood, slice 2) each body's belt rolls are drawn as Belt.drawId(body,
+  // slot), 900.. (Belt.matrix): clear of the racks' 110..149
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
   const LIMIT = 11.6; // the hull's centre may come this close to a wall
@@ -485,6 +487,27 @@
   // put back after a locked body's store is refilled), and body `id`'s
   // store, its strength now and what a strike line says of it (Wind.claim)
   const lungsOf = new Map([[PLAYER, 1000], [CLONE, 1000]]);
+  // Blood, slice 1 (Stage): each body's blood left (the `blood` frame:
+  // body → { pm, undead }), the stage lines, the pallor each body was last
+  // shaded with, and when the last `pulse` went
+  let bloodOf = new Map();
+  // (blood, slice 3) pain and adrenaline (Pain), as the `pain` frame says
+  const painState = Pain.create();
+  // (blood, slice 4) retching and breath (Organs), as the `organs` frame says
+  const organsState = Organs.create();
+  const retchingNow = (id, now) => Organs.retching(organsState, id, now, tuningValues);
+  const painKnobs = () => Pain.knobs(tuningValues);
+  const stageKnobs = { ...Stage.DEFAULTS };
+  const paleShown = new Map([[PLAYER, 0], [CLONE, 0]]);
+  let pulseAt = -Infinity;
+  const PULSE_MS = 250;
+  // How deep into woozy body `id` is (0 fine or undead), and its pallor
+  // in steps of PALE_STEP (a step reshades the body).
+  const woozyOf = (id) => { const b = bloodOf.get(id); return b && !Pain.surging(painState, id, performance.now()) ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
+  const PALE_STEP = 0.04;
+  const paleOf = (id) => { const b = bloodOf.get(id); return b ? Math.round(Stage.pallor(b.pm) / PALE_STEP) * PALE_STEP : 0; };
+  // A body's wind store from its lungs, lowered while woozy (Stage.lungs).
+  const setLungsOf = (id) => { const w = windOf(id); if (w) Wind.setLungs(w, Stage.lungs(lungsOf.get(id) ?? 1000, woozyOf(id)), windKnobs); };
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
   // (stats and builds, slice 1) each standing body's figures and weight as
@@ -590,7 +613,14 @@
   const guardGrams = (id) => Guard.grams(arms, holds, id);
   // (the force model, slice 4) The burden on body `id`'s feet: what both its
   // hands carry against the broadsword alone (Move.burden).
-  const burdenOf = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  const burdenOf0 = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  // (blood, slice 3: a surging body steps quicker, Pain.pace)
+  const burdenOf = (id) => {
+    const b = burdenOf0(id), k = typeof painState === "undefined" ? 1 : Pain.pace(painState, id, performance.now(), painKnobs());
+    return k === 1 ? b : { ...b, step: b.step * k };
+  };
+  // (blood, slice 3) the clone's aim shaken by its wear: its blow's height, m
+  const cloneAimShake = (now) => { const w = Pain.wear(painState, CLONE, now, painKnobs()); return w > 0 ? (Math.random() - 0.5) * 0.3 * w : 0; };
   // Whether body `id`'s swing (or press) of `hand` lowers its guard
   // (Guard.swingLowers: the server lowers it only for a guarding item's).
   const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
@@ -840,6 +870,69 @@
   // { item, weapon }), shown at once, where Attack.stowPlace puts it
   let stowed = new Map();
   const playerStowedBones = new Float32Array(16), cloneStowedBones = new Float32Array(16);
+  // (blood, slice 2) the rolls on each belt (the `holds` frame's: body →
+  // [{ item, slot }]), the player's wrap (Belt.create, `wrapState`), and each body's
+  // bands as last shaded
+  let belts = new Map();
+  const wrapState = Belt.create();
+  const tuningValues = {};
+  // The movement sample while the player wraps: a slow walk (Belt.moveInput).
+  const wrapping = (sample) => (wrapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
+  // (blood, slice 3) body `id` flinched: its swing still in its windup ends
+  // unstruck, and it is pushed back from the other as a parried body is
+  // (Guard.parried with no open time: not the parry's opened state).
+  const FLINCH_BACK_MM = 120, FLINCH_BACK_MS = 220;
+  function painFlinch(id, now) {
+    const f = id === PLAYER ? fp : id === CLONE ? fc : null;
+    if (!f) return;
+    if (f.swing && !swingSent(f)) lockSwing(f, now);
+    const me = id === PLAYER ? player.p : cloneState.pos, other = id === PLAYER ? cloneState.pos : player.p;
+    if (!me || !other) return;
+    Guard.parried(id === PLAYER ? playerGuard : cloneGuard, { backMm: FLINCH_BACK_MM, openMs: 0 }, [me[0] - other[0], 0, me[2] - other[2]], now, null, FLINCH_BACK_MS);
+  }
+  // This frame of the player's wrap (hold O): started, finished or
+  // stopped as Belt.frame says; an attack, a block or a lock abandons it.
+  function wrapFrame(now) {
+    const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
+    const can = !fp.locked && !input.panel && hands > 0 && Belt.canWrap(woundList(), belts.get(PLAYER), PLAYER);
+    const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
+    const line = Belt.frame(wrapState, { held: input.held.has("KeyO"), can, abandon, now, ms: Belt.wrapMs(tuningValues, hands) });
+    if (line && net) net.send(line);
+  }
+  const bandsShown = new Map([[PLAYER, "[]"], [CLONE, "[]"]]);
+  const beltBones = Array.from({ length: 10 }, () => new Float32Array(16));
+  const woundList = () => Array.from(blood.wounds.values(), (rec) => rec.w);
+  // Body `id`'s belt rolls, drawn on its body posed by `bones`; a slot
+  // emptied frees its drawn body.
+  // (blood, slice 4) the spilled intestines of the two bodies' wounds,
+  // drawn as 920 + 5 × (body − 1) + k (k < 5) hanging from each wound
+  const SPILL = "spill";
+  const spillBones = Array.from({ length: 10 }, () => new Float32Array(16));
+  function drawSpills(bodies, posed) {
+    const metres = (voxelMm || 25) / 1000;
+    for (const id of [PLAYER, CLONE]) {
+      const mine = Organs.spills(woundList(), id);
+      for (let k = 0; k < 5; k++) {
+        const drawId = 920 + 5 * (id - 1) + k, w = mine[k];
+        const at = w ? placeWound(w, posed, metres) : null;
+        if (!at) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+        const m = spillBones[5 * (id - 1) + k];
+        m.fill(0); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+        for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.02;
+        if (showWeapon(drawId, SPILL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+      }
+    }
+  }
+  function drawBelt(bodies, id, bones) {
+    const mine = belts.get(id) || [];
+    for (let slot = 0; slot < Belt.SLOTS; slot++) {
+      const drawId = Belt.drawId(id, slot);
+      const has = mine.some((r) => r.slot === slot);
+      if (!has) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      const m = Belt.matrix(rig, bones, slot, beltBones[5 * (id - 1) + slot]);
+      if (m && showWeapon(drawId, Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
   // Body `id`'s stowed item, drawn as `drawId` on its body posed by
   // `bones` (into `out`), or its drawn body freed when nothing is stowed.
   function drawStowed(bodies, id, drawId, bones, out) {
@@ -1048,7 +1141,27 @@
   }
 
   let net = null;
-  const panel = Panel.create((text) => net && net.send(text));
+  // (blood, slice 2: the ` menu's "wrap now" is the browser's own, for the
+  // clone's mind: Mend, not yet built; never sent)
+  let cloneWrapAsked = false;
+  // (blood, slice 2) the clone's wrapping (Mend), when a blow last changed
+  // its voxels (it interrupts the wrap), and what it was told
+  const mend = Mend.create();
+  let cloneWrapping = false, cloneHitAt = -Infinity, mendSeenAt = -Infinity;
+  const mendKnobs = () => {
+    const v = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
+    return { wrapUl: v("clone.wrap_ul_s", 20000000) / 1000, range: v("clone.wrap_range_mm", 3000000) / 1e6, retryMs: v("clone.wrap_retry_ms", 2000000) / 1000 };
+  };
+  function mendCtx(now, caps) {
+    const hands = caps !== null && caps !== undefined ? ((caps & 1) ? 1 : 0) + ((caps & 2) ? 1 : 0) : 2;
+    const struck = cloneHitAt > mendSeenAt;
+    mendSeenAt = now;
+    return {
+      wounds: woundList().filter((w) => w.body === CLONE), rolls: (belts.get(CLONE) || []).length, hands,
+      woozy: woozyOf(CLONE), wrapMs: Belt.wrapMs(tuningValues, hands), struck, force: cloneWrapAsked, down: fc.locked,
+    };
+  }
+  const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   let panelOpen = false;
 
@@ -1170,10 +1283,34 @@
         Weapons.setMuscle(id, muscle); // (1c: a great weapon its push unlocks, in one hand)
       }
     },
+    organs(msg) {
+      Organs.take(organsState, msg.organs, performance.now());
+    },
+    pain(msg) {
+      // (blood, slice 3) each body's pain: a flinch breaks its windup and
+      // pushes it back as a parry does (not opened); the ` menu's grit
+      const now = performance.now();
+      Pain.take(painState, msg.pain, now);
+      Panel.updatePain(panel, msg.pain);
+      for (const id of Pain.flinches(painState)) painFlinch(id, now);
+      for (const id of [PLAYER, CLONE]) setLungsOf(id);
+    },
+    blood(msg) {
+      // (blood, slice 1) each body's blood left: its pallor, its wind store
+      // and its woozy pace follow; the ` menu's undead switches too
+      bloodOf = msg.blood;
+      Panel.updateBlood(panel, bloodOf);
+      for (const id of [PLAYER, CLONE]) {
+        if (paleOf(id) !== paleShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; }
+        setLungsOf(id);
+      }
+    },
     wounds(msg) {
       // a cut's wounds bleed from its reveal, with the part leaving
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "wounds", msg.wounds, performance.now());
       else Blood.wounds(blood, msg.wounds, performance.now());
+      // (blood, slice 2: a body whose bands changed is shaded anew)
+      for (const id of [PLAYER, CLONE]) if (JSON.stringify(Belt.bands(Array.from(msg.wounds.values()), id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; }
     },
     paint(msg) {
       Paint.load(paint, msg.entries);
@@ -1187,6 +1324,7 @@
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
       stowed = msg.stowed || new Map(); // (3D-4: shown at once)
+      belts = msg.belts || new Map(); // (blood, slice 2: the rolls on each belt)
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -1355,6 +1493,7 @@
       if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
     },
     tuning(msg) {
+      for (const [key, value] of msg.values) tuningValues[key] = value; // (blood, slice 2: Belt.wrapMs reads them)
       for (const [key, value] of msg.values) {
         if (key.startsWith("move.")) Move.applyTuning(key.slice(5), value / 1000);
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
@@ -1366,6 +1505,8 @@
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
         else if (key === "strike.thrust_cos") thrustCos = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
+        else if (key === "bleed.woozy_pm") stageKnobs.woozy = value / 1000;
+        else if (key === "bleed.faint_pm") stageKnobs.faint = value / 1000;
         else if (key === "clone.evade") cloneKnobs.evade = value > 0;
         else if (key === "clone.evade_range_mm") cloneKnobs.range = Math.max(0, value / 1e6);
         else if (key === "clone.light" || key === "clone.heavy" || key === "clone.charged") mindKnobs[key.slice(6)] = Math.max(0, value / 1000);
@@ -1545,7 +1686,7 @@
     const w = windOf(body);
     if (w) {
       lungsOf.set(body, entry.lungsPm ?? 1000);
-      Wind.setLungs(w, lungsOf.get(body), windKnobs);
+      setLungsOf(body); // (blood, slice 1: lowered while woozy)
     }
     if (body === PLAYER) {
       playerCaps = entry.caps;
@@ -1606,6 +1747,9 @@
   function applyChanges(body, changes) {
     const set = sets.get(body);
     if (!set) return;
+    if (body === CLONE && changes.length) cloneHitAt = performance.now(); // (blood, slice 2: a blow ends its wrap)
+    // (and the player's, as the server ends it: its ring stops, no wrap-done sent)
+    if (body === PLAYER && changes.length && wrapState.since !== null) wrapState.since = null;
     for (const c of changes) {
       if (c.removed) {
         Voxels.remove(set, c.part, c.x, c.y, c.z);
@@ -1683,6 +1827,20 @@
     Rack.barMatrix(voxelMm, rackBarAt2, 1); // (the clone's rack, on the +z wall: stage 3E-5)
     Rack.barMatrix(voxelMm, rackBarAt3, 0, 1); // (each rack's second row)
     Rack.barMatrix(voxelMm, rackBarAt4, 1, 1);
+    {
+      // (blood, slice 2: a bandage roll, the browser's own model: the server
+      // has no weapon row for it)
+      const cells = Belt.model(), set = Voxels.create(), points = [];
+      for (const v of cells) {
+        Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+        points.push(v.x * metres, v.y * metres, v.z * metres);
+      }
+      models.set(Belt.ROLL, { cells, set, points: Float32Array.from(points) });
+      // (slice 4: spilled intestines, the browser's own model too)
+      const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
+      for (const v of sc) { Voxels.put(ss, v.part, v.x, v.y, v.z, 0, 0, v.rgb); sp.push(v.x * metres, v.y * metres, v.z * metres); }
+      models.set(SPILL, { cells: sc, set: ss, points: Float32Array.from(sp) });
+    }
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
       try {
@@ -1789,6 +1947,7 @@
   // The press is { hand, kind } (3D-1): the swing of what that hand holds
   // (swingOf; none, silently, when that hand cannot).
   function makeSwing(f, press, now) {
+    if (retchingNow(f.id, now)) return null; // (blood, slice 4: retching, no blow)
     if (gripPending) return null; // (a grip asked for: not in the grip going away; Hands.gripSettled)
     const kind = press.kind, o = swingOf(f.id, kind, press.hand, f.grasp), held = heldOf(o), grasp = o && o.grasp;
     // (the fists punch with a fist that grasps: the kind's with both, else
@@ -1796,7 +1955,7 @@
     // (checked before the variant is read, which keeps overhead's snapped axes)
     if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
     // (tired, its windup is slower: Wind.tired, R6; the pressed hand's swing)
-    const s = Bout.begin(f, Wind.tired(held, windStrength(f.id, now), windKnobs), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
+    const s = Bout.begin(f, Pain.tired(Wind.tired(held, windStrength(f.id, now), windKnobs), Pain.wear(painState, f.id, now, painKnobs()), painKnobs()), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
     if (!s) return null;
     // (the model it stains, Paint: the item swung, none for a bare fist)
     const c = held.bare ? null : wears(f.id) ? carriedBy(f.id) : carriedBy(f.id, held.hand);
@@ -1827,7 +1986,7 @@
     // (crouched, over a downed player: the finishing blow, the
     // body sunk further into it, Crouch.dropFor)
     const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, Attack.style(held.row, held.grip), kind);
-    const s = Bout.begin(fc, Wind.tired(held, windStrength(CLONE, now), windKnobs), kind, variant, now, charging, { height: Crouch.aimHeight(order.height, cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
+    const s = Bout.begin(fc, Pain.tired(Wind.tired(held, windStrength(CLONE, now), windKnobs), Pain.wear(painState, CLONE, now, painKnobs()), painKnobs()), kind, variant, now, charging, { height: Crouch.aimHeight(order.height + cloneAimShake(now), cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
     if (s) {
       const c = held.bare ? null : wears(CLONE) ? carriedBy(CLONE) : carriedBy(CLONE, held.hand);
       s.model = c ? c.model : held.weapon;
@@ -2752,6 +2911,9 @@
     return {
       caps: cloneRec.caps ? cloneRec.caps.caps : null, parts: cloneRec.caps ? cloneRec.caps.parts : null, names: anatomyParts ? anatomyParts.map((p) => p.id) : [],
       breaks: breaks.filter((b) => b.body === CLONE), wounds, lungsPm: lungsOf.get(CLONE),
+      // (blood, slice 3: its pain and blood, Feet.hurt's in place of the stand-ins)
+      pain: painState.bodies.has(CLONE) ? Pain.level(painState, CLONE, now, painKnobs()) : undefined,
+      bloodPm: bloodOf.get(CLONE) ? bloodOf.get(CLONE).pm : undefined,
     };
   }
   // Where the fighting clone's head looks: the player's head, or with its
@@ -3003,7 +3165,11 @@
     const label = Hud.slot(input.view, viewChangedAt, note, now);
     // (wind.show on: the testing bars, both bodies' wind with a mark at each capacity)
     const wind = windKnobs.show ? { player: playerWind, clone: cloneWind } : undefined;
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind });
+    // (blood, slice 1: woozy, the view darkens and closes from the edges)
+    const vignette = Stage.vignette(woozyOf(PLAYER));
+    // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
+    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)));
+    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
@@ -3176,6 +3342,14 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
+    // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
+    if (swapTarget && swapTarget.weapon === Belt.ROLL) {
+      const eHeldRoll = !fp.locked && input.held.has("KeyE");
+      swapOffer = null;
+      putOffer = null;
+      if (Rack.hold(holdE, eHeldRoll, dt, true, `pick:${swapTarget.id}`, null) && net) net.send(`pick 1 ${swapTarget.id}`);
+      return;
+    }
     swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
@@ -3417,7 +3591,9 @@
     // its capabilities lost; not its wind): a maimed body screams
     const set = sets.get(id), peak = id === PLAYER ? layers.peak : layers.peaks.get(id) || 0, rec = mortals.get(id);
     const caps = id === PLAYER ? playerCaps : rec && rec.caps ? rec.caps.caps : null;
-    const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null });
+    // (blood, slice 3: its pain and blood lost, when known: Pain.strain)
+    const painNow = Pain.strain(painState, id, now, bloodOf.get(id) ? bloodOf.get(id).pm : undefined, painKnobs());
+    const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null, pain: painNow });
     Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
   }
 
@@ -3620,7 +3796,7 @@
     const other = sets.get(CLONE);
     if (other) layers.peaks.set(CLONE, Math.max(layers.peaks.get(CLONE) || 0, other.voxels.size));
     const lost = layers.peak > 0 ? 1 - n / layers.peak : 0;
-    const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now) });
+    const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now), pain: Pain.strain(painState, PLAYER, now, bloodOf.get(PLAYER) ? bloodOf.get(PLAYER).pm : undefined, painKnobs()) });
     layers.strain = SoundEvents.ease(layers.strain, target, frameMs);
     Sound.setMuffle(SoundEvents.muffleOf(layers.strain, playerState));
     if (playerState === "dead") {
@@ -3843,7 +4019,8 @@
     const playerOpened = Guard.opened(playerGuard, now);
     const pp0 = playerPose.posture, playerStands = playerGoal === Clone.STANDING && (!pp0 || (pp0.to === Clone.STANDING && pp0.u >= 1));
     if (fp.locked) playerCrouch = Crouch.create();
-    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input), ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
+    // (blood, slice 2: it wraps crouched, the wrapping pose)
+    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input) || wrapState.since !== null || retchingNow(PLAYER, now), ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
     // (overhead moves in screen directions: yaw 0 is up the screen; crouched,
     // slowly with no run, dash or jump; guarding, walking; knocked open,
     // slowly; under what a posture allows)
@@ -3858,7 +4035,7 @@
     // run's cap following its burdened speeds; Move.burden)
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(wrapping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK)), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -4010,7 +4187,7 @@
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
     // (3D-4: F held raises nothing while every guarding hand is still
     // stowing or drawing: Attack.stowGuardBlocked)
-    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER); // (stuck: no guard, slice 5)
+    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
     Guard.key(playerGuard, blockHeld, now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
     // (stage 3D-3: only a swing or press of a guarding item lowers it, so a
@@ -4081,8 +4258,18 @@
     // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
     // shield used, two hands on a downed player, each hand's blow; off,
     // Pace's as it is)
-    const geared = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
-    if (geared.line && fighting && net && !cloneTake && !fc.swing && net.send(geared.line)) kitLineAt = now;
+    const geared0 = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    if (geared0.line && fighting && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
+    // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
+    // a blow fights a while before it tries again; the ` menu's "wrap now")
+    const mended = fighting && !fc.swing ? Mend.decide(mend, seen, geared0.decision, mendCtx(now, cloneCaps), mendKnobs(), now) : { decision: geared0.decision, line: null, say: null, wrapping: false };
+    cloneWrapAsked = false;
+    cloneWrapping = mended.wrapping;
+    if (mended.line && net) net.send(mended.line);
+    // (blood, slice 4: retching, it neither strikes nor guards)
+    const retches = retchingNow(CLONE, now);
+    if (retches) mended.decision = { ...mended.decision, attack: null, dash: false, run: false };
+    const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping || retches ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
@@ -4127,7 +4314,8 @@
     // it stands (its posture settled there); its swings aim from the drop it
     // crouches to (down before their windup is over: crouch.ms is shorter)
     const cp0 = clonePose.posture, cloneStands = cloneState.posture === Clone.STANDING && (!cp0 || (cp0.to === Clone.STANDING && cp0.u >= 1));
-    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down), ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
+    // (blood, slice 2: it wraps crouched, the wrapping pose)
+    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down) || cloneWrapping || retchingNow(CLONE, now), ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
@@ -4138,10 +4326,11 @@
     // (crouched, guarding, opened, off its feet or locked, gasping: none;
     // tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
-    const cloneDashAsk = Wind.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
+    // (blood, slice 1: woozy, it neither dashes nor runs: Stage.moveInput)
+    const cloneDashAsk = Wind.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
-      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), cloneWind, now, windKnobs, windSpeeds);
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
     // (slice 4: its dash × its burden's, Move.burden; a paced dash was
@@ -4210,6 +4399,18 @@
       if (line && net.send(line)) respawn.place = at;
       else Respawn.refused(respawn, now);
     }
+    // (blood, slice 1) while a living body bleeds, the server settles both
+    // bodies' blood about four times a second (its `pulse`)
+    if (net && now - pulseAt >= PULSE_MS) {
+      let bleeding = false;
+      for (const rec of blood.wounds.values()) {
+        const w = rec.w;
+        if (w.drain > 0 && (w.body === PLAYER || w.body === CLONE) && !deaths.has(w.body)) { bleeding = true; break; }
+      }
+      // (slice 4: and while a body cannot breathe)
+      if (!bleeding) for (const id of [PLAYER, CLONE]) if (Organs.breathless(organsState, id) && !deaths.has(id)) bleeding = true;
+      if (bleeding && net.send("pulse")) pulseAt = now;
+    }
     if (modelsDirty) buildModels();
 
     sweepSets(now);
@@ -4224,7 +4425,14 @@
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (id === CLONE || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           // (stats and builds, 1b: a standing body's figures shade it)
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, Voxels.look(bodyFigures.get(id)));
+          // (blood, slice 1: and pales with blood lost, Stage.pallor)
+          const pale = id === PLAYER || id === CLONE ? paleOf(id) : 0;
+          if (id === PLAYER || id === CLONE) paleShown.set(id, pale);
+          const shade = Voxels.look(bodyFigures.get(id));
+          // (slice 2: and its bands)
+          const bands = id === PLAYER || id === CLONE ? Belt.bands(woundList(), id) : [];
+          if (id === PLAYER || id === CLONE) bandsShown.set(id, JSON.stringify(bands));
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade);
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
@@ -4453,6 +4661,7 @@
           bodies.push({ id: PLAYER_OFF, bones: playerOffBones, rest: swordRest, hide: NO_HIDE });
         }
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
+        drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
       }
       if (sets.has(CLONE)) {
         // its place: facing the player, edging away when they come close, at
@@ -4468,8 +4677,11 @@
         // gasping, as the player's run: Wind.moveInput's rule)
         // (slice 4: its walk and run × its burden's step, Move.burden, as the player's)
         const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
-        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK;
-        const walk0 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
+        // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
+        const cloneWoozy = woozyOf(CLONE);
+        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0);
+        const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
+        const walk0 = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
         const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (the force model, slice 1: near the player's live weapon, held
         // where it would walk onto it, it creeps and does not dash in: Live.wary)
@@ -4615,6 +4827,7 @@
         if (rc && rc.at && showWeapon(CLONE_SWORD, cc.model)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
         if (ro && ro.at && showWeapon(CLONE_OFF, coff.model)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
+        drawBelt(bodies, CLONE, cloneBones); // (blood, slice 2)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
     }
     layersFrame(now, frameMs, playerState); // (the sound project, extra layers)
@@ -4689,8 +4902,12 @@
       if (posed) footfallNoise(PLAYER, playerPose.feet, posed.bones);
       if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
+      drawSpills(bodies, posed); // (blood, slice 4)
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
+      wrapFrame(now);
+      // (blood, slice 3) a surge's crash: its wind to nothing
+      for (const id of Pain.crashes(painState, now)) { const w = windOf(id); if (w) w.wind = 0; }
     }
     {
       // whole-arena frames held too long by overlapping cuts (Bout.staleWhole)
@@ -4721,6 +4938,11 @@
     const proj = Input.over(input)
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
       : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
+    // (blood, slice 1: woozy, the player's first-person view sways)
+    const playerWoozy = woozyOf(PLAYER);
+    // (slice 3: and trembles with pain's wear, Pain.shake)
+    const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs());
+    if ((playerWoozy > 0 || playerShake !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
     const reach = !!aim.contact;

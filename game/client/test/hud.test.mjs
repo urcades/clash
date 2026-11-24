@@ -166,6 +166,20 @@ test("a_held_attack_draws_its_charge_round_the_centre", () => {
   assert.ok(centreArcs(alone).length > 0);
 });
 
+// (blood, slice 2, the owner) a ring like the charge's shows the wrap's time
+test("a_wrap_draws_its_progress_round_the_centre", () => {
+  assert.equal(Hud.wrapLook(null), null, "not wrapping");
+  assert.equal(Hud.wrapLook(2).glow, 1, "held to 1");
+  assert.equal(Hud.wrapLook(1).full, false, "no halo: a done wrap is not held");
+  const quarter = recorder();
+  Hud.draw(quarter, { width: W, height: H, points: [], lines: [], reach: false, contact: null, wrap: 0.25 });
+  const sweep = Math.max(...centreArcs(quarter).map((c) => c[5] - c[4]));
+  assert.ok(Math.abs(sweep - Math.PI / 2) < 1e-9, `a quarter turn: ${sweep}`);
+  const none = recorder();
+  Hud.draw(none, { width: W, height: H, points: [], lines: [], reach: false, contact: null, wrap: null });
+  assert.equal(centreArcs(none).length, 0, "no ring when not wrapping");
+});
+
 // -- the overhead view ---------------------------------------------------------
 
 test("the view's name shows for 1.5 s after a change", () => {

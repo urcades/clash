@@ -68,6 +68,61 @@ pub const LEG_NERVE: [[i32; 3]; 5] = [
     [104, 150, -28],
 ];
 
+/// The arteries (blood, slice 1), left side, mm: the lines their runs
+/// follow, beside the bone with the nerve. An artery only relabels Muscle
+/// cells along its run (`voxels::lay_arteries`): it may pass through other
+/// inner tissue (the gut, the heart, the bone and nerve of a thin forearm)
+/// without changing it, so where a limb has no muscle the run has a gap.
+///
+/// Creature hook: this layout is body data. A giant, a dragon or an undead
+/// would carry its own lines (or none: a skeleton or a slime has no
+/// arteries); today every body is the human one.
+///
+/// The trunk: down the midline (x = 0) from the heart to the bowl of the
+/// pelvis, where the runs into the legs leave it. Thin.
+pub const TRUNK_ARTERY: [[i32; 3]; 4] = [
+    [0, 1290, 0],
+    [0, 1200, 0],
+    [0, 1100, -10],
+    [0, 980, -10],
+];
+/// The neck: one up each side, from the top of the chest to under the
+/// jaw. Two cells thick.
+pub const NECK_ARTERY: [[i32; 3]; 3] = [[30, 1410, 10], [40, 1500, 10], [40, 1570, 10]];
+/// The thigh: from the trunk's end, out through the groin and down the
+/// inside of the thigh to the knee (in front of it, where the knee has
+/// muscle). Two cells thick.
+pub const THIGH_ARTERY: [[i32; 3]; 6] = [
+    [0, 980, -10],
+    [60, 950, 10],
+    [80, 880, 20],
+    [76, 700, 20],
+    [88, 560, 10],
+    [90, 510, 30],
+];
+/// The shin: from the knee down behind the bone to the ankle and one row
+/// into the foot, so a foot cut off shows it in both faces. Thin.
+pub const SHIN_ARTERY: [[i32; 3]; 5] = [
+    [90, 510, 30],
+    [84, 440, -30],
+    [90, 300, -40],
+    [96, 150, -20],
+    [110, 70, 0],
+];
+/// The upper arm: from the shoulder down the inside front of the humerus
+/// to above the elbow. Two cells thick.
+pub const UPPER_ARM_ARTERY: [[i32; 3]; 3] = [[176, 1390, 10], [200, 1260, 20], [222, 1190, 20]];
+/// The forearm: from the elbow along the bone to the wrist and into the
+/// first rows of the hand. Thin; the forearm is mostly bone and nerve, so
+/// it has the most gaps.
+pub const FOREARM_ARTERY: [[i32; 3]; 5] = [
+    [222, 1190, 20],
+    [240, 1100, 10],
+    [256, 1040, 0],
+    [272, 960, 10],
+    [298, 862, 0],
+];
+
 /// How a body's figures shape the sculpt (stats and builds, slice 1): each
 /// a factor that is exactly 1 for the default body, so every radius below
 /// is then exactly as written and the body is today's, voxel for voxel.

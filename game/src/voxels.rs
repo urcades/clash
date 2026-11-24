@@ -24,7 +24,7 @@ use crate::sculpt::{self, Point};
 
 pub const VOXEL_MM: i32 = 20;
 
-pub const TISSUES: [Tissue; 12] = [
+pub const TISSUES: [Tissue; 17] = [
     Tissue::Skin,
     Tissue::Fat,
     Tissue::Muscle,
@@ -37,6 +37,11 @@ pub const TISSUES: [Tissue; 12] = [
     Tissue::Armor,
     Tissue::EyeLeft,
     Tissue::EyeRight,
+    Tissue::Artery,
+    Tissue::Stomach,
+    Tissue::Intestine,
+    Tissue::Liver,
+    Tissue::Spleen,
 ];
 
 /// The lowercase name used as a paperdoll element's `type` and `id`.
@@ -54,6 +59,11 @@ pub fn tissue_name(tissue: Tissue) -> &'static str {
         Tissue::Armor => "armor",
         Tissue::EyeLeft => "eye-left",
         Tissue::EyeRight => "eye-right",
+        Tissue::Artery => "artery",
+        Tissue::Stomach => "stomach",
+        Tissue::Intestine => "intestine",
+        Tissue::Liver => "liver",
+        Tissue::Spleen => "spleen",
     }
 }
 
@@ -283,6 +293,19 @@ fn chain(
     from: &[Cell],
     allowed: impl Fn(Cell) -> bool,
 ) -> Vec<Cell> {
+    path(grid, line, from, allowed, |_| 0).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`chain`]'s search, with `extra(c)` added to the cost of stepping into
+/// `c` (so a path can prefer some cells), and an error in place of the
+/// panic when no path reaches the line's end.
+fn path(
+    grid: &Grid,
+    line: &[[i32; 3]],
+    from: &[Cell],
+    allowed: impl Fn(Cell) -> bool,
+    extra: impl Fn(Cell) -> u32,
+) -> Result<Vec<Cell>, String> {
     let v = f64::from(VOXEL_MM);
     let reach = (2.5 * v).max(40.0);
     let near = |c: Cell| to_line(centre(c), line);
@@ -307,7 +330,7 @@ fn chain(
             }
         }
     }
-    let target = best.expect("a free cell near the chain's end").1;
+    let target = best.ok_or_else(|| format!("no free cell near the end of {line:?}"))?.1;
 
     let mut cost = vec![u32::MAX; grid.len()];
     let mut came = vec![usize::MAX; grid.len()];
@@ -330,7 +353,7 @@ fn chain(
                 out.push(grid.cell(j));
             }
             out.reverse();
-            return out;
+            return Ok(out);
         }
         for n in around(c) {
             if !free(n) {
@@ -338,7 +361,7 @@ fn chain(
             }
             let j = grid.index(n).expect("free cells are on the grid");
             let off = near(n) / v;
-            let step = 16 + (16.0 * off * off) as u32;
+            let step = 16 + (16.0 * off * off) as u32 + extra(n);
             if k + step < cost[j] {
                 cost[j] = k + step;
                 came[j] = i;
@@ -353,10 +376,10 @@ fn chain(
             let e = centre_mm(target);
             (0..3).map(|a| (c[a] - e[a]) * (c[a] - e[a])).sum::<i32>()
         });
-    panic!(
+    Err(format!(
         "no chain along {line:?}: got as far as {reached:?}, not {:?}",
         centre_mm(target)
-    )
+    ))
 }
 
 /// Marks `cells` and their mirror images.
@@ -374,8 +397,111 @@ fn generate(shape: &sculpt::Shape) -> [Fill; 16] {
     fills
 }
 
-/// The body as sculpted, before the eyes are set in the face.
+/// The body as sculpted, with its arteries, before the eyes are set in the
+/// face.
 fn sculpted(shape: &sculpt::Shape) -> [Fill; 16] {
+    sculpted_with(shape, true)
+}
+
+/// The organ a gut cell centred at `p` (body space, mm) is (blood, slice
+/// 4): the liver the upper belly on the body's right (x < 0), the spleen a
+/// small piece at the upper left and back, the stomach the rest of the
+/// upper belly, the intestines everything below (the lower belly and the
+/// bowl of the pelvis). One-sided: the liver and the spleen are not
+/// mirrored. Creature hook: a creature's organs would be laid here.
+pub fn organ_at(p: Point) -> Tissue {
+    let [x, y, z] = p;
+    if y >= 1100.0 && x < -10.0 {
+        Tissue::Liver
+    } else if y >= 1060.0 && x > 40.0 && z <= 0.0 {
+        Tissue::Spleen
+    } else if y >= 1080.0 {
+        Tissue::Stomach
+    } else {
+        Tissue::Intestine
+    }
+}
+
+/// The extra cost of a run's step into a cell that is not Muscle (the
+/// chains' step is 16 plus 16 per square voxel off the line): a run keeps
+/// to the muscle when there is muscle near its line.
+const ARTERY_OFF_MUSCLE: u32 = 40;
+
+/// Lays the arteries ([`sculpt::TRUNK_ARTERY`] and the rest) into the
+/// tissues of a sculpted body: each run is the cheapest face-connected path
+/// along its line through the body's inner cells (not skin, brain, eyes or
+/// the head), a Muscle cell cheapest; the Muscle cells on it become Artery,
+/// and a thick run also takes one Muscle neighbour of each. Nothing else
+/// changes: no cell is made solid and no other tissue is relabelled, so a
+/// blow carves the body exactly as before (an artery is Muscle's material
+/// and density). Left and right are mirrored; the trunk's run keeps to the
+/// midline. A run with no path (a body shaped far from the default) is
+/// left out. Returns the runs laid, for the tests.
+fn lay_arteries(grid: &Grid, tissue: &mut [Option<Tissue>]) -> Vec<(&'static str, Vec<Cell>)> {
+    use crate::anatomy::HEAD;
+    let n = grid.len();
+    let at = |tissue: &[Option<Tissue>], c: Cell| grid.index(c).and_then(|i| tissue[i]);
+    let mut artery = vec![false; n];
+    let mut laid = Vec::new();
+    // (name, line, thick, starts from the end of run k)
+    let runs: [(&str, &[[i32; 3]], bool, Option<usize>); 6] = [
+        ("trunk", &sculpt::TRUNK_ARTERY, false, None),
+        ("neck", &sculpt::NECK_ARTERY, true, None),
+        ("thigh", &sculpt::THIGH_ARTERY, true, Some(0)),
+        ("shin", &sculpt::SHIN_ARTERY, false, Some(2)),
+        ("upper-arm", &sculpt::UPPER_ARM_ARTERY, true, None),
+        ("forearm", &sculpt::FOREARM_ARTERY, false, Some(4)),
+    ];
+    let mut paths: Vec<Option<Vec<Cell>>> = Vec::new();
+    for (name, line, thick, after) in runs {
+        let midline = name == "trunk";
+        let inner = |c: Cell| {
+            (if midline { c[0] == 0 } else { c[0] > 0 })
+                && part_at(c) != HEAD
+                && at(tissue, c).is_some_and(|t| {
+                    !matches!(
+                        t,
+                        Tissue::Skin | Tissue::Brain | Tissue::EyeLeft | Tissue::EyeRight | Tissue::Armor
+                    )
+                })
+        };
+        let muscle = |c: Cell| at(tissue, c) == Some(Tissue::Muscle);
+        let from = match after.and_then(|k| paths[k].as_ref()) {
+            Some(p) => vec![*p.last().expect("a laid run has cells")],
+            None => vec![nearest(line[0])],
+        };
+        let found = path(grid, line, &from, inner, |c| if muscle(c) { 0 } else { ARTERY_OFF_MUSCLE }).ok();
+        if let Some(p) = &found {
+            let mut mine: Vec<Cell> = p.iter().copied().filter(|&c| muscle(c)).collect();
+            if thick {
+                let near = |c: Cell| to_line(centre(c), line);
+                let mut more = Vec::new();
+                for &c in &mine {
+                    let side = around(c)
+                        .into_iter()
+                        .filter(|&m| inner(m) && muscle(m) && !mine.contains(&m) && !more.contains(&m))
+                        .min_by(|a, b| near(*a).total_cmp(&near(*b)).then(a.cmp(b)));
+                    more.extend(side);
+                }
+                mine.extend(more);
+            }
+            mark_mirrored(grid, &mut artery, &mine);
+            laid.push((name, mine));
+        }
+        paths.push(found);
+    }
+    for i in 0..n {
+        if artery[i] {
+            debug_assert_eq!(tissue[i], Some(Tissue::Muscle), "an artery relabels muscle");
+            tissue[i] = Some(Tissue::Artery);
+        }
+    }
+    laid
+}
+
+/// The body as sculpted, before the eyes are set in the face; with its
+/// arteries when `arteries`.
+fn sculpted_with(shape: &sculpt::Shape, arteries: bool) -> [Fill; 16] {
     use crate::anatomy::HEAD;
     let grid = Grid::new();
     let n = grid.len();
@@ -438,16 +564,31 @@ fn sculpted(shape: &sculpt::Shape) -> [Fill; 16] {
     fill_pits(&grid, &mut solid);
     let depth = depths(&grid, &solid);
 
+    let mut tissue: Vec<Option<Tissue>> = vec![None; n];
+    for i in (0..n).filter(|&i| solid[i]) {
+        let c = grid.cell(i);
+        let d = depth[i];
+        tissue[i] = Some(if nerve[i] && d > 0 {
+            Tissue::Nerve
+        } else {
+            tissue_at(part_at(c), d, centre(c), bone[i], shape)
+        });
+    }
+    if arteries {
+        lay_arteries(&grid, &mut tissue);
+        // (slice 4: and the gut's organs, laid with them)
+        for i in 0..n {
+            if tissue[i] == Some(Tissue::Gut) {
+                tissue[i] = Some(organ_at(centre(grid.cell(i))));
+            }
+        }
+    }
+
     let mut fills: [Fill; 16] = Default::default();
     for i in (0..n).filter(|&i| solid[i]) {
         let c = grid.cell(i);
         let part = part_at(c);
-        let d = depth[i];
-        let tissue = if nerve[i] && d > 0 {
-            Tissue::Nerve
-        } else {
-            tissue_at(part, d, centre(c), bone[i], shape)
-        };
+        let tissue = tissue[i].expect("a solid cell has a tissue");
         let o = cell_of(body_pivot(part));
         let local = [0, 1, 2].map(|a| {
             let v = c[a] - o[a];
@@ -841,11 +982,21 @@ mod tests {
         ix(&other)
     }
 
-    /// The tissue on the other side: the left eye <-> the right eye.
+    /// The tissue on the other side: the left eye <-> the right eye; the
+    /// gut's organs (slice 4: the liver and spleen one-sided) as the gut
+    /// they were carved from.
     fn mirror_tissue(t: Tissue) -> Tissue {
         match t {
             Tissue::EyeLeft => Tissue::EyeRight,
             Tissue::EyeRight => Tissue::EyeLeft,
+            t => as_gut(t),
+        }
+    }
+
+    /// A gut organ (slice 4) read as the gut cell it was carved from.
+    fn as_gut(t: Tissue) -> Tissue {
+        match t {
+            Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => Tissue::Gut,
             t => t,
         }
     }
@@ -856,7 +1007,7 @@ mod tests {
         for (&[x, y, z], &(p, t)) in &body {
             let other = body.get(&[-x, y, z]);
             assert_eq!(
-                other,
+                other.map(|(q, u)| (*q, as_gut(*u))).as_ref(),
                 Some(&(mirror_part(p), mirror_tissue(t))),
                 "{} {t:?} at {:?} has no mirror image",
                 PARTS[p as usize].id,
@@ -1015,10 +1166,31 @@ mod tests {
         only(Tissue::Brain, &["head"]);
         only(Tissue::Heart, &["torso"]);
         only(Tissue::Lung, &["torso"]);
-        only(Tissue::Gut, &["torso", "hips"]);
-        for organ in [Tissue::Heart, Tissue::Lung, Tissue::Gut] {
+        // (slice 4: every gut cell is one of the gut's organs)
+        assert_eq!(count(Tissue::Gut), 0);
+        for organ in [Tissue::Stomach, Tissue::Intestine, Tissue::Liver, Tissue::Spleen] {
+            only(organ, &["torso", "hips"]);
+            assert!(count(organ) > 0, "{organ:?}");
+        }
+        for organ in [Tissue::Heart, Tissue::Lung, Tissue::Stomach, Tissue::Liver] {
             assert!(has("torso", organ), "torso has {organ:?}");
         }
+        // the liver on the body's right, the spleen on its left
+        for (c, (_, t)) in &body {
+            if *t == Tissue::Liver {
+                assert!(c[0] < 0, "liver at {c:?}");
+            }
+            if *t == Tissue::Spleen {
+                assert!(c[0] > 0, "spleen at {c:?}");
+            }
+        }
+        eprintln!(
+            "gut organs: stomach {} intestine {} liver {} spleen {}",
+            count(Tissue::Stomach),
+            count(Tissue::Intestine),
+            count(Tissue::Liver),
+            count(Tissue::Spleen)
+        );
         let brain = count(Tissue::Brain) as f64;
         let least = 50.0 * (25.0 / f64::from(VOXEL_MM)).powi(3) / 2.0;
         assert!(brain >= least, "{brain} brain voxels, want {least}");
@@ -1314,6 +1486,105 @@ mod tests {
         }
     }
 
+    /// The arteries (blood, slice 1) change nothing but tissue labels, and
+    /// only Muscle -> Artery: every cell is where it was, and every other
+    /// tissue is as it was.
+    #[test]
+    fn arteries_only_relabel_muscle() {
+        let plain = sculpted_with(&sculpt::Shape::DEFAULT, false);
+        let laid = sculpted(&sculpt::Shape::DEFAULT);
+        let mut relabelled = 0;
+        for (p, (a, b)) in plain.iter().zip(&laid).enumerate() {
+            assert_eq!(a.len(), b.len(), "{}", PARTS[p].id);
+            for ((ca, ta), (cb, tb)) in a.iter().zip(b) {
+                assert_eq!(ca, cb, "{}", PARTS[p].id);
+                if ta != tb {
+                    // (slice 4: and a gut cell to one of the gut's organs)
+                    if *ta == Tissue::Gut {
+                        assert_eq!(as_gut(*tb), Tissue::Gut, "{} {ca:?}", PARTS[p].id);
+                        continue;
+                    }
+                    assert_eq!((*ta, *tb), (Tissue::Muscle, Tissue::Artery), "{} {ca:?}", PARTS[p].id);
+                    relabelled += 1;
+                }
+            }
+        }
+        assert_eq!(relabelled, count(Tissue::Artery));
+    }
+
+    /// Artery voxels per part on the default body (the layout in
+    /// `sculpt::TRUNK_ARTERY` and the rest). The forearm is mostly bone and
+    /// nerve, so its run has gaps; the knee has one row without.
+    #[test]
+    fn arteries_follow_the_layout() {
+        let by_part: BTreeMap<&str, usize> = PARTS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, fills()[i].iter().filter(|(_, t)| *t == Tissue::Artery).count()))
+            .collect();
+        eprintln!("artery voxels by part: {by_part:?}");
+        for id in ["head", "hips", "left-fingers", "right-fingers"] {
+            assert_eq!(by_part[id], 0, "{id}");
+        }
+        for id in [
+            "neck", "torso", "upper-left-arm", "lower-left-arm", "left-hand", "left-leg", "left-foot",
+        ] {
+            assert!(by_part[id] > 0, "{id} has an artery");
+            assert_eq!(by_part[id], by_part[PARTS[mirror_part(ix(id)) as usize].id], "{id} mirrored");
+        }
+        // the upper runs are two cells thick, the lower thin
+        let rows = |id: &str| -> BTreeMap<i16, usize> {
+            let mut m = BTreeMap::new();
+            for ((_, y, _), t) in &fills()[ix(id) as usize] {
+                if *t == Tissue::Artery {
+                    *m.entry(*y).or_default() += 1;
+                }
+            }
+            m
+        };
+        let thick = |id: &str| {
+            let r = rows(id);
+            r.values().filter(|&&n| n >= 2).count() * 10 >= r.len() * 8
+        };
+        assert!(thick("neck") && thick("upper-left-arm"));
+        assert!(rows("lower-left-arm").values().all(|&n| n == 1));
+        // the leg: thick above the knee, thin below it, to the ankle
+        let knee = nearest([0, 502, 0])[1] - cell_of(body_pivot(ix("left-leg")))[1];
+        let leg = rows("left-leg");
+        let above: Vec<usize> = leg.range(knee as i16 + 2..).map(|(_, &n)| n).collect();
+        let below: Vec<usize> = leg.range(..knee as i16 - 2).map(|(_, &n)| n).collect();
+        assert!(above.iter().filter(|&&n| n >= 2).count() * 10 >= above.len() * 8, "{leg:?}");
+        assert!(below.iter().all(|&n| n <= 2), "{leg:?}");
+        let ankle = nearest(sculpt::ANKLE)[1] - cell_of(body_pivot(ix("left-leg")))[1];
+        assert!(*leg.keys().next().unwrap() <= ankle as i16 + 2, "the shin's run reaches the ankle: {leg:?}");
+        assert_eq!(
+            by_part.values().sum::<usize>(),
+            count(Tissue::Artery),
+        );
+    }
+
+    /// `cargo test -p duel print_arteries -- --ignored --nocapture`: every
+    /// artery voxel of the body's left side and midline, by part and row.
+    #[test]
+    #[ignore]
+    fn print_arteries() {
+        for (i, p) in PARTS.iter().enumerate() {
+            let mut rows: BTreeMap<i32, Vec<[i32; 2]>> = BTreeMap::new();
+            for (q, c, t) in placed() {
+                if q as usize == i && t == Tissue::Artery && c[0] >= 0 {
+                    rows.entry(c[1] * VOXEL_MM + GRID_Y0)
+                        .or_default()
+                        .push([c[0] * VOXEL_MM, c[2] * VOXEL_MM]);
+                }
+            }
+            let n: usize = fills()[i].iter().filter(|(_, t)| *t == Tissue::Artery).count();
+            println!("{} ({n} artery voxels, both sides):", p.id);
+            for (y, xz) in rows.iter().rev() {
+                println!("  y {y}: (x, z) mm {xz:?}");
+            }
+        }
+    }
+
     #[test]
     fn tissue_names_round_trip() {
         let names: BTreeSet<&str> = TISSUES.iter().map(|&t| tissue_name(t)).collect();
@@ -1358,13 +1629,39 @@ mod builds {
 
     /// The default body is today's body voxel for voxel: the digest was
     /// recorded by this same function over `fills()` at 5d8218c, before
-    /// the sculpt took a shape (8614 voxels).
+    /// the sculpt took a shape (8614 voxels). Re-recorded 2026-11-21 for
+    /// the arteries (owner's word): tissue labels only, the count unchanged
+    /// (was 0xca57_a57a_4a44_e2f2; see
+    /// `without_its_arteries_the_default_body_is_todays`). Re-recorded
+    /// again 2026-11-23 for the gut's organs (blood slice 4), labels only:
+    /// was 0xaafd_b2dc_7738_b782.
     #[test]
     fn the_default_build_is_todays_body() {
+        const NOW: (u64, usize) = (0x176b_70af_5477_c089, 8614);
+        assert_eq!(digest(fills()), NOW);
+        assert_eq!(digest(&generate(&sculpt::Shape::DEFAULT)), NOW);
+        assert_eq!(digest(&fills_for(&build::DEFAULT)), NOW);
+    }
+
+    /// The arteries and (slice 4) the gut's organs are only labels: read as
+    /// Muscle and Gut again, the default body is the body pinned at
+    /// 5d8218c, voxel for voxel.
+    #[test]
+    fn without_its_arteries_the_default_body_is_todays() {
         const AT_5D8218C: (u64, usize) = (0xca57_a57a_4a44_e2f2, 8614);
-        assert_eq!(digest(fills()), AT_5D8218C);
-        assert_eq!(digest(&generate(&sculpt::Shape::DEFAULT)), AT_5D8218C);
-        assert_eq!(digest(&fills_for(&build::DEFAULT)), AT_5D8218C);
+        let mut f = fills().clone();
+        for part in &mut f {
+            for (_, t) in part.iter_mut() {
+                if *t == Tissue::Artery {
+                    *t = Tissue::Muscle;
+                }
+                // (slice 4: and the gut's organs back to the gut)
+                if matches!(*t, Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen) {
+                    *t = Tissue::Gut;
+                }
+            }
+        }
+        assert_eq!(digest(&f), AT_5D8218C);
     }
 
     fn counts(b: &Build) -> BTreeMap<Tissue, usize> {
@@ -1421,3 +1718,4 @@ mod builds {
         }
     }
 }
+

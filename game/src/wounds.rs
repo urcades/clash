@@ -12,7 +12,7 @@ use crate::anatomy::{
 use crate::schema::{ArenaRead, ArenaWrite, BodyId, Contact, PartIx, Tissue, VoxelKey, Wound};
 use crate::sever;
 use crate::voxels::cell_of;
-use crate::{rig, strike};
+use crate::{blood, rig, strike};
 
 /// Drops falling from the wound.
 pub const DRIP: u8 = 0;
@@ -75,25 +75,34 @@ const RADIAL_MIN_CELLS: f64 = 2.0;
 /// whose blade did not move. A wound whose voxels were mostly pierced
 /// (`removed` carries each voxel's contact) bleeds one class higher, up to
 /// `SPRAY`.
+///
+/// Blood, slice 1: its drain is by what it opened (`blood::Knobs::
+/// drain_of`): each voxel's vascular value, and its part's artery run
+/// when an artery voxel was among them (`artery`); `core` when the heart
+/// was.
 pub fn opened(
     removed: &[(VoxelKey, Tissue, Contact)],
     bones: &strike::Bones,
     blade_of: &dyn Fn(PartIx) -> [f64; 3],
     now_ms: u64,
+    k: &blood::Knobs,
 ) -> Vec<Wound> {
-    // per part: the blood-carrying cells, and how many were pierced
-    let mut by_part: BTreeMap<PartIx, (Vec<[f64; 3]>, usize)> = BTreeMap::new();
-    for (k, t, contact) in removed {
+    // per part: the blood-carrying cells, how many were pierced, and their
+    // tissues
+    #[allow(clippy::type_complexity)]
+    let mut by_part: BTreeMap<PartIx, (Vec<[f64; 3]>, usize, Vec<Tissue>)> = BTreeMap::new();
+    for (key, t, contact) in removed {
         if bleeds(*t) {
-            let c = [k.x, k.y, k.z].map(f64::from);
-            let (cells, pierced) = by_part.entry(k.part).or_default();
+            let c = [key.x, key.y, key.z].map(f64::from);
+            let (cells, pierced, tissues) = by_part.entry(key.part).or_default();
             cells.push(c);
+            tissues.push(*t);
             *pierced += usize::from(*contact == Contact::Piercing);
         }
     }
     by_part
         .into_iter()
-        .map(|(part, (cells, pierced))| {
+        .map(|(part, (cells, pierced, tissues))| {
             let n = cells.len() as f64;
             let c = [0, 1, 2].map(|i| cells.iter().map(|p| p[i]).sum::<f64>() / n);
             let cell = c.map(|v| v.round() as i16);
@@ -119,9 +128,35 @@ pub fn opened(
                 },
                 severed: false,
                 at_ms: now_ms,
+                ..vessels(part, cell[1], &tissues, k)
             }
         })
         .collect()
+}
+
+/// The blood fields of a wound in `part` at row `cell_y` that opened
+/// `tissues` (the rest are filled by the caller): its drain, whether an
+/// artery or the heart was among them, not inner, made by no one yet.
+pub fn vessels(part: PartIx, cell_y: i16, tissues: &[Tissue], k: &blood::Knobs) -> Wound {
+    let artery = tissues.contains(&Tissue::Artery);
+    let run = if artery { blood::run_of(part, cell_y) } else { None };
+    Wound {
+        part,
+        cell: [0; 3],
+        out: [0; 3],
+        size: 0,
+        class: DRIP,
+        severed: false,
+        at_ms: 0,
+        drain: k.drain_of(tissues.iter().copied().filter(|t| bleeds(*t)), run),
+        artery,
+        core: tissues.contains(&Tissue::Heart),
+        inner: false,
+        by: 0,
+        weapon: String::new(),
+        rolls: 0,
+        spilled: false,
+    }
 }
 
 const FACES: [[i32; 3]; 6] = [
@@ -193,6 +228,7 @@ fn face_wound(
     at: [f64; 3],
     out: [f64; 3],
     now_ms: u64,
+    k: &blood::Knobs,
 ) -> Wound {
     let d2 = |i: usize| {
         (0..3)
@@ -214,6 +250,8 @@ fn face_wound(
         class: class_of(part, cell[1]),
         severed: true,
         at_ms: now_ms,
+        // (blood, slice 1: a face bleeds by what it shows)
+        ..vessels(part, cell[1], &ix.iter().map(|&i| cells[i].row.tissue).collect::<Vec<_>>(), k)
     }
 }
 
@@ -245,7 +283,13 @@ impl<'a> Faces<'a> {
     /// centroid of its voxels facing `b`, `b`'s at the centroid of its
     /// voxels facing `a`, each as big as its face, facing the other's
     /// centroid. `None` when no face is found within `FACING_STEPS`.
-    pub fn between(&self, a: &[usize], b: &[usize], now_ms: u64) -> Option<(Wound, Wound)> {
+    pub fn between(
+        &self,
+        a: &[usize],
+        b: &[usize],
+        now_ms: u64,
+        k: &blood::Knobs,
+    ) -> Option<(Wound, Wound)> {
         let cells = self.cells;
         let a_face = facing(
             cells,
@@ -270,8 +314,8 @@ impl<'a> Faces<'a> {
         let (ca, cb) = (centroid(cells, &a_face), centroid(cells, &b_face));
         let ab = [0, 1, 2].map(|k| cb[k] - ca[k]);
         Some((
-            face_wound(cells, &a_face, ca, ab, now_ms),
-            face_wound(cells, &b_face, cb, ab.map(|v| -v), now_ms),
+            face_wound(cells, &a_face, ca, ab, now_ms, k),
+            face_wound(cells, &b_face, cb, ab.map(|v| -v), now_ms, k),
         ))
     }
 }
@@ -319,8 +363,16 @@ impl Book {
     /// Record `w`: grown into the nearest wound of its part within
     /// `MERGE_CELLS` (sizes added, its time renewed; a cut face takes
     /// over the place, direction and class of an open wound it meets),
-    /// else added, replacing the smallest (then oldest) when the body
-    /// already has `max`.
+    /// else added, replacing one when the body already has `max`.
+    ///
+    /// Blood, slice 1: an inner wound grows only an inner one and an open
+    /// one only an open one; grown, the drains add, it is an artery or
+    /// core wound if either was, and it is named for the larger drain's
+    /// maker. The one replaced at the cap is a closed wound (drain 0)
+    /// first, then the least drain, then the smallest, then the oldest;
+    /// never an artery or core wound. When only those are left, a new
+    /// wound that is neither is dropped, and one that is either is kept
+    /// past the cap.
     fn add(&mut self, w: Wound, max: usize) {
         if max == 0 {
             return;
@@ -333,26 +385,41 @@ impl Book {
         let near = self
             .now
             .iter()
-            .filter(|(_, e)| e.part == w.part && dist2(e) <= MERGE_CELLS * MERGE_CELLS)
+            .filter(|(_, e)| {
+                e.part == w.part && e.inner == w.inner && dist2(e) <= MERGE_CELLS * MERGE_CELLS
+            })
             .min_by_key(|(seq, e)| (dist2(e), **seq))
             .map(|(seq, _)| *seq);
         if let Some(seq) = near {
             let e = self.now.get_mut(&seq).expect("found above");
             e.size = e.size.saturating_add(w.size);
             e.at_ms = w.at_ms;
+            if w.drain >= e.drain {
+                (e.by, e.weapon) = (w.by, w.weapon.clone());
+            }
+            e.drain = e.drain.saturating_add(w.drain);
+            e.artery |= w.artery;
+            e.core |= w.core;
             if w.severed && !e.severed {
                 (e.cell, e.out, e.class, e.severed) = (w.cell, w.out, w.class, true);
             }
             return;
         }
+        let kept = |e: &Wound| e.artery || e.core;
         while self.now.len() >= max {
-            let smallest = self
+            let least = self
                 .now
                 .iter()
-                .min_by_key(|(seq, e)| (e.size, e.at_ms, **seq))
-                .map(|(seq, _)| *seq)
-                .expect("not empty");
-            self.now.remove(&smallest);
+                .filter(|(_, e)| !kept(e))
+                .min_by_key(|(seq, e)| (e.drain > 0, e.drain, e.size, e.at_ms, **seq))
+                .map(|(seq, _)| *seq);
+            match least {
+                Some(seq) => {
+                    self.now.remove(&seq);
+                }
+                None if kept(&w) => break,
+                None => return,
+            }
         }
         self.insert(w);
     }
@@ -415,6 +482,38 @@ impl Ledger {
         Ok(())
     }
 
+    /// Blood, slice 2: an edge or a point removed flesh at part-local row
+    /// `y` of `part`: every band on a wound of that part within two rows is
+    /// cut (its rolls back to 0).
+    pub fn cut_bands(&mut self, r: &ArenaRead<'_>, body: BodyId, part: PartIx, y: i16) -> fold3::Result<()> {
+        for w in self.book(r, body)?.now.values_mut() {
+            if w.part == part && w.rolls > 0 && (w.cell[1] - y).abs() <= 2 {
+                w.rolls = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Blood, slice 4: the newest, largest-draining wound `body` has in
+    /// `parts`, as it now stands (the wound a blow to the gut opened).
+    pub fn newest_in(&mut self, r: &ArenaRead<'_>, body: BodyId, parts: &[PartIx]) -> fold3::Result<Option<u32>> {
+        Ok(self
+            .book(r, body)?
+            .now
+            .iter()
+            .filter(|(_, w)| parts.contains(&w.part))
+            .max_by_key(|(seq, w)| (w.at_ms, w.drain, **seq))
+            .map(|(seq, _)| *seq))
+    }
+
+    /// Blood, slice 4: wound `seq` of `body` spilled the intestines.
+    pub fn spill(&mut self, r: &ArenaRead<'_>, body: BodyId, seq: u32) -> fold3::Result<()> {
+        if let Some(w) = self.book(r, body)?.now.get_mut(&seq) {
+            w.spilled = true;
+        }
+        Ok(())
+    }
+
     /// Remove wound `seq` of `body`.
     pub fn remove(&mut self, r: &ArenaRead<'_>, body: BodyId, seq: u32) -> fold3::Result<()> {
         self.book(r, body)?.now.remove(&seq);
@@ -467,6 +566,14 @@ mod tests {
             class: class_of(part, cell[1]),
             severed: false,
             at_ms,
+            drain: 0,
+            artery: false,
+            core: false,
+            inner: false,
+            by: 0,
+            weapon: String::new(),
+            rolls: 0,
+            spilled: false,
         }
     }
 
@@ -504,14 +611,14 @@ mod tests {
         }
         let removed = removed_at(LOWER_LEFT_ARM, &row);
         // travelling +x: it came in from −x
-        let w = opened(&removed, &bones, &|_| [3000.0, 0.0, 0.0], 9);
+        let w = opened(&removed, &bones, &|_| [3000.0, 0.0, 0.0], 9, &blood::Knobs::defaults());
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].out, [-1000, 0, 0]);
         // travelling −z: it came in from +z
-        let w = opened(&removed, &bones, &|_| [0.0, 0.0, -50.0], 9);
+        let w = opened(&removed, &bones, &|_| [0.0, 0.0, -50.0], 9, &blood::Knobs::defaults());
         assert_eq!(w[0].out, [0, 0, 1000]);
         // a blade that did not move leaves the radial direction
-        let w = opened(&removed, &bones, &|_| [0.0; 3], 9);
+        let w = opened(&removed, &bones, &|_| [0.0; 3], 9, &blood::Knobs::defaults());
         assert_eq!(w[0].out, [1000, 0, 0]);
     }
 
@@ -524,7 +631,7 @@ mod tests {
             LOWER_LEFT_ARM,
             &[(2, -5, 0), (2, -5, 1), (3, -5, 0), (3, -5, 1)],
         );
-        let w = opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9);
+        let w = opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9, &blood::Knobs::defaults());
         assert_eq!(w.len(), 1);
         // (2.5, 0.5) from the axis
         assert_eq!(w[0].out, [981, 0, 196]);
@@ -541,7 +648,7 @@ mod tests {
             for (r, c) in removed.iter_mut().zip(contacts) {
                 r.2 = *c;
             }
-            opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9)[0].class
+            opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9, &blood::Knobs::defaults())[0].class
         };
         use Contact::{Edged, Piercing};
         let pierced = [Piercing; 4];
@@ -563,7 +670,7 @@ mod tests {
         removed[0].2 = Piercing;
         removed[1].1 = Tissue::Skin;
         removed[1].2 = Piercing;
-        let w = opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9);
+        let w = opened(&removed, &bones, &|_| [0.0, 0.0, 3000.0], 9, &blood::Knobs::defaults());
         assert_eq!((w[0].size, w[0].class), (1, DRIP));
     }
 

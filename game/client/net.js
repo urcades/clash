@@ -165,10 +165,20 @@ window.Net = (() => {
       // left, 1 right), decoded as a map "body:hand" → { item, weapon };
       // bare when none. Then one `<body> stowed <item> <weapon>` line per
       // stowed item (stage 3D-4): `stowed`, a map body → { item, weapon }.
-      const holds = new Map(), stowed = new Map();
+      // (blood, slice 2) and one `<body> belt <item> <slot>` line per roll
+      // on a belt: `belts`, a map body → [{ item, slot }] in slot order.
+      const holds = new Map(), stowed = new Map(), belts = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
         if (words.length !== 4) continue;
+        if (words[1] === "belt") {
+          const n = ints(`${words[0]} ${words[2]} ${words[3]}`);
+          if (n) {
+            if (!belts.has(n[0])) belts.set(n[0], []);
+            belts.get(n[0]).push({ item: n[1], slot: n[2] });
+          }
+          continue;
+        }
         if (words[1] === "stowed") {
           const n = ints(`${words[0]} ${words[2]}`);
           if (n && WEAPON_ID.test(words[3]) && words[3] !== "-") stowed.set(n[0], { item: n[1], weapon: words[3] });
@@ -177,7 +187,8 @@ window.Net = (() => {
         const n = ints(words.slice(0, 3).join(" "));
         if (n && WEAPON_ID.test(words[3])) holds.set(`${n[0]}:${n[1]}`, { item: n[2], weapon: words[3] === "-" ? null : words[3] });
       }
-      return { type: "holds", holds, stowed };
+      for (const list of belts.values()) list.sort((a, b) => a.slot - b.slot);
+      return { type: "holds", holds, stowed, belts };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when
@@ -220,14 +231,18 @@ window.Net = (() => {
     }
     if (kind === "death") {
       // one `<body> <attacker> <weapon> <attack> <variant> <cause> <contact>
-      // <eye>` line per death; bare when none
+      // <eye>` line per death, and (blood, slice 1) `<part> <inner>` (255:
+      // no part); bare when none
       const deaths = new Map();
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if (w.length !== 8) continue;
+        if (w.length !== 8 && w.length !== 10) continue;
         const n = ints([w[0], w[1], w[7]].join(" "));
         if (!n || (n[2] !== 0 && n[2] !== 1)) continue;
-        deaths.set(n[0], { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 });
+        const d = { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 };
+        const more = w.length === 10 ? ints(`${w[8]} ${w[9]}`) : null;
+        if (more) Object.assign(d, { part: more[0] === 255 ? null : more[0], inner: more[1] === 1 });
+        deaths.set(n[0], d);
       }
       return { type: "death", deaths };
     }
@@ -264,15 +279,51 @@ window.Net = (() => {
       }
       return { type: "eyes", eyes };
     }
+    if (kind === "organs") {
+      // (blood, slice 4) one `<body> <retch_ago_ms> <retch_every_ms>
+      // <breathless_ms>` line per body
+      const organs = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 4 && n.slice(1).every((v) => v >= 0)) organs.set(n[0], { retchAgoMs: n[1], everyMs: n[2], breathlessMs: n[3] });
+      }
+      return { type: "organs", organs };
+    }
+    if (kind === "pain") {
+      // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
+      // <crash_ms> <grit>` line per body
+      const pain = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 7 && n.slice(1).every((v) => v >= 0)) pain.set(n[0], { pain: n[1], wearPm: n[2], flinchMs: n[3], surgeMs: n[4], crashMs: n[5], grit: n[6] });
+      }
+      return { type: "pain", pain };
+    }
+    if (kind === "blood") {
+      // (blood, slice 1) one `<body> <left_pm> <undead>` line per body
+      const blood = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        // (slice 2: then its clotting figure, per mille)
+        if (n && (n.length === 3 || n.length === 4) && n[1] >= 0 && n[1] <= 1000) blood.set(n[0], { pm: n[1], undead: n[2] === 1, clotting: n.length === 4 ? n[3] : 1000 });
+      }
+      return { type: "blood", blood };
+    }
     if (kind === "wounds") {
       const wounds = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
         if (!n || n.length < 13) continue; // later fields, if any, are not known here
         const [body, seq, part, cx, cy, cz, ox, oy, oz, size, cls, severed, atMs] = n;
-        wounds.set(`${body}:${seq}`, {
-          body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs,
-        });
+        const w = { body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs };
+        // (blood, slice 1: its drain, µl/s, and whether it opened an
+        // artery, is inner and opened the heart)
+        if (n.length >= 17) Object.assign(w, { drain: n[13], artery: n[14] !== 0, inner: n[15] !== 0, core: n[16] !== 0 });
+        // (blood, slice 2: the rolls tied on it)
+        if (n.length >= 18) w.rolls = n[17];
+        // (slice 4: whether it spilled the intestines)
+        if (n.length >= 19) w.spilled = n[18] !== 0;
+        wounds.set(`${body}:${seq}`, w);
       }
       return { type: "wounds", wounds };
     }

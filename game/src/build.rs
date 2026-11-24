@@ -389,7 +389,9 @@ pub fn set_body(db: &Db<Arena>, body: BodyId, build: &Build) -> Result<(), Strin
             return write(tx, body, &build);
         }
         let name = tx.read().bodies.get(&body)?.map_or_else(|| "body".to_string(), |b| b.name);
-        crate::bodies::remake(tx, body, &name, &build)
+        crate::bodies::remake(tx, body, &name, &build)?;
+        // (blood, slice 2: made anew, with a full belt)
+        crate::bandage::stock(tx, body, crate::bandage::START)
     })
     .map_err(|e| e.to_string())
 }
@@ -404,6 +406,11 @@ pub fn choose(db: &Db<Arena>, name: &str) -> Result<(), String> {
     db.write(|tx| {
         let pname = tx.read().bodies.get(&player)?.map_or_else(|| "player".to_string(), |b| b.name);
         crate::bodies::remake(tx, player, &pname, &build)?;
+        // (blood, slice 2: a full belt, and the named bodies clot as an
+        // ordinary body does)
+        crate::bandage::stock(tx, player, crate::bandage::START)?;
+        let p = tx.profiles.get(&player)?.unwrap_or_default();
+        tx.profiles.upsert(player, crate::schema::Profile { clotting: 1000, grit: 1000, ..p })?;
         tx.tuning.upsert(CHOSEN_KEY.to_string(), 1)
     })
     .map_err(|e| e.to_string())
@@ -415,13 +422,15 @@ pub fn voxel_mg(tissue: Tissue) -> i64 {
     let density = match tissue {
         Tissue::Skin => 1100,
         Tissue::Fat => 900,
-        Tissue::Muscle => 1060,
+        // an artery is a relabelled muscle cell and weighs as one
+        Tissue::Muscle | Tissue::Artery => 1060,
         Tissue::Bone => 1850,
         Tissue::Nerve => 1040,
         Tissue::Brain => 1040,
         Tissue::Heart => 1060,
         Tissue::Lung => 400,
-        Tissue::Gut => 1040,
+        // (the gut's organs are relabelled gut cells and weigh as one)
+        Tissue::Gut | Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => 1040,
         Tissue::Armor => 0,
         Tissue::EyeLeft | Tissue::EyeRight => 1000,
     };
@@ -468,7 +477,7 @@ pub fn spawn_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     use crate::schema::PartIx;
     let mut mg = 0i64;
     let mut any = false;
-    for row in r.baseline.range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::EyeRight)) {
+    for row in r.baseline.range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::LAST)) {
         let ((_, _, t), n) = row?;
         mg += voxel_mg(t) * i64::from(n);
         any = true;

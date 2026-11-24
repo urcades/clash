@@ -264,8 +264,9 @@ window.SoundEvents = (() => {
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,
   // 2 Muscle, 3 Bone, 4 Nerve, 5 Brain, 6 Heart, 7 Lung, 8 Gut, 9 Armor,
-  // 10/11 the eyes) to the tally's groups.
-  const GROUP = ["skin", "fat", "muscle", "bone", "nerve", "organ", "organ", "organ", "organ", "armor", "organ", "organ"];
+  // 10/11 the eyes, 12 Artery) to the tally's groups. An artery is a
+  // relabelled muscle cell and sounds as one.
+  const GROUP = ["skin", "fat", "muscle", "bone", "nerve", "organ", "organ", "organ", "organ", "armor", "organ", "organ", "muscle", "organ", "organ", "organ", "organ"]; // (13..16 the gut's organs, slice 4)
   const BONE = 3, CRUSHED = 1; // (a voxel's state 1: crushed, as voxels.js)
   const cell = (c) => `${c.part}:${c.x}:${c.y}:${c.z}`;
 
@@ -644,9 +645,11 @@ window.SoundEvents = (() => {
   // CAP_GRASP, a leg that does not stand CAP_STAND). Winded: 1 − `strength`
   // (Wind.strength: 0 gasping), × WINDED. No pain system feeds it.
   const LOST_FROM = 0.02, LOST_FULL = 0.22, CAP_GRASP = 0.15, CAP_STAND = 0.25, WINDED = 0.8;
-  function strainOf({ lost = 0, caps = null, strength = 1 } = {}) {
-    let hurt = Number.isFinite(lost) ? Math.max(0, Math.min(1, (lost - LOST_FROM) / (LOST_FULL - LOST_FROM))) : 0;
-    if (Number.isInteger(caps)) {
+  // Blood, slice 3: with `pain` (0..1, Pain.strain: pain and blood lost)
+  // that is the hurt, in place of the stand-ins (voxels lost, capabilities).
+  function strainOf({ lost = 0, caps = null, strength = 1, pain = null } = {}) {
+    let hurt = Number.isFinite(pain) ? Math.max(0, Math.min(1, pain)) : Number.isFinite(lost) ? Math.max(0, Math.min(1, (lost - LOST_FROM) / (LOST_FULL - LOST_FROM))) : 0;
+    if (!Number.isFinite(pain) && Number.isInteger(caps)) {
       const gone = (b) => ((caps >> b) & 1) === 0;
       hurt += (gone(0) ? CAP_GRASP : 0) + (gone(1) ? CAP_GRASP : 0) + (gone(2) ? CAP_STAND : 0) + (gone(3) ? CAP_STAND : 0);
     }

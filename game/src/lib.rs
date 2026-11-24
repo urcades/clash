@@ -3,6 +3,8 @@
 
 pub mod anatomy;
 pub mod arms;
+pub mod bandage;
+pub mod blood;
 pub mod bodies;
 pub mod breaks;
 pub mod build;
@@ -13,6 +15,8 @@ pub mod growth;
 pub mod guard;
 pub mod live;
 pub mod page;
+pub mod organs;
+pub mod pain;
 pub mod paint;
 pub mod parry;
 pub mod pose;

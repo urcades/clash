@@ -130,9 +130,12 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
             tx.holds.upsert(k, item)?;
         }
     }
+    // (blood, slice 2: a roll still on a belt stays; `bandage::stock` fills
+    // the belts after)
     let stale: Vec<ItemId> = r
         .items
         .iter()
+        .filter(|row| !matches!(row, Ok((_, i)) if matches!(i.at, Place::Belt { .. })))
         .map(|row| row.map(|(k, _)| k))
         .filter(|k| !matches!(k, Ok(k) if SPAWN_ITEMS.iter().any(|(s, ..)| s == k)))
         .collect::<fold3::Result<_>>()?;
@@ -174,6 +177,9 @@ fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
     write_body(tx, PLAYER, "player", &crate::build::DEFAULT)?;
     write_body(tx, CLONE, "clone", &crate::build::DEFAULT)?;
     seed_holds(tx)?;
+    // (blood, slice 2: each body's belt, after the seed's items)
+    crate::bandage::stock_fresh(tx, PLAYER)?;
+    crate::bandage::stock_fresh(tx, CLONE)?;
     Ok(true)
 }
 
@@ -260,7 +266,7 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
             }
         }
         Place::Worn { body } => vec![(body, LEFT), (body, RIGHT)],
-        Place::Rack(_) | Place::Floor(_) | Place::Stowed { .. } => Vec::new(),
+        Place::Rack(_) | Place::Floor(_) | Place::Stowed { .. } | Place::Belt { .. } => Vec::new(),
     }
 }
 
@@ -625,7 +631,7 @@ pub fn cycle_eye(db: &Db<Arena>, body: BodyId, eye: u8, now_ms: u64) -> Result<(
             // the wound faces out from the head's axis, so the bones and
             // the blade's travel do not decide it
             let bones = crate::rig::matrices(&crate::pose::Pose::rest([0; 3], 0));
-            for w in wounds::opened(&gone, &bones, &|_| [0.0; 3], now_ms) {
+            for w in wounds::opened(&gone, &bones, &|_| [0.0; 3], now_ms, &crate::blood::Knobs::from(&values)) {
                 ledger.add(&tx.read(), body, w)?;
             }
         } else {
@@ -715,7 +721,11 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.clashes.clear()?;
         tx.guards.clear()?;
         tx.moves.clear()?;
-        seed_holds(tx)
+        tx.wraps.clear()?;
+        seed_holds(tx)?;
+        // (blood, slice 2: each body's belt, after the seed's items)
+        crate::bandage::stock_fresh(tx, PLAYER)?;
+        crate::bandage::stock_fresh(tx, CLONE)
     })
 }
 
@@ -884,6 +894,8 @@ fn fill_body(
             tx.baseline.upsert((body, ix, tissue), n)?;
         }
     }
+    // (blood, slice 1) full blood at every spawn, from its weight
+    crate::blood::fill(tx, body, crate::build::build_weight_g(build))?;
     strike::write_signal(tx, body, [true; 16])
 }
 
@@ -965,6 +977,17 @@ fn remove_body(
     }
     if r.deaths.get(&body)?.is_some() {
         tx.deaths.remove(&body)?;
+    }
+    // (blood, slice 1; its profile stays, as tuning does)
+    if r.blood.get(&body)?.is_some() {
+        tx.blood.remove(&body)?;
+    }
+    if r.down.get(&body)?.is_some() {
+        tx.down.remove(&body)?;
+    }
+    // (blood, slice 3: its pain goes with it)
+    if r.pains.get(&body)?.is_some() {
+        tx.pains.remove(&body)?;
     }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;
@@ -1160,6 +1183,12 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert_eq!(piece.item, row.weapon, "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
+                Place::Belt { body, slot } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(slot < crate::bandage::SLOTS, "item {id}");
+                    assert_eq!(row.weapon, crate::bandage::ROLL, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
                 Place::Stowed { body } => {
                     assert!(matches!(body, PLAYER | CLONE), "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
@@ -1291,9 +1320,14 @@ mod tests {
             .unwrap()
     }
 
+    /// Every item but the belts' rolls (blood, slice 2: `bandage`'s own
+    /// tests count those).
     fn items_of(db: &Db<Arena>) -> Vec<(ItemId, ItemRow)> {
         db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
+            .into_iter()
+            .filter(|(_, i)| i.weapon != crate::bandage::ROLL)
+            .collect()
     }
 
     fn spawn_items() -> Vec<(ItemId, ItemRow)> {

@@ -24,7 +24,7 @@ const fn material(
 }
 
 /// The viewer demo's tissue materials, `absorb` in per mille.
-const MATERIALS: [(Tissue, Material); 12] = [
+const MATERIALS: [(Tissue, Material); 17] = [
     (Tissue::Skin, material(20, 40, 15, 50, 100)),
     (Tissue::Fat, material(25, 45, 20, 60, 350)),
     (Tissue::Muscle, material(35, 60, 30, 70, 250)),
@@ -39,6 +39,14 @@ const MATERIALS: [(Tissue, Material); 12] = [
     // the skin it sits in (Skin's absorb)
     (Tissue::EyeLeft, material(25, 45, 20, 60, 100)),
     (Tissue::EyeRight, material(25, 45, 20, 60, 100)),
+    // an artery is a relabelled muscle cell: Muscle's material exactly, so
+    // a blow carves the body as it did before the arteries went in
+    (Tissue::Artery, material(35, 60, 30, 70, 250)),
+    // the gut's organs are relabelled gut cells: Gut's material exactly
+    (Tissue::Stomach, material(15, 30, 20, 60, 150)),
+    (Tissue::Intestine, material(15, 30, 20, 60, 150)),
+    (Tissue::Liver, material(15, 30, 20, 60, 150)),
+    (Tissue::Spleen, material(15, 30, 20, 60, 150)),
 ];
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm).
@@ -991,6 +999,7 @@ mod tests {
         db.read(|r| {
             for t in [
                 Skin, Fat, Muscle, Bone, Nerve, Brain, Heart, Lung, Gut, Armor, EyeLeft, EyeRight,
+                Artery, Stomach, Intestine, Liver, Spleen,
             ] {
                 assert!(r.materials.get(&t).unwrap().is_some(), "{t:?}");
             }
@@ -1657,18 +1666,24 @@ mod tests {
     /// Format 44: the `moves` table came (stage 3D-4). Format 45: the
     /// clone's rack's nine seed items (stage 3E-5). Format 46: the rack's
     /// second row, nine weapons and their attacks, eighteen seed items.
+    /// Format 47: blood, slice 1 (the Artery tissue and its material, the
+    /// wound and death rows, the blood, down and profiles tables). Format
+    /// 48: blood, slice 2 (the belt, bands, clotting, wraps). Format 49:
+    /// blood, slice 3 (grit, the pains table). Format 50: blood, slice 4
+    /// (the gut's organs).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 46);
+        assert_eq!(FORMAT_VERSION, 50);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
     /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14,
     /// the `clashes` row as a `Stopped` (stage 3D-3) with 15, `moves`
-    /// (stage 3D-4) with 16.
+    /// (stage 3D-4) with 16, the caps view reading `down` (blood, slice 1)
+    /// with 17.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 16);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 17);
     }
 
     #[test]
