@@ -113,7 +113,7 @@ export const ARMS = {
   materials: {
     steel: material(7850, 400, 600, 300, 500, 50),
     iron: material(7700, 320, 480, 240, 420, 60),
-    wood: material(700, 60, 95, 45, 85, 300),
+    wood: material(700, 60, 95, 30, 85, 300), // (impact 30: items as matter, slice 2a, as the server's)
     leather: material(900, 30, 55, 25, 75, 400),
     padding: material(250, 12, 28, 30, 95, 700),
   },

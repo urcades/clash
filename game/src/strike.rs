@@ -21767,6 +21767,12 @@ mod apply_tests {
     /// on the other, and `T` on one line with `S` on the other. (The spear
     /// thrust and the mace heavy, and the two sword lights, each from both
     /// sides.)
+    ///
+    /// Items as matter, slice 2a (owner's word, 2026-11-24): a line whose
+    /// blow broke the other's weapon (its struck item came apart, debris
+    /// lying loose after it) goes through by the slice's rule, so it does
+    /// not count toward a `T` on both lines: the mace heavy snapping the
+    /// spear's shaft.
     #[test]
     fn the_two_lines_of_one_recorded_meeting_never_contradict() {
         let pairs = weight_pairs();
@@ -21775,22 +21781,35 @@ mod apply_tests {
             3,
             "spear into mace 0 and 510, the sword lights"
         );
+        // (its letter, and whether its blow broke the struck item)
         let letter = |req: &Request, met: &str, roll: i32| {
             let db = weight_arena(req, met);
-            apply(&db, req, T0, roll)
-                .unwrap()
-                .clash
-                .expect("met")
-                .outcome
-                .letter()
+            let s = apply(&db, req, T0, roll).unwrap();
+            let defender = s.clash.expect("met").defender;
+            let broke = db
+                .read(|r| -> fold3::Result<bool> {
+                    for row in r.items.iter() {
+                        let (_, i) = row?;
+                        if i.weapon == crate::items::DEBRIS
+                            && let schema::Place::Floor(body) = i.at
+                            && r.pieces.get(&body)?.is_some_and(|p| p.origin == defender)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .unwrap();
+            (s.clash.expect("met").outcome.letter(), broke)
         };
         for ((pk, preq, pmet), (ck, creq, cmet)) in &pairs {
             for a in [850, 1000, 1150] {
                 for b in [850, 1000, 1150] {
-                    let (x, y) = (letter(preq, pmet, a), letter(creq, cmet, b));
+                    let ((x, xb), (y, yb)) = (letter(preq, pmet, a), letter(creq, cmet, b));
                     println!("{pk} {a}: {x}; {ck} {b}: {y}");
+                    let both_through = x == 'T' && y == 'T' && !xb && !yb;
                     assert!(
-                        !(x == 'T' && y == 'T') && !(x == 'S' && y == 'S'),
+                        !both_through && !(x == 'S' && y == 'S'),
                         "{pk} {a}: {x}; {ck} {b}: {y}"
                     );
                 }
@@ -23447,8 +23466,10 @@ mod apply_tests {
     /// A charged spear thrust into a mace's heavy swing, uncharged or half
     /// charged, is not stopped (`T` or `B`) and the mace's swing gets its
     /// `clashes` row; from the mace's own line for the same meeting, the
-    /// mace does not go through. Each roll's outcome is pinned as the
-    /// owner's before-and-after table (rows 1 and 2) states it.
+    /// mace did not go through. Each roll's outcome is pinned as the
+    /// owner's before-and-after table (rows 1 and 2) states it; row 2
+    /// re-recorded for items as matter, slice 2a: the mace heavy snaps the
+    /// spear's shaft and goes through.
     #[test]
     fn weight_example_a_charged_spear_thrust_is_not_stopped_by_a_mace_heavy() {
         for charge in ["0", "510"] {
@@ -23472,19 +23493,15 @@ mod apply_tests {
                 let key = format!("clone|{key}");
                 let (s, _) = weight_reply(&key, roll);
                 let c = s.clash.expect("met the spear");
-                // row 2: against the uncharged mace the spear stops it on
-                // the weak roll and both stop otherwise; against the
-                // half-charged one both stop at every roll
-                let want = if charge == "0" && roll == 850 {
-                    clash::Outcome::Stopped
-                } else {
-                    clash::Outcome::Both
-                };
+                // row 2, as before items as matter: against the uncharged
+                // mace the spear stopped it on the weak roll and both
+                // stopped otherwise; against the half-charged one both
+                // stopped at every roll. Re-recorded for slice 2a (owner's
+                // word, 2026-11-24): the mace heavy snaps the spear's
+                // wooden shaft at every roll, and a broken item does not
+                // stop the blow: through, 800 kept (two voxels cut)
+                let want = clash::Outcome::Through { left_pm: 800 };
                 assert_eq!(c.outcome, want, "{key} {roll}: {c:?}");
-                assert!(
-                    !matches!(c.outcome, clash::Outcome::Through { .. }),
-                    "{key} {roll}: {c:?}"
-                );
             }
         }
     }
@@ -26382,6 +26399,10 @@ mod apply_tests {
     /// (owner's word, 2026-11-21): the three spear-charged-into-mace-heavy
     /// ones re-recorded, the clone living through the heart thrust
     /// (`HEART_ALIVE_PM` 500) and keeping its mace: pieces [1000] -> [].
+    /// Items as matter, slice 2a (owner's word, 2026-11-24, "let's just
+    /// move forward"): the three "mace's own line" ones re-recorded, its
+    /// heavy snapping the player's carried spear shaft (through, the head
+    /// end debris).
     #[test]
     fn a_strike_with_no_hand_is_resolved_as_before() {
         for key in player_keys() {
@@ -26442,9 +26463,9 @@ mod apply_tests {
             ("sword-light-into-sword-light 850", 0x1f060784644bbcb8),
             ("sword-light-into-sword-light 1000", 0x883fec3c4fe3b658),
             ("sword-light-into-sword-light 1150", 0x514108668b70ed8d),
-            ("the mace's own line 850", 0x23ab0f08f1c66680),
-            ("the mace's own line 1000", 0xbcb2da0d204b3834),
-            ("the mace's own line 1150", 0xa71bd34faac3825c),
+            ("the mace's own line 850", 0xb3356459bd1a5fed),
+            ("the mace's own line 1000", 0x3d4d3454e41358a1),
+            ("the mace's own line 1150", 0xfa0916bfbd803661),
         ];
         let have = no_hand_digests();
         assert_eq!(have.len(), want.len());
@@ -26847,12 +26868,16 @@ mod apply_tests {
     /// lists no dropped item; nothing else moved. Re-recorded again on the
     /// owner's word (2026-11-23, blood slice 2): the guard fingerprint (not
     /// the clash one, as first reported): a blunt blow at the hips knocks a
-    /// belt roll off, which joins the reply's pieces.
+    /// belt roll off, which joins the reply's pieces. Items as matter,
+    /// slice 2a (owner's word, 2026-11-24): the clash and guard
+    /// fingerprints re-recorded, a mace heavy snapping a carried or
+    /// guarding spear's shaft (through, the head end debris in the
+    /// reply's pieces); nothing else moved.
     #[test]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
         let want: &[(&str, usize, u64)] = &[
-            ("clash", 15, 0xaba3_290d_4c10_6d1b),
-            ("guard", 438, 0x902b_c298_0e82_70e9),
+            ("clash", 15, 0xee66ca1936f257b2),
+            ("guard", 438, 0x677aa6e569797450),
             ("parry", 576, 0xb9da59025cb1eb8d),
             ("wind", 63, 0x2818d2f10c07d266),
         ];
@@ -28075,6 +28100,9 @@ mod apply_tests {
     /// `game/tests/fixtures/replies-before-3d3.json` holds (recorded from
     /// that code by [`print_replies_before_shields`]), and the file has one
     /// entry per case, in order. A case that changes is an outcome change.
+    /// Items as matter, slice 2a (owner's word, 2026-11-24): 43 entries
+    /// re-recorded by the printer, every one a spear meeting a mace heavy,
+    /// whose blow snaps the spear's wooden shaft; no other entry moved.
     #[test]
     fn every_recorded_case_replies_as_before_shields() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
