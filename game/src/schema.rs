@@ -274,6 +274,9 @@ pub struct ItemMaterial {
     pub impact_y: i32,
     pub impact_f: i32,
     pub absorb_pm: i32,
+    /// Items as matter, slice 2a: how keen an edge of it is when whole,
+    /// per mille (steel 1000; `wear`). Not in the `arms` frame.
+    pub keen_pm: i32,
 }
 
 /// One piece of an item along its length, from `from_mm` to `to_mm`
@@ -1008,8 +1011,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `grit`, the `pains` table. 50: blood, slice 4: the gut's organs
 /// (Stomach, Intestine, Liver, Spleen) and their materials; the wound's
 /// `spilled`, `Cause::Suffocated`, the `retches` and `breaths` tables.
-/// 51: items as matter, slice 1: the `item_voxels` table.
-pub const FORMAT_VERSION: u64 = 51;
+/// 51: items as matter, slice 1: the `item_voxels` table. 52: slice 2a:
+/// the item material's `keen_pm`.
+pub const FORMAT_VERSION: u64 = 52;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

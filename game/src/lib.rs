@@ -32,6 +32,7 @@ pub mod sever;
 pub mod strike;
 pub mod tuning;
 pub mod voxels;
+pub mod wear;
 pub mod wield;
 pub mod wire;
 pub mod wounds;

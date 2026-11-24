@@ -45,9 +45,11 @@ pub const FACE: u8 = 3;
 /// The purposes by index, as the model file names them.
 pub const PURPOSES: [&str; 4] = ["plain", "edge", "point", "face"];
 
-/// An item voxel's state: whole (the only state in this slice; the marks,
-/// dents and losses of slice 2 add more).
+/// An item voxel's state: whole (its `mark` 0..=3 the wear on it,
+/// `wear`), or pushed in (a metal face bent or flattened, slice 2a). A
+/// voxel that is gone has no row.
 pub const WHOLE: u8 = 0;
+pub const PUSHED: u8 = 1;
 
 /// `ItemVoxel::zone` for a voxel behind the base (the grip, a pommel, a
 /// spear's butt): in no zone.

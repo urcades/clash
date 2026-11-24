@@ -49,7 +49,8 @@ const MATERIALS: [(Tissue, Material); 17] = [
     (Tissue::Spleen, material(15, 30, 20, 60, 150)),
 ];
 
-/// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm).
+/// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm,
+/// keen_pm).
 const fn item_material(
     density: i32,
     shear_y: i32,
@@ -57,6 +58,7 @@ const fn item_material(
     impact_y: i32,
     impact_f: i32,
     absorb_pm: i32,
+    keen_pm: i32,
 ) -> ItemMaterial {
     ItemMaterial {
         density,
@@ -65,17 +67,20 @@ const fn item_material(
         impact_y,
         impact_f,
         absorb_pm,
+        keen_pm,
     }
 }
 
 /// What items are made of. `density` in kilograms per cubic metre; the
-/// rest in the tissues' units (bone is 115, 130, 40, 80, 200).
+/// rest in the tissues' units (bone is 115, 130, 40, 80, 200); then (items
+/// as matter, slice 2a) how keen an edge of it is when whole, per mille:
+/// steel takes a good edge, iron a duller one, the rest none.
 const ITEM_MATERIALS: [(&str, ItemMaterial); 5] = [
-    ("steel", item_material(7850, 400, 600, 300, 500, 50)),
-    ("iron", item_material(7700, 320, 480, 240, 420, 60)),
-    ("wood", item_material(700, 60, 95, 45, 85, 300)),
-    ("leather", item_material(900, 30, 55, 25, 75, 400)),
-    ("padding", item_material(250, 12, 28, 30, 95, 700)),
+    ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000)),
+    ("iron", item_material(7700, 320, 480, 240, 420, 60, 900)),
+    ("wood", item_material(700, 60, 95, 45, 85, 300, 0)),
+    ("leather", item_material(900, 30, 55, 25, 75, 400, 0)),
+    ("padding", item_material(250, 12, 28, 30, 95, 700, 0)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
@@ -1325,22 +1330,23 @@ mod tests {
         db.read(|r| {
             let rows: Vec<(String, ItemMaterial)> =
                 r.item_materials.iter().map(|m| m.unwrap()).collect();
-            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm| ItemMaterial {
+            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm, keen_pm| ItemMaterial {
                 density,
                 shear_y,
                 shear_f,
                 impact_y,
                 impact_f,
                 absorb_pm,
+                keen_pm,
             };
             assert_eq!(
                 rows,
                 vec![
-                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60)),
-                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400)),
-                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700)),
-                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50)),
-                    ("wood".to_string(), m(700, 60, 95, 45, 85, 300)),
+                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60, 900)),
+                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0)),
+                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0)),
+                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000)),
+                    ("wood".to_string(), m(700, 60, 95, 45, 85, 300, 0)),
                 ]
             );
         });
@@ -1678,10 +1684,11 @@ mod tests {
     /// 48: blood, slice 2 (the belt, bands, clotting, wraps). Format 49:
     /// blood, slice 3 (grit, the pains table). Format 50: blood, slice 4
     /// (the gut's organs). Format 51: items as matter, slice 1 (the
-    /// `item_voxels` table).
+    /// `item_voxels` table). Format 52: slice 2a (the item material's
+    /// `keen_pm`).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 51);
+        assert_eq!(FORMAT_VERSION, 52);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
