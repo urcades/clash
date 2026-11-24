@@ -1165,8 +1165,24 @@
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   let panelOpen = false;
 
+  // (this page's own arena, Room.id; reaching sessionStorage itself may
+  // throw where storage is blocked, so it is reached inside Room.id's
+  // try. When the server has no arena free, a plain notice over the page
+  // until a later connection gets one.)
+  const tabStorage = { getItem: (k) => window.sessionStorage.getItem(k), setItem: (k, v) => window.sessionStorage.setItem(k, v) };
+  const arenaId = Room.id(tabStorage, (n) => crypto.getRandomValues(new Uint8Array(n)));
+  let fullNote = null;
+  function showFull(text) {
+    if (!fullNote) {
+      fullNote = document.createElement("div");
+      fullNote.style.cssText = "position:fixed;left:0;right:0;top:40%;text-align:center;color:#eee;font:16px sans-serif;pointer-events:none";
+      document.body.appendChild(fullNote);
+    }
+    fullNote.textContent = text;
+  }
   const handlers = {
     scale(msg) {
+      if (fullNote) { fullNote.remove(); fullNote = null; }
       Render.setVoxelSize(renderer, msg.mm / 1000);
       voxelMm = msg.mm;
       modelsDirty = true;
@@ -1558,6 +1574,7 @@
       modelsDirty = true;
     },
     error(msg) {
+      if (msg.message.startsWith(Room.FULL)) return showFull(msg.message.slice(Room.FULL.length).trim());
       // a strike's refusal (`strike: …`, e.g. too soon after the last) is
       // the oldest awaiting strike's reply: no hit; that swing finishes and
       // its held changes are applied as usual. Any other error answers no
@@ -1645,7 +1662,7 @@
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`, handlers);
+  net = Net.connect(Room.wsUrl(location, arenaId), handlers);
 
   // A body's capabilities (record `rec`, its `caps` line `entry`), now: its
   // conditions and what its pose loses (Mortal.showCaps); going down is

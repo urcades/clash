@@ -1,0 +1,37 @@
+// This page's arena: each page fights in its own (two pages sharing one
+// would run two clones' minds and two players on the same two bodies). The
+// arena is named by a random id kept in the tab's sessionStorage, so a
+// reload of the tab comes back to its arena and a new tab gets a new one.
+// When storage can't be read or written, the id is fresh for this load.
+// The server takes ids of 1 to 32 characters, a-z and 0-9 only.
+//
+//   Room.id(storage, random) → the id: `storage` is sessionStorage (or a
+//     stand-in; reads and writes may throw), `random(n)` gives n random
+//     bytes.
+//   Room.wsUrl(location, id) → the WebSocket URL for that arena.
+//   Room.FULL: how the server's refusal starts when every arena is taken.
+window.Room = (() => {
+  const KEY = "arena";
+  const VALID = /^[a-z0-9]{1,32}$/;
+  const FULL = "arena full:";
+
+  const fresh = (random) => Array.from(random(8), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  function id(storage, random) {
+    try {
+      const kept = storage.getItem(KEY);
+      if (typeof kept === "string" && VALID.test(kept)) return kept;
+      const made = fresh(random);
+      storage.setItem(KEY, made);
+      return made;
+    } catch {
+      return fresh(random);
+    }
+  }
+
+  function wsUrl(location, arena) {
+    return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?arena=${arena}`;
+  }
+
+  return { id, wsUrl, VALID, FULL };
+})();
