@@ -602,3 +602,27 @@ replaced by a plan written against this design.
   full heart and breath and a quicker step); the crash's slow wind return
   (the wind is emptied, the gasp does the rest); the duel simulator knows
   no pain.
+
+### Slice 4, the organs (branch `blood`)
+
+- **Four tissues** after Artery, carved only from gut cells (Gut's material
+  and density; `voxels::organ_at`): the liver (upper belly, the body's
+  right, 46 voxels), the spleen (upper left and back, 15), the stomach
+  (the rest of the upper belly, 89), the intestines (below and the bowl,
+  249). They draw as the gut for now (a colour of their own would move the
+  pinned look in `bruise.test.mjs`). The label pins and `clone.bin` were
+  re-recorded on the owner's word. Format 50.
+- **Retching** (`organs.rs`): a stomach or intestine wound retches the body
+  in waves (1.5 s, every 6 s from the stomach, 12 s from the intestines)
+  while it drains: it doubles over (crouches), and the server refuses its
+  strikes and guard (`retching`, quiet); adrenaline does not hold it off.
+  Vomit is not drawn.
+- **Suffocation:** both lungs below 30% of their spawn (left and right by
+  the voxel's side), or the cord cut in the neck: faint at 8 s, dead at
+  15 s (`Suffocated`), held off while a surge lasts.
+- **Spilled intestines:** a cut through 6+ intestine voxels marks the wound
+  spilled: a loop hangs from it, and it takes a roll more to close.
+- **The liver and spleen** bleed 40 ml/s a voxel: a spear into the liver
+  kills in 30 s, into the spleen in 24.5 s (`print_clocks`).
+- The undead neither retch nor suffocate. The ` menu: retch now,
+  suffocate now.
