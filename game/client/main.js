@@ -493,6 +493,9 @@
   let bloodOf = new Map();
   // (blood, slice 3) pain and adrenaline (Pain), as the `pain` frame says
   const painState = Pain.create();
+  // (blood, slice 4) retching and breath (Organs), as the `organs` frame says
+  const organsState = Organs.create();
+  const retchingNow = (id, now) => Organs.retching(organsState, id, now, tuningValues);
   const painKnobs = () => Pain.knobs(tuningValues);
   const stageKnobs = { ...Stage.DEFAULTS };
   const paleShown = new Map([[PLAYER, 0], [CLONE, 0]]);
@@ -901,6 +904,25 @@
   const woundList = () => Array.from(blood.wounds.values(), (rec) => rec.w);
   // Body `id`'s belt rolls, drawn on its body posed by `bones`; a slot
   // emptied frees its drawn body.
+  // (blood, slice 4) the spilled intestines of the two bodies' wounds,
+  // drawn as 920 + 5 × (body − 1) + k (k < 5) hanging from each wound
+  const SPILL = "spill";
+  const spillBones = Array.from({ length: 10 }, () => new Float32Array(16));
+  function drawSpills(bodies, posed) {
+    const metres = (voxelMm || 25) / 1000;
+    for (const id of [PLAYER, CLONE]) {
+      const mine = Organs.spills(woundList(), id);
+      for (let k = 0; k < 5; k++) {
+        const drawId = 920 + 5 * (id - 1) + k, w = mine[k];
+        const at = w ? placeWound(w, posed, metres) : null;
+        if (!at) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+        const m = spillBones[5 * (id - 1) + k];
+        m.fill(0); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+        for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.02;
+        if (showWeapon(drawId, SPILL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+      }
+    }
+  }
   function drawBelt(bodies, id, bones) {
     const mine = belts.get(id) || [];
     for (let slot = 0; slot < Belt.SLOTS; slot++) {
@@ -1260,6 +1282,9 @@
         Weapons.setSwing(id, Math.floor(Math.sqrt(muscle * 1000)));
         Weapons.setMuscle(id, muscle); // (1c: a great weapon its push unlocks, in one hand)
       }
+    },
+    organs(msg) {
+      Organs.take(organsState, msg.organs, performance.now());
     },
     pain(msg) {
       // (blood, slice 3) each body's pain: a flinch breaks its windup and
@@ -1811,6 +1836,10 @@
         points.push(v.x * metres, v.y * metres, v.z * metres);
       }
       models.set(Belt.ROLL, { cells, set, points: Float32Array.from(points) });
+      // (slice 4: spilled intestines, the browser's own model too)
+      const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
+      for (const v of sc) { Voxels.put(ss, v.part, v.x, v.y, v.z, 0, 0, v.rgb); sp.push(v.x * metres, v.y * metres, v.z * metres); }
+      models.set(SPILL, { cells: sc, set: ss, points: Float32Array.from(sp) });
     }
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
@@ -1918,6 +1947,7 @@
   // The press is { hand, kind } (3D-1): the swing of what that hand holds
   // (swingOf; none, silently, when that hand cannot).
   function makeSwing(f, press, now) {
+    if (retchingNow(f.id, now)) return null; // (blood, slice 4: retching, no blow)
     if (gripPending) return null; // (a grip asked for: not in the grip going away; Hands.gripSettled)
     const kind = press.kind, o = swingOf(f.id, kind, press.hand, f.grasp), held = heldOf(o), grasp = o && o.grasp;
     // (the fists punch with a fist that grasps: the kind's with both, else
@@ -3990,7 +4020,7 @@
     const pp0 = playerPose.posture, playerStands = playerGoal === Clone.STANDING && (!pp0 || (pp0.to === Clone.STANDING && pp0.u >= 1));
     if (fp.locked) playerCrouch = Crouch.create();
     // (blood, slice 2: it wraps crouched, the wrapping pose)
-    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input) || wrapState.since !== null, ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
+    else Crouch.step(playerCrouch, Crouch.wants({ held: Input.crouchHeld(input) || wrapState.since !== null || retchingNow(PLAYER, now), ground: player.ground, standing: playerStands, locked: fp.locked, opened: playerOpened }), frameMs, crouchKnobs);
     // (overhead moves in screen directions: yaw 0 is up the screen; crouched,
     // slowly with no run, dash or jump; guarding, walking; knocked open,
     // slowly; under what a posture allows)
@@ -4157,7 +4187,7 @@
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
     // (3D-4: F held raises nothing while every guarding hand is still
     // stowing or drawing: Attack.stowGuardBlocked)
-    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER); // (stuck: no guard, slice 5)
+    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
     Guard.key(playerGuard, blockHeld, now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
     // (stage 3D-3: only a swing or press of a guarding item lowers it, so a
@@ -4236,7 +4266,10 @@
     cloneWrapAsked = false;
     cloneWrapping = mended.wrapping;
     if (mended.line && net) net.send(mended.line);
-    const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
+    // (blood, slice 4: retching, it neither strikes nor guards)
+    const retches = retchingNow(CLONE, now);
+    if (retches) mended.decision = { ...mended.decision, attack: null, dash: false, run: false };
+    const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping || retches ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
@@ -4282,7 +4315,7 @@
     // crouches to (down before their windup is over: crouch.ms is shorter)
     const cp0 = clonePose.posture, cloneStands = cloneState.posture === Clone.STANDING && (!cp0 || (cp0.to === Clone.STANDING && cp0.u >= 1));
     // (blood, slice 2: it wraps crouched, the wrapping pose)
-    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down) || cloneWrapping, ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
+    const cloneCrouching = Crouch.wants({ held: Crouch.cloneWants(decision, fc, seen.other.down) || cloneWrapping || retchingNow(CLONE, now), ground: true, standing: cloneStands, locked: fc.locked, opened: cloneOpened });
     if (fc.locked) cloneCrouch = Crouch.create();
     else Crouch.step(cloneCrouch, cloneCrouching, frameMs, crouchKnobs);
     cloneAimDrop = cloneCrouching ? crouchKnobs.drop : cloneCrouch.drop;
@@ -4374,6 +4407,8 @@
         const w = rec.w;
         if (w.drain > 0 && (w.body === PLAYER || w.body === CLONE) && !deaths.has(w.body)) { bleeding = true; break; }
       }
+      // (slice 4: and while a body cannot breathe)
+      if (!bleeding) for (const id of [PLAYER, CLONE]) if (Organs.breathless(organsState, id) && !deaths.has(id)) bleeding = true;
       if (bleeding && net.send("pulse")) pulseAt = now;
     }
     if (modelsDirty) buildModels();
@@ -4867,6 +4902,7 @@
       if (posed) footfallNoise(PLAYER, playerPose.feet, posed.bones);
       if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
+      drawSpills(bodies, posed); // (blood, slice 4)
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);

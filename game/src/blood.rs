@@ -445,8 +445,11 @@ pub fn let_go(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Resu
 pub fn pulse(db: &fold3::schema::Db<crate::schema::Arena>, bodies: &[BodyId], now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
         let k = Knobs::read(&tx.read())?;
+        let ok = crate::organs::Knobs::read(&tx.read())?;
         for &body in bodies {
             settle(tx, body, now_ms, &k)?;
+            // (slice 4: and its breath)
+            crate::organs::settle(tx, body, now_ms, &ok)?;
         }
         Ok(())
     })
@@ -531,6 +534,7 @@ mod tests {
             by: PLAYER,
             weapon: "spear".into(),
             rolls: 0,
+            spilled: false,
         }
     }
 

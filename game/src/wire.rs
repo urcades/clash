@@ -266,7 +266,7 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
         // (slice 2: the drain is its open drain, less its bands' steps;
         // then the rolls tied on it)
         out.push_str(&format!(
-            " {} {} {} {} {} {} {} {} {}\n",
+            " {} {} {} {} {} {} {} {} {} {}\n",
             w.size,
             w.class,
             w.severed as u8,
@@ -275,7 +275,8 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
             w.artery as u8,
             w.inner as u8,
             w.core as u8,
-            w.rolls
+            w.rolls,
+            u8::from(w.spilled)
         ));
     }
     out
@@ -320,6 +321,7 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
             Cause::Heart => "heart",
             Cause::Bled => "bled",
             Cause::Halved => "halved",
+            Cause::Suffocated => "suffocated",
         };
         // (blood, slice 1: then the part a bled death's wound was in, 255
         // none, and whether it was inner)
@@ -362,6 +364,19 @@ pub fn pain(rows: &[(BodyId, i64, i64, u64, u64, u64, u16)]) -> String {
     let mut out = String::from("pain\n");
     for (body, pain, wear, flinch, surge, crash, grit) in rows {
         out.push_str(&format!("{body} {pain} {wear} {flinch} {surge} {crash} {grit}\n"));
+    }
+    out
+}
+
+/// The `organs` text frame (blood, slice 4): one `<body> <retch_ago_ms>
+/// <retch_every_ms> <breathless_ms>` line per body with blood: how long
+/// since its retching began and how often a wave comes (0 0: none), and
+/// how long it has not breathed (0: it breathes); the browser counts on
+/// from receipt. Always sent on connect, after `pain`.
+pub fn organs(rows: &[(BodyId, u64, u64, u64)]) -> String {
+    let mut out = String::from("organs\n");
+    for (body, ago, every, breath) in rows {
+        out.push_str(&format!("{body} {ago} {every} {breath}\n"));
     }
     out
 }
@@ -916,6 +931,10 @@ pub enum ClientMsg {
     PainTo(BodyId, i64),
     Surge(BodyId),
     Grit(BodyId, u16),
+    /// Blood, slice 4, test aids (the ` menu): a body retches now; a body
+    /// stops breathing now.
+    Retch(BodyId),
+    Suffocate(BodyId),
 }
 
 /// [`ClientMsg::Wrap`]'s steps.
@@ -1225,6 +1244,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             level.parse().ok().filter(|v| (0..=100_000).contains(v)).ok_or("a pain line is `pain <body> <0..=100000>`")?,
         )),
         ["surge", body] => Ok(ClientMsg::Surge(fighter(body)?)),
+        ["retch", body] => Ok(ClientMsg::Retch(fighter(body)?)),
+        ["suffocate", body] => Ok(ClientMsg::Suffocate(fighter(body)?)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(
             fighter(body)?,
             pm.parse().ok().filter(|v| (500..=3000).contains(v)).ok_or("a grit line is `grit <body> <500..=3000>`")?,

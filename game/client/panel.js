@@ -275,6 +275,13 @@ window.Panel = (() => {
     s.type = "button";
     s.addEventListener("click", () => panel.send(surgeLine(body)));
     panel.bodies.appendChild(s);
+    // (blood, slice 4: it retches now; it stops breathing now)
+    for (const [label, line] of [["retch now", `retch ${body}`], ["suffocate now", `suffocate ${body}`]]) {
+      const b = make("button", "margin-left:4px;padding:2px 6px;background:#3a2226;color:#e8eaed;border:1px solid #6a4a50;border-radius:3px;font:inherit;cursor:pointer;", label);
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(line));
+      panel.bodies.appendChild(b);
+    }
     panel.bodyFields.set(body, { fields, weight });
   }
 

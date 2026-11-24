@@ -175,6 +175,9 @@ pub struct Wound {
     /// step of its drain away, `bandage::open_drain`); 0 when none, or when
     /// an edge cut its bands.
     pub rolls: u8,
+    /// Blood, slice 4: a deep belly cut spilled the intestines out of it:
+    /// drawn hanging from it, and it takes a roll more to close.
+    pub spilled: bool,
 }
 
 /// A body's blood (blood, slice 1; a `blood` row): how much it holds when
@@ -468,6 +471,9 @@ pub enum Cause {
     Head,
     Brain,
     Heart,
+    /// Blood, slice 4: both lungs gone or the cord cut in the neck: the
+    /// breath stopped (`organs::settle`).
+    Suffocated,
     /// Blood, slice 1: the blood ran out (`blood::settle`), outside a
     /// strike; the death names the worst open wound's maker and part.
     Bled,
@@ -499,6 +505,16 @@ pub struct Death {
 
 /// [`Death::part`] when no part is named.
 pub const NO_PART: PartIx = PartIx::MAX;
+
+/// A body's retching (blood, slice 4; a `retches` row): since when, a wave
+/// every `every_ms` lasting `organs::Knobs::retch_ms`, for as long as wound
+/// `seq` stays open (`organs::AID` for the ` menu's, which lasts a while).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Retch {
+    pub since_ms: u64,
+    pub every_ms: u64,
+    pub seq: u32,
+}
 
 /// A body's guard (stage 3B-2): since when it has been raised (server
 /// `now_ms`; 0 while it is down), the load it has taken (thousandths of
@@ -627,6 +643,12 @@ pub struct Arena {
     /// Blood, slice 3: each body's pain and adrenaline ([`Pain`]); no row
     /// is none. Removed with the body.
     pub pains: Table<BodyId, Pain>,
+    /// Blood, slice 4: a body retching from a stomach or intestine wound
+    /// ([`Retch`]); a row whose wound is closed or gone is no retching.
+    pub retches: Table<BodyId, Retch>,
+    /// Blood, slice 4: a body that cannot breathe -> since when (server
+    /// `now_ms`; `organs::settle` faints it and kills it).
+    pub breaths: Table<BodyId, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -950,7 +972,8 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// blood, slice 2: `Place::Belt`, the wound's `rolls`, the profile's
 /// `clotting`, the `wraps` table. 49: blood, slice 3: the profile's
 /// `grit`, the `pains` table. 50: blood, slice 4: the gut's organs
-/// (Stomach, Intestine, Liver, Spleen) and their materials.
+/// (Stomach, Intestine, Liver, Spleen) and their materials; the wound's
+/// `spilled`, `Cause::Suffocated`, the `retches` and `breaths` tables.
 pub const FORMAT_VERSION: u64 = 50;
 
 /// The store was written by a different format than this code reads.

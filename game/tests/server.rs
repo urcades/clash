@@ -192,6 +192,9 @@ fn initial(c: &mut Client) -> State {
     // (blood, slice 3: then each body's pain)
     let pain = c.text();
     assert!(pain.starts_with("pain\n"), "{pain:?}");
+    // (blood, slice 4: then retching and breath)
+    let organs = c.text();
+    assert!(organs.starts_with("organs\n"), "{organs:?}");
     State {
         scale,
         anatomy,
@@ -330,6 +333,7 @@ fn a_wound(size: u32) -> schema::Wound {
         by: 0,
         weapon: String::new(),
         rolls: 0,
+        spilled: false,
     }
 }
 
@@ -346,7 +350,7 @@ fn wounds_layout() {
     };
     assert_eq!(
         wire::wounds(&[((2, 0), a_wound(12)), ((1000, 7), open)]),
-        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234 0 0 0 0 0\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234 0 0 0 0 0\n"
+        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234 0 0 0 0 0 0\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234 0 0 0 0 0 0\n"
     );
 }
 
@@ -357,7 +361,7 @@ fn connect_sends_the_stored_wounds() {
     assert_eq!(s.wounds, "wounds\n");
     db.write(|tx| tx.wounds.upsert((2, 3), a_wound(9))).unwrap();
     let s = initial(&mut Client::connect(start(db)));
-    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234 0 0 0 0 0\n");
+    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234 0 0 0 0 0 0\n");
 }
 
 /// A change to `wounds` sends the whole frame again, once per change, to
@@ -371,7 +375,7 @@ fn wounds_are_forwarded_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234 0 0 0 0 0\n");
+        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234 0 0 0 0 0 0\n");
     }
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     assert!(a.quiet());
@@ -1083,7 +1087,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 206);
+    assert_eq!(s.tuning.len() - 1, 213);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

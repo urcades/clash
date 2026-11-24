@@ -155,6 +155,7 @@ pub fn vessels(part: PartIx, cell_y: i16, tissues: &[Tissue], k: &blood::Knobs) 
         by: 0,
         weapon: String::new(),
         rolls: 0,
+        spilled: false,
     }
 }
 
@@ -493,6 +494,26 @@ impl Ledger {
         Ok(())
     }
 
+    /// Blood, slice 4: the newest, largest-draining wound `body` has in
+    /// `parts`, as it now stands (the wound a blow to the gut opened).
+    pub fn newest_in(&mut self, r: &ArenaRead<'_>, body: BodyId, parts: &[PartIx]) -> fold3::Result<Option<u32>> {
+        Ok(self
+            .book(r, body)?
+            .now
+            .iter()
+            .filter(|(_, w)| parts.contains(&w.part))
+            .max_by_key(|(seq, w)| (w.at_ms, w.drain, **seq))
+            .map(|(seq, _)| *seq))
+    }
+
+    /// Blood, slice 4: wound `seq` of `body` spilled the intestines.
+    pub fn spill(&mut self, r: &ArenaRead<'_>, body: BodyId, seq: u32) -> fold3::Result<()> {
+        if let Some(w) = self.book(r, body)?.now.get_mut(&seq) {
+            w.spilled = true;
+        }
+        Ok(())
+    }
+
     /// Remove wound `seq` of `body`.
     pub fn remove(&mut self, r: &ArenaRead<'_>, body: BodyId, seq: u32) -> fold3::Result<()> {
         self.book(r, body)?.now.remove(&seq);
@@ -552,6 +573,7 @@ mod tests {
             by: 0,
             weapon: String::new(),
             rolls: 0,
+            spilled: false,
         }
     }
 

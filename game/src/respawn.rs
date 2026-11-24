@@ -714,6 +714,7 @@ mod tests {
                     by: 0,
                     weapon: String::new(),
                     rolls: 0,
+                    spilled: false,
                 },
             )
         })
@@ -837,6 +838,7 @@ mod tests {
                     by: 0,
                     weapon: String::new(),
                     rolls: 0,
+                    spilled: false,
                 },
             )
         })
@@ -931,7 +933,7 @@ mod tests {
             tx.breaks.upsert((CLONE, k.part, 0), schema::Break { level: 2, y: k.y })?;
             tx.wounds.upsert(
                 (CLONE, 4),
-                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0 },
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0, spilled: false },
             )
         })
         .unwrap();

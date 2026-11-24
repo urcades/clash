@@ -403,6 +403,18 @@ pub const KNOBS: &[Knob] = &[
     knob("adren.surge_ms", 6000000, 0, 60000000),
     knob("adren.boost_pm", 150000, 0, 1000000),
     knob("adren.crash_ms", 8000000, 0, 60000000),
+    // blood, slice 4 (`organs.rs`): a retching wave's length and how often
+    // one comes from the stomach and from the intestines (ms); both lungs
+    // below this share of their spawn (per mille) stop the breath, which
+    // faints at faint_ms and kills at dead_ms; a cut opening this many
+    // intestine voxels spills them
+    knob("retch.ms", 1500000, 0, 30000000),
+    knob("retch.stomach_every_ms", 6000000, 100000, 120000000),
+    knob("retch.intestine_every_ms", 12000000, 100000, 120000000),
+    knob("breath.lung_pm", 300000, 0, 1000000),
+    knob("breath.faint_ms", 8000000, 0, 120000000),
+    knob("breath.dead_ms", 15000000, 0, 120000000),
+    knob("spill.voxels", 6000, 1000, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -507,7 +519,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 206);
+        assert_eq!(KNOBS.len(), 213);
     }
 
     #[test]
@@ -777,7 +789,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 206);
+        assert_eq!(effective(&db).unwrap().len(), 213);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -796,7 +808,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 206);
+        assert_eq!(all.len(), 213);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -861,7 +873,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 206);
+        assert_eq!(all.len(), 213);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

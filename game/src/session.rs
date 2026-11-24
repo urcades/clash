@@ -176,6 +176,22 @@ impl<A: Send + 'static, B: Send + 'static> Wake for (Subscription<A>, Subscripti
     }
 }
 
+/// Wakes on any of three subscriptions (blood, slice 4: the organs frame),
+/// as the pair does.
+impl<A: Send + 'static, B: Send + 'static, C: Send + 'static> Wake for (Subscription<A>, Subscription<B>, Subscription<C>) {
+    fn wait(&self) -> Result<bool, ()> {
+        let mut woke = self.0.wait()?;
+        loop {
+            match (self.1.try_recv(), self.2.try_recv()) {
+                (Ok(None), Ok(None)) => break,
+                (Ok(_), Ok(_)) => woke = true,
+                _ => return Err(()),
+            }
+        }
+        Ok(woke)
+    }
+}
+
 /// Send a whole text frame again, re-read by `read`, each time `sub`
 /// commits, but only when it differs from the last one sent on this
 /// connection (`last`, at first the one sent on connect). Stops when
@@ -282,6 +298,11 @@ fn pain_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::pain(&crate::pain::frame_rows(r, now_ms())?))
 }
 
+/// The `organs` frame (blood, slice 4), timed by the wall clock now.
+fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::organs(&crate::organs::frame_rows(r, now_ms())?))
+}
+
 /// The `death` frame: every `deaths` row, in body order.
 fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
@@ -321,6 +342,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let blood_sub = (r.blood.subscribe(), r.profiles.subscribe());
         // (slice 3) pain follows its rows and the wounds (their ache)
         let pain_sub = (r.pains.subscribe(), r.wounds.subscribe());
+        // (slice 4) retching and breath follow their rows and the wounds
+        let organs_sub = (r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe());
         // a body's figures are kept in `tuning`, its weight in `baseline`
         let figures_sub = (r.tuning.subscribe(), r.baseline.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
@@ -335,7 +358,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
-                pain_sub,
+                pain_sub, organs_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -353,6 +376,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             figures_frame(r)?,
             blood_frame(r)?,
             pain_frame(r)?,
+            organs_frame(r)?,
         ))
     });
     let (
@@ -372,6 +396,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             figures_sub,
             blood_sub,
             pain_sub,
+            organs_sub,
         ),
         knobs,
         arms_json,
@@ -389,6 +414,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         figures_now,
         blood_now,
         pain_now,
+        organs_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -424,6 +450,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&blood_now);
     // each body's pain (slice 3); sent again whenever it changes
     out.text(&pain_now);
+    // (slice 4) retching and breath; sent again whenever they change
+    out.text(&organs_now);
     // each standing body's figures and weight (stats and builds), only
     // when one is not the default body (the browser takes no frame for
     // all default); sent again whenever they change (a respawn, `R`)
@@ -535,6 +563,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         blood_now,
         blood_frame,
         "blood",
+    );
+    forward_frame(
+        organs_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        organs_now,
+        organs_frame,
+        "organs",
     );
     forward_frame(
         pain_sub,
@@ -841,6 +878,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::PainTo(body, level)) => crate::pain::set_pain(&db, body, level, now_ms()),
             Ok(ClientMsg::Surge(body)) => crate::pain::surge(&db, body, now_ms()),
             Ok(ClientMsg::Grit(body, pm)) => crate::pain::set_grit(&db, body, pm),
+            // (blood, slice 4) test aids: retching, suffocation
+            Ok(ClientMsg::Retch(body)) => crate::organs::retch_now(&db, body, now_ms()),
+            Ok(ClientMsg::Suffocate(body)) => crate::organs::suffocate_now(&db, body, now_ms()),
             Err(e) => Err(e),
         };
         match (result, label) {

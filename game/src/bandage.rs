@@ -188,7 +188,8 @@ pub fn need(w: &Wound) -> u8 {
         0
     } else if w.part == NECK && w.artery {
         3
-    } else if w.artery || (w.severed && crate::blood::is_limb(w.part)) {
+    } else if w.artery || (w.severed && crate::blood::is_limb(w.part)) || w.spilled {
+        // (slice 4: spilled intestines take a roll more)
         2
     } else {
         1
@@ -402,6 +403,7 @@ mod tests {
             by: CLONE,
             weapon: "broadsword".into(),
             rolls: 0,
+            spilled: false,
         }
     }
 

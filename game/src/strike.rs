@@ -1771,8 +1771,11 @@ fn apply_as(
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
         let bleed = crate::blood::Knobs::read(&tx.read())?;
+        let breath = crate::organs::Knobs::read(&tx.read())?;
         for body in std::iter::once(req.attacker).chain(req.targets.iter().map(|t| t.body)) {
             crate::blood::settle(tx, body, now_ms, &bleed)?;
+            // (slice 4: and its breath)
+            crate::organs::settle(tx, body, now_ms, &breath)?;
         }
         let r = tx.read();
         if !r.bodies.contains(&req.attacker)? {
@@ -1798,6 +1801,10 @@ fn apply_as(
         // (blood, slice 3) nor a body a blow's pain flinched
         if crate::pain::flinched(&r, req.attacker, now_ms)? {
             return refuse("flinched".into());
+        }
+        // (blood, slice 4) nor a body retching
+        if crate::organs::retching(&r, req.attacker, now_ms)? {
+            return refuse("retching".into());
         }
         // (stage 3E) a line aimed at an enemy since made anew: the clone
         // it was sent at lies as a corpse; the new one is not struck by it
@@ -2279,6 +2286,8 @@ fn apply_as(
         // (blood, slice 3) the struck bodies a limb or part of one was cut
         // from, and each struck body's broken bones before the strike
         let mut limb_off: HashSet<BodyId> = HashSet::new();
+        // (blood, slice 4) the struck bodies left with neither lung
+        let mut lungs_gone: HashSet<BodyId> = HashSet::new();
         let mut breaks_before: HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>> = HashMap::new();
         let partly = breaks::partly_pm(&values);
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
@@ -2433,6 +2442,29 @@ fn apply_as(
                 }
             }
             kept_parts.insert(*body, per_part);
+            // (blood, slice 4) its lungs by side (x > 0 the left), each
+            // against half its spawn lung, after this strike
+            if cut && !crate::schema::is_loose(*body) {
+                let spawn = i64::from(tx.read().baseline.get(&(*body, crate::anatomy::TORSO, Tissue::Lung))?.unwrap_or(0));
+                if spawn > 0 {
+                    let side = |left: bool| {
+                        kept.iter()
+                            .filter(|&&i| {
+                                let c = &cells[i];
+                                c.key.part == crate::anatomy::TORSO
+                                    && c.row.tissue == Tissue::Lung
+                                    && c.row.state == crate::schema::VoxelState::Intact
+                                    && (c.key.x > 0) == left
+                            })
+                            .count() as i64
+                    };
+                    let lung_pm = crate::organs::Knobs::from(&values).lung_pm;
+                    let least = spawn * lung_pm / 2000;
+                    if side(true) < least && side(false) < least {
+                        lungs_gone.insert(*body);
+                    }
+                }
+            }
             if keeps_signal {
                 let kept: Vec<(VoxelKey, VoxelRow, [i32; 3])> = kept
                     .iter()
@@ -2580,6 +2612,45 @@ fn apply_as(
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
             ledger.forget(*id);
+        }
+        // (blood, slice 4) the gut's organs: a wound to the stomach or the
+        // intestines retches the body; a deep cut through the intestines
+        // spills them; both lungs gone or the cord cut in the neck stops
+        // the breath (not for a body this blow killed)
+        let ok4 = crate::organs::Knobs::from(&values);
+        for body in &struck_bodies {
+            if tx.deaths.get(body)?.is_some() {
+                continue;
+            }
+            let (mut stomach, mut intestine, mut spilled, mut cord) = (false, false, 0u32, false);
+            for ((k, e), c) in outcome.effects.iter().zip(&outcome.contacts) {
+                if k.body != *body || matches!(e, Effect::Bruised(_)) {
+                    continue;
+                }
+                match rows[k].tissue {
+                    Tissue::Stomach => stomach = true,
+                    Tissue::Intestine => {
+                        intestine = true;
+                        if *e == Effect::Removed && *c != Contact::Blunt {
+                            spilled += 1;
+                        }
+                    }
+                    Tissue::Nerve if k.part == crate::anatomy::NECK && k.x == 0 && *e == Effect::Removed => cord = true,
+                    _ => {}
+                }
+            }
+            if stomach || intestine {
+                let gut = [crate::anatomy::TORSO, crate::anatomy::HIPS];
+                if let Some(seq) = ledger.newest_in(&tx.read(), *body, &gut)? {
+                    crate::organs::retch(tx, *body, seq, stomach, now_ms, &ok4)?;
+                    if spilled >= ok4.spill_voxels {
+                        ledger.spill(&tx.read(), *body, seq)?;
+                    }
+                }
+            }
+            if cord || lungs_gone.contains(body) {
+                crate::organs::start(tx, *body, now_ms)?;
+            }
         }
         ledger.write(tx)?;
         let id = tx.strikes.push(Strike {
@@ -3393,7 +3464,7 @@ impl Blow<'_> {
                 Cause::Brain
             };
             let organ = match cause {
-                Cause::Head | Cause::Halved | Cause::Bled => None,
+                Cause::Head | Cause::Halved | Cause::Bled | Cause::Suffocated => None,
                 Cause::Heart => Some(Tissue::Heart),
                 Cause::Brain => Some(Tissue::Brain),
             };
@@ -3954,6 +4025,7 @@ impl Blunt<'_> {
                 by: maker.0,
                 weapon: maker.1.to_string(),
                 rolls: 0,
+                spilled: false,
             };
             ledger.add(&r, self.body, w)?;
         }
@@ -10114,6 +10186,7 @@ mod apply_tests {
             by: 0,
             weapon: String::new(),
             rolls: 0,
+            spilled: false,
         };
         let fingers: Vec<VoxelKey> = voxels_of(&db, CLONE)
             .into_keys()
@@ -17172,6 +17245,10 @@ mod apply_tests {
             ("spear into the thigh's artery (15 s)", thrust("spear", "heavy", 20.0, |db| centre(db, LEFT_LEG, Tissue::Artery, (650.0, 760.0), false))),
             ("spear into the neck's artery (10 s)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::NECK, Tissue::Artery, (1450.0, 1530.0), true))),
             ("spear into the heart (a few s)", thrust("spear", "heavy", 100.0, |db| centre_of(db, Tissue::Heart))),
+            ("spear into the liver (heavy bleeder)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::TORSO, Tissue::Liver, (1000.0, 1300.0), false))),
+            ("spear into the spleen (heavy bleeder)", thrust("spear", "heavy", 20.0, |db| centre(db, crate::anatomy::TORSO, Tissue::Spleen, (1000.0, 1300.0), false))),
+            ("spear into the stomach (retches)", thrust("spear", "light", 20.0, |db| centre(db, crate::anatomy::TORSO, Tissue::Stomach, (1000.0, 1300.0), false))),
+            ("spear through the cord in the neck (suffocates)", thrust("spear", "heavy", 120.0, |db| centre(db, crate::anatomy::NECK, Tissue::Nerve, (1450.0, 1560.0), false))),
             ("dagger into the outer thigh's muscle (clots first)", thrust("dagger", "light", 40.0, |db| centre(db, LEFT_LEG, Tissue::Muscle, (650.0, 760.0), true))),
         ];
         let mut out = Vec::new();
@@ -17188,6 +17265,10 @@ mod apply_tests {
             if !deaths(&db).is_empty() {
                 out.push((name, drain, Some(0), Some(0)));
                 continue;
+            }
+            if std::env::var("PRINT_ORGANS").is_ok() {
+                let (retch, breath) = db.read(|r| Ok::<_, fold3::Error>((r.retches.get(&CLONE)?, r.breaths.get(&CLONE)?))).unwrap();
+                println!("  {name}: retch {retch:?} breathless {breath:?}");
             }
             let (mut faint, mut dead, mut t) = (None, None, T0);
             while dead.is_none() && t < T0 + 600_000 {
@@ -17216,6 +17297,10 @@ mod apply_tests {
                 (20.0, 40.0)
             } else if name.contains("thigh cut") || name.contains("thigh's artery") || name.contains("shin") {
                 (10.0, 22.0)
+            } else if name.contains("liver") || name.contains("spleen") {
+                (5.0, 120.0)
+            } else if name.contains("stomach") || name.contains("cord") {
+                (0.0, f64::INFINITY)
             } else if name.contains("neck") {
                 (7.0, 14.0)
             } else if name.contains("heart") {
@@ -17298,6 +17383,18 @@ mod apply_tests {
         for (name, drain, faint, dead) in clocks() {
             println!("{name}: drain {:.1} ml/s, faint {}, dead {}", drain as f64 / 1000.0, s(faint), s(dead));
         }
+        // (slice 4: suffocation alone, the ` menu's aid on a whole body)
+        let db = arena();
+        crate::organs::suffocate_now(&db, CLONE, T0).unwrap();
+        let (mut faint, mut t) = (None, T0);
+        while deaths(&db).is_empty() && t < T0 + 60_000 {
+            t += 250;
+            crate::blood::pulse(&db, &[CLONE], t).unwrap();
+            if faint.is_none() && db.read(|r| r.down.get(&CLONE)).unwrap().is_some() {
+                faint = Some(t - T0);
+            }
+        }
+        println!("suffocation alone: faint {}, dead {}", s(faint), s(Some(t - T0)));
     }
 
     #[test]

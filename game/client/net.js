@@ -279,6 +279,16 @@ window.Net = (() => {
       }
       return { type: "eyes", eyes };
     }
+    if (kind === "organs") {
+      // (blood, slice 4) one `<body> <retch_ago_ms> <retch_every_ms>
+      // <breathless_ms>` line per body
+      const organs = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 4 && n.slice(1).every((v) => v >= 0)) organs.set(n[0], { retchAgoMs: n[1], everyMs: n[2], breathlessMs: n[3] });
+      }
+      return { type: "organs", organs };
+    }
     if (kind === "pain") {
       // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
       // <crash_ms> <grit>` line per body
@@ -311,6 +321,8 @@ window.Net = (() => {
         if (n.length >= 17) Object.assign(w, { drain: n[13], artery: n[14] !== 0, inner: n[15] !== 0, core: n[16] !== 0 });
         // (blood, slice 2: the rolls tied on it)
         if (n.length >= 18) w.rolls = n[17];
+        // (slice 4: whether it spilled the intestines)
+        if (n.length >= 19) w.spilled = n[18] !== 0;
         wounds.set(`${body}:${seq}`, w);
       }
       return { type: "wounds", wounds };
