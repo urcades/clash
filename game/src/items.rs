@@ -1,0 +1,484 @@
+//! Items as matter, slice 1: every weapon and shield is a voxel object the
+//! server holds, at 20 mm (`voxels::VOXEL_MM`).
+//!
+//! Each weapon's shape is the model the browser drew before (exported once
+//! by `game/client/tools/export-models.mjs` into `game/models/items.txt`,
+//! this module's seed data; the generators are never ported). An item's
+//! voxels are its weapon's model, each a row of `item_voxels` keyed by
+//! (item, its index in the model), never in the bodies' `voxels` table.
+//! One item has one model in one frame: the one-handed spear's shape row
+//! (`spear-1h`) is the spear's model moved along its length (the browser
+//! moves it).
+//!
+//! Each voxel carries its material, purpose (edge, point, face, plain),
+//! zone, state and mark, its drawn colour, and its matter: its share of
+//! each part it carries, of the part's grams and of its turning resistance,
+//! per mille, so that the shares of a part add to exactly 1000. Matter
+//! stays the parts list's (`arms::weight_g`, `live::figures`): a whole
+//! weapon weighs, balances and turns exactly as before; the shares are
+//! there for the weapon damage to come (slice 2) to subtract. Zones,
+//! reach and the clash, guard and shield solids stay the authored rows
+//! (reach is `length_mm` while the tip's voxels are there: all of them,
+//! in this slice).
+//!
+//! An item's voxels are written when the item is made (`fresh`), dropped
+//! when it goes (`forget`), and put back whole by `R` (`restore`, from
+//! `bodies::seed_holds`).
+
+use std::sync::OnceLock;
+
+use crate::schema::{ArenaRead, ArenaWrite, ItemId, ItemVoxel, Share, Weapon};
+
+/// Where the model file lives, for messages.
+pub const MODEL_FILE: &str = "game/models/items.txt";
+const MODELS: &str = include_str!("../models/items.txt");
+
+/// The materials an item voxel may be of, by index (`ItemVoxel::material`):
+/// the names of `item_materials`, in `arms`' seed order (a test ties them).
+pub const MATERIALS: [&str; 5] = ["steel", "iron", "wood", "leather", "padding"];
+
+/// What a voxel is for (`ItemVoxel::purpose`).
+pub const PLAIN: u8 = 0;
+pub const EDGE: u8 = 1;
+pub const POINT: u8 = 2;
+pub const FACE: u8 = 3;
+/// The purposes by index, as the model file names them.
+pub const PURPOSES: [&str; 4] = ["plain", "edge", "point", "face"];
+
+/// An item voxel's state: whole (the only state in this slice; the marks,
+/// dents and losses of slice 2 add more).
+pub const WHOLE: u8 = 0;
+
+/// `ItemVoxel::zone` for a voxel behind the base (the grip, a pommel, a
+/// spear's butt): in no zone.
+pub const NO_ZONE: u8 = u8::MAX;
+
+/// One voxel of a model, as the file gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelVoxel {
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+    pub material: u8,
+    pub purpose: u8,
+    pub zone: u8,
+    /// Its own part: an index into the weapon row's `parts` (none for a row
+    /// without parts).
+    pub part: Option<u8>,
+    pub rgb: [u8; 3],
+}
+
+/// A weapon's model: its voxels, and how far the centre of row y = 0 lies
+/// from the weapon's base (mm along its length; a row's centre is
+/// `centre0_mm + y × voxel_mm`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub weapon: String,
+    pub centre0_mm: i32,
+    pub voxels: Vec<ModelVoxel>,
+}
+
+/// The models file, read: its voxel size and each weapon's model.
+#[derive(Debug)]
+pub struct Models {
+    pub voxel_mm: i32,
+    pub models: Vec<Model>,
+}
+
+/// The seed models (parsed once; a malformed file is a build mistake, and
+/// panics with the line).
+pub fn models() -> &'static Models {
+    static MODELS_READ: OnceLock<Models> = OnceLock::new();
+    MODELS_READ.get_or_init(|| parse(MODELS).unwrap_or_else(|e| panic!("{MODEL_FILE}: {e}")))
+}
+
+/// The seed model of weapon `weapon`, if it has one (the bare fist and the
+/// one-handed spear's shape row have none; the gloves' has no voxels).
+pub fn model(weapon: &str) -> Option<&'static Model> {
+    models().models.iter().find(|m| m.weapon == weapon)
+}
+
+/// Parse a models file (see `export-models.mjs` for the format).
+pub fn parse(text: &str) -> Result<Models, String> {
+    let mut voxel_mm = None;
+    let mut models: Vec<Model> = Vec::new();
+    let mut left = 0usize;
+    for (n, line) in text.lines().enumerate() {
+        let at = |why: String| format!("line {}: {why}", n + 1);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let int = |s: &str| s.parse::<i32>().map_err(|_| at(format!("not a number: {s}")));
+        match w.as_slice() {
+            ["voxel_mm", mm] => voxel_mm = Some(int(mm)?),
+            ["model", weapon, count, centre0] => {
+                if left != 0 {
+                    return Err(at(format!("{left} voxels missing before it")));
+                }
+                left = usize::try_from(int(count)?).map_err(|_| at("a negative count".into()))?;
+                models.push(Model {
+                    weapon: weapon.to_string(),
+                    centre0_mm: int(centre0)?,
+                    voxels: Vec::with_capacity(left),
+                });
+            }
+            [x, y, z, material, purpose, zone, part, rgb] => {
+                let m = models.last_mut().ok_or_else(|| at("a voxel before any model".into()))?;
+                if left == 0 {
+                    return Err(at("more voxels than its model's count".into()));
+                }
+                left -= 1;
+                let coord = |s: &str| i16::try_from(int(s)?).map_err(|_| at(format!("out of range: {s}")));
+                let material = if *material == "-" {
+                    u8::MAX
+                } else {
+                    MATERIALS
+                        .iter()
+                        .position(|m| m == material)
+                        .ok_or_else(|| at(format!("no such material: {material}")))? as u8
+                };
+                let purpose = PURPOSES
+                    .iter()
+                    .position(|p| p == purpose)
+                    .ok_or_else(|| at(format!("no such purpose: {purpose}")))? as u8;
+                let zone = if *zone == "-" {
+                    NO_ZONE
+                } else {
+                    u8::try_from(int(zone)?).map_err(|_| at(format!("no such zone: {zone}")))?
+                };
+                let part = match int(part)? {
+                    -1 => None,
+                    p => Some(u8::try_from(p).map_err(|_| at(format!("no such part: {p}")))?),
+                };
+                let rgb = u32::from_str_radix(rgb, 16)
+                    .ok()
+                    .filter(|_| rgb.len() == 6)
+                    .ok_or_else(|| at(format!("not a colour: {rgb}")))?;
+                m.voxels.push(ModelVoxel {
+                    x: coord(x)?,
+                    y: coord(y)?,
+                    z: coord(z)?,
+                    material,
+                    purpose,
+                    zone,
+                    part,
+                    rgb: [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8],
+                });
+            }
+            _ => return Err(at(format!("not understood: {line}"))),
+        }
+    }
+    if left != 0 {
+        return Err(format!("the last model is {left} voxels short"));
+    }
+    let voxel_mm = voxel_mm.ok_or("no voxel_mm line")?;
+    Ok(Models { voxel_mm, models })
+}
+
+/// Where the hand holds `weapon`, mm from its base along its length (what
+/// its turning resistance is taken about): a shield's hold; any other
+/// row's hand as the force model has it (`live::hand_mm`).
+pub fn hand_mm(weapon: &Weapon) -> i32 {
+    match weapon.plate() {
+        Some(p) => {
+            let low = p.outline.iter().map(|q| q[1]).min().unwrap_or(0);
+            p.hold[1] - low
+        }
+        None => crate::live::hand_mm(weapon),
+    }
+}
+
+/// `total` shared out in proportion to `weights`, each rounded down and the
+/// remainder given one by one to the largest fractions (the earliest on a
+/// tie), so the shares add to exactly `total`. All-zero weights share
+/// equally.
+pub fn allot(total: u32, weights: &[u64]) -> Vec<u32> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let ones = vec![1u64; weights.len()];
+    let w: &[u64] = if weights.iter().all(|&x| x == 0) { &ones } else { weights };
+    let sum: u128 = w.iter().map(|&x| u128::from(x)).sum();
+    let mut out = Vec::with_capacity(w.len());
+    let mut rest = Vec::with_capacity(w.len());
+    for (i, &x) in w.iter().enumerate() {
+        let scaled = u128::from(total) * u128::from(x);
+        out.push((scaled / sum) as u32);
+        rest.push((scaled % sum, i));
+    }
+    let given: u32 = out.iter().sum();
+    rest.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for &(_, i) in rest.iter().take((total - given) as usize) {
+        out[i] += 1;
+    }
+    out
+}
+
+/// Each voxel's matter in `model` for `weapon` (its parts): the parts it
+/// carries, with its share of each one's grams and turning resistance, per
+/// mille. A voxel carries its own part. A part with no voxel of its own
+/// (the kite shield's board under its iron face) is carried by the voxels
+/// whose rows it overlaps along the length (by every voxel when none
+/// does). A part's grams are shared equally among the voxels that carry
+/// it; its turning resistance by the square of each one's distance from
+/// the hand along the length (`hand_mm`), the voxel taken at its row's
+/// centre held within the part (a uniform rod's, as the force model's).
+pub fn matter(model: &Model, weapon: &Weapon, voxel_mm: i32) -> Vec<Vec<Share>> {
+    let mut out: Vec<Vec<Share>> = vec![Vec::new(); model.voxels.len()];
+    let centre = |v: &ModelVoxel| model.centre0_mm + i32::from(v.y) * voxel_mm;
+    let hand = i64::from(hand_mm(weapon));
+    for (p, part) in weapon.parts.iter().enumerate() {
+        let Ok(p8) = u8::try_from(p) else { break };
+        let mut carriers: Vec<usize> = (0..model.voxels.len())
+            .filter(|&i| model.voxels[i].part == Some(p8))
+            .collect();
+        if carriers.is_empty() {
+            carriers = (0..model.voxels.len())
+                .filter(|&i| {
+                    let c = centre(&model.voxels[i]);
+                    let (lo, hi) = (c - voxel_mm / 2, c + voxel_mm / 2);
+                    hi.min(part.to_mm) - lo.max(part.from_mm) > 0
+                })
+                .collect();
+        }
+        if carriers.is_empty() {
+            carriers = (0..model.voxels.len()).collect();
+        }
+        let grams = allot(1000, &vec![1; carriers.len()]);
+        let turns: Vec<u64> = carriers
+            .iter()
+            .map(|&i| {
+                let at = i64::from(centre(&model.voxels[i]).clamp(part.from_mm, part.to_mm.max(part.from_mm)));
+                let r = (at - hand).unsigned_abs();
+                r * r
+            })
+            .collect();
+        let turn = allot(1000, &turns);
+        for (k, &i) in carriers.iter().enumerate() {
+            out[i].push(Share {
+                part: p8,
+                grams_pm: grams[k] as u16,
+                turn_pm: turn[k] as u16,
+            });
+        }
+    }
+    out
+}
+
+/// A whole item of weapon `weapon` (its row `row`): its model's voxels,
+/// in model order, each whole and unmarked; none when it has no model.
+pub fn whole(weapon: &str, row: &Weapon) -> Vec<ItemVoxel> {
+    let Some(m) = model(weapon) else {
+        return Vec::new();
+    };
+    let shares = matter(m, row, models().voxel_mm);
+    m.voxels
+        .iter()
+        .zip(shares)
+        .map(|(v, matter)| ItemVoxel {
+            x: v.x,
+            y: v.y,
+            z: v.z,
+            material: v.material,
+            purpose: v.purpose,
+            zone: v.zone,
+            state: WHOLE,
+            mark: 0,
+            rgb: v.rgb,
+            matter,
+        })
+        .collect()
+}
+
+/// The weapon row `weapon` as this transaction sees it, or its seed row
+/// (the seed writes the rows after the first spawn's items).
+fn row_of(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<Option<Weapon>> {
+    Ok(r.weapons
+        .get(&weapon.to_string())?
+        .or_else(|| crate::arms::seed_row(weapon)))
+}
+
+/// Item `item`'s voxels as stored, in model order.
+pub fn voxels_of(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Vec<ItemVoxel>> {
+    r.item_voxels
+        .range((item, 0)..=(item, u16::MAX))
+        .map(|row| row.map(|(_, v)| v))
+        .collect()
+}
+
+/// Every item that has voxels, with them (for a browser that asks).
+pub fn all(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Vec<ItemVoxel>)>> {
+    let mut out: Vec<(ItemId, Vec<ItemVoxel>)> = Vec::new();
+    for row in r.item_voxels.iter() {
+        let ((item, _), v) = row?;
+        match out.last_mut() {
+            Some((at, list)) if *at == item => list.push(v),
+            _ => out.push((item, vec![v])),
+        }
+    }
+    Ok(out)
+}
+
+/// Drop every voxel item `item` has (it is gone).
+pub fn forget(tx: &mut ArenaWrite<'_>, item: ItemId) -> fold3::Result<()> {
+    let keys: Vec<(ItemId, u16)> = tx
+        .read()
+        .item_voxels
+        .range((item, 0)..=(item, u16::MAX))
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
+    for k in keys {
+        tx.item_voxels.remove(&k)?;
+    }
+    Ok(())
+}
+
+/// Item `item`, of weapon `weapon`, made new: its voxels written whole,
+/// replacing any it had.
+pub fn fresh(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Result<()> {
+    forget(tx, item)?;
+    let Some(row) = row_of(&tx.read(), weapon)? else {
+        return Ok(());
+    };
+    for (i, v) in whole(weapon, &row).into_iter().enumerate() {
+        let Ok(i) = u16::try_from(i) else { break };
+        tx.item_voxels.upsert((item, i), v)?;
+    }
+    Ok(())
+}
+
+/// Item `item`, of weapon `weapon`, put back whole (`R`): its voxels
+/// rewritten only when they differ from a whole item's, so an item already
+/// whole writes nothing.
+pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Result<()> {
+    let r = tx.read();
+    let want = match row_of(&r, weapon)? {
+        Some(row) => whole(weapon, &row),
+        None => Vec::new(),
+    };
+    if voxels_of(&r, item)? == want {
+        return Ok(());
+    }
+    fresh(tx, item, weapon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arms;
+
+    /// Every item weapon of the seed (every row but the bare fist and the
+    /// one-handed spear's shape row).
+    fn item_weapons() -> Vec<&'static str> {
+        crate::bodies::SPAWN_ITEMS
+            .iter()
+            .map(|(_, w, ..)| *w)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn the_model_file_reads_and_is_at_the_body_grain() {
+        let m = models();
+        assert_eq!(m.voxel_mm, crate::voxels::VOXEL_MM);
+        for w in item_weapons() {
+            assert!(model(w).is_some(), "no model for {w}");
+        }
+        assert!(model(arms::BARE).is_none());
+        assert!(model("spear-1h").is_none());
+        // the gloves are drawn on the hands: no voxels
+        assert!(model("gloves").unwrap().voxels.is_empty());
+    }
+
+    #[test]
+    fn materials_are_the_item_materials_in_seed_order() {
+        for (i, name) in MATERIALS.iter().enumerate() {
+            assert!(arms::seed_density(name).is_some(), "{name}");
+            assert_eq!(arms::item_material_name(i), Some(*name));
+        }
+    }
+
+    #[test]
+    fn each_voxel_is_of_its_parts_material_and_zone() {
+        for w in item_weapons() {
+            let row = arms::seed_row(w).unwrap();
+            let m = model(w).unwrap();
+            for v in &m.voxels {
+                let part = &row.parts[usize::from(v.part.unwrap())];
+                assert_eq!(MATERIALS[usize::from(v.material)], part.material, "{w} {v:?}");
+                let c = m.centre0_mm + i32::from(v.y) * models().voxel_mm;
+                let zone = if c < 0 { NO_ZONE } else { row.zone_index_at(c).map_or(NO_ZONE, |z| z as u8) };
+                assert_eq!(v.zone, zone, "{w} {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shares_of_each_part_add_to_exactly_a_thousand() {
+        for w in item_weapons() {
+            let row = arms::seed_row(w).unwrap();
+            let m = model(w).unwrap();
+            if m.voxels.is_empty() {
+                continue;
+            }
+            let shares = matter(m, &row, models().voxel_mm);
+            for p in 0..row.parts.len() {
+                let of = |f: fn(&Share) -> u16| -> u32 {
+                    shares.iter().flatten().filter(|s| usize::from(s.part) == p).map(|s| u32::from(f(s))).sum()
+                };
+                assert_eq!(of(|s| s.grams_pm), 1000, "{w} part {p} grams");
+                assert_eq!(of(|s| s.turn_pm), 1000, "{w} part {p} turn");
+            }
+            // every voxel carries its own part
+            for (v, s) in m.voxels.iter().zip(&shares) {
+                assert!(s.iter().any(|s| Some(s.part) == v.part), "{w} {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_with_no_voxel_is_carried_by_the_voxels_over_it() {
+        // the kite shield's board, under its one layer of iron face
+        let row = arms::seed_row("kite-shield").unwrap();
+        let m = model("kite-shield").unwrap();
+        assert!(m.voxels.iter().all(|v| v.part == Some(1)));
+        let shares = matter(m, &row, models().voxel_mm);
+        assert!(shares.iter().all(|s| s.len() == 2));
+    }
+
+    #[test]
+    fn edges_are_steel_and_heads_iron() {
+        for w in item_weapons() {
+            for v in &model(w).unwrap().voxels {
+                if v.purpose == EDGE {
+                    assert_eq!(MATERIALS[usize::from(v.material)], "steel", "{w} {v:?}");
+                }
+            }
+        }
+        for w in ["mace", "morning-star", "sledgehammer"] {
+            assert!(model(w).unwrap().voxels.iter().any(|v| v.purpose == FACE && MATERIALS[usize::from(v.material)] == "iron"), "{w}");
+        }
+    }
+
+    #[test]
+    fn allot_is_exact() {
+        assert_eq!(allot(1000, &[1, 1, 1]), vec![334, 333, 333]);
+        assert_eq!(allot(1000, &[0, 0]), vec![500, 500]);
+        assert_eq!(allot(1000, &[3, 1]), vec![750, 250]);
+        assert_eq!(allot(1000, &[1; 3000]).iter().sum::<u32>(), 1000);
+        assert!(allot(1000, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_whole_item_keeps_its_model_order() {
+        let row = arms::seed_row("broadsword").unwrap();
+        let v = whole("broadsword", &row);
+        let m = model("broadsword").unwrap();
+        assert_eq!(v.len(), m.voxels.len());
+        assert!(v.iter().zip(&m.voxels).all(|(a, b)| (a.x, a.y, a.z, a.rgb) == (b.x, b.y, b.z, b.rgb)));
+        assert!(v.iter().all(|a| a.state == WHOLE && a.mark == 0));
+    }
+}

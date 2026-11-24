@@ -756,6 +756,13 @@ pub(crate) fn seed_attack(weapon: &str, attack: &str) -> Option<Attack> {
         .map(|(_, _, a)| a.clone())
 }
 
+/// The name of the `i`th seed item material, in seed order (the order of
+/// `items::MATERIALS`).
+#[cfg(test)]
+pub(crate) fn item_material_name(i: usize) -> Option<&'static str> {
+    ITEM_MATERIALS.get(i).map(|(n, _)| *n)
+}
+
 /// A seed item material's density (kg/m³).
 pub(crate) fn seed_density(name: &str) -> Option<i32> {
     ITEM_MATERIALS

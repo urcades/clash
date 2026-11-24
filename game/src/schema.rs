@@ -425,6 +425,37 @@ pub struct ItemRow {
     pub at: Place,
 }
 
+/// Items as matter, slice 1: one part an item voxel carries, and its share
+/// of that part, per mille (`items::matter`): of its grams, and of its
+/// turning resistance about the hand. The shares of a part add to 1000.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Share {
+    pub part: u8,
+    pub grams_pm: u16,
+    pub turn_pm: u16,
+}
+
+/// Items as matter, slice 1: one voxel of an item (an `item_voxels` row,
+/// keyed by item and its index in its weapon's model): its cell in the
+/// item's model frame (`items`), its material (an index into
+/// `items::MATERIALS`), purpose (`items::PLAIN`, `EDGE`, `POINT`, `FACE`),
+/// zone (an index into its weapon's zones, `items::NO_ZONE` behind the
+/// base), state (`items::WHOLE`) and mark (0), its drawn colour, and its
+/// matter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ItemVoxel {
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+    pub material: u8,
+    pub purpose: u8,
+    pub zone: u8,
+    pub state: u8,
+    pub mark: u8,
+    pub rgb: [u8; 3],
+    pub matter: Vec<Share>,
+}
+
 /// A broken bone in one limb segment: `level` 1 partly, 2 fully broken
 /// (a whole segment has no row), at part-local row `y`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -596,6 +627,9 @@ pub struct Arena {
     pub stance: Table<BodyId, Stance>,
     /// Every individual weapon and where it is.
     pub items: Table<ItemId, ItemRow>,
+    /// Items as matter, slice 1: (item, index in its weapon's model) -> one
+    /// voxel of that item ([`ItemVoxel`], `items`). Never in `voxels`.
+    pub item_voxels: Table<(ItemId, u16), ItemVoxel>,
     /// (body, part, segment: 0, or 1 for a leg's shin) -> its broken bone,
     /// only where it is broken (`breaks`).
     pub breaks: Table<(BodyId, PartIx, u8), Break>,
@@ -974,7 +1008,8 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `grit`, the `pains` table. 50: blood, slice 4: the gut's organs
 /// (Stomach, Intestine, Liver, Spleen) and their materials; the wound's
 /// `spilled`, `Cause::Suffocated`, the `retches` and `breaths` tables.
-pub const FORMAT_VERSION: u64 = 50;
+/// 51: items as matter, slice 1: the `item_voxels` table.
+pub const FORMAT_VERSION: u64 = 51;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
