@@ -423,10 +423,10 @@ pub const KNOBS: &[Knob] = &[
     // through a broken item spends through_pm of itself a voxel cut; a
     // stub shorter than hold_mm past the grip is let go
     knob("wear.floor", 40000, 0, 10000000),
-    knob("wear.hold_pm", 2500, 1, 100000),
+    knob("wear.hold_pm", 16000, 1, 100000),
     knob("wear.thin_pm", 300, 1, 1000),
-    knob("wear.mark_pm", 400, 1, 1000),
-    knob("wear.step_pm", 150, 0, 330),
+    knob("wear.mark_pm", 330, 1, 1000),
+    knob("wear.step_pm", 100, 0, 330),
     knob("wear.keen_1_pm", 850, 0, 1000),
     knob("wear.keen_2_pm", 650, 0, 1000),
     knob("wear.keen_3_pm", 400, 0, 1000),

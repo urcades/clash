@@ -554,7 +554,7 @@ mod tests {
         let mats = materials(&db);
         let material = |i: u8| mats.get(usize::from(i)).cloned().flatten();
         let k = db.read(|r| wear::Knobs::read(r)).unwrap();
-        let side = Side { item: spear, holder: crate::bodies::PLAYER, dir: [1000, 0, 0], at: At::Along(600.0), want: Want::Struck, force: 600_000, lead: Lead::Sharp };
+        let side = Side { item: spear, holder: crate::bodies::PLAYER, dir: [1000, 0, 0], at: At::Along(600.0), want: Want::Struck, force: 1_000_000, lead: Lead::Sharp };
         assert_eq!(db.read(|r| would_break(r, &side, &material, &k)).unwrap(), Some(2));
         let before = db.read(|r| items::voxels_of(r, spear)).unwrap().len();
         let made = db
@@ -614,7 +614,7 @@ mod tests {
         let mats = materials(&db);
         let material = |i: u8| mats.get(usize::from(i)).cloned().flatten();
         let k = db.read(|r| wear::Knobs::read(r)).unwrap();
-        let side = Side { item: spear, holder: crate::bodies::PLAYER, dir: [0; 3], at: At::Along(600.0), want: Want::Struck, force: 600_000, lead: Lead::Sharp };
+        let side = Side { item: spear, holder: crate::bodies::PLAYER, dir: [0; 3], at: At::Along(600.0), want: Want::Struck, force: 1_000_000, lead: Lead::Sharp };
         let made = db
             .write(|tx| {
                 mark(tx, &side, &material, &k)?;

@@ -23134,37 +23134,41 @@ mod apply_tests {
         }
     }
 
-/// Items as matter, slice 2a: the clone's mace heavy, struck again and
-    /// again on the player's sword guard, cuts its own haft on the sword's
-    /// edge at the first blow (the head flies off as debris) and is let go
-    /// as a stub at the second; the third is refused (`not holding mace`),
-    /// never a panic, and no hand holds debris. (The guard arena itself
-    /// keeps the clone's sword on a rack place not its home, so
-    /// `each_item_in_one_place` does not hold here before any blow.)
+    /// Items as matter, slice 2a: the clone's mace heavy, struck again and
+    /// again on the player's sword guard, meets the sword's edge with its
+    /// wooden haft: the first blow marks the haft and cuts nothing through
+    /// (no piece); blows at the same place wear it on, and whenever the
+    /// mace is no longer held its next strike is refused (`not holding
+    /// mace`), never a panic, and no hand holds debris.
     #[test]
-    fn a_weapon_broken_at_a_guard_is_let_go_and_its_next_strike_refused() {
+    fn a_haft_met_on_a_guard_is_marked_not_cut_and_wears_on() {
         let key = "sword|middle|mace-heavy|510|chest";
         let (req, _) = guard_line(key);
         let db = guard_arena("sword", &req, true);
-        let held = |db: &Db<Arena>| {
-            db.read(|r| -> fold3::Result<Vec<String>> {
-                let mut out = Vec::new();
-                for row in r.holds.iter() {
-                    let (_, item) = row?;
-                    out.push(r.items.get(&item)?.map_or("gone".to_string(), |i| i.weapon));
-                }
-                Ok(out)
-            })
-            .unwrap()
+        let marked = |db: &Db<Arena>| {
+            db.read(|r| crate::items::voxels_of(r, 3)).unwrap().iter().filter(|v| v.mark > 0).count()
         };
         let first = apply(&db, &req, T0, 1000).unwrap();
-        assert!(!first.pieces.is_empty(), "{first:?}");
-        apply(&db, &req, T0 + 2500, 1000).unwrap();
-        let now = held(&db);
-        assert!(!now.iter().any(|w| w == "mace"), "the stub is let go: {now:?}");
-        assert!(!now.iter().any(|w| w == crate::items::DEBRIS || w == "gone"), "{now:?}");
-        let err = apply(&db, &req, T0 + 5000, 1000).unwrap_err();
-        assert!(err.contains("not holding mace"), "{err}");
+        assert!(first.pieces.is_empty(), "{first:?}");
+        assert!(marked(&db) > 0, "the haft is marked");
+        for n in 1..10u64 {
+            if let Err(e) = apply(&db, &req, T0 + 2500 * n, 1000) {
+                assert!(e.contains("not holding mace"), "blow {}: {e}", n + 1);
+                break;
+            }
+            let debris_held = db
+                .read(|r| -> fold3::Result<bool> {
+                    for row in r.holds.iter() {
+                        let (_, item) = row?;
+                        if r.items.get(&item)?.is_none_or(|i| i.weapon == crate::items::DEBRIS) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .unwrap();
+            assert!(!debris_held, "blow {}", n + 1);
+        }
     }
 
     /// An item rewritten to another weapon (as some tests arm a body) keeps

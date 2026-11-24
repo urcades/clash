@@ -1012,8 +1012,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// (Stomach, Intestine, Liver, Spleen) and their materials; the wound's
 /// `spilled`, `Cause::Suffocated`, the `retches` and `breaths` tables.
 /// 51: items as matter, slice 1: the `item_voxels` table. 52: slice 2a:
-/// the item material's `keen_pm`.
-pub const FORMAT_VERSION: u64 = 52;
+/// the item material's `keen_pm`. 53: wood's `impact_y` 45 -> 30 (a seed
+/// value).
+pub const FORMAT_VERSION: u64 = 53;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

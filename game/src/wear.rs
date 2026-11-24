@@ -179,7 +179,7 @@ mod tests {
             density: 700,
             shear_y: 60,
             shear_f: 95,
-            impact_y: 45,
+            impact_y: 30,
             impact_f: 85,
             absorb_pm: 300,
             keen_pm: 0,
@@ -193,22 +193,26 @@ mod tests {
     }
 
     #[test]
-    fn a_shaft_is_marked_by_light_cuts_and_taken_by_the_fourth() {
-        // a broadsword light brings about 88 units; a wooden shaft's voxel
+    fn an_edge_marks_a_shaft_three_times_and_the_fourth_takes_it() {
+        // at the seeded knobs a wooden shaft's voxel asks 960 units of an
+        // edge (shear 60 × hold 16); blows at a guard meet at 400 to 800
         let k = Knobs::defaults();
         let mut mark = 0;
-        let mut cuts = 0;
+        let mut blows = 0;
         loop {
-            cuts += 1;
-            match meet(88_000, &wood(), false, false, false, 0, mark, Lead::Sharp, &k) {
+            blows += 1;
+            match meet(600_000, &wood(), false, false, false, 0, mark, Lead::Sharp, &k) {
                 Fate::Marked(m) => mark = m,
                 Fate::Gone => break,
                 f => panic!("{f:?}"),
             }
         }
-        assert_eq!(cuts, 4);
-        // a charged heavy (500 units and more) takes it at once
-        assert_eq!(meet(500_000, &wood(), false, false, false, 0, 0, Lead::Sharp, &k), Fate::Gone);
+        assert_eq!(blows, 4);
+        // a heavier one takes it at once
+        assert_eq!(meet(1_000_000, &wood(), false, false, false, 0, 0, Lead::Sharp, &k), Fate::Gone);
+        // a heavy blunt blow (a mace's 600 and more) snaps it: wood gives
+        // to a blow before an edge
+        assert_eq!(meet(600_000, &wood(), false, false, false, 0, 0, Lead::Blunt, &k), Fate::Gone);
     }
 
     #[test]

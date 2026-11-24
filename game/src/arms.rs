@@ -74,11 +74,13 @@ const fn item_material(
 /// What items are made of. `density` in kilograms per cubic metre; the
 /// rest in the tissues' units (bone is 115, 130, 40, 80, 200); then (items
 /// as matter, slice 2a) how keen an edge of it is when whole, per mille:
-/// steel takes a good edge, iron a duller one, the rest none.
+/// steel takes a good edge, iron a duller one, the rest none. Wood's
+/// impact_y is 30 (slice 2a's tuning, was 45): a heavy blunt blow snaps a
+/// shaft an edge only marks.
 const ITEM_MATERIALS: [(&str, ItemMaterial); 5] = [
     ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000)),
     ("iron", item_material(7700, 320, 480, 240, 420, 60, 900)),
-    ("wood", item_material(700, 60, 95, 45, 85, 300, 0)),
+    ("wood", item_material(700, 60, 95, 30, 85, 300, 0)),
     ("leather", item_material(900, 30, 55, 25, 75, 400, 0)),
     ("padding", item_material(250, 12, 28, 30, 95, 700, 0)),
 ];
@@ -1346,7 +1348,7 @@ mod tests {
                     ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0)),
                     ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0)),
                     ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000)),
-                    ("wood".to_string(), m(700, 60, 95, 45, 85, 300, 0)),
+                    ("wood".to_string(), m(700, 60, 95, 30, 85, 300, 0)),
                 ]
             );
         });
@@ -1685,10 +1687,11 @@ mod tests {
     /// blood, slice 3 (grit, the pains table). Format 50: blood, slice 4
     /// (the gut's organs). Format 51: items as matter, slice 1 (the
     /// `item_voxels` table). Format 52: slice 2a (the item material's
-    /// `keen_pm`).
+    /// `keen_pm`). Format 53: wood's `impact_y` 45 -> 30 (slice 2a's
+    /// tuning: wood gives to a blow before an edge).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 52);
+        assert_eq!(FORMAT_VERSION, 53);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
