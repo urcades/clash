@@ -92,6 +92,7 @@ pub fn stock(tx: &mut ArenaWrite<'_>, body: BodyId, n: u8) -> fold3::Result<()> 
     for &(slot, id) in &have {
         if slot >= n {
             tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
         }
     }
     let mut made = Vec::new();
@@ -123,6 +124,7 @@ pub fn stock_fresh(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     for (_, id) in belt_of(&r, body)? {
         if !(first..first + ItemId::from(START)).contains(&id) && tx.items.get(&id)?.is_some() {
             tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
         }
     }
     for slot in 0..START {
@@ -321,6 +323,7 @@ pub fn finish(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
         }
         tx.wraps.remove(&body)?;
         tx.items.remove(&roll)?;
+        crate::items::forget(tx, roll)?;
         let w = crate::wounds::of(&tx.read(), body)?.remove(&seq).expect("can_wrap found it");
         tx.wounds.upsert((body, seq), Wound { rolls: w.rolls + 1, ..w })?;
         // (slice 3: a wrap eases the body's pain a little)

@@ -2546,6 +2546,7 @@ fn apply_as(
                     items.push(bodies::put_on_floor(tx, roll, *body, now_ms, [0; 6])?);
                 } else {
                     tx.items.remove(&roll)?;
+                    crate::items::forget(tx, roll)?;
                 }
             }
         }

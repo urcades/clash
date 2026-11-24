@@ -516,6 +516,7 @@ fn arm(tx: &mut ArenaWrite<'_>, loadout: &[Carried]) -> fold3::Result<()> {
                 at,
             },
         )?;
+        crate::items::fresh(tx, id, &c.weapon)?;
         for hand in hands {
             tx.holds.upsert((CLONE, hand), id)?;
         }
@@ -1089,6 +1090,8 @@ mod loadout_tests {
             };
             spawn(&db, &s, &loadout, t + 3000).unwrap();
             each_item_in_one_place(&db);
+            // (items as matter: the new items whole, the old ones' voxels kept with them)
+            crate::items::each_item_whole(&db);
         }
     }
 

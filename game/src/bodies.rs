@@ -152,6 +152,14 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
             tx.items.upsert(id, row)?;
         }
     }
+    // (items as matter: a gone item's voxels go; every item whole again,
+    // at `R` too)
+    for k in &stale {
+        crate::items::forget(tx, *k)?;
+    }
+    for (id, weapon, ..) in SPAWN_ITEMS {
+        crate::items::restore(tx, id, weapon)?;
+    }
     Ok(())
 }
 
@@ -423,7 +431,10 @@ pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     };
     match free_home(&row, &rack_taken(tx)?) {
         Some(place) => move_item(tx, item, Place::Rack(place)),
-        None => tx.items.remove(&item).map(|_| ()),
+        None => {
+            tx.items.remove(&item)?;
+            crate::items::forget(tx, item)
+        }
     }
 }
 

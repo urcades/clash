@@ -364,10 +364,87 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
     fresh(tx, item, weapon)
 }
 
+/// Tests: every item has exactly a whole item's voxels, and no voxel
+/// belongs to an item that is not there.
+#[cfg(test)]
+pub(crate) fn each_item_whole(db: &fold3::schema::Db<crate::schema::Arena>) {
+    db.read(|r| -> fold3::Result<()> {
+        let mut ids = std::collections::BTreeSet::new();
+        for row in r.items.iter() {
+            let (id, item) = row?;
+            let want = row_of(r, &item.weapon)?.map_or(Vec::new(), |w| whole(&item.weapon, &w));
+            assert_eq!(voxels_of(r, id)?, want, "item {id} ({})", item.weapon);
+            ids.insert(id);
+        }
+        for (id, _) in all(r)? {
+            assert!(ids.contains(&id), "voxels of item {id}, which is not there");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::arms;
+    use crate::bodies;
+    use crate::schema;
+
+    fn arena() -> fold3::schema::Db<crate::schema::Arena> {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        arms::seed(&db).unwrap();
+        db
+    }
+
+    #[test]
+    fn a_fresh_arena_has_every_item_whole() {
+        let db = arena();
+        each_item_whole(&db);
+        // the broadsword (item 1) has its model's voxels; the gloves none
+        let n = db.read(|r| voxels_of(r, 1)).unwrap().len();
+        assert_eq!(n, model("broadsword").unwrap().voxels.len());
+        let gloves = crate::bodies::SPAWN_ITEMS.iter().find(|(_, w, ..)| *w == "gloves").unwrap().0;
+        assert!(db.read(|r| voxels_of(r, gloves)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn r_restores_every_item() {
+        let db = arena();
+        db.write(|tx| {
+            tx.item_voxels.remove(&(1, 0))?;
+            tx.item_voxels.update(&(2, 3), |v| {
+                v.state = 3;
+                v.mark = 7;
+            })?;
+            // a stray item's voxels, as a respawned clone's are
+            tx.items.upsert(
+                500,
+                crate::schema::ItemRow {
+                    weapon: "dagger".into(),
+                    home: -1,
+                    at: crate::schema::Place::Floor(5000),
+                },
+            )?;
+            fresh(tx, 500, "dagger")
+        })
+        .unwrap();
+        assert_eq!(db.read(|r| voxels_of(r, 500)).unwrap().len(), model("dagger").unwrap().voxels.len());
+        bodies::reset(&db).unwrap();
+        each_item_whole(&db);
+        assert!(db.read(|r| voxels_of(r, 500)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_item_already_whole_writes_nothing_at_r() {
+        let db = arena();
+        let sub = db.read(|r| r.item_voxels.subscribe());
+        bodies::reset(&db).unwrap();
+        while let Ok(Some(c)) = sub.try_recv() {
+            assert!(c.changes.is_empty(), "{} item voxel rows written", c.changes.len());
+        }
+    }
 
     /// Every item weapon of the seed (every row but the bare fist and the
     /// one-handed spear's shape row).
