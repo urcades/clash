@@ -21,7 +21,9 @@ cargo run -p duel
 
 Open `http://localhost:8090`. The server listens on `127.0.0.1:$PORT` (`PORT` defaults to 8090), or on `0.0.0.0:$PORT` when `BOG_DATA_DIR` is set, as it is on a box. `GET /healthz` returns `ok`.
 
-Each body can be exported as a paper-doll/v3 document: `/body/1.json` is the player and `/body/2.json` is the clone. To check an export, save it to a file and run `node crates/paperdoll/tests/schema.mjs <file>`. It exits 0 when the document is valid.
+Each page plays in its own arena, here and on the box alike (so the try-out copy on 8095 also gives every tab a fresh arena). A page names its arena by a random id kept in the tab's `sessionStorage`: reloading the tab returns to the same arena, and a new tab gets a new one (a duplicated tab copies the id, so it shares its arena). If storage is blocked, each load gets a fresh arena. Arenas are stored under `data/arenas/<id>` (`$BOG_DATA_DIR/arenas` on a box); the `data/arena` of older versions, where every page shared one arena, is not read or touched. A store is closed 2 minutes after its last page leaves, and an arena unused for 24 hours is deleted (checked at start-up and every hour). At most 8 arenas are open at once; when all 8 have a page connected, a new page shows "the arena is full, try again later" and keeps trying. These limits are constants in `game/src/arenas.rs`. Measured on a release build: about 2 MB of memory and 0.3 MB of disk for each fresh arena.
+
+Each body can be exported as a paper-doll/v3 document from a page's arena: `/body/1.json?arena=<id>` is the player and `/body/2.json?arena=<id>` is the clone, where `<id>` is the page's id (in the browser console, `sessionStorage.arena`). To check an export, save it to a file and run `node crates/paperdoll/tests/schema.mjs <file>`. It exits 0 when the document is valid.
 
 ## Controls
 
