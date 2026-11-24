@@ -7,7 +7,8 @@ use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
 use crate::rack::{PutTo, Take};
 use crate::schema::{
-    BodyId, Break, Cause, Death, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
+    BodyId, Break, Cause, Death, ItemId, ItemVoxel, PieceRow, RACK_PLACES, Stance, VoxelKey,
+    VoxelRow, Wound,
 };
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
@@ -65,6 +66,41 @@ pub fn changes(body: BodyId, changes: &[(VoxelKey, Option<VoxelRow>)]) -> Vec<u8
             Some(row) => push_voxel(&mut out, key, row.tissue as u8, row.state as u8, row.mark),
             None => push_voxel(&mut out, key, 0, REMOVED, 0),
         }
+    }
+    out
+}
+
+/// Items as matter, slice 1: bytes per item voxel record in frame 5: x,
+/// y, z (i16 each), material, purpose, zone, state, mark, r, g, b.
+pub const ITEM_RECORD: usize = 14;
+
+/// Items as matter, slice 1: frame 5, every voxel of one item, whole (sent
+/// again whole whenever any of them changes; none when the item is gone):
+/// a snapshot's header with the item id where a snapshot has its body, then
+/// `ITEM_RECORD` bytes a voxel, in its model's order, little endian. Sent
+/// only to a browser that asked (`items`).
+pub fn item_voxels(item: ItemId, voxels: &[ItemVoxel]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 + ITEM_RECORD * voxels.len());
+    out.push(5);
+    out.extend(item.to_le_bytes());
+    out.extend((voxels.len() as u32).to_le_bytes());
+    for v in voxels {
+        for c in [v.x, v.y, v.z] {
+            out.extend(c.to_le_bytes());
+        }
+        out.extend([v.material, v.purpose, v.zone, v.state, v.mark]);
+        out.extend(v.rgb);
+    }
+    out
+}
+
+/// Items as matter, slice 1: the `floor` text frame, one `<body> <item>`
+/// line per item lying loose (`Place::Floor`), so the browser draws each
+/// from its own voxels. Sent only to a browser that asked (`items`).
+pub fn floor(rows: &[(BodyId, ItemId)]) -> String {
+    let mut out = String::from("floor\n");
+    for (body, item) in rows {
+        out.push_str(&format!("{body} {item}\n"));
     }
     out
 }
@@ -855,6 +891,10 @@ pub enum ClientMsg {
     Lineup,
     /// The player chooses a named body for this life.
     Choose(String),
+    /// Items as matter, slice 1: this browser draws items from their
+    /// voxels: send it every item's (frame 5) and the `floor` frame, and
+    /// each again when it changes.
+    Items,
     /// A body (1 the player, 2 the clone) given these five figures (the
     /// ` menu), not yet checked.
     Figures(BodyId, [i32; 5]),
@@ -1178,6 +1218,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
         ["life"] => Ok(ClientMsg::Life),
         ["lineup"] => Ok(ClientMsg::Lineup),
+        ["items"] => Ok(ClientMsg::Items),
         ["choose", name] => Ok(ClientMsg::Choose(name.to_string())),
         ["choose", ..] => Err("a choose line is `choose <body>`".into()),
         ["figures", body, f, m, fat, e, sp] => {
@@ -1265,6 +1306,34 @@ mod tests {
     use super::*;
 
     use crate::pose::Pose;
+
+    /// Items as matter, slice 1: frame 5's layout, the `floor` frame and the
+    /// `items` request.
+    #[test]
+    fn item_voxels_layout() {
+        let v = ItemVoxel {
+            x: -1,
+            y: -300,
+            z: 2,
+            material: 2,
+            purpose: 1,
+            zone: crate::items::NO_ZONE,
+            state: 0,
+            mark: 4,
+            rgb: [1, 2, 3],
+            matter: vec![],
+        };
+        let b = item_voxels(7, &[v.clone(), v]);
+        assert_eq!(b.len(), 9 + 2 * ITEM_RECORD);
+        assert_eq!(b[0], 5);
+        assert_eq!(&b[1..5], &7u32.to_le_bytes());
+        assert_eq!(&b[5..9], &2u32.to_le_bytes());
+        assert_eq!(&b[9..23], &[0xff, 0xff, 0xd4, 0xfe, 2, 0, 2, 1, 255, 0, 4, 1, 2, 3]);
+        assert_eq!(item_voxels(9, &[]), vec![5, 9, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(floor(&[(1000, 3), (1002, 40)]), "floor\n1000 3\n1002 40\n");
+        assert_eq!(floor(&[]), "floor\n");
+        assert_eq!(parse("items"), Ok(ClientMsg::Items));
+    }
 
     /// Stage 3D-3: the rack had eight places, the last the kite shield's.
     /// Stage 3D-3b: nine, the last the buckler's. Stage 3E-5: eighteen,

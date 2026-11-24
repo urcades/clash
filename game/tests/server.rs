@@ -3056,3 +3056,45 @@ fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
     a.send("life");
     assert_eq!(until_text(&mut a, "life "), "life 0");
 }
+
+/// Items as matter, slice 1: a browser that asks (`items`) gets every
+/// item's voxels (frame 5, the item id where a snapshot has its body,
+/// `wire::ITEM_RECORD` bytes a voxel) and the `floor` frame; one that does
+/// not ask gets neither. An item's voxels go out again when they change.
+#[test]
+fn items_are_sent_to_a_browser_that_asks() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut quiet = Client::connect(addr);
+    initial(&mut quiet);
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("items");
+    let want: Vec<(u32, usize)> = db
+        .read(|r| duel::items::all(r))
+        .unwrap()
+        .into_iter()
+        .map(|(id, v)| (id, v.len()))
+        .collect();
+    assert!(want.len() > 30, "{want:?}");
+    let mut got = Vec::new();
+    for _ in 0..want.len() {
+        let b = a.binary();
+        assert_eq!(b[0], 5);
+        let n = u32_at(&b, 5) as usize;
+        assert_eq!(b.len(), 9 + wire::ITEM_RECORD * n);
+        got.push((u32_at(&b, 1), n));
+    }
+    assert_eq!(got, want);
+    assert_eq!(a.text(), "floor\n");
+    assert!(a.quiet());
+    // a changed voxel: that item again, whole
+    db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();
+    let b = a.binary();
+    assert_eq!((b[0], u32_at(&b, 1)), (5, 1));
+    assert_eq!(u32_at(&b, 5) as usize, want.iter().find(|(id, _)| *id == 1).unwrap().1);
+    // (the mark, after x, y, z, material, purpose, zone and state)
+    assert_eq!(b[9 + 10], 1);
+    assert!(a.quiet());
+    assert!(quiet.quiet());
+}
