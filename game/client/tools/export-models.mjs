@@ -28,7 +28,8 @@
 // - its purpose: `point` on the tip row of a pointed or piercing zone and
 //   on a morning star's spikes; `edge` on the outermost metal voxels of
 //   each row of an edged zone (the edge's side only on a single-edged
-//   look); `face` on the outer layer of a plate and on the metal voxels of
+//   look) and on every voxel drawn in the bright edge colour (the axe's
+//   beard); `face` on the outer layer of a plate and on the metal voxels of
 //   a blunt zone with an empty neighbour (a head's striking surface);
 //   `plain` otherwise.
 //
@@ -72,6 +73,7 @@ const NOT_METAL = new Set([
   [58, 44, 34], // leather
 ].map(hex));
 const METALS = new Set(["steel", "iron"]);
+const BRIGHT_EDGE = hex([226, 230, 236]);
 function metalColour(rgb) {
   const h = hex(rgb);
   if (METAL.has(h)) return true;
@@ -148,6 +150,7 @@ export function modelOf(id, row, voxelMm = VOXEL_MM) {
     if (pl) purpose = v.z === layers - 1 ? "face" : "plain";
     else if (spike && hex(v.rgb) === spike) purpose = "point";
     else if (zone && (zone.pointed || zone.contact === "piercing") && v.y === top.get(z)) purpose = "point";
+    else if (hex(v.rgb) === BRIGHT_EDGE) purpose = "edge"; // drawn as an edge (the axe's beard, below its edged zone)
     else if (zone && zone.contact === "edged" && metal) {
       const e = rowExtent.get(`${z},${v.y}`);
       if (e && (v.x === e[0] || (!singleEdged && v.x === e[1]))) purpose = "edge";
