@@ -2,6 +2,7 @@
 //! served to browsers over one WebSocket each.
 
 pub mod anatomy;
+pub mod arenas;
 pub mod arms;
 pub mod bandage;
 pub mod blood;
@@ -44,28 +45,16 @@ use schema::Arena;
 
 pub type Route = Box<dyn Fn(&Request, &[(String, String)]) -> Response + Send + Sync>;
 
-/// The HTTP routes and the WebSocket hook for a database.
+/// The HTTP routes and the WebSocket hook for one database, shared by
+/// every page (the tests' server; the server itself gives each page its
+/// own arena, `arenas_app`).
 pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
     let export_db = db.clone();
     let route: Route = Box::new(move |req, _| match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
-        path => match path
-            .strip_prefix("/body/")
-            .and_then(|p| p.strip_suffix(".json"))
-            .and_then(|id| id.parse().ok())
-        {
-            Some(id) => match bodies::export(&export_db, id) {
-                Ok(Some(doc)) => Response {
-                    headers: vec![("Content-Type", "application/json".into())],
-                    ..Response::text(doc.to_string())
-                },
-                Ok(None) => Response::not_found(),
-                Err(e) => Response {
-                    status: "500 Internal Server Error",
-                    ..Response::text(format!("could not export body {id}: {e}\n"))
-                },
-            },
+        path => match body_id(path) {
+            Some(id) => export(&export_db, id),
             None => Response::not_found(),
         },
     });
@@ -80,4 +69,78 @@ pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
         None
     });
     (route, sockets)
+}
+
+/// The HTTP routes and the WebSocket hook for each page's own arena (the
+/// server's): `/ws?arena=<id>` plays in arena `id`, made the first time,
+/// and `/body/<n>.json?arena=<id>` exports a body from it.
+pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
+    let export_arenas = arenas.clone();
+    let route: Route = Box::new(move |req, _| match req.path.as_str() {
+        "/" => page::page(),
+        "/game.js" => page::game_js(),
+        path => match body_id(path) {
+            Some(id) => match export_arenas.visit(req.param("arena").unwrap_or("")) {
+                Ok(lease) => export(lease.db(), id),
+                Err(arenas::Refused::Missing) => Response::not_found(),
+                Err(why @ arenas::Refused::BadId) => Response {
+                    status: "400 Bad Request",
+                    ..Response::text(format!("name the page's arena, as ?arena=<id>: {why}\n"))
+                },
+                Err(why) => Response {
+                    status: "503 Service Unavailable",
+                    ..Response::text(format!("{why}\n"))
+                },
+            },
+            None => Response::not_found(),
+        },
+    });
+    let sockets: Box<kit::Sockets> = Box::new(move |mut stream, req, headers| {
+        if req.path != "/ws" {
+            return Some(stream);
+        }
+        let Some(offer) = kit::ws::wants(headers) else {
+            return Some(stream);
+        };
+        match arenas.enter(req.param("arena").unwrap_or("")) {
+            // the lease is held until the socket closes
+            Ok(lease) => session::run(lease.db().clone(), stream, &offer),
+            // an id no page of ours sends: refused before the socket opens
+            Err(why @ arenas::Refused::BadId) => {
+                let res = Response { status: "400 Bad Request", ..Response::text(format!("{why}\n")) };
+                kit::http::write_response(&mut stream, kit::http::finish(res, headers));
+            }
+            // the page shows it, and tries again a second later
+            Err(why) => {
+                if let Ok(sock) = kit::ws::Socket::accept(stream, &offer) {
+                    let out = sock.outbox();
+                    out.text(&format!("error\n{why}"));
+                    // 1013: try again later
+                    out.send(&kit::ws::Frame::Close(Some(1013)));
+                }
+            }
+        }
+        None
+    });
+    (route, sockets)
+}
+
+/// The body a `/body/<n>.json` path names.
+fn body_id(path: &str) -> Option<schema::BodyId> {
+    path.strip_prefix("/body/").and_then(|p| p.strip_suffix(".json")).and_then(|id| id.parse().ok())
+}
+
+/// Body `id`'s paper-doll document.
+fn export(db: &Db<Arena>, id: schema::BodyId) -> Response {
+    match bodies::export(db, id) {
+        Ok(Some(doc)) => Response {
+            headers: vec![("Content-Type", "application/json".into())],
+            ..Response::text(doc.to_string())
+        },
+        Ok(None) => Response::not_found(),
+        Err(e) => Response {
+            status: "500 Internal Server Error",
+            ..Response::text(format!("could not export body {id}: {e}\n"))
+        },
+    }
 }

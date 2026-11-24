@@ -1,58 +1,24 @@
-use std::sync::Arc;
-
-use duel::{app, arms, bodies, schema};
+use duel::{arenas, arenas_app};
 
 fn main() {
     // the port first: a clash (another server already running) stops here,
-    // before anything touches the store
+    // before anything touches the stores
     let listener = kit::listen().expect("listen");
     let data = kit::data_dir().expect("data directory");
-    let store = format!("{data}/arena");
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let db = match schema::open_store(&store, now_secs) {
-        Ok((db, moved)) => {
-            if let Some(moved) = moved {
-                let saved = match moved.from {
-                    Some(v) if v > schema::FORMAT_VERSION => {
-                        format!("a newer version (format {v})")
-                    }
-                    Some(v) => format!("an older version (format {v})"),
-                    None => "an older version (no format marker)".to_string(),
-                };
-                println!(
-                    "the saved arena at {store} was from {saved}; moved it to {} and started a \
-                     fresh arena (this server reads format {})",
-                    moved.to.display(),
-                    schema::FORMAT_VERSION
-                );
-            }
-            db
-        }
-        Err(schema::OpenError::InUse) => {
-            eprintln!(
-                "another server is using the arena at {store} (its store is locked); stop \
-                 that server first. Nothing was moved or changed."
-            );
-            std::process::exit(1);
-        }
-        Err(e @ schema::OpenError::Failed { moved: Some(_), .. }) => {
-            eprintln!("could not open a fresh store at {store}: {e}.");
-            std::process::exit(1);
-        }
+    // each page plays in its own arena, a store under {data}/arenas (a
+    // `{data}/arena` left from when every page shared one is not touched)
+    let dir = format!("{data}/arenas");
+    let arenas = match arenas::Arenas::new(&dir) {
+        Ok(a) => a,
         Err(e) => {
-            eprintln!(
-                "could not open the store at {store}: {e}. Nothing was moved or deleted; to \
-                 start a fresh arena, stop the server and move {store} and {store}.format aside."
-            );
+            eprintln!("could not make the arenas' directory {dir}: {e}.");
             std::process::exit(1);
         }
     };
-    if let Err(e) = bodies::ensure_spawned(&db).and_then(|()| arms::seed(&db)) {
-        eprintln!("could not set up the arena at {store}: {e}.");
-        std::process::exit(1);
+    for id in arenas.delete_stale() {
+        println!("deleted arena {id}: unused for a day");
     }
-    let (route, sockets) = app(Arc::new(db));
+    arenas.keep();
+    let (route, sockets) = arenas_app(arenas);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }
