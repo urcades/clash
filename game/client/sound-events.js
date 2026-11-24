@@ -266,7 +266,7 @@ window.SoundEvents = (() => {
   // 2 Muscle, 3 Bone, 4 Nerve, 5 Brain, 6 Heart, 7 Lung, 8 Gut, 9 Armor,
   // 10/11 the eyes, 12 Artery) to the tally's groups. An artery is a
   // relabelled muscle cell and sounds as one.
-  const GROUP = ["skin", "fat", "muscle", "bone", "nerve", "organ", "organ", "organ", "organ", "armor", "organ", "organ", "muscle"];
+  const GROUP = ["skin", "fat", "muscle", "bone", "nerve", "organ", "organ", "organ", "organ", "armor", "organ", "organ", "muscle", "organ", "organ", "organ", "organ"]; // (13..16 the gut's organs, slice 4)
   const BONE = 3, CRUSHED = 1; // (a voxel's state 1: crushed, as voxels.js)
   const cell = (c) => `${c.part}:${c.x}:${c.y}:${c.z}`;
 

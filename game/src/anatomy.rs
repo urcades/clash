@@ -683,6 +683,10 @@ mod tests {
             Tissue::Armor => 'A',
             Tissue::EyeLeft | Tissue::EyeRight => 'e',
             Tissue::Artery => 'a',
+            Tissue::Stomach => 'S',
+            Tissue::Intestine => 'i',
+            Tissue::Liver => 'V',
+            Tissue::Spleen => 'P',
         };
         let at: std::collections::BTreeMap<Cell, Tissue> =
             placed.iter().map(|(_, c, t)| (*c, *t)).collect();

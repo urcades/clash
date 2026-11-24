@@ -429,7 +429,8 @@ pub fn voxel_mg(tissue: Tissue) -> i64 {
         Tissue::Brain => 1040,
         Tissue::Heart => 1060,
         Tissue::Lung => 400,
-        Tissue::Gut => 1040,
+        // (the gut's organs are relabelled gut cells and weigh as one)
+        Tissue::Gut | Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => 1040,
         Tissue::Armor => 0,
         Tissue::EyeLeft | Tissue::EyeRight => 1000,
     };

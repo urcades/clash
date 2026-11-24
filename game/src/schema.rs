@@ -44,12 +44,20 @@ pub enum Tissue {
     /// exactly as Muscle; only bleeding tells it apart. Appended last, as
     /// the wire and the browser index tissues by position.
     Artery,
+    /// Blood, slice 4: the gut's organs, each a relabelled gut cell
+    /// (`voxels::organ_at`) with Gut's material and density: a wound to the
+    /// stomach or the intestines makes the body retch (`organs`); the liver
+    /// (the body's right) and the spleen (its left) bleed heavily.
+    Stomach,
+    Intestine,
+    Liver,
+    Spleen,
 }
 
 impl Tissue {
     /// The last tissue in key order: the upper bound of a range over every
     /// tissue (tied to `voxels::TISSUES` by a test).
-    pub const LAST: Tissue = Tissue::Artery;
+    pub const LAST: Tissue = Tissue::Spleen;
 }
 
 /// Which eye a tissue is: 0 the left, 1 the right, `None` for any other
@@ -941,8 +949,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `profiles` tables and the `bleed.*` seeds of the Artery material. 48:
 /// blood, slice 2: `Place::Belt`, the wound's `rolls`, the profile's
 /// `clotting`, the `wraps` table. 49: blood, slice 3: the profile's
-/// `grit`, the `pains` table.
-pub const FORMAT_VERSION: u64 = 49;
+/// `grit`, the `pains` table. 50: blood, slice 4: the gut's organs
+/// (Stomach, Intestine, Liver, Spleen) and their materials.
+pub const FORMAT_VERSION: u64 = 50;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

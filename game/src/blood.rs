@@ -111,6 +111,8 @@ pub struct Knobs {
     pub brain: u64,
     pub lung: u64,
     pub gut: u64,
+    pub liver: u64,
+    pub spleen: u64,
     pub heart: u64,
     /// Microlitres a second for an opened artery, by run.
     pub neck: u64,
@@ -151,6 +153,8 @@ impl Knobs {
             brain: u("bleed.brain"),
             lung: u("bleed.lung"),
             gut: u("bleed.gut"),
+            liver: u("bleed.liver"),
+            spleen: u("bleed.spleen"),
             heart: u("bleed.heart"),
             neck: u("bleed.artery_neck"),
             trunk: u("bleed.artery_trunk"),
@@ -187,7 +191,10 @@ impl Knobs {
             Tissue::Nerve => self.nerve,
             Tissue::Brain => self.brain,
             Tissue::Lung => self.lung,
-            Tissue::Gut => self.gut,
+            Tissue::Gut | Tissue::Stomach | Tissue::Intestine => self.gut,
+            // (slice 4: the liver and the spleen bleed heavily)
+            Tissue::Liver => self.liver,
+            Tissue::Spleen => self.spleen,
             // (the heart itself is counted once, by `drain_of`'s core rate)
             Tissue::Heart => self.muscle,
             Tissue::Skin

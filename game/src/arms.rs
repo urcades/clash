@@ -24,7 +24,7 @@ const fn material(
 }
 
 /// The viewer demo's tissue materials, `absorb` in per mille.
-const MATERIALS: [(Tissue, Material); 13] = [
+const MATERIALS: [(Tissue, Material); 17] = [
     (Tissue::Skin, material(20, 40, 15, 50, 100)),
     (Tissue::Fat, material(25, 45, 20, 60, 350)),
     (Tissue::Muscle, material(35, 60, 30, 70, 250)),
@@ -42,6 +42,11 @@ const MATERIALS: [(Tissue, Material); 13] = [
     // an artery is a relabelled muscle cell: Muscle's material exactly, so
     // a blow carves the body as it did before the arteries went in
     (Tissue::Artery, material(35, 60, 30, 70, 250)),
+    // the gut's organs are relabelled gut cells: Gut's material exactly
+    (Tissue::Stomach, material(15, 30, 20, 60, 150)),
+    (Tissue::Intestine, material(15, 30, 20, 60, 150)),
+    (Tissue::Liver, material(15, 30, 20, 60, 150)),
+    (Tissue::Spleen, material(15, 30, 20, 60, 150)),
 ];
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm).
@@ -994,7 +999,7 @@ mod tests {
         db.read(|r| {
             for t in [
                 Skin, Fat, Muscle, Bone, Nerve, Brain, Heart, Lung, Gut, Armor, EyeLeft, EyeRight,
-                Artery,
+                Artery, Stomach, Intestine, Liver, Spleen,
             ] {
                 assert!(r.materials.get(&t).unwrap().is_some(), "{t:?}");
             }
@@ -1664,10 +1669,11 @@ mod tests {
     /// Format 47: blood, slice 1 (the Artery tissue and its material, the
     /// wound and death rows, the blood, down and profiles tables). Format
     /// 48: blood, slice 2 (the belt, bands, clotting, wraps). Format 49:
-    /// blood, slice 3 (grit, the pains table).
+    /// blood, slice 3 (grit, the pains table). Format 50: blood, slice 4
+    /// (the gut's organs).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 49);
+        assert_eq!(FORMAT_VERSION, 50);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

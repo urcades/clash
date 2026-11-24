@@ -24,7 +24,7 @@ use crate::sculpt::{self, Point};
 
 pub const VOXEL_MM: i32 = 20;
 
-pub const TISSUES: [Tissue; 13] = [
+pub const TISSUES: [Tissue; 17] = [
     Tissue::Skin,
     Tissue::Fat,
     Tissue::Muscle,
@@ -38,6 +38,10 @@ pub const TISSUES: [Tissue; 13] = [
     Tissue::EyeLeft,
     Tissue::EyeRight,
     Tissue::Artery,
+    Tissue::Stomach,
+    Tissue::Intestine,
+    Tissue::Liver,
+    Tissue::Spleen,
 ];
 
 /// The lowercase name used as a paperdoll element's `type` and `id`.
@@ -56,6 +60,10 @@ pub fn tissue_name(tissue: Tissue) -> &'static str {
         Tissue::EyeLeft => "eye-left",
         Tissue::EyeRight => "eye-right",
         Tissue::Artery => "artery",
+        Tissue::Stomach => "stomach",
+        Tissue::Intestine => "intestine",
+        Tissue::Liver => "liver",
+        Tissue::Spleen => "spleen",
     }
 }
 
@@ -395,6 +403,25 @@ fn sculpted(shape: &sculpt::Shape) -> [Fill; 16] {
     sculpted_with(shape, true)
 }
 
+/// The organ a gut cell centred at `p` (body space, mm) is (blood, slice
+/// 4): the liver the upper belly on the body's right (x < 0), the spleen a
+/// small piece at the upper left and back, the stomach the rest of the
+/// upper belly, the intestines everything below (the lower belly and the
+/// bowl of the pelvis). One-sided: the liver and the spleen are not
+/// mirrored. Creature hook: a creature's organs would be laid here.
+pub fn organ_at(p: Point) -> Tissue {
+    let [x, y, z] = p;
+    if y >= 1100.0 && x < -10.0 {
+        Tissue::Liver
+    } else if y >= 1060.0 && x > 40.0 && z <= 0.0 {
+        Tissue::Spleen
+    } else if y >= 1080.0 {
+        Tissue::Stomach
+    } else {
+        Tissue::Intestine
+    }
+}
+
 /// The extra cost of a run's step into a cell that is not Muscle (the
 /// chains' step is 16 plus 16 per square voxel off the line): a run keeps
 /// to the muscle when there is muscle near its line.
@@ -549,6 +576,12 @@ fn sculpted_with(shape: &sculpt::Shape, arteries: bool) -> [Fill; 16] {
     }
     if arteries {
         lay_arteries(&grid, &mut tissue);
+        // (slice 4: and the gut's organs, laid with them)
+        for i in 0..n {
+            if tissue[i] == Some(Tissue::Gut) {
+                tissue[i] = Some(organ_at(centre(grid.cell(i))));
+            }
+        }
     }
 
     let mut fills: [Fill; 16] = Default::default();
@@ -949,11 +982,21 @@ mod tests {
         ix(&other)
     }
 
-    /// The tissue on the other side: the left eye <-> the right eye.
+    /// The tissue on the other side: the left eye <-> the right eye; the
+    /// gut's organs (slice 4: the liver and spleen one-sided) as the gut
+    /// they were carved from.
     fn mirror_tissue(t: Tissue) -> Tissue {
         match t {
             Tissue::EyeLeft => Tissue::EyeRight,
             Tissue::EyeRight => Tissue::EyeLeft,
+            t => as_gut(t),
+        }
+    }
+
+    /// A gut organ (slice 4) read as the gut cell it was carved from.
+    fn as_gut(t: Tissue) -> Tissue {
+        match t {
+            Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => Tissue::Gut,
             t => t,
         }
     }
@@ -964,7 +1007,7 @@ mod tests {
         for (&[x, y, z], &(p, t)) in &body {
             let other = body.get(&[-x, y, z]);
             assert_eq!(
-                other,
+                other.map(|(q, u)| (*q, as_gut(*u))).as_ref(),
                 Some(&(mirror_part(p), mirror_tissue(t))),
                 "{} {t:?} at {:?} has no mirror image",
                 PARTS[p as usize].id,
@@ -1123,10 +1166,31 @@ mod tests {
         only(Tissue::Brain, &["head"]);
         only(Tissue::Heart, &["torso"]);
         only(Tissue::Lung, &["torso"]);
-        only(Tissue::Gut, &["torso", "hips"]);
-        for organ in [Tissue::Heart, Tissue::Lung, Tissue::Gut] {
+        // (slice 4: every gut cell is one of the gut's organs)
+        assert_eq!(count(Tissue::Gut), 0);
+        for organ in [Tissue::Stomach, Tissue::Intestine, Tissue::Liver, Tissue::Spleen] {
+            only(organ, &["torso", "hips"]);
+            assert!(count(organ) > 0, "{organ:?}");
+        }
+        for organ in [Tissue::Heart, Tissue::Lung, Tissue::Stomach, Tissue::Liver] {
             assert!(has("torso", organ), "torso has {organ:?}");
         }
+        // the liver on the body's right, the spleen on its left
+        for (c, (_, t)) in &body {
+            if *t == Tissue::Liver {
+                assert!(c[0] < 0, "liver at {c:?}");
+            }
+            if *t == Tissue::Spleen {
+                assert!(c[0] > 0, "spleen at {c:?}");
+            }
+        }
+        eprintln!(
+            "gut organs: stomach {} intestine {} liver {} spleen {}",
+            count(Tissue::Stomach),
+            count(Tissue::Intestine),
+            count(Tissue::Liver),
+            count(Tissue::Spleen)
+        );
         let brain = count(Tissue::Brain) as f64;
         let least = 50.0 * (25.0 / f64::from(VOXEL_MM)).powi(3) / 2.0;
         assert!(brain >= least, "{brain} brain voxels, want {least}");
@@ -1435,6 +1499,11 @@ mod tests {
             for ((ca, ta), (cb, tb)) in a.iter().zip(b) {
                 assert_eq!(ca, cb, "{}", PARTS[p].id);
                 if ta != tb {
+                    // (slice 4: and a gut cell to one of the gut's organs)
+                    if *ta == Tissue::Gut {
+                        assert_eq!(as_gut(*tb), Tissue::Gut, "{} {ca:?}", PARTS[p].id);
+                        continue;
+                    }
                     assert_eq!((*ta, *tb), (Tissue::Muscle, Tissue::Artery), "{} {ca:?}", PARTS[p].id);
                     relabelled += 1;
                 }
@@ -1572,8 +1641,9 @@ mod builds {
         assert_eq!(digest(&fills_for(&build::DEFAULT)), NOW);
     }
 
-    /// The arteries are only labels: read as Muscle again, the default
-    /// body is the body pinned at 5d8218c, voxel for voxel.
+    /// The arteries and (slice 4) the gut's organs are only labels: read as
+    /// Muscle and Gut again, the default body is the body pinned at
+    /// 5d8218c, voxel for voxel.
     #[test]
     fn without_its_arteries_the_default_body_is_todays() {
         const AT_5D8218C: (u64, usize) = (0xca57_a57a_4a44_e2f2, 8614);
@@ -1582,6 +1652,10 @@ mod builds {
             for (_, t) in part.iter_mut() {
                 if *t == Tissue::Artery {
                     *t = Tissue::Muscle;
+                }
+                // (slice 4: and the gut's organs back to the gut)
+                if matches!(*t, Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen) {
+                    *t = Tissue::Gut;
                 }
             }
         }
