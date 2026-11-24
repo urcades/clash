@@ -16712,6 +16712,55 @@ mod apply_tests {
         }
     }
 
+    /// Items as matter, slice 2a: a strike that meets the clone's sword,
+    /// timed with the weapons marked and with marking off (`wear.floor` at
+    /// its most): `cargo test -p duel apply_time_at_a_clash -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn apply_time_at_a_clash() {
+        for (what, floor) in [
+            ("as seeded", None),
+            ("marking off", Some(10_000_000)),
+            // (every meeting at its most: the voxels met all go, the items
+            // come apart; `wear.hold_pm` 1)
+            ("breaking", Some(-1)),
+        ] {
+            for (kind, scale) in [("light", 1), ("heavy, charged", 2)] {
+                let mut times = Vec::new();
+                let mut marked = 0;
+                for i in 0..20u64 {
+                    let db = arena();
+                    match floor {
+                        Some(-1) => {
+                            tuning::set(&db, "wear.hold_pm", 1).unwrap();
+                            tuning::set(&db, "wear.floor", 0).unwrap();
+                        }
+                        Some(f) => tuning::set(&db, "wear.floor", f).unwrap(),
+                        None => {}
+                    }
+                    let solid = solids_of(&db, CLONE, &clone_pose()).remove(0);
+                    let base = light(square_across(&solid, 0.5, square_to(&solid), 0.9));
+                    let req = if scale == 2 { charged(heavy(base.path.clone()), 1000) } else { base };
+                    let t = std::time::Instant::now();
+                    let s = apply(&db, &req, T0 + 5000 * i, 1000).unwrap();
+                    times.push(t.elapsed());
+                    assert!(s.clash.is_some(), "{s:?}");
+                    marked += s.pieces.len() * 1000
+                        + db.read(|r| r.item_voxels.iter().filter(|v| v.as_ref().is_ok_and(|(_, v)| v.mark > 0 || v.state > 0)).count());
+                }
+                times.sort();
+                println!(
+                    "apply at a clash ({kind}, {what}): min {:?} median {:?} max {:?}; (pieces made × 1000 + voxels marked) a strike {}",
+                    times[0],
+                    times[times.len() / 2],
+                    times[times.len() - 1],
+                    marked / 20
+                );
+            }
+        }
+    }
+
     fn apply_timed(db: &Db<Arena>, req: &Request, what: &str) {
         let mut times = Vec::new();
         for i in 0..30 {

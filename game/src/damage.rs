@@ -7,8 +7,9 @@
 //! spear is the spear moved along); on a shield's plate, the cell nearest
 //! the meeting point, worked out from the blade at the meeting and the
 //! plate's placed corners. Which voxels: those of that row (or the nearest
-//! row that has any) whose purpose leads, as [`Want`] says, else every
-//! voxel of the row; on a plate, the outermost voxel of that cell.
+//! row that has any) whose purpose leads, as [`Want`] says (of edges, one:
+//! a blade is notched at a meeting, not cut through), else every voxel of
+//! the row; on a plate, the outermost voxel of that cell.
 
 use crate::items::{self, EDGE, FACE, POINT, PUSHED};
 use crate::schema::{ArenaWrite, BodyId, ItemId, ItemMaterial, ItemVoxel, Weapon};
@@ -80,8 +81,14 @@ pub fn pick(voxels: &[(u16, ItemVoxel)], at: At, want: Want, centre0_mm: i32, vo
                 Want::Struck => &[EDGE, FACE],
             };
             for &p in order {
-                let got = of(p);
+                let mut got = of(p);
                 if !got.is_empty() {
+                    // one edge meets (which of a double edge led is not
+                    // known: the first): a blade is notched, not cut
+                    // through, at one meeting
+                    if p == EDGE {
+                        got.truncate(1);
+                    }
                     return got;
                 }
             }
@@ -418,8 +425,9 @@ impl WornEdge {
 }
 
 /// Item `item`'s edge as worn, held as shape row `shape` of weapon
-/// `weapon`: each model row with an edge, the keenest of its edge voxels
-/// left ([`wear::keen`]; 0 when every one is gone). `None` while every
+/// `weapon`: each model row with an edge, the mean keenness of the edge
+/// voxels its model has there ([`wear::keen`], a gone one 0: a notch on one
+/// side of a double edge halves it). `None` while every
 /// voxel of the item is whole (it cuts exactly as before).
 pub fn keen_rows(
     r: &crate::schema::ArenaRead<'_>,
@@ -439,18 +447,19 @@ pub fn keen_rows(
         return Ok(None);
     };
     let k = wear::Knobs::read(r)?;
-    let mut rows: std::collections::HashMap<i32, i64> = model
-        .voxels
-        .iter()
-        .filter(|v| v.purpose == EDGE)
-        .map(|v| (i32::from(v.y), 0))
-        .collect();
+    // (row → (sum of its edge voxels' keenness, how many the model has))
+    let mut sums: std::collections::HashMap<i32, (i64, i64)> = std::collections::HashMap::new();
+    for v in model.voxels.iter().filter(|v| v.purpose == EDGE) {
+        sums.entry(i32::from(v.y)).or_insert((0, 0)).1 += 1;
+    }
     for v in voxels.iter().filter(|v| v.purpose == EDGE) {
         let Some(name) = items::MATERIALS.get(usize::from(v.material)) else { continue };
         let Some(m) = r.item_materials.get(&name.to_string())? else { continue };
-        let e = rows.entry(i32::from(v.y)).or_insert(0);
-        *e = (*e).max(wear::keen(&m, v.mark, &k));
+        if let Some(e) = sums.get_mut(&i32::from(v.y)) {
+            e.0 += wear::keen(&m, v.mark, &k);
+        }
     }
+    let rows = sums.into_iter().map(|(y, (sum, n))| (y, sum / n.max(1))).collect();
     Ok(Some(WornEdge {
         rows,
         offset_mm: own_along(shape, &own, 0.0),
@@ -477,7 +486,7 @@ mod tests {
             (3, vox(0, -2, 0, PLAIN)),
         ];
         // row 4 is 80..100 mm along (centre 90)
-        assert_eq!(pick(&v, At::Along(92.0), Want::Edge, 10, 20), vec![0, 1]);
+        assert_eq!(pick(&v, At::Along(92.0), Want::Edge, 10, 20), vec![0]);
         // a row past the tip: the nearest row with voxels
         assert_eq!(pick(&v, At::Along(500.0), Want::Edge, 10, 20), vec![2]);
         // a shaft row: every voxel of it
@@ -583,7 +592,8 @@ mod tests {
         let side = Side { item: sword, holder: crate::bodies::PLAYER, dir: [0; 3], at: At::Along(410.0), want: Want::Edge, force: t * k.mark_pm / 1000, lead: Lead::Blunt };
         assert_eq!(db.write(|tx| mark(tx, &side, &material, &k)).unwrap(), 0);
         let worn = db.read(|r| keen_rows(r, sword, "broadsword", &row)).unwrap().unwrap();
-        assert_eq!(worn.at(410), k.keen_pm[0]);
+        // (a double edge, one side scuffed: the mean of the two)
+        assert_eq!(worn.at(410), (1000 + k.keen_pm[0]) / 2);
         assert_eq!(worn.at(100), 1000);
         // R puts it back whole
         crate::bodies::reset(&db).unwrap();
