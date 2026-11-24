@@ -1632,10 +1632,12 @@ mod builds {
     /// the sculpt took a shape (8614 voxels). Re-recorded 2026-11-21 for
     /// the arteries (owner's word): tissue labels only, the count unchanged
     /// (was 0xca57_a57a_4a44_e2f2; see
-    /// `without_its_arteries_the_default_body_is_todays`).
+    /// `without_its_arteries_the_default_body_is_todays`). Re-recorded
+    /// again 2026-11-23 for the gut's organs (blood slice 4), labels only:
+    /// was 0xaafd_b2dc_7738_b782.
     #[test]
     fn the_default_build_is_todays_body() {
-        const NOW: (u64, usize) = (0xaafd_b2dc_7738_b782, 8614);
+        const NOW: (u64, usize) = (0x176b_70af_5477_c089, 8614);
         assert_eq!(digest(fills()), NOW);
         assert_eq!(digest(&generate(&sculpt::Shape::DEFAULT)), NOW);
         assert_eq!(digest(&fills_for(&build::DEFAULT)), NOW);
