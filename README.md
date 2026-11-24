@@ -4,7 +4,7 @@ A small tester arena for a fighting game with no health bar. One player moves ar
 
 ## Running
 
-Clone the reference repositories first (they are git-ignored). `game/Cargo.toml` depends on `.reference/fold3` by path, so the build fails without it:
+`game/Cargo.toml` takes fold3 from its GitHub repository (`flowercomputers/bog`) at the commit pinned below, so the build needs no local copy; this is also what lets `flop bog deploy` build it remotely. The reference repositories are still worth cloning to read (they are git-ignored); never modify `.reference/fold3`:
 
 ```
 gh repo clone urcades/paperdoll .reference/paperdoll && git -C .reference/paperdoll checkout 6c047992c8ee364a2f3d9af789f1fdc6a0055019
