@@ -2977,6 +2977,10 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
         )
     })
     .unwrap();
+    // (the dead clone's frame first: sent before the spawn, else a death
+    // written and removed before the forwarder reads it sends nothing, and
+    // the loop below waits for a "death\n" that never comes)
+    until_text(&mut a, "death\n2 ");
     a.send(&line);
     let (mut holds, mut death, mut corpse) = (false, false, false);
     for _ in 0..40 {
