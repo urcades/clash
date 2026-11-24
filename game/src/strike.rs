@@ -14799,6 +14799,8 @@ mod apply_tests {
                     // and the arteries (blood slice 1) back to the muscle
                     // they were laid in
                     Tissue::Artery => Tissue::Muscle,
+                    // (and slice 4's organs back to the gut they were carved from)
+                    Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => Tissue::Gut,
                     t => t,
                 };
                 folded
@@ -15090,7 +15092,9 @@ mod apply_tests {
             // Re-recorded 2026-11-21, the arteries (blood slice 1; owner's
             // word): muscle cells relabelled Artery, labels only, field 7
             // only. Was 14698147803593961783.
-            12522840343895007215,
+            // Re-recorded 2026-11-23, the gut's organs (blood slice 4;
+            // labels only, field 7 only): was 12522840343895007215.
+            2216489560188535007,
             3545601773112090280,
         ),
         (
@@ -15113,7 +15117,9 @@ mod apply_tests {
             // (each eye one row of two): was 2972219561195265225.
             // Re-recorded 2026-11-21, the arteries (labels only): was
             // 6560440026065294281.
-            13215970773052382205,
+            // Re-recorded 2026-11-23, the gut's organs (blood slice 4;
+            // labels only, field 7 only): was 13215970773052382205.
+            6344367528727264365,
             13740806072490505998,
         ),
         (
@@ -15128,7 +15134,9 @@ mod apply_tests {
             // Re-recorded again 2026-11-13, ruling E6 (each eye one row of
             // two): was 1332919292171660321. Re-recorded 2026-11-21, the
             // arteries (labels only): was 812785158838086857.
-            2612808985463192449,
+            // Re-recorded 2026-11-23, the gut's organs (blood slice 4;
+            // labels only, field 7 only): was 2612808985463192449.
+            8141127662387162145,
             8337613793765671211,
         ),
     ];
@@ -16789,19 +16797,23 @@ mod apply_tests {
         // word): the hashes only, by tissue labels (muscle cells now Artery;
         // folded back to Muscle they are the values recorded before). The
         // crushed bone counts are unchanged.
+        // Re-recorded again 2026-11-23, the gut's organs (blood slice 4;
+        // owner's word): hashes only, by tissue labels (gut cells now the
+        // stomach, intestines, liver and spleen; folded back to Gut they
+        // are the values before). The crushed bone counts are unchanged.
         const BEFORE: [(&str, i32, i32, u64, usize); 12] = [
-            ("light", 0, 850, 18057728334878590241, 0),
-            ("light", 0, 1000, 16333204780028393377, 0),
-            ("light", 0, 1150, 7178695653988253153, 0),
-            ("light", 1000, 850, 18205827838753995525, 10),
-            ("light", 1000, 1000, 18205827838753995525, 10),
-            ("light", 1000, 1150, 13282061014777813701, 20),
-            ("heavy", 0, 850, 2664905593989426821, 0),
-            ("heavy", 0, 1000, 18205827838753995525, 10),
-            ("heavy", 0, 1150, 13282061014777813701, 20),
-            ("heavy", 1000, 850, 17202735851774035205, 24),
-            ("heavy", 1000, 1000, 9795629145635628710, 24),
-            ("heavy", 1000, 1150, 130020148567849991, 24),
+            ("light", 0, 850, 14912847631755676266, 0),
+            ("light", 0, 1000, 3932244781717007594, 0),
+            ("light", 0, 1150, 7341780166108979498, 0),
+            ("light", 1000, 850, 9527326809974710862, 10),
+            ("light", 1000, 1000, 9527326809974710862, 10),
+            ("light", 1000, 1150, 13258388014868386830, 20),
+            ("heavy", 0, 850, 4803704423315043790, 0),
+            ("heavy", 0, 1000, 9527326809974710862, 10),
+            ("heavy", 0, 1150, 13258388014868386830, 20),
+            ("heavy", 1000, 850, 8524234822994750542, 24),
+            ("heavy", 1000, 1000, 1611661771157156781, 24),
+            ("heavy", 1000, 1150, 15548142928324966092, 24),
         ];
         for (attack, charge, roll, hash, bone) in BEFORE {
             let h = hit("gloves", roll, &|db: &Db<Arena>| {
