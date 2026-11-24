@@ -1677,10 +1677,11 @@ mod tests {
     /// wound and death rows, the blood, down and profiles tables). Format
     /// 48: blood, slice 2 (the belt, bands, clotting, wraps). Format 49:
     /// blood, slice 3 (grit, the pains table). Format 50: blood, slice 4
-    /// (the gut's organs).
+    /// (the gut's organs). Format 51: items as matter, slice 1 (the
+    /// `item_voxels` table).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 50);
+        assert_eq!(FORMAT_VERSION, 51);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
