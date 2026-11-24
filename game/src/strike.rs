@@ -23106,6 +23106,126 @@ mod apply_tests {
     /// charged (510, as `L`) it is stopped, both stop, or goes through
     /// keeping under 600 per mille; half charged every 2.5 s it knocks the
     /// guard open on the third to fifth blow (the third at these knobs).
+    /// Items as matter, slice 2a (a diagnosis): what each repeated mace
+    /// heavy on the sword guard does to both items
+    /// (`cargo test -p duel diagnose_mace_on_sword_guard -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn diagnose_mace_on_sword_guard() {
+        let key = "sword|middle|mace-heavy|510|chest";
+        let (req, _) = guard_line(key);
+        let db = guard_arena("sword", &req, true);
+        for n in 0..5u64 {
+            let before = items_now(&db);
+            let s = apply(&db, &req, T0 + 2500 * n, 1000);
+            println!("blow {}: {:?}", n + 1, s.as_ref().map(|s| (s.clash.map(|c| c.outcome), s.pieces.clone())));
+            for (id, w, at, v, marked) in items_now(&db) {
+                if let Some(b) = before.iter().find(|b| b.0 == id) {
+                    if (b.3, b.4) != (v, marked) || b.2 != at {
+                        println!("  item {id} {w}: {} -> {v} voxels, {} -> {marked} marked, at {at}", b.3, b.4);
+                    }
+                } else {
+                    println!("  new item {id} {w}: {v} voxels at {at}");
+                }
+            }
+            if s.is_err() {
+                break;
+            }
+        }
+    }
+
+/// Items as matter, slice 2a: the clone's mace heavy, struck again and
+    /// again on the player's sword guard, cuts its own haft on the sword's
+    /// edge at the first blow (the head flies off as debris) and is let go
+    /// as a stub at the second; the third is refused (`not holding mace`),
+    /// never a panic, and no hand holds debris. (The guard arena itself
+    /// keeps the clone's sword on a rack place not its home, so
+    /// `each_item_in_one_place` does not hold here before any blow.)
+    #[test]
+    fn a_weapon_broken_at_a_guard_is_let_go_and_its_next_strike_refused() {
+        let key = "sword|middle|mace-heavy|510|chest";
+        let (req, _) = guard_line(key);
+        let db = guard_arena("sword", &req, true);
+        let held = |db: &Db<Arena>| {
+            db.read(|r| -> fold3::Result<Vec<String>> {
+                let mut out = Vec::new();
+                for row in r.holds.iter() {
+                    let (_, item) = row?;
+                    out.push(r.items.get(&item)?.map_or("gone".to_string(), |i| i.weapon));
+                }
+                Ok(out)
+            })
+            .unwrap()
+        };
+        let first = apply(&db, &req, T0, 1000).unwrap();
+        assert!(!first.pieces.is_empty(), "{first:?}");
+        apply(&db, &req, T0 + 2500, 1000).unwrap();
+        let now = held(&db);
+        assert!(!now.iter().any(|w| w == "mace"), "the stub is let go: {now:?}");
+        assert!(!now.iter().any(|w| w == crate::items::DEBRIS || w == "gone"), "{now:?}");
+        let err = apply(&db, &req, T0 + 5000, 1000).unwrap_err();
+        assert!(err.contains("not holding mace"), "{err}");
+    }
+
+    /// An item rewritten to another weapon (as some tests arm a body) keeps
+    /// its voxels, which are not that weapon's: they say nothing of its
+    /// reach or edge, and the strike is as before.
+    #[test]
+    fn voxels_of_another_weapon_say_nothing_of_an_items_reach() {
+        let db = arena();
+        db.write(|tx| {
+            tx.items.upsert(9, schema::ItemRow { weapon: "mace".into(), home: -1, at: schema::Place::Rack(7) })
+        })
+        .unwrap();
+        db.read(|r| -> fold3::Result<()> {
+            let mace = r.weapons.get(&"mace".to_string())?.unwrap();
+            assert_eq!(crate::items::worn_row(r, 9, "mace", mace.clone())?, mace);
+            assert!(crate::damage::keen_rows(r, 9, "mace", &mace)?.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Items as matter, slice 2a (a diagnosis): what the recorded meeting
+    /// of a charged spear and a mace heavy does to each item, from either
+    /// line (`cargo test -p duel diagnose_spear_and_mace -- --ignored
+    /// --nocapture`).
+    #[test]
+    #[ignore]
+    fn diagnose_spear_and_mace() {
+        for key in ["spear-charged-into-mace-heavy-0", "clone|spear-charged-into-mace-heavy-0"] {
+            for roll in ROLLS {
+                let (req, met) = weight_line(key);
+                let db = weight_arena(&req, &met);
+                let before = items_now(&db);
+                let s = apply(&db, &req, T0, roll).unwrap();
+                println!("{key} {roll}: {:?} pieces {:?}", s.clash.map(|c| c.outcome), s.pieces);
+                for (id, w, at, v, marked) in items_now(&db) {
+                    match before.iter().find(|b| b.0 == id) {
+                        Some(b) if (b.3, b.4, &b.2) == (v, marked, &at) => {}
+                        Some(b) => println!("  item {id} {w}: {} -> {v} voxels, {} -> {marked} marked, at {at}", b.3, b.4),
+                        None => println!("  new item {id} {w}: {v} voxels at {at}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every item: (id, weapon, where, voxels, voxels marked or pushed in).
+    fn items_now(db: &Db<Arena>) -> Vec<(ItemId, String, String, usize, usize)> {
+        db.read(|r| -> fold3::Result<_> {
+            let mut out = Vec::new();
+            for row in r.items.iter() {
+                let (id, i) = row?;
+                let v = crate::items::voxels_of(r, id)?;
+                let marked = v.iter().filter(|v| v.mark > 0 || v.state > 0).count();
+                out.push((id, i.weapon, format!("{:?}", i.at), v.len(), marked));
+            }
+            Ok(out)
+        })
+        .unwrap()
+    }
+
     #[test]
     fn owner_example_a_mace_on_a_sword_guard_pushes_back_and_opens_it() {
         for roll in ROLLS {

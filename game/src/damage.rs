@@ -182,6 +182,10 @@ pub fn plan(
         return Ok(Vec::new());
     };
     let voxels = indexed(r, side.item)?;
+    // (voxels not its weapon's model's are not marked by its rules)
+    if !items::fits(model, voxels.iter().map(|(i, v)| (*i, v))) {
+        return Ok(Vec::new());
+    }
     let picked = pick(&voxels, side.at, side.want, model.centre0_mm, items::models().voxel_mm);
     let mut out = Vec::new();
     for i in picked {
@@ -438,11 +442,13 @@ pub fn keen_rows(
     let Some(model) = items::model(weapon) else {
         return Ok(None);
     };
-    let voxels = items::voxels_of(r, item)?;
-    let whole = voxels.len() == model.voxels.len() && voxels.iter().all(|v| v.mark == 0 && v.state == items::WHOLE);
-    if whole {
+    let stored = indexed(r, item)?;
+    let whole = stored.len() == model.voxels.len() && stored.iter().all(|(_, v)| v.mark == 0 && v.state == items::WHOLE);
+    // (whole, or voxels not its weapon's model's: as before)
+    if whole || !items::fits(model, stored.iter().map(|(i, v)| (*i, v))) {
         return Ok(None);
     }
+    let voxels: Vec<ItemVoxel> = stored.into_iter().map(|(_, v)| v).collect();
     let Some(own) = r.weapons.get(&weapon.to_string())? else {
         return Ok(None);
     };

@@ -384,13 +384,16 @@ pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) ->
     let Some(top) = m.voxels.iter().map(|v| v.y).max() else {
         return Ok(shape);
     };
-    let far = r
+    let stored: Vec<((ItemId, u16), ItemVoxel)> = r
         .item_voxels
         .range((item, 0)..=(item, u16::MAX))
-        .map(|row| row.map(|(_, v)| v.y))
-        .collect::<fold3::Result<Vec<_>>>()?
-        .into_iter()
-        .max();
+        .collect::<fold3::Result<_>>()?;
+    // (voxels that are not its weapon's model's say nothing of it: an item
+    // whose row was rewritten to another weapon keeps its own reach)
+    if !fits(m, stored.iter().map(|((_, i), v)| (*i, v))) {
+        return Ok(shape);
+    }
+    let far = stored.iter().map(|(_, v)| v.y).max();
     let Some(far) = far else {
         return Ok(shape);
     };
@@ -409,6 +412,13 @@ pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) ->
         last.to_mm = last.to_mm.min(end);
     }
     Ok(row)
+}
+
+/// Whether every voxel of `voxels` (key index, voxel) sits where model
+/// `m` has its voxel of that index: they are that model's (whole or
+/// worn), not another weapon's.
+pub fn fits<'a>(m: &Model, mut voxels: impl Iterator<Item = (u16, &'a ItemVoxel)>) -> bool {
+    voxels.all(|(i, v)| m.voxels.get(usize::from(i)).is_some_and(|w| (w.x, w.y, w.z) == (v.x, v.y, v.z)))
 }
 
 /// Tests: every item has exactly a whole item's voxels, and no voxel
