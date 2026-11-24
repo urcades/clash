@@ -110,3 +110,10 @@ test("net_decodes_an_items_voxels_and_the_floor", () => {
   assert.deepEqual(Net.decode("floor\n1000 3\n1002 40\n"), { type: "floor", items: new Map([[1000, 3], [1002, 40]]) });
   assert.deepEqual(Net.decode("floor\n"), { type: "floor", items: new Map() });
 });
+
+test("a_worn_voxel_is_drawn_darker", () => {
+  const rgb = [188, 194, 204];
+  assert.deepEqual(Weapons.wornRgb(rgb, 0, 0), rgb);
+  const one = Weapons.wornRgb(rgb, 0, 1), three = Weapons.wornRgb(rgb, 0, 3), pushed = Weapons.wornRgb(rgb, 1, 0);
+  assert.ok(one[0] < rgb[0] && three[0] < one[0] && pushed[0] < rgb[0]);
+});

@@ -1345,7 +1345,8 @@
     },
     // (items as matter, slice 1) an item's voxels, whole; none: it is gone
     itemVoxels(msg) {
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: 0, x: v.x, y: v.y, z: v.z, rgb: v.rgb })), ver: ++itemVer });
+      // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
+      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark) })), ver: ++itemVer });
       else itemCells.delete(msg.item);
       for (const k of Array.from(itemModels.keys())) if (k.startsWith(`${msg.item}:`)) itemModels.delete(k);
     },
@@ -3387,6 +3388,7 @@
     const out = [];
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
+      if (!arms.weapons[piece.item]) continue; // (items as matter, 2a: debris is no weapon to take)
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     return out;

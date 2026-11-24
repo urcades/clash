@@ -389,6 +389,16 @@ window.Weapons = (() => {
     return out;
   }
 
+  // (items as matter, slice 2a) An item voxel's drawn colour from its
+  // model colour `rgb`, its state (0 whole, 1 pushed in) and mark (0..3:
+  // scuffed, nicked, scored): each mark level a shade darker, a pushed-in
+  // one darker still; a whole unmarked voxel exactly its model colour.
+  const WEAR_SHADE = [1, 0.86, 0.74, 0.62], PUSHED_SHADE = 0.55;
+  function wornRgb(rgb, state, mark) {
+    const k = WEAR_SHADE[Math.max(0, Math.min(3, mark | 0))] * (state === 1 ? PUSHED_SHADE : 1);
+    return k === 1 ? rgb : rgb.map((c) => Math.round(c * k));
+  }
+
   // What body `body` holds in `holds` (Net's map "body:hand" → { item,
   // weapon }; null: not told, nothing): { id (the item), weapon (its
   // weapon id), hands (2 when both hands hold the same item, else 1), hand
@@ -703,5 +713,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { wornRgb, setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();
