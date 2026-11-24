@@ -1,7 +1,7 @@
 # Items as matter: voxel items, weapons that take damage, armour
 
-**Status:** draft from the owner's design conversation of 2026-11-23, with the
-builder check folded in (section 13); waiting for the owner's approval.
+**Status:** approved by the owner 2026-11-23 ("Approve it"), with the
+builder check folded in (section 13).
 
 Project 6 in `docs/BACKLOG.md`, parts 6a, 6b and 6c. This revises
 `2026-11-15-armour-and-weapon-damage-design.md` (the "2026-11-15 design"),
