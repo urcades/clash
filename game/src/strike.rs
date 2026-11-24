@@ -25662,7 +25662,13 @@ mod apply_tests {
                 .collect()
         };
         assert_eq!(blows(1000), vec![5, 4, 3]);
-        assert_eq!(blows(0), vec![3, 3, 3]);
+        // (re-recorded 2026-11-23, blood slice 3, on the owner's word: was
+        // [3, 3, 3]. Out of wind at roll 1150 the first heavy gets past the
+        // guard into the defender; its pain's wear then lowers the guard's
+        // push and grip, so the guard brings less, stops less of the next
+        // heavy (it takes 348, not 429) and lets more into the body, and
+        // its load reaches the opening a blow later)
+        assert_eq!(blows(0), vec![3, 3, 4]);
     }
 
     /// E3: the recorded fully charged spear thrust into the clone's left
