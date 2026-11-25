@@ -413,3 +413,25 @@ browser's own reach and contact still follow the `arms` row, not the worn
 item (the server cuts the blade short). Debris starts from the browser's
 default drop place, not exactly where the item broke. A thin steel blade
 cannot be snapped by one blunt blow while one edge voxel meets a blow.
+
+## 15. What was built: slice 2b (stone and the obsidian blade)
+
+Plan: `docs/superpowers/plans/2026-11-24-items-2b-stone-obsidian.md`. Format 54.
+- **Stone.** The browser sends a `stone` line whenever it stops a swing or a
+  live weapon at a wall or the floor, for both bodies. The server needs no body
+  for it, takes one transaction per line and allows 8 lines a second. The force
+  is the force model's `swung_by` at that point and speed, with no roll, times
+  `wear.stone_pm` (1500). It marks the item by the slice 2a rule, with stone
+  leading blunt. Stone is a materials row; the arena takes no mark.
+- **The obsidian blade.** A weapon row: one hand, 720 mm blade, 140 mm wooden
+  grip, 484 g, edged, with the broadsword's light and heavy rows. Its model is
+  exported into `items.txt` the same way (only its 150 voxels were added).
+  Obsidian is a materials row with `keen_pm` 1600 and the new `shatter_pm`
+  column at 1500 (0 for every other material): a blunt blow at 1.5× a voxel's
+  threshold takes the whole obsidian row, so it shatters across. It is given
+  from the ` menu in either hand, to either body; it is not on the racks, not
+  a seed item and not one of the clone's kinds.
+- **(owner, 2026-11-24)** A heavy swing into a wall shattering the obsidian
+  blade is right: "shattering makes sense".
+- **Not built:** stone itself showing scuffs; the browser's reach and contact
+  for a shortened weapon (still the arms row).
