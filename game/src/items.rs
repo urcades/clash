@@ -35,7 +35,7 @@ const MODELS: &str = include_str!("../models/items.txt");
 
 /// The materials an item voxel may be of, by index (`ItemVoxel::material`):
 /// the names of `item_materials`, in `arms`' seed order (a test ties them).
-pub const MATERIALS: [&str; 7] = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone"];
+pub const MATERIALS: [&str; 9] = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth"];
 
 /// What a voxel is for (`ItemVoxel::purpose`).
 pub const PLAIN: u8 = 0;
@@ -295,6 +295,7 @@ pub fn whole(weapon: &str, row: &Weapon) -> Vec<ItemVoxel> {
             mark: 0,
             rgb: v.rgb,
             matter,
+            part: 0,
         })
         .collect()
 }
@@ -495,6 +496,11 @@ pub(crate) fn each_item_whole(db: &fold3::schema::Db<crate::schema::Arena>) {
         let mut ids = std::collections::BTreeSet::new();
         for row in r.items.iter() {
             let (id, item) = row?;
+            // (slice 3a-1: worn armour is built per body, not from a model)
+            if matches!(item.at, crate::schema::Place::Armour { .. }) {
+                ids.insert(id);
+                continue;
+            }
             let want = row_of(r, &item.weapon)?.map_or(Vec::new(), |w| whole(&item.weapon, &w));
             assert_eq!(voxels_of(r, id)?, want, "item {id} ({})", item.weapon);
             ids.insert(id);

@@ -85,7 +85,7 @@ const fn item_material(
 /// 1.5 × a voxel's threshold shatters it across (`shatter_pm`); stone, the
 /// arena's floor and walls as an item material (granite: hard, dense,
 /// never an edge), what a swing into them meets.
-const ITEM_MATERIALS: [(&str, ItemMaterial); 7] = [
+const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
     ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0)),
     ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0)),
     ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0)),
@@ -93,6 +93,10 @@ const ITEM_MATERIALS: [(&str, ItemMaterial); 7] = [
     ("padding", item_material(250, 12, 28, 30, 95, 700, 0, 0)),
     ("obsidian", item_material(2400, 120, 60, 90, 70, 30, 1600, 1500)),
     ("stone", item_material(2700, 900, 1200, 800, 1100, 20, 0, 0)),
+    // (slice 3a-1: armour's mail and cloth, its plate steel; their yields
+    // are 3a-2's to tune, read by nothing yet)
+    ("mail", item_material(7800, 360, 520, 120, 300, 150, 0, 0)),
+    ("cloth", item_material(300, 25, 45, 20, 70, 600, 0, 0)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
@@ -1374,8 +1378,10 @@ mod tests {
             assert_eq!(
                 rows,
                 vec![
+                    ("cloth".to_string(), m(300, 25, 45, 20, 70, 600, 0, 0)),
                     ("iron".to_string(), m(7700, 320, 480, 240, 420, 60, 900, 0)),
                     ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0, 0)),
+                    ("mail".to_string(), m(7800, 360, 520, 120, 300, 150, 0, 0)),
                     ("obsidian".to_string(), m(2400, 120, 60, 90, 70, 30, 1600, 1500)),
                     ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0, 0)),
                     ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000, 0)),
@@ -1651,8 +1657,8 @@ mod tests {
         let Json::Obj(materials) = member(&json, "materials") else {
             panic!()
         };
-        // (slice 2b: and obsidian and stone)
-        assert_eq!(materials.len(), 7);
+        // (slice 2b: and obsidian and stone; 3a-1: mail and cloth)
+        assert_eq!(materials.len(), 9);
         for (id, list, total) in SEEDED {
             let w = member(member(&json, "weapons"), id);
             let Json::Obj(fields) = w else { panic!() };
@@ -1722,10 +1728,12 @@ mod tests {
     /// `item_voxels` table). Format 52: slice 2a (the item material's
     /// `keen_pm`). Format 53: wood's `impact_y` 45 -> 30 (slice 2a's
     /// tuning: wood gives to a blow before an edge). Format 54: slice 2b
-    /// (`shatter_pm`, obsidian and stone, the obsidian weapon).
+    /// (`shatter_pm`, obsidian and stone, the obsidian weapon). Format 55:
+    /// slice 3a-1 (armour worn: its place, its voxels' part, suits, mail and
+    /// cloth).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 54);
+        assert_eq!(FORMAT_VERSION, 55);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

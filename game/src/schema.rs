@@ -422,6 +422,17 @@ pub enum Place {
     /// Blood, slice 2: a bandage roll on a body's belt, at slot 0..
     /// `bandage::SLOTS` (`bandage::SLOT_MM`); no `holds` row.
     Belt { body: BodyId, slot: u8 },
+    /// Items as matter, slice 3a-1: an armour piece worn by a body, piece
+    /// 0..`armour::PIECES` (`armour::PIECE_NAMES`); no `holds` row. A
+    /// corpse keeps it.
+    Armour { body: BodyId, piece: u8 },
+}
+
+/// Items as matter, slice 3a-1: a body's suit (a `suits` row): the suit of
+/// each of its sixteen pieces (`armour::SUITS`, 0 none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Suit {
+    pub pieces: [u8; 16],
 }
 
 /// One item: which weapon it is (a `weapons` key), its home place on the
@@ -462,6 +473,9 @@ pub struct ItemVoxel {
     pub mark: u8,
     pub rgb: [u8; 3],
     pub matter: Vec<Share>,
+    /// Slice 3a-1: the body part an armour voxel sits on (its cell is in
+    /// that part's frame); 0 for a weapon's.
+    pub part: u8,
 }
 
 /// A broken bone in one limb segment: `level` 1 partly, 2 fully broken
@@ -638,6 +652,10 @@ pub struct Arena {
     /// Items as matter, slice 1: (item, index in its weapon's model) -> one
     /// voxel of that item ([`ItemVoxel`], `items`). Never in `voxels`.
     pub item_voxels: Table<(ItemId, u16), ItemVoxel>,
+    /// Items as matter, slice 3a-1: a body's suit ([`Suit`]), what its
+    /// armour is built from whenever its body is written; kept through `R`
+    /// for the player (the clone's goes: its first after `R` has none).
+    pub suits: Table<BodyId, Suit>,
     /// (body, part, segment: 0, or 1 for a leg's shin) -> its broken bone,
     /// only where it is broken (`breaks`).
     pub breaks: Table<(BodyId, PartIx, u8), Break>,
@@ -1019,8 +1037,10 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// 51: items as matter, slice 1: the `item_voxels` table. 52: slice 2a:
 /// the item material's `keen_pm`. 53: wood's `impact_y` 45 -> 30 (a seed
 /// value). 54: slice 2b: the item material's `shatter_pm`, the `obsidian`
-/// and `stone` materials, the `obsidian` weapon and its attacks.
-pub const FORMAT_VERSION: u64 = 54;
+/// and `stone` materials, the `obsidian` weapon and its attacks. 55: slice
+/// 3a-1: `Place::Armour`, the item voxel's `part`, the `suits` table, the
+/// `mail` and `cloth` materials.
+pub const FORMAT_VERSION: u64 = 55;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

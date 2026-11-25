@@ -3086,7 +3086,8 @@ fn items_are_sent_to_a_browser_that_asks() {
         got.push((u32_at(&b, 1), n));
     }
     assert_eq!(got, want);
-    assert_eq!(a.text(), "floor\n");
+    // (slice 3a-1: the worn armour after the floor's lines, none here)
+    assert_eq!(a.text(), "floor\narmour\n");
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();

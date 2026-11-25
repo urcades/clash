@@ -232,14 +232,19 @@ fn forward_frame(
 /// Items as matter, slice 1: the `floor` frame (each item lying loose).
 fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut rows = Vec::new();
+    let mut worn = Vec::new();
     for row in r.items.iter() {
         let (item, i) = row?;
-        if let Place::Floor(body) = i.at {
-            rows.push((body, item));
+        match i.at {
+            Place::Floor(body) => rows.push((body, item)),
+            // (slice 3a-1: the armour each body wears, after the floor's)
+            Place::Armour { body, piece } => worn.push((body, item, piece)),
+            _ => {}
         }
     }
     rows.sort_unstable();
-    Ok(wire::floor(&rows))
+    worn.sort_unstable();
+    Ok(format!("{}{}", wire::floor(&rows), wire::armour(&worn)))
 }
 
 /// Items as matter, slice 1: what a browser that has asked for items
@@ -804,7 +809,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone"),
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit"),
             ) => Some(word),
             _ => None,
         };
@@ -821,6 +826,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Stone(m)) => {
                 if stone_rate.allow(Instant::now()) {
                     crate::stone::meet(&db, &m, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (items as matter, slice 3a-1: a suit for either body, from the
+            // chooser or the ` menu)
+            Ok(ClientMsg::Suit(body, suit)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::armour::choose(&db, body, suit)
                 } else {
                     Err("slow down".into())
                 }
@@ -973,7 +987,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     db.read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                         .map_err(|e| format!("could not draw a loadout: {e}"))
                         .and_then(|loadout| {
-                            crate::respawn::spawn_built(&db, &spawn, &loadout, &build, now_ms())
+                            // (items as matter, slice 3a-1: its armour,
+                            // piece kind by piece kind, from the same draw)
+                            let suit = crate::armour::roll(seed);
+                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
                         })
                 } else {
                     Err("slow down".into())

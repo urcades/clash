@@ -288,6 +288,21 @@ pub fn spawn_built(
     build: &crate::build::Build,
     now_ms: u64,
 ) -> Result<(), String> {
+    spawn_suited(db, spawn, loadout, build, &[crate::armour::NONE; crate::armour::PIECES], now_ms)
+}
+
+/// [`spawn_built`], the new clone wearing `suit` (items as matter, slice
+/// 3a-1: the session rolls one piece kind by piece kind from the spawn's
+/// draw, [`crate::armour::roll`]); the dead one's armour stays on its
+/// corpse.
+pub fn spawn_suited(
+    db: &Db<Arena>,
+    spawn: &Spawn,
+    loadout: &[Carried],
+    build: &crate::build::Build,
+    suit: &[u8; crate::armour::PIECES],
+    now_ms: u64,
+) -> Result<(), String> {
     let build = build.clamped();
     let [x, z] = spawn.at_mm;
     pose::check(&Pose::rest([x, 0, z], spawn.yaw_mrad))?;
@@ -308,6 +323,8 @@ pub fn spawn_built(
         }
         let id = bodies::new_body(tx)?;
         lay_corpse(tx, id, &corpse, now_ms)?;
+        // (slice 3a-1: its armour stays on the corpse)
+        crate::armour::to_corpse(tx, CLONE, id)?;
         drop_belongings(tx, &corpse, now_ms)?;
         // (blood, slice 2) the dead clone's rolls fall beside its corpse
         for (_, roll) in crate::bandage::belt_of(&tx.read(), CLONE)? {
@@ -335,6 +352,9 @@ pub fn spawn_built(
         let grit = crate::bandage::roll_clotting(now_ms.rotate_left(17), glo as u16, ghi as u16);
         let p = tx.profiles.get(&CLONE)?.unwrap_or_default();
         tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, grit, ..p })?;
+        // (slice 3a-1: and its suit, after its loadout's and its belt's
+        // items)
+        crate::armour::set_suit_built(tx, CLONE, *suit, &build)?;
         tx.stance.upsert(
             CLONE,
             Stance {

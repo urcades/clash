@@ -503,7 +503,7 @@ mod tests {
     use crate::items::{PLAIN, WHOLE};
 
     fn vox(x: i16, y: i16, z: i16, purpose: u8) -> ItemVoxel {
-        ItemVoxel { x, y, z, material: 0, purpose, zone: 0, state: WHOLE, mark: 0, rgb: [0; 3], matter: vec![] }
+        ItemVoxel { x, y, z, material: 0, purpose, zone: 0, state: WHOLE, mark: 0, rgb: [0; 3], matter: vec![], part: 0 }
     }
 
     #[test]

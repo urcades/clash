@@ -406,6 +406,8 @@ pub fn choose(db: &Db<Arena>, name: &str) -> Result<(), String> {
     db.write(|tx| {
         let pname = tx.read().bodies.get(&player)?.map_or_else(|| "player".to_string(), |b| b.name);
         crate::bodies::remake(tx, player, &pname, &build)?;
+        // (items as matter, slice 3a-1: its suit, made for this body)
+        crate::armour::dress(tx, player, &build)?;
         // (blood, slice 2: a full belt, and the named bodies clot as an
         // ordinary body does)
         crate::bandage::stock(tx, player, crate::bandage::START)?;
