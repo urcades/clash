@@ -589,3 +589,57 @@ bare flesh; a sledgehammer dents plate and tears a few voxels at most.
 **Left for later.** The armpit, inner elbow and knee gaps are where a thrust gets through plate, but the clone does not aim at
 them yet (3b). Debris does not come off armour. A band under plate is not
 hidden. The burden counts armour on the feet only (not the swing's wind).
+
+## 18. What was built: slice 3b (the clone reads the armour it faces)
+
+Plan: `docs/superpowers/plans/2026-11-25-items-3b-clone-reads-armour.md`.
+
+- **What it sees.** The `armour` line names the suit each worn piece is from:
+  `<body> <item> <piece> <suit>` (0..4, `armour::SUITS`). The browser puts the
+  player's sixteen pieces' suits in what the clone sees of it (`look.suit`),
+  only when something is worn. It reads the pieces, not the damage on them.
+- **What gets through, as the clone reads it** (`Blade.through`, one rule for
+  gear, aim and the simulator; the clone's judgement, not the server's sum):
+  nothing worn or cloth, every blow; mail, a blunt head or a point (a piercing
+  head or any thrust); plate, a blunt head, or at a gap: light plate's open face
+  takes any blow, a plate gorget's seam a thrust.
+  - **(call, for the owner)** The design said "a mace or spear against
+    plate". The server's thrust probe (`armour_points_probe`) has the spear's
+    charged heavy thrust doing nothing to light or heavy plate (nothing
+    removed, nothing crushed, not even a mark), while the mace's charged heavy
+    crushes 121 voxels under it. So the clone counts the spear as any other
+    point against plate: at the gaps only. Against mail it is a point, as
+    asked.
+- **Its weapon** (`gear.js`): each trial blow in a weapon's score counts 1 if
+  it gets through the piece over the height it is aimed at, `clone.unfit_pm`
+  (200 per mille) if not; against plate the neck's height is tried too. A suit
+  seen changed (or first seen) is a reason to go to the rack ("your armour"),
+  held 10 s as a weapon the player took up is, but only when what it holds
+  would not get through it all: a mace stays in hand against plate. What it
+  takes is still the best score by the margin, if it has the time.
+- **Its aim** (`blade.js`): against plate on the chest, with a head that is not
+  blunt, it tries the face (light plate only) and then the neck first, with its
+  thrusts only, unguarded before guarded; if no thrust reaches, its usual order.
+- **Knobs:** `clone.armour` 1000 (0: exactly the clone before 3b) and
+  `clone.unfit_pm` 200. No format change.
+- **The duel simulator:** `simulate({ suit })` dresses the scripted player (the
+  server's pieces per suit, `Blade.suitPieces`). A blow that lands on a piece it
+  would not get through is `turned` (told to the clone as landed, as the game
+  tells it). Two new scenarios by the racks, `rackplate` and `rackheavy`, the
+  player still and facing the clone, in light and heavy plate; their detail line
+  gives what landed, what was turned, the rack trips and what it ended holding.
+  Every old row is as it was (`duel-sim.mjs 40 8`, compared line by line with
+  the 3a run).
+- **Measured** (40 s, 8 seeds, `clone.armour` 0 → 1000): a clone with a sword
+  against light or heavy plate by the racks landed 0 of 116 blows (all turned);
+  now every seed goes to the rack and comes back with a blunt head (the
+  sledgehammer alone, the morning star beside a shield), landing 51 (light) and
+  51 (heavy). With no rack in reach (`still`, the suit given), a sword against
+  light plate lands 101 of 118 (the open face), against heavy plate 29 of 118
+  (the neck); a dagger 88 and 7.
+- **Left for later.** The armpits, inner elbows and backs of the knees (on the
+  side list). Damage on the armour. The simulator's clone may take from both
+  rack rows, where the game's takes from the first row only, so in the
+  simulator it can come back with the sledgehammer. Taking a one-handed weapon while a
+  two-handed one (the spear, the zweihander) is held leaves that one in the other
+  hand: this was already the case before 3b.
