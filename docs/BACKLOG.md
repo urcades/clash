@@ -46,7 +46,7 @@ clever clone, the second rack and finishing blows.
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
-| 6 | Items as matter | the force model | 6a-6c design approved 2026-11-23: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; five slices (1, 2a, 2b, 3a, 3b), building on branch `items`; 6d, 6e, persistence and inventory designed later |
+| 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; leftovers in the side list; 6d (the armour stand) next, then 6e, persistence and inventory, each designed first |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
@@ -443,6 +443,19 @@ Add to it as work goes; nothing here is scheduled.
   - The clone aiming at armpits, inner elbows and the backs of the knees (it
     aims at the face and neck first), and reading damage on armour.
   - Armour's mass in knock-back.
+- Left after 6a-6c were built (merged 2026-11-25):
+  - Armour struck sheds no debris; bandages under plate are still drawn.
+  - Cloth softens a mace a lot (crush 76 against 125 bare): to tune.
+  - The clone rolls its suit per piece (a guess, not confirmed by the owner).
+  - The chooser shows the suits as a row of names.
+  - Stone scuffs are not built; obsidian has no swing rows of its own.
+  - Lost voxels do not yet subtract a weapon's weight.
+  - The clone picks the morning star over the mace beside a shield (reach).
+  - Taking a one-handed weapon while a two-handed one is held leaves the
+    two-handed one in the other hand (before 6c too).
+  - The heavy-plate neck is a small target (29 of 118 sword thrusts land in
+    the simulator); the simulator's clone has the default body, so it never
+    makes the spear's thrust through plate.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
