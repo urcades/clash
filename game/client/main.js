@@ -622,7 +622,13 @@
   const guardGrams = (id) => Guard.grams(arms, holds, id);
   // (the force model, slice 4) The burden on body `id`'s feet: what both its
   // hands carry against the broadsword alone (Move.burden).
-  const burdenOf0 = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  // (items as matter, slice 3a-2: and the armour it wears, Weapons.armourBurden)
+  const armourOn = (id) => ((armourBy.get(id) || []).flatMap(({ item }) => (itemCells.get(item) || { cells: [] }).cells));
+  const burdenOf0 = (id) => {
+    const held = arms ? Weapons.carried(arms, holds, id) : null;
+    const worn = Weapons.armourBurden(armourOn(id), tuningValues);
+    return Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  };
   // (blood, slice 3: a surging body steps quicker, Pain.pace)
   const burdenOf = (id) => {
     const b = burdenOf0(id), k = typeof painState === "undefined" ? 1 : Pain.pace(painState, id, performance.now(), painKnobs());
@@ -1392,7 +1398,7 @@
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
       // (slice 3a-1: an armour voxel keeps the body part it sits on; its
       // wearer is dressed anew)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark) })), ver: ++itemVer });
+      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material })), ver: ++itemVer });
       else itemCells.delete(msg.item);
       const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
       if (ws) ws.dirty = true;
@@ -2639,7 +2645,28 @@
       const rec = pieces.pieces.get(w.body);
       if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
     }
+    // (items as matter, slice 3a-2: a wound under whole armour drips
+    // nowhere; through a hole in it, or a gap, it does)
+    if (bones && underArmour(w)) return null;
     return bones && skin ? Blood.placeWound(w, bones, bodySkin, metres, sim) : null;
+  }
+  // Whether wound `w` (its part, cell and outward `out`, × 1000) lies under
+  // its body's armour: an armour voxel on its cell, or one or two cells out
+  // along `out`.
+  const coverCache = new Map();
+  function underArmour(w) {
+    const worn = armourBy.get(w.body);
+    if (!worn || !worn.length || !w.cell) return false;
+    let c = coverCache.get(w.body);
+    if (!c || c.ver !== itemVer || c.worn !== worn) {
+      const keys = new Set();
+      for (const { item } of worn) for (const v of (itemCells.get(item) || { cells: [] }).cells) keys.add(Voxels.key(v.part, v.x, v.y, v.z));
+      c = { ver: itemVer, worn, keys };
+      coverCache.set(w.body, c);
+    }
+    const o = (w.out || [0, 0, 0]).map((k) => Math.round(k / 1000));
+    for (const n of [0, 1, 2]) if (c.keys.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
+    return false;
   }
 
   // This frame's blood: the drops in the air move on and land (on the

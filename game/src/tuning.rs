@@ -451,9 +451,9 @@ pub const KNOBS: &[Knob] = &[
     knob("armour.mark_pm", 300, 0, 1000),
     knob("armour.bar_area", 5000000, 0, 100000000),
     knob("armour.burden_pm", 250, 0, 1000),
-    knob("armour.plate_g", 25000, 0, 1000000),
-    knob("armour.mail_g", 12000, 0, 1000000),
-    knob("armour.cloth_g", 4000, 0, 1000000),
+    knob("armour.plate_g", 4600, 0, 1000000),
+    knob("armour.mail_g", 5000, 0, 1000000),
+    knob("armour.cloth_g", 1250, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.

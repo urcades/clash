@@ -927,10 +927,11 @@ mod timing {
     #[ignore]
     fn armour_build_time() {
         let fills = crate::voxels::fills();
-        for suit in [super::CLOTH, super::HEAVY_PLATE] {
+        for suit in [super::CLOTH, super::MAIL, super::LIGHT_PLATE, super::HEAVY_PLATE] {
             let t = std::time::Instant::now();
             let n = super::build(fills, &super::whole(suit)).len();
-            println!("suit {suit}: {n} pieces in {:?}", t.elapsed());
+            let cells: usize = super::build(fills, &super::whole(suit)).iter().map(|(_, _, c)| c.len()).sum();
+            println!("suit {suit}: {n} pieces, {cells} voxels, in {:?}", t.elapsed());
         }
     }
 }

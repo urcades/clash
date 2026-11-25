@@ -122,3 +122,13 @@ test("a_worn_voxel_is_drawn_darker", () => {
   const one = Weapons.wornRgb(rgb, 0, 1), three = Weapons.wornRgb(rgb, 0, 3), pushed = Weapons.wornRgb(rgb, 1, 0);
   assert.ok(one[0] < rgb[0] && three[0] < one[0] && pushed[0] < rgb[0]);
 });
+
+// Items as matter, slice 3a-2: worn armour's burden, by its stuff's grams a
+// voxel, at armour.burden_pm.
+test("worn_armour_burdens_the_feet_by_its_stuff", () => {
+  const tuning = { "armour.plate_g": 4600, "armour.mail_g": 5000, "armour.cloth_g": 1250, "armour.burden_pm": 250 };
+  assert.equal(Weapons.armourBurden([], tuning), 0);
+  const cells = [{ material: 0 }, { material: 0 }, { material: 7 }, { material: 8 }];
+  assert.equal(Weapons.armourBurden(cells, tuning), ((4.6 * 2 + 5 + 1.25) * 250) / 1000);
+  assert.equal(Weapons.armourBurden(cells, { ...tuning, "armour.burden_pm": 0 }), 0);
+});

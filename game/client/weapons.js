@@ -709,6 +709,20 @@ window.Weapons = (() => {
     }
     return sum;
   }
+  // (items as matter, slice 3a-2) What worn armour adds to a body's burden,
+  // grams: its voxels (`cells`, each with its item `material`: 7 mail, 8
+  // cloth, any other plate's steel) at their stuff's grams a voxel (the
+  // tuning's `armour.plate_g`, `armour.mail_g`, `armour.cloth_g`, in
+  // thousandths), at `armour.burden_pm` of that: worn on the body, it
+  // weighs less on the feet than its weight held out would. 0 with none.
+  const MAIL = 7, CLOTH = 8;
+  function armourBurden(cells, tuning) {
+    const t = (k, d) => (Number.isFinite(tuning[k]) ? tuning[k] : d);
+    const g = { plate: t("armour.plate_g", 4600) / 1000, mail: t("armour.mail_g", 5000) / 1000, cloth: t("armour.cloth_g", 1250) / 1000 };
+    let sum = 0;
+    for (const c of cells) sum += c.material === MAIL ? g.mail : c.material === CLOTH ? g.cloth : g.plate;
+    return (sum * t("armour.burden_pm", 250)) / 1000;
+  }
   // Whether weapon `id`'s row is worn on both hands, one on each (a soft
   // zone, two hands: the gloves).
   const wornPair = (arms, id) => {
@@ -728,5 +742,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { wornRgb, setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { armourBurden, wornRgb, setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();
