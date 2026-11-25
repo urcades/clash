@@ -1,0 +1,596 @@
+//! Items as matter, slice 3a-1: armour, worn and drawn (design section 16;
+//! the mock-up in `docs/superpowers/mockups/2026-11-25-armour/`).
+//!
+//! Five suits: none, padded cloth, mail, light plate, heavy plate; sixteen
+//! pieces by body part. Each piece worn is an item in `Place::Armour`, its
+//! voxels built per body from that body's own voxels (its fills for its
+//! build), each part in its own frame, joined through the parts' rest-pose
+//! origins as the browser's `Voxels.origins` joins them:
+//! - cloth and mail lie in place of the skin (the body's surface voxels of a
+//!   covered part); plate is a shell outside it, one layer (light) or two
+//!   (heavy), built torso first;
+//! - plate leaves gaps at the armpits, the inner elbows (front) and the
+//!   backs of the knees; its breastplate has a ridge, its helmet a brow
+//!   ridge, its knees and elbows raised cops, in brighter steel; light
+//!   plate's helmet is open-faced, heavy plate's closed save a dark eye
+//!   slit;
+//! - where two pieces meet the voxels on the join are a dark seam, where a
+//!   piece ends over bare skin a rim in a trim colour, judged on the skin
+//!   under each armour voxel; mail and cloth carry their weave's alternate
+//!   colour.
+//!
+//! The builder follows the mock-up's throwaway code (its fractions as
+//! there, computed in f64, nothing stored as a float). In this slice armour
+//! has no effect on a blow: no strike reads it.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::anatomy;
+use crate::schema::PartIx;
+use crate::voxels::Fill;
+
+/// The suits, by index: what a `suits` row holds for each piece.
+pub const NONE: u8 = 0;
+pub const CLOTH: u8 = 1;
+pub const MAIL: u8 = 2;
+pub const LIGHT_PLATE: u8 = 3;
+pub const HEAVY_PLATE: u8 = 4;
+/// The suits' names, by index (an armour item's weapon name; the wire's).
+pub const SUITS: [&str; 5] = ["none", "cloth", "mail", "light-plate", "heavy-plate"];
+
+/// The sixteen pieces, by index.
+pub const HELMET: u8 = 0;
+pub const GORGET: u8 = 1;
+pub const CUIRASS: u8 = 2;
+pub const FAULD: u8 = 3;
+pub const UPPER_LEFT: u8 = 4;
+pub const UPPER_RIGHT: u8 = 5;
+pub const FORE_LEFT: u8 = 6;
+pub const FORE_RIGHT: u8 = 7;
+pub const GAUNTLET_LEFT: u8 = 8;
+pub const GAUNTLET_RIGHT: u8 = 9;
+pub const THIGH_LEFT: u8 = 10;
+pub const THIGH_RIGHT: u8 = 11;
+pub const SHIN_LEFT: u8 = 12;
+pub const SHIN_RIGHT: u8 = 13;
+pub const BOOT_LEFT: u8 = 14;
+pub const BOOT_RIGHT: u8 = 15;
+pub const PIECES: usize = 16;
+/// The pieces' names, by index.
+pub const PIECE_NAMES: [&str; PIECES] = [
+    "helmet", "gorget", "cuirass", "fauld", "upper-left", "upper-right", "fore-left", "fore-right",
+    "gauntlet-left", "gauntlet-right", "thigh-left", "thigh-right", "shin-left", "shin-right",
+    "boot-left", "boot-right",
+];
+
+/// What a piece is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stuff {
+    Plate,
+    Mail,
+    Cloth,
+}
+
+impl Stuff {
+    /// The item material its voxels are (`items::MATERIALS`).
+    pub fn material(self) -> &'static str {
+        match self {
+            Stuff::Plate => "steel",
+            Stuff::Mail => "mail",
+            Stuff::Cloth => "cloth",
+        }
+    }
+    /// (base, seam, rim, alternate) colours, as the mock-up's.
+    fn colours(self) -> ([u8; 3], [u8; 3], [u8; 3], Option<[u8; 3]>) {
+        match self {
+            Stuff::Plate => ([190, 196, 206], [62, 64, 72], [176, 141, 72], None),
+            Stuff::Mail => ([138, 142, 150], [58, 44, 34], [96, 72, 50], Some([112, 116, 124])),
+            Stuff::Cloth => ([204, 194, 168], [120, 108, 86], [150, 58, 46], Some([184, 174, 148])),
+        }
+    }
+}
+
+/// The brighter steel of the shaped details.
+const HI: [u8; 3] = [224, 230, 238];
+/// The closed helmet's eye slit.
+const SLIT: [u8; 3] = [16, 16, 20];
+
+/// Piece `piece` of suit `suit`: what it is made of and how many layers
+/// outside the skin (0: in place of the skin), or `None` when the suit has
+/// no such piece.
+pub fn spec(suit: u8, piece: u8) -> Option<(Stuff, u8)> {
+    let arm_or_body = piece <= FORE_RIGHT;
+    let leg = (THIGH_LEFT..=SHIN_RIGHT).contains(&piece);
+    match suit {
+        LIGHT_PLATE => Some((Stuff::Plate, 1)),
+        HEAVY_PLATE => Some((Stuff::Plate, 2)),
+        MAIL if arm_or_body => Some((Stuff::Mail, 0)),
+        MAIL | CLOTH if leg => Some((Stuff::Cloth, 0)),
+        CLOTH if arm_or_body => Some((Stuff::Cloth, 0)),
+        _ => None,
+    }
+}
+
+/// The piece a voxel of part `part` at part-local row `y` belongs to; a
+/// leg's knee (`knee2`: its lowest and highest rows summed) splits thigh
+/// from shin.
+pub fn piece_of(part: PartIx, y: i16, knee2: [i32; 2]) -> u8 {
+    match part {
+        anatomy::HEAD => HELMET,
+        anatomy::NECK => GORGET,
+        anatomy::TORSO => CUIRASS,
+        anatomy::HIPS => FAULD,
+        anatomy::UPPER_LEFT_ARM => UPPER_LEFT,
+        anatomy::UPPER_RIGHT_ARM => UPPER_RIGHT,
+        anatomy::LOWER_LEFT_ARM => FORE_LEFT,
+        anatomy::LOWER_RIGHT_ARM => FORE_RIGHT,
+        anatomy::LEFT_HAND | anatomy::LEFT_FINGERS => GAUNTLET_LEFT,
+        anatomy::RIGHT_HAND | anatomy::RIGHT_FINGERS => GAUNTLET_RIGHT,
+        anatomy::LEFT_LEG => {
+            if 2 * i32::from(y) > knee2[0] { THIGH_LEFT } else { SHIN_LEFT }
+        }
+        anatomy::RIGHT_LEG => {
+            if 2 * i32::from(y) > knee2[1] { THIGH_RIGHT } else { SHIN_RIGHT }
+        }
+        anatomy::LEFT_FOOT => BOOT_LEFT,
+        _ => BOOT_RIGHT,
+    }
+}
+
+/// Each part's rest-pose origin in whole voxels, relative to the hips'.
+pub fn origins() -> [[i32; 3]; 16] {
+    let hips = anatomy::body_pivot(anatomy::HIPS);
+    std::array::from_fn(|p| {
+        let at = anatomy::body_pivot(p as PartIx);
+        [0, 1, 2].map(|i| (at[i] - hips[i]) / crate::voxels::VOXEL_MM)
+    })
+}
+
+/// One armour voxel: its part, its cell in that part's frame, its colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub part: PartIx,
+    pub at: [i16; 3],
+    pub rgb: [u8; 3],
+}
+
+/// A body's armour for `suit` (the suit of each of its sixteen pieces), from
+/// its `fills`: per piece worn, what it is made of and its voxels, in a
+/// fixed order. A piece with no voxels is left out.
+pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cell>)> {
+    let og = origins();
+    type W = [i32; 3];
+    let world = |p: PartIx, c: [i32; 3]| -> W { [0, 1, 2].map(|i| og[p as usize][i] + c[i]) };
+    let local = |p: PartIx, w: W| -> [i32; 3] { [0, 1, 2].map(|i| w[i] - og[p as usize][i]) };
+    // the body: world cell → (part, local)
+    let mut body: HashMap<W, (PartIx, [i32; 3])> = HashMap::new();
+    let mut all: Vec<(PartIx, [i32; 3])> = Vec::new();
+    for (p, fill) in fills.iter().enumerate() {
+        for &((x, y, z), _) in fill {
+            let c = [i32::from(x), i32::from(y), i32::from(z)];
+            body.insert(world(p as PartIx, c), (p as PartIx, c));
+            all.push((p as PartIx, c));
+        }
+    }
+    let span = |p: PartIx, axis: usize| -> (i32, i32) {
+        let vs = fills[p as usize].iter().map(|&((x, y, z), _)| [i32::from(x), i32::from(y), i32::from(z)][axis]);
+        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        for v in vs {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        (lo, hi)
+    };
+    let knee_span = [span(anatomy::LEFT_LEG, 1), span(anatomy::RIGHT_LEG, 1)];
+    let knee2 = [knee_span[0].0 + knee_span[0].1, knee_span[1].0 + knee_span[1].1];
+    let piece_at = |p: PartIx, c: [i32; 3]| piece_of(p, c[1] as i16, knee2);
+    let closed = suit[HELMET as usize] == HEAVY_PLATE;
+    // the head's box (part-local)
+    let (hx0, hx1) = span(anatomy::HEAD, 0);
+    let (hy0, hy1) = span(anatomy::HEAD, 1);
+    let (hz0, hz1) = span(anatomy::HEAD, 2);
+    let (hh, hw) = (f64::from(hy1 - hy0), f64::from(hx1 - hx0) / 2.0);
+    let (hx, hz) = (f64::from(hx0 + hx1) / 2.0, f64::from(hz0 + hz1) / 2.0);
+    let face = |p: PartIx, c: [i32; 3]| {
+        !closed
+            && p == anatomy::HEAD
+            && f64::from(c[2]) > hz
+            && f64::from(c[1]) >= f64::from(hy0) + 0.12 * hh
+            && f64::from(c[1]) <= f64::from(hy0) + 0.68 * hh
+            && (f64::from(c[0]) - hx).abs() <= 0.62 * hw
+    };
+    let spec_at = |p: PartIx, c: [i32; 3]| -> Option<(Stuff, u8)> {
+        if face(p, c) {
+            return None;
+        }
+        let piece = piece_at(p, c);
+        spec(suit[piece as usize], piece)
+    };
+    const N: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    let add = |a: W, n: [i32; 3]| -> W { [a[0] + n[0], a[1] + n[1], a[2] + n[2]] };
+    let surface = |w: W| N.iter().any(|n| !body.contains_key(&add(w, *n)));
+
+    #[derive(Clone)]
+    struct Cover {
+        piece: u8,
+        stuff: Stuff,
+        part: PartIx,
+        at: [i32; 3],
+        flush: bool,
+        layer: u8,
+        src: W,
+        hi: bool,
+    }
+    let mut cover: HashMap<W, Cover> = HashMap::new();
+    let mut order_in: Vec<W> = Vec::new(); // (insertion order: deterministic output)
+    // in place of the skin
+    for &(p, c) in &all {
+        let w = world(p, c);
+        if let Some((stuff, 0)) = spec_at(p, c)
+            && surface(w)
+        {
+            cover.insert(w, Cover { piece: piece_at(p, c), stuff, part: p, at: c, flush: true, layer: 0, src: w, hi: false });
+            order_in.push(w);
+        }
+    }
+    // shells outside, by layers, torso first
+    const ORDER: [PartIx; 16] = [2, 3, 1, 0, 4, 8, 5, 9, 12, 14, 6, 7, 10, 11, 13, 15];
+    let rank = |p: PartIx| ORDER.iter().position(|&q| q == p).unwrap_or(16);
+    for layer in 1..=2u8 {
+        // (part, local cell, piece, stuff, src)
+        let mut from: Vec<(PartIx, [i32; 3], u8, Stuff, W)> = if layer == 1 {
+            all.iter()
+                .filter_map(|&(p, c)| match spec_at(p, c) {
+                    Some((stuff, l)) if l >= 1 => Some((p, c, piece_at(p, c), stuff, world(p, c))),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            order_in
+                .iter()
+                .filter_map(|w| cover.get(w))
+                .filter(|c| !c.flush && c.layer == 1 && spec(suit[c.piece as usize], c.piece).is_some_and(|(_, l)| l >= 2))
+                .map(|c| (c.part, c.at, c.piece, c.stuff, c.src))
+                .collect()
+        };
+        from.sort_by_key(|f| rank(f.0));
+        for (p, c, piece, stuff, src) in from {
+            for n in N {
+                let at = add(c, n);
+                let w = world(p, at);
+                if body.contains_key(&w) || cover.contains_key(&w) || face(p, at) {
+                    continue;
+                }
+                if p == anatomy::HEAD && face(anatomy::HEAD, c) {
+                    continue;
+                }
+                cover.insert(w, Cover { piece, stuff, part: p, at, flush: false, layer, src, hi: false });
+                order_in.push(w);
+            }
+        }
+    }
+    let plate = |c: &Cover| c.stuff == Stuff::Plate;
+    let o = |p: PartIx| og[p as usize];
+    // the plate gaps: the armpits, the inner elbows (front), the backs of the knees
+    let mid = |p: PartIx, axis: usize| -> f64 {
+        let (lo, hi) = span(p, axis);
+        f64::from(o(p)[axis]) + f64::from(lo + hi) / 2.0
+    };
+    let knee_w = |p: PartIx| f64::from(o(p)[1]) + f64::from(if p == anatomy::LEFT_LEG { knee2[0] } else { knee2[1] }) / 2.0;
+    let mut gap: Vec<W> = Vec::new();
+    for w in &order_in {
+        let Some(c) = cover.get(w) else { continue };
+        if !plate(c) {
+            continue;
+        }
+        let [x, y, z] = *w;
+        for (up, fore) in [(anatomy::UPPER_LEFT_ARM, anatomy::LOWER_LEFT_ARM), (anatomy::UPPER_RIGHT_ARM, anatomy::LOWER_RIGHT_ARM)] {
+            let (s0, e) = (o(up), o(fore));
+            let side = if s0[0] < 0 { -1 } else { 1 };
+            if c.part == anatomy::TORSO
+                && y <= s0[1] - 2
+                && y >= s0[1] - 5
+                && (x - s0[0]) * side <= 0
+                && (x - s0[0]) * side >= -2
+                && (z - o(anatomy::TORSO)[2]).abs() <= 2
+            {
+                gap.push(*w);
+            }
+            if (c.part == up || c.part == fore) && (y - e[1]).abs() <= 1 && f64::from(z) > mid(fore, 2) {
+                gap.push(*w);
+            }
+        }
+        for p in [anatomy::LEFT_LEG, anatomy::RIGHT_LEG] {
+            if c.part == p && (f64::from(y) - knee_w(p)).abs() <= 1.0 && f64::from(z) < mid(p, 2) {
+                gap.push(*w);
+            }
+        }
+    }
+    let mut gap_src: HashSet<W> = HashSet::new();
+    for w in &gap {
+        if let Some(c) = cover.remove(w) {
+            gap_src.insert(c.src);
+        }
+    }
+    // shaped details: extra voxels in brighter steel
+    let mut extra: Vec<(W, PartIx)> = Vec::new();
+    let mut extra_at: HashSet<W> = HashSet::new();
+    let free = |w: &W, cover: &HashMap<W, Cover>, extra_at: &HashSet<W>| !body.contains_key(w) && !cover.contains_key(w) && !extra_at.contains(w);
+    // the breastplate's ridge, down the middle of its front
+    let torso_x = o(anatomy::TORSO)[0];
+    let mut front: HashMap<(i32, i32), i32> = HashMap::new();
+    let mut cu_y: Vec<i32> = Vec::new();
+    for w in &order_in {
+        if let Some(c) = cover.get(w)
+            && plate(c)
+            && c.piece == CUIRASS
+        {
+            let e = front.entry((w[0], w[1])).or_insert(w[2]);
+            *e = (*e).max(w[2]);
+            cu_y.push(w[1]);
+        }
+    }
+    if let (Some(&y0), Some(&y1)) = (cu_y.iter().min(), cu_y.iter().max()) {
+        let mut keys: Vec<(i32, i32)> = front.keys().copied().collect();
+        keys.sort_unstable();
+        for (x, y) in keys {
+            let z = front[&(x, y)];
+            if x == torso_x && f64::from(y) > f64::from(y0) + 0.25 * f64::from(y1 - y0) && y < y1 - 1 {
+                let b = [x, y, z + 1];
+                if free(&b, &cover, &extra_at) {
+                    extra.push((b, anatomy::TORSO));
+                    extra_at.insert(b);
+                }
+                if let Some(c) = cover.get_mut(&[x, y, z]) {
+                    c.hi = true;
+                }
+            }
+        }
+    }
+    // the helmet's brow ridge, a ring one voxel out at the top of the face
+    let brow = o(anatomy::HEAD)[1] + (f64::from(hy0) + 0.68 * hh).round() as i32 + 1;
+    for w in order_in.clone() {
+        let Some(c) = cover.get(&w) else { continue };
+        if !plate(c) || c.piece != HELMET || w[1] != brow {
+            continue;
+        }
+        for n in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] {
+            let b = add(w, n);
+            if free(&b, &cover, &extra_at) {
+                extra.push((b, anatomy::HEAD));
+                extra_at.insert(b);
+            }
+        }
+    }
+    // knee cops at the front, elbow cops at the back
+    for p in [anatomy::LEFT_LEG, anatomy::RIGHT_LEG] {
+        let pts: Vec<W> = order_in
+            .iter()
+            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.part == p) && (f64::from(w[1]) - knee_w(p)).abs() <= 1.0)
+            .copied()
+            .collect();
+        if let Some(zf) = pts.iter().map(|w| w[2]).max() {
+            for w in pts.iter().filter(|w| w[2] == zf) {
+                let b = [w[0], w[1], w[2] + 1];
+                if free(&b, &cover, &extra_at) {
+                    extra.push((b, p));
+                    extra_at.insert(b);
+                }
+                if let Some(c) = cover.get_mut(w) {
+                    c.hi = true;
+                }
+            }
+        }
+    }
+    for (up, fore) in [(anatomy::UPPER_LEFT_ARM, anatomy::LOWER_LEFT_ARM), (anatomy::UPPER_RIGHT_ARM, anatomy::LOWER_RIGHT_ARM)] {
+        let e = o(fore);
+        let pts: Vec<W> = order_in
+            .iter()
+            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && (c.part == up || c.part == fore)) && (w[1] - e[1]).abs() <= 1)
+            .copied()
+            .collect();
+        if let Some(zb) = pts.iter().map(|w| w[2]).min() {
+            for w in pts.iter().filter(|w| w[2] == zb) {
+                let b = [w[0], w[1], w[2] - 1];
+                if free(&b, &cover, &extra_at) {
+                    extra.push((b, fore));
+                    extra_at.insert(b);
+                }
+                if let Some(c) = cover.get_mut(w) {
+                    c.hi = true;
+                }
+            }
+        }
+    }
+    // seams and rims, judged on the body under each armour voxel
+    let piece_of_body = |w: &W| -> Option<u8> {
+        let &(p, c) = body.get(w)?;
+        spec_at(p, c).map(|_| piece_at(p, c))
+    };
+    let eye_y = o(anatomy::HEAD)[1] + (f64::from(hy0) + 0.55 * hh).round() as i32;
+    let head_o = o(anatomy::HEAD);
+    let mut out: HashMap<u8, (Stuff, Vec<Cell>)> = HashMap::new();
+    let cell = |p: PartIx, at: [i32; 3], rgb: [u8; 3]| Cell { part: p, at: at.map(|v| v as i16), rgb };
+    for w in &order_in {
+        let Some(c) = cover.get(w) else { continue };
+        let (base, seam_rgb, rim_rgb, alt) = c.stuff.colours();
+        let (mut seam, mut rim) = (false, false);
+        for n in N {
+            let nb = add(c.src, n);
+            let Some(&(np, nc)) = body.get(&nb) else { continue };
+            if !surface(world(np, nc)) {
+                continue;
+            }
+            match piece_of_body(&nb) {
+                None => rim = true,
+                Some(_) if gap_src.contains(&nb) => rim = true,
+                Some(piece) if piece != c.piece => seam = true,
+                _ => {}
+            }
+        }
+        let [x, y, z] = *w;
+        let weave = match c.stuff {
+            Stuff::Mail => (x + y + z) & 1 != 0,
+            _ => y.rem_euclid(3) == 0,
+        };
+        let mut rgb = match alt {
+            Some(a) if weave => a,
+            _ => base,
+        };
+        if c.hi {
+            rgb = HI;
+        }
+        if rim {
+            rgb = rim_rgb;
+        }
+        if seam {
+            rgb = seam_rgb;
+        }
+        if closed
+            && c.piece == HELMET
+            && y == eye_y
+            && f64::from(z) > f64::from(head_o[2]) + hz
+            && (f64::from(x) - (f64::from(head_o[0]) + hx)).abs() <= 0.6 * hw
+        {
+            rgb = SLIT;
+        }
+        out.entry(c.piece).or_insert((c.stuff, Vec::new())).1.push(cell(c.part, c.at, rgb));
+    }
+    for (w, p) in extra {
+        let at = local(p, w);
+        let piece = piece_at(p, at);
+        if let Some(e) = out.get_mut(&piece) {
+            e.1.push(cell(p, at, HI));
+        }
+    }
+    let mut pieces: Vec<(u8, Stuff, Vec<Cell>)> = out.into_iter().map(|(p, (s, v))| (p, s, v)).filter(|(_, _, v)| !v.is_empty()).collect();
+    pieces.sort_by_key(|(p, ..)| *p);
+    pieces
+}
+
+/// A clone's suit rolled piece kind by piece kind from `seed` (its spawn
+/// draw with a constant of its own, as its body's): each kind none or one of
+/// the four suits' (left and right alike); a suit with no such piece gives
+/// none.
+pub fn roll(seed: u64) -> [u8; PIECES] {
+    let mut s = seed ^ 0x4152_4d4f_5552_0003;
+    let mut next = || {
+        // splitmix64
+        s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let mut out = [NONE; PIECES];
+    // (the kinds: each a list of pieces rolled together)
+    let kinds: [&[u8]; 10] = [
+        &[HELMET],
+        &[GORGET],
+        &[CUIRASS],
+        &[FAULD],
+        &[UPPER_LEFT, UPPER_RIGHT],
+        &[FORE_LEFT, FORE_RIGHT],
+        &[GAUNTLET_LEFT, GAUNTLET_RIGHT],
+        &[THIGH_LEFT, THIGH_RIGHT],
+        &[SHIN_LEFT, SHIN_RIGHT],
+        &[BOOT_LEFT, BOOT_RIGHT],
+    ];
+    for kind in kinds {
+        let suit = (next() % 5) as u8;
+        for &piece in kind {
+            out[piece as usize] = if spec(suit, piece).is_some() { suit } else { NONE };
+        }
+    }
+    out
+}
+
+/// A whole suit: every piece of suit `suit` (those it has).
+pub fn whole(suit: u8) -> [u8; PIECES] {
+    std::array::from_fn(|p| if spec(suit, p as u8).is_some() { suit } else { NONE })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(pieces: &[(u8, Stuff, Vec<Cell>)]) -> usize {
+        pieces.iter().map(|(_, _, v)| v.len()).sum()
+    }
+
+    #[test]
+    fn no_suit_builds_nothing() {
+        assert!(build(crate::voxels::fills(), &whole(NONE)).is_empty());
+    }
+
+    #[test]
+    fn every_suit_builds_its_pieces_on_every_named_body() {
+        for (_, b) in crate::build::NAMED.iter() {
+            let fills = crate::voxels::fills_for(b);
+            for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+                let pieces = build(&fills, &whole(suit));
+                let want: Vec<u8> = (0..PIECES as u8).filter(|&p| spec(suit, p).is_some()).collect();
+                let got: Vec<u8> = pieces.iter().map(|(p, ..)| *p).collect();
+                assert_eq!(got, want, "suit {suit}");
+            }
+        }
+    }
+
+    /// Cloth and mail lie in place of the skin (every voxel is a body
+    /// cell); plate outside it (none is), heavy plate with more voxels
+    /// than light (two layers).
+    #[test]
+    fn cloth_and_mail_lie_on_the_skin_and_plate_outside() {
+        let fills = crate::voxels::fills();
+        let has = |p: PartIx, at: [i16; 3]| fills[p as usize].iter().any(|((x, y, z), _)| [*x, *y, *z] == at);
+        for suit in [CLOTH, MAIL] {
+            for (_, _, cells) in build(fills, &whole(suit)) {
+                assert!(cells.iter().all(|c| has(c.part, c.at)), "suit {suit}");
+            }
+        }
+        let light = build(fills, &whole(LIGHT_PLATE));
+        for (_, _, cells) in &light {
+            assert!(cells.iter().all(|c| !has(c.part, c.at)));
+        }
+        let heavy = build(fills, &whole(HEAVY_PLATE));
+        assert!(count(&heavy) > count(&light) * 3 / 2, "{} {}", count(&heavy), count(&light));
+    }
+
+    /// Plate's seams, rims and details are there; heavy plate's helmet has
+    /// its eye slit, light plate's none.
+    #[test]
+    fn plate_has_seams_rims_details_and_a_slit() {
+        let fills = crate::voxels::fills();
+        let colours = |suit: u8| -> HashSet<[u8; 3]> {
+            build(fills, &whole(suit)).into_iter().flat_map(|(_, _, v)| v.into_iter().map(|c| c.rgb)).collect()
+        };
+        let light = colours(LIGHT_PLATE);
+        let (base, seam, rim, _) = Stuff::Plate.colours();
+        for c in [base, seam, rim, HI] {
+            assert!(light.contains(&c), "{c:?}");
+        }
+        assert!(!light.contains(&SLIT));
+        assert!(colours(HEAVY_PLATE).contains(&SLIT));
+        let mail = colours(MAIL);
+        assert!(mail.contains(&Stuff::Mail.colours().1) && mail.contains(&Stuff::Mail.colours().3.unwrap()));
+    }
+
+    /// The roll is the draw's: the same seed, the same suit; another seed
+    /// most often another; left and right alike; mail's gauntlets none.
+    #[test]
+    fn the_clones_roll_is_its_draws() {
+        assert_eq!(roll(7), roll(7));
+        let rolls: Vec<_> = (0..40u64).map(roll).collect();
+        assert!(rolls.iter().collect::<HashSet<_>>().len() > 30);
+        for r in &rolls {
+            for (l, rt) in [(UPPER_LEFT, UPPER_RIGHT), (FORE_LEFT, FORE_RIGHT), (BOOT_LEFT, BOOT_RIGHT)] {
+                assert_eq!(r[l as usize], r[rt as usize]);
+            }
+            assert!(r[GAUNTLET_LEFT as usize] != MAIL && r[GAUNTLET_LEFT as usize] != CLOTH);
+        }
+        // every suit turns up somewhere
+        for s in [NONE, CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+            assert!(rolls.iter().any(|r| r.contains(&s)), "{s}");
+        }
+    }
+}

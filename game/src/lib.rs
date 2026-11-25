@@ -2,6 +2,7 @@
 //! served to browsers over one WebSocket each.
 
 pub mod anatomy;
+pub mod armour;
 pub mod arms;
 pub mod bandage;
 pub mod blood;
