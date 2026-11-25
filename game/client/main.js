@@ -574,9 +574,16 @@
     const b = chooser.bodies[i];
     if (!b) return;
     if (!(net && net.send(`choose ${b.name}`))) { Panel.error(panel, "not connected: no body was chosen"); return; }
+    // (items as matter, slice 3a-1: then its suit)
+    chooser.step = "suit";
+    Chooser.draw(chooser);
+  }
+  // (slice 3a-1) the suit picked after the body: the player's, made for it
+  function pickSuit(i) {
+    if (!(net && net.send(`suit 1 ${i}`))) { Panel.error(panel, "not connected: no suit was chosen"); return; }
     closeChooser(performance.now());
   }
-  Chooser.mount(chooser, { onPick: pickBody });
+  Chooser.mount(chooser, { onPick: pickBody, onSuit: pickSuit });
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -1045,6 +1052,42 @@
   // drawn model, by "item:rows" (itemModel).
   const itemCells = new Map(), itemModels = new Map();
   let floorItem = new Map(), itemVer = 0;
+  // (items as matter, slice 3a-1) the armour each body wears (the `armour`
+  // lines after `floor`: body → [{ item, piece }]), and each wearer's shell
+  // (its armour voxels outside its skin: a voxel set drawn as body SHELL +
+  // the wearer's id, posed with the wearer's bones; dressSet)
+  let armourBy = new Map();
+  const shells = new Map(), SHELL = 5000000;
+  // The wearer of armour item `item`, or null.
+  const wearerOf = (item) => { for (const [body, list] of armourBy) if (list.some((a) => a.item === item)) return body; return null; };
+  // Body `id`'s set (`set`) dressed in its armour, before it is shaded: an
+  // armour voxel on a cell the body has recolours that voxel (cloth and mail
+  // lie in place of the skin); the rest (plate's shell) goes in its shell
+  // set, only where the body still has a voxel of that part within two cells
+  // along an axis (a shell never floats over a limb cut off). Returns the
+  // shell set, or null when it has none.
+  function dressSet(id, set) {
+    if (set.armourKeys) for (const k of set.armourKeys) { const v = set.voxels.get(k); if (v) delete v.rgb; }
+    set.armourKeys = [];
+    const worn = armourBy.get(id);
+    if (!worn || !worn.length) return null;
+    const shell = Voxels.create();
+    const near = (c) => {
+      for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        for (const k of [1, 2]) if (set.voxels.has(Voxels.key(c.part, c.x + a * k, c.y + b * k, c.z + d * k))) return true;
+      }
+      return false;
+    };
+    for (const { item } of worn) {
+      const known = itemCells.get(item);
+      if (!known) continue;
+      for (const c of known.cells) {
+        const k = Voxels.key(c.part, c.x, c.y, c.z), v = set.voxels.get(k);
+        if (v) { v.rgb = c.rgb; set.armourKeys.push(k); } else if (near(c)) Voxels.put(shell, c.part, c.x, c.y, c.z, 0, 0, c.rgb);
+      }
+    }
+    return shell.voxels.size ? shell : null;
+  }
   let bladeHeld = undefined; // the player's held item and weapon whose paint body 100 carries ("item:weapon")
   let bladeItem = null; // the item body 100 carries (null: none)
   let playerAngles = null, cloneAngles = null, cloneBones = null;
@@ -1134,6 +1177,7 @@
   }
 
   function dropSet(id) {
+    if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     sets.delete(id);
     cuttable.delete(id);
     drawn.delete(id);
@@ -1346,12 +1390,24 @@
     // (items as matter, slice 1) an item's voxels, whole; none: it is gone
     itemVoxels(msg) {
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark) })), ver: ++itemVer });
+      // (slice 3a-1: an armour voxel keeps the body part it sits on; its
+      // wearer is dressed anew)
+      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark) })), ver: ++itemVer });
       else itemCells.delete(msg.item);
+      const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
+      if (ws) ws.dirty = true;
       for (const k of Array.from(itemModels.keys())) if (k.startsWith(`${msg.item}:`)) itemModels.delete(k);
     },
     floor(msg) {
       floorItem = msg.items;
+      // (slice 3a-1: a body whose armour changed is dressed anew)
+      const was = armourBy;
+      armourBy = msg.armour || new Map();
+      for (const id of new Set([...was.keys(), ...armourBy.keys()])) {
+        if (JSON.stringify(was.get(id) || []) === JSON.stringify(armourBy.get(id) || [])) continue;
+        const set = sets.get(id);
+        if (set) set.dirty = true;
+      }
     },
     breaks(msg) {
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "breaks", msg.breaks, performance.now()); // shown with the cut
@@ -4500,6 +4556,8 @@
           // (slice 2: and its bands)
           const bands = id === PLAYER || id === CLONE ? Belt.bands(woundList(), id) : [];
           if (id === PLAYER || id === CLONE) bandsShown.set(id, JSON.stringify(bands));
+          // (items as matter, slice 3a-1: dressed in its armour first)
+          const shell = dressSet(id, set);
           const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade);
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
@@ -4524,6 +4582,14 @@
             else cuttable.set(id, entry);
           }
           showBody(id, set, exposed);
+          if (shell) {
+            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin));
+            shells.set(id, shell);
+          } else if (shells.has(id)) {
+            shells.delete(id);
+            drawn.delete(SHELL + id);
+            Render.dropBody(renderer, SHELL + id);
+          }
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -5042,6 +5108,8 @@
       const tinted = tint && bodies.find((b) => b.id === tint.body);
       if (tinted) tinted.tint = blind ? { ...tint, amount: tint.amount * (1 - Sight.murkAt(blind, hover.centre)) } : tint;
     }
+    // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
+    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,

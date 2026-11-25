@@ -39,13 +39,14 @@
 // this client does not know decodes to null and is ignored.
 // Items as matter, slice 1: once the browser sends `items`, binary kind 5
 // is one item's voxels, whole: item u32 where a snapshot has its body,
-// count u32, then `count` records of 14 bytes, x, y, z i16, material,
-// purpose, zone, state, mark, r, g, b u8, in its model's order (decoded {
-// item, voxels: [{ x, y, z, material, purpose, zone, state, mark, rgb }] };
+// count u32, then `count` records of 15 bytes, x, y, z i16, material,
+// purpose, zone, state, mark, r, g, b, part u8 (slice 3a-1: the body part
+// an armour voxel sits on), in its model's order (decoded { item, voxels:
+// [{ x, y, z, material, purpose, zone, state, mark, rgb, part }] };
 // none: the item is gone); and the `floor` text frame, one `<body> <item>`
 // line per item lying loose (decoded { items: Map body → item }).
 window.Net = (() => {
-  const HEADER = 9, VOXEL = 7, REMOVED = 255, ITEM_VOXEL = 14;
+  const HEADER = 9, VOXEL = 7, REMOVED = 255, ITEM_VOXEL = 15;
   const WEAPON_ID = /^[\w-]+$/; // a weapon id, or `-`
 
   // The whitespace-separated integers of `text`, or null if any word is not one.
@@ -198,12 +199,18 @@ window.Net = (() => {
       return { type: "holds", holds, stowed, belts };
     }
     if (kind === "floor") {
-      const items = new Map();
+      // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`
+      // line per armour piece worn: `armour`, a map body → [{ item, piece }])
+      const items = new Map(), armour = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
         if (n && n.length === 2) items.set(n[0], n[1]);
+        else if (n && n.length === 3) {
+          if (!armour.has(n[0])) armour.set(n[0], []);
+          armour.get(n[0]).push({ item: n[1], piece: n[2] });
+        }
       }
-      return { type: "floor", items };
+      return { type: "floor", items, armour };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when
@@ -379,7 +386,7 @@ window.Net = (() => {
       const at = HEADER + ITEM_VOXEL * i, u = (k) => view.getUint8(at + k);
       voxels.push({
         x: view.getInt16(at, true), y: view.getInt16(at + 2, true), z: view.getInt16(at + 4, true),
-        material: u(6), purpose: u(7), zone: u(8), state: u(9), mark: u(10), rgb: [u(11), u(12), u(13)],
+        material: u(6), purpose: u(7), zone: u(8), state: u(9), mark: u(10), rgb: [u(11), u(12), u(13)], part: u(14),
       });
     }
     return { type: "itemVoxels", item, voxels };
