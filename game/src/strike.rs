@@ -9297,6 +9297,35 @@ mod apply_tests {
         (s, n0 - n1, w, breaks)
     }
 
+/// Items as matter, slice 3a-2: strike time on an armoured body, a
+    /// sword's charged heavy across the chest and a mace's across the
+    /// forearm, bare and in each suit
+    /// (`cargo test -p duel --release armour_strike_time -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn armour_strike_time() {
+        for (weapon, part) in [("broadsword", (TORSO, 1310)), ("mace", (LOWER_LEFT_ARM, forearm_mid()))] {
+            for suit in 0..5u8 {
+                let mut times = Vec::new();
+                for i in 0..15u64 {
+                    let db = arena();
+                    db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+                    if weapon != "broadsword" {
+                        holding(&db, weapon);
+                    }
+                    crate::armour::choose(&db, CLONE, suit).unwrap();
+                    let (_, path) = row_sweep(&db, &clone_pose(), part.0, part.1);
+                    let req = Request { weapon: weapon.into(), ..charged(heavy(path), 1000) };
+                    let t = std::time::Instant::now();
+                    apply(&db, &req, T0 + 5000 * i, 1000).unwrap();
+                    times.push(t.elapsed());
+                }
+                times.sort();
+                println!("{weapon} heavy, suit {suit}: median {:?} max {:?}", times[times.len() / 2], times[times.len() - 1]);
+            }
+        }
+    }
+
     /// Items as matter, slice 3a-2, the design's section 8 rows (a sweep
     /// across the chest or the forearm, a thrust into the chest):
     /// - a katana on plate: scuffs and nothing more;
