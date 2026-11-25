@@ -293,6 +293,8 @@ pub struct ArmourCell {
     /// or a point, `armour.heavy_dent_pm` against a blunt blow).
     pub thick_pm: i64,
     pub thick_dent_pm: i64,
+    /// Plate (steel armour): what a lance's point passes more easily.
+    pub plate: bool,
 }
 
 /// What a blow did to one armour voxel.
@@ -316,6 +318,7 @@ pub struct ArmourKnobs {
     pub bar_area: i64,
     pub heavy_pm: i64,
     pub heavy_dent_pm: i64,
+    pub lance_pm: i64,
 }
 
 impl ArmourKnobs {
@@ -329,6 +332,7 @@ impl ArmourKnobs {
             bar_area: get("armour.bar_area")? / 1000,
             heavy_pm: get("armour.heavy_pm")?,
             heavy_dent_pm: get("armour.heavy_dent_pm")?,
+            lance_pm: get("armour.lance_pm")?,
         })
     }
 }
@@ -340,6 +344,10 @@ pub struct Worn {
     pub start: Vec<usize>,
     pub cells: Vec<Vec<ArmourCell>>,
     pub knobs: ArmourKnobs,
+    /// The owner's spear through plate: whether this blow is a lance (a
+    /// piercing head, fully charged, in both hands, its point fresh), whose
+    /// point needs `lance_pm` of what any point needs against plate.
+    pub lance: bool,
 }
 
 /// Carve `placed` along `path`. Pure and deterministic: momentum is kept
@@ -828,6 +836,7 @@ pub(crate) fn resolve_halted(
             let (cost, kept) = if point {
                 let pierce = i64::from(z.pierce_pm);
                 let at = i64::from(mat.shear_y) * i64::from(mat.point_pm) * pierce / 1000 * cell.thick_pm / 1000;
+                let at = if w.lance && cell.plate && contact == Contact::Piercing { at * k.lance_pm / 1000 } else { at };
                 if m_in >= at {
                     outcome.armour.push((g, j, ArmourHit::Removed));
                     (i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000 * pierce / 1000, 1000)
@@ -2314,7 +2323,17 @@ fn apply_as(
         // (items as matter, slice 3a-2: the armour each struck body wears,
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
-        let (armoured, worn) = place_armour(&r, &placed_bodies)?;
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies)?;
+        // (the owner's spear through plate: a piercing head, fully charged,
+        // in both hands, its point fresh)
+        if let Some(w) = worn.as_mut()
+            && charge_pm >= 1000
+            && striking.grip >= 2
+            && weapon.zones.iter().any(|z| z.contact == Contact::Piercing)
+            && let Some(item) = striking.item
+        {
+            w.lance = crate::damage::point_fresh(&r, item, &req.weapon)?;
+        }
         let groups: Vec<Group<'_>> = placed_bodies
             .iter()
             .zip(&armoured)
@@ -3811,7 +3830,8 @@ fn place_armour(
                     world_mm,
                 });
                 let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
-                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm });
+                let plate = crate::items::MATERIALS.get(usize::from(v.material)) == Some(&"steel");
+                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate });
                 any = true;
             }
         }
@@ -3819,7 +3839,7 @@ fn place_armour(
         cells.push(mine);
     }
     let worn = if any {
-        Some(Worn { start, cells, knobs })
+        Some(Worn { start, cells, knobs, lance: false })
     } else {
         None
     };
@@ -9517,6 +9537,29 @@ mod apply_tests {
             }
             println!("{line}");
         }
+        // (the owner's spear against plate: by strength, charge and hands)
+        for (attack, charge) in [("heavy", 1000), ("heavy", 0), ("heavy-1h", 1000), ("light", 0)] {
+            for muscle in [1000, 2000, 4000, 11000] {
+                let mut line = format!("spear {attack} c{charge} muscle {muscle}:");
+                for suit in [0u8, 3, 4] {
+                    let db = arena();
+                    db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+                    crate::build::set_body(&db, PLAYER, &crate::build::Build { muscle, ..crate::build::DEFAULT }).unwrap();
+                    holding(&db, "spear");
+                    crate::armour::choose(&db, CLONE, suit).unwrap();
+                    let (n0, _) = tally(&db);
+                    let req = thrust_at(&db, &clone_pose(), chest, FORE, "spear", attack, charge, 100.0, 260.0);
+                    match apply(&db, &req, T0, 1000) {
+                        Ok(s) => {
+                            let (n1, w) = tally(&db);
+                            line.push_str(&format!(" | s{suit} m{} rm{} armour-{} worn{}", s.momentum, s.removed, n0 - n1, w));
+                        }
+                        Err(e) => line.push_str(&format!(" | s{suit} {e}")),
+                    }
+                }
+                println!("{line}");
+            }
+        }
         for muscle in [1000, 4000, 11000] {
             let mut line = format!("strong charged light sweep, muscle {muscle}:");
             for suit in [0u8, 3, 4] {
@@ -9536,6 +9579,53 @@ mod apply_tests {
             }
             println!("{line}");
         }
+    }
+
+    /// The owner's spear through plate (design section 19): a fully charged
+    /// two-handed spear thrust with a fresh point goes through light plate
+    /// from a muscled body (2000), through heavy from muscle 4000; never
+    /// from the default body, never uncharged, never with a blunted point.
+    #[test]
+    fn a_charged_spear_goes_through_plate_by_strength() {
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        let chest = [60.0, 1310.0, -1640.0];
+        let through = |muscle: i32, suit: u8, charge: i32, blunted: bool| -> bool {
+            let db = arena();
+            db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+            crate::build::set_body(&db, PLAYER, &crate::build::Build { muscle, ..crate::build::DEFAULT }).unwrap();
+            holding(&db, "spear");
+            if blunted {
+                db.write(|tx| -> fold3::Result<()> {
+                    let mut items = Vec::new();
+                    for row in tx.read().items.iter() {
+                        let (id, i) = row?;
+                        if i.weapon == "spear" {
+                            items.push(id);
+                        }
+                    }
+                    for id in items {
+                        for (i, mut v) in crate::damage::indexed(&tx.read(), id)? {
+                            if v.purpose == crate::items::POINT {
+                                v.mark = 1;
+                                tx.item_voxels.upsert((id, i), v)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            crate::armour::choose(&db, CLONE, suit).unwrap();
+            let req = thrust_at(&db, &clone_pose(), chest, FORE, "spear", "heavy", charge, 100.0, 260.0);
+            apply(&db, &req, T0, 1000).unwrap().removed > 0
+        };
+        let (light, heavy) = (3u8, 4u8);
+        assert!(!through(1000, light, 1000, false));
+        assert!(through(2000, light, 1000, false));
+        assert!(!through(2000, heavy, 1000, false));
+        assert!(through(4000, heavy, 1000, false));
+        assert!(!through(11000, light, 0, false));
+        assert!(!through(4000, light, 1000, true));
     }
 
     fn heavy(path: Vec<Sample>) -> Request {

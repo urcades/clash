@@ -461,6 +461,10 @@ pub const KNOBS: &[Knob] = &[
     // × heavy_dent_pm what a blunt blow needs
     knob("armour.heavy_pm", 2000, 1000, 10000),
     knob("armour.heavy_dent_pm", 1500, 1000, 10000),
+    // (the owner's spear through plate) a spear's point, fully charged, in
+    // both hands, its point fresh, needs lance_pm of what any point needs
+    // against plate (steel armour)
+    knob("armour.lance_pm", 275, 1, 1000),
     knob("armour.plate_g", 4600, 0, 1000000),
     knob("armour.mail_g", 5000, 0, 1000000),
     knob("armour.cloth_g", 1250, 0, 1000000),
@@ -568,7 +572,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 238);
+        assert_eq!(KNOBS.len(), 239);
     }
 
     #[test]
@@ -840,7 +844,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 238);
+        assert_eq!(effective(&db).unwrap().len(), 239);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -859,7 +863,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 238);
+        assert_eq!(all.len(), 239);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -924,7 +928,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 238);
+        assert_eq!(all.len(), 239);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

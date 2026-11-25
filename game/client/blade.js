@@ -27,7 +27,7 @@
 //     of: "none", "cloth", "mail" or "plate", as the server's armour::spec.
 //   Blade.suitPieces(suit) → the sixteen pieces' suits of a whole suit
 //     (0 where it has no such piece), as the server dresses a body.
-//   Blade.through(row, variant, suit, part) → whether, as the clone reads
+//   Blade.through(row, variant, suit, part, muscle) → whether, as the clone reads
 //     it, a blow of that weapon and variant gets through what covers part
 //     `part` (PARTS' names) of a body wearing `suit` (sixteen suits, or
 //     null: nothing worn); see FITS below.
@@ -138,25 +138,31 @@ window.Blade = (() => {
   // against nothing or cloth every blow gets through; against mail a blunt
   // head or a point (a piercing head, or any thrust); against plate a blunt
   // head (the mace, the hammer), or at a gap: light plate's open face takes
-  // any blow, a plate gorget's seam a thrust. (The design said "a mace or
-  // spear against plate"; the server's thrust probe has the spear's charged
-  // thrust doing nothing to either plate, so the spear counts as any other
-  // point there: at the gaps.)
-  function through(row, variant, suit, part) {
+  // any blow, a plate gorget's seam a thrust; (the owner's spear through
+  // plate, design section 19) and a spear's thrust (a piercing head) from a
+  // body of LANCE_MUSCLE or more: muscle 2000 light plate, 4000 heavy (the
+  // server's armour.lance_pm; in play it must be charged, in both hands,
+  // its point fresh). `muscle`: the striker's, per mille (1000 unset).
+  const LANCE_MUSCLE = { [LIGHT_PLATE]: 2000, [HEAVY_PLATE]: 4000 };
+  function through(row, variant, suit, part, muscle = 1000) {
     if (!worn(suit)) return true;
     const piece = PART_PIECE[part] ?? 2, on = suit[piece] | 0, stuff = stuffOf(on, piece);
     const head = headOf(row), thrust = THRUSTS.test(variant || "");
     if (stuff === "none" || stuff === "cloth") return true;
     if (head === "blunt") return true;
     if (stuff === "mail") return thrust || head === "piercing";
+    if (head === "piercing" && thrust && muscle >= (LANCE_MUSCLE[on] ?? Infinity)) return true; // (a lance)
     if (part === "head" && on === LIGHT_PLATE) return true; // (the open face)
     return part === "neck" && thrust; // (the seam at the gorget)
   }
   // The gaps it aims at first against plate on the chest, with a weapon
   // whose head is not blunt (6c: "the face and neck first"): light plate's
   // open face, then the neck; heavy plate's neck only. Thrusts only.
-  function gaps(s, row) {
+  // (the owner's spear through plate: none for a lance that gets through
+  // the chest's plate; `muscle` the clone's, per mille)
+  function gaps(s, row, muscle = 1000) {
     if (!worn(s.suit) || stuffOf(s.suit[2] | 0, 2) !== "plate" || headOf(row) === "blunt") return [];
+    if (through(row, "thrust", s.suit, "chest", muscle)) return [];
     const out = [];
     if ((s.suit[0] | 0) === LIGHT_PLATE || stuffOf(s.suit[0] | 0, 0) === "none") out.push(part(s, "head", { say: "your face" }));
     out.push(part(s, "neck", { say: stuffOf(s.suit[1] | 0, 1) === "plate" ? "the seam at your neck" : "your neck" }));
@@ -347,7 +353,7 @@ window.Blade = (() => {
     // (slice 3b: against plate, the gaps first, its thrusts only; an
     // unguarded one, then a guarded one)
     if (armourOn(knobs)) {
-      const thrusts = list.filter((b) => THRUSTS.test(b.variant)), gs = thrusts.length ? gaps(s, me.blade.row) : [];
+      const thrusts = list.filter((b) => THRUSTS.test(b.variant)), gs = thrusts.length ? gaps(s, me.blade.row, window.Weapons && window.Weapons.musclePm ? window.Weapons.musclePm(2) : 1000) : [];
       for (const pass of [false, true]) for (const t of gs) {
         if (t.guarded !== pass || found.length >= 2) continue;
         const r = pick(t, thrusts);
@@ -431,5 +437,5 @@ window.Blade = (() => {
     return { ...order(take, s, knobs, rng, skill), goal: take.goal };
   }
 
-  return { on, seen, targets, plan, downed, weakness, guarded, armourOn, stuffOf, suitPieces, through, gaps, headOf, PART_PIECE, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
+  return { on, seen, targets, plan, downed, weakness, guarded, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, headOf, PART_PIECE, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
 })();

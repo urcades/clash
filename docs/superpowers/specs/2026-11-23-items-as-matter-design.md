@@ -643,3 +643,27 @@ Plan: `docs/superpowers/plans/2026-11-25-items-3b-clone-reads-armour.md`.
   simulator it can come back with the sledgehammer. Taking a one-handed weapon while a
   two-handed one (the spear, the zweihander) is held leaves that one in the other
   hand: this was already the case before 3b.
+
+## 19. The spear through plate (owner, 2026-11-25)
+
+The owner's call on section 18's question: a spear should get through plate
+when "the player has enough muscle", "the point of the spear is fresh", "it's
+fully charged, with both hands holding it". Measured before (the probe
+`armour_points_probe`): a charged two-handed spear thrust brings 225 at the
+default body, 452 muscled (2000), 909 at muscle 4000, 2536 herculean; a point
+needs 1600 to pass light plate, 3200 heavy. So only the herculean body got
+through, and only light plate.
+
+- **The rule.** A thrust with the spear's piercing head (the only one) needs
+  `armour.lance_pm` (275 per mille) of what any other point needs against a
+  plate voxel (steel armour), when all of these hold: the charge is full, it is
+  held in both hands, and its point is fresh (every point voxel there, unmarked,
+  not pushed). Otherwise it is any point, as before. Cloth and mail are as
+  before. Strength is the momentum, as ever.
+- **Where it lands** (the owner chose): muscled (2000) and up through light
+  plate (448 needed), muscle 4000 and up through heavy (896). The default body
+  through neither. The point takes the plate voxels it meets and goes on into
+  the flesh.
+- **The clone** counts its spear as a weapon that gets through plate (light, or
+  heavy) only when its own body is strong enough by the same numbers; it still
+  has to charge the thrust in play.

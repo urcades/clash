@@ -62,6 +62,7 @@
 // last looked (or first seen, anything worn) is a reason to go to the rack,
 // as a weapon the player took up is, for SEEN_MS.
 window.Gear = (() => {
+  const CLONE_BODY = 2; // (the clone's body, for its muscle)
   const STOPPED_N = 3; // blows in a row stopped or short: plainly not working
   const SHOVE_AFTER = 2; // blows in a row into the guard before a shove
   const TAKE_S = 0.5; // s a take at the rack costs it
@@ -105,7 +106,8 @@ window.Gear = (() => {
     const o = view.other || {}, look = o.look || {};
     const out = { guard: level(look.guard), shield: o.hands ? o.hands.shield : null };
     const suit = window.Blade && window.Blade.armourOn(knobs) ? suitOf(view) : null;
-    if (suit) Object.assign(out, { suit, unfit: Math.max(0, Math.min(1000, Number(knobs.unfitPm) || 0)) / 1000 });
+    // (the owner's spear through plate: its own muscle, for a lance)
+    if (suit) Object.assign(out, { suit, unfit: Math.max(0, Math.min(1000, Number(knobs.unfitPm) || 0)) / 1000, muscle: window.Weapons.musclePm ? window.Weapons.musclePm(CLONE_BODY) : 1000 });
     return out;
   }
 
@@ -122,7 +124,7 @@ window.Gear = (() => {
         for (const v of vs) hs.forEach((f, i) => {
           tried++;
           const d = Bout.trial(w, kind, v, f * TALL, at, 0);
-          if (d <= Blade.HIT + BODY_PAD && !Blade.guarded(s, f, 0)) open += !s.suit || Blade.through(w.row, v, s.suit, parts[i]) ? 1 : s.unfit;
+          if (d <= Blade.HIT + BODY_PAD && !Blade.guarded(s, f, 0)) open += !s.suit || Blade.through(w.row, v, s.suit, parts[i], s.muscle) ? 1 : s.unfit;
         });
       }
     }

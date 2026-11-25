@@ -492,6 +492,8 @@ window.Weapons = (() => {
   // Each body's arm, per mille of the default's (the figures frame's
   // muscle; unset: the default body's), and whether it unlocks `row`.
   const muscleOf = new Map();
+  // (the owner's spear through plate) a body's muscle, per mille: 1000 unset
+  const musclePm = (body) => muscleOf.get(body) || 1000;
   function setMuscle(body, pm) {
     if (Number(pm) > 0 && Number(pm) !== 1000) muscleOf.set(body, Number(pm));
     else muscleOf.delete(body);
@@ -742,5 +744,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { armourBurden, wornRgb, setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { armourBurden, wornRgb, setSwing, quickened, setMuscle, musclePm, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

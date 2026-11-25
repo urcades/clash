@@ -218,6 +218,20 @@ pub fn indexed(r: &crate::schema::ArenaRead<'_>, item: ItemId) -> fold3::Result<
         .collect()
 }
 
+/// The owner's spear through plate: whether item `item`'s point is fresh:
+/// its model has point voxels and every one is there, unmarked and whole.
+pub fn point_fresh(r: &crate::schema::ArenaRead<'_>, item: ItemId, weapon: &str) -> fold3::Result<bool> {
+    let Some(model) = items::model(weapon) else {
+        return Ok(false);
+    };
+    let want = model.voxels.iter().filter(|v| v.purpose == POINT).count();
+    let fresh = indexed(r, item)?
+        .iter()
+        .filter(|(_, v)| v.purpose == POINT && v.mark == 0 && v.state == items::WHOLE)
+        .count();
+    Ok(want > 0 && fresh == want)
+}
+
 /// Item `item`'s voxels with their key indices as this transaction has
 /// left them (its removals and changes; a voxel it added is not seen).
 pub fn indexed_now(tx: &ArenaWrite<'_>, item: ItemId) -> fold3::Result<Vec<(u16, ItemVoxel)>> {

@@ -51,6 +51,23 @@ test("what_gets_through_as_the_clone_reads_it", () => {
   assert.ok(!Blade.through(row("dagger"), "stab", heavy, "head"));
 });
 
+// The owner's spear through plate (design section 19): a spear's thrust
+// from a strong enough body: muscle 2000 light plate, 4000 heavy.
+test("a_strong_bodys_spear_thrust_gets_through_plate", () => {
+  const light = Blade.suitPieces(3), heavy = Blade.suitPieces(4);
+  assert.ok(!Blade.through(row("spear"), "thrust", light, "chest", 1000));
+  assert.ok(Blade.through(row("spear"), "thrust", light, "chest", 2000));
+  assert.ok(!Blade.through(row("spear"), "thrust", heavy, "chest", 2000));
+  assert.ok(Blade.through(row("spear"), "thrust", heavy, "chest", 4000));
+  // (a cut, or another point, as ever)
+  assert.ok(!Blade.through(row("spear"), "slash", heavy, "chest", 11000));
+  assert.ok(!Blade.through(row("broadsword"), "stab", heavy, "chest", 11000));
+  // and no gaps aimed at first when it gets through
+  const seen = { ...Blade.seen({ self: { pos: [0, 0, 0] }, other: { pos: [0, 0, -1.5], look: { suit: heavy } } }) };
+  assert.deepEqual(Blade.gaps(seen, row("spear"), 4000), []);
+  assert.deepEqual(Blade.gaps(seen, row("spear"), 1000).map((t) => t.part), ["neck"]);
+});
+
 test("against_plate_its_gaps_are_the_face_and_neck_or_the_neck_alone", () => {
   const seen = (suit) => ({ ...Blade.seen({ self: { pos: [0, 0, 0] }, other: { pos: [0, 0, -1.5], look: suit ? { suit } : {} } }) });
   assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(3)), row("broadsword")).map((t) => t.part), ["head", "neck"]);
