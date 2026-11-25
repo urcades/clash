@@ -154,6 +154,60 @@ pub struct Cell {
     pub rgb: [u8; 3],
 }
 
+/// A dense grid of world cells over a box (a cell outside it is empty).
+struct Grid {
+    lo: [i32; 3],
+    dim: [i32; 3],
+    cells: Vec<u32>,
+}
+
+impl Grid {
+    /// A grid over the box of `cells`, two cells wider each way (the shells
+    /// lie outside the body).
+    fn new(cells: impl Iterator<Item = [i32; 3]>) -> Grid {
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for c in cells {
+            for i in 0..3 {
+                lo[i] = lo[i].min(c[i]);
+                hi[i] = hi[i].max(c[i]);
+            }
+        }
+        if lo[0] > hi[0] {
+            return Grid { lo: [0; 3], dim: [0; 3], cells: Vec::new() };
+        }
+        let lo = lo.map(|v| v - 3);
+        let dim = [0, 1, 2].map(|i| hi[i] + 3 - lo[i] + 1);
+        Grid { lo, dim, cells: vec![0; (dim[0] * dim[1] * dim[2]) as usize] }
+    }
+    fn at(&self, w: [i32; 3]) -> Option<usize> {
+        let r = [0, 1, 2].map(|i| w[i] - self.lo[i]);
+        (0..3).all(|i| r[i] >= 0 && r[i] < self.dim[i]).then(|| ((r[0] * self.dim[1] + r[1]) * self.dim[2] + r[2]) as usize)
+    }
+    fn insert(&mut self, w: [i32; 3], i: usize) {
+        if let Some(k) = self.at(w) {
+            self.cells[k] = i as u32 + 1;
+        }
+    }
+    fn get(&self, w: [i32; 3]) -> Option<usize> {
+        self.at(w).and_then(|k| self.cells[k].checked_sub(1)).map(|i| i as usize)
+    }
+}
+
+/// The body's cells by world cell: its part and part-local cell.
+struct BodyAt<'a> {
+    grid: Grid,
+    all: &'a [(PartIx, [i32; 3])],
+}
+
+impl BodyAt<'_> {
+    fn get(&self, w: &[i32; 3]) -> Option<&(PartIx, [i32; 3])> {
+        self.grid.get(*w).map(|i| &self.all[i])
+    }
+    fn contains_key(&self, w: &[i32; 3]) -> bool {
+        self.grid.get(*w).is_some()
+    }
+}
+
 /// A body's armour for `suit` (the suit of each of its sixteen pieces), from
 /// its `fills`: per piece worn, what it is made of and its voxels, in a
 /// fixed order. A piece with no voxels is left out.
@@ -163,15 +217,18 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let world = |p: PartIx, c: [i32; 3]| -> W { [0, 1, 2].map(|i| og[p as usize][i] + c[i]) };
     let local = |p: PartIx, w: W| -> [i32; 3] { [0, 1, 2].map(|i| w[i] - og[p as usize][i]) };
     // the body: world cell → (part, local)
-    let mut body: HashMap<W, (PartIx, [i32; 3])> = HashMap::new();
     let mut all: Vec<(PartIx, [i32; 3])> = Vec::new();
     for (p, fill) in fills.iter().enumerate() {
         for &((x, y, z), _) in fill {
-            let c = [i32::from(x), i32::from(y), i32::from(z)];
-            body.insert(world(p as PartIx, c), (p as PartIx, c));
-            all.push((p as PartIx, c));
+            all.push((p as PartIx, [i32::from(x), i32::from(y), i32::from(z)]));
         }
     }
+    // (a dense grid over the body's box: the builder asks it often)
+    let mut body = Grid::new(all.iter().map(|&(p, c)| world(p, c)));
+    for (i, &(p, c)) in all.iter().enumerate() {
+        body.insert(world(p, c), i);
+    }
+    let body = BodyAt { grid: body, all: &all };
     let span = |p: PartIx, axis: usize| -> (i32, i32) {
         let vs = fills[p as usize].iter().map(|&((x, y, z), _)| [i32::from(x), i32::from(y), i32::from(z)][axis]);
         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -858,6 +915,22 @@ mod tests {
         // every suit turns up somewhere
         for s in [NONE, CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
             assert!(rolls.iter().any(|r| r.contains(&s)), "{s}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    /// How long a suit takes to build on the default body
+    /// (`cargo test -p duel armour_build_time -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn armour_build_time() {
+        let fills = crate::voxels::fills();
+        for suit in [super::CLOTH, super::HEAVY_PLATE] {
+            let t = std::time::Instant::now();
+            let n = super::build(fills, &super::whole(suit)).len();
+            println!("suit {suit}: {n} pieces in {:?}", t.elapsed());
         }
     }
 }

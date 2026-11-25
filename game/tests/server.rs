@@ -1228,7 +1228,9 @@ fn the_arms_frame_names_each_weapons_weight() {
         "\"weight_g\":307,\"parts\":[{\"name\":\"pommel\",\"from_mm\":-118,\"to_mm\":-100,\"width_mm\":22,\"thickness_mm\":22,\"material\":\"steel\",\"weight_g\":68},"
     ));
     assert!(json.contains("\"fist\":{"));
-    assert!(json.contains(",\"materials\":{\"iron\":{\"density\":7700,"));
+    // (items as matter, slice 3a-1: armour's cloth now sorts first)
+    assert!(json.contains(",\"materials\":{\"cloth\":{\"density\":300,"));
+    assert!(json.contains("\"iron\":{\"density\":7700,"));
     assert!(json.ends_with("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}}"));
 }
 
