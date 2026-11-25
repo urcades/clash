@@ -475,3 +475,102 @@ section 4 where they differ.
   forearms and bare legs. The first clone after R still has none.
 - The rest of section 7 stands (the ` menu, R, a corpse keeps its armour, the
   burden, wraps reach under armour).
+
+## 17. What was built: slice 3a (armour)
+
+Plan: `docs/superpowers/plans/2026-11-25-items-3a-armour.md`. Built in two
+parts, 3a-1 (worn and drawn) played before 3a-2 (armour in the fight). Where
+this section and the design above differ, this section is what the code does.
+
+**3a-1, worn and drawn.**
+- Five suits, sixteen pieces (`game/src/armour.rs`), built per body from its
+  own fills through the anatomy's rest-pose origins: cloth and mail in place
+  of the skin; plate one shell layer (light) or two (heavy); plate's gaps,
+  ridge, brow, knee and elbow cops; heavy plate's closed helmet with its eye
+  slit; seams and rims judged on the skin under each voxel; the mock-up's
+  colours. A faithful port of `mockup.diff`, not pixel-identical (cells are
+  taken in another order).
+- Each piece worn is an item in `Place::Armour { body, piece }`, its voxels
+  `item_voxels` rows carrying the body `part` they sit on; the `suits` table
+  holds each body's suit; `mail` and `cloth` join the item materials.
+- Dressed whenever the body is written: the chooser's body (then its suit:
+  a second step in the chooser, the five suits by ←/→, 1–5, Enter or a
+  click, Esc back), R (the player's last suit made fresh, the clone none),
+  the clone's respawn (rolled piece kind by piece kind from the spawn's draw,
+  left and right alike, each kind any of the five suits equally; a suit with
+  no such piece gives none), a body reshaped from the ` menu, and the `
+  menu's five suit buttons per body. A corpse keeps the dead clone's armour;
+  an evicted corpse takes it with it.
+- The wire: `suit <body> <0..4>`; frame 5's records gain the part; an
+  `armour` block (`<body> <item> <piece>`) after `floor`'s lines.
+- The browser: an armour voxel on a cell the body has recolours that voxel;
+  the rest is the body's shell, drawn with its bones and its hidden parts (the
+  first person hides the helmet), only where the body still has flesh within
+  two cells.
+
+**3a-2, armour in the fight** (`strike::resolve_halted`, `place_armour`).
+- **The sweep.** A struck body's worn armour voxels are placed with its bones
+  and swept with its voxels in one group (tissue `Armor`, after the body's
+  own). Armour on the very cell of a skin voxel (cloth, mail) is met before
+  that skin voxel. Armour is met only where the blow lands: a body's armour of
+  its first armour travel step; armour met later, along the blow's way through
+  the body, is passed. That armour is one layer: every voxel of it meets the
+  momentum entering it, and the layer pays the mean of their costs and keeps
+  the mean of their shares once, when the flesh is met. With no armour worn,
+  nothing of this runs: every unarmoured pin holds.
+- **An edge** cleaves an armour voxel at its material's `shear_y` ×
+  `armour.edge_pm`; short of that it marks it (from `armour.mark_pm` of that)
+  and is **turned**: the rest of that body it meets as a blunt bar along its
+  edge, spread as a zone of `armour.bar_area`, which bruises and at most
+  crushes under the armour and never dents or tears it.
+- **A point** (a piercing zone thrusting, or by **the plate point flag** the
+  last 40 mm of an edged zone on a thrust, against armour only) passes at the
+  material's `shear_y` × its new `point_pm` column × the zone's `pierce_pm`,
+  making a hole, and goes on into the flesh; short of that it is turned as an
+  edge is.
+- **A blunt blow** dents a voxel (`Pushed`, its dent code in the mark) at its
+  `impact_y` × `armour.dent_pm` (half that once dented) and goes on into the
+  flesh by today's blunt rules, the dent pressing on what is under it; it
+  tears it at `armour.tear_pm` of that (rare); short of a dent it marks it and
+  keeps 0.15 of the blow, as tissue below its threshold does.
+- **Holes stay holes**: a removed armour voxel's row goes. Armour never holds
+  a part on and is never walked.
+- **Wear on weapons from armour**: where armour turned an edge or a point,
+  once per body, the attacker's item is marked by 2a's rule at that place,
+  with what the blow brought then, the armour leading blunt.
+- **The burden**: the browser adds worn armour's weight to the feet's burden
+  at `armour.burden_pm` (as a shield's 250), by its stuff's grams a voxel
+  (`armour.plate_g`, `armour.mail_g`, `armour.cloth_g`).
+- **Wraps** reach a wound under armour (nothing in the wrap reads armour).
+- **Drops**: a wound under whole armour (an armour voxel on its cell, or one
+  or two cells out along its outward direction) drips nothing; through a
+  hole or a gap it drips.
+
+| Knob or row | Value |
+|---|---|
+| `armour.edge_pm` | 5500 (plate cleaves at 2200 units, mail 1980, cloth 137) |
+| `armour.dent_pm` | 1500 (plate dents at 450 units) |
+| `armour.tear_pm` | 6000 |
+| `armour.mark_pm` | 300 |
+| `armour.bar_area` | 5000 |
+| `armour.burden_pm` | 250 |
+| `armour.plate_g` / `mail_g` / `cloth_g` | 4.6 / 5 / 1.25 g a voxel (light plate about 20 kg, heavy 43, mail about 12, cloth 4) |
+| item materials `point_pm` | steel and iron 4000, stone 4000, mail 200, cloth 600, the rest 1000 |
+| `mail` | absorb 80; `cloth` absorb 250 |
+
+**Section 8, as tests** (`armour_does_what_section_eight_asks`, a sweep across
+the chest or forearm, a thrust into the chest): a katana's charged heavy on
+light plate scuffs it and does nothing to the body; a mace's charged heavy on
+plate dents it and breaks the bone under it; a very strong body's (muscle
+11000) charged light cut cleaves plate, an ordinary one does not; mail turns a
+charged sword cut; a dagger's thrust goes through mail; cloth stops a light
+cut and a charged one goes through. (`armour_probe` and
+`armour_points_probe`, ignored, print every weapon against every suit.)
+
+**Format** 55 (3a-1), 56 (`point_pm`).
+
+**Left for later.** Heavy plate's second layer is not a second barrier to an
+edge or a point (the body's armour is one layer); the armpit, inner elbow and
+knee gaps are where a thrust gets through plate, but the clone does not aim at
+them yet (3b). Debris does not come off armour. A band under plate is not
+hidden. The burden counts armour on the feet only (not the swing's wind).
