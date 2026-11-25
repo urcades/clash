@@ -36,6 +36,17 @@
 // units; a blunt head skin's impact, 15). The clone is wary of the
 // player's weapon (Live.wary: it creeps, Live.CREEP, and does not dash in).
 // The player's own clicked blows are still not resolved.
+// (items as matter, slice 3b) The player may wear a suit (`suit`, 0..4:
+// none, cloth, mail, light plate, heavy plate; the `rackplate` and
+// `rackheavy` scenarios wear light and heavy plate): the clone sees its
+// pieces (look.suit, Blade.suitPieces, as the server dresses a body), and a
+// blow that lands is judged against the piece over the part it met by the
+// clone's own reading (Blade.through): one that would not get through is
+// `turned` (told to the clone as landed, as the game tells it), not landed.
+// The part met is the capsule's, by height (the torso's top the neck, its
+// bottom the hips; an arm's upper half the upper arm; a leg's thigh, shin
+// and foot); light plate's whole head counts as its open face. This is the
+// clone's rule, not the server's sum.
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS as AUTHORED } from "./record-clash-lines.mjs";
 import { derivedArms } from "./force-rows.mjs";
@@ -183,6 +194,7 @@ export const KNOBS = Object.freeze({
   cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready,
   mind: 1, skill: 5, bold: 0.4, fear: 0.6, fleeRun: 1, senses: 1, react: 1, eyeOut: (100 * Math.PI) / 180, eyeIn: (60 * Math.PI) / 180,
   memoryMs: 3000, hear: 1, blade: 1, read: 1, guard: 1, parry: 1, pace: 1, gear: 1, regearMs: 20000,
+  armour: 1, unfitPm: 200, // (items as matter, slice 3b: clone.armour, clone.unfit_pm)
 });
 // The arms as the server serves them (the force model's slice 2: every
 // clicked row derived from the weapon's matter, force-rows.mjs), from the
@@ -292,6 +304,10 @@ export const SCENARIOS = {
   corner: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
   rackguard: (P, C, t, dt) => { turnTo(P, yawFacing(P.pos, C.pos), dt); P.guard = t < P.openUntil ? null : 0; },
   rackswap: (P, C, t, dt) => { turnTo(P, yawFacing(P.pos, C.pos), dt); if (t >= 5000) P.weapon = "spear"; },
+  // (items as matter, slice 3b: by the racks, the player still and facing
+  // the clone, in light plate and in heavy plate: SUITED)
+  rackplate: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
+  rackheavy: (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt),
   downed: (P, C, t, dt) => { P.down = t < 8000; if (!P.down) turnTo(P, yawFacing(P.pos, C.pos), dt); },
   swing: (P, C, t, dt) => {
     turnTo(P, yawFacing(P.pos, C.pos), dt);
@@ -301,6 +317,17 @@ export const SCENARIOS = {
     }
   },
 };
+
+// (slice 3b) the suit each scenario's player wears (none elsewhere)
+const SUITED = { rackplate: 3, rackheavy: 4 };
+// The part (Blade.PARTS' names) of the capsule `part` met at height `y` (m).
+function partMet(part, y) {
+  if (part === "head") return "head";
+  if (part === "torso") return y >= 1.45 ? "neck" : y < 1.0 ? "hips" : "chest";
+  const side = part.startsWith("left") ? "left" : "right";
+  if (part.endsWith("arm")) return y > 1.2 ? `${side}-arm` : `${side}-forearm`;
+  return y > 0.55 ? `${side}-leg` : y > 0.12 ? `${side}-knee` : `${side}-foot`;
+}
 
 // Where a scenario starts the two (slice 5's by the walls): { P, C } [x, z];
 // any other: the player at the middle and the clone `start` m along +z.
@@ -360,7 +387,7 @@ let SIM_MUSCLE = 1000;
 // drive), its live weapon's push and its hold in a meeting by its muscle.
 // None: the default body, exactly as before.
 let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0 } = {}) {
   const K = { ...KNOBS, ...knobs };
   SIM_PLAYER_PACE = playerBuild ? Move.pace(playerBuild) : 1;
   SIM_PLAYER_MUSCLE = playerBuild ? playerBuild.muscle : 1000;
@@ -373,7 +400,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   // the −z wall, the clone's on the +z; the rackside scenarios fight in the
   // arena's own layout, the player at the middle, the clone between them
   // and its own rack, or with `nearPlayers` (the slice-8 layout) in front of the player's)
-  const rackside = scenario === "rackguard" || scenario === "rackswap";
+  const rackside = scenario === "rackguard" || scenario === "rackswap" || scenario === "rackplate" || scenario === "rackheavy";
+  const suits = suit > 0 ? Blade.suitPieces(suit) : null; // (slice 3b: the player's pieces)
   const rack = new Map([...Rack.SPAWN()].filter(([p]) => racks > 1 || p < Rack.PER).map(([p, v]) => [p, v && { ...v, item: v.item + 200 }]));
   const places = new Map(Rack.places().map((p) => [p.place, p.pos]));
   const rackList = () => [...rack].filter(([, v]) => v).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place) }));
@@ -399,7 +427,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const guard = { up: false, upAt: -Infinity, downAt: -Infinity, risen: 0 };
   let mindSwing = null, primed = false, dashOrder = null, paid = 0;
   const wst = { sum: 0, min: Infinity, gasps: 0, gasping: false, gaspMs: 0 }; // (slice 4: how winded it gets)
-  const st = { frames: 0, blows: 0, landed: 0, guarded: 0, missed: 0, firstBlowAt: null, firstLandAt: null, firstInReachAt: null, modes: {}, guardMs: 0, says: {}, why: {}, couldMs: 0, gaps: [], dist: [], misses: [], log: [] };
+  const st = { frames: 0, blows: 0, landed: 0, guarded: 0, missed: 0, turned: 0, firstBlowAt: null, firstLandAt: null, firstInReachAt: null, modes: {}, guardMs: 0, says: {}, why: {}, couldMs: 0, gaps: [], dist: [], misses: [], log: [] };
   const add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
   const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
   const pswing = (now) => (P.swing && now - P.swing.t0 < P.swing.windup + P.swing.active + P.swing.recover ? P.swing : null);
@@ -427,7 +455,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const you = {
       ...(lie || { chest: 1.3, top: 1.8, centre: [P.pos[0], 0.95, P.pos[2]], head: [P.pos[0], 1.65, P.pos[2]] }),
       pos: P.pos.slice(), posture: P.down ? Clone.CRUMPLED : 0, caps: null, id: PLAYER, yaw: P.yaw, swinging: !!ps, swing: Ward.seen(ps, now), radius: Move.BODY_RADIUS,
-      look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy" },
+      look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy", ...(suits ? { suit: suits } : {}) },
     };
     const truth = Bout.view(fc, true, self(now), you, [], rig, rackside ? rack : null);
     if (!primed) { Senses.prime(senses, truth.other, now); Ward.reset(ward); Pace.reset(pace); primed = true; }
@@ -591,7 +619,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           if (g && s.blade.style === "shield") P.openUntil = now + SHOVE_OPEN_MS;
           Gear.blow(kit, g ? "guarded" : "landed");
           if (s.blade.style === "shield") gst.shoveMet++;
-          if (g) st.guarded++; else { st.landed++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
+          // (slice 3b: on a piece the blow does not get through: turned)
+          const turned = !g && !!suits && !s.down && !Blade.through(s.blade.row, s.variant, suits, partMet(b.part, b.y));
+          if (turned) st.turned++;
+          else if (g) st.guarded++; else { st.landed++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
         } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); if (s.blade.style === "shield") gst.shoveMissed++; }
         if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${Number.isFinite(b.y) ? b.y.toFixed(2) : "-"}`);
         if (s.wall && !(b.d <= 0)) { shy = { until: now + Live.SHY_MS, normal: s.wall.normal }; walls.shy++; }
@@ -662,8 +693,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
   return {
     loadout, scenario, seed, seconds,
-    blowsPerMin: st.blows / min, landShare: st.blows ? st.landed / Math.max(1, st.landed + st.missed + st.guarded) : 0,
-    landed: st.landed, missed: st.missed, guarded: st.guarded, blows: st.blows,
+    blowsPerMin: st.blows / min, landShare: st.blows ? st.landed / Math.max(1, st.landed + st.missed + st.guarded + st.turned) : 0,
+    landed: st.landed, missed: st.missed, guarded: st.guarded, turned: st.turned, suit, blows: st.blows,
     firstBlowS: st.firstBlowAt === null ? null : st.firstBlowAt / 1000, firstLandS: st.firstLandAt === null ? null : st.firstLandAt / 1000,
     inReachS: st.firstInReachAt === null ? null : st.firstInReachAt / 1000,
     meanGapS: mean(st.gaps) / 1000, guardShare: st.guardMs / (seconds * 1000), holdDist: mean(st.dist),
@@ -681,7 +712,9 @@ export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(S
     const avg = (f) => rs.reduce((x, r) => x + (f(r) ?? NaN), 0) / rs.length;
     const firsts = rs.map((r) => r.firstLandS).filter((x) => x !== null);
     rows.push({
-      scenario: sc, loadout: lo, bpm: avg((r) => r.blowsPerMin), land: rs.reduce((x, r) => x + r.landed, 0) / Math.max(1, rs.reduce((x, r) => x + r.landed + r.missed + r.guarded, 0)),
+      scenario: sc, loadout: lo, bpm: avg((r) => r.blowsPerMin), land: rs.reduce((x, r) => x + r.landed, 0) / Math.max(1, rs.reduce((x, r) => x + r.landed + r.missed + r.guarded + r.turned, 0)),
+      suit: rs[0].suit, turned: rs.reduce((x, r) => x + r.turned, 0), landed: rs.reduce((x, r) => x + r.landed, 0),
+      trips: rs.reduce((x, r) => x + r.gear.trips, 0), held: rs.map((r) => r.gear.holds.replace(/\d+:\d=/g, "")),
       guarded: rs.reduce((x, r) => x + r.guarded, 0), firstLand: firsts.length ? Math.max(...firsts) : null, firstBlow: Math.max(...rs.map((r) => r.firstBlowS ?? Infinity)),
       wind: avg((r) => r.wind.mean), windMin: Math.min(...rs.map((r) => r.wind.min)), gasps: rs.reduce((x, r) => x + r.wind.gasps, 0),
       gap: avg((r) => r.meanGapS), guard: avg((r) => r.guardShare), dist: avg((r) => r.holdDist), reach: rs[0].reach,
@@ -702,6 +735,11 @@ export function print(rows, detail = false) {
       const top = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v.toFixed(1)}s`).join("; ");
       out.push(`    why not: ${top(r.why)}`);
       out.push(`    modes:   ${top(r.modes)}`);
+      // (slice 3b: against a suit, what was turned and what it ended holding)
+      if (r.suit) {
+        const ended = Object.entries(r.held.reduce((o, h) => ((o[h] = (o[h] || 0) + 1), o), {})).map(([h, n]) => `${h} ×${n}`).join(", ");
+        out.push(`    armour:  suit ${r.suit}; landed ${r.landed}, turned ${r.turned}; rack trips ${r.trips}; ended holding ${ended}`);
+      }
     }
   }
   return out.join("\n");

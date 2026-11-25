@@ -229,6 +229,112 @@ fn forward_frame(
     });
 }
 
+/// Items as matter, slice 1: the `floor` frame (each item lying loose).
+fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let mut rows = Vec::new();
+    let mut worn = Vec::new();
+    for row in r.items.iter() {
+        let (item, i) = row?;
+        match i.at {
+            Place::Floor(body) => rows.push((body, item)),
+            // (slice 3a-1: the armour each body wears, after the floor's)
+            // (slice 3b: and the suit its piece is from, as the clone sees it)
+            Place::Armour { body, piece } => {
+                let suit = crate::armour::SUITS.iter().position(|s| *s == i.weapon).unwrap_or(0) as u8;
+                worn.push((body, item, piece, suit));
+            }
+            _ => {}
+        }
+    }
+    rows.sort_unstable();
+    worn.sort_unstable();
+    Ok(format!("{}{}", wire::floor(&rows), wire::armour(&worn)))
+}
+
+/// Items as matter, slice 1: what a browser that has asked for items
+/// (`want`) gets: every item's voxels (frame 5) and the `floor` frame when
+/// it asks (`all`, set by its `items` line), then an item's again, whole,
+/// whenever any of its voxels changes, and `floor` whenever it differs from
+/// the last sent. One thread sends them all, each read when it is sent, so
+/// the last frame for an item is never older than the one before it.
+fn forward_items(
+    voxels_sub: Subscription<((ItemId, u16), Change<crate::schema::ItemVoxel>)>,
+    items_sub: Subscription<(ItemId, Change<crate::schema::ItemRow>)>,
+    db: Arc<Db<Arena>>,
+    out: Outbox,
+    closed: Arc<AtomicBool>,
+    want: Arc<AtomicBool>,
+    all: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let mut last_floor: Option<String> = None;
+        while !closed.load(Ordering::Relaxed) {
+            let mut touched = std::collections::BTreeSet::new();
+            let mut moved = false;
+            match voxels_sub.recv_timeout(POLL) {
+                Ok(Some(c)) => touched.extend(c.changes.into_iter().map(|(k, _)| k.0)),
+                Ok(None) => {}
+                Err(_) => break,
+            }
+            loop {
+                match voxels_sub.try_recv() {
+                    Ok(Some(c)) => touched.extend(c.changes.into_iter().map(|(k, _)| k.0)),
+                    Ok(None) => break,
+                    Err(_) => return,
+                }
+            }
+            loop {
+                match items_sub.try_recv() {
+                    Ok(Some(_)) => moved = true,
+                    Ok(None) => break,
+                    Err(_) => return,
+                }
+            }
+            if !want.load(Ordering::Acquire) {
+                continue;
+            }
+            let everything = all.swap(false, Ordering::AcqRel);
+            let read = db.read(|r| -> fold3::Result<_> {
+                let sends = if everything {
+                    crate::items::all(r)?
+                } else {
+                    let mut v = Vec::new();
+                    for item in &touched {
+                        v.push((*item, crate::items::voxels_of(r, *item)?));
+                    }
+                    v
+                };
+                let floor = if everything || moved || last_floor.is_none() {
+                    Some(floor_frame(r)?)
+                } else {
+                    None
+                };
+                Ok((sends, floor))
+            });
+            let (sends, floor) = match read {
+                Ok(x) => x,
+                Err(e) => {
+                    error(&out, &format!("could not read the items: {e}"));
+                    return;
+                }
+            };
+            for (item, voxels) in sends {
+                if !out.send(&Frame::Binary(wire::item_voxels(item, &voxels))) {
+                    return;
+                }
+            }
+            if let Some(f) = floor {
+                if everything || last_floor.as_ref() != Some(&f) {
+                    if !out.text(&f) {
+                        return;
+                    }
+                    last_floor = Some(f);
+                }
+            }
+        }
+    });
+}
+
 /// The `caps` frame for every body that is not a piece or item, as
 /// committed in `r`.
 fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
@@ -346,6 +452,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let organs_sub = (r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe());
         // a body's figures are kept in `tuning`, its weight in `baseline`
         let figures_sub = (r.tuning.subscribe(), r.baseline.subscribe());
+        // (items as matter: an item's voxels, and where items lie, for a
+        // browser that asks)
+        let item_voxels_sub = (r.item_voxels.subscribe(), r.items.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -358,7 +467,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
-                pain_sub, organs_sub,
+                pain_sub, organs_sub, item_voxels_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -397,6 +506,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             blood_sub,
             pain_sub,
             organs_sub,
+            item_voxels_sub,
         ),
         knobs,
         arms_json,
@@ -667,11 +777,25 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         });
     }
 
+    // (items as matter: sent once this browser asks, `items`)
+    let items_want = Arc::new(AtomicBool::new(false));
+    let items_all = Arc::new(AtomicBool::new(false));
+    forward_items(
+        item_voxels_sub.0,
+        item_voxels_sub.1,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        items_want.clone(),
+        items_all.clone(),
+    );
+
     let mut rolls = Rolls::new();
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
+    let mut stone_rate = Rate::per_second(crate::stone::PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
@@ -689,7 +813,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick"),
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit"),
             ) => Some(word),
             _ => None,
         };
@@ -702,6 +826,36 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&format!("life {}", u8::from(on)));
                 })
                 .map_err(|e| e.to_string()),
+            // (items as matter, slice 2b: a weapon met stone)
+            Ok(ClientMsg::Stone(m)) => {
+                if stone_rate.allow(Instant::now()) {
+                    crate::stone::meet(&db, &m, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (items as matter, slice 3a-1: a suit for either body, from the
+            // chooser or the ` menu)
+            Ok(ClientMsg::Suit(body, suit)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::armour::choose(&db, body, suit)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (items as matter, slice 2b: the ` menu's obsidian blade)
+            Ok(ClientMsg::Obsidian(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::items::give(&db, body, hand, "obsidian", now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Items) => {
+                items_all.store(true, Ordering::Release);
+                items_want.store(true, Ordering::Release);
+                Ok(())
+            }
             Ok(ClientMsg::Lineup) => {
                 out.text(&wire::lineup_names());
                 for (i, (_, b)) in crate::build::NAMED.iter().enumerate() {
@@ -837,7 +991,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     db.read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                         .map_err(|e| format!("could not draw a loadout: {e}"))
                         .and_then(|loadout| {
-                            crate::respawn::spawn_built(&db, &spawn, &loadout, &build, now_ms())
+                            // (items as matter, slice 3a-1: its armour,
+                            // piece kind by piece kind, from the same draw)
+                            let suit = crate::armour::roll(seed);
+                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
                         })
                 } else {
                     Err("slow down".into())
@@ -890,4 +1047,33 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         }
     }
     closed.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{self, CLONE, PLAYER};
+
+    /// Items as matter, slice 3b: each worn piece's line names the suit it
+    /// is from (0..4, `armour::SUITS`), as the clone reads the armour.
+    #[test]
+    fn the_armour_lines_name_each_pieces_suit() {
+        let db = crate::schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        crate::armour::choose(&db, PLAYER, crate::armour::HEAVY_PLATE).unwrap();
+        crate::armour::choose(&db, CLONE, crate::armour::MAIL).unwrap();
+        let text = db.read(|r| floor_frame(r)).unwrap();
+        let lines: Vec<Vec<u32>> = text
+            .split("armour\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(lines.iter().filter(|l| l[0] == PLAYER).count(), crate::armour::PIECES);
+        assert!(lines.iter().all(|l| l.len() == 4));
+        assert!(lines.iter().filter(|l| l[0] == PLAYER).all(|l| l[3] == crate::armour::HEAVY_PLATE as u32));
+        assert!(lines.iter().filter(|l| l[0] == CLONE).all(|l| l[3] == crate::armour::MAIL as u32));
+    }
 }

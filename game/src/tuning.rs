@@ -167,6 +167,12 @@ pub const KNOBS: &[Knob] = &[
     // exactly the clone before it; its least time between changes of weapon
     knob("clone.gear", 1000, 0, 1000),
     knob("clone.regear_ms", 20000, 0, 120000),
+    // items as matter, slice 3b: the clone reads the armour it faces (0:
+    // exactly the clone before it), and what a blow that would not get
+    // through the piece it is aimed at counts in a weapon's score, of one
+    // that would (per mille)
+    knob("clone.armour", 1000, 0, 1000),
+    knob("clone.unfit_pm", 200, 0, 1000),
     // The sight.* knobs are in their own units, NOT thousandths: unlike
     // every other `_ms` knob (stored in thousandths of a ms, so
     // `blood.fade_ms` 14000000 is 14 s), `sight.*_ms` are plain
@@ -415,6 +421,53 @@ pub const KNOBS: &[Knob] = &[
     knob("breath.faint_ms", 8000000, 0, 120000000),
     knob("breath.dead_ms", 15000000, 0, 120000000),
     knob("spill.voxels", 6000, 1000, 1000000),
+    // items as matter, slice 2a: what a meeting of weapons does to their
+    // voxels (`wear`): below the floor (thousandths of momentum) nothing;
+    // a voxel's threshold is its material's yield × hold_pm, an edge's or
+    // point's thin_pm of that, lowered step_pm a mark level; at mark_pm of
+    // it the mark rises; an edge cuts at keen_n_pm a level marked; a blow
+    // through a broken item spends through_pm of itself a voxel cut; a
+    // stub shorter than hold_mm past the grip is let go
+    knob("wear.floor", 40000, 0, 10000000),
+    knob("wear.hold_pm", 16000, 1, 100000),
+    knob("wear.thin_pm", 300, 1, 1000),
+    knob("wear.mark_pm", 330, 1, 1000),
+    knob("wear.step_pm", 100, 0, 330),
+    knob("wear.keen_1_pm", 850, 0, 1000),
+    knob("wear.keen_2_pm", 650, 0, 1000),
+    knob("wear.keen_3_pm", 400, 0, 1000),
+    knob("wear.through_pm", 100, 0, 1000),
+    knob("wear.hold_mm", 100000, 0, 1000000),
+    // how fast what breaks off flies with the blow, thousandths of mm/s
+    knob("wear.debris_mm_s", 2000000, 0, 20000000),
+    // (slice 2b) what a meeting with stone puts on a weapon, per mille of
+    // what it brought: stone gives nothing back, a weapon does
+    knob("wear.stone_pm", 1500, 0, 100000),
+    // items as matter, slice 3a-2: armour in a blow. An edge cleaves a worn
+    // voxel at its shear yield × edge_pm (else it is turned, and goes on as
+    // a blunt bar of bar_area); a blunt blow dents it at its impact yield ×
+    // dent_pm (half that once dented) and tears it at tear_pm of that; a
+    // blow short of these marks it from mark_pm of them; a point passes at
+    // its shear yield × the material's point_pm. burden_pm: the worn
+    // armour's weight in the walk's burden (as a shield's 250), its grams a
+    // voxel by stuff
+    knob("armour.edge_pm", 5500, 0, 1000000),
+    knob("armour.dent_pm", 1500, 0, 1000000),
+    knob("armour.tear_pm", 6000, 1000, 100000),
+    knob("armour.mark_pm", 300, 0, 1000),
+    knob("armour.bar_area", 5000000, 0, 100000000),
+    knob("armour.burden_pm", 250, 0, 1000),
+    // heavy plate's two layers: × heavy_pm what an edge or a point needs,
+    // × heavy_dent_pm what a blunt blow needs
+    knob("armour.heavy_pm", 2000, 1000, 10000),
+    knob("armour.heavy_dent_pm", 1500, 1000, 10000),
+    // (the owner's spear through plate) a spear's point, fully charged, in
+    // both hands, its point fresh, needs lance_pm of what any point needs
+    // against plate (steel armour)
+    knob("armour.lance_pm", 275, 1, 1000),
+    knob("armour.plate_g", 4600, 0, 1000000),
+    knob("armour.mail_g", 5000, 0, 1000000),
+    knob("armour.cloth_g", 1250, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -519,7 +572,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 213);
+        assert_eq!(KNOBS.len(), 239);
     }
 
     #[test]
@@ -759,6 +812,8 @@ mod tests {
             ("clone.run_mm_s", 6000000, 0, 8000000),
             ("clone.gear", 1000, 0, 1000),
             ("clone.regear_ms", 20000, 0, 120000),
+            ("clone.armour", 1000, 0, 1000),
+            ("clone.unfit_pm", 200, 0, 1000),
         ] {
             let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
@@ -789,7 +844,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 213);
+        assert_eq!(effective(&db).unwrap().len(), 239);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -808,7 +863,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 213);
+        assert_eq!(all.len(), 239);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -873,7 +928,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 213);
+        assert_eq!(all.len(), 239);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

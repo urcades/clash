@@ -629,7 +629,8 @@ mod tests {
             seen += 1;
         }
         // the blades' and hafted heads' rows and the spear's one-handed
-        assert_eq!(seen, 22, "{seen}");
+        // (slice 2b: and the obsidian blade's two)
+        assert_eq!(seen, 24, "{seen}");
     }
 
     #[test]

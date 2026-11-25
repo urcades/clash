@@ -274,6 +274,23 @@ pub struct ItemMaterial {
     pub impact_y: i32,
     pub impact_f: i32,
     pub absorb_pm: i32,
+    /// Items as matter, slice 2a: how keen an edge of it is when whole,
+    /// per mille (steel 1000; `wear`). Not in the `arms` frame.
+    pub keen_pm: i32,
+    /// Items as matter, slice 2b: how brittle it is: a blunt blow on a
+    /// voxel of it at this share of that voxel's threshold, per mille, or
+    /// more, takes every voxel of it in that row (it shatters across; 0
+    /// never: every material but obsidian). Not in the `arms` frame.
+    pub shatter_pm: i32,
+    /// Items as matter, slice 3a-2: what a point must bring to pass a worn
+    /// voxel of it, per mille of its `shear_y` (mail low: its rings part for
+    /// a point; plate high). Not in the `arms` frame.
+    pub point_pm: i32,
+    /// Items as matter, slice 3a-2: how much of a blunt blow short of
+    /// denting a worn voxel of it it spreads away, per mille (plate most of
+    /// it; mail nothing: flexible, it passes the blow on and is never
+    /// dented). Not in the `arms` frame.
+    pub spread_pm: i32,
 }
 
 /// One piece of an item along its length, from `from_mm` to `to_mm`
@@ -414,6 +431,17 @@ pub enum Place {
     /// Blood, slice 2: a bandage roll on a body's belt, at slot 0..
     /// `bandage::SLOTS` (`bandage::SLOT_MM`); no `holds` row.
     Belt { body: BodyId, slot: u8 },
+    /// Items as matter, slice 3a-1: an armour piece worn by a body, piece
+    /// 0..`armour::PIECES` (`armour::PIECE_NAMES`); no `holds` row. A
+    /// corpse keeps it.
+    Armour { body: BodyId, piece: u8 },
+}
+
+/// Items as matter, slice 3a-1: a body's suit (a `suits` row): the suit of
+/// each of its sixteen pieces (`armour::SUITS`, 0 none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Suit {
+    pub pieces: [u8; 16],
 }
 
 /// One item: which weapon it is (a `weapons` key), its home place on the
@@ -423,6 +451,40 @@ pub struct ItemRow {
     pub weapon: String,
     pub home: i32,
     pub at: Place,
+}
+
+/// Items as matter, slice 1: one part an item voxel carries, and its share
+/// of that part, per mille (`items::matter`): of its grams, and of its
+/// turning resistance about the hand. The shares of a part add to 1000.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Share {
+    pub part: u8,
+    pub grams_pm: u16,
+    pub turn_pm: u16,
+}
+
+/// Items as matter, slice 1: one voxel of an item (an `item_voxels` row,
+/// keyed by item and its index in its weapon's model): its cell in the
+/// item's model frame (`items`), its material (an index into
+/// `items::MATERIALS`), purpose (`items::PLAIN`, `EDGE`, `POINT`, `FACE`),
+/// zone (an index into its weapon's zones, `items::NO_ZONE` behind the
+/// base), state (`items::WHOLE`) and mark (0), its drawn colour, and its
+/// matter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ItemVoxel {
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+    pub material: u8,
+    pub purpose: u8,
+    pub zone: u8,
+    pub state: u8,
+    pub mark: u8,
+    pub rgb: [u8; 3],
+    pub matter: Vec<Share>,
+    /// Slice 3a-1: the body part an armour voxel sits on (its cell is in
+    /// that part's frame); 0 for a weapon's.
+    pub part: u8,
 }
 
 /// A broken bone in one limb segment: `level` 1 partly, 2 fully broken
@@ -596,6 +658,13 @@ pub struct Arena {
     pub stance: Table<BodyId, Stance>,
     /// Every individual weapon and where it is.
     pub items: Table<ItemId, ItemRow>,
+    /// Items as matter, slice 1: (item, index in its weapon's model) -> one
+    /// voxel of that item ([`ItemVoxel`], `items`). Never in `voxels`.
+    pub item_voxels: Table<(ItemId, u16), ItemVoxel>,
+    /// Items as matter, slice 3a-1: a body's suit ([`Suit`]), what its
+    /// armour is built from whenever its body is written; kept through `R`
+    /// for the player (the clone's goes: its first after `R` has none).
+    pub suits: Table<BodyId, Suit>,
     /// (body, part, segment: 0, or 1 for a leg's shin) -> its broken bone,
     /// only where it is broken (`breaks`).
     pub breaks: Table<(BodyId, PartIx, u8), Break>,
@@ -974,7 +1043,14 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `grit`, the `pains` table. 50: blood, slice 4: the gut's organs
 /// (Stomach, Intestine, Liver, Spleen) and their materials; the wound's
 /// `spilled`, `Cause::Suffocated`, the `retches` and `breaths` tables.
-pub const FORMAT_VERSION: u64 = 50;
+/// 51: items as matter, slice 1: the `item_voxels` table. 52: slice 2a:
+/// the item material's `keen_pm`. 53: wood's `impact_y` 45 -> 30 (a seed
+/// value). 54: slice 2b: the item material's `shatter_pm`, the `obsidian`
+/// and `stone` materials, the `obsidian` weapon and its attacks. 55: slice
+/// 3a-1: `Place::Armour`, the item voxel's `part`, the `suits` table, the
+/// `mail` and `cloth` materials. 56: slice 3a-2: the item material's
+/// `point_pm`. 57: its `spread_pm`.
+pub const FORMAT_VERSION: u64 = 57;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

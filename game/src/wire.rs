@@ -7,7 +7,8 @@ use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
 use crate::rack::{PutTo, Take};
 use crate::schema::{
-    BodyId, Break, Cause, Death, ItemId, PieceRow, RACK_PLACES, Stance, VoxelKey, VoxelRow, Wound,
+    BodyId, Break, Cause, Death, ItemId, ItemVoxel, PieceRow, RACK_PLACES, Stance, VoxelKey,
+    VoxelRow, Wound,
 };
 use crate::strike::{
     MAX_NAME, MAX_SAMPLES, MAX_SPAN_MS, MAX_TARGETS, Placement, Request, Sample, Struck, Target,
@@ -65,6 +66,56 @@ pub fn changes(body: BodyId, changes: &[(VoxelKey, Option<VoxelRow>)]) -> Vec<u8
             Some(row) => push_voxel(&mut out, key, row.tissue as u8, row.state as u8, row.mark),
             None => push_voxel(&mut out, key, 0, REMOVED, 0),
         }
+    }
+    out
+}
+
+/// Items as matter, slice 1: bytes per item voxel record in frame 5: x,
+/// y, z (i16 each), material, purpose, zone, state, mark, r, g, b; slice
+/// 3a-1: then the body part an armour voxel sits on (0 a weapon's).
+pub const ITEM_RECORD: usize = 15;
+
+/// Items as matter, slice 1: frame 5, every voxel of one item, whole (sent
+/// again whole whenever any of them changes; none when the item is gone):
+/// a snapshot's header with the item id where a snapshot has its body, then
+/// `ITEM_RECORD` bytes a voxel, in its model's order, little endian. Sent
+/// only to a browser that asked (`items`).
+pub fn item_voxels(item: ItemId, voxels: &[ItemVoxel]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 + ITEM_RECORD * voxels.len());
+    out.push(5);
+    out.extend(item.to_le_bytes());
+    out.extend((voxels.len() as u32).to_le_bytes());
+    for v in voxels {
+        for c in [v.x, v.y, v.z] {
+            out.extend(c.to_le_bytes());
+        }
+        out.extend([v.material, v.purpose, v.zone, v.state, v.mark]);
+        out.extend(v.rgb);
+        out.push(v.part);
+    }
+    out
+}
+
+/// Items as matter, slice 3a-1: the `armour` text frame, one `<body>
+/// <item> <piece> <suit>` line per armour piece worn (piece 0..16,
+/// `armour::PIECE_NAMES`; slice 3b: the suit the piece is from, 0..4,
+/// `armour::SUITS`); sent right after `floor`, in the same frame's text (a
+/// browser that does not know it reads only `floor`'s lines).
+pub fn armour(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
+    let mut out = String::from("armour\n");
+    for (body, item, piece, suit) in rows {
+        out.push_str(&format!("{body} {item} {piece} {suit}\n"));
+    }
+    out
+}
+
+/// Items as matter, slice 1: the `floor` text frame, one `<body> <item>`
+/// line per item lying loose (`Place::Floor`), so the browser draws each
+/// from its own voxels. Sent only to a browser that asked (`items`).
+pub fn floor(rows: &[(BodyId, ItemId)]) -> String {
+    let mut out = String::from("floor\n");
+    for (body, item) in rows {
+        out.push_str(&format!("{body} {item}\n"));
     }
     out
 }
@@ -855,6 +906,18 @@ pub enum ClientMsg {
     Lineup,
     /// The player chooses a named body for this life.
     Choose(String),
+    /// Items as matter, slice 2b: the ` menu gives body 1 or 2 a new
+    /// obsidian blade in hand 0 (left) or 1 (right).
+    Obsidian(BodyId, u8),
+    /// Items as matter, slice 3a-1: body 1 or 2 given a whole suit
+    /// (`armour::SUITS`, 0 none).
+    Suit(BodyId, u8),
+    /// Items as matter, slice 2b: a weapon met stone ([`crate::stone`]).
+    Stone(crate::stone::Meeting),
+    /// Items as matter, slice 1: this browser draws items from their
+    /// voxels: send it every item's (frame 5) and the `floor` frame, and
+    /// each again when it changes.
+    Items,
     /// A body (1 the player, 2 the clone) given these five figures (the
     /// ` menu), not yet checked.
     Figures(BodyId, [i32; 5]),
@@ -1178,6 +1241,67 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
         ["life"] => Ok(ClientMsg::Life),
         ["lineup"] => Ok(ClientMsg::Lineup),
+        ["items"] => Ok(ClientMsg::Items),
+        ["stone", body, hand, attack, along, axis, speed, surface] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a stone line names body 1 or 2".into()),
+            };
+            let hand = match *hand {
+                "0" => 0,
+                "1" => 1,
+                _ => return Err("a stone line names hand 0 or 1".into()),
+            };
+            let attack = match *attack {
+                "-" => None,
+                a if valid_name(a) => Some(a.to_string()),
+                a => return Err(format!("{a:?} is not an attack")),
+            };
+            let n = |w: &str, max: i32| {
+                w.parse::<i32>()
+                    .ok()
+                    .filter(|v| (0..=max).contains(v))
+                    .ok_or_else(|| format!("{w:?} is not a whole number up to {max}"))
+            };
+            let surface = n(surface, i32::from(crate::stone::SURFACES) - 1)? as u8;
+            Ok(ClientMsg::Stone(crate::stone::Meeting {
+                body,
+                hand,
+                attack,
+                along_pm: n(along, 1000)?,
+                axis_cos_pm: n(axis, 1000)?,
+                speed_mm_s: n(speed, 1_000_000)?,
+                surface,
+            }))
+        }
+        ["stone", ..] => Err(
+            "a stone line is `stone <body> <hand> <attack|-> <along_pm> <axis_cos_pm> <speed_mm_s> <surface>`"
+                .into(),
+        ),
+        ["suit", body, suit] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a suit line names body 1 or 2".into()),
+            };
+            match suit.parse::<u8>() {
+                Ok(s) if usize::from(s) < crate::armour::SUITS.len() => Ok(ClientMsg::Suit(body, s)),
+                _ => Err("a suit line is `suit <body> <0..4>`".into()),
+            }
+        }
+        ["obsidian", body, hand] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("an obsidian line names body 1 or 2".into()),
+            };
+            match *hand {
+                "0" => Ok(ClientMsg::Obsidian(body, 0)),
+                "1" => Ok(ClientMsg::Obsidian(body, 1)),
+                _ => Err("an obsidian line is `obsidian <body> <0|1>`".into()),
+            }
+        }
         ["choose", name] => Ok(ClientMsg::Choose(name.to_string())),
         ["choose", ..] => Err("a choose line is `choose <body>`".into()),
         ["figures", body, f, m, fat, e, sp] => {
@@ -1265,6 +1389,61 @@ mod tests {
     use super::*;
 
     use crate::pose::Pose;
+
+    /// Items as matter, slice 1: frame 5's layout, the `floor` frame and the
+    /// `items` request.
+    #[test]
+    fn item_voxels_layout() {
+        let v = ItemVoxel {
+            x: -1,
+            y: -300,
+            z: 2,
+            material: 2,
+            purpose: 1,
+            zone: crate::items::NO_ZONE,
+            state: 0,
+            mark: 4,
+            rgb: [1, 2, 3],
+            matter: vec![],
+            part: 9,
+        };
+        let b = item_voxels(7, &[v.clone(), v]);
+        assert_eq!(b.len(), 9 + 2 * ITEM_RECORD);
+        assert_eq!(b[0], 5);
+        assert_eq!(&b[1..5], &7u32.to_le_bytes());
+        assert_eq!(&b[5..9], &2u32.to_le_bytes());
+        assert_eq!(&b[9..24], &[0xff, 0xff, 0xd4, 0xfe, 2, 0, 2, 1, 255, 0, 4, 1, 2, 3, 9]);
+        assert_eq!(item_voxels(9, &[]), vec![5, 9, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(floor(&[(1000, 3), (1002, 40)]), "floor\n1000 3\n1002 40\n");
+        assert_eq!(floor(&[]), "floor\n");
+        assert_eq!(parse("items"), Ok(ClientMsg::Items));
+        assert_eq!(parse("obsidian 1 0"), Ok(ClientMsg::Obsidian(PLAYER, 0)));
+        assert_eq!(parse("obsidian 2 1"), Ok(ClientMsg::Obsidian(CLONE, 1)));
+        assert!(parse("obsidian 3 1").is_err());
+        assert!(parse("obsidian 1 2").is_err());
+        assert_eq!(parse("suit 1 3"), Ok(ClientMsg::Suit(PLAYER, 3)));
+        assert_eq!(parse("suit 2 0"), Ok(ClientMsg::Suit(CLONE, 0)));
+        assert!(parse("suit 2 5").is_err());
+        assert!(parse("suit 3 1").is_err());
+        assert_eq!(armour(&[(1, 50, 2, 4)]), "armour\n1 50 2 4\n");
+        assert_eq!(
+            parse("stone 2 1 heavy-2h 1000 300 9000 3"),
+            Ok(ClientMsg::Stone(crate::stone::Meeting {
+                body: CLONE,
+                hand: 1,
+                attack: Some("heavy-2h".into()),
+                along_pm: 1000,
+                axis_cos_pm: 300,
+                speed_mm_s: 9000,
+                surface: 3,
+            }))
+        );
+        assert!(matches!(parse("stone 1 0 - 0 0 0 0"), Ok(ClientMsg::Stone(m)) if m.attack.is_none()));
+        assert!(parse("stone 1 0 - 1001 0 0 0").is_err());
+        assert!(parse("stone 1 0 - 0 0 0 5").is_err());
+        assert!(parse("stone 3 0 - 0 0 0 0").is_err());
+        assert!(parse("stone 1 0 -").is_err());
+    }
 
     /// Stage 3D-3: the rack had eight places, the last the kite shield's.
     /// Stage 3D-3b: nine, the last the buckler's. Stage 3E-5: eighteen,

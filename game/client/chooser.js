@@ -18,10 +18,18 @@
 //   Chooser.project(voxels, origins, look) → the body's front view:
 //     { cells: [{ x, y, z, rgb }] (body-space cells, nearest last), lo, hi }
 //   Chooser.text(body) → its label lines: name; figures; weight
-//   Chooser.mount(s, { origins, onPick }) / Chooser.draw(s) /
+//   Chooser.mount(s, { origins, onPick, onSuit }) / Chooser.draw(s) /
 //     Chooser.setOpen(s, open): the DOM overlay (browser only)
+//
+// Items as matter, slice 3a-1: after a body is picked, the suit (`step`
+// "suit"): none, padded cloth, mail, light plate, heavy plate (SUITS), the
+// last one picked selected to start (`suit`, kept while the page lives);
+// ←/→ or A D move, 1..5 pick that suit, Enter or Space the selected one,
+// Escape or Backspace back to the bodies; Chooser.key then answers
+// { suit: index }.
 window.Chooser = (() => {
-  const create = () => ({ open: false, bodies: [], sel: 0, asked: false, dom: null, drawn: false });
+  const SUITS = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
+  const create = () => ({ open: false, bodies: [], sel: 0, asked: false, dom: null, drawn: false, step: "body", suit: 0 });
 
   function lineup(s, bodies) {
     const had = new Map(s.bodies.map((b) => [b.index, b.voxels]));
@@ -37,6 +45,16 @@ window.Chooser = (() => {
   const ready = (s) => s.bodies.length > 0 && s.bodies.every((b) => b.voxels && b.figures);
 
   function key(s, code) {
+    if (s.step === "suit") {
+      const m = SUITS.length;
+      if (code === "ArrowLeft" || code === "KeyA") { s.suit = (s.suit + m - 1) % m; return null; }
+      if (code === "ArrowRight" || code === "KeyD") { s.suit = (s.suit + 1) % m; return null; }
+      const d = /^Digit([1-9])$/.exec(code);
+      if (d && Number(d[1]) <= m) { s.suit = Number(d[1]) - 1; return { suit: s.suit }; }
+      if (code === "Enter" || code === "Space" || code === "NumpadEnter") return { suit: s.suit };
+      if (code === "Escape" || code === "Backspace") { s.step = "body"; return null; }
+      return null;
+    }
     const n = s.bodies.length;
     if (!n) return null;
     if (code === "ArrowLeft" || code === "KeyA") { s.sel = (s.sel + n - 1) % n; return null; }
@@ -83,12 +101,12 @@ window.Chooser = (() => {
     ];
   }
 
-  const api = { create, lineup, body, ready, key, project, text };
+  const api = { create, lineup, body, ready, key, project, text, SUITS };
   if (typeof document === "undefined") return api;
 
   // The overlay: a dark full-window layer, a title, one column per body
   // (a canvas and its label), clicked to pick; the selected one framed.
-  function mount(s, { onPick }) {
+  function mount(s, { onPick, onSuit }) {
     const root = document.createElement("div");
     root.style.cssText = "position:fixed;inset:0;z-index:20;display:none;background:rgba(10,11,14,0.93);color:#e8eaed;" +
       "font:13px/1.45 system-ui,-apple-system,'Segoe UI',sans-serif;flex-direction:column;align-items:center;justify-content:center;";
@@ -102,8 +120,22 @@ window.Chooser = (() => {
     row.style.cssText = "display:flex;gap:0;align-items:flex-end;justify-content:center;width:100vw;box-sizing:border-box;padding:0 6px;";
     root.append(title, hint, row);
     document.body.appendChild(root);
-    s.dom = { root, row, cols: [], hint };
+    // (slice 3a-1: the suits, under the bodies once one is picked)
+    const suits = document.createElement("div");
+    suits.style.cssText = "display:none;gap:8px;justify-content:center;margin-top:14px;";
+    const suitButtons = SUITS.map((name, i) => {
+      const b = document.createElement("div");
+      b.textContent = `${i + 1}  ${name}`;
+      b.style.cssText = "padding:6px 12px;border:2px solid transparent;border-radius:6px;cursor:pointer;";
+      b.addEventListener("mouseenter", () => { s.suit = i; draw(s); });
+      b.addEventListener("click", (e) => { e.stopPropagation(); s.suit = i; draw(s); if (s.onSuit) s.onSuit(i); });
+      suits.appendChild(b);
+      return b;
+    });
+    root.append(suits);
+    s.dom = { root, row, cols: [], hint, title, suits, suitButtons };
     s.onPick = onPick;
+    s.onSuit = onSuit;
     // keys while open are the chooser's alone
     const keys = (e) => {
       if (!s.open) return;
@@ -112,7 +144,8 @@ window.Chooser = (() => {
       if (e.type !== "keydown" || e.repeat) return;
       const r = key(s, e.code);
       draw(s);
-      if (r && s.onPick) s.onPick(r.pick);
+      if (r && r.pick !== undefined && s.onPick) s.onPick(r.pick);
+      if (r && r.suit !== undefined && s.onSuit) s.onSuit(r.suit);
     };
     window.addEventListener("keydown", keys, true);
     window.addEventListener("keyup", keys, true);
@@ -131,7 +164,7 @@ window.Chooser = (() => {
       label.style.cssText = "text-align:center;white-space:pre-wrap;font-size:12px;font-variant-numeric:tabular-nums;margin-top:6px;max-width:100%;";
       col.append(canvas, label);
       col.addEventListener("mouseenter", () => { s.sel = i; draw(s); });
-      col.addEventListener("click", (e) => { e.stopPropagation(); s.sel = i; draw(s); if (s.onPick) s.onPick(i); });
+      col.addEventListener("click", (e) => { e.stopPropagation(); if (s.step !== "body") return; s.sel = i; draw(s); if (s.onPick) s.onPick(i); });
       d.row.appendChild(col);
       return { col, canvas, label };
     });
@@ -170,13 +203,22 @@ window.Chooser = (() => {
       c.col.style.borderColor = i === s.sel ? "#e8c46a" : "transparent";
       c.col.style.background = i === s.sel ? "rgba(232,196,106,0.08)" : "transparent";
     });
-    d.hint.textContent = ready(s)
-      ? "← → or A D to look along the row · 1–6 or Enter to choose · or click a body"
-      : "bringing the bodies…";
+    d.hint.textContent = s.step === "suit"
+      ? "← → or A D to look along the suits · 1–5 or Enter to choose · or click a suit · Esc: back to the bodies"
+      : ready(s)
+        ? "← → or A D to look along the row · 1–6 or Enter to choose · or click a body"
+        : "bringing the bodies…";
+    d.title.textContent = s.step === "suit" ? "Choose a suit" : "Choose a body";
+    d.suits.style.display = s.step === "suit" ? "flex" : "none";
+    d.suitButtons.forEach((b, i) => {
+      b.style.borderColor = i === s.suit ? "#e8c46a" : "#3a3d44";
+      b.style.background = i === s.suit ? "rgba(232,196,106,0.12)" : "transparent";
+    });
   }
 
   function setOpen(s, open, origins) {
     s.open = !!open;
+    if (s.open) s.step = "body";
     if (origins) s.origins = origins;
     if (!s.dom) return;
     s.dom.root.style.display = s.open ? "flex" : "none";

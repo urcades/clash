@@ -147,6 +147,9 @@ window.Weapons = (() => {
   const EDGE_SIDE = -1;
   const BRASS = [176, 141, 72], COPPER = [168, 112, 78], WRAP = [38, 36, 40], WRAP_PALE = [206, 200, 182], LEATHER = [58, 44, 34];
   const FULLER = [150, 156, 168], EDGE_RGB = [226, 230, 236];
+  // (items as matter, slice 2b) volcanic glass: near black, and its knapped
+  // edge a paler grey-violet
+  const OBSIDIAN = [44, 38, 58], FLAKE = [104, 96, 128];
   function looked(id, weapon, voxelMm) {
     const draw = LOOKS[id];
     if (!draw) return null;
@@ -267,6 +270,18 @@ window.Weapons = (() => {
         d.span(y, -110, -90, rim ? IRON : STEEL, 2);
         d.span(y, 90, 110, rim ? IRON : STEEL, 2);
       }
+    },
+    // (slice 2b) the obsidian blade: a leather-wrapped wooden grip, a small
+    // wooden guard, a broad leaf of black glass swelling past its middle to
+    // a point, its knapped edges paler
+    obsidian: (d) => {
+      d.grip(LEATHER, 15);
+      d.span(-d.g - 1, -18, 18, WOOD, 0);
+      d.guard(40, WOOD, -1, 0);
+      const half = (t) => (t > 0.85 ? 4 + 30 * (1 - (t - 0.85) / 0.15) : 22 + 12 * Math.sin(Math.PI * t / 0.85 * 0.5 + Math.PI * 0.25));
+      d.run(0, d.n - 1, (t) => [-half(t), half(t)], OBSIDIAN);
+      d.run(0, d.n - 1, (t) => [half(t) - d.v, half(t)], FLAKE);
+      d.run(0, d.n - 1, (t) => [-half(t), -half(t) + d.v], FLAKE);
     },
     // a haft and a broad bearded blade to one side, a bright edge, a short poll behind
     axe: (d) => {
@@ -389,6 +404,16 @@ window.Weapons = (() => {
     return out;
   }
 
+  // (items as matter, slice 2a) An item voxel's drawn colour from its
+  // model colour `rgb`, its state (0 whole, 1 pushed in) and mark (0..3:
+  // scuffed, nicked, scored): each mark level a shade darker, a pushed-in
+  // one darker still; a whole unmarked voxel exactly its model colour.
+  const WEAR_SHADE = [1, 0.86, 0.74, 0.62], PUSHED_SHADE = 0.55;
+  function wornRgb(rgb, state, mark) {
+    const k = WEAR_SHADE[Math.max(0, Math.min(3, mark | 0))] * (state === 1 ? PUSHED_SHADE : 1);
+    return k === 1 ? rgb : rgb.map((c) => Math.round(c * k));
+  }
+
   // What body `body` holds in `holds` (Net's map "body:hand" → { item,
   // weapon }; null: not told, nothing): { id (the item), weapon (its
   // weapon id), hands (2 when both hands hold the same item, else 1), hand
@@ -467,6 +492,8 @@ window.Weapons = (() => {
   // Each body's arm, per mille of the default's (the figures frame's
   // muscle; unset: the default body's), and whether it unlocks `row`.
   const muscleOf = new Map();
+  // (the owner's spear through plate) a body's muscle, per mille: 1000 unset
+  const musclePm = (body) => muscleOf.get(body) || 1000;
   function setMuscle(body, pm) {
     if (Number(pm) > 0 && Number(pm) !== 1000) muscleOf.set(body, Number(pm));
     else muscleOf.delete(body);
@@ -684,6 +711,20 @@ window.Weapons = (() => {
     }
     return sum;
   }
+  // (items as matter, slice 3a-2) What worn armour adds to a body's burden,
+  // grams: its voxels (`cells`, each with its item `material`: 7 mail, 8
+  // cloth, any other plate's steel) at their stuff's grams a voxel (the
+  // tuning's `armour.plate_g`, `armour.mail_g`, `armour.cloth_g`, in
+  // thousandths), at `armour.burden_pm` of that: worn on the body, it
+  // weighs less on the feet than its weight held out would. 0 with none.
+  const MAIL = 7, CLOTH = 8;
+  function armourBurden(cells, tuning) {
+    const t = (k, d) => (Number.isFinite(tuning[k]) ? tuning[k] : d);
+    const g = { plate: t("armour.plate_g", 4600) / 1000, mail: t("armour.mail_g", 5000) / 1000, cloth: t("armour.cloth_g", 1250) / 1000 };
+    let sum = 0;
+    for (const c of cells) sum += c.material === MAIL ? g.mail : c.material === CLOTH ? g.cloth : g.plate;
+    return (sum * t("armour.burden_pm", 250)) / 1000;
+  }
   // Whether weapon `id`'s row is worn on both hands, one on each (a soft
   // zone, two hands: the gloves).
   const wornPair = (arms, id) => {
@@ -703,5 +744,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { setSwing, quickened, setMuscle, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { armourBurden, wornRgb, setSwing, quickened, setMuscle, musclePm, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

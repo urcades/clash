@@ -397,7 +397,7 @@ test("the_tools_rows_carry_parts_and_no_weight", () => {
   assert.deepEqual(TOOL_ARMS.materials, {
     steel: { density: 7850, shear_y: 400, shear_f: 600, impact_y: 300, impact_f: 500, absorb_pm: 50 },
     iron: { density: 7700, shear_y: 320, shear_f: 480, impact_y: 240, impact_f: 420, absorb_pm: 60 },
-    wood: { density: 700, shear_y: 60, shear_f: 95, impact_y: 45, impact_f: 85, absorb_pm: 300 },
+    wood: { density: 700, shear_y: 60, shear_f: 95, impact_y: 30, impact_f: 85, absorb_pm: 300 }, // (impact 30: items as matter, slice 2a)
     leather: { density: 900, shear_y: 30, shear_f: 55, impact_y: 25, impact_f: 75, absorb_pm: 400 },
     padding: { density: 250, shear_y: 12, shear_f: 28, impact_y: 30, impact_f: 95, absorb_pm: 700 },
   });

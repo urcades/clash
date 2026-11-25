@@ -65,3 +65,23 @@ test("the_menu_sends_a_bodys_figures_within_their_ranges", () => {
   assert.equal(Panel.namedLine(2, "nobody"), null);
   assert.equal(Panel.NAMED.length, 6);
 });
+
+// Items as matter, slice 3a-1: after a body, the suit: the keys move along
+// the five suits and choose one; the last one picked stays selected.
+test("after_a_body_the_keys_choose_a_suit", () => {
+  const s = Chooser.create();
+  assert.deepEqual(Chooser.SUITS, ["none", "padded cloth", "mail", "light plate", "heavy plate"]);
+  s.step = "suit";
+  assert.equal(Chooser.key(s, "ArrowRight"), null);
+  assert.equal(Chooser.key(s, "KeyD"), null);
+  assert.equal(s.suit, 2);
+  assert.deepEqual(Chooser.key(s, "Enter"), { suit: 2 });
+  assert.deepEqual(Chooser.key(s, "Digit4"), { suit: 3 });
+  assert.equal(Chooser.key(s, "ArrowLeft"), null);
+  assert.equal(s.suit, 2);
+  assert.equal(Chooser.key(s, "ArrowLeft") || Chooser.key(s, "ArrowLeft") || Chooser.key(s, "ArrowLeft"), null);
+  assert.equal(s.suit, 4, "round from none to heavy plate");
+  assert.equal(Chooser.key(s, "Digit6"), null, "there are five");
+  assert.equal(Chooser.key(s, "Escape"), null);
+  assert.equal(s.step, "body");
+});

@@ -644,7 +644,22 @@ window.Live = (() => {
     return [c(goal[0] - normal[0] * SHY_M), c(goal[1] - normal[2] * SHY_M)];
   }
 
+  // (items as matter, slice 2b) The `stone` line telling the server that
+  // body `id`'s weapon in `hand` ("left" | "right") met stone: the attack
+  // it swung (null: a live weapon, `-`), the end that met (`end`: "tip"
+  // 1000 along it, "base" 0), how nearly along its own `axis` (unit) it
+  // travelled at velocity `v` (m/s) × 1000, how fast (mm/s), and which
+  // surface (Live.outOf's "floor" or "wall" and its outward `normal`): 0
+  // the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z, as paint numbers them.
+  function stoneLine(id, hand, attack, end, v, axis, surface, normal) {
+    const speed = Math.hypot(v[0], v[1], v[2]);
+    const cos = speed > 0 ? Math.abs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]) / speed : 0;
+    const s = surface === "floor" ? 0 : normal[0] > 0 ? 1 : normal[0] < 0 ? 2 : normal[2] > 0 ? 3 : 4;
+    return `stone ${id} ${hand === "left" ? 0 : 1} ${attack || "-"} ${end === "tip" ? 1000 : 0} ${Math.min(1000, Math.round(cos * 1000))} ${Math.min(1000000, Math.round(speed * 1000))} ${s}`;
+  }
+
   return {
+    stoneLine,
     ARENA_HALF, WALL_TOP, SKIN, WALL_BOUNCE, STICK_SPEED, STICK_COS, EMBED, PULL_LEAST, PULL_PER, PULL_MOST, LOOK_PULL, REACH_PULL, NEAR_WALL, HOLD_MOST, SHY_MS, SHY_M,
     outPoint, outOf, crossing, blend, cutAtWalls, sticks, pullMs, turnGrad, wallOf, against, holdAt, pulls, freed, embedAt, shyGoal,
     BOUNCE, presented, exchange, knock, comeBack, closest, tail,

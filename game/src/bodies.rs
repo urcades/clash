@@ -152,6 +152,14 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
             tx.items.upsert(id, row)?;
         }
     }
+    // (items as matter: a gone item's voxels go; every item whole again,
+    // at `R` too)
+    for k in &stale {
+        crate::items::forget(tx, *k)?;
+    }
+    for (id, weapon, ..) in SPAWN_ITEMS {
+        crate::items::restore(tx, id, weapon)?;
+    }
     Ok(())
 }
 
@@ -266,7 +274,11 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
             }
         }
         Place::Worn { body } => vec![(body, LEFT), (body, RIGHT)],
-        Place::Rack(_) | Place::Floor(_) | Place::Stowed { .. } | Place::Belt { .. } => Vec::new(),
+        Place::Rack(_)
+        | Place::Floor(_)
+        | Place::Stowed { .. }
+        | Place::Belt { .. }
+        | Place::Armour { .. } => Vec::new(),
     }
 }
 
@@ -418,12 +430,17 @@ pub(crate) fn free_home(row: &ItemRow, taken: &[bool; RACK_PLACES as usize]) -> 
 /// it has one and nothing else is there; otherwise its `items` row goes.
 pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     remove_loose(tx, id)?;
+    // (items as matter, slice 3a-1: a corpse's armour goes with it)
+    crate::armour::undress(tx, id)?;
     let Some((item, row)) = item_on_floor(tx, id)? else {
         return Ok(());
     };
     match free_home(&row, &rack_taken(tx)?) {
         Some(place) => move_item(tx, item, Place::Rack(place)),
-        None => tx.items.remove(&item).map(|_| ()),
+        None => {
+            tx.items.remove(&item)?;
+            crate::items::forget(tx, item)
+        }
     }
 }
 
@@ -725,7 +742,11 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         seed_holds(tx)?;
         // (blood, slice 2: each body's belt, after the seed's items)
         crate::bandage::stock_fresh(tx, PLAYER)?;
-        crate::bandage::stock_fresh(tx, CLONE)
+        crate::bandage::stock_fresh(tx, CLONE)?;
+        // (items as matter, slice 3a-1: the player's suit made fresh, after
+        // the belts' items; the first clone after `R` has none)
+        tx.suits.remove(&CLONE)?;
+        crate::armour::dress(tx, PLAYER, &d)
     })
 }
 
@@ -1191,6 +1212,12 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                 }
                 Place::Stowed { body } => {
                     assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (slice 3a-1: worn armour, on a fighter or a corpse)
+                Place::Armour { piece, .. } => {
+                    assert!(usize::from(piece) < crate::armour::PIECES, "item {id}");
+                    assert!(crate::armour::SUITS.contains(&row.weapon.as_str()), "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
             }

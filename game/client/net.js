@@ -37,8 +37,16 @@
 // u32, count u32, then `count` voxels of 7 bytes: part u8, x i8, y i8, z
 // i8, tissue u8, state u8 (255 removed), mark u8; or kind 3, `paint` (see decodePaint). A binary kind
 // this client does not know decodes to null and is ignored.
+// Items as matter, slice 1: once the browser sends `items`, binary kind 5
+// is one item's voxels, whole: item u32 where a snapshot has its body,
+// count u32, then `count` records of 15 bytes, x, y, z i16, material,
+// purpose, zone, state, mark, r, g, b, part u8 (slice 3a-1: the body part
+// an armour voxel sits on), in its model's order (decoded { item, voxels:
+// [{ x, y, z, material, purpose, zone, state, mark, rgb, part }] };
+// none: the item is gone); and the `floor` text frame, one `<body> <item>`
+// line per item lying loose (decoded { items: Map body → item }).
 window.Net = (() => {
-  const HEADER = 9, VOXEL = 7, REMOVED = 255;
+  const HEADER = 9, VOXEL = 7, REMOVED = 255, ITEM_VOXEL = 15;
   const WEAPON_ID = /^[\w-]+$/; // a weapon id, or `-`
 
   // The whitespace-separated integers of `text`, or null if any word is not one.
@@ -189,6 +197,21 @@ window.Net = (() => {
       }
       for (const list of belts.values()) list.sort((a, b) => a.slot - b.slot);
       return { type: "holds", holds, stowed, belts };
+    }
+    if (kind === "floor") {
+      // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`
+      // line per armour piece worn: `armour`, a map body → [{ item, piece }];
+      // slice 3b: and the suit the piece is from, `<suit>` 0..4, as `suit`)
+      const items = new Map(), armour = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 2) items.set(n[0], n[1]);
+        else if (n && (n.length === 3 || n.length === 4)) {
+          if (!armour.has(n[0])) armour.set(n[0], []);
+          armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
+        }
+      }
+      return { type: "floor", items, armour };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when
@@ -355,12 +378,28 @@ window.Net = (() => {
     return { type: "paint", entries };
   }
 
+  // An item's voxels (binary kind 5; see the header), or null when short.
+  function decodeItem(view) {
+    const item = view.getUint32(1, true), count = view.getUint32(5, true);
+    if (view.byteLength < HEADER + ITEM_VOXEL * count) return null;
+    const voxels = [];
+    for (let i = 0; i < count; i++) {
+      const at = HEADER + ITEM_VOXEL * i, u = (k) => view.getUint8(at + k);
+      voxels.push({
+        x: view.getInt16(at, true), y: view.getInt16(at + 2, true), z: view.getInt16(at + 4, true),
+        material: u(6), purpose: u(7), zone: u(8), state: u(9), mark: u(10), rgb: [u(11), u(12), u(13)], part: u(14),
+      });
+    }
+    return { type: "itemVoxels", item, voxels };
+  }
+
   function decodeBinary(data) {
     if (data.byteLength < 1) return null;
     const view = new DataView(data);
     const kind = view.getUint8(0);
     if (kind === 3) return decodePaint(view);
     if (data.byteLength < HEADER) return null;
+    if (kind === 5) return decodeItem(view);
     if (kind !== 1 && kind !== 2 && kind !== 4) return null;
     const body = view.getUint32(1, true), count = view.getUint32(5, true);
     if (data.byteLength < HEADER + VOXEL * count) return null;

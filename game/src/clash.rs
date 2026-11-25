@@ -2174,6 +2174,10 @@ mod tests {
             impact_y: 0,
             impact_f: 0,
             absorb_pm: 0,
+            keen_pm: 0,
+            shatter_pm: 0,
+            point_pm: 1000,
+            spread_pm: 850,
         }
     }
 

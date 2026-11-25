@@ -1087,7 +1087,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 213);
+    assert_eq!(s.tuning.len() - 1, 239);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1228,8 +1228,10 @@ fn the_arms_frame_names_each_weapons_weight() {
         "\"weight_g\":307,\"parts\":[{\"name\":\"pommel\",\"from_mm\":-118,\"to_mm\":-100,\"width_mm\":22,\"thickness_mm\":22,\"material\":\"steel\",\"weight_g\":68},"
     ));
     assert!(json.contains("\"fist\":{"));
-    assert!(json.contains(",\"materials\":{\"iron\":{\"density\":7700,"));
-    assert!(json.ends_with("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":45,\"impact_f\":85,\"absorb_pm\":300}}}"));
+    // (items as matter, slice 3a-1: armour's cloth now sorts first)
+    assert!(json.contains(",\"materials\":{\"cloth\":{\"density\":300,"));
+    assert!(json.contains("\"iron\":{\"density\":7700,"));
+    assert!(json.ends_with("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}}"));
 }
 
 #[test]
@@ -3055,4 +3057,47 @@ fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
     a.send("reset");
     a.send("life");
     assert_eq!(until_text(&mut a, "life "), "life 0");
+}
+
+/// Items as matter, slice 1: a browser that asks (`items`) gets every
+/// item's voxels (frame 5, the item id where a snapshot has its body,
+/// `wire::ITEM_RECORD` bytes a voxel) and the `floor` frame; one that does
+/// not ask gets neither. An item's voxels go out again when they change.
+#[test]
+fn items_are_sent_to_a_browser_that_asks() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut quiet = Client::connect(addr);
+    initial(&mut quiet);
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("items");
+    let want: Vec<(u32, usize)> = db
+        .read(|r| duel::items::all(r))
+        .unwrap()
+        .into_iter()
+        .map(|(id, v)| (id, v.len()))
+        .collect();
+    assert!(want.len() > 30, "{want:?}");
+    let mut got = Vec::new();
+    for _ in 0..want.len() {
+        let b = a.binary();
+        assert_eq!(b[0], 5);
+        let n = u32_at(&b, 5) as usize;
+        assert_eq!(b.len(), 9 + wire::ITEM_RECORD * n);
+        got.push((u32_at(&b, 1), n));
+    }
+    assert_eq!(got, want);
+    // (slice 3a-1: the worn armour after the floor's lines, none here)
+    assert_eq!(a.text(), "floor\narmour\n");
+    assert!(a.quiet());
+    // a changed voxel: that item again, whole
+    db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();
+    let b = a.binary();
+    assert_eq!((b[0], u32_at(&b, 1)), (5, 1));
+    assert_eq!(u32_at(&b, 5) as usize, want.iter().find(|(id, _)| *id == 1).unwrap().1);
+    // (the mark, after x, y, z, material, purpose, zone and state)
+    assert_eq!(b[9 + 10], 1);
+    assert!(a.quiet());
+    assert!(quiet.quiet());
 }

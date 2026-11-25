@@ -280,6 +280,11 @@ pub fn swap(
                     None => return refuse(format!("there is no item body {id}")),
                 }
                 match bodies::item_on_floor(tx, id)? {
+                    // (items as matter, slice 2a: what broke off a weapon
+                    // is not a weapon)
+                    Some((_, row)) if row.weapon == crate::items::DEBRIS => {
+                        return refuse(format!("body {id} is debris"));
+                    }
                     Some(found) => found,
                     None => return refuse(format!("no item lies as body {id}")),
                 }

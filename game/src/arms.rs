@@ -49,7 +49,8 @@ const MATERIALS: [(Tissue, Material); 17] = [
     (Tissue::Spleen, material(15, 30, 20, 60, 150)),
 ];
 
-/// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm).
+/// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm,
+/// keen_pm, shatter_pm, point_pm, spread_pm).
 const fn item_material(
     density: i32,
     shear_y: i32,
@@ -57,6 +58,10 @@ const fn item_material(
     impact_y: i32,
     impact_f: i32,
     absorb_pm: i32,
+    keen_pm: i32,
+    shatter_pm: i32,
+    point_pm: i32,
+    spread_pm: i32,
 ) -> ItemMaterial {
     ItemMaterial {
         density,
@@ -65,17 +70,40 @@ const fn item_material(
         impact_y,
         impact_f,
         absorb_pm,
+        keen_pm,
+        shatter_pm,
+        point_pm,
+        spread_pm,
     }
 }
 
 /// What items are made of. `density` in kilograms per cubic metre; the
-/// rest in the tissues' units (bone is 115, 130, 40, 80, 200).
-const ITEM_MATERIALS: [(&str, ItemMaterial); 5] = [
-    ("steel", item_material(7850, 400, 600, 300, 500, 50)),
-    ("iron", item_material(7700, 320, 480, 240, 420, 60)),
-    ("wood", item_material(700, 60, 95, 45, 85, 300)),
-    ("leather", item_material(900, 30, 55, 25, 75, 400)),
-    ("padding", item_material(250, 12, 28, 30, 95, 700)),
+/// rest in the tissues' units (bone is 115, 130, 40, 80, 200); then (items
+/// as matter, slice 2a) how keen an edge of it is when whole, per mille:
+/// steel takes a good edge, iron a duller one, the rest none. Wood's
+/// impact_y is 30 (slice 2a's tuning, was 45): a heavy blunt blow snaps a
+/// shaft an edge only marks.
+///
+/// Slice 2b: obsidian, volcanic glass, keener than steel (1600) and
+/// brittle: it yields at a fraction of steel's, and a blunt blow on it at
+/// 1.5 × a voxel's threshold shatters it across (`shatter_pm`); stone, the
+/// arena's floor and walls as an item material (granite: hard, dense,
+/// never an edge), what a swing into them meets.
+const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
+    ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0, 4000, 850)),
+    ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0, 4000, 850)),
+    ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0, 1000, 850)),
+    ("leather", item_material(900, 30, 55, 25, 75, 400, 0, 0, 1000, 850)),
+    ("padding", item_material(250, 12, 28, 30, 95, 700, 0, 0, 1000, 850)),
+    ("obsidian", item_material(2400, 120, 60, 90, 70, 30, 1600, 1500, 1000, 850)),
+    ("stone", item_material(2700, 900, 1200, 800, 1100, 20, 0, 0, 4000, 850)),
+    // (slice 3a-1: armour's mail and cloth, its plate steel; slice 3a-2:
+    // the last column is what a point must bring to pass a worn voxel, per
+    // mille of its shear yield: mail's rings part for a point, plate turns
+    // it; and then how much of a blunt blow short of a dent it spreads
+    // away: plate most, cloth a little, mail nothing)
+    ("mail", item_material(7800, 360, 520, 120, 300, 40, 0, 0, 200, 0)),
+    ("cloth", item_material(300, 25, 45, 20, 70, 250, 0, 0, 600, 200)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
@@ -127,9 +155,13 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 48] = [
+const ATTACKS: [(&str, &str, Attack); 50] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
+    // (slice 2b: the obsidian blade, the broadsword's rows; the force
+    // model derives what it swings from its matter)
+    ("obsidian", "light", attack(88, 180, 160, 260)),
+    ("obsidian", "heavy", attack(500, 420, 200, 480)),
     ("dagger", "light", attack(80, 120, 110, 180)),
     ("dagger", "heavy", attack(220, 280, 140, 320)),
     ("spear", "light", attack(80, 220, 180, 300)),
@@ -275,7 +307,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 20] {
+fn weapons() -> [(&'static str, Weapon); 21] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -719,6 +751,20 @@ fn weapons() -> [(&'static str, Weapon); 20] {
             ),
         ),
         (
+            // (items as matter, slice 2b) the obsidian blade: a one-handed
+            // blade of volcanic glass on a wooden grip, keener than steel
+            // and brittle (its material's); given from the ` menu, never
+            // on a rack or in a loadout
+            "obsidian",
+            parts(
+                weapon(120, 720, 1, 1000, vec![zone(0, 720, Edged, 2, 45)]),
+                vec![
+                    part("grip", -140, 0, 30, 24, "wood"),
+                    part("blade", 0, 720, 40, 6, "obsidian"),
+                ],
+            ),
+        ),
+        (
             // a bare hand, smaller and softer than a gloved one; never an
             // item, so never on the rack
             BARE,
@@ -754,6 +800,13 @@ pub(crate) fn seed_attack(weapon: &str, attack: &str) -> Option<Attack> {
         .iter()
         .find(|(w, a, _)| *w == weapon && *a == attack)
         .map(|(_, _, a)| a.clone())
+}
+
+/// The name of the `i`th seed item material, in seed order (the order of
+/// `items::MATERIALS`).
+#[cfg(test)]
+pub(crate) fn item_material_name(i: usize) -> Option<&'static str> {
+    ITEM_MATERIALS.get(i).map(|(n, _)| *n)
 }
 
 /// A seed item material's density (kg/m³).
@@ -1108,6 +1161,7 @@ mod tests {
                     "mace",
                     "machete",
                     "morning-star",
+                    "obsidian",
                     "rapier",
                     "round-shield",
                     "scimitar",
@@ -1318,22 +1372,30 @@ mod tests {
         db.read(|r| {
             let rows: Vec<(String, ItemMaterial)> =
                 r.item_materials.iter().map(|m| m.unwrap()).collect();
-            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm| ItemMaterial {
+            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm, keen_pm, shatter_pm, point_pm, spread_pm| ItemMaterial {
                 density,
                 shear_y,
                 shear_f,
                 impact_y,
                 impact_f,
                 absorb_pm,
+                keen_pm,
+                shatter_pm,
+                point_pm,
+                spread_pm,
             };
             assert_eq!(
                 rows,
                 vec![
-                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60)),
-                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400)),
-                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700)),
-                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50)),
-                    ("wood".to_string(), m(700, 60, 95, 45, 85, 300)),
+                    ("cloth".to_string(), m(300, 25, 45, 20, 70, 250, 0, 0, 600, 200)),
+                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60, 900, 0, 4000, 850)),
+                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0, 0, 1000, 850)),
+                    ("mail".to_string(), m(7800, 360, 520, 120, 300, 40, 0, 0, 200, 0)),
+                    ("obsidian".to_string(), m(2400, 120, 60, 90, 70, 30, 1600, 1500, 1000, 850)),
+                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0, 0, 1000, 850)),
+                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000, 0, 4000, 850)),
+                    ("stone".to_string(), m(2700, 900, 1200, 800, 1100, 20, 0, 0, 4000, 850)),
+                    ("wood".to_string(), m(700, 60, 95, 30, 85, 300, 0, 0, 1000, 850)),
                 ]
             );
         });
@@ -1604,7 +1666,8 @@ mod tests {
         let Json::Obj(materials) = member(&json, "materials") else {
             panic!()
         };
-        assert_eq!(materials.len(), 5);
+        // (slice 2b: and obsidian and stone; 3a-1: mail and cloth)
+        assert_eq!(materials.len(), 9);
         for (id, list, total) in SEEDED {
             let w = member(member(&json, "weapons"), id);
             let Json::Obj(fields) = w else { panic!() };
@@ -1670,10 +1733,17 @@ mod tests {
     /// wound and death rows, the blood, down and profiles tables). Format
     /// 48: blood, slice 2 (the belt, bands, clotting, wraps). Format 49:
     /// blood, slice 3 (grit, the pains table). Format 50: blood, slice 4
-    /// (the gut's organs).
+    /// (the gut's organs). Format 51: items as matter, slice 1 (the
+    /// `item_voxels` table). Format 52: slice 2a (the item material's
+    /// `keen_pm`). Format 53: wood's `impact_y` 45 -> 30 (slice 2a's
+    /// tuning: wood gives to a blow before an edge). Format 54: slice 2b
+    /// (`shatter_pm`, obsidian and stone, the obsidian weapon). Format 55:
+    /// slice 3a-1 (armour worn: its place, its voxels' part, suits, mail and
+    /// cloth). Format 56: slice 3a-2 (the item material's `point_pm`).
+    /// Format 57: its `spread_pm`.
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 50);
+        assert_eq!(FORMAT_VERSION, 57);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1973,7 +2043,8 @@ mod tests {
         };
         assert_eq!(zones.len(), 2);
         let Json::Obj(a) = attacks else { panic!() };
-        assert_eq!(a.len(), 48);
+        // (slice 2b: the obsidian blade's light and heavy)
+        assert_eq!(a.len(), 50);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2268,7 +2339,8 @@ mod tests {
         seed(&db).unwrap();
         db.read(|r| {
             let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
-            assert_eq!(rows.len(), 20);
+            // (slice 2b: and the obsidian blade)
+            assert_eq!(rows.len(), 21);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2367,7 +2439,8 @@ mod tests {
                     assert_eq!(attack(w, a), None, "{w}/{a}");
                 }
             }
-            assert_eq!(r.attacks.len().unwrap(), 48);
+            // (slice 2b: and the obsidian blade's two)
+            assert_eq!(r.attacks.len().unwrap(), 50);
         });
     }
 }

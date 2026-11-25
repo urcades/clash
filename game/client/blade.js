@@ -20,6 +20,17 @@
 //   Blade.downed(view, knobs, rng) → the same for a lying player, struck
 //     from the side (6.4), with `goal` (where it stands) or null.
 //   Blade.weakness(s) → how many weakenings it sees (6.5).
+//   Blade.armourOn(knobs) → whether it reads the armour it faces
+//     (clone.armour; items as matter, slice 3b).
+//   Blade.stuffOf(suit, piece) → what piece `piece` (0..15, the server's
+//     armour::PIECE_NAMES) of suit `suit` (0..4, armour::SUITS) is made
+//     of: "none", "cloth", "mail" or "plate", as the server's armour::spec.
+//   Blade.suitPieces(suit) → the sixteen pieces' suits of a whole suit
+//     (0 where it has no such piece), as the server dresses a body.
+//   Blade.through(row, variant, suit, part, muscle) → whether, as the clone reads
+//     it, a blow of that weapon and variant gets through what covers part
+//     `part` (PARTS' names) of a body wearing `suit` (sixteen suits, or
+//     null: nothing worn); see FITS below.
 //
 // Trying the blow (6.1): Bout.trial, the game's own swing and path, says
 // how near the blade passes to the aimed spot; within HIT it meets that
@@ -97,6 +108,67 @@ window.Blade = (() => {
   const turnsFor = (list) => (list.some((b) => b.variant === "stomp") ? [...TURNS, ...STOMP_TURNS] : TURNS);
   // a lying body: m beside it it may stand at most (its striking distance or this)
   const DOWN_SIDE_MAX = 1.2;
+  // ---- the armour it faces (items as matter, slice 3b; design section 7) ----
+  // The piece over each part, by the server's piece numbers (armour.rs:
+  // helmet 0, gorget 1, cuirass 2, fauld 3, upper arms 4/5, forearms 6/7,
+  // gauntlets 8/9, thighs 10/11, shins 12/13, boots 14/15; left first).
+  const PART_PIECE = {
+    head: 0, neck: 1, torso: 2, chest: 2, back: 2, hips: 3,
+    "left-arm": 4, "right-arm": 5, "left-forearm": 6, "right-forearm": 7,
+    "left-hand": 8, "left-fingers": 8, "right-hand": 9, "right-fingers": 9,
+    "left-leg": 10, "right-leg": 11, "left-knee": 12, "right-knee": 13, "left-foot": 14, "right-foot": 15,
+  };
+  const LIGHT_PLATE = 3, HEAVY_PLATE = 4;
+  const armourOn = (knobs) => !!knobs && Number(knobs.armour) > 0;
+  function stuffOf(suit, piece) {
+    const armOrBody = piece <= 7, leg = piece >= 10 && piece <= 13;
+    if (suit === LIGHT_PLATE || suit === HEAVY_PLATE) return "plate";
+    if (suit === 2 && armOrBody) return "mail";
+    if ((suit === 1 || suit === 2) && (armOrBody || leg)) return "cloth";
+    return "none";
+  }
+  const suitPieces = (suit) => Array.from({ length: 16 }, (_, p) => (stuffOf(suit, p) === "none" ? 0 : suit));
+  const worn = (suit) => Array.isArray(suit) && suit.some((x) => x > 0);
+  // The weapon's head: its last zone's contact ("edged", "blunt", "piercing").
+  function headOf(row) {
+    const zs = row && window.Weapons ? window.Weapons.zones(row) : [];
+    return zs.length ? zs[zs.length - 1].contact : "edged";
+  }
+  // FITS (the clone's reading of the design's list, not the server's sum):
+  // against nothing or cloth every blow gets through; against mail a blunt
+  // head or a point (a piercing head, or any thrust); against plate a blunt
+  // head (the mace, the hammer), or at a gap: light plate's open face takes
+  // any blow, a plate gorget's seam a thrust; (the owner's spear through
+  // plate, design section 19) and a spear's thrust (a piercing head) from a
+  // body of LANCE_MUSCLE or more: muscle 2000 light plate, 4000 heavy (the
+  // server's armour.lance_pm; in play it must be charged, in both hands,
+  // its point fresh). `muscle`: the striker's, per mille (1000 unset).
+  const LANCE_MUSCLE = { [LIGHT_PLATE]: 2000, [HEAVY_PLATE]: 4000 };
+  function through(row, variant, suit, part, muscle = 1000) {
+    if (!worn(suit)) return true;
+    const piece = PART_PIECE[part] ?? 2, on = suit[piece] | 0, stuff = stuffOf(on, piece);
+    const head = headOf(row), thrust = THRUSTS.test(variant || "");
+    if (stuff === "none" || stuff === "cloth") return true;
+    if (head === "blunt") return true;
+    if (stuff === "mail") return thrust || head === "piercing";
+    if (head === "piercing" && thrust && muscle >= (LANCE_MUSCLE[on] ?? Infinity)) return true; // (a lance)
+    if (part === "head" && on === LIGHT_PLATE) return true; // (the open face)
+    return part === "neck" && thrust; // (the seam at the gorget)
+  }
+  // The gaps it aims at first against plate on the chest, with a weapon
+  // whose head is not blunt (6c: "the face and neck first"): light plate's
+  // open face, then the neck; heavy plate's neck only. Thrusts only.
+  // (the owner's spear through plate: none for a lance that gets through
+  // the chest's plate; `muscle` the clone's, per mille)
+  function gaps(s, row, muscle = 1000) {
+    if (!worn(s.suit) || stuffOf(s.suit[2] | 0, 2) !== "plate" || headOf(row) === "blunt") return [];
+    if (through(row, "thrust", s.suit, "chest", muscle)) return [];
+    const out = [];
+    if ((s.suit[0] | 0) === LIGHT_PLATE || stuffOf(s.suit[0] | 0, 0) === "none") out.push(part(s, "head", { say: "your face" }));
+    out.push(part(s, "neck", { say: stuffOf(s.suit[1] | 0, 1) === "plate" ? "the seam at your neck" : "your neck" }));
+    return out.map((p) => ({ ...p, id: "gap", rank: 0, guarded: guarded(s, p.f, p.side) }));
+  }
+
   // hooks for what the game cannot show yet (design 6.5): healing, a hand out at a rack
   const HEALING = false, AT_RACK = false;
 
@@ -123,6 +195,8 @@ window.Blade = (() => {
       armed: !!hands.armed, hand: hands.hand, gloves: !!hands.gloves, shield: hands.shield, bare: !hands.armed && !hands.gloves && !hands.shield,
       wounds: Array.isArray(look.wounds) ? look.wounds : [], limp: look.limp || null, eyeGone: look.eyeGone || null,
       chest: Number.isFinite(you.chest) ? (you.chest - feet) / tall : PARTS.chest[0],
+      // (slice 3b: the suit of each of its pieces as seen, when anything is worn)
+      ...(worn(look.suit) ? { suit: look.suit.slice() } : {}),
     };
   }
 
@@ -269,15 +343,26 @@ window.Blade = (() => {
     const dx = me.pos[0] - you.pos[0], dz = me.pos[2] - you.pos[2], d0 = Math.hypot(dx, dz) || 1;
     const u = [dx / d0, dz / d0];
     const all = targets(s), found = [];
-    const pick = (t) => {
+    const pick = (t, from = list) => {
       const px = you.pos[0] + R[0] * t.side, pz = you.pos[2] + R[1] * t.side;
       // standing `stand` m from the player's middle along the line to it
       const at = (stand) => [you.pos[0] + u[0] * stand, you.pos[2] + u[1] * stand];
-      const b = tryBlows(me, list, t.h, [px, pz], at, stands(strikeAt, radii, Number(me.reach) || 0), t.f < LOW ? [false, true] : [false], drop);
+      const b = tryBlows(me, from, t.h, [px, pz], at, stands(strikeAt, radii, Number(me.reach) || 0), t.f < LOW ? [false, true] : [false], drop);
       return b ? { ...b, target: t } : null;
     };
+    // (slice 3b: against plate, the gaps first, its thrusts only; an
+    // unguarded one, then a guarded one)
+    if (armourOn(knobs)) {
+      const thrusts = list.filter((b) => THRUSTS.test(b.variant)), gs = thrusts.length ? gaps(s, me.blade.row, window.Weapons && window.Weapons.musclePm ? window.Weapons.musclePm(2) : 1000) : [];
+      for (const pass of [false, true]) for (const t of gs) {
+        if (t.guarded !== pass || found.length >= 2) continue;
+        const r = pick(t, thrusts);
+        if (r) found.push(r);
+      }
+    }
     // unguarded targets in order, then guarded ones (a lower open one first)
     for (const pass of [false, true]) {
+      if (found.length >= 2) break;
       for (const t of all) {
         if (t.guarded !== pass) continue;
         const r = pick(t);
@@ -352,5 +437,5 @@ window.Blade = (() => {
     return { ...order(take, s, knobs, rng, skill), goal: take.goal };
   }
 
-  return { on, seen, targets, plan, downed, weakness, guarded, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
+  return { on, seen, targets, plan, downed, weakness, guarded, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, headOf, PART_PIECE, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
 })();

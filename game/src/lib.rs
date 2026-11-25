@@ -2,6 +2,7 @@
 //! served to browsers over one WebSocket each.
 
 pub mod anatomy;
+pub mod armour;
 pub mod arms;
 pub mod bandage;
 pub mod blood;
@@ -10,9 +11,11 @@ pub mod breaks;
 pub mod build;
 pub mod caps;
 pub mod clash;
+pub mod damage;
 pub mod force;
 pub mod growth;
 pub mod guard;
+pub mod items;
 pub mod live;
 pub mod page;
 pub mod organs;
@@ -27,10 +30,12 @@ pub mod rig;
 pub mod schema;
 pub mod sculpt;
 pub mod session;
+pub mod stone;
 pub mod sever;
 pub mod strike;
 pub mod tuning;
 pub mod voxels;
+pub mod wear;
 pub mod wield;
 pub mod wire;
 pub mod wounds;

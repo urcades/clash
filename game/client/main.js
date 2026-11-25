@@ -3,9 +3,11 @@
 // nothing.
 //
 // The weapon in a hand is the server's word (`holds`, Weapons.held): the
-// player's and the clone's are drawn from their weapon's model (one voxel
-// set per weapon type, Weapons.model, also used for weapons lying on the
-// floor), and the player swings what it holds, with that weapon's attack
+// player's and the clone's are drawn from their item's voxels as the server
+// holds them (items as matter, slice 1: frame 5, asked for with `items`;
+// showItem), as is every item on the rack, stowed or lying on the floor
+// (the `floor` frame names each loose body's item); the weapon's own model
+// (Weapons.model) stands in until they come. The player swings what it holds, with that weapon's attack
 // rows (the sword's swings for the one-handed weapons; the spear, held in
 // both hands, thrusts only: Attack.variant by the weapon's style). A
 // one-handed weapon is in the hand the server put it in (`held.hand`: the
@@ -572,9 +574,16 @@
     const b = chooser.bodies[i];
     if (!b) return;
     if (!(net && net.send(`choose ${b.name}`))) { Panel.error(panel, "not connected: no body was chosen"); return; }
+    // (items as matter, slice 3a-1: then its suit)
+    chooser.step = "suit";
+    Chooser.draw(chooser);
+  }
+  // (slice 3a-1) the suit picked after the body: the player's, made for it
+  function pickSuit(i) {
+    if (!(net && net.send(`suit 1 ${i}`))) { Panel.error(panel, "not connected: no suit was chosen"); return; }
     closeChooser(performance.now());
   }
-  Chooser.mount(chooser, { onPick: pickBody });
+  Chooser.mount(chooser, { onPick: pickBody, onSuit: pickSuit });
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -613,7 +622,13 @@
   const guardGrams = (id) => Guard.grams(arms, holds, id);
   // (the force model, slice 4) The burden on body `id`'s feet: what both its
   // hands carry against the broadsword alone (Move.burden).
-  const burdenOf0 = (id) => Move.burden(arms ? Weapons.carried(arms, holds, id) : null, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  // (items as matter, slice 3a-2: and the armour it wears, Weapons.armourBurden)
+  const armourOn = (id) => ((armourBy.get(id) || []).flatMap(({ item }) => (itemCells.get(item) || { cells: [] }).cells));
+  const burdenOf0 = (id) => {
+    const held = arms ? Weapons.carried(arms, holds, id) : null;
+    const worn = Weapons.armourBurden(armourOn(id), tuningValues);
+    return Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+  };
   // (blood, slice 3: a surging body steps quicker, Pain.pace)
   const burdenOf = (id) => {
     const b = burdenOf0(id), k = typeof painState === "undefined" ? 1 : Pain.pace(painState, id, performance.now(), painKnobs());
@@ -838,7 +853,7 @@
   // puts it down ({ near: Rack.nearRack }: home or the feet; Hud.swapBox), or null
   let putOffer = null;
   const holdE = Rack.holdState();
-  let bladeWeapon = null; // the weapon type whose paint body 100 carries now (Paint.swapBlade)
+  let bladeKept = null; // the item whose stains body 100 carries now (Paint.swapBlade: kept per item)
   let bladeRows = 0; // how many rows the model drawn on body 100 sits from that weapon's own (modelRows)
   // Gloves worn: a boxing glove drawn on each of the wearer's hands
   // (Weapons.gloves, placed by Attack.gloveMatrices), its own hands and
@@ -942,7 +957,7 @@
       return;
     }
     const m = Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, out);
-    if (m && showWeapon(drawId, s.weapon, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+    if (m && showItem(drawId, s.item, s.weapon, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
   }
   const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
   const SPAWN_HOLDS = () => Rack.spawnHolds(PLAYER, CLONE);
@@ -1034,9 +1049,51 @@
   const keepLast = (map, key, value) => { map.set(key, value); while (map.size > SNAPS) map.delete(map.keys().next().value); };
   // The held weapon's stains waiting for their strike's reply (Paint.stainKeep).
   const stains = Paint.stainQueue();
-  // The weapon whose model each weapon body (the hands' and the items')
-  // has uploaded: body id → weapon id.
+  // The model each weapon body (the hands' and the items') has uploaded:
+  // body id → its weapon id, or an item's key (showItem).
   const itemShown = new Map();
+  // (items as matter, slice 1) each item's voxels as the server holds them
+  // (frame 5): item → { cells (in its model's order, as Weapons.model's),
+  // ver }; which item lies as each loose body (`floor`); and each item's
+  // drawn model, by "item:rows" (itemModel).
+  const itemCells = new Map(), itemModels = new Map();
+  let floorItem = new Map(), itemVer = 0;
+  // (items as matter, slice 3a-1) the armour each body wears (the `armour`
+  // lines after `floor`: body → [{ item, piece }]), and each wearer's shell
+  // (its armour voxels outside its skin: a voxel set drawn as body SHELL +
+  // the wearer's id, posed with the wearer's bones; dressSet)
+  let armourBy = new Map();
+  const shells = new Map(), SHELL = 5000000;
+  // The wearer of armour item `item`, or null.
+  const wearerOf = (item) => { for (const [body, list] of armourBy) if (list.some((a) => a.item === item)) return body; return null; };
+  // Body `id`'s set (`set`) dressed in its armour, before it is shaded: an
+  // armour voxel on a cell the body has recolours that voxel (cloth and mail
+  // lie in place of the skin); the rest (plate's shell) goes in its shell
+  // set, only where the body still has a voxel of that part within two cells
+  // along an axis (a shell never floats over a limb cut off). Returns the
+  // shell set, or null when it has none.
+  function dressSet(id, set) {
+    if (set.armourKeys) for (const k of set.armourKeys) { const v = set.voxels.get(k); if (v) delete v.rgb; }
+    set.armourKeys = [];
+    const worn = armourBy.get(id);
+    if (!worn || !worn.length) return null;
+    const shell = Voxels.create();
+    const near = (c) => {
+      for (const [a, b, d] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        for (const k of [1, 2]) if (set.voxels.has(Voxels.key(c.part, c.x + a * k, c.y + b * k, c.z + d * k))) return true;
+      }
+      return false;
+    };
+    for (const { item } of worn) {
+      const known = itemCells.get(item);
+      if (!known) continue;
+      for (const c of known.cells) {
+        const k = Voxels.key(c.part, c.x, c.y, c.z), v = set.voxels.get(k);
+        if (v) { v.rgb = c.rgb; set.armourKeys.push(k); } else if (near(c)) Voxels.put(shell, c.part, c.x, c.y, c.z, 0, 0, c.rgb);
+      }
+    }
+    return shell.voxels.size ? shell : null;
+  }
   let bladeHeld = undefined; // the player's held item and weapon whose paint body 100 carries ("item:weapon")
   let bladeItem = null; // the item body 100 carries (null: none)
   let playerAngles = null, cloneAngles = null, cloneBones = null;
@@ -1126,6 +1183,7 @@
   }
 
   function dropSet(id) {
+    if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     sets.delete(id);
     cuttable.delete(id);
     drawn.delete(id);
@@ -1335,6 +1393,28 @@
     rack(msg) {
       rack = msg.places;
     },
+    // (items as matter, slice 1) an item's voxels, whole; none: it is gone
+    itemVoxels(msg) {
+      // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
+      // (slice 3a-1: an armour voxel keeps the body part it sits on; its
+      // wearer is dressed anew)
+      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material })), ver: ++itemVer });
+      else itemCells.delete(msg.item);
+      const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
+      if (ws) ws.dirty = true;
+      for (const k of Array.from(itemModels.keys())) if (k.startsWith(`${msg.item}:`)) itemModels.delete(k);
+    },
+    floor(msg) {
+      floorItem = msg.items;
+      // (slice 3a-1: a body whose armour changed is dressed anew)
+      const was = armourBy;
+      armourBy = msg.armour || new Map();
+      for (const id of new Set([...was.keys(), ...armourBy.keys()])) {
+        if (JSON.stringify(was.get(id) || []) === JSON.stringify(armourBy.get(id) || [])) continue;
+        const set = sets.get(id);
+        if (set) set.dirty = true;
+      }
+    },
     breaks(msg) {
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "breaks", msg.breaks, performance.now()); // shown with the cut
       else showBreaks(msg.breaks);
@@ -1532,6 +1612,8 @@
         else if (key === "clone.run_mm_s") cloneRunSpeed = Math.max(0, value / 1e6);
         else if (key === "clone.gear") mindKnobs.gear = value > 0 ? 1 : 0; // (stage 3E-5: Gear)
         else if (key === "clone.regear_ms") regearMs = Math.max(0, value);
+        else if (key === "clone.armour") mindKnobs.armour = value > 0 ? 1 : 0; // (items as matter, slice 3b: it reads the armour it faces)
+        else if (key === "clone.unfit_pm") mindKnobs.unfitPm = Math.max(0, Math.min(1000, value));
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -1556,6 +1638,8 @@
       if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
       arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials }; // (materials: the hint's weight, 3D-2)
       modelsDirty = true;
+      // (items as matter, slice 1: each item's voxels, sent on every connect)
+      if (net) net.send("items");
     },
     error(msg) {
       // a strike's refusal (`strike: …`, e.g. too soon after the last) is
@@ -1858,19 +1942,62 @@
 
   // Shows weapon `weaponId`'s model as body `id` (uploaded when it was not
   // already); whether it can be drawn (it has a model with voxels). With
-  // `wear`, it wears that weapon type's kept stains (Paint.wearWeapon: on
-  // the rack, or put down by the player).
-  function showWeapon(id, weaponId, wear) {
+  // `wear`, it wears the kept stains of `kept` (an item, Paint.wearWeapon:
+  // on the rack, or put down by the player; none when not given).
+  function showWeapon(id, weaponId, wear, kept = null) {
     const model = weaponId ? models.get(weaponId) : null;
     if (!model || !model.cells.length) return false;
     if (itemShown.get(id) === weaponId) return true;
     try {
-      if (wear) Paint.wearWeapon(paint, id, weaponId);
+      if (wear) Paint.wearWeapon(paint, id, kept);
       showBody(id, model.set, Voxels.exposed(model.set, null, null));
       itemShown.set(id, weaponId);
       return true;
     } catch (e) {
       logOnce(`weapon ${weaponId}`, e);
+      return false;
+    }
+  }
+
+  // (items as matter, slice 1) Item `item`'s drawn model from the server's
+  // voxels, moved `rows` along its length (a grip's shape row, the
+  // one-handed spear's: modelRows): { ver, cells, set, points (its voxel
+  // centres, metres, Pieces.setShape) }, or null while its voxels have not
+  // come.
+  function itemModel(item, rows = 0) {
+    const known = item === null || item === undefined ? null : itemCells.get(item);
+    if (!known) return null;
+    const key = `${item}:${rows}`, had = itemModels.get(key);
+    if (had && had.ver === known.ver) return had;
+    const metres = (voxelMm || 25) / 1000, set = Voxels.create(), points = [], cells = [];
+    for (const v of known.cells) {
+      const y = v.y + rows;
+      cells.push({ part: 0, x: v.x, y, z: v.z, rgb: v.rgb });
+      Voxels.put(set, 0, v.x, y, v.z, 0, 0, v.rgb);
+      points.push(v.x * metres, y * metres, v.z * metres);
+    }
+    const m = { ver: known.ver, cells, set, points: Float32Array.from(points) };
+    itemModels.set(key, m);
+    return m;
+  }
+  // Shows item `item` as body `id`, from its voxels as the server holds
+  // them, moved `rows` along it (drawn with its grip's shape row); while
+  // they have not come, its weapon's model (`weaponId`, the shape row's).
+  // With `wear`, it wears the item's kept stains (Paint.wearWeapon: kept
+  // per item). Whether it can be drawn.
+  function showItem(id, item, weaponId, rows, wear) {
+    const own = itemModel(item, rows || 0);
+    if (!own) return showWeapon(id, weaponId, wear, item);
+    if (!own.cells.length) return false;
+    const key = `item:${item}:${rows || 0}:${own.ver}`;
+    if (itemShown.get(id) === key) return true;
+    try {
+      if (wear) Paint.wearWeapon(paint, id, item);
+      showBody(id, own.set, Voxels.exposed(own.set, null, null));
+      itemShown.set(id, key);
+      return true;
+    } catch (e) {
+      logOnce(`item ${item}`, e);
       return false;
     }
   }
@@ -2270,6 +2397,8 @@
     const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
     if (!(speed >= Live.MIN_SPEED)) return;
     wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
+    // (items as matter, slice 2b: the server marks the weapon where it met stone)
+    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n));
     if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
@@ -2359,6 +2488,8 @@
     const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
     wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]), deeper.surface, swing.weapon, weapon);
+    // (items as matter, slice 2b: the server marks the weapon where it met stone)
+    if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n));
     if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
     if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
       const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
@@ -2516,7 +2647,28 @@
       const rec = pieces.pieces.get(w.body);
       if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
     }
+    // (items as matter, slice 3a-2: a wound under whole armour drips
+    // nowhere; through a hole in it, or a gap, it does)
+    if (bones && underArmour(w)) return null;
     return bones && skin ? Blood.placeWound(w, bones, bodySkin, metres, sim) : null;
+  }
+  // Whether wound `w` (its part, cell and outward `out`, × 1000) lies under
+  // its body's armour: an armour voxel on its cell, or one or two cells out
+  // along `out`.
+  const coverCache = new Map();
+  function underArmour(w) {
+    const worn = armourBy.get(w.body);
+    if (!worn || !worn.length || !w.cell) return false;
+    let c = coverCache.get(w.body);
+    if (!c || c.ver !== itemVer || c.worn !== worn) {
+      const keys = new Set();
+      for (const { item } of worn) for (const v of (itemCells.get(item) || { cells: [] }).cells) keys.add(Voxels.key(v.part, v.x, v.y, v.z));
+      c = { ver: itemVer, worn, keys };
+      coverCache.set(w.body, c);
+    }
+    const o = (w.out || [0, 0, 0]).map((k) => Math.round(k / 1000));
+    for (const n of [0, 1, 2]) if (c.keys.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
+    return false;
   }
 
   // This frame's blood: the drops in the air move on and land (on the
@@ -2900,7 +3052,11 @@
     // (stage 3E-4: how its body is seen to breathe, from the breath as
     // drawn: easy, hard or gasping; never the wind figure)
     const breath = Pace.breathOf(playerPose.breath);
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath };
+    // (items as matter, slice 3b: the suit of each of its sixteen pieces, as
+    // drawn on it; 0 where none is worn; only when something is)
+    const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
+    for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}) };
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -3313,7 +3469,7 @@
       const model = models.get(s.weapon);
       const drawn = style === "fists" || !model || !model.cells.length
         ? showRackModel(s.body, "rack:gloves", rackModels.gloves)
-        : showWeapon(s.body, s.weapon, true);
+        : showItem(s.body, (rack.get(s.place) || {}).item, s.weapon, 0, true);
       if (!drawn) continue;
       const fists = style === "fists" || !model || !model.cells.length;
       bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
@@ -3325,6 +3481,7 @@
     const out = [];
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
+      if (!arms.weapons[piece.item]) continue; // (items as matter, 2a: debris is no weapon to take)
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     return out;
@@ -4432,6 +4589,8 @@
           // (slice 2: and its bands)
           const bands = id === PLAYER || id === CLONE ? Belt.bands(woundList(), id) : [];
           if (id === PLAYER || id === CLONE) bandsShown.set(id, JSON.stringify(bands));
+          // (items as matter, slice 3a-1: dressed in its armour first)
+          const shell = dressSet(id, set);
           const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade);
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
@@ -4456,6 +4615,14 @@
             else cuttable.set(id, entry);
           }
           showBody(id, set, exposed);
+          if (shell) {
+            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin));
+            shells.set(id, shell);
+          } else if (shells.has(id)) {
+            shells.delete(id);
+            drawn.delete(SHELL + id);
+            Render.dropBody(renderer, SHELL + id);
+          }
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -4642,21 +4809,21 @@
         const weapon = main && main.row;
         const heldKey = mainHeld ? `${mainHeld.id}:${main.model}` : null;
         if (heldKey !== bladeHeld) {
-          // the old weapon keeps its stains (on the rack, and when taken again)
-          const to = mainHeld ? mainHeld.weapon : null, rows = mainHeld ? modelRows(main) : 0;
-          Paint.swapBlade(paint, bladeWeapon, to, bladeRows, rows);
-          bladeWeapon = to;
+          // the old item keeps its stains (on the rack, and when taken again)
+          const to = mainHeld ? mainHeld.id : null, rows = mainHeld ? modelRows(main) : 0;
+          Paint.swapBlade(paint, bladeKept, to, bladeRows, rows);
+          bladeKept = to;
           bladeRows = rows;
           bladeHeld = heldKey;
           bladeItem = mainHeld ? mainHeld.id : null;
           rewear();
         }
-        if (weapon && showWeapon(SWORD, main.model)) {
+        if (weapon && showItem(SWORD, mainHeld.id, main.model, modelRows(main), false)) {
           noteHeld(PLAYER, main, liveRoll(PLAYER, weapon, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand)));
           bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
         }
         const off = playerPair ? carriedBy(PLAYER, "left") : null;
-        if (off && off.row && showWeapon(PLAYER_OFF, off.model, true)) {
+        if (off && off.row && showItem(PLAYER_OFF, off.held.id, off.model, modelRows(off), true)) {
           noteHeld(PLAYER, off, Attack.itemMatrix(rig, bones, off.row, (voxelMm || 25) / 1000, playerOffBones, off.held.hand));
           bodies.push({ id: PLAYER_OFF, bones: playerOffBones, rest: swordRest, hide: NO_HIDE });
         }
@@ -4824,8 +4991,8 @@
         if (coff) noteHeld(CLONE, coff, null);
         followHeld(CLONE, cloneBones);
         const rc = cc && lastHeld.get(CLONE)[cc.held.hand], ro = coff && lastHeld.get(CLONE)[coff.held.hand];
-        if (rc && rc.at && showWeapon(CLONE_SWORD, cc.model)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
-        if (ro && ro.at && showWeapon(CLONE_OFF, coff.model)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
+        if (rc && rc.at && showItem(CLONE_SWORD, cc.held.id, cc.model, modelRows(cc), false)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
+        if (ro && ro.at && showItem(CLONE_OFF, coff.held.id, coff.model, modelRows(coff), false)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
         drawBelt(bodies, CLONE, cloneBones); // (blood, slice 2)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
@@ -4846,7 +5013,7 @@
       Pieces.placeItems(pieces, (piece) => dropFrom(CLONE, piece, dropClaims), itemDropAt(), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       for (const piece of listed) {
-        const model = piece.kind === Pieces.ITEM && !piece.shape && models.get(piece.item);
+        const model = piece.kind === Pieces.ITEM && !piece.shape && (itemModel(floorItem.get(piece.id)) || models.get(piece.item));
         if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
       }
       Pieces.nudge(pieces, player.p, player.v);
@@ -4856,7 +5023,7 @@
         if (piece.kind === Pieces.ITEM) {
           // drawn as its own weapon, by its own transform (no voxels of its
           // own; never cut, struck or landed on)
-          if (piece.placed === false || !showWeapon(piece.id, piece.item, true)) continue;
+          if (piece.placed === false || !showItem(piece.id, floorItem.get(piece.id), piece.item, 0, true)) continue;
           bodies.push({ id: piece.id, bones: Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16))), rest: swordRest, hide: NO_HIDE });
           continue;
         }
@@ -4974,6 +5141,8 @@
       const tinted = tint && bodies.find((b) => b.id === tint.body);
       if (tinted) tinted.tint = blind ? { ...tint, amount: tint.amount * (1 - Sight.murkAt(blind, hover.centre)) } : tint;
     }
+    // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
+    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
