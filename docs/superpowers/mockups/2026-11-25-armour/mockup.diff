@@ -1,0 +1,193 @@
+diff --git a/game/client/chooser.js b/game/client/chooser.js
+index 57e6316..0619ff4 100644
+--- a/game/client/chooser.js
++++ b/game/client/chooser.js
+@@ -53,15 +53,18 @@ window.Chooser = (() => {
+   // darkened by its ambient occlusion, as the game draws it.
+   function project(voxels, origins, look) {
+     const V = window.Voxels, set = V.create();
+-    for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
++    for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, v.rgb || null, v.mark || 0);
+     const ex = V.exposed(set, origins, null, undefined, look);
+     const L = [0.35, 0.55, 0.76], cells = [];
+     const lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+     for (let i = 0; i < ex.count; i++) {
+       if (i >= ex.count - ex.caps) break; // (joint caps hide inside the rest pose)
+       const o = origins[ex.parts[i]] || [0, 0, 0];
+-      const x = o[0] + ex.positions[3 * i], y = o[1] + ex.positions[3 * i + 1], z = o[2] + ex.positions[3 * i + 2];
+-      const n = [0, 1, 2].map((c) => ex.normals[3 * i + c] / 127);
++      const th = (Number(new URLSearchParams(location.search).get("rot")) || 0) * Math.PI / 180, C = Math.cos(th), S = Math.sin(th);
++      const x0 = o[0] + ex.positions[3 * i], y = o[1] + ex.positions[3 * i + 1], z0 = o[2] + ex.positions[3 * i + 2];
++      const x = x0 * C + z0 * S, z = -x0 * S + z0 * C;
++      const n0 = [0, 1, 2].map((c) => ex.normals[3 * i + c] / 127);
++      const n = [n0[0] * C + n0[2] * S, n0[1], -n0[0] * S + n0[2] * C];
+       const lit = (0.42 + 0.58 * Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2])) * (0.55 + 0.45 * (ex.ao[i] / 255));
+       const rgb = [0, 1, 2].map((c) => Math.min(255, Math.round(ex.colors[3 * i + c] * lit)));
+       cells.push({ x, y, z, rgb });
+@@ -159,7 +162,7 @@ window.Chooser = (() => {
+         const cx = c.width / 2 - ((v.lo[0] + v.hi[0]) / 2) * px;
+         for (const q of v.cells) {
+           g.fillStyle = `rgb(${q.rgb[0]},${q.rgb[1]},${q.rgb[2]})`;
+-          g.fillRect(Math.round(cx + q.x * px - px / 2), Math.round((floor + tall - q.y) * px), px, px);
++          g.fillRect(Math.round(cx + q.x * px - px / 2), Math.round((floor + tall - q.y) * px), Math.ceil(px * 1.5), px);
+         }
+       });
+       s.drawn = true;
+diff --git a/game/client/main.js b/game/client/main.js
+index 440e274..cde2a3d 100644
+--- a/game/client/main.js
++++ b/game/client/main.js
+@@ -1079,6 +1079,136 @@
+ 
+   // The rig and its skinning description wait for both `scale` and
+   // `anatomy` (the knees snap to voxel layers).
++
++  // ---- ARMOUR MOCK-UP v2 (throwaway, never committed) ----
++  // ?p=&c=&l=<suit> ; suits: none plate plateLight mail cloth ; &trim=0 turns seams/rims off
++  const MOCK_MAT = {
++    plate: { base: [190, 196, 206], seam: [62, 64, 72], rim: [176, 141, 72], alt: null },
++    mail: { base: [138, 142, 150], seam: [58, 44, 34], rim: [96, 72, 50], alt: [112, 116, 124] },
++    cloth: { base: [204, 194, 168], seam: [120, 108, 86], rim: [150, 58, 46], alt: [184, 174, 148] },
++  };
++  // piece by part (and the knee for a leg): [name, part list]
++  function mockPiece(part, y, knee) {
++    if (part === 0) return "helm"; if (part === 1) return "gorget"; if (part === 2) return "cuirass"; if (part === 3) return "fauld";
++    if (part === 4 || part === 8) return "upper" + part; if (part === 5 || part === 9) return "fore" + part;
++    if (part === 6 || part === 7) return "gauntletL"; if (part === 10 || part === 11) return "gauntletR";
++    if (part === 12 || part === 14) return (y > knee[part] ? "thigh" : "shin") + part;
++    if (part === 13 || part === 15) return "foot" + part; return "other";
++  }
++  const kind = (piece) => piece.replace(/[0-9LR]+$/, "");
++  // suit → piece kind → [material, layers (0 = in place of the skin)]
++  const MOCK_SUITS = {
++    plate: { helm: ["plate", 1], gorget: ["plate", 1], cuirass: ["plate", 1], fauld: ["plate", 1], upper: ["plate", 1], fore: ["plate", 1], gauntlet: ["plate", 1], thigh: ["plate", 1], shin: ["plate", 1], foot: ["plate", 1] },
++    plateHeavy: { closed: true, helm: ["plate", 2], gorget: ["plate", 2], cuirass: ["plate", 2], fauld: ["plate", 2], upper: ["plate", 2], fore: ["plate", 2], gauntlet: ["plate", 2], thigh: ["plate", 2], shin: ["plate", 2], foot: ["plate", 2] },
++    mail: { helm: ["mail", 0], gorget: ["mail", 0], cuirass: ["mail", 0], fauld: ["mail", 0], upper: ["mail", 0], fore: ["mail", 0], thigh: ["cloth", 0], shin: ["cloth", 0] },
++    cloth: { helm: ["cloth", 0], gorget: ["cloth", 0], cuirass: ["cloth", 0], fauld: ["cloth", 0], upper: ["cloth", 0], fore: ["cloth", 0], thigh: ["cloth", 0], shin: ["cloth", 0] },
++  };
++  function armourMock(set, body) {
++    const q = new URLSearchParams(location.search);
++    const name = body === 1 ? q.get("p") : body === 2 ? q.get("c") : body === 3 ? q.get("l") : null;
++    const suit = MOCK_SUITS[name];
++    if (!suit || !origins) return;
++    const trim = q.get("trim") !== "0";
++    const all = Array.from(set.voxels.values());
++    const wk = (x, y, z) => `${x},${y},${z}`;
++    const at = (v) => { const o = origins[v.part] || [0, 0, 0]; return [o[0] + v.x, o[1] + v.y, o[2] + v.z]; };
++    const body3 = new Map();
++    for (const v of all) body3.set(wk(...at(v)), v);
++    const knee = {};
++    for (const p of [12, 14]) { const ys = all.filter((v) => v.part === p).map((v) => v.y); knee[p] = Math.min(...ys) + 0.5 * (Math.max(...ys) - Math.min(...ys)); }
++    const hv = all.filter((v) => v.part === 0);
++    const hb = { x0: Math.min(...hv.map((v) => v.x)), x1: Math.max(...hv.map((v) => v.x)), y0: Math.min(...hv.map((v) => v.y)), y1: Math.max(...hv.map((v) => v.y)), z0: Math.min(...hv.map((v) => v.z)), z1: Math.max(...hv.map((v) => v.z)) };
++    const hh = hb.y1 - hb.y0, hw = (hb.x1 - hb.x0) / 2, hx = (hb.x0 + hb.x1) / 2, hz = (hb.z0 + hb.z1) / 2;
++    const face = (part, x, y, z) => !suit.closed && part === 0 && z > hz && y >= hb.y0 + 0.12 * hh && y <= hb.y0 + 0.68 * hh && Math.abs(x - hx) <= 0.62 * hw;
++    const N = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
++    const pieceOf = (v) => mockPiece(v.part, v.y, knee);
++    const specOf = (v) => (face(v.part, v.x, v.y, v.z) ? null : suit[kind(pieceOf(v))] || null);
++    // the covering: world cell → { piece, mat, part, x, y, z, flush }
++    const cover = new Map();
++    const surface = (v) => { const w = at(v); return N.some(([a, b, c]) => !body3.has(wk(w[0] + a, w[1] + b, w[2] + c))); };
++    // in place of the skin
++    for (const v of all) { const sp = specOf(v); if (sp && sp[1] === 0 && surface(v)) cover.set(wk(...at(v)), { piece: pieceOf(v), mat: sp[0], part: v.part, x: v.x, y: v.y, z: v.z, flush: v, src: wk(...at(v)) }); }
++    // shells outside, by layers, torso first
++    const order = (v) => [2, 3, 1, 0, 4, 8, 5, 9, 12, 14, 6, 7, 10, 11, 13, 15].indexOf(v.part);
++    for (let l = 1; l <= 2; l++) {
++      const from = l === 1 ? all.filter((v) => { const sp = specOf(v); return sp && sp[1] >= 1; }) : Array.from(cover.values()).filter((c) => !c.flush && c.layer === 1 && suit[kind(c.piece)][1] >= 2);
++      from.sort((a, b) => order(a) - order(b));
++      for (const v of from) {
++        const o = origins[v.part] || [0, 0, 0];
++        const piece = v.piece || pieceOf(v), mat = suit[kind(piece)][0];
++        for (const [a, b, c] of N) {
++          const x = v.x + a, y = v.y + b, z = v.z + c, w = wk(o[0] + x, o[1] + y, o[2] + z);
++          if (body3.has(w) || cover.has(w) || face(v.part, x, y, z)) continue;
++          if (v.part === 0 && face(0, v.x, v.y, v.z)) continue;
++          cover.set(w, { piece, mat, part: v.part, x, y, z, layer: l, src: v.src || wk(o[0] + v.x, o[1] + v.y, o[2] + v.z) });
++        }
++      }
++    }
++    const plate = (c) => c.mat === "plate";
++    const W = (w) => w.split(",").map(Number);
++    const og = (i) => origins[i] || [0, 0, 0];
++    // plate gaps: the armpits, the inner elbows (front), the backs of the knees
++    const kneeW = { 12: og(12)[1] + knee[12], 14: og(14)[1] + knee[14] };
++    const legZ = {}; for (const p of [12, 14]) { const zs = all.filter((v) => v.part === p).map((v) => v.z); legZ[p] = og(p)[2] + (Math.min(...zs) + Math.max(...zs)) / 2; }
++    const armZ = {}; for (const p of [5, 9]) { const zs = all.filter((v) => v.part === p).map((v) => v.z); armZ[p] = og(p)[2] + (Math.min(...zs) + Math.max(...zs)) / 2; }
++    const gap = new Set();
++    for (const [w, c] of cover) {
++      if (!plate(c)) continue;
++      const [X, Y, Z] = W(w);
++      for (const [up, fore] of [[4, 5], [8, 9]]) {
++        const s0 = og(up), e = og(fore), side = Math.sign(s0[0]) || 1;
++        // armpit: under the shoulder, between the arm and the chest wall
++        if (c.part === 2 && Y <= s0[1] - 2 && Y >= s0[1] - 5 && (X - s0[0]) * side <= 0 && (X - s0[0]) * side >= -2 && Math.abs(Z - og(2)[2]) <= 2) gap.add(w);
++        // inner elbow: the front of the arm at the elbow
++        if ((c.part === up || c.part === fore) && Math.abs(Y - e[1]) <= 1 && Z > armZ[fore]) gap.add(w);
++      }
++      for (const p of [12, 14]) if (c.part === p && Math.abs(Y - kneeW[p]) <= 1 && Z < legZ[p]) gap.add(w);
++    }
++    const gapSrc = new Set(); for (const w of gap) { gapSrc.add(cover.get(w).src); cover.delete(w); }
++    // shaped details: extra voxels with their own colour
++    const HI = [224, 230, 238], extra = new Map();
++    const bump = (w, rgb, part) => { if (!body3.has(w) && !cover.has(w)) { const [X, Y, Z] = W(w), o = og(part); extra.set(w, { part, x: X - o[0], y: Y - o[1], z: Z - o[2], rgb }); } };
++    const torsoX = og(2)[0];
++    const frontOf = new Map(); // (x,y) → frontmost cuirass z
++    for (const [w, c] of cover) if (plate(c) && c.piece === "cuirass") { const [X, Y, Z] = W(w); const k = X + "," + Y; if (!frontOf.has(k) || Z > frontOf.get(k)) frontOf.set(k, Z); }
++    const cuY = Array.from(cover.entries()).filter(([, c]) => plate(c) && c.piece === "cuirass").map(([w]) => W(w)[1]);
++    if (cuY.length) {
++      const y0 = Math.min(...cuY), y1 = Math.max(...cuY);
++      for (const [k, Z] of frontOf) { const [X, Y] = k.split(",").map(Number); if (Math.abs(X - torsoX) < 0.5 && Y > y0 + 0.25 * (y1 - y0) && Y < y1 - 1) { bump(wk(X, Y, Z + 1), HI, 2); cover.get(wk(X, Y, Z)).hi = true; } }
++    }
++    // helmet brow ridge: a ring one voxel out at the top of the face opening
++    const brow = og(0)[1] + Math.round(hb.y0 + 0.68 * hh) + 1;
++    for (const [w, c] of cover) {
++      if (!plate(c) || c.piece !== "helm") continue;
++      const [X, Y, Z] = W(w); if (Y !== brow) continue;
++      for (const [a, , d] of N.filter((n) => n[1] === 0)) { const n = wk(X + a, Y, Z + d); if (!cover.has(n) && !body3.has(n)) bump(n, HI, 0); }
++    }
++    // knee and elbow cops: a raised boss on the point (front of the knee, back of the elbow)
++    for (const p of [12, 14]) { const pts = Array.from(cover.entries()).filter(([w, c]) => plate(c) && c.part === p && Math.abs(W(w)[1] - kneeW[p]) <= 1).map(([w]) => W(w)); if (pts.length) { const zf = Math.max(...pts.map((q) => q[2])); for (const q of pts) if (q[2] === zf) { bump(wk(q[0], q[1], q[2] + 1), HI, p); cover.get(wk(...q)).hi = true; } } }
++    for (const [up, fore] of [[4, 5], [8, 9]]) { const e = og(fore); const pts = Array.from(cover.entries()).filter(([, c]) => plate(c) && (c.part === up || c.part === fore)).map(([w]) => W(w)).filter((q) => Math.abs(q[1] - e[1]) <= 1); if (pts.length) { const zb = Math.min(...pts.map((q) => q[2])); for (const q of pts) if (q[2] === zb) { bump(wk(q[0], q[1], q[2] - 1), HI, fore); cover.get(wk(...q)).hi = true; } } }
++    for (const [, e] of extra) Voxels.put(set, e.part, e.x, e.y, e.z, 0, 0, e.rgb);
++    // seams and rims, judged on the body under each covering voxel: a
++    // neighbouring skin voxel under another piece is a seam; one left bare
++    // (the face, a bare hand, a gap) is a rim
++    const srcPiece = new Map(); // body cell → its piece, if covered
++    for (const [, c] of cover) if (!srcPiece.has(c.src)) srcPiece.set(c.src, c.piece);
++    const eyeY = og(0)[1] + Math.round(hb.y0 + 0.55 * hh);
++    for (const [w, c] of cover) {
++      const [X, Y, Z] = W(w), m = MOCK_MAT[c.mat], [bx, by, bz] = W(c.src);
++      let seam = false, rim = false;
++      if (trim) for (const [a, b, d] of N) {
++        const n = wk(bx + a, by + b, bz + d), nv = body3.get(n);
++        if (!nv || !surface(nv)) continue;
++        const np = specOf(nv) ? pieceOf(nv) : undefined;
++        if (np === undefined || gapSrc.has(n)) rim = true; else if (np !== c.piece) seam = true;
++      }
++      let rgb = m.alt && (c.mat === "mail" ? (X + Y + Z) & 1 : Y % 3 === 0) ? m.alt : m.base;
++      if (c.hi) rgb = [224, 230, 238]; if (rim) rgb = m.rim; if (seam) rgb = m.seam;
++      if (suit.closed && c.piece === "helm" && Y === eyeY && Z > og(0)[2] + hz && Math.abs(X - (og(0)[0] + hx)) <= 0.6 * hw) rgb = [16, 16, 20];
++      if (c.flush) Voxels.put(set, c.part, c.x, c.y, c.z, c.flush.tissue, c.flush.state, rgb, c.flush.mark);
++      else Voxels.put(set, c.part, c.x, c.y, c.z, 0, 0, rgb);
++    }
++  }
+   let rig = null, skin = null, rest = null, head = -1;
+   let footBones = [-1, -1]; // the left and right feet's bones (smearFrame)
+   let handBone = -1, leftHandBone = -1; // the right and left hands' (a swing's noise, H's blow)
+@@ -1209,6 +1339,7 @@
+       const set = Voxels.create();
+       for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
+       set.dirty = true; // an empty snapshot still replaces what was drawn
++      armourMock(set, msg.body);
+       set.madeAt = performance.now();
+       sets.set(msg.body, set);
+     },
+@@ -1274,7 +1405,7 @@
+       Chooser.draw(chooser);
+     },
+     lineupBody(msg) {
+-      Chooser.body(chooser, msg.index, msg.voxels);
++      { const t = Voxels.create(); for (const v of msg.voxels) Voxels.put(t, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark); armourMock(t, 3); Chooser.body(chooser, msg.index, Array.from(t.voxels.values())); }
+       if (origins) chooser.origins = origins;
+       Chooser.draw(chooser);
+     },

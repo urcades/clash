@@ -435,3 +435,43 @@ Plan: `docs/superpowers/plans/2026-11-24-items-2b-stone-obsidian.md`. Format 54.
   blade is right: "shattering makes sense".
 - **Not built:** stone itself showing scuffs; the browser's reach and contact
   for a shortened weapon (still the arms row).
+
+## 16. The armour's look and the suits (owner, 2026-11-25)
+
+Decided from two mock-ups drawn by the game's own renderer on all six bodies
+(sheets and the throwaway code in `docs/superpowers/mockups/2026-11-25-armour/`:
+`light-plate.png`, `heavy-plate.png`, `mail.png`, `cloth.png`, `mockup.diff`).
+**(owner)** "let's move ahead with these designs, we can refine once we've seen
+them in action." This section replaces the three-suit table of 2026-11-15
+section 4 where they differ.
+- **Five suits** the player can pick: none, padded cloth, mail, light plate,
+  heavy plate. **(owner)** Light and heavy plate are two weights of plate,
+  "both equally valid", not a mix.
+- **Thickness.** Cloth and mail are drawn in place of the skin's outer layer:
+  the body keeps its outline. Light plate is one 20 mm layer outside the skin;
+  heavy plate two. (How a voxel "in place of the skin" is swept against a
+  blow is the builder's: the body's stored voxels stay the flesh's.)
+- **Pieces, not a jumpsuit.** **(owner)** Every suit is a set of separate
+  pieces by body part: helmet or hood or coif (head), gorget (neck), cuirass
+  or body (torso), fauld (hips), upper arm, forearm, gauntlet (hand and
+  fingers), thigh and shin (a leg split at the knee), boot; left and right.
+  Mail: hauberk and coif over cloth hose. Cloth: gambeson, hood, hose. Plate
+  covers hands and feet; cloth and mail leave them bare.
+- **Seams and rims.** Where two pieces meet, the voxels on the join are drawn
+  as a dark seam; where a piece ends over bare skin, its edge is a rim in a
+  trim colour (plate brass, mail leather, cloth red). Judged on the skin under
+  each armour voxel.
+- **Plate gaps**: the inner elbows (front), the backs of the knees and the
+  armpits are left bare, with a rim round them.
+- **Shaped plate**: a raised ridge down the breastplate, a brow ridge on the
+  helmet, raised cops on the knees (front) and elbows (back) in brighter
+  steel. Light plate's helmet is open-faced; **(owner)** heavy plate's helmet
+  closes over the whole head save a dark eye slit.
+- **Choosing.** **(owner)** The player picks a suit during or after picking a
+  body (the chooser, as section 7). **(owner)** The clone is armed with
+  "various combinations of armour": **(call, a guess for the owner to
+  confirm)** it rolls piece by piece from its own draw: each piece none, or one
+  of the suits' pieces, so a clone may come in a mail hauberk with plate
+  forearms and bare legs. The first clone after R still has none.
+- The rest of section 7 stands (the ` menu, R, a corpse keeps its armour, the
+  burden, wraps reach under armour).
