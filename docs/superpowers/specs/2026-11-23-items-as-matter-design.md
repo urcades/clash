@@ -293,3 +293,123 @@ folded in above (sections 3 to 9); the main ones:
   move clash, guard, parry, pair and shield lines if marking changes a blow
   that goes through. Slice 3 can move the duel simulator's results and the
   respawn pins. Each stops and reports if a pin moves.
+
+## 14. What was built: slice 2a (weapons take damage)
+
+Built on `items` (plan: `docs/superpowers/plans/2026-11-23-items-2a-weapon-damage.md`),
+played by the owner on the deploy: "this works well - i'm able to see
+weapons chip and hafts receive damage". Where this section and the design
+above differ, this section is what the code does.
+
+**The rule** (`game/src/wear.rs`). At a meeting of weapons (a clash, a guard,
+a parry, a shield), each side's voxels at the meeting place are marked by
+their own material against the force that side felt, in thousandths of
+momentum: the struck item feels the blow (`clash::blow`), the attacker's
+item what the struck one brought, at most the blow. These are the force
+model's clash numbers, so a stronger body marks and breaks more.
+- A voxel's threshold `T` is its material's `shear_y` when an edge or a
+  point leads the other side, else its `impact_y`, × `wear.hold_pm`; an
+  edge or point voxel (thin) has `wear.thin_pm` of it; each mark level
+  lowers it by `wear.step_pm`.
+- Force ≥ `T`: the voxel goes; a metal face struck blunt is pushed in first
+  (state 1), and goes when struck at `T` again.
+- Force ≥ `wear.mark_pm` of `T`: its mark rises (1 scuffed, 2 nicked, 3
+  scored); a mark past 3 takes it.
+- Below `wear.floor`, or below the mark line, nothing.
+
+| Knob or row | Value |
+|---|---|
+| `wear.floor` | 40 units (40000) |
+| `wear.hold_pm` | 16000 |
+| `wear.thin_pm` | 300 |
+| `wear.mark_pm` | 330 |
+| `wear.step_pm` | 100 |
+| `wear.keen_1_pm` / `_2_pm` / `_3_pm` | 850 / 650 / 400 |
+| `wear.through_pm` | 100 a voxel cut |
+| `wear.hold_mm` | 100 mm |
+| `wear.debris_mm_s` | 2 m/s |
+| item materials `keen_pm` | steel 1000, iron 900, wood, leather, padding 0 |
+| wood `impact_y` | 30 (was 45) |
+
+At these, a wooden shaft asks 960 units of an edge (marked from 317) and 480
+of a blow; a steel edge asks 1920 to be cut through (marked from 634). Blows
+at a guard meet at about 100 to 800, a mace heavy at about 600 to 990.
+
+**Where wear lands** (`game/src/damage.rs`). Along an item, at the clash's
+place (the struck weapon's `along_pm`, the attacker's `blade_pm`) moved from
+the shape row it is held as into the item's own model (the one-handed spear
+meets 400 mm further along the spear). On a plate, the cell nearest the
+meeting point, worked out new from the blade at the meeting and the plate's
+placed corners. Which voxels of that row (or the nearest row that has any):
+for an edge leading, **one** edge voxel (which of a double edge led is not
+known: the first), so a blade is notched at a meeting, never cut through;
+for a thrust, the point; for a blunt zone, its faces; struck, an edge if the
+row has one, else its faces, else every voxel of the row (a shaft is cut
+through at the place); on a plate, the outermost voxel of the cell. Both
+items are marked whoever won, after the carve (a blade that goes through
+cuts at its keenness before the meeting). Voxels that are not the item's
+weapon's model's (an item rewritten to another weapon, as some tests arm a
+body) are not marked and say nothing of its reach or edge.
+
+**Keenness.** An edged contact at a place along the blade cuts as keen as
+the **mean** of that model row's edge voxels: whole steel 1000, a marked one
+its level's `wear.keen_n_pm` of its material's `keen_pm`, a gone one 0 (a
+notch on one side of a double edge halves it). Below 1000 it needs and pays
+× 1000 / keen; at 0 the edge does not cut there (the blade stops on it). A
+whole item takes the old code path exactly.
+
+**Coming apart and debris.** After a meeting takes voxels off an item, it is
+walked from its grip (the voxels behind its base; a shield's, from its
+hold) through face-joined voxels; whole, marked and pushed-in voxels hold.
+What is not reached comes off as a new item, weapon `debris`, lying loose as
+a new piece body moving along the blow at `wear.debris_mm_s`; its voxels go
+with it. Debris counts in `sever.max_pieces` with every other piece (oldest
+out; an evicted debris item's voxels go with it), cannot be taken (the swap
+is refused; the browser does not offer it), struck or wielded, and is drawn
+from its voxels. A stub shorter than `wear.hold_mm` past the grip is let go
+as debris too, and the hand is empty. When the struck item comes apart at
+the meeting, the blow is not stopped: it goes through with `1000 −
+wear.through_pm × voxels cut` per mille. Debris bodies are listed in the
+strike reply's pieces, as dropped items are.
+
+**Reach.** While an item keeps a voxel on its model's last row, its row is
+its weapon's (reach is `length_mm`). After that, its zones are cut at the end
+of the farthest row it keeps, for the attacker's blade and for the struck
+solids alike; a spear without its point no longer pierces.
+
+**Drawing.** A marked voxel is drawn a shade darker a level, a pushed-in one
+darker still (`Weapons.wornRgb`); a gone one is not drawn.
+
+**The tuning** (owner's targets, 2026-11-24). The first numbers broke the
+recorded meetings too easily: repeated lights wore guarding edges through,
+and a sword's edge cut a mace's haft in one guard blow. Changed: `wear.hold_pm`
+2500 → 16000, `wear.mark_pm` 400 → 330, `wear.step_pm` 150 → 100, wood
+`impact_y` 45 → 30. Now lights never wear a guarding edge; steel on steel is
+marked slowly (a few heavies mark or nick a blade, none takes a row or its
+tip); an edge marks a mace's haft and does not cut it in one blow (four at
+one place take it); a mace heavy still snaps a carried wooden spear shaft,
+as the design asks.
+
+**Re-recorded on the owner's word** (2026-11-24, "let's just move forward"),
+every one a spear meeting a mace heavy, whose blow snaps the shaft: the three
+"mace's own line" fingerprints (`a_strike_with_no_hand_is_resolved_as_before`);
+row 2 of `weight_example_a_charged_spear_thrust_is_not_stopped_by_a_mace_heavy`
+(now through, 800 kept, at every roll); 43 entries of
+`replies-before-3d3.json` (no other entry moved); the clash and guard
+aggregate hashes of `with_one_item_every_clash_and_guard_example_is_unchanged`.
+Rulings M5 and M8 changed: in `the_two_lines_of_one_recorded_meeting_never_contradict`
+a line whose blow broke the other's weapon goes through by rule and does not
+count toward "both go through".
+
+**The open questions, as built.** Debris bodies are in the reply's pieces.
+A tip chip that leaves the tip unjoined counts as coming apart. One edge
+voxel meets a blow. A double edge's keenness is the mean of its edges.
+
+**Format.** 52 (`keen_pm`), then 53 (wood's `impact_y`).
+
+**Left for later.** Lost voxels do not yet subtract weight: the grams and
+turning shares are stored but unread, so weight and balance stay whole. The
+browser's own reach and contact still follow the `arms` row, not the worn
+item (the server cuts the blade short). Debris starts from the browser's
+default drop place, not exactly where the item broke. A thin steel blade
+cannot be snapped by one blunt blow while one edge voxel meets a blow.
