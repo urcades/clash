@@ -459,11 +459,12 @@ pub fn keen_rows(
     // (slice 2b: an edge of a material keener or duller than 1000 whole,
     // the obsidian's, counts even whole)
     let mut plain_keen = true;
-    for v in model.voxels.iter().filter(|v| v.purpose == EDGE) {
-        let Some(name) = items::MATERIALS.get(usize::from(v.material)) else { continue };
+    let edge_materials: std::collections::BTreeSet<u8> =
+        model.voxels.iter().filter(|v| v.purpose == EDGE).map(|v| v.material).collect();
+    for i in edge_materials {
+        let Some(name) = items::MATERIALS.get(usize::from(i)) else { continue };
         if r.item_materials.get(&name.to_string())?.is_some_and(|m| m.keen_pm != 1000) {
             plain_keen = false;
-            break;
         }
     }
     // (whole with a plain edge, or voxels not its weapon's model's: as before)
