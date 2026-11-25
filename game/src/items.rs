@@ -656,7 +656,9 @@ mod tests {
         for w in item_weapons() {
             for v in &model(w).unwrap().voxels {
                 if v.purpose == EDGE {
-                    assert_eq!(MATERIALS[usize::from(v.material)], "steel", "{w} {v:?}");
+                    // (slice 2b: but the obsidian blade's, of obsidian)
+                    let want = if w == "obsidian" { "obsidian" } else { "steel" };
+                    assert_eq!(MATERIALS[usize::from(v.material)], want, "{w} {v:?}");
                 }
             }
         }
