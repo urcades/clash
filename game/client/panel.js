@@ -276,7 +276,9 @@ window.Panel = (() => {
     s.addEventListener("click", () => panel.send(surgeLine(body)));
     panel.bodies.appendChild(s);
     // (blood, slice 4: it retches now; it stops breathing now)
-    for (const [label, line] of [["retch now", `retch ${body}`], ["suffocate now", `suffocate ${body}`]]) {
+    // (items as matter, slice 2b: an obsidian blade put in either hand,
+    // what that hand held put at the feet)
+    for (const [label, line] of [["retch now", `retch ${body}`], ["suffocate now", `suffocate ${body}`], ["obsidian, left hand", `obsidian ${body} 0`], ["obsidian, right hand", `obsidian ${body} 1`]]) {
       const b = make("button", "margin-left:4px;padding:2px 6px;background:#3a2226;color:#e8eaed;border:1px solid #6a4a50;border-radius:3px;font:inherit;cursor:pointer;", label);
       b.type = "button";
       b.addEventListener("click", () => panel.send(line));

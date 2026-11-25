@@ -193,7 +193,17 @@ pub fn plan(
         let Some(m) = materials(v.material) else { continue };
         let thin = matches!(v.purpose, EDGE | POINT);
         let fate = wear::meet(side.force, &m, wear::metal(v.material), thin, v.purpose == FACE, v.state, v.mark, side.lead, k);
-        if fate != Fate::Nothing {
+        // (slice 2b) a brittle voxel struck blunt hard enough shatters
+        // across: every voxel of its material in its row goes
+        if wear::shatters(side.force, &m, thin, v.mark, side.lead, k) {
+            for (j, w) in &voxels {
+                if w.y == v.y && w.material == v.material && !out.iter().any(|(o, _)| o == j) {
+                    out.push((*j, Fate::Gone));
+                }
+            }
+            continue;
+        }
+        if fate != Fate::Nothing && !out.iter().any(|(o, _)| *o == i) {
             out.push((i, fate));
         }
     }
@@ -431,7 +441,9 @@ impl WornEdge {
 /// Item `item`'s edge as worn, held as shape row `shape` of weapon
 /// `weapon`: each model row with an edge, the mean keenness of the edge
 /// voxels its model has there ([`wear::keen`], a gone one 0: a notch on one
-/// side of a double edge halves it). `None` while every
+/// side of a double edge halves it). `None` while every voxel of the item
+/// is whole and its edge's material is 1000 keen (it cuts exactly as
+/// before); an obsidian edge (1600) counts whole too. `None` while every
 /// voxel of the item is whole (it cuts exactly as before).
 pub fn keen_rows(
     r: &crate::schema::ArenaRead<'_>,
@@ -444,8 +456,18 @@ pub fn keen_rows(
     };
     let stored = indexed(r, item)?;
     let whole = stored.len() == model.voxels.len() && stored.iter().all(|(_, v)| v.mark == 0 && v.state == items::WHOLE);
-    // (whole, or voxels not its weapon's model's: as before)
-    if whole || !items::fits(model, stored.iter().map(|(i, v)| (*i, v))) {
+    // (slice 2b: an edge of a material keener or duller than 1000 whole,
+    // the obsidian's, counts even whole)
+    let mut plain_keen = true;
+    for v in model.voxels.iter().filter(|v| v.purpose == EDGE) {
+        let Some(name) = items::MATERIALS.get(usize::from(v.material)) else { continue };
+        if r.item_materials.get(&name.to_string())?.is_some_and(|m| m.keen_pm != 1000) {
+            plain_keen = false;
+            break;
+        }
+    }
+    // (whole with a plain edge, or voxels not its weapon's model's: as before)
+    if whole && plain_keen || !items::fits(model, stored.iter().map(|(i, v)| (*i, v))) {
         return Ok(None);
     }
     let voxels: Vec<ItemVoxel> = stored.into_iter().map(|(_, v)| v).collect();
@@ -623,6 +645,52 @@ mod tests {
             .unwrap();
         let why = crate::rack::swap(&db, crate::bodies::PLAYER, crate::rack::Take::Floor(made[0]), None, 5000).unwrap_err();
         assert!(why.contains("debris"), "{why}");
+    }
+
+    /// Slice 2b: the ` menu's obsidian blade, in the player's right hand
+    /// (the sword it held at its feet): whole, it cuts at 1600; a blade's
+    /// edge meeting it chips it; a hard blunt blow on it shatters it across
+    /// and the end comes off.
+    #[test]
+    fn the_obsidian_blade_is_keen_chips_and_shatters() {
+        let db = arena();
+        crate::items::give(&db, crate::bodies::PLAYER, crate::bodies::RIGHT, "obsidian", 1000).unwrap();
+        let ob = db.read(|r| r.holds.get(&(crate::bodies::PLAYER, crate::bodies::RIGHT))).unwrap().unwrap();
+        db.read(|r| -> fold3::Result<()> {
+            assert_eq!(r.items.get(&ob)?.unwrap().weapon, "obsidian");
+            assert_eq!(items::voxels_of(r, ob)?.len(), items::model("obsidian").unwrap().voxels.len());
+            // the sword it held lies at its feet
+            assert!(matches!(r.items.get(&1)?.unwrap().at, crate::schema::Place::Floor(_)));
+            let row = r.weapons.get(&"obsidian".to_string())?.unwrap();
+            let worn = keen_rows(r, ob, "obsidian", &row)?.expect("obsidian counts whole");
+            assert_eq!(worn.at(300), 1600);
+            Ok(())
+        })
+        .unwrap();
+        crate::bodies::each_item_in_one_place(&db);
+        let mats = materials(&db);
+        let material = |i: u8| mats.get(usize::from(i)).cloned().flatten();
+        let k = db.read(|r| wear::Knobs::read(r)).unwrap();
+        // a sword's edge on it, an ordinary guard blow: it chips (marked or
+        // a bite) where steel would not be touched
+        let chip = Side { item: ob, holder: crate::bodies::PLAYER, dir: [0; 3], at: At::Along(300.0), want: Want::Struck, force: 400_000, lead: Lead::Sharp };
+        let fates = db.read(|r| plan(r, &chip, &material, &k)).unwrap();
+        assert!(!fates.is_empty(), "obsidian chips");
+        let sword = item_of(&db, "broadsword");
+        let steel = Side { item: sword, ..chip.clone() };
+        assert!(db.read(|r| plan(r, &steel, &material, &k)).unwrap().is_empty(), "steel is not touched");
+        // a mace heavy on its flat: it shatters across there
+        let blow = Side { force: 800_000, lead: Lead::Blunt, ..chip };
+        let gone = db.read(|r| plan(r, &blow, &material, &k)).unwrap();
+        assert!(gone.len() >= 4 && gone.iter().all(|(_, f)| *f == Fate::Gone), "{gone:?}");
+        assert!(db.read(|r| would_break(r, &blow, &material, &k)).unwrap().is_some());
+        let made = db
+            .write(|tx| {
+                mark(tx, &blow, &material, &k)?;
+                come_apart(tx, ob, crate::bodies::PLAYER, 1000, [0; 6], &k)
+            })
+            .unwrap();
+        assert_eq!(made.len(), 1, "the end comes off");
     }
 
     #[test]

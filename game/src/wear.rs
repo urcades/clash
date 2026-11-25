@@ -150,6 +150,16 @@ pub fn meet(
     Fate::Nothing
 }
 
+/// Items as matter, slice 2b: whether a blunt `force` on a voxel of
+/// brittle material `m` (its `shatter_pm` above 0) shatters it across: at
+/// `shatter_pm` of its threshold or more.
+pub fn shatters(force: i64, m: &ItemMaterial, thin: bool, mark: u8, lead: Lead, k: &Knobs) -> bool {
+    m.shatter_pm > 0
+        && lead == Lead::Blunt
+        && force >= k.floor
+        && force >= threshold(m, thin, mark, lead, k) * i64::from(m.shatter_pm) / 1000
+}
+
 /// How keen an edge voxel of material `m` with `mark` cuts, per mille.
 pub fn keen(m: &ItemMaterial, mark: u8, k: &Knobs) -> i64 {
     let whole = i64::from(m.keen_pm).max(0);
@@ -172,6 +182,7 @@ mod tests {
             impact_f: 500,
             absorb_pm: 50,
             keen_pm: 1000,
+            shatter_pm: 0,
         }
     }
     fn wood() -> ItemMaterial {
@@ -183,6 +194,7 @@ mod tests {
             impact_f: 85,
             absorb_pm: 300,
             keen_pm: 0,
+            shatter_pm: 0,
         }
     }
 

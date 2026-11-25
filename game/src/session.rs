@@ -803,7 +803,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick"),
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone"),
             ) => Some(word),
             _ => None,
         };
@@ -816,6 +816,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&format!("life {}", u8::from(on)));
                 })
                 .map_err(|e| e.to_string()),
+            // (items as matter, slice 2b: the ` menu's obsidian blade)
+            Ok(ClientMsg::Obsidian(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::items::give(&db, body, hand, "obsidian", now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::Items) => {
                 items_all.store(true, Ordering::Release);
                 items_want.store(true, Ordering::Release);

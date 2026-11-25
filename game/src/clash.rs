@@ -2175,6 +2175,7 @@ mod tests {
             impact_f: 0,
             absorb_pm: 0,
             keen_pm: 0,
+            shatter_pm: 0,
         }
     }
 

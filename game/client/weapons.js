@@ -147,6 +147,9 @@ window.Weapons = (() => {
   const EDGE_SIDE = -1;
   const BRASS = [176, 141, 72], COPPER = [168, 112, 78], WRAP = [38, 36, 40], WRAP_PALE = [206, 200, 182], LEATHER = [58, 44, 34];
   const FULLER = [150, 156, 168], EDGE_RGB = [226, 230, 236];
+  // (items as matter, slice 2b) volcanic glass: near black, and its knapped
+  // edge a paler grey-violet
+  const OBSIDIAN = [44, 38, 58], FLAKE = [104, 96, 128];
   function looked(id, weapon, voxelMm) {
     const draw = LOOKS[id];
     if (!draw) return null;
@@ -267,6 +270,18 @@ window.Weapons = (() => {
         d.span(y, -110, -90, rim ? IRON : STEEL, 2);
         d.span(y, 90, 110, rim ? IRON : STEEL, 2);
       }
+    },
+    // (slice 2b) the obsidian blade: a leather-wrapped wooden grip, a small
+    // wooden guard, a broad leaf of black glass swelling past its middle to
+    // a point, its knapped edges paler
+    obsidian: (d) => {
+      d.grip(LEATHER, 15);
+      d.span(-d.g - 1, -18, 18, WOOD, 0);
+      d.guard(40, WOOD, -1, 0);
+      const half = (t) => (t > 0.85 ? 4 + 30 * (1 - (t - 0.85) / 0.15) : 22 + 12 * Math.sin(Math.PI * t / 0.85 * 0.5 + Math.PI * 0.25));
+      d.run(0, d.n - 1, (t) => [-half(t), half(t)], OBSIDIAN);
+      d.run(0, d.n - 1, (t) => [half(t) - d.v, half(t)], FLAKE);
+      d.run(0, d.n - 1, (t) => [-half(t), -half(t) + d.v], FLAKE);
     },
     // a haft and a broad bearded blade to one side, a bright edge, a short poll behind
     axe: (d) => {

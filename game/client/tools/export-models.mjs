@@ -63,6 +63,8 @@ const METAL = new Set([
   [176, 141, 72], // brass
   [168, 112, 78], // copper
   [120, 96, 60], // the sword's guard
+  [44, 38, 58], // obsidian (slice 2b: hard, as metal is)
+  [104, 96, 128], // obsidian's knapped edge
 ].map(hex));
 const NOT_METAL = new Set([
   [74, 50, 32], // dark wood
@@ -72,7 +74,9 @@ const NOT_METAL = new Set([
   [206, 200, 182], // a pale wrap
   [58, 44, 34], // leather
 ].map(hex));
-const METALS = new Set(["steel", "iron"]);
+// (the hard materials a hard-coloured voxel belongs to; slice 2b: obsidian
+// too)
+const METALS = new Set(["steel", "iron", "obsidian"]);
 const BRIGHT_EDGE = hex([226, 230, 236]);
 function metalColour(rgb) {
   const h = hex(rgb);

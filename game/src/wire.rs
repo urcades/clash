@@ -891,6 +891,9 @@ pub enum ClientMsg {
     Lineup,
     /// The player chooses a named body for this life.
     Choose(String),
+    /// Items as matter, slice 2b: the ` menu gives body 1 or 2 a new
+    /// obsidian blade in hand 0 (left) or 1 (right).
+    Obsidian(BodyId, u8),
     /// Items as matter, slice 1: this browser draws items from their
     /// voxels: send it every item's (frame 5) and the `floor` frame, and
     /// each again when it changes.
@@ -1219,6 +1222,18 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["life"] => Ok(ClientMsg::Life),
         ["lineup"] => Ok(ClientMsg::Lineup),
         ["items"] => Ok(ClientMsg::Items),
+        ["obsidian", body, hand] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("an obsidian line names body 1 or 2".into()),
+            };
+            match *hand {
+                "0" => Ok(ClientMsg::Obsidian(body, 0)),
+                "1" => Ok(ClientMsg::Obsidian(body, 1)),
+                _ => Err("an obsidian line is `obsidian <body> <0|1>`".into()),
+            }
+        }
         ["choose", name] => Ok(ClientMsg::Choose(name.to_string())),
         ["choose", ..] => Err("a choose line is `choose <body>`".into()),
         ["figures", body, f, m, fat, e, sp] => {
@@ -1333,6 +1348,10 @@ mod tests {
         assert_eq!(floor(&[(1000, 3), (1002, 40)]), "floor\n1000 3\n1002 40\n");
         assert_eq!(floor(&[]), "floor\n");
         assert_eq!(parse("items"), Ok(ClientMsg::Items));
+        assert_eq!(parse("obsidian 1 0"), Ok(ClientMsg::Obsidian(PLAYER, 0)));
+        assert_eq!(parse("obsidian 2 1"), Ok(ClientMsg::Obsidian(CLONE, 1)));
+        assert!(parse("obsidian 3 1").is_err());
+        assert!(parse("obsidian 1 2").is_err());
     }
 
     /// Stage 3D-3: the rack had eight places, the last the kite shield's.

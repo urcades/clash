@@ -57,6 +57,8 @@ const SECOND = {
   "executioners-sword": row(250, 900, 2, 1000, [zone(0, 900, "edged", 2, 60)]),
   sledgehammer: row(150, 880, 2, 250, [zone(0, 820, "blunt", 15, 1900), zone(820, 880, "blunt", 65, 1700)]),
   axe: row(120, 600, 1, 250, [zone(0, 520, "blunt", 12, 1900), zone(520, 600, "edged", 3, 60)]),
+  // (slice 2b: the ` menu's obsidian blade)
+  obsidian: row(120, 720, 1, 1000, [zone(0, 720, "edged", 2, 45)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 
@@ -82,7 +84,7 @@ test("the_one_handed_spear_is_the_spears_model_moved_along_it", () => {
 test("each_voxel_has_a_material_purpose_and_zone", () => {
   for (const [id, m] of MODELS) {
     for (const c of m.cells) {
-      assert.ok(["steel", "iron", "wood", "leather", "padding"].includes(c.material), `${id} ${c.material}`);
+      assert.ok(["steel", "iron", "wood", "leather", "padding", "obsidian"].includes(c.material), `${id} ${c.material}`);
       assert.ok(["plain", "edge", "point", "face"].includes(c.purpose), `${id} ${c.purpose}`);
       assert.ok(c.zone === "-" || Number.isInteger(+c.zone), `${id} ${c.zone}`);
     }

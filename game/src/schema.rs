@@ -277,6 +277,11 @@ pub struct ItemMaterial {
     /// Items as matter, slice 2a: how keen an edge of it is when whole,
     /// per mille (steel 1000; `wear`). Not in the `arms` frame.
     pub keen_pm: i32,
+    /// Items as matter, slice 2b: how brittle it is: a blunt blow on a
+    /// voxel of it at this share of that voxel's threshold, per mille, or
+    /// more, takes every voxel of it in that row (it shatters across; 0
+    /// never: every material but obsidian). Not in the `arms` frame.
+    pub shatter_pm: i32,
 }
 
 /// One piece of an item along its length, from `from_mm` to `to_mm`
@@ -1013,8 +1018,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `spilled`, `Cause::Suffocated`, the `retches` and `breaths` tables.
 /// 51: items as matter, slice 1: the `item_voxels` table. 52: slice 2a:
 /// the item material's `keen_pm`. 53: wood's `impact_y` 45 -> 30 (a seed
-/// value).
-pub const FORMAT_VERSION: u64 = 53;
+/// value). 54: slice 2b: the item material's `shatter_pm`, the `obsidian`
+/// and `stone` materials, the `obsidian` weapon and its attacks.
+pub const FORMAT_VERSION: u64 = 54;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

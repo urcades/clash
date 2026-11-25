@@ -7522,6 +7522,43 @@ mod carve_tests {
         out
     }
 
+    /// Items as matter, slice 2b: a keener edge (obsidian's 1600) cuts
+    /// deeper into the same flesh at the same force than steel's 1000; a
+    /// keenness of exactly 1000 cuts exactly as no keenness at all.
+    #[test]
+    fn a_keener_edge_cuts_deeper_at_the_same_force() {
+        let arms = Arms::new();
+        let intact = soft_block(VoxelState::Intact);
+        let long = sweep(30.0, -100.0, 900.0);
+        let m = |t: Tissue| arms.materials[&t].clone();
+        let cut = |keen: Option<&dyn Fn(i32) -> i64>| {
+            resolve_halted(
+                &[(&intact, &flat())],
+                &long,
+                &arms.sword,
+                &arms.light,
+                &m,
+                0,
+                1000,
+                0,
+                &arms.knobs,
+                None,
+                keen,
+            )
+            .0
+        };
+        let steel = cut(None);
+        let same = cut(Some(&|_| 1000));
+        let obsidian = cut(Some(&|_| 1600));
+        assert_eq!(same, steel);
+        assert!(
+            removed(&obsidian).len() > removed(&steel).len(),
+            "obsidian {} steel {}",
+            removed(&obsidian).len(),
+            removed(&steel).len()
+        );
+    }
+
     #[test]
     fn crushed_voxels_cut_cheaper() {
         let arms = Arms::new();

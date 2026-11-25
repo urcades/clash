@@ -35,7 +35,7 @@ const MODELS: &str = include_str!("../models/items.txt");
 
 /// The materials an item voxel may be of, by index (`ItemVoxel::material`):
 /// the names of `item_materials`, in `arms`' seed order (a test ties them).
-pub const MATERIALS: [&str; 5] = ["steel", "iron", "wood", "leather", "padding"];
+pub const MATERIALS: [&str; 7] = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone"];
 
 /// What a voxel is for (`ItemVoxel::purpose`).
 pub const PLAIN: u8 = 0;
@@ -421,6 +421,72 @@ pub fn fits<'a>(m: &Model, mut voxels: impl Iterator<Item = (u16, &'a ItemVoxel)
     voxels.all(|(i, v)| m.voxels.get(usize::from(i)).is_some_and(|w| (w.x, w.y, w.z) == (v.x, v.y, v.z)))
 }
 
+/// Items as matter, slice 2b: a new item of weapon `weapon` (the ` menu's
+/// obsidian blade) put in `hand` (0 left, 1 right) of `body` (1 the player,
+/// 2 the clone), whole, past every item there is, with no home; what that
+/// hand held is put at the body's feet (an item in both hands, or the worn
+/// gloves, leaves both). One transaction.
+pub fn give(
+    db: &fold3::schema::Db<crate::schema::Arena>,
+    body: crate::schema::BodyId,
+    hand: u8,
+    weapon: &str,
+    now_ms: u64,
+) -> Result<(), String> {
+    use crate::bodies::{CLONE, PLAYER};
+    if body != PLAYER && body != CLONE {
+        return Err(format!("only the player or the clone is given an item, not body {body}"));
+    }
+    if hand > 1 {
+        return Err(format!("there is no hand {hand}"));
+    }
+    if model(weapon).is_none_or(|m| m.voxels.is_empty()) {
+        return Err(format!("there is no weapon {weapon:?} to give"));
+    }
+    db.write(|tx| {
+        if tx.weapons.get(&weapon.to_string())?.is_none() {
+            return Err(fold3::Error::reject(Refused(format!("there is no weapon {weapon:?}"))));
+        }
+        if let Some(old) = tx.holds.get(&(body, hand))? {
+            crate::bodies::put_on_floor(tx, old, body, now_ms, [0; 6])?;
+        }
+        let mut id: ItemId = 0;
+        for row in tx.read().items.iter() {
+            id = id.max(row?.0);
+        }
+        let mut id = id.saturating_add(1);
+        while tx.items.get(&id)?.is_some() {
+            id = id.saturating_add(1);
+        }
+        tx.items.upsert(
+            id,
+            crate::schema::ItemRow {
+                weapon: weapon.to_string(),
+                home: -1,
+                at: crate::schema::Place::Held { body, hand },
+            },
+        )?;
+        tx.holds.upsert((body, hand), id)?;
+        fresh(tx, id, weapon)
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(r) => r.0.clone(),
+        None => e.to_string(),
+    })
+}
+
+/// A refusal inside a transaction.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// Tests: every item has exactly a whole item's voxels, and no voxel
 /// belongs to an item that is not there.
 #[cfg(test)]
@@ -509,6 +575,8 @@ mod tests {
         crate::bodies::SPAWN_ITEMS
             .iter()
             .map(|(_, w, ..)| *w)
+            // (slice 2b: and the ` menu's obsidian blade)
+            .chain(["obsidian"])
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
