@@ -530,9 +530,21 @@ this section and the design above differ, this section is what the code does.
   edge is.
 - **A blunt blow** dents a voxel (`Pushed`, its dent code in the mark) at its
   `impact_y` × `armour.dent_pm` (half that once dented) and goes on into the
-  flesh by today's blunt rules, the dent pressing on what is under it; it
-  tears it at `armour.tear_pm` of that (rare); short of a dent it marks it and
-  keeps 0.15 of the blow, as tissue below its threshold does.
+  flesh by today's blunt rules, the dent pressing on what is under it. It
+  tears a voxel only once it is dented and struck again at `armour.tear_pm`
+  of that (rare: repeated blows at one place). Short of a dent it marks it
+  and keeps out its material's `spread_pm` of the blow (plate 850, as tissue
+  below its threshold; cloth 200; mail 0).
+- **Mail is flexible** (owner, 2026-11-25): it is never dented and passes a
+  blunt blow on, keeping out only its `absorb_pm` (40): a mace crushes under
+  mail about as on bare flesh, at least as under plate.
+- **Heavy plate is two layers** (owner, 2026-11-25): what an edge or a point
+  needs to pass a heavy plate voxel is × `armour.heavy_pm` (2000), what a
+  blunt blow needs to dent it × `armour.heavy_dent_pm` (1500). Light plate's
+  numbers are as before.
+- **Cloth and mail lie on the skin's own cells**: the sweep searches a body's
+  armour on a grid of its own, so neither hides the other (as first built, the
+  armour voxel hid the skin under it from the blade).
 - **Holes stay holes**: a removed armour voxel's row goes. Armour never holds
   a part on and is never walked.
 - **Wear on weapons from armour**: where armour turned an edge or a point,
@@ -556,7 +568,9 @@ this section and the design above differ, this section is what the code does.
 | `armour.burden_pm` | 250 |
 | `armour.plate_g` / `mail_g` / `cloth_g` | 4.6 / 5 / 1.25 g a voxel (light plate about 20 kg, heavy 43, mail about 12, cloth 4) |
 | item materials `point_pm` | steel and iron 4000, stone 4000, mail 200, cloth 600, the rest 1000 |
-| `mail` | absorb 80; `cloth` absorb 250 |
+| `mail` | absorb 40 (was 80, first 150); `cloth` absorb 250 |
+| `armour.heavy_pm` / `heavy_dent_pm` | 2000 / 1500 |
+| item materials `spread_pm` | plate's steel and iron 850, cloth 200, mail 0, the rest 850 |
 
 **Section 8, as tests** (`armour_does_what_section_eight_asks`, a sweep across
 the chest or forearm, a thrust into the chest): a katana's charged heavy on
@@ -564,13 +578,14 @@ light plate scuffs it and does nothing to the body; a mace's charged heavy on
 plate dents it and breaks the bone under it; a very strong body's (muscle
 11000) charged light cut cleaves plate, an ordinary one does not; mail turns a
 charged sword cut; a dagger's thrust goes through mail; cloth stops a light
-cut and a charged one goes through. (`armour_probe` and
+cut and a charged one goes through; heavy plate turns the cut that cleaves
+light plate; a mace crushes under mail at least as under plate and near as on
+bare flesh; a sledgehammer dents plate and tears a few voxels at most.
+(`armour_probe` and
 `armour_points_probe`, ignored, print every weapon against every suit.)
 
-**Format** 55 (3a-1), 56 (`point_pm`).
+**Format** 55 (3a-1), 56 (`point_pm`), 57 (`spread_pm`).
 
-**Left for later.** Heavy plate's second layer is not a second barrier to an
-edge or a point (the body's armour is one layer); the armpit, inner elbow and
-knee gaps are where a thrust gets through plate, but the clone does not aim at
+**Left for later.** The armpit, inner elbow and knee gaps are where a thrust gets through plate, but the clone does not aim at
 them yet (3b). Debris does not come off armour. A band under plate is not
 hidden. The burden counts armour on the feet only (not the swing's wind).
