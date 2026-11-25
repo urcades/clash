@@ -37,6 +37,9 @@ pub struct Knobs {
     pub hold_mm: i64,
     /// Thousandths of mm/s.
     pub debris_mm_s: i64,
+    /// Slice 2b: what a meeting with stone puts on a weapon, per mille of
+    /// what it brought.
+    pub stone_pm: i64,
 }
 
 impl Knobs {
@@ -52,6 +55,7 @@ impl Knobs {
             through_pm: get("wear.through_pm")?,
             hold_mm: get("wear.hold_mm")?,
             debris_mm_s: get("wear.debris_mm_s")?,
+            stone_pm: get("wear.stone_pm")?,
         })
     }
 
@@ -69,6 +73,7 @@ impl Knobs {
             through_pm: d("wear.through_pm"),
             hold_mm: d("wear.hold_mm"),
             debris_mm_s: d("wear.debris_mm_s"),
+            stone_pm: d("wear.stone_pm"),
         }
     }
 }

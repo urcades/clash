@@ -786,6 +786,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
+    let mut stone_rate = Rate::per_second(crate::stone::PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
@@ -816,6 +817,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&format!("life {}", u8::from(on)));
                 })
                 .map_err(|e| e.to_string()),
+            // (items as matter, slice 2b: a weapon met stone)
+            Ok(ClientMsg::Stone(m)) => {
+                if stone_rate.allow(Instant::now()) {
+                    crate::stone::meet(&db, &m, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             // (items as matter, slice 2b: the ` menu's obsidian blade)
             Ok(ClientMsg::Obsidian(body, hand)) => {
                 if swap_rate.allow(Instant::now()) {

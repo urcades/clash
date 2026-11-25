@@ -894,6 +894,8 @@ pub enum ClientMsg {
     /// Items as matter, slice 2b: the ` menu gives body 1 or 2 a new
     /// obsidian blade in hand 0 (left) or 1 (right).
     Obsidian(BodyId, u8),
+    /// Items as matter, slice 2b: a weapon met stone ([`crate::stone`]).
+    Stone(crate::stone::Meeting),
     /// Items as matter, slice 1: this browser draws items from their
     /// voxels: send it every item's (frame 5) and the `floor` frame, and
     /// each again when it changes.
@@ -1222,6 +1224,43 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["life"] => Ok(ClientMsg::Life),
         ["lineup"] => Ok(ClientMsg::Lineup),
         ["items"] => Ok(ClientMsg::Items),
+        ["stone", body, hand, attack, along, axis, speed, surface] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a stone line names body 1 or 2".into()),
+            };
+            let hand = match *hand {
+                "0" => 0,
+                "1" => 1,
+                _ => return Err("a stone line names hand 0 or 1".into()),
+            };
+            let attack = match *attack {
+                "-" => None,
+                a if valid_name(a) => Some(a.to_string()),
+                a => return Err(format!("{a:?} is not an attack")),
+            };
+            let n = |w: &str, max: i32| {
+                w.parse::<i32>()
+                    .ok()
+                    .filter(|v| (0..=max).contains(v))
+                    .ok_or_else(|| format!("{w:?} is not a whole number up to {max}"))
+            };
+            let surface = n(surface, i32::from(crate::stone::SURFACES) - 1)? as u8;
+            Ok(ClientMsg::Stone(crate::stone::Meeting {
+                body,
+                hand,
+                attack,
+                along_pm: n(along, 1000)?,
+                axis_cos_pm: n(axis, 1000)?,
+                speed_mm_s: n(speed, 1_000_000)?,
+                surface,
+            }))
+        }
+        ["stone", ..] => Err(
+            "a stone line is `stone <body> <hand> <attack|-> <along_pm> <axis_cos_pm> <speed_mm_s> <surface>`"
+                .into(),
+        ),
         ["obsidian", body, hand] => {
             let body = match *body {
                 "1" => PLAYER,
@@ -1352,6 +1391,23 @@ mod tests {
         assert_eq!(parse("obsidian 2 1"), Ok(ClientMsg::Obsidian(CLONE, 1)));
         assert!(parse("obsidian 3 1").is_err());
         assert!(parse("obsidian 1 2").is_err());
+        assert_eq!(
+            parse("stone 2 1 heavy-2h 1000 300 9000 3"),
+            Ok(ClientMsg::Stone(crate::stone::Meeting {
+                body: CLONE,
+                hand: 1,
+                attack: Some("heavy-2h".into()),
+                along_pm: 1000,
+                axis_cos_pm: 300,
+                speed_mm_s: 9000,
+                surface: 3,
+            }))
+        );
+        assert!(matches!(parse("stone 1 0 - 0 0 0 0"), Ok(ClientMsg::Stone(m)) if m.attack.is_none()));
+        assert!(parse("stone 1 0 - 1001 0 0 0").is_err());
+        assert!(parse("stone 1 0 - 0 0 0 5").is_err());
+        assert!(parse("stone 3 0 - 0 0 0 0").is_err());
+        assert!(parse("stone 1 0 -").is_err());
     }
 
     /// Stage 3D-3: the rack had eight places, the last the kite shield's.

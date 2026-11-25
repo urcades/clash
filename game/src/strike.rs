@@ -3020,7 +3020,7 @@ struct Striker<'a> {
 /// grams), each weighed at its material's density as committed in `r`
 /// ([`crate::arms::part_g`]; a material with no row weighs nothing, as in
 /// [`crate::arms::weight_in`]).
-fn parts_g(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<Vec<(i32, i32, i64)>> {
+pub(crate) fn parts_g(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<Vec<(i32, i32, i64)>> {
     weapon
         .parts
         .iter()
@@ -3036,7 +3036,7 @@ fn parts_g(r: &ArenaRead<'_>, weapon: &Weapon) -> fold3::Result<Vec<(i32, i32, i
 
 /// A weapon's blade length as a meeting measures along it: its last
 /// zone's end ([`clash::meeting`]).
-fn blade_length(weapon: &Weapon) -> i32 {
+pub(crate) fn blade_length(weapon: &Weapon) -> i32 {
     weapon.zones.iter().map(|z| z.to_mm).max().unwrap_or(0)
 }
 
@@ -3081,7 +3081,7 @@ fn faced(
 }
 
 /// The force of `weapon`'s default-grip `light` row (0 when it has none).
-fn light_force(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<i32> {
+pub(crate) fn light_force(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<i32> {
     Ok(crate::force::effective(r, weapon, "light")?.map_or(0, |a| a.base_momentum))
 }
 
@@ -4660,7 +4660,7 @@ fn held_item(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<Opt
 /// `made` is how many pieces and items this transaction has just written
 /// (they are not committed, so the read below does not see them). Items
 /// count as pieces. Returns the ids removed.
-fn limit_pieces(
+pub(crate) fn limit_pieces(
     tx: &mut ArenaWrite<'_>,
     max: usize,
     spared: &[BodyId],

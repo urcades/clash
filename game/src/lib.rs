@@ -29,6 +29,7 @@ pub mod rig;
 pub mod schema;
 pub mod sculpt;
 pub mod session;
+pub mod stone;
 pub mod sever;
 pub mod strike;
 pub mod tuning;

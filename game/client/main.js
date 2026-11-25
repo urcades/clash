@@ -2333,6 +2333,8 @@
     const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
     if (!(speed >= Live.MIN_SPEED)) return;
     wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
+    // (items as matter, slice 2b: the server marks the weapon where it met stone)
+    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n));
     if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
@@ -2422,6 +2424,8 @@
     const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
     wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]), deeper.surface, swing.weapon, weapon);
+    // (items as matter, slice 2b: the server marks the weapon where it met stone)
+    if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n));
     if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
     if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
       const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
