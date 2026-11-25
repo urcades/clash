@@ -97,13 +97,14 @@ pub fn item_voxels(item: ItemId, voxels: &[ItemVoxel]) -> Vec<u8> {
 }
 
 /// Items as matter, slice 3a-1: the `armour` text frame, one `<body>
-/// <item> <piece>` line per armour piece worn (piece 0..16,
-/// `armour::PIECE_NAMES`); sent right after `floor`, in the same frame's
-/// text (a browser that does not know it reads only `floor`'s lines).
-pub fn armour(rows: &[(BodyId, ItemId, u8)]) -> String {
+/// <item> <piece> <suit>` line per armour piece worn (piece 0..16,
+/// `armour::PIECE_NAMES`; slice 3b: the suit the piece is from, 0..4,
+/// `armour::SUITS`); sent right after `floor`, in the same frame's text (a
+/// browser that does not know it reads only `floor`'s lines).
+pub fn armour(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
     let mut out = String::from("armour\n");
-    for (body, item, piece) in rows {
-        out.push_str(&format!("{body} {item} {piece}\n"));
+    for (body, item, piece, suit) in rows {
+        out.push_str(&format!("{body} {item} {piece} {suit}\n"));
     }
     out
 }
@@ -1424,7 +1425,7 @@ mod tests {
         assert_eq!(parse("suit 2 0"), Ok(ClientMsg::Suit(CLONE, 0)));
         assert!(parse("suit 2 5").is_err());
         assert!(parse("suit 3 1").is_err());
-        assert_eq!(armour(&[(1, 50, 2)]), "armour\n1 50 2\n");
+        assert_eq!(armour(&[(1, 50, 2, 4)]), "armour\n1 50 2 4\n");
         assert_eq!(
             parse("stone 2 1 heavy-2h 1000 300 9000 3"),
             Ok(ClientMsg::Stone(crate::stone::Meeting {

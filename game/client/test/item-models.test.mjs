@@ -114,6 +114,9 @@ test("net_decodes_an_items_voxels_and_the_floor", () => {
   // (slice 3a-1: the armour worn, after the floor's lines)
   assert.deepEqual(Net.decode("floor\n1000 3\narmour\n1 50 2\n1 51 0\n2 60 3\n").armour,
     new Map([[1, [{ item: 50, piece: 2 }, { item: 51, piece: 0 }]], [2, [{ item: 60, piece: 3 }]]]));
+  // (slice 3b: and the suit each piece is from)
+  assert.deepEqual(Net.decode("floor\narmour\n1 50 2 4\n2 60 3 1\n").armour,
+    new Map([[1, [{ item: 50, piece: 2, suit: 4 }]], [2, [{ item: 60, piece: 3, suit: 1 }]]]));
 });
 
 test("a_worn_voxel_is_drawn_darker", () => {

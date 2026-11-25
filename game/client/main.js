@@ -1612,6 +1612,8 @@
         else if (key === "clone.run_mm_s") cloneRunSpeed = Math.max(0, value / 1e6);
         else if (key === "clone.gear") mindKnobs.gear = value > 0 ? 1 : 0; // (stage 3E-5: Gear)
         else if (key === "clone.regear_ms") regearMs = Math.max(0, value);
+        else if (key === "clone.armour") mindKnobs.armour = value > 0 ? 1 : 0; // (items as matter, slice 3b: it reads the armour it faces)
+        else if (key === "clone.unfit_pm") mindKnobs.unfitPm = Math.max(0, Math.min(1000, value));
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -3050,7 +3052,11 @@
     // (stage 3E-4: how its body is seen to breathe, from the breath as
     // drawn: easy, hard or gasping; never the wind figure)
     const breath = Pace.breathOf(playerPose.breath);
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath };
+    // (items as matter, slice 3b: the suit of each of its sixteen pieces, as
+    // drawn on it; 0 where none is worn; only when something is)
+    const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
+    for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}) };
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,

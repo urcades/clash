@@ -54,6 +54,13 @@
 // the shield; a step not answered in STEP_MS is given up.
 // Two weapons: the blow goes in the hand whose item scores better against
 // the guard as seen (ties: the hands in turn).
+// The armour it faces (items as matter, slice 3b; clone.armour, 0: as
+// before): what the player wears, as seen (look.suit), weighs each trial
+// blow by whether it gets through the piece over the height it is aimed at
+// (Blade.through: a blow that does not counts clone.unfit_pm of one that
+// does); against plate it also tries the neck. A suit seen changed since it
+// last looked (or first seen, anything worn) is a reason to go to the rack,
+// as a weapon the player took up is, for SEEN_MS.
 window.Gear = (() => {
   const STOPPED_N = 3; // blows in a row stopped or short: plainly not working
   const SHOVE_AFTER = 2; // blows in a row into the guard before a shove
@@ -72,13 +79,16 @@ window.Gear = (() => {
   const UP_MS = 700; // ms the player is up and closed before it draws its shield again
   const STEP_MS = 1500; // ms a stow, draw or grip asked is waited for
     const HEIGHTS = [0.92, 0.72, 0.55, 0.3]; // the head, chest, belly and thigh, of the height
+  // (slice 3b: the part each height is, for the armour over it; and the
+  // neck's height, tried too against plate)
+  const HEIGHT_PARTS = ["head", "chest", "chest", "right-leg"], NECK = 0.83;
   const MOVES = [{ fwd: 0, side: 0 }, { fwd: 1, side: 0 }, { fwd: 0, side: 1 }, { fwd: 0, side: -1 }, { fwd: -1, side: 0 }];
   const TALL = 1.8, BODY_PAD = 0.1; // a 1.8 m body; m of body round the spot a blade still meets
   const WALL_Z = -12; // the rack's wall (Rack's)
   const HAND_N = { left: 0, right: 1 };
 
   const on = (k) => !!k && k.gear > 0;
-  const create = () => ({ shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0 });
+  const create = () => ({ shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0 });
   const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
@@ -86,10 +96,17 @@ window.Gear = (() => {
   const level = (g) => (g === null || g === undefined ? null : typeof g === "string" ? g : g < -0.33 ? "low" : g > 0.33 ? "high" : "mid");
   const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
 
-  // The player's guard as last seen: { guard, shield } as Blade.guarded takes it.
-  function guardSeen(view) {
+  // The player's guard as last seen: { guard, shield } as Blade.guarded
+  // takes it; (slice 3b, with knobs that read armour and anything worn)
+  // and `suit`, the suit of each piece seen, and `unfit`, what a blow that
+  // does not get through it counts (clone.unfit_pm).
+  const suitOf = (view) => { const look = (view.other || {}).look || {}; return Array.isArray(look.suit) && look.suit.some((x) => x > 0) ? look.suit : null; };
+  function guardSeen(view, knobs) {
     const o = view.other || {}, look = o.look || {};
-    return { guard: level(look.guard), shield: o.hands ? o.hands.shield : null };
+    const out = { guard: level(look.guard), shield: o.hands ? o.hands.shield : null };
+    const suit = window.Blade && window.Blade.armourOn(knobs) ? suitOf(view) : null;
+    if (suit) Object.assign(out, { suit, unfit: Math.max(0, Math.min(1000, Number(knobs.unfitPm) || 0)) / 1000 });
+    return out;
   }
 
   function score(ctx, weapon, hand, grip, s, youReach) {
@@ -97,13 +114,16 @@ window.Gear = (() => {
     let open = 0, tried = 0;
     if (w) {
       const at = Math.max(0.5, 0.9 * reach);
+      // (slice 3b: against plate, the neck too)
+      const plate = !!s.suit && Blade.stuffOf(s.suit[2] | 0, 2) === "plate";
+      const hs = plate ? [...HEIGHTS, NECK] : HEIGHTS, parts = plate ? [...HEIGHT_PARTS, "neck"] : HEIGHT_PARTS;
       for (const kind of ["light", "heavy"]) {
         const vs = new Set(MOVES.map((m) => Attack.variant({ ...m, ground: true, boost: false }, w.style, kind)));
-        for (const v of vs) for (const f of HEIGHTS) {
+        for (const v of vs) hs.forEach((f, i) => {
           tried++;
           const d = Bout.trial(w, kind, v, f * TALL, at, 0);
-          if (d <= Blade.HIT + BODY_PAD && !Blade.guarded(s, f, 0)) open++;
-        }
+          if (d <= Blade.HIT + BODY_PAD && !Blade.guarded(s, f, 0)) open += !s.suit || Blade.through(w.row, v, s.suit, parts[i]) ? 1 : s.unfit;
+        });
       }
     }
     const share = tried ? open / tried : 0;
@@ -148,7 +168,7 @@ window.Gear = (() => {
   // The best rack item for its weapon hand, or null; with the time it would take.
   function choose(g, view, ctx, h, now) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
-    const s = guardSeen(view), youReach = Number.isFinite(you.reach) ? you.reach : 0;
+    const s = guardSeen(view, g.knobs), youReach = Number.isFinite(you.reach) ? you.reach : 0;
     g.judged = null;
     const cur = ctx.mine[h.weaponHand], cs = cur ? score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, s, youReach) : 0;
     const other = ctx.mine[h.weaponHand === "right" ? "left" : "right"];
@@ -184,9 +204,24 @@ window.Gear = (() => {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
     const h = hands(ctx.mine);
     let out = { ...d }, guard = ctx.guard, line = null, say = null;
+    g.knobs = knobs;
     // what the player holds: a change seen
     if (g.you === undefined) g.you = ctx.you;
     else if (ctx.you !== g.you) { g.you = ctx.you; if (ctx.you) g.youChangedAt = now; }
+    // (slice 3b) what the player wears: a change seen (or the first sight
+    // of anything worn), when it reads armour
+    // (only when what it holds would not get through it all: a weapon that
+    // fits stays in hand)
+    if (window.Blade && window.Blade.armourOn(knobs)) {
+      const suit = suitOf(view), key = suit ? suit.join(",") : "";
+      if (g.suit === undefined ? key !== "" : key !== g.suit) {
+        const cur = h.weaponHand ? ctx.mine[h.weaponHand] : null, yr = Number.isFinite(you.reach) ? you.reach : 0;
+        const sAs = guardSeen(view, knobs), sBare = { guard: sAs.guard, shield: sAs.shield };
+        const unfit = !!cur && !!sAs.suit && score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, sAs, yr) < score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, sBare, yr) - 1e-9;
+        g.suitChangedAt = unfit || !suit ? now : -Infinity;
+      }
+      g.suit = key;
+    }
     const fight = !d.mode || d.mode === "fight";
 
     // ---- the trip to the rack ----
@@ -228,7 +263,9 @@ window.Gear = (() => {
 
     // ---- choosing to change at a rack ----
     if (!g.two && fight && h.weaponHand && !ctx.swinging && !ctx.pending && now - g.lastChange >= ctx.regearMs) {
-      const why = now - g.youChangedAt <= SEEN_MS && g.youChangedAt > g.lastChange ? "you changed weapons" : g.stopped >= STOPPED_N ? "it is not getting through" : null;
+      const suitAt = Number.isFinite(g.suitChangedAt) ? g.suitChangedAt : -Infinity;
+      const why = now - g.youChangedAt <= SEEN_MS && g.youChangedAt > g.lastChange ? "you changed weapons"
+        : now - suitAt <= SEEN_MS && suitAt > g.lastChange ? "your armour" : g.stopped >= STOPPED_N ? "it is not getting through" : null;
       const best = why ? choose(g, view, ctx, h, now) : null;
       if (best) {
         g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now };
@@ -238,6 +275,7 @@ window.Gear = (() => {
         return { decision: out, guard: false, line, say: `${why}: to the rack for the ${best.weapon} (${best.score.toFixed(2)} over ${best.was.toFixed(2)})` };
       }
       if (why && now - g.youChangedAt > SEEN_MS) g.youChangedAt = -Infinity;
+      if (why && now - suitAt > SEEN_MS) g.suitChangedAt = -Infinity;
     }
 
     // ---- its shove running: it keeps in at its distance till the shove
@@ -282,7 +320,7 @@ window.Gear = (() => {
           say = "the shove: to load your guard";
         }
       } else if (h.both && out.attack) {
-        const s = guardSeen(view), yr = Number.isFinite(you.reach) ? you.reach : 0;
+        const s = guardSeen(view, knobs), yr = Number.isFinite(you.reach) ? you.reach : 0;
         const sr = score(ctx, ctx.mine.right.weapon, "right", 1, s, yr), sl = score(ctx, ctx.mine.left.weapon, "left", 1, s, yr);
         const hand = Math.abs(sr - sl) < 0.05 ? (g.turn++ % 2 ? "left" : "right") : sr > sl ? "right" : "left";
         out.attack = { ...a, hand };

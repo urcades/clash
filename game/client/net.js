@@ -200,14 +200,15 @@ window.Net = (() => {
     }
     if (kind === "floor") {
       // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`
-      // line per armour piece worn: `armour`, a map body → [{ item, piece }])
+      // line per armour piece worn: `armour`, a map body → [{ item, piece }];
+      // slice 3b: and the suit the piece is from, `<suit>` 0..4, as `suit`)
       const items = new Map(), armour = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
         if (n && n.length === 2) items.set(n[0], n[1]);
-        else if (n && n.length === 3) {
+        else if (n && (n.length === 3 || n.length === 4)) {
           if (!armour.has(n[0])) armour.set(n[0], []);
-          armour.get(n[0]).push({ item: n[1], piece: n[2] });
+          armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
         }
       }
       return { type: "floor", items, armour };

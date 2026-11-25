@@ -238,7 +238,11 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
         match i.at {
             Place::Floor(body) => rows.push((body, item)),
             // (slice 3a-1: the armour each body wears, after the floor's)
-            Place::Armour { body, piece } => worn.push((body, item, piece)),
+            // (slice 3b: and the suit its piece is from, as the clone sees it)
+            Place::Armour { body, piece } => {
+                let suit = crate::armour::SUITS.iter().position(|s| *s == i.weapon).unwrap_or(0) as u8;
+                worn.push((body, item, piece, suit));
+            }
             _ => {}
         }
     }
@@ -1043,4 +1047,33 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         }
     }
     closed.store(true, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{self, CLONE, PLAYER};
+
+    /// Items as matter, slice 3b: each worn piece's line names the suit it
+    /// is from (0..4, `armour::SUITS`), as the clone reads the armour.
+    #[test]
+    fn the_armour_lines_name_each_pieces_suit() {
+        let db = crate::schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        crate::armour::choose(&db, PLAYER, crate::armour::HEAVY_PLATE).unwrap();
+        crate::armour::choose(&db, CLONE, crate::armour::MAIL).unwrap();
+        let text = db.read(|r| floor_frame(r)).unwrap();
+        let lines: Vec<Vec<u32>> = text
+            .split("armour\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(lines.iter().filter(|l| l[0] == PLAYER).count(), crate::armour::PIECES);
+        assert!(lines.iter().all(|l| l.len() == 4));
+        assert!(lines.iter().filter(|l| l[0] == PLAYER).all(|l| l[3] == crate::armour::HEAVY_PLATE as u32));
+        assert!(lines.iter().filter(|l| l[0] == CLONE).all(|l| l[3] == crate::armour::MAIL as u32));
+    }
 }
