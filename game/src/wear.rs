@@ -188,6 +188,7 @@ mod tests {
             absorb_pm: 50,
             keen_pm: 1000,
             shatter_pm: 0,
+            point_pm: 1000,
         }
     }
     fn wood() -> ItemMaterial {
@@ -200,6 +201,7 @@ mod tests {
             absorb_pm: 300,
             keen_pm: 0,
             shatter_pm: 0,
+            point_pm: 1000,
         }
     }
 

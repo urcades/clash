@@ -11,7 +11,7 @@ use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
     Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, Guard, ItemId,
-    Kind, Material, PartIx, PieceRow, Place, Stopped, Strike, Tissue, VoxelKey, VoxelRow,
+    ItemMaterial, Kind, Material, PartIx, PieceRow, Place, Stopped, Strike, Tissue, VoxelKey, VoxelRow,
     VoxelState, Weapon, Wound, eye_of,
 };
 use crate::sever::{self, Anchor};
@@ -266,10 +266,72 @@ pub struct Outcome {
     /// head keeps its eye voxels); [`apply`] gives a piece no deadline, as
     /// a piece has no sight.
     pub shut: Vec<(BodyId, u8, u8)>,
+    /// Items as matter, slice 3a-2: what the blow did to worn armour, by
+    /// (group, armour voxel index in [`Worn::cells`]); empty with none.
+    pub armour: Vec<(usize, usize, ArmourHit)>,
+    /// Slice 3a-2: where armour turned the weapon, once per group: (group,
+    /// zone, place along the weapon mm, what led: edge or point, the
+    /// momentum then, thousandths).
+    pub turned: Vec<(usize, usize, i32, Contact, i64)>,
 }
 
 /// One body's voxels as placed for a strike, and the bones that carry them.
 pub type Group<'a> = (&'a [Placed], &'a Bones);
+
+/// Items as matter, slice 3a-2: one worn armour voxel placed for a strike
+/// (its `Placed` has tissue `Armor`, after the body's own voxels in its
+/// group): the item and its voxel's index, its material and its state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArmourCell {
+    pub item: ItemId,
+    pub index: u16,
+    pub material: ItemMaterial,
+    pub pushed: bool,
+    pub mark: u8,
+}
+
+/// What a blow did to one armour voxel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmourHit {
+    /// Its mark rose to this level (scuffed, nicked, scored).
+    Marked(u8),
+    /// Pushed in (dented), the way the blow travelled ([`dent_code`]).
+    Pushed(u8),
+    /// Gone: a hole, a tear, a cleave.
+    Removed,
+}
+
+/// The `armour.*` knobs the carve reads (see `tuning`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmourKnobs {
+    pub edge_pm: i64,
+    pub dent_pm: i64,
+    pub tear_pm: i64,
+    pub mark_pm: i64,
+    pub bar_area: i64,
+}
+
+impl ArmourKnobs {
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<ArmourKnobs> {
+        let get = |key: &str| tuning::value_in(r, key);
+        Ok(ArmourKnobs {
+            edge_pm: get("armour.edge_pm")?,
+            dent_pm: get("armour.dent_pm")?,
+            tear_pm: get("armour.tear_pm")?,
+            mark_pm: get("armour.mark_pm")?,
+            bar_area: get("armour.bar_area")? / 1000,
+        })
+    }
+}
+
+/// The armour worn in a strike's groups: per group, where its armour
+/// voxels start among its placed voxels and what each is.
+#[derive(Clone, Debug)]
+pub struct Worn {
+    pub start: Vec<usize>,
+    pub cells: Vec<Vec<ArmourCell>>,
+    pub knobs: ArmourKnobs,
+}
 
 /// Carve `placed` along `path`. Pure and deterministic: momentum is kept
 /// in integer thousandths; only distances are floats.
@@ -436,6 +498,7 @@ pub fn resolve_bodies(
 ) -> Outcome {
     resolve_halted(
         groups, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs, None, None,
+        None,
     )
     .0
 }
@@ -514,6 +577,7 @@ pub(crate) fn resolve_halted(
     knobs: &Knobs,
     halt: Option<Halt>,
     keen: Option<&dyn Fn(i32) -> i64>,
+    worn: Option<&Worn>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -532,6 +596,8 @@ pub(crate) fn resolve_halted(
         met_in: Vec::new(),
         parts_met_in: Vec::new(),
         shut: Vec::new(),
+        armour: Vec::new(),
+        turned: Vec::new(),
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
@@ -547,8 +613,31 @@ pub(crate) fn resolve_halted(
     // voxels do not bind this one's, and a point binds nothing
     let steps_n = instants.last().map_or(0, |s| s.step + 1);
     let mut width = vec![vec![0i64; steps_n]; groups.len()];
-    for v in met.iter().filter(|v| v.contact != Contact::Piercing) {
+    for v in met
+        .iter()
+        .filter(|v| v.contact != Contact::Piercing && groups[v.group].0[v.index].row.tissue != Tissue::Armor)
+    {
         width[v.group][instants[v.instant].step] += 1;
+    }
+    // (slice 3a-2) per group, whether armour has turned the weapon: from
+    // then on it meets that body as a blunt bar along its edge; and the
+    // armour met within one travel step, a layer as flesh's blunt layer is
+    // (each voxel meets the momentum entering it; it pays the mean cost and
+    // keeps the mean share once)
+    let mut turned = vec![false; groups.len()];
+    // (step, momentum in, cost, keep, voxels)
+    let mut alayers: Vec<Option<(usize, i64, i64, i64, i64)>> = vec![None; groups.len()];
+    // (and only where the blow lands: a body's armour of its first armour
+    // step; armour met later, along the blow's way through, is passed)
+    let mut afirst: Vec<Option<usize>> = vec![None; groups.len()];
+    let mut am_in: Vec<Option<i64>> = vec![None; groups.len()];
+    let mut asettled = vec![false; groups.len()];
+    fn asettle(m: &mut i64, l: (usize, i64, i64, i64, i64)) {
+        let (_, _, cost, keep, n) = l;
+        if n > 0 {
+            *m -= cost / n;
+            *m = *m * keep / (n * 1000);
+        }
     }
     let mut m = start;
     let mut stopped = false;
@@ -624,13 +713,22 @@ pub(crate) fn resolve_halted(
         contact,
         dent,
         along_mm,
+        thrusting,
     } in met
     {
+        // (slice 3a-2: an edge or point armour turned meets the rest of
+        // that body blunt)
+        let contact = if turned[g] { Contact::Blunt } else { contact };
         if let Some(h) = halt
             && !halted
             && instant >= h.instant
         {
             halted = true;
+            for open in alayers.iter_mut() {
+                if let Some(l) = open.take() {
+                    asettle(&mut m, l);
+                }
+            }
             for open in layers.iter_mut() {
                 if let Some(l) = open.take() {
                     settle(&mut m, &l);
@@ -649,6 +747,15 @@ pub(crate) fn resolve_halted(
             }
         }
         let step = instants[instant].step;
+        // (slice 3a-2: armour's layer closes at the body's flesh, and at
+        // its armour of another step)
+        let is_armour = worn.is_some() && groups[g].0[i].row.tissue == Tissue::Armor;
+        if alayers[g].is_some_and(|l| !is_armour || l.0 != step)
+            && let Some(l) = alayers[g].take()
+        {
+            asettle(&mut m, l);
+            asettled[g] = true;
+        }
         // a non-blunt voxel closes every layer; a blunt one, its body's
         // layer of another step
         for (h, open) in layers.iter_mut().enumerate() {
@@ -662,7 +769,7 @@ pub(crate) fn resolve_halted(
         }
         // the floor stops the blow between layers (a voxel of an open
         // layer is decided by what entered it)
-        if layers[g].is_none() && m < knobs.floor {
+        if layers[g].is_none() && alayers[g].is_none() && m < knobs.floor {
             floored = true;
             break;
         }
@@ -673,6 +780,100 @@ pub(crate) fn resolve_halted(
         }
         if spiked {
             done.insert((g, i));
+        }
+        // (items as matter, slice 3a-2) a worn armour voxel: met before the
+        // flesh under it, by its own material; what gets through goes on
+        if let Some(w) = worn
+            && groups[g].0[i].row.tissue == Tissue::Armor
+            && let Some(cell) = i.checked_sub(w.start[g]).and_then(|j| w.cells[g].get(j))
+        {
+            let j = i - w.start[g];
+            if *afirst[g].get_or_insert(step) != step {
+                continue;
+            }
+            let k = &w.knobs;
+            let mat = &cell.material;
+            let z = &weapon.zones[zone];
+            let keep = i64::from(1000 - mat.absorb_pm.clamp(0, 1000));
+            let mark = |level: u8| ArmourHit::Marked(level.saturating_add(1).min(crate::wear::MAX_MARK));
+            // (the momentum entering this body's armour decides all of it:
+            // one layer, charged once, its mean, when the flesh is met or
+            // the blow ends; armour met after that is decided alike and
+            // charges nothing more)
+            let m_in = *am_in[g].get_or_insert(m);
+            let charge = alayers[g].is_some() || !asettled[g];
+            if charge && alayers[g].is_none() {
+                alayers[g] = Some((step, m_in, 0, 0, 0));
+            }
+            // (the plate point flag: a thrust meets armour with the end of
+            // an edged zone as a point, against items only)
+            let point = contact == Contact::Piercing
+                || (contact == Contact::Edged && thrusting && along_mm >= z.to_mm - 2 * VOXEL_MM);
+            let mut turn = |outcome: &mut Outcome, lead: Contact| {
+                if !turned[g] {
+                    turned[g] = true;
+                    outcome.turned.push((g, zone, along_mm, lead, m_in));
+                }
+            };
+            // (what this voxel charges the layer: a cost and a share kept)
+            let (cost, kept) = if point {
+                let pierce = i64::from(z.pierce_pm);
+                let at = i64::from(mat.shear_y) * i64::from(mat.point_pm) * pierce / 1000;
+                if m_in >= at {
+                    outcome.armour.push((g, j, ArmourHit::Removed));
+                    (i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000 * pierce / 1000, 1000)
+                } else {
+                    if m_in >= at * k.mark_pm / 1000 {
+                        outcome.armour.push((g, j, mark(cell.mark)));
+                    }
+                    turn(&mut outcome, Contact::Piercing);
+                    (0, keep)
+                }
+            } else if contact == Contact::Edged {
+                let at = i64::from(mat.shear_y) * k.edge_pm;
+                if m_in >= at {
+                    outcome.armour.push((g, j, ArmourHit::Removed));
+                    (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / 1000, 1000)
+                } else {
+                    if m_in >= at * k.mark_pm / 1000 {
+                        outcome.armour.push((g, j, mark(cell.mark)));
+                    }
+                    turn(&mut outcome, Contact::Edged);
+                    (0, keep)
+                }
+            } else if turned[g] {
+                // (an edge or point turned meets the rest as a bar: it marks
+                // and goes on inward, never dents or tears)
+                let t = i64::from(mat.impact_y) * k.dent_pm;
+                if m_in >= t * k.mark_pm / 1000 {
+                    outcome.armour.push((g, j, mark(cell.mark)));
+                }
+                (0, keep)
+            } else {
+                // blunt: dented past its impact yield, torn far past it;
+                // below, a mark and most of the blow spread away
+                let t = i64::from(mat.impact_y) * k.dent_pm;
+                let t = if cell.pushed { t / 2 } else { t };
+                let cost = i64::from(mat.impact_f) * knobs.crush_cost * k.dent_pm / 1000;
+                if m_in >= t * k.tear_pm / 1000 {
+                    outcome.armour.push((g, j, ArmourHit::Removed));
+                    (cost, keep)
+                } else if m_in >= t {
+                    outcome.armour.push((g, j, ArmourHit::Pushed(dent.max(1))));
+                    (if cell.pushed { cost / 2 } else { cost }, keep)
+                } else {
+                    if m_in >= t * k.mark_pm / 1000 {
+                        outcome.armour.push((g, j, mark(cell.mark)));
+                    }
+                    (0, 150 * keep / 1000)
+                }
+            };
+            if charge && let Some(l) = alayers[g].as_mut() {
+                l.2 += cost;
+                l.3 += kept;
+                l.4 += 1;
+            }
+            continue;
         }
         outcome.met += 1;
         let p = &groups[g].0[i];
@@ -689,7 +890,12 @@ pub(crate) fn resolve_halted(
         }
         let mat = materials(p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
-        let spread_pm = 1000 + 10 * i64::from(weapon.zones[zone].contact_area);
+        // (slice 3a-2: an edge armour turned spreads along the edge in
+        // contact: a bar, `armour.bar_area`)
+        let spread_pm = match worn {
+            Some(w) if turned[g] && weapon.zones[zone].contact != Contact::Blunt => 1000 + 10 * w.knobs.bar_area,
+            _ => 1000 + 10 * i64::from(weapon.zones[zone].contact_area),
+        };
         if contact == Contact::Blunt {
             let m = layers[g]
                 .get_or_insert(Layer {
@@ -954,6 +1160,9 @@ pub(crate) fn resolve_halted(
         }
         outcome.per_body[at].1 = m.max(0);
     }
+    for l in alayers.into_iter().flatten() {
+        asettle(&mut m, l);
+    }
     for l in layers.into_iter().flatten() {
         settle(&mut m, &l);
         outcome.per_body[l.at].1 = m.max(0);
@@ -1052,6 +1261,10 @@ struct Met {
     /// Where along the weapon it met, mm from its base (items as matter,
     /// slice 2a: the edge's keenness there).
     along_mm: i32,
+    /// Items as matter, slice 3a-2: whether the weapon travelled along its
+    /// own axis there (a thrust): an edged zone's end meets armour as a
+    /// point then (the plate point flag: against items only).
+    thrusting: bool,
 }
 
 /// The neighbour step (dx, dy, dz), each −1..=1 and not all 0, of a dent
@@ -1197,7 +1410,7 @@ fn meetings_in(
     // with what, and for a blunt contact the dent direction: (zone,
     // contact, dent)
     let meet =
-        |instant: usize, m: &[f32; 16], la: V3, lb: V3, c: V3| -> Option<(usize, Contact, u8, i32)> {
+        |instant: usize, m: &[f32; 16], la: V3, lb: V3, c: V3| -> Option<(usize, Contact, u8, i32, bool)> {
             let lo = c.map(|c| c - grow);
             let hi = c.map(|c| c + grow);
             let (t0, t1) = clip_segment(la, lb, lo, hi)?;
@@ -1241,15 +1454,15 @@ fn meetings_in(
             } else {
                 0
             };
-            Some((zi, contact, dent, along(t)))
+            Some((zi, contact, dent, along(t), thrusting))
         };
     // per group, the first instant each voxel is met, its centre's
     // squared distance to the blade then, and the zone and contact
-    let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32)> = Vec::new();
+    let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32, bool)> = Vec::new();
     for (g, &(placed, bones)) in groups.iter().enumerate() {
         let grids = BoneGrid::all(placed);
-        // (instant, squared distance, zone, contact, dent, along)
-        type First = (usize, f64, usize, Contact, u8, i32);
+        // (instant, squared distance, zone, contact, dent, along, thrusting)
+        type First = (usize, f64, usize, Contact, u8, i32, bool);
         let mut first: Vec<Option<First>> = vec![None; placed.len()];
         for (instant, &(a, b)) in blades.iter().enumerate() {
             for (bone, grid) in grids.iter().enumerate() {
@@ -1284,7 +1497,7 @@ fn meetings_in(
                                     continue;
                                 }
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
-                                if let Some((zone, contact, dent, along)) =
+                                if let Some((zone, contact, dent, along, thrusting)) =
                                     meet(instant, &bones[bone], la, lb, c)
                                 {
                                     first[i] = Some((
@@ -1294,6 +1507,7 @@ fn meetings_in(
                                         contact,
                                         dent,
                                         along,
+                                        thrusting,
                                     ));
                                 }
                             }
@@ -1303,20 +1517,24 @@ fn meetings_in(
             }
         }
         met.extend(first.iter().enumerate().filter_map(|(i, f)| {
-            f.map(|(instant, d2, zone, contact, dent, along)| {
-                (instant, d2, g, i, zone, contact, dent, along)
+            f.map(|(instant, d2, zone, contact, dent, along, thrusting)| {
+                (instant, d2, g, i, zone, contact, dent, along, thrusting)
             })
         }));
     }
     let key = |g: usize, i: usize| &groups[g].0[i].key;
+    // (items as matter, slice 3a-2: armour in place of the skin, on the
+    // very cell of a skin voxel, is met first; with no armour nothing ties)
+    let armour = |g: usize, i: usize| groups[g].0[i].row.tissue == Tissue::Armor;
     met.sort_by(|x, y| {
         x.0.cmp(&y.0)
             .then(x.1.total_cmp(&y.1))
+            .then_with(|| armour(y.2, y.3).cmp(&armour(x.2, x.3)))
             .then_with(|| key(x.2, x.3).cmp(key(y.2, y.3)))
     });
     let met = met
         .into_iter()
-        .map(|(instant, _, group, index, zone, contact, dent, along_mm)| Met {
+        .map(|(instant, _, group, index, zone, contact, dent, along_mm, thrusting)| Met {
             instant,
             group,
             index,
@@ -1324,6 +1542,7 @@ fn meetings_in(
             contact,
             dent,
             along_mm,
+            thrusting,
         })
         .collect();
     (met, instants)
@@ -2070,9 +2289,17 @@ fn apply_as(
         {
             return refuse(format!("there is no material for {:?}", p.row.tissue));
         }
+        // (items as matter, slice 3a-2: the armour each struck body wears,
+        // placed with its bones after its own voxels; none worn: the groups
+        // are its voxels alone, exactly as before)
+        let (armoured, worn) = place_armour(&r, &placed_bodies)?;
         let groups: Vec<Group<'_>> = placed_bodies
             .iter()
-            .map(|(_, placed, bones, _)| (placed.as_slice(), bones))
+            .zip(&armoured)
+            .map(|((_, placed, bones, _), extra)| match extra {
+                Some(all) => (all.as_slice(), bones),
+                None => (placed.as_slice(), bones),
+            })
             .collect();
         // (items as matter, slice 2a: a worn edge cuts less keenly; a
         // whole item exactly as before)
@@ -2095,6 +2322,7 @@ fn apply_as(
                 &knobs,
                 halt,
                 keen,
+                worn.as_ref(),
             )
         };
         // the first struck weapon the blade meets, and the clash there:
@@ -2298,6 +2526,43 @@ fn apply_as(
                 }
             }
         };
+        // (items as matter, slice 3a-2) what the blow did to worn armour,
+        // and to the weapon armour turned (once per body, where it met)
+        let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
+        if let Some(w) = &worn {
+            for &(g, j, hit) in &outcome.armour {
+                let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
+                let key = (cell.item, cell.index);
+                let Some(v) = tx.item_voxels.get(&key)? else { continue };
+                match hit {
+                    ArmourHit::Marked(level) => {
+                        if v.state != crate::items::PUSHED && level > v.mark {
+                            tx.item_voxels.upsert(key, crate::schema::ItemVoxel { mark: level, ..v })?;
+                        }
+                    }
+                    ArmourHit::Pushed(code) => {
+                        tx.item_voxels.upsert(key, crate::schema::ItemVoxel { state: crate::items::PUSHED, mark: code, ..v })?;
+                    }
+                    ArmourHit::Removed => {
+                        tx.item_voxels.remove(&key)?;
+                    }
+                }
+            }
+            if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
+                for &(_, _, along, lead, m) in &outcome.turned {
+                    armour_sides.push(crate::damage::Side {
+                        item,
+                        holder: req.attacker,
+                        dir: [0; 3],
+                        at: crate::damage::At::Along(crate::damage::own_along(&weapon, &own, f64::from(along))),
+                        want: if lead == Contact::Piercing { crate::damage::Want::Point } else { crate::damage::Want::Edge },
+                        force: m,
+                        lead: crate::wear::Lead::Blunt,
+                    });
+                }
+            }
+        }
+        wear_sides.extend(armour_sides);
         // (items as matter, slice 2a) both items marked where they met
         let mut wear_broke: Vec<&crate::damage::Side> = Vec::new();
         if !wear_sides.is_empty() {
@@ -3471,6 +3736,68 @@ fn parried_opening(
 /// then its left hand): the body, what it holds there, where it is placed
 /// (its solid, which says how many hands hold it), and the meeting. The blade's zones are `weapon`'s (the shape
 /// it strikes with).
+/// Items as matter, slice 3a-2: for each placed body, its voxels followed
+/// by the armour it wears placed with its bones (`None` when it wears none,
+/// so its group is its voxels alone), and what each armour voxel is.
+#[allow(clippy::type_complexity)]
+fn place_armour(
+    r: &ArenaRead<'_>,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
+    let mut by_body: HashMap<BodyId, Vec<ItemId>> = HashMap::new();
+    for row in r.items.iter() {
+        let (id, i) = row?;
+        if let Place::Armour { body, .. } = i.at {
+            by_body.entry(body).or_default().push(id);
+        }
+    }
+    let mut out = Vec::new();
+    let (mut start, mut cells) = (Vec::new(), Vec::new());
+    let mut any = false;
+    let mut mats: HashMap<u8, Option<ItemMaterial>> = HashMap::new();
+    for (body, placed, bones, _) in placed_bodies {
+        start.push(placed.len());
+        let mut mine = Vec::new();
+        let mut all: Option<Vec<Placed>> = None;
+        for &item in by_body.get(body).map_or(&[][..], |v| v.as_slice()) {
+            for row in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
+                let ((_, index), v) = row?;
+                if !mats.contains_key(&v.material) {
+                    let name = crate::items::MATERIALS.get(usize::from(v.material)).copied().unwrap_or("");
+                    mats.insert(v.material, r.item_materials.get(&name.to_string())?);
+                }
+                let Some(Some(material)) = mats.get(&v.material).cloned() else { continue };
+                let bone = rig::bone_of(v.part, v.y);
+                let m = &bones[bone];
+                let s = VOXEL_MM as f32;
+                let l = [f32::from(v.x) * s, f32::from(v.y) * s, f32::from(v.z) * s];
+                let world_mm = [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+                let list = all.get_or_insert_with(|| placed.clone());
+                list.push(Placed {
+                    key: VoxelKey { body: *body, part: v.part, x: v.x, y: v.y, z: v.z },
+                    row: VoxelRow {
+                        tissue: Tissue::Armor,
+                        state: if v.state == crate::items::PUSHED { VoxelState::Crushed } else { VoxelState::Intact },
+                        mark: v.mark,
+                    },
+                    bone: bone as u8,
+                    world_mm,
+                });
+                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark });
+                any = true;
+            }
+        }
+        out.push(all);
+        cells.push(mine);
+    }
+    let worn = if any {
+        Some(Worn { start, cells, knobs: ArmourKnobs::read(r)? })
+    } else {
+        None
+    };
+    Ok((out, worn))
+}
+
 /// The item materials by index (`items::MATERIALS`), as committed in `r`.
 fn item_materials_of(
     r: &ArenaRead<'_>,
@@ -7544,6 +7871,7 @@ mod carve_tests {
                 &arms.knobs,
                 None,
                 keen,
+                None,
             )
             .0
         };
@@ -8922,6 +9250,216 @@ mod apply_tests {
             })
             .collect();
         (row_y, path)
+    }
+
+    /// Items as matter, slice 3a-2: one blow on the clone in `suit` (its
+    /// sword out of the way): a sweep across `part` at body height `y`, or a
+    /// thrust into the chest when `part` is `None`; the player holding
+    /// `weapon` with `muscle` per mille. The reply, the armour voxels gone,
+    /// those marked or dented, and the clone's breaks.
+    #[allow(clippy::too_many_arguments)]
+    fn on_armour(weapon: &str, attack: &str, charge: i32, part: Option<(PartIx, i32)>, suit: u8, muscle: i32) -> (Struck, usize, usize, usize) {
+        let db = arena();
+        db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+        if muscle != 1000 {
+            crate::build::set_body(&db, PLAYER, &crate::build::Build { muscle, ..crate::build::DEFAULT }).unwrap();
+        }
+        if weapon != "broadsword" {
+            holding(&db, weapon);
+        }
+        crate::armour::choose(&db, CLONE, suit).unwrap();
+        let tally = |db: &Db<Arena>| -> (usize, usize) {
+            db.read(|r| -> fold3::Result<(usize, usize)> {
+                let (mut n, mut w) = (0, 0);
+                for row in r.items.iter() {
+                    let (id, i) = row?;
+                    if matches!(i.at, schema::Place::Armour { body: CLONE, .. }) {
+                        let v = crate::items::voxels_of(r, id)?;
+                        n += v.len();
+                        w += v.iter().filter(|v| v.mark > 0 || v.state > 0).count();
+                    }
+                }
+                Ok((n, w))
+            })
+            .unwrap()
+        };
+        let (n0, _) = tally(&db);
+        let req = match part {
+            Some((part, y)) => {
+                let (_, path) = row_sweep(&db, &clone_pose(), part, y);
+                Request { weapon: weapon.into(), attack: attack.into(), ..charged(heavy(path), charge) }
+            }
+            None => thrust_at(&db, &clone_pose(), [60.0, 1310.0, -1640.0], [0.0, 0.0, 1.0], weapon, attack, charge, 100.0, 260.0),
+        };
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        let (n1, w) = tally(&db);
+        let breaks = db.read(|r| r.breaks.range((CLONE, 0, 0)..=(CLONE, PartIx::MAX, u8::MAX)).count());
+        (s, n0 - n1, w, breaks)
+    }
+
+    /// Items as matter, slice 3a-2, the design's section 8 rows (a sweep
+    /// across the chest or the forearm, a thrust into the chest):
+    /// - a katana on plate: scuffs and nothing more;
+    /// - a mace on plate: dents, and the bone under it broken;
+    /// - a very strong body's (charged) light cut cleaves plate, and an
+    ///   ordinary one does not;
+    /// - mail turns an edge; a point gets through;
+    /// - cloth stops a light cut; a charged cut goes through it.
+    #[test]
+    fn armour_does_what_section_eight_asks() {
+        use crate::armour::{CLOTH, LIGHT_PLATE, MAIL};
+        let chest = Some((TORSO, 1310));
+        let forearm = Some((LOWER_LEFT_ARM, forearm_mid()));
+        let (s, gone, worn, _) = on_armour("katana", "heavy", 1000, chest, LIGHT_PLATE, 1000);
+        assert_eq!((s.removed, s.crushed, gone), (0, 0, 0), "katana on plate: {s:?}");
+        assert!(worn > 0, "katana on plate scuffs it");
+        let (s, _, worn, breaks) = on_armour("mace", "heavy", 1000, forearm, LIGHT_PLATE, 1000);
+        assert!(worn > 0 && breaks > 0, "mace on plate: dents {worn}, breaks {breaks}: {s:?}");
+        let (s, gone, _, _) = on_armour("broadsword", "light", 1000, chest, LIGHT_PLATE, 11000);
+        assert!(gone > 0 && s.removed > 0, "a very strong light cut cleaves plate: {gone} {s:?}");
+        let (s, gone, _, _) = on_armour("broadsword", "light", 1000, chest, LIGHT_PLATE, 1000);
+        assert_eq!((s.removed, gone), (0, 0), "an ordinary one does not: {s:?}");
+        let (s, gone, _, _) = on_armour("broadsword", "heavy", 1000, chest, MAIL, 1000);
+        assert_eq!((s.removed, gone), (0, 0), "mail turns an edge: {s:?}");
+        let (s, gone, _, _) = on_armour("dagger", "light", 0, None, MAIL, 1000);
+        assert!(gone > 0 && s.removed > 0, "a point gets through mail: {s:?}");
+        let (s, gone, _, _) = on_armour("broadsword", "light", 0, chest, CLOTH, 1000);
+        assert_eq!((s.removed, gone), (0, 0), "cloth stops a light cut: {s:?}");
+        let (s, gone, _, _) = on_armour("broadsword", "heavy", 1000, chest, CLOTH, 1000);
+        assert!(gone > 0 && s.removed > 0, "a charged cut goes through cloth: {s:?}");
+    }
+
+    /// Items as matter, slice 3a-2 (a probe): each weapon's blow across the
+    /// clone's torso and forearm in each suit: what it removed and crushed of
+    /// the body, what it did to the armour, the breaks
+    /// (`cargo test -p duel armour_probe -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn armour_probe() {
+        let cases: &[(&str, &str, i32)] = &[
+            ("broadsword", "light", 0),
+            ("broadsword", "heavy", 1000),
+            ("katana", "heavy", 1000),
+            ("mace", "heavy", 1000),
+            ("sledgehammer", "heavy", 1000),
+        ];
+        let only = std::env::var("PROBE_ONLY").ok();
+        for &(weapon, attack, charge) in cases {
+            if only.as_deref().is_some_and(|o| o != weapon) {
+                continue;
+            }
+            for (part, y) in [(TORSO, 1310), (LOWER_LEFT_ARM, forearm_mid())] {
+                let mut line = format!("{weapon:>10} {attack} c{charge} part {part}:");
+                for suit in 0..5u8 {
+                    if only.is_some() && (suit != 3 || part != TORSO) {
+                        continue;
+                    }
+                    let db = arena();
+                    // the clone's sword out of the way (no clash)
+                    db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+                    if weapon != "broadsword" {
+                        holding(&db, weapon);
+                    }
+                    crate::armour::choose(&db, CLONE, suit).unwrap();
+                    let (_, path) = row_sweep(&db, &clone_pose(), part, y);
+                    let req = Request { weapon: weapon.into(), attack: attack.into(), ..charged(heavy(path), charge) };
+                    let before = db.read(|r| -> fold3::Result<usize> {
+                        let mut n = 0;
+                        for row in r.items.iter() {
+                            let (id, i) = row?;
+                            if matches!(i.at, schema::Place::Armour { body: CLONE, .. }) {
+                                n += crate::items::voxels_of(r, id)?.len();
+                            }
+                        }
+                        Ok(n)
+                    }).unwrap();
+                    let s = match apply(&db, &req, T0, 1000) {
+                        Ok(s) => s,
+                        Err(e) => { line.push_str(&format!(" [{suit}: {e}]")); continue; }
+                    };
+                    let (gone, worn) = db.read(|r| -> fold3::Result<(usize, usize)> {
+                        let (mut n, mut w) = (0, 0);
+                        for row in r.items.iter() {
+                            let (id, i) = row?;
+                            if matches!(i.at, schema::Place::Armour { body: CLONE, .. }) {
+                                let v = crate::items::voxels_of(r, id)?;
+                                n += v.len();
+                                w += v.iter().filter(|v| v.mark > 0 || v.state > 0).count();
+                            }
+                        }
+                        Ok((n, w))
+                    }).unwrap();
+                    let breaks = db.read(|r| r.breaks.range((CLONE, 0, 0)..=(CLONE, PartIx::MAX, u8::MAX)).count());
+                    line.push_str(&format!(" | s{suit} m{} rm{} cr{} brk{} armour-{} worn{}", s.momentum, s.removed, s.crushed, breaks, before - gone, worn));
+                }
+                println!("{line}");
+            }
+        }
+    }
+
+    /// Items as matter, slice 3a-2 (a probe): thrusts into the chest and a
+    /// very strong body's light cut, in each suit
+    /// (`cargo test -p duel armour_points_probe -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn armour_points_probe() {
+        const FORE: V3 = [0.0, 0.0, 1.0];
+        let chest = [60.0, 1310.0, -1640.0];
+        let tally = |db: &Db<Arena>| -> (usize, usize) {
+            db.read(|r| -> fold3::Result<(usize, usize)> {
+                let (mut n, mut w) = (0, 0);
+                for row in r.items.iter() {
+                    let (id, i) = row?;
+                    if matches!(i.at, schema::Place::Armour { body: CLONE, .. }) {
+                        let v = crate::items::voxels_of(r, id)?;
+                        n += v.len();
+                        w += v.iter().filter(|v| v.mark > 0 || v.state > 0).count();
+                    }
+                }
+                Ok((n, w))
+            })
+            .unwrap()
+        };
+        for (weapon, attack, charge) in [("dagger", "light", 0), ("spear", "light", 0), ("spear", "heavy", 1000), ("broadsword", "light", 0), ("broadsword", "heavy", 1000)] {
+            let mut line = format!("thrust {weapon:>10} {attack} c{charge}:");
+            for suit in 0..5u8 {
+                let db = arena();
+                db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+                if weapon != "broadsword" {
+                    holding(&db, weapon);
+                }
+                crate::armour::choose(&db, CLONE, suit).unwrap();
+                let (n0, _) = tally(&db);
+                let req = thrust_at(&db, &clone_pose(), chest, FORE, weapon, attack, charge, 100.0, 260.0);
+                match apply(&db, &req, T0, 1000) {
+                    Ok(s) => {
+                        let (n1, w) = tally(&db);
+                        line.push_str(&format!(" | s{suit} m{} rm{} cr{} armour-{} worn{}", s.momentum, s.removed, s.crushed, n0 - n1, w));
+                    }
+                    Err(e) => line.push_str(&format!(" | s{suit} {e}")),
+                }
+            }
+            println!("{line}");
+        }
+        for muscle in [1000, 4000, 11000] {
+            let mut line = format!("strong charged light sweep, muscle {muscle}:");
+            for suit in [0u8, 3, 4] {
+                let db = arena();
+                db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+                crate::build::set_body(&db, PLAYER, &crate::build::Build { muscle, ..crate::build::DEFAULT }).unwrap();
+                crate::armour::choose(&db, CLONE, suit).unwrap();
+                let (n0, _) = tally(&db);
+                let (_, path) = row_sweep(&db, &clone_pose(), TORSO, 1310);
+                match apply(&db, &charged(light(path), 1000), T0, 1000) {
+                    Ok(s) => {
+                        let (n1, w) = tally(&db);
+                        line.push_str(&format!(" | s{suit} m{} rm{} cr{} armour-{} worn{}", s.momentum, s.removed, s.crushed, n0 - n1, w));
+                    }
+                    Err(e) => line.push_str(&format!(" | s{suit} {e}")),
+                }
+            }
+            println!("{line}");
+        }
     }
 
     fn heavy(path: Vec<Sample>) -> Request {
@@ -17826,6 +18364,8 @@ mod apply_tests {
             met_in: vec![],
             parts_met_in: vec![],
             shut: vec![],
+            armour: vec![],
+            turned: vec![],
         };
         let req = Request {
             weapon: weapon.into(),

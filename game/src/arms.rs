@@ -50,7 +50,7 @@ const MATERIALS: [(Tissue, Material); 17] = [
 ];
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm,
-/// keen_pm, shatter_pm).
+/// keen_pm, shatter_pm, point_pm).
 const fn item_material(
     density: i32,
     shear_y: i32,
@@ -60,6 +60,7 @@ const fn item_material(
     absorb_pm: i32,
     keen_pm: i32,
     shatter_pm: i32,
+    point_pm: i32,
 ) -> ItemMaterial {
     ItemMaterial {
         density,
@@ -70,6 +71,7 @@ const fn item_material(
         absorb_pm,
         keen_pm,
         shatter_pm,
+        point_pm,
     }
 }
 
@@ -86,17 +88,19 @@ const fn item_material(
 /// arena's floor and walls as an item material (granite: hard, dense,
 /// never an edge), what a swing into them meets.
 const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
-    ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0)),
-    ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0)),
-    ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0)),
-    ("leather", item_material(900, 30, 55, 25, 75, 400, 0, 0)),
-    ("padding", item_material(250, 12, 28, 30, 95, 700, 0, 0)),
-    ("obsidian", item_material(2400, 120, 60, 90, 70, 30, 1600, 1500)),
-    ("stone", item_material(2700, 900, 1200, 800, 1100, 20, 0, 0)),
-    // (slice 3a-1: armour's mail and cloth, its plate steel; their yields
-    // are 3a-2's to tune, read by nothing yet)
-    ("mail", item_material(7800, 360, 520, 120, 300, 150, 0, 0)),
-    ("cloth", item_material(300, 25, 45, 20, 70, 600, 0, 0)),
+    ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0, 4000)),
+    ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0, 4000)),
+    ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0, 1000)),
+    ("leather", item_material(900, 30, 55, 25, 75, 400, 0, 0, 1000)),
+    ("padding", item_material(250, 12, 28, 30, 95, 700, 0, 0, 1000)),
+    ("obsidian", item_material(2400, 120, 60, 90, 70, 30, 1600, 1500, 1000)),
+    ("stone", item_material(2700, 900, 1200, 800, 1100, 20, 0, 0, 4000)),
+    // (slice 3a-1: armour's mail and cloth, its plate steel; slice 3a-2:
+    // the last column is what a point must bring to pass a worn voxel, per
+    // mille of its shear yield: mail's rings part for a point, plate turns
+    // it)
+    ("mail", item_material(7800, 360, 520, 120, 300, 80, 0, 0, 200)),
+    ("cloth", item_material(300, 25, 45, 20, 70, 250, 0, 0, 600)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
@@ -1365,7 +1369,7 @@ mod tests {
         db.read(|r| {
             let rows: Vec<(String, ItemMaterial)> =
                 r.item_materials.iter().map(|m| m.unwrap()).collect();
-            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm, keen_pm, shatter_pm| ItemMaterial {
+            let m = |density, shear_y, shear_f, impact_y, impact_f, absorb_pm, keen_pm, shatter_pm, point_pm| ItemMaterial {
                 density,
                 shear_y,
                 shear_f,
@@ -1374,19 +1378,20 @@ mod tests {
                 absorb_pm,
                 keen_pm,
                 shatter_pm,
+                point_pm,
             };
             assert_eq!(
                 rows,
                 vec![
-                    ("cloth".to_string(), m(300, 25, 45, 20, 70, 600, 0, 0)),
-                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60, 900, 0)),
-                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0, 0)),
-                    ("mail".to_string(), m(7800, 360, 520, 120, 300, 150, 0, 0)),
-                    ("obsidian".to_string(), m(2400, 120, 60, 90, 70, 30, 1600, 1500)),
-                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0, 0)),
-                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000, 0)),
-                    ("stone".to_string(), m(2700, 900, 1200, 800, 1100, 20, 0, 0)),
-                    ("wood".to_string(), m(700, 60, 95, 30, 85, 300, 0, 0)),
+                    ("cloth".to_string(), m(300, 25, 45, 20, 70, 250, 0, 0, 600)),
+                    ("iron".to_string(), m(7700, 320, 480, 240, 420, 60, 900, 0, 4000)),
+                    ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0, 0, 1000)),
+                    ("mail".to_string(), m(7800, 360, 520, 120, 300, 80, 0, 0, 200)),
+                    ("obsidian".to_string(), m(2400, 120, 60, 90, 70, 30, 1600, 1500, 1000)),
+                    ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0, 0, 1000)),
+                    ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000, 0, 4000)),
+                    ("stone".to_string(), m(2700, 900, 1200, 800, 1100, 20, 0, 0, 4000)),
+                    ("wood".to_string(), m(700, 60, 95, 30, 85, 300, 0, 0, 1000)),
                 ]
             );
         });
@@ -1730,10 +1735,10 @@ mod tests {
     /// tuning: wood gives to a blow before an edge). Format 54: slice 2b
     /// (`shatter_pm`, obsidian and stone, the obsidian weapon). Format 55:
     /// slice 3a-1 (armour worn: its place, its voxels' part, suits, mail and
-    /// cloth).
+    /// cloth). Format 56: slice 3a-2 (the item material's `point_pm`).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 55);
+        assert_eq!(FORMAT_VERSION, 56);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

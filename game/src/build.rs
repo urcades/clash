@@ -391,7 +391,9 @@ pub fn set_body(db: &Db<Arena>, body: BodyId, build: &Build) -> Result<(), Strin
         let name = tx.read().bodies.get(&body)?.map_or_else(|| "body".to_string(), |b| b.name);
         crate::bodies::remake(tx, body, &name, &build)?;
         // (blood, slice 2: made anew, with a full belt)
-        crate::bandage::stock(tx, body, crate::bandage::START)
+        crate::bandage::stock(tx, body, crate::bandage::START)?;
+        // (items as matter, slice 3a-2: its suit made anew for the new shape)
+        crate::armour::dress(tx, body, &build)
     })
     .map_err(|e| e.to_string())
 }

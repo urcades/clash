@@ -437,6 +437,23 @@ pub const KNOBS: &[Knob] = &[
     // (slice 2b) what a meeting with stone puts on a weapon, per mille of
     // what it brought: stone gives nothing back, a weapon does
     knob("wear.stone_pm", 1500, 0, 100000),
+    // items as matter, slice 3a-2: armour in a blow. An edge cleaves a worn
+    // voxel at its shear yield × edge_pm (else it is turned, and goes on as
+    // a blunt bar of bar_area); a blunt blow dents it at its impact yield ×
+    // dent_pm (half that once dented) and tears it at tear_pm of that; a
+    // blow short of these marks it from mark_pm of them; a point passes at
+    // its shear yield × the material's point_pm. burden_pm: the worn
+    // armour's weight in the walk's burden (as a shield's 250), its grams a
+    // voxel by stuff
+    knob("armour.edge_pm", 5500, 0, 1000000),
+    knob("armour.dent_pm", 1500, 0, 1000000),
+    knob("armour.tear_pm", 6000, 1000, 100000),
+    knob("armour.mark_pm", 300, 0, 1000),
+    knob("armour.bar_area", 5000000, 0, 100000000),
+    knob("armour.burden_pm", 250, 0, 1000),
+    knob("armour.plate_g", 25000, 0, 1000000),
+    knob("armour.mail_g", 12000, 0, 1000000),
+    knob("armour.cloth_g", 4000, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -541,7 +558,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 225);
+        assert_eq!(KNOBS.len(), 234);
     }
 
     #[test]
@@ -811,7 +828,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 225);
+        assert_eq!(effective(&db).unwrap().len(), 234);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -830,7 +847,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 225);
+        assert_eq!(all.len(), 234);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -895,7 +912,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 225);
+        assert_eq!(all.len(), 234);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
