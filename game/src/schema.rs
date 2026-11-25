@@ -286,6 +286,11 @@ pub struct ItemMaterial {
     /// voxel of it, per mille of its `shear_y` (mail low: its rings part for
     /// a point; plate high). Not in the `arms` frame.
     pub point_pm: i32,
+    /// Items as matter, slice 3a-2: how much of a blunt blow short of
+    /// denting a worn voxel of it it spreads away, per mille (plate most of
+    /// it; mail nothing: flexible, it passes the blow on and is never
+    /// dented). Not in the `arms` frame.
+    pub spread_pm: i32,
 }
 
 /// One piece of an item along its length, from `from_mm` to `to_mm`
@@ -1044,8 +1049,8 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// and `stone` materials, the `obsidian` weapon and its attacks. 55: slice
 /// 3a-1: `Place::Armour`, the item voxel's `part`, the `suits` table, the
 /// `mail` and `cloth` materials. 56: slice 3a-2: the item material's
-/// `point_pm`.
-pub const FORMAT_VERSION: u64 = 56;
+/// `point_pm`. 57: its `spread_pm`.
+pub const FORMAT_VERSION: u64 = 57;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

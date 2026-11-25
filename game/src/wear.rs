@@ -189,6 +189,7 @@ mod tests {
             keen_pm: 1000,
             shatter_pm: 0,
             point_pm: 1000,
+            spread_pm: 850,
         }
     }
     fn wood() -> ItemMaterial {
@@ -202,6 +203,7 @@ mod tests {
             keen_pm: 0,
             shatter_pm: 0,
             point_pm: 1000,
+            spread_pm: 850,
         }
     }
 

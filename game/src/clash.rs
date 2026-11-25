@@ -2177,6 +2177,7 @@ mod tests {
             keen_pm: 0,
             shatter_pm: 0,
             point_pm: 1000,
+            spread_pm: 850,
         }
     }
 
