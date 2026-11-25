@@ -16762,6 +16762,8 @@ mod apply_tests {
             // (every meeting at its most: the voxels met all go, the items
             // come apart; `wear.hold_pm` 1)
             ("breaking", Some(-1)),
+            // (slice 3a-1: the clone in heavy plate, which no strike reads)
+            ("the clone in heavy plate", Some(-2)),
         ] {
             for (kind, scale) in [("light", 1), ("heavy, charged", 2)] {
                 let mut times = Vec::new();
@@ -16773,6 +16775,7 @@ mod apply_tests {
                             tuning::set(&db, "wear.hold_pm", 1).unwrap();
                             tuning::set(&db, "wear.floor", 0).unwrap();
                         }
+                        Some(-2) => crate::armour::choose(&db, CLONE, crate::armour::HEAVY_PLATE).unwrap(),
                         Some(f) => tuning::set(&db, "wear.floor", f).unwrap(),
                         None => {}
                     }
