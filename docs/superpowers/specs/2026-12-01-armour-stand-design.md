@@ -158,3 +158,110 @@ piece.
 - Time to strap a piece on, with hands busy, interrupted by a blow.
 - A stand that refills on its own, or never empties.
 - Taking from the other body's stand to deny it.
+
+## 11. What was built: slice 1
+
+Plan: `docs/superpowers/plans/2026-12-02-stand-1-stands-and-player.md`.
+Where this section and the sections above differ, this one is what the code
+does.
+
+**The server.**
+- A piece on a stand is an item in `Place::Stand { body, suit, piece }`.
+  Format 58: the stored arena is moved aside.
+- Each body's stand holds 56 items: plate's sixteen pieces twice (light,
+  heavy), mail's and cloth's twelve. Left and right are separate items, taken
+  together.
+- **Made when first worn.** A piece that was never worn has no stored voxels.
+  Its voxels are exactly its suit built whole for that body (`armour::build`
+  with `whole(suit)`), so they are made when it is first put on (cached per
+  shape and suit). Storing about 20 000 voxels per body at every R cost
+  seconds in every test that resets. The browser is still sent a hanging
+  piece's voxels as any item's (frame 5), made on the server for the wire
+  (`session::fresh_sends`). A piece put back keeps its stored voxels.
+- **Ids.** Stand pieces take ids from `armour::STAND_FIRST` (1 048 576) up.
+  The weapons', rolls', debris's and a respawned clone's item ids do not
+  move: the other allocators look below it (`items::top_id`).
+- **The take**, `armour::don(db, body, suit, piece)`, one transaction, for
+  either body (the clone will use it in slice 2):
+  - what of that kind hangs on the body's own stand (both sides of a pair)
+    is put on at once;
+  - any piece of that kind it wore goes back to its own place on its own
+    stand, damage and all; a piece with no voxels left is gone;
+  - with nothing of that kind hanging, a piece of that kind and suit that
+    it wears goes back (taking off);
+  - the `suits` row follows what is worn;
+  - refused when the body is dead or unconscious, the suit has no such
+    piece, or nothing hangs and nothing of it is worn. There is no way to
+    name the other body's stand.
+  - Not refused while a strike recovers or a stow is being made (the swap
+    is). Hands play no part.
+- **Refill** (`armour::refill`, inside `armour::dress`): what the body wore
+  goes, a stand piece that was ever worn goes, and every missing piece hangs
+  new. A stand that is full and unworn is left as it is, so an R that changes
+  nothing writes nothing. `dress` then takes the pieces the body's `suits`
+  row names from the fresh stand. Every place that wrote a body fresh
+  already called `dress`: the menu's and the chooser's suit, the chooser's
+  body, a reshape from the menu, the clone's respawn. R now refills the
+  clone's stand too, and the first spawn fills both.
+- **R keeps the player's suit (guess).** Section 3 says a refill puts back
+  what was worn. R still dresses the player in its `suits` row, as before
+  6d, from the refilled stand. So an R keeps what you wear, made new. Say if
+  R should leave you bare.
+- The clone's respawn still rolls its suit (as section 7 says for this
+  slice), and the pieces are taken from its own refilled stand. The corpse
+  keeps the dead clone's pieces.
+
+**The wire.**
+- `don <body> <suit> <piece>`: body 1 or 2, suit 1..4, piece 0..15 (either
+  side of a pair). Counted with the swaps' rate. A refusal is `don: <why>`,
+  shown over the HUD as a refused swap.
+- The `floor` frame gains a `stand` block after `armour`: one
+  `<body> <item> <suit> <piece>` line per piece hanging.
+
+**The browser** (`stand.js`, new, in `page.rs` FILES).
+- Four mannequins per body, 0.9 m apart, 0.6 m off the wall: the player's on
+  the −x wall centred on z = −4, facing +x; the clone's mirrored on the +x
+  wall around z = +4. From the player's end: cloth, mail, light plate, heavy
+  plate. They block nothing: a body walks through them.
+- A mannequin is a dark post from the floor to the neck, a shoulder bar and a
+  head, with each hanging piece drawn from its voxels where it sits on the
+  body. Drawn whatever the overhead camera hides (unlike the rack).
+- **Aiming.** Within the rack's reach (1.6 m) of one of your own mannequins,
+  facing it within 50°, the nearest mannequin is the one. Where your look
+  (eye and camera, pitch and yaw) meets its middle plane picks the piece
+  whose middle is nearest, up and down and left and right. The piece is lit.
+  A bare place of a piece you wear from that suit can be aimed at: E takes
+  it off. In overhead each hold takes the next piece down that still hangs.
+- **E.** Hold E for half a second (the rack's hold). One take per hold. If
+  the rack or a weapon on the floor is nearer, E goes there instead.
+- Hint over the HUD: "hold E: put on the light plate helmet", "hold E: take
+  off …".
+
+**Keys:** none new. E at a mannequin; the ` menu's suit buttons and the
+chooser's suit step as before.
+
+**Tests.** Rust: `armour::tests` (a fresh arena fills both stands, a take,
+a swap with damage kept, take-off and a destroyed piece, only one's own
+stand, the menu and R dress from a refilled stand, the respawn),
+`session::tests::the_stand_lines_and_a_fresh_pieces_voxels`, `wire` parse
+of `don`. Client: `test/stand.test.mjs` (places, reach and facing, the aim
+from head to feet and left to right, take-off, overhead, the model, the
+matrix, the error), `item-models` (the `stand` block). Changed, not
+pinned: `arms::format_version_was_bumped` (58), the `bodies` items count
+(it leaves out the stands' pieces), `tests/server.rs`
+`items_are_sent_to_a_browser_that_asks` (the 112 fresh pieces and the
+`stand` block). Full runs: Rust lib 1000 passed, 42 ignored; server 80;
+client 1461. `a_spawn_brings_a_new_clone_after_a_kill` failed once in
+three on this branch and once in three on main (the known intermittent).
+
+**Not checked.**
+- Played only briefly in a headless browser pane: the mannequins drawn, a
+  helmet and upper arms put on and taken off by aiming, the overhead hold,
+  the menu's mail emptying the mail mannequin. Not played in a fight.
+- Not checked with a reshaped or named body (the mannequins use the default
+  anatomy's origins; a bigger body's pieces sit wider on the same post).
+- With two mannequins in reach the nearer one is aimed at, not the one
+  looked at.
+- A growth re-form of the body does not refill the stand; unworn pieces are
+  then made for the new shape when taken, as the browser is sent them only
+  when the stand's items change.
