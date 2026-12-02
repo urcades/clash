@@ -435,6 +435,12 @@ pub enum Place {
     /// 0..`armour::PIECES` (`armour::PIECE_NAMES`); no `holds` row. A
     /// corpse keeps it.
     Armour { body: BodyId, piece: u8 },
+    /// The armour stand (6d), slice 1: piece `piece` of suit `suit`
+    /// (`armour::SUITS`, 1..4) hanging on `body`'s own stand; no `holds`
+    /// row. Its voxels are stored once it has been worn; until then it has
+    /// none and is its suit's whole build for that body
+    /// (`armour::fresh`).
+    Stand { body: BodyId, suit: u8, piece: u8 },
 }
 
 /// Items as matter, slice 3a-1: a body's suit (a `suits` row): the suit of
@@ -1049,8 +1055,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// and `stone` materials, the `obsidian` weapon and its attacks. 55: slice
 /// 3a-1: `Place::Armour`, the item voxel's `part`, the `suits` table, the
 /// `mail` and `cloth` materials. 56: slice 3a-2: the item material's
-/// `point_pm`. 57: its `spread_pm`.
-pub const FORMAT_VERSION: u64 = 57;
+/// `point_pm`. 57: its `spread_pm`. 58: the armour stand (6d), slice 1:
+/// `Place::Stand`.
+pub const FORMAT_VERSION: u64 = 58;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

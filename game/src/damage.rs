@@ -375,10 +375,8 @@ pub fn come_apart(
     let off: Vec<(u16, ItemVoxel)> = left.iter().filter(|(i, _)| !kept.contains(i)).cloned().collect();
     let mut made = Vec::new();
     if !off.is_empty() {
-        let mut id: ItemId = 0;
-        for row in r.items.iter() {
-            id = id.max(row?.0);
-        }
+        // (the armour stand, 6d: below the stand's ids)
+        let id = crate::items::top_id(&r)?;
         // (past every item, this transaction's too: two may break in one)
         let mut debris = id.saturating_add(1);
         while tx.items.get(&debris)?.is_some() {
