@@ -175,6 +175,8 @@ window.Rack = (() => {
     if (/^put:/.test(message)) return /^put: slow down/.test(message) || /still (recovering|stowing or drawing)/.test(message) ? "hidden" : "swap";
     // a refused grip change: the same line over the HUD, for the same time
     if (/^grip:/.test(message)) return /^grip: slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    // a refused take at the armour stand (6d): as a refused swap
+    if (/^don:/.test(message)) return /^don: slow down/.test(message) ? "hidden" : "swap";
     // a refused stow or draw (3D-4): as a refused put-down
     if (/^(stow|draw):/.test(message)) return /^(stow|draw): slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
     return "shown";

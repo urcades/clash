@@ -1064,6 +1064,15 @@
   // the wearer's id, posed with the wearer's bones; dressSet)
   let armourBy = new Map();
   const shells = new Map(), SHELL = 5000000;
+  // (the armour stand, 6d) what hangs on each body's stand (the `stand`
+  // lines after `armour`: body → [{ item, suit, piece }]); each piece's
+  // middle on a mannequin as last seen, by body (Stand.middle: a map piece
+  // → [x, y], what a look at a bare place aims at); the stand target this
+  // frame (Stand.target, or null: what is lit); and the mannequins' world
+  // matrices
+  let standBy = new Map(), standTarget = null, standEye = null;
+  const standMiddles = new Map([[1, new Map()], [2, new Map()]]);
+  const standAt = Stand.mannequins().map(() => new Float32Array(16));
   // The wearer of armour item `item`, or null.
   const wearerOf = (item) => { for (const [body, list] of armourBy) if (list.some((a) => a.item === item)) return body; return null; };
   // Body `id`'s set (`set`) dressed in its armour, before it is shaded: an
@@ -1422,6 +1431,7 @@
     },
     floor(msg) {
       floorItem = msg.items;
+      standBy = msg.stand || new Map(); // (the armour stand, 6d: drawn as it comes)
       // (slice 3a-1: a body whose armour changed is dressed anew)
       const was = armourBy;
       armourBy = msg.armour || new Map();
@@ -3492,6 +3502,66 @@
       bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
     }
   }
+  // (the armour stand, 6d) Each body's mannequins (Stand), each drawn with
+  // the pieces hanging on it from their voxels (a piece whose voxels have
+  // not come is left out), the piece aimed at lit; drawn whether its wall
+  // is or not (it stands on the floor, off the wall).
+  function drawStands(bodies) {
+    if (!origins || !rig || voxelMm === null) return;
+    const index = (id) => rig.parts.findIndex((p) => p.id === id);
+    const parts = { hips: index("hips"), neck: index("neck"), head: index("head"), upperLeft: index("upper-left-arm"), upperRight: index("upper-right-arm") };
+    if (Object.values(parts).some((i) => i < 0)) return;
+    const centre = Stand.centreOf(origins, parts.hips);
+    Stand.mannequins().forEach((m, i) => {
+      const pieces = [];
+      let key = `stand:${m.suit}`;
+      for (const s of standBy.get(m.body) || []) {
+        if (s.suit !== m.suit) continue;
+        const known = itemCells.get(s.item);
+        if (!known) continue;
+        pieces.push({ piece: s.piece, cells: known.cells });
+        key += `:${s.item}.${known.ver}`;
+        const mid = Stand.middle(known.cells, origins, centre, voxelMm);
+        if (mid) standMiddles.get(m.body).set(s.piece, mid);
+      }
+      const lit = standTarget && standTarget.on && standTarget.body === m.body && standTarget.suit === m.suit ? standTarget.piece : null;
+      key += `:lit${lit === null ? "-" : Stand.kindOf(lit)}`;
+      if (itemShown.get(m.draw) !== key) {
+        try {
+          const set = Voxels.create();
+          for (const v of Stand.model(origins, parts, pieces, lit)) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+          showBody(m.draw, set, Voxels.exposed(set, null, null));
+          itemShown.set(m.draw, key);
+        } catch (e) {
+          logOnce("stand", e);
+          return;
+        }
+      }
+      bodies.push({ id: m.draw, bones: Stand.matrix(m, standAt[i]), rest: swordRest, hide: NO_HIDE });
+    });
+  }
+  // (the armour stand, 6d) This frame at the player's own stand: the piece
+  // aimed at (Stand.target, the camera's look; overhead, the next one
+  // down), unless what the rack or the floor offers is nearer; holding E
+  // toward it sends the take (Stand.line). Whether the stand had E this
+  // frame.
+  function standFrame(dt, rackTarget) {
+    const ok = !fp.locked && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
+    const over = Input.over(input), cp = Math.cos(input.pitch);
+    const dir = over ? null : [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    standTarget = ok ? Stand.target({
+      eye: standEye || [player.p[0], player.p[1] + 1.6, player.p[2]], dir, over, pos: player.p, yaw: bodyYaw(), body: PLAYER,
+      stand: standBy.get(PLAYER), worn: armourBy.get(PLAYER), middles: standMiddles.get(PLAYER),
+    }) : null;
+    if (standTarget && rackTarget && rackTarget.d <= standTarget.d) standTarget = null; // (the nearer wins)
+    if (!standTarget) return false;
+    swapTarget = null;
+    putOffer = null;
+    swapOffer = { text: Stand.hint(standTarget), take: true };
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, Stand.key(standTarget), null) && net) net.send(Stand.line(standTarget));
+    return true;
+  }
   // The weapons lying on the floor (items): { id, weapon, pos (world),
   // moving (still falling or sliding: its Pieces sim not yet asleep) }.
   function floorItems() {
@@ -3516,6 +3586,8 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
+    // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
+    if (standFrame(dt, swapTarget)) return;
     // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
     if (swapTarget && swapTarget.weapon === Belt.ROLL) {
       const eHeldRoll = !fp.locked && input.held.has("KeyE");
@@ -4809,6 +4881,7 @@
         eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
+      standEye = eye; // (the armour stand, 6d: where the look at a mannequin starts)
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         const gloves = wears(PLAYER);
@@ -5088,6 +5161,7 @@
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
+      drawStands(bodies); // (the armour stand, 6d)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
       // (blood, slice 3) a surge's crash: its wind to nothing
