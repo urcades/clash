@@ -43,6 +43,14 @@
 // blow that lands is judged against the piece over the part it met by the
 // clone's own reading (Blade.through): one that would not get through is
 // `turned` (told to the clone as landed, as the game tells it), not landed.
+// (the armour stand, slice 2) The clone's own stand, where the game has it
+// (Stand.mannequins: the +x wall about z = +4), full: with the `stand` knob
+// on (clone.stand; 0 by default here, so every row is as before;
+// DUEL_SIM_STAND=1 runs at 1000) a new clone starts bare and dresses there
+// first (Dress, between Pace and Gear, as main.js wires it); its `don` is
+// modelled as the server's take (the piece worn 100 ms later, what it wore
+// of that kind hung back). What it wears weighs nothing here and turns
+// nothing: the player's blows are not resolved.
 // The part met is the capsule's, by height (the torso's top the neck, its
 // bottom the hips; an arm's upper half the upper arm; a leg's thigh, shin
 // and foot); light plate's whole head counts as its open face. This is the
@@ -54,8 +62,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js"]);
-const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig } = globalThis;
+load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js"]);
+const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress } = globalThis;
 
 // ---- the live weapon (see the header) ----
 const CARRIED = new Map(); // (row, grip, hand) -> the carried arm's angles, standing
@@ -195,6 +203,8 @@ export const KNOBS = Object.freeze({
   mind: 1, skill: 5, bold: 0.4, fear: 0.6, fleeRun: 1, senses: 1, react: 1, eyeOut: (100 * Math.PI) / 180, eyeIn: (60 * Math.PI) / 180,
   memoryMs: 3000, hear: 1, blade: 1, read: 1, guard: 1, parry: 1, pace: 1, gear: 1, regearMs: 20000,
   armour: 1, unfitPm: 200, // (items as matter, slice 3b: clone.armour, clone.unfit_pm)
+  // (the armour stand, slice 2: clone.stand; off here unless DUEL_SIM_STAND=1)
+  stand: typeof process !== "undefined" && process.env && process.env.DUEL_SIM_STAND === "1" ? 1 : 0,
 });
 // The arms as the server serves them (the force model's slice 2: every
 // clicked row derived from the weapon's matter, force-rows.mjs), from the
@@ -407,6 +417,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const rackList = () => [...rack].filter(([, v]) => v).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place) }));
   let stowed = null; const acts = []; // (the server modelled: a line's effect, due at `at`)
   const kit = Gear.create(); // (its gear's memory: `gear` below is Ward's)
+  // (the armour stand, slice 2: its stand full, itself bare; Dress's memory)
+  const dress = Dress.create(), cWorn = new Array(16).fill(0), cHanging = [];
+  for (const s of [1, 2, 3, 4]) for (let p = 0; p < 16; p++) if (Blade.stuffOf(s, p) !== "none") cHanging.push({ suit: s, piece: p });
+  const dst = { lines: 0, firstTake: null };
   const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0, partsDown: {}, shoveMet: 0, shoveMissed: 0 };
   const worn = loadout === "gloves";
   const dt = 1 / 60, frameMs = 1000 / 60;
@@ -494,7 +508,24 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       grips: (w) => Weapons.grips(ARMS, w, CLONE), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
     };
-    const geared = Gear.decide(kit, seen, paced.decision, gctx, K, now);
+    // (the armour stand, slice 2: a new clone dresses at its stand first, Dress, as main.js)
+    const prow = ARMS.weapons[P.weapon] || null;
+    const dressed = Dress.decide(dress, seen, paced.decision, { worn: cWorn, hanging: cHanging, you: prow, youStyle: prow ? Attack.style(prow, Number(prow.hands) === 2 ? 2 : 1) : null, youMuscle: SIM_PLAYER_MUSCLE, swinging: !!fc.swing, struck: false, refused: false }, K, now);
+    if (dressed.line) {
+      dst.lines++;
+      if (dst.firstTake === null) dst.firstTake = now / 1000;
+      const [, , su, pi] = dressed.line.split(" ").map(Number), kind = Dress.KINDS.find((k) => k.includes(pi));
+      acts.push({ at: now + 100, run: () => {
+        for (const p of kind) {
+          const i = cHanging.findIndex((h) => h.suit === su && h.piece === p);
+          if (i < 0) continue;
+          cHanging.splice(i, 1);
+          if (cWorn[p]) cHanging.push({ suit: cWorn[p], piece: p });
+          cWorn[p] = su;
+        }
+      } });
+    }
+    const geared = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gctx, K, now);
     if (kit.judged && !gst.judged) gst.judged = { ...kit.judged, at: now / 1000 };
     if (geared.decision.take !== undefined && geared.decision.take !== null && !gst.took) gst.took = { place: geared.decision.take, at: now / 1000 };
     let d = geared.decision;
@@ -701,6 +732,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     wind: { mean: wst.sum / Math.max(1, st.frames), min: wst.min, gasps: wst.gasps, gaspS: wst.gaspMs / 1000 },
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live, walls,
+    dress: Dress.on(K) ? { took: dress.took, lines: dst.lines, firstTake: dst.firstTake, ended: dress.ended === null ? null : dress.ended / 1000, why: dress.why, broke: dress.broke, worn: Dress.KINDS.map((k) => cWorn[k[k.length - 1]]).join("") } : null,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
@@ -714,6 +746,7 @@ export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(S
     rows.push({
       scenario: sc, loadout: lo, bpm: avg((r) => r.blowsPerMin), land: rs.reduce((x, r) => x + r.landed, 0) / Math.max(1, rs.reduce((x, r) => x + r.landed + r.missed + r.guarded + r.turned, 0)),
       suit: rs[0].suit, turned: rs.reduce((x, r) => x + r.turned, 0), landed: rs.reduce((x, r) => x + r.landed, 0),
+      dress: rs[0].dress ? { ended: Math.max(...rs.map((r) => r.dress.ended ?? Infinity)), took: rs.reduce((x, r) => x + r.dress.took, 0), broke: rs.filter((r) => r.dress.broke).length, worn: [...new Set(rs.map((r) => r.dress.worn))].join(",") } : null,
       trips: rs.reduce((x, r) => x + r.gear.trips, 0), held: rs.map((r) => r.gear.holds.replace(/\d+:\d=/g, "")),
       guarded: rs.reduce((x, r) => x + r.guarded, 0), firstLand: firsts.length ? Math.max(...firsts) : null, firstBlow: Math.max(...rs.map((r) => r.firstBlowS ?? Infinity)),
       wind: avg((r) => r.wind.mean), windMin: Math.min(...rs.map((r) => r.wind.min)), gasps: rs.reduce((x, r) => x + r.wind.gasps, 0),
@@ -740,6 +773,10 @@ export function print(rows, detail = false) {
         const ended = Object.entries(r.held.reduce((o, h) => ((o[h] = (o[h] || 0) + 1), o), {})).map(([h, n]) => `${h} ×${n}`).join(", ");
         out.push(`    armour:  suit ${r.suit}; landed ${r.landed}, turned ${r.turned}; rack trips ${r.trips}; ended holding ${ended}`);
       }
+      // (the armour stand, slice 2: when it was dressed (the worst seed),
+      // the takes, what it wore by kind head to feet (0 none .. 4 heavy
+      // plate), the seeds it broke off in)
+      if (r.dress) out.push(`    stand:   dressed by ${f2(r.dress.ended)}s; took ${r.dress.took}; wore ${r.dress.worn}; broke off ${r.dress.broke}; landed ${r.landed}, turned ${r.turned}`);
     }
   }
   return out.join("\n");
