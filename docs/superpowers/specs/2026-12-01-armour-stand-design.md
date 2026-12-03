@@ -203,10 +203,12 @@ does.
   already called `dress`: the menu's and the chooser's suit, the chooser's
   body, a reshape from the menu, the clone's respawn. R now refills the
   clone's stand too, and the first spawn fills both.
-- **R keeps the player's suit (guess).** Section 3 says a refill puts back
+- **R keeps the player's suit.** Section 3 says a refill puts back
   what was worn. R still dresses the player in its `suits` row, as before
-  6d, from the refilled stand. So an R keeps what you wear, made new. Say if
-  R should leave you bare.
+  6d, from the refilled stand. So an R keeps what you wear, made new.
+  **(owner, 2026-12-03)** "R behavior is fine - remember this is a debug
+  environment, being left bare is fun." Played slice 1: "everything feels
+  good after playing".
 - The clone's respawn still rolls its suit (as section 7 says for this
   slice), and the pieces are taken from its own refilled stand. The corpse
   keeps the dead clone's pieces.
