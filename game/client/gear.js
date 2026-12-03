@@ -167,6 +167,14 @@ window.Gear = (() => {
     g.guardStops = result === "guarded" ? g.guardStops + 1 : 0;
   }
 
+  // Its time (s) from M to `stand` at `speed` (m/s), and the player's (from
+  // P, at `youSpeed`) to come within `within` (m, taken off in turn: their
+  // reach and the two bodies' radii) of it: it has the time when its own,
+  // with its takes, is no more than theirs. (Shared with Dress, its
+  // mid-fight trip to its stand.)
+  const there = (M, stand, speed) => Math.hypot(stand[0] - M[0], stand[1] - M[1]) / Math.max(0.1, speed);
+  const yoursAt = (P, stand, youSpeed, ...within) => Math.max(0, within.reduce((d, w) => d - w, Math.hypot(stand[0] - P[0], stand[1] - P[1]))) / Math.max(0.1, youSpeed);
+
   // The best rack item for its weapon hand, or null; with the time it would take.
   function choose(g, view, ctx, h, now) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
@@ -184,9 +192,8 @@ window.Gear = (() => {
       const sc = score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
       if (sc < cs + MARGIN) continue;
       const stand = window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
-      const there = Math.hypot(stand[0] - M[0], stand[1] - M[1]) / Math.max(0.1, ctx.speed);
-      const trip = there + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
-      const yours = Math.max(0, Math.hypot(stand[0] - P[0], stand[1] - P[1]) - youReach - me.radius - you.radius) / Math.max(0.1, ctx.youSpeed);
+      const trip = there(M, stand, ctx.speed) + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
+      const yours = yoursAt(P, stand, ctx.youSpeed, youReach, me.radius, you.radius);
       // (what the design's round trip would be: on to the measure from the
       // rack, MEASURE m from the player; kept for the sim's report, never
       // the rule: g.judged)
@@ -345,5 +352,5 @@ window.Gear = (() => {
     return { decision: out, guard, line, say };
   }
 
-  return { create, reset, on, decide, blow, score, hands, guardSeen, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+  return { create, reset, on, decide, blow, score, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
 })();
