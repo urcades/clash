@@ -3035,6 +3035,10 @@
   // hand holds and its grip, what is stowed, the rack's filled places,
   // the trial's blade and reach of a weapon, its run, the pace the player
   // has been seen moving (at least their walk), what the player holds.
+  // (its run, burdened, or its walk when gasping; the pace the player has
+  // been seen moving, at least their walk: its gear's and its stand's time)
+  const cloneTripSpeed = (now) => burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now)));
+  const youSeenSpeed = () => Math.max(Move.C.sv_maxspeed * Move.C.WALK, Math.hypot(senses.vel[0], senses.vel[1]));
   function gearCtx(view, guard, now) {
     const hd = (n) => { const e = holds && holds.get(`${CLONE}:${n}`); return e ? { ...e, row: arms && arms.weapons[e.weapon] || null } : null; };
     const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
@@ -3042,14 +3046,12 @@
     // (the first row only: the second row is not the clone's to choose from)
     const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
-    const seenSpeed = Math.hypot(senses.vel[0], senses.vel[1]);
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
       blade: (w, h, g) => { const row = rowOf(w); return row && rig ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = rowOf(w); return row && rig ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
       grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
-      speed: burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now))),
-      youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, seenSpeed), you: yours ? yours.weapon : null,
+      speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
     };
   }
@@ -3057,9 +3059,11 @@
   // ctx): its own pieces' suits and what hangs on its own stand, the
   // player's weapon (its right hand's, as its gear reads it; bare, the
   // fist) in its grip, the player's muscle, its own swing, whether it has
-  // been struck since it began, and its last take refused.
+  // been struck since it began, and its last take refused; (slice 3, its
+  // trips back) its run and the player's seen pace as its gear has them,
+  // its wounds, and whether its gear is on a trip (or its shield on its back).
   const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
-  function dressCtx() {
+  function dressCtx(now) {
     const worn = new Array(16).fill(0);
     for (const a of armourBy.get(CLONE) || []) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) worn[a.piece] = a.suit;
     const hanging = (standBy.get(CLONE) || []).map((s) => ({ suit: s.suit, piece: s.piece }));
@@ -3071,6 +3075,7 @@
     return {
       worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER),
       swinging: !!fc.swing || !!cloneTake, struck: wounds > dressWounds, refused: cloneDonRefused,
+      speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), wounds, regearing: !!(kit.trip || kit.two),
     };
   }
   function mindView(cloneCaps) {
@@ -4542,7 +4547,7 @@
     // Pace's as it is)
     // (the armour stand, slice 2: a new clone dresses at its own stand
     // first, Dress; while it does, its gear waits)
-    const dressed = fighting ? Dress.decide(dress, seen, paced.decision, dressCtx(), mindKnobs, now) : { decision: paced.decision, line: null, say: null, dressing: false };
+    const dressed = fighting ? Dress.decide(dress, seen, paced.decision, dressCtx(now), mindKnobs, now) : { decision: paced.decision, line: null, say: null, dressing: false };
     cloneDonRefused = false;
     if (dressed.line && net && net.send(dressed.line)) cloneDonAt = now;
     const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
