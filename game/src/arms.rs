@@ -1740,10 +1740,11 @@ mod tests {
     /// (`shatter_pm`, obsidian and stone, the obsidian weapon). Format 55:
     /// slice 3a-1 (armour worn: its place, its voxels' part, suits, mail and
     /// cloth). Format 56: slice 3a-2 (the item material's `point_pm`).
-    /// Format 57: its `spread_pm`.
+    /// Format 57: its `spread_pm`. Format 58: the armour stand, slice 1
+    /// (`Place::Stand`).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 57);
+        assert_eq!(FORMAT_VERSION, 58);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

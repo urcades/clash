@@ -316,6 +316,17 @@ pub fn voxels_of(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Vec<ItemVoxel
         .collect()
 }
 
+/// The highest item id below the stand's (`armour::STAND_FIRST`; 0 when
+/// there is none), as committed in `r`: a new item takes the next, so the
+/// stand's pieces (the armour stand, 6d) move no other item's id.
+pub fn top_id(r: &ArenaRead<'_>) -> fold3::Result<ItemId> {
+    let mut top: ItemId = 0;
+    for row in r.items.range(..crate::armour::STAND_FIRST) {
+        top = top.max(row?.0);
+    }
+    Ok(top)
+}
+
 /// Every item that has voxels, with them (for a browser that asks).
 pub fn all(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Vec<ItemVoxel>)>> {
     let mut out: Vec<(ItemId, Vec<ItemVoxel>)> = Vec::new();
@@ -451,11 +462,7 @@ pub fn give(
         if let Some(old) = tx.holds.get(&(body, hand))? {
             crate::bodies::put_on_floor(tx, old, body, now_ms, [0; 6])?;
         }
-        let mut id: ItemId = 0;
-        for row in tx.read().items.iter() {
-            id = id.max(row?.0);
-        }
-        let mut id = id.saturating_add(1);
+        let mut id = top_id(&tx.read())?.saturating_add(1);
         while tx.items.get(&id)?.is_some() {
             id = id.saturating_add(1);
         }
@@ -497,7 +504,8 @@ pub(crate) fn each_item_whole(db: &fold3::schema::Db<crate::schema::Arena>) {
         for row in r.items.iter() {
             let (id, item) = row?;
             // (slice 3a-1: worn armour is built per body, not from a model)
-            if matches!(item.at, crate::schema::Place::Armour { .. }) {
+            // (the armour stand, 6d: and so is a piece on a stand)
+            if matches!(item.at, crate::schema::Place::Armour { .. } | crate::schema::Place::Stand { .. }) {
                 ids.insert(id);
                 continue;
             }

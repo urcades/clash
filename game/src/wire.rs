@@ -109,6 +109,18 @@ pub fn armour(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
     out
 }
 
+/// The armour stand (6d): the `stand` block, one `<body> <item> <suit>
+/// <piece>` line per piece hanging on a stand (`body`'s own; suit 1..4,
+/// piece 0..16); sent after the `armour` block, in the `floor` frame's
+/// text.
+pub fn stand(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
+    let mut out = String::from("stand\n");
+    for (body, item, suit, piece) in rows {
+        out.push_str(&format!("{body} {item} {suit} {piece}\n"));
+    }
+    out
+}
+
 /// Items as matter, slice 1: the `floor` text frame, one `<body> <item>`
 /// line per item lying loose (`Place::Floor`), so the browser draws each
 /// from its own voxels. Sent only to a browser that asked (`items`).
@@ -912,6 +924,10 @@ pub enum ClientMsg {
     /// Items as matter, slice 3a-1: body 1 or 2 given a whole suit
     /// (`armour::SUITS`, 0 none).
     Suit(BodyId, u8),
+    /// The armour stand (6d): body 1 or 2 takes the kind of piece
+    /// `piece` (0..16, `armour::PIECE_NAMES`) of suit `suit` (1..4) from
+    /// its own stand (`armour::don`).
+    Don(BodyId, u8, u8),
     /// Items as matter, slice 2b: a weapon met stone ([`crate::stone`]).
     Stone(crate::stone::Meeting),
     /// Items as matter, slice 1: this browser draws items from their
@@ -1290,6 +1306,19 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("a suit line is `suit <body> <0..4>`".into()),
             }
         }
+        ["don", body, suit, piece] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a don line names body 1 or 2".into()),
+            };
+            match (suit.parse::<u8>(), piece.parse::<u8>()) {
+                (Ok(s), Ok(p)) if (1..crate::armour::SUITS.len()).contains(&usize::from(s)) && usize::from(p) < crate::armour::PIECES => {
+                    Ok(ClientMsg::Don(body, s, p))
+                }
+                _ => Err("a don line is `don <body> <1..4> <0..15>`".into()),
+            }
+        }
         ["obsidian", body, hand] => {
             let body = match *body {
                 "1" => PLAYER,
@@ -1426,6 +1455,14 @@ mod tests {
         assert!(parse("suit 2 5").is_err());
         assert!(parse("suit 3 1").is_err());
         assert_eq!(armour(&[(1, 50, 2, 4)]), "armour\n1 50 2 4\n");
+        // (the armour stand, 6d)
+        assert_eq!(parse("don 1 3 0"), Ok(ClientMsg::Don(PLAYER, 3, 0)));
+        assert_eq!(parse("don 2 1 15"), Ok(ClientMsg::Don(CLONE, 1, 15)));
+        assert!(parse("don 1 0 0").is_err());
+        assert!(parse("don 1 5 0").is_err());
+        assert!(parse("don 1 3 16").is_err());
+        assert!(parse("don 3 3 0").is_err());
+        assert_eq!(stand(&[(2, 1 << 20, 4, 15)]), "stand\n2 1048576 4 15\n");
         assert_eq!(
             parse("stone 2 1 heavy-2h 1000 300 9000 3"),
             Ok(ClientMsg::Stone(crate::stone::Meeting {

@@ -506,11 +506,9 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
 
 /// The next item id: one past every item there is (and past the seed's).
 fn next_item(tx: &ArenaWrite<'_>) -> fold3::Result<ItemId> {
-    let mut top = SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0);
-    for row in tx.read().items.iter() {
-        top = top.max(row?.0);
-    }
-    Ok(top.saturating_add(1))
+    // (the armour stand, 6d: below the stand's ids)
+    let top = SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0);
+    Ok(top.max(crate::items::top_id(&tx.read())?).saturating_add(1))
 }
 
 /// The clone (its hands empty) given `loadout` as new items.

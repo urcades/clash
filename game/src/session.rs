@@ -233,6 +233,7 @@ fn forward_frame(
 fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut rows = Vec::new();
     let mut worn = Vec::new();
+    let mut hung = Vec::new();
     for row in r.items.iter() {
         let (item, i) = row?;
         match i.at {
@@ -243,12 +244,74 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
                 let suit = crate::armour::SUITS.iter().position(|s| *s == i.weapon).unwrap_or(0) as u8;
                 worn.push((body, item, piece, suit));
             }
+            // (the armour stand, 6d: what hangs on each stand, after the armour)
+            Place::Stand { body, suit, piece } => hung.push((body, item, suit, piece)),
             _ => {}
         }
     }
     rows.sort_unstable();
     worn.sort_unstable();
-    Ok(format!("{}{}", wire::floor(&rows), wire::armour(&worn)))
+    hung.sort_unstable();
+    Ok(format!("{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung)))
+}
+
+/// The armour stand (6d): each stand piece sent as made new, by item, with
+/// what it was made as (its body, suit, piece and that body's shape).
+type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 3])>;
+
+/// The armour stand (6d): add to `sends` the voxels of every piece on a
+/// stand that has none stored, made new ([`crate::armour::fresh`]), where
+/// `sent` does not have it as it is now (or `touched` sent it empty); and
+/// an item `sent` had that is no longer such a piece, with the voxels it
+/// has now (none: gone), unless `sends` has it already.
+fn fresh_sends(
+    r: &ArenaRead<'_>,
+    sends: &mut Vec<(ItemId, Vec<crate::schema::ItemVoxel>)>,
+    sent: &mut FreshSent,
+    touched: &std::collections::BTreeSet<ItemId>,
+) -> fold3::Result<()> {
+    let mut now: FreshSent = std::collections::HashMap::new();
+    for row in r.items.range(crate::armour::STAND_FIRST..) {
+        let (item, i) = row?;
+        if let Place::Stand { body, suit, piece } = i.at
+            && r.item_voxels.range((item, 0)..=(item, u16::MAX)).next().is_none()
+        {
+            let shape = crate::growth::formed(r, body)?.shape_key();
+            now.insert(item, (body, suit, piece, shape));
+        }
+    }
+    let mut shapes: std::collections::HashMap<BodyId, crate::build::Build> = std::collections::HashMap::new();
+    let mut fresh: Vec<(ItemId, Vec<crate::schema::ItemVoxel>)> = Vec::new();
+    let mut ids: Vec<ItemId> = now.keys().copied().collect();
+    ids.sort_unstable();
+    for item in ids {
+        let what = now[&item];
+        if sent.get(&item) == Some(&what) && !touched.contains(&item) {
+            continue;
+        }
+        let (body, suit, piece, _) = what;
+        let build = match shapes.get(&body) {
+            Some(b) => *b,
+            None => {
+                let b = crate::growth::formed(r, body)?;
+                shapes.insert(body, b);
+                b
+            }
+        };
+        fresh.push((item, crate::armour::fresh(&build, suit, piece)));
+    }
+    let mut gone: Vec<ItemId> = sent.keys().filter(|k| !now.contains_key(k)).copied().collect();
+    gone.sort_unstable();
+    for item in gone {
+        if !sends.iter().any(|(i, _)| *i == item) {
+            sends.push((item, crate::items::voxels_of(r, item)?));
+        }
+    }
+    // (a fresh piece's voxels after any empty send of its id this round)
+    sends.retain(|(i, _)| !now.contains_key(i));
+    sends.extend(fresh.into_iter());
+    *sent = now;
+    Ok(())
 }
 
 /// Items as matter, slice 1: what a browser that has asked for items
@@ -268,6 +331,7 @@ fn forward_items(
 ) {
     std::thread::spawn(move || {
         let mut last_floor: Option<String> = None;
+        let mut fresh_sent: FreshSent = std::collections::HashMap::new();
         while !closed.load(Ordering::Relaxed) {
             let mut touched = std::collections::BTreeSet::new();
             let mut moved = false;
@@ -295,7 +359,7 @@ fn forward_items(
             }
             let everything = all.swap(false, Ordering::AcqRel);
             let read = db.read(|r| -> fold3::Result<_> {
-                let sends = if everything {
+                let mut sends = if everything {
                     crate::items::all(r)?
                 } else {
                     let mut v = Vec::new();
@@ -304,6 +368,15 @@ fn forward_items(
                     }
                     v
                 };
+                // (the armour stand, 6d: a piece on a stand never worn has
+                // no stored voxels; it is sent its voxels made new, once
+                // for each body, suit, piece and shape its id is)
+                if everything {
+                    fresh_sent.clear();
+                }
+                if everything || moved || !touched.is_empty() {
+                    fresh_sends(r, &mut sends, &mut fresh_sent, &touched)?;
+                }
                 let floor = if everything || moved || last_floor.is_none() {
                     Some(floor_frame(r)?)
                 } else {
@@ -813,7 +886,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit"),
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"),
             ) => Some(word),
             _ => None,
         };
@@ -839,6 +912,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Suit(body, suit)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::armour::choose(&db, body, suit)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the armour stand, 6d: a take at a body's own stand; counted
+            // with the swaps)
+            Ok(ClientMsg::Don(body, suit, piece)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::armour::don(&db, body, suit, piece)
                 } else {
                     Err("slow down".into())
                 }
@@ -992,8 +1074,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                         .map_err(|e| format!("could not draw a loadout: {e}"))
                         .and_then(|loadout| {
                             // (items as matter, slice 3a-1: its armour,
-                            // piece kind by piece kind, from the same draw)
-                            let suit = crate::armour::roll(seed);
+                            // piece kind by piece kind, from the same draw;
+                            // the armour stand, 6d slice 2: none while
+                            // clone.stand is on, as it dresses at its stand)
+                            let suit = db.read(|r| crate::armour::spawn_suit(r, seed)).map_err(|e| format!("could not read clone.stand: {e}"))?;
                             crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
                         })
                 } else {
@@ -1068,6 +1152,9 @@ mod tests {
             .split("armour\n")
             .nth(1)
             .unwrap()
+            .split("stand\n")
+            .next()
+            .unwrap()
             .lines()
             .map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect())
             .collect();
@@ -1075,5 +1162,46 @@ mod tests {
         assert!(lines.iter().all(|l| l.len() == 4));
         assert!(lines.iter().filter(|l| l[0] == PLAYER).all(|l| l[3] == crate::armour::HEAVY_PLATE as u32));
         assert!(lines.iter().filter(|l| l[0] == CLONE).all(|l| l[3] == crate::armour::MAIL as u32));
+    }
+
+    /// The armour stand (6d): the `stand` block names each piece hanging
+    /// on each body's own stand; a piece taken leaves it; a piece never
+    /// worn is sent its voxels made new, and the same as it has once worn.
+    #[test]
+    fn the_stand_lines_and_a_fresh_pieces_voxels() {
+        use crate::armour::{self, CLOTH, HELMET, LIGHT_PLATE, STAND_FIRST};
+        let db = crate::schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let stand = |db: &fold3::schema::Db<crate::schema::Arena>| -> Vec<Vec<u32>> {
+            let text = db.read(|r| floor_frame(r)).unwrap();
+            text.split("stand\n").nth(1).unwrap().lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
+        };
+        let lines = stand(&db);
+        assert_eq!(lines.iter().filter(|l| l[0] == PLAYER).count(), 56);
+        assert_eq!(lines.iter().filter(|l| l[0] == CLONE).count(), 56);
+        assert!(lines.iter().all(|l| l.len() == 4 && l[1] >= STAND_FIRST && (1..=4).contains(&l[2])));
+        let helmet = lines.iter().find(|l| l[0] == PLAYER && l[2] == LIGHT_PLATE as u32 && l[3] == HELMET as u32).unwrap()[1];
+        let made = db.read(|r| armour::fresh_of(r, helmet)).unwrap().unwrap();
+        assert!(!made.is_empty());
+        armour::don(&db, PLAYER, LIGHT_PLATE, HELMET).unwrap();
+        let lines = stand(&db);
+        assert_eq!(lines.iter().filter(|l| l[0] == PLAYER).count(), 55);
+        assert!(!lines.iter().any(|l| l[1] == helmet));
+        assert_eq!(db.read(|r| crate::items::voxels_of(r, helmet)).unwrap(), made);
+        assert_eq!(db.read(|r| armour::fresh_of(r, helmet)).unwrap(), None);
+        // (the sends: every fresh piece once, then only what changes)
+        let mut sent: FreshSent = std::collections::HashMap::new();
+        let mut sends = Vec::new();
+        db.read(|r| fresh_sends(r, &mut sends, &mut sent, &Default::default())).unwrap();
+        assert_eq!(sends.len(), 111);
+        let mut again = Vec::new();
+        db.read(|r| fresh_sends(r, &mut again, &mut sent, &Default::default())).unwrap();
+        assert!(again.is_empty());
+        armour::don(&db, PLAYER, CLOTH, HELMET).unwrap();
+        db.read(|r| fresh_sends(r, &mut again, &mut sent, &Default::default())).unwrap();
+        // (the cloth helmet is worn: its id is no fresh piece now, sent as stored)
+        assert_eq!(again.len(), 1);
+        assert!(!again[0].1.is_empty());
     }
 }

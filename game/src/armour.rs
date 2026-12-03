@@ -541,25 +541,20 @@ pub fn roll(seed: u64) -> [u8; PIECES] {
     };
     let mut out = [NONE; PIECES];
     // (the kinds: each a list of pieces rolled together)
-    let kinds: [&[u8]; 10] = [
-        &[HELMET],
-        &[GORGET],
-        &[CUIRASS],
-        &[FAULD],
-        &[UPPER_LEFT, UPPER_RIGHT],
-        &[FORE_LEFT, FORE_RIGHT],
-        &[GAUNTLET_LEFT, GAUNTLET_RIGHT],
-        &[THIGH_LEFT, THIGH_RIGHT],
-        &[SHIN_LEFT, SHIN_RIGHT],
-        &[BOOT_LEFT, BOOT_RIGHT],
-    ];
-    for kind in kinds {
+    for kind in KINDS {
         let suit = (next() % 5) as u8;
         for &piece in kind {
             out[piece as usize] = if spec(suit, piece).is_some() { suit } else { NONE };
         }
     }
     out
+}
+
+/// The suit a new clone spawns in (the session's spawn, from its draw
+/// `seed`): with `clone.stand` on (above 0, the armour stand's slice 2) none,
+/// as it dresses at its own stand; at 0 its roll ([`roll`]), as before 6d.
+pub fn spawn_suit(r: &crate::schema::ArenaRead<'_>, seed: u64) -> fold3::Result<[u8; PIECES]> {
+    Ok(if crate::tuning::value_in(r, "clone.stand")? > 0 { [NONE; PIECES] } else { roll(seed) })
 }
 
 /// A whole suit: every piece of suit `suit` (those it has).
@@ -595,63 +590,322 @@ pub fn undress(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     Ok(())
 }
 
-/// `body`'s armour made anew for its suit (its `suits` row; none without
-/// one) from the fills of `build` (what its voxels are): what it wore goes,
-/// and each piece of its suit is a new item worn by it (ids past every item
-/// there is), its voxels whole.
-pub fn dress(tx: &mut ArenaWrite<'_>, body: BodyId, build: &crate::build::Build) -> fold3::Result<()> {
+// ---- the armour stand (6d, slice 1) ----
+
+/// The first item id a piece on a stand takes: the stands' pieces take ids
+/// from here up, so no other item's id moves for them
+/// ([`crate::items::top_id`] looks below it).
+pub const STAND_FIRST: ItemId = 1 << 20;
+
+/// The piece kinds, each the pieces taken together (left and right alike),
+/// head to feet; the clone's roll draws by them.
+pub const KINDS: [&[u8]; 10] = [
+    &[HELMET],
+    &[GORGET],
+    &[CUIRASS],
+    &[FAULD],
+    &[UPPER_LEFT, UPPER_RIGHT],
+    &[FORE_LEFT, FORE_RIGHT],
+    &[GAUNTLET_LEFT, GAUNTLET_RIGHT],
+    &[THIGH_LEFT, THIGH_RIGHT],
+    &[SHIN_LEFT, SHIN_RIGHT],
+    &[BOOT_LEFT, BOOT_RIGHT],
+];
+
+/// The kind piece `piece` is of: it and its other side, if it has one.
+pub fn kind_of(piece: u8) -> &'static [u8] {
+    KINDS.iter().find(|k| k.contains(&piece)).copied().unwrap_or(&[])
+}
+
+/// Suit `suit` built whole for a body of `build`'s shape ([`build`] with
+/// [`whole`]), made once per shape and suit.
+fn whole_built(build: &crate::build::Build, suit: u8) -> std::sync::Arc<Vec<(u8, Stuff, Vec<Cell>)>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Made = HashMap<([i32; 3], u8), Arc<Vec<(u8, Stuff, Vec<Cell>)>>>;
+    static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
+    let key = (build.shape_key(), suit);
+    let made = MADE.get_or_init(Default::default);
+    if let Some(m) = made.lock().expect("the suits' lock").get(&key) {
+        return m.clone();
+    }
+    let m = Arc::new(self::build(&crate::voxels::fills_for(build), &whole(suit)));
+    made.lock().expect("the suits' lock").insert(key, m.clone());
+    m
+}
+
+/// The voxels of piece `piece` of suit `suit` made new for a body of
+/// `build`'s shape: as it hangs on the stand before it is ever worn.
+pub fn fresh(build: &crate::build::Build, suit: u8, piece: u8) -> Vec<ItemVoxel> {
+    let built = whole_built(build, suit);
+    let Some((_, stuff, cells)) = built.iter().find(|(p, ..)| *p == piece) else {
+        return Vec::new();
+    };
+    let material = crate::items::MATERIALS.iter().position(|m| *m == stuff.material()).unwrap_or(0) as u8;
+    cells
+        .iter()
+        .map(|c| ItemVoxel {
+            x: c.at[0],
+            y: c.at[1],
+            z: c.at[2],
+            material,
+            purpose: crate::items::PLAIN,
+            zone: crate::items::NO_ZONE,
+            state: crate::items::WHOLE,
+            mark: 0,
+            rgb: c.rgb,
+            matter: Vec::new(),
+            part: c.part,
+        })
+        .collect()
+}
+
+/// What the browser is sent for item `item`, a piece on a stand never
+/// worn (it has no stored voxels): its voxels made new for its body's
+/// shape. `None` for any other item.
+pub fn fresh_of(r: &crate::schema::ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<Vec<ItemVoxel>>> {
+    let Some(ItemRow { at: Place::Stand { body, suit, piece }, .. }) = r.items.get(&item)? else {
+        return Ok(None);
+    };
+    if r.item_voxels.range((item, 0)..=(item, u16::MAX)).next().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(fresh(&crate::growth::formed(r, body)?, suit, piece)))
+}
+
+/// Every piece on `body`'s stand, read with this transaction's writes
+/// (of the items there before it): (item, suit, piece).
+fn stand_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, u8, u8)>> {
+    let ids: Vec<ItemId> = tx.read().items.range(STAND_FIRST..).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(ItemRow { at: Place::Stand { body: b, suit, piece }, .. }) = tx.items.get(&id)?
+            && b == body
+        {
+            out.push((id, suit, piece));
+        }
+    }
+    Ok(out)
+}
+
+/// Fill `body`'s stand anew: every piece of every suit it wore goes, and
+/// so does every piece on its stand that was ever worn (its voxels too);
+/// every piece of the four suits then hangs new, its voxels unmade
+/// ([`fresh`]): a piece still new stays as it is (a refill of a full,
+/// unworn stand writes nothing). Returns each piece's item by (suit,
+/// piece).
+pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u8, u8), ItemId>> {
     undress(tx, body)?;
+    let mut hung = HashMap::new();
+    for (id, suit, piece) in stand_of(tx, body)? {
+        let worn = tx.read().item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_some();
+        if worn || hung.contains_key(&(suit, piece)) || spec(suit, piece).is_none() {
+            tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
+        } else {
+            hung.insert((suit, piece), id);
+        }
+    }
+    let mut next = STAND_FIRST;
+    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+        for piece in 0..PIECES as u8 {
+            if spec(suit, piece).is_none() || hung.contains_key(&(suit, piece)) {
+                continue;
+            }
+            while tx.items.get(&next)?.is_some() {
+                next = next.saturating_add(1);
+            }
+            tx.items.upsert(
+                next,
+                ItemRow { weapon: SUITS[suit as usize].to_string(), home: -1, at: Place::Stand { body, suit, piece } },
+            )?;
+            hung.insert((suit, piece), next);
+        }
+    }
+    Ok(hung)
+}
+
+/// Item `item` (piece `piece`) worn by `body`, its voxels made new for
+/// `build` (suit `suit`) when `make`.
+fn put_on(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    item: ItemId,
+    suit: u8,
+    piece: u8,
+    build: &crate::build::Build,
+    make: bool,
+) -> fold3::Result<()> {
+    if make {
+        crate::items::forget(tx, item)?;
+        for (i, v) in fresh(build, suit, piece).into_iter().enumerate() {
+            let Ok(i) = u16::try_from(i) else { break };
+            tx.item_voxels.upsert((item, i), v)?;
+        }
+    }
+    tx.items.upsert(item, ItemRow { weapon: SUITS[suit as usize].to_string(), home: -1, at: Place::Armour { body, piece } })
+}
+
+/// `body`'s armour made anew for its suit (its `suits` row; none without
+/// one) from the fills of `build` (what its voxels are): its stand is
+/// filled anew ([`refill`]: what it wore goes) and each piece its suit
+/// names is taken from it, its voxels whole.
+pub fn dress(tx: &mut ArenaWrite<'_>, body: BodyId, build: &crate::build::Build) -> fold3::Result<()> {
+    let hung = refill(tx, body)?;
     let Some(suit) = tx.suits.get(&body)? else {
         return Ok(());
     };
-    if suit.pieces.iter().all(|&s| s == NONE) {
-        return Ok(());
-    }
-    let pieces = self::build(&crate::voxels::fills_for(build), &suit.pieces);
-    let mut next: ItemId = 0;
-    for row in tx.read().items.iter() {
-        next = next.max(row?.0);
-    }
-    for (piece, stuff, cells) in pieces {
-        loop {
-            next = next.saturating_add(1);
-            if tx.items.get(&next)?.is_none() {
-                break;
-            }
-        }
-        let material = crate::items::MATERIALS
-            .iter()
-            .position(|m| *m == stuff.material())
-            .unwrap_or(0) as u8;
-        tx.items.upsert(
-            next,
-            ItemRow {
-                weapon: SUITS[suit.pieces[piece as usize] as usize].to_string(),
-                home: -1,
-                at: Place::Armour { body, piece },
-            },
-        )?;
-        for (i, c) in cells.into_iter().enumerate() {
-            let Ok(i) = u16::try_from(i) else { break };
-            tx.item_voxels.upsert(
-                (next, i),
-                ItemVoxel {
-                    x: c.at[0],
-                    y: c.at[1],
-                    z: c.at[2],
-                    material,
-                    purpose: crate::items::PLAIN,
-                    zone: crate::items::NO_ZONE,
-                    state: crate::items::WHOLE,
-                    mark: 0,
-                    rgb: c.rgb,
-                    matter: Vec::new(),
-                    part: c.part,
-                },
-            )?;
+    for piece in 0..PIECES as u8 {
+        let s = suit.pieces[piece as usize];
+        if let Some(&item) = hung.get(&(s, piece)) {
+            put_on(tx, body, item, s, piece, build, true)?;
         }
     }
     Ok(())
+}
+
+/// A take at the stand refused, with its reason.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(Refused(why)))
+}
+
+/// `body` (1 the player, 2 the clone) takes the kind of piece `piece` of
+/// suit `suit` from its own stand, in one transaction (a `don` line; the
+/// one take for both bodies):
+/// - what of that kind hangs there (both sides of a pair) is worn at
+///   once, its voxels as they hang (made new if it was never worn), and
+///   any piece of that kind it wore goes back to its own place on its
+///   stand, damage and all (a piece with no voxels left is gone);
+/// - with none of it hanging, a piece of that kind and suit it wears goes
+///   back (taking off).
+///
+/// Its `suits` row follows what it wears. Refused, with nothing written,
+/// when: `body` is neither; there is no such suit or piece; the suit has
+/// no such piece; `body` is dead or unconscious; nothing of that kind
+/// hangs and it wears none of it from that suit. A body takes only from
+/// its own stand: there is no line for the other's.
+pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8, piece: u8) -> Result<(), String> {
+    use crate::bodies::{CLONE, PLAYER};
+    if body != PLAYER && body != CLONE {
+        return Err(format!("only the player or the clone takes from a stand, not body {body}"));
+    }
+    if suit == NONE || usize::from(suit) >= SUITS.len() {
+        return Err(format!("there is no suit {suit} on a stand"));
+    }
+    if usize::from(piece) >= PIECES {
+        return Err(format!("there is no piece {piece}"));
+    }
+    if spec(suit, piece).is_none() {
+        return Err(format!("{} has no {}", SUITS[suit as usize], PIECE_NAMES[piece as usize]));
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        let (_, alive) = crate::caps::read(&r, body)?;
+        if alive & (1 << crate::caps::ALIVE) == 0 {
+            return refuse(format!("body {body} is dead"));
+        }
+        if alive & (1 << crate::caps::CONSCIOUS) == 0 {
+            return refuse(format!("body {body} is unconscious"));
+        }
+        let build = crate::growth::formed(&r, body)?;
+        let kind = kind_of(piece);
+        let stand = stand_of(tx, body)?;
+        let worn = worn(tx, body)?;
+        // (each with whether it was never worn: its voxels are made as it is put on)
+        let mut hanging: Vec<(ItemId, u8, bool)> = Vec::new();
+        for &(id, s, p) in &stand {
+            if s == suit && kind.contains(&p) {
+                hanging.push((id, p, r.item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_none()));
+            }
+        }
+        let wearing: Vec<(ItemId, u8)> = worn.iter().filter(|(_, p)| kind.contains(p)).copied().collect();
+        let mut back = Vec::new();
+        for &(id, p) in &wearing {
+            back.push((id, p, suit_of(tx, id)?));
+        }
+        if hanging.is_empty() {
+            back.retain(|&(_, _, s)| s == suit);
+            if back.is_empty() {
+                return refuse(format!(
+                    "body {body}'s stand has no {} {}",
+                    SUITS[suit as usize],
+                    PIECE_NAMES[piece as usize]
+                ));
+            }
+        }
+        for (id, p, s) in back {
+            hang_back(tx, body, id, s, p)?;
+        }
+        for (id, p, unmade) in hanging {
+            put_on(tx, body, id, suit, p, &build, unmade)?;
+        }
+        // (its suits row: what it wears now)
+        let mut pieces = tx.suits.get(&body)?.map_or([NONE; PIECES], |s| s.pieces);
+        for &p in kind {
+            pieces[p as usize] = NONE;
+        }
+        for (id, p) in worn_now(tx, body, kind, &stand, &worn)? {
+            pieces[p as usize] = suit_of(tx, id)?;
+        }
+        if pieces.iter().all(|&s| s == NONE) {
+            tx.suits.remove(&body)?;
+        } else {
+            tx.suits.upsert(body, Suit { pieces })?;
+        }
+        Ok(())
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not take from the stand: {e}"),
+    })
+}
+
+/// The suit armour item `id` is of (its weapon name), 0 for none.
+fn suit_of(tx: &ArenaWrite<'_>, id: ItemId) -> fold3::Result<u8> {
+    Ok(tx.items.get(&id)?.and_then(|row| SUITS.iter().position(|s| *s == row.weapon)).unwrap_or(0) as u8)
+}
+
+/// The pieces of `kind` `body` wears, read with this transaction's writes
+/// (of the items it wore or that hung on its stand before it).
+fn worn_now(
+    tx: &ArenaWrite<'_>,
+    body: BodyId,
+    kind: &[u8],
+    stand: &[(ItemId, u8, u8)],
+    worn: &[(ItemId, u8)],
+) -> fold3::Result<Vec<(ItemId, u8)>> {
+    let mut out = Vec::new();
+    for id in stand.iter().map(|s| s.0).chain(worn.iter().map(|w| w.0)) {
+        if let Some(ItemRow { at: Place::Armour { body: b, piece }, .. }) = tx.items.get(&id)?
+            && b == body
+            && kind.contains(&piece)
+        {
+            out.push((id, piece));
+        }
+    }
+    Ok(out)
+}
+
+/// Item `item`, piece `piece` of suit `suit` that `body` wore, back on its
+/// own place on its stand with its voxels as they are; gone when none are
+/// left (destroyed).
+fn hang_back(tx: &mut ArenaWrite<'_>, body: BodyId, item: ItemId, suit: u8, piece: u8) -> fold3::Result<()> {
+    let left = tx.read().item_voxels.range((item, 0)..=(item, u16::MAX)).next().is_some();
+    if !left || suit == NONE || spec(suit, piece).is_none() {
+        tx.items.remove(&item)?;
+        return crate::items::forget(tx, item);
+    }
+    tx.items.upsert(item, ItemRow { weapon: SUITS[suit as usize].to_string(), home: -1, at: Place::Stand { body, suit, piece } })
 }
 
 /// `body`'s suit set to `pieces` and its armour made anew for its current
@@ -835,6 +1089,240 @@ mod tests {
         assert_eq!(wearing(&db, corpse), had);
         let want: Vec<u8> = (0..PIECES as u8).filter(|&p| suit[p as usize] != NONE).collect();
         assert_eq!(wearing(&db, CLONE).iter().map(|(p, ..)| *p).collect::<Vec<_>>(), want);
+        // (the armour stand, 6d: its pieces from its own stand, filled anew)
+        assert_eq!(hanging(&db, CLONE).len() + want.len(), STAND_PIECES);
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// The armour stand (6d), slice 2: with `clone.stand` on (its default)
+    /// a new clone spawns bare and its stand stays full; at 0 its respawn
+    /// rolls its suit exactly as before.
+    #[test]
+    fn a_new_clone_spawns_bare_by_its_full_stand_unless_clone_stand_is_off() {
+        use crate::respawn::{Spawn, spawn_suited, random_loadout};
+        let db = arena();
+        assert_eq!(db.read(|r| spawn_suit(r, 11)).unwrap(), [NONE; PIECES]);
+        crate::tuning::set(&db, "clone.stand", 0).unwrap();
+        for seed in [1, 11, 12345] {
+            assert_eq!(db.read(|r| spawn_suit(r, seed)).unwrap(), roll(seed));
+        }
+        crate::tuning::set(&db, "clone.stand", 1000).unwrap();
+        choose(&db, CLONE, LIGHT_PLATE).unwrap();
+        let had = wearing(&db, CLONE);
+        db.write(|tx| {
+            tx.deaths.upsert(
+                CLONE,
+                schema::Death {
+                    attacker: PLAYER,
+                    weapon: "broadsword".into(),
+                    attack: "heavy".into(),
+                    variant: "stab".into(),
+                    cause: schema::Cause::Heart,
+                    contact: schema::Contact::Edged,
+                    eye: false,
+                    at_ms: 0,
+                    part: schema::NO_PART,
+                    inner: false,
+                },
+            )
+        })
+        .unwrap();
+        let loadout = db.read(|r| random_loadout(r, 5)).unwrap();
+        let s = Spawn { at_mm: [0, 4000], yaw_mrad: 0, corpse: crate::pose::Pose::rest([1500, 200, 2500], 700) };
+        let suit = db.read(|r| spawn_suit(r, 11)).unwrap();
+        spawn_suited(&db, &s, &loadout, &crate::build::DEFAULT, &suit, 1_000_000).unwrap();
+        assert!(wearing(&db, CLONE).is_empty());
+        assert_eq!(suit_row(&db, CLONE), [NONE; PIECES]);
+        // (its stand full and every piece on it new: the dead one's went
+        // with its corpse)
+        let h = hanging(&db, CLONE);
+        assert_eq!(h.len(), STAND_PIECES);
+        assert!(h.values().all(|&(_, n)| n == 0));
+        assert_eq!(had.len(), 16);
+        bodies::each_item_in_one_place(&db);
+        // (and it takes from it as the player does)
+        don(&db, CLONE, MAIL, CUIRASS).unwrap();
+        assert_eq!(wearing(&db, CLONE).iter().map(|(p, ..)| *p).collect::<Vec<_>>(), vec![CUIRASS]);
+    }
+
+    /// The armour stand (6d): what hangs on `body`'s stand, by (suit,
+    /// piece): (item, stored voxels).
+    fn hanging(db: &fold3::schema::Db<schema::Arena>, body: BodyId) -> std::collections::BTreeMap<(u8, u8), (ItemId, usize)> {
+        db.read(|r| -> fold3::Result<_> {
+            let mut out = std::collections::BTreeMap::new();
+            for row in r.items.iter() {
+                let (id, i) = row?;
+                if let Place::Stand { body: b, suit, piece } = i.at
+                    && b == body
+                {
+                    out.insert((suit, piece), (id, crate::items::voxels_of(r, id)?.len()));
+                }
+            }
+            Ok(out)
+        })
+        .unwrap()
+    }
+
+    fn suit_row(db: &fold3::schema::Db<schema::Arena>, body: BodyId) -> [u8; PIECES] {
+        db.read(|r| r.suits.get(&body)).unwrap().map_or([NONE; PIECES], |s| s.pieces)
+    }
+
+    /// The stand's 36 kinds per body, as items: plate's sixteen pieces,
+    /// mail's and cloth's twelve.
+    const STAND_PIECES: usize = 56;
+
+    /// A fresh arena: each body's stand holds every piece of the four
+    /// suits, none yet made (no stored voxels), with ids from
+    /// `STAND_FIRST` up; nothing is worn.
+    #[test]
+    fn a_fresh_arena_fills_both_stands() {
+        let db = arena();
+        for body in [PLAYER, CLONE] {
+            let h = hanging(&db, body);
+            assert_eq!(h.len(), STAND_PIECES);
+            for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+                for piece in 0..PIECES as u8 {
+                    assert_eq!(h.contains_key(&(suit, piece)), spec(suit, piece).is_some(), "{suit} {piece}");
+                }
+            }
+            assert!(h.values().all(|&(id, n)| id >= STAND_FIRST && n == 0));
+            assert!(wearing(&db, body).is_empty());
+        }
+        bodies::each_item_in_one_place(&db);
+        crate::items::each_item_whole(&db);
+    }
+
+    /// A take puts the piece on at once, both sides of a pair, made for the
+    /// body as its suit is built whole; its place on the stand is bare;
+    /// the suits row follows.
+    #[test]
+    fn a_take_puts_the_piece_on_at_once() {
+        let db = arena();
+        don(&db, PLAYER, LIGHT_PLATE, HELMET).unwrap();
+        don(&db, PLAYER, MAIL, FORE_RIGHT).unwrap();
+        let w = wearing(&db, PLAYER);
+        assert_eq!(w.iter().map(|(p, s, _)| (*p, s.as_str())).collect::<Vec<_>>(), vec![(HELMET, "light-plate"), (FORE_LEFT, "mail"), (FORE_RIGHT, "mail")]);
+        let whole = build(crate::voxels::fills(), &whole(LIGHT_PLATE));
+        assert_eq!(w[0].2, whole.iter().find(|(p, ..)| *p == HELMET).unwrap().2.len());
+        let h = hanging(&db, PLAYER);
+        assert_eq!(h.len(), STAND_PIECES - 3);
+        assert!(!h.contains_key(&(LIGHT_PLATE, HELMET)) && !h.contains_key(&(MAIL, FORE_LEFT)));
+        let mut want = [NONE; PIECES];
+        want[HELMET as usize] = LIGHT_PLATE;
+        want[FORE_LEFT as usize] = MAIL;
+        want[FORE_RIGHT as usize] = MAIL;
+        assert_eq!(suit_row(&db, PLAYER), want);
+        // (the clone's stand is untouched)
+        assert_eq!(hanging(&db, CLONE).len(), STAND_PIECES);
+        bodies::each_item_in_one_place(&db);
+        // (no such piece; not a fighter; a suit with no such piece)
+        assert!(don(&db, PLAYER, 0, HELMET).is_err());
+        assert!(don(&db, 7, MAIL, HELMET).is_err());
+        assert!(don(&db, PLAYER, MAIL, BOOT_LEFT).is_err());
+    }
+
+    /// A piece of that kind already worn goes back to its own place on the
+    /// stand with its damage, and comes back on as it was.
+    #[test]
+    fn a_swap_puts_the_worn_piece_back_with_its_damage() {
+        let db = arena();
+        don(&db, PLAYER, MAIL, CUIRASS).unwrap();
+        let (mail, _) = db
+            .read(|r| -> fold3::Result<_> {
+                for row in r.items.iter() {
+                    let (id, i) = row?;
+                    if i.at == (Place::Armour { body: PLAYER, piece: CUIRASS }) {
+                        return Ok((id, crate::items::voxels_of(r, id)?.len()));
+                    }
+                }
+                panic!("no cuirass")
+            })
+            .unwrap();
+        // (damage: ten voxels gone, one marked)
+        db.write(|tx| {
+            for i in 0..10u16 {
+                tx.item_voxels.remove(&(mail, i))?;
+            }
+            let mut v = tx.item_voxels.get(&(mail, 10))?.unwrap();
+            v.mark = 3;
+            tx.item_voxels.upsert((mail, 10), v)
+        })
+        .unwrap();
+        let left = db.read(|r| crate::items::voxels_of(r, mail)).unwrap();
+        don(&db, PLAYER, LIGHT_PLATE, CUIRASS).unwrap();
+        assert_eq!(wearing(&db, PLAYER).iter().map(|(p, s, _)| (*p, s.clone())).collect::<Vec<_>>(), vec![(CUIRASS, "light-plate".to_string())]);
+        assert_eq!(hanging(&db, PLAYER)[&(MAIL, CUIRASS)], (mail, left.len()));
+        assert_eq!(suit_row(&db, PLAYER)[CUIRASS as usize], LIGHT_PLATE);
+        don(&db, PLAYER, MAIL, CUIRASS).unwrap();
+        assert_eq!(db.read(|r| crate::items::voxels_of(r, mail)).unwrap(), left);
+        assert_eq!(suit_row(&db, PLAYER)[CUIRASS as usize], MAIL);
+        assert_eq!(hanging(&db, PLAYER).len(), STAND_PIECES - 1);
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// At the bare place of a piece it wears, a take puts it back; a piece
+    /// with no voxels left is gone, and its place stays bare.
+    #[test]
+    fn a_take_at_a_bare_place_takes_off_and_a_destroyed_piece_is_gone() {
+        let db = arena();
+        don(&db, PLAYER, HEAVY_PLATE, BOOT_RIGHT).unwrap();
+        don(&db, PLAYER, HEAVY_PLATE, BOOT_LEFT).unwrap();
+        assert!(wearing(&db, PLAYER).is_empty());
+        assert_eq!(suit_row(&db, PLAYER), [NONE; PIECES]);
+        let h = hanging(&db, PLAYER);
+        assert_eq!(h.len(), STAND_PIECES);
+        assert!(h[&(HEAVY_PLATE, BOOT_LEFT)].1 > 0, "made when worn, kept");
+        // (destroyed: its voxels all gone)
+        don(&db, PLAYER, LIGHT_PLATE, HELMET).unwrap();
+        let helmet = h.get(&(LIGHT_PLATE, HELMET)).unwrap().0;
+        db.write(|tx| crate::items::forget(tx, helmet)).unwrap();
+        don(&db, PLAYER, CLOTH, HELMET).unwrap();
+        assert!(db.read(|r| r.items.get(&helmet)).unwrap().is_none());
+        assert!(!hanging(&db, PLAYER).contains_key(&(LIGHT_PLATE, HELMET)));
+        assert_eq!(suit_row(&db, PLAYER)[HELMET as usize], CLOTH);
+        assert!(don(&db, PLAYER, LIGHT_PLATE, HELMET).is_err());
+        bodies::each_item_in_one_place(&db);
+    }
+
+    /// Each body takes from its own stand only: the clone's take leaves
+    /// the player's stand as it was, and what the player took is not on
+    /// the clone's.
+    #[test]
+    fn a_body_takes_only_from_its_own_stand() {
+        let db = arena();
+        let before = hanging(&db, PLAYER);
+        don(&db, CLONE, LIGHT_PLATE, CUIRASS).unwrap();
+        assert_eq!(hanging(&db, PLAYER), before);
+        assert_eq!(hanging(&db, CLONE).len(), STAND_PIECES - 1);
+        assert_eq!(wearing(&db, CLONE).len(), 1);
+        don(&db, PLAYER, LIGHT_PLATE, CUIRASS).unwrap();
+        assert_eq!(wearing(&db, CLONE).len(), 1);
+        assert_eq!(hanging(&db, CLONE).len(), STAND_PIECES - 1);
+        // (the clone's cuirass is its own stand's piece, not the player's)
+        let c = hanging(&db, CLONE);
+        assert!(c.values().all(|(id, _)| !before.values().any(|(p, _)| p == id)));
+    }
+
+    /// The menu's suit (and the chooser's) refills the stand and takes the
+    /// suit's pieces from it: worn and hanging make the whole stand, what
+    /// was damaged is new again; R does the same with the player's suit.
+    #[test]
+    fn the_menu_dresses_from_a_refilled_stand() {
+        let db = arena();
+        don(&db, PLAYER, HEAVY_PLATE, HELMET).unwrap();
+        choose(&db, PLAYER, MAIL).unwrap();
+        let w = wearing(&db, PLAYER);
+        assert_eq!(w.len(), 12);
+        assert!(w.iter().all(|(_, s, n)| s == "mail" && *n > 0));
+        let h = hanging(&db, PLAYER);
+        assert_eq!(h.len() + w.len(), STAND_PIECES);
+        assert!(h.keys().all(|(s, _)| *s != MAIL));
+        assert!(h.values().all(|&(_, n)| n == 0), "all new again");
+        assert_eq!(suit_row(&db, PLAYER), whole(MAIL));
+        bodies::reset(&db).unwrap();
+        assert_eq!(wearing(&db, PLAYER).len(), 12);
+        assert_eq!(hanging(&db, PLAYER).len(), STAND_PIECES - 12);
+        assert_eq!(hanging(&db, CLONE).len(), STAND_PIECES);
         bodies::each_item_in_one_place(&db);
     }
 

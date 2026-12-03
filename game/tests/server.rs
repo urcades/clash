@@ -1087,7 +1087,7 @@ fn connect_gets_full_state() {
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 239);
+    assert_eq!(s.tuning.len() - 1, 240);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -3088,8 +3088,19 @@ fn items_are_sent_to_a_browser_that_asks() {
         got.push((u32_at(&b, 1), n));
     }
     assert_eq!(got, want);
-    // (slice 3a-1: the worn armour after the floor's lines, none here)
-    assert_eq!(a.text(), "floor\narmour\n");
+    // (the armour stand, 6d: then each piece hanging on a stand, never worn,
+    // its voxels made new: 56 on each body's stand)
+    for _ in 0..112 {
+        let b = a.binary();
+        assert_eq!(b[0], 5);
+        assert!(u32_at(&b, 1) >= duel::armour::STAND_FIRST);
+        assert!(u32_at(&b, 5) > 0);
+    }
+    // (slice 3a-1: the worn armour after the floor's lines, none here; the
+    // armour stand, 6d: then what hangs on each stand)
+    let floor = a.text();
+    assert!(floor.starts_with("floor\narmour\nstand\n"), "{floor}");
+    assert_eq!(floor.lines().count(), 3 + 112);
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();

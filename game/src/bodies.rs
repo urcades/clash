@@ -131,11 +131,12 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         }
     }
     // (blood, slice 2: a roll still on a belt stays; `bandage::stock` fills
-    // the belts after)
+    // the belts after) (the armour stand, 6d: and a piece on a stand;
+    // `armour::refill` fills the stands after)
     let stale: Vec<ItemId> = r
         .items
         .iter()
-        .filter(|row| !matches!(row, Ok((_, i)) if matches!(i.at, Place::Belt { .. })))
+        .filter(|row| !matches!(row, Ok((_, i)) if matches!(i.at, Place::Belt { .. } | Place::Stand { .. })))
         .map(|row| row.map(|(k, _)| k))
         .filter(|k| !matches!(k, Ok(k) if SPAWN_ITEMS.iter().any(|(s, ..)| s == k)))
         .collect::<fold3::Result<_>>()?;
@@ -188,6 +189,9 @@ fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
     // (blood, slice 2: each body's belt, after the seed's items)
     crate::bandage::stock_fresh(tx, PLAYER)?;
     crate::bandage::stock_fresh(tx, CLONE)?;
+    // (the armour stand, 6d: each body's stand filled, after the belts)
+    crate::armour::dress(tx, PLAYER, &crate::build::DEFAULT)?;
+    crate::armour::dress(tx, CLONE, &crate::build::DEFAULT)?;
     Ok(true)
 }
 
@@ -278,7 +282,8 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::Floor(_)
         | Place::Stowed { .. }
         | Place::Belt { .. }
-        | Place::Armour { .. } => Vec::new(),
+        | Place::Armour { .. }
+        | Place::Stand { .. } => Vec::new(),
     }
 }
 
@@ -745,8 +750,10 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         crate::bandage::stock_fresh(tx, CLONE)?;
         // (items as matter, slice 3a-1: the player's suit made fresh, after
         // the belts' items; the first clone after `R` has none)
+        // (the armour stand, 6d: each stand filled anew, the clone's too)
         tx.suits.remove(&CLONE)?;
-        crate::armour::dress(tx, PLAYER, &d)
+        crate::armour::dress(tx, PLAYER, &d)?;
+        crate::armour::dress(tx, CLONE, &d)
     })
 }
 
@@ -1220,6 +1227,13 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert!(crate::armour::SUITS.contains(&row.weapon.as_str()), "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
+                // (the armour stand, 6d: a piece on its body's own stand)
+                Place::Stand { body, suit, piece } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(crate::armour::spec(suit, piece).is_some(), "item {id}");
+                    assert_eq!(row.weapon, crate::armour::SUITS[suit as usize], "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
             }
         }
         for ((body, _), id) in &holds {
@@ -1348,12 +1362,13 @@ mod tests {
     }
 
     /// Every item but the belts' rolls (blood, slice 2: `bandage`'s own
-    /// tests count those).
+    /// tests count those) and the stands' pieces (the armour stand, 6d:
+    /// `armour`'s own tests count those).
     fn items_of(db: &Db<Arena>) -> Vec<(ItemId, ItemRow)> {
         db.read(|r| r.items.iter().collect::<fold3::Result<Vec<_>>>())
             .unwrap()
             .into_iter()
-            .filter(|(_, i)| i.weapon != crate::bandage::ROLL)
+            .filter(|(_, i)| i.weapon != crate::bandage::ROLL && !matches!(i.at, Place::Stand { .. }))
             .collect()
     }
 

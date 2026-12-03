@@ -461,6 +461,12 @@
   const kit = Gear.create();
   let regearMs = 20000, kitStopped = false, kitLineAt = -Infinity;
   const KIT_LINE_MS = 600; // ms a stow, draw or grip it sent is waited on before the next
+  // Its stand (the armour stand, 6d slice 2: Dress, between Pace and Gear):
+  // its memory; the wounds it had when this clone began (more since: it was
+  // struck); when it and the player last sent a take at a stand (a `don:`
+  // refusal is the later one's), and whether its own was refused
+  const dress = Dress.create();
+  let dressWounds = 0, cloneDonAt = -Infinity, playerDonAt = -Infinity, cloneDonRefused = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1064,6 +1070,15 @@
   // the wearer's id, posed with the wearer's bones; dressSet)
   let armourBy = new Map();
   const shells = new Map(), SHELL = 5000000;
+  // (the armour stand, 6d) what hangs on each body's stand (the `stand`
+  // lines after `armour`: body → [{ item, suit, piece }]); each piece's
+  // middle on a mannequin as last seen, by body (Stand.middle: a map piece
+  // → [x, y], what a look at a bare place aims at); the stand target this
+  // frame (Stand.target, or null: what is lit); and the mannequins' world
+  // matrices
+  let standBy = new Map(), standTarget = null, standEye = null;
+  const standMiddles = new Map([[1, new Map()], [2, new Map()]]);
+  const standAt = Stand.mannequins().map(() => new Float32Array(16));
   // The wearer of armour item `item`, or null.
   const wearerOf = (item) => { for (const [body, list] of armourBy) if (list.some((a) => a.item === item)) return body; return null; };
   // Body `id`'s set (`set`) dressed in its armour, before it is shaded: an
@@ -1422,6 +1437,7 @@
     },
     floor(msg) {
       floorItem = msg.items;
+      standBy = msg.stand || new Map(); // (the armour stand, 6d: drawn as it comes)
       // (slice 3a-1: a body whose armour changed is dressed anew)
       const was = armourBy;
       armourBy = msg.armour || new Map();
@@ -1630,6 +1646,7 @@
         else if (key === "clone.regear_ms") regearMs = Math.max(0, value);
         else if (key === "clone.armour") mindKnobs.armour = value > 0 ? 1 : 0; // (items as matter, slice 3b: it reads the armour it faces)
         else if (key === "clone.unfit_pm") mindKnobs.unfitPm = Math.max(0, Math.min(1000, value));
+        else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -1681,6 +1698,12 @@
         loadoutNote = Clone.loadoutKept(loadoutNote, refused); // (N's note withdrawn with its refused swap)
         cloneTake = { id: null, at: performance.now() }; // (not asked again for a moment: the swap rate is the connection's)
         return console.warn("clone swap refused:", msg.message);
+      }
+      // (the armour stand, slice 2: a take at a stand refused, the clone's
+      // when it sent one last, within Dress.ANSWER_MS: the console only)
+      if (/^don:/.test(msg.message) && cloneDonAt > playerDonAt && performance.now() - cloneDonAt < Dress.ANSWER_MS) {
+        cloneDonRefused = true;
+        return console.warn("clone take at its stand refused:", msg.message);
       }
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
@@ -3012,6 +3035,10 @@
   // hand holds and its grip, what is stowed, the rack's filled places,
   // the trial's blade and reach of a weapon, its run, the pace the player
   // has been seen moving (at least their walk), what the player holds.
+  // (its run, burdened, or its walk when gasping; the pace the player has
+  // been seen moving, at least their walk: its gear's and its stand's time)
+  const cloneTripSpeed = (now) => burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now)));
+  const youSeenSpeed = () => Math.max(Move.C.sv_maxspeed * Move.C.WALK, Math.hypot(senses.vel[0], senses.vel[1]));
   function gearCtx(view, guard, now) {
     const hd = (n) => { const e = holds && holds.get(`${CLONE}:${n}`); return e ? { ...e, row: arms && arms.weapons[e.weapon] || null } : null; };
     const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
@@ -3019,15 +3046,36 @@
     // (the first row only: the second row is not the clone's to choose from)
     const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
-    const seenSpeed = Math.hypot(senses.vel[0], senses.vel[1]);
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
       blade: (w, h, g) => { const row = rowOf(w); return row && rig ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = rowOf(w); return row && rig ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
       grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
-      speed: burdenOf(CLONE).step * (Wind.gasping(cloneWind, now) ? mindKnobs.walk : Math.max(mindKnobs.walk, cloneRunSpeed * windStrength(CLONE, now))),
-      youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, seenSpeed), you: yours ? yours.weapon : null,
+      speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
+    };
+  }
+  // What its stand trip works with (the armour stand, slice 2: Dress.decide's
+  // ctx): its own pieces' suits and what hangs on its own stand, the
+  // player's weapon (its right hand's, as its gear reads it; bare, the
+  // fist) in its grip, the player's muscle, its own swing, whether it has
+  // been struck since it began, and its last take refused; (slice 3, its
+  // trips back) its run and the player's seen pace as its gear has them,
+  // its wounds, and whether its gear is on a trip (or its shield on its back).
+  const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
+  function dressCtx(now) {
+    const worn = new Array(16).fill(0);
+    for (const a of armourBy.get(CLONE) || []) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) worn[a.piece] = a.suit;
+    const hanging = (standBy.get(CLONE) || []).map((s) => ({ suit: s.suit, piece: s.piece }));
+    const r = holds && holds.get(`${PLAYER}:1`), l = holds && holds.get(`${PLAYER}:0`);
+    const row = arms ? (r && arms.weapons[r.weapon]) || arms.weapons[Weapons.BARE] || null : null;
+    const grip = r && l && r.item === l.item ? 2 : 1;
+    const wounds = cloneWounds();
+    dressWounds = Math.min(dressWounds, wounds);
+    return {
+      worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER),
+      swinging: !!fc.swing || !!cloneTake, struck: wounds > dressWounds, refused: cloneDonRefused,
+      speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), wounds, regearing: !!(kit.trip || kit.two),
     };
   }
   function mindView(cloneCaps) {
@@ -3492,6 +3540,66 @@
       bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
     }
   }
+  // (the armour stand, 6d) Each body's mannequins (Stand), each drawn with
+  // the pieces hanging on it from their voxels (a piece whose voxels have
+  // not come is left out), the piece aimed at lit; drawn whether its wall
+  // is or not (it stands on the floor, off the wall).
+  function drawStands(bodies) {
+    if (!origins || !rig || voxelMm === null) return;
+    const index = (id) => rig.parts.findIndex((p) => p.id === id);
+    const parts = { hips: index("hips"), neck: index("neck"), head: index("head"), upperLeft: index("upper-left-arm"), upperRight: index("upper-right-arm") };
+    if (Object.values(parts).some((i) => i < 0)) return;
+    const centre = Stand.centreOf(origins, parts.hips);
+    Stand.mannequins().forEach((m, i) => {
+      const pieces = [];
+      let key = `stand:${m.suit}`;
+      for (const s of standBy.get(m.body) || []) {
+        if (s.suit !== m.suit) continue;
+        const known = itemCells.get(s.item);
+        if (!known) continue;
+        pieces.push({ piece: s.piece, cells: known.cells });
+        key += `:${s.item}.${known.ver}`;
+        const mid = Stand.middle(known.cells, origins, centre, voxelMm);
+        if (mid) standMiddles.get(m.body).set(s.piece, mid);
+      }
+      const lit = standTarget && standTarget.on && standTarget.body === m.body && standTarget.suit === m.suit ? standTarget.piece : null;
+      key += `:lit${lit === null ? "-" : Stand.kindOf(lit)}`;
+      if (itemShown.get(m.draw) !== key) {
+        try {
+          const set = Voxels.create();
+          for (const v of Stand.model(origins, parts, pieces, lit)) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+          showBody(m.draw, set, Voxels.exposed(set, null, null));
+          itemShown.set(m.draw, key);
+        } catch (e) {
+          logOnce("stand", e);
+          return;
+        }
+      }
+      bodies.push({ id: m.draw, bones: Stand.matrix(m, standAt[i]), rest: swordRest, hide: NO_HIDE });
+    });
+  }
+  // (the armour stand, 6d) This frame at the player's own stand: the piece
+  // aimed at (Stand.target, the camera's look; overhead, the next one
+  // down), unless what the rack or the floor offers is nearer; holding E
+  // toward it sends the take (Stand.line). Whether the stand had E this
+  // frame.
+  function standFrame(dt, rackTarget) {
+    const ok = !fp.locked && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
+    const over = Input.over(input), cp = Math.cos(input.pitch);
+    const dir = over ? null : [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    standTarget = ok ? Stand.target({
+      eye: standEye || [player.p[0], player.p[1] + 1.6, player.p[2]], dir, over, pos: player.p, yaw: bodyYaw(), body: PLAYER,
+      stand: standBy.get(PLAYER), worn: armourBy.get(PLAYER), middles: standMiddles.get(PLAYER),
+    }) : null;
+    if (standTarget && rackTarget && rackTarget.d <= standTarget.d) standTarget = null; // (the nearer wins)
+    if (!standTarget) return false;
+    swapTarget = null;
+    putOffer = null;
+    swapOffer = { text: Stand.hint(standTarget), take: true };
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, Stand.key(standTarget), null) && net && net.send(Stand.line(standTarget))) playerDonAt = performance.now();
+    return true;
+  }
   // The weapons lying on the floor (items): { id, weapon, pos (world),
   // moving (still falling or sliding: its Pieces sim not yet asleep) }.
   function floorItems() {
@@ -3516,6 +3624,8 @@
     // the spear with one, is named and not asked for: Rack.offer)
     const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
+    // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
+    if (standFrame(dt, swapTarget)) return;
     // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
     if (swapTarget && swapTarget.weapon === Belt.ROLL) {
       const eHeldRoll = !fp.locked && input.held.has("KeyE");
@@ -4415,6 +4525,9 @@
       Ward.reset(ward); // (a new clone answers no swing it has not seen)
       Pace.reset(pace);
       Gear.reset(kit);
+      Dress.reset(dress);
+      dressWounds = cloneWounds();
+      cloneDonRefused = false;
       sensesPrime = false;
     }
     const cloneEyes = { left: Sight.blind(sightState, CLONE, cloneCaps, 0, now, sight), right: Sight.blind(sightState, CLONE, cloneCaps, 1, now, sight) };
@@ -4432,7 +4545,13 @@
     // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
     // shield used, two hands on a downed player, each hand's blow; off,
     // Pace's as it is)
-    const geared0 = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    // (the armour stand, slice 2: a new clone dresses at its own stand
+    // first, Dress; while it does, its gear waits)
+    const dressed = fighting ? Dress.decide(dress, seen, paced.decision, dressCtx(now), mindKnobs, now) : { decision: paced.decision, line: null, say: null, dressing: false };
+    cloneDonRefused = false;
+    if (dressed.line && net && net.send(dressed.line)) cloneDonAt = now;
+    const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    if (!dressed.dressing && dressed.say && !geared0.say) geared0.say = dressed.say;
     if (geared0.line && fighting && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
     // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
     // a blow fights a while before it tries again; the ` menu's "wrap now")
@@ -4809,6 +4928,7 @@
         eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
         eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
+      standEye = eye; // (the armour stand, 6d: where the look at a mannequin starts)
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         const gloves = wears(PLAYER);
@@ -5088,6 +5208,7 @@
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
+      drawStands(bodies); // (the armour stand, 6d)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
       // (blood, slice 3) a surge's crash: its wind to nothing
