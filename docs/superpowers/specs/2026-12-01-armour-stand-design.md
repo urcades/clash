@@ -360,6 +360,12 @@ knob counts 239 → 240. Client: `test/dress.test.mjs` (the choice for
 sword, mace, spear weak and strong, dagger, none; what it wants; off at 0;
 a dressed clone stays; the walk; the take at the mannequin, one at a time,
 the gap, a refusal; the break-off; the simulator).
+Full runs: Rust lib 1001 passed, 42 ignored; server 80, with
+`a_spawn_brings_a_new_clone_after_a_kill` failing in 3 of 5 full server
+runs here (it passed 3 of 3 alone; slice 1 saw it fail 1 in 3 on this
+branch and on main). Not compared on the branch tip this time. Client 1471,
+the corpses timing test failing once under load and passing alone. Swing
+keys: all pass.
 
 **Not checked.**
 - Not played in a fight by a person. The browser run was headless, the
