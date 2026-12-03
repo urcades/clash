@@ -49,6 +49,7 @@ const FILES: [&str; 52] = [
     include_str!("../client/ward.js"),
     include_str!("../client/pace.js"),
     include_str!("../client/gear.js"),
+    include_str!("../client/dress.js"),
     include_str!("../client/mend.js"),
     include_str!("../client/respawn.js"),
     include_str!("../client/sound-events.js"),

@@ -461,6 +461,12 @@
   const kit = Gear.create();
   let regearMs = 20000, kitStopped = false, kitLineAt = -Infinity;
   const KIT_LINE_MS = 600; // ms a stow, draw or grip it sent is waited on before the next
+  // Its stand (the armour stand, 6d slice 2: Dress, between Pace and Gear):
+  // its memory; the wounds it had when this clone began (more since: it was
+  // struck); when it and the player last sent a take at a stand (a `don:`
+  // refusal is the later one's), and whether its own was refused
+  const dress = Dress.create();
+  let dressWounds = 0, cloneDonAt = -Infinity, playerDonAt = -Infinity, cloneDonRefused = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1640,6 +1646,7 @@
         else if (key === "clone.regear_ms") regearMs = Math.max(0, value);
         else if (key === "clone.armour") mindKnobs.armour = value > 0 ? 1 : 0; // (items as matter, slice 3b: it reads the armour it faces)
         else if (key === "clone.unfit_pm") mindKnobs.unfitPm = Math.max(0, Math.min(1000, value));
+        else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
@@ -1691,6 +1698,12 @@
         loadoutNote = Clone.loadoutKept(loadoutNote, refused); // (N's note withdrawn with its refused swap)
         cloneTake = { id: null, at: performance.now() }; // (not asked again for a moment: the swap rate is the connection's)
         return console.warn("clone swap refused:", msg.message);
+      }
+      // (the armour stand, slice 2: a take at a stand refused, the clone's
+      // when it sent one last, within Dress.ANSWER_MS: the console only)
+      if (/^don:/.test(msg.message) && cloneDonAt > playerDonAt && performance.now() - cloneDonAt < Dress.ANSWER_MS) {
+        cloneDonRefused = true;
+        return console.warn("clone take at its stand refused:", msg.message);
       }
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
@@ -3040,6 +3053,26 @@
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
     };
   }
+  // What its stand trip works with (the armour stand, slice 2: Dress.decide's
+  // ctx): its own pieces' suits and what hangs on its own stand, the
+  // player's weapon (its right hand's, as its gear reads it; bare, the
+  // fist) in its grip, the player's muscle, its own swing, whether it has
+  // been struck since it began, and its last take refused.
+  const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
+  function dressCtx() {
+    const worn = new Array(16).fill(0);
+    for (const a of armourBy.get(CLONE) || []) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) worn[a.piece] = a.suit;
+    const hanging = (standBy.get(CLONE) || []).map((s) => ({ suit: s.suit, piece: s.piece }));
+    const r = holds && holds.get(`${PLAYER}:1`), l = holds && holds.get(`${PLAYER}:0`);
+    const row = arms ? (r && arms.weapons[r.weapon]) || arms.weapons[Weapons.BARE] || null : null;
+    const grip = r && l && r.item === l.item ? 2 : 1;
+    const wounds = cloneWounds();
+    dressWounds = Math.min(dressWounds, wounds);
+    return {
+      worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER),
+      swinging: !!fc.swing || !!cloneTake, struck: wounds > dressWounds, refused: cloneDonRefused,
+    };
+  }
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
@@ -3559,7 +3592,7 @@
     putOffer = null;
     swapOffer = { text: Stand.hint(standTarget), take: true };
     const eHeld = !fp.locked && input.held.has("KeyE");
-    if (Rack.hold(holdE, eHeld, dt, true, Stand.key(standTarget), null) && net) net.send(Stand.line(standTarget));
+    if (Rack.hold(holdE, eHeld, dt, true, Stand.key(standTarget), null) && net && net.send(Stand.line(standTarget))) playerDonAt = performance.now();
     return true;
   }
   // The weapons lying on the floor (items): { id, weapon, pos (world),
@@ -4487,6 +4520,9 @@
       Ward.reset(ward); // (a new clone answers no swing it has not seen)
       Pace.reset(pace);
       Gear.reset(kit);
+      Dress.reset(dress);
+      dressWounds = cloneWounds();
+      cloneDonRefused = false;
       sensesPrime = false;
     }
     const cloneEyes = { left: Sight.blind(sightState, CLONE, cloneCaps, 0, now, sight), right: Sight.blind(sightState, CLONE, cloneCaps, 1, now, sight) };
@@ -4504,7 +4540,13 @@
     // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
     // shield used, two hands on a downed player, each hand's blow; off,
     // Pace's as it is)
-    const geared0 = Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    // (the armour stand, slice 2: a new clone dresses at its own stand
+    // first, Dress; while it does, its gear waits)
+    const dressed = fighting ? Dress.decide(dress, seen, paced.decision, dressCtx(), mindKnobs, now) : { decision: paced.decision, line: null, say: null, dressing: false };
+    cloneDonRefused = false;
+    if (dressed.line && net && net.send(dressed.line)) cloneDonAt = now;
+    const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    if (!dressed.dressing && dressed.say && !geared0.say) geared0.say = dressed.say;
     if (geared0.line && fighting && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
     // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
     // a blow fights a while before it tries again; the ` menu's "wrap now")
