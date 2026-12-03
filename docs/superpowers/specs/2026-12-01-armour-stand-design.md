@@ -267,3 +267,107 @@ three on this branch and once in three on main (the known intermittent).
 - A growth re-form of the body does not refill the stand; unworn pieces are
   then made for the new shape when taken, as the browser is sent them only
   when the stand's items change.
+
+## 12. What was built: slice 2
+
+Plan: `docs/superpowers/plans/2026-12-03-stand-2-clone-dresses.md`.
+Where this section and the sections above differ, this one is what the code
+does.
+
+**The knob.** `clone.stand` (1000, 0..1000). On, a new clone spawns bare
+and dresses at its own stand. At 0 its respawn rolls its suit exactly as
+before (`armour::spawn_suit`; the draw from the session's rolls does not
+move). R already left the clone bare with its stand refilled, at either
+setting.
+
+**The choice** (`Dress.choose`, in `dress.js`, new, in `page.rs` FILES).
+For each of the ten kinds it looks at your weapon's blows as its gear
+tries them (light and heavy, five moves, `Attack.variant`) and asks
+`Blade.through` of each suit's piece there, with your muscle for the
+spear.
+- **(guess)** A piece "stops" your weapon when at most half its blows get
+  through. Without this, mail would never stop a sword, since a sword's
+  stab gets through mail.
+- **(guess)** It takes the lightest that stops it. Else the lightest that
+  helps: fewer blows through than bare, **or plate against a blunt head**.
+  The clone's reading lets a blunt head through everything, so without
+  this a mace would get nothing, against section 6.
+- What that gives (head to feet: helmet, gorget, cuirass, fauld, upper
+  arms, forearms, gauntlets, thighs, shins, boots):
+  - sword: mail, mail, mail, mail, mail, mail, then light plate gauntlets,
+    thighs, shins and boots (mail has no gauntlets or boots, and its legs
+    are cloth);
+  - mace, and bare fists too: light plate everywhere;
+  - spear or dagger: heavy plate helmet (light plate's face is open), no
+    gorget (a thrust finds every gorget's seam), light plate elsewhere;
+  - spear from a muscled body (2000): heavy plate everywhere, no gorget;
+    from muscle 4000: nothing at all, since nothing stops it or helps.
+- It reads your right hand's weapon, as its gear does. Bare, the fist.
+
+**The trip** (`Dress.decide`, between Pace and Gear).
+- **When.** A new clone (respawn, R, the chooser closing, P back to
+  fighting) that is seen bare, with pieces on its stand, within a second.
+  A clone that wears anything (the menu dressed it, or the roll at 0)
+  does not go. Only at the start in this slice.
+- **The walk.** Nearest mannequin first, head to feet on each. It runs to
+  a spot 0.9 m in front of the mannequin and turns to it. It takes only
+  when `Stand.nearest` names that mannequin: the player's reach (1.6 m)
+  and facing (50°).
+- **The take.** The same `don 2 <suit> <piece>` the player's E sends. No
+  hold, as at the rack (its rack takes are sent once in reach). One at a
+  time: it waits until its worn pieces show the take, or a refusal, or
+  1.5 s (that kind is then given up). Takes are at least 0.3 s apart, to
+  stay under the server's swaps rate (4 a second, shared with yours). A
+  refusal of the clone's goes to the console, not the HUD.
+- **If you change weapons** while it dresses, it re-chooses and swaps
+  what it already took.
+- **The break-off rule.** It stops for good, keeping what it has on, when
+  it sees you swing from within your reach of it plus 0.5 m, or when it
+  gets a new wound. It gives the trip up after 30 s. While its feet are
+  not fighting (evading, helpless, re-arming) the trip waits.
+- With `clone.show` on, the HUD says "to its stand: the mail helmet".
+
+**The simulator.** The clone's stand where the game has it, full. A `stand`
+knob, 0 by default, so every row is as before (`duel-sim.mjs 40 8`
+compared line by line with the branch tip: the same). `DUEL_SIM_STAND=1`
+runs at 1000 and adds a `stand:` detail line. Its `don` is modelled as the
+server's take, 100 ms later. The player there always holds a broadsword
+(a spear from 5 s in `rackswap`).
+
+**Measured** (40 s, 8 seeds, stand 0 → 1000; the scripted player holds a
+broadsword; worst seed's first blow):
+- still, clone with a sword: first blow 2.6 s → 14.2 s; landed 82 of 82;
+  dressed by 5.1 s; wore mail and light plate legs and hands.
+- still, clone with a mace: 2.7 s → 15.3 s; landed 62.
+- wallside (the clone starts near its stand): 2.7 s → 7.3 s.
+- rackswap (you take a spear at 5 s, mid-dressing): it re-dressed into
+  heavy plate helmet, mail gorget (kept), light plate elsewhere; 15
+  takes; dressed by 6.6 s.
+- In every scenario it dressed in 3 to 7 s. Most of the delay is the
+  walk back: it comes back at its walk, not its run.
+
+**In the game** (a server on 8099, the page in front): after R the clone
+ran to its stand in about 2.5 s, took all ten kinds against a sword in
+about 3 s more, then walked back.
+
+**Keys:** none new. To try: hold a sword, press R, watch the clone go to
+its mannequins on the +x wall. Then try a mace, and a spear; swing at it
+while it dresses. Set `clone.stand` 0 in the ` panel to have the old
+rolled suits back on respawn.
+
+**Tests.** Rust: `armour::tests::a_new_clone_spawns_bare_by_its_full_stand_unless_clone_stand_is_off`;
+knob counts 239 → 240. Client: `test/dress.test.mjs` (the choice for
+sword, mace, spear weak and strong, dagger, none; what it wants; off at 0;
+a dressed clone stays; the walk; the take at the mannequin, one at a time,
+the gap, a refusal; the break-off; the simulator).
+
+**Not checked.**
+- Not played in a fight by a person. The browser run was headless, the
+  player standing still.
+- What it wears weighs nothing in the simulator, so the burden of plate
+  on its walk and dash is not measured there (the game does burden it).
+- The break-off on a wound uses the browser's wound list; a blow that
+  wounds nothing (turned by armour, a bruise only) does not break it off
+  unless it saw the swing.
+- A menu-dressed clone mid-trip keeps dressing over what the menu gave.
+- With your weapon in the left hand only, it reads you as bare-handed.
