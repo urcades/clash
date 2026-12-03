@@ -378,3 +378,99 @@ keys: all pass.
   unless it saw the swing.
 - A menu-dressed clone mid-trip keeps dressing over what the menu gave.
 - With your weapon in the left hand only, it reads you as bare-handed.
+
+## 13. What was built: slice 3
+
+Plan: `docs/superpowers/plans/2026-12-03-stand-3-clone-goes-back.md`.
+Where this section and the sections above differ, this one is what the code
+does. Client only: no server change, no format change, no new knob.
+
+**Its reasons** (`Dress.decide`, once the start is over).
+- **Your weapon.** Its choice by your weapon (the slice 2 rule) is no longer
+  what it last looked at. A weapon that gives the same choice is no reason
+  (a mace for a morning star).
+- **A piece lost.** A kind it wore is gone from what it wears (destroyed).
+  A pair counts as worn only while both sides are.
+- A reason is held 10 s (`Gear.SEEN_MS`, the rack's). It is a trip only if
+  there is something to take: a kind whose choice is not what it wears,
+  and that hangs on its stand.
+- **(guess)** A destroyed piece's own suit is gone, so for that kind it
+  falls back by the same rule to the suits it still has. Against a sword
+  that is the heavy plate helmet (light plate's open face does not stop
+  a sword) and light plate for the cuirass. Heavy plate can then be taken
+  where light plate would have done, if light plate is gone.
+- It takes only those kinds. What it chose not to wear (the spear's
+  gorget) it does not take off.
+
+**The time.** The rack's rule, now shared (`Gear.there`, `Gear.yours`): its
+run to the nearest of the mannequins it needs, along them, and 0.5 s a take
+(`Gear.TAKE_S`) must be no more than the time you need to come within your
+reach of the nearest one, at the fastest pace it has seen you move lately
+(at least your walk). "Far off" is your distance to its stand; "hurt" is
+only what slows your pace. Nothing else about your wounds is read. A downed
+player is not a reason to go by itself.
+
+**When.** Only from the fight (not evading, helpless or re-arming), not in
+its own swing, and not while its gear is on a rack trip or has its shield on
+its back. Going uses the reason up.
+
+**Rack and stand.** The stand is judged first each frame (Dress runs before
+Gear). A stand trip does not start while a rack trip runs. While it is at the
+stand its gear waits, so its gear only sees your new weapon after, and
+judges the rack then. So when both are wanted at once, it is the stand
+first, then the rack if there is still the time.
+
+**The trip back** is the start's: the walk, the take `don 2 <suit> <piece>`,
+one at a time, 0.3 s apart. Break-off as in slice 2 (your swing from within
+your reach plus 0.5 m, or a new wound since this trip began; given up after
+30 s). After a break-off it fights in what it has on, but a new reason can
+send it again. With `clone.show` the HUD says "back to its stand (you
+changed weapons): the light plate cuirass".
+
+**The simulator.** Three new scenarios. `standswap`: at 15 s you take up a
+mace and walk to the −x wall by your own stand. `standstay`: the mace at
+15 s, you stay. `standlost`: at 15 s its helmet and cuirass are destroyed;
+you stay with your broadsword. A `back:` line counts its trips back.
+
+**Measured** (`duel-sim.mjs 40 8`). At stand 0 every old row is the same as
+on the branch tip, line by line; the three new scenarios add rows. At stand
+1000 every old row is the same too (no old scenario gives a reason), with
+"0 trips" on the `back:` line. The new scenarios at stand 1000:
+- `standswap`: it went back in 8 of 8 seeds (7 with the zweihander, 1 with
+  the sledgehammer, which is slow), 1.8 to 3.7 s after you changed, took
+  the six light plate kinds and ended all in light plate. With a sword it
+  landed 26 blows in 8 seeds (you walk away, so it lands few anyway).
+- `standstay`: no trip in any seed. Six takes near you is not the time.
+  It keeps the mail and lands 85 (sword).
+- `standlost`: it went back at once (15.0 to 15.6 s) in 8 of 8 seeds for
+  every loadout but the two heavy two-handers (zweihander 1 of 8,
+  sledgehammer 0): two takes is a short trip. It wore the heavy plate helmet
+  and the light plate cuirass after. Sword: landed 59 (85 when nothing is
+  lost: the trip costs it blows).
+
+**Keys:** none new. To try: take a sword, let the clone dress (mail), then
+walk far off to your own end and change to a mace at the rack. Watch it run
+back and put on light plate. Then stay close to it and change weapon: it
+should not go. To see a lost piece, cut its mail helmet away and step back.
+With `clone.show` on the HUD names each take. `clone.stand` 0 still turns
+the stand off entirely.
+
+**Tests.** `test/dress.test.mjs`: the reason is held as long as the rack's;
+your weapon → the six changed kinds; nothing changed → no trip; a piece
+destroyed → that kind, falling back, and half a pair; the time by Gear's own
+rule (near you no trip, held, then far off it goes; dropped after 10 s);
+not during a rack trip or out of the fight; off at 0; the takes on the trip
+back and the break-off on a wound; the simulator's three scenarios. Client
+1480 passed (the corpses timing test failed once under load with the
+simulator running and passed alone, then the whole suite passed). Swing
+keys: all pass. Rust not touched, not run.
+
+**Not checked.**
+- Not seen in the game. A server on 8099 served the page; it loaded with no
+  console errors and the menus worked, but I did not get the clone to come
+  back on screen.
+- The time rule counts 0.5 s a take, as the rack's. The real take waits on
+  the server's answer and the 0.3 s gap; not measured.
+- What it wears weighs nothing in the simulator, as in slice 2.
+- With your weapon in your left hand only, it still reads you as bare.
+- A menu that dresses the clone bare mid-fight would read as pieces lost.
