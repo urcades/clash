@@ -173,6 +173,10 @@ pub const KNOBS: &[Knob] = &[
     // that would (per mille)
     knob("clone.armour", 1000, 0, 1000),
     knob("clone.unfit_pm", 200, 0, 1000),
+    // the armour stand (6d), slice 2: a new clone spawns bare and dresses
+    // at its own stand (browser: dress.js); 0: its respawn rolls its suit,
+    // exactly as before
+    knob("clone.stand", 1000, 0, 1000),
     // The sight.* knobs are in their own units, NOT thousandths: unlike
     // every other `_ms` knob (stored in thousandths of a ms, so
     // `blood.fade_ms` 14000000 is 14 s), `sight.*_ms` are plain
@@ -572,7 +576,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 239);
+        assert_eq!(KNOBS.len(), 240);
     }
 
     #[test]
@@ -814,6 +818,7 @@ mod tests {
             ("clone.regear_ms", 20000, 0, 120000),
             ("clone.armour", 1000, 0, 1000),
             ("clone.unfit_pm", 200, 0, 1000),
+            ("clone.stand", 1000, 0, 1000),
         ] {
             let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
@@ -844,7 +849,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 239);
+        assert_eq!(effective(&db).unwrap().len(), 240);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -863,7 +868,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 239);
+        assert_eq!(all.len(), 240);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -928,7 +933,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 239);
+        assert_eq!(all.len(), 240);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

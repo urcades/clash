@@ -1074,8 +1074,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                         .map_err(|e| format!("could not draw a loadout: {e}"))
                         .and_then(|loadout| {
                             // (items as matter, slice 3a-1: its armour,
-                            // piece kind by piece kind, from the same draw)
-                            let suit = crate::armour::roll(seed);
+                            // piece kind by piece kind, from the same draw;
+                            // the armour stand, 6d slice 2: none while
+                            // clone.stand is on, as it dresses at its stand)
+                            let suit = db.read(|r| crate::armour::spawn_suit(r, seed)).map_err(|e| format!("could not read clone.stand: {e}"))?;
                             crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
                         })
                 } else {

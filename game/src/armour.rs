@@ -550,6 +550,13 @@ pub fn roll(seed: u64) -> [u8; PIECES] {
     out
 }
 
+/// The suit a new clone spawns in (the session's spawn, from its draw
+/// `seed`): with `clone.stand` on (above 0, the armour stand's slice 2) none,
+/// as it dresses at its own stand; at 0 its roll ([`roll`]), as before 6d.
+pub fn spawn_suit(r: &crate::schema::ArenaRead<'_>, seed: u64) -> fold3::Result<[u8; PIECES]> {
+    Ok(if crate::tuning::value_in(r, "clone.stand")? > 0 { [NONE; PIECES] } else { roll(seed) })
+}
+
 /// A whole suit: every piece of suit `suit` (those it has).
 pub fn whole(suit: u8) -> [u8; PIECES] {
     std::array::from_fn(|p| if spec(suit, p as u8).is_some() { suit } else { NONE })
@@ -1085,6 +1092,57 @@ mod tests {
         // (the armour stand, 6d: its pieces from its own stand, filled anew)
         assert_eq!(hanging(&db, CLONE).len() + want.len(), STAND_PIECES);
         bodies::each_item_in_one_place(&db);
+    }
+
+    /// The armour stand (6d), slice 2: with `clone.stand` on (its default)
+    /// a new clone spawns bare and its stand stays full; at 0 its respawn
+    /// rolls its suit exactly as before.
+    #[test]
+    fn a_new_clone_spawns_bare_by_its_full_stand_unless_clone_stand_is_off() {
+        use crate::respawn::{Spawn, spawn_suited, random_loadout};
+        let db = arena();
+        assert_eq!(db.read(|r| spawn_suit(r, 11)).unwrap(), [NONE; PIECES]);
+        crate::tuning::set(&db, "clone.stand", 0).unwrap();
+        for seed in [1, 11, 12345] {
+            assert_eq!(db.read(|r| spawn_suit(r, seed)).unwrap(), roll(seed));
+        }
+        crate::tuning::set(&db, "clone.stand", 1000).unwrap();
+        choose(&db, CLONE, LIGHT_PLATE).unwrap();
+        let had = wearing(&db, CLONE);
+        db.write(|tx| {
+            tx.deaths.upsert(
+                CLONE,
+                schema::Death {
+                    attacker: PLAYER,
+                    weapon: "broadsword".into(),
+                    attack: "heavy".into(),
+                    variant: "stab".into(),
+                    cause: schema::Cause::Heart,
+                    contact: schema::Contact::Edged,
+                    eye: false,
+                    at_ms: 0,
+                    part: schema::NO_PART,
+                    inner: false,
+                },
+            )
+        })
+        .unwrap();
+        let loadout = db.read(|r| random_loadout(r, 5)).unwrap();
+        let s = Spawn { at_mm: [0, 4000], yaw_mrad: 0, corpse: crate::pose::Pose::rest([1500, 200, 2500], 700) };
+        let suit = db.read(|r| spawn_suit(r, 11)).unwrap();
+        spawn_suited(&db, &s, &loadout, &crate::build::DEFAULT, &suit, 1_000_000).unwrap();
+        assert!(wearing(&db, CLONE).is_empty());
+        assert_eq!(suit_row(&db, CLONE), [NONE; PIECES]);
+        // (its stand full and every piece on it new: the dead one's went
+        // with its corpse)
+        let h = hanging(&db, CLONE);
+        assert_eq!(h.len(), STAND_PIECES);
+        assert!(h.values().all(|&(_, n)| n == 0));
+        assert_eq!(had.len(), 16);
+        bodies::each_item_in_one_place(&db);
+        // (and it takes from it as the player does)
+        don(&db, CLONE, MAIL, CUIRASS).unwrap();
+        assert_eq!(wearing(&db, CLONE).iter().map(|(p, ..)| *p).collect::<Vec<_>>(), vec![CUIRASS]);
     }
 
     /// The armour stand (6d): what hangs on `body`'s stand, by (suit,
