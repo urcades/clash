@@ -1,6 +1,7 @@
 # The armour stand (6d)
 
-**Status:** approved by the owner 2026-12-02 ("Approve it").
+**Status:** approved by the owner 2026-12-02 ("Approve it"); all three slices
+built, played and merged 2026-12-03 ("I've played - it all works! let's merge").
 
 Project 6 in `docs/BACKLOG.md`, part 6d. It builds on the items design
 (`2026-11-23-items-as-matter-design.md`, sections 16 to 19: the five suits,
@@ -382,6 +383,7 @@ keys: all pass.
 ## 13. What was built: slice 3
 
 Plan: `docs/superpowers/plans/2026-12-03-stand-3-clone-goes-back.md`.
+**(owner, 2026-12-03, after playing)** "it all works!"
 Where this section and the sections above differ, this one is what the code
 does. Client only: no server change, no format change, no new knob.
 
