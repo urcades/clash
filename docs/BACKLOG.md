@@ -46,13 +46,14 @@ clever clone, the second rack and finishing blows.
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
-| 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; 6e, persistence and inventory next, each designed first |
+| 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence and inventory next, each designed first (the weapon lab moved out to project 13) |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | not designed |
 | 11 | Readout and bodies on the ground | nothing | not designed |
 | 12 | Fix-ups | nothing | list below |
+| 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
 
 The order of the table is a suggestion, not a decision.
 
@@ -245,9 +246,7 @@ that each stand alone:
   body holding every piece, taken piece by piece with E, instant; a piece
   comes off only when destroyed; the clone dresses for your weapon and goes
   back mid-fight. Pieces knocked off went to the side list.
-- **6e. The weapon lab.** Owner: "a parallel app to the current test level: a
-  weapon lab that lets me or you design/model weapons… the placement of voxels,
-  and assigning material/weight/whatever else to them". Needs 6a.
+- **6e. The weapon lab:** moved out to project 13 (2026-12-03).
 - **Persistence.** "It should all persist": dropped items and debris must
   survive past today's 64-piece limit.
 - **Inventory** beyond the bandage belt: wanted in passing, never specified.
@@ -349,6 +348,19 @@ From earlier stages (full list in the inventory, section 4):
 - The clone walks at 1.6 m/s where the 3E design said 2.8.
 - A dash inside a thrust; mace head weights: parked.
 - The master design has no section for 3E or the buckler.
+
+### 13. The weapon lab
+
+Split out of project 6 (it was 6e) on 2026-12-03. **(owner)** "it obviously
+follows from the work done in part 6, and gives us a way to actually
+build/shape physical items with physical in-game properties, but it's not
+about gameplay, which is what I'm focused on honing at the moment."
+
+- Owner (earlier): "a parallel app to the current test level: a weapon lab
+  that lets me or you design/model weapons… the placement of voxels, and
+  assigning material/weight/whatever else to them".
+- Needs 6a (items as voxel objects with a material per voxel): built.
+- Not designed; waits while gameplay is honed.
 
 ---
 
