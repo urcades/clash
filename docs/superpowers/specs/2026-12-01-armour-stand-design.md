@@ -437,7 +437,7 @@ on the branch tip, line by line; the three new scenarios add rows. At stand
 1000 every old row is the same too (no old scenario gives a reason), with
 "0 trips" on the `back:` line. The new scenarios at stand 1000:
 - `standswap`: it went back in 8 of 8 seeds (7 with the zweihander, 1 with
-  the sledgehammer, which is slow), 1.8 to 3.7 s after you changed, took
+  the sledgehammer, which is slow), 0.8 to 3.7 s after you changed, took
   the six light plate kinds and ended all in light plate. With a sword it
   landed 26 blows in 8 seeds (you walk away, so it lands few anyway).
 - `standstay`: no trip in any seed. Six takes near you is not the time.
