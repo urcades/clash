@@ -271,6 +271,7 @@ three on this branch and once in three on main (the known intermittent).
 ## 12. What was built: slice 2
 
 Plan: `docs/superpowers/plans/2026-12-03-stand-2-clone-dresses.md`.
+**(owner, 2026-12-03, after playing)** "this all works well".
 Where this section and the sections above differ, this one is what the code
 does.
 
