@@ -144,3 +144,155 @@ test("the_simulator_gives_the_clone_its_stand", () => {
   assert.ok(on.dress.ended > 2 && on.dress.ended < 8, on.dress.ended);
   assert.ok(on.modes.dress > 0);
 });
+
+// ---- slice 3: it goes back mid-fight ----
+// Its sixteen pieces' suits from a choice by kind; what hangs on a full
+// stand less what is worn (and less `gone`: destroyed pieces).
+const wornFrom = (choice) => { const w = new Array(16).fill(0); choice.forEach((s, k) => { for (const p of Dress.KINDS[k]) w[p] = s; }); return w; };
+const hangingLess = (worn, gone = []) => {
+  const out = [];
+  for (const s of [1, 2, 3, 4]) for (let p = 0; p < 16; p++) if (Stand.has(s, p) && worn[p] !== s && !gone.some((g) => g.suit === s && g.piece === p)) out.push({ suit: s, piece: p });
+  return out;
+};
+// A frame of the fight after the start trip: the clone at `pos`, the player
+// at `you` holding `w`; its run 6 m/s, the player's seen pace 2.8 m/s.
+function fight(st, { pos = [0, 0, 1.2], yaw = 0, you = [0, 0, 0], w = "broadsword", worn, hanging, now = 0, regearing = false, wounds = 0, swinging = false, mode = "fight" }) {
+  const view = { self: { pos, yaw, radius: 0.3 }, other: { pos: you, reach: 1.3, radius: 0.3, swinging } };
+  const d = { mode, goal: [you[0], you[2]], attack: { kind: "light" } };
+  const row = ARMS.weapons[w];
+  const ctx = { worn, hanging: hanging || hangingLess(worn), you: row, youStyle: Attack.style(row, Number(row.hands) === 2 ? 2 : 1), youMuscle: 1000, swinging: false, struck: false, refused: false, speed: 6, youSpeed: 2.8, wounds, regearing };
+  return Dress.decide(st, view, d, ctx, { stand: 1 }, now);
+}
+const fighting = () => Object.assign(Dress.create(), { phase: "done", at: 0 });
+const swordWorn = () => wornFrom(choice("broadsword"));
+// (by its own stand, the player across the arena: it has the time)
+const byStand = () => { const { spot } = Dress.mannequin(3); return [spot[0] - 2, 0, spot[1]]; };
+
+test("a_reason_is_held_as_long_as_the_racks", () => {
+  // (Gear, loaded by the simulator imported above)
+  assert.equal(Dress.HOLD_MS, globalThis.Gear.SEEN_MS);
+});
+
+test("your_weapon_changed_it_goes_back_for_the_kinds_that_changed", () => {
+  const st = fighting(), worn = swordWorn(), pos = byStand(), you = [-9, 0, -4];
+  // (the first look: no reason)
+  assert.equal(fight(st, { pos, you, worn }).dressing, false);
+  assert.equal(st.reason, null);
+  // (a mace: light plate where it wears mail, the six kinds head to forearms)
+  const out = fight(st, { pos, you, worn, w: "mace", now: 100 });
+  assert.equal(out.dressing, true);
+  assert.equal(st.phase, "back");
+  assert.deepEqual([...st.only].sort(), [0, 1, 2, 3, 4, 5]);
+  assert.equal(out.decision.mode, "dress");
+  assert.match(out.say, /^back to its stand \(you changed weapons\)/);
+  assert.equal(st.back.trips, 1);
+});
+
+test("nothing_changed_no_trip", () => {
+  const st = fighting(), worn = swordWorn(), pos = byStand(), you = [-9, 0, -4];
+  for (let t = 0; t < 2000; t += 100) assert.equal(fight(st, { pos, you, worn, now: t }).dressing, false);
+  assert.equal(st.reason, null);
+  assert.equal(st.back.trips, 0);
+  // (a change of weapon that changes no choice: a mace for a morning star)
+  assert.deepEqual(choice("morning-star"), choice("mace"));
+  const mace = wornFrom(choice("mace")), st2 = fighting();
+  fight(st2, { pos, you, worn: mace, w: "mace" });
+  assert.equal(fight(st2, { pos, you, worn: mace, w: "morning-star", now: 100 }).dressing, false);
+  assert.equal(st2.reason, null);
+});
+
+test("a_piece_destroyed_it_goes_back_for_that_kind_the_next_suit_if_its_own_is_gone", () => {
+  const st = fighting(), worn = swordWorn(), pos = byStand(), you = [-9, 0, -4];
+  fight(st, { pos, you, worn });
+  // (the mail helmet destroyed: gone from it, not back on the stand)
+  const lost = worn.slice(); lost[0] = 0;
+  const out = fight(st, { pos, you, worn: lost, hanging: hangingLess(worn), now: 100 });
+  assert.equal(out.dressing, true);
+  assert.deepEqual([...st.only], [0]);
+  assert.match(out.say, /a piece lost/);
+  // (mail's is gone; light plate's open face does not stop a sword: heavy plate)
+  assert.match(out.say, /heavy plate helmet/);
+  // (one gauntlet of the pair destroyed: the kind is not worn, it goes for another pair)
+  const st2 = fighting();
+  fight(st2, { pos, you, worn });
+  const half = worn.slice(); half[8] = 0;
+  const out2 = fight(st2, { pos, you, worn: half, hanging: hangingLess(worn), now: 100 });
+  assert.deepEqual([...st2.only], [6]);
+  assert.match(out2.say, /heavy plate gauntlets/);
+});
+
+test("it_goes_only_with_the_time_the_racks_rule", () => {
+  // (the player in reach of it, away from its stand: a reason, no time)
+  const st = fighting(), worn = swordWorn();
+  fight(st, { worn });
+  assert.equal(fight(st, { worn, w: "mace", now: 100 }).dressing, false);
+  assert.ok(st.reason);
+  assert.ok(st.judged.trip > st.judged.yours, JSON.stringify(st.judged));
+  // (the same numbers, by Gear's own there and yours)
+  // (six kinds, all at the light plate mannequin)
+  const { Gear } = globalThis, spot = Dress.mannequin(3).spot;
+  assert.ok(Math.abs(st.judged.trip - (Gear.there([0, 1.2], spot, 6) + 6 * Gear.TAKE_S)) < 1e-9);
+  assert.ok(Math.abs(st.judged.yours - Gear.yours([0, 0], spot, 2.8, 1.3, 0.3, 0.3)) < 1e-9);
+  // (still held: the player walks off, it has the time, it goes)
+  assert.equal(fight(st, { worn, w: "mace", you: [-9, 0, -4], now: 5000 }).dressing, true);
+  // (held no longer than HOLD_MS)
+  const late = fighting();
+  fight(late, { worn });
+  fight(late, { worn, w: "mace", now: 100 });
+  assert.equal(fight(late, { worn, w: "mace", you: [-9, 0, -4], now: 100 + Dress.HOLD_MS + 1 }).dressing, false);
+  assert.equal(late.reason, null);
+});
+
+test("not_while_its_gear_is_on_a_trip_or_it_is_not_fighting", () => {
+  const st = fighting(), worn = swordWorn(), pos = byStand(), you = [-9, 0, -4];
+  fight(st, { pos, you, worn });
+  assert.equal(fight(st, { pos, you, worn, w: "mace", now: 100, regearing: true }).dressing, false);
+  assert.equal(fight(st, { pos, you, worn, w: "mace", now: 200, mode: "evade" }).dressing, false);
+  assert.equal(fight(st, { pos, you, worn, w: "mace", now: 300 }).dressing, true);
+});
+
+test("at_clone_stand_0_no_trip_back", () => {
+  const st = fighting(), worn = swordWorn();
+  const view = { self: { pos: byStand(), yaw: 0, radius: 0.3 }, other: { pos: [-9, 0, -4], reach: 1.3, radius: 0.3 } };
+  const ctx = { worn, hanging: hangingLess(worn), you: ARMS.weapons.mace, youStyle: Attack.style(ARMS.weapons.mace, 1), youMuscle: 1000, speed: 6, youSpeed: 2.8, wounds: 0 };
+  assert.equal(Dress.decide(st, view, { mode: "fight" }, ctx, { stand: 0 }, 0).dressing, false);
+  assert.equal(st.back.trips, 0);
+});
+
+test("on_the_trip_back_it_takes_those_kinds_then_fights_and_a_wound_breaks_it_off", () => {
+  const st = fighting(), worn = swordWorn(), you = [-9, 0, -4];
+  const { m, spot } = Dress.mannequin(3), pos = [spot[0], 0, spot[1]], yaw = facing(spot, [m.pos[0], m.pos[2]]);
+  fight(st, { pos, yaw, you, worn });
+  const out = fight(st, { pos, yaw, you, worn, w: "mace", now: 100 });
+  assert.equal(out.line, "don 2 3 0"); // (the light plate helmet first, at the mannequin)
+  let w = worn.slice(); w[0] = 3;
+  let t = 100 + Dress.GAP_MS, lines = ["don 2 3 0"];
+  for (let i = 0; i < 40 && st.phase === "back"; i++, t += Dress.GAP_MS) {
+    const o = fight(st, { pos, yaw, you, worn: w, w: "mace", now: t });
+    if (o.line) { lines.push(o.line); const p = Number(o.line.split(" ")[3]), k = Dress.KINDS.findIndex((x) => x.includes(p)); w = w.slice(); for (const q of Dress.KINDS[k]) w[q] = 3; }
+  }
+  assert.equal(st.phase, "done");
+  assert.equal(st.back.took, 6);
+  assert.deepEqual(lines, ["don 2 3 0", "don 2 3 1", "don 2 3 2", "don 2 3 3", "don 2 3 4", "don 2 3 6"]);
+  assert.equal(fight(st, { pos, yaw, you, worn: w, w: "mace", now: t + 100 }).dressing, false);
+  // (a wound since a trip began breaks it off; a new reason may take it again)
+  const hurt = fighting();
+  fight(hurt, { pos, yaw, you, worn, wounds: 2 });
+  assert.equal(fight(hurt, { pos, yaw, you, worn, w: "mace", now: 100, wounds: 2 }).dressing, true);
+  assert.equal(fight(hurt, { pos, yaw, you, worn, w: "mace", now: 200, wounds: 3 }).dressing, false);
+  assert.equal(hurt.back.broke, 1);
+  assert.equal(hurt.phase, "done");
+  assert.equal(fight(hurt, { pos, yaw, you, worn, w: "spear", now: 300, wounds: 3 }).dressing, true);
+});
+
+test("the_simulator_shows_the_trips_back", () => {
+  const swap = simulate({ loadout: "sword", scenario: "standswap", seed: 1, seconds: 25, knobs: { stand: 1 } });
+  assert.equal(swap.dress.back.trips, 1);
+  assert.equal(swap.dress.back.took, 6);
+  assert.equal(swap.dress.worn, "3333333333");
+  const stay = simulate({ loadout: "sword", scenario: "standstay", seed: 1, seconds: 25, knobs: { stand: 1 } });
+  assert.equal(stay.dress.back.trips, 0);
+  const lost = simulate({ loadout: "sword", scenario: "standlost", seed: 1, seconds: 25, knobs: { stand: 1 } });
+  assert.equal(lost.dress.back.trips, 1);
+  assert.equal(lost.dress.worn, "4232223333");
+});
