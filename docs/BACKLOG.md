@@ -46,7 +46,7 @@ clever clone, the second rack and finishing blows.
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
-| 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; leftovers in the side list; 6d (the armour stand) next, then 6e, persistence and inventory, each designed first |
+| 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; 6e, persistence and inventory next, each designed first |
 | 7 | Ranged | weapon variety; blood for lodged items | design approved, no plan |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
@@ -241,8 +241,10 @@ that each stand alone:
   parts and shields. The obsidian blade belongs here.
 - **6c. Armour suits.** Padded cloth, mail, plate; scuffed, dented, punctured,
   rarely cleaved; blunt trauma passes inward.
-- **6d. The armour stand.** Pieces put on and taken off, partly armoured
-  fighters, pieces knocked off. Needs its own short design.
+- **6d. The armour stand.** Built and merged 2026-12-03: a stand for each
+  body holding every piece, taken piece by piece with E, instant; a piece
+  comes off only when destroyed; the clone dresses for your weapon and goes
+  back mid-fight. Pieces knocked off went to the side list.
 - **6e. The weapon lab.** Owner: "a parallel app to the current test level: a
   weapon lab that lets me or you design/model weapons… the placement of voxels,
   and assigning material/weight/whatever else to them". Needs 6a.
@@ -446,7 +448,7 @@ Add to it as work goes; nothing here is scheduled.
 - Left after 6a-6c were built (merged 2026-11-25):
   - Armour struck sheds no debris; bandages under plate are still drawn.
   - Cloth softens a mace a lot (crush 76 against 125 bare): to tune.
-  - The clone rolls its suit per piece (a guess, not confirmed by the owner).
+  - The clone's rolled suit (now only at `clone.stand` 0).
   - The chooser shows the suits as a row of names.
   - Stone scuffs are not built; obsidian has no swing rows of its own.
   - Lost voxels do not yet subtract a weapon's weight.
@@ -456,6 +458,19 @@ Add to it as work goes; nothing here is scheduled.
   - The heavy-plate neck is a small target (29 of 118 sword thrusts land in
     the simulator); the simulator's clone has the default body, so it never
     makes the spear's thrust through plate.
+- Left after 6d was built (merged 2026-12-03):
+  - Pieces knocked loose (a heavy blow, a cut strap), lying on the floor,
+    picked up by either body; time to strap a piece on; a stand that refills
+    on its own; taking from the other body's stand (the design's section 10).
+  - The mannequins use the default body's post and shoulders: a bigger
+    body's pieces hang wider; a growth re-form does not refill the stand.
+  - With two mannequins in reach, E aims at the nearer, not the one looked at.
+  - The clone reads only your right hand (a left-hand weapon reads as fists);
+    against fists it takes full light plate.
+  - A menu-dressed clone mid-trip keeps dressing; a menu that strips it bare
+    mid-fight reads as lost pieces.
+  - The clone walks back from its stand (its first blow about 10 s later).
+  - Armour weighs nothing in the duel simulator.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
