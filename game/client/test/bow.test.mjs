@@ -122,3 +122,28 @@ test("the_hit_mark_drops_with_the_draw", () => {
   const wall = (a, b) => (a.p[2] < 0 && b.p[2] >= 0 ? (0 - a.p[2]) / (b.p[2] - a.p[2]) : -1);
   near(Bow.markAt([0, 1.5, -10], [0, 0, 50], c, wall)[2], 0, 1e-6);
 });
+
+test("the_change_over_by_the_sheathe_key", () => {
+  // (the server's rule, game/src/rack.rs stow and draw)
+  const arms = { bows: { bow: { draw_pm: 1000, speed_mm_s: 50000 } }, weapons: {} };
+  const bow = { item: 2097152, weapon: "bow" }, sword = { item: 1, weapon: "broadsword" };
+  const two = new Map([["1:0", bow], ["1:1", bow]]), none = new Map();
+  const backs = Net.decode("holds\n1 1 1 broadsword\n1 back 2097152 bow\n").backs;
+  assert.deepEqual([...backs], [[1, bow]]);
+  // (no back line: no backs key, the frame as before)
+  assert.equal(Net.decode("holds\n1 1 1 broadsword\n").backs, undefined);
+  // the bow in hand: it goes to the back (and what is stowed comes out)
+  assert.equal(Bow.changeOver(two, new Map([[1, sword]]), new Map(), arms, 1, "right"), "stow 1");
+  assert.equal(Bow.changeOver(two, new Map(), new Map(), arms, 1, "left"), "stow 1");
+  // the sword in hand, the bow on the back: the reverse
+  assert.equal(Bow.changeOver(new Map([["1:1", sword]]), new Map(), backs, arms, 1, "right"), "stow 1");
+  assert.equal(Bow.changeOver(new Map([["1:1", sword]]), new Map(), backs, arms, 1, "left"), "stow 1");
+  // empty hands, only the bow on the back: drawn
+  assert.equal(Bow.changeOver(none, new Map(), backs, arms, 1, "right"), "draw 1");
+  // empty hands and something stowed: as ever (null: Q's own rule)
+  assert.equal(Bow.changeOver(none, new Map([[1, sword]]), backs, arms, 1, "right"), null);
+  // no bow anywhere: as ever
+  assert.equal(Bow.changeOver(new Map([["1:1", sword]]), new Map(), new Map(), arms, 1, "right"), null);
+  // the quiver is the back bow's
+  assert.equal(Bow.carried(none, new Map(), arms, 1, backs), 2097152);
+});

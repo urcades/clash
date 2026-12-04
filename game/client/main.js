@@ -890,6 +890,7 @@
   // What each body has stowed (3D-4: the `holds` frame's, Net's: body →
   // { item, weapon }), shown at once, where Attack.stowPlace puts it
   let stowed = new Map();
+  let backs = new Map(); // (the bow, the change-over: the bow on each body's back, Net's `backs`)
   const playerStowedBones = new Float32Array(16), cloneStowedBones = new Float32Array(16);
   // (blood, slice 2) the rolls on each belt (the `holds` frame's: body →
   // [{ item, slot }]), the player's wrap (Belt.create, `wrapState`), and each body's
@@ -1139,7 +1140,7 @@
     const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
     const carriers = new Map();
     for (const body of [PLAYER, CLONE]) {
-      const bow = Bow.carried(holds, stowed, arms, body);
+      const bow = Bow.carried(holds, stowed, arms, body, backs);
       const bones = body === PLAYER ? (posed && sets.has(PLAYER) ? posed.bones : null) : sets.has(CLONE) ? cloneBones : null;
       if (bow !== null && bones && torso >= 0) carriers.set(bow, bones);
     }
@@ -1169,7 +1170,7 @@
   // the floor offers), with a bow carried: held, it goes back in the
   // quiver (`fetch 1 <arrow>`). Whether E was the arrow's this frame.
   function bowFetch(dt, target) {
-    if (Bow.carried(holds, stowed, arms, PLAYER) === null) return false;
+    if (Bow.carried(holds, stowed, arms, PLAYER, backs) === null) return false;
     const near = Bow.nearest(arrowsBy, player.p, Rack.ITEM_REACH);
     if (!near || (target && target.d < near.d)) return false;
     swapOffer = { text: "hold E: the arrow back in the quiver", take: true };
@@ -1211,9 +1212,24 @@
     markBones.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, bowMark[0] + m / 2, bowMark[1] + m / 2, bowMark[2] + m / 2, 1]);
     bodies.push({ id: MARK_ID, bones: markBones, rest: swordRest, hide: NO_HIDE });
   }
+  // Each bow on a back (the change-over), drawn as BACK_IDS[body]: where a
+  // long item is stowed on the back (Attack.stowMatrix), a hand's width
+  // further back, beside a stowed weapon.
+  const BACK_IDS = { [1]: 937, [2]: 938 }, backBones = { [1]: new Float32Array(16), [2]: new Float32Array(16) };
+  function bowDrawBacks(bodies, posed) {
+    for (const body of [PLAYER, CLONE]) {
+      const id = BACK_IDS[body], b = backs.get(body), row = b && arms && arms.weapons[b.weapon];
+      const bones = body === PLAYER ? (posed && sets.has(PLAYER) ? posed.bones : null) : sets.has(CLONE) ? cloneBones : null;
+      const m = row && bones && rig ? Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, backBones[body]) : null;
+      if (!m || !showItem(id, b.item, b.weapon, 0, false)) { if (itemShown.has(id)) dropSet(id); continue; }
+      for (let r = 0; r < 3; r++) m[12 + r] += m[8 + r] * 0.07;
+      bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
   // This frame of the bow: the flights, the arrows drawn, the hit mark.
   function bowFrame(bodies, posed, now, frameMs) {
     bowFly(now, Math.min(0.1, frameMs / 1000));
+    bowDrawBacks(bodies, posed);
     bowDrawArrows(bodies, posed);
     bowMark = bowMarkAt();
     bowDrawMark(bodies);
@@ -1666,6 +1682,7 @@
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
       stowed = msg.stowed || new Map(); // (3D-4: shown at once)
+      backs = msg.backs || new Map(); // (the bow, the change-over)
       belts = msg.belts || new Map(); // (blood, slice 2: the rolls on each belt)
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
@@ -4450,6 +4467,7 @@
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords and the clone's shield back (the rack's frame follows)
     stowed = new Map(); // (nothing stowed at spawn)
+    backs = new Map();
     flying.clear(); // (the bow, ranged slice 1: every arrow back in its quiver)
     bowDraw = null;
     playerMove = null;
@@ -4665,7 +4683,7 @@
     // begins (Attack.stowMove)
     const sheatheSent = (line, hand) => {
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
-      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
+      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER) || backs.get(PLAYER);
       noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts(kind, it && it.weapon));
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
       playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
@@ -4678,7 +4696,8 @@
       if (q.grip) gripPending = { grip: q.grip.grip, item: q.grip.item, since: now };
     };
     if (sheatheAsked && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now)) {
-      const line = Rack.sheatheLine(holds, stowed, sheatheAsked);
+      // (the bow, the change-over: Bow.changeOver first, the server's rule)
+      const line = Bow.changeOver(holds, stowed, backs, arms, PLAYER, sheatheAsked) || Rack.sheatheLine(holds, stowed, sheatheAsked, undefined, backs);
       if (line && net && net.send(line)) {
         Sheathe.forget(playerQ); // (put away or drawn by hand: a plain Q only grips)
         sheatheSent(line, sheatheAsked);
@@ -4690,7 +4709,15 @@
     // (3D-4: with both hands full, Q stows the other hand's item and takes
     // the weapon in two hands; Q again lets go and draws it: Sheathe)
     const qState = { arms, holds, stowed, grasp: graspNow(), moving: Attack.stowRunning(playerMove, now), now };
-    const gripAsked = Input.takeGrip(input);
+    const gripAsked0 = Input.takeGrip(input);
+    // (the bow, the change-over: a plain Q with a bow in hand or on the
+    // back changes over in one press, as Q + a button does; else as ever)
+    const bowQ = gripAsked0 && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now) ? Bow.changeOver(holds, stowed, backs, arms, PLAYER, "right") : null;
+    if (bowQ && net && net.send(bowQ)) {
+      Sheathe.forget(playerQ);
+      sheatheSent(bowQ, bowQ.endsWith(" 0") ? "left" : "right");
+    }
+    const gripAsked = gripAsked0 && !bowQ;
     const qTwo = gripAsked && !fp.locked && !fp.swing ? Sheathe.press(playerQ, qState) : null;
     if (qTwo && qTwo.line) qSent(qTwo);
     else if (!fp.locked && !fp.swing) {

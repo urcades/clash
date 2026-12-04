@@ -189,10 +189,18 @@ window.Net = (() => {
       // stowed item (stage 3D-4): `stowed`, a map body → { item, weapon }.
       // (blood, slice 2) and one `<body> belt <item> <slot>` line per roll
       // on a belt: `belts`, a map body → [{ item, slot }] in slot order.
-      const holds = new Map(), stowed = new Map(), belts = new Map();
+      // (the bow, the change-over: and one `<body> back <item> <weapon>`
+      // line per bow on a back: `backs`, a map body → { item, weapon },
+      // only when there is one)
+      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
         if (words.length !== 4) continue;
+        if (words[1] === "back") {
+          const n = ints(`${words[0]} ${words[2]}`);
+          if (n && WEAPON_ID.test(words[3]) && words[3] !== "-") backs.set(n[0], { item: n[1], weapon: words[3] });
+          continue;
+        }
         if (words[1] === "belt") {
           const n = ints(`${words[0]} ${words[2]} ${words[3]}`);
           if (n) {
@@ -210,7 +218,7 @@ window.Net = (() => {
         if (n && WEAPON_ID.test(words[3])) holds.set(`${n[0]}:${n[1]}`, { item: n[2], weapon: words[3] === "-" ? null : words[3] });
       }
       for (const list of belts.values()) list.sort((a, b) => a.slot - b.slot);
-      return { type: "holds", holds, stowed, belts };
+      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}) };
     }
     if (kind === "floor") {
       // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`

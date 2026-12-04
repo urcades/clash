@@ -219,11 +219,15 @@ window.Rack = (() => {
   // of body `body` (the player when not given) holds something in `holds`
   // (Net's), else `draw [<body>] <0|1>` when `stowed` (Net's: body → item)
   // names one, else null (nothing to do). The server refuses the rest.
-  function sheatheLine(holds, stowed, hand, body) {
+  // (the bow, the change-over: `backs`, Net's map body → the bow on its
+  // back: with nothing stowed, a draw takes that bow; a stow with a bow in
+  // hand or on the back changes over, the server's rule)
+  function sheatheLine(holds, stowed, hand, body, backs) {
     const who = body === undefined || body === 1 ? "" : `${body} `, h = handWord(hand);
     const id = body === undefined ? 1 : body;
     if (holds && holds.has(`${id}:${h}`)) return `stow ${who}${h}`;
     if (stowed && stowed.has(id)) return `draw ${who}${h}`;
+    if (backs && backs.has(id)) return `draw ${who}${h}`;
     return null;
   }
   // The line that puts down what the player's hand `hand` ("left" |

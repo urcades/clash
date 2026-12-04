@@ -77,11 +77,31 @@ window.Bow = (() => {
   }
   // The bow body `body` carries, in a hand or on its back (Net's `stowed`
   // map body → { item, weapon }), its item id; null.
-  function carried(holds, stowed, arms, body) {
+  // (the change-over: or on its own place on the back, `backs`, Net's)
+  function carried(holds, stowed, arms, body, backs) {
     const isBow = (h) => !!h && !!h.weapon && !!(arms && arms.bows && arms.bows[h.weapon]);
     for (const k of [`${body}:1`, `${body}:0`]) if (holds && isBow(holds.get(k))) return holds.get(k).item;
+    const b = backs && backs.get(body);
+    if (isBow(b)) return b.item;
     const s = stowed && stowed.get(body);
     return isBow(s) ? s.item : null;
+  }
+  // Whether a press of the sheathe key changes over (the server's rule,
+  // game/src/rack.rs stow and draw): the bow is in hand, or on the back
+  // (`backs`) with the hand holding a weapon or both hands empty and
+  // nothing stowed. The line to send then (`stow`/`draw` by `hand`), or
+  // null: the key does what it does without a bow.
+  function changeOver(holds, stowed, backs, arms, body, hand) {
+    const h = hand === "left" || hand === 0 ? 0 : 1;
+    const inHand = holds && holds.get(`${body}:${h}`);
+    const who = body === 1 ? "" : `${body} `;
+    if (held(holds, arms, body)) return `stow ${who}${holds.get(`${body}:1`) ? 1 : h}`;
+    if (!(backs && backs.has(body))) return null;
+    if (inHand) return `stow ${who}${h}`;
+    const other = holds && holds.get(`${body}:${1 - h}`);
+    if (other) return `stow ${who}${1 - h}`;
+    if (!(stowed && stowed.has(body))) return `draw ${who}${h}`;
+    return null;
   }
   // The arrows in bow `bow`'s quiver, by slot: [{ arrow, slot }].
   function quiver(arrows, bow) {
@@ -267,7 +287,7 @@ window.Bow = (() => {
 
   return {
     FIRST, QUIVER, G, REF_KG, STEP_M, ROOM, LENGTH_M, DRAW, DRAWS, WALK_MOST,
-    knobs, fullMs, capPm, sharePm, holdCost, held, carried, quiver, massKg,
+    knobs, fullMs, capPm, sharePm, holdCost, held, carried, changeOver, quiver, massKg,
     dragPerM, step, fly, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
     matrix, matrixAt, drawId, nearest, markAt,
   };
