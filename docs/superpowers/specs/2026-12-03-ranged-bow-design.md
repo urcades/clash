@@ -250,3 +250,115 @@ at 10 m. Arrows stand where they fell and go back in the quiver with E. Up
 close one press brings the sword. Later slices: plate turns arrows unless
 close and square, an angled shield skids them, an arrow in the thigh limps,
 and the clone shoots back.
+
+## What was built: slice 1
+
+Plan: `docs/superpowers/plans/2026-12-03-bow-1-the-bow.md`. Built as 1a and
+most of 1b; the change-over on the back was not built (below).
+
+**What is there**
+
+- **The bow** hangs on both racks: the player's at place 36 (two places
+  beyond place 0, high), the clone's at 37, mirrored. It is a wooden stave
+  1.5 m long (598 g), two-handed, a light blunt stick if it meets anything.
+  Its draw weight (1000, the default body's muscle) and full-draw speed
+  (50 m/s) are a `bows` row, so a longbow is another row.
+- **The quiver** is ten real arrows (item ids from `shot::FIRST`) that go
+  wherever their bow goes: on the rack, in the hands, on the back. With the
+  bow in hand or on the back they are drawn over the right shoulder, one
+  fewer each shot. No number on screen.
+- **The draw**: with the bow held in both hands, either attack button nocks
+  and draws (the server stamps the start); letting go looses. Time to full:
+  `shot.draw_ms` 900 × draw weight ÷ muscle, never under `shot.draw_min_ms`
+  500. A body under `shot.reach_pm` 700 of the draw weight never draws
+  fully. Under `shot.least_pm` 250 of a draw nothing looses. The next arrow
+  is nocked after `shot.nock_ms` 600. Holding costs wind (`shot.hold_wind`
+  40 a second at full draw, × draw weight ÷ muscle) and no wind comes back
+  while drawing; out of wind the draw falls back.
+- **While drawing**: walk only (no run, dash or jump). Block (F) lets the
+  draw down. Locked or knocked open lets it down too.
+- **The speed factor**: a live contact's force (and an arrow's) is × speed
+  ÷ `force.fast_mm_s` above that speed. Set to 40 m/s (see the numbers).
+- **Flight**: the browser flies the arrow under 9.81 m/s² and `shot.drag_pm`
+  1270 (a full-draw arrow keeps about 97 % over 24 m), in steps of 5 cm.
+  It tests both the clone's body and its held weapons on each step.
+- **Hits**: a strike with the arrow as the weapon (`strike::apply_shot`):
+  its mass × the speed its path shows (held to what its loosing allows)
+  × the factor; the steel point's keenness (`pierce_pm` 250) and the
+  armour point rule as they are. No cadence, no guard lowered, no roll.
+- **Sticking**: two or more voxels deep (`shot.stick_voxels`) it lodges at
+  the deepest, along its flight, in the part's frame: it moves with the
+  part, goes with it if the part is cut off, and with a dead clone's
+  corpse. Less, it lies on the floor below. The floor is packed earth (a
+  steep enough arrow sticks, sunk by its speed); the walls are stone (it
+  drops at their foot); the racks' wall is wood (a point sticks).
+- **Fetching**: hold E by an arrow stuck or lying in the room, with the bow
+  held or on your back: it goes back in the quiver (not into a full one).
+- **A reload mid-flight**: the arrow lies where it was loosed. **R**: both
+  bows home, ten arrows each, every other arrow gone.
+- **Aim**: no crosshair, and the melee reticle is not shown while a bow is
+  held. While drawing, a small red mark (4 cm, fixed size in the world) sits
+  where the arrow would land now, drop included, on a body, a weapon, the
+  floor or a wall (`shot.mark` 0 turns it off). Overhead, the bow aims at
+  the hovered part, else at chest height over the floor under the cursor.
+- **Test aid**: `clone.aid` in the tuning panel: 0 as ever, 1000 the clone
+  stands still, 2000 it walks at you; neither strikes.
+
+**The numbers, measured**
+
+- The fastest melee contact in any test that pins an outcome: 13.6 m/s
+  (a live contact). The live bound test reaches 40.1 and 55.7 m/s but pins
+  only that two equal paths judge equal. Recorded clicked swings' tips reach
+  35.1 m/s (a two-handed mace slash), but a clicked strike's force does not
+  come from speed. The arm alone whirls the fastest weapon's head (the
+  dagger's) at 35.8 m/s. `force.fast_mm_s` is 40 m/s: above all of these.
+  In play a live contact made while dashing can still pass 40 m/s and is
+  then a little harder than before; nothing in the tests does.
+- At 40 m/s the factor gives a 50 m/s arrow only × 1.23. A 30 g arrow then
+  carries 71 units, and bone asks 115 whatever the point: it stopped at the
+  ribs and the skull. So the seed arrow is a war arrow, **64 g** (a 10 mm
+  shaft and a 15 g point), not the design's 30 g. Owner to check: the other
+  way is a lower `force.fast_mm_s` (about 20 m/s with 30 g), which leaves
+  every pin as it is but makes fast live whips harder in play.
+- Section 9's bare rows, as tests (`game/src/shot.rs`), 10 m off, full draw
+  151 units, half draw 60:
+  - full draw, chest: through the ribs into a lung (5 lung voxels), 240 mm
+    deep; a fully charged spear heavy by the same measure: 240 mm. Lodged.
+  - full draw, thigh: to the bone (and through the leg), lodged.
+  - full draw, head: through the skull into the brain: dead.
+  - half draw, chest: skin, fat, muscle, stopped at the rib; no organ;
+    lodged.
+
+**What to try with the real keys**
+
+- Put the sword home (E + click by its place, or put it down), walk to the
+  left end of your rack and take the bow (it needs both hands free: with
+  the sword in hand, E + the right button gives it up). See the ten arrows
+  on your back.
+- `clone.aid` 2000 in the panel (` key) brings the clone to you; 1000 holds
+  it still. Hold a button to draw, watch the red mark, let go. Try a
+  quarter draw, a full draw, a lob. F while drawing lets it down. Try
+  running while drawing: you walk.
+- Walk to a stuck arrow and hold E. Shoot the far wall by the clone's rack
+  (wood: it sticks) and a bare wall (stone: it drops). R puts all back.
+
+**Not built, and not checked**
+
+- **The change-over on the back** (1b) is not built: Q stows the bow as any
+  weapon (the one stowed place), its quiver going with it; one press does
+  not swap the bow and a sheathed sword.
+- No draw pose: the bow is carried as a two-handed weapon and the arms do
+  not draw it; no nocked arrow is drawn on the string; no sounds.
+- An arrow does not hit its own archer, nor loose pieces; the stands do not
+  hold a point (only the racks' wall is wood); arrows on the rack's quiver
+  are not drawn while the bow hangs there.
+- Shields and blades in its line stop every arrow and it drops (slice 2
+  lets points through shields); armour is met by the existing point rules
+  only (no angle rule).
+- A body re-formed after a kill keeps arrows drawn in it where its old
+  cells were.
+- Checked in the browser only at about 1.5 frames a second (the pane was
+  hidden): a loose, a landing on the far wall's wood, a lying arrow, a shot
+  that lodged in the clone's right arm (its hand stopped grasping), the
+  quiver drawn, the test aid. The hit mark was not seen at a readable size;
+  the fetch with E and the overhead aim were not tried by hand.
