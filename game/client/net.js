@@ -81,7 +81,9 @@ window.Net = (() => {
       try { arms = JSON.parse(rest); } catch { return null; }
       const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
       if (!isObj(arms) || !isObj(arms.weapons) || !isObj(arms.attacks)) return null;
-      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {} };
+      // (the bow, ranged slice 1: and each bow row's draw weight and speed,
+      // when the server sends them)
+      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}) };
     }
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck" || kind === "lived") {
@@ -93,6 +95,18 @@ window.Net = (() => {
       if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
       return { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+    }
+    // (the bow, ranged slice 1) `shot`: `<arrow>` and then a strike's
+    // figures; `loosed`: `<arrow> <mm/s>`, the speed it left at
+    if (kind === "shot") {
+      const n = ints(rest);
+      if (!n || n.length < 8 || n.length !== 8 + n[7] || n[7] < 0) return null;
+      const [arrow, id, removed, crushed, stoppedPm, momentum, absorbed] = n;
+      return { type: "shot", arrow, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(8) };
+    }
+    if (kind === "loosed") {
+      const n = ints(rest);
+      return n && n.length === 2 ? { type: "loosed", arrow: n[0], speed: n[1] } : null;
     }
     // (`met`, the force model's slice 3: a live contact's meeting of
     // weapons, the clash figures under its own word)
@@ -205,13 +219,25 @@ window.Net = (() => {
       // (the armour stand, 6d: then a `stand` line and one `<body> <item>
       // <suit> <piece>` line per piece hanging on a stand: `stand`, a map
       // body → [{ item, suit, piece }])
-      const items = new Map(), armour = new Map(), stand = new Map();
-      let inStand = false;
+      // (the bow, ranged slice 1: then an `arrows` line and one line per
+      // arrow: `0 <arrow> <bow> <slot>` in a quiver, `1 <arrow> <by>` in
+      // flight, `2 <arrow> <7 transform ints>` stuck or lying, `3 <arrow>
+      // <body> <part> <cell 3> <dir 3 × 1000>` lodged: `arrows`, a map
+      // arrow → { kind "quiver" | "flying" | "stuck" | "lodged", … })
+      const items = new Map(), armour = new Map(), stand = new Map(), arrows = new Map();
+      let inStand = false, inArrows = false;
       for (const line of rest.split("\n")) {
         if (line === "stand") { inStand = true; continue; }
         if (line === "armour") { inStand = false; continue; }
+        if (line === "arrows") { inArrows = true; inStand = false; continue; }
         const n = ints(line);
-        if (inStand) {
+        if (inArrows) {
+          if (!n) continue;
+          if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
+          else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
+          else if (n[0] === 2 && n.length === 9) arrows.set(n[1], { kind: "stuck", at: n.slice(2) });
+          else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: n[3], cell: n.slice(4, 7), dir: n.slice(7) });
+        } else if (inStand) {
           if (n && n.length === 4) {
             if (!stand.has(n[0])) stand.set(n[0], []);
             stand.get(n[0]).push({ item: n[1], suit: n[2], piece: n[3] });
@@ -222,7 +248,7 @@ window.Net = (() => {
           armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
         }
       }
-      return { type: "floor", items, armour, stand };
+      return { type: "floor", items, armour, stand, arrows };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when

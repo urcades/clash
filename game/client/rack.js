@@ -41,7 +41,9 @@
 // off the racks) see only the first row (places 0..ROW): it fights as it
 // did before the second row came.
 window.Rack = (() => {
-  const PER = 9, ROW = 2 * PER, COUNT = 2 * ROW, SPACING = 0.6, HEIGHT = 1.2;
+  // (the bow, ranged slice 1: and the two bows' places after both rows,
+  // BOWS)
+  const PER = 9, ROW = 2 * PER, BOWS = 2, COUNT = 2 * ROW + BOWS, SPACING = 0.6, HEIGHT = 1.2;
   const HEIGHT2 = 1.75, ROW_SHIFT = PER * SPACING; // (m) the second row's height, and how far along it starts
   const WALL_Z = -12; // Render.ARENA_HALF, the −z wall (the player's rack's; the clone's on −WALL_Z)
   const OUT = 0.08; // how far the weapons hang off the wall (m)
@@ -68,7 +70,12 @@ window.Rack = (() => {
     ? { place: p, pos: [(p - (PER - 1) / 2) * SPACING, HEIGHT, WALL_Z + OUT], yaw: Math.PI }
     : { place: p, pos: [-((p - PER) - (PER - 1) / 2) * SPACING, HEIGHT, -WALL_Z - OUT], yaw: 0 }));
   // (the second row: place ROW + q where first-row place q is, ROW_SHIFT further along its wall, at HEIGHT2)
-  const PLACES = [...FIRST_ROW, ...FIRST_ROW.map((f) => ({ place: ROW + f.place, pos: [f.pos[0] + (f.place < PER ? ROW_SHIFT : -ROW_SHIFT), HEIGHT2, f.pos[2]], yaw: f.yaw }))];
+  // (the bow, ranged slice 1: the player's bow at place 36, two places
+  // beyond the first row's place 0 on its wall, hung at HEIGHT2 for its
+  // 1.5 m; the clone's at 37, mirrored on its wall)
+  const BOW_X = ((PER - 1) / 2 + 2) * SPACING, BOW_FIRST = 1 << 21;
+  const PLACES = [...FIRST_ROW, ...FIRST_ROW.map((f) => ({ place: ROW + f.place, pos: [f.pos[0] + (f.place < PER ? ROW_SHIFT : -ROW_SHIFT), HEIGHT2, f.pos[2]], yaw: f.yaw })),
+    { place: 2 * ROW, pos: [-BOW_X, HEIGHT2, WALL_Z + OUT], yaw: Math.PI }, { place: 2 * ROW + 1, pos: [BOW_X, HEIGHT2, -WALL_Z - OUT], yaw: 0 }];
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
@@ -92,7 +99,9 @@ window.Rack = (() => {
     [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }],
     ...["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, p) => [PER + p, { item: 11 + p, weapon }]),
     // (the second row: places 18..26 items 20..28, the clone's 27..35 items 29..37)
-    ...SECOND.map((weapon, p) => [ROW + p, { item: 20 + p, weapon }]), ...SECOND.map((weapon, p) => [ROW + PER + p, { item: 29 + p, weapon }])]);
+    ...SECOND.map((weapon, p) => [ROW + p, { item: 20 + p, weapon }]), ...SECOND.map((weapon, p) => [ROW + PER + p, { item: 29 + p, weapon }]),
+    // (the bow, ranged slice 1: the bows, ids from game/src/shot.rs FIRST)
+    [2 * ROW, { item: BOW_FIRST, weapon: "bow" }], [2 * ROW + 1, { item: BOW_FIRST + 1, weapon: "bow" }]]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
