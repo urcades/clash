@@ -317,9 +317,9 @@ most of 1b; the change-over on the back was not built (below).
 - At 40 m/s the factor gives a 50 m/s arrow only × 1.23. A 30 g arrow then
   carries 71 units, and bone asks 115 whatever the point: it stopped at the
   ribs and the skull. So the seed arrow is a war arrow, **64 g** (a 10 mm
-  shaft and a 15 g point), not the design's 30 g. Owner to check: the other
-  way is a lower `force.fast_mm_s` (about 20 m/s with 30 g), which leaves
-  every pin as it is but makes fast live whips harder in play.
+  shaft and a 15 g point), not the design's 30 g. The other way was a lower
+  `force.fast_mm_s` (about 20 m/s with 30 g). **(owner, 2026-12-04)** "Keep
+  64 g": the arrow stays 64 g, `force.fast_mm_s` 40 m/s.
 - Section 9's bare rows, as tests (`game/src/shot.rs`), 10 m off, full draw
   151 units, half draw 60:
   - full draw, chest: through the ribs into a lung (5 lung voxels), 240 mm
