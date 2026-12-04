@@ -481,7 +481,8 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
                     at:
                         Place::Held { body: CLONE, .. }
                         | Place::Worn { body: CLONE }
-                        | Place::Stowed { body: CLONE },
+                        | Place::Stowed { body: CLONE }
+                        | Place::OnBack { body: CLONE },
                     ..
                 },
             )) => Some(Ok(id)),

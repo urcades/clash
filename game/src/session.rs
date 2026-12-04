@@ -99,16 +99,23 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     }
     let mut stowed = Vec::new();
     let mut belts = Vec::new();
+    let mut backs = Vec::new();
     for row in r.items.iter() {
         let (item, row) = row?;
         match row.at {
             Place::Stowed { body } => stowed.push((body, item, row.weapon)),
+            // (the bow, the change-over: a bow on the back)
+            Place::OnBack { body } => backs.push((body, item, row.weapon)),
             // (blood, slice 2: the rolls on the belts)
             Place::Belt { body, slot } => belts.push((body, item, slot)),
             _ => {}
         }
     }
-    Ok(wire::holds_stowed_and_belts(&rows, &stowed, &belts))
+    let mut frame = wire::holds_stowed_and_belts(&rows, &stowed, &belts);
+    for (body, item, weapon) in backs {
+        frame.push_str(&format!("{body} back {item} {weapon}\n"));
+    }
+    Ok(frame)
 }
 
 /// The `rack` frame: what lies on each rack place, as committed in `r`.

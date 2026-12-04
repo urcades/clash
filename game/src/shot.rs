@@ -305,7 +305,7 @@ pub fn bow_worn(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<ItemI
     }
     let ids: Vec<(ItemId, ItemRow)> = tx.read().items.range(FIRST..).collect::<fold3::Result<_>>()?;
     for (id, row) in ids {
-        if row.at == (Place::Stowed { body }) && tx.bows.get(&row.weapon)?.is_some() {
+        if (row.at == Place::Stowed { body } || row.at == Place::OnBack { body }) && tx.bows.get(&row.weapon)?.is_some() {
             return Ok(Some(id));
         }
     }
@@ -1266,5 +1266,52 @@ mod arena_tests {
         lodge(FIRST + 14, [1, 1, 1]);
         db.write(|tx| to_corpse(tx, CLONE, 1600)).unwrap();
         assert!(matches!(at(&db, FIRST + 14), Place::Lodged { body: 1600, .. }));
+    }
+
+    /// The change-over (design section 5, "Up close"): Q with the bow in
+    /// hand puts it on its own place on the back and draws what is stowed,
+    /// in one move; Q with that weapon in hand puts it away and takes the
+    /// bow; with nothing stowed the bow goes to the back alone and comes
+    /// back by a draw. The quiver stays with the bow, and E still fills it
+    /// while the bow is on the back.
+    #[test]
+    fn the_change_over_on_the_back() {
+        use crate::rack::{draw as rack_draw, stow};
+        let db = armed();
+        let held = |db: &Db<Arena>| -> Vec<((BodyId, u8), ItemId)> {
+            db.read(|r| r.holds.iter().filter(|h| matches!(h, Ok(((PLAYER, _), _)))).collect::<fold3::Result<_>>()).unwrap()
+        };
+        // nothing stowed: the bow to the back, the hands empty
+        stow(&db, PLAYER, RIGHT, T0).unwrap();
+        assert_eq!(at(&db, FIRST), Place::OnBack { body: PLAYER });
+        assert!(held(&db).is_empty());
+        assert_eq!(db.read(|r| quiver(r, FIRST)).unwrap().len(), 10);
+        // a draw with empty hands brings it back, in both hands
+        rack_draw(&db, PLAYER, RIGHT, T0 + 5000).unwrap();
+        assert_eq!(held(&db), [((PLAYER, LEFT), FIRST), ((PLAYER, RIGHT), FIRST)]);
+        // the sword stowed: one press swaps them
+        db.write(|tx| bodies::move_item(tx, 1, Place::Stowed { body: PLAYER })).unwrap();
+        stow(&db, PLAYER, RIGHT, T0 + 10_000).unwrap();
+        assert_eq!(at(&db, FIRST), Place::OnBack { body: PLAYER });
+        assert_eq!(held(&db), [((PLAYER, RIGHT), 1)]);
+        // (the move is one, of both hands, about sheathing's time)
+        assert_eq!(db.read(|r| r.moves.get(&PLAYER)).unwrap().map(|m| m.hand), Some(2));
+        // E fills the quiver while the bow is on the back
+        let stuck = [0, -40, 3000, 0, 0, 0, 10000];
+        db.write(|tx| {
+            bodies::move_item(tx, FIRST + 2, Place::Stuck { at: stuck })
+        })
+        .unwrap();
+        fetch(&db, PLAYER, FIRST + 2).unwrap();
+        assert_eq!(at(&db, FIRST + 2), Place::Quiver { bow: FIRST, slot: 0 });
+        // and back: the sword away, the bow in hand
+        stow(&db, PLAYER, RIGHT, T0 + 15_000).unwrap();
+        assert_eq!(at(&db, 1), Place::Stowed { body: PLAYER });
+        assert_eq!(held(&db), [((PLAYER, LEFT), FIRST), ((PLAYER, RIGHT), FIRST)]);
+        crate::bodies::each_item_in_one_place(&db);
+        // a shield in the other hand: no room for the bow
+        stow(&db, PLAYER, RIGHT, T0 + 20_000).unwrap();
+        db.write(|tx| bodies::move_item(tx, 9, Place::Held { body: PLAYER, hand: LEFT })).unwrap();
+        assert_eq!(stow(&db, PLAYER, RIGHT, T0 + 25_000), Err("the other hand is not free".into()));
     }
 }

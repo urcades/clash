@@ -458,6 +458,10 @@ pub enum Place {
     /// `cell` the part-local cell its tip is in, `dir` the way it points,
     /// tail to tip, a unit vector × 1000 in the part's bone frame.
     Lodged { body: BodyId, part: PartIx, cell: [i16; 3], dir: [i16; 3] },
+    /// The bow (ranged, slice 1, the change-over): a bow on a body's back
+    /// with its quiver, its own place beside the one stowed item
+    /// (`Stowed`); one per body; no `holds` row.
+    OnBack { body: BodyId },
 }
 
 /// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
@@ -1115,8 +1119,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `Place::Stand`. 59: the bow (ranged, slice 1): `Place::Quiver`,
 /// `Flying`, `Stuck` and `Lodged`, the `draws`, `loosed` and `bows`
 /// tables, the `bow` and `arrow` weapons and their rows, two more rack
-/// places (36, 37: the bows).
-pub const FORMAT_VERSION: u64 = 59;
+/// places (36, 37: the bows). 60: `Place::OnBack` (the bow's own place on
+/// the back, the change-over).
+pub const FORMAT_VERSION: u64 = 60;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

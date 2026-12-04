@@ -290,7 +290,8 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::Quiver { .. }
         | Place::Flying { .. }
         | Place::Stuck { .. }
-        | Place::Lodged { .. } => Vec::new(),
+        | Place::Lodged { .. }
+        | Place::OnBack { .. } => Vec::new(),
     }
 }
 
@@ -1247,6 +1248,11 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert!(slot < crate::shot::QUIVER, "item {id}");
                     assert!(items.iter().any(|(i, _)| *i == bow), "item {id}: no bow {bow}");
                     assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                Place::OnBack { body } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(r.bows.get(&row.weapon)?.is_some(), "item {id}: no bow");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } => {
