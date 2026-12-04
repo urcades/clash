@@ -253,8 +253,9 @@ and the clone shoots back.
 
 ## What was built: slice 1
 
-Plan: `docs/superpowers/plans/2026-12-03-bow-1-the-bow.md`. Built as 1a and
-most of 1b; the change-over on the back was not built (below).
+Plan: `docs/superpowers/plans/2026-12-03-bow-1-the-bow.md`. Built whole:
+1a, then 1b (the hit mark, the overhead aim, and, after the first report,
+the change-over on the back).
 
 **What is there**
 
@@ -329,6 +330,20 @@ most of 1b; the change-over on the back was not built (below).
   - half draw, chest: skin, fat, muscle, stopped at the rib; no organ;
     lodged.
 
+- **The change-over** (format 60, `Place::OnBack`): the bow has its own
+  place on the back, beside the one stowed weapon, and its quiver stays on
+  the back with it. The server's rule (`rack::stow` and `rack::draw`, for
+  both bodies): Q with the bow in hand puts it on the back and draws what is
+  stowed into the hand, in one move; Q with that weapon in hand and the bow
+  on the back puts the weapon away and takes the bow in both hands; Q with
+  the bow in hand and nothing stowed puts it on the back, hands empty; Q
+  with empty hands, nothing stowed and the bow on the back draws it. Each is
+  one `moves` row of both hands, `stow.move_ms` (sheathing's time). Plain Q
+  and Q + a button both do it when a bow is in hand or on the back; without
+  a bow Q does what it did. The bow on the back is drawn where a long
+  stowed item goes, a hand's width further back. E still fills the quiver
+  while the bow is on the back.
+
 **What to try with the real keys**
 
 - Put the sword home (E + click by its place, or put it down), walk to the
@@ -341,12 +356,18 @@ most of 1b; the change-over on the back was not built (below).
   running while drawing: you walk.
 - Walk to a stuck arrow and hold E. Shoot the far wall by the clone's rack
   (wood: it sticks) and a bare wall (stone: it drops). R puts all back.
+- The change-over: stow the sword (Q + a button), take the bow, then press
+  Q: the bow goes on your back and the sword comes to your hand. Q again:
+  back to the bow. Put the sword down and Q: the bow goes on your back with
+  empty hands; Q again draws it. Fetch an arrow with the bow on your back.
 
 **Not built, and not checked**
 
-- **The change-over on the back** (1b) is not built: Q stows the bow as any
-  weapon (the one stowed place), its quiver going with it; one press does
-  not swap the bow and a sheathed sword.
+- The change-over: with a bow on the back, a plain Q no longer changes a
+  held sword's grip (it changes over). There is no move animation when the
+  bow comes off the back. The bow on the back is no solid: a blow passes
+  through it (the stowed item is solid). A shield in the other hand
+  refuses the change-over back (`the other hand is not free`).
 - No draw pose: the bow is carried as a two-handed weapon and the arms do
   not draw it; no nocked arrow is drawn on the string; no sounds.
 - An arrow does not hit its own archer, nor loose pieces; the stands do not
@@ -361,4 +382,6 @@ most of 1b; the change-over on the back was not built (below).
   hidden): a loose, a landing on the far wall's wood, a lying arrow, a shot
   that lodged in the clone's right arm (its hand stopped grasping), the
   quiver drawn, the test aid. The hit mark was not seen at a readable size;
-  the fetch with E and the overhead aim were not tried by hand.
+  the fetch with E and the overhead aim were not tried by hand. The
+  change-over was seen both ways with a plain Q (sword stowed); the cases
+  with nothing stowed were tested on the server and in `bow.test.mjs` only.
