@@ -121,6 +121,45 @@ pub fn stand(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
     out
 }
 
+/// The bow (ranged, slice 1): the `arrows` block, one line per arrow by
+/// where it is: `0 <arrow> <bow> <slot>` in a quiver, `1 <arrow> <by>` in
+/// flight, `2 <arrow> <x y z mm> <qx qy qz qw × 10000>` stuck or lying in
+/// the room (its tip, and the turn from +y to its tail-to-tip way), `3
+/// <arrow> <body> <part> <cell x y z> <dir x y z × 1000>` lodged in a body
+/// (in its part's frame); sent last in the `floor` frame's text.
+pub fn arrows(rows: &[(ItemId, crate::schema::Place)]) -> String {
+    use crate::schema::Place;
+    let mut out = String::from("arrows
+");
+    for (arrow, at) in rows {
+        match at {
+            Place::Quiver { bow, slot } => out.push_str(&format!("0 {arrow} {bow} {slot}
+")),
+            Place::Flying { by } => out.push_str(&format!("1 {arrow} {by}
+")),
+            Place::Stuck { at } => {
+                out.push_str(&format!("2 {arrow}"));
+                for v in at {
+                    out.push_str(&format!(" {v}"));
+                }
+                out.push('\n');
+            }
+            Place::Lodged { body, part, cell, dir } => out.push_str(&format!(
+                "3 {arrow} {body} {part} {} {} {} {} {} {}\n",
+                cell[0], cell[1], cell[2], dir[0], dir[1], dir[2]
+            )),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The bow: the `shot` text frame, the reply to a shot: `<arrow>` and then
+/// [`struck`]'s figures.
+pub fn shot(arrow: ItemId, s: &Struck) -> String {
+    format!("shot\n{arrow} {}", &struck(s)["struck\n".len()..])
+}
+
 /// Items as matter, slice 1: the `floor` text frame, one `<body> <item>`
 /// line per item lying loose (`Place::Floor`), so the browser draws each
 /// from its own voxels. Sent only to a browser that asked (`items`).
@@ -1014,6 +1053,70 @@ pub enum ClientMsg {
     /// stops breathing now.
     Retch(BodyId),
     Suffocate(BodyId),
+    /// The bow (ranged, slice 1): a body nocks and begins to draw
+    /// (`nock <body>`), or lets its draw down (`letdown <body>`).
+    Nock(BodyId),
+    LetDown(BodyId),
+    /// The bow: a body looses an arrow ([`crate::shot::Loose`]), not yet
+    /// checked.
+    Loose(crate::shot::Loose),
+    /// The bow: an arrow in flight met bodies: `shot <arrow>` and then a
+    /// strike line's words after `strike` (`strike::apply_shot` says), not
+    /// yet checked.
+    Shot(ItemId, Box<Request>, Winds),
+    /// The bow: an arrow in flight came to rest in the room at this
+    /// transform (its tip mm, a quaternion × 10000), not yet checked.
+    Land(ItemId, [i32; 7]),
+    /// The bow: a body puts an arrow stuck or lying back in its quiver.
+    Fetch(BodyId, ItemId),
+}
+
+/// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
+/// <body velocity x y z mm/s>`: whether it may is `shot::loose`'s to say.
+fn parse_loose(line: &str) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a loose line is `loose <body> <arrow> <share_pm> <from x y z> <dir x y z> <velocity x y z>`";
+    let words: Vec<&str> = line.split_whitespace().take(15).collect();
+    if words.len() != 13 {
+        return Err(USAGE.into());
+    }
+    let body = fighter(words[1])?;
+    let arrow: ItemId = words[2].parse().map_err(|_| format!("{:?} is not an item", clip(words[2])))?;
+    let mut n = [0i32; 10];
+    for (i, w) in words[3..].iter().enumerate() {
+        n[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+    }
+    Ok(ClientMsg::Loose(crate::shot::Loose {
+        body,
+        arrow,
+        share_pm: n[0],
+        from: [n[1], n[2], n[3]],
+        dir: [n[4], n[5], n[6]],
+        body_mm_s: [n[7], n[8], n[9]],
+    }))
+}
+
+/// `land <arrow> <x y z mm> <qx qy qz qw × 10000>`.
+fn parse_land(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(11).collect();
+    if words.len() != 9 {
+        return Err("a land line is `land <arrow> <x y z> <qx qy qz qw>`".into());
+    }
+    let arrow: ItemId = words[1].parse().map_err(|_| format!("{:?} is not an item", clip(words[1])))?;
+    let mut at = [0i32; 7];
+    for (i, w) in words[2..].iter().enumerate() {
+        at[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+    }
+    Ok(ClientMsg::Land(arrow, at))
+}
+
+/// `shot <arrow>` and a strike line's words after `strike`.
+fn parse_shot(line: &str) -> Result<ClientMsg, String> {
+    let rest = line.trim_start().strip_prefix("shot").unwrap_or("");
+    let rest = rest.trim_start();
+    let (arrow, tail) = rest.split_once(char::is_whitespace).ok_or("a shot line is `shot <arrow>` and a strike's words")?;
+    let arrow: ItemId = arrow.parse().map_err(|_| format!("{:?} is not an item", clip(arrow)))?;
+    let (req, winds) = parse_strike(&format!("strike {tail}"))?;
+    Ok(ClientMsg::Shot(arrow, Box::new(req), winds))
 }
 
 /// [`ClientMsg::Wrap`]'s steps.
@@ -1237,6 +1340,16 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         // (the force model, slice 1: a live contact, the strike line's
         // shape under its own word; `strike::apply_live` judges it)
         ["live", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Live(Box::new(r), w)),
+        // (the bow, ranged slice 1)
+        ["shot", ..] => parse_shot(line),
+        ["loose", ..] => parse_loose(line),
+        ["land", ..] => parse_land(line),
+        ["nock", body] => Ok(ClientMsg::Nock(fighter(body)?)),
+        ["letdown", body] => Ok(ClientMsg::LetDown(fighter(body)?)),
+        ["fetch", body, arrow] => Ok(ClientMsg::Fetch(
+            fighter(body)?,
+            arrow.parse().map_err(|_| format!("{arrow:?} is not an item"))?,
+        )),
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
@@ -1488,7 +1601,8 @@ mod tests {
     /// each rack's second row after the first rows.
     #[test]
     fn the_rack_frame_has_thirty_six_lines() {
-        assert_eq!(RACK_PLACES, 36);
+        // (the bow, ranged slice 1: and the two bows' places, 36 and 37)
+        assert_eq!(RACK_PLACES, 38);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
             std::array::from_fn(|_| None);
         places[6] = Some((8, "round-shield".into()));
@@ -1496,9 +1610,10 @@ mod tests {
         *places.get_mut(8).expect("a ninth place") = Some((10, "buckler".into()));
         places[17] = Some((19, "buckler".into()));
         places[35] = Some((37, "axe".into()));
+        places[37] = Some((crate::shot::FIRST + 1, "bow".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 36, "{text:?}");
+        assert_eq!(lines.len(), 1 + 38, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");
@@ -1506,7 +1621,9 @@ mod tests {
         assert_eq!(lines[10], "9 - -");
         assert_eq!(lines[18], "17 19 buckler");
         assert_eq!(lines[19], "18 - -");
-        assert_eq!(*lines.last().unwrap(), "35 37 axe");
+        assert_eq!(lines[36], "35 37 axe");
+        assert_eq!(lines[37], "36 - -");
+        assert_eq!(*lines.last().unwrap(), format!("37 {} bow", crate::shot::FIRST + 1));
     }
 
     #[test]

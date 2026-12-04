@@ -59,6 +59,9 @@ const SECOND = {
   axe: row(120, 600, 1, 250, [zone(0, 520, "blunt", 12, 1900), zone(520, 600, "edged", 3, 60)]),
   // (slice 2b: the ` menu's obsidian blade)
   obsidian: row(120, 720, 1, 1000, [zone(0, 720, "edged", 2, 45)]),
+  // (the bow, ranged slice 1: the bow and its arrows)
+  bow: row(60, 750, 2, 250, [zone(0, 750, "blunt", 12, 1900)]),
+  arrow: row(0, 750, 1, 0, [zone(0, 700, "blunt", 4, 100), zone(700, 750, "piercing", 2, 200, { pointed: true, pierce_pm: 250 })]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 

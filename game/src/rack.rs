@@ -1088,7 +1088,8 @@ mod tests {
             T0,
             "only the player or the clone swaps, not body 3",
         );
-        refused(&db, PLAYER, Take::Rack(36), T0, "there is no rack place 36");
+        // (the bow, ranged slice 1: 36 and 37 are the bows')
+        refused(&db, PLAYER, Take::Rack(38), T0, "there is no rack place 38");
         refused(
             &db,
             PLAYER,

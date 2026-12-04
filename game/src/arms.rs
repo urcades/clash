@@ -155,7 +155,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 50] = [
+const ATTACKS: [(&str, &str, Attack); 52] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -224,7 +224,21 @@ const ATTACKS: [(&str, &str, Attack); 50] = [
     ("sledgehammer", "heavy", attack(1300, 600, 230, 1200)),
     ("axe", "light", attack(110, 220, 170, 300)),
     ("axe", "heavy", attack(600, 460, 210, 540)),
+    // (the bow, ranged slice 1) swung, a light wooden stick: starting
+    // points, never clicked (its buttons draw); read where it meets a blow
+    (crate::shot::BOW, "light", attack(40, 200, 160, 260)),
+    (crate::shot::BOW, "heavy", attack(90, 380, 190, 420)),
 ];
+
+/// The bow (ranged, slice 1): each bow row's draw weight and speed
+/// ([`crate::schema::BowRow`]). A longbow later is another row.
+pub const BOWS: [(&str, crate::schema::BowRow); 1] = [(
+    crate::shot::BOW,
+    crate::schema::BowRow {
+        draw_pm: 1000,
+        speed_mm_s: 50_000,
+    },
+)];
 
 /// The other grip: one hand becomes two and two becomes one.
 pub fn other_grip(weapon_hands: u8) -> u8 {
@@ -307,7 +321,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 21] {
+fn weapons() -> [(&'static str, Weapon); 23] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -765,6 +779,52 @@ fn weapons() -> [(&'static str, Weapon); 21] {
             ),
         ),
         (
+            // (the bow, ranged slice 1) a wooden stave 1.5 m long, held at
+            // its middle in the off hand, drawn with the other: the handle
+            // 60 mm under the base, the upper limb above it (its one zone,
+            // blunt: swung it is a light stick), the lower limb behind the
+            // hand; its string drawn only. Its draw weight and speed are
+            // its `bows` row ([`BOWS`]). 598 g
+            crate::shot::BOW,
+            parts(
+                weapon(60, 750, 2, 250, vec![zone(0, 750, Blunt, 12, 1900)]),
+                vec![
+                    part("lower limb", -810, -60, 30, 18, "wood"),
+                    part("handle", -60, 0, 32, 24, "wood"),
+                    part("upper limb", 0, 750, 30, 18, "wood"),
+                ],
+            ),
+        ),
+        (
+            // (the bow) an arrow: a wooden shaft 0.7 m and a steel point
+            // 50 mm, its keen piercing zone; the fletching drawn only.
+            // 64 g, a war arrow's (the design's 30 g, a hunting arrow's,
+            // cannot reach the ribs' bone at 50 m/s with the speed factor
+            // set above every melee contact: see the design's "what was
+            // built"). Never held: it leaves the quiver for the bow
+            crate::shot::ARROW,
+            parts(
+                weapon(
+                    0,
+                    750,
+                    1,
+                    0,
+                    vec![
+                        zone(0, 700, Blunt, 4, 100),
+                        Zone {
+                            pointed: true,
+                            pierce_pm: crate::shot::ARROW_PIERCE_PM,
+                            ..zone(700, 750, Piercing, 2, 200)
+                        },
+                    ],
+                ),
+                vec![
+                    part("shaft", 0, 700, 10, 10, "wood"),
+                    part("point", 700, 750, 10, 4, "steel"),
+                ],
+            ),
+        ),
+        (
             // a bare hand, smaller and softer than a gloved one; never an
             // item, so never on the rack
             BARE,
@@ -841,6 +901,13 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
             let key = (weapon.to_string(), attack.to_string());
             if !tx.read().attacks.contains(&key)? {
                 tx.attacks.upsert(key, a)?;
+            }
+        }
+        // (the bow, ranged slice 1)
+        for (id, b) in BOWS {
+            let id = id.to_string();
+            if !tx.read().bows.contains(&id)? {
+                tx.bows.upsert(id, b)?;
             }
         }
         Ok(())
@@ -1021,10 +1088,23 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             )
         })
         .collect();
+    // (the bow, ranged slice 1: each bow row's draw weight and speed)
+    let mut bows = Vec::new();
+    for row in r.bows.iter() {
+        let (id, b) = row?;
+        bows.push((
+            id,
+            obj(vec![
+                ("draw_pm", Json::Int(b.draw_pm.into())),
+                ("speed_mm_s", Json::Int(b.speed_mm_s.into())),
+            ]),
+        ));
+    }
     Ok(obj(vec![
         ("weapons", Json::Obj(weapons)),
         ("attacks", Json::Obj(attacks)),
         ("materials", Json::Obj(materials)),
+        ("bows", Json::Obj(bows)),
     ]))
 }
 #[cfg(test)]
@@ -1148,7 +1228,9 @@ mod tests {
             assert_eq!(
                 ids,
                 [
+                    "arrow",
                     "axe",
+                    "bow",
                     "broadsword",
                     "buckler",
                     "dagger",
@@ -1182,7 +1264,7 @@ mod tests {
                 assert!(w.zones.iter().all(|z| z.from_mm < z.to_mm), "{id}");
                 let hands = if matches!(
                     id.as_str(),
-                    "spear" | "gloves" | "zweihander" | "executioners-sword" | "sledgehammer"
+                    "spear" | "gloves" | "zweihander" | "executioners-sword" | "sledgehammer" | "bow"
                 ) {
                     2
                 } else {
@@ -1190,7 +1272,9 @@ mod tests {
                 };
                 assert_eq!(w.hands, hands, "{id}");
                 // spear-1h is a shape row only: its attacks are the spear's
-                if id == "spear-1h" {
+                // (the bow, ranged slice 1: an arrow has none: a shot is
+                // its own)
+                if id == "spear-1h" || id == crate::shot::ARROW {
                     continue;
                 }
                 for attack in ["light", "heavy"] {
@@ -1603,7 +1687,9 @@ mod tests {
         db.read(|r| {
             for row in r.weapons.iter() {
                 let (id, w) = row.unwrap();
-                if matches!(id.as_str(), "gloves") || w.plate.is_some() || id == BARE {
+                // (the bow, ranged slice 1: an arrow is never held, so has
+                // no grip)
+                if matches!(id.as_str(), "gloves" | crate::shot::ARROW) || w.plate.is_some() || id == BARE {
                     continue;
                 }
                 assert!(!w.parts.is_empty(), "{id}");
@@ -1648,7 +1734,8 @@ mod tests {
         let json = db.read(arms_json).unwrap();
         let Json::Obj(top) = &json else { panic!() };
         let keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["weapons", "attacks", "materials"]);
+        // (the bow, ranged slice 1: and the bows' draw weights and speeds)
+        assert_eq!(keys, ["weapons", "attacks", "materials", "bows"]);
         let steel = member(member(&json, "materials"), "steel");
         let Json::Obj(fields) = steel else { panic!() };
         assert_eq!(
@@ -1741,10 +1828,11 @@ mod tests {
     /// slice 3a-1 (armour worn: its place, its voxels' part, suits, mail and
     /// cloth). Format 56: slice 3a-2 (the item material's `point_pm`).
     /// Format 57: its `spread_pm`. Format 58: the armour stand, slice 1
-    /// (`Place::Stand`).
+    /// (`Place::Stand`). Format 59: the bow, ranged slice 1 (its places,
+    /// tables, weapons and rack places).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 58);
+        assert_eq!(FORMAT_VERSION, 59);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -2044,8 +2132,8 @@ mod tests {
         };
         assert_eq!(zones.len(), 2);
         let Json::Obj(a) = attacks else { panic!() };
-        // (slice 2b: the obsidian blade's light and heavy)
-        assert_eq!(a.len(), 50);
+        // (slice 2b: the obsidian blade's light and heavy; the bow's)
+        assert_eq!(a.len(), 52);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2340,8 +2428,9 @@ mod tests {
         seed(&db).unwrap();
         db.read(|r| {
             let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
-            // (slice 2b: and the obsidian blade)
-            assert_eq!(rows.len(), 21);
+            // (slice 2b: and the obsidian blade; the bow, ranged slice 1:
+            // and the bow and the arrow)
+            assert_eq!(rows.len(), 23);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2440,8 +2529,8 @@ mod tests {
                     assert_eq!(attack(w, a), None, "{w}/{a}");
                 }
             }
-            // (slice 2b: and the obsidian blade's two)
-            assert_eq!(r.attacks.len().unwrap(), 50);
+            // (slice 2b: and the obsidian blade's two; the bow's two)
+            assert_eq!(r.attacks.len().unwrap(), 52);
         });
     }
 }

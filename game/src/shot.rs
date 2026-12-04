@@ -1,0 +1,1270 @@
+//! The bow (ranged, part 1, slice 1; the design is
+//! `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`).
+//!
+//! - **The things.** A bow is an item of a row with a `bows` row (its draw
+//!   weight and full-draw speed, [`crate::arms::BOWS`]); each bow has a
+//!   quiver of [`QUIVER`] arrows, real items at `Place::Quiver { bow, slot
+//!   }`, so the quiver goes wherever its bow goes: on the rack, in the
+//!   hands, on the back. Bows and arrows take ids from [`FIRST`] (above the
+//!   stands', so no other item's id moves); the bows hang at rack places
+//!   [`PLACES`] (the player's, the clone's).
+//! - **The draw** ([`draw`]): the server stamps when it began. A full draw
+//!   takes `shot.draw_ms` × the bow's draw weight ÷ the body's muscle, never
+//!   less than `shot.draw_min_ms` ([`full_ms`]); a body whose muscle is
+//!   under the draw weight × `shot.reach_pm` never draws fully, its draw
+//!   stopping at muscle ÷ that ([`cap_pm`]). [`let_down`] ends it.
+//! - **Loosing** ([`loose`]): the body holds the bow in two working hands,
+//!   the arrow is in its quiver, the draw has run long enough by the
+//!   server's own clock for at least `shot.least_pm` of a full draw; the
+//!   share claimed is held to what the clock allows. The arrow leaves at the
+//!   bow's speed × that share, along the look, plus the archer's own motion
+//!   (held to a walk, [`WALK_MOST_MM_S`]). It is `Place::Flying` with a
+//!   `loosed` row; the next arrow is nocked `shot.nock_ms` later.
+//! - **Flight** is the browser's (gravity and `shot.drag_pm`). What it meets
+//!   it reports: a body or a weapon as a strike with the arrow as the weapon
+//!   ([`crate::strike::apply_shot`]); the room as a landing ([`land`]).
+//! - **The force** of anything fast ([`fast_pm`]): momentum × speed ÷
+//!   `force.fast_mm_s` above that speed, 1 at or below it.
+//! - **Fetching** ([`fetch`]): an arrow stuck or lying goes back into the
+//!   quiver of the bow the body holds or has on its back, if not full.
+//! - A page that reconnects finds its arrows in flight lying where they
+//!   were loosed ([`land_flying`]); `R` puts every bow home with ten
+//!   arrows and takes the rest away ([`seed`]).
+
+use fold3::schema::Db;
+
+use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
+use crate::schema::{
+    Arena, ArenaRead, ArenaWrite, BodyId, Draw, ItemId, ItemRow, Loosed, PartIx, Place,
+};
+
+/// The bow's weapon row.
+pub const BOW: &str = "bow";
+/// The arrow's weapon row.
+pub const ARROW: &str = "arrow";
+/// The arrow's point: what of the piercing cost it pays, per mille (a keen
+/// narrow point; the seed is set so the design's section 9 holds).
+pub const ARROW_PIERCE_PM: i32 = 250;
+/// The attack a shot's `strikes` row keeps; the cadence passes over it.
+pub const ATTACK: &str = "shot";
+/// The variant a shot names: its point leads.
+pub const VARIANT: &str = "point";
+/// Arrows a quiver holds.
+pub const QUIVER: u8 = 10;
+/// The first id a bow or an arrow takes: the bows, then their arrows.
+pub const FIRST: ItemId = 1 << 21;
+/// The rack places of the bows: the player's (on its wall, beyond the
+/// first row's place 0) and the clone's (mirrored on its wall).
+pub const PLACES: [u8; 2] = [36, 37];
+/// The most the archer's own motion may add to an arrow, mm/s: a walk (a
+/// body drawing a bow walks), with room.
+pub const WALK_MOST_MM_S: i64 = 4000;
+/// Gravity, mm/s².
+pub const G_MM_S2: f64 = 9810.0;
+/// The slack on a reported speed's bound, per mille (frame timing).
+pub const SLACK_PM: i64 = 1250;
+/// How far from the arena's middle anything of a shot may be, mm (the room
+/// is 24 m across).
+pub const ROOM_MM: i32 = 12_500;
+
+/// The `shot.*` knobs the server reads, in their own units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Knobs {
+    /// ms for a full draw of a bow whose draw weight is the body's muscle.
+    pub draw_ms: i64,
+    /// The least a full draw takes, ms.
+    pub draw_min_ms: i64,
+    /// Per mille: under the draw weight × this a body never draws fully.
+    pub reach_pm: i64,
+    /// ms to nock the next arrow after a loose.
+    pub nock_ms: i64,
+    /// The least share of a full draw that looses, per mille.
+    pub least_pm: i64,
+    /// How deep (voxels) a point must go to stay in.
+    pub stick_voxels: i64,
+    /// `force.fast_mm_s`: above this a contact's force grows as its speed.
+    pub fast_mm_s: i64,
+}
+
+impl Knobs {
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
+        let get = |key: &str| crate::tuning::value_in(r, key);
+        Ok(Knobs {
+            draw_ms: get("shot.draw_ms")? / 1000,
+            draw_min_ms: get("shot.draw_min_ms")? / 1000,
+            reach_pm: get("shot.reach_pm")?,
+            nock_ms: get("shot.nock_ms")? / 1000,
+            least_pm: get("shot.least_pm")?,
+            stick_voxels: get("shot.stick_voxels")? / 1000,
+            fast_mm_s: get("force.fast_mm_s")? / 1000,
+        })
+    }
+}
+
+/// The speed factor (the design's section 4), per mille: 1000 at or below
+/// `fast_mm_s`, `speed ÷ fast_mm_s` above it (a fast thing's force grows
+/// as its speed squared, as its energy does).
+pub fn fast_pm(speed_mm_s: i64, fast_mm_s: i64) -> i64 {
+    let fast = fast_mm_s.max(1);
+    if speed_mm_s <= fast {
+        1000
+    } else {
+        (speed_mm_s * 1000 + fast / 2) / fast
+    }
+}
+
+/// How long a full draw takes, ms: `draw_ms × draw_pm ÷ muscle_pm`, never
+/// under `draw_min_ms`.
+pub fn full_ms(k: &Knobs, draw_pm: i64, muscle_pm: i64) -> i64 {
+    (k.draw_ms * draw_pm.max(0) / muscle_pm.max(1)).max(k.draw_min_ms).max(1)
+}
+
+/// The most of a full draw a body reaches, per mille: 1000 when its muscle
+/// is at least the draw weight × `reach_pm`; else muscle ÷ that.
+pub fn cap_pm(k: &Knobs, draw_pm: i64, muscle_pm: i64) -> i64 {
+    let need = draw_pm.max(1) * k.reach_pm.max(1) / 1000;
+    if muscle_pm >= need {
+        1000
+    } else {
+        (muscle_pm.max(0) * 1000 / need.max(1)).min(1000)
+    }
+}
+
+/// The share of a full draw after `held_ms`, per mille ([`full_ms`],
+/// [`cap_pm`]).
+pub fn share_pm(k: &Knobs, draw_pm: i64, muscle_pm: i64, held_ms: i64) -> i64 {
+    let by_time = held_ms.max(0) * 1000 / full_ms(k, draw_pm, muscle_pm);
+    by_time.min(cap_pm(k, draw_pm, muscle_pm))
+}
+
+/// A shot's momentum, thousandths of a unit: the arrow's mass (g) × its
+/// speed (mm/s) in the game's units ([`crate::force::units_per_kns`]),
+/// × the speed factor ([`fast_pm`]).
+pub fn momentum_pm(mass_g: i64, speed_mm_s: i64, fast_mm_s: i64) -> i64 {
+    let u = i128::from(crate::force::units_per_kns());
+    let p = i128::from(mass_g.max(0)) * i128::from(speed_mm_s.max(0)) * u / 1_000_000;
+    let p = p * i128::from(fast_pm(speed_mm_s, fast_mm_s)) / 1000;
+    i64::try_from(p).unwrap_or(i64::MAX)
+}
+
+/// The fastest an arrow loosed at `speed_mm_s` can be going after falling
+/// `drop_mm` (drag only slows it), mm/s.
+pub fn most_after(speed_mm_s: i64, drop_mm: i64) -> i64 {
+    let v = speed_mm_s.max(0) as f64;
+    (v * v + 2.0 * G_MM_S2 * drop_mm.max(0) as f64).sqrt() as i64
+}
+
+/// A quaternion × 10000 turning +y (an arrow's tail to tip) to unit `d`.
+pub fn quat_to(d: [f64; 3]) -> [i32; 4] {
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if l <= 0.0 {
+        return [0, 0, 0, 10000];
+    }
+    let d = d.map(|c| c / l);
+    // cross(+y, d) = (dz, 0, −dx), w = 1 + dy
+    let (mut x, mut z, mut w) = (d[2], -d[0], 1.0 + d[1]);
+    let mut y = 0.0;
+    if w < 1e-6 {
+        // straight down: half a turn about x
+        (x, y, z, w) = (1.0, 0.0, 0.0, 0.0);
+    }
+    let n = (x * x + y * y + z * z + w * w).sqrt();
+    [x, y, z, w].map(|c| (c / n * 10000.0).round() as i32)
+}
+
+/// Where an arrow lies flat on the floor at `at_mm` (x, z), pointing along
+/// `dir` (only its level part counts; none: +z).
+pub fn lying(at_mm: [i32; 2], dir: [f64; 3]) -> [i32; 7] {
+    let mut d = [dir[0], 0.0, dir[2]];
+    if d[0].abs() + d[2].abs() <= 0.0 {
+        d = [0.0, 0.0, 1.0];
+    }
+    let q = quat_to(d);
+    let x = at_mm[0].clamp(-ROOM_MM, ROOM_MM);
+    let z = at_mm[1].clamp(-ROOM_MM, ROOM_MM);
+    [x, 6, z, q[0], q[1], q[2], q[3]]
+}
+
+/// Every bow's and arrow's row as a fresh arena has them: the player's bow
+/// at [`FIRST`] on place 36, the clone's at `FIRST + 1` on place 37, each
+/// with [`QUIVER`] arrows (the player's `FIRST + 2 ..`, the clone's after).
+pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
+    let mut out = Vec::new();
+    for (i, place) in PLACES.into_iter().enumerate() {
+        out.push((
+            FIRST + i as ItemId,
+            ItemRow {
+                weapon: BOW.into(),
+                home: i32::from(place),
+                at: Place::Rack(place),
+            },
+        ));
+    }
+    for i in 0..PLACES.len() {
+        for slot in 0..QUIVER {
+            out.push((
+                FIRST + PLACES.len() as ItemId + i as ItemId * ItemId::from(QUIVER) + ItemId::from(slot),
+                ItemRow {
+                    weapon: ARROW.into(),
+                    home: -1,
+                    at: Place::Quiver {
+                        bow: FIRST + i as ItemId,
+                        slot,
+                    },
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// Every bow and arrow as [`spawn_rows`] has them, whole, and none other
+/// in their ids (at the first spawn and at `R`); the draws and the arrows
+/// in flight gone. A row already right is not written again.
+pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    let want = spawn_rows();
+    let have: Vec<ItemId> = tx
+        .read()
+        .items
+        .range(FIRST..)
+        .map(|row| row.map(|(k, _)| k))
+        .collect::<fold3::Result<_>>()?;
+    for id in have {
+        if !want.iter().any(|(w, _)| *w == id) {
+            // (a held bow's hands go free)
+            for key in [(PLAYER, LEFT), (PLAYER, RIGHT), (CLONE, LEFT), (CLONE, RIGHT)] {
+                if tx.holds.get(&key)? == Some(id) {
+                    tx.holds.remove(&key)?;
+                }
+            }
+            tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
+        }
+    }
+    for (id, row) in want {
+        match tx.items.get(&id)? {
+            Some(had) if had == row => {}
+            Some(had) => {
+                // (a held bow goes home: its holds go)
+                if let Place::Held { body, .. } = had.at {
+                    for hand in [LEFT, RIGHT] {
+                        if tx.holds.get(&(body, hand))? == Some(id) {
+                            tx.holds.remove(&(body, hand))?;
+                        }
+                    }
+                }
+                tx.items.upsert(id, row.clone())?;
+            }
+            None => tx.items.upsert(id, row.clone())?,
+        }
+        crate::items::restore(tx, id, &row.weapon)?;
+    }
+    clear(tx)
+}
+
+/// The draws and the arrows in flight gone (`R`).
+pub fn clear(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    if !tx.read().draws.is_empty()? {
+        tx.draws.clear()?;
+    }
+    if !tx.read().loosed.is_empty()? {
+        tx.loosed.clear()?;
+    }
+    Ok(())
+}
+
+/// Whether `weapon` is a bow (it has a `bows` row).
+pub fn is_bow(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<bool> {
+    Ok(r.bows.get(&weapon.to_string())?.is_some())
+}
+
+/// The bow `body` holds in both hands, and its row's draw weight and
+/// speed, read with this transaction's writes.
+pub fn bow_held(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, crate::schema::BowRow)>> {
+    let Some(item) = tx.holds.get(&(body, RIGHT))? else {
+        return Ok(None);
+    };
+    if tx.holds.get(&(body, LEFT))? != Some(item) {
+        return Ok(None);
+    }
+    let Some(row) = tx.items.get(&item)? else {
+        return Ok(None);
+    };
+    Ok(tx.bows.get(&row.weapon)?.map(|b| (item, b)))
+}
+
+/// The bow `body` carries: in its hands (either grip) or on its back.
+pub fn bow_worn(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<ItemId>> {
+    for hand in [RIGHT, LEFT] {
+        if let Some(item) = tx.holds.get(&(body, hand))?
+            && let Some(row) = tx.items.get(&item)?
+            && tx.bows.get(&row.weapon)?.is_some()
+        {
+            return Ok(Some(item));
+        }
+    }
+    let ids: Vec<(ItemId, ItemRow)> = tx.read().items.range(FIRST..).collect::<fold3::Result<_>>()?;
+    for (id, row) in ids {
+        if row.at == (Place::Stowed { body }) && tx.bows.get(&row.weapon)?.is_some() {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// The arrows in `bow`'s quiver, (slot, arrow), by slot, as committed in
+/// `r`.
+pub fn quiver(r: &ArenaRead<'_>, bow: ItemId) -> fold3::Result<Vec<(u8, ItemId)>> {
+    let mut out = Vec::new();
+    for row in r.items.range(FIRST..) {
+        let (id, i) = row?;
+        if let Place::Quiver { bow: b, slot } = i.at
+            && b == bow
+        {
+            out.push((slot, id));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(Refused(why)))
+}
+
+fn refusal(e: fold3::Error) -> String {
+    match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not shoot: {e}"),
+    }
+}
+
+/// Why `body` cannot draw or loose now, if it cannot: it is a fighter,
+/// alive and awake, both hands grasp, and it is not knocked open, clashed,
+/// flinched, retching or moving an item.
+fn unable(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<Option<String>> {
+    if body != PLAYER && body != CLONE {
+        return Ok(Some(format!("body {body} is no fighter")));
+    }
+    let (_, held) = crate::caps::read(r, body)?;
+    let has = |cap: u8| held & (1 << cap) != 0;
+    if !has(crate::caps::ALIVE) {
+        return Ok(Some(format!("body {body} is dead")));
+    }
+    if !has(crate::caps::CONSCIOUS) {
+        return Ok(Some(format!("body {body} is unconscious")));
+    }
+    if !(has(crate::caps::GRASP_LEFT) && has(crate::caps::GRASP_RIGHT)) {
+        return Ok(Some("the bow needs both hands".into()));
+    }
+    if r.guards.get(&body)?.is_some_and(|g| now_ms < g.open_until_ms) {
+        return Ok(Some("opened".into()));
+    }
+    if r.clashes.get(&body)?.is_some_and(|s| now_ms < s.until_ms) {
+        return Ok(Some("clashed".into()));
+    }
+    if crate::pain::flinched(r, body, now_ms)? {
+        return Ok(Some("flinched".into()));
+    }
+    if crate::organs::retching(r, body, now_ms)? {
+        return Ok(Some("retching".into()));
+    }
+    if r.moves.get(&body)?.is_some_and(|m| now_ms < m.until_ms) {
+        return Ok(Some("stowing or drawing".into()));
+    }
+    Ok(None)
+}
+
+/// `body` nocks and begins to draw at `now_ms`: it holds a bow in both
+/// hands with an arrow in its quiver, the next arrow is nocked (the last
+/// loose was `shot.nock_ms` ago) and it is able ([`unable`]). Stamps the
+/// draw's start (a draw already begun keeps its start).
+pub fn draw(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+    db.write(|tx| {
+        let r = tx.read();
+        if let Some(why) = unable(&r, body, now_ms)? {
+            return refuse(why);
+        }
+        let Some((bow, _)) = bow_held(tx, body)? else {
+            return refuse("not holding a bow in both hands".into());
+        };
+        if quiver(&r, bow)?.is_empty() {
+            return refuse("the quiver is empty".into());
+        }
+        let had = r.draws.get(&body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });
+        if now_ms < had.ready_ms {
+            return refuse(format!("the next arrow is nocked in {} ms", had.ready_ms - now_ms));
+        }
+        if had.since_ms != 0 {
+            return Ok(());
+        }
+        tx.draws.upsert(body, Draw { since_ms: now_ms, ..had })
+    })
+    .map_err(refusal)
+}
+
+/// `body` lets its draw down without loosing (block, or its wind ran
+/// out). Nothing to let down writes nothing.
+pub fn let_down(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
+    db.write(|tx| {
+        if let Some(d) = tx.read().draws.get(&body)?
+            && d.since_ms != 0
+        {
+            tx.draws.upsert(body, Draw { since_ms: 0, ..d })?;
+        }
+        Ok(())
+    })
+    .map_err(refusal)
+}
+
+/// A loose as the browser asks it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loose {
+    pub body: BodyId,
+    pub arrow: ItemId,
+    /// The share of a full draw the browser claims, per mille.
+    pub share_pm: i32,
+    /// Where the arrow leaves from (its tip), mm.
+    pub from: [i32; 3],
+    /// The way it leaves (the look), a unit vector × 1000.
+    pub dir: [i32; 3],
+    /// The archer's own velocity, mm/s.
+    pub body_mm_s: [i32; 3],
+}
+
+/// `l.body` looses `l.arrow` at `now_ms`, as the module says. Returns the
+/// arrow's speed as it leaves, mm/s.
+pub fn loose(db: &Db<Arena>, l: &Loose, now_ms: u64) -> Result<i32, String> {
+    let dl = l.dir.map(|c| f64::from(c));
+    let len = (dl[0] * dl[0] + dl[1] * dl[1] + dl[2] * dl[2]).sqrt();
+    if !(900.0..=1100.0).contains(&len) {
+        return Err("a loose's way is a unit vector × 1000".into());
+    }
+    if l.from[0].abs() > ROOM_MM || l.from[2].abs() > ROOM_MM || !(-500..=5000).contains(&l.from[1]) {
+        return Err("a loose is from inside the room".into());
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        if let Some(why) = unable(&r, l.body, now_ms)? {
+            return refuse(why);
+        }
+        let Some((bow, row)) = bow_held(tx, l.body)? else {
+            return refuse("not holding a bow in both hands".into());
+        };
+        if !quiver(&r, bow)?.iter().any(|(_, a)| *a == l.arrow) {
+            return refuse(format!("arrow {} is not in the quiver", l.arrow));
+        }
+        let Some(d) = r.draws.get(&l.body)?.filter(|d| d.since_ms != 0) else {
+            return refuse("not drawing".into());
+        };
+        let k = Knobs::read(&r)?;
+        let muscle = crate::build::of(&r, l.body)?.push_pm();
+        let held = i64::try_from(now_ms.saturating_sub(d.since_ms)).unwrap_or(i64::MAX);
+        let allowed = share_pm(&k, i64::from(row.draw_pm), muscle, held);
+        let share = i64::from(l.share_pm.clamp(0, 1000)).min(allowed);
+        if share < k.least_pm {
+            return refuse(format!("drawn {share} of 1000, under {}", k.least_pm));
+        }
+        let speed = i64::from(row.speed_mm_s.max(0)) * share / 1000;
+        let mut own = l.body_mm_s.map(|c| f64::from(c));
+        let ol = (own[0] * own[0] + own[1] * own[1] + own[2] * own[2]).sqrt();
+        if ol > WALK_MOST_MM_S as f64 {
+            own = own.map(|c| c * WALK_MOST_MM_S as f64 / ol);
+        }
+        let vel: [i32; 3] = std::array::from_fn(|i| (dl[i] / len * speed as f64 + own[i]).round() as i32);
+        let fv = vel.map(f64::from);
+        let total = (fv[0] * fv[0] + fv[1] * fv[1] + fv[2] * fv[2]).sqrt().round() as i32;
+        tx.loosed.upsert(
+            l.arrow,
+            Loosed {
+                by: l.body,
+                at_ms: now_ms,
+                speed_mm_s: total,
+                from: l.from,
+                vel,
+            },
+        )?;
+        bodies::move_item(tx, l.arrow, Place::Flying { by: l.body })?;
+        tx.draws.upsert(
+            l.body,
+            Draw {
+                since_ms: 0,
+                ready_ms: now_ms.saturating_add(u64::try_from(k.nock_ms.max(0)).unwrap_or(0)),
+            },
+        )?;
+        Ok(total)
+    })
+    .map_err(refusal)
+}
+
+/// The arrow `arrow` in flight came to rest in the room at `at` (its
+/// tip, mm, and a quaternion × 10000: stuck at the angle it came in, or
+/// lying): `Place::Stuck`, its `loosed` row gone. Refused unless it is in
+/// flight; the place must be inside the room and the quaternion not zero.
+pub fn land(db: &Db<Arena>, arrow: ItemId, at: [i32; 7]) -> Result<(), String> {
+    if at[0].abs() > ROOM_MM || at[2].abs() > ROOM_MM || !(-1000..=5000).contains(&at[1]) {
+        return Err("an arrow lands inside the room".into());
+    }
+    if at[3..].iter().all(|&c| c == 0) {
+        return Err("the quaternion is zero".into());
+    }
+    db.write(|tx| {
+        let Some(row) = tx.items.get(&arrow)? else {
+            return refuse(format!("there is no item {arrow}"));
+        };
+        if !matches!(row.at, Place::Flying { .. }) {
+            return refuse(format!("arrow {arrow} is not in flight"));
+        }
+        tx.items.upsert(arrow, ItemRow { at: Place::Stuck { at }, ..row })?;
+        if tx.read().loosed.get(&arrow)?.is_some() {
+            tx.loosed.remove(&arrow)?;
+        }
+        Ok(())
+    })
+    .map_err(refusal)
+}
+
+/// `body` puts the arrow `arrow`, stuck or lying in the room, back in the
+/// quiver of the bow it holds or has on its back, at its first free slot.
+/// Refused when it is not in the room, the body carries no bow, or the
+/// quiver is full.
+pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> {
+    db.write(|tx| {
+        let Some(row) = tx.items.get(&arrow)? else {
+            return refuse(format!("there is no item {arrow}"));
+        };
+        if row.weapon != ARROW || !matches!(row.at, Place::Stuck { .. }) {
+            return refuse(format!("item {arrow} is no arrow lying or stuck"));
+        }
+        let Some(bow) = bow_worn(tx, body)? else {
+            return refuse("no bow, no quiver".into());
+        };
+        let have = quiver(&tx.read(), bow)?;
+        let Some(slot) = (0..QUIVER).find(|s| !have.iter().any(|(h, _)| h == s)) else {
+            return refuse("the quiver is full".into());
+        };
+        tx.items.upsert(arrow, ItemRow { at: Place::Quiver { bow, slot }, ..row })
+    })
+    .map_err(refusal)
+}
+
+/// Every arrow in flight lies where it was loosed from (a page that
+/// reconnects flies none of them).
+pub fn land_flying(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| {
+        let flying: Vec<(ItemId, ItemRow)> = tx
+            .read()
+            .items
+            .range(FIRST..)
+            .filter(|row| matches!(row, Ok((_, i)) if matches!(i.at, Place::Flying { .. })))
+            .collect::<fold3::Result<_>>()?;
+        for (id, row) in flying {
+            let l = tx.read().loosed.get(&id)?;
+            let at = match l {
+                Some(l) => lying([l.from[0], l.from[2]], l.vel.map(f64::from)),
+                None => lying([0, 0], [0.0, 0.0, 1.0]),
+            };
+            tx.items.upsert(id, ItemRow { at: Place::Stuck { at }, ..row })?;
+            if l.is_some() {
+                tx.loosed.remove(&id)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The arrows lodged in `from` now lodge in `to` (a dead clone's corpse).
+pub fn to_corpse(tx: &mut ArenaWrite<'_>, from: BodyId, to: BodyId) -> fold3::Result<()> {
+    for (id, row) in lodged_in(&tx.read(), from)? {
+        if let Place::Lodged { part, cell, dir, .. } = row.at {
+            tx.items.upsert(id, ItemRow { at: Place::Lodged { body: to, part, cell, dir }, ..row })?;
+        }
+    }
+    Ok(())
+}
+
+/// The arrows lodged in `body`, as committed in `r`.
+pub fn lodged_in(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, ItemRow)>> {
+    let mut out = Vec::new();
+    for row in r.items.range(FIRST..) {
+        let (id, i) = row?;
+        if matches!(i.at, Place::Lodged { body: b, .. } if b == body) {
+            out.push((id, i));
+        }
+    }
+    Ok(out)
+}
+
+/// After a cut of `body` (in a strike): each arrow lodged in it goes with
+/// the nearest voxel left of its part (`owner`: who holds each of `cells`
+/// now, `None` gone; `cells` the body's cells as the strike placed them,
+/// part-local by their keys, `world` each one's world place, mm). With no
+/// voxel of its part left it falls, lying on the floor below where it was.
+pub fn follow_cut(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    cells: &[(crate::schema::VoxelKey, [f32; 3])],
+    owner: &[Option<BodyId>],
+) -> fold3::Result<()> {
+    for (id, row) in lodged_in(&tx.read(), body)? {
+        let Place::Lodged { part, cell, dir, .. } = row.at else { continue };
+        let near = cells
+            .iter()
+            .enumerate()
+            .filter(|(_, (k, _))| k.part == part)
+            .min_by_key(|(_, (k, _))| {
+                let d = [k.x - cell[0], k.y - cell[1], k.z - cell[2]].map(i32::from);
+                d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+            });
+        let at = match near {
+            Some((i, _)) => match owner.get(i).copied().flatten() {
+                Some(to) if to == body => continue,
+                Some(to) => Place::Lodged { body: to, part, cell, dir },
+                None => {
+                    let w = cells[i].1;
+                    Place::Stuck { at: lying([w[0] as i32, w[2] as i32], [0.0, 0.0, 1.0]) }
+                }
+            },
+            None => continue,
+        };
+        tx.items.upsert(id, ItemRow { at, ..row })?;
+    }
+    Ok(())
+}
+
+/// Where a shot leaves its arrow, from what the strike did: lodged when
+/// its point went at least `stick_voxels` deep into the first body it
+/// met (at the deepest voxel it opened there, along its flight in that
+/// voxel's bone frame), else lying on the floor below where it met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fate {
+    Lodged { body: BodyId, part: PartIx, cell: [i16; 3], dir: [i16; 3] },
+    Lying { at: [i32; 7] },
+}
+
+/// The arrow's place for `fate`.
+pub fn place_of(fate: &Fate) -> Place {
+    match *fate {
+        Fate::Lodged { body, part, cell, dir } => Place::Lodged { body, part, cell, dir },
+        Fate::Lying { at } => Place::Stuck { at },
+    }
+}
+
+/// The arrows lodged anywhere, stuck or lying, and in quivers, for the
+/// `floor` frame's `arrows` section, in id order: (arrow, its place).
+pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
+    let mut out = Vec::new();
+    for row in r.items.range(FIRST..) {
+        let (id, i) = row?;
+        if i.weapon != ARROW {
+            continue;
+        }
+        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. }) {
+            out.push((id, i.at));
+        }
+    }
+    Ok(out)
+}
+
+/// The `shot.*` knobs' arrow mass, g, of the arrow row as committed (its
+/// parts at their materials' densities).
+pub fn arrow_g(r: &ArenaRead<'_>) -> fold3::Result<i64> {
+    match r.weapons.get(&ARROW.to_string())? {
+        Some(w) => crate::arms::weight_in(r, &w),
+        None => Ok(0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn knobs() -> Knobs {
+        Knobs {
+            draw_ms: 900,
+            draw_min_ms: 500,
+            reach_pm: 700,
+            nock_ms: 600,
+            least_pm: 250,
+            stick_voxels: 2,
+            fast_mm_s: 40_000,
+        }
+    }
+
+    #[test]
+    fn the_speed_factor_is_one_up_to_fast_and_the_speed_over_it_past() {
+        assert_eq!(fast_pm(0, 40_000), 1000);
+        assert_eq!(fast_pm(39_999, 40_000), 1000);
+        assert_eq!(fast_pm(40_000, 40_000), 1000);
+        assert_eq!(fast_pm(50_000, 40_000), 1250);
+        assert_eq!(fast_pm(80_000, 40_000), 2000);
+        // so a fast thing's force grows as its speed squared
+        let p = |v| momentum_pm(30, v, 40_000);
+        assert_eq!(p(80_000) * 1000 / p(40_000), 4000);
+        assert_eq!(p(20_000) * 2, p(40_000));
+    }
+
+    #[test]
+    fn the_draw_is_by_muscle() {
+        let k = knobs();
+        // the default body: 900 ms to a full draw of a 1000 bow
+        assert_eq!(full_ms(&k, 1000, 1000), 900);
+        // a strong one never under the least
+        assert_eq!(full_ms(&k, 1000, 4000), 500);
+        // a weaker one takes longer
+        assert_eq!(full_ms(&k, 1000, 800), 1125);
+        assert_eq!(cap_pm(&k, 1000, 800), 1000);
+        // under 700 of the draw weight it never draws fully
+        assert_eq!(cap_pm(&k, 1000, 700), 1000);
+        assert_eq!(cap_pm(&k, 1000, 560), 800);
+        assert_eq!(share_pm(&k, 1000, 560, 100_000), 800);
+        // a share by the clock
+        assert_eq!(share_pm(&k, 1000, 1000, 450), 500);
+        assert_eq!(share_pm(&k, 1000, 1000, 2000), 1000);
+        assert_eq!(share_pm(&k, 1000, 1000, -5), 0);
+    }
+
+    #[test]
+    fn a_fall_is_bounded_by_gravity_alone() {
+        assert_eq!(most_after(50_000, 0), 50_000);
+        // 5 m of fall from rest: about 9.9 m/s
+        assert!((most_after(0, 5000) - 9905).abs() < 5);
+        assert!(most_after(50_000, 5000) > 50_000);
+    }
+
+    #[test]
+    fn a_quaternion_turns_the_arrow_to_its_way() {
+        let rot = |q: [i32; 4], v: [f64; 3]| -> [f64; 3] {
+            let [x, y, z, w] = q.map(|c| f64::from(c) / 10000.0);
+            // v + 2 w (q × v) + 2 q × (q × v)
+            let c = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let u = [x, y, z];
+            let t = c(u, v);
+            let t2 = c(u, t);
+            [0, 1, 2].map(|i| v[i] + 2.0 * w * t[i] + 2.0 * t2[i])
+        };
+        for d in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.6, -0.48, 0.64]] {
+            let r = rot(quat_to(d), [0.0, 1.0, 0.0]);
+            for i in 0..3 {
+                assert!((r[i] - d[i]).abs() < 2e-3, "{d:?} -> {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bows_lines_parse() {
+        use crate::wire::{ClientMsg, parse};
+        assert!(matches!(parse("nock 1"), Ok(ClientMsg::Nock(PLAYER))));
+        assert!(matches!(parse("letdown 2"), Ok(ClientMsg::LetDown(CLONE))));
+        assert!(matches!(parse("fetch 1 2097154"), Ok(ClientMsg::Fetch(PLAYER, 2_097_154))));
+        match parse("loose 1 2097154 1000 0 1500 -4000 0 0 1000 0 0 0") {
+            Ok(ClientMsg::Loose(l)) => assert_eq!(
+                l,
+                Loose { body: PLAYER, arrow: 2_097_154, share_pm: 1000, from: [0, 1500, -4000], dir: [0, 0, 1000], body_mm_s: [0; 3] }
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(parse("loose 1 2097154 1000 0 1500").is_err());
+        assert!(matches!(parse("land 2097154 1 2 3 0 0 0 10000"), Ok(ClientMsg::Land(2_097_154, [1, 2, 3, 0, 0, 0, 10000]))));
+        assert!(parse("land 2097154 1 2 3").is_err());
+        let line = "shot 2097154 1 arrow shot point 0 0 10 2 0 0 0 0 750 0 0 0 100 0 850 100 1 2 A";
+        // (a target needs its pose: refused by the strike parser, after `shot <arrow>` was read)
+        assert!(parse(line).is_err());
+    }
+
+    #[test]
+    fn the_spawn_rows_are_two_bows_and_twenty_arrows() {
+        let rows = spawn_rows();
+        assert_eq!(rows.len(), 22);
+        assert_eq!(rows[0], (FIRST, ItemRow { weapon: BOW.into(), home: 36, at: Place::Rack(36) }));
+        assert_eq!(rows[1].1.at, Place::Rack(37));
+        assert!(rows[2..].iter().all(|(_, r)| r.weapon == ARROW));
+        assert_eq!(rows[2].1.at, Place::Quiver { bow: FIRST, slot: 0 });
+        assert_eq!(rows[21].1.at, Place::Quiver { bow: FIRST + 1, slot: 9 });
+        assert!(FIRST > crate::armour::STAND_FIRST + 10_000);
+    }
+}
+
+/// The design's section 9, the bare body's rows, and the loose, landing
+/// and fetching checks, against a whole arena.
+#[cfg(test)]
+mod arena_tests {
+    use super::*;
+    use crate::anatomy::{HEAD, LEFT_LEG, TORSO};
+    use crate::pose::Pose;
+    use crate::schema::{Tissue, VoxelKey, VoxelRow};
+    use crate::strike::{Placement, Request, Sample, Target, Winds};
+    use std::collections::BTreeMap;
+
+    const T0: u64 = 1_000_000;
+
+    fn arena() -> Db<Arena> {
+        let db = crate::schema::memory();
+        bodies::ensure_spawned_without_shield(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        // (the clone's sword out of the way: it lies on the floor)
+        db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+        db
+    }
+
+    /// The clone standing at rest facing −z.
+    fn clone_pose() -> Pose {
+        Pose::rest([0, 0, -1500], 0)
+    }
+
+    /// The player's first arrow, loosed `ago_ms` before T0 from `from` at
+    /// `speed` (mm/s) along `axis`.
+    fn loosed(db: &Db<Arena>, from: [f64; 3], axis: [f64; 3], speed: i64, ago_ms: u64) -> ItemId {
+        let arrow = FIRST + 2;
+        db.write(|tx| {
+            bodies::move_item(tx, arrow, Place::Flying { by: PLAYER })?;
+            tx.loosed.upsert(
+                arrow,
+                Loosed {
+                    by: PLAYER,
+                    at_ms: T0 - ago_ms,
+                    speed_mm_s: speed as i32,
+                    from: from.map(|c| c as i32),
+                    vel: axis.map(|c| (c * speed as f64) as i32),
+                },
+            )
+        })
+        .unwrap();
+        arrow
+    }
+
+    /// The shot line of an arrow whose tip runs from `before` mm short of
+    /// `entry` to `after` mm past it along `axis`, at `speed` mm/s.
+    fn shot_req(entry: [f64; 3], axis: [f64; 3], speed: i64, before: f64, after: f64) -> Request {
+        let n = 33;
+        let path: Vec<Sample> = (0..n)
+            .map(|i| {
+                let s = -before + (before + after) * i as f64 / (n - 1) as f64;
+                let tip = [0, 1, 2].map(|k| (entry[k] + axis[k] * s) as f32);
+                let base = [0, 1, 2].map(|k| tip[k] - (axis[k] * 750.0) as f32);
+                Sample { base, tip }
+            })
+            .collect();
+        let span_ms = ((before + after) / speed as f64 * 1000.0).round().max(1.0) as i32;
+        Request {
+            attacker: PLAYER,
+            weapon: ARROW.into(),
+            attack: ATTACK.into(),
+            variant: VARIANT.into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms,
+            path,
+            targets: vec![Target {
+                body: CLONE,
+                at: Placement::Posed(clone_pose()),
+            }],
+            weapons: Vec::new(),
+            hand: None,
+        }
+    }
+
+    /// What a shot did to the clone: the struck reply, the voxels it
+    /// removed with their world places (as posed before) and the tissue
+    /// each was, and the arrow's place after.
+    struct Shot {
+        momentum: i32,
+        removed: Vec<([f32; 3], Tissue)>,
+        crushed: Vec<Tissue>,
+        arrow: Place,
+        dead: bool,
+    }
+
+    fn voxels(db: &Db<Arena>) -> BTreeMap<VoxelKey, VoxelRow> {
+        db.read(|r| {
+            let lo = VoxelKey { body: CLONE, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
+            let hi = VoxelKey { body: CLONE, part: 255, x: i16::MAX, y: i16::MAX, z: i16::MAX };
+            r.voxels.range(lo..=hi).collect::<fold3::Result<_>>()
+        })
+        .unwrap()
+    }
+
+    /// A shot at `speed` mm/s along `axis` entering at `entry`, loosed
+    /// `metres` m back.
+    fn shoot(entry: [f64; 3], axis: [f64; 3], speed: i64, metres: f64) -> Shot {
+        let db = arena();
+        let from = [0, 1, 2].map(|k| entry[k] - axis[k] * metres * 1000.0);
+        let arrow = loosed(&db, from, axis, speed, (metres * 1000.0 / speed as f64 * 1000.0) as u64);
+        let before = voxels(&db);
+        let world: BTreeMap<VoxelKey, [f32; 3]> = db
+            .read(|r| crate::pose::place(r, CLONE, &clone_pose()))
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.key, p.world_mm))
+            .collect();
+        let req = shot_req(entry, axis, speed, 150.0, 600.0);
+        let s = crate::strike::apply_shot(&db, arrow, &req, &Winds::full(), T0).unwrap();
+        let after = voxels(&db);
+        let mut removed = Vec::new();
+        let mut crushed = Vec::new();
+        for (k, v) in &before {
+            match after.get(k) {
+                None => removed.push((world.get(k).copied().unwrap_or([0.0; 3]), v.tissue)),
+                Some(a) if a.state != v.state => crushed.push(v.tissue),
+                _ => {}
+            }
+        }
+        let (arrow, dead) = db
+            .read(|r| -> fold3::Result<(Place, bool)> { Ok((r.items.get(&arrow)?.unwrap().at, r.deaths.get(&CLONE)?.is_some())) })
+            .unwrap();
+        Shot {
+            momentum: s.momentum,
+            removed,
+            crushed,
+            arrow,
+            dead,
+        }
+    }
+
+    /// How far past `entry` along `axis` the deepest removed voxel is, mm.
+    fn depth(s: &Shot, entry: [f64; 3], axis: [f64; 3]) -> f64 {
+        s.removed
+            .iter()
+            .map(|(w, _)| (0..3).map(|k| (f64::from(w[k]) - entry[k]) * axis[k]).sum::<f64>())
+            .fold(0.0, f64::max)
+    }
+
+    fn organ(t: Tissue) -> bool {
+        matches!(t, Tissue::Lung | Tissue::Heart | Tissue::Liver | Tissue::Stomach | Tissue::Spleen | Tissue::Intestine)
+    }
+
+    /// The middle (x, y) of the front of the clone's `part` (its voxels
+    /// of `pick`), and the z where its front skin is there.
+    fn front_of(part: u8, pick: impl Fn(&VoxelKey) -> bool) -> [f64; 3] {
+        let db = arena();
+        let placed: Vec<crate::pose::Placed> = db.read(|r| crate::pose::place(r, CLONE, &clone_pose())).unwrap();
+        let mine: Vec<&crate::pose::Placed> = placed.iter().filter(|p| p.key.part == part && pick(&p.key)).collect();
+        let n = mine.len() as f64;
+        let x = mine.iter().map(|p| f64::from(p.world_mm[0])).sum::<f64>() / n;
+        let y = mine.iter().map(|p| f64::from(p.world_mm[1])).sum::<f64>() / n;
+        // the front: the clone faces −z, so its least z near that (x, y)
+        let z = mine
+            .iter()
+            .filter(|p| (f64::from(p.world_mm[0]) - x).abs() < 30.0 && (f64::from(p.world_mm[1]) - y).abs() < 30.0)
+            .map(|p| f64::from(p.world_mm[2]))
+            .fold(f64::INFINITY, f64::min);
+        [x, y, z - 15.0]
+    }
+
+    const FORE: [f64; 3] = [0.0, 0.0, 1.0];
+    /// A full draw's speed at 10 m: 50 m/s less the drag's 1.27 per mille
+    /// a metre.
+    const FULL_AT_10: i64 = 49_369;
+
+    /// Section 9: a full-draw arrow into the bare chest at 10 m goes
+    /// through the ribs into a lung or the heart, about as deep as a fully
+    /// charged spear heavy (here: within a voxel and a half of it, or
+    /// deeper), and stays in.
+    #[test]
+    fn a_full_draw_into_the_bare_chest_reaches_a_lung_or_the_heart() {
+        let chest = [60.0, 1310.0, -1640.0];
+        let s = shoot(chest, FORE, FULL_AT_10, 10.0);
+        let d = depth(&s, chest, FORE);
+        // the reference: the fully charged spear heavy, by the same measure
+        let spear = spear_depth(chest);
+        println!(
+            "full draw chest: momentum {}, removed {} (organs {:?}), depth {d:.0} mm; charged spear heavy {spear:.0} mm",
+            s.momentum,
+            s.removed.len(),
+            s.removed.iter().filter(|(_, t)| organ(*t)).map(|(_, t)| *t).collect::<Vec<_>>()
+        );
+        assert!(s.removed.iter().any(|(_, t)| matches!(t, Tissue::Lung | Tissue::Heart)), "a lung or the heart");
+        assert!(d >= spear - 30.0, "{d} against the spear's {spear}");
+        assert!(matches!(s.arrow, Place::Lodged { body: CLONE, part: TORSO, .. }), "{:?}", s.arrow);
+    }
+
+    /// The depth a fully charged two-handed spear heavy reaches into the
+    /// clone at `entry` along +z, mm.
+    fn spear_depth(entry: [f64; 3]) -> f64 {
+        let db = arena();
+        db.write(|tx| {
+            let spear = 5;
+            bodies::move_item(tx, 1, Place::Rack(0))?;
+            bodies::move_item(tx, spear, Place::Held { body: PLAYER, hand: RIGHT })
+        })
+        .unwrap();
+        let before = voxels(&db);
+        let world: BTreeMap<VoxelKey, [f32; 3]> = db
+            .read(|r| crate::pose::place(r, CLONE, &clone_pose()))
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.key, p.world_mm))
+            .collect();
+        let n = 33;
+        let (before_mm, after_mm) = (100.0, 260.0);
+        let path: Vec<Sample> = (0..n)
+            .map(|i| {
+                let s = -before_mm + (before_mm + after_mm) * i as f64 / (n - 1) as f64;
+                let tip = [0, 1, 2].map(|k| (entry[k] + FORE[k] * s) as f32);
+                let base = [0, 1, 2].map(|k| tip[k] - (FORE[k] * 1600.0) as f32);
+                Sample { base, tip }
+            })
+            .collect();
+        let req = Request {
+            attacker: PLAYER,
+            weapon: "spear".into(),
+            attack: "heavy".into(),
+            variant: "stab".into(),
+            speed_mm_s: 0,
+            charge_pm: 1000,
+            span_ms: 220,
+            path,
+            targets: vec![Target { body: CLONE, at: Placement::Posed(clone_pose()) }],
+            weapons: Vec::new(),
+            hand: None,
+        };
+        crate::strike::apply(&db, &req, T0, 1000).unwrap();
+        let after = voxels(&db);
+        before
+            .keys()
+            .filter(|k| !after.contains_key(*k))
+            .filter_map(|k| world.get(k))
+            .map(|w| (0..3).map(|i| (f64::from(w[i]) - entry[i]) * FORE[i]).sum::<f64>())
+            .fold(0.0, f64::max)
+    }
+
+    /// Section 9: a full draw into the thigh goes in to the bone and stays.
+    #[test]
+    fn a_full_draw_into_the_thigh_reaches_the_bone_and_stays() {
+        let thigh = front_of(LEFT_LEG, |k| crate::rig::bone_of(LEFT_LEG, k.y) == LEFT_LEG as usize);
+        let s = shoot(thigh, FORE, FULL_AT_10, 10.0);
+        println!(
+            "full draw thigh at {thigh:?}: momentum {}, removed {:?}, crushed {:?}",
+            s.momentum,
+            s.removed.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
+            s.crushed
+        );
+        assert!(
+            s.removed.iter().any(|(_, t)| *t == Tissue::Bone) || s.crushed.contains(&Tissue::Bone),
+            "to the bone"
+        );
+        assert!(matches!(s.arrow, Place::Lodged { body: CLONE, part: LEFT_LEG, .. }), "{:?}", s.arrow);
+    }
+
+    /// Section 9: a full draw into the head goes through the skull: dead.
+    #[test]
+    fn a_full_draw_into_the_head_goes_through_the_skull() {
+        let head = front_of(HEAD, |_| true);
+        let s = shoot(head, FORE, FULL_AT_10, 10.0);
+        println!(
+            "full draw head at {head:?}: momentum {}, removed {:?}",
+            s.momentum,
+            s.removed.iter().map(|(_, t)| *t).collect::<Vec<_>>()
+        );
+        assert!(s.removed.iter().any(|(_, t)| *t == Tissue::Brain), "into the brain");
+        assert!(s.dead, "dead");
+    }
+
+    /// Section 9: a half draw into the bare torso stops in muscle, stays
+    /// in, and opens no organ.
+    #[test]
+    fn a_half_draw_into_the_torso_stops_in_muscle() {
+        let chest = [60.0, 1310.0, -1640.0];
+        let s = shoot(chest, FORE, 25_000, 10.0);
+        println!(
+            "half draw chest: momentum {}, removed {:?}",
+            s.momentum,
+            s.removed.iter().map(|(_, t)| *t).collect::<Vec<_>>()
+        );
+        assert!(!s.removed.iter().any(|(_, t)| organ(*t)), "no organ");
+        assert!(s.removed.iter().any(|(_, t)| *t == Tissue::Muscle), "into the muscle");
+        assert!(matches!(s.arrow, Place::Lodged { body: CLONE, .. }), "{:?}", s.arrow);
+    }
+
+    /// The player holding its bow in both hands, its sword home.
+    fn armed() -> Db<Arena> {
+        let db = arena();
+        db.write(|tx| {
+            bodies::move_item(tx, 1, Place::Rack(0))?;
+            bodies::move_item(tx, FIRST, Place::Held { body: PLAYER, hand: RIGHT })
+        })
+        .unwrap();
+        db
+    }
+
+    fn at(db: &Db<Arena>, item: ItemId) -> Place {
+        db.read(|r| -> fold3::Result<Place> { Ok(r.items.get(&item)?.unwrap().at) }).unwrap()
+    }
+
+    fn a_loose(arrow: ItemId, share_pm: i32) -> Loose {
+        Loose {
+            body: PLAYER,
+            arrow,
+            share_pm,
+            from: [0, 1500, -4000],
+            dir: [0, 0, 1000],
+            body_mm_s: [0, 0, 0],
+        }
+    }
+
+    /// The draw is stamped and checked by the server's clock: no loose
+    /// without a draw, nor under a quarter of a full one; the share is held
+    /// to the clock's; the arrow must be in the bow's quiver; the next is
+    /// nocked after `shot.nock_ms`.
+    #[test]
+    fn loosing_is_checked_by_the_servers_clock() {
+        let db = armed();
+        let arrow = FIRST + 2;
+        assert_eq!(loose(&db, &a_loose(arrow, 1000), T0), Err("not drawing".into()));
+        draw(&db, PLAYER, T0).unwrap();
+        // 100 ms of a 900 ms draw is a ninth: under a quarter
+        assert!(loose(&db, &a_loose(arrow, 1000), T0 + 100).unwrap_err().starts_with("drawn 111 of 1000"));
+        // the clone's arrow is not in the player's quiver
+        assert_eq!(
+            loose(&db, &a_loose(FIRST + 12, 1000), T0 + 900),
+            Err(format!("arrow {} is not in the quiver", FIRST + 12))
+        );
+        // half drawn by the clock, though the page claims all of it
+        assert_eq!(loose(&db, &a_loose(arrow, 1000), T0 + 450), Ok(25_000));
+        assert_eq!(at(&db, arrow), Place::Flying { by: PLAYER });
+        // the next arrow is nocked 600 ms on
+        assert!(draw(&db, PLAYER, T0 + 500).unwrap_err().starts_with("the next arrow is nocked in"));
+        draw(&db, PLAYER, T0 + 1050).unwrap();
+        // the full draw, with the archer's walk added, held to a walk
+        let l = Loose { body_mm_s: [0, 0, 9000], ..a_loose(FIRST + 3, 1000) };
+        assert_eq!(loose(&db, &l, T0 + 1050 + 900), Ok(50_000 + WALK_MOST_MM_S as i32));
+        // a let-down ends a draw without loosing
+        draw(&db, PLAYER, T0 + 3000).unwrap();
+        let_down(&db, PLAYER).unwrap();
+        assert_eq!(loose(&db, &a_loose(FIRST + 4, 1000), T0 + 4000), Err("not drawing".into()));
+    }
+
+    /// A weak body draws slower and never fully.
+    #[test]
+    fn a_weak_body_never_draws_fully() {
+        let db = armed();
+        crate::build::set_body(&db, PLAYER, &crate::build::Build { muscle: 560, ..crate::build::DEFAULT }).unwrap();
+        draw(&db, PLAYER, T0).unwrap();
+        // 900 × 1000 ÷ 560 = 1607 ms to full; held 5 s it reaches 800
+        assert_eq!(loose(&db, &a_loose(FIRST + 2, 1000), T0 + 5000), Ok(40_000));
+    }
+
+    /// No bow in two hands, no draw; an empty quiver, no draw.
+    #[test]
+    fn a_draw_needs_the_bow_and_an_arrow() {
+        let db = arena();
+        assert_eq!(draw(&db, PLAYER, T0), Err("not holding a bow in both hands".into()));
+        let db = armed();
+        db.write(|tx| {
+            for slot in 0..QUIVER {
+                tx.items.remove(&(FIRST + 2 + ItemId::from(slot)))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(draw(&db, PLAYER, T0), Err("the quiver is empty".into()));
+    }
+
+    /// An arrow lands where the page says, stuck or lying; E fetches it
+    /// back into the quiver (the bow held or on the back), not into a full
+    /// one; a page that reconnects lands what flies where it was loosed.
+    #[test]
+    fn an_arrow_lands_and_is_fetched() {
+        let db = armed();
+        let arrow = FIRST + 2;
+        draw(&db, PLAYER, T0).unwrap();
+        loose(&db, &a_loose(arrow, 1000), T0 + 900).unwrap();
+        let stuck = [100, -40, 3000, 0, 0, 0, 10000];
+        land(&db, arrow, stuck).unwrap();
+        assert_eq!(at(&db, arrow), Place::Stuck { at: stuck });
+        assert!(db.read(|r| r.loosed.is_empty()).unwrap());
+        assert_eq!(land(&db, arrow, stuck), Err(format!("arrow {arrow} is not in flight")));
+        // the quiver is full again? no: slot 0 is free
+        fetch(&db, PLAYER, arrow).unwrap();
+        assert_eq!(at(&db, arrow), Place::Quiver { bow: FIRST, slot: 0 });
+        // a full quiver takes no more
+        let other = FIRST + 12;
+        db.write(|tx| bodies::move_item(tx, other, Place::Stuck { at: stuck })).unwrap();
+        assert_eq!(fetch(&db, PLAYER, other), Err("the quiver is full".into()));
+        // the clone has no bow
+        assert_eq!(fetch(&db, CLONE, other), Err("no bow, no quiver".into()));
+        // a reload: what flies lies where it was loosed
+        draw(&db, PLAYER, T0 + 2000).unwrap();
+        loose(&db, &a_loose(FIRST + 3, 1000), T0 + 2900).unwrap();
+        land_flying(&db).unwrap();
+        assert!(matches!(at(&db, FIRST + 3), Place::Stuck { at } if at[0] == 0 && at[2] == -4000));
+    }
+
+    /// R: both bows home, ten arrows each, every other arrow's place
+    /// undone; the draws and flights gone.
+    #[test]
+    fn r_puts_the_bows_home_with_ten_arrows_each() {
+        let db = armed();
+        draw(&db, PLAYER, T0).unwrap();
+        loose(&db, &a_loose(FIRST + 2, 1000), T0 + 900).unwrap();
+        bodies::reset(&db).unwrap();
+        let rows: Vec<(ItemId, ItemRow)> = db
+            .read(|r| r.items.range(FIRST..).collect::<fold3::Result<_>>())
+            .unwrap();
+        assert_eq!(rows, spawn_rows());
+        assert!(db.read(|r| -> fold3::Result<bool> { Ok(r.draws.is_empty()? && r.loosed.is_empty()?) }).unwrap());
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// The bow travels with its quiver: taken from the rack the arrows are
+    /// still its own, and the rack frame shows it on place 36.
+    #[test]
+    fn the_bows_hang_on_places_36_and_37() {
+        let db = arena();
+        let rack: Vec<(u8, String)> = db
+            .read(|r| -> fold3::Result<Vec<(u8, String)>> {
+                let mut out = Vec::new();
+                for row in r.items.iter() {
+                    let (_, i) = row?;
+                    if let Place::Rack(p) = i.at
+                        && p >= 36
+                    {
+                        out.push((p, i.weapon));
+                    }
+                }
+                Ok(out)
+            })
+            .unwrap();
+        assert_eq!(rack, [(36, BOW.to_string()), (37, BOW.to_string())]);
+        assert_eq!(db.read(|r| quiver(r, FIRST)).unwrap().len(), 10);
+        assert_eq!(db.read(|r| quiver(r, FIRST + 1)).unwrap().len(), 10);
+    }
+
+    /// An arrow lodged in a part goes with the nearest voxel left of that
+    /// part: to the piece a cut made of it, or it falls lying when none is
+    /// left; one in a part the body keeps stays.
+    #[test]
+    fn a_lodged_arrow_goes_with_its_part() {
+        let db = arena();
+        let part = crate::anatomy::LOWER_LEFT_ARM;
+        let lodge = |arrow: ItemId, cell: [i16; 3]| {
+            db.write(|tx| bodies::move_item(tx, arrow, Place::Lodged { body: CLONE, part, cell, dir: [0, 0, 1000] })).unwrap();
+        };
+        lodge(FIRST + 12, [0, 2, 0]);
+        lodge(FIRST + 13, [0, 9, 0]);
+        let key = |y: i16| VoxelKey { body: CLONE, part, x: 0, y, z: 0 };
+        // the cell at y 2 went to piece 1500; the one at y 9 the body keeps
+        let cells = vec![(key(2), [10.0, 900.0, -1500.0]), (key(9), [10.0, 1000.0, -1500.0])];
+        db.write(|tx| follow_cut(tx, CLONE, &cells, &[Some(1500), Some(CLONE)])).unwrap();
+        assert_eq!(at(&db, FIRST + 12), Place::Lodged { body: 1500, part, cell: [0, 2, 0], dir: [0, 0, 1000] });
+        assert_eq!(at(&db, FIRST + 13), Place::Lodged { body: CLONE, part, cell: [0, 9, 0], dir: [0, 0, 1000] });
+        // nothing of the part left: it falls under where it was
+        db.write(|tx| follow_cut(tx, CLONE, &cells, &[None, None])).unwrap();
+        assert!(matches!(at(&db, FIRST + 13), Place::Stuck { at } if at[0] == 10 && at[2] == -1500));
+        // and a corpse keeps what was lodged in the clone
+        lodge(FIRST + 14, [1, 1, 1]);
+        db.write(|tx| to_corpse(tx, CLONE, 1600)).unwrap();
+        assert!(matches!(at(&db, FIRST + 14), Place::Lodged { body: 1600, .. }));
+    }
+}

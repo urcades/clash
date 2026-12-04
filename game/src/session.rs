@@ -252,7 +252,9 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     rows.sort_unstable();
     worn.sort_unstable();
     hung.sort_unstable();
-    Ok(format!("{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung)))
+    // (the bow, ranged slice 1: every arrow, last)
+    let arrows = crate::shot::arrows(r)?;
+    Ok(format!("{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::arrows(&arrows)))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
@@ -498,6 +500,11 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // a browser that has just loaded holds no guard: every guard goes down
     if let Err(e) = guard::lower_all(&db) {
         error(&out, &format!("could not lower the guards: {e}"));
+    }
+    // (the bow, ranged slice 1: nor flies any arrow: each lies where it was
+    // loosed)
+    if let Err(e) = crate::shot::land_flying(&db) {
+        error(&out, &format!("could not land the arrows: {e}"));
     }
 
     // Subscriptions and snapshot come from one read, so a commit lands in
@@ -886,7 +893,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"),
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
+                | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch"),
             ) => Some(word),
             _ => None,
         };
@@ -1122,6 +1130,26 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (blood, slice 4) test aids: retching, suffocation
             Ok(ClientMsg::Retch(body)) => crate::organs::retch_now(&db, body, now_ms()),
             Ok(ClientMsg::Suffocate(body)) => crate::organs::suffocate_now(&db, body, now_ms()),
+            // (the bow, ranged slice 1; the loose answered with the speed
+            // it left at: `loosed <arrow> <mm/s>`)
+            Ok(ClientMsg::Nock(body)) => crate::shot::draw(&db, body, now_ms()),
+            Ok(ClientMsg::LetDown(body)) => crate::shot::let_down(&db, body),
+            Ok(ClientMsg::Loose(l)) => crate::shot::loose(&db, &l, now_ms()).map(|speed| {
+                out.text(&format!("loosed\n{} {speed}", l.arrow));
+            }),
+            Ok(ClientMsg::Shot(arrow, req, winds)) => {
+                strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
+                    out.text(&wire::shot(arrow, &s));
+                })
+            }
+            Ok(ClientMsg::Land(arrow, at)) => crate::shot::land(&db, arrow, at),
+            Ok(ClientMsg::Fetch(body, arrow)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::shot::fetch(&db, body, arrow)
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Err(e) => Err(e),
         };
         match (result, label) {
@@ -1175,7 +1203,10 @@ mod tests {
         crate::arms::seed(&db).unwrap();
         let stand = |db: &fold3::schema::Db<crate::schema::Arena>| -> Vec<Vec<u32>> {
             let text = db.read(|r| floor_frame(r)).unwrap();
-            text.split("stand\n").nth(1).unwrap().lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
+            // (the bow, ranged slice 1: the `arrows` block after it)
+            let after = text.split("stand\n").nth(1).unwrap();
+            let block = after.split("arrows\n").next().unwrap();
+            block.lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
         };
         let lines = stand(&db);
         assert_eq!(lines.iter().filter(|l| l[0] == PLAYER).count(), 56);
