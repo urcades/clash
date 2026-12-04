@@ -221,6 +221,8 @@ the kite shield the archer needs the legs or a second weapon.
    hit mark; walk-only and block's let-down; the change-over on the back. The
    clone does not use the bow yet; a test aid in the tuning panel makes it
    stand still or walk at you.
+1b. **The draw seen** (section 13): the draw pose, the charge meter, the
+   loose, and a flight that can be seen.
 2. **Armour and shields.** The angle rule, shields and guards in the way,
    arrows through cloth and mail and (close, square) plate; section 9's rows
    as tests.
@@ -250,6 +252,54 @@ at 10 m. Arrows stand where they fell and go back in the quiver with E. Up
 close one press brings the sword. Later slices: plate turns arrows unless
 close and square, an angled shield skids them, an arrow in the thigh limps,
 and the clone shoots back.
+
+## 13. Slice 1b: the draw seen
+
+**Status:** approved by the owner 2026-12-04 ("Approve it").
+
+Added 2026-12-04 after the owner played slice 1: "there was no player
+animation drawing back the bow, no circle "draw" indicator, no animation of
+the arrow actually being loosed and traveling to its target - it felt
+hitscan when i played". The flight was real (50 m/s, about 0.2 s across
+10 m), but a 4 mm shaft going straight away from the eye, with no pose
+before it, reads as an instant hit. Nothing here changes the rules of the
+draw, the flight or the hit; it only shows them.
+
+- **(owner)** **The draw meter.** "we already show an indicator for
+  charging physical attacks, I think pose + circle indicator seems
+  appropriate". The draw uses the melee charge meter as it is (`Hud`: the
+  ring round the centre dot that fills a turn and closes with a halo at
+  full). Its fill is the draw's share of full; a bow too heavy for the body
+  stops short and never closes the ring. When wind runs out and the draw
+  falls back, the ring falls back with it. This revises section 5's "No
+  crosshair" for the draw only: the hit mark stays as it is.
+- **(owner)** **The arrow seen in flight**: "both would be good additions".
+  - **A streak**: a short trace behind each flying arrow along the path it
+    has really flown, about 40 cm long, fading over a frame or two. It is
+    drawn from the flight's own steps, never ahead of the arrow. A lob shows
+    its curve; a shot across the view shows its line. **(call)** Its length
+    and fade are tuning knobs.
+  - **A brighter arrow**: the fletching a pale, easily seen colour, and the
+    arrow in flight drawn no thinner than about a pixel and a half however
+    far off it is. **(call)** Only in flight; a stuck or lying arrow is drawn
+    at its true size.
+- **(call)** **The draw pose.** Holding the bow, the bow arm is straight
+  toward the look and the string hand sits at the string. As the draw grows
+  the string hand pulls back toward the jaw, and the string bends back with
+  it; an arrow lies on the string from the nock until it is loosed. Held at
+  full draw past the time the wind allows comfortably, the hands tremble a
+  little. A let-down (block) eases the string hand forward again. It is the
+  same pose for either body, from the same draw state, so the clone's draw
+  shows when it takes the bow (slice 4). In first person the string hand
+  and the arrow are seen moving back past the view's edge.
+- **(call)** **The loose.** On loosing, the string snaps forward in a frame,
+  the string hand opens and drops back a little, and the bow arm kicks
+  forward and down slightly, then settles. The next arrow comes to the
+  string over `shot.nock_ms`, drawn from the quiver by the string hand.
+- **(call)** No sound yet; the game has none.
+
+Not in 1b: the bow's own limbs bending (the stave stays straight), and an
+arrow seen passing out of a body it went through (slice 3).
 
 ## What was built: slice 1
 
