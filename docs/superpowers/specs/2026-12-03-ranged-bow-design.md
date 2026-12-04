@@ -435,3 +435,97 @@ the change-over on the back).
   the fetch with E and the overhead aim were not tried by hand. The
   change-over was seen both ways with a plain Q (sword stowed); the cases
   with nothing stowed were tested on the server and in `bow.test.mjs` only.
+
+## What was built: slice 1b
+
+Section 13, all of it, in the browser only. The server is unchanged except
+for five new knobs (256 in all).
+
+**What changed**
+
+- **The draw meter.** The melee charge ring round the centre dot fills
+  with the draw. Full draw closes it with the halo. A body that cannot
+  draw fully never closes it. A let-down (F, or out of wind) eases the
+  ring back with the string; a loose empties it at once. The hit mark is
+  as it was.
+- **The pose** (`Bow.pose`, the same for both bodies). Holding the bow in
+  both hands and upright, the bow arm reaches straight along the look and
+  the string hand sits at the string. As the draw comes back the string
+  hand pulls back to the jaw, the torso turns its bow side toward the
+  look (up to 30°, the head turning back so the face keeps to the look),
+  and the string bends back to the string hand. An arrow lies on the
+  string from the nock to the bow. Held at its most past
+  `shot.tremble_ms` (2 s), the hands tremble a little. The pose eases on
+  and off over 0.2 s (taking the bow, stowing it).
+- **The loose.** The string snaps straight in a frame. The string hand
+  opens and drops back; the bow hand kicks forward and down and settles
+  (`shot.recoil_ms`, 250 ms). Over `shot.nock_ms` the string hand goes to
+  the quiver over the right shoulder, comes back with the next arrow, and
+  nocks it.
+- **In first person** the bow stands a little left of the arrow and leans
+  its top 15° to the left, so the middle of the view stays clear. The
+  string hand and the arrow's end go back past the right edge of the view.
+- **The arrow in flight** is drawn from the moment of the loose. Before,
+  it was hidden (drawn in the quiver) until the server's floor frame said
+  "flying": a round trip, often the whole flight. It is also drawn where
+  it met a body until the server says where it lodged.
+- **Never thinner than 1.5 px** in flight, its last 12 cm in a bright
+  pale cream (the fletching). Stuck, lying and lodged arrows are drawn at
+  true size only.
+- **The streak**: a pale trace behind the arrow's tail along the path the
+  tail really flew (the flight's own 5 cm steps), `shot.streak_mm` 400 mm
+  long, fading back along its length, and fading out over
+  `shot.streak_ms` (40 ms) once the arrow stops.
+- **New knobs** (browser only): `shot.streak_mm`, `shot.streak_ms`,
+  `shot.letdown_ms` (400: a full let-down's time), `shot.recoil_ms`,
+  `shot.tremble_ms`.
+- **Rendering**: a new thin-line pass (`Render`'s ribbons) draws the
+  string, the arrows in flight and the streaks: a width in the world,
+  never under a least in pixels, hidden behind what stands in front.
+
+**What to try with the real keys**
+
+- Take the bow. Without pressing anything: the bow arm is out along your
+  look, the string hand on the string, an arrow on it.
+- Hold a button: the string hand comes back past the right edge, the ring
+  fills, closes at full. Hold on for a few seconds: the view of the bow
+  trembles a little. F: the string eases forward, the ring empties.
+- Let go at full: the string snaps, the bow kicks, the hand goes to the
+  quiver and back with the next arrow. Watch the arrow leave: a pale trace
+  behind it; shoot across the view (third person, V) to see its line.
+- In the panel (`` ` ``) try `shot.streak_mm` 1000 and `shot.streak_ms`
+  300 to see the streak plainly.
+- The clone with the bow (if it takes one) stands in the same pose; it
+  does not draw yet (slice 4).
+
+**What deviates**
+
+- The torso turn grows with the draw (none at rest). At rest with the
+  shoulders square the string hand can reach the string; turned, it cannot.
+- The rig's arms are short for the jaw anchor: at full draw the string
+  hand stops about 4 cm short of the anchor (the joints' limits), and the
+  string bends to where the hand is, so a full draw looks a little short.
+  At rest the bow hand stops about 4.5 cm short of its grip (it reaches
+  across the body). Pinned in `bow-draw.test.mjs` as under 5 cm.
+- The arrow's fletching voxels keep the server's colour (already a pale
+  cream, 206 200 182); the brighter fletching is the in-flight line's.
+- The arms are solved by a small least-squares search over each arm's six
+  joint angles (`Bow.armOnto`), not the melee code's two-bone solver,
+  which could not bring the right elbow out and back within its limits.
+- While the bow is in the pose, its solid (for clashes and the arrow's own
+  hit test on the clone's held weapons) is still placed by the right hand
+  as before; only the drawing moved.
+
+**Not checked**
+
+- In the browser only at about 1.5 frames a second (the pane was hidden).
+  Seen: the rest pose in first person (bow out on the left, string hand
+  at the string), a full draw (the ring closed with its halo, the string
+  bent back past the right edge, the nocked arrow across the view), the
+  frame after a loose (string straight, hand dropped, open), and the
+  posed body in third person from behind (small). The arrow's flight,
+  the streak, the 1.5 px line far off, the kick, the fetch from the
+  quiver, the tremble and the let-down were not caught on a frame; they
+  are tested in `bow-draw.test.mjs` only. No shader errors were logged.
+- The clone's pose was not seen (the clone did not hold the bow).
+- Overhead aiming with the pose was not tried.
