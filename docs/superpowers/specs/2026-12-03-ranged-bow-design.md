@@ -205,9 +205,28 @@ play)**
 | Full draw, round wooden shield | Through, head out the back a hand's width |
 | Full draw, iron-faced kite shield | Sticks or drops; not through |
 | Full draw, cloth or mail | Through, a little shallower than bare |
-| Full draw, plate, close and square on | One hole, a shallow wound |
-| Full draw, plate, far or off square | Turned or skids; a scratch |
+| Full draw, plate, square on (2026-12-05) | Through the plate and into the body, a little shallower than mail |
+| Full draw, plate, off square | Part of the force by the angle rule; past about 60° it skids, a scratch |
+| Half draw, plate | Dents or sticks; not through |
+| Half draw, bare head (2026-12-05) | Into the skull and the brain: dead or down |
 | Against a raised weapon | Stopped if the blade is in its line |
+
+**Revised after the owner played slice 1b (2026-12-05), for slice 2:**
+
+- **(owner)** "I think fully-drawn bows should absolutely penetrate plate
+  when shot at straight on." This replaces "close and square on, one hole, a
+  shallow wound" (section 1, and the plate rows above): range no longer
+  matters except through the speed the arrow has lost, which in this room is
+  little. Off square, the angle rule (section 7) still takes its share.
+- **(owner)** "head shots with the current rules also don't seem to do as
+  much damage as I'd expect." The head rows above stand: a full draw kills,
+  and **(call)** a half draw that reaches the brain kills or drops. Slice 2
+  starts by measuring real head shots (draw, distance, where on the head,
+  helm or none) and finding why play fell short of the table; the cause is
+  fixed there and reported before anything is tuned. **(guess)** likely
+  causes: shots that strike the skull at a slant and stop in bone, a hit on
+  the head that the brain rules don't count as deep enough, or a helm from
+  the stand.
 
 The owner's picture is the test: an archer with ten arrows against an
 unshielded fighter 10 m off usually wins or cripples before contact; against
