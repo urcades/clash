@@ -548,3 +548,161 @@ for five new knobs (256 in all).
   are tested in `bow-draw.test.mjs` only. No shader errors were logged.
 - The clone's pose was not seen (the clone did not hold the bow).
 - Overhead aiming with the pose was not tried.
+
+## What was built: slice 2
+
+Section 7's landing on armour and shields, and section 9's rows as
+tests (`game/src/shot.rs`). Server and browser. Format 61, 259 knobs.
+
+**Head shots first (measured, not fixed)**
+
+Measured on the server (`head_shot_probe`, ignored; run it with
+`cargo test -p duel head_shot_probe -- --ignored --nocapture`). The
+default clone has 105 brain voxels. Distance in the room changes
+nothing (a full draw is 146 to 151 units from 5 m to 20 m). Bare head:
+
+| Where | Full draw | Half draw |
+|---|---|---|
+| Forehead, square | through the skull, 6 brain gone: dead | stopped by the skull, skin only, drops |
+| Brain's middle, square (the eye line) | 7 brain gone, no bone met: dead | 7 brain gone: dead |
+| Face, eye level | through the cheekbone, 4 brain gone, 2 crushed: alive, awake | in the face, no brain |
+| Face, mouth | through the face, no brain: alive | in the face, no brain |
+| Side of the skull | through, 5 brain gone: alive, awake | stopped by the skull, drops |
+| 30° down into the forehead | 9 brain gone: dead | stopped by the skull |
+| 45° across | 5 brain gone, 2 crushed: alive, awake | 3 gone, 2 crushed: alive |
+| 40 mm off the middle, square | through, 3 brain gone: alive, awake | 3 gone: alive |
+| 60 mm off (the edge) | through bone only: alive | in the scalp |
+
+Helms (before this slice): cloth and mail let every full draw through;
+light plate turned every shot on the helm (its open face let the eye
+line through); heavy plate turned all of them. A plate point then
+needed 400 units; a full draw has 151.
+
+The cause, in plain words:
+
+- **The brain rule.** A body dies when more than 5 % of its brain is
+  gone, and is knocked out when half is. An arrow is one voxel wide: it
+  bores a line of 3 to 9 brain voxels. 6 or more kills; 5 or fewer
+  leaves the clone awake and fighting with an arrow through its head.
+  So a full draw kills only on a line through the brain's long middle
+  (forehead square, or slanting down); through the side, the face or a
+  little off the middle it does not. This is the main cause.
+- **The skull stops a half draw.** Bone asks 115 units whatever the
+  point (ruling Q43); a half draw has 60. It never gets into the brain
+  except where no bone is in its line (the eye line).
+- **A helm from the stand** turned every arrow (plate). Slice 2 changes
+  that (below).
+- Not a slant or bone problem for the full draw: the skull never
+  stopped one.
+
+Not fixed: both fixes need a new rule, which the owner should choose.
+Options (none built): (a) a fast point's track through the brain
+counts for more than its own voxels (a wound cavity: above
+`force.fast_mm_s`, so only arrows; no melee pin moves); (b) a lower
+share of brain lost kills or knocks out (moves melee pins); (c) for the
+half draw, an arrow's point against bone needs a share of bone's yield
+(a knob like `shot.plate_pm`), tuned so the half draw passes the skull
+but still stops at the rib behind the chest's muscle. (c) alone does
+not meet the row: a half draw in the brain bores 3 to 7 voxels, so it
+needs (a) or (b) too. The test pinned from slice 1 (full draw, forehead
+square, dead) still holds.
+
+**What changed**
+
+- **The angle rule** (`shot.skid_pm` 500). Where an arrow first meets a
+  body's armour, the surface is read from the struck voxel's neighbours
+  (the body's and the armour's cells within two cells, in the part's
+  frame). The arrow puts in the cosine of its angle off square; the rest
+  is lost. Under 500 (about 60°) it skids: a mark on that voxel, nothing
+  else, and it drops. Not on flesh. Only arrows: melee blows meet armour
+  exactly as before.
+- **Plate** (`shot.plate_pm` 175). An arrow's point needs 175 per mille
+  of what any point needs against plate (as the charged spear's
+  `armour.lance_pm`): 70 units for light plate, 140 for heavy (two
+  layers). A full draw (146 to 151 in the room) goes through either
+  square on. Off square, the cosine first: light plate is passed up to
+  the skid; heavy plate only within about 20° of square. A half draw
+  (60) goes through neither: a mark, and it drops.
+- **Cloth and mail**: as before (the existing point rule); through, a
+  little shallower than bare.
+- **Gaps in plate** were already bare skin (the armour is not there);
+  light plate's open face takes an arrow as the bare face.
+- **A blade in its line** stops it, as before (it drops).
+- **A shield in its line**: the arrow puts in the cosine of its angle
+  to the board (it skids under `shot.skid_pm`). What goes in passes the
+  board if it reaches the face material's point threshold (one layer, as
+  armour): wood 15 units, so the round shield is passed by any loose;
+  the kite's iron face 320, so it never is. Through, it pays the
+  board's cost and goes on with the rest, but only `shot.through_mm`
+  (100 mm, a hand's width) past the board: what lies within that behind
+  is wounded (the arm). The arrow stays in the shield.
+- **An arrow in a shield** (`Place::InShield`, format 61): its tip and
+  way in the shield's model frame, so it goes where the shield goes. The
+  `arrows` block's line `4 <arrow> <shield> <x y z mm> <dir × 1000>`.
+  The browser draws it with the shield while the shield is in a hand.
+
+**Section 9, as tests** (10 m; units left once through the chest)
+
+| Row | Test | Result |
+|---|---|---|
+| Full draw, bare chest | `a_full_draw_into_the_bare_chest_…` | lungs, right through, 146 left |
+| Full draw, cloth / mail | `a_full_draw_goes_through_cloth_mail_and_plate_square_on` | lungs; 141 / 138 left |
+| Full draw, plate square on | same | lungs; 137 left, light and heavy |
+| Full draw, plate off square | `off_square_plate_takes_its_share_…` | 30° down: lungs, 14 left (bare 18); 70°: skids, a mark, drops |
+| Half draw, plate | `a_half_draw_does_not_go_through_plate` | nothing through, drops (light and heavy) |
+| Gaps | `light_plates_open_face_is_bare` | the open face as the bare face |
+| Full draw, round shield | `a_full_draw_goes_through_the_round_shield_…` | through, head 98 mm out the back, stays in it, 1 voxel of the arm behind |
+| Full draw, kite shield | `the_kite_shield_stops_a_full_draw` | stopped, drops, nothing behind |
+| Against a raised weapon | `a_blade_in_its_line_stops_it` | stopped, drops |
+| Full draw, head | slice 1's test | dead (forehead square only; see above) |
+| Half draw, bare head | not a test | not met (see above) |
+
+**What to try with the real keys**
+
+- `clone.aid` 1000 holds the clone still. Dress it at its stand (or
+  choose a suit for it in the panel) and shoot its chest square on: the
+  arrow goes in. Shoot it from well to the side: it skids off the plate
+  and drops.
+- Give it the round shield (it spawns with it) and shoot the board: the
+  arrow stays in the shield, its head out the back. With the kite
+  shield it drops.
+- A half draw at plate: it drops.
+
+**What deviates**
+
+- Shields and guards are not met "by the clash rule with the arrow's
+  true small weight". By the clash rule's own numbers a 64 g arrow at 50
+  m/s brings about 26 (capped at `clash.max_speed_mm_s`), more than a
+  carried sword's 13, so it would knock a blade aside, against "any
+  blade in its line stops it". So: a blade stops it by rule, and a
+  shield is met by its board (the angle, then the face's point rule).
+  No clash rows, no guard load, nobody opened.
+- Skidding: the arrow drops; it does not fly on deflected.
+- The shield is not marked or holed by an arrow; a skid on plate marks
+  the voxel.
+- Heavy plate is passed square on (the owner's "plate", both suits); off
+  square it turns arrows sooner than light plate.
+- The angle rule is for arrows only: melee points still meet armour
+  without it (it would move melee pins).
+
+**Not checked**
+
+- An arrow in a shield on the rack, on the floor or on the back is not
+  drawn (only in a hand), and cannot be fetched with E (R brings it
+  back). A shield stowed on the back is treated as held in the left hand
+  for where the arrow sits.
+- Head shots are measured, not fixed.
+- In the browser (port 8131, about 1 frame a second, so not a fair
+  look): the clone dressed in light plate with its round shield, held
+  still. Two full draws from overhead went through the plate: one
+  lodged in its left thigh, one in its chest (the `arrows` block said
+  so; the arrows were too small to see at that size). Two shots aimed
+  at the shield went into the floor (the overhead aim is coarse), so
+  an arrow in a shield was not seen drawn. The bow, its pose and the
+  plated clone were seen; no errors from the page.
+
+**Tests run** (once, at the end): `cargo test --workspace` passes (one
+knob-count pin in `game/tests/server.rs` moved from 256 to 259 and
+passed on rerun); `node --test game/client/test/` 1498 pass;
+`swing-keys.mjs check` passes; `duel-sim.mjs 40 8` is the same as on the
+slice's base, line for line.
