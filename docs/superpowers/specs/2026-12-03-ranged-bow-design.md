@@ -552,9 +552,9 @@ for five new knobs (256 in all).
 ## What was built: slice 2
 
 Section 7's landing on armour and shields, and section 9's rows as
-tests (`game/src/shot.rs`). Server and browser. Format 61, 259 knobs.
+tests (`game/src/shot.rs`). Server and browser. Format 61, 261 knobs.
 
-**Head shots first (measured, not fixed)**
+**Head shots first (measured, then fixed by the owner's choice)**
 
 Measured on the server (`head_shot_probe`, ignored; run it with
 `cargo test -p duel head_shot_probe -- --ignored --nocapture`). The
@@ -607,6 +607,49 @@ not meet the row: a half draw in the brain bores 3 to 7 voxels, so it
 needs (a) or (b) too. The test pinned from slice 1 (full draw, forehead
 square, dead) still holds.
 
+**(owner, 2026-12-05)** "a + c makes sense". Built:
+
+- **(a) A wound channel** (`shot.brain` 3000). Each brain voxel an
+  arrow bores counts as three toward the brain's loss: for each one, two
+  more of the intact brain round its track (within two cells, the
+  nearest first) are crushed as a stopped point crushes (gone, for the
+  brain's rules). Arrows only (any draw: a half draw flies at 25 m/s,
+  under `force.fast_mm_s`, and the half-draw row needs it too, so it is
+  every shot, not only the fast). Two bored voxels kill; 3000 rather than
+  the least that met the rows (2000), for room on a bigger head.
+- **(c) The skull** (`shot.skull_pm` 450). An arrow's point needs 450
+  per mille of the skull's yield: 52 units, under a half draw's 58 to 60
+  (a quarter draw, about 30, is still stopped). **(call)** The head's
+  bone only, not all bone: the ribs at the measured chest spot sit
+  under skin and fat alone, so the momentum reaching a rib and the skull
+  differs by under one unit, and no share of all bone lets a half draw
+  through the skull and not the rib (it went into the lung at every
+  share tried, 300 to 500). A 20 mm voxel of skull stands for a few mm
+  of bone. The ribs keep their full yield: the half-draw torso row
+  holds.
+
+After (bare head, 10 m; brain voxels bored + crushed):
+
+| Where | Full draw | Half draw |
+|---|---|---|
+| Forehead, square | 6 + 12: dead | 6 + 12: dead |
+| Eye line, square | 7 + 14: dead | 7 + 14: dead |
+| Face, eye level | 4 + 14: dead | 3 + 6: dead |
+| Face, mouth | no brain: alive | no brain: alive |
+| Side of the skull | 5 + 10: dead | 5 + 10: dead |
+| 30° down | 9 + 17: dead | 7 + 15: dead |
+| 45° across | 5 + 12: dead | 3 + 8: dead |
+| 40 mm off the middle | 3 + 6: dead | 3 + 6: dead |
+| 60 mm off (the edge) | bone only: alive | bone only: alive |
+
+Helmed (full draw): every shot that reaches the brain through cloth,
+mail, light or heavy plate kills. Heavy plate turns the shots 40 and 60
+mm off the middle (too far off square on its curve). A half draw on a
+light plate helm drops off the forehead and the side (the plate stops
+it), and one 45° across gets 1 brain voxel through the open face: 1 + 2,
+alive. Tests: `a_full_draw_into_the_brain_kills_wherever_it_enters`
+(and a miss does not) and `a_half_draw_into_the_bare_head_reaches_the_brain`.
+
 **What changed**
 
 - **The angle rule** (`shot.skid_pm` 500). Where an arrow first meets a
@@ -654,8 +697,9 @@ square, dead) still holds.
 | Full draw, round shield | `a_full_draw_goes_through_the_round_shield_…` | through, head 98 mm out the back, stays in it, 1 voxel of the arm behind |
 | Full draw, kite shield | `the_kite_shield_stops_a_full_draw` | stopped, drops, nothing behind |
 | Against a raised weapon | `a_blade_in_its_line_stops_it` | stopped, drops |
-| Full draw, head | slice 1's test | dead (forehead square only; see above) |
-| Half draw, bare head | not a test | not met (see above) |
+| Full draw, head | `a_full_draw_into_the_brain_kills_wherever_it_enters` | dead wherever it reaches the brain; the mouth and the skull's edge miss it and do not kill |
+| Half draw, bare head | `a_half_draw_into_the_bare_head_reaches_the_brain` | forehead and side: through the skull, dead |
+| Half draw, bare torso | slice 1's test | still stops at the rib, no organ |
 
 **What to try with the real keys**
 
@@ -691,7 +735,8 @@ square, dead) still holds.
   drawn (only in a hand), and cannot be fetched with E (R brings it
   back). A shield stowed on the back is treated as held in the left hand
   for where the arrow sits.
-- Head shots are measured, not fixed.
+- The skull share and the wound channel were tuned on the default body
+  only; other builds' heads were not measured.
 - In the browser (port 8131, about 1 frame a second, so not a fair
   look): the clone dressed in light plate with its round shield, held
   still. Two full draws from overhead went through the plate: one
@@ -706,3 +751,9 @@ knob-count pin in `game/tests/server.rs` moved from 256 to 259 and
 passed on rerun); `node --test game/client/test/` 1498 pass;
 `swing-keys.mjs check` passes; `duel-sim.mjs 40 8` is the same as on the
 slice's base, line for line.
+
+After the head-shot fix (a + c), once more: `cargo test --workspace`
+passes (knob-count pins 259 -> 261); `node --test game/client/test/` 1497
+of 1498, the one the corpses timing test (load-sensitive), which passed
+on its own rerun; `swing-keys.mjs check` passes; `duel-sim.mjs 40 8` the
+same as the base, line for line. Not seen in the browser.

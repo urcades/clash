@@ -195,6 +195,10 @@ pub struct Knobs {
     /// What a strike's starting momentum is multiplied by, thousandths;
     /// 1000 except on an opened body (`parry.force_pm`, stage 3B-3).
     pub force_pm: i64,
+    /// What of the skull's shear yield a point needs, thousandths: 1000
+    /// (ruling Q43) except for an arrow's (`shot.skull_pm`, the bow's
+    /// slice 2).
+    pub skull_pm: i64,
 }
 
 /// What the weapon did to one voxel. `Crushed` is a stopped blade's crush
@@ -1186,6 +1190,10 @@ pub(crate) fn resolve_halted(
                 let hard = matches!(p.row.tissue, Tissue::Bone | Tissue::Armor);
                 let shear_at = if contact == Contact::Piercing && !hard {
                     i64::from(mat.shear_y) * i64::from(weapon.zones[zone].pierce_pm)
+                } else if contact == Contact::Piercing && p.row.tissue == Tissue::Bone && p.key.part == crate::anatomy::HEAD {
+                    // (the bow, slice 2: an arrow's point against the
+                    // skull, `shot.skull_pm`; 1000 for every other point)
+                    i64::from(mat.shear_y) * knobs.skull_pm
                 } else {
                     i64::from(mat.shear_y) * 1000
                 };
@@ -2439,6 +2447,11 @@ fn apply_as(
                 scaled(force, drive)
             }
         };
+        // (the bow, slice 2, head shots: an arrow's point needs
+        // `shot.skull_pm` of the skull's yield)
+        if shot.is_some() {
+            knobs.skull_pm = crate::shot::Knobs::read(&r)?.skull_pm;
+        }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
             .iter()
@@ -2735,6 +2748,14 @@ fn apply_as(
                 }
             }
         };
+        // (the bow, slice 2, head shots: the brain an arrow bores counts
+        // `shot.brain` thousandths a voxel, the rest crushed round its
+        // track: a wound channel)
+        let mut outcome = outcome;
+        if shot.is_some() {
+            let brain = crate::shot::Knobs::read(&r)?.brain;
+            wound_channel(&mut outcome, &placed_bodies, brain);
+        }
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
@@ -3435,6 +3456,59 @@ fn shot_blow(r: &ArenaRead<'_>, req: &Request, arrow: ItemId, weapon: &Weapon, n
     let mass = crate::arms::weight_in(r, weapon)?;
     let pm = crate::shot::momentum_pm(mass, speed, k.fast_mm_s);
     Ok(i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX))
+}
+
+/// The bow, slice 2 (head shots, the owner's "a + c"): an arrow's track
+/// through the brain counts for more than the voxels it bores. Each body's
+/// brain voxels the arrow removed with its point (`n` of them) count as
+/// `brain` thousandths each: `n × (brain − 1000) ÷ 1000` more of that
+/// body's intact brain voxels, the nearest to the track first (by the
+/// squared cell distance to the nearest bored voxel of the same part, then
+/// by key), within two cells of it, are crushed as a stopped point crushes
+/// (mark 0: gone, for the brain's rules). At 1000 nothing changes.
+fn wound_channel(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)], brain: i64) {
+    if brain <= 1000 {
+        return;
+    }
+    for (body, placed, _, _) in placed_bodies {
+        let tissue: HashMap<&VoxelKey, &Placed> = placed.iter().map(|p| (&p.key, p)).collect();
+        let bored: Vec<VoxelKey> = outcome
+            .effects
+            .iter()
+            .zip(&outcome.contacts)
+            .filter(|((k, e), c)| {
+                k.body == *body && *e == Effect::Removed && **c == Contact::Piercing && tissue.get(k).is_some_and(|p| p.row.tissue == Tissue::Brain)
+            })
+            .map(|((k, _), _)| k.clone())
+            .collect();
+        if bored.is_empty() {
+            continue;
+        }
+        let extra = usize::try_from(bored.len() as i64 * (brain - 1000) / 1000).unwrap_or(0);
+        let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
+        let mut near: Vec<(i32, VoxelKey)> = placed
+            .iter()
+            .filter(|p| p.row.tissue == Tissue::Brain && p.row.state == VoxelState::Intact && !touched.contains(&p.key))
+            .filter_map(|p| {
+                bored
+                    .iter()
+                    .filter(|b| b.part == p.key.part)
+                    .map(|b| {
+                        let d = [p.key.x - b.x, p.key.y - b.y, p.key.z - b.z].map(i32::from);
+                        (d[0].abs().max(d[1].abs()).max(d[2].abs()), d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+                    })
+                    .filter(|(cheb, _)| *cheb <= 2)
+                    .map(|(_, d2)| d2)
+                    .min()
+                    .map(|d2| (d2, p.key.clone()))
+            })
+            .collect();
+        near.sort();
+        for (_, key) in near.into_iter().take(extra) {
+            outcome.effects.push((key, Effect::Crushed));
+            outcome.contacts.push(Contact::Piercing);
+        }
+    }
 }
 
 /// What a shield (or a blade) in an arrow's line does to it ([`apply_shot`],
@@ -5716,6 +5790,8 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         ],
         // `apply` raises it on a strike at an opened body
         force_pm: 1000,
+        // `apply_shot` lowers it for an arrow's point
+        skull_pm: 1000,
     })
 }
 
@@ -5986,6 +6062,7 @@ mod carve_tests {
                 get("blunt.bruise_3"),
             ],
             force_pm: 1000,
+            skull_pm: 1000,
         }
     }
 
@@ -6751,6 +6828,7 @@ mod carve_tests {
                     bound("blunt.bruise_3", max),
                 ],
                 force_pm: 1000,
+                skull_pm: 1000,
             };
             let a = Attack {
                 base_momentum: i32::MAX,

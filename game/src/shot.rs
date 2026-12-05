@@ -92,6 +92,12 @@ pub struct Knobs {
     /// Slice 2: how far an arrow's head goes on past a shield's board it
     /// passed, mm.
     pub through_mm: i64,
+    /// Slice 2 (head shots): what of the skull's shear yield an arrow's
+    /// point needs, per mille.
+    pub skull_pm: i64,
+    /// Slice 2 (head shots): what each brain voxel an arrow bores counts
+    /// as toward the brain's loss, thousandths (1000: itself alone).
+    pub brain: i64,
 }
 
 impl Knobs {
@@ -108,6 +114,8 @@ impl Knobs {
             skid_pm: get("shot.skid_pm")?,
             plate_pm: get("shot.plate_pm")?,
             through_mm: get("shot.through_mm")? / 1000,
+            skull_pm: get("shot.skull_pm")?,
+            brain: get("shot.brain")?,
         })
     }
 }
@@ -716,6 +724,8 @@ mod tests {
             skid_pm: 500,
             plate_pm: 175,
             through_mm: 100,
+            skull_pm: 1000,
+            brain: 1000,
         }
     }
 
@@ -917,39 +927,7 @@ mod arena_tests {
     /// A shot at `speed` mm/s along `axis` entering at `entry`, loosed
     /// `metres` m back.
     fn shoot(entry: [f64; 3], axis: [f64; 3], speed: i64, metres: f64) -> Shot {
-        let db = arena();
-        let from = [0, 1, 2].map(|k| entry[k] - axis[k] * metres * 1000.0);
-        let arrow = loosed(&db, from, axis, speed, (metres * 1000.0 / speed as f64 * 1000.0) as u64);
-        let before = voxels(&db);
-        let world: BTreeMap<VoxelKey, [f32; 3]> = db
-            .read(|r| crate::pose::place(r, CLONE, &clone_pose()))
-            .unwrap()
-            .into_iter()
-            .map(|p| (p.key, p.world_mm))
-            .collect();
-        let req = shot_req(entry, axis, speed, 150.0, 600.0);
-        let s = crate::strike::apply_shot(&db, arrow, &req, &Winds::full(), T0).unwrap();
-        let after = voxels(&db);
-        let mut removed = Vec::new();
-        let mut crushed = Vec::new();
-        for (k, v) in &before {
-            match after.get(k) {
-                None => removed.push((world.get(k).copied().unwrap_or([0.0; 3]), v.tissue)),
-                Some(a) if a.state != v.state => crushed.push(v.tissue),
-                _ => {}
-            }
-        }
-        let (arrow, dead) = db
-            .read(|r| -> fold3::Result<(Place, bool)> { Ok((r.items.get(&arrow)?.unwrap().at, r.deaths.get(&CLONE)?.is_some())) })
-            .unwrap();
-        Shot {
-            momentum: s.momentum,
-            left: s.momentum - s.absorbed,
-            removed,
-            crushed,
-            arrow,
-            dead,
-        }
+        shoot_on(entry, axis, speed, metres, &|_| {}).0
     }
 
     /// How far past `entry` along `axis` the deepest removed voxel is, mm.
@@ -1064,6 +1042,11 @@ mod arena_tests {
     fn shoot_on(entry: [f64; 3], axis: [f64; 3], speed: i64, metres: f64, setup: &dyn Fn(&Db<Arena>)) -> (Shot, bool, Option<crate::schema::Cause>, usize) {
         let db = arena();
         setup(&db);
+        // (a probe may try other knobs: PROBE_KNOBS="key=value,…")
+        for kv in std::env::var("PROBE_KNOBS").unwrap_or_default().split(',').filter(|kv| !kv.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap();
+            crate::tuning::set(&db, k, v.parse().unwrap()).unwrap();
+        }
         let from = [0, 1, 2].map(|k| entry[k] - axis[k] * metres * 1000.0);
         let arrow = loosed(&db, from, axis, speed, (metres * 1000.0 / speed as f64 * 1000.0) as u64);
         let before = voxels(&db);
@@ -1182,6 +1165,9 @@ mod arena_tests {
                         if (metres != 10.0 || draw == "half") && suit != 0 && suit != 3 {
                             continue;
                         }
+                        if std::env::var("PROBE_BARE").is_ok() && (suit != 0 || metres != 10.0) {
+                            continue;
+                        }
                         let (s, conscious, cause, holed) = shoot_on(entry, *axis, speed, metres, &helmed(suit));
                         let brain_n = s.removed.iter().filter(|(_, t)| *t == Tissue::Brain).count();
                         let bone_n = s.removed.iter().filter(|(_, t)| *t == Tissue::Bone).count();
@@ -1201,6 +1187,62 @@ mod arena_tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The head shots of the probe, as tests (slice 2, the owner's "a +
+    /// c"): each aim's name, a point the arrow passes through and its way.
+    fn head_aims() -> Vec<(&'static str, [f64; 3], [f64; 3])> {
+        let (_, _, brain) = head_box();
+        let n = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / l)
+        };
+        vec![
+            ("forehead", [brain[0], brain[1] + 20.0, brain[2]], FORE),
+            ("eye level", [brain[0], brain[1] - 30.0, brain[2]], FORE),
+            ("mouth", [brain[0], brain[1] - 90.0, brain[2]], FORE),
+            ("side", brain, [1.0, 0.0, 0.0]),
+            ("30 down", brain, n([0.0, -0.5, 0.866])),
+            ("45 across", brain, n([0.707, 0.0, 0.707])),
+            ("40 off", [brain[0] + 40.0, brain[1], brain[2]], FORE),
+            ("60 off", [brain[0] + 60.0, brain[1], brain[2]], FORE),
+        ]
+    }
+
+    /// Dead or knocked out, and how many brain voxels it bored, by a shot
+    /// at `speed` along `aim`.
+    fn head_shot(aim: &(&str, [f64; 3], [f64; 3]), speed: i64) -> (bool, usize) {
+        let (_, through, axis) = *aim;
+        let entry = [0, 1, 2].map(|k| through[k] - axis[k] * 200.0);
+        let (s, conscious, ..) = shoot_on(entry, axis, speed, 10.0, &|_| {});
+        let brain = s.removed.iter().filter(|(_, t)| *t == Tissue::Brain).count();
+        (s.dead || !conscious, brain)
+    }
+
+    /// Section 9 (head shots, slice 2): a full draw that reaches the brain
+    /// kills, wherever it enters: the forehead, the side, the face at eye
+    /// level, slanting, a little off the middle; one that misses the brain
+    /// (the mouth, the skull's edge) does not.
+    #[test]
+    fn a_full_draw_into_the_brain_kills_wherever_it_enters() {
+        for aim in head_aims() {
+            let (down, brain) = head_shot(&aim, FULL_AT_10);
+            println!("full draw {}: brain {brain}, dead or down {down}", aim.0);
+            assert_eq!(down, brain > 0, "{}: brain {brain}", aim.0);
+            if !matches!(aim.0, "mouth" | "60 off") {
+                assert!(down, "{}", aim.0);
+            }
+        }
+    }
+
+    /// Section 9: a half draw into the bare head goes through the skull
+    /// into the brain, at the forehead and the side: dead or down.
+    #[test]
+    fn a_half_draw_into_the_bare_head_reaches_the_brain() {
+        for aim in head_aims().into_iter().filter(|a| matches!(a.0, "forehead" | "side")) {
+            let (down, brain) = head_shot(&aim, 24_685);
+            assert!(brain > 0 && down, "half draw {}: brain {brain}", aim.0);
         }
     }
 
