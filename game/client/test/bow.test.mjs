@@ -89,12 +89,13 @@ test("the_arrows_matrix_puts_its_tip_where_it_is", () => {
 });
 
 test("net_decodes_the_arrows_block", () => {
-  const f = Net.decode("floor\narmour\nstand\narrows\n0 2097154 2097152 0\n1 2097155 1\n2 2097156 10 -40 3000 0 0 0 10000\n3 2097157 2 12 0 4 -1 0 0 1000\n");
+  const f = Net.decode("floor\narmour\nstand\narrows\n0 2097154 2097152 0\n1 2097155 1\n2 2097156 10 -40 3000 0 0 0 10000\n3 2097157 2 12 0 4 -1 0 0 1000\n4 2097158 8 -5 1 -98 0 0 -1000\n");
   assert.deepEqual([...f.arrows.entries()], [
     [2097154, { kind: "quiver", bow: 2097152, slot: 0 }],
     [2097155, { kind: "flying", by: 1 }],
     [2097156, { kind: "stuck", at: [10, -40, 3000, 0, 0, 0, 10000] }],
     [2097157, { kind: "lodged", body: 2, part: 12, cell: [0, 4, -1], dir: [0, 0, 1000] }],
+    [2097158, { kind: "shield", item: 8, at: [-5, 1, -98], dir: [0, 0, -1000] }],
   ]);
   assert.equal(f.stand.size, 0);
   // the bows' quivers
@@ -146,4 +147,16 @@ test("the_change_over_by_the_sheathe_key", () => {
   assert.equal(Bow.changeOver(new Map([["1:1", sword]]), new Map(), new Map(), arms, 1, "right"), null);
   // the quiver is the back bow's
   assert.equal(Bow.carried(none, new Map(), arms, 1, backs), 2097152);
+});
+
+test("an_arrow_in_a_shield_goes_with_the_shields_matrix", () => {
+  // (slice 2) a shield drawn turned a quarter about y and 1 m up: its
+  // model's x is the world's −z, its z the world's x; its middle plane
+  // 0.01 m up its z
+  const m = new Float32Array([0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1]);
+  const a = Bow.inShield(m, [100, 200, -98], [0, 0, -1000], 0.01);
+  near(a.p[0], -0.088, 1e-6);
+  near(a.p[1], 1.2, 1e-6);
+  near(a.p[2], -0.1, 1e-6);
+  assert.deepEqual(a.d.map((c) => Math.round(c)), [-1, 0, 0]);
 });

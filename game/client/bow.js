@@ -266,6 +266,16 @@ window.Bow = (() => {
     const q = at.slice(3, 7).map((c) => c / 10000), n = Math.hypot(...q) || 1;
     return matrix(at.slice(0, 3).map((c) => c / 1000), rotate(q.map((c) => c / n), [0, 1, 0]), out);
   }
+  // (slice 2) An arrow in a shield (`at` its tip, mm, `dir` × 1000, in the
+  // shield's model frame from its middle plane), placed by the matrix the
+  // shield's model is drawn with (`m`, metres) whose middle plane is `back`
+  // metres up its z: { p (its tip), d } in the world.
+  function inShield(m, at, dir, back) {
+    const l = [at[0] / 1000, at[1] / 1000, at[2] / 1000 + back];
+    const p = [0, 1, 2].map((r) => m[r] * l[0] + m[4 + r] * l[1] + m[8 + r] * l[2] + m[12 + r]);
+    const d = [0, 1, 2].map((r) => (m[r] * dir[0] + m[4 + r] * dir[1] + m[8 + r] * dir[2]) / 1000);
+    return { p, d };
+  }
   const drawId = (arrow) => DRAW + (arrow - FIRST - 2);
   const DRAWS = 2 * QUIVER;
 
@@ -703,7 +713,7 @@ window.Bow = (() => {
     FIRST, QUIVER, G, REF_KG, STEP_M, ROOM, LENGTH_M, DRAW, DRAWS, WALK_MOST,
     knobs, fullMs, capPm, sharePm, holdCost, held, carried, changeOver, quiver, massKg,
     dragPerM, step, fly, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
-    matrix, matrixAt, drawId, nearest, markAt,
+    matrix, matrixAt, inShield, drawId, nearest, markAt,
     showNew, showStep, loosed, meter, phases, line, nockAt, kick, hands, armsOf, armOnto, quiverAt, pose, palmAt, toWorld, toBody,
     bowParts, bowMatrix, cellAt, ribbon, rgba, trailPush, streak, streakAlpha, RIBBON_FLOATS,
     FLIGHT_PX, FLIGHT_M, FLETCH_M, STRING_M, STRING_PX, STREAK_M, FLETCH_RGB, SHAFT_RGB, STRING_RGB, STREAK_RGB, QUIVER_TILT, STAVE_OFF,

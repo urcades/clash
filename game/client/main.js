@@ -1217,6 +1217,21 @@
     if (bodySkin) for (const sp of bodySkin.splits) if (a.part === sp.part && a.cell[1] < sp.below && (sp.above === undefined || a.cell[1] > sp.above)) bone = sp.bone;
     return Blood.woundPoint({ cell: a.cell, out: a.dir }, bones, bone, (voxelMm || 25) / 1000);
   }
+  // (slice 2) Where an arrow in a shield is: { p (its tip), d } (world),
+  // placed with the shield as last drawn in a hand, or null (the shield is
+  // in no hand drawn now: the arrow is not drawn).
+  function shieldArrowAt(a) {
+    for (const recs of lastHeld.values()) {
+      for (const r of Object.values(recs)) {
+        if (!r || r.item !== a.item || !r.at || !arms) continue;
+        const pl = Attack.plateOf(arms.weapons[r.weapon]);
+        if (!pl) continue;
+        const v = (voxelMm || 25) / 1000, back = ((Attack.plateLayers(pl, v * 1000) - 1) / 2) * v;
+        return Bow.inShield(r.at, a.at, a.dir, back);
+      }
+    }
+    return null;
+  }
   // Each arrow drawn: in its bow's quiver over its carrier's shoulder (one
   // fewer each shot), flying, stuck or lying in the room, lodged in a body.
   function bowDrawArrows(bodies, posed) {
@@ -1258,6 +1273,10 @@
       } else if (a.kind === "stuck") put(arrow, Bow.matrixAt(a.at, m));
       else if (a.kind === "lodged") {
         const at = lodgedAt(a, posed);
+        if (at) put(arrow, Bow.matrix(at.p, at.d, m));
+      } else if (a.kind === "shield") {
+        // (slice 2: in a shield held in a hand, placed with it)
+        const at = shieldArrowAt(a);
         if (at) put(arrow, Bow.matrix(at.p, at.d, m));
       }
     }
