@@ -462,6 +462,12 @@ pub enum Place {
     /// with its quiver, its own place beside the one stowed item
     /// (`Stowed`); one per body; no `holds` row.
     OnBack { body: BodyId },
+    /// The bow, slice 2: an arrow stuck in, or through, the shield item
+    /// `item`, in its model's frame (as the browser draws the shield: `x`
+    /// across, `y` along its outline, `z` out from its middle plane, away
+    /// from the hand), mm: `at` its tip, `dir` the way it points, tail to
+    /// tip, a unit vector × 1000. It goes wherever the shield goes.
+    InShield { item: ItemId, at: [i16; 3], dir: [i16; 3] },
 }
 
 /// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
@@ -1120,8 +1126,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// `Flying`, `Stuck` and `Lodged`, the `draws`, `loosed` and `bows`
 /// tables, the `bow` and `arrow` weapons and their rows, two more rack
 /// places (36, 37: the bows). 60: `Place::OnBack` (the bow's own place on
-/// the back, the change-over).
-pub const FORMAT_VERSION: u64 = 60;
+/// the back, the change-over). 61: `Place::InShield` (the bow, slice 2:
+/// an arrow in a shield).
+pub const FORMAT_VERSION: u64 = 61;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

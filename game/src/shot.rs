@@ -84,6 +84,14 @@ pub struct Knobs {
     pub stick_voxels: i64,
     /// `force.fast_mm_s`: above this a contact's force grows as its speed.
     pub fast_mm_s: i64,
+    /// Slice 2: under this share (per mille, the cosine off square) an
+    /// arrow skids off armour or a shield.
+    pub skid_pm: i64,
+    /// Slice 2: what of plate's point threshold an arrow's point needs.
+    pub plate_pm: i64,
+    /// Slice 2: how far an arrow's head goes on past a shield's board it
+    /// passed, mm.
+    pub through_mm: i64,
 }
 
 impl Knobs {
@@ -97,6 +105,9 @@ impl Knobs {
             least_pm: get("shot.least_pm")?,
             stick_voxels: get("shot.stick_voxels")? / 1000,
             fast_mm_s: get("force.fast_mm_s")? / 1000,
+            skid_pm: get("shot.skid_pm")?,
+            plate_pm: get("shot.plate_pm")?,
+            through_mm: get("shot.through_mm")? / 1000,
         })
     }
 }
@@ -651,6 +662,8 @@ pub fn follow_cut(
 pub enum Fate {
     Lodged { body: BodyId, part: PartIx, cell: [i16; 3], dir: [i16; 3] },
     Lying { at: [i32; 7] },
+    /// Slice 2: in (or through) a shield, in its model's frame.
+    InShield { item: ItemId, at: [i16; 3], dir: [i16; 3] },
 }
 
 /// The arrow's place for `fate`.
@@ -658,6 +671,7 @@ pub fn place_of(fate: &Fate) -> Place {
     match *fate {
         Fate::Lodged { body, part, cell, dir } => Place::Lodged { body, part, cell, dir },
         Fate::Lying { at } => Place::Stuck { at },
+        Fate::InShield { item, at, dir } => Place::InShield { item, at, dir },
     }
 }
 
@@ -670,7 +684,7 @@ pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
         if i.weapon != ARROW {
             continue;
         }
-        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. }) {
+        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. }) {
             out.push((id, i.at));
         }
     }
@@ -699,6 +713,9 @@ mod tests {
             least_pm: 250,
             stick_voxels: 2,
             fast_mm_s: 40_000,
+            skid_pm: 500,
+            plate_pm: 175,
+            through_mm: 100,
         }
     }
 
@@ -880,6 +897,8 @@ mod arena_tests {
     /// each was, and the arrow's place after.
     struct Shot {
         momentum: i32,
+        /// What it had left when its path ended, whole units.
+        left: i32,
         removed: Vec<([f32; 3], Tissue)>,
         crushed: Vec<Tissue>,
         arrow: Place,
@@ -925,6 +944,7 @@ mod arena_tests {
             .unwrap();
         Shot {
             momentum: s.momentum,
+            left: s.momentum - s.absorbed,
             removed,
             crushed,
             arrow,
@@ -1039,6 +1059,151 @@ mod arena_tests {
             .fold(0.0, f64::max)
     }
 
+    /// A shot as [`shoot`], the arena first set up by `setup`; also the
+    /// clone's caps after (alive, conscious) and its death's cause.
+    fn shoot_on(entry: [f64; 3], axis: [f64; 3], speed: i64, metres: f64, setup: &dyn Fn(&Db<Arena>)) -> (Shot, bool, Option<crate::schema::Cause>, usize) {
+        let db = arena();
+        setup(&db);
+        let from = [0, 1, 2].map(|k| entry[k] - axis[k] * metres * 1000.0);
+        let arrow = loosed(&db, from, axis, speed, (metres * 1000.0 / speed as f64 * 1000.0) as u64);
+        let before = voxels(&db);
+        let armour_before = armour_count(&db);
+        let world: BTreeMap<VoxelKey, [f32; 3]> = db
+            .read(|r| crate::pose::place(r, CLONE, &clone_pose()))
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.key, p.world_mm))
+            .collect();
+        let req = shot_req(entry, axis, speed, 150.0, 600.0);
+        let s = crate::strike::apply_shot(&db, arrow, &req, &Winds::full(), T0).unwrap();
+        let after = voxels(&db);
+        let mut removed = Vec::new();
+        let mut crushed = Vec::new();
+        for (k, v) in &before {
+            match after.get(k) {
+                None => removed.push((world.get(k).copied().unwrap_or([0.0; 3]), v.tissue)),
+                Some(a) if a.state != v.state => crushed.push(v.tissue),
+                _ => {}
+            }
+        }
+        let (place, dead, conscious, cause) = db
+            .read(|r| -> fold3::Result<(Place, bool, bool, Option<crate::schema::Cause>)> {
+                let (_, caps) = crate::caps::read(r, CLONE)?;
+                let d = r.deaths.get(&CLONE)?;
+                Ok((r.items.get(&arrow)?.unwrap().at, d.is_some(), caps & (1 << crate::caps::CONSCIOUS) != 0, d.map(|d| d.cause)))
+            })
+            .unwrap();
+        let holed = armour_before - armour_count(&db);
+        (Shot { momentum: s.momentum, left: s.momentum - s.absorbed, removed, crushed, arrow: place, dead }, conscious, cause, holed)
+    }
+
+    /// The armour voxels the clone wears.
+    fn armour_count(db: &Db<Arena>) -> usize {
+        db.read(|r| -> fold3::Result<usize> {
+            let mut n = 0;
+            for row in r.items.iter() {
+                let (id, i) = row?;
+                if matches!(i.at, Place::Armour { body: CLONE, .. }) {
+                    n += crate::items::voxels_of(r, id)?.len();
+                }
+            }
+            Ok(n)
+        })
+        .unwrap()
+    }
+
+    /// The clone in a helmet of `suit` (none at 0).
+    fn helmed(suit: u8) -> impl Fn(&Db<Arena>) {
+        move |db: &Db<Arena>| {
+            if suit != 0 {
+                let mut pieces = [crate::armour::NONE; crate::armour::PIECES];
+                pieces[crate::armour::HELMET as usize] = suit;
+                db.write(|tx| crate::armour::set_suit(tx, CLONE, pieces)).unwrap();
+            }
+        }
+    }
+
+    /// The head's voxels as placed: (min, max, the brain's middle).
+    fn head_box() -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let db = arena();
+        let placed: Vec<crate::pose::Placed> = db.read(|r| crate::pose::place(r, CLONE, &clone_pose())).unwrap();
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let (mut b, mut n) = ([0.0; 3], 0.0);
+        for p in placed.iter().filter(|p| p.key.part == HEAD) {
+            for k in 0..3 {
+                lo[k] = lo[k].min(f64::from(p.world_mm[k]));
+                hi[k] = hi[k].max(f64::from(p.world_mm[k]));
+            }
+            if p.row.tissue == Tissue::Brain {
+                for k in 0..3 {
+                    b[k] += f64::from(p.world_mm[k]);
+                }
+                n += 1.0;
+            }
+        }
+        (lo, hi, b.map(|c| c / n))
+    }
+
+    /// Head shots measured (bow slice 2, step 1): full and half draw, 5,
+    /// 10 and 20 m, square to the forehead, the face, the side of the
+    /// skull, slanting, bare and in each helmet
+    /// (`cargo test -p duel head_shot_probe -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn head_shot_probe() {
+        let (lo, hi, brain) = head_box();
+        let brains = voxels(&arena()).values().filter(|v| v.tissue == Tissue::Brain).count();
+        println!("head box {lo:?}..{hi:?}, brain middle {brain:?}, {brains} brain voxels");
+        let n = |v: [f64; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / l)
+        };
+        // each aim: a name, a point the arrow passes through, its way
+        let aims: Vec<(&str, [f64; 3], [f64; 3])> = vec![
+            ("forehead square", [brain[0], brain[1] + 20.0, brain[2]], FORE),
+            ("brain middle square", brain, FORE),
+            ("face (eye level)", [brain[0], brain[1] - 30.0, brain[2]], FORE),
+            ("face (mouth)", [brain[0], brain[1] - 90.0, brain[2]], FORE),
+            ("side of skull", brain, [1.0, 0.0, 0.0]),
+            ("slant 30 down", brain, n([0.0, -0.5, 0.866])),
+            ("slant 45 across", brain, n([0.707, 0.0, 0.707])),
+            ("off-centre 40 mm, square", [brain[0] + 40.0, brain[1], brain[2]], FORE),
+            ("off-centre 60 mm, square", [brain[0] + 60.0, brain[1], brain[2]], FORE),
+        ];
+        for (draw, at10) in [("full", FULL_AT_10), ("half", 24_685)] {
+            for metres in [5.0, 10.0, 20.0] {
+                // (drag: 1.27 per mille a metre)
+                let speed = (at10 as f64 * (1.0 - 0.00127 * (metres - 10.0))) as i64;
+                for (name, through, axis) in &aims {
+                    // enter 200 mm before the point, outside the head
+                    let entry = [0, 1, 2].map(|k| through[k] - axis[k] * 200.0);
+                    for suit in [0u8, 1, 2, 3, 4] {
+                        if (metres != 10.0 || draw == "half") && suit != 0 && suit != 3 {
+                            continue;
+                        }
+                        let (s, conscious, cause, holed) = shoot_on(entry, *axis, speed, metres, &helmed(suit));
+                        let brain_n = s.removed.iter().filter(|(_, t)| *t == Tissue::Brain).count();
+                        let bone_n = s.removed.iter().filter(|(_, t)| *t == Tissue::Bone).count();
+                        let bone_c = s.crushed.iter().filter(|t| **t == Tissue::Bone).count();
+                        let brain_c = s.crushed.iter().filter(|t| **t == Tissue::Brain).count();
+                        let fate = match s.arrow {
+                            Place::Lodged { part, .. } => format!("lodged p{part}"),
+                            _ => "lying".into(),
+                        };
+                        println!(
+                            "{draw:>4} {metres:>2} m {name:<26} helm {suit}: m {:>3} removed {:>2} (bone {bone_n}, brain {brain_n}) crushed bone {bone_c} brain {brain_c} armour holed {holed} | dead {} {:?} conscious {conscious} | {fate}",
+                            s.momentum,
+                            s.removed.len(),
+                            s.dead,
+                            cause
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Section 9: a full draw into the thigh goes in to the bone and stays.
     #[test]
     fn a_full_draw_into_the_thigh_reaches_the_bone_and_stays() {
@@ -1085,6 +1250,207 @@ mod arena_tests {
         assert!(!s.removed.iter().any(|(_, t)| organ(*t)), "no organ");
         assert!(s.removed.iter().any(|(_, t)| *t == Tissue::Muscle), "into the muscle");
         assert!(matches!(s.arrow, Place::Lodged { body: CLONE, .. }), "{:?}", s.arrow);
+    }
+
+    // ---- slice 2: armour and shields (the design's sections 7 and 9) ----
+
+    const CHEST: [f64; 3] = [60.0, 1310.0, -1640.0];
+
+    /// The clone in the whole of suit `suit`.
+    fn suited(suit: u8) -> impl Fn(&Db<Arena>) {
+        move |db: &Db<Arena>| crate::armour::choose(db, CLONE, suit).unwrap()
+    }
+
+    /// The body tissue a shot removed, by kind, for a message.
+    fn tissues(s: &Shot) -> Vec<Tissue> {
+        s.removed.iter().map(|(_, t)| *t).collect()
+    }
+
+    /// Section 9: a full draw through cloth or mail goes through, a little
+    /// shallower than bare; square on, through plate (light or heavy) into
+    /// the body, a little shallower than mail. Every one reaches a lung or
+    /// the heart at 10 m, and stays in.
+    #[test]
+    fn a_full_draw_goes_through_cloth_mail_and_plate_square_on() {
+        use crate::armour::{CLOTH, HEAVY_PLATE, LIGHT_PLATE, MAIL};
+        // (a full draw goes through the chest and out of the back, so
+        // "shallower" is measured as what it has left once through)
+        let depth_in = |suit: u8| {
+            let (s, ..) = shoot_on(CHEST, FORE, FULL_AT_10, 10.0, &suited(suit));
+            let d = s.left;
+            println!("full draw chest, suit {suit}: momentum {}, left {d}, {:?}", s.momentum, tissues(&s));
+            assert!(s.removed.iter().any(|(_, t)| matches!(t, Tissue::Lung | Tissue::Heart)), "suit {suit}: a lung or the heart");
+            assert!(matches!(s.arrow, Place::Lodged { body: CLONE, part: TORSO, .. }), "suit {suit}: {:?}", s.arrow);
+            d
+        };
+        let bare = depth_in(0);
+        let (cloth, mail, light, heavy) = (depth_in(CLOTH), depth_in(MAIL), depth_in(LIGHT_PLATE), depth_in(HEAVY_PLATE));
+        assert!(cloth < bare && mail < bare, "cloth {cloth}, mail {mail}, bare {bare}");
+        assert!(light < mail && heavy < mail, "light {light}, heavy {heavy}, mail {mail}");
+        // (a little: within about three voxels of the one before)
+        assert!(cloth.min(mail) * 2 >= bare && light.min(heavy) * 2 >= mail, "{bare} {cloth} {mail} {light} {heavy}");
+    }
+
+    /// A shot at the chest at `deg` off square, coming down (aimed at the
+    /// same spot).
+    fn slanted(deg: f64) -> [f64; 3] {
+        let a = deg.to_radians();
+        [0.0, -a.sin(), a.cos()]
+    }
+
+    /// Section 9: off square, plate takes the angle's share (the cosine):
+    /// shallower than square on; past about 60° the arrow skids, a mark on
+    /// the plate and nothing more, and drops.
+    #[test]
+    fn off_square_plate_takes_its_share_and_past_sixty_degrees_it_skids() {
+        use crate::armour::LIGHT_PLATE;
+        let shot = |deg: f64, suit: u8| {
+            let (s, ..) = shoot_on(CHEST, slanted(deg), FULL_AT_10, 10.0, &suited(suit));
+            println!("{deg}° suit {suit}: left {}, {:?}", s.left, tissues(&s));
+            s
+        };
+        let square = shot(0.0, LIGHT_PLATE);
+        let (bare, thirty) = (shot(30.0, 0), shot(30.0, LIGHT_PLATE));
+        assert!(thirty.removed.iter().any(|(_, t)| matches!(t, Tissue::Lung | Tissue::Heart)), "30°: into the body");
+        assert!(thirty.left < square.left && thirty.left < bare.left, "30° {} against square {} and bare {}", thirty.left, square.left, bare.left);
+        let db = arena();
+        suited(LIGHT_PLATE)(&db);
+        let (s, ..) = shoot_on(CHEST, slanted(70.0), FULL_AT_10, 10.0, &suited(LIGHT_PLATE));
+        assert!(s.removed.is_empty() && s.crushed.is_empty(), "70°: skids: {:?}", tissues(&s));
+        assert!(matches!(s.arrow, Place::Stuck { .. }), "70°: it drops: {:?}", s.arrow);
+        let marked = |db: &Db<Arena>| -> usize {
+            db.read(|r| -> fold3::Result<usize> {
+                let mut n = 0;
+                for row in r.items.iter() {
+                    let (id, i) = row?;
+                    if matches!(i.at, Place::Armour { body: CLONE, .. }) {
+                        n += crate::items::voxels_of(r, id)?.iter().filter(|v| v.mark > 0).count();
+                    }
+                }
+                Ok(n)
+            })
+            .unwrap()
+        };
+        // (the mark, on a shot of its own)
+        let db = arena();
+        suited(LIGHT_PLATE)(&db);
+        let axis = slanted(70.0);
+        let from = [0, 1, 2].map(|k| CHEST[k] - axis[k] * 10_000.0);
+        let arrow = loosed(&db, from, axis, FULL_AT_10, 200);
+        crate::strike::apply_shot(&db, arrow, &shot_req(CHEST, axis, FULL_AT_10, 150.0, 600.0), &Winds::full(), T0).unwrap();
+        assert!(marked(&db) > 0, "a scratch on the plate");
+    }
+
+    /// Section 9: a half draw on plate dents or sticks, never through; on
+    /// bare skin it goes in.
+    #[test]
+    fn a_half_draw_does_not_go_through_plate() {
+        use crate::armour::{HEAVY_PLATE, LIGHT_PLATE};
+        for suit in [LIGHT_PLATE, HEAVY_PLATE] {
+            let (s, _, _, holed) = shoot_on(CHEST, FORE, 24_685, 10.0, &suited(suit));
+            assert_eq!((holed, s.removed.len()), (0, 0), "suit {suit}: {:?}", tissues(&s));
+            assert!(matches!(s.arrow, Place::Stuck { .. }), "{:?}", s.arrow);
+        }
+    }
+
+    /// Section 9: the gaps in plate take an arrow as bare skin: light
+    /// plate's open face is as the bare face.
+    #[test]
+    fn light_plates_open_face_is_bare() {
+        let (lo, hi, brain) = head_box();
+        let _ = (lo, hi);
+        let face = [brain[0], brain[1] - 30.0, brain[2] - 200.0];
+        let (bare, ..) = shoot_on(face, FORE, FULL_AT_10, 10.0, &helmed(0));
+        let (helm, _, _, holed) = shoot_on(face, FORE, FULL_AT_10, 10.0, &helmed(crate::armour::LIGHT_PLATE));
+        assert_eq!(holed, 0);
+        assert_eq!(tissues(&bare), tissues(&helm));
+        assert!(!bare.removed.is_empty());
+    }
+
+    /// The clone holding item `item` (a shield) in its left hand, its
+    /// sword in the right; where its plate is placed at rest: the middle of
+    /// its corners and its unit normal, outward (away from the body).
+    fn shield_held(item: ItemId) -> (Db<Arena>, [f64; 3], [f64; 3]) {
+        let db = arena();
+        db.write(|tx| {
+            if item != 8 {
+                bodies::move_item(tx, 8, Place::Rack(6))?;
+            }
+            bodies::move_item(tx, item, Place::Held { body: CLONE, hand: LEFT })
+        })
+        .unwrap();
+        let solid = db
+            .write(|tx| {
+                let held = crate::wield::held_by(tx, CLONE)?;
+                let h: Vec<crate::wield::Held<'_>> = held.iter().map(|h| h.held()).collect();
+                Ok(crate::wield::solids(&clone_pose().clamped(), &h).into_iter().find(|s| s.plate.is_some()).unwrap())
+            })
+            .unwrap();
+        let c = solid.plate.unwrap().corners;
+        let n = c.len() as f64;
+        let mid = [0, 1, 2].map(|k| c.iter().map(|p| f64::from(p[k])).sum::<f64>() / n);
+        let f = |i: usize| c[i].map(f64::from);
+        let (u, v) = ([0, 1, 2].map(|k| f(1)[k] - f(0)[k]), [0, 1, 2].map(|k| f(2)[k] - f(0)[k]));
+        let cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let l = (cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]).sqrt();
+        let n = cr.map(|x| x / l);
+        let out = (mid[0] - 0.0) * n[0] + (mid[2] + 1500.0) * n[2];
+        (db, mid, if out >= 0.0 { n } else { n.map(|x| -x) })
+    }
+
+    /// A full-draw shot on `db` whose tip runs along `axis` through `at`.
+    fn shot_through(db: &Db<Arena>, at: [f64; 3], axis: [f64; 3]) -> (crate::strike::Struck, Place, usize) {
+        let from = [0, 1, 2].map(|k| at[k] - axis[k] * 10_000.0);
+        let arrow = loosed(db, from, axis, FULL_AT_10, 200);
+        let before = voxels(db).len();
+        let s = crate::strike::apply_shot(db, arrow, &shot_req(at, axis, FULL_AT_10, 150.0, 600.0), &Winds::full(), T0).unwrap();
+        (s, at_place(db, arrow), before - voxels(db).len())
+    }
+
+    fn at_place(db: &Db<Arena>, item: ItemId) -> Place {
+        db.read(|r| -> fold3::Result<Place> { Ok(r.items.get(&item)?.unwrap().at) }).unwrap()
+    }
+
+    /// Section 9: a full draw goes through the round wooden shield, its
+    /// head a hand's width out the back, and stays in the shield; what lies
+    /// within that hand's width behind is wounded.
+    #[test]
+    fn a_full_draw_goes_through_the_round_shield_and_stays_in_it() {
+        let (db, mid, n) = shield_held(8);
+        // square on, from outside
+        let (s, place, removed) = shot_through(&db, mid, n.map(|c| -c));
+        println!("round shield: {place:?}, {removed} removed behind, {s:?}");
+        // through it, its head a hand's width out the back (toward the
+        // hand: −z in the shield's model), and in it
+        assert!(matches!(place, Place::InShield { item: 8, at, .. } if (-120..=-80).contains(&at[2])), "{place:?}");
+    }
+
+    /// Section 9: the iron-faced kite shield stops a full draw: it drops,
+    /// and nothing behind is touched.
+    #[test]
+    fn the_kite_shield_stops_a_full_draw() {
+        let (db, mid, n) = shield_held(9);
+        let (_, place, removed) = shot_through(&db, mid, n.map(|c| -c));
+        assert_eq!(removed, 0);
+        assert!(matches!(place, Place::Stuck { .. }), "{place:?}");
+    }
+
+    /// Section 9: a blade in the arrow's line stops it.
+    #[test]
+    fn a_blade_in_its_line_stops_it() {
+        let db = arena();
+        db.write(|tx| bodies::move_item(tx, 2, Place::Held { body: CLONE, hand: RIGHT })).unwrap();
+        let solid = db
+            .write(|tx| {
+                let held = crate::wield::held_by(tx, CLONE)?;
+                let h: Vec<crate::wield::Held<'_>> = held.iter().map(|h| h.held()).collect();
+                Ok(crate::wield::solids(&clone_pose().clamped(), &h).into_iter().next().unwrap())
+            })
+            .unwrap();
+        let mid = [0, 1, 2].map(|k| f64::from(solid.base[k]) * 0.4 + f64::from(solid.tip[k]) * 0.6);
+        let (s, place, removed) = shot_through(&db, mid, FORE);
+        assert_eq!(removed, 0, "{s:?}");
+        assert!(matches!(place, Place::Stuck { .. }), "{place:?}");
     }
 
     /// The player holding its bow in both hands, its sword home.
