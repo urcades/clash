@@ -231,3 +231,54 @@ fn a_thrown_mace_breaks_a_plank_and_barely_chips_a_cobble() {
     assert!(h.now >= 2, "{h:?}");
     assert!(thing_meets(&db, 1, cobble, 4, "blunt", T0).is_err(), "the sword is not in flight");
 }
+
+/// Hazards, slice 1: the hung things. `block`'s rope cut by the player's
+/// sword, held at `at`, struck from the side until it goes: what fell.
+fn cut_rope(db: &Db<Arena>, block: u32, at: [i32; 3]) -> Vec<Piece> {
+    arm(db, "broadsword");
+    let mut t = T0;
+    for _ in 0..8 {
+        let h = stone::meet(db, &swing(PLAYER, "heavy", 700, 0, 12_000, 1, block), Some(at), t).unwrap();
+        if h.now == BlockState::GONE {
+            return h.pieces;
+        }
+        t += 700;
+    }
+    panic!("the rope was not cut: {:?}", state(db, block));
+}
+
+#[test]
+fn the_chandelier_rope_cut_at_its_cleat_drops_the_chandelier_down_the_tower_shaft() {
+    let db = arena();
+    let rope = block_at([13_840, 10_200, 13_000]);
+    let fell = cut_rope(&db, rope, [13_300, 9000, 13_000]);
+    assert_eq!(fell.len(), 1, "{fell:?}");
+    let p = &fell[0];
+    let ring = block_at([14_420, 6920, 13_000]);
+    assert!(p.blocks.contains(&ring), "{p:?}");
+    assert_eq!(p.drop_mm, 6900, "from 6.9 m to the tower's floor");
+    // the cleat and what stays of the rope at it hold
+    assert_eq!(state(&db, block_at([13_700, 9500, 13_000])), BlockState::default());
+}
+
+#[test]
+fn the_cage_rope_cut_at_its_cleat_drops_the_cage_into_the_race() {
+    let db = arena();
+    let rope = block_at([-17_000, 7300, 21_040]);
+    let fell = cut_rope(&db, rope, [-17_500, 6000, 20_500]);
+    assert_eq!(fell.len(), 1, "{fell:?}");
+    let p = &fell[0];
+    assert!(p.blocks.contains(&block_at([-17_500, 4030, 23_000])), "the cage's floor: {p:?}");
+    assert_eq!(p.drop_mm, 5300, "from 4 m onto the race's dry bed at -1.3 m");
+}
+
+#[test]
+fn an_iron_chain_is_not_cut() {
+    let db = arena();
+    arm(&db, "broadsword");
+    let chain = block_at([15_900, 3000, 12_000]);
+    for i in 0..4 {
+        let h = stone::meet(&db, &swing(PLAYER, "heavy", 700, 0, 12_000, 1, chain), Some([15_400, 2000, 12_000]), T0 + i * 700).unwrap();
+        assert_eq!(h.now, 0, "{h:?}");
+    }
+}

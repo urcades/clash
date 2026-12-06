@@ -71,7 +71,9 @@
 # later slices (no block of them is built). Ropes are blocks: what a rope
 # alone holds falls when it is cut (slice 5's pieces). A rope run over a
 # beam to a cleat keeps a hair (1 mm) off the beam and off any floor, so
-# the cleat holds it and the whole of it hangs over the drop.
+# the cleat holds it and the whole of it hangs over the drop. Its run down
+# to the cleat is one block, so a cut there takes the run whole and leaves
+# no stub under the rest for it to fall onto.
 plan 3
 field -32000 -6000 -32000 32000 16000 32000
 
@@ -241,19 +243,21 @@ box bridge-deck plank -7400 2940 1600 5000 3000 2800 250 60 1200 0 0
 box boulder-1 rock -16000 -400 -15000 -13600 800 -13000 400 400 400 0 1
 box boulder-2 rock -15600 800 -14800 -13800 1500 -13200 400 350 400 0 0
 box boulder-3 rock -15200 1500 -14600 -14000 2000 -13600 400 250 400 0 0
-# a broken cart: its bed fallen at one end, a wheel off and lying
-box cart-bed-1 plank 14000 700 12300 15600 800 13700 200 100 1400 0 0
-box cart-bed-2 plank 15600 300 12300 17000 400 13700 200 100 1400 0 0
-box cart-wheel-1 timber 14600 0 12100 15400 800 12200 800 800 100 0 0
-box cart-wheel-2 timber 14600 0 13800 15400 800 13900 800 800 100 0 0
-box cart-axle timber 14900 0 12200 15100 700 13800 200 700 1600 0 0
-box cart-shaft-1 timber 17000 0 12500 19000 200 12600 2000 200 100 0 0
-box cart-shaft-2 timber 17000 0 13400 19000 200 13500 2000 200 100 0 0
-box cart-wheel-3 timber 18200 0 10200 19000 100 11000 800 100 800 0 0
-# a fallen column: its stump, and its drums along the ground
-box column-stump ashlar -16200 -600 15500 -15200 1400 16500 1000 500 1000 1 1
-box column-drums ashlar -15000 0 15600 -9600 800 16400 900 800 800 0 0
-box column-capital ashlar -9400 0 15400 -8200 600 16600 1200 600 1200 0 0
+# a broken cart: its bed fallen at one end, a wheel off and lying (moved
+# south out of the tower's ground floor, hazards slice 1)
+box cart-bed-1 plank 14000 700 -11700 15600 800 -10300 200 100 1400 0 0
+box cart-bed-2 plank 15600 300 -11700 17000 400 -10300 200 100 1400 0 0
+box cart-wheel-1 timber 14600 0 -11900 15400 800 -11800 800 800 100 0 0
+box cart-wheel-2 timber 14600 0 -10200 15400 800 -10100 800 800 100 0 0
+box cart-axle timber 14900 0 -11800 15100 700 -10200 200 700 1600 0 0
+box cart-shaft-1 timber 17000 0 -11500 19000 200 -11400 2000 200 100 0 0
+box cart-shaft-2 timber 17000 0 -10600 19000 200 -10500 2000 200 100 0 0
+box cart-wheel-3 timber 18200 0 -13800 19000 100 -13000 800 100 800 0 0
+# a fallen column: its stump, and its drums along the ground (moved 0.8 m
+# east clear of the mill's wall, hazards slice 1)
+box column-stump ashlar -15400 -600 15500 -14400 1400 16500 1000 500 1000 1 1
+box column-drums ashlar -14200 0 15600 -8800 800 16400 900 800 800 0 0
+box column-capital ashlar -8600 0 15400 -7400 600 16600 1200 600 1200 0 0
 
 # ==== (hazards, slice 1) the place grown ====
 
@@ -457,7 +461,7 @@ box chandelier-candle-3 cloth 14400 6950 13550 14450 7070 13600 50 120 50 0 0
 box chandelier-candle-4 cloth 15550 6950 13550 15600 7070 13600 50 120 50 0 0
 box chandelier-rope rope 14980 6950 12980 15020 11999 13020 40 500 40 0 0
 box chandelier-rope-over rope 13820 11959 12980 14980 11999 13020 500 40 40 0 0
-box chandelier-rope-down rope 13820 9500 12980 13860 11959 13020 40 500 40 0 0
+box chandelier-rope-down rope 13820 9500 12980 13860 11959 13020 40 2500 40 0 0
 box chandelier-cleat timber 13620 9000 12900 13820 10000 13100 200 500 200 0 0
 # the counterweight: a stone on an iron chain from beam b, 2 m up
 box counterweight rock 15650 2000 11850 16150 2600 12150 500 600 300 0 0
@@ -588,7 +592,7 @@ box cage-top iron -18000 5340 22500 -17000 5400 23500 1000 60 1000 0 0
 box cage-rope rope -17520 5400 22980 -17480 7999 23020 40 500 40 0 0
 box cage-rope-over rope -17520 7959 21020 -17480 7999 22980 40 40 500 0 0
 box cage-rope-along rope -17520 7959 21020 -16980 7999 21060 540 40 40 0 0
-box cage-rope-down rope -17020 6600 21020 -16980 7959 21060 40 500 40 0 0
+box cage-rope-down rope -17020 6600 21020 -16980 7959 21060 40 1400 40 0 0
 box cage-cleat timber -16980 6600 20950 -16800 6800 21100 180 200 150 0 0
 
 # ---- (hazards) the water, laid out: dry until slice 2 ----
