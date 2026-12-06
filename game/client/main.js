@@ -463,6 +463,23 @@
     p[1] = Math.max(ground, from[1] - cloneFall * dt);
     if (p[1] <= ground + 1e-6) cloneFall = 0;
   }
+  // (the arena, slice 2) falls: one tracker for each body, by the same
+  // rule (Fall); a landing that came down more than a step goes to the
+  // server as a `fall` line with the body's pose there, on its feet when
+  // it stands and no push sent it off, and the server judges it as a blow
+  // (game/src/fall.rs). Nothing is shown: the body's state shows the hurt.
+  let playerFallState = Fall.create(), cloneFallState = Fall.create();
+  function landed(body, s, p, grounded, pushing, stands, poseOf) {
+    const l = Fall.step(s, p[1], grounded, pushing);
+    if (!Fall.worth(l, Move.C.STEP) || !net || !rig) return;
+    const pose = poseOf();
+    if (!pose) return;
+    try {
+      net.send(Fall.line(body, l, stands && !l.pushed, { ...pose, pos: p.slice() }));
+    } catch (e) {
+      console.warn("fall:", e.message);
+    }
+  }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   // The clone's mind (Mind): `fighting` (P switches it; the arena starts
   // fighting and R keeps it), its memory, and its knobs (clone.light,
@@ -5115,6 +5132,8 @@
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
     cloneFall = 0;
+    playerFallState = Fall.create(); // (the arena, slice 2: no fall carried over)
+    cloneFallState = Fall.create();
     toStart(); // (the arena, slice 1: and the player at its own start)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
@@ -5262,6 +5281,8 @@
     // the field, where its moves still go (placeShove; a place already past
     // it is brought back)
     placeShove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), limitNow());
+    // (the arena, slice 2: a landing is judged by the server: landed, Fall)
+    landed(PLAYER, playerFallState, player.p, player.ground, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows
     if (Input.over(input)) {
@@ -6002,6 +6023,8 @@
         // (T's dash order, either mode: R4, R5)
         const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
         placeClone(cloneFrom, dt);
+        // (the arena, slice 2: its landing by the player's rule: landed)
+        landed(CLONE, cloneFallState, cloneState.pos, !(cloneFall > 0), !!cloneGuard.push, cloneStands, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (at its burden's cost; a
