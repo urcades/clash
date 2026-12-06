@@ -374,3 +374,98 @@ cuts the plank bridge out from under the clone.
 - **Not done**: falling onto another body; a landing's sound; the clone
   does not yet know drops (slice 3); the off-feet landing is harsh at the
   defaults and may want its own knob after play.
+
+## What was built: slice 3 (the clone on the place)
+
+- **Its map** (`game/client/nav.js`, `Nav`): a 0.5 m grid over the field,
+  up to four places one above another in a column (the floor under the
+  bridge and the bridge). A place is a top under the middle of a body's
+  hull (0.25 m each side, its blocks covering at least 30 % of that: no
+  standing on a rail or a post's top) that leaves the hull clear lifted
+  a step: the clone's own step rule. Places join to their eight
+  neighbours as a walk (walked as the step walks it, an eighth of the way
+  at a time: a stair is a walk, a 0.6 m ledge is not), a jump up (to
+  `move.JUMP_HEIGHT` less 0.1 m, headroom checked) or a drop. Built from
+  the blocks by the player's numbers (Move's hull, height, step, jump).
+  About 18,000 places; 0.2-0.4 s to build in node, so the page grows it
+  3 ms a frame after the place comes (a few seconds; until then the clone
+  walks straight as before). `Nav.touch` marks a box to build again, for
+  when blocks change (slices 4-5); nothing calls it yet.
+- **Its way**: A* over the map, a jump counting 1.5 m more, a drop 0.5 m
+  and 0.5 m a metre down; never a drop past what it is let. Each frame its
+  goal (from its mind, its gear, its archer, its thrower, unchanged) goes
+  through `Nav.route`: a goal it can walk straight to on one level within
+  12 m is kept as it is (so a fight on a floor is exactly as before, and
+  the old room never asks the map); else it heads for the farthest
+  waypoint of its way it can walk straight to, closely at a stair's foot
+  or a ledge, jumping at a jump's edge. The way is found again every
+  0.5 s, or at once when the goal moves a metre or it strays 1.5 m. A way
+  costs 0.1-3 ms in node.
+- **Its step** is `Nav.stepBody`, the page's and the simulator's: held
+  out of blocks (lifted a step on the ground, none in the air, sliding one
+  axis at a time), on the highest top under its hull, a jump at Move's
+  speed when its way says so, falling under Move's gravity. Its landings
+  go to the server as the player's do (slice 2).
+- **Its drops**: no further than its legs take unhurt: `fall.give_mm` ×
+  its standing legs (caps) of two, less 0.2 m (2.2 m whole). Any drop when
+  it flees (Feet's "flee"), or when you are more than a metre below it and
+  it is losing: its blood less than yours by `clone.losing_pm` (150 per
+  mille).
+- **With a bow, the high ground**: looked for once a second, within 35 m
+  of way: a place at least `clone.high_mm` (1.5 m) above you that sees
+  you, 5 to 18 m off; higher, nearer and nearer the middle of that range
+  is better. It goes there and faces you; the Archer draws and looses as
+  before.
+- **Against your bow, cover**: with your bow in your hands and its not,
+  more than 6 m off, a place within 10 m of way your eye does not see
+  (its chest and head both hidden), at least 1.5 m nearer you; it waits
+  there `clone.cover_ms` (1.5 s), then the next. With no cover ahead it
+  comes straight on.
+- **The walk-in**: in the arena a new clone's first rack trip (Gear) is
+  made at once from its edge, for anything on the racks that scores above
+  its plain sword at all, whatever the time (`walkIn`); in the old room
+  nothing changes.
+- **Heights in its blows**: Ward's and Senses' blow heights were world
+  heights where the rest are from its feet; now from its feet (no change
+  at floor level).
+- **Knobs**: four new, 287 in all (`clone.nav`, `clone.high_mm`,
+  `clone.losing_pm`, `clone.cover_ms`). `FORMAT_VERSION` 65 and
+  `SCHEMA_VERSION` 18 unchanged.
+- **The duel simulator** keeps the old room for every table it printed,
+  identical to before slice 2 and 3 (diffed line for line), and then
+  prints the arena's: scenarios on the heights (the clone's way, step and
+  walk-in as the page's; the player scripted, walking its own way) and
+  its choices of a place. Its player's chest, top and head are now from
+  its feet, and a blade's height is taken from the player's feet, so a
+  fight on the upper floor is judged as one on the floor (0 in the old
+  room). With `node game/client/tools/duel-sim.mjs 40 8`:
+
+  | arena scenario | took (s) | met (s) | max y | worst drop | blows/min | land % |
+  |---|---|---|---|---|---|---|
+  | walkin: from its edge, you in the keep | 5.8 (a spear) | 13.4 | 0.1 | none | 14.3 | 68 |
+  | meet: both from the edges | - (ran at you instead) | 7.7, at (-4.1, -6.2) | 0.1 | none | 18.4 | 95 |
+  | upper: you on the upper floor | - | 9.2 | 3.0 | none | 16.9 | 100 |
+  | hollow: you below the 4 m face | - | 12.2 (the way round) | 3.0 | 0.4 m | 6.4 | 94 |
+  | hollowlosing: the same, losing | - | 4.7 | 3.0 | 3.0 m | 15.8 | 88 |
+
+  Its choices: with a bow from the keep's north, the upper floor's top
+  step reached in 3.5 s; from the field, 8.2 s; against your bow from the
+  north field, behind the keep's north wall in 1.5 s and unseen 20 s of
+  20.
+- **Calls made here**: the page plans and the server is not asked (the
+  server has no map; it holds places and judges falls as in slices 1-2).
+  The map is the plan's built blocks, not a hand-drawn graph. A straight
+  goal stays straight so the fighting clone's footwork is untouched.
+  The clone's view of you keeps its sight rules; cover is the place's
+  blocks only.
+- **Deviations**: the simulator's arena runs are its melee scenarios with
+  the place (its own room's bow and throwing duels stay flat); high ground
+  and cover are measured by walking the choice, not by a bow duel. In
+  the meet the clone ran at you as you passed your own rack (its feet's
+  rule) rather than finishing its walk-in.
+- **Not done**: the map is not told of changed blocks (none change yet);
+  the overhead camera still ignores height; the clone jumps only where its
+  way says (never to dodge); it never climbs onto the bridge from below
+  by a jump (3 m); its run to the high ground is not weighed against your
+  approach; a way search that finds nothing costs up to about 3 ms, once
+  each 0.5 s at most.
