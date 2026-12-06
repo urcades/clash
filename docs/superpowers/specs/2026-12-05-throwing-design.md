@@ -295,3 +295,164 @@ load of the parallel client run and passed on their own); `node --test
 game/client/test/` 1529, all pass but the corpses timing test, which
 passed on its own rerun; `swing-keys.mjs check` passes; `duel-sim.mjs 40
 8` is the same as on 74c5bb2, line for line. No melee pin moved.
+
+## What was built: slice 2
+
+Section 5 and section 6 item 2, in the browser (the clone's mind is the
+browser's). The server is unchanged but for four knobs (276 in all). New:
+`game/client/thrower.js` (Thrower, a layer over the Archer, the last of
+the clone's mind), its tests `thrower.test.mjs` and
+`duel-sim-throw.test.mjs`.
+
+**What changed**
+
+- **What it throws.** What flies point first (its spear, a dagger) in
+  either hand; else its weapon when another weapon is stowed. Never a
+  shield, the gloves, the fist or a bow. A shield stowed is not "another
+  weapon". With only its sword it never throws.
+- **When.** From the fight, not resting, seeing you, you up, you 4 to
+  10 m off (`clone.throw_near_mm`, `clone.throw_far_mm`) for 1.5 s on end
+  (`clone.throw_wait_ms`) without its having closed on you by more than
+  1 m in that time. That is "you are keeping away": it tried to close and
+  could not. If it did close, it looks again from there. A player
+  standing still is closed on, not thrown at. And only if what it holds
+  reaches you by the arc (a sword from 12 m does not).
+- **The wind-up and throw.** By the player's own code: main.js's
+  `throwWindUp` and `throwLaunch` for body 2 (`windup 2 <hand>`,
+  `throw 2 …`); the thing flies by the player's flight code and hits by
+  the same `shot` line. It stands and faces you for a full wind-up
+  (`throw.windup_ms`), then throws. A blow, a swing, its wind spent, your
+  coming inside its striking distance + 1.5 m, losing sight of you,
+  leaving the fight, or your getting out of its reach (where its lead
+  puts you) lets it down (`letdown 2`). It gets no wind back while it
+  winds up, as the player.
+- **Its aim.** The Archer's: by the arc for the thing's own speed (the
+  server's rule: its mass, the hands on it, its muscle, an arrow in the
+  arm) and drag, at your chest as it sees you (your thighs behind a raised
+  shield), led by your seen pace, off by `clone.aim_mrad`. It can miss.
+- **After a throw.** With a weapon stowed, it draws it into the hand that
+  threw (`draw 2 <h>`, the gear's line; asked again a second later if not
+  answered, given up after 5 s), then fights: it closes. With nothing
+  stowed it is left as it is, and its feet re-arm by their ordinary rule:
+  the cheapest weapon to reach on the floor or the rack. That is what it
+  threw when that lies on its side of you (a thing lying or stuck in the
+  floor or the racks is a floor item), taken by the ordinary floor take.
+  **(call)** This is the simple rule: draw if stowed, else the feet.
+- **Pulling.** Nothing new: a thrown point in the clone is an entry in
+  the lodged list, so the Archer's pull already pulls it (with room, as
+  an arrow). The server puts it in its free hands.
+- **Facing your wind-up.** Your wind-up is now part of what it sees of
+  you (`look.winding`). While it sees you wind up, or a thing you threw is
+  in flight, from the fight and farther than its striking distance +
+  1.5 m, it sidesteps as it closes on your bow: the Archer's weave (now
+  `Archer.weave`, the same code), 3 m on and `clone.weave_mm` to a side
+  that changes every 0.5 to 1 s, running. With a shield it raises it and
+  walks.
+- **Knobs:** `clone.throw` (1000, on), `clone.throw_near_mm` (4000000),
+  `clone.throw_far_mm` (10000000), `clone.throw_wait_ms` (1500000).
+  `clone.aid` turns it off, as it does the Archer.
+- A refused wind-up now clears the wind-up of the body that asked last
+  (it cleared only the player's).
+- Gear and Dress are unchanged.
+
+**What to try with the real keys**
+
+- Give the clone the spear (it takes one from the rack when its gear
+  chooses it), then keep away: walk or run off and stay 4 to 10 m from
+  it. When it cannot close, it stands, and a moment later the spear
+  comes. `clone.show` 1000 prints "you keep away: winding up its spear".
+- Then let it come: unarmed, it walks to its spear on the floor and takes
+  it up, or goes to the rack.
+- Hold Y and a button at it from 6 m: it runs at you weaving. With its
+  round shield it raises it while you wind up.
+- Throw a dagger into its thigh from far off and stand back: it pulls it
+  out into its free hand.
+
+**Sim numbers** (`DUEL_SIM_THROW=<mode> node game/client/tools/duel-sim.mjs 40 8`)
+
+The wound rule is the bow's stand-in: a point in the torso or the head
+"fells". Runs go on after that, so counts are for 40 s. The clone "wins"
+by felling you or landing its first blow; you by felling it.
+
+The clone throws (it starts 7 m off, 8 m when you stand):
+
+| You | Throws | What led; where | Lodged | Room | Picked up | Duel over |
+|---|---|---|---|---|---|---|
+| keep away at a walk (off when it is within 8 m) | 7 | point 5: torso 3, head 1, arm 1 | 5 | lying 2 | 2 | 2.6..11.8 s, all 8 the clone's |
+| keep away at a run | 18 | point 6: torso 2, head 2, arm 2 | 6 | lying 5, stuck 7 | 12 | 5.4..15.4 s (7/8) |
+| run off all the while | 0 (5 let down: you got out of reach) | | | | | it catches you at 4.8..5.5 s |
+| stand still | 0 (it closes) | | | | | 5.8..10.5 s |
+| keep away, round shield up | 9 | point 6: legs 5, your shield 1 | 5 | stuck 3 | 3 | never (the sim has no blows from you) |
+| its dagger (sword in the other hand) | 8 | point 6: torso 4, head 1, arm 1 | 6 | lying 1, stuck 1 | 0 | 2.5..14.8 s |
+| its sword, a mace stowed | 8 | blunt 7: torso 6, arm 1 | 0 | lying 1 | 0 | drew the mace 8 times; 8.4..14.7 s |
+
+Distance at its throws: 4.9 to 8.1 m. Its pulls: none (you never hit it).
+
+You throw (a scripted thrower, 10 m off, a full wind-up from 3 to 12 m,
+aimed by the clone's own aim code at its true chest and its pace a
+quarter second late, the same spread; a fresh one 1.5 s after each, 8 in
+all). With the Thrower on, and off (`DUEL_SIM_THROWER=0`, the clone as
+before this slice):
+
+| You | On: clone wins / you win | your hits on it | Off: clone / you | your hits |
+|---|---|---|---|---|
+| spears, standing | 7 / 1 | 9 thrown: torso 2 | 0 / 8 | 24: torso 14, head 1, arm 1 |
+| spears, backing off between throws | 1 / 7 | 37: torso 24, arm 2 | 0 / 8 | 41: torso 32, head 1 |
+| daggers, standing | 6 / 2 | 10: torso 2 | 1 / 7 | 23: torso 13, arm 2 |
+| spears at its round shield | 2 / 6 | 24: torso 6, head 1, arm 2, shield 5 | 0 / 8 | 27: torso 15, head 1, arm 2, shield 1 |
+
+It sidestepped 1.1 to 2.6 s a run. With the shield it walks behind it,
+so it is hit more than when weaving, as against the bow. Daggers it
+pulled out went into its free left hand.
+
+Both (its spear, your spears, you standing): the clone 7, you 1. It never
+threw: you were not keeping away, so it closed.
+
+The default `duel-sim.mjs 40 8` is the same as on 619f805, line for line,
+and so are all four `DUEL_SIM_BOW` modes (the weave moved into its own
+function with the same draws). The sim has no `throws` table and no
+Thrower unless `DUEL_SIM_THROW` is set.
+
+**Deviations and calls**
+
+- **(call)** "Keeping away" is: in the band for 1.5 s and it has not
+  closed by 1 m. The 1 m (`CLOSED_M`), the reach test's 0.3 m and the
+  draw's retry (1 s) and give-up (5 s) are constants, not knobs.
+- **(call)** What it throws is read from the shape: point-first things
+  always; an end-over-end weapon only with another weapon stowed. A
+  shield is never thrown.
+- **(call)** It stands to wind up (as it stands to draw), and throws at a
+  full wind-up only.
+- **(call)** After a throw with nothing stowed it does nothing special:
+  its feet re-arm, as when disarmed. It does not insist on what it threw.
+- **(call)** It sees your wind-up though there is still no wind-up pose
+  (slice 1 has none); it reads it as it would see the arm drawn back.
+  It also reacts to a thing you threw while it is in the air.
+- It does not throw at you down, nor while the Archer pulls.
+- The sim's stand-ins: a point always lodges; an edge or a blunt face is
+  a blow and falls at the body's feet; anything at a raised shield is
+  stopped (a point stays in it). The thing is tested at its tip, middle
+  and butt against the capsules. A pulled thrown thing goes to the free
+  hands without the server's "not on the same arm" detail. The scripted
+  thrower has a supply of eight.
+
+**Not checked**
+
+- In the browser on port 8197, at about one frame a second (the pane was
+  hidden). Lines sent from a second socket on the console gave the clone
+  the spear and slowed its feet (`clone.walk_mm_s`, `clone.run_mm_s`
+  300000). Some seconds later the page offered "hold E: pull the arrow
+  out" with the spear drawn in the player's view: the clone had wound up,
+  thrown, and the spear had lodged in the player. Its holds then showed
+  the broadsword from the rack (its feet re-armed). No console errors.
+  Not seen: the flight on screen, its sidestep from a real wind-up (the
+  keys cannot be held from the tools), its shield raised, a draw of a
+  stowed weapon, a pull, a pick-up from the floor.
+- No feel for the 1.5 s wait or the band in real play.
+
+**Full runs, once, at the end**: `cargo test --workspace` passes (the lib
+1052; `a_spawn_brings_a_new_clone_after_a_kill` failed once in the full
+run, failed once more alone, then passed three times alone and in its
+file's full run: the known flake); `node --test game/client/test/` 1537,
+all pass but the corpses timing test, which passed on its own rerun;
+`swing-keys.mjs check` passes. No pin moved.
