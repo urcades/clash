@@ -1,0 +1,652 @@
+// The place (the arena, project 10, slice 1): the plan as data, built into
+// blocks, and what bodies, weapons, arrows, blood and pieces ask of it.
+//
+// The plan is a text (game/models/place.txt: its header says the lines);
+// the server reads the same file and sends it to the page in the `place`
+// frame, so both build the same blocks by the same integer rules
+// (game/src/place.rs). Both pin the same digest of what they build.
+// Until the frame comes the page stands in FLAT, the old 24 m room as a
+// plan (the duel simulator's room: see tools/duel-sim.mjs).
+//
+// A block is a box (mm, integers) of one material: the place's voxel. The
+// field's earth is a column per 250 mm cell (`ground`); the rest is the
+// plan's parts, each a box (or a stair's steps) tiled with blocks. Blocks
+// are numbered ground first (row by row along z, then x), then the parts
+// in the plan's order: the number a change to a block is stored under
+// (slices 4-5: the server's `place_changes`, made so here by `apply`).
+//
+//   Place.parse(text) → plan (throws on a bad line)
+//   Place.build(plan) → built: { plan, blocks (Int32Array, 7 a block: x0
+//     y0 z0 x1 y1 z1 material), count, digest, ... } and the queries below
+//   Place.use(built) / Place.current(): the place the page plays in (FLAT
+//     until told); Place.listen(f): f(built) whenever it changes (Rack and
+//     Stand lay themselves out by its anchors)
+//   Place.FLAT_TEXT, Place.flat(): the old room
+//
+// Queries on a built place (metres in and out, world: y up):
+//   hits(b, p, h, r): whether a body's hull (feet at p, h tall, r each
+//     side) overlaps a block (touching is not overlapping)
+//   groundAt(b, x, z, y, reach): the highest top under (x, z) at or below
+//     y + reach; null over nothing
+//   segment(b, a, c): where the stretch a → c first enters a block, { t
+//     (0..1), at, normal (out of the block), block, material } or null
+//   ray(b, a, dir, len): segment's answer along a long ray, a metre at a
+//     time (t in metres)
+//   outPoint(b, p): how far p is into the place, as Live's walls were (m:
+//     + in, − clear), with the surface's normal pointing into it (out of
+//     the room) and "floor" or "wall"
+//   pen(b, p): the shallowest way out of the block p is deepest in, {
+//     depth, normal (out of the block) } or null
+//   anchor(b, name): { pos [x, y (the ground there), z], yaw (radians) }
+//   material(b, block) → the material row; classOf(b, block); matterOf(b,
+//     block) → its `matter` row (slice 4: { edge, blow, point, wearPm,
+//     most, bite (m/s) }) or null
+//
+// (Slices 4-5) apply(b, changes): the server's changes made so (a block
+// gone is passed over by every query; a fallen one lies lower, in its own
+// column); redraw(b, changed) → { keys, box }: the chunks to draw again
+// and the box the clone's map must build again; mesh(b, { keys, skip,
+// only }) draws only those.
+window.Place = (() => {
+  const Q = 25; // mm: ground heights are rounded down to this
+  const GONE = 4; // (slices 4-5) a block's level when it is no longer there
+  const COL = 1000; // mm: the index's columns
+  const DIRS = { px: [0, 1], nx: [0, -1], pz: [2, 1], nz: [2, -1] };
+  const CLASSES = ["earth", "stone", "timber"];
+  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain"];
+
+  const floorDiv = (a, b) => Math.floor(a / b);
+  // the plan's hash (u32): the same in place.rs
+  function hash(i, j, seed) {
+    let h = seed | 0;
+    h ^= Math.imul(i, 0x9e3779b1);
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+    h ^= Math.imul(j, 0xc2b2ae35);
+    h = Math.imul(h ^ (h >>> 13), 0x27d4eb2f);
+    h ^= h >>> 16;
+    return h >>> 0;
+  }
+  // value noise of ±amp on a `lattice` grid from (x0, z0), at (x, z): mm
+  function noise(x, z, x0, z0, lattice, amp, seed) {
+    const L = lattice, gx = floorDiv(x - x0, L), gz = floorDiv(z - z0, L);
+    const rx = x - x0 - gx * L, rz = z - z0 - gz * L, span = 2 * amp + 1;
+    const v = (i, j) => (hash(i, j, seed) % span) - amp;
+    const num = v(gx, gz) * (L - rx) * (L - rz) + v(gx + 1, gz) * rx * (L - rz) + v(gx, gz + 1) * (L - rx) * rz + v(gx + 1, gz + 1) * rx * rz;
+    return floorDiv(num, L * L);
+  }
+  // [lo, hi) cut into blocks of `size` from lo; `shift`: the first half a block
+  function tile(lo, hi, size, shift) {
+    const out = [];
+    let p = lo, next = lo + (shift ? floorDiv(size, 2) : size);
+    while (p < hi) {
+      const q = Math.min(next, hi);
+      if (q > p) out.push([p, q]);
+      p = q;
+      next = p + size;
+    }
+    return out;
+  }
+
+  // ---- the plan ----
+  function parse(text) {
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [] };
+    const byName = new Map();
+    String(text).split("\n").forEach((raw, n) => {
+      const line = raw.replace(/#.*/, "").trim();
+      if (!line) return;
+      const w = line.split(/\s+/), bad = (why) => { throw new Error(`place line ${n + 1}: ${why}`); };
+      const ints = (from, k) => {
+        const out = w.slice(from, from + k).map(Number);
+        if (out.length !== k || !out.every(Number.isInteger)) bad(`${w[0]} wants ${k} integers from word ${from + 1}`);
+        return out;
+      };
+      const mat = (name) => (byName.has(name) ? byName.get(name) : bad(`no material ${name}`));
+      switch (w[0]) {
+        case "plan": plan.version = ints(1, 1)[0]; break;
+        case "field": plan.field = ints(1, 6); break;
+        case "material": {
+          if (w.length !== 9) bad("material <name> <class> <pattern> <r> <g> <b> <vary> <density>");
+          const cls = CLASSES.indexOf(w[2]), pat = PATTERNS.indexOf(w[3]);
+          if (cls < 0) bad(`class ${w[2]}`);
+          if (pat < 0) bad(`pattern ${w[3]}`);
+          const [r, g, b, vary, density] = ints(4, 5);
+          byName.set(w[1], plan.materials.length);
+          plan.materials.push({ name: w[1], cls: w[2], pattern: w[3], patternIndex: pat, rgb: [r, g, b], vary, density });
+          break;
+        }
+        case "ground": {
+          if (w.length !== 10) bad("ground <cell> <bottom> <lattice> <amp> <seed> <material> <material2> <patch> <share2>");
+          const [cell, bottom, lattice, amp, seed] = ints(1, 5);
+          const [patch, share2] = ints(8, 2);
+          plan.ground = { cell, bottom, lattice, amp, seed, material: mat(w[6]), material2: mat(w[7]), patch, share2 };
+          break;
+        }
+        case "flat": plan.flats.push(ints(1, 6)); break;
+        case "dip": plan.dips.push(ints(1, 6)); break;
+        case "box": {
+          if (w.length !== 14) bad("box <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <bx> <by> <bz> <bond> <cut>");
+          const [x0, y0, z0, x1, y1, z1, bx, by, bz, bond, cut] = ints(3, 11);
+          if (!(x1 > x0 && y1 > y0 && z1 > z0 && bx > 0 && by > 0 && bz > 0)) bad("an empty box or block");
+          plan.parts.push({ kind: "box", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut });
+          break;
+        }
+        case "stair": {
+          if (w.length !== 16) bad("stair <name> <material> <x0> <y0> <z0> <x1> <z1> <dir> <steps> <rise> <thick> <bx> <by> <bz> <cut>");
+          const [x0, y0, z0, x1, z1] = ints(3, 5);
+          if (!DIRS[w[8]]) bad(`direction ${w[8]}`);
+          const [steps, rise, thick, bx, by, bz, cut] = ints(9, 7);
+          const [axis] = DIRS[w[8]], span = axis === 0 ? x1 - x0 : z1 - z0;
+          if (!(steps > 0 && span % steps === 0 && rise > 0 && x1 > x0 && z1 > z0)) bad("the steps must divide the footprint");
+          plan.parts.push({ kind: "stair", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y0 + steps * rise, z1], dir: w[8], steps, rise, thick, block: [bx, by, bz], cut: !!cut });
+          break;
+        }
+        case "anchor": plan.anchors.set(w[1], ints(2, 4)); break;
+        case "matter": {
+          if (w.length !== 8) bad("matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>");
+          const m = mat(w[1]), [edge, blow, point, wearPm, most, biteMmS] = ints(2, 6);
+          if (![edge, blow, point, wearPm, most, biteMmS].every((v) => v >= 0) || most > GONE) bad("a matter row's numbers are 0 or more, its most at most 4");
+          plan.matter[m] = { edge, blow, point, wearPm, most, bite: biteMmS / 1000 };
+          break;
+        }
+        default: bad(`unknown line ${w[0]}`);
+      }
+    });
+    if (plan.version === null || !plan.field || !plan.ground || !plan.materials.length) throw new Error("place: a plan needs plan, field, material and ground lines");
+    return plan;
+  }
+
+  // A part's boxes: a box itself, a stair's steps (each [x0 y0 z0 x1 y1 z1]).
+  function boxesOf(part) {
+    if (part.kind === "box") return [part.box];
+    const [x0, y0, z0, x1, , z1] = part.box, [axis, sign] = DIRS[part.dir];
+    const lo = axis === 0 ? x0 : z0, hi = axis === 0 ? x1 : z1, len = (hi - lo) / part.steps, out = [];
+    for (let i = 0; i < part.steps; i++) {
+      const a = sign > 0 ? lo + i * len : hi - (i + 1) * len, b = a + len;
+      const top = y0 + part.rise * (i + 1), bottom = part.thick > 0 ? Math.max(y0, top - part.thick) : y0;
+      out.push(axis === 0 ? [a, bottom, z0, b, top, z1] : [x0, bottom, a, x1, top, b]);
+    }
+    return out;
+  }
+
+  // ---- building ----
+  function build(plan) {
+    const [fx0, , fz0, fx1, , fz1] = plan.field, G = plan.ground, cell = G.cell;
+    const gw = (fx1 - fx0) / cell, gd = (fz1 - fz0) / cell;
+    if (!Number.isInteger(gw) || !Number.isInteger(gd)) throw new Error("place: the field must be whole ground cells");
+    const cuts = plan.parts.filter((p) => p.cut).map((p) => p.box);
+    const list = [], owner = [], boxes = [], groundCell = [];
+    const push = (x0, y0, z0, x1, y1, z1, m, box) => { list.push(x0, y0, z0, x1, y1, z1, m); owner.push(box); };
+    // the ground: heights (mm, or null where a part stands in it)
+    const heights = new Array(gw * gd).fill(null), groundIndex = new Int32Array(gw * gd).fill(-1);
+    for (let j = 0; j < gd; j++) {
+      for (let i = 0; i < gw; i++) {
+        const cx = fx0 + i * cell + cell / 2, cz = fz0 + j * cell + cell / 2;
+        if (cuts.some((b) => cx >= b[0] && cx < b[3] && cz >= b[2] && cz < b[5])) continue;
+        let h = noise(cx, cz, fx0, fz0, G.lattice, G.amp, G.seed);
+        const dist = (f) => Math.max(Math.max(f[0] - cx, 0, cx - f[2]), Math.max(f[1] - cz, 0, cz - f[3]));
+        for (const f of plan.flats) { const t = Math.min(dist(f), f[5]); h = floorDiv(f[4] * (f[5] - t) + h * t, f[5]); }
+        for (const f of plan.dips) { const t = Math.min(dist(f), f[5]); h -= floorDiv(f[4] * (f[5] - t), f[5]); }
+        h = floorDiv(h, Q) * Q;
+        const patch = noise(cx, cz, fx0, fz0, G.patch, 1000, G.seed + 1) + 1000 < 2 * G.share2;
+        heights[j * gw + i] = h;
+        groundIndex[j * gw + i] = owner.length;
+        groundCell.push(j * gw + i);
+        push(cx - cell / 2, G.bottom, cz - cell / 2, cx + cell / 2, h, cz + cell / 2, patch ? G.material2 : G.material, -1);
+      }
+    }
+    const groundCount = owner.length;
+    plan.parts.forEach((part, pi) => {
+      const [bx, by, bz] = part.block;
+      for (const box of boxesOf(part)) {
+        const id = boxes.length;
+        boxes.push({ box, part: pi });
+        const [x0, y0, z0, x1, y1, z1] = box, longX = x1 - x0 >= z1 - z0;
+        tile(y0, y1, by, false).forEach(([ya, yb], k) => {
+          const shiftCourse = part.kind === "box" && part.bond === 1 && k % 2 === 1;
+          tile(z0, z1, bz, shiftCourse && !longX).forEach(([za, zb], jz) => {
+            const shiftX = (shiftCourse && longX) || (part.kind === "box" && part.bond === 2 && jz % 2 === 1);
+            for (const [xa, xb] of tile(x0, x1, bx, shiftX)) push(xa, ya, za, xb, yb, zb, part.material, id);
+          });
+        });
+      }
+    });
+    const blocks = Int32Array.from(list), count = owner.length;
+    let digest = 2166136261;
+    for (let k = 0; k < blocks.length; k++) digest = Math.imul((digest ^ blocks[k]) >>> 0, 16777619) >>> 0;
+    // the parts' blocks by 1 m column (the ground is its own grid)
+    let ix0 = Infinity, iz0 = Infinity, ix1 = -Infinity, iz1 = -Infinity;
+    for (let b = groundCount; b < count; b++) {
+      ix0 = Math.min(ix0, blocks[7 * b]); iz0 = Math.min(iz0, blocks[7 * b + 2]);
+      ix1 = Math.max(ix1, blocks[7 * b + 3]); iz1 = Math.max(iz1, blocks[7 * b + 5]);
+    }
+    if (count === groundCount) { ix0 = fx0; iz0 = fz0; ix1 = fx1; iz1 = fz1; }
+    const cx0 = floorDiv(Math.min(ix0, fx0), COL), cz0 = floorDiv(Math.min(iz0, fz0), COL);
+    const cw = floorDiv(Math.max(ix1, fx1) - 1, COL) - cx0 + 1, cd = floorDiv(Math.max(iz1, fz1) - 1, COL) - cz0 + 1;
+    const fill = new Int32Array(cw * cd + 1);
+    const each = (b, f) => {
+      const a0 = floorDiv(blocks[7 * b], COL) - cx0, a1 = floorDiv(blocks[7 * b + 3] - 1, COL) - cx0;
+      const c0 = floorDiv(blocks[7 * b + 2], COL) - cz0, c1 = floorDiv(blocks[7 * b + 5] - 1, COL) - cz0;
+      for (let c = c0; c <= c1; c++) for (let a = a0; a <= a1; a++) f(c * cw + a);
+    };
+    for (let b = groundCount; b < count; b++) each(b, (k) => fill[k + 1]++);
+    for (let k = 1; k <= cw * cd; k++) fill[k] += fill[k - 1];
+    const at = fill.slice(), ids = new Int32Array(fill[cw * cd]), colTop = new Float64Array(cw * cd).fill(-Infinity);
+    for (let b = groundCount; b < count; b++) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
+    const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
+    return {
+      plan, blocks, count, groundCount, owner: Int32Array.from(owner), boxes, digest, groundCell: Int32Array.from(groundCell),
+      ground: { x0: fx0, z0: fz0, cell, w: gw, d: gd, heights, index: groundIndex, bottom: G.bottom, top: groundTop },
+      cols: { x0: cx0, z0: cz0, w: cw, d: cd, start: fill, ids, top: colTop },
+      half: Math.min(fx1, -fx0, fz1, -fz0) / 1000, field: plan.field.map((v) => v / 1000), anchors,
+      mark: new Int32Array(count), stamp: 0,
+      // (slices 4-5: what a fight has done to each block: its level, 0
+      // whole .. GONE; how far it has fallen, mm; the blocks as the plan
+      // built them, for a fallen one put back)
+      level: new Uint8Array(count), drop: new Int32Array(count), orig: null,
+    };
+  }
+
+  // ---- what is near ----
+  // Calls f(block) for each part block whose column meets the box
+  // [x0, x1] × [z0, z1] (metres), each once; with `ymin`, not in a column
+  // whose highest top is at or under it. f returning true stops it.
+  function near(b, x0, z0, x1, z1, f, ymin = -Infinity) {
+    const C = b.cols, s = ++b.stamp;
+    const a0 = Math.max(0, Math.floor((x0 * 1000) / COL) - C.x0), a1 = Math.min(C.w - 1, Math.floor((x1 * 1000) / COL) - C.x0);
+    const c0 = Math.max(0, Math.floor((z0 * 1000) / COL) - C.z0), c1 = Math.min(C.d - 1, Math.floor((z1 * 1000) / COL) - C.z0);
+    for (let c = c0; c <= c1; c++) {
+      for (let a = a0; a <= a1; a++) {
+        const k = c * C.w + a;
+        if (C.top[k] <= ymin) continue;
+        for (let q = C.start[k]; q < C.start[k + 1]; q++) {
+          const id = C.ids[q];
+          if (b.mark[id] === s) continue;
+          b.mark[id] = s;
+          if (b.level[id] >= GONE) continue;
+          if (f(id) === true) return true;
+        }
+      }
+    }
+    return false;
+  }
+  // Calls f(block) for each ground column whose cell meets the box (with
+  // `ymin`, not one whose top is at or under it).
+  function nearGround(b, x0, z0, x1, z1, f, ymin = -Infinity) {
+    const g = b.ground, c = g.cell / 1000, gx0 = g.x0 / 1000, gz0 = g.z0 / 1000, lim = ymin * 1000;
+    const i0 = Math.max(0, Math.floor((x0 - gx0) / c)), i1 = Math.min(g.w - 1, Math.floor((x1 - gx0) / c));
+    const j0 = Math.max(0, Math.floor((z0 - gz0) / c)), j1 = Math.min(g.d - 1, Math.floor((z1 - gz0) / c));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const id = g.index[j * g.w + i];
+      if (id >= 0 && g.top[j * g.w + i] > lim && b.level[id] < GONE && f(id) === true) return true;
+    }
+    return false;
+  }
+  const lo = (b, id, k) => b.blocks[7 * id + k] / 1000;
+  const hi = (b, id, k) => b.blocks[7 * id + 3 + k] / 1000;
+
+  // ---- bodies ----
+  function hits(b, p, h, r = 0.4) {
+    const x0 = p[0] - r, x1 = p[0] + r, z0 = p[2] - r, z1 = p[2] + r, y0 = p[1], y1 = p[1] + h;
+    const f = b.field;
+    if (x0 < f[0] || x1 > f[3] || z0 < f[2] || z1 > f[5]) return true;
+    const test = (id) => x0 < hi(b, id, 0) && x1 > lo(b, id, 0) && y0 < hi(b, id, 1) && y1 > lo(b, id, 1) && z0 < hi(b, id, 2) && z1 > lo(b, id, 2);
+    return nearGround(b, x0, z0, x1, z1, test, y0) || near(b, x0, z0, x1, z1, test, y0);
+  }
+  function groundAt(b, x, z, y = Infinity, reach = 0) {
+    let best = null;
+    const lim = y + reach;
+    const test = (id) => {
+      if (!(x >= lo(b, id, 0) && x < hi(b, id, 0) && z >= lo(b, id, 2) && z < hi(b, id, 2))) return;
+      const top = hi(b, id, 1);
+      if (top <= lim + 1e-9 && (best === null || top > best)) best = top;
+    };
+    nearGround(b, x, z, x, z, test);
+    near(b, x, z, x, z, test);
+    return best;
+  }
+
+  // ---- lines ----
+  // Slab test of a → c against block id: the entry share and the face's
+  // outward normal, or null (a start inside the block is no entry).
+  function enter(b, id, a, c) {
+    let t0 = 0, t1 = 1, axis = -1, sign = 0;
+    for (let k = 0; k < 3; k++) {
+      const l = lo(b, id, k), u = hi(b, id, k), d = c[k] - a[k];
+      if (Math.abs(d) < 1e-12) { if (a[k] < l || a[k] > u) return null; continue; }
+      let ta = (l - a[k]) / d, tb = (u - a[k]) / d, s = -1;
+      if (ta > tb) { const q = ta; ta = tb; tb = q; s = 1; }
+      if (ta > t0 || (axis < 0 && ta >= t0)) { t0 = ta; axis = k; sign = s; }
+      if (tb < t1) t1 = tb;
+      if (t0 > t1) return null;
+    }
+    if (axis < 0) return null;
+    const normal = [0, 0, 0];
+    normal[axis] = sign;
+    return { t: t0, normal };
+  }
+  function segment(b, a, c) {
+    let best = null;
+    const x0 = Math.min(a[0], c[0]), x1 = Math.max(a[0], c[0]), z0 = Math.min(a[2], c[2]), z1 = Math.max(a[2], c[2]);
+    const test = (id) => {
+      const e = enter(b, id, a, c);
+      if (e && (!best || e.t < best.t)) best = { ...e, block: id };
+    };
+    const ymin = Math.min(a[1], c[1]);
+    nearGround(b, x0, z0, x1, z1, test, ymin);
+    near(b, x0, z0, x1, z1, test, ymin);
+    if (!best) return null;
+    best.at = [0, 1, 2].map((k) => a[k] + (c[k] - a[k]) * best.t);
+    best.material = b.blocks[7 * best.block + 6];
+    return best;
+  }
+
+  // The first block along a long ray from `a` along unit `dir`, at most
+  // `len` m: segment's answer, `t` in metres; taken a metre at a time.
+  function ray(b, a, dir, len, piece = 1) {
+    for (let d = 0; d < len; d += piece) {
+      const e = Math.min(len, d + piece);
+      const m = segment(b, a.map((v, k) => v + dir[k] * d), a.map((v, k) => v + dir[k] * e));
+      if (m) return { ...m, t: d + m.t * (e - d) };
+    }
+    return null;
+  }
+
+  // ---- points ----
+  // the shallowest way out of block id for p inside it: { depth, normal (out) }
+  // (a face another block of its own covers is no way out: one inside its
+  // part's box, a ground column's side where the next column is as high,
+  // a ground column's bottom)
+  function covered(b, id, k, side, p) {
+    const o = b.owner[id];
+    if (o >= 0) {
+      const box = b.boxes[o].box, face = b.blocks[7 * id + (side > 0 ? 3 : 0) + k];
+      return side > 0 ? face < box[3 + k] : face > box[k];
+    }
+    if (k === 1) return side < 0;
+    const g = b.ground, c = b.groundCell[id], i = (c % g.w) + (k === 0 ? side : 0), j = Math.floor(c / g.w) + (k === 2 ? side : 0);
+    if (i < 0 || j < 0 || i >= g.w || j >= g.d) return true;
+    const h = g.heights[j * g.w + i];
+    return h === null || h / 1000 >= p[1];
+  }
+  function exit(b, id, p) {
+    let depth = Infinity, normal = null;
+    for (let k = 0; k < 3; k++) {
+      const dl = p[k] - lo(b, id, k), du = hi(b, id, k) - p[k];
+      if (dl < depth && !covered(b, id, k, -1, p)) { depth = dl; normal = [0, 0, 0]; normal[k] = -1; }
+      if (du < depth && !covered(b, id, k, 1, p)) { depth = du; normal = [0, 0, 0]; normal[k] = 1; }
+    }
+    if (!normal) { depth = hi(b, id, 1) - p[1]; normal = [0, 1, 0]; }
+    return { depth, normal };
+  }
+  const SKIN = 0.01, NEAR = 0.5;
+  function pen(b, p) {
+    let best = null;
+    const test = (id) => {
+      // (x and z from the low face up to the high one, y strictly inside)
+      if (!(p[0] >= lo(b, id, 0) && p[0] < hi(b, id, 0) && p[2] >= lo(b, id, 2) && p[2] < hi(b, id, 2) && p[1] > lo(b, id, 1) && p[1] < hi(b, id, 1))) return;
+      const e = exit(b, id, p);
+      if (!best || e.depth > best.depth) best = { ...e, block: id };
+    };
+    nearGround(b, p[0], p[2], p[0], p[2], test, p[1]);
+    near(b, p[0], p[2], p[0], p[2], test, p[1]);
+    return best;
+  }
+  // How far p is into the place (m), as Live's floor and walls were: in a
+  // block, SKIN plus its shallowest way out; clear of every block, SKIN
+  // less its distance to the nearest face it is straight in front of
+  // (within NEAR). The normal points into the surface; "floor" for a top.
+  function outPoint(b, p) {
+    let best = { depth: -Infinity, normal: [0, -1, 0], surface: "floor", block: -1 };
+    const take = (depth, n, id) => { if (depth > best.depth) best = { depth, normal: n, surface: n[1] < -0.5 ? "floor" : "wall", block: id }; };
+    const test = (id) => {
+      let inside = 0, out = -1, gap = 0, side = 0;
+      for (let k = 0; k < 3; k++) {
+        const l = lo(b, id, k), u = hi(b, id, k);
+        if (p[k] >= l && p[k] <= u) { inside++; continue; }
+        out = k; gap = p[k] < l ? l - p[k] : p[k] - u; side = p[k] < l ? 1 : -1;
+      }
+      if (inside === 3) {
+        const e = exit(b, id, p);
+        take(SKIN + e.depth, e.normal.map((v) => -v || 0), id);
+      } else if (inside === 2 && gap <= NEAR) {
+        const n = [0, 0, 0];
+        n[out] = side;
+        take(SKIN - gap, n, id);
+      }
+    };
+    nearGround(b, p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, test, p[1] - NEAR);
+    near(b, p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, test, p[1] - NEAR);
+    if (best.depth === -Infinity) {
+      // far from everything: the ground under it (or the field's bottom)
+      const g = groundAt(b, p[0], p[2], p[1]);
+      best = { depth: SKIN - (p[1] - (g === null ? b.field[1] : g)), normal: [0, -1, 0], surface: "floor", block: -1 };
+    }
+    return best;
+  }
+
+  // ---- reading it ----
+  // (a yaw within a milliradian of a quarter turn is that quarter turn: π for 3142)
+  function anchor(b, name) {
+    const a = b.anchors.get(name);
+    if (!a) return null;
+    const x = a[0] / 1000, z = a[2] / 1000, g = groundAt(b, x, z, a[1] / 1000 + 50);
+    const q = Math.round(a[3] / 1000 / (Math.PI / 2)) * (Math.PI / 2), yaw = Math.abs(q - a[3] / 1000) <= 0.001 ? q : a[3] / 1000;
+    return { pos: [x, g === null ? a[1] / 1000 : g, z], yaw };
+  }
+  const material = (b, id) => b.plan.materials[b.blocks[7 * id + 6]];
+  const classOf = (b, id) => (id === null || id === undefined || id < 0 ? null : material(b, id).cls);
+  // (slices 4-5) block id's material's `matter` row, or null: a place
+  // without matter rows (the old room) meets as its walls always did
+  const matterOf = (b, id) => (id === null || id === undefined || id < 0 || id >= b.count ? null : b.plan.matter[b.blocks[7 * id + 6]] || null);
+
+  // ---- what a fight changes (slices 4-5) ----
+  // The changes the server keeps (`place_changes`: the `place` frame's
+  // tail, the `blocks` frame), each [block, level, drop mm], all of them:
+  // b's blocks made so (a block at GONE is passed over by every query; a
+  // fallen one lies `drop` lower, in its own column, so the index holds).
+  // Returns what changed: [{ id, level, drop, was: { level, drop } }].
+  function apply(b, list) {
+    if (!b.orig) b.orig = b.blocks.slice();
+    const want = new Map();
+    for (const [id, level, drop] of list || []) if (id >= 0 && id < b.count) want.set(id, [level | 0, drop | 0]);
+    const ids = new Set(want.keys());
+    for (const id of b.changedIds || []) ids.add(id);
+    const out = [];
+    for (const id of ids) {
+      const [level, drop] = want.get(id) || [0, 0];
+      if (b.level[id] === level && b.drop[id] === drop) continue;
+      out.push({ id, level, drop, was: { level: b.level[id], drop: b.drop[id] } });
+      b.level[id] = level;
+      b.drop[id] = drop;
+      b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop;
+      b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop;
+    }
+    b.changedIds = new Set([...want.keys()].filter((id) => want.get(id)[0] > 0 || want.get(id)[1] !== 0));
+    return out;
+  }
+  // The chunk a block is drawn in (by its low corner: a fall keeps it).
+  const chunkKey = (b, id) => `${Math.floor(b.blocks[7 * id] / CHUNK)},${Math.floor(b.blocks[7 * id + 2] / CHUNK)}`;
+  // The blocks still there that touch or overlap the box `bx` (mm: x0 y0
+  // z0 x1 y1 z1), other than `not`.
+  function touching(b, bx, not = -1) {
+    const out = [], B = b.blocks;
+    const test = (id) => {
+      if (id === not) return;
+      const o = 7 * id;
+      let flat = 0;
+      for (let k = 0; k < 3; k++) {
+        const lo = Math.max(bx[k], B[o + k]), hi = Math.min(bx[3 + k], B[o + 3 + k]);
+        if (hi < lo) return;
+        if (hi === lo) flat++;
+      }
+      if (flat <= 1) out.push(id);
+    };
+    const m = 0.001, x0 = bx[0] / 1000 - m, z0 = bx[2] / 1000 - m, x1 = bx[3] / 1000 + m, z1 = bx[5] / 1000 + m;
+    nearGround(b, x0, z0, x1, z1, test);
+    near(b, x0, z0, x1, z1, test);
+    return out;
+  }
+  // What a list of changes (apply's) asks to be drawn again: the chunks of
+  // the blocks and of those they touched or now touch (a face a gone block
+  // covered shows), and the box (m: x0 z0 x1 z1) they span, for the clone's
+  // map (Nav.touch).
+  function redraw(b, changes) {
+    const keys = new Set();
+    let box = null;
+    const grow = (x0, z0, x1, z1) => { box = box ? [Math.min(box[0], x0), Math.min(box[1], z0), Math.max(box[2], x1), Math.max(box[3], z1)] : [x0, z0, x1, z1]; };
+    for (const c of changes) {
+      const o = 7 * c.id, orig = b.orig || b.blocks;
+      keys.add(chunkKey(b, c.id));
+      const was = [orig[o], orig[o + 1] - c.was.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.was.drop, orig[o + 5]];
+      const now = [orig[o], orig[o + 1] - c.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.drop, orig[o + 5]];
+      for (const bx of [was, now]) for (const n of touching(b, bx, c.id)) keys.add(chunkKey(b, n));
+      grow(orig[o] / 1000, orig[o + 2] / 1000, orig[o + 3] / 1000, orig[o + 5] / 1000);
+    }
+    return { keys, box };
+  }
+
+  // ---- drawing ----
+  // The faces to draw, in chunks of CHUNK mm (by a block's low corner),
+  // built once: { key, pos (Float32Array, metres, 4 corners a face), uv
+  // (Uint16Array, 4 a corner: u, v within the block's face and the face's
+  // width and height, mm), info (Uint8Array, 4 a corner: the face's
+  // normal 0..5 (+x −x +y −y +z −z), material, the block's shade, its
+  // level 0..3), index (Uint32Array, 6 a face), faces }. A face inside its
+  // own part's box is not drawn, nor a part's bottom where it stands on or
+  // in the ground, nor a face out past the field looking away from it; a
+  // ground column's side only where it stands above the next one. (Slices
+  // 4-5: a gone block is not drawn; a block that touched one shows every
+  // face, as does a fallen one.) `opts`: { keys (a Set of chunk keys: only
+  // those chunks), skip (a Set of blocks not drawn: a piece drawn falling),
+  // only (a Set of blocks: just those, every face, in one chunk "only") }.
+  const CHUNK = 8000;
+  function mesh(b, opts = {}) {
+    const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
+    const { keys = null, skip = null, only = null } = opts;
+    // (the blocks a gone or fallen block touched, as the plan built them)
+    const open = new Set();
+    for (const id of b.changedIds || []) {
+      if (!(b.level[id] >= GONE || b.drop[id])) continue;
+      const o = 7 * id, orig = b.orig || B;
+      for (const n of touching(b, [orig[o], orig[o + 1], orig[o + 2], orig[o + 3], orig[o + 4], orig[o + 5]], id)) open.add(n);
+    }
+    const chunkOf = (id) => {
+      const key = only ? "only" : chunkKey(b, id);
+      let c = chunks.get(key);
+      if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], faces: 0 }));
+      return c;
+    };
+    // a face of block id: axis k, side ±1, its extent on the other axes
+    // (lo/hi overrides for a ground side's exposed span on y)
+    const face = (id, k, side, ylo, yhi) => {
+      const c = chunkOf(id), o = 7 * id, m = B[o + 6], shade = hash(id, 0, 99) & 255;
+      const lo = [B[o], B[o + 1], B[o + 2]], hi = [B[o + 3], B[o + 4], B[o + 5]];
+      const flo = lo.slice(), fhi = hi.slice();
+      if (ylo !== undefined) { flo[1] = ylo; fhi[1] = yhi; }
+      const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
+      const plane = side > 0 ? hi[k] : lo[k], w = hi[ua] - lo[ua], h = hi[va] - lo[va];
+      // corners counter-clockwise seen from outside
+      let corners = [[flo[ua], flo[va]], [fhi[ua], flo[va]], [fhi[ua], fhi[va]], [flo[ua], fhi[va]]];
+      // ((u × v)·n: −x on an x face, −y on a y face, +z on a z face)
+      const flip = k === 2 ? side < 0 : side > 0;
+      if (flip) corners = corners.reverse();
+      const base = 4 * c.faces, normal = k * 2 + (side > 0 ? 0 : 1), level = Math.min(3, b.level[id]);
+      for (const [cu, cv] of corners) {
+        const p = [0, 0, 0];
+        p[k] = plane; p[ua] = cu; p[va] = cv;
+        c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
+        c.uv.push(cu - lo[ua], cv - lo[va], w, h);
+        c.info.push(normal, m, shade, level);
+      }
+      c.faces++;
+      return base;
+    };
+    // ground columns (only those of the chunks asked for)
+    const column = (i, j) => {
+      const id = g.index[j * g.w + i];
+      if (id < 0 || b.level[id] >= GONE) return;
+      const h = g.heights[j * g.w + i];
+      face(id, 1, 1);
+      for (const [k, side, ni, nj] of [[0, 1, i + 1, j], [0, -1, i - 1, j], [2, 1, i, j + 1], [2, -1, i, j - 1]]) {
+        if (ni < 0 || nj < 0 || ni >= g.w || nj >= g.d) continue;
+        const nh = g.heights[nj * g.w + ni];
+        if (nh === null || nh >= h) continue;
+        face(id, k, side, nh, h);
+      }
+    };
+    if (only) {
+      // (no ground: a piece is the parts' blocks)
+    } else if (!keys) {
+      for (let j = 0; j < g.d; j++) for (let i = 0; i < g.w; i++) column(i, j);
+    } else {
+      for (const key of keys) {
+        const [cx, cz] = key.split(",").map(Number);
+        // (a cell or so either side; each column is checked by its own key)
+        const i0 = Math.max(0, Math.floor((cx * CHUNK - g.x0) / g.cell) - 1), i1 = Math.min(g.w - 1, Math.floor(((cx + 1) * CHUNK - g.x0) / g.cell) + 1);
+        const j0 = Math.max(0, Math.floor((cz * CHUNK - g.z0) / g.cell) - 1), j1 = Math.min(g.d - 1, Math.floor(((cz + 1) * CHUNK - g.z0) / g.cell) + 1);
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (chunkKey(b, g.index[j * g.w + i]) === key) column(i, j);
+      }
+    }
+    // the parts' blocks
+    for (let id = b.groundCount; id < b.count; id++) {
+      if (b.level[id] >= GONE) continue;
+      if (only ? !only.has(id) : skip && skip.has(id)) continue;
+      if (keys && !only && !keys.has(chunkKey(b, id))) continue;
+      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = only || b.drop[id] || open.has(id);
+      for (let k = 0; k < 3; k++) {
+        for (const side of [-1, 1]) {
+          const plane = B[o + (side > 0 ? 3 : 0) + k];
+          if (!bare && (side > 0 ? plane < box[3 + k] : plane > box[k])) continue; // inside its part
+          if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only) continue; // its bottom, on or in the ground
+          if (k !== 1 && (side > 0 ? plane >= f[3 + k] : plane <= f[k])) continue; // out past the field
+          face(id, k, side);
+        }
+      }
+    }
+    const out = [];
+    for (const c of chunks.values()) {
+      const index = new Uint32Array(6 * c.faces);
+      for (let q = 0; q < c.faces; q++) index.set([4 * q, 4 * q + 1, 4 * q + 2, 4 * q, 4 * q + 2, 4 * q + 3], 6 * q);
+      out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), index, faces: c.faces });
+    }
+    // (a chunk asked for with nothing left in it: empty, so its old faces go)
+    if (keys && !only) for (const key of keys) if (!chunks.has(key)) out.push({ key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), index: new Uint32Array(0), faces: 0 });
+    return out;
+  }
+
+  // ---- the old room ----
+  const FLAT_TEXT = [
+    "plan 0",
+    "field -12000 -1500 -12000 12000 12000 12000",
+    "material floor earth earth 87 92 102 0 1600",
+    "material wall stone ashlar 115 120 140 0 2500",
+    "ground 250 -1500 4000 0 1 floor floor 4000 0",
+    "box wall-s wall -14000 -1500 -14000 14000 4000 -12000 2000 500 2000 0 0",
+    "box wall-n wall -14000 -1500 12000 14000 4000 14000 2000 500 2000 0 0",
+    "box wall-w wall -14000 -1500 -12000 -12000 4000 12000 2000 500 2000 0 0",
+    "box wall-e wall 12000 -1500 -12000 14000 4000 12000 2000 500 2000 0 0",
+    "anchor player 0 0 -4000 3142",
+    "anchor clone 0 0 4000 0",
+    "anchor rack 0 0 -12000 0",
+    "anchor stand -12000 0 -4000 0",
+  ].join("\n");
+  let flatBuilt = null;
+  const flat = () => flatBuilt || (flatBuilt = build(parse(FLAT_TEXT)));
+  let now = null;
+  const current = () => now || flat();
+  // (what is laid out by the place, Rack and Stand, follows it: `listen`)
+  const listeners = [];
+  const listen = (f) => { listeners.push(f); };
+  function use(b) {
+    now = b;
+    for (const f of listeners) f(current());
+  }
+
+  return {
+    Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE,
+    hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
+    near, nearGround, hits, groundAt, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
+    apply, chunkKey, touching, redraw,
+  };
+})();

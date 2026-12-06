@@ -64,6 +64,26 @@ window.Net = (() => {
     if (kind === "anatomy") {
       try { return { type: "anatomy", parts: JSON.parse(rest) }; } catch { return null; }
     }
+    // (the arena, slice 1) `place`: `<version> <blocks> <digest>`, the
+    // plan's text, then `changes` and a `<block> <level> <drop_mm>` line
+    // per changed block (slices 4-5)
+    const changeLines = (text) => {
+      const changes = [];
+      for (const line of text.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 3 && n[0] >= 0) changes.push(n);
+      }
+      return changes;
+    };
+    if (kind === "place") {
+      const cut2 = rest.indexOf("\n"), head = ints(rest.slice(0, cut2 < 0 ? rest.length : cut2));
+      const body = cut2 < 0 ? "" : rest.slice(cut2 + 1), at = body.lastIndexOf("changes\n");
+      if (!head || head.length !== 3 || at < 0) return null;
+      return { type: "place", version: head[0], blocks: head[1], digest: head[2], plan: body.slice(0, at), changes: changeLines(body.slice(at + 8)) };
+    }
+    // (slices 4-5) `blocks`: every changed block of the place, whole, each
+    // time a fight changes one (bare after R)
+    if (kind === "blocks") return { type: "blocks", changes: changeLines(rest) };
     if (kind === "scale") {
       const mm = Number(rest.trim());
       return rest.trim() !== "" && Number.isFinite(mm) && mm > 0 ? { type: "scale", mm } : null;

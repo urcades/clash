@@ -123,6 +123,7 @@ impl Client {
 
 struct State {
     scale: String,
+    place: String,
     anatomy: String,
     tuning: Vec<String>,
     arms: String,
@@ -151,6 +152,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 fn initial(c: &mut Client) -> State {
     let scale = c.text();
+    let place = c.text();
     let anatomy = c.text();
     let tuning = c.text();
     let arms = c.text();
@@ -197,6 +199,7 @@ fn initial(c: &mut Client) -> State {
     assert!(organs.starts_with("organs\n"), "{organs:?}");
     State {
         scale,
+        place,
         anatomy,
         tuning: tuning.lines().map(str::to_string).collect(),
         arms,
@@ -1088,9 +1091,14 @@ fn connect_gets_full_state() {
     let addr = start(db.clone());
     let s = initial(&mut Client::connect(addr));
     assert_eq!(s.scale, format!("scale\n{}", duel::voxels::VOXEL_MM));
+    // (the arena, slice 1) the plan, its digest, no changes
+    let b = duel::place::get();
+    assert!(s.place.starts_with(&format!("place\n{} {} {}\n", b.plan.version, b.blocks.len(), b.digest)), "{:?}", &s.place[..40]);
+    assert!(s.place.contains(&format!("\nplan {}\n", b.plan.version)));
+    assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 276);
+    assert_eq!(s.tuning.len() - 1, 289);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1244,6 +1252,7 @@ fn connect_announces_the_voxel_size() {
     let addr = start(spawned());
     let mut c = Client::connect(addr);
     assert_eq!(c.text(), format!("scale\n{}", duel::voxels::VOXEL_MM));
+    assert!(c.text().starts_with("place\n"));
     assert!(c.text().starts_with("anatomy\n"));
 }
 

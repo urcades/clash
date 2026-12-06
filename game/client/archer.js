@@ -97,7 +97,9 @@ window.Archer = (() => {
   const ROOM_PAD_S = 0.5; // s to spare for a pull
   const BOW_THROW_MS = 2500; // ms it stands to throw its bow before it changes over instead (throwing, slice 3)
   const PULL_RETRY_MS = 2000; // ms after a pull stopped before it tries again (Mend's clone.wrap_retry_ms)
-  const LIMIT = 10.5; // m: it backs off no nearer the walls than this (Mend's)
+  // m: it backs off no nearer the walls than this (Mend's) (1.5 m inside the
+  // place's field: the old room's 10.5)
+  const limit = () => (window.Place ? window.Place.current().half : 12) - 1.5;
   const BACK_STEP = 2; // m: each goal it backs off toward
   const CORNERED = 0.3; // m: a backing goal this short means it cannot back
   const G = 9.81;
@@ -119,7 +121,7 @@ window.Archer = (() => {
   const reset = (a) => Object.assign(a, create(), { shots: a.shots, changes: a.changes, fetches: a.fetches, pulls: a.pulls, pullsStopped: a.pullsStopped, letdowns: a.letdowns, bowThrows: a.bowThrows });
 
   const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
-  const clampLim = (x) => Math.max(-LIMIT, Math.min(LIMIT, x));
+  const clampLim = (x) => Math.max(-limit(), Math.min(limit(), x));
 
   // The pitch (rad) that carries an arrow from `from` to `to` at `speed`,
   // found by flying it (Bow.step: gravity and drag) and correcting by the

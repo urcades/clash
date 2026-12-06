@@ -296,7 +296,7 @@ window.Senses = (() => {
     out.pace = null;
     const fresh = now - h.noticeAt <= NEAR_MS;
     if (fresh && dist <= (me.reach || 0) + (me.radius || 0) && !me.swinging && now >= (m ? m.nextAt : 0) && Math.abs(wrap(face - me.yaw)) <= SWING_FACING) {
-      out.attack = { kind: "light", holdMs: 0, height: me.pos[1] + AIM_CHEST, hand: me.hand === "left" ? "left" : "right" };
+      out.attack = { kind: "light", holdMs: 0, height: AIM_CHEST, hand: me.hand === "left" ? "left" : "right" };
     }
     return out;
   }

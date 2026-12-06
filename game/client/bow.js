@@ -37,8 +37,9 @@ window.Bow = (() => {
   const REF_KG = 0.064;
   // the longest stretch of flight tested at once (m): finer than any body
   const STEP_M = 0.05;
-  // the room (m): its walls' half width (Render.ARENA_HALF), the racks'
-  // wood on the ±z walls (Rack's two rows: x within RACK_X, y within RACK_Y)
+  // the room (m): the old room's walls' half width (what still reads it);
+  // the racks' wood on their walls (Rack's two rows: x within RACK_X on
+  // the player's rack's wall, mirrored on the clone's; y within RACK_Y)
   const ROOM = 12, RACK_X = [-3.9, 8.1], RACK_Y = [0.9, 2.3];
   // the deepest a point goes into earth and into wood (m), and how deep a
   // metre a second takes it; under STICK_M it falls; under these sines of
@@ -183,32 +184,23 @@ window.Bow = (() => {
   }
 
   // ---- the room ----
-  // Where the stretch a → b (tip positions, m) first leaves the room:
-  // { kind: "floor" | "wall" | "wood", at (m), u (0..1 along), normal }, or
-  // null. The floor is y = 0; the walls |x|, |z| = ROOM; a wall at z = ±ROOM
-  // where a rack hangs (RACK_X on the −z wall, its mirror on the +z) is
-  // wood.
-  function meets(a, b) {
-    let best = null;
-    const tryPlane = (axis, at, normal) => {
-      const da = a[axis] - at, db = b[axis] - at;
-      if ((da > 0 && db > 0) || (da < 0 && db < 0) || da === db) return;
-      const u = da / (da - db);
-      if (!(u >= 0 && u <= 1) || (best && best.u <= u)) return;
-      best = { u, at: [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * u), normal, axis, side: at };
-    };
-    if (a[1] > 0 && b[1] <= 0) tryPlane(1, 0, [0, 1, 0]);
-    if (a[0] < ROOM && b[0] >= ROOM) tryPlane(0, ROOM, [-1, 0, 0]);
-    if (a[0] > -ROOM && b[0] <= -ROOM) tryPlane(0, -ROOM, [1, 0, 0]);
-    if (a[2] < ROOM && b[2] >= ROOM) tryPlane(2, ROOM, [0, 0, -1]);
-    if (a[2] > -ROOM && b[2] <= -ROOM) tryPlane(2, -ROOM, [0, 0, 1]);
-    if (!best) return null;
-    let kind = best.axis === 1 ? "floor" : "wall";
-    if (best.axis === 2) {
-      const x = best.side < 0 ? best.at[0] : -best.at[0];
-      if (x >= RACK_X[0] && x <= RACK_X[1] && best.at[1] >= RACK_Y[0] && best.at[1] <= RACK_Y[1]) kind = "wood";
+  // Where the stretch a → b (tip positions, m) first meets the place
+  // (Place.segment: the arena, slice 1): { kind: "floor" | "wall" |
+  // "wood", at (m), u (0..1 along), normal (out of what it met) }, or null.
+  // Earth is "floor" (a point sinks in), timber "wood", stone "wall"; the
+  // racks' wood on their walls (RACK_X along the player's rack's wall,
+  // mirrored on the clone's, RACK_Y up) is wood.
+  function meets(a, b, place = window.Place.current()) {
+    const m = window.Place.segment(place, a, b);
+    if (!m) return null;
+    const cls = window.Place.classOf(place, m.block);
+    let kind = cls === "earth" ? "floor" : cls === "timber" ? "wood" : "wall";
+    const wz = window.Rack ? Math.abs(window.Rack.WALL_Z) : ROOM;
+    if (Math.abs(m.normal[2]) > 0.5 && Math.abs(Math.abs(m.at[2]) - wz) < 1e-6) {
+      const x = m.at[2] < 0 ? m.at[0] : -m.at[0];
+      if (x >= RACK_X[0] && x <= RACK_X[1] && m.at[1] >= RACK_Y[0] && m.at[1] <= RACK_Y[1]) kind = "wood";
     }
-    return { kind, at: best.at, u: best.u, normal: best.normal };
+    return { kind, at: m.at, u: m.t, normal: m.normal, block: m.block };
   }
   // A quaternion [x, y, z, w] turning +y to unit `d` (the server's
   // shot::quat_to, unscaled).
@@ -230,12 +222,16 @@ window.Bow = (() => {
   // The `land` transform (mm, quaternion × 10000) of an arrow whose tip is
   // at `tip` (m) pointing along `dir`.
   const transform = (tip, dir) => [...tip.map((c) => Math.round(c * 1000)), ...quatTo(dir).map((c) => Math.round(c * 10000))];
-  // Lying flat on the floor at (x, z) along the level part of `dir`.
-  function lying(at, dir) {
+  // Lying flat at (x, z) along the level part of `dir`, on the highest top
+  // there at or below `at` (a hand over it: the floor under a bridge it
+  // fell past), inside the field.
+  function lying(at, dir, place = window.Place.current()) {
     let d = [dir[0], 0, dir[2]];
     if (!(Math.abs(d[0]) + Math.abs(d[2]) > 0)) d = [0, 0, 1];
-    const x = Math.max(-ROOM + 0.1, Math.min(ROOM - 0.1, at[0])), z = Math.max(-ROOM + 0.1, Math.min(ROOM - 0.1, at[2]));
-    return transform([x, 0.006, z], d);
+    const f = place.field;
+    const x = Math.max(f[0] + 0.1, Math.min(f[3] - 0.1, at[0])), z = Math.max(f[2] + 0.1, Math.min(f[5] - 0.1, at[2]));
+    const g = window.Place.groundAt(place, x, z, at[1], 0.05);
+    return transform([x, (g === null ? 0 : g) + 0.006, z], d);
   }
   // Where an arrow meeting the room (`m`, meets's) at velocity `v` comes
   // to rest: `land`'s transform, stuck (sunk by its speed along its flight)

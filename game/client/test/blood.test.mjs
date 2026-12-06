@@ -243,7 +243,7 @@ test("walls_are_where_they_are_drawn", () => {
   assert.equal(h.point[0], 12);
   assert.equal(Blood.arenaHit([11.6, 2, -3], [11.9, 2, -3]), null);
   const corner = Blood.arenaHit([-11.99, 3.999, 11.99], [-12.01, 4.001, 12.01]);
-  assert.ok(corner && corner.u >= -600 && corner.u < 600 && corner.v >= 0 && corner.v < 200);
+  assert.ok(corner && corner.u >= -1600 && corner.u < 1600 && corner.v >= 0 && corner.v < 300); // (the arena, slice 1: the 64 m field's cells)
   const f = Blood.arenaHit([11.999, 0.01, -11.999], [11.999, -0.01, -11.999]);
   assert.deepEqual([f.u, f.v], [599, -600]);
 });

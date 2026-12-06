@@ -1016,6 +1016,13 @@ pub enum ClientMsg {
     Paint(Vec<Entry>),
     /// Where a body stands, not yet checked.
     Stance(BodyId, Stance),
+    /// The arena, slice 2: a body landed (`crate::fall`), not yet checked.
+    Fall(Box<crate::fall::Landing>),
+    /// The arena, slice 4: a thing in flight met a block (`matter::thing_meets`):
+    /// the item, the block, the surface, what led.
+    Meets(ItemId, u32, u8, String),
+    /// The arena, slice 5: a falling piece landed on a body (`matter::crush`).
+    Crush(Box<crate::matter::Crush>),
     /// A body (the player or the clone) takes what is at a rack place or on
     /// the floor, into the hand named (0 left, 1 right) or, with none, as
     /// `rack::swap` chooses; not yet checked.
@@ -1346,6 +1353,48 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
     })
 }
 
+/// The arena, slice 2: `fall <body> <top_mm> <feet> <pose>`: body 1 or
+/// 2, the highest its feet were in the fall (mm, an `i32`), 1 if it came
+/// down on its feet else 0, and its pose at the landing (`POSE_INTS`
+/// integers, as a strike's posed target). Whether the fall is what the
+/// place allows is `fall::judge`'s to say.
+fn parse_fall(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(5 + crate::pose::POSE_INTS).collect();
+    if words.len() != 4 + crate::pose::POSE_INTS {
+        return Err(format!("a fall line is `fall <body> <top_mm> <feet> <pose>`, {} words", 4 + crate::pose::POSE_INTS));
+    }
+    let body = fighter(words[1])?;
+    let top_mm: i32 = words[2].parse().map_err(|_| format!("top {:?} is not an integer in range", clip(words[2])))?;
+    let feet = match words[3] {
+        "0" => false,
+        "1" => true,
+        w => return Err(format!("feet {:?} is not 0 or 1", clip(w))),
+    };
+    let ints = words[4..]
+        .iter()
+        .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pose = crate::pose::parse_pose(&ints)?;
+    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose })))
+}
+
+/// `crush <body> <block> <pose>`: a falling piece (the one block `block`
+/// is of) landed on body `body`, posed so (`matter::crush`).
+fn parse_crush(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(4 + crate::pose::POSE_INTS).collect();
+    if words.len() != 3 + crate::pose::POSE_INTS {
+        return Err(format!("a crush line is `crush <body> <block> <pose>`, {} words", 3 + crate::pose::POSE_INTS));
+    }
+    let body = fighter(words[1])?;
+    let block: u32 = words[2].parse().map_err(|_| format!("{:?} is not a block", clip(words[2])))?;
+    let ints = words[3..]
+        .iter()
+        .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pose = crate::pose::parse_pose(&ints)?;
+    Ok(ClientMsg::Crush(Box::new(crate::matter::Crush { body, block, pose })))
+}
+
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
 /// the body a `BodyId`, the six values `i32`, the posture a `u8`. Whether
 /// they are usable is `bodies::set_stance`'s to say.
@@ -1415,9 +1464,9 @@ fn fighter(word: &str) -> Result<BodyId, String> {
 }
 
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
-    // no other request has more than seven words (a `figures` line: body
-    // and five figures); an eighth makes any unknown
-    let words: Vec<&str> = line.split_whitespace().take(8).collect();
+    // no other request has more than nine words (a `stone` line naming its
+    // block, the arena slice 4); a tenth makes any unknown
+    let words: Vec<&str> = line.split_whitespace().take(10).collect();
     match words.as_slice() {
         ["strike", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Strike(Box::new(r), w)),
         // (the force model, slice 1: a live contact, the strike line's
@@ -1446,6 +1495,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
+        ["fall", ..] => parse_fall(line),
         ["swap", ..] => parse_swap(&words),
         ["put", ..] => parse_put(&words),
         ["stow" | "draw", ..] => parse_sheathe(&words),
@@ -1464,7 +1514,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["life"] => Ok(ClientMsg::Life),
         ["lineup"] => Ok(ClientMsg::Lineup),
         ["items"] => Ok(ClientMsg::Items),
-        ["stone", body, hand, attack, along, axis, speed, surface] => {
+        ["stone", body, hand, attack, along, axis, speed, surface, block @ ..] if block.len() <= 1 => {
             let body = match *body {
                 "1" => PLAYER,
                 "2" => CLONE,
@@ -1487,6 +1537,11 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                     .ok_or_else(|| format!("{w:?} is not a whole number up to {max}"))
             };
             let surface = n(surface, i32::from(crate::stone::SURFACES) - 1)? as u8;
+            // (the arena, slice 4: the block it met, when the page names one)
+            let block = match block.first() {
+                Some(w) => Some(w.parse::<u32>().map_err(|_| format!("{:?} is not a block", clip(w)))?),
+                None => None,
+            };
             Ok(ClientMsg::Stone(crate::stone::Meeting {
                 body,
                 hand,
@@ -1495,12 +1550,30 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 axis_cos_pm: n(axis, 1000)?,
                 speed_mm_s: n(speed, 1_000_000)?,
                 surface,
+                block,
             }))
         }
         ["stone", ..] => Err(
-            "a stone line is `stone <body> <hand> <attack|-> <along_pm> <axis_cos_pm> <speed_mm_s> <surface>`"
+            "a stone line is `stone <body> <hand> <attack|-> <along_pm> <axis_cos_pm> <speed_mm_s> <surface> [<block>]`"
                 .into(),
         ),
+        // (the arena, slice 4) a thing in flight met a block, before it lands
+        ["meets", item, block, surface, variant] => {
+            let item: ItemId = item.parse().map_err(|_| format!("{:?} is not an item", clip(item)))?;
+            let block: u32 = block.parse().map_err(|_| format!("{:?} is not a block", clip(block)))?;
+            let surface = surface
+                .parse::<u8>()
+                .ok()
+                .filter(|s| *s < crate::stone::SURFACES)
+                .ok_or_else(|| format!("{:?} is not a surface", clip(surface)))?;
+            if !crate::throw::VARIANTS.contains(variant) {
+                return Err(format!("{:?} is not edge, point or blunt", clip(variant)));
+            }
+            Ok(ClientMsg::Meets(item, block, surface, variant.to_string()))
+        }
+        ["meets", ..] => Err("a meets line is `meets <item> <block> <surface> <edge|point|blunt>`".into()),
+        // (the arena, slice 5) a falling piece landed on a body
+        ["crush", ..] => parse_crush(line),
         ["suit", body, suit] => {
             let body = match *body {
                 "1" => PLAYER,
@@ -1688,11 +1761,19 @@ mod tests {
                 axis_cos_pm: 300,
                 speed_mm_s: 9000,
                 surface: 3,
+                block: None,
             }))
         );
         assert!(matches!(parse("stone 1 0 - 0 0 0 0"), Ok(ClientMsg::Stone(m)) if m.attack.is_none()));
         assert!(parse("stone 1 0 - 1001 0 0 0").is_err());
-        assert!(parse("stone 1 0 - 0 0 0 5").is_err());
+        assert!(parse("stone 1 0 - 0 0 0 6").is_err());
+        // (the arena, slice 4: an underside, and the block met)
+        assert!(matches!(parse("stone 1 0 - 0 0 0 5 61000"), Ok(ClientMsg::Stone(m)) if m.surface == 5 && m.block == Some(61000)));
+        assert!(parse("stone 1 0 - 0 0 0 5 x").is_err());
+        assert!(parse("stone 1 0 - 0 0 0 5 1 2").is_err());
+        assert_eq!(parse("meets 40 61000 3 point"), Ok(ClientMsg::Meets(40, 61000, 3, "point".into())));
+        assert!(parse("meets 40 61000 6 point").is_err());
+        assert!(parse("meets 40 61000 3 flat").is_err());
         assert!(parse("stone 3 0 - 0 0 0 0").is_err());
         assert!(parse("stone 1 0 -").is_err());
     }
@@ -3015,6 +3096,30 @@ mod tests {
             "death\n1 2 broadsword light slash brain edged 0 255 0\n"
         );
         assert_eq!(death(&[]), "death\n");
+    }
+
+    #[test]
+    fn parses_a_fall_line() {
+        let pose = vec!["0"; crate::pose::POSE_INTS];
+        let mut words = pose.clone();
+        words[0] = "500";
+        let line = format!("fall 2 3000 1 {}", words.join(" "));
+        match parse(&line) {
+            Ok(ClientMsg::Fall(l)) => {
+                assert_eq!((l.body, l.top_mm, l.feet, l.pose.pos_mm), (CLONE, 3000, true, [500, 0, 0]));
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            "fall".to_string(),
+            format!("fall 3 3000 1 {}", pose.join(" ")),
+            format!("fall 1 3000 2 {}", pose.join(" ")),
+            format!("fall 1 high 0 {}", pose.join(" ")),
+            format!("fall 1 3000 0 {}", pose[1..].join(" ")),
+            format!("fall 1 3000 0 {} 0", pose.join(" ")),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

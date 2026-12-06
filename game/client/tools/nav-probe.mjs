@@ -1,0 +1,40 @@
+// A look at the clone's map of the arena (Nav): how long it takes to build,
+// and a few ways over it.   node game/client/tools/nav-probe.mjs
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { load } from "../test/load.mjs";
+load(["nav.js"]);
+const { Place, Nav } = globalThis;
+const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../models/place.txt"), "utf8");
+const b = Place.build(Place.parse(PLAN));
+let t = performance.now();
+const nav = Nav.build(b);
+console.log(`built in ${(performance.now() - t).toFixed(0)} ms; nodes ${[...nav.count].reduce((a, c) => a + c, 0)}`);
+const show = (name, a, c, drop) => {
+  t = performance.now();
+  const w = Nav.find(nav, a, c, drop);
+  const ms = performance.now() - t;
+  if (!w) return console.log(name, "none");
+  const kinds = w.reduce((o, p) => ((o[p.kind] = (o[p.kind] || 0) + 1), o), {});
+  const end = w[w.length - 1];
+  console.log(`${name}: ${w.length} steps ${JSON.stringify(kinds)} to [${end.x.toFixed(2)}, ${end.y.toFixed(2)}, ${end.z.toFixed(2)}] max y ${Math.max(...w.map((p) => p.y)).toFixed(2)} in ${ms.toFixed(1)} ms`);
+};
+const rack = Place.anchor(b, "rack").pos;
+show("clone start to its rack (north wall inner face)", [0, 0, 27.5], [-rack[0], 0, -rack[2] - 0.9]);
+show("player start to the upper floor", [0, 0, -27.5], [7, 3, 0]);
+show("floor to the platform", [0, 0, 0], [0, 1, 6.3]);
+show("floor to the gallery", [0, 0, 0], [-8.5, 3, 3]);
+show("upper floor to the hollow, safe drops (2.2 m)", [7, 3, 0], [11.5, -1, -2], 2.2);
+show("upper floor to the hollow, any drop", [7, 3, 0], [11.5, -1, -2], Infinity);
+show("upper floor to the keep floor, safe", [7, 3, -2], [2, 0, -2], 2.2);
+const hg = Nav.highGround(nav, [0, 0, 8], [0, 0, -4]);
+console.log("high ground from the keep's north, you at its south:", hg && [hg.x, hg.y, hg.z, hg.cost.toFixed(1)]);
+const cv = Nav.nextCover(nav, [0, 0, 20], [0, 0, -4]);
+console.log("cover coming in from the north field, your bow in the keep:", cv && [cv.x, cv.y, cv.z, cv.cost.toFixed(1)]);
+let tt = performance.now();
+for (let i = 0; i < 10; i++) Nav.highGround(nav, [0, 0, 8], [0, 0, -4]);
+console.log(`high ground: ${((performance.now() - tt) / 10).toFixed(1)} ms a look`);
+tt = performance.now();
+for (let i = 0; i < 10; i++) Nav.find(nav, [0, 0, 27.5], [-15, 2, -14], 2.2);
+console.log(`a way to the boulder's top (none: it is out of reach): ${((performance.now() - tt) / 10).toFixed(1)} ms a look`);

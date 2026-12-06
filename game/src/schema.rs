@@ -476,6 +476,24 @@ pub enum Place {
     Carried { body: BodyId, slot: u8 },
 }
 
+/// The arena, slices 4-5 (`matter`): what a fight has done to one block of
+/// the place (a `place_changes` row): its level (0 whole, 1 to 3 marked,
+/// chipped, cracked or cut into, [`BlockState::GONE`] knocked out or cut
+/// through: no longer there), how far it has fallen (mm; a loose piece
+/// lying lower than the plan built it) and when it last changed (server
+/// `now_ms`: a piece's fall, which a `crush` names).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct BlockState {
+    pub level: u8,
+    pub drop_mm: i32,
+    pub since_ms: u64,
+}
+
+impl BlockState {
+    /// The level of a block no longer there.
+    pub const GONE: u8 = 4;
+}
+
 /// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
 /// (server `now_ms`; 0 not drawing) and when its next arrow is nocked (it
 /// may not draw before).
@@ -818,6 +836,12 @@ pub struct Arena {
     /// its body's `draws` row and its flight its `loosed` row, as an
     /// arrow's.
     pub throws: Table<String, ThrowRow>,
+    /// The arena (project 10): what a fight has changed of the place's
+    /// plan, by block number (`place`; ground columns first, then the
+    /// parts' blocks, in the plan's order) -> its state ([`BlockState`]:
+    /// how hurt it is, gone, or fallen and lying lower; slices 4-5,
+    /// `matter`); `R` clears it.
+    pub place_changes: Table<u32, BlockState>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1167,8 +1191,14 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// 1: each thrown weapon's shape); a thrown item may be `Flying`,
 /// `Lodged` or `InShield` as an arrow is. 64: throwing, slice 3 (the bow
 /// thrown): the `throws` row's `blow_pm`, the bow's `throws` row,
-/// `Place::Carried` (a body's arrows with no bow).
-pub const FORMAT_VERSION: u64 = 64;
+/// `Place::Carried` (a body's arrows with no bow). 65: the arena, slice 1
+/// (the ruin in the field): the `place_changes` table, a 64 m room (the
+/// racks, the arrows lying and the paint where the old 24 m room had
+/// none). 66: the arena, slices 4-5 (weapons meet matter, pieces fall):
+/// the `place_changes` row is a [`BlockState`] (it was a bare `u8`, never
+/// written), and the plan's posts and beams are laid in shorter blocks
+/// (a plan change: the blocks' numbers moved).
+pub const FORMAT_VERSION: u64 = 66;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

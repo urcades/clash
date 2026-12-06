@@ -429,13 +429,16 @@ window.Live = (() => {
   }
 
   // ---- walls and floor (the force model, slice 5) ----
-  // The arena is a box: the floor at y = 0 and four walls at ±ARENA_HALF m
-  // across x and z (render.js's ARENA_HALF, Blood's LIMIT), WALL_TOP high.
-  // A held weapon meets them: an edge or a blunt face is stopped there (it
-  // does not pass through, its turning into the surface is lost and it
-  // comes back WALL_BOUNCE of it), and a point driven in along the weapon
-  // faster than STICK_SPEED sticks until it is pulled free. Nothing marks
-  // or harms the walls. Plain constants, as slices 1-4's.
+  // The place (Place: the arena, slice 1, its blocks; the old room was a
+  // box, the floor at y = 0 and four walls at ±12 m, 4 m high: Place.FLAT).
+  // A held weapon meets its surfaces: an edge or a blunt face is stopped
+  // there (it does not pass through, its turning into the surface is lost
+  // and it comes back WALL_BOUNCE of it), and a point driven in along the
+  // weapon faster than STICK_SPEED sticks until it is pulled free. (The
+  // arena, slice 4: the server marks the place by the `stone` line, and the
+  // block's material decides whether a point sticks or an edge bites:
+  // `sticks`, `bites`.) Plain constants, as slices 1-4's.
+  // (the old room's, for what still reads them: Place.flat()'s half and its walls' height)
   const ARENA_HALF = 12, WALL_TOP = 4;
   // The weapon's half-thickness (m): a surface is met this far before the
   // weapon's line reaches it (a voxel's half).
@@ -465,46 +468,66 @@ window.Live = (() => {
   // pressed straight at a wall skids aside rather than flicking round.
   const HOLD_MOST = 0.3;
 
-  // How far a point `p` is out of the arena (m: + out, − clear): its
-  // deepest past a wall (below WALL_TOP) or under the floor, the surface's
-  // outward normal and name.
-  function outPoint(p) {
-    let best = { depth: SKIN - p[1], normal: [0, -1, 0], surface: "floor" };
-    const lim = ARENA_HALF - SKIN;
-    if (p[1] < WALL_TOP) {
-      for (const [k, sg] of [[0, 1], [0, -1], [2, 1], [2, -1]]) {
-        const d = sg * p[k] - lim;
-        if (d > best.depth) best = { depth: d, normal: k === 0 ? [sg, 0, 0] : [0, 0, sg], surface: "wall" };
-      }
-    }
-    return best;
+  // How far a point `p` is out of the arena (m: + out, − clear): how deep
+  // in a block it is, or how near a surface it faces (Place.outPoint: the
+  // old room's floor and walls give what they gave), the surface's normal
+  // (pointing into it, out of the room) and name ("floor": a top).
+  function outPoint(p, place = window.Place.current()) {
+    return window.Place.outPoint(place, p);
   }
   // How far the weapon `blade` ({ base, tip }, world m) is out of the
-  // arena: the deeper of its two ends (the box is convex: a straight
-  // weapon is in when both are). { depth, end ("tip" | "base"), at (that
-  // end), normal, surface }.
-  function outOf(blade) {
-    const a = outPoint(blade.tip), b = outPoint(blade.base);
-    return a.depth >= b.depth ? { ...a, end: "tip", at: blade.tip.slice() } : { ...b, end: "base", at: blade.base.slice() };
+  // arena: the deeper of its two ends; with both clear, where its length
+  // first meets a block (a post or a rail across the blade), SKIN deep.
+  // { depth, end ("tip" | "base"), at (that end), normal, surface }.
+  function outOf(blade, place = window.Place.current()) {
+    const a = outPoint(blade.tip, place), b = outPoint(blade.base, place);
+    const o = a.depth >= b.depth ? { ...a, end: "tip", at: blade.tip.slice() } : { ...b, end: "base", at: blade.base.slice() };
+    if (o.depth > 0) return o;
+    const m = window.Place.segment(place, blade.base, blade.tip);
+    if (!m) return o;
+    const n = m.normal.map((v) => -v || 0);
+    return { depth: SKIN, normal: n, surface: n[1] < -0.5 ? "floor" : "wall", end: "tip", at: m.at, block: m.block };
   }
   // Where between blades `b0` and `b1` (each end moving straight between
   // them) the weapon first goes out: the share 0..1 of the way, or −1
   // when it does not, or when `b0` is already out (a weapon that starts in
   // a wall is not stopped by it: only one that comes in from the arena).
-  function crossing(b0, b1) {
-    if (!b0 || !b1 || outOf(b0).depth > 0) return -1;
+  // An end that ends in a block is found by halving (as the old room's
+  // walls were); one that passed through a thin block on the way (a post,
+  // a rail), or the blade's length meeting one, is found along its line.
+  const CROSS_LOOKS = 8;
+  function crossing(b0, b1, place = window.Place.current()) {
+    if (!b0 || !b1 || outOf(b0, place).depth > 0) return -1;
     let g = Infinity;
     for (const end of ["tip", "base"]) {
       const p0 = b0[end], p1 = b1[end];
-      if (outPoint(p1).depth <= 0) continue;
+      if (outPoint(p1, place).depth <= 0) continue;
       // (each surface's depth is straight along the way: the first that
       // passes 0)
       let lo = 0, hi = 1;
       for (let i = 0; i < 20; i++) {
         const m = (lo + hi) / 2, q = [0, 1, 2].map((k) => p0[k] + (p1[k] - p0[k]) * m);
-        if (outPoint(q).depth > 0) hi = m; else lo = m;
+        if (outPoint(q, place).depth > 0) hi = m; else lo = m;
       }
       g = Math.min(g, hi);
+    }
+    if (g !== Infinity) return g;
+    for (const end of ["tip", "base"]) {
+      const m = window.Place.segment(place, b0[end], b1[end]);
+      if (m) g = Math.min(g, m.t);
+    }
+    if (g === Infinity) {
+      // (the blade's length swept through something thin: looked for a
+      // CROSS_LOOKS'th of the way at a time, then halved down to it)
+      for (let k = 1; k <= CROSS_LOOKS && g === Infinity; k++) {
+        if (!(outOf(blend(b0, b1, k / CROSS_LOOKS), place).depth > 0)) continue;
+        let lo = (k - 1) / CROSS_LOOKS, hi = k / CROSS_LOOKS;
+        for (let i = 0; i < 16; i++) {
+          const m = (lo + hi) / 2;
+          if (outOf(blend(b0, b1, m), place).depth > 0) hi = m; else lo = m;
+        }
+        g = hi;
+      }
     }
     return g === Infinity ? -1 : g;
   }
@@ -532,12 +555,31 @@ window.Live = (() => {
   // length: its tip's velocity `v` (m/s, world) at least STICK_SPEED along
   // the weapon's `axis` (unit, toward the tip) within STICK_COS of it, the
   // axis into the surface (outward `normal`) as much.
-  function sticks(row, end, v, axis, normal) {
+  // (the arena, slice 4) `matter`: the met block's material's row
+  // (Place.matterOf): with one, a point sticks only in what bites (timber,
+  // earth: its `bite` above 0); without (the old room, a place with no
+  // matter rows), as it always did.
+  function sticks(row, end, v, axis, normal, matter = null) {
     const z = lastZone(row);
     if (!z || !z.pointed || end !== "tip") return false;
+    if (matter && !(matter.bite > 0)) return false;
     const sp = Math.hypot(v[0], v[1], v[2]), along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2];
     const into = axis[0] * normal[0] + axis[1] * normal[1] + axis[2] * normal[2];
     return along >= STICK_SPEED && sp > 0 && along / sp >= STICK_COS && into >= STICK_COS;
+  }
+  // (the arena, slice 4) Whether a clicked swing's edge bites into what it
+  // met and lodges there: the met block's material bites (`matter.bite`,
+  // m/s, above 0: timber, earth), the weapon leads with an edge where it
+  // met (its last zone edged), and it went into the surface (outward
+  // `normal`) at least that fast, across its own `axis` more than along it
+  // (a cut, not a thrust: a thrust sticks by `sticks`).
+  function bites(row, v, axis, normal, matter) {
+    if (!matter || !(matter.bite > 0)) return false;
+    const z = lastZone(row);
+    if (!z || z.contact !== "edged") return false;
+    const sp = Math.hypot(v[0], v[1], v[2]), into = v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2];
+    const along = Math.abs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]);
+    return sp > 0 && into >= matter.bite && along < into;
   }
   // How long (ms) pulling a point free takes: in at `speed` m/s, the arm's
   // push `tau` (N·m, `push`: two hands push twice as hard, a tired arm
@@ -570,7 +612,7 @@ window.Live = (() => {
     if (!(o.depth > -NEAR_WALL)) return null;
     const { dy, dp } = turnGrad(o.at, sh, yaw), n = o.normal;
     const g = [dy[0] * n[0] + dy[1] * n[1] + dy[2] * n[2], dp[0] * n[0] + dp[1] * n[1] + dp[2] * n[2]];
-    return { depth: o.depth, g, normal: n, surface: o.surface, end: o.end, at: o.at, yaw: s.yaw, pitch: s.pitch, pos: pos ? pos.slice() : null };
+    return { depth: o.depth, g, normal: n, surface: o.surface, end: o.end, at: o.at, yaw: s.yaw, pitch: s.pitch, pos: pos ? pos.slice() : null, block: o.block };
   }
   // The trailing state `s` (just stepped) held out of the surface `wall`
   // (wallOf's, last frame's), the body now at `pos`: where it would now be
@@ -638,7 +680,7 @@ window.Live = (() => {
   // anyone, it orders no blow and its goal (`goal`, [x, z]) is moved
   // SHY_M off that wall (`normal`, outward), held inside the arena.
   const SHY_MS = 1200, SHY_M = 0.8;
-  function shyGoal(goal, normal, limit = ARENA_HALF - 0.6) {
+  function shyGoal(goal, normal, limit = window.Place.current().half - 0.6) {
     if (!goal || !normal) return goal;
     const c = (x) => Math.max(-limit, Math.min(limit, x));
     return [c(goal[0] - normal[0] * SHY_M), c(goal[1] - normal[2] * SHY_M)];
@@ -649,17 +691,24 @@ window.Live = (() => {
   // it swung (null: a live weapon, `-`), the end that met (`end`: "tip"
   // 1000 along it, "base" 0), how nearly along its own `axis` (unit) it
   // travelled at velocity `v` (m/s) × 1000, how fast (mm/s), and which
-  // surface (Live.outOf's "floor" or "wall" and its outward `normal`): 0
-  // the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z, as paint numbers them.
-  function stoneLine(id, hand, attack, end, v, axis, surface, normal) {
+  // surface (Live.outOf's "floor" or "wall" and its `normal`, into it): 0
+  // the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z, as paint numbers them, 5
+  // an underside (the arena, slice 4). With `block` (slice 4: the block it
+  // met, a number of the server's place), it is named last: the server
+  // judges the block too.
+  function stoneLine(id, hand, attack, end, v, axis, surface, normal, block = null) {
     const speed = Math.hypot(v[0], v[1], v[2]);
     const cos = speed > 0 ? Math.abs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2]) / speed : 0;
-    const s = surface === "floor" ? 0 : normal[0] > 0 ? 1 : normal[0] < 0 ? 2 : normal[2] > 0 ? 3 : 4;
-    return `stone ${id} ${hand === "left" ? 0 : 1} ${attack || "-"} ${end === "tip" ? 1000 : 0} ${Math.min(1000, Math.round(cos * 1000))} ${Math.min(1000000, Math.round(speed * 1000))} ${s}`;
+    const s = surface === "floor" ? 0 : normal[1] > 0.5 ? 5 : normal[0] > 0 ? 1 : normal[0] < 0 ? 2 : normal[2] > 0 ? 3 : 4;
+    const tail = Number.isInteger(block) && block >= 0 ? ` ${block}` : "";
+    return `stone ${id} ${hand === "left" ? 0 : 1} ${attack || "-"} ${end === "tip" ? 1000 : 0} ${Math.min(1000, Math.round(cos * 1000))} ${Math.min(1000000, Math.round(speed * 1000))} ${s}${tail}`;
   }
+  // (the arena, slice 4) The surface number of a face met (stoneLine's),
+  // from its `normal` into it.
+  const surfaceOf = (normal) => (normal[1] < -0.5 ? 0 : normal[1] > 0.5 ? 5 : normal[0] > 0 ? 1 : normal[0] < 0 ? 2 : normal[2] > 0 ? 3 : 4);
 
   return {
-    stoneLine,
+    stoneLine, surfaceOf, bites,
     ARENA_HALF, WALL_TOP, SKIN, WALL_BOUNCE, STICK_SPEED, STICK_COS, EMBED, PULL_LEAST, PULL_PER, PULL_MOST, LOOK_PULL, REACH_PULL, NEAR_WALL, HOLD_MOST, SHY_MS, SHY_M,
     outPoint, outOf, crossing, blend, cutAtWalls, sticks, pullMs, turnGrad, wallOf, against, holdAt, pulls, freed, embedAt, shyGoal,
     BOUNCE, presented, exchange, knock, comeBack, closest, tail,

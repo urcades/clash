@@ -1898,10 +1898,12 @@ mod tests {
     /// back (`Place::OnBack`). Format 61: an arrow in a shield. Format 62:
     /// the `pulls` table (the bow, slice 3). Format 63: the `throws` table
     /// (throwing, slice 1). Format 64: throwing, slice 3 (the throw row's
-    /// `blow_pm`, the bow's row, `Place::Carried`).
+    /// `blow_pm`, the bow's row, `Place::Carried`). Format 65: the arena,
+    /// slice 1 (`place_changes`, the 64 m room). Format 66: the arena,
+    /// slices 4-5 (`BlockState`, the posts and beams in shorter blocks).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 64);
+        assert_eq!(FORMAT_VERSION, 66);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

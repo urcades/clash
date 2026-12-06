@@ -66,9 +66,10 @@ pub const WALK_MOST_MM_S: i64 = 4000;
 pub const G_MM_S2: f64 = 9810.0;
 /// The slack on a reported speed's bound, per mille (frame timing).
 pub const SLACK_PM: i64 = 1250;
-/// How far from the arena's middle anything of a shot may be, mm (the room
-/// is 24 m across).
-pub const ROOM_MM: i32 = 12_500;
+/// How far from the arena's middle anything of a shot may be, mm (the arena,
+/// slice 1: the 64 m field, `place`'s; the place itself holds a loose and
+/// a landing inside it, [`crate::place::Built::in_room`]).
+pub const ROOM_MM: i32 = 32_500;
 
 /// The `shot.*` knobs the server reads, in their own units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,17 +195,19 @@ pub fn quat_to(d: [f64; 3]) -> [i32; 4] {
     [x, y, z, w].map(|c| (c / n * 10000.0).round() as i32)
 }
 
-/// Where an arrow lies flat on the floor at `at_mm` (x, z), pointing along
-/// `dir` (only its level part counts; none: +z).
-pub fn lying(at_mm: [i32; 2], dir: [f64; 3]) -> [i32; 7] {
+/// Where an arrow lies flat at `at_mm` (x, z), fallen from `from_y` (mm),
+/// pointing along `dir` (only its level part counts; none: +z): on the
+/// highest top of the place there at or below `from_y` (the arena, slice
+/// 1: the floor under a bridge it fell past, the bridge it fell on), 6 mm
+/// up, inside the field.
+pub fn lying(at_mm: [i32; 2], dir: [f64; 3], from_y: i32) -> [i32; 7] {
     let mut d = [dir[0], 0.0, dir[2]];
     if d[0].abs() + d[2].abs() <= 0.0 {
         d = [0.0, 0.0, 1.0];
     }
     let q = quat_to(d);
-    let x = at_mm[0].clamp(-ROOM_MM, ROOM_MM);
-    let z = at_mm[1].clamp(-ROOM_MM, ROOM_MM);
-    [x, 6, z, q[0], q[1], q[2], q[3]]
+    let (x, y, z) = crate::place::rest_on(at_mm[0], at_mm[1], from_y);
+    [x, y + 6, z, q[0], q[1], q[2], q[3]]
 }
 
 /// Every bow's and arrow's row as a fresh arena has them: the player's bow
@@ -539,7 +542,7 @@ pub fn loose(db: &Db<Arena>, l: &Loose, now_ms: u64) -> Result<i32, String> {
     if !(900.0..=1100.0).contains(&len) {
         return Err("a loose's way is a unit vector × 1000".into());
     }
-    if l.from[0].abs() > ROOM_MM || l.from[2].abs() > ROOM_MM || !(-500..=5000).contains(&l.from[1]) {
+    if !crate::place::get().in_room(l.from, 500) {
         return Err("a loose is from inside the room".into());
     }
     db.write(|tx| {
@@ -601,7 +604,7 @@ pub fn loose(db: &Db<Arena>, l: &Loose, now_ms: u64) -> Result<i32, String> {
 /// lying): `Place::Stuck`, its `loosed` row gone. Refused unless it is in
 /// flight; the place must be inside the room and the quaternion not zero.
 pub fn land(db: &Db<Arena>, arrow: ItemId, at: [i32; 7]) -> Result<(), String> {
-    if at[0].abs() > ROOM_MM || at[2].abs() > ROOM_MM || !(-1000..=5000).contains(&at[1]) {
+    if !crate::place::get().in_room([at[0], at[1], at[2]], 1000) {
         return Err("an arrow lands inside the room".into());
     }
     if at[3..].iter().all(|&c| c == 0) {
@@ -668,8 +671,8 @@ pub fn land_flying(db: &Db<Arena>) -> fold3::Result<()> {
                 continue;
             }
             let at = match l {
-                Some(l) => lying([l.from[0], l.from[2]], l.vel.map(f64::from)),
-                None => lying([0, 0], [0.0, 0.0, 1.0]),
+                Some(l) => lying([l.from[0], l.from[2]], l.vel.map(f64::from), l.from[1]),
+                None => lying([0, 0], [0.0, 0.0, 1.0], 1000),
             };
             tx.items.upsert(id, ItemRow { at: Place::Stuck { at }, ..row })?;
             if l.is_some() {
@@ -730,7 +733,7 @@ pub fn follow_cut(
                 Some(to) => Place::Lodged { body: to, part, cell, dir },
                 None => {
                     let w = cells[i].1;
-                    Place::Stuck { at: lying([w[0] as i32, w[2] as i32], [0.0, 0.0, 1.0]) }
+                    Place::Stuck { at: lying([w[0] as i32, w[2] as i32], [0.0, 0.0, 1.0], w[1] as i32) }
                 }
             },
             None => continue,

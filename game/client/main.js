@@ -329,8 +329,12 @@
   // slot), 900.. (Belt.matrix): clear of the racks' 110..149
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
-  const LIMIT = 11.6; // the hull's centre may come this close to a wall
-  const CAMERA_LIMIT = 11.8, CAMERA_FLOOR = 0.2;
+  // (the arena, slice 1: the place, Place: its blocks stop bodies, the
+  // camera, weapons, arrows, blood and pieces; the old room's 11.6 m limit
+  // is the hull's half width off the field's walls)
+  const HULL = 0.4; // m: the player's hull each side of its centre (Move's 0.8 m)
+  const limitNow = () => Place.current().half - HULL; // the hull's centre may come this close to a field wall
+  const CAMERA_PAD = 0.2; // m: the third-person camera keeps this off what it would pass into
   // metres beyond the clone's hull a downed player's head is kept, and how
   // fast (m/s) its body is eased back to keep it there
   const HEAD_MARGIN = Mortal.HEAD_MARGIN, HEAD_PUSH = 1.5; // (the margin is shared with the clone's mind)
@@ -372,13 +376,16 @@
   // the camera's last view matrix, where sounds are heard from)
   Sound.attach({ ignore: () => !!input.panel });
   let listenerView = null;
-  input.yaw = Math.PI; // at z = −4, facing the clone along +z
+  input.yaw = Math.PI; // at its start, facing the clone along +z
 
   // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
   // null: none yet, or the player already overlaps it (then it lets go)
   let blocker = null;
-  const env = { hits: (p, h) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT || Move.blocks(p, h, blocker) };
-  const player = Move.make([0, 0, -4]);
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker) };
+  // the player's start: the place's `player` anchor (the old room's [0, 0,
+  // −4] facing +z; the arena's −z edge of the field)
+  const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
+  const player = Move.make(startOf().pos);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -424,6 +431,77 @@
   // stance is kept by the server), and whether this connection's `stance`
   // frame has come (until then a sword never placed waits for it).
   const cloneState = Clone.create();
+  // (the arena, slice 1) the clone's step held by the place, by the
+  // player's rules (Move's): it goes where its hull fits lifted by a step
+  // (up a stair, a ramp, the ground's unevenness), sliding along what stops
+  // it (one axis at a time), and stands on the highest top under its hull,
+  // falling to it under gravity when that is below it. (slice 3) It jumps
+  // when its way says so (Move's jump), and the step is Nav's (stepBody),
+  // the duel simulator's too. `from`: where it stood before this frame's
+  // step. `cloneFeet.air`: in the air (jumping or falling).
+  const cloneFeet = { pos: cloneState.pos, vy: 0, air: false };
+  const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
+  function placeClone(from, dt, jump) {
+    cloneFeet.pos = cloneState.pos;
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, navOpts());
+  }
+  // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
+  // a frame once the place is known (navGrow), so no frame stalls; its way
+  // (cloneRouter); its high ground with a bow and its cover from yours,
+  // looked for at most each SPOT_MS (cloneSpot)
+  let nav = null, cloneRouter = Nav.router(), cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
+  const NAV_MS = 3, SPOT_MS = 1000;
+  Place.listen((b) => { nav = Nav.create(b, navOpts()); cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null }; });
+  function cloneGoal(decision, now) {
+    const nk = Nav.knobs(tuningValues);
+    if (!nk.on) return null;
+    const b = Place.current(), me = cloneState.pos, you = player.p, g = decision.goal;
+    const caps = cloneRec.caps ? cloneRec.caps.caps : null;
+    const legs = caps === null ? 2 : ((caps >> 2) & 1) + ((caps >> 3) & 1);
+    const blood = (id) => (bloodOf.get(id) ? bloodOf.get(id).pm : 1000);
+    const maxDrop = Nav.maxDrop({ giveMm: Number(tuningValues["fall.give_mm"]) / 1000, legs, fleeing: decision.mode === "flee", below: you[1] < me[1] - 1, mine: blood(CLONE), yours: blood(PLAYER) }, nk);
+    // (the bow: the high ground; against your bow: cover, then the next)
+    const dist = Math.hypot(you[0] - me[0], you[2] - me[2]);
+    const bowMine = !!(arms && holds && Bow.held(holds, arms, CLONE)), bowYours = !!(arms && holds && Bow.held(holds, arms, PLAYER));
+    const kind = decision.mode === "regear" || decision.mode === "flee" ? null : bowMine && dist > 5 ? "high" : bowYours && !bowMine && dist > 6 ? "cover" : null;
+    if (kind !== cloneSpot.kind) cloneSpot = { at: -Infinity, spot: null, kind, since: null };
+    let goal = [g[0], Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1]) ?? me[1]), g[1]];
+    let face;
+    if (kind && nav && nav.done) {
+      const s = cloneSpot, at = s.spot && Math.hypot(s.spot.x - me[0], s.spot.z - me[2]) < 0.6 && Math.abs(s.spot.y - me[1]) < 0.4;
+      if (at && s.since === null) s.since = now;
+      const done = kind === "cover" && at && now - s.since >= nk.coverMs;
+      if ((!s.spot && now - s.at >= SPOT_MS) || done) {
+        s.at = now; s.since = null;
+        s.spot = kind === "high" ? Nav.highGround(nav, me, you, { maxDrop }, nk) : Nav.nextCover(nav, me, you, { maxDrop });
+      }
+      if (s.spot) {
+        goal = [s.spot.x, s.spot.y, s.spot.z];
+        face = Math.atan2(me[0] - you[0], me[2] - you[2]);
+      }
+    }
+    const r = Nav.route(cloneRouter, nav, me, goal, { ...navOpts(), maxDrop }, now);
+    // (going its way round, well off you: it faces where it goes)
+    if (face === undefined && r.routed && dist > 6) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
+    return face === undefined ? r : { ...r, face };
+  }
+  // (the arena, slice 2) falls: one tracker for each body, by the same
+  // rule (Fall); a landing that came down more than a step goes to the
+  // server as a `fall` line with the body's pose there, on its feet when
+  // it stands and no push sent it off, and the server judges it as a blow
+  // (game/src/fall.rs). Nothing is shown: the body's state shows the hurt.
+  let playerFallState = Fall.create(), cloneFallState = Fall.create();
+  function landed(body, s, p, grounded, pushing, stands, poseOf) {
+    const l = Fall.step(s, p[1], grounded, pushing);
+    if (!Fall.worth(l, Move.C.STEP) || !net || !rig) return;
+    const pose = poseOf();
+    if (!pose) return;
+    try {
+      net.send(Fall.line(body, l, stands && !l.pushed, { ...pose, pos: p.slice() }));
+    } catch (e) {
+      console.warn("fall:", e.message);
+    }
+  }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   // The clone's mind (Mind): `fighting` (P switches it; the arena starts
   // fighting and R keeps it), its memory, and its knobs (clone.light,
@@ -856,8 +934,6 @@
   // with (the bar's, then one per place).
   let rackModels = null;
   const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackBarAt3 = new Float32Array(16), rackBarAt4 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
-  // the wall the rack hangs on, the −z one (Rack), as an index into Render.WALLS
-  const RACK_WALL = Render.WALLS.findIndex((w) => w.axis === "z" && w.at === -Render.ARENA_HALF);
   // The swap (Rack): what the player would take now (or null), holding E,
   // and a refused swap's words shown a moment ({ text, until } or null).
   let swapTarget = null, swapError = null;
@@ -1192,6 +1268,9 @@
         if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
         if (m) {
           const L = Bow.landing(m, seg.to.v, k);
+          // (the arena, slice 4: the block it met takes it, before it lands)
+          const mb = blockNamed(m.block);
+          if (net && mb !== null) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
           if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
           f.done = true;
           f.doneAt = now;
@@ -1587,6 +1666,9 @@
           const p0 = sunk > 0 ? at.b.base.map((c0, i) => c0 + at.at.a[i] * sunk) : at.b.base;
           const b = { base: p0, tip: p0.map((c0, i) => c0 + at.at.a[i] * h.f.fig.len) };
           h.m = Throw.matrix(h.row, b, at.at.e, metres, h.m || new Float32Array(16));
+          // (the arena, slice 4: the block it met takes it, by what leads it, before it lands)
+          const mb = blockNamed(m.block);
+          if (net && mb !== null) net.send(`meets ${item} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} ${Throw.variant(h.f, at.at, seg.to.v)}`);
           if (net) net.send(`land ${item} ${Throw.pieceAt(h.m).join(" ")} ${sunk > 0 ? 1 : 0}`);
           h.done = true;
           h.doneAt = now;
@@ -1973,7 +2055,151 @@
     }
     fullNote.textContent = text;
   }
+  // (the arena, slice 1) the place the page plays in: the server's plan
+  // (`place` frame), built here as the server built it; until it comes,
+  // the old room. A new place is drawn (in chunks, once) and the player
+  // put at its start.
+  let placeBuilt = null;
+  function usePlace(b) {
+    Place.use(b);
+    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field);
+    placeBuilt = b;
+  }
+  usePlace(Place.flat());
+  // (the arena, slices 4-5: weapons meet matter, pieces fall) The server's
+  // place (the `place` frame's), whose blocks are numbered as the server's:
+  // a meeting with one of them names it (`stone`, `meets`), and the
+  // server's changes to it come in the `blocks` frame (placeChanged). The
+  // old room before the frame names none.
+  let serverPlace = null;
+  const onServerPlace = () => !!serverPlace && Place.current() === serverPlace;
+  const blockNamed = (block) => (onServerPlace() && Number.isInteger(block) && block >= 0 ? block : null);
+  // the met block's material's row (Place.matterOf; none in the old room)
+  const matterAt = (block) => (Number.isInteger(block) && block >= 0 ? Place.matterOf(Place.current(), block) : null);
+  // The pieces falling now, each { key, ids (a Set of blocks), from (m:
+  // how far it falls), t0 (ms), mesh, lift (m) }: drawn by Render.setFalling
+  // until they land; their blocks already lie where they will (Move, Nav
+  // and the weapons meet them there).
+  let fallingPieces = [], fallCount = 0;
+  // The server's changes `list` ([block, level, drop mm], all of them)
+  // made to the place: only the chunks they touch drawn again
+  // (Place.redraw), the clone's map told (Nav.touch), a weapon lodged in a
+  // block now gone let go, and what fell (a drop grown: one piece for each
+  // drop, as the server lets a piece fall whole) drawn falling when
+  // `animate` (fallingFrame), else lying at once.
+  function placeChanged(list, now, animate) {
+    const b = serverPlace;
+    if (!b || Place.current() !== b) return;
+    const changes = Place.apply(b, list || []);
+    if (!changes.length) return;
+    if (animate) {
+      const byDrop = new Map();
+      for (const c of changes) {
+        if (!(c.drop > c.was.drop) || c.level >= Place.GONE) continue;
+        const d = c.drop - c.was.drop;
+        if (!byDrop.has(d)) byDrop.set(d, new Set());
+        byDrop.get(d).add(c.id);
+      }
+      for (const [d, ids] of byDrop) {
+        const mesh = Place.mesh(b, { only: ids })[0] || null;
+        fallingPieces.push({ key: `fall${fallCount++}`, ids, from: d / 1000, t0: now, mesh, lift: d / 1000 });
+      }
+    }
+    const { keys, box } = Place.redraw(b, changes);
+    drawPlaceChunks(keys);
+    if (nav && box) Nav.touch(nav, box[0] - 0.5, box[1] - 0.5, box[2] + 0.5, box[3] + 0.5);
+    // (a weapon lodged in a block now gone is free: its swing runs on)
+    for (const [id, st] of stuckBy) {
+      if (!Number.isInteger(st.block) || st.block < 0 || b.level[st.block] < Place.GONE) continue;
+      if (st.swing && st.swing.pause) st.swing.pause.until = now;
+      stuckBy.delete(id);
+    }
+  }
+  // The place's chunks `keys` built again (a piece still falling is drawn
+  // by itself), and the falling pieces handed to the renderer.
+  function drawPlaceChunks(keys) {
+    const skip = new Set();
+    for (const f of fallingPieces) for (const id of f.ids) skip.add(id);
+    if (keys && keys.size) Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip }));
+    Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, mesh: f.mesh, lift: f.lift })));
+    for (const f of fallingPieces) f.mesh = null; // (uploaded once)
+  }
+  // Each falling piece a frame on, at Move's gravity (so a body on it falls
+  // with it); landed, it is drawn in its chunks, and a body under it is
+  // struck (`crush`, Matter on the server) and set on it.
+  function fallingFrame(now) {
+    if (!fallingPieces.length || !serverPlace) return;
+    const g = Move.C.sv_gravity, landed = [];
+    for (const f of fallingPieces) {
+      const t = Math.max(0, now - f.t0) / 1000;
+      f.lift = Math.max(0, f.from - 0.5 * g * t * t);
+      if (f.lift <= 0) landed.push(f);
+    }
+    if (!landed.length) { Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, lift: f.lift }))); return; }
+    fallingPieces = fallingPieces.filter((f) => f.lift > 0);
+    const keys = new Set();
+    for (const f of landed) {
+      for (const id of f.ids) keys.add(Place.chunkKey(serverPlace, id));
+      pieceLands(f);
+    }
+    drawPlaceChunks(keys);
+  }
+  // Piece `f` lands: each body under it (its hull under one of its blocks,
+  // in the block where it now lies) is struck by it, a `crush` line with
+  // its pose, and stood on it.
+  function pieceLands(f) {
+    const b = serverPlace, B = b.blocks;
+    for (const [id, p, poseOf] of [
+      [PLAYER, player.p, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose],
+      [CLONE, cloneState.pos, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose],
+    ]) {
+      if (!sets.has(id) || !p) continue;
+      let hit = -1, top = -Infinity;
+      for (const k of f.ids) {
+        const o = 7 * k, x0 = B[o] / 1000, y0 = B[o + 1] / 1000, z0 = B[o + 2] / 1000, x1 = B[o + 3] / 1000, y1 = B[o + 4] / 1000, z1 = B[o + 5] / 1000;
+        if (!(x0 < p[0] + HULL && x1 > p[0] - HULL && z0 < p[2] + HULL && z1 > p[2] - HULL)) continue;
+        // (under it: its feet below the block's top where it now lies, its
+        // head above its bottom; a body riding it down is on its top)
+        if (p[1] < y1 - 0.05 && p[1] + Move.C.HEIGHT > y0) { if (hit < 0) hit = k; top = Math.max(top, y1); }
+      }
+      if (hit < 0) continue;
+      const pose = rig ? poseOf() : null;
+      if (net && pose) {
+        try { net.send(["crush", id, hit, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("crush:", e.message); }
+      }
+      // (it lies where the body stood: the body on it)
+      if (top > p[1] && Place.hits(b, p, Move.C.HEIGHT, HULL)) p[1] = top;
+    }
+  }
+  // (a testing aid, read only: where the two bodies are, for a browser
+  // driven by a script)
+  window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, clone: cloneState.pos.slice(), place: Place.current().plan.version });
+  function toStart() {
+    const s = startOf();
+    Object.assign(player, Move.make(s.pos));
+    input.yaw = s.yaw;
+    input.pitch = 0;
+    playerPose.yaw = s.yaw;
+    Motion.settle(playerPose, 0);
+  }
   const handlers = {
+    place(msg) {
+      let b;
+      try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); return; }
+      if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
+      // (slices 4-5: what a fight has changed of it, made so at once, no
+      // fall drawn: it fell before this page saw it)
+      if (placeBuilt && placeBuilt === serverPlace && placeBuilt.digest === b.digest && placeBuilt.count === b.count) { placeChanged(msg.changes, performance.now(), false); return; }
+      serverPlace = b;
+      usePlace(b);
+      placeChanged(msg.changes, performance.now(), false);
+      toStart();
+    },
+    // (the arena, slices 4-5) every change a fight has made to the place,
+    // whole, whenever one more is made
+    blocks(msg) {
+      placeChanged(msg.changes, performance.now(), true);
+    },
     scale(msg) {
       if (fullNote) { fullNote.remove(); fullNote = null; }
       Render.setVoxelSize(renderer, msg.mm / 1000);
@@ -3170,12 +3396,13 @@
     const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
     if (!(speed >= Live.MIN_SPEED)) return;
     wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
-    // (items as matter, slice 2b: the server marks the weapon where it met stone)
-    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n));
-    if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
+    // (items as matter, slice 2b: the server marks the weapon where it met
+    // stone; the arena, slice 4: and judges the block it met)
+    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n, blockNamed(o.block)));
+    if (st || !Live.sticks(L.row, o.end, before, axis, n, matterAt(o.block))) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
-    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now), muscleOf(f.id))), swing: null, hand: L.hand });
+    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now), muscleOf(f.id))), swing: null, hand: L.hand, block: o.block });
     L.s.wy = L.s.wp = 0;
     if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
   }
@@ -3261,13 +3488,17 @@
     const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
     wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]), deeper.surface, swing.weapon, weapon);
-    // (items as matter, slice 2b: the server marks the weapon where it met stone)
-    if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n));
+    // (items as matter, slice 2b: the server marks the weapon where it met
+    // stone; the arena, slice 4: and judges the block it met)
+    if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n, blockNamed(deeper.block)));
     if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
-    if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
-      const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
+    // (a point driven in sticks; slice 4: an edge cutting into timber or
+    // earth fast enough bites and lodges, held as a stuck point is)
+    const matter = matterAt(deeper.block), point = Live.sticks(weapon, end, v, axis, n, matter);
+    if ((point || Live.bites(weapon, v, axis, n, matter)) && !stuckBy.has(f.id)) {
+      const along = point ? v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2] : v[0] * n[0] + v[1] * n[1] + v[2] * n[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
       const sh = f.bones ? shoulderAt(f.bones, swing.hand === "left" ? "left" : "right") : null;
-      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now), muscleOf(f.id))), swing, hand: swing.hand === "left" ? "left" : "right" });
+      stuckBy.set(f.id, { at: point ? Live.embedAt(at, axis) : Live.embedAt(at, n), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now), muscleOf(f.id))), swing, hand: swing.hand === "left" ? "left" : "right", block: deeper.block });
       swing.pause = { from: swing.pause ? swing.pause.from : now, until: Infinity };
       if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
     }
@@ -3472,10 +3703,12 @@
 
   // ---- smears (see the header) ----
   const FOOT_W = 0.1, FOOT_L = 0.24, FOOT_AHEAD = 0.05; // metres: a sole, and how far its middle is ahead of the ankle
-  const FOOT_DOWN = 0.2; // metres: an ankle higher than this is not on the floor
+  const FOOT_DOWN = 0.2; // metres: an ankle higher than this over the body's feet is not on the floor
   const STILL_SPEED = 0.2; // m/s: slower, a foot smears along its facing
   const SMEAR_STEP = 0.04; // metres a sliding contact moves between smears
-  const WALL_AT = 12, WALL_REACH = 0.45; // the walls as paint has them (Blood's LIMIT); a body's centre this close to one brushes it
+  // the field's walls as paint has them (the place's half: the arena, slice
+  // 1); a body's centre this close to one brushes it
+  const wallAt = () => Place.current().half, WALL_REACH = 0.45;
   const BODY_WALL = { w: 0.2, h: 0.3, y: 1.2 }; // metres: the patch of wall a body brushes (a shoulder's), its middle's height
   const PIECE_PATCH = 0.04, LYING_PATCH = 0.12; // metres: the radius of floor a piece, a lying body, touches
   // id (a body's or a piece's) → { soles, lands (each foot's landings counted, last frame), prev (its place), slide, wall, surface, lie }
@@ -3498,7 +3731,7 @@
       r.lands[n] = lands;
       if (!grounded || footBones[n] < 0 || !hasFoot(n) || !(planted || slide)) continue;
       const b = 16 * footBones[n];
-      if (bones[b + 13] > FOOT_DOWN) continue;
+      if (bones[b + 13] > pos[1] + FOOT_DOWN) continue;
       const cells = Paint.rect(bones[b + 12] + fx * FOOT_AHEAD, bones[b + 14] + fz * FOOT_AHEAD, fx, fz, FOOT_W, FOOT_L);
       if (planted) Paint.plant(paint, r.soles[n], cells, dir);
       else if (Paint.smearFloor(paint, cells, slide).painted >= Paint.LOAD_MIN) r.soles[n].load = Paint.PRINT_STEPS;
@@ -3508,7 +3741,7 @@
   // it) smears that wall's `cells` (made by `cellsAt(along, up)`) as it
   // moves along.
   function smearWallAt(r, x, y, z, near, cellsAt) {
-    const dx = WALL_AT - Math.abs(x), dz = WALL_AT - Math.abs(z);
+    const dx = wallAt() - Math.abs(x), dz = wallAt() - Math.abs(z);
     const surface = dx <= dz ? (x > 0 ? 1 : 2) : z > 0 ? 3 : 4;
     if (surface !== r.surface) { r.surface = surface; r.wall.at = null; }
     const along = surface <= 2 ? z : x, d = Paint.moved(r.wall, along, y, near, SMEAR_STEP);
@@ -3524,17 +3757,17 @@
   function smearFrame(dt, posed, listed) {
     if (posed && playerPose.pos) {
       const p = playerRoot.pos, r = smearer(PLAYER);
-      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground && p[1] < 0.05, !!player.boost, hasFootOf(playerRec));
-      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground, !!player.boost, hasFootOf(playerRec));
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
     }
     if (sets.has(CLONE) && cloneBones) {
       const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
       if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
       r.prev = p.slice();
-      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, !!cloneState.dash, hasFootOf(cloneRec));
-      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && !cloneFeet.air, !!cloneState.dash, hasFootOf(cloneRec));
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
       // lying: where it lies on the floor, as it slides or rolls
-      const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < 0.4);
+      const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < p[1] + 0.4);
       const d = Paint.moved(r.lie, lying ? cv.centre[0] : 0, lying ? cv.centre[2] : 0, lying, SMEAR_STEP);
       if (d) Paint.smearFloor(paint, Paint.patch(cv.centre[0], cv.centre[2], LYING_PATCH), d);
     }
@@ -3790,6 +4023,8 @@
       grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
+      // (the arena, slice 3: in the arena a new clone walks in to its rack first)
+      walkIn: Place.current() !== Place.flat(),
       // (the bow, slice 4)
       bowHeld: !!(arms && Bow.held(holds, arms, CLONE)), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), bowNear: Archer.knobs(tuningValues).nearM, bowFar: Archer.knobs(tuningValues).farM,
     };
@@ -4130,7 +4365,9 @@
   function floorPath(samples) {
     if (!samples || samples.length < 2) return null;
     const out = new Float32Array(3 * samples.length);
-    samples.forEach((s, i) => { out[3 * i] = s.tip[0]; out[3 * i + 1] = FLOOR_LIFT; out[3 * i + 2] = s.tip[2]; });
+    // (the arena, slice 1: on the top under each point, not below the feet)
+    const b = Place.current(), feet = player.p[1];
+    samples.forEach((s, i) => { const g = Place.groundAt(b, s.tip[0], s.tip[2], Math.max(s.tip[1], feet + 0.05)); out[3 * i] = s.tip[0]; out[3 * i + 1] = (g === null ? 0 : g) + FLOOR_LIFT; out[3 * i + 2] = s.tip[2]; });
     return out;
   }
 
@@ -4299,12 +4536,43 @@
     const cp = Math.cos(input.pitch);
     const dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
     if (!input.third) return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], up);
-    const from = [
-      clamp(eye[0] - dir[0] * cam.third_back, -CAMERA_LIMIT, CAMERA_LIMIT),
-      Math.max(CAMERA_FLOOR, eye[1] - dir[1] * cam.third_back + cam.third_up),
-      clamp(eye[2] - dir[2] * cam.third_back, -CAMERA_LIMIT, CAMERA_LIMIT),
-    ];
-    return Mat.lookAt(from, eye, UP);
+    const want = [eye[0] - dir[0] * cam.third_back, eye[1] - dir[1] * cam.third_back + cam.third_up, eye[2] - dir[2] * cam.third_back];
+    return Mat.lookAt(cameraHeld(eye, want), eye, UP);
+  }
+
+  // Guard.shove (a blow stopped on a guard pushes its body back) held by the
+  // place too (the arena, slice 1): a push that would put the hull in a
+  // block goes no further than it was.
+  function placeShove(p, prevP, step, limit) {
+    const was = p.slice(), wasPrev = prevP ? prevP.slice() : null;
+    Guard.shove(p, prevP, step, limit);
+    const inside = (q) => Place.hits(Place.current(), [q[0], q[1] + Move.C.STEP, q[2]], Move.C.HEIGHT - Move.C.STEP, HULL);
+    if (inside(p) && !inside(was)) {
+      p[0] = was[0];
+      p[2] = was[2];
+      if (prevP) { prevP[0] = wasPrev[0]; prevP[2] = wasPrev[2]; }
+    }
+  }
+
+  // The first-person eye (Camera.firstPersonEye: its lean forward and
+  // down) held out of the place: back to the head where the lean would
+  // take it into a block (the arena, slice 1).
+  function firstEye(head, guard) {
+    const e = Camera.firstPersonEye(head, input.pitch, input.yaw, cam, Infinity, guard);
+    return Place.segment(Place.current(), head, e) ? cameraHeld(head, e) : e;
+  }
+
+  // (the arena, slice 1) A camera wanted at `want`, looking back at `eye`,
+  // held short of anything of the place between them (and CAMERA_PAD off
+  // it): the camera does not pass through walls.
+  function cameraHeld(eye, want) {
+    const d = [want[0] - eye[0], want[1] - eye[1], want[2] - eye[2]], len = Math.hypot(d[0], d[1], d[2]);
+    if (!(len > 1e-6)) return want;
+    const far = [want[0] + (d[0] / len) * CAMERA_PAD, want[1] + (d[1] / len) * CAMERA_PAD, want[2] + (d[2] / len) * CAMERA_PAD];
+    const m = Place.segment(Place.current(), eye, far);
+    if (!m) return want;
+    const k = Math.max(0, m.t * (len + CAMERA_PAD) - CAMERA_PAD) / len;
+    return [eye[0] + d[0] * k, eye[1] + d[1] * k, eye[2] + d[2] * k];
   }
 
   // Every weapon body but the one in the hand uploads again, putting on its
@@ -4877,7 +5145,7 @@
       if (!tip) continue;
       layers.tips.set(key, { tip: tip.slice(), t: now, weapon: w.weapon });
       if (!prev || prev.weapon !== w.weapon) continue;
-      const sc = SoundEvents.scrapeOf(tip, prev.tip, now - prev.t, Render.ARENA_HALF);
+      const sc = SoundEvents.scrapeOf(tip, prev.tip, now - prev.t, Place.current());
       if (!sc || !SoundEvents.due(layers.last, `scrape:${key}`, now, SCRAPE_GAP_MS)) continue;
       const part = SoundEvents.strikingPart(w.row);
       Sound.play(SoundEvents.describe("scrape", tip, id, now, { material: part && part.material, speed: sc.speed, surface: sc.surface, weight: gramsOf(w.weapon) }), listenerView);
@@ -5012,6 +5280,10 @@
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
+    cloneFeet.vy = 0; cloneFeet.air = false; cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
+    playerFallState = Fall.create(); // (the arena, slice 2: no fall carried over)
+    cloneFallState = Fall.create();
+    toStart(); // (the arena, slice 1: and the player at its own start)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
     Blood.clear(blood); // and every wound
@@ -5086,6 +5358,8 @@
   // state keeps the gait's phase and the planted feet from it)
   let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
   function frame(now) {
+    if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
+    fallingFrame(now); // (the arena, slice 5: pieces falling)
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
     blowsDue(performance.now()); // (blows heard once what they did has come)
@@ -5155,19 +5429,21 @@
     // a blow stopped on its guard pushes it back along the line from the
     // attacker to it (over clash.give_ms from the meeting); parried, it is
     // knocked back from the parrier (over parry.back_ms); held inside
-    // LIMIT, where its moves still go (Guard.shove; a place already past
+    // the field, where its moves still go (placeShove; a place already past
     // it is brought back)
-    Guard.shove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), LIMIT);
+    placeShove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), limitNow());
+    // (the arena, slice 2: a landing is judged by the server: landed, Fall)
+    landed(PLAYER, playerFallState, player.p, player.ground, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     const pos = lerp(player.prev || player.p, player.p, alpha);
-    // overhead: the camera's look-at point follows, and the walls between
-    // it and the camera are not drawn (nor the rack on one)
-    let wallsHidden = null;
+    // overhead: the camera's look-at point follows
     if (Input.over(input)) {
       // where the cursor points, through last frame's (drawn) camera: what
       // the body turns to (none, or on the feet: it keeps its yaw)
       const size = viewSize();
       overAim.ray = Overhead.ray(input.cursor, overInvViewProj, size.width, size.height);
-      overAim.floor = Overhead.floorPoint(overAim.ray);
+      // (the arena, slice 1: where it meets the place, else the plane y = 0)
+      const rayHit = overAim.ray ? Place.ray(Place.current(), overAim.ray.from, overAim.ray.dir, 80) : null;
+      overAim.floor = rayHit ? rayHit.at : Overhead.floorPoint(overAim.ray);
       // (hovering a part: the body turns to it, not to the floor behind it)
       if (hover) overAim.floor = [hover.centre[0], 0, hover.centre[2]];
       overAim.yaw = Overhead.cursorYaw(pos, overAim.floor, playerPose.yaw);
@@ -5175,9 +5451,7 @@
       // does not chase itself under a still cursor
       const leanTo = Overhead.unleanedFloor(input.cursor, pos, cam, size.width, size.height);
       overFocus = Overhead.focus(overFocus, pos, leanTo, cam, Math.min(0.1, frameMs / 1000));
-      const from = Overhead.eye(overFocus, cam);
-      wallsHidden = new Set();
-      Render.WALLS.forEach((w, k) => { if (Overhead.hides(w, from, overFocus)) wallsHidden.add(k); });
+      // (the arena, slice 1: the place is drawn whole; no wall is hidden)
     }
     if (lastPos && player.ground) {
       const d = Math.hypot(pos[0] - lastPos[0], pos[2] - lastPos[2]);
@@ -5785,8 +6059,8 @@
         const back = [Math.sin(playerRoot.yaw), Math.cos(playerRoot.yaw)];
         const d = Mortal.headClear([bones[16 * head + 12], bones[16 * head + 14]], [cloneState.pos[0], cloneState.pos[2]], back, Move.BODY_RADIUS + HEAD_MARGIN);
         const step = Math.min(d, HEAD_PUSH * dt);
-        // (held inside LIMIT, where its moves still go: Guard.shove)
-        if (step > 0) Guard.shove(player.p, player.prev, [back[0] * step, back[1] * step], LIMIT);
+        // (held inside the field, where its moves still go: placeShove)
+        if (step > 0) placeShove(player.p, player.prev, [back[0] * step, back[1] * step], limitNow());
       }
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
       if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], undefined, PLAYER, 1, swingFacts(fp.swing, now));
@@ -5810,7 +6084,7 @@
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
           eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow; // (going down from a crouch: from the crouched eye)
-          const stand = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
+          const stand = firstEye(eye, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
         } else {
@@ -5821,7 +6095,7 @@
         // (crouched or dashing, the eye as far down as the body; breathing
         // hard, it sinks a little breathing out: Motion.eyeBreath)
         eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
-        eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
+        eye = firstEye(eye, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       standEye = eye; // (the armour stand, 6d: where the look at a mannequin starts)
       if (sets.has(PLAYER)) {
@@ -5892,12 +6166,22 @@
         const dashOrder = wary && cloneDashOrder && cloneDashOrder.toward ? undefined : cloneDashOrder;
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
-        Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
+        const cloneFrom = cloneState.pos.slice(); // (where it stood: the place holds its step, placeClone)
+        placeShove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
         // (fighting, it turns no faster nor slower than the player's body,
         // Overhead's over_turn; within its own swing at its old rate, so a
         // slash is not swept wider by a spin: clone fix 3)
         // (T's dash order, either mode: R4, R5)
-        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
+        // (the arena, slice 3: its goal by its way over the place, Nav.route:
+        // straight when it can walk there on one level, else the next
+        // waypoint, a jump at its edge; never down more than its legs take,
+        // unless it flees or you are below and it is losing; with a bow the
+        // high ground, against yours from cover to cover: cloneGoal)
+        const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
+        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
+        placeClone(cloneFrom, dt, routed && routed.jump);
+        // (the arena, slice 2: its landing by the player's rule: landed)
+        landed(CLONE, cloneFallState, cloneState.pos, !cloneFeet.air, !!cloneGuard.push, cloneStands, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (at its burden's cost; a
@@ -6111,7 +6395,7 @@
       if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
-      if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
+      drawRack(bodies);
       drawStands(bodies); // (the armour stand, 6d)
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
@@ -6187,7 +6471,7 @@
     // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
     Render.draw(renderer, {
-      view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
+      view: viewM, proj, bodies, drops: Blood.drops(blood),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons,
     });

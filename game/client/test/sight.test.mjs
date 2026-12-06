@@ -193,7 +193,7 @@ test("the shaders and Sight.murkAt are one arithmetic, from one source", () => {
   // the GLSL function is generated from the same steps Sight evaluates
   for (const [name, expr] of Sight.STEPS) assert.ok(Sight.GLSL.includes(`highp float ${name} = ${expr};`), name);
   // every program that draws the world murks it, through that function
-  for (const key of ["VOXEL_FS", "GLOW_FS", "ARENA_FS", "DROP_FS", "LINE_FS", "SKY_FS"]) {
+  for (const key of ["VOXEL_FS", "GLOW_FS", "PLACE_FS", "DROP_FS", "LINE_FS", "SKY_FS"]) {
     const src = Render.SHADERS[key];
     assert.ok(src.includes(Sight.GLSL), `${key} includes the murk`);
     assert.ok(/murk(ed|Amount|Seen)\(/.test(src.replace(Sight.GLSL, "")), `${key} uses it`);

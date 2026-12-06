@@ -27,10 +27,13 @@
 // at a bare place the worn piece goes back). A pair is aimed at by either
 // side.
 window.Stand = (() => {
-  const WALL = 12; // Render.ARENA_HALF
+  // the player's stand's wall (x, negative) and its middle along it (z):
+  // the place's `stand` anchor (the old room's −12 and −4: the player's
+  // spawn; the arena's keep's west wall's inner face); the clone's
+  // mirrored through the middle (setPlace)
+  let WALL = 12, CENTRE_Z = -4;
   const OUT = 0.6; // (m) how far a mannequin stands off its wall
   const SPACING = 0.9; // (m) between mannequins
-  const CENTRE_Z = -4; // the player's spawn (the clone's mirrored: +4)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180; // as the rack's
   const SUITS = [1, 2, 3, 4];
   const SUIT_NAMES = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
@@ -51,13 +54,25 @@ window.Stand = (() => {
   // way it faces), yaw (its turn about y: local +z to `facing`), draw (its
   // drawn body) }.
   const MANNEQUINS = [];
-  for (const body of [1, 2]) {
-    const s = body === 1 ? 1 : -1;
-    SUITS.forEach((suit, i) => {
-      const z = s * (CENTRE_Z + (i - 1.5) * SPACING), x = s * (-WALL + OUT);
-      MANNEQUINS.push({ body, suit, pos: [x, 0, z], facing: [s, 0], draw: DRAW + 4 * (body - 1) + (suit - 1) });
-    });
+  function layout() {
+    MANNEQUINS.length = 0;
+    for (const body of [1, 2]) {
+      const s = body === 1 ? 1 : -1;
+      SUITS.forEach((suit, i) => {
+        const z = s * (CENTRE_Z + (i - 1.5) * SPACING), x = s * (-WALL + OUT);
+        MANNEQUINS.push({ body, suit, pos: [x, 0, z], facing: [s, 0], draw: DRAW + 4 * (body - 1) + (suit - 1) });
+      });
+    }
   }
+  layout();
+  // (the arena, slice 1) laid out on the place's `stand` anchor, as it changes
+  function setPlace(b) {
+    const a = b && b.anchors && b.anchors.get("stand");
+    WALL = a ? Math.abs(a[0]) / 1000 : 12;
+    CENTRE_Z = a ? a[2] / 1000 : -4;
+    layout();
+  }
+  if (window.Place) window.Place.listen(setPlace);
   const mannequins = () => MANNEQUINS.map((m) => ({ ...m, pos: m.pos.slice(), facing: m.facing.slice() }));
 
   // A world point `p` in mannequin `m`'s frame: [x (its left), y, z (out
@@ -185,5 +200,5 @@ window.Stand = (() => {
     return Array.from(out.values());
   }
 
-  return { mannequins, nearest, target, key, line, hint, model, matrix, middle, centreOf, local, kindOf, has, KINDS, KIND_NAMES, SUIT_NAMES, REACH, FACING, DRAW };
+  return { setPlace, mannequins, nearest, target, key, line, hint, model, matrix, middle, centreOf, local, kindOf, has, KINDS, KIND_NAMES, SUIT_NAMES, REACH, FACING, DRAW };
 })();

@@ -155,3 +155,19 @@ test("the clone steps off a wall that stopped its swing", () => {
   assert.deepEqual(Live.shyGoal([0, -11.2], [0, 0, -1]).map((x) => +x.toFixed(6)), [0, -10.4]);
   assert.equal(Live.shyGoal(null, [1, 0, 0]), null);
 });
+
+test("(the arena, slice 4) by the block's matter: a point sticks in what bites and not in stone; an edge's cut bites into timber and lodges", () => {
+  const axis = [0, 0, -1], wall = [0, 0, -1];
+  const timber = { edge: 90, blow: 140, point: 120, wearPm: 250, most: 4, bite: 5 }, cobble = { ...timber, bite: 0 };
+  assert.ok(Live.sticks(ROWS.spear, "tip", [0, 0, -5], axis, wall, timber));
+  assert.ok(!Live.sticks(ROWS.spear, "tip", [0, 0, -5], axis, wall, cobble), "stone: it stops");
+  assert.ok(Live.sticks(ROWS.spear, "tip", [0, 0, -5], axis, wall, null), "no matter row: as before");
+  // a sword cut across into a post: across its axis, fast enough
+  const across = [1, 0, 0];
+  assert.ok(Live.bites(ROWS.broadsword, [0, 0, -8], across, wall, timber));
+  assert.ok(!Live.bites(ROWS.broadsword, [0, 0, -4], across, wall, timber), "too slow");
+  assert.ok(!Live.bites(ROWS.broadsword, [0, 0, -8], across, wall, cobble), "stone does not bite");
+  assert.ok(!Live.bites(ROWS.broadsword, [0, 0, -8], across, wall, null), "the old room: never");
+  assert.ok(!Live.bites(ROWS.sledgehammer, [0, 0, -8], across, wall, timber), "no edge");
+  assert.ok(!Live.bites(ROWS.broadsword, [0, 0, -8], [0, 0, -1], wall, timber), "a thrust: sticks, if pointed");
+});

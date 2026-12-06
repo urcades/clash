@@ -36,7 +36,8 @@ window.Paint = (() => {
   const LEVELS = [0, 0.45, 0.75, 1.0]; // how far toward blood red, by level
   const BLOOD = [107, 8, 10]; // (0.42, 0.03, 0.04) × 255
   const STEP = 85; // texel byte per level (255 / 3)
-  const CELLS = 600, WALL_UP = 200, SIDE = 2 * CELLS;
+  // (the arena, slice 1: the 64 m field and its 6 m walls; the server's paint::ARENA_CELLS, WALL_CELLS)
+  const CELLS = 1600, WALL_UP = 300, SIDE = 2 * CELLS;
   const RUN_S = 0.08, WALL_S = 0.2, RUN_CAP = 400, MAX_TICKS = 3;
   const WET = 24; // a landing's wetness: about how many voxels its paint may run
   const POOL_WALK = 64; // steps a blood landing on a full floor cell may walk to find room
@@ -67,8 +68,9 @@ window.Paint = (() => {
     };
   }
 
-  // The state. Floor texels are (v + 600) × 1200 + u + 600; the four walls
-  // are stacked, wall s (1..4) in rows (s − 1) × 200 + up. A texel's byte is
+  // The state. Floor texels are (v + CELLS) × SIDE + u + CELLS; the four
+  // walls are stacked, wall s (1..4) in rows (s − 1) × WALL_UP + up. (The
+  // floor is every top a drop meets, one cell for the column.) A texel's byte is
   // its level × 85.
   function create(opts = {}) {
     return {

@@ -28,7 +28,8 @@
 //     grips that row has), speed (m/s: its run, or its walk when it cannot run), youSpeed (m/s: the fastest
 //     the player has been seen moving lately, at least their walk), you (the player's
 //     weapon id or null), swinging, pending (a line still unanswered),
-//     regearMs (clone.regear_ms) }
+//     regearMs (clone.regear_ms), walkIn (the arena: a new clone walks
+//     in to its rack first, its first trip, for anything better at all) }
 //
 // Changing weapons (10): it goes to a rack only from the fight (not
 // re-arming, evading or helpless: the feet's), at most once each regearMs,
@@ -104,13 +105,14 @@ window.Gear = (() => {
   const HEIGHT_PARTS = ["head", "chest", "chest", "right-leg"], NECK = 0.83;
   const MOVES = [{ fwd: 0, side: 0 }, { fwd: 1, side: 0 }, { fwd: 0, side: 1 }, { fwd: 0, side: -1 }, { fwd: -1, side: 0 }];
   const TALL = 1.8, BODY_PAD = 0.1; // a 1.8 m body; m of body round the spot a blade still meets
-  const WALL_Z = -12; // the rack's wall (Rack's)
+  // the rack's wall (Rack's: the place's, the arena, slice 1)
+  const wallZ = () => (window.Rack ? window.Rack.WALL_Z : -12);
   const HAND_N = { left: 0, right: 1 };
   const BOW_W = 1.5; // the bow's score at its best (far, slow, unshielded)
   const FAR_M = 8, FAR_MS = 2500; // the player this far, this long: a reason to go (a bow on the rack)
 
   const on = (k) => !!k && k.gear > 0;
-  const create = () => ({ shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null });
+  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null });
   const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
@@ -208,7 +210,7 @@ window.Gear = (() => {
   }
 
   // The best rack item for its weapon hand, or null; with the time it would take.
-  function choose(g, view, ctx, h, now, onlyBow = false) {
+  function choose(g, view, ctx, h, now, onlyBow = false, margin = MARGIN) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
     const s = guardSeen(view, g.knobs), youReach = Number.isFinite(you.reach) ? you.reach : 0;
     g.judged = null;
@@ -224,10 +226,10 @@ window.Gear = (() => {
       const grip = grips.includes(1) ? 1 : 2;
       if (grip === 2 && other) continue; // (held only in two hands: the other hand is full)
       const sc = r.bow ? bowScore(view, ctx) : score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
-      if (sc < cs + MARGIN) continue;
+      if (sc < cs + margin) continue;
       // (throwing, slice 3: a bow lying on the floor, `floor` its body: it goes to it)
       const onFloor = r.floor !== undefined && r.floor !== null;
-      const stand = onFloor ? [r.pos[0], r.pos[2]] : window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
+      const stand = onFloor ? [r.pos[0], r.pos[2]] : window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], wallZ() + keep]; // (its own rack's wall: stage 3E-5)
       const trip = there(M, stand, ctx.speed) + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
       const yours = yoursAt(P, stand, ctx.youSpeed, youReach, me.radius, you.radius);
       // (what the design's round trip would be: on to the measure from the
@@ -235,7 +237,7 @@ window.Gear = (() => {
       // the rule: g.judged)
       const back = Math.max(0, Math.hypot(stand[0] - P[0], stand[1] - P[1]) - MEASURE) / Math.max(0.1, ctx.speed);
       if (!g.judged || sc > g.judged.score || (sc === g.judged.score && trip < g.judged.trip)) g.judged = { place: r.place, weapon: r.weapon, score: sc, trip, round: trip + back, yours };
-      if (trip > yours) continue;
+      if (trip > yours && margin === MARGIN) continue; // (the walk-in's first trip is made whatever the time: you are far off)
       // (the same weapon on both racks: the nearer)
       if (best && (sc < best.score || (sc === best.score && trip >= best.trip))) continue;
       best = { ...r, score: sc, was: cs, stand, reachR: onFloor ? (window.Rack ? window.Rack.ITEM_REACH : 1.2) : reachR, hand: h.weaponHand, trip, yours };
@@ -323,8 +325,12 @@ window.Gear = (() => {
       const suitAt = Number.isFinite(g.suitChangedAt) ? g.suitChangedAt : -Infinity;
       const why = now - g.youChangedAt <= SEEN_MS && g.youChangedAt > g.lastChange ? "you changed weapons"
         : now - suitAt <= SEEN_MS && suitAt > g.lastChange ? "your armour" : g.stopped >= STOPPED_N ? "it is not getting through"
-        : farWhy ? "you keep away" : null;
-      const best = why ? choose(g, view, ctx, h, now, why === "you keep away") : null;
+        : farWhy ? "you keep away" : g.first && ctx.walkIn ? "to arm" : null;
+      // (the arena, slice 3: a new clone in the arena walks in from its
+      // edge to its rack first, for anything there better than its plain
+      // sword at all; ctx.walkIn)
+      const best = why ? choose(g, view, ctx, h, now, why === "you keep away", why === "to arm" ? 1e-9 : MARGIN) : null;
+      g.first = false;
       if (best) {
         g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now, ...(best.floor !== undefined && best.floor !== null ? { floor: best.floor } : {}) };
         // (the bow: the weapon in hand stowed first, when nothing is)

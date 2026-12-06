@@ -311,7 +311,7 @@ fn take_out(tx: &mut ArenaWrite<'_>, body: BodyId, arrow: ItemId, drop: [i32; 2]
     if row.weapon != ARROW {
         return out_to_hand(tx, body, arrow, &row, drop);
     }
-    let mut at = Place::Stuck { at: crate::shot::lying(drop, [0.0, 0.0, 1.0]) };
+    let mut at = Place::Stuck { at: crate::shot::lying(drop, [0.0, 0.0, 1.0], drop_y(tx, body)?) };
     // (throwing, slice 3: with no bow, to its own carried quiver)
     if row.weapon == ARROW
         && !snapped(&r, arrow)?
@@ -349,11 +349,21 @@ fn out_to_hand(tx: &mut ArenaWrite<'_>, body: BodyId, item: ItemId, row: &ItemRo
     }
     let floor = crate::bodies::put_on_floor(tx, item, body, 0, [0; 6])?;
     if let Some(p) = tx.pieces.get(&floor)? {
-        let x = drop[0].clamp(-crate::shot::ROOM_MM, crate::shot::ROOM_MM);
-        let z = drop[1].clamp(-crate::shot::ROOM_MM, crate::shot::ROOM_MM);
-        tx.pieces.upsert(floor, PieceRow { at: [x, 300, z, 0, 0, 0, 10000], ..p })?;
+        // (the arena, slice 1: above the place under the puller)
+        let (x, y, z) = crate::place::rest_on(drop[0], drop[1], drop_y(tx, body)?);
+        tx.pieces.upsert(floor, PieceRow { at: [x, y + 300, z, 0, 0, 0, 10000], ..p })?;
     }
     Ok(())
+}
+
+/// Where a thing `body` lets go of falls from, mm up (the arena, slice 1):
+/// a metre over the clone's kept stance; the player's place is not kept,
+/// so over the highest top at the drop (`place::rest_on`).
+fn drop_y(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<i32> {
+    Ok(match tx.read().stance.get(&body)? {
+        Some(s) => s.pos_mm[1].saturating_add(1000),
+        None => i32::MAX,
+    })
 }
 
 /// The body a place is in, for a lodged thing.

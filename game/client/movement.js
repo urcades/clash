@@ -74,7 +74,9 @@ window.Move = (() => {
     WALK: 0.35, // walking's share of the run speed (`input.walk`: Shift not held)
     // Source's GAMEMOVEMENT_JUMP_HEIGHT is 45 in HL2DM (CS:S 57): 48 here
     JUMP_HEIGHT: u(48),
-    STEP: u(18),
+    // (the arena, slice 1: a step up taken in stride, 0.3 m, the design's
+    // section 4; Source's 18 units was 0.45 m) higher needs a jump
+    STEP: 0.3,
     sv_maxvelocity: u(3500),
     HEIGHT: u(72),
     EYE: 1.62, // Source's 64 units is 1.6; Blocks' eye has always been 1.62
@@ -99,7 +101,7 @@ window.Move = (() => {
   C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
 
   // the `C` fields the tuning panel may set
-  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS"];
+  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS"];
   // Set one of them (any other key is ignored), and the jump's speed with it.
   function applyTuning(key, value) {
     if (!TUNABLE.includes(key)) return;

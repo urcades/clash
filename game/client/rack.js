@@ -45,7 +45,10 @@ window.Rack = (() => {
   // BOWS)
   const PER = 9, ROW = 2 * PER, BOWS = 2, COUNT = 2 * ROW + BOWS, SPACING = 0.6, HEIGHT = 1.2;
   const HEIGHT2 = 1.75, ROW_SHIFT = PER * SPACING; // (m) the second row's height, and how far along it starts
-  const WALL_Z = -12; // Render.ARENA_HALF, the −z wall (the player's rack's; the clone's on −WALL_Z)
+  // the player's rack's wall (z: the place's `rack` anchor; the old room's
+  // −z wall at −12, the arena's keep's south wall's inner face); the
+  // clone's on −WALL_Z (setPlace)
+  let WALL_Z = -12;
   const OUT = 0.08; // how far the weapons hang off the wall (m)
   const REACH = 1.6, FACING = (50 * Math.PI) / 180, ITEM_REACH = 1.2;
   const HOLD_S = 0.5;
@@ -66,7 +69,7 @@ window.Rack = (() => {
 
   // Each place: { place, pos (world, metres: where the weapon hangs from),
   // yaw (the way it faces) }.
-  const FIRST_ROW = Array.from({ length: ROW }, (_, p) => (p < PER
+  const firstRow = () => Array.from({ length: ROW }, (_, p) => (p < PER
     ? { place: p, pos: [(p - (PER - 1) / 2) * SPACING, HEIGHT, WALL_Z + OUT], yaw: Math.PI }
     : { place: p, pos: [-((p - PER) - (PER - 1) / 2) * SPACING, HEIGHT, -WALL_Z - OUT], yaw: 0 }));
   // (the second row: place ROW + q where first-row place q is, ROW_SHIFT further along its wall, at HEIGHT2)
@@ -74,8 +77,12 @@ window.Rack = (() => {
   // beyond the first row's place 0 on its wall, hung at HEIGHT2 for its
   // 1.5 m; the clone's at 37, mirrored on its wall)
   const BOW_X = ((PER - 1) / 2 + 2) * SPACING, BOW_FIRST = 1 << 21;
-  const PLACES = [...FIRST_ROW, ...FIRST_ROW.map((f) => ({ place: ROW + f.place, pos: [f.pos[0] + (f.place < PER ? ROW_SHIFT : -ROW_SHIFT), HEIGHT2, f.pos[2]], yaw: f.yaw })),
-    { place: 2 * ROW, pos: [-BOW_X, HEIGHT2, WALL_Z + OUT], yaw: Math.PI }, { place: 2 * ROW + 1, pos: [BOW_X, HEIGHT2, -WALL_Z - OUT], yaw: 0 }];
+  const layout = () => {
+    const first = firstRow();
+    return [...first, ...first.map((f) => ({ place: ROW + f.place, pos: [f.pos[0] + (f.place < PER ? ROW_SHIFT : -ROW_SHIFT), HEIGHT2, f.pos[2]], yaw: f.yaw })),
+      { place: 2 * ROW, pos: [-BOW_X, HEIGHT2, WALL_Z + OUT], yaw: Math.PI }, { place: 2 * ROW + 1, pos: [BOW_X, HEIGHT2, -WALL_Z - OUT], yaw: 0 }];
+  };
+  const PLACES = layout();
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
@@ -87,6 +94,15 @@ window.Rack = (() => {
   const stand = (place, keep) => [PLACES[place].pos[0], wallOf(place) + inward(place) * keep];
   // The racks' walls (z).
   const WALLS = [WALL_Z, -WALL_Z];
+  // (the arena, slice 1) the racks laid out on the place's `rack` anchor's
+  // wall (its z; the racks stand centred on x = 0), as the place changes
+  function setPlace(b) {
+    const a = b && b.anchors && b.anchors.get("rack");
+    WALL_Z = a ? a[2] / 1000 : -12;
+    PLACES.splice(0, PLACES.length, ...layout());
+    WALLS.splice(0, 2, WALL_Z, -WALL_Z);
+  }
+  if (window.Place) window.Place.listen(setPlace);
 
   // The rack as a fresh arena has it (the server's spawn, game/src/bodies.rs
   // SPAWN_ITEMS): place 0 empty (the player holds its broadsword), place 6
@@ -465,7 +481,7 @@ window.Rack = (() => {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
-    PER, BAR2, WALLS, WALL_Z, rackOf, wallOf, inward, stand,
+    PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
     ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND,
   };
 })();
