@@ -240,6 +240,35 @@ pub const BOWS: [(&str, crate::schema::BowRow); 1] = [(
     },
 )];
 
+/// Throwing (ranged, part 2, slice 1): how each thrown weapon leaves the
+/// hand ([`crate::schema::ThrowRow`]), one shape per family, the one
+/// authored fact about a throw: point first (the dagger, the spear), end
+/// over end (the blades and the hafted heads) or flat (the shields). The
+/// gloves, the fist, the bow and the arrow have none: they are not thrown.
+pub const THROWS: [(&str, u8); 18] = {
+    use crate::throw::{FLAT, POINT, TUMBLE};
+    [
+        ("dagger", POINT),
+        ("spear", POINT),
+        ("broadsword", TUMBLE),
+        ("obsidian", TUMBLE),
+        ("scimitar", TUMBLE),
+        ("falchion", TUMBLE),
+        ("machete", TUMBLE),
+        ("katana", TUMBLE),
+        ("rapier", TUMBLE),
+        ("zweihander", TUMBLE),
+        ("executioners-sword", TUMBLE),
+        ("mace", TUMBLE),
+        ("morning-star", TUMBLE),
+        ("sledgehammer", TUMBLE),
+        ("axe", TUMBLE),
+        ("round-shield", FLAT),
+        ("kite-shield", FLAT),
+        ("buckler", FLAT),
+    ]
+};
+
 /// The other grip: one hand becomes two and two becomes one.
 pub fn other_grip(weapon_hands: u8) -> u8 {
     if weapon_hands >= 2 { 1 } else { 2 }
@@ -910,6 +939,13 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
                 tx.bows.upsert(id, b)?;
             }
         }
+        // (throwing, slice 1)
+        for (id, shape) in THROWS {
+            let id = id.to_string();
+            if !tx.read().throws.contains(&id)? {
+                tx.throws.upsert(id, crate::schema::ThrowRow { shape })?;
+            }
+        }
         Ok(())
     })
 }
@@ -1100,10 +1136,17 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             ]),
         ));
     }
+    // (throwing, slice 1: each thrown weapon's shape, by name)
+    let mut throws = Vec::new();
+    for row in r.throws.iter() {
+        let (id, t) = row?;
+        throws.push((id, Json::Str(crate::throw::shape_name(t.shape).into())));
+    }
     Ok(obj(vec![
         ("weapons", Json::Obj(weapons)),
         ("attacks", Json::Obj(attacks)),
         ("materials", Json::Obj(materials)),
+        ("throws", Json::Obj(throws)),
         ("bows", Json::Obj(bows)),
     ]))
 }
@@ -1734,8 +1777,12 @@ mod tests {
         let json = db.read(arms_json).unwrap();
         let Json::Obj(top) = &json else { panic!() };
         let keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
-        // (the bow, ranged slice 1: and the bows' draw weights and speeds)
-        assert_eq!(keys, ["weapons", "attacks", "materials", "bows"]);
+        // (the bow, ranged slice 1: and the bows' draw weights and speeds;
+        // throwing, slice 1: before them, each thrown weapon's shape)
+        assert_eq!(keys, ["weapons", "attacks", "materials", "throws", "bows"]);
+        assert_eq!(member(member(&json, "throws"), "dagger"), &Json::Str("point".into()));
+        assert_eq!(member(member(&json, "throws"), "axe"), &Json::Str("tumble".into()));
+        assert_eq!(member(member(&json, "throws"), "buckler"), &Json::Str("flat".into()));
         let steel = member(member(&json, "materials"), "steel");
         let Json::Obj(fields) = steel else { panic!() };
         assert_eq!(
@@ -1831,10 +1878,11 @@ mod tests {
     /// (`Place::Stand`). Format 59: the bow, ranged slice 1 (its places,
     /// tables, weapons and rack places). Format 60: its own place on the
     /// back (`Place::OnBack`). Format 61: an arrow in a shield. Format 62:
-    /// the `pulls` table (the bow, slice 3).
+    /// the `pulls` table (the bow, slice 3). Format 63: the `throws` table
+    /// (throwing, slice 1).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 62);
+        assert_eq!(FORMAT_VERSION, 63);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

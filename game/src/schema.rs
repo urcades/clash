@@ -500,6 +500,15 @@ pub struct BowRow {
     pub speed_mm_s: i32,
 }
 
+/// Throwing (ranged, part 2, slice 1): how a weapon row leaves the hand
+/// when thrown (a `throws` row, by weapon): its `shape`, the one authored
+/// fact about a throw (`throw::POINT`, `throw::TUMBLE` or `throw::FLAT`).
+/// A row with none is not thrown (the gloves, the fist, the bow).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ThrowRow {
+    pub shape: u8,
+}
+
 /// Items as matter, slice 3a-1: a body's suit (a `suits` row): the suit of
 /// each of its sixteen pieces (`armour::SUITS`, 0 none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -794,6 +803,11 @@ pub struct Arena {
     /// since when (server `now_ms`; `lodged::start`); gone when it
     /// finishes, stops, strikes or is struck (as `wraps`).
     pub pulls: Table<BodyId, u64>,
+    /// Throwing (ranged, part 2, slice 1): each thrown weapon row's shape
+    /// ([`ThrowRow`]), seeded with the weapons. A thrown item's wind-up is
+    /// its body's `draws` row and its flight its `loosed` row, as an
+    /// arrow's.
+    pub throws: Table<String, ThrowRow>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1139,8 +1153,10 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// places (36, 37: the bows). 60: `Place::OnBack` (the bow's own place on
 /// the back, the change-over). 61: `Place::InShield` (the bow, slice 2:
 /// an arrow in a shield). 62: the `pulls` table (the bow, slice 3: an
-/// arrow pulled out of a body).
-pub const FORMAT_VERSION: u64 = 62;
+/// arrow pulled out of a body). 63: the `throws` table (throwing, slice
+/// 1: each thrown weapon's shape); a thrown item may be `Flying`,
+/// `Lodged` or `InShield` as an arrow is.
+pub const FORMAT_VERSION: u64 = 63;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

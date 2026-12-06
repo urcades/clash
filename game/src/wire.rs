@@ -1082,6 +1082,15 @@ pub enum ClientMsg {
     /// The bow: an arrow in flight came to rest in the room at this
     /// transform (its tip mm, a quaternion × 10000), not yet checked.
     Land(ItemId, [i32; 7]),
+    /// Throwing (slice 1): a thing in flight came to rest in the room, a
+    /// `land` line with a tenth word (1: a point stuck there), not yet
+    /// checked.
+    Landed(ItemId, [i32; 7], bool),
+    /// Throwing: a body begins to wind up a hand (`windup <body> <hand>`).
+    WindUp(BodyId, u8),
+    /// Throwing: a body throws what a hand holds ([`crate::throw::Throw`]),
+    /// not yet checked.
+    Throw(crate::throw::Throw),
     /// The bow: a body puts an arrow stuck or lying back in its quiver.
     Fetch(BodyId, ItemId),
     /// The bow, slice 3: a body starts (`pull`), finishes (`pull-done <x>
@@ -1117,9 +1126,23 @@ fn parse_loose(line: &str) -> Result<ClientMsg, String> {
     }))
 }
 
-/// `land <arrow> <x y z mm> <qx qy qz qw × 10000>`.
+/// `land <arrow> <x y z mm> <qx qy qz qw × 10000>` (throwing, slice 1:
+/// then, for a thrown thing, `<stuck 0|1>`).
 fn parse_land(line: &str) -> Result<ClientMsg, String> {
     let words: Vec<&str> = line.split_whitespace().take(11).collect();
+    if words.len() == 10 {
+        let item: ItemId = words[1].parse().map_err(|_| format!("{:?} is not an item", clip(words[1])))?;
+        let mut at = [0i32; 7];
+        for (i, w) in words[2..9].iter().enumerate() {
+            at[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+        }
+        let stuck = match words[9] {
+            "0" => false,
+            "1" => true,
+            w => return Err(format!("{:?} is not 0 or 1", clip(w))),
+        };
+        return Ok(ClientMsg::Landed(item, at, stuck));
+    }
     if words.len() != 9 {
         return Err("a land line is `land <arrow> <x y z> <qx qy qz qw>`".into());
     }
@@ -1129,6 +1152,34 @@ fn parse_land(line: &str) -> Result<ClientMsg, String> {
         at[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
     }
     Ok(ClientMsg::Land(arrow, at))
+}
+
+/// `throw <body> <hand> <share_pm> <from x y z mm> <dir x y z × 1000>
+/// <body velocity x y z mm/s>`: whether it may is `throw::throw`'s to say.
+fn parse_throw(line: &str) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a throw line is `throw <body> <hand> <share_pm> <from x y z> <dir x y z> <velocity x y z>`";
+    let words: Vec<&str> = line.split_whitespace().take(15).collect();
+    if words.len() != 13 {
+        return Err(USAGE.into());
+    }
+    let body = fighter(words[1])?;
+    let hand = match words[2] {
+        "0" => 0,
+        "1" => 1,
+        _ => return Err(USAGE.into()),
+    };
+    let mut n = [0i32; 10];
+    for (i, w) in words[3..].iter().enumerate() {
+        n[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+    }
+    Ok(ClientMsg::Throw(crate::throw::Throw {
+        body,
+        hand,
+        share_pm: n[0],
+        from: [n[1], n[2], n[3]],
+        dir: [n[4], n[5], n[6]],
+        body_mm_s: [n[7], n[8], n[9]],
+    }))
 }
 
 /// `shot <arrow>` and a strike line's words after `strike`.
@@ -1374,6 +1425,16 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["shot", ..] => parse_shot(line),
         ["loose", ..] => parse_loose(line),
         ["land", ..] => parse_land(line),
+        // (throwing, slice 1)
+        ["throw", ..] => parse_throw(line),
+        ["windup", body, hand] => Ok(ClientMsg::WindUp(
+            fighter(body)?,
+            match *hand {
+                "0" => 0,
+                "1" => 1,
+                _ => return Err("a windup line is `windup <body> <hand>`".into()),
+            },
+        )),
         ["nock", body] => Ok(ClientMsg::Nock(fighter(body)?)),
         ["letdown", body] => Ok(ClientMsg::LetDown(fighter(body)?)),
         ["fetch", body, arrow] => Ok(ClientMsg::Fetch(

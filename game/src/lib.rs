@@ -36,6 +36,7 @@ pub mod stone;
 pub mod sever;
 pub mod shot;
 pub mod strike;
+pub mod throw;
 pub mod tuning;
 pub mod voxels;
 pub mod wear;

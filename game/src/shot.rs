@@ -587,17 +587,23 @@ pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> 
 }
 
 /// Every arrow in flight lies where it was loosed from (a page that
-/// reconnects flies none of them).
+/// reconnects flies none of them); (throwing, slice 1) a thrown thing in
+/// flight falls to the floor from there.
 pub fn land_flying(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let flying: Vec<(ItemId, ItemRow)> = tx
             .read()
             .items
-            .range(FIRST..)
+            .iter()
             .filter(|row| matches!(row, Ok((_, i)) if matches!(i.at, Place::Flying { .. })))
             .collect::<fold3::Result<_>>()?;
         for (id, row) in flying {
             let l = tx.read().loosed.get(&id)?;
+            if row.weapon != ARROW {
+                let from = l.map_or([0, 1000, 0], |l| l.from);
+                crate::throw::land_in(tx, id, [from[0], from[1], from[2], 0, 0, 0, 10000], false, 0)?;
+                continue;
+            }
             let at = match l {
                 Some(l) => lying([l.from[0], l.from[2]], l.vel.map(f64::from)),
                 None => lying([0, 0], [0.0, 0.0, 1.0]),
@@ -621,10 +627,11 @@ pub fn to_corpse(tx: &mut ArenaWrite<'_>, from: BodyId, to: BodyId) -> fold3::Re
     Ok(())
 }
 
-/// The arrows lodged in `body`, as committed in `r`.
+/// The arrows lodged in `body`, as committed in `r` (throwing, slice 1:
+/// and the thrown things).
 pub fn lodged_in(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, ItemRow)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
+    for row in r.items.iter() {
         let (id, i) = row?;
         if matches!(i.at, Place::Lodged { body: b, .. } if b == body) {
             out.push((id, i));
@@ -693,11 +700,16 @@ pub fn place_of(fate: &Fate) -> Place {
 
 /// The arrows lodged anywhere, stuck or lying, and in quivers, for the
 /// `floor` frame's `arrows` section, in id order: (arrow, its place).
+/// (Throwing, slice 1: and every thrown thing in flight, lodged in a body
+/// or in a shield, by the same lines.)
 pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
+    for row in r.items.iter() {
         let (id, i) = row?;
         if i.weapon != ARROW {
+            if matches!(i.at, Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. }) {
+                out.push((id, i.at));
+            }
             continue;
         }
         if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. }) {

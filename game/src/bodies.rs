@@ -1257,8 +1257,12 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert!(r.bows.get(&row.weapon)?.is_some(), "item {id}: no bow");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
-                Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. } => {
+                Place::Stuck { .. } => {
                     assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (throwing, slice 1: a thrown thing too)
+                Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. } => {
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
             }
